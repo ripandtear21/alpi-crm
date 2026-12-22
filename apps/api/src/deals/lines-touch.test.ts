@@ -306,17 +306,16 @@ describe('строка товара и «Час оновлення» сделк�
     const report = await json<UndoProgress>(
       await admin.call(app, 'GET', `/v1/history/undos/${started.undoId}?limit=200`, { project }),
     )
-    expect(
-      report.items.map(({ entityId, field, outcome, reason }) => [
-        entityId,
-        field,
-        outcome,
-        reason,
-      ]),
-    ).toEqual([
-      [paid, null, 'reverted', null],
-      [id, 'products', 'skipped', 'NOT_UNDOABLE'],
+    // Порядок строк отчёта не задан: они записаны одной транзакцией, дальше — по случайному id.
+    const items = report.items.map(({ entityId, field, outcome, reason }) => [
+      entityId,
+      field,
+      outcome,
+      reason,
     ])
+    expect(items).toHaveLength(2)
+    expect(items).toContainEqual([paid, null, 'reverted', null])
+    expect(items).toContainEqual([id, 'products', 'skipped', 'NOT_UNDOABLE'])
   })
 
   it('перенос из Pipedrive добавляет, меняет и удаляет строку, а updated_at сделки остаётся из Pipedrive', async () => {
