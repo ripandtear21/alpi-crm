@@ -295,11 +295,11 @@ const BoardDealSchema = z
     pipedriveId: PipedriveIdOut,
     contactPhone: z.string().nullable().optional().openapi({
       description:
-        'Колонка `contact.phone`: основной телефон основного контакта (нет основного — первый по алфавиту). Есть, только когда колонка в `columns`; null — телефона нет, контакт вне охвата контактов роли или у роли нет права смотреть контакты',
+        'Колонка `contact.phone`: основной телефон основного контакта (нет основного — первый по алфавиту). Есть, только когда колонка в `columns`; null — телефона нет, контакт в корзине, контакт вне охвата контактов роли или у роли нет права смотреть контакты',
     }),
     contactEmail: z.string().nullable().optional().openapi({
       description:
-        'Колонка `contact.email`: основной email основного контакта. Есть, только когда колонка в `columns`; null — как у contactPhone',
+        'Колонка `contact.email`: основной email основного контакта. Есть, только когда колонка в `columns`; null — email нет, контакт в корзине, контакт вне охвата контактов роли или у роли нет права смотреть контакты',
     }),
     contactCustom: z.record(z.string(), z.unknown()).optional().openapi({
       description:
