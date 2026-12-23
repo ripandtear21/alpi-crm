@@ -726,7 +726,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     const result = await def.write(ctx, undefined, {
       from(total) {
         // Список другой длины — выгружен заново: место относится не к нему.
-        if (place?.entity !== def.name || place.scope !== scope || place.total !== total) return null
+        if (place?.entity !== def.name || place.scope !== scope || place.total !== total)
+          return null
         options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${total}`)
         return place
       },

@@ -358,6 +358,12 @@ async function balancePins(
       from note n
       left join external_link l on l.project_id = n.project_id and l.entity_type = ${ENTITY}
         and l.source = ${PIPEDRIVE_SOURCE} and l.entity_id = n.id::text
+        -- Повтор условия готовыми значениями: приведение uuid к text под row-level security не
+        -- уходит в индекс, и без этой строки читались бы все ссылки на заметки проекта.
+        and l.entity_id = any(array(
+          select own.id::text from note own
+          where own.project_id = ${projectId} and ${sql.ref(`own.${record.column}`)} = ${record.id}
+        ))
       where n.project_id = ${projectId} and ${sql.ref(`n.${record.column}`)} = ${record.id}
         and n.deleted_at is null
     ) candidate

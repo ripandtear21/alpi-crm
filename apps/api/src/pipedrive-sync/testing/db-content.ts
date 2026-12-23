@@ -102,7 +102,12 @@ export async function dbContent(
     for (const [table, rows] of tables) {
       for (const { id, ...rest } of rows) {
         if (typeof id !== 'string' || ids.has(id)) continue
-        if (JSON.stringify(rest).match(UUID)?.some((known) => !ids.has(known))) continue
+        if (
+          JSON.stringify(rest)
+            .match(UUID)
+            ?.some((known) => !ids.has(known))
+        )
+          continue
         const hash = createHash('sha256').update(named(rest)).digest('hex').slice(0, 12)
         ids.set(id, `${table}#${hash}`)
         progress = true

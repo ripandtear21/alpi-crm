@@ -359,11 +359,7 @@ describe('загрузка с обрывами пишет то же, что ро
     }
     expect(await openIssues(torn, 'deal')).toEqual(await openIssues(even, 'deal'))
     expect(await openIssues(torn, 'deal')).toEqual(
-      expect.arrayContaining([
-        '1060 NO_ROUTE',
-        '1062 PENDING_LINK',
-        '1064 UNKNOWN_CURRENCY',
-      ]),
+      expect.arrayContaining(['1060 NO_ROUTE', '1062 PENDING_LINK', '1064 UNKNOWN_CURRENCY']),
     )
     expect(await openIssues(torn, 'user')).toContain('699 UNKNOWN_USER')
   })
