@@ -318,6 +318,12 @@ describe('экран «Дублі»', () => {
       swap('a')
       expect(box('c').checked).toBe(false)
       expect(box('c').disabled).toBe(true)
+      // В недоступной паре скрываемая сделка так и названа: открытой она не останется.
+      const pair = within(box('c').closest('li') as HTMLElement)
+      expect(pair.getAllByRole('term').map((term) => term.textContent)).toEqual([
+        'Буде приховано',
+        'Залишиться відкритою',
+      ])
       expect(await confirm()).toEqual([
         `merge ${ID(2)} ${ID(1)} pairs=a<k`,
         `merge ${ID(2)} ${ID(3)}`,

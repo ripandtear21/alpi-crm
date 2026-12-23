@@ -295,9 +295,11 @@ export function DealPairs({
   const { t } = useTranslation('contact-card')
   const format = useFormat()
   if (pairs.length === 0) return null
-  const deal = (item: MergePairDeal, term: 'stays' | 'keeps' | 'hides') => (
+  /** Сделки, которые скроет выбор — в этой паре, в другой или в другом слиянии окна. */
+  const hidden = [...taken, ...chosen.map((choice) => choice.mergeDealId)]
+  const deal = (item: MergePairDeal, term: 'stays' | 'keeps') => (
     <div className="merge-pair__deal">
-      <dt>{t(`merge.dealPairs.${term}`)}</dt>
+      <dt>{t(`merge.dealPairs.${hidden.includes(item.id) ? 'hides' : term}`)}</dt>
       <dd>
         {item.title}
         <span className="merge-pair__amount">{format.formatMoney(item.amount, item.currency)}</span>
@@ -335,7 +337,7 @@ export function DealPairs({
               </p>
               <dl className="merge-pair__deals">
                 {deal(first, own ? 'keeps' : 'stays')}
-                {deal(second, own ? 'hides' : 'stays')}
+                {deal(second, 'stays')}
               </dl>
               <div className="merge-pair__actions">
                 <Checkbox
