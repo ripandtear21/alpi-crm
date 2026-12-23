@@ -25,8 +25,8 @@ import { recordSets } from './record-sets.ts'
 // таблиц, ошибки в итоге, строки команды об ошибках и о случаях для человека. Точка — своя база и
 // своя папка архива.
 //
-// Часть ошибок к продолжению уходит (HEALED): так проверяется, что место открытой сделки контакта
-// не достаётся тому, кого ошибка пропустила вперёд.
+// Часть ошибок к продолжению уходит (HEALED): записи, которым они мешали, должны дописаться. Двух
+// открытых сделок одного контакта в выгрузке нет: правило «одна открытая» снимается отдельно.
 
 const NOW = new Date('2026-12-14T09:00:00Z')
 const T1 = '2025-03-01T08:00:00Z'
@@ -41,7 +41,7 @@ const CHUNKS = 60
 const PARTS = 5
 
 type Raw = Record<string, unknown>
-/** Лиды: записывается; не записывается; уступает место открытой сделке своего контакта 905. */
+/** Лиды: записывается; не записывается; третий ждёт контакт 905, как и его сделки. */
 const LEADS = [1, 2, 3].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-00000000000${n}`)
 const won = { status: 'won', won_time: T3, close_time: T3 }
 
@@ -64,8 +64,8 @@ const REJECTED: [string, string][] = [
   ['note', '4002'],
 ]
 /**
- * Не записываются до обрыва, а к продолжению причина ушла: контакт двух открытых сделок, лида и
- * заметки (905), более поздняя из двух открытых сделок контакта 907, ответственный 606.
+ * Не записываются до обрыва, а к продолжению причина ушла: контакт сделок, лида и заметки (905),
+ * сделка 1017, ответственный 606.
  */
 const HEALED = [
   sql`alter table external_link add constraint test_heal check (
@@ -88,7 +88,7 @@ const FAILED = [
 
 /**
  * Выгрузка: ошибка в каждом списке; то, что записывается только после обрыва (HEALED): контакта
- * 905 ждут сделки 1005 (её метку база отклоняет), 1007, открытые 1011 и 1013, лид и заметка;
+ * 905 ждут сделки 1005 (её метку база отклоняет), 1007 и 1013, лид и заметка;
  * сделки 1099 (с товаром и своей причиной проигрыша), контакта 998 и организации 803 нет в
  * списках, по id они есть; сделки 9999 и организации 899 нет нигде; воронку 9 не переносят.
  */
@@ -131,10 +131,7 @@ function smallPipedrive(): FakePipedrive {
     deal(2, { person_id: 901, products_count: 1 }),
     deal(3, { ...won, person_id: 901, products_count: 0 }),
     deal(5, { ...won, person_id: 905, label_ids: [1], products_count: 0 }),
-    // По две открытые сделки контактов 905 и 907: место — у изменённой позже.
-    deal(11, { person_id: 905, products_count: 0 }),
     deal(13, { person_id: 905, products_count: 1, label_ids: [2], update_time: T3 }),
-    deal(15, { person_id: 907, products_count: 0 }),
     deal(17, { person_id: 907, products_count: 0, update_time: T3 }),
     deal(7, { ...won, person_id: 905, products_count: 1 }),
     deal(9, { ...won, person_id: 998, org_id: 899, products_count: 0, label_ids: [1] }),
@@ -159,7 +156,6 @@ function smallPipedrive(): FakePipedrive {
     { ...task, id: 3002, deal_id: 1001 },
     { ...task, id: 3005, deal_id: 1005 },
     { ...task, id: 3009, deal_id: null, person_id: 901, org_id: 803 },
-    { ...task, id: 3011, deal_id: 1011 },
     { ...task, id: 3013, deal_id: 1013 },
     { ...task, id: 3017, deal_id: 1017 },
     { ...task, id: 3019, deal_id: 1001, owner_id: 606 },
@@ -404,11 +400,11 @@ export function crashSweep(url: string): void {
       const probe = await copy(start, 'probe')
       const all = new Crash()
       await load(probe, all)
-      // Пятое сохранение состояния на сделках: место уже за парами открытых сделок.
+      // Четвёртое сохранение состояния на сделках: место уже за сделкой 1017.
       const saves = all.points.flatMap((p, i) =>
         /^Запись: deal \| .*pipedrive_cursor/.test(p) ? [i] : [],
       )
-      expect(await load(start, new Crash(saves[4]))).toBeNull()
+      expect(await load(start, new Crash(saves[3]))).toBeNull()
       await heal(start)
     }
     const counted = await copy(start, 'counted')
@@ -426,12 +422,11 @@ export function crashSweep(url: string): void {
   it('загрузка без обрыва: по ошибке в каждом списке, сверка сошлась; обрывы есть на каждом шаге', () => {
     expect(expected.failed).toEqual(FAILED)
     expect(expected.lines.join('\n')).not.toContain('Сверка не сошлась')
-    // Кто занял место в загрузке без обрыва: сделка раньше лида, изменённая позже — раньше другой.
     const records = expected.records.join('\n')
     for (const line of ['deal 1013 | open', 'deal 1017 | open', 'deal 1099 | lost', 'task 3099']) {
       expect(records).toContain(line)
     }
-    for (const lost of ['deal 1011', 'deal 1015', 'deal 1021', 'task 3021', LEADS[2]]) {
+    for (const lost of ['deal 1021', 'task 3021', 'note 4021']) {
       expect(records).not.toContain(lost)
     }
     expect(records).toContain('note 4013 | контакт: contact 905')

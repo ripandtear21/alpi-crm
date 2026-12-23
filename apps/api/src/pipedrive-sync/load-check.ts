@@ -18,7 +18,6 @@ import { LABEL_FIELD_KEY } from './labels.ts'
 import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
 import { NOTE_TEXT_INVALID } from './notes.ts'
-import { isOpenDeal } from './open-deals.ts'
 import { NO_OWNER } from './tasks.ts'
 
 // Последняя сверка первичной загрузки (тикет crm-pipedrive-sync/31): у каждой записи архива есть
@@ -59,7 +58,6 @@ interface Reason {
 export const USER_DELETED = 'удалена в CRM пользователем'
 export const PARENT_DELETED = 'её запись удалил пользователь CRM'
 export const SYNC_TRASHED = 'в корзине CRM, а в Pipedrive жива'
-export const IN_CRM_ARCHIVE = 'записана, но в архиве CRM'
 export const PIPELINE_SKIPPED = 'воронку решено не переносить'
 export const NO_PRODUCT_LINES = 'товаров сделки нет в архиве'
 const PIPELINE_MISSING = 'воронка не записана'
@@ -114,12 +112,6 @@ export const REASONS: Record<string, Reason> = {
     'Pipedrive насчитал у сделки товары, а строк не отдал: новая загрузка выгрузит их заново',
   ),
   [SYNC_TRASHED]: reason('loss', 'loss', NO, 'верните запись из корзины CRM'),
-  [IN_CRM_ARCHIVE]: reason(
-    'review',
-    'review',
-    NO,
-    'место заняла сделка контакта, изменённая позже: решите, какая из них нужна',
-  ),
   [USER_DELETED]: reason('note', 'note', NO, 'загрузка её не возвращает'),
   [PARENT_DELETED]: reason('note', 'note', NO, 'сначала верните запись из корзины CRM'),
   [PIPELINE_SKIPPED]: plain,
@@ -180,7 +172,7 @@ export interface LoadCheck {
   pipelines: PipelineCheck[]
 }
 
-type Verdict = 'written' | 'archived' | 'failed' | 'missing' | { skipped: string }
+type Verdict = 'written' | 'failed' | 'missing' | { skipped: string }
 type Raw = Record<string, unknown>
 
 /** Списки записей: тип ссылки, сущность проблем, сущность загрузки. */
@@ -196,14 +188,14 @@ const RECORDS = {
   Record<ArchiveList, { link: PipedriveEntityType; issue: string; entity: LoadEntity }>
 >
 
-/** Таблица записей со ссылкой этого типа: архив и кто удалил — где они есть. */
+/** Таблица записей со ссылкой этого типа; `keys` — удалить мог и ключ API. */
 const TABLES = {
-  organization: { table: 'organization', archive: false, keys: false },
-  contact: { table: 'contact', archive: false, keys: false },
-  deal: { table: 'deal', archive: true, keys: false },
-  lead: { table: 'deal', archive: true, keys: false },
-  task: { table: 'task', archive: false, keys: true },
-  note: { table: 'note', archive: false, keys: true },
+  organization: { table: 'organization', keys: false },
+  contact: { table: 'contact', keys: false },
+  deal: { table: 'deal', keys: false },
+  lead: { table: 'deal', keys: false },
+  task: { table: 'task', keys: true },
+  note: { table: 'note', keys: true },
 } as const
 type RecordLink = keyof typeof TABLES
 
@@ -215,6 +207,11 @@ const FIELD_ISSUES = {
 
 const has = <K extends string>(record: Record<K, unknown>, key: string): key is K =>
   Object.hasOwn(record, key)
+
+/** Сделка открыта в Pipedrive (и в его архиве — тоже) и не удалена. */
+function isOpenDeal(raw: Raw): boolean {
+  return raw.status === 'open' && raw.is_deleted !== true
+}
 
 /** Причина в самой записи: такую загрузка и не пишет. */
 function ownReason(list: ArchiveList, raw: Raw): string | null {
@@ -246,13 +243,12 @@ async function linked(ctx: LoadContext, type: PipedriveEntityType): Promise<Set<
 }
 
 /** Что с копиями записи во всех проектах — по лучшей: первая из этого списка. */
-const COPY_STATES = ['live', 'archived', 'user', 'sync'] as const
+const COPY_STATES = ['live', 'user', 'sync'] as const
 type CopyState = (typeof COPY_STATES)[number]
 
 /** Копии записей со ссылкой типа `link`: номер Pipedrive → состояние; строки нет — нет и копии. */
 async function copyStates(ctx: LoadContext, link: RecordLink): Promise<Map<string, CopyState>> {
-  const { table, archive, keys } = TABLES[link]
-  const archived = archive ? sql`t.archived_at is not null` : sql`false`
+  const { table, keys } = TABLES[link]
   const byUser = keys
     ? sql`t.deleted_by is not null or t.deleted_by_api_key_id is not null`
     : sql`t.deleted_by is not null`
@@ -262,7 +258,6 @@ async function copyStates(ctx: LoadContext, link: RecordLink): Promise<Map<strin
       sql<{ id: string; state: CopyState }>`
         select l.external_id as id,
           case
-            when t.deleted_at is null and ${archived} then 'archived'
             when t.deleted_at is null then 'live'
             when ${byUser} then 'user'
             else 'sync'
@@ -339,10 +334,10 @@ export async function checkLists(
   const issues = await openIssues(ctx)
   const routes = await ctx.routes()
   const skippedPipelines = await ctx.skippedPipelines()
-  /** Блокирующий код проблемы; их несколько — первый по алфавиту, `except` — не он. */
-  const blockingCode = (key: string, except?: string) =>
+  /** Блокирующий код проблемы; их несколько — первый по алфавиту. */
+  const blockingCode = (key: string) =>
     [...(issues.get(key) ?? [])]
-      .filter(([code, blocking]) => blocking && code !== except)
+      .filter(([, blocking]) => blocking)
       .map(([code]) => code)
       .sort()[0]
   const states = new Map<RecordLink, Promise<Map<string, CopyState>>>()
@@ -413,15 +408,11 @@ export async function checkLists(
       return (raw, id) => {
         const key = `${issue}:${id}`
         const copy = own.get(id)
-        const conflict = issues.get(key)?.has(OPEN_DEAL_CONFLICT) === true
-        if (copy === 'archived' && conflict && !blockingCode(key, OPEN_DEAL_CONFLICT)) {
-          return 'archived'
-        }
         const code = blockingCode(key)
-        const alive = copy === 'live' || copy === 'archived'
-        if (!alive && (code === undefined || code === PENDING_LINK) && parentDeleted(raw)) {
-          return { skipped: PARENT_DELETED }
-        }
+        const alive = copy === 'live'
+        // Копия задачи или заметки могла остаться живой: новую версию держит та же корзина.
+        const waits = code === PENDING_LINK || (code === undefined && !alive)
+        if (waits && parentDeleted(raw)) return { skipped: PARENT_DELETED }
         if (code !== undefined) return { skipped: code }
         if (alive) return 'written'
         const why = ownReason(list, raw)
@@ -546,11 +537,9 @@ export async function checkLists(
         addCase(verdict.skipped, ofOpenDeal(list, raw), id)
         continue
       }
-      if (verdict === 'archived') addCase(IN_CRM_ARCHIVE, true, id)
-      const known = verdict === 'archived' ? 'written' : verdict
-      out[known] += 1
-      if (known === 'written' && waits(id)) out.waiting += 1
-      if (known === 'missing' && out.missingIds.length < MAX_IDS) out.missingIds.push(id)
+      out[verdict] += 1
+      if (verdict === 'written' && waits(id)) out.waiting += 1
+      if (verdict === 'missing' && out.missingIds.length < MAX_IDS) out.missingIds.push(id)
     }
     if (list === 'deal_products') {
       for (const id of withoutLines) addCase(NO_PRODUCT_LINES, false, String(id))

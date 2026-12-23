@@ -231,22 +231,15 @@ async function openIssues(code: string) {
 
 const iso = (value: unknown) => new Date(value as string).toISOString()
 
-/** Что первичная загрузка не пишет: сделка 1003 уступила место контакта сделке 1051. */
-const NOT_WRITTEN = [
-  'Не записано, deals: OPEN_DEAL_CONFLICT — 1 (id 1003)',
-  'Не записано, activities: PENDING_LINK — 1 (id 3003)',
-  'Не записано, notes: PENDING_LINK — 1 (id 4003)',
-  'Для человека, deal_products: PENDING_LINK — 1 (id 7003)',
-]
+/** Вторая открытая сделка персоны 903: блокирующая проблема (пункт 4) — код выхода 1. */
+const CONFLICT = expect.stringMatching(/^Не записано, deals: OPEN_DEAL_CONFLICT — 1 \(id 1003\)/)
 
 describe('приёмка: весь путь на поддельном Pipedrive', () => {
   it('пункт 1: load в пустые ALPI и «Франч» — справочники, поля, записи с исходными датами и авторами, отключённый пользователь', async () => {
     expect((await cli(['route', 'set', '1', 'alpi'])).exit).toBe(0)
     expect((await cli(['route', 'set', '2', 'franch'])).exit).toBe(0)
     const run = await load()
-    // Вторая открытая сделка персоны 903 не пишется (В12, пункт 4) — и её задача, заметка и товар:
-    // данные неполные, код 1. Больше ни одной ошибки.
-    expect(run.errors.map((line) => line.replace(/\)\..*$/, ')'))).toEqual(NOT_WRITTEN)
+    expect(run.errors).toEqual([CONFLICT])
     expect(run.exit, run.output).toBe(1)
     const mirrors = await owner
       .selectFrom('project')
@@ -368,7 +361,7 @@ describe('приёмка: весь путь на поддельном Pipedrive'
   it('пункт 2: повторный load — числа строк во всех таблицах не меняются', async () => {
     const before = await rowCounts()
     const run = await load()
-    expect(run.errors.map((line) => line.replace(/\)\..*$/, ')'))).toEqual(NOT_WRITTEN)
+    expect(run.errors).toEqual([CONFLICT])
     expect(run.exit, run.output).toBe(1)
     expect(await rowCounts()).toEqual(before)
   })
@@ -614,17 +607,11 @@ describe('приёмка: весь путь на поддельном Pipedrive'
   it('экран состояния: числа и суммы по воронкам и этапам совпадают с Pipedrive (пункт 9 на поддельных данных)', async () => {
     const status = await json<{
       mirror: boolean
-      report: {
-        rows: { stageId: number; currency: string; diff: unknown }[]
-        differences: number
-      } | null
+      report: { rows: { diff: unknown }[]; differences: number } | null
     }>(await admin.api('GET', '/v1/pipedrive-sync/status', { project: alpi }))
     expect(status.mirror).toBe(true)
     expect(status.report?.rows.length).toBeGreaterThan(0)
-    // Не сходится одна строка — на незаписанную сделку 1003 (30 EUR).
-    expect(
-      status.report?.rows.flatMap((r) => (r.diff ? [[r.stageId, r.currency, r.diff]] : [])),
-    ).toEqual([[12, 'EUR', { count: -1, cents: -3000 }]])
+    expect(status.report?.rows.filter((r) => r.diff !== null)).toEqual([])
   })
 
   it('пункт 6: исходящих событий CRM за весь путь нет', async () => {

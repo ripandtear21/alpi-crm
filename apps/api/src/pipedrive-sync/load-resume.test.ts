@@ -555,11 +555,14 @@ async function rejectLink(base: Base, entityType: string, externalId: number | s
 const acceptLink = (base: Base, entityType: string) =>
   sql`alter table external_link drop constraint ${sql.id(`test_${entityType}`)}`.execute(base.owner)
 
-/** Убирает то, чего загрузка не пишет у открытых сделок (код 1): вторую сделку контакта закрыли. */
-function withoutLosses({ fake }: Base) {
-  const { state } = fake
-  const won = { status: 'won', won_time: T4, close_time: T4, update_time: T4 }
-  fake.change('deals', 1051, { ...won, lost_time: null, lost_reason: null })
+/** Убирает из выгрузки то, чего загрузка не пишет у открытых сделок (код 1). */
+function withoutLosses({ fake: { state } }: Base) {
+  // Первая из двух открытых сделок контакта 903 и её записи.
+  state.deals.delete(1003)
+  state.dealProducts.delete(7003)
+  state.activities.delete(3003)
+  state.notes.delete(4003)
+  // Тип задачи и автор заметки, которых в CRM нет.
   state.activities.delete(3106)
   state.notes.delete(4205)
 }
@@ -629,12 +632,10 @@ describe('итог прерванной загрузки называет все
     // Сделки контакта записались раньше него — их связало досвязывание.
     const pending = await openIssues(base, 'deal')
     expect(pending.filter((issue) => issue.endsWith('PENDING_LINK'))).toEqual(['1062 PENDING_LINK'])
-    // Из двух открытых сделок контакта записана последняя изменённая (В12), хотя пройдена не она;
-    // ранняя — проблема, а не запись: место раздаёт архив (open-deals.ts).
+    // Обе открытые сделки контакта — в CRM: пройденная до обрыва дождалась его раньше непройденной.
+    expect(await isLinked(base, 'deal', 1003)).toBe(true)
     expect(await isLinked(base, 'deal', 1051)).toBe(true)
-    expect(await isLinked(base, 'deal', 1003)).toBe(false)
-    expect(await isLinked(base, 'task', 3003)).toBe(false)
-    expect(await openIssues(base, 'deal')).toContain('1003 OPEN_DEAL_CONFLICT')
+    expect(await isLinked(base, 'task', 3003)).toBe(true)
   })
 
   /**

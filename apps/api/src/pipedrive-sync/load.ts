@@ -27,7 +27,6 @@ import {
 import { DEFAULT_PROJECT_CODE, defaultProjectId as findDefaultProject } from './contacts.ts'
 import { trySyncLock } from './context.ts'
 import { fetchDealProducts } from './deal-products.ts'
-import { OPEN_DEAL_CONFLICT } from './deals.ts'
 import {
   createLoadContext,
   ENTITIES,
@@ -65,10 +64,9 @@ import { listRoutes, listSkippedPipelines } from './routes.ts'
 // (entities.ts), шаг 3 — досвязывание (PENDING_LINK) до трёх проходов, шаг 4 — лиды. Итог — числа
 // без персональных данных.
 //
-// - Обрыв, порядок списка и чужая ошибка не меняют того, какие записи окажутся в CRM. Место
-//   открытой сделки контакта раздаёт архив, а не очередь (open-deals.ts); лиды — после всех
-//   сделок, в том числе дочитанных (WRITE_ORDER); записи, которые мешала записать причина,
-//   ушедшая к продолжению, пишутся до того, что идёт после них (catchUp).
+// - Обрыв и чужая ошибка не меняют того, какие записи окажутся в CRM и с чем они связаны: записи,
+//   которые мешала записать причина, ушедшая к продолжению, пишутся до того, что идёт после них
+//   (catchUp); лиды — после всех сделок, в том числе дочитанных (WRITE_ORDER).
 // - Проекты загрузки задаёт владелец (`--project <код>=<id>`); загрузка не начинается, если
 //   маршрут воронки, проект по умолчанию (ALPI) или ссылка Pipedrive (external_link) — в
 //   проекте не из их числа: туда синхронизация писала бы мимо зеркала (задачи и заметки идут в
@@ -408,9 +406,8 @@ async function countPendingJobs(serviceDb: Kysely<Database>, ids: string[]): Pro
 // ─── Состояние и курсоры ─────────────────────────────────────────────────────────────────────
 
 /**
- * Порядок записи загрузки — порядок зависимостей (ENTITIES), но лиды — последними: место открытой
- * сделки контакта лид занимает, только когда сделок у него нет, в том числе дочитанных
- * досвязыванием. У опроса и сверки порядок свой.
+ * Порядок записи загрузки — порядок зависимостей (ENTITIES), но лиды — последними: после всех
+ * сделок архива, в том числе дочитанных досвязыванием. У опроса и сверки порядок свой.
  */
 const WRITE_ORDER: readonly EntityDef[] = [
   ...ENTITIES.filter((def) => def.name !== 'lead'),
@@ -669,8 +666,8 @@ async function writeAgain(
   await save()
 }
 
-/** Сделки с открытой проблемой `code` в проектах загрузки: id Pipedrive → проблема блокирующая. */
-async function dealsWith(ctx: LoadContext, code: string): Promise<Map<number, boolean>> {
+/** Сделки с открытой PENDING_LINK в проектах загрузки: id Pipedrive → проблема блокирующая. */
+async function pendingDeals(ctx: LoadContext): Promise<Map<number, boolean>> {
   const found = new Map<number, boolean>()
   for (const projectId of ctx.projects) {
     const rows = await withProject(ctx.db, projectId, (trx) =>
@@ -678,7 +675,7 @@ async function dealsWith(ctx: LoadContext, code: string): Promise<Map<number, bo
         .selectFrom('pipedrive_issue')
         .select(['pipedrive_id', 'blocking'])
         .where('entity', '=', 'deal')
-        .where('code', '=', code)
+        .where('code', '=', PENDING_LINK)
         .where('resolved_at', 'is', null)
         .execute(),
     )
@@ -718,7 +715,7 @@ async function catchUp(
   const left = place ? new Set<number>() : new Set(redo.get(def.name))
   const waited = new Set(place ? redo.get(def.name) : [])
   if (def.name === 'deal') {
-    for (const [id, blocking] of await dealsWith(ctx, PENDING_LINK)) if (blocking) waited.add(id)
+    for (const [id, blocking] of await pendingDeals(ctx)) if (blocking) waited.add(id)
   }
   if (before.failed.length + waited.size + healed.size === 0) return before
   const failed = new Set(before.failed.map((f) => Number(f.id)))
@@ -1083,24 +1080,19 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // Состояние прошлого запуска — только его же архива; у новой загрузки оно пустое.
   const progress = resumed && state ? state : emptyState(run)
   const { written, results, places } = progress
-  if (requested.has('lead') && !requested.has('deal') && !written.has('deal')) {
-    throw new LoadError(
-      '--entities lead — только вместе с deal: место открытой сделки контакта лид занимает, когда сделок у него нет',
-    )
-  }
   for (const name of requested) progress.requested.add(name)
   const save = () => saveState(db, progress)
   await save()
   options.log(`${resumed ? 'Продолжение загрузки' : 'Загрузка'}: архив ${run}`)
 
-  const ctx = createLoadContext(db, new Set(ids), (name) => readList(root, run, name), true)
+  const ctx = createLoadContext(db, new Set(ids), (name) => readList(root, run, name))
 
   // Шаг 1 — архив: недостающие списки, нужные выбранным сущностям.
   const needed = new Set<ArchiveList>()
   for (const def of ENTITIES) if (requested.has(def.name)) for (const l of def.needs) needed.add(l)
-  // По сделкам решается место лида, судьба задач и заметок воронки, которую не переносят, и что
-  // из незаписанного — потеря (load-check.ts).
-  if ((['lead', 'task', 'note'] as const).some((name) => requested.has(name))) needed.add('deals')
+  // По сделкам решается судьба задач и заметок воронки, которую не переносят, и что из
+  // незаписанного — потеря (load-check.ts).
+  if ((['task', 'note'] as const).some((name) => requested.has(name))) needed.add('deals')
   // Выгруженный список не держится в памяти: запись прочитает его из архива, когда он нужен.
   const archived: LoadResult['archived'] = []
   const counts = new Map<ArchiveList, number>()
@@ -1139,11 +1131,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // Шаг 2 — запись по порядку зависимостей; записанное в прошлом запуске не повторяется и его
   // списки не читаются — кроме того, что тогда не записалось, а теперь может (catchUp).
   const scope = await placeScope(ctx)
-  // Считаются, пока список сделок нужен самой записи: дальше он в памяти не держится.
-  if (needed.has('deals')) {
-    await ctx.openDeals()
-    await ctx.skippedDeals()
-  }
+  // Считается, пока список сделок нужен самой записи: дальше он в памяти не держится.
+  if (needed.has('deals')) await ctx.skippedDeals()
   /** Записанные этим запуском — только для слов итога. */
   const writtenNow = new Set<LoadEntity>()
   /** Пользователи с ошибкой в прошлом запуске, которые записались теперь. */
@@ -1212,21 +1201,11 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     await writeAgain(ctx, entityDef('organization'), progress, ownerless, false, save)
   }
 
-  // Шаг 2б — сделки, которым место мешала занять соперница с прежней версией: повторная загрузка
-  // после того, как лишнюю открытую сделку закрыли в Pipedrive, а в списке она позже. Тем, кто
-  // уступает место по самому архиву, повтор ничего не даст.
-  if (written.has('deal')) {
-    const later = (await ctx.openDeals())?.later
-    const conflicts = await dealsWith(ctx, OPEN_DEAL_CONFLICT)
-    const freed = new Set([...conflicts.keys()].filter((id) => !later?.has(id)))
-    await writeAgain(ctx, entityDef('deal'), progress, freed, true, save)
-  }
-
   // Шаг 3 — досвязывание.
   const { passes, notFound } = await relink(options, ctx, progress, save)
   ctx.releaseExcept(new Set<ArchiveList>(['deals']))
 
-  // Шаг 4 — лиды: когда все сделки архива, и дочитанные тоже, свои места получили.
+  // Шаг 4 — лиды: когда записаны все сделки архива, и дочитанные тоже.
   const lead = entityDef('lead')
   if (requested.has('lead') && !written.has('lead')) {
     options.log(`Запись: ${lead.name}`)

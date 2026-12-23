@@ -32,7 +32,6 @@ import { labelFieldList, syncLabelDictionary, writeDealLabels } from './labels.t
 import { fetchArchivedLeads, fetchLeads, leadCustomFields, upsertLead } from './leads.ts'
 import type { PipedriveEntityType } from './links.ts'
 import { fetchNotes, upsertNote } from './notes.ts'
-import { type OpenDeals, openDealsOf } from './open-deals.ts'
 import { pdTime, pipedriveIdSchema } from './pd-schema.ts'
 import { purchaseLines } from './purchases.ts'
 import { listRoutes, listSkippedPipelines, type PipedriveRoute } from './routes.ts'
@@ -200,8 +199,6 @@ export interface LoadContext {
   skippedPipelines(): Promise<ReadonlySet<number>>
   /** Сделки списка `deals` из этих воронок: их задачи, заметки и товары тоже не переносятся. */
   skippedDeals(): Promise<ReadonlySet<number>>
-  /** Открытые сделки всего архива — только у первичной загрузки; у опроса и сверки null. */
-  openDeals(): Promise<OpenDeals | null>
 }
 
 // Пользователь и описание поля в архиве — уже разобранные (fetchUsers, fetchPdFields): при
@@ -229,14 +226,12 @@ const FIELD_LISTS: Record<FieldEntity, ArchiveList> = {
 
 /**
  * Контекст записи: списки из `read` (архив), всё общее считается при первом обращении. `db` —
- * роль приложения (или транзакция --dry-run, load.ts). `load` — первичная загрузка: кто из открытых
- * сделок контакта займёт место, решает весь архив, а не порядок записи (open-deals.ts).
+ * роль приложения (или транзакция --dry-run, load.ts).
  */
 export function createLoadContext(
   db: Kysely<Database>,
   projects: ReadonlySet<string>,
   read: (name: ArchiveList) => Promise<unknown[] | null>,
-  load = false,
 ): LoadContext {
   // shortcut: нужные сущности списки архива держатся в памяти целиком (модули сущностей
   // принимают массивы; записанные load.ts отпускает — releaseExcept), when на настоящих объёмах
@@ -289,7 +284,6 @@ export function createLoadContext(
     }
     return found
   })
-  const openDeals = once(async () => (load ? openDealsOf(await list('deals')) : null))
   return {
     db,
     projects,
@@ -297,9 +291,7 @@ export function createLoadContext(
     setList(name, items) {
       lists.set(name, items)
       index.reset()
-      if (name !== 'deals') return
-      skippedDeals.reset()
-      openDeals.reset()
+      if (name === 'deals') skippedDeals.reset()
     },
     releaseExcept(keep) {
       for (const name of [...lists.keys()]) if (!keep.has(name)) lists.delete(name)
@@ -320,7 +312,6 @@ export function createLoadContext(
     defaultProject: defaultProject.get,
     skippedPipelines: skippedPipelines.get,
     skippedDeals: skippedDeals.get,
-    openDeals: openDeals.get,
   }
 }
 
@@ -732,7 +723,6 @@ export const ENTITIES: readonly EntityDef[] = [
         fields: await ctx.fields('deal'),
         projects: ctx.projects,
         skippedPipelines: await ctx.skippedPipelines(),
-        laterOpen: (await ctx.openDeals())?.later ?? new Set<number>(),
       }
       return writeInSteps(pick(await ctx.list('deals'), only), progress, async (part, result) => {
         for (const raw of part) {
@@ -784,7 +774,6 @@ export const ENTITIES: readonly EntityDef[] = [
         users: (await ctx.users()).map,
         fields: await ctx.fields('deal'),
         projectId,
-        openDeals: (await ctx.openDeals())?.pipelines ?? new Map<number, ReadonlySet<number>>(),
       }
       for (const raw of [...(await ctx.list('leads')), ...(await ctx.list('archived_leads'))]) {
         const id = (raw as { id?: unknown } | null)?.id
