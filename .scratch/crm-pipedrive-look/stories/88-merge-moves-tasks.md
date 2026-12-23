@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-look · Ticket: 88 · PR: - · Language: ru
 
 ## 2. Какие задачи переходят
 
-Code: `apps/api/src/merge/tasks.ts:97-110` · key lines: 102, 106
+Code: `apps/api/src/merge/tasks.ts:98-111` · key lines: 103, 107
 ```ts
   async plan(actor, pair) {
     // Два условия вместо одного: у задач сделки индекс только по живым (0041_task_deal_idx), а
@@ -34,7 +34,7 @@ Code: `apps/api/src/merge/tasks.ts:97-110` · key lines: 102, 106
 
 ## 3. Слияние не ждёт занятую задачу
 
-Code: `apps/api/src/merge/tasks.ts:56-66` · key lines: 62, 64
+Code: `apps/api/src/merge/tasks.ts:57-67` · key lines: 63, 65
 ```ts
 async function lockTasks(actor: MergeActor, ids: readonly string[]): Promise<LockedTask[]> {
   return actor.db
@@ -84,9 +84,30 @@ export async function deadlockRefusal<T, Code extends string>(
 - Требование: [Что сделать, п. 5](../issues/88-merge-moves-tasks.md#что-сделать)
 - Риски и пробелы test-ов: проверено, что после отказа в базе ничего не изменилось и повтор проходит. Смена задачи точно между планом и блокировкой тестом не воспроизведена.
 
-## 5. Отмена не трогает поздние правки
+## 5. Правка, которая ждала слияние
 
-Code: `apps/api/src/merge/tasks.ts:120-135` · key lines: 125, 130, 133
+Code: `apps/api/src/tasks/store.ts:205-214` · key lines: 209, 213
+```ts
+export async function withCurrentPeople(
+  ctx: TaskContext,
+  rows: readonly TaskRow[],
+): Promise<TaskRow[]> {
+  const people = await taskPeople(
+    ctx,
+    rows.map((row) => row.id),
+  )
+  return rows.map((row) => ({ ...row, contact_ids: people.get(row.id) ?? [] }))
+}
+```
+- Что делает: после блокировки задачи читает её людей ещё раз и подставляет их вместо прочитанных раньше.
+- Почему здесь: запрос с `FOR UPDATE`, дождавшись строки, перечитывает её столбцы, но не вложенный запрос людей. Через эту функцию идут и правка одной задачи, и массовые действия.
+- Без него: правка считала бы задачу связанной со слитым контактом. Связь с оставшимся стёрлась бы, а в историю попала бы смена людей, которой не было.
+- Требование: [Что сделать, п. 5](../issues/88-merge-moves-tasks.md#что-сделать)
+- Риски и пробелы test-ов: пять проверок гонки, все были красными до кода: список людей, тема, массовые «виконано» и «передати», сделка с организацией. Чтения с блокировкой стало на один короткий запрос больше.
+
+## 6. Отмена не трогает поздние правки
+
+Code: `apps/api/src/merge/tasks.ts:121-136` · key lines: 126, 131, 134
 ```ts
   async restore(actor, pair, items) {
     if (items.length === 0) return []
@@ -111,9 +132,9 @@ Code: `apps/api/src/merge/tasks.ts:120-135` · key lines: 125, 130, 133
 - Требование: [Что сделать, п. 3](../issues/88-merge-moves-tasks.md#что-сделать)
 - Риски и пробелы test-ов: проверены все три исхода и правка темы, срока, ответственного. Задачу отвязали и вернули к той же сделке — отмена считает её перешедшей; это отмечено в коде.
 
-## 6. Закрытые задачи: переходят, но не показываются
+## 7. Закрытые задачи: переходят, но не показываются
 
-Code: `apps/api/src/merge/tasks.ts:284-291` · key lines: 289, 290
+Code: `apps/api/src/merge/tasks.ts:271-278` · key lines: 276, 277
 ```ts
 export async function taskCounts(
   actor: MergeActor,
@@ -130,9 +151,9 @@ export async function taskCounts(
 - Требование: [Done when](../issues/88-merge-moves-tasks.md#done-when)
 - Риски и пробелы test-ов: проверены роль «только свои» и роль без права на задачи; в ответах нет ни id, ни тем. То же правило у итога отмены.
 
-## 7. Прежние слияния: куда переносить, известно точно
+## 8. Прежние слияния: куда переносить, известно точно
 
-Code: `packages/db/migrations/0066_merged_tasks.ts:61-74` · key lines: 67, 68, 71
+Code: `packages/db/migrations/0066_merged_tasks.ts:73-86` · key lines: 79, 80, 83
 ```ts
 async function mergesOf(db: Kysely<unknown>, entity: Entity, ids: string[]): Promise<Merge[]> {
   const { rows } = await sql<Merge>`
@@ -155,15 +176,23 @@ async function mergesOf(db: Kysely<unknown>, entity: Entity, ids: string[]): Pro
 - Требование: [Что сделать, п. 6](../issues/88-merge-moves-tasks.md#что-сделать)
 - Риски и пробелы test-ов: проверены цепочка, отменённое и повторное слияние, второй проект, скрытая запись без слияния. Время на базе с 220 тыс. сделок не измерялось.
 
-## 8. Прежнее слияние остаётся отменяемым
+## 9. Прежнее слияние остаётся отменяемым
 
-Code: `packages/db/migrations/0066_merged_tasks.ts:76-91` · key lines: 79, 83, 86
+Code: `packages/db/migrations/0066_merged_tasks.ts:88-111` · key lines: 91, 103, 106
 ```ts
 async function moveDealTasks(db: Kysely<unknown>, merge: Merge): Promise<void> {
   await sql`
     with moved as (
       update task set deal_id = ${merge.survivor_id}
-        where project_id = ${merge.project_id} and deal_id = ${merge.merged_id}
+        where id in (
+          select id from task
+            where project_id = ${merge.project_id} and deal_id = ${merge.merged_id}
+              and deleted_at is null
+          union all
+          select id from task
+            where project_id = ${merge.project_id} and deal_id = ${merge.merged_id}
+              and deleted_at is not null
+        )
         returning id
     ), item as (
       insert into merge_moved_item (project_id, merge_id, kind, item_id)
@@ -182,19 +211,19 @@ async function moveDealTasks(db: Kysely<unknown>, merge: Merge): Promise<void> {
 - Требование: [Что сделать, п. 6](../issues/88-merge-moves-tasks.md#что-сделать)
 - Риски и пробелы test-ов: отмена после миграции проверена через API для сделки и контакта. «Оновлено» задачи намеренно не сдвигается.
 
-## 9. Что сознательно не меняли
+## 10. Что сознательно не меняли
 
 - Слияния организаций в CRM нет, поэтому и переносить нечего. Перенос задач при слияниях внутри Pipedrive уже был.
-- Код синхронизации, список задач и отмена операций не менялись.
+- Код синхронизации, список задач и общий механизм отмены (`history/undo`) не менялись. Отмена массовой передачи лишь ищет задачи и у сделки, с которой прежнюю потом слили.
 - Предпросмотр слияния контактов не считает задачи сделок, которые объединятся вместе с ними, как не считал их заметки.
 
-## 10. Как проверено
+## 11. Как проверено
 
-- Тесты до кода: 16 красных из 20. Сейчас `apps/api/src/merge/tasks.test.ts` — 22, exit 0.
-- `packages/db/src/merged-tasks.test.ts` — 7, exit 0. Прежние тесты слияния, передачи сделок и задач: exit 0, ожидания не менялись. В `project-isolation.test.ts` список миграций дополнен новой.
-- Экраны: до слияния со свежим main тесты карточек сделки и контакта и «Дублів» — exit 0. После него машина была перегружена: «Дублі» — exit 0, у карточки сделки 10 проверок из 118, у карточки контакта одна из 72 не дождались загрузки экрана. Проверки слияния прошли; полный прогон — за CI.
+- Тесты до кода: 16 красных из 20. Сейчас `apps/api/src/merge/tasks.test.ts` — 27, exit 0; пять новых (правка ждала слияние) до исправления были красными.
+- `packages/db/src/merged-tasks.test.ts` — 8, exit 0; новый проверяет, что миграция не читает таблицу задач целиком. Отмена массовой передачи после слияния — `apps/api/src/deals/transfer-tasks.test.ts`, 36, exit 0. Прежние тесты слияния, передачи сделок и задач: exit 0, ожидания не менялись. В `project-isolation.test.ts` список миграций дополнен новой.
+- Экраны: тесты карточек сделки и контакта и «Дублів» в CI зелёные на прошлой голове; с тех пор web не менялся. Окно слияния и итог отмены сняты на стенде, uk и ru.
 - `gate fast`: exit 0.
-- Мутанты не прогонялись, снимки экрана не сделаны: машина была занята замером скорости.
+- Мутанты не прогонялись: машина была перегружена.
 
 ## Проверить себя
 
@@ -203,7 +232,7 @@ async function moveDealTasks(db: Kysely<unknown>, merge: Merge): Promise<void> {
    - Строки: `apps/api/src/merge/store.ts:280-298`
 2. Почему миграция пишет перешедшее, а не просто меняет сделку задачи?
    - Ответ: отмена возвращает только записанное в слиянии. Без записи задачи остались бы у чужой сделки.
-   - Строки: `packages/db/migrations/0066_merged_tasks.ts:76-91`
+   - Строки: `packages/db/migrations/0066_merged_tasks.ts:88-111`
 3. Что увидит менеджер, если у второй сделки есть закрытые от него задачи?
    - Ответ: число своих и фразу, что есть закрытые и они тоже перейдут. Ни числа, ни тем закрытых ответ не содержит.
-   - Строки: `apps/api/src/merge/tasks.ts:284-291`
+   - Строки: `apps/api/src/merge/tasks.ts:271-278`
