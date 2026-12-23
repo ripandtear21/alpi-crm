@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { type Database, withProject } from '@alpi/db'
+import { fullPermissions } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
@@ -7,6 +8,7 @@ import type { BulkAction, BulkActionRegistry, BulkContext } from '../bulk/regist
 import type { BulkJobSummary } from '../bulk/routes.ts'
 import { type BulkJobMessage, runBulkJob } from '../bulk/runner.ts'
 import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
+import { closeOperation, describeOperation } from '../history/operation.ts'
 import type { UndoProgress, UndoStartedResponse } from '../history/routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
 import { buildFieldIndex } from '../jobs/field-index.ts'
@@ -16,6 +18,7 @@ import {
   type SignedInUser,
   startApiHarness,
 } from '../testing/api-harness.ts'
+import { createApiKey, createRole } from '../testing/api-key.ts'
 import { DEAL_BULK_REGISTRY } from './bulk.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from './transfer.ts'
 
@@ -244,6 +247,245 @@ describe('массовые операции со сделками: блокир�
       expect(await progressOf(job)).toEqual({ status: 'done', processed: 3, failed: 0 })
     },
   )
+
+  // ---- Отмена изменений ключа: сделки строк товаров, заметок и файлов -------------------------
+
+  type Attached = 'deal_product' | 'note' | 'file'
+
+  /**
+   * Вложения `ids` к сделкам `dealIds` (по одному), созданные одним запросом ключа API. Строки —
+   * служебным подключением: id заметки приложению не дан.
+   */
+  async function attachByKey(table: Attached, ids: readonly string[], dealIds: readonly string[]) {
+    const key = await createApiKey(
+      h,
+      admin,
+      project,
+      await createRole(h, project, fullPermissions()),
+    )
+    const product = await h.owner
+      .insertInto('product')
+      .values({ project_id: project, name: `Товар ${++counter}` })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await withProject(h.owner, project, async (trx) => {
+      const operation = randomUUID()
+      await describeOperation(trx, { kind: 'api_key_request', id: operation, apiKeyId: key.id })
+      for (const [index, id] of ids.entries()) {
+        const row = { id, project_id: project, deal_id: dealIds[index] ?? '' }
+        if (table === 'deal_product') {
+          await trx
+            .insertInto('deal_product')
+            .values({ ...row, product_id: product.id, quantity: 1, unit_price: 10 })
+            .execute()
+        } else if (table === 'note') {
+          await trx
+            .insertInto('note')
+            .values({ ...row, text: 'Дзвінок', author_id: null, author_api_key_id: key.id })
+            .execute()
+        } else {
+          await trx
+            .insertInto('file')
+            .values({
+              ...row,
+              name: 'договір.pdf',
+              content_type: 'application/pdf',
+              size: 10,
+              storage_key: `${project}/${id}`,
+              author_id: admin.id,
+            })
+            .execute()
+        }
+      }
+      await closeOperation(trx, { id: operation })
+    })
+    return key.id
+  }
+
+  /** Запускает отмену ключа, чьи вложения стоят так: первым по id — вложение последней сделки. */
+  async function undoAttached(table: Attached, first: string, last: string) {
+    const keyId = await attachByKey(table, [randomUUID(), randomUUID()].sort(), [last, first])
+    return json<UndoStartedResponse>(
+      await call('POST', `/v1/api-keys/${keyId}/undo`, {
+        from: new Date(Date.now() - 60_000).toISOString(),
+        to: new Date(Date.now() + 60_000).toISOString(),
+      }),
+      202,
+    )
+  }
+
+  /** Порция операции: null или ошибка, с которой её повторит очередь. */
+  const attempt = (bulkJobId: string): Promise<unknown> =>
+    run(bulkJobId).then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+  const undone = async (undoId: string) =>
+    (await json<UndoProgress>(await call('GET', `/v1/history/undos/${undoId}`))).counts.records
+
+  it('отмена изменений ключа: сделки строк товаров — по id, как у field-index', async () => {
+    const [first = '', middle = '', last = ''] = await newDeals(3)
+    const undo = await undoAttached('deal_product', first, last)
+    const fieldId = await pendingField()
+    let indexing: Promise<unknown> | undefined
+    let running: Promise<unknown> | undefined
+    // field-index держит первую сделку и ждёт среднюю; отмена ждёт первую.
+    await h.owner.transaction().execute(async (trx) => {
+      await trx.selectFrom('deal').select('id').where('id', '=', middle).forUpdate().execute()
+      indexing = buildFieldIndex(h.appDb, { projectId: project, fieldId })
+      await lockWaiters(1)
+      running = attempt(undo.bulkJobId)
+      await lockWaiters(2)
+    })
+    expect([await indexing, await running]).toEqual(['ready', null])
+    expect(await undone(undo.undoId)).toEqual({ reverted: 2, skipped: 0 })
+  })
+
+  it.each(['deal_product', 'note', 'file'] as const)(
+    'отмена изменений ключа (%s): сделки вложений — по id, как у порции массовой операции',
+    async (table) => {
+      const [first = '', last = ''] = await newDeals(2)
+      const undo = await undoAttached(table, first, last)
+      let running: Promise<unknown> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку замечает отмена, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await trx.selectFrom('deal').select('id').where('id', '=', first).forUpdate().execute()
+        running = attempt(undo.bulkJobId)
+        await lockWaiters(1)
+        await trx.selectFrom('deal').select('id').where('id', '=', last).forUpdate().execute()
+      })
+      expect(await running).toBeNull()
+      expect(await undone(undo.undoId)).toEqual({ reverted: 2, skipped: 0 })
+    },
+  )
+
+  it('отмена удаления: контакт сделки — до самой сделки, как у слияния', async () => {
+    const [id = ''] = await newDeals(1)
+    const job = await start('deals.trash', [id])
+    await run(job)
+    const operation = await h.owner
+      .selectFrom('history_operation')
+      .select('id')
+      .where('bulk_job_id', '=', job)
+      .executeTakeFirstOrThrow()
+    const undo = await json<UndoStartedResponse>(
+      await call('POST', `/v1/history/operations/${operation.id}/undo`),
+      202,
+    )
+    const deal = await h.owner
+      .selectFrom('deal')
+      .select('primary_contact_id')
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow()
+    let running: Promise<unknown> | undefined
+    await h.owner.transaction().execute(async (trx) => {
+      // Взаимную блокировку замечает порция, а не эта транзакция.
+      await sql`set local deadlock_timeout = '30s'`.execute(trx)
+      await trx
+        .selectFrom('contact')
+        .select('id')
+        .where('id', '=', deal.primary_contact_id)
+        .forUpdate()
+        .execute()
+      running = attempt(undo.bulkJobId)
+      await lockWaiters(1)
+      await trx.selectFrom('deal').select('id').where('id', '=', id).forUpdate().execute()
+    })
+    expect(await running).toBeNull()
+    expect(await progressOf(undo.bulkJobId)).toEqual({ status: 'done', processed: 1, failed: 0 })
+  })
+
+  // ---- field-index и запись своего поля --------------------------------------------------------
+
+  const copyOf = (fieldId: string) =>
+    h.owner
+      .selectFrom('custom_value')
+      .select(['record_id', 'value_text'])
+      .where('field_id', '=', fieldId)
+      .execute()
+
+  const codeOf = async (fieldId: string) =>
+    (
+      await h.owner
+        .selectFrom('field_definition')
+        .select('code')
+        .where('id', '=', fieldId)
+        .executeTakeFirstOrThrow()
+    ).code
+
+  it('правка своего поля сделки рядом с field-index — 200, новое значение в копии', async () => {
+    const [first = '', last = ''] = await newDeals(2)
+    const fieldId = await pendingField()
+    // Поле уже со значениями: самое первое меняет и строку поля (fields/values.ts, finishCustom).
+    await h.owner
+      .updateTable('field_definition')
+      .set({ first_value_at: new Date() })
+      .where('id', '=', fieldId)
+      .execute()
+    const code = await codeOf(fieldId)
+    let indexing: Promise<unknown> | undefined
+    let edit: Promise<Response> | undefined
+    // field-index держит строку поля и ждёт первую сделку; правка держит последнюю.
+    await h.owner.transaction().execute(async (trx) => {
+      await trx.selectFrom('deal').select('id').where('id', '=', first).forUpdate().execute()
+      indexing = buildFieldIndex(h.appDb, { projectId: project, fieldId })
+      await lockWaiters(1)
+      edit = call('PATCH', `/v1/deals/${last}`, { custom: { [code]: 'нове' } })
+      // Правка либо проходит, либо ждёт строку поля.
+      await Promise.race([edit, lockWaiters(2)])
+    })
+    expect([await indexing, (await edit)?.status]).toEqual(['ready', 200])
+    expect(await copyOf(fieldId)).toEqual([{ record_id: last, value_text: 'нове' }])
+  })
+
+  it('сделка, созданная до отметки поля и ещё не сохранённая, попадает в копию', async () => {
+    const fieldId = await pendingField()
+    const code = await codeOf(fieldId)
+    const mark = (on: boolean) =>
+      h.owner
+        .updateTable('field_definition')
+        .set({ is_frequently_filtered: on })
+        .where('id', '=', fieldId)
+        .execute()
+    await mark(false)
+    const contact = await h.owner
+      .insertInto('contact')
+      .values({ project_id: project, first_name: `Клієнт${++counter}` })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    let indexing: Promise<unknown> | undefined
+    const id = await withProject(h.appDb, project, async (trx) => {
+      // Как создание сделки через API: строка поля — FOR KEY SHARE (fields/values.ts).
+      await trx
+        .selectFrom('field_definition')
+        .select('id')
+        .where('id', '=', fieldId)
+        .forKeyShare()
+        .execute()
+      const deal = await trx
+        .insertInto('deal')
+        .values({
+          project_id: project,
+          title: 'Угода до відмітки',
+          pipeline_id: pipeline,
+          stage_id: stages[0] ?? '',
+          owner_id: from.id,
+          primary_contact_id: contact.id,
+          custom: JSON.stringify({ [code]: 'раннє' }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await mark(true)
+      indexing = buildFieldIndex(h.appDb, { projectId: project, fieldId })
+      // Копия строится либо ждёт эту транзакцию.
+      await Promise.race([indexing, lockWaiters(1)])
+      return deal.id
+    })
+    expect(await indexing).toBe('ready')
+    expect(await copyOf(fieldId)).toEqual([{ record_id: id, value_text: 'раннє' }])
+  })
 
   // ---- Конфликт внутри записи ------------------------------------------------------------------
 

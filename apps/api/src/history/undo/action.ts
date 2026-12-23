@@ -131,12 +131,7 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     async inScope(trx, ids, bulk) {
       await lockContacts(trx, ids)
       // Со сделками вернутся их задачи (bulk-undo/deal-fields.ts): блокировки — до первой записи.
-      const deals = ids.map(parseRecordKey).filter((ref) => ref?.entityType === 'deal')
-      await lockReturningTasks(
-        trx,
-        undoIdOf(bulk.params),
-        deals.map((ref) => ref?.entityId ?? ''),
-      )
+      await lockReturningTasks(trx, undoIdOf(bulk.params), await portionDeals(trx, ids))
       return new Set(ids)
     },
     async apply(trx, key, bulk) {
@@ -231,6 +226,22 @@ async function lockContacts(trx: Transaction<Database>, keys: readonly string[])
     .orderBy('id')
     .forUpdate()
     .execute()
+}
+
+/**
+ * Все сделки порции (тикет crm-build/25): её записи и сделки её строк товаров, заметок и файлов.
+ * Вложения идут в порядке своих id, и `apply` брал бы их сделки вразнобой.
+ */
+async function portionDeals(trx: Transaction<Database>, keys: readonly string[]) {
+  const refs = keys.map(parseRecordKey).filter((ref) => ref !== null)
+  const idsOf = (type: string) =>
+    refs.filter((ref) => ref.entityType === type).map((ref) => ref.entityId)
+  const { rows } = await sql<{ id: string }>`
+    select deal_id as id from deal_product where id = any(${idsOf('deal_product')}::uuid[])
+    union select deal_id from note where id = any(${idsOf('note')}::uuid[]) and deal_id is not null
+    union select deal_id from file where id = any(${idsOf('file')}::uuid[]) and deal_id is not null
+  `.execute(trx)
+  return [...new Set([...idsOf('deal'), ...rows.map((row) => row.id)])]
 }
 
 /** Пропуск записи целиком: вне прав (NO_PERMISSION) или отказ (REFUSED с кодом). */
