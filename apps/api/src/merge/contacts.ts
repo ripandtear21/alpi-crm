@@ -27,6 +27,7 @@ import {
   contactScopePredicate,
 } from '../contacts/scope.ts'
 import { shownNameParts } from '../contacts/shown-name.ts'
+import { DEAL_CONTACT_DEPENDENTS } from '../deals/dependents.ts'
 import { dealInScope, ownerAllowed } from '../deals/scope.ts'
 import { type DealView, dealViews, lockDeals, reloadDeal } from '../deals/store.ts'
 import { emitEvent } from '../events/emit.ts'
@@ -110,6 +111,12 @@ import {
 // эти слияния сделок (после возврата перешедшего к контакту) — `deal.unmerged` на пару и
 // `contact.unmerged`; отдельно их не откатить (409 MERGE_UNDO_NESTED, merge/deal-core.ts).
 // Отказ на любом шаге после первой записи откатывает всё до точки сохранения (atomically).
+//
+// Слитый контакт в корзине (его удалили в Pipedrive, пока он был скрыт; тикет
+// crm-pipedrive-look/82): откат возвращает его в корзину, а вернувшиеся к нему живые сделки кладёт
+// туда же с его отметкой deleted_at — как удаление контакта (deals/dependents.ts). Восстановление
+// контакта поднимает их вместе с ним. Права на удаление сделок откат не требует. Скрытый слиянием
+// контакт из корзины по-прежнему не восстановить (404 CONTACT_MERGED): сначала откат.
 //
 // Порядок блокировок (тикет crm-intake/12) — «контакт, потом сделки и заметки» на всех путях,
 // которые держат контакт и его сделку или заметку вместе: слияние и откат контактов и сделок
@@ -655,6 +662,8 @@ export interface UndoResult {
   merge: MergeView
   contact: ContactView
   mergedContact: ContactView
+  /** Слитый контакт вернулся в корзину, и его живые сделки — вместе с ним. */
+  mergedInTrash: boolean
   /**
    * Что не вернулось: удалено окончательно (`gone`) или изменено после слияния (`changed`); поля,
    * которых роль не видит, — без кода и значения (merge/store.ts, visibleSkips).
@@ -787,7 +796,8 @@ function participationKey(pair: MergePair, item: MovedItem): string | null {
 /**
  * Откат проверенного слияния: сначала перешедшее к контакту, потом вложенные слияния сделок (в
  * обратном порядке) — их проверки читают строки сделок заново, уже с вернувшимся контактом.
- * Отказ отката сделок (Refused) откатывает и возврат контакта.
+ * Отказ отката сделок (Refused) откатывает и возврат контакта. Последними уходят в корзину сделки
+ * контакта, который лежит в ней: проверки выше видят их живыми и отказывают, как у живого контакта.
  */
 async function undoLocked(
   ctx: MergeContext,
@@ -816,8 +826,12 @@ async function undoLocked(
     .execute()
   const undone = await markUndone(ctx, record.id)
   const deals = dealContext(ctx)
+  const trashedAt = merged.deleted_at
   for (const row of [...nested].reverse()) {
-    unwrap(await undoDealMerge(deals, row.id, record.id))
+    unwrap(await undoDealMerge(deals, row.id, record.id, trashedAt === null ? null : pair.mergedId))
+  }
+  if (trashedAt !== null) {
+    await DEAL_CONTACT_DEPENDENTS.trash(ctx, pair.mergedId, new Date(trashedAt))
   }
   const survivorAfter = await snapshot(ctx, pair.survivorId)
   const mergedAfter = await snapshot(ctx, pair.mergedId)
@@ -847,8 +861,14 @@ async function undoLocked(
   const [merge] = await mergeViews(ctx.db, [undone])
   if (!merge) throw new Error('слияние пропало в той же транзакции')
   const shown = await visibleSkips(ctx, 'contact', skipped)
-  if (merged.deleted_at === null) {
-    return { merge, contact: survivorAfter.view, mergedContact: mergedAfter.view, skipped: shown }
+  if (trashedAt === null) {
+    return {
+      merge,
+      contact: survivorAfter.view,
+      mergedContact: mergedAfter.view,
+      mergedInTrash: false,
+      skipped: shown,
+    }
   }
   // Слитого, пока он был скрыт, удалили в Pipedrive: он вернулся в корзину, и его карточка
   // отвечает 404. Персональных данных нет и здесь (тикет crm-integrations-api/29).
@@ -862,6 +882,7 @@ async function undoLocked(
       emails: [],
       custom: {},
     },
+    mergedInTrash: true,
     skipped: shown.map((skip) => ({ ...skip, value: null })),
   }
 }

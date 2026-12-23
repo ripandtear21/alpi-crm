@@ -92,7 +92,7 @@ export function UndoDialog<Result extends UndoOutcome>({
   projectId,
   undo,
   mergedName,
-  doneName,
+  doneText,
   fieldName,
   onClose,
   onUndone,
@@ -103,8 +103,8 @@ export function UndoDialog<Result extends UndoOutcome>({
   undo: () => Promise<Result>
   /** Имя слитой записи для текста подтверждения; null — неизвестно (журнал). */
   mergedName: string | null
-  /** Имя вернувшейся записи в итоге. */
-  doneName: (result: Result) => string
+  /** Что стало со слитой записью — текст итога. */
+  doneText: (result: Result) => string
   /** Название заполнявшегося поля записи (не пользовательского). */
   fieldName: (field: string) => string
   onClose: () => void
@@ -143,7 +143,7 @@ export function UndoDialog<Result extends UndoOutcome>({
           </Button>
         }
       >
-        <p role="status">{t('merge.undo.done', named(doneName(result)))}</p>
+        <p role="status">{doneText(result)}</p>
         {result.skipped.length > 0 && (
           <>
             <p>{t('merge.undo.skippedTitle')}</p>

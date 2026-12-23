@@ -72,6 +72,7 @@ async function renderCard({
   timeline = fakeTimelineApi(),
   tasks = fakeTasksApi(),
   queryClient = new QueryClient(),
+  language = 'uk',
 }: {
   api?: FakeContactsApi
   kanban?: FakeDealsApi
@@ -88,6 +89,7 @@ async function renderCard({
   tasks?: FakeTasksApi
   /** Кэш запросов: тест кладёт в него ответ, полученный до открытия карточки. */
   queryClient?: QueryClient
+  language?: 'uk' | 'ru'
 } = {}) {
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [`/p/alpi/contacts/${contactId}`] }),
@@ -99,7 +101,7 @@ async function renderCard({
     queryClient,
   })
   render(
-    <I18nextProvider i18n={createI18n('uk')}>
+    <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <CustomFieldsApiProvider api={fields}>
           <MergesApiProvider api={merges}>
@@ -830,6 +832,41 @@ describe('карточка контакта: слияние (тикет crm-inta
       'Нотатка: видалено остаточно',
     ])
     expect(merges.calls).toContain(`undo ${merges.merges[0]?.id}`)
+  })
+
+  // Тикет crm-pipedrive-look/82: слитого контакта могло уже не быть среди живых.
+  it.each([
+    [
+      'контакт в корзине',
+      'uk',
+      true,
+      'Контакт «Олег Коваль» у кошику. Якщо до нього повернулися угоди, вони теж там: відновіть контакт, і вони повернуться разом із ним.',
+    ],
+    ['контакт не в корзине', 'uk', false, 'Контакт «Олег Коваль» знову доступний.'],
+    [
+      'контакт в корзине',
+      'ru',
+      true,
+      'Контакт «Олег Коваль» в корзине. Если к нему вернулись сделки, они тоже там: восстановите контакт, и они вернутся вместе с ним.',
+    ],
+    ['контакт не в корзине', 'ru', false, 'Контакт «Олег Коваль» снова доступен.'],
+  ] as const)('итог отмены: %s (%s)', async (_name, language, mergedInTrash, text) => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const merges = fakeMergesApi({ contacts: () => api.contacts })
+    merges.mergedInTrash = mergedInTrash
+    merges.merges.push(
+      sampleMerge({
+        survivorId: CONTACT_ID,
+        mergedId: OTHER_CONTACT_ID,
+        mergedContact: { id: OTHER_CONTACT_ID, firstName: 'Олег', lastName: 'Коваль' },
+      }),
+    )
+    await renderCard({ api, merges, language })
+    const action = /^(Скасувати об'єднання|Отменить объединение)$/
+    fireEvent.click(await screen.findByRole('button', { name: action }))
+    const confirm = await screen.findByRole('dialog')
+    fireEvent.click(within(confirm).getByRole('button', { name: action }))
+    expect((await screen.findByRole('status')).textContent).toBe(text)
   })
 
   // Тикет crm-pipedrive-look/75: итог отмены называл своё поле кодом, владельца — `ownerId`.

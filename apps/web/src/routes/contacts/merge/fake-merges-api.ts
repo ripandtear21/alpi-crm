@@ -15,7 +15,10 @@ import { MergesApiError } from './merges-api.tsx'
 // из `contacts` (тот же список, что у подставного клиента контактов). Отказ на следующий вызов —
 // `fail`. Общее со сделками — components/merge/fake-merge-api.ts (тикет crm-intake/12).
 
-export interface FakeMergesApi extends MergesApi, FakeMergeState<ContactMergeRecord> {}
+export interface FakeMergesApi extends MergesApi, FakeMergeState<ContactMergeRecord> {
+  /** Слитый контакт лежит в корзине: откат вернёт его туда же. */
+  mergedInTrash: boolean
+}
 
 /** Хвост записи вызова: выбранные сделки пар, если есть. */
 const keepSuffix = (ids: readonly string[]) => (ids.length > 0 ? ` keep=${ids.join(',')}` : '')
@@ -46,6 +49,7 @@ export function fakeMergesApi({
   const api: FakeMergesApi = {
     merges: [],
     skipped: [],
+    mergedInTrash: false,
     fail: null,
     calls: [],
     async preview(_projectId, survivorId, mergedId, keepDealIds = []) {
@@ -99,6 +103,7 @@ export function fakeMergesApi({
         merge: mergeRecordOf(record),
         contact: contact(record.survivorId),
         mergedContact: contact(record.mergedId),
+        mergedInTrash: api.mergedInTrash,
         skipped: structuredClone(api.skipped),
       }
       return result

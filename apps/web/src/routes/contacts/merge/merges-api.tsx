@@ -69,6 +69,8 @@ export interface UndoResult {
   merge: MergeRecord
   contact: ContactRecord
   mergedContact: ContactRecord
+  /** Слитый контакт вернулся в корзину, и его живые сделки — вместе с ним. */
+  mergedInTrash: boolean
   skipped: UndoSkip[]
 }
 

@@ -45,6 +45,7 @@ export function UndoDealMergeDialog({
   /** Откат прошёл: вызывается сразу, итог остаётся на экране до «Закрити». */
   onUndone: (result: DealUndoResult) => void
 }) {
+  const { t } = useTranslation('deal-card')
   const merges = useDealMergesApi()
   return (
     <UndoDialog
@@ -52,7 +53,7 @@ export function UndoDealMergeDialog({
       projectId={projectId}
       undo={() => merges.undo(projectId, mergeId)}
       mergedName={mergedTitle}
-      doneName={(result) => result.mergedDeal.title}
+      doneText={(result) => t('merge.undo.done', { title: result.mergedDeal.title })}
       fieldName={useFieldName()}
       onClose={onClose}
       onUndone={onUndone}

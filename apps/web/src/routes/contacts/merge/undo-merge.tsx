@@ -51,6 +51,7 @@ export function UndoMergeDialog({
   /** Откат прошёл: вызывается сразу, итог остаётся на экране до «Закрити». */
   onUndone: (result: UndoResult) => void
 }) {
+  const { t } = useTranslation('contact-card')
   const merges = useMergesApi()
   return (
     <UndoDialog
@@ -58,7 +59,11 @@ export function UndoMergeDialog({
       projectId={projectId}
       undo={() => merges.undo(projectId, mergeId)}
       mergedName={mergedName}
-      doneName={(result) => contactName(result.mergedContact)}
+      doneText={(result) =>
+        t(result.mergedInTrash ? 'merge.undo.doneInTrash' : 'merge.undo.done', {
+          name: contactName(result.mergedContact),
+        })
+      }
       fieldName={useFieldName()}
       onClose={onClose}
       onUndone={onUndone}

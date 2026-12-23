@@ -63,7 +63,10 @@ export type DealMergeErrorCode =
    * `details.dealId` — мешающая сделка (решено без владельца — подтвердить).
    */
   | 'MERGE_UNDO_DEAL_CONFLICT'
-  /** Основной контакт слитой сделки в корзине: сначала восстановить контакт. */
+  /**
+   * Основной контакт слитой сделки в корзине: сначала восстановить контакт. Откат слияния
+   * контактов так не отказывает: там сделка уходит в корзину вслед за контактом.
+   */
   | 'CONTACT_IN_TRASH'
   /** Слитая сделка открыта на этапе, который удалили, пока она была скрыта. */
   | 'STAGE_DELETED'
@@ -263,11 +266,15 @@ async function openDealConflict(ctx: DealMergeContext, merged: DealRow): Promise
  * (тикет crm-intake/04); у самостоятельного отката null, и вложенное слияние он не откатывает
  * (409 MERGE_UNDO_NESTED). Строки сделок читаются здесь, после блокировки: откат слияния
  * контактов перед этим уже вернул основной контакт слитой сделки.
+ *
+ * `trashedContactId` — контакт, который этот же откат возвращает в корзину (тикет
+ * crm-pipedrive-look/82): его сделка возвращается, а в корзину её тут же кладёт вызывающий.
  */
 export async function undoDealMerge(
   ctx: DealMergeContext,
   id: string,
   parentId: string | null = null,
+  trashedContactId: string | null = null,
 ): Promise<DealResult<DealUndoResult>> {
   // Контакты, потом сделки, потом запись слияния (lockDeals, lockedMerge; тикет crm-intake/12).
   const locked = await lockedMerge(ctx.db, 'deal', id, (pair) =>
@@ -289,14 +296,16 @@ export async function undoDealMerge(
   if (refused) return refused
   // FOR SHARE: контакт не уйдёт в корзину, пока сделка возвращается (он уже заблокирован в
   // lockDeals — до сделок).
-  const contact = await ctx.db
-    .selectFrom('contact')
-    .select('id')
-    .where('id', '=', merged.primary_contact_id)
-    .where('deleted_at', 'is', null)
-    .forShare()
-    .executeTakeFirst()
-  if (!contact) return refuse(409, 'CONTACT_IN_TRASH')
+  if (merged.primary_contact_id !== trashedContactId) {
+    const contact = await ctx.db
+      .selectFrom('contact')
+      .select('id')
+      .where('id', '=', merged.primary_contact_id)
+      .where('deleted_at', 'is', null)
+      .forShare()
+      .executeTakeFirst()
+    if (!contact) return refuse(409, 'CONTACT_IN_TRASH')
+  }
   if (merged.status === 'open') {
     const stage = await ctx.db
       .selectFrom('stage')
