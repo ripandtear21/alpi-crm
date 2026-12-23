@@ -178,3 +178,42 @@ Code: `apps/web/src/layout/notifications-bell.tsx:168-170` · key lines: 170
 3. Зачем убирать обёртки первого дня, если у часов уже есть `position: sticky`?
    - Ответ: прилипший элемент не выходит за свою обёртку. Внутри первого дня часы уехали бы вместе с ним.
    - Строки: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.css:207-218`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-pipedrive-look/74, проверена голова f8b2d727 (сверх ae9e3e24 — только тест телефона и документы).
+> - Шапка на телефоне: колокольчик и аватар в первой строке, список уведомлений целиком на экране.
+> - Канбан: быстрые фильтры в одной строке, остальное за «Ще» с числом включённого; сброс работает.
+> - Календарь: на телефоне открывается днём, неделя листается вбок, обновление данных прокрутку не сбивает.
+> - Широкий экран: новые правила действуют только на узком экране и при касании, снимки 1440 px одинаковы.
+>
+> Проверено: kanban-page, tasks-calendar-page; мутанты красные; снимки 390, 320 и 1440 px в обеих темах, uk и ru.
+>
+> CI: прогон 51205478865 на d1696581 — зелёный.
+>
+> Could not verify: Safari, настоящий телефон и экранная клавиатура, 1440 px с касанием.
+> Consider: none
+> Noted: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:190` [low] — при листании недели на телефоне она открывается с того же дня, а не с понедельника; `apps/web/src/routes/tasks/calendar/tasks-calendar-page.css:170` [low] — развёрнутая полоса «Весь день» при многих задачах может закрыть часы; `apps/web/src/routes/deals/kanban-page.tsx:923` [low] — поворот телефона стирает начатое условие без значения. Решено без владельца, подтвердить: счётчик дублей во второй строке; сортировка, условия и закрытые сделки канбана — за «Ще».
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 244923
+
+Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.tsx:190-190` · key lines: 190
+
+```tsx
+  useLayoutEffect(() => {
+```
+
+Code: `apps/web/src/routes/tasks/calendar/tasks-calendar-page.css:170-170` · key lines: 170
+
+```css
+.tasks-calendar__week--sideways {
+```
+
+Code: `apps/web/src/routes/deals/kanban-page.tsx:923-923` · key lines: 923
+
+```tsx
+              <div id={moreId} className="kanban-more" hidden={!moreOpen}>
+```
