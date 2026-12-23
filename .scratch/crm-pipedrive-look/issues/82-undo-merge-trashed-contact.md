@@ -1,7 +1,8 @@
 # Слитый контакт в корзине вместе с объединёнными сделками: слияние можно отменить
 
 Type: task
-Status: claimed 2026-12-23T00:17Z
+Status: done 2026-12-23T01:44Z
+PR: #434
 Branch: crm-pipedrive-look-82-undo-merge-trashed-contact
 Blocked by: —
 Source: находка при проверке crm-integrations-api/29, 2026-12-22; поручение управляющей сессии, не решение владельца: владелец может изменить
@@ -26,11 +27,15 @@ Source: находка при проверке crm-integrations-api/29, 2026-12-
 - [ ] Тест: слияние с объединением сделок, контакт в корзине, отмена, восстановление — контакт и сделка живы, оставшиеся записи верны.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/trashed-undo.test.ts` exit 0 · mac - · 0a7c9ef1c145e6c72c52316c3d028c6e7af301ad
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/lock-order.test.ts` exit 0 · mac - · 0a7c9ef1c145e6c72c52316c3d028c6e7af301ad
+  - evidence: review pass · PR #434 · - - · b26f3c4c8230829560e02fedc47b65092c5649d2
 - [ ] Тест: контакт не в корзине — поведение прежнее.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/merge.test.ts` exit 0 · mac - · 0a7c9ef1c145e6c72c52316c3d028c6e7af301ad
+  - evidence: review pass · PR #434 · - - · b26f3c4c8230829560e02fedc47b65092c5649d2
 - [ ] Тест на текст в обоих случаях.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/contacts/$contactId/contact-card-page.test.tsx` exit 0 · mac - · 0a7c9ef1c145e6c72c52316c3d028c6e7af301ad
+  - evidence: review pass · PR #434 · - - · b26f3c4c8230829560e02fedc47b65092c5649d2
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51210613029 · ci - · b26f3c4c8230829560e02fedc47b65092c5649d2
 
 Проверка: линза правильности (`correctness`).
 

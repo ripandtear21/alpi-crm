@@ -245,3 +245,40 @@ export async function deleteStand(dir: string, confirmed?: DeletableStand): Prom
 3. Удаление прервали на половине. Почему его можно повторить?
    - Ответ: Признак стенда удаляется последним из списка, поэтому оставшаяся папка всё ещё узнаётся как папка стенда.
    - Строки: `apps/api/src/cli/local-stand-dir.ts:52-65`
+
+## 13. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-pipedrive-sync/30, проверена голова a61d934e (третий круг: только правки после красного CI, линзы правильности и утечек; остальное проверено на d94b13da).
+> - Причина красного CI — тест: в CI Node красит число в console.log, шаг теста не находил текст, терминал ждал вечно. Проверки теста прежние, пропуска на Linux нет.
+> - Помощник теста завершает только своё дерево процессов.
+> - Скрытый ввод: секрет не виден, эхо возвращается, ложного завершения при вставке и вводе через pipe нет.
+> - create-owner с уже занятым email ничего не меняет и отвечает одной фразой, код 1.
+>
+> Проверено: stand (12 тестов) и local-stand (19 тестов) с GITHUB_ACTIONS=true CI=true — 0; story-check — 0; мутанты красные.
+>
+> CI: прогон 51218037892 на a61d934e — зелёный.
+>
+> Could not verify: настоящий Pipedrive, полный объём, Linux вручную, DNS rebinding в браузере. Время загрузки — расчёт.
+> Consider: none
+> Noted: `apps/api/src/cli/testing/terminal.ts:58-68` [low] — в конце теста запомненный номер процесса теоретически может достаться чужому процессу. Решено без владельца, подтвердить: папка `~/alpi-crm-stand`, короткая проверка вместо полной `--dry-run`, созданный владелец — администратор обоих проектов.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 313487 (третий круг)
+
+Code: `apps/api/src/cli/testing/terminal.ts:58-68` · key lines: 58
+
+```ts
+  const kill = () => {
+    for (const pid of new Set([...processTree(child.pid), ...orphans])) {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        // Уже завершился.
+      }
+    }
+    orphans = []
+  }
+  onTestFinished(kill)
+```

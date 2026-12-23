@@ -1,7 +1,8 @@
 # Экран 390 px: шапка, неделя календаря и фильтры канбана
 
 Type: task
-Status: claimed 2026-12-22T22:24Z
+Status: done 2026-12-23T01:44Z
+PR: #432
 Branch: crm-pipedrive-look-74-narrow-screen
 Blocked by: —
 Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-build/mvp-checklist.md`, № 10, после запуска); заведён по поручению управляющей сессии, владелец ещё не разбирал
@@ -25,9 +26,12 @@ Source: проверка готовности MVP 2026-12-22 (`.scratch/crm-buil
 
 - [ ] Скриншоты трёх экранов на 390 и 1440 px, светлая и тёмная тема.
   - evidence: screenshot pass · Playwright, 390 и 1440 px, light и dark, uk и ru: канбан, шапка с колокольчиком, календарь — до и после (листы в отчёте исполнителя) · mac dev · 98755e24b6a5c4a9866725f43ee58d1d295ee039
+  - evidence: review pass · PR #432 · - - · d1696581d0b181976c6577cdc95af813dd1dddec
 - [ ] Прежние тесты экранов проходят.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: tasks-calendar-page, kanban-page, kanban-css, app-header, app-layout, app-layout-css, notifications-bell, i18n, deal-card-css, tasks-page-css, page-toolbar-css, filter-menu-css, timeline-css, lists-css, --maxWorkers 1 --testTimeout 60000, exit 0; `playwright test --project phone-375 --no-deps -g "Телефон 390"` три прогона, exit 0 · mac - · 98755e24b6a5c4a9866725f43ee58d1d295ee039
+  - evidence: review pass · PR #432 · - - · d1696581d0b181976c6577cdc95af813dd1dddec
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51205478865 · ci - · d1696581d0b181976c6577cdc95af813dd1dddec
 
 Проверка: линза правильности (`correctness`), по скриншотам — вид.
 

@@ -1,7 +1,8 @@
 # Сотрудники одного офиса не мешают друг другу войти и работать: ограничение частоты запросов
 
 Type: task
-Status: claimed 2026-12-23T00:14Z
+Status: done 2026-12-23T01:44Z
+PR: #435
 Branch: crm-build-22-office-rate-limit
 Risk: high
 Blocked by: —
@@ -38,11 +39,15 @@ Better Auth считает запросы по IP-адресу и пути, бе
 
 - [ ] Тесты на пункты 1–3: офис с одним адресом, подбор пароля и кода одной записи, перебор разных записей с одного адреса.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
+  - evidence: review pass · PR #435 · - - · 66867a0547ec60008d8ff088a023b0f4b043a4de
 - [ ] Тест клиента: 429 и обрыв при чтении сессии на открытой странице.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/user-switch.test.tsx apps/web/src/session-cache.test.tsx --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
+  - evidence: review pass · PR #435 · - - · 66867a0547ec60008d8ff088a023b0f4b043a4de
 - [ ] Тест разбора адреса: подделанный заголовок, нет заголовка, IPv6.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
+  - evidence: review pass · PR #435 · - - · 66867a0547ec60008d8ff088a023b0f4b043a4de
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51220362197 · ci - · 66867a0547ec60008d8ff088a023b0f4b043a4de
 - [ ] 30 человек с одного адреса входят с 2FA за несколько минут и дальше активно переходят между страницами: ни одного 429 у обычной работы. Тест: один адрес, разные сессии.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
 - [ ] Подбор пароля и кода 2FA одной учётной записи ограничен не слабее прежнего, в том числе с разных адресов. Перебор многих учётных записей с одного адреса ограничен.
