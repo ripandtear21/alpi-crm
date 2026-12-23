@@ -318,7 +318,7 @@ curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0001-note-v2' "$CR
 | З1 | `POST /v1/activities`, `POST /api/v2/activities` | `POST /v1/tasks` | Тип — `typeId` из `GET /v1/task-types`, а не слово. `ownerId` ключу обязателен. Дата и время — раздельно, в поясе проекта |
 | З2 | то же, закрытая активность «звонок» | `POST /v1/tasks`, затем `POST /v1/tasks/{id}/complete` | Два запроса; итог — в `result`: `connected`, `no_answer`, `voicemail`… |
 | З3 | `GET /v1/deals/{id}/activities?done=0` | `GET /v1/tasks?deal=<id>&done=false` | — |
-| З4 | `GET /v1/activities/collection` | `GET /v1/tasks?done=false` | Курсор есть. Отбор: `owner`, `type`, `from`, `to`, `overdue`. Заметка задачи (`note`, простой текст до 100 000 символов) длиннее 4 000 приходит началом, с `noteTruncated: true`; вся — в `GET /v1/tasks/{id}` и в событиях `task.*` |
+| З4 | `GET /v1/activities/collection` | `GET /v1/tasks?done=false` | Курсор есть. Отбор: `owner`, `type`, `from`, `to`, `overdue`. Заметка задачи (`note`, простой текст до 100 000 символов) длиннее 4 000 приходит началом, с `noteTruncated: true`; вся — в `GET /v1/tasks/{id}` |
 | З5 | `PUT /v1/activities/{id}` (сменить исполнителя) | `PATCH /v1/tasks/{id}` `{ownerId}` | Ответственный — действующий участник проекта |
 | З6 | `GET /v1/activities/{id}` | `GET /v1/tasks/{id}` | Только задачи. Звонков телефонии в CRM нет |
 | З7 | `GET /v1/recents?items=activity&since_timestamp=` | нет в CRM: списка изменений нет | Для задач — события `task.created`, `task.updated`, `task.completed`, `task.deleted`. Звонки сервис берёт из телефонии |
