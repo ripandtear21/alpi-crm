@@ -26,6 +26,7 @@ Source: решение владельца 2026-12-23: подбор сделки 
 
 - [ ] Тесты: оба режима, повтор и одновременный повтор, две разные одновременные заявки нового контакта, источник до миграции.
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`: registrations, intake-sources, journal, webinar-views, replay-status, deal-title, intake-source-deal-mode, project-isolation, mirror-mode, intake-sources-page, audit-page — exit 0 · mac - · 5ffb02bbbde97d42a6c1dd20211fdf8e5a12f5c3
+  - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` с миграцией 0068: journal («провести заново» в режиме «всегда новая»), registrations, intake-sources, intake-source-deal-mode, project-isolation — exit 0 · mac - · f64e11a30c1b47f257fab08ee77b1523e7c09f17
 - [ ] Снимки настройки 390 и 1440 px, светлая и тёмная тема.
   - evidence: screenshot pass · `.scratch/crm-intake/evidence/13-*.png`, 12 снимков, 390 и 1440 px, светлая и тёмная тема, uk, подставной API · mac dev · 5ffb02bbbde97d42a6c1dd20211fdf8e5a12f5c3 · scrub: 2026-12-23
 - [ ] `pnpm verify` зелёный (CI).
