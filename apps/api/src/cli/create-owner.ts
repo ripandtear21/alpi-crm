@@ -4,6 +4,7 @@
 // Пароль нигде не печатается. Нужны те же переменные, что и API: DATABASE_URL,
 // BETTER_AUTH_SECRET, BETTER_AUTH_URL.
 import { createDb } from '@alpi/db'
+import { APIError } from 'better-auth/api'
 import { createAuth, MIN_PASSWORD_LENGTH } from '../auth/auth.ts'
 import { createOwner } from '../auth/owner.ts'
 import { readApiEnv } from '../config.ts'
@@ -36,6 +37,15 @@ try {
     password,
   })
   console.log(`Владелец создан: ${email} (id ${id}). При первом входе он настроит 2FA.`)
+} catch (error) {
+  if (
+    !(error instanceof APIError) ||
+    error.body?.code !== 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL'
+  ) {
+    throw error
+  }
+  console.error(`Пользователь ${email} уже есть: второй раз он не создан, пароль прежний.`)
+  process.exitCode = 1
 } finally {
   await db.destroy()
 }

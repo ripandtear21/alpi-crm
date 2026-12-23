@@ -311,7 +311,7 @@ onPosix('владелец и загрузка', () => {
     const owner = await runInTerminal(
       [process.execPath, CLI, 'owner', 'vlasnyk@example.com'],
       { ...env, PATH },
-      [{ on: /PS \d+\./, act: (type) => type(`${PASSWORD}\r`) }],
+      [{ on: /PS \d+\./, act: ({ type }) => type(`${PASSWORD}\r`) }],
     )
     output += owner.screen
     expect(owner, owner.screen).toMatchObject({ code: 0, echoRestored: true })
@@ -329,6 +329,18 @@ onPosix('владелец и загрузка', () => {
       { code: 'alpi', is_admin: true, email: 'vlasnyk@example.com' },
       { code: 'franch', is_admin: true, email: 'vlasnyk@example.com' },
     ])
+  })
+
+  it('owner с тем же email — понятный отказ без стека, прежний вход остаётся', async () => {
+    const again = await runInTerminal(
+      [process.execPath, CLI, 'owner', 'vlasnyk@example.com'],
+      env,
+      [{ on: /Придумайте пароль/, act: ({ type }) => type('druhyi-parol-0123\r') }],
+    )
+    output += again.screen
+    expect(again).toMatchObject({ code: 1, echoRestored: true })
+    expect(again.screen).toContain('Пользователь vlasnyk@example.com уже есть')
+    expect(again.screen).not.toMatch(/APIError|User already exists|\n\s+at /)
   })
 
   it('route, load --dry-run и load работают с базой и архивом стенда', async () => {

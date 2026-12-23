@@ -18,7 +18,10 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
  * строка.
  */
 export function hideInput(): HiddenInput {
-  const { stdin, stderr } = process
+  // stdout здесь не нужен, но должен открыться до своих обработчиков сигналов. На macOS открытие
+  // терминала, окно которого закрыли, ждёт вечно, а обработчик SIGHUP на JavaScript в это время не
+  // выполняется: первое обращение к stdout из модуля, который ещё грузится, оставило бы процесс.
+  const { stdin, stdout: _stdout, stderr } = process
   if (!stdin.isTTY) return { read: firstLine, close: () => {} }
 
   let value = ''
@@ -39,6 +42,11 @@ export function hideInput(): HiddenInput {
     close()
     process.exit(128 + constants.signals[signal])
   }
+  // Терминала больше нет: ответа не будет, даже если SIGHUP не пришёл. После `close` ошибка
+  // терминала (на Linux — EIO при возврате эха в закрытом окне) уже ничего не меняет.
+  const onGone = () => {
+    if (hidden) onSignal('SIGHUP')
+  }
   const onData = (chunk: string) => {
     for (const char of chunk) {
       // Ctrl+C: без эха терминал не превращает его в сигнал.
@@ -57,6 +65,8 @@ export function hideInput(): HiddenInput {
 
   process.on('exit', close)
   for (const signal of SIGNALS) process.on(signal, onSignal)
+  stdin.on('end', onGone)
+  stdin.on('error', onGone)
   stdin.setRawMode(true)
   stdin.setEncoding('utf8')
   stdin.on('data', onData)
