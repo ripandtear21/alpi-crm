@@ -24,8 +24,11 @@ Source: находки допроверки готовности (crm-build/17),
 ## Done when
 
 - [ ] Тесты: недописанная дата в карточке, ячейке списка, форме и фильтре; пустое поле очищается; год 0026 и 20265 — отказ в форме и по ключу API.
+  - evidence: test-run pass · `pnpm vitest run` по одному файлу, пять прогонов: values, filters/index, date-years, bad-dates, cursor-year, date-input, custom-fields, inline-cell, new-deal-dialog, task-form, task-draft, condition-row, quick-conditions, filter-editor, format, deal-card-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
 - [ ] Тесты: журнал и отчёт отмены без технических кодов, uk и ru.
+  - evidence: test-run pass · `pnpm vitest run` по одному файлу, пять прогонов: audit/titles, audit-page, history-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
 - [ ] Снимки сообщения о дате и журнала, 1440 px.
+  - evidence: screenshot pass · Playwright, стенд e2e, 1440 px, light: сообщение о дате в карточке, ячейке, новой сделке, задаче и фильтре; журнал uk и ru; отчёт отмены (в отчёте исполнителя) · mac dev · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
