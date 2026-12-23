@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { contactName } from '../../../components/contact-form/contact-form.tsx'
@@ -11,6 +11,7 @@ import { Button } from '../../../ui/button.tsx'
 import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { PhoneNumber } from '../../../ui/phone-number.tsx'
+import { dropMovedTasks } from '../../deals/$dealId/handed-over.tsx'
 import {
   type DealPairPreview,
   type MergePairDeal,
@@ -63,6 +64,7 @@ export function MergeContactDialog({
 }) {
   const { t } = useTranslation('contact-card')
   const merges = useMergesApi()
+  const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
   const [chosen, setChosen] = useState<ContactRecord | null>(null)
   const [swapped, setSwapped] = useState(false)
@@ -95,6 +97,7 @@ export function MergeContactDialog({
     setSending(true)
     try {
       await merges.merge(projectId, survivor.id, merged.id, keep)
+      dropMovedTasks(queryClient, projectId)
       onMerged(survivor.id)
     } catch (failure) {
       setError(errorText(failure))
@@ -209,7 +212,7 @@ export function MergeContactDialog({
 }
 
 /** Что считается числом; строка с нулём не показывается (тикет crm-pipedrive-look/81). */
-const COUNT_KEYS = ['deals', 'participations', 'notes', 'files'] as const
+const COUNT_KEYS = ['deals', 'participations', 'notes', 'files', 'tasks'] as const
 
 function PreviewDetails({ projectId, preview }: { projectId: string; preview: MergePreview }) {
   const { t } = useTranslation('contact-card')
@@ -223,6 +226,11 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: Me
       {preview.dealsOutOfScope > 0 && (
         <p className="ui-notice" role="status">
           {t('merge.outOfScope', { count: preview.dealsOutOfScope })}
+        </p>
+      )}
+      {preview.tasksHidden && (
+        <p className="ui-notice" role="status">
+          {t('merge.tasksHidden')}
         </p>
       )}
       <p>{t('merge.keepsFields')}</p>

@@ -69,6 +69,7 @@ import {
   undoRefusal,
   visibleSkips,
 } from './store.ts'
+import { HIDDEN_TASK, type TaskCounts, taskCounts } from './tasks.ts'
 
 // Слияние контактов с откатом (тикет crm-intake/01; пункты 23, 25, 26, 29, 36; ADR 0005).
 // Только по сессии: ключу API маршруты закрыты (403 API_KEY_NOT_ALLOWED).
@@ -370,7 +371,7 @@ async function atomically<T>(db: Kysely<Database>, fn: () => Promise<T>): Promis
 // ---- Слияние ---------------------------------------------------------------------------------
 
 /** Что перейдёт при слиянии — ответ предпросмотра. */
-export interface MergePreview {
+export interface MergePreview extends TaskCounts {
   survivor: ContactView
   merged: ContactView
   /** Пустые поля оставшегося, которые заполнятся: имя поля в API и значение. */
@@ -529,6 +530,7 @@ async function preview(
     participations: of('deal_participant').length,
     notes: of('note').length,
     files: of('file').length,
+    ...(await taskCounts(ctx, items)),
     dealsOutOfScope: outOfScope,
     duplicateMarkCleared: of('possible_duplicate').length > 0,
     dealPairs: await dealPairsPreview(ctx, conflicts, kept.value),
@@ -561,13 +563,20 @@ export async function mergeContacts(
   const kept = keptDeals(ctx, conflicts, request.keepDealIds)
   if (!kept.ok) return kept
   const dealPairs = kept.value
-  // Сделки всех пар — одним списком по id (lockDeals): одновременные слияния не сцепятся.
-  if (dealPairs.length > 0) {
-    await lockDeals(
-      ctx.db,
-      dealPairs.flatMap((deals) => [deals.survivorId, deals.mergedId]),
-    )
-  }
+  // Сделки всех пар — одним списком по id (lockDeals): одновременные слияния не сцепятся. С ними —
+  // все сделки, которые перейдут: слияние пар уже держит задачи, а «виконано» держит сделку и ждёт
+  // свою задачу (merge/tasks.ts, порядок «сделки, потом задачи»).
+  const moving = await ctx.db
+    .selectFrom('deal')
+    .select('id')
+    .where('primary_contact_id', '=', pair.mergedId)
+    .execute()
+  await lockDeals(ctx.db, [
+    ...new Set([
+      ...dealPairs.flatMap((deals) => [deals.survivorId, deals.mergedId]),
+      ...moving.map((deal) => deal.id),
+    ]),
+  ])
   return atomically(ctx.db, () => mergeLocked(ctx, pair, dealPairs))
 }
 
@@ -682,8 +691,9 @@ export interface UndoResult {
   /** Слитый контакт в корзине, и его живые сделки ушли туда вместе с ним. */
   mergedInTrash: boolean
   /**
-   * Что не вернулось: удалено окончательно (`gone`) или изменено после слияния (`changed`); поля,
-   * которых роль не видит, — без кода и значения (merge/store.ts, visibleSkips).
+   * Что не вернулось: удалено окончательно (`gone`) или изменено после слияния (`changed`); поля
+   * и задачи, которых роль не видит, — без кода, id и значения (merge/store.ts, visibleSkips).
+   * Здесь же — задачи сделок, объединённых в том же действии.
    */
   skipped: UndoSkip[]
 }
@@ -892,8 +902,12 @@ async function undoLocked(
     .executeTakeFirstOrThrow()
   const undone = await markUndone(ctx, record.id)
   const deals = dealContext(ctx)
+  const dealSkips: UndoSkip[] = []
   for (const row of [...nested].reverse()) {
-    unwrap(await undoDealMerge(deals, row.id, record.id, trashedAt === null ? null : pair.mergedId))
+    const undoneDeals = unwrap(
+      await undoDealMerge(deals, row.id, record.id, trashedAt === null ? null : pair.mergedId),
+    )
+    dealSkips.push(...undoneDeals.skipped)
   }
   if (trashedAt !== null) {
     await DEAL_CONTACT_DEPENDENTS.trash(ctx, pair.mergedId, new Date(trashedAt))
@@ -928,7 +942,13 @@ async function undoLocked(
   })
   const [merge] = await mergeViews(ctx.db, [undone])
   if (!merge) throw new Error('слияние пропало в той же транзакции')
-  const shown = await visibleSkips(ctx, 'contact', skipped)
+  const own = await visibleSkips(ctx, 'contact', skipped)
+  const hiddenTask = [...own, ...dealSkips].some((skip) => skip.kind === HIDDEN_TASK.kind)
+  const shown = [
+    ...own.filter((skip) => skip.kind !== HIDDEN_TASK.kind),
+    ...dealSkips.filter((skip) => skip.kind === 'task'),
+    ...(hiddenTask ? [HIDDEN_TASK] : []),
+  ]
   if (trashedAt === null) {
     return {
       merge,

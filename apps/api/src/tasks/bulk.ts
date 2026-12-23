@@ -16,6 +16,7 @@ import {
   type TaskContext,
   type TaskRow,
   taskView,
+  withCurrentPeople,
 } from './store.ts'
 
 // Массовые «виконано» и «передати» экрана «Задачі» (тикет crm-tasks/09; .scratch/crm-tasks/spec.md,
@@ -73,7 +74,7 @@ async function writableTasks(
   const valid = ids.filter((id) => UUID.test(id))
   if (valid.length === 0) return []
   if (completing) await lockDealsOfTasks(ctx, valid)
-  return (await selectTasks(ctx.db)
+  const rows = (await selectTasks(ctx.db)
     .where('task.id', 'in', valid)
     .where('task.project_id', '=', ctx.projectId)
     .where('task.deleted_at', 'is', null)
@@ -81,6 +82,7 @@ async function writableTasks(
     .orderBy('task.id')
     .forUpdate()
     .execute()) as TaskRow[]
+  return withCurrentPeople(ctx, rows)
 }
 
 /** Выполняет массовое действие транзакцией запроса `ctx.db`; после взаимной блокировки — ещё раз. */

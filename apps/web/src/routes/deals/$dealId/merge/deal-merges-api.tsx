@@ -47,6 +47,10 @@ export interface DealMergePreview {
   primaryContactId: string | null
   notes: number
   files: number
+  /** Задачи, которые пользователь видит (тикет crm-pipedrive-look/88). */
+  tasks: number
+  /** Перейдут и закрытые от него задачи; сколько — API не говорит. */
+  tasksHidden: boolean
 }
 
 export interface DealUndoResult {

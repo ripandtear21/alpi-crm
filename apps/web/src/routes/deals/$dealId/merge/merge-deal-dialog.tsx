@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCustomFieldName } from '../../../../components/merge/custom-field-name.ts'
@@ -9,6 +9,7 @@ import { Button } from '../../../../ui/button.tsx'
 import { Combobox } from '../../../../ui/combobox.tsx'
 import { Dialog } from '../../../../ui/dialog.tsx'
 import type { DealCard } from '../deal-card-api.ts'
+import { dropMovedTasks } from '../handed-over.tsx'
 import { type DealHit, type DealMergePreview, useDealMergesApi } from './deal-merges-api.tsx'
 import '../../../../components/merge/merge.css'
 
@@ -60,6 +61,7 @@ export function MergeDealDialog({
 }) {
   const { t } = useTranslation('deal-card')
   const merges = useDealMergesApi()
+  const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
   const [chosen, setChosen] = useState<DealHit | null>(null)
   const [swapped, setSwapped] = useState(false)
@@ -90,6 +92,7 @@ export function MergeDealDialog({
     setSending(true)
     try {
       await merges.merge(projectId, survivor.id, merged.id)
+      dropMovedTasks(queryClient, projectId)
       onMerged(survivor.id)
     } catch (failure) {
       setError(errorText(failure))
@@ -186,7 +189,7 @@ export function MergeDealDialog({
 }
 
 /** Что считается числом; строка с нулём не показывается (тикет crm-pipedrive-look/81). */
-const COUNT_KEYS = ['products', 'participants', 'labels', 'notes', 'files'] as const
+const COUNT_KEYS = ['products', 'participants', 'labels', 'notes', 'files', 'tasks'] as const
 
 function PreviewDetails({ projectId, preview }: { projectId: string; preview: DealMergePreview }) {
   const { t } = useTranslation('deal-card')
@@ -195,7 +198,17 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: De
   const known = counts.length + preview.fields.length > 0 || preview.primaryContactId !== null
   // Без единой строки — без заголовка, но и без «ничего не перейдёт»: регистрации и поля, закрытые
   // от роли, переходят, а в предпросмотре API их нет.
-  if (!known) return <p>{t('merge.keepsFields')}</p>
+  const notes = (
+    <>
+      {preview.tasksHidden && (
+        <p className="ui-notice" role="status">
+          {t('merge.tasksHidden')}
+        </p>
+      )}
+      <p>{t('merge.keepsFields')}</p>
+    </>
+  )
+  if (!known) return notes
   // Валюта оставшейся после слияния: пустая сумма берёт сумму и валюту второй сделки.
   const amount = preview.fields.find((item) => item.field === 'amount')?.value as
     | { currency?: string }
@@ -218,7 +231,7 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: De
           {t('merge.converted', { count: preview.convertedProducts, currency })}
         </p>
       )}
-      <p>{t('merge.keepsFields')}</p>
+      {notes}
     </section>
   )
 }
