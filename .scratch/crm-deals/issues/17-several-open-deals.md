@@ -39,6 +39,7 @@ Source: решение владельца 2026-12-23: «Нет, смотри, н
 
 - [ ] Тесты на пункты 1–7; для пункта 4 — настоящая одновременность: два соединения, новый и существующий контакт, повтор заявки.
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`: several-open-deals, registrations, merge, deal-merge, open-deal, duplicates, new-deal-dialog, pipedrive-sync deals и leads — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
+  - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` после полного ревью: several-open-deals, merge, deal-merge, create-attempt, new-deal-dialog, deal-card-page — exit 0 · mac - · e92628a24c3344cc3ee3922be082945510c0adb2
 - [ ] Поиск по репозиторию `OPEN_DEAL_EXISTS`, `OPEN_DEAL_CONFLICT`, `MERGE_UNDO_DEAL_CONFLICT`, `deal_one_open_per_contact` находит только историю, прежние миграции и записи об отмене.
   - evidence: test-run pass · `grep -rnE` по четырём именам в apps, packages, e2e, docs: только миграции, тест миграции 0067 и отметка об отмене — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
 - [ ] Видимость не изменилась: подсказка и слияние не раскрывают чужих сделок.
