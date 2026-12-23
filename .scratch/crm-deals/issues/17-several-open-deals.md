@@ -1,7 +1,8 @@
 # У клиента может быть несколько открытых сделок в одной воронке
 
 Type: task
-Status: claimed 2026-12-23T16:49Z
+Status: done 2026-12-23T18:24Z
+PR: #457
 Branch: crm-deals-17-several-open-deals
 Risk: high
 Blocked by: none
@@ -40,13 +41,18 @@ Source: решение владельца 2026-12-23: «Нет, смотри, н
 - [ ] Тесты на пункты 1–7; для пункта 4 — настоящая одновременность: два соединения, новый и существующий контакт, повтор заявки.
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`: several-open-deals, registrations, merge, deal-merge, open-deal, duplicates, new-deal-dialog, pipedrive-sync deals и leads — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` после полного ревью: several-open-deals, merge, deal-merge, create-attempt, new-deal-dialog, deal-card-page — exit 0 · mac - · e92628a24c3344cc3ee3922be082945510c0adb2
+  - evidence: review pass · PR #457 · - - · 7993410c5aab0ab8e3395db21063af1ec6ccdd6b
 - [ ] Поиск по репозиторию `OPEN_DEAL_EXISTS`, `OPEN_DEAL_CONFLICT`, `MERGE_UNDO_DEAL_CONFLICT`, `deal_one_open_per_contact` находит только историю, прежние миграции и записи об отмене.
   - evidence: test-run pass · `grep -rnE` по четырём именам в apps, packages, e2e, docs: только миграции, тест миграции 0067 и отметка об отмене — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
+  - evidence: review pass · PR #457 · - - · 7993410c5aab0ab8e3395db21063af1ec6ccdd6b
 - [ ] Видимость не изменилась: подсказка и слияние не раскрывают чужих сделок.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/merge.test.ts` и `apps/api/src/deals/open-deal.test.ts` — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
+  - evidence: review pass · PR #457 · - - · 7993410c5aab0ab8e3395db21063af1ec6ccdd6b
 - [ ] Снимки 390 и 1440 px, uk и ru: окно создания с подсказкой, окно слияния.
   - evidence: screenshot pass · `.scratch/crm-deals/evidence/17-*.png`, 12 снимков, тёмная тема, поддельные ответы API · mac dev · 169b93fe20b0e0e75de902176666c6435456527d · scrub: 2026-12-23
+  - evidence: review pass · PR #457 · - - · 7993410c5aab0ab8e3395db21063af1ec6ccdd6b
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51404720675 · ci - · 7993410c5aab0ab8e3395db21063af1ec6ccdd6b
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (`Risk: high`).
 
