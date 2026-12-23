@@ -142,6 +142,7 @@ function fakePipedrive() {
     if (url.pathname === '/api/v2/dealFields') return ok(dealFields)
     if (url.pathname === '/api/v2/personFields') return ok([])
     if (url.pathname === '/api/v2/organizationFields') return ok([])
+    if (url.pathname === '/api/v2/activityFields') return ok([])
     if (url.pathname === '/api/v2/deals/products') {
       const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
       return ok(pdLines.filter((l) => ids.includes(l.deal_id)))

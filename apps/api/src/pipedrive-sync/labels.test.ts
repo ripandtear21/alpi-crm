@@ -132,6 +132,7 @@ const pd: Record<string, unknown[]> = {
   '/api/v2/dealFields': [labelField(THREE)],
   '/api/v2/personFields': [],
   '/api/v2/organizationFields': [],
+  '/api/v2/activityFields': [],
 }
 const requested: string[] = []
 

@@ -13,6 +13,7 @@ import {
   PRODUCTS,
   person,
   STAGES,
+  TASK_FIELDS,
   USERS,
 } from './load-fake.ts'
 import { pdTime } from './pd-schema.ts'
@@ -39,6 +40,8 @@ export interface SyncFakeState {
   byId: Map<string, Raw>
   /** Товары каталога (`/api/v2/products`). */
   products: Raw[]
+  /** Поля задач (`/api/v2/activityFields`). */
+  activityFields: Raw[]
 }
 
 /** Лид фейка — у персоны 932 без сделок (её копия — в проекте по умолчанию, там же лиды). */
@@ -103,6 +106,7 @@ export function fakeSyncPipedrive(): SyncFake {
     leads: new Map([[FAKE_LEAD_ID, lead(FAKE_LEAD_ID)]]),
     byId: new Map(),
     products: PRODUCTS.map((p) => ({ ...p })),
+    activityFields: TASK_FIELDS.map((f) => ({ ...f })),
   }
   let from = 0
   let limited = false
@@ -169,6 +173,7 @@ export function fakeSyncPipedrive(): SyncFake {
         '/api/v2/dealFields': () => cursorList(DEAL_FIELDS),
         '/api/v2/personFields': () => cursorList(PERSON_FIELDS),
         '/api/v2/organizationFields': () => cursorList([]),
+        '/api/v2/activityFields': () => cursorList(state.activityFields),
         '/api/v2/organizations': () => cursorList(changed(state.organizations.values())),
         '/api/v2/persons': () => cursorList(changed(state.persons.values())),
         '/api/v2/deals': () => cursorList(changed(deals.filter((d) => d.is_archived !== true))),
