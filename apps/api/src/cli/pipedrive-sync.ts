@@ -5,7 +5,7 @@
 //
 // probe (тикет 05) — пробный прогон: только GET к Pipedrive, отчёт `probe-<дата>.md` в папку
 // архива (PIPEDRIVE_SYNC_ARCHIVE_DIR, по умолчанию `.pipedrive-sync/` в корне репозитория — она в
-// .gitignore) и его итог в выводе. Задан DATABASE_URL — рядом с воронками стоят их маршруты, базу
+// .gitignore) и его итог в выводе; пока идёт — посчитанное в `probe-<дата>.partial.md`. Задан DATABASE_URL — рядом с воронками стоят их маршруты, базу
 // probe только читает (тикет 32). Инструкция — docs/setup/pipedrive-sync.md.
 //
 // Токен — только из переменной окружения PIPEDRIVE_API_TOKEN: нет ни аргумента, ни значения по
@@ -34,7 +34,7 @@
 // Итог и «не перенесено» — в вывод.
 
 import { realpathSync } from 'node:fs'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -64,7 +64,9 @@ import {
 } from '../pipedrive-sync/load.ts'
 import {
   DEFAULT_PROBE_MAX_TOKENS,
+  type ProbeResult,
   type ProbeRoutes,
+  probeGaps,
   probePipedrive,
   probeSummary,
   renderProbeReport,
@@ -138,7 +140,8 @@ const USAGE = `Использование:\n${Object.values(COMMANDS)
 
 /**
  * Код выхода: 0 — готово; 1 — нет токена, Pipedrive отказал, прогон остановлен (предел токенов,
- * блокировка) или отчёт не записан; 2 — неверные аргументы; 3 — только у load (runLoadCommand).
+ * блокировка), посчитано не всё (probeGaps) или отчёт не записан; 2 — неверные аргументы; 3 —
+ * только у load (runLoadCommand).
  */
 export async function runPipedriveSyncCli(
   args: string[],
@@ -225,12 +228,23 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
   }
   // Предохранитель: какой бы текст ни пришёл, токена в выводе и в отчёте не будет.
   const redact = (text: string) => text.replaceAll(token, '***')
+  const dir = archiveDir(deps.env, deps.cwd)
+  const write = async (name: string, result: ProbeResult) => {
+    const file = join(dir, name)
+    // Права 0600: mode у writeFile действует только при создании, у перезаписанного — chmod.
+    await writeFile(file, redact(renderProbeReport(result)), { mode: 0o600 })
+    await chmod(file, 0o600)
+    return file
+  }
 
   try {
     const now = deps.now?.() ?? new Date()
+    await mkdir(dir, { recursive: true, mode: 0o700 })
     const routes = await readProbeRoutes(deps)
     // До первого запроса: прогон идёт долго, и его ещё можно прервать.
     if ('unchecked' in routes) out.error(`Маршруты воронок не проверены. ${routes.unchecked}`)
+    // Посчитанное до обрыва процесса; отдельный файл, чтобы не стереть готовый отчёт того же дня.
+    let partial: string | undefined
     const result = await probePipedrive({
       token,
       maxTokens,
@@ -239,21 +253,29 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
       ...(deps.fetch ? { fetch: deps.fetch } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
       log: (message) => out.log(redact(message)),
+      save: async (counted) => {
+        try {
+          partial = await write(`probe-${counted.date}.partial.md`, counted)
+        } catch (error) {
+          // Не записался и первый, до запросов, — не запишется и отчёт: прогон не начинать.
+          if (partial === undefined) throw error
+          out.error('Промежуточный отчёт не записан, прогон идёт дальше')
+        }
+      },
     })
-    const dir = archiveDir(deps.env, deps.cwd)
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    const file = join(dir, `probe-${result.date}.md`)
-    // Права 0600: mode у writeFile действует только при создании, у перезаписанного — chmod.
-    await writeFile(file, redact(renderProbeReport(result)), { mode: 0o600 })
-    await chmod(file, 0o600)
-    out.log(`Отчёт: ${redact(file)}`)
+    const file = await write(`probe-${result.date}.md`, result)
+    if (partial !== undefined) await rm(partial, { force: true })
     out.log('Итог (числа, id и названия воронок и полей; имён, телефонов и email нет):')
     for (const line of probeSummary(result)) out.log(`  ${redact(line)}`)
-    if (result.stopped) {
-      out.error(`Пробный прогон остановлен: ${redact(result.stopped)}`)
-      return 1
-    }
-    return 0
+    out.log(`Отчёт: ${redact(file)}`)
+    const gaps = probeGaps(result)
+    if (gaps.length === 0) return 0
+    out.error(
+      result.stopped
+        ? `Пробный прогон остановлен: ${redact(result.stopped)}`
+        : `Пробный прогон неполный, не посчитано: ${redact(gaps.join(', '))}`,
+    )
+    return 1
   } catch (error) {
     out.error(
       `Пробный прогон не удался: ${redact(error instanceof Error ? error.message : String(error))}`,

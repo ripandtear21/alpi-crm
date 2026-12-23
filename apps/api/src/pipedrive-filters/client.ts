@@ -33,6 +33,8 @@ export const PIPEDRIVE_MIN_INTERVAL_MS = 1000 / PIPEDRIVE_REQUESTS_PER_SECOND
 export const PIPEDRIVE_MAX_ATTEMPTS = 5
 /** Дольше этого на `429` не ждём: значит, исчерпан дневной бюджет, повтор бесполезен. */
 export const PIPEDRIVE_MAX_RETRY_WAIT_MS = 60_000
+/** Пауза перед первым повтором после сбоя (`retryFailures`), мс; каждая следующая вдвое дольше. */
+export const PIPEDRIVE_FAILURE_WAIT_MS = 2000
 /** Размер страницы списков (максимум Pipedrive и для start/limit v1, и для курсора v2). */
 const PAGE_LIMIT = 500
 /** Предохранитель от бесконечной пагинации start/limit. */
@@ -133,6 +135,12 @@ export interface PipedriveClientOptions {
    */
   maxPages?: number
   /**
+   * Сколько раз повторить запрос, на который Pipedrive ответил 5xx, не ответил вовремя или ответ
+   * оборвался (сеть, не JSON). Каждый повтор входит в расход. По умолчанию 0: загрузка, опрос и
+   * история повторяют сами — следующим запуском. Скачивания файлов не касается.
+   */
+  retryFailures?: number
+  /**
    * Общий порядок запросов нескольких клиентов одного токена (createRateGate): всплеск — на всех
    * вместе, признак «последний ответ — 429» — общий. Без него — свой у клиента.
    */
@@ -194,6 +202,15 @@ export class PipedriveUnavailable extends PipedriveError {
 export class PipedriveTimeout extends PipedriveError {
   override name = 'PipedriveTimeout'
 }
+
+/**
+ * Ответ 5xx или не JSON: такой же запрос чуть позже может пройти. `name` — прежнее: его пишут в журнал
+ * опрос и история.
+ */
+class PipedriveBrokenAnswer extends PipedriveError {}
+
+/** `429` на PIPEDRIVE_MAX_ATTEMPTS попыток подряд с короткими паузами. `name` — прежнее. */
+export class PipedriveRateLimited extends PipedriveError {}
 
 /** Запрос превысил бы предел `maxTokens` — он не отправлен. */
 export class PipedriveBudgetExceeded extends PipedriveError {
@@ -421,7 +438,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
           )
         }
         if (attempt >= PIPEDRIVE_MAX_ATTEMPTS) {
-          throw new PipedriveError(
+          throw new PipedriveRateLimited(
             `Pipedrive ответил 429 на ${what} ${attempt} раз подряд: лимит запросов, повторите позже`,
           )
         }
@@ -435,17 +452,35 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       }
       if (!res.ok) {
         await res.body?.cancel()
-        throw new PipedriveError(
-          `Pipedrive ответил ${res.status} на ${what}${statusHint(res.status)}`,
-        )
+        const Failure = res.status >= 500 ? PipedriveBrokenAnswer : PipedriveError
+        throw new Failure(`Pipedrive ответил ${res.status} на ${what}${statusHint(res.status)}`)
       }
       gate.rateLimited = false
       return res
     }
   }
 
-  /** Тело ответа `GET <path>` с повторами на `429`. */
+  /** Тело ответа `GET <path>` с повторами на `429` и, если задано `retryFailures`, после сбоя. */
   async function request(
+    path: string,
+    query: Query | undefined,
+    kind: RequestKind,
+  ): Promise<Record<string, unknown>> {
+    for (let failures = 0; ; failures++) {
+      try {
+        return await requestOnce(path, query, kind)
+      } catch (error) {
+        const passing =
+          error instanceof PipedriveBrokenAnswer ||
+          error instanceof PipedriveUnavailable ||
+          error instanceof PipedriveTimeout
+        if (!passing || failures >= (options.retryFailures ?? 0)) throw error
+        await sleep(PIPEDRIVE_FAILURE_WAIT_MS * 2 ** failures)
+      }
+    }
+  }
+
+  async function requestOnce(
     path: string,
     query: Query | undefined,
     kind: RequestKind,
@@ -456,7 +491,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     try {
       body = await res.json()
     } catch {
-      throw new PipedriveError(`Pipedrive прислал не JSON: ${what}`)
+      throw new PipedriveBrokenAnswer(`Pipedrive прислал не JSON: ${what}`)
     }
     if (
       typeof body !== 'object' ||

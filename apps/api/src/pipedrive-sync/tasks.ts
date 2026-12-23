@@ -623,7 +623,8 @@ async function writeTask(
     deal_id: dealId,
     organization_id: parties.organizationId,
     done_at: pd.doneAt,
-    // Кто отметил выполненной, Pipedrive не отдаёт; «Результата» у задачи Pipedrive в API нет.
+    // Кто отметил выполненной, Pipedrive не отдаёт. «Результат» в API v2 есть (`outcome`), но загрузка
+    // его не читает: сколько таких задач, считает пробный прогон (probe.ts).
     done_by: null,
     result: null,
   }

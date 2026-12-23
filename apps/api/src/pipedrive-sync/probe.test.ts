@@ -5,73 +5,14 @@ import {
   matchSum,
   type ProbeRoutes,
   pickChangelogDeals,
-  probePipedrive,
-  probeSummary,
-  renderProbeReport,
   withoutIds,
 } from './probe.ts'
-import { FAKE_PERSONAL, FAKE_TOKEN, FIELD_KEYS, fakePipedrive } from './probe-fake.ts'
+import { FAKE_PERSONAL, FAKE_TOKEN, FIELD_KEYS } from './probe-fake.ts'
 import { loadsTaskField } from './tasks.ts'
+import { editData, NO_ROUTES, probe, probeWith, v1List } from './testing/probe-run.ts'
 
 // Пробный прогон (тикет crm-pipedrive-sync/05) на поддельном Pipedrive: сеть не ходит, данные
-// выдуманы, токен выдуман.
-
-const NOW = new Date('2026-12-13T09:00:00Z')
-const noSleep = async () => {}
-const NO_ROUTES: ProbeRoutes = { list: [], skipped: [] }
-
-async function probe(maxTokens = 100_000) {
-  const fake = fakePipedrive()
-  const result = await probePipedrive({
-    token: FAKE_TOKEN,
-    maxTokens,
-    now: NOW,
-    routes: NO_ROUTES,
-    fetch: fake.fetch,
-    sleep: noSleep,
-  })
-  const report = renderProbeReport(result)
-  return { fake, result, report, summary: probeSummary(result) }
-}
-
-/** Ответ подделки по пути — свой: `handler` получает путь и ответ подделки, `undefined` — как есть. */
-type Override = (path: string, real: () => Promise<Response>) => Promise<Response | undefined>
-
-async function probeWith(override: Override, routes: ProbeRoutes = NO_ROUTES, maxTokens = 100_000) {
-  const fake = fakePipedrive()
-  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const real = () => fake.fetch(input, init)
-    return (await override(new URL(String(input)).pathname, real)) ?? real()
-  }) as typeof globalThis.fetch
-  const result = await probePipedrive({
-    token: FAKE_TOKEN,
-    maxTokens,
-    now: NOW,
-    routes,
-    fetch,
-    sleep: noSleep,
-  })
-  return { fake, result, report: renderProbeReport(result), summary: probeSummary(result) }
-}
-
-/** Ответ подделки с изменённым `data`. */
-async function editData(res: Response, edit: (data: Array<Record<string, unknown>>) => unknown) {
-  const body = (await res.json()) as { data: Array<Record<string, unknown>> }
-  return new Response(JSON.stringify({ ...body, data: edit(body.data) }), {
-    status: res.status,
-    headers: res.headers,
-  })
-}
-
-const v1List = (data: unknown[]) =>
-  new Response(
-    JSON.stringify({
-      success: true,
-      data,
-      additional_data: { pagination: { more_items_in_collection: false } },
-    }),
-    { status: 200, headers: { 'content-type': 'application/json' } },
-  )
+// выдуманы, токен выдуман. Сбои и неполный отчёт — probe-incomplete.test.ts.
 
 describe('пробный прогон', () => {
   it('считает сделки по воронкам и статусам, с архивными и удалёнными', async () => {
@@ -174,6 +115,7 @@ describe('пробный прогон', () => {
       dealsWithValue: 2,
       dealsWithValueAndProducts: 2,
       dealsWithMatchingProduct: 1,
+      dealsWithoutLines: 0,
       variantsWithoutProduct: ['VIP'],
     })
     expect(result.packages?.find((p) => p.name === 'Пакет послуг')).toMatchObject({
@@ -262,30 +204,19 @@ describe('пробный прогон', () => {
   })
 
   it('останавливается на пределе токенов, отчёт помечен неполным', async () => {
-    const { result, report, fake } = await probe(50)
+    const { result, report, summary, fake } = await probe(50)
     expect(result.stopped).toMatch(/--max-tokens 50/)
     expect(result.budget?.spent).toBeLessThanOrEqual(50)
     expect(fake.requests.length).toBeLessThanOrEqual(5)
     expect(report).toContain('## Не посчитано')
-    expect(probeSummary(result)[0]).toMatch(/^Прогон остановлен: .*--max-tokens 50/)
+    expect(summary[0]).toMatch(/^Не посчитано: «поля» и все шаги после\. Отчёт неполный/)
+    expect(summary[1]).toMatch(/^Прогон остановлен: .*--max-tokens 50/)
   })
 
   it('ошибка одного шага не останавливает прогон: шаг помечен «не посчитано»', async () => {
-    const fake = fakePipedrive()
-    const failing = (async (input: string | URL | Request, init?: RequestInit) => {
-      if (new URL(String(input)).pathname === '/v1/leads/archived') {
-        return new Response('{}', { status: 404 })
-      }
-      return fake.fetch(input, init)
-    }) as typeof fetch
-    const result = await probePipedrive({
-      token: FAKE_TOKEN,
-      maxTokens: 100_000,
-      now: NOW,
-      routes: NO_ROUTES,
-      fetch: failing,
-      sleep: noSleep,
-    })
+    const { result } = await probeWith(async (path) =>
+      path === '/v1/leads/archived' ? new Response('{}', { status: 404 }) : undefined,
+    )
     expect(result.stopped).toBeNull()
     expect(result.leads).toEqual({ active: 2, archived: null })
     expect(result.skipped).toEqual([
@@ -489,16 +420,17 @@ describe('пробный прогон', () => {
 })
 
 describe('что CRM переносит с изменениями', () => {
-  /** Строки товаров, которые отдаёт Pipedrive, — свои: у сделок 1001, 1002, 1003, 1005. */
+  /** Строки товаров сделки 1003 — свои; у остальных сделок — по обычной строке без скидки. */
   const probeLines = (lines: Array<Record<string, unknown>>) =>
     probeWith(async (path, real) => {
       if (path !== '/api/v2/deals/products') return undefined
-      return editData(await real(), (items) => {
-        const asked = new Set(items.map((item) => item.deal_id))
-        return lines
-          .map((line, i) => ({ id: i + 1, product_id: 501, deal_id: 1003, ...line }))
-          .filter((line) => asked.has(line.deal_id))
-      })
+      return editData(await real(), (items) =>
+        [...new Set(items.map((item) => item.deal_id))].flatMap((dealId) =>
+          (dealId === 1003 ? lines : [{ item_price: 100, quantity: 1, sum: 100 }]).map(
+            (line, i) => ({ id: i + 1, product_id: 501, deal_id: dealId, ...line }),
+          ),
+        ),
+      )
     })
 
   it('скидка суммой и отрицательная цена: строки и сделки, без процента и удалённых сделок', async () => {
@@ -552,7 +484,13 @@ describe('что CRM переносит с изменениями', () => {
 
   it('товары каждой сделки спрашиваются один раз, пачками по 100', async () => {
     const extra = Array.from({ length: 150 }, (_, i) => 5001 + i)
-    const { fake, result } = await probeWith(async (path, real) => {
+    const { fake, result } = await probeWith(async (path, real, url) => {
+      if (path === '/api/v2/deals/products') {
+        const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
+        return editData(await real(), () =>
+          ids.map((id) => ({ id, deal_id: id, product_id: 501, item_price: 100, quantity: 1 })),
+        )
+      }
       if (path !== '/api/v2/deals/archived') return undefined
       return editData(await real(), (deals) => [
         ...deals,
@@ -633,8 +571,47 @@ describe('что CRM переносит с изменениями', () => {
     expect(summary).toContain('Задачи с результатом, которого CRM не знает: 0')
     expect(summary).toContain('Задачи с важностью, которую CRM не знает: 0')
     expect(summary).toContain(
-      'Задачи с языком, которого CRM не знает: поля языка у задач в Pipedrive нет',
+      'Задачи с языком, которого CRM не знает: поле с такими словами в названии не найдено (язык, мова, language)',
     )
+  })
+
+  it.each([
+    ['Языки', true],
+    ['Languages', true],
+    ['Язык/страна', true],
+    ['Мовчання клієнта', false],
+    ['Языковая школа', false],
+  ])('поле задачи «%s» — поле языка: %s', async (name, found) => {
+    const { result } = await probeWith(async (path, real) =>
+      path === '/api/v2/activityFields'
+        ? editData(await real(), (fields) =>
+            fields.map((f) =>
+              f.field_code === FIELD_KEYS.taskLanguage ? { ...f, field_name: name } : f,
+            ),
+          )
+        : undefined,
+    )
+    expect(result.taskVariants?.languages?.map((l) => l.name)).toEqual(found ? [name] : [])
+  })
+
+  it('custom_fields пришли не у всех задач — язык неизвестен; пришли без ключа — значения нет', async () => {
+    const languages = async (custom: Record<string, unknown>) => {
+      const { summary } = await probeWith(async (path, real) =>
+        path === '/api/v2/activities'
+          ? editData(await real(), (tasks) =>
+              tasks.map(({ custom_fields: _, ...t }) => ({ ...t, ...custom })),
+            )
+          : undefined,
+      )
+      return summary.filter((line) => /язык/.test(line))
+    }
+    expect(await languages({})).toEqual([
+      'Задачи с языком, которого CRM не знает, поле «Мова розмови»: неизвестно',
+      'Число языков неполное: Pipedrive не прислал поле у 3 задач',
+    ])
+    expect(await languages({ custom_fields: {} })).toEqual([
+      'Задачи с языком, которого CRM не знает, поле «Мова розмови»: 0',
+    ])
   })
 
   it('справочник полей задач не прочитан — результаты и важность по id, язык «не посчитано»', async () => {
@@ -670,16 +647,7 @@ describe('что CRM переносит с изменениями', () => {
     const { result } = await probeWith(async (path) => {
       if (path !== '/v1/notes') return undefined
       page++
-      return new Response(
-        JSON.stringify({
-          success: true,
-          data: [{ id: page, content: '' }],
-          additional_data: {
-            pagination: { more_items_in_collection: page < 1001, next_start: page },
-          },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      )
+      return v1List([{ id: page, content: '' }], page < 1001 ? page : undefined)
     })
     expect(result.skipped).toEqual([])
     expect(result.notes?.total).toBe(1001)
@@ -764,6 +732,17 @@ describe('сумма строки со скидкой суммой', () => {
   it('разница в копейку — округление, в две — уже нет', () => {
     expect(match({ sum: 58.48 }).match).toBe('line')
     expect(match({ sum: 58.49 }).match).toBe('none')
+  })
+
+  it('дробное количество: 1,5 — варианты различимы, 0,5 — тоже', () => {
+    // 1,5 × 19,99 − 1,5 = 28,485; 1,5 × (19,99 − 1,5) = 27,735.
+    expect(match({ quantity: 1.5, sum: 28.49 }).match).toBe('line')
+    expect(match({ quantity: 1.5, sum: 27.74 }).match).toBe('unit')
+    // 0,5 × 19,99 − 1,5 = 8,495; 0,5 × (19,99 − 1,5) = 9,245.
+    expect(match({ quantity: 0.5, sum: 8.5 }).match).toBe('line')
+    expect(match({ quantity: 0.5, sum: 9.24 }).match).toBe('unit')
+    // Загрузка округляет количество вверх — сверка берёт то, что прислал Pipedrive.
+    expect(match({ quantity: 1.5, sum: 38.48 }).match).toBe('none')
   })
 
   it('налог сверх цены: sum без него и с ним; налог внутри цены sum не меняет', () => {

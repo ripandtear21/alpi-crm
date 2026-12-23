@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -129,6 +129,68 @@ describe('pipedrive-sync probe', () => {
     expect(fake.requests.some((r) => r.url.pathname.startsWith('/v1/leads'))).toBe(false)
     const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
     expect(report).toMatch(/- остановлено: .*дневной лимит/)
+  })
+
+  /** Прогон, где Pipedrive отвечает по-своему на один путь; `archive` — папка отчётов. */
+  const probeFailing = async (path: string, answer: (archive: string) => Response) => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const fake = fakePipedrive()
+    const lines: string[] = []
+    const errors: string[] = []
+    const exit = await runPipedriveSyncCli(['probe'], {
+      env: { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, PIPEDRIVE_SYNC_ARCHIVE_DIR: archive },
+      cwd: archive,
+      out: { log: (m) => lines.push(m), error: (m) => errors.push(m) },
+      fetch: (async (input: string | URL | Request, init?: RequestInit) =>
+        new URL(String(input)).pathname === path
+          ? answer(archive)
+          : fake.fetch(input, init)) as typeof fetch,
+      now: () => NOW,
+      sleep: async () => {},
+    })
+    return { exit, lines, errors, archive }
+  }
+
+  it('шаг не удался (500) — код 1, «Не посчитано» первой строкой итога, остальное посчитано', async () => {
+    const { exit, lines, errors, archive } = await probeFailing(
+      '/v1/notes',
+      () => new Response('{}', { status: 500 }),
+    )
+    expect(exit).toBe(1)
+    const summary = lines.slice(lines.findIndex((line) => line.startsWith('Итог')) + 1)
+    expect(summary[0]).toMatch(/^ {2}Не посчитано: заметки\. Отчёт неполный/)
+    expect(summary[1]).toMatch(/^ {2}Сделки: 8/)
+    expect(errors.at(-1)).toBe('Пробный прогон неполный, не посчитано: заметки')
+    expect(readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')).toContain('**Не посчитано')
+  })
+
+  it('пока прогон идёт, посчитанное лежит в partial.md с правами 0600; в конце файла нет', async () => {
+    let partial = ''
+    let mode = 0
+    const { archive } = await probeFailing('/v1/notes', (dir) => {
+      const file = join(dir, 'probe-2026-12-13.partial.md')
+      partial = readFileSync(file, 'utf8')
+      mode = statSync(file).mode & 0o777
+      return new Response('{}', { status: 404 })
+    })
+    expect(mode).toBe(0o600)
+    expect(partial).toContain('**Не посчитано: «заметки» и все шаги после.')
+    expect(partial).toContain('Сделки: 8')
+    expect(partial).not.toContain(FAKE_TOKEN)
+    expect(readdirSync(archive)).toEqual(['probe-2026-12-13.md'])
+  })
+
+  it('в папку отчётов писать нельзя — код 1 до первого запроса', async () => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    // На месте промежуточного отчёта — папка: файл не записать.
+    mkdirSync(join(archive, 'probe-2026-12-13.partial.md'))
+    const { exit, fake, errors } = await run(['probe'], {
+      PIPEDRIVE_API_TOKEN: FAKE_TOKEN,
+      PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
+    })
+    expect(exit).toBe(1)
+    expect(fake.requests).toHaveLength(0)
+    expect(errors.at(-1)).toMatch(/внутренняя ошибка прогона/)
   })
 
   it('неверные аргументы — код 2, аргумент не повторяется в выводе', async () => {
