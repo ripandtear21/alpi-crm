@@ -22,7 +22,7 @@ import { TasksApiProvider } from '../../components/task-form/tasks-api-context.t
 import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
-import { createI18n } from '../../i18n/index.ts'
+import { createI18n, type Language } from '../../i18n/index.ts'
 import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen-api.ts'
 import { TasksPage } from './tasks-page.tsx'
 import { BulkTasksError, screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
@@ -79,15 +79,17 @@ function add(subject: string, fields: Partial<Task> = {}): Task {
 /** `preferences` — личные настройки формата; без них — dmy и 24h. */
 function renderPage({
   preferences,
+  language = 'uk',
   ...props
 }: {
   search?: TasksSearch
   onSearchChange?: (search: TasksSearch) => void
   preferences?: PreferencesApi
+  language?: Language
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <I18nextProvider i18n={createI18n('uk')}>
+    <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <FormatProvider api={preferences} userId={ids.me} projectId={PROJECT}>
           <TasksApiProvider api={tasks}>
@@ -658,6 +660,35 @@ describe('экран «Задачі»: действия', () => {
     ])
     expect(within(bar).getByText('Вибрано: 2')).toBeTruthy()
   })
+
+  it.each([
+    ['uk', 'Записи саме змінював хтось інший. Спробуйте ще раз.'],
+    ['ru', 'Записи в это время менял кто-то ещё. Попробуйте снова.'],
+  ] as const)(
+    'записи всё время меняет кто-то ещё (503 RECORDS_BUSY), %s: просьба повторить, выбор остаётся (тикет crm-build/27)',
+    async (language, message) => {
+      const t = createI18n(language).getFixedT(language, 'tasks')
+      screenApi.bulk = async () => {
+        throw new BulkTasksError(503, 'RECORDS_BUSY', null, [])
+      }
+      renderPage({ language })
+      await userEvent.click(
+        await screen.findByRole('checkbox', {
+          name: t('screen.select.row', { subject: 'Кілька днів' }),
+        }),
+      )
+      const bar = screen.getByRole('region', { name: t('screen.select.actions') })
+      await userEvent.click(within(bar).getByRole('button', { name: t('screen.bulk.complete') }))
+      expect((await screen.findByRole('alert')).textContent).toContain(message)
+
+      await userEvent.click(within(bar).getByRole('button', { name: t('screen.bulk.assign') }))
+      const dialog = await screen.findByRole('dialog', { name: t('screen.assign.title') })
+      await userEvent.selectOptions(within(dialog).getByRole('combobox'), 'Олена Колега')
+      await userEvent.click(within(dialog).getByRole('button', { name: t('screen.assign.submit') }))
+      expect((await within(dialog).findByRole('alert')).textContent).toContain(message)
+      expect(within(bar).getByText(t('screen.select.count', { count: 1 }))).toBeTruthy()
+    },
+  )
 
   it('больше 500 выбранных — действия недоступны, запроса нет', async () => {
     for (let i = 0; i < 495; i += 1) {
