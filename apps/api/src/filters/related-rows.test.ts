@@ -249,7 +249,7 @@ describe('условия по связанной записи: выдача ра
             title: i % 3 ? `Угода ${i}` : `Заявка на вебінар ${i}`,
             pipeline_id: pipeline,
             stage_id: stage,
-            // Открытая — не больше одной на контакт (deal_one_open_per_contact).
+            // Открытая — одна на контакт, прочие — выигранные.
             status: i % 2 || i >= CONTACTS ? 'won' : 'open',
             won_at: i % 2 || i >= CONTACTS ? trashed : null,
             amount: '0',
