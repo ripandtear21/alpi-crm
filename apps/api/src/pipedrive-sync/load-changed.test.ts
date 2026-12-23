@@ -1,9 +1,10 @@
 import { sql } from 'kysely'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { hasList } from './archive.ts'
-import { LOAD_ENTITIES } from './entities.ts'
-import { type LoadResult, loadFailures, loadReviews } from './load.ts'
+import { type LoadResult, loadFailures, loadReviews, SettingsChanged } from './load.ts'
 import { deal, person } from './load-fake.ts'
+import { type RefreshMessage, runPoll, runRefresh, type SyncOptions } from './poll.ts'
+import { runReconcile } from './reconcile.ts'
+import { runRouteCommand } from './routes.ts'
 import { FAKE_LEAD_PERSON, lead } from './sync-fake.ts'
 import { LABEL_OPTIONS } from './testing/acceptance-data.ts'
 import { dbContent } from './testing/db-content.ts'
@@ -18,13 +19,15 @@ import {
   type State,
   setSettings,
   stopAt,
+  syncOptions,
 } from './testing/load-bench.ts'
 import { openIssueLines, recordSets } from './testing/record-sets.ts'
 
 // Настройки загрузки (маршруты с кодами, список «не переносить», проекты) и её архив меняются между
-// запусками (тикет crm-pipedrive-sync/31). Прерванную загрузку с другими настройками не продолжить;
-// между законченными менять их можно, и последняя загрузка даёт то же, что загрузка с её настройками
-// в чистую базу.
+// запусками (тикет crm-pipedrive-sync/31). Прерванную загрузку с другими настройками не продолжить.
+// Проект загруженной воронки не сменить и между законченными: отказывают команда `route set`,
+// загрузка, опрос и ночная сверка. Остальное менять можно, и последняя загрузка даёт то же, что
+// загрузка с её настройками в чистую базу.
 
 loadBench()
 
@@ -65,6 +68,21 @@ async function outcome(base: Base, result: LoadResult | null) {
   }
 }
 type Outcome = Awaited<ReturnType<typeof outcome>>
+/** Живую копию записи Pipedrive удаляет пользователь CRM. */
+const remove = (base: Base, table: string, type: string, id: number | string) =>
+  sql`
+    update ${sql.table(table)}
+    set deleted_at = now(), deleted_by = (select id from "user" order by email limit 1)
+    where deleted_at is null and id in (select entity_id::uuid from external_link
+      where entity_type = ${type} and external_id = ${String(id)})
+  `.execute(base.owner)
+/** Живую копию записи Pipedrive правят в CRM: её время — новее любой версии архива. */
+const edit = (base: Base, table: string, id: number) =>
+  sql`
+    update ${sql.table(table)} set updated_at = now()
+    where deleted_at is null and id in (select entity_id::uuid from external_link
+      where entity_type = ${table} and external_id = ${String(id)})
+  `.execute(base.owner)
 const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000001'
 
 /** Сверх выгрузки поддельного Pipedrive: метки, сделка без контакта, лид, задачи без сделки. */
@@ -77,8 +95,7 @@ async function open(name: string): Promise<Base> {
     // Контакт 912 — только «Франча», 911 — только ALPI.
     state.activities.set(3061, { ...task, id: 3061, deal_id: null, person_id: 911 })
     state.activities.set(3062, { ...task, id: 3062, deal_id: null, person_id: 912 })
-    // Контакт лида — без сделок, он всегда в ALPI. Лид контакта, чьи сделки все во «Франче», чистая
-    // загрузка оставляет ждать, а после смены маршрута в ALPI есть прежняя копия контакта, и лид пишется.
+    // Контакт лида — без сделок, он всегда в ALPI.
     state.persons.set(FAKE_LEAD_PERSON, person(FAKE_LEAD_PERSON, { org_id: null }))
     state.leads = new Map([[LEAD, lead(LEAD)]])
   })
@@ -229,146 +246,298 @@ describe('настройки сменили между законченными 
     unrouted: { routes: { 1: ['alpi'] } },
     skipped: { routes: { 1: ['alpi'] }, skipped: [2] },
   }
-  const names = Object.keys(SETTINGS)
+  const PAIRS = Object.entries(SETTINGS).flatMap(([from, a]) =>
+    Object.entries(SETTINGS)
+      .filter(([to]) => to !== from)
+      .map(([to, b]) => ({ from, a, to, b, wrong: movedPipelines(a, b) })),
+  )
+  const REFUSED = PAIRS.filter((pair) => pair.wrong.length > 0)
+  const ALLOWED = PAIRS.filter((pair) => pair.wrong.length === 0)
+
+  /** Воронки, загруженные с настройками `a`, которым `b` меняет проект. */
+  function movedPipelines(a: Settings, b: Settings) {
+    return Object.entries(b.routes).flatMap(([id, [project]]) => {
+      const loadedIn = a.routes[Number(id)]?.[0]
+      return loadedIn && loadedIn !== project ? [{ id: Number(id), project, loadedIn }] : []
+    })
+  }
+
   /** Воронка 2 больше не переносится, а её сделки уже в CRM: загрузка их не убирает и говорит это. */
   const LEFT: Record<string, RegExp> = {
     unrouted: /deals: NO_ROUTE — /,
     skipped: /deals: воронку решено не переносить, а сделка уже в CRM — /,
   }
   /** Где обрывается переход: номера записей загрузки; пусто — без обрыва. */
-  const CRASHES: number[][] = [[], [90], [], [260, 40], [400], [170, 330]]
-  const clean = new Map<string, Outcome>()
+  const CRASHES: number[][] = [[90], [], [260, 40], [400], [170, 110]]
+  /** Базы, загруженные с каждой из настроек. */
+  const clean = new Map<string, { base: Base; expected: Outcome }>()
+  const cleanOf = (name: string) => {
+    const found = clean.get(name)
+    if (!found) throw new Error(`нет базы ${name}`)
+    return found
+  }
+  let startedAt: Date
 
   beforeAll(async () => {
-    for (const name of names) {
+    startedAt = new Date()
+    for (const [name, settings] of Object.entries(SETTINGS)) {
       const base = await open(`clean_${name}`)
-      await setSettings(base, SETTINGS[name] as Settings)
-      clean.set(name, await outcome(base, await load(base)))
+      await setSettings(base, settings)
+      clean.set(name, { base, expected: await outcome(base, await load(base)) })
     }
   }, 120_000)
 
-  const withoutLead = (found: Outcome): Outcome => ({
-    ...found,
-    records: found.records.filter((line) => !line.includes(LEAD)),
-    details: found.details.filter((line) => !line.includes(LEAD)),
+  it('переходов 42, и каждый — либо отказ, либо разрешён', () => {
+    expect([PAIRS.length, REFUSED.length, ALLOWED.length]).toEqual([42, 26, 16])
   })
 
-  /** Настройки по порядку, в котором каждая встречается сразу после каждой другой. */
-  function everyPair(): string[] {
-    const left = new Map(names.map((name) => [name, names.filter((other) => other !== name)]))
-    const path: string[] = []
-    const stack = [names[0] as string]
-    while (stack.length > 0) {
-      const next = left.get(stack.at(-1) as string)?.shift()
-      if (next) stack.push(next)
-      else path.push(stack.pop() as string)
+  /** Команда `route set` и всё, что пишет, отказывают: база та же, запросов в Pipedrive нет. */
+  async function expectRefused(base: Base, a: Settings, b: Settings) {
+    const requests = base.fake.requests.length
+    const content = () => dbContent(base.owner, startedAt)
+    const before = await content()
+    const wrong = movedPipelines(a, b)
+    for (const { id, project, loadedIn } of wrong) {
+      const command = runRouteCommand(base.app, ['set', String(id), project])
+      await expect(command).rejects.toThrow(
+        new RegExp(
+          `воронку Pipedrive ${id} нельзя привязать к проекту «${project}»: её сделки уже в проекте «${loadedIn}», \\d+ вместе с корзиной.*pnpm stand delete.*pnpm stand route set ${id} ${project} .*pnpm stand load`,
+        ),
+      )
     }
-    return path.reverse()
+    expect(await content()).toEqual(before)
+    // Без маршрута — то же: загруженные сделки остались.
+    for (const { id, project, loadedIn } of wrong) {
+      await runRouteCommand(base.app, ['unset', String(id)])
+      const command = runRouteCommand(base.app, ['set', String(id), project])
+      await expect(command).rejects.toThrow(new RegExp(`уже в проекте «${loadedIn}»`))
+    }
+    await setSettings(base, b)
+    const changed = await content()
+    const text = new RegExp(
+      wrong
+        .map(
+          (w) => `воронка Pipedrive ${w.id} привязана к проекту «${w.project}», .*«${w.loadedIn}»`,
+        )
+        .join('.*'),
+    )
+    await expect(load(base)).rejects.toThrow(SettingsChanged)
+    await expect(load(base)).rejects.toThrow(text)
+    // Опрос, ночная сверка и перечитывание записи: тот же текст — в ошибке задачи и в журнале.
+    const refresh: RefreshMessage = { entity: 'deal', pipedriveId: 1002 }
+    for (const run of [runPoll, runReconcile, (o: SyncOptions) => runRefresh(o, refresh)]) {
+      const log: string[] = []
+      const options = { ...syncOptions(base), log: (message: string) => log.push(message) }
+      await expect(run(options)).rejects.toThrow(text)
+      expect(log).toEqual([expect.stringMatching(text)])
+    }
+    expect(await content()).toEqual(changed)
+    expect(base.fake.requests.length).toBe(requests)
+    await setSettings(base, a)
+    expect(await content()).toEqual(before)
   }
 
-  it('любая после любой другой, с обрывами перехода и без: итог — как в чистой базе', async () => {
-    const base = await open('walk')
-    const path = everyPair()
-    expect(path).toHaveLength(names.length * (names.length - 1) + 1)
-    let torn = 0
-    for (const [step, name] of path.entries()) {
-      await setSettings(base, SETTINGS[name] as Settings)
-      for (const at of CRASHES[step % CRASHES.length] ?? []) {
-        if ((await loadUntil(base, at)) === null) torn += 1
+  it.each(REFUSED)(
+    '$from → $to: проект загруженной воронки другой — отказ',
+    async (pair) => {
+      await expectRefused(cleanOf(pair.from).base, pair.a, pair.b)
+    },
+    60_000,
+  )
+
+  it.each(ALLOWED)(
+    '$from → $to, с обрывами перехода и без: как в чистой базе',
+    async (pair) => {
+      const { from, a, to, b } = pair
+      const base = await open(`${from}_${to}`)
+      await setSettings(base, a)
+      await load(base)
+      const command = (...args: string[]) => runRouteCommand(base.app, args)
+      for (const id of Object.keys(a.routes)) {
+        if (!(Number(id) in b.routes)) await command('unset', id)
+      }
+      for (const id of a.skipped ?? []) await command('unskip', String(id))
+      for (const [id, route] of Object.entries(b.routes)) {
+        await command('set', id, ...route.filter((part) => part !== undefined))
+      }
+      for (const id of b.skipped ?? []) await command('skip', String(id))
+      for (const at of CRASHES[ALLOWED.indexOf(pair) % CRASHES.length] ?? []) {
+        expect(await loadUntil(base, at), `обрыва на ${at} не было`).toBeNull()
       }
       const actual = await outcome(base, await load(base))
-      const where = `шаг ${step}: ${path[step - 1] ?? 'пустая база'} → ${name}`
-      if (LEFT[name] && step > 0) expect(actual.lines.join('\n'), where).toMatch(LEFT[name])
-      // В ALPI не осталось ни одной воронки: лиду места нет. Чистая загрузка его не пишет, здесь он
-      // остаётся где был, а строка о нём — та же.
-      else if (name === 'franch') expect(withoutLead(actual), where).toEqual(clean.get(name))
-      else expect(actual, where).toEqual(clean.get(name))
-    }
-    expect(torn).toBeGreaterThan(path.length / 2)
-  }, 600_000)
+      if (LEFT[to] && a.routes[2]) expect(actual.lines.join('\n')).toMatch(LEFT[to])
+      else expect(actual).toEqual(cleanOf(to).expected)
+    },
+    60_000,
+  )
 
-  it('контакт, которого удалил пользователь CRM, в новом проекте не появляется', async () => {
-    const base = await openBase('party_deleted_by_user', (state) => {
-      state.deals.set(1060, deal(60, { person_id: 960, org_id: 860, pipeline_id: 2, stage_id: 21 }))
-      state.persons.set(960, person(960, { org_id: 860 }))
-      state.organizations.set(860, { ...state.organizations.get(801), id: 860 })
-    })
+  it('после отказа прежний маршрут вернули: загрузка, опрос и сверка идут', async () => {
+    const { base, expected } = cleanOf('start')
+    await expectRefused(base, START, MOVED)
+    expect((await runPoll(syncOptions(base))).status).toBe('done')
+    expect((await runReconcile(syncOptions(base))).status).toBe('done')
+    expect(await outcome(base, await load(base))).toEqual(expected)
+  }, 60_000)
+
+  it('воронка, где есть удалённое и правленое в CRM: смена проекта — отказ, база та же', async () => {
+    const base = await open('meddled')
+    await setSettings(base, START)
     await load(base)
-    for (const [table, id] of [
-      ['contact', '960'],
-      ['organization', '860'],
+    for (const [table, removed, edited] of [
+      ['deal', 1010, 1018],
+      ['task', 3014, 3020],
+      ['note', 4006, 4008],
     ] as const) {
-      await sql`
-        update ${sql.table(table)}
-        set deleted_at = now(), deleted_by = (select id from "user" order by email limit 1)
-        where id in (select entity_id::uuid from external_link
-          where entity_type = ${table} and external_id = ${id})
-      `.execute(base.owner)
+      await remove(base, table, table, removed)
+      await edit(base, table, edited)
     }
-    await setSettings(base, MOVED)
-    await load(base)
-    const copies = async (type: string, id: string) =>
-      (
-        await base.owner
-          .selectFrom('external_link')
-          .innerJoin('project', 'project.id', 'external_link.project_id')
-          .select('project.code')
-          .where('entity_type', '=', type)
-          .where('external_id', '=', id)
-          .orderBy('project.code')
-          .execute()
-      ).map((row) => row.code)
-    expect(await copies('contact', '960')).toEqual(['franch'])
-    expect(await copies('organization', '860')).toEqual(['franch'])
-    expect(await copies('contact', '902')).toEqual(['alpi', 'franch'])
+    await expectRefused(base, START, MOVED)
   }, 60_000)
 
-  it('сделки нет в новой выгрузке: переходит и при --entities без товаров, а список товаров остаётся не начатым', async () => {
-    const base = await openBase('moved_late', (state) => {
-      const [task] = state.activities.values()
-      state.activities.set(3098, { ...task, id: 3098, deal_id: 1098 })
-      state.byId.set('deals/1098', deal(98, { pipeline_id: 2, stage_id: 21, products_count: 1 }))
-      const [line] = state.dealProducts.values()
-      state.dealProducts.set(7098, { ...line, id: 7098, deal_id: 1098 })
-    })
+  it('все сделки воронки в корзине: они в счёт, проект не сменить', async () => {
+    const base = await openBase('all_trashed', () => {})
     await load(base)
-    expect((await live(base)).join('\n')).toMatch(/franch \| deal 1098 /)
-    await setSettings(base, MOVED)
-    const deals = finished(
-      await load(base, { entities: LOAD_ENTITIES.slice(0, LOAD_ENTITIES.indexOf('deal') + 1) }),
+    await sql`update deal set deleted_at = now() where project_id =
+      (select id from project where code = 'franch')`.execute(base.owner)
+    await expect(runRouteCommand(base.app, ['set', '2', 'alpi'])).rejects.toThrow(
+      /«franch», 25 вместе с корзиной/,
     )
-    expect((await live(base)).join('\n')).toMatch(/alpi \| deal 1098 /)
-    expect(await hasList(base.archive, deals.run, 'deals')).toBe(true)
-    expect(await hasList(base.archive, deals.run, 'deal_products')).toBe(false)
-
-    expect(lines(finished(await load(base)))).toEqual([])
-    const records = (await live(base)).join('\n')
-    expect(records).toMatch(/alpi \| task 3098 /)
-    expect(records).not.toMatch(/franch \| (deal 1098|task 3098) /)
   }, 60_000)
+})
 
-  it('запись, которую удалил пользователь CRM, смена маршрута не возвращает', async () => {
+describe('сделку перенесли в воронку другого проекта в самом Pipedrive', () => {
+  const T = (month: number) => `2026-0${month}-01T00:00:00Z`
+  const noteTime = (at: string) => at.replace('T', ' ').replace('Z', '')
+  const toAlpi = { pipeline_id: 1, stage_id: 11 }
+  const toFranch = { pipeline_id: 2, stage_id: 21 }
+  const about = async (base: Base) =>
+    (await live(base)).filter((line) => /(deal 1002|task 3002|note 4002) \|/.test(line))
+  const all = (code: string) =>
+    ['deal 1002', 'note 4002', 'task 3002'].map((name) =>
+      expect.stringContaining(`${code} | ${name} |`),
+    )
+  /** Чем изменение доходит до CRM. */
+  const WAYS: [string, (base: Base) => Promise<unknown>][] = [
+    ['загрузка', (base) => load(base)],
+    ['опрос', (base) => runPoll(syncOptions(base))],
+  ]
+
+  it.each(WAYS)(
+    '%s: она, её задача и заметка переходят, а копия в корзине отказа не даёт',
+    async (name, bring) => {
+      const base = await openBase(`pd_move_${name === 'опрос' ? 'poll' : 'load'}`, () => {})
+      await load(base)
+      base.fake.change('deals', 1002, { ...toAlpi, update_time: T(1) })
+      await bring(base)
+      expect(await about(base)).toEqual(all('alpi'))
+      expect((await recordSets(base.owner)).join('\n')).toMatch(/franch \| deal 1002 .*в корзине/)
+
+      await runRouteCommand(base.app, ['set', '1', 'alpi'])
+      await runRouteCommand(base.app, ['set', '2', 'franch'])
+      expect((await runPoll(syncOptions(base))).status).toBe('done')
+      expect((await runReconcile(syncOptions(base))).status).toBe('done')
+      expect(lines(finished(await load(base)))).toEqual([])
+      expect(await about(base)).toEqual(all('alpi'))
+    },
+    60_000,
+  )
+
+  it.each(WAYS)(
+    '%s: копии удалил пользователь, новая версия их вернула, и сделка переехала назад: всё живо',
+    async (name, bring) => {
+      const base = await openBase(`pd_back_${name === 'опрос' ? 'poll' : 'load'}`, () => {})
+      await load(base)
+      await remove(base, 'task', 'task', 3002)
+      await remove(base, 'note', 'note', 4002)
+      base.fake.change('deals', 1002, { ...toAlpi, update_time: T(1) })
+      await bring(base)
+      // Удалённое пользователем переезд сделки не возвращает.
+      expect(await about(base)).toEqual([expect.stringContaining('alpi | deal 1002 |')])
+
+      base.fake.change('activities', 3002, { update_time: T(2) })
+      base.fake.change('notes', 4002, { update_time: noteTime(T(2)) })
+      await bring(base)
+      expect(await about(base)).toEqual(all('alpi'))
+
+      base.fake.change('deals', 1002, { ...toFranch, update_time: T(3) })
+      await bring(base)
+      expect(await about(base)).toEqual(all('franch'))
+      expect(lines(finished(await load(base)))).toEqual([])
+      expect(await about(base)).toEqual(all('franch'))
+    },
+    60_000,
+  )
+})
+
+describe('то, что удалили или перенесли в CRM', () => {
+  it('удалённую запись повтор загрузки не возвращает', async () => {
     const base = await open('deleted_by_user')
     await load(base)
-    const remove = (table: 'deal' | 'task' | 'note', type: string, id: string) =>
-      sql`
-        update ${sql.table(table)}
-        set deleted_at = now(), deleted_by = (select id from "user" order by email limit 1)
-        where id in (select entity_id::uuid from external_link
-          where entity_type = ${type} and external_id = ${id})
-      `.execute(base.owner)
-    await remove('deal', 'deal', '1006')
-    await remove('task', 'task', '3008')
-    await remove('note', 'note', '4010')
-    await remove('deal', 'lead', LEAD)
-    for (const settings of [START, MOVED, START, MOVED]) {
-      await setSettings(base, settings)
+    await remove(base, 'deal', 'deal', 1006)
+    await remove(base, 'task', 'task', 3008)
+    await remove(base, 'note', 'note', 4010)
+    await remove(base, 'deal', 'lead', LEAD)
+    for (const _ of [1, 2]) {
       const result = finished(await load(base))
       const records = (await live(base)).join('\n')
       expect(records).not.toMatch(/\| (deal 1006|task 3008|note 4010|lead \S+) \|/)
       // Соседние — на месте.
       expect(records).toMatch(/\| deal 1008 \|/)
       expect(lines(result)).toEqual([])
+    }
+  }, 60_000)
+
+  it('контакт, удалённый в одном проекте, в другом заводится для своей открытой сделки, а в том же — потеря', async () => {
+    const base = await openBase('party_deleted_by_user', (state) => {
+      state.deals.set(1060, deal(60, { person_id: 960, org_id: 860, pipeline_id: 1, stage_id: 11 }))
+      state.persons.set(960, person(960, { org_id: 860 }))
+      state.organizations.set(860, { ...state.organizations.get(801), id: 860 })
+    })
+    await load(base)
+    await remove(base, 'contact', 'contact', 960)
+    await remove(base, 'organization', 'organization', 860)
+    const inFranch = { person_id: 960, org_id: 860, pipeline_id: 2, stage_id: 21, status: 'open' }
+    base.fake.state.deals.set(1061, deal(61, inFranch))
+    expect(loadFailures(finished(await load(base)))).toEqual([])
+    expect(await live(base)).toContainEqual(
+      expect.stringMatching(/franch \| deal 1061 \| open \| контакт: contact 960/),
+    )
+
+    const inAlpi = { person_id: 960, org_id: null, pipeline_id: 1, stage_id: 11, status: 'open' }
+    base.fake.state.deals.set(1062, deal(62, inAlpi))
+    expect(loadFailures(finished(await load(base)))).toContainEqual(
+      expect.stringMatching(/deals: PENDING_LINK — 1 \(id 1062\)/),
+    )
+  }, 60_000)
+
+  it('лид, который пользователь перенёс в другую воронку, остаётся в ней', async () => {
+    const base = await open('lead_by_hand')
+    await setSettings(base, MOVED)
+    await load(base)
+    await sql`
+      with w as (
+        select s.id as stage, p.id as pipeline from external_link l
+        join pipeline p on p.id = l.entity_id::uuid join stage s on s.pipeline_id = p.id
+        where l.entity_type = 'pipeline' and l.external_id = '2' order by s.position limit 1
+      ), moved as (
+        update deal set pipeline_id = w.pipeline, stage_id = w.stage, updated_at = now() from w
+        where deal.id = (select entity_id::uuid from external_link where entity_type = 'lead')
+        returning deal.id, deal.project_id, w.pipeline
+      )
+      insert into change_log (project_id, entity_type, entity_id, field, after)
+      select project_id, 'deal', id, 'pipelineId', to_jsonb(pipeline) from moved
+    `.execute(base.owner)
+    // Новая версия лида и её повтор.
+    const old = base.fake.state.leads.get(LEAD)
+    base.fake.state.leads.set(LEAD, {
+      ...old,
+      title: 'Нова назва',
+      update_time: '2027-01-01 00:00:00',
+    })
+    for (const _ of [1, 2]) {
+      expect(lines(finished(await load(base)))).toEqual([])
+      const own = (await details(base)).filter((line) => line.includes(LEAD))
+      expect(own).toEqual([expect.stringMatching(/Нова назва \| pd-2 \|/)])
     }
   }, 60_000)
 })

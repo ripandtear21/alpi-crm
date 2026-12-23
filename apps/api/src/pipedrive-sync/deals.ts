@@ -47,7 +47,6 @@ import {
 } from './pd-schema.ts'
 import { findRoute } from './routes.ts'
 import {
-  deletedByUser,
   mergeLinkedCopies,
   projectIds,
   trashRow,
@@ -325,7 +324,6 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
       'id',
       'updated_at',
       'deleted_at',
-      'deleted_by',
       'archived_at',
       'primary_contact_id',
       'organization_id',
@@ -627,8 +625,7 @@ async function check(
 /**
  * Сделка `pd` в проекте её маршрута `projectId` (транзакция `withSyncProject`). Проверки — до
  * первой записи: заблокированная сделка не меняет ни себя, ни других (участие ответственного
- * тоже не заводится). `liveElsewhere` — в другом проекте живая копия сделки: копия здесь в корзине
- * той же версии — маршрут воронки сменили и вернули, она возвращается.
+ * тоже не заводится).
  */
 async function writeDeal(
   trx: Transaction<Database>,
@@ -636,15 +633,15 @@ async function writeDeal(
   projectId: string,
   pd: PdDeal,
   raw: unknown,
-  liveElsewhere: boolean,
   issues: PendingIssues,
 ): Promise<RouteWrite> {
   const row = await dealRow(trx, pd.pipedriveId)
-  const again =
-    row !== null &&
-    (row.deleted_at === null ? await onTrashedContact(trx, row) : liveElsewhere) &&
-    sameTime(pd.updatedAt, row.updated_at)
-  if (row && !isNewer(pd.updatedAt, row.updated_at) && !again) {
+  const contactTrashed = row !== null && (await onTrashedContact(trx, row))
+  if (
+    row &&
+    !isNewer(pd.updatedAt, row.updated_at) &&
+    !(contactTrashed && sameTime(pd.updatedAt, row.updated_at))
+  ) {
     const live = row.deleted_at === null
     // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать. Только
     // живой сделке и только той же версией: в более старой версии организация могла быть другой.
@@ -807,7 +804,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   // Один проход по проектам: копии сделки и её открытые проблемы. Копия в другом проекте новее
   // этой версии — версия устаревшая (сделку с тех пор перенесли): в проекте маршрута не пишется,
   // иначе живых копий было бы две.
-  const others: { projectId: string; row: DealRow | null; issues: boolean }[] = []
+  const others: { projectId: string; copy: boolean; issues: boolean }[] = []
   let own: DealRow | null = null
   let stale = false
   for (const id of await projectIds(ctx.db, ctx.projects)) {
@@ -819,24 +816,10 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
       own = seen.row
       continue
     }
-    others.push({ projectId: id, ...seen })
+    others.push({ projectId: id, copy: seen.row !== null, issues: seen.issues })
     if (seen.row && isNewer(seen.row.updated_at, pd.updatedAt)) stale = true
   }
   if (stale) return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
-  const retireOthers = async () => {
-    const retired: DealWrite[] = []
-    for (const other of others) {
-      if (!other.row && !other.issues) continue
-      const done = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, false)
-      if (done.id !== null) retired.push({ projectId: other.projectId, ...done })
-    }
-    return retired
-  }
-  const elsewhere = others.map((other) => other.row)
-  if (deletedByUser(own, elsewhere, pd.updatedAt)) {
-    return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers())]
-  }
-  const liveElsewhere = elsewhere.some((row) => row !== null && row.deleted_at === null)
 
   // Проблемы прохода — с версией этой записи (тикет 16): старая версия не закроет проблему более
   // новой, заблокированной здесь или в другом проекте.
@@ -851,10 +834,11 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   }
   const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
     withSyncProject(ctx.db, projectId, (trx) =>
-      withIssues(trx, issues, () => writeDeal(trx, ctx, projectId, pd, raw, liveElsewhere, issues)),
+      withIssues(trx, issues, () => writeDeal(trx, ctx, projectId, pd, raw, issues)),
     ),
   )
-  if (!current) return [{ projectId, ...write }]
+  const writes: DealWrite[] = [{ projectId, ...write }]
+  if (!current) return writes
 
   // В проекте маршрута живая копия этой версии — копии в других проектах в корзину, и при
   // повторе той же версии (прерванный перенос доделывается). Проблемы других проектов
@@ -862,7 +846,12 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   // только не новее этой версии: проблему более новой версии, заблокированной там, не закрывает
   // ни повтор, ни опоздавшая записанная версия (долги (а), (б), (г) тикета 11). Проект без копии
   // и без открытых проблем сделки не трогается.
-  return [{ projectId, ...write }, ...(await retireOthers())]
+  for (const other of others) {
+    if (!other.copy && !other.issues) continue
+    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, false)
+    if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
+  }
+  return writes
 }
 
 /**

@@ -56,7 +56,7 @@ import {
   reasonOf,
 } from './load-check.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
-import { listRoutes, listSkippedPipelines } from './routes.ts'
+import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 
 // Первичная загрузка из Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Первичная загрузка»;
 // ADR 0008): шаг 1 — списки в архив (archive.ts), шаг 2 — запись из архива по реестру
@@ -87,9 +87,9 @@ import { listRoutes, listSkippedPipelines } from './routes.ts'
 // - Куда пишется запись, решают проекты загрузки, маршруты и список «не переносить» (loadScope):
 //   с первой записи они в состоянии. Стали другими, пока загрузка не закончена (к продолжению или
 //   посреди неё), — отказ (SettingsChanged) с названными отличиями, место остаётся. Между
-//   законченными загрузками менять их можно: сделки, задачи и заметки переходят в новый проект,
-//   прежние копии — в корзину, а вернули настройку — обратно (копии контактов и организаций в
-//   прежнем проекте остаются, как и у опроса). Так же — чужой аккаунт Pipedrive (sameAccount).
+//   законченными загрузками менять их можно, кроме проекта воронки, чьи сделки уже в CRM:
+//   `route set` и загрузка отказывают (wrongRoutes, routes.ts). Так же — чужой аккаунт Pipedrive
+//   (sameAccount).
 // - Запуск с `--entities`, который
 //   прерванную загрузку не закончил, её состояния не сбрасывает; сбрасывается оно последним —
 //   после файла итога (LoadOptions.report). После записи сущности — её курсор опроса (`last_update_time` —
@@ -605,7 +605,7 @@ async function sameScope(
   const now = await loadScope(db, projects)
   if (JSON.stringify(now) === JSON.stringify(was)) return
   throw new SettingsChanged(
-    `загрузка не закончена, а её настройки изменились — ${(await scopeChanges(db, was, now)).join('; ')}. Место загрузки сохранено. Либо верните прежние настройки (route set, unset, skip, unskip, --project) и запустите ту же команду: она продолжит с этого места. Либо загрузите с новыми в чистую базу. Когда загрузка дойдёт до конца, хотя бы и с потерями, настройки можно менять`,
+    `загрузка не закончена, а её настройки изменились — ${(await scopeChanges(db, was, now)).join('; ')}. Место загрузки сохранено. Либо верните прежние настройки (route set, unset, skip, unskip, --project) и запустите ту же команду: она продолжит с этого места. Либо загрузите с новыми в чистую базу. Когда загрузка дойдёт до конца, хотя бы и с потерями, настройки можно менять — кроме проекта воронки, чьи сделки уже в CRM`,
   )
 }
 
@@ -1114,73 +1114,6 @@ async function relink(
   return { passes, notFound: sumSizes(notFound) }
 }
 
-/**
- * Id Pipedrive живых сделок не в проекте маршрута их воронки: после смены маршрута. Воронка без
- * маршрута — не в счёт: о её сделках говорит сверка.
- */
-async function misplacedDeals(ctx: LoadContext): Promise<Set<number>> {
-  const found = new Set<number>()
-  const routes = [...(await ctx.routes())]
-  for (const projectId of ctx.projects) {
-    const elsewhere = routes.flatMap(([id, project]) => (project === projectId ? [] : [String(id)]))
-    if (elsewhere.length === 0) continue
-    const { rows } = await withProject(ctx.db, projectId, (trx) =>
-      sql<{ external_id: string }>`
-        select l.external_id from external_link w
-        join deal d on d.pipeline_id = w.entity_id::uuid and d.deleted_at is null
-        join external_link l on l.entity_id = d.id::text and l.entity_type = 'deal'
-          and l.source = w.source
-        where w.source = 'pipedrive' and w.entity_type = 'pipeline'
-          and w.external_id in (${sql.join(elsewhere)})
-      `.execute(trx),
-    )
-    for (const row of rows) found.add(Number(row.external_id))
-  }
-  return found
-}
-
-/**
- * Сделки, которые переносит смена маршрута, а в выгрузке их нет (прошлая загрузка дочитала их по id
- * или их с тех пор удалили), — в архив по id, со строками товаров: иначе в прежнем проекте остались
- * бы и они, и их задачи с заметками. Которых нет и в Pipedrive, те остаются: удалённое между
- * загрузками убирает ночная сверка.
- */
-async function fetchMisplaced(
-  options: LoadOptions,
-  ctx: LoadContext,
-  archive: LoadArchive,
-  progress: LoadState,
-  sameAccount: () => Promise<void>,
-): Promise<void> {
-  const ids = await misplacedDeals(ctx)
-  if (ids.size === 0) return
-  for await (const raw of ctx.items('deals')) ids.delete(recordId(raw) ?? 0)
-  if (ids.size === 0) return
-  await sameAccount()
-  const def = entityDef('deal')
-  const added: unknown[] = []
-  for (const id of ids) {
-    try {
-      const raw = await def.fetchOne?.(options.client, id)
-      if (recordId(raw) === id) added.push(raw)
-    } catch (error) {
-      if (!isNotFound(error)) throw error
-    }
-  }
-  if (added.length === 0) return
-  // Строки — раньше сделок и только в уже выгруженный список, как в relink: сделку в архиве второй
-  // раз не дочитают, а начатый здесь список сошёл бы за выгруженный целиком.
-  const lines = (await hasList(options.archiveRoot, progress.run, 'deal_products'))
-    ? await fetchDealProducts(options.client, added)
-    : []
-  for (const [to, items] of [['deal_products', lines] as const, ['deals', added] as const]) {
-    if (items.length === 0) continue
-    await archive.append(to, items)
-    ctx.changed(to)
-  }
-  for (const raw of added) putId(progress.fetched, 'deal', recordId(raw) ?? 0)
-}
-
 /** Id Pipedrive организаций, у живых копий которых в проектах загрузки нет владельца. */
 async function organizationsWithoutOwner(
   db: Kysely<Database>,
@@ -1245,6 +1178,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   const { state, old } = (await readState(db)) ?? { state: null, old: false }
   // До первой записи, и когда просят другой архив: незаконченная загрузка уже в базе.
   if (state?.scope) await sameScope(db, state.scope, ids)
+  const wrong = await wrongRoutes(db)
+  if (wrong !== null) throw new SettingsChanged(wrong)
   let run: string
   let resumed = false
   if (options.fromArchive !== undefined) {
@@ -1315,10 +1250,6 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     for (const l of lists) {
       archived.push({ list: l, count: await archive.count(l), fetched: missing.includes(l) })
     }
-  }
-
-  if (requested.has('deal') && !written.has('deal')) {
-    await fetchMisplaced(options, ctx, archive, progress, sameAccount)
   }
 
   // Зеркало — после выгрузки и до первой записи: ошибка выгрузки проекты не закрывает.

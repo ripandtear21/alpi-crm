@@ -1,4 +1,4 @@
-import { type Database, withProject } from '@alpi/db'
+import type { Database } from '@alpi/db'
 import { normalizeEmail, normalizePhone } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
@@ -24,7 +24,6 @@ import {
 } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
 import {
-  deletedByUser,
   mergeLinkedCopies,
   projectsWithLink,
   trashOrUnlink,
@@ -322,8 +321,6 @@ export async function defaultProjectId(db: Kysely<Database>): Promise<string> {
 export interface ProjectTarget {
   projectId: string
   addOwnerMember: boolean
-  /** Ссылки в этом проекте ещё нет, а в этих есть. */
-  linkedIn?: string[]
 }
 
 /** Проекты сделок записи по указателю (сделок её персон — тоже) → право завести участие владельцу. */
@@ -362,8 +359,9 @@ async function dealProjects(
 }
 
 /**
- * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копии
- * в других проектах остаются от прежних маршрутов: задачу и заметку контакта они к себе не уводят.
+ * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копия
+ * в другом проекте остаётся с тех пор, как у записи не было там своих сделок (воронке ещё не задали
+ * маршрут): задачу и заметку контакта она к себе не уводит.
  */
 export type PartyHomes = (
   entity: PartyEntity,
@@ -423,7 +421,6 @@ export async function projectTargets(
     fallback ??= await defaultProjectId(db)
     return fallback
   }
-  const linked = new Set(targets.keys())
   if (index) {
     for (const target of await dealProjects(db, entity, pipedriveId, index)) put(...target)
   }
@@ -444,12 +441,7 @@ export async function projectTargets(
     put(await defaultProject(), true)
   }
   return [...targets]
-    .map(([projectId, addOwnerMember]) => ({
-      projectId,
-      addOwnerMember,
-      // Копия есть в других проектах, а здесь — впервые (сменили маршрут, появилась сделка).
-      ...(linked.size > 0 && !linked.has(projectId) ? { linkedIn: [...linked] } : {}),
-    }))
+    .map(([projectId, addOwnerMember]) => ({ projectId, addOwnerMember }))
     .sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0))
 }
 
@@ -502,7 +494,7 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
     entity === 'contact'
       ? await trx
           .selectFrom('contact')
-          .select(['id', 'updated_at', 'deleted_at', 'deleted_by', 'owner_id', 'organization_id'])
+          .select(['id', 'updated_at', 'deleted_at', 'owner_id', 'organization_id'])
           .where('id', '=', linkedId)
           .forUpdate()
           .executeTakeFirst()
@@ -512,7 +504,6 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
             'id',
             'updated_at',
             'deleted_at',
-            'deleted_by',
             'owner_id',
             sql<null>`null`.as('organization_id'),
           ])
@@ -617,28 +608,6 @@ async function fillMissingOwner(
 }
 
 /**
- * Новая копия в проекте `target` не нужна: запись этой версии пользователь CRM удалил во всех проектах,
- * где она была (deletedByUser, trash-links.ts).
- */
-async function notHere(
-  db: Kysely<Database>,
-  entity: PartyEntity,
-  target: ProjectTarget,
-  pd: PartyBase,
-): Promise<boolean> {
-  if (!target.linkedIn) return false
-  const copies = []
-  for (const projectId of target.linkedIn) {
-    const { row } = await withProject(db, projectId, (trx) =>
-      linkedRow(trx, entity, pd.pipedriveId),
-    )
-    copies.push(row)
-  }
-  const live = copies.some((copy) => copy !== null && copy.deleted_at === null)
-  return !live && deletedByUser(null, copies, pd.updatedAt)
-}
-
-/**
  * Пишет организацию Pipedrive `raw` (запись `/api/v2/organizations`) в проекты `targets`
  * (`projectTargets`: проект и право завести участие владельцу): в каждом проекте — своя
  * транзакция `withSyncProject` вместе с проблемами.
@@ -651,7 +620,6 @@ export async function upsertOrganization(
   const pd = toOrganization(raw)
   const writes: PartyWrite[] = []
   for (const target of targets) {
-    if (await notHere(ctx.db, 'organization', target, pd)) continue
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
     const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
@@ -793,7 +761,6 @@ export async function upsertContact(
   const pd = toPerson(raw)
   const writes: PartyWrite[] = []
   for (const target of targets) {
-    if (await notHere(ctx.db, 'contact', target, pd)) continue
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
     const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {

@@ -30,6 +30,7 @@ import {
   readCursors,
   refreshRecord,
   type SyncOptions,
+  stopOnWrongRoutes,
 } from './poll.ts'
 import { projectIds } from './trash-links.ts'
 
@@ -153,6 +154,7 @@ async function reconcile(
     opts.log('Сверка Pipedrive пропущена: первичной загрузки не было (pipedrive-sync load)')
     return skipped('no-load')
   }
+  await stopOnWrongRoutes(opts)
   // Пользователи, справочники и описания полей — свежие, в контексте (prepareContext); сверка
   // пишет поля по полным спискам.
   const { db, client, now, log } = opts

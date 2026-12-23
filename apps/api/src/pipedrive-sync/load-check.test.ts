@@ -1,6 +1,5 @@
 import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
-import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { createLoadContext, LOAD_ENTITIES } from './entities.ts'
 import { loadFailures, loadReviews, loadSummary, renderLoadReport } from './load.ts'
 import { loadArchive } from './load-archive.ts'
@@ -15,9 +14,18 @@ import {
 import { deal, LOAD_TOKEN } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
-import { setRoute, skipPipeline } from './routes.ts'
+import { skipPipeline } from './routes.ts'
 import { readSyncStatus } from './status.ts'
-import { type Base, load, loadBench, NOW, openBase, type State } from './testing/load-bench.ts'
+import {
+  type Base,
+  load,
+  loadBench,
+  NOW,
+  openBase,
+  type State,
+  setSettings,
+  syncOptions,
+} from './testing/load-bench.ts'
 import { openIssueLines, recordSets } from './testing/record-sets.ts'
 
 // Что первичная загрузка говорит о незаписанном (тикет crm-pipedrive-sync/31): причины сверки, список
@@ -36,17 +44,6 @@ const loaded = async (base: Base, extra?: Parameters<typeof load>[1]) => {
 }
 const recordsText = async (base: Base) => (await recordSets(base.owner)).join('\n')
 const issuesText = async (base: Base) => (await openIssueLines(base.owner)).join('\n')
-const syncOptions = (base: Base) => ({
-  db: base.app,
-  client: createPipedriveClient({
-    token: LOAD_TOKEN,
-    fetch: base.fake.fetch,
-    sleep: async () => {},
-    now: () => NOW.getTime(),
-  }),
-  now: () => NOW,
-  log: () => {},
-})
 
 describe('воронка, которую решено не переносить', () => {
   /** Открытая сделка 1060 воронки 9 с товаром, задачей и заметкой, и закрытая 1061. */
@@ -248,8 +245,9 @@ describe('живая копия не в своём проекте', () => {
       ),
     )
   }
-  const move = (base: Base, projectCode: string) =>
-    setRoute(base.app, { pipedrivePipelineId: 2, projectCode })
+  /** Маршрут воронки 2 мимо команды `route`: она отказала бы. */
+  const move = (base: Base, project: string) =>
+    setSettings(base, { routes: { 1: ['alpi'], 2: [project] } })
   /** Копия `type` № `id` в проекте `code` — живая или в корзине синхронизации. */
   const setCopy = (base: Base, table: 'deal' | 'task', id: number, code: string, live: boolean) =>
     sql`
@@ -275,6 +273,11 @@ describe('живая копия не в своём проекте', () => {
     // Задачи и заметки там же, где их сделки.
     expect(Object.keys(wrong)).toEqual([`deals: ${WRONG_PROJECT}`])
 
+    // Маршрут прежний, а две сделки перенесли в воронку ALPI в самом Pipedrive.
+    await move(base, 'franch')
+    for (const id of [1002, 1004]) {
+      base.fake.change('deals', id, { pipeline_id: 1, stage_id: 11, update_time: T4 })
+    }
     const second = await loaded(base)
     expect([loadFailures(second), loadReviews(second)]).toEqual([[], []])
     await setCopy(base, 'task', 3002, 'alpi', false)

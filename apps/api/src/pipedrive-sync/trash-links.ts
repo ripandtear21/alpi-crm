@@ -62,14 +62,15 @@ interface CopyState {
   updated_at: Date | string
   deleted_at: Date | string | null
   deleted_by: string | null
-  deleted_by_api_key_id?: string | null
+  deleted_by_api_key_id: string | null
 }
 
 /**
- * Эту же версию записи (или более новую) пользователь CRM удалил, и живой копии нет в проекте, куда
- * она идёт (`own`). Смена маршрута такую запись не возвращает: ни из корзины, ни новой копией в другом
- * проекте. Вернёт её только более новая версия из Pipedrive — как и без смены маршрута. Корзину
- * синхронизации выдаёт пустой `deleted_by` (trashRow).
+ * Эту же версию задачи или заметки (или более новую) пользователь CRM удалил, и живой копии этой
+ * версии нет ни в проекте, куда она идёт (`own`), ни в других. Переезд сделки в другой проект такую
+ * запись не возвращает: ни из корзины, ни новой копией. Вернёт её только более новая версия из
+ * Pipedrive; с этого момента она жива, хотя прежняя копия и осталась в корзине пользователя с той же
+ * версией (retireIn). Корзину синхронизации выдаёт пустой `deleted_by` (trashRow).
  */
 export function deletedByUser(
   own: CopyState | null,
@@ -77,12 +78,12 @@ export function deletedByUser(
   version: Date,
 ): boolean {
   if (own?.deleted_at === null) return false
-  return [own, ...others].some(
-    (copy) =>
-      copy !== null &&
-      copy.deleted_at !== null &&
-      (copy.deleted_by !== null || (copy.deleted_by_api_key_id ?? null) !== null) &&
-      new Date(copy.updated_at).getTime() >= version.getTime(),
+  const same = [own, ...others].filter(
+    (copy) => copy !== null && new Date(copy.updated_at).getTime() >= version.getTime(),
+  )
+  return (
+    !same.some((copy) => copy?.deleted_at === null) &&
+    same.some((copy) => (copy?.deleted_by ?? copy?.deleted_by_api_key_id ?? null) !== null)
   )
 }
 

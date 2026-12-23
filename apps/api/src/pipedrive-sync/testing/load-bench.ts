@@ -9,7 +9,7 @@ import { afterAll, beforeAll } from 'vitest'
 import { createPipedriveClient } from '../../pipedrive-filters/client.ts'
 import { type LoadResult, runLoad } from '../load.ts'
 import { LOAD_TOKEN } from '../load-fake.ts'
-import { setRoute, skipPipeline } from '../routes.ts'
+import { defaultPipelineCode, setRoute, skipPipeline } from '../routes.ts'
 import { Crash, crashDb } from './crash.ts'
 import { type FakePipedrive, fakePipedrive } from './fake-pipedrive.ts'
 
@@ -128,6 +128,19 @@ export async function load(
   }
 }
 
+/** Чем вызвать опрос и ночную сверку базы `base`. */
+export const syncOptions = (base: Base) => ({
+  db: base.app,
+  client: createPipedriveClient({
+    token: LOAD_TOKEN,
+    fetch: base.fake.fetch,
+    sleep: async () => {},
+    now: () => NOW.getTime(),
+  }),
+  now: () => NOW,
+  log: () => {},
+})
+
 /** Загрузка, которая обрывается на своей записи № `at` (crash.ts); null — оборвалась. */
 export async function loadUntil(base: Base, at: number): Promise<LoadResult | null> {
   const db = crashDb(base.appUrl, new Crash(at))
@@ -144,16 +157,19 @@ export interface Settings {
   skipped?: number[]
 }
 
-/** Ставит настройки `settings` вместо прежних — ролью приложения, как команда `route`. */
-export async function setSettings({ app }: Base, settings: Settings): Promise<void> {
+/** Ставит настройки `settings` вместо прежних мимо команды `route`: без её отказов. */
+export async function setSettings({ app, projects }: Base, settings: Settings): Promise<void> {
   await app.deleteFrom('pipedrive_route').execute()
   await app.deleteFrom('pipedrive_pipeline_skip').execute()
   for (const [id, [projectCode, pipelineCode]] of Object.entries(settings.routes)) {
-    await setRoute(app, {
-      pipedrivePipelineId: Number(id),
-      projectCode,
-      ...(pipelineCode ? { pipelineCode } : {}),
-    })
+    await app
+      .insertInto('pipedrive_route')
+      .values({
+        pipedrive_pipeline_id: Number(id),
+        project_id: projects.find((p) => p.code === projectCode)?.id ?? '',
+        pipeline_code: pipelineCode ?? defaultPipelineCode(Number(id)),
+      })
+      .execute()
   }
   for (const id of settings.skipped ?? []) await skipPipeline(app, id)
 }

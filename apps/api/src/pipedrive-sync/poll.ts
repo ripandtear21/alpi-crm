@@ -34,6 +34,7 @@ import {
 } from './entities.ts'
 import { queueDealHistory } from './history-state.ts'
 import { fetchNotes, trashLinked as trashNote } from './notes.ts'
+import { wrongRoutes } from './routes.ts'
 import { fetchTasks, trashTask } from './tasks.ts'
 import { projectsWithLink } from './trash-links.ts'
 
@@ -405,6 +406,18 @@ async function saveCursor(
     .execute()
 }
 
+/**
+ * Проект загруженной воронки изменили мимо `route set` (routes.ts) — опрос, сверка и перечитывание
+ * останавливаются до первого запроса и записи. Причина — и в журнале: ошибку задачи pg-boss держит
+ * только в своей таблице.
+ */
+export async function stopOnWrongRoutes({ db, log }: SyncOptions): Promise<void> {
+  const wrong = await wrongRoutes(db)
+  if (wrong === null) return
+  log(`Синхронизация Pipedrive остановлена: ${wrong}`)
+  throw new Error(wrong)
+}
+
 // ─── Опрос ───────────────────────────────────────────────────────────────────────────────────
 
 export interface PollResult {
@@ -446,6 +459,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     opts.log('Опрос Pipedrive пропущен: первичной загрузки не было (pipedrive-sync load)')
     return skipped('no-load')
   }
+  await stopOnWrongRoutes(opts)
   const { ctx, fieldsFetched } = await prepareContext(opts, projects)
   const failed: RecordFailure[] = []
   const inbox = await processInbox(opts, ctx, failed)
@@ -749,6 +763,7 @@ export async function runRefresh(
   const projects = await mirrorProjects(opts.db)
   if (projects.size === 0) return 'no-mirror'
   const run = await trySyncLock(opts.db, async () => {
+    await stopOnWrongRoutes(opts)
     const { ctx } = await prepareContext(opts, projects)
     return refreshRecord(opts, ctx, entity, pipedriveId)
   })
