@@ -91,7 +91,7 @@ async function moveDealTasks(db: Kysely<unknown>, merge: Merge): Promise<void> {
 }
 
 async function moveContactLinks(db: Kysely<unknown>, merge: Merge): Promise<void> {
-  // people — связи задач до изменений: все части запроса видят один снимок.
+  // before и after считаются по связям до изменений: все части запроса видят один снимок.
   await sql`
     with link as (
       select tc.task_id,
