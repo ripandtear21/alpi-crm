@@ -50,8 +50,11 @@ function withoutCreate(permissions: RolePermissions): RolePermissions {
 async function renderContacts(
   permissions: RolePermissions = fullPermissions(),
   rows: ContactRow[] = [fakeContactRow({ firstName: 'Ірина', lastName: 'Мельник' })],
+  /** Набор колонок, который пользователь выбрал раньше; нет — по умолчанию. */
+  columns?: string[],
 ) {
   const lists = fakeListsApi({ contacts: rows }, permissions)
+  if (columns) lists.savedColumns.contacts = columns
   const contacts = fakeContactsApi({
     contacts: [sampleContact({ phones: ['+380671234567'] })],
   })
@@ -326,6 +329,31 @@ describe('колонки списка контактов', () => {
     expect(links('Павло')).toEqual([['112', 'tel:112']])
     expect(links('Закритий')).toEqual([])
     expect(cells(table, 'Закритий').slice(2, 4)).toEqual(['', ''])
+  })
+
+  // Тикет crm-pipedrive-look/84: раскладку happy-dom не считает — проверяются классы и подсказки,
+  // правило — в deals/list/lists-css.test.ts, ширина на 1440 px — замером в браузере.
+  it('колонки по умолчанию: имя, организация, email и владелец сжимаются, полный текст — в подсказке', async () => {
+    await renderContacts(fullPermissions(), rows())
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    const link = await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    expect(table.classList).toContain('list-table--default')
+    const shrinking = (link.closest('tr') as HTMLElement).querySelectorAll<HTMLElement>(
+      '.list-shrink',
+    )
+    const full = ['Ірина Мельник', 'ТОВ Вигадка', 'iryna@example.test', 'Остап Тестовий']
+    expect([...shrinking].map((element) => element.textContent)).toEqual(full)
+    expect([...shrinking].map((element) => element.title)).toEqual(full)
+  })
+
+  it.each([
+    ['часть набора по умолчанию', ['name', 'email'], true],
+    ['набор со своей колонкой', ['name', 'email', 'createdAt'], false],
+  ])('%s: сжатие — %o → %s', async (_title, columns, fits) => {
+    await renderContacts(fullPermissions(), rows(), columns)
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await waitFor(() => expect(headers(table)).toHaveLength(columns.length))
+    expect(table.classList.contains('list-table--default')).toBe(fits)
   })
 
   it('таблица с новыми колонками — без нарушений axe', async () => {
