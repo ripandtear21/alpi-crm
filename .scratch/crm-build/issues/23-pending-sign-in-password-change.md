@@ -1,7 +1,8 @@
 # Смена пароля отменяет вход, начатый со старым паролем; мелочи полосы «сессия не читается»
 
 Type: task
-Status: claimed 2026-12-23T03:22Z
+Status: done 2026-12-23T03:50Z
+PR: #440
 Branch: crm-build-23-pending-sign-in-password-change
 Blocked by: 22
 Source: находки проверки crm-build/22 (PR #435), 2026-12-23; решение агента-оркестратора, не решение владельца: владелец может изменить
@@ -27,14 +28,19 @@ Source: находки проверки crm-build/22 (PR #435), 2026-12-23; ре
 
 - [ ] Тест: пароль принят, пароль сменён, верный код — отказ, сессии нет, в журнале нет удачного входа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/pending-sign-in.test.ts --maxWorkers 1` exit 0 · mac - · f76a19a1482c9b98da1acf82fb08c8829a787309
+  - evidence: review pass · PR #440 · - - · d6023c5392b7f39924ab03b776986725564e6252
 - [ ] Такие же тесты на пути из пункта 2; вход другого пользователя смена не задевает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/pending-sign-in.test.ts --maxWorkers 1` exit 0 · mac - · f76a19a1482c9b98da1acf82fb08c8829a787309
+  - evidence: review pass · PR #440 · - - · d6023c5392b7f39924ab03b776986725564e6252
 - [ ] Обычный вход и смена пароля в своей сессии работают как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · f76a19a1482c9b98da1acf82fb08c8829a787309
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/auth.test.ts --maxWorkers 1` exit 0 · mac - · f76a19a1482c9b98da1acf82fb08c8829a787309
+  - evidence: review pass · PR #440 · - - · d6023c5392b7f39924ab03b776986725564e6252
 - [ ] Тесты на пункты 3 и 4.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/layout/session-notice.test.tsx --maxWorkers 1` exit 0 · mac - · f76a19a1482c9b98da1acf82fb08c8829a787309
+  - evidence: review pass · PR #440 · - - · d6023c5392b7f39924ab03b776986725564e6252
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51240116048 · ci - · d6023c5392b7f39924ab03b776986725564e6252
 
 Проверка: линза правильности (`correctness`) с вниманием к защите входа.
 
