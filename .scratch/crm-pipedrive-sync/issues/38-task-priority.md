@@ -44,10 +44,15 @@ Pipedrive отдаёт важность задачи (`priority`) номером
 ## Done when
 
 - [ ] Тесты: номер из справочника, слово, пусто, неизвестный номер, справочника нет; загрузка и опрос дают одно и то же.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
 - [ ] Тест: неизвестный вариант назван в отчёте загрузки с числом задач.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
 - [ ] Тест: важность, которую поставил менеджер, загрузка и опрос не затирают.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
 - [ ] Тесты: пустая важность дописывается следующим проходом той же версией задачи; архив без справочника — дочитан, отказ Pipedrive, сбой Pipedrive.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
 - [ ] Тесты пробного прогона: два прогона за день — два отчёта; «Pipedrive не прислал поля» первой строкой с кодом `0`; строк товаров меньше, чем `products_count`.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-sync/probe-incomplete.test.ts apps/api/src/cli/pipedrive-sync.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
