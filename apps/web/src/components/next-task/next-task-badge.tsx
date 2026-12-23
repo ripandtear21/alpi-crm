@@ -3,6 +3,7 @@ import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
@@ -181,6 +182,7 @@ function NearestTask({
   const format = useFormat()
   const api = useTasksApi()
   const queryClient = useQueryClient()
+  const offlineText = useOfflineText()
   const complete = useCompleteTask(projectId)
   // Тот же ключ, что у окна задачи (TaskDialog): задача грузится один раз.
   const task = useQuery({
@@ -225,7 +227,7 @@ function NearestTask({
       />
       {complete.isError && (
         <p className="next-task-dialog__note" role="alert">
-          {t('nextTask.completeFailed')}
+          {offlineText(complete.error) ?? t('nextTask.completeFailed')}
         </p>
       )}
     </div>
