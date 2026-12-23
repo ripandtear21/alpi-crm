@@ -60,21 +60,21 @@ export async function rankedRows<T>(
 - Требование: [Что сделать, п. 2](../issues/24-manager-speed-real-volume.md#что-сделать)
 - Риски и пробелы test-ов: редкий запрос проходит до трёх поисков вместо одного; по номеру сделки в малой базе это 12 мс вместо 5. Совпадение выдачи с полным поиском держит `search.test.ts`.
 
-## 4. Связанная запись в фильтре — набор, а не соединение
+## 4. Связанная запись в фильтре — набор, а не поиск для каждой строки
 
-Code: `apps/api/src/filters/compile.ts:776-780` · key lines: 776, 778, 780
+Code: `apps/api/src/filters/compile.ts:752-756` · key lines: 753, 755, 756
 ```ts
-    contact: (own, scope) => sql<SqlBool>`((task.project_id, task.id) in (
-      select tc.project_id, tc.task_id
-      from (select * from contact where contact.deleted_at is null and ${own} offset 0) contact
-      join task_contact tc on tc.project_id = contact.project_id and tc.contact_id = contact.id
-      where ${scope}) is true)`,
+const dealContactExists: RecordExists = (own, scope, viewer) => sql<SqlBool>`(
+  (deal.primary_contact_id in (
+    select contact.id from contact
+    where contact.deleted_at is null and contact.merged_into_id is null and ${own}) is true)
+  and (${dealShowsContactSql(viewer)} or ${rowExists(sql`${RELATED_ROWS.contact} and ${scope}`)}))`
 ```
-- Что делает: один раз собирает задачи подходящих людей и смотрит, есть ли в этом наборе задача списка. `offset 0` велит сначала отобрать людей, потом проверять доступ. `is true` не даёт базе превратить условие в соединение таблиц; остальные связи получили ту же обёртку, `rowExists`.
+- Что делает: один раз собирает подходящих людей и смотрит, есть ли среди них контакт сделки. Право видеть контакт чаще всего решает сама сделка, и только иначе его ищут отдельно. `is true` не даёт базе превратить условие в соединение таблиц. Организация сделки и люди задачи — тоже набором.
 - Почему здесь: файл назван в тикете, условия фильтра собираются в нём для всех списков.
-- Без него: сколько людей найдёт «містить …», база не знает. Она ждала 11, нашла 3094 и перебрала 1,5 млрд пар «связь задачи — человек».
+- Без него: сколько людей найдёт «містить …», база не знает. У «Задач» она перебирала 1,5 млрд пар «связь задачи — человек», а у сделок искала контакт заново для каждой и читала в 12–17 раз больше страниц базы, чем первая версия PR.
 - Требование: [Что сделать, п. 2](../issues/24-manager-speed-real-volume.md#что-сделать)
-- Риски и пробелы test-ов: равенство прежней выдаче держит `related-rows.test.ts`, перебор ловит `read-volume.test.ts`. Набор считается заново для каждого запроса, поэтому узкий фильтр стал чуть дольше: медиана у менеджера 188 мс вместо 141.
+- Риски и пробелы test-ов: у страницы сделок с обязательным условием по контакту осталось соединение (`joinedDealContact`), потому что оно останавливается на последней строке страницы. Равенство выдачи обеих форм держит `related-rows.test.ts`, чтения — `read-volume.test.ts`; у самой этой страницы чтения сравнены только замером в тикете.
 
 ## 5. Счётчик говорит правду
 
@@ -130,7 +130,7 @@ export async function withLinkNames(c: Ctx, page: TaskListPage): Promise<TaskLis
 
 ## 7. Предел времени у чтения
 
-Code: `apps/api/src/http/query-limit.ts:24-31` · key lines: 29, 30
+Code: `apps/api/src/http/query-limit.ts:32-40` · key lines: 37, 38, 39
 ```ts
 /** Настройки чтения транзакции `trx`: предел команды, без JIT и память на наборы. */
 export async function limitReadQueries(
@@ -138,14 +138,15 @@ export async function limitReadQueries(
   timeoutMs: number,
 ): Promise<void> {
   await sql`select set_config('statement_timeout', ${String(timeoutMs)}, true),
-    set_config('jit', 'off', true), set_config('hash_mem_multiplier', '16', true)`.execute(trx)
+    set_config('jit', 'off', true),
+    set_config('hash_mem_multiplier', ${HASH_MEM_MULTIPLIER}, true)`.execute(trx)
 }
 ```
-- Что делает: командам чтения ставит предел (по умолчанию 10 секунд), выключает JIT — компиляцию плана — и даёт больше памяти на наборы из шага 4. Третий аргумент `true` значит «до конца транзакции»: соединение уходит в пул без этих настроек.
-- Почему здесь: вызов стоит в открытии транзакции запроса. Фоновые задачи, миграции и загрузка из Pipedrive её не открывают, а запись эту функцию не вызывает.
+- Что делает: командам чтения ставит предел (по умолчанию 10 секунд), выключает JIT — компиляцию плана — и даёт больше памяти на наборы из шага 4. Последний аргумент `true` значит «до конца транзакции»: соединение уходит в пул без этих настроек.
+- Почему здесь: вызов стоит в открытии транзакции запроса. Фоновые задачи, миграции и загрузка из Pipedrive её не открывают, а запись эту функцию не вызывает. Выгрузка CSV сделок и выбор массовой операции берут только память, `roomForSets`.
 - Без него: один медленный запрос держит соединение сколько угодно, и остальные люди ждут.
 - Требование: [Что сделать, п. 4](../issues/24-manager-speed-real-volume.md#что-сделать)
-- Риски и пробелы test-ов: предел — у каждой команды SQL, а не у запроса целиком. Число 10 секунд — значение по умолчанию, принято управляющей сессией 2026-12-23, не решение владельца. Польза от выключенного JIT не измерена: на стенде его не было.
+- Риски и пробелы test-ов: предел — у каждой команды SQL, а не у запроса целиком. Число 10 секунд — значение по умолчанию, принято управляющей сессией 2026-12-23, не решение владельца. Память у выбора массовой операции тестом не держится. Польза от выключенного JIT не измерена: на стенде его не было.
 
 ## 8. Понятный отказ
 
@@ -170,7 +171,7 @@ Code: `apps/api/src/app.ts:367-376` · key lines: 368, 371, 372
 
 ## 9. Экран говорит, что ещё считает
 
-Code: `apps/web/src/routes/deals/list/list-view.tsx:711-715` · key lines: 711, 713
+Code: `apps/web/src/routes/deals/list/list-view.tsx:710-714` · key lines: 710, 712
 ```tsx
               {!denied && !known && (
                 <span className="list-count list-count--none">
@@ -178,7 +179,7 @@ Code: `apps/web/src/routes/deals/list/list-view.tsx:711-715` · key lines: 711, 
                 </span>
               )}
 ```
-- Что делает: пока счётчика нет, на его месте «Рахуємо…»; не пришёл — «Кількість невідома», и прежнее число не остаётся. Список роли закрыт — о числе ни слова.
+- Что делает: пока счётчика нет, на его месте «Рахуємо…»; не пришёл — «Кількість невідома», и прежнее число не остаётся. Список роли закрыт — о числе ни слова. В выборе «всё по фильтру» неизвестное число тоже словами.
 - Почему здесь: счётчик и раньше шёл отдельным запросом, строки его не ждали. Не хватало слов и постоянного места.
 - Без него: число появлялось внезапно и сдвигало соседние кнопки, а при отказе не было ничего.
 - Требование: [Условия замера](../issues/24-manager-speed-real-volume.md#условия-замера)
@@ -186,12 +187,12 @@ Code: `apps/web/src/routes/deals/list/list-view.tsx:711-715` · key lines: 711, 
 
 ## 10. Защита от возврата
 
-Code: `apps/api/src/contacts/read-volume.test.ts:220-243` · key lines: 225, 232, 236, 239
+Code: `apps/api/src/contacts/read-volume.test.ts:227-252` · key lines: 235, 242, 246, 247
 ```ts
   async function heaviest(
     path: string,
     person = manager,
-  ): Promise<{ rows: number; text: string; body: unknown }> {
+  ): Promise<{ rows: number; pages: number; text: string; body: unknown }> {
     commands = []
     const res = await person.call(app, 'GET', path, { project: projectId })
     const body: unknown = await res.json()
@@ -199,25 +200,27 @@ Code: `apps/api/src/contacts/read-volume.test.ts:220-243` · key lines: 225, 232
     const asked = commands.filter(({ sql: text }) => /^\s*(select|with)\b.*\bfrom\b/is.test(text))
     expect(asked.length).toBeGreaterThan(0)
     let worst = { rows: 0, text: '' }
+    let pages = 0
     await withProject(h.appDb, projectId, async (trx) => {
       for (const { sql: text, parameters } of asked) {
         const { rows } = await trx.executeQuery<{ 'QUERY PLAN': { Plan: PlanNode }[] }>(
-          CompiledQuery.raw(`explain (analyze, format json) ${text}`, [...parameters]),
+          CompiledQuery.raw(`explain (analyze, buffers, format json) ${text}`, [...parameters]),
         )
         const plan = rows[0]?.['QUERY PLAN'][0]?.Plan
         if (!plan) throw new Error('нет плана')
+        pages = Math.max(pages, pagesRead(plan))
         const read = rowsRead(plan)
         if (read > worst.rows) worst = { rows: read, text }
       }
     })
-    return { ...worst, body }
+    return { ...worst, pages, body }
   }
 ```
-- Что делает: выполняет запрос экрана, повторяет каждую его команду SQL с настоящим планом и складывает строки, прочитанные всеми шагами плана. Больше четырёх проходов по данным, а у пары условий по связям — восьми, — тест красный.
-- Почему здесь: условие требует проверять план или число строк, а не секунды: время зависит от машины.
+- Что делает: выполняет запрос экрана, повторяет каждую его команду SQL с настоящим планом, складывает прочитанные строки и берёт страницы базы. Больше четырёх проходов по данным, а у пары условий по связям — восьми, — тест красный. У условия по контакту или организации сделки страниц — не больше, чем без него, плюс проход по таблицам.
+- Почему здесь: условие требует проверять план или число строк, а не секунды: время зависит от машины. Поиск по индексу у каждой сделки строк почти не читает, поэтому там считаются страницы.
 - Без него: следующее условие «или» в правиле вернуло бы перебор, и на малых данных этого никто бы не заметил.
 - Требование: [Условия замера](../issues/24-manager-speed-real-volume.md#условия-замера)
-- Риски и пробелы test-ов: на коде до тикета красные 15 запросов из 19, на первой версии PR — пары условий у «Задач» и «Организаций». Рост медленнее «контакты × сделки» тест может пропустить.
+- Риски и пробелы test-ов: на коде до тикета красные 15 запросов из 19, на первой версии PR — пары условий у «Задач» и «Организаций», на второй — страницы у сделок. Рост медленнее «контакты × сделки» тест может пропустить.
 
 ## 11. Что сознательно не меняли
 
@@ -226,13 +229,13 @@ Code: `apps/api/src/contacts/read-volume.test.ts:220-243` · key lines: 225, 232
 ## 12. Как проверено
 
 - `pnpm vitest run apps/api/src/contacts/scope.test.ts --maxWorkers 1` exit 0: прежнее правило против нового.
-- `pnpm vitest run apps/api/src/contacts/read-volume.test.ts --maxWorkers 1` exit 0: прочитанные строки.
+- `pnpm vitest run apps/api/src/contacts/read-volume.test.ts --maxWorkers 1` exit 0: прочитанные строки и страницы, память выгрузки CSV.
 - `pnpm vitest run apps/api/src/tasks/list-names.test.ts --maxWorkers 1` exit 0: названия связей.
 - `pnpm vitest run apps/api/src/http/query-limit.test.ts --maxWorkers 1` exit 0: предел, пул, запись и CSV без предела.
 - `pnpm vitest run apps/api/src/search/search.test.ts --maxWorkers 1` exit 0: выдача поиска прежняя.
 - `pnpm vitest run apps/api/src/filters/related-rows.test.ts --maxWorkers 1` exit 0: прежние условия по связям против новых.
-- `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx --maxWorkers 1` exit 0: «10 000+», отказ счётчика, итог под отказом.
-- Прежний и новый сервер на одной базе: 3813 одинаковых ответов из 3813 по ролям и ключам. Мутанты: 24 из 24 пойманы, у доработки — 28 из 28. Замеры — в «Результате» тикета.
+- `pnpm vitest run apps/web/src/routes/deals/list/lists.test.tsx --maxWorkers 1` exit 0: «10 000+», отказ счётчика, итог под отказом, выбор без числа.
+- Прежний и новый сервер на одной базе: 3813 одинаковых ответов из 3813 по ролям и ключам. Мутанты: 24 из 24 пойманы, у двух доработок — 28 из 28 и 11 из 11. Замеры — в «Результате» тикета.
 
 ## Проверить себя
 
@@ -244,4 +247,4 @@ Code: `apps/api/src/contacts/read-volume.test.ts:220-243` · key lines: 225, 232
    - Строки: `apps/api/src/search/search.ts:160-171`
 3. Почему предел не портит следующий запрос на том же соединении?
    - Ответ: настройка действует до конца транзакции, а запись её не получает вовсе.
-   - Строки: `apps/api/src/http/query-limit.ts:24-31`
+   - Строки: `apps/api/src/http/query-limit.ts:32-40`
