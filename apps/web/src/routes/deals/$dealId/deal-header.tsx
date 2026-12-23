@@ -156,7 +156,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
       <div className="deal-card__row1">
         <Title card={card} onError={setError} />
         <div className="deal-card__head-actions">
-          <Owner card={card} run={run} />
+          <Owner card={card} run={run} onFailed={setError} />
           {deal.archivedAt !== null && <Badge>{t('status.archived')}</Badge>}
           {deal.status === 'open' && rights.edit && (
             <>
@@ -326,39 +326,45 @@ function Title({ card, onError }: { card: DealCardModel; onError: (error: unknow
 function Owner({
   card,
   run,
+  onFailed,
 }: {
   card: DealCardModel
   run: (action: () => Promise<DealCard | undefined>) => Promise<void>
+  /** Отказ передачи — строкой под шапкой; null — отказа нет, прежний убрать. */
+  onFailed: (error: unknown) => void
 }) {
   const { t } = useTranslation('deal-card')
   const { deal, rights, api, projectId } = card
   const name = card.ownerName(deal.ownerId)
-  // Кому можно передать — ровно те, кого предлагает ячейка «Відповідальний» списка сделок (тикет
-  // crm-pipedrive-look/68); списка нет (грузится или отказ) — только себе. Нынешний
+  // Кому можно передать — ровно те, кого предлагает ячейка «Відповідальний» списка сделок (тикеты
+  // crm-pipedrive-look/68 и 78); списка нет (грузится или отказ) — только себе. Нынешний
   // ответственный вне списка (отключён) остаётся пунктом, но не выбирается.
-  const candidates = card.owners?.map((member) => ({ id: member.userId, name: member.name })) ?? [
-    { id: card.user.id, name: card.user.name },
-  ]
+  const candidates = [...(card.owners ?? [{ id: card.user.id, name: card.user.name }])]
   if (deal.ownerId !== null && !candidates.some((candidate) => candidate.id === deal.ownerId)) {
     candidates.push({ id: deal.ownerId, name })
   }
-  const transfer = (ownerId: string | null) =>
-    run(() => api.update(projectId, deal.id, { ownerId }))
+  const transfer = async (ownerId: string | null, to: string) => {
+    onFailed(null)
+    onFailed(await card.transfer(ownerId, to))
+  }
   // Нынешний ответственный в меню есть, но не выбирается: смена на него же ничего не меняет.
   const items: MenuItem[] = [
     ...candidates.map((candidate) => ({
       id: candidate.id,
       label: candidate.name,
       disabled: candidate.id === deal.ownerId,
-      onSelect: () => void transfer(candidate.id),
+      onSelect: () => void transfer(candidate.id, candidate.name),
     })),
-    {
+  ]
+  // Вернуть сделку в очередь сервер разрешает только с правом «передача сделок», даже свою.
+  if (rights.release) {
+    items.push({
       id: QUEUE,
       label: t('owner.queue'),
       disabled: deal.ownerId === null,
-      onSelect: () => void transfer(null),
-    },
-  ]
+      onSelect: () => void transfer(null, t('owner.queue')),
+    })
+  }
   const face = (
     <>
       <span className="deal-card__avatar" aria-hidden="true">

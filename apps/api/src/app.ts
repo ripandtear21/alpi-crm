@@ -29,6 +29,7 @@ import { UNDO_REGISTRY } from './history/bulk-undo/registry.ts'
 import { historyRoutes } from './history/routes.ts'
 import type { UndoRegistry } from './history/undo/registry.ts'
 import { idempotency } from './http/idempotency.ts'
+import { rejectNul } from './http/nul-input.ts'
 import { problem } from './http/problem.ts'
 import { createRateLimiter, type RateLimitOptions } from './http/rate-limit.ts'
 import { intakeRoutes } from './intake/auth.ts'
@@ -135,6 +136,8 @@ export interface AppDeps {
    * KEY_UNDO_MAX_OPERATIONS (history/key-undo/key-undo.ts). Меньше — только в тестах.
    */
   keyUndoMaxOperations?: number
+  /** Проверка адреса клиента (auth/client-address.ts); без неё — никакой: тестам она не нужна. */
+  watchAddress?: ((ip: string | null) => void) | undefined
 }
 
 /** Код ошибки ответа на HTTPException (её бросают промежуточные слои Hono и @hono/zod-openapi). */
@@ -268,12 +271,13 @@ export function createApp({
   inbound = NO_INBOUND,
   undo = UNDO_REGISTRY,
   keyUndoMaxOperations,
+  watchAddress,
 }: AppDeps) {
   const jsonBodyLimit = bodyLimit({
     maxSize: MAX_BODY_BYTES,
     onError: (c) => problem(c, 413, 'PAYLOAD_TOO_LARGE'),
   })
-  const sessionGuard = accessGuard(auth)
+  const sessionGuard = accessGuard(auth, watchAddress)
   const v1 = v1Routes({
     stageDeals,
     contactDependents,
@@ -304,6 +308,9 @@ export function createApp({
       // Запрос с ключом API: ключ и маршрут проверены здесь, сессия (cookie) не читается.
       .use('*', apiKeyAuth(db, auth, createRateLimiter(rateLimit)))
       .use('*', (c, next) => (c.get('apiKey') ? next() : sessionGuard(c, next)))
+      // Символ с кодом 0 в адресе или теле — 400 до Better Auth и до базы (http/nul-input.ts);
+      // после проверки входа: без неё ответ прежний, 401.
+      .use('*', rejectNul())
       .on(['GET', 'POST'], `${AUTH_BASE_PATH}/*`, (c) => auth.handler(c.req.raw))
       .get('/me', (c) => {
         const { user } = c.get('session')

@@ -16,6 +16,7 @@ import {
   RequiredFieldInputs,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
+import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
@@ -148,6 +149,7 @@ export function NewDealDialog({
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
   const missingText = useMissingFieldsText()
+  const dateProblem = useDateProblem()
   // Тот же ключ, что у описаний полей канбана (kanban-page.tsx, boardKey): один запрос.
   const fields = useQuery({
     queryKey: projectQueryKey(projectId, 'deals', 'board', 'fields'),
@@ -333,6 +335,11 @@ export function NewDealDialog({
       setError({ text: t('newDeal.amountInvalid') })
       return
     }
+    const badDate = dateProblem('date', expectedCloseDate)
+    if (badDate !== null) {
+      setError({ text: badDate, field: 'expectedCloseDate' })
+      return
+    }
     if (!pipeline) return
     // Описания полей нового контакта ещё грузятся — его поля «всегда» неизвестны: ждём.
     if (isNewContact && contactFields.isPending) return
@@ -474,7 +481,7 @@ export function NewDealDialog({
             setSearch(option.label)
           }}
           placeholder={t('newDeal.contactPlaceholder')}
-          emptyText={t('newDeal.noContacts')}
+          {...(suggestions.isSuccess ? { emptyText: t('newDeal.noContacts') } : {})}
         />
       </div>
     )
@@ -500,6 +507,7 @@ export function NewDealDialog({
         id={formId}
         className="kanban-form new-deal"
         aria-label={t('newDeal.title')}
+        noValidate
         onSubmit={(e) => void submit(e)}
       >
         {contactBlock}
@@ -530,7 +538,9 @@ export function NewDealDialog({
               options={organizationOptions}
               onSelect={(option) => void chooseOrganization(option)}
               placeholder={t('newDeal.organizationPlaceholder')}
-              emptyText={t('newDeal.noOrganizations')}
+              {...(organizationSuggestions.isSuccess
+                ? { emptyText: t('newDeal.noOrganizations') }
+                : {})}
             />
           )}
           {fieldError('organization') && (
@@ -618,10 +628,13 @@ export function NewDealDialog({
           )}
         </div>
         <Field label={t('newDeal.expectedCloseDate')} error={fieldError('expectedCloseDate')}>
-          <Input
+          <DateInput
             type="date"
             value={expectedCloseDate}
-            onChange={(e) => setExpectedCloseDate(e.target.value)}
+            onValue={(value) => {
+              setExpectedCloseDate(value)
+              if (error?.field === 'expectedCloseDate') setError(null)
+            }}
           />
         </Field>
         <Field label={t('newDeal.owner')}>

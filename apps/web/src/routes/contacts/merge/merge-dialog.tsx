@@ -108,6 +108,7 @@ export function MergeContactDialog({
       open
       onClose={onClose}
       title={t('merge.title')}
+      className="merge-dialog"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -207,15 +208,29 @@ export function MergeContactDialog({
   )
 }
 
+/** Что считается числом; строка с нулём не показывается (тикет crm-pipedrive-look/81). */
+const COUNT_KEYS = ['deals', 'participations', 'notes', 'files'] as const
+
 function PreviewDetails({ projectId, preview }: { projectId: string; preview: MergePreview }) {
   const { t } = useTranslation('contact-card')
   const label = useFieldLabel(projectId)
-  const counts = [
-    t('merge.deals', { count: preview.deals }),
-    t('merge.participations', { count: preview.participations }),
-    t('merge.notes', { count: preview.notes }),
-    t('merge.files', { count: preview.files }),
-  ]
+  const counts = COUNT_KEYS.filter((key) => preview[key] > 0)
+  const known =
+    counts.length + preview.fields.length + preview.phones.length + preview.emails.length > 0 ||
+    preview.duplicateMarkCleared
+  const notes = (
+    <>
+      {preview.dealsOutOfScope > 0 && (
+        <p className="ui-notice" role="status">
+          {t('merge.outOfScope', { count: preview.dealsOutOfScope })}
+        </p>
+      )}
+      <p>{t('merge.keepsFields')}</p>
+    </>
+  )
+  // Без единой строки — без заголовка, но и без «ничего не перейдёт»: регистрации и поля, закрытые
+  // от роли, переходят, а в предпросмотре API их нет.
+  if (!known) return notes
   return (
     <section className="merge-preview" aria-label={t('merge.previewTitle')}>
       <h3 className="merge-preview__title">{t('merge.previewTitle')}</h3>
@@ -235,17 +250,12 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: Me
         {preview.emails.map((email) => (
           <li key={email}>{t('merge.email', { email })}</li>
         ))}
-        {counts.map((line) => (
-          <li key={line}>{line}</li>
+        {counts.map((key) => (
+          <li key={key}>{t(`merge.${key}`, { count: preview[key] })}</li>
         ))}
         {preview.duplicateMarkCleared && <li>{t('merge.duplicateCleared')}</li>}
       </ul>
-      {preview.dealsOutOfScope > 0 && (
-        <p className="ui-notice" role="status">
-          {t('merge.outOfScope', { count: preview.dealsOutOfScope })}
-        </p>
-      )}
-      <p>{t('merge.keepsFields')}</p>
+      {notes}
     </section>
   )
 }

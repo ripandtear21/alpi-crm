@@ -278,13 +278,64 @@ describe('операторы системных полей (таблица spec.
     }
   })
 
-  it('момент с годом 0000 (его нет у PostgreSQL) — ошибка значения; год 0001 — подходит', () => {
+  it('момент с годом вне границ — ошибка значения; крайние дни в любом поясе — подходят', () => {
     const parse = (value: string) =>
       parseFilter('deals', { and: [{ field: 'createdAt', op: 'gt', value }] })
-    for (const value of ['0000-01-01T00:00:00Z', '0000-12-31T23:59:59-05:00']) {
+    for (const value of [
+      '0000-01-01T00:00:00Z',
+      '0000-12-31T23:59:59-05:00',
+      '0026-04-15T00:00:00+02:00',
+      '1799-12-30T23:59:59Z',
+      '3000-01-02T00:00:00Z',
+    ]) {
       expect(parse(value), value).toMatchObject({ ok: false, error: { path: '.and.0.value' } })
     }
-    expect(parse('0001-01-01T00:00:00+05:00')).toMatchObject({ ok: true })
+    for (const value of [
+      '1800-01-01T00:00:00+05:00',
+      // Полночь 01.01.1800 по Киеву, как её пишет фильтр: момент в UTC.
+      '1799-12-31T21:57:56.000Z',
+      '2999-12-31T23:59:59-12:00',
+      '3000-01-01T11:59:59.000Z',
+    ]) {
+      expect(parse(value), value).toMatchObject({ ok: true })
+    }
+  })
+
+  it('день вне календаря и пояс дальше ±15:59 — ошибка значения; крайние верные — подходят', () => {
+    const parse = (value: string) =>
+      parseFilter('deals', { and: [{ field: 'createdAt', op: 'gt', value }] })
+    for (const value of [
+      '2026-02-30T00:00:00Z',
+      '2026-02-29T00:00:00Z',
+      '2026-04-31T00:00:00Z',
+      '2026-13-01T00:00:00Z',
+      '2026-01-01T25:00:00Z',
+      '2026-01-01T00:00:00+16:00',
+      '2026-01-01T00:00:00-23:00',
+    ]) {
+      expect(parse(value), value).toMatchObject({ ok: false, error: { path: '.and.0.value' } })
+    }
+    for (const value of [
+      '2028-02-29T00:00:00Z',
+      '2026-01-01T00:00Z',
+      '2026-01-01T00:00:00+15:59',
+      '2026-01-01T00:00:00.123456-15:59',
+    ]) {
+      expect(parse(value), value).toMatchObject({ ok: true })
+    }
+  })
+
+  it('символ с кодом 0 в тексте и в id пользователя — ошибка значения', () => {
+    const nul = String.fromCharCode(0)
+    for (const [field, value] of [
+      ['title', `а${nul}б`],
+      ['owner', `user${nul}`],
+    ]) {
+      expect(parseFilter('deals', { and: [{ field, op: 'eq', value }] }), field).toMatchObject({
+        ok: false,
+        error: { path: '.and.0.value' },
+      })
+    }
   })
 
   it('текст: значение без пробелов по краям, %, _ и \\ сохраняются как есть', () => {

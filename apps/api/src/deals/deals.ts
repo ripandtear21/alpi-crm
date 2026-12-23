@@ -1,5 +1,12 @@
 import type { Database } from '@alpi/db'
-import { can, hasPhoneOrEmail, hasStandalone, NAMELESS } from '@alpi/shared'
+import {
+  calendarDayProblem,
+  can,
+  hasPhoneOrEmail,
+  hasStandalone,
+  isCalendarDay,
+  NAMELESS,
+} from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql, type UpdateObject } from 'kysely'
@@ -43,6 +50,7 @@ import {
   prepareCustom,
   readCustomInput,
 } from '../fields/values.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { readPrice } from '../products/products.ts'
@@ -85,7 +93,6 @@ import {
   type StageTarget,
 } from './stage-requirements.ts'
 import {
-  DATE,
   DEAL_CURRENCIES,
   DEFAULT_CURRENCY,
   type DealContext,
@@ -119,8 +126,9 @@ import {
 // - Контакт привязывается к сделке (основным, участником, в допродаже) только из охвата
 //   изменения контактов: своя сделка сама делает контакт «своим» (contacts/scope.ts).
 // - Ответственный: себя на новую сделку или на сделку очереди («взять в работу») ставит каждый;
-//   любая другая смена ответственного (в том числе в очередь) — право «передача сделок»
-//   (`transfer_deals`), новый ответственный — в охвате изменения пользователя.
+//   свою сделку ответственный передаёт любому действующему участнику проекта (тикет
+//   crm-pipedrive-look/78); любая другая смена ответственного (в том числе в очередь) — право
+//   «передача сделок» (`transfer_deals`), новый ответственный — в охвате изменения пользователя.
 // - Каждое действие меняет ровно названные в нём поля (ADR 0003): смена этапа не выигрывает
 //   сделку, выигрыш не двигает этап, сумму никто не пересчитывает.
 // - События (тикет crm-api/05, events/deal-events.ts) пишутся той же транзакцией сразу после
@@ -153,11 +161,13 @@ function readUuid(value: unknown): string | undefined {
   return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : undefined
 }
 
-function readDate(value: unknown): string | null | undefined {
-  if (value === null) return null
-  if (typeof value !== 'string' || !DATE.test(value)) return undefined
-  const date = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value) ? value : undefined
+/**
+ * Дата закрытия, которую нельзя записать: не день календаря или год вне границ. Дата, которая
+ * уже лежит в сделке (`current`), остаётся допустимой: границы года появились позже неё (тикет
+ * crm-pipedrive-look/87).
+ */
+function badCloseDate(value: unknown, current: string | null = null): boolean {
+  return value !== null && value !== current && !isCalendarDay(value)
 }
 
 function readCurrency(value: unknown): DealCurrency | undefined {
@@ -188,7 +198,10 @@ const FIELD_KEYS = [
   'custom',
 ] as const
 
-function readFields(body: Record<string, unknown>): Result<DealFields> {
+function readFields(
+  body: Record<string, unknown>,
+  { existing = false }: { existing?: boolean } = {},
+): Result<DealFields> {
   const fields: DealFields = {}
   if (body.title !== undefined) {
     const title = requiredText(body.title, MAX_TITLE_LENGTH)
@@ -211,9 +224,11 @@ function readFields(body: Record<string, unknown>): Result<DealFields> {
     fields.organizationId = id
   }
   if (body.expectedCloseDate !== undefined) {
-    const date = readDate(body.expectedCloseDate)
-    if (date === undefined) return invalid('expectedCloseDate')
-    fields.expectedCloseDate = date
+    const date = body.expectedCloseDate
+    // Год вне границ у существующей сделки сверяет updateDeal: там известна прежняя дата.
+    const later = existing && calendarDayProblem(date) === 'year'
+    if (badCloseDate(date) && !later) return invalid('expectedCloseDate')
+    fields.expectedCloseDate = date as string | null
   }
   if (body.ownerId !== undefined) {
     const owner = body.ownerId
@@ -342,9 +357,14 @@ async function organizationExists(ctx: DealContext, id: string): Promise<boolean
 
 /**
  * Новый ответственный `requested` вместо `current` (undefined — сделка создаётся). Себя на
- * новую сделку или вместо пустого — без особого права («взять в работу»); иначе — право
+ * новую сделку или вместо пустого — без особого права («взять в работу»). Свою сделку — другому
+ * участнику тоже без него и без охвата: так может передать каждый, кто вправе её менять, как в
+ * Pipedrive (тикет crm-pipedrive-look/78); снять себя в очередь — уже нет. Иначе — право
  * «передача сделок» и новый ответственный в охвате изменения (очередь — всегда). Ответственный
  * — действующий участник проекта.
+ *
+ * `current` — из строки, заблокированной до конца транзакции (writableDeal): сделка, которую
+ * только что передали другому, — уже не своя.
  */
 async function resolveOwner(
   ctx: DealContext,
@@ -356,20 +376,18 @@ async function resolveOwner(
   // ответственного — сделка ключа по умолчанию встаёт в общую очередь, это никого не назначает.
   // Любое назначение, смена или снятие ответственного ключом — через «передачу сделок».
   const takesForSelf = requested === ctx.actorId && (current === undefined || current === null)
-  if (!takesForSelf) {
+  // current !== null: у ключа и у сделки очереди null одинаковый, а своей она от этого не станет.
+  const givesOwn = requested !== null && current !== null && current === ctx.actorId
+  if (!takesForSelf && !givesOwn) {
     if (!hasStandalone(ctx.permissions, 'transfer_deals')) return refuse(403, 'PERMISSION_DENIED')
     if (!ownerAllowed(requested, ctx.scope.write, ctx.viewer)) {
       return refuse(403, 'PERMISSION_DENIED')
     }
   }
   if (requested === null) return ok(null)
-  const member = await ctx.db
-    .selectFrom('project_member')
-    .select('user_id')
-    .where('user_id', '=', requested)
-    .where('disabled_at', 'is', null)
-    .executeTakeFirst()
-  return member ? ok(requested) : refuse(422, 'OWNER_NOT_MEMBER')
+  return (await lockActiveMember(ctx.db, requested))
+    ? ok(requested)
+    : refuse(422, 'OWNER_NOT_MEMBER')
 }
 
 // ---- Изменение и история --------------------------------------------------------------------
@@ -718,7 +736,7 @@ async function updateDeal(
   if (!body) return invalid('')
   const extra = unknownKey(body, keys)
   if (extra !== null) return invalid(extra)
-  const fields = readFields(body)
+  const fields = readFields(body, { existing: true })
   if (!fields.ok) return fields
   const input = fields.value
   const customInput = readCustomInput(body.custom)
@@ -730,6 +748,9 @@ async function updateDeal(
   let custom: CustomWrite | undefined
   const changed = await changeDeal(ctx, id, async (row) => {
     const set: DealSet = {}
+    if (badCloseDate(input.expectedCloseDate ?? null, row.expected_close_date)) {
+      return invalid('expectedCloseDate')
+    }
     const prepared = await prepareCustom(ctx, 'deal', row.custom, customInput ?? {})
     if (!prepared.ok) return prepared
     // Поле «всегда» не очищается; правка других полей старой сделки с пустым полем проходит.
@@ -985,8 +1006,8 @@ function setArchived(ctx: DealContext, id: string, archived: boolean) {
 
 /**
  * Сменить ответственного (тикет crm-api/03): `ownerId` — участник проекта или null (общая
- * очередь). Правила — resolveOwner, как у `PUT`: себя на сделку очереди — без особого права,
- * остальное — «передача сделок». Меняется только ответственный.
+ * очередь). Правила — resolveOwner, как у `PUT`: себя на сделку очереди и свою сделку другому
+ * участнику — без особого права, остальное — «передача сделок». Меняется только ответственный.
  */
 async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   const body = await readBody(c)
@@ -1038,22 +1059,23 @@ async function moveDeal(
 }
 
 /**
- * «Взять в работу»: ответственный — сам пользователь, только если его ещё нет. Одним условным
- * UPDATE: из двух одновременных запросов второй ждёт строку, не находит пустого
- * ответственного и получает 409.
+ * «Взять в работу»: ответственный — сам пользователь, только если его ещё нет. Сделка общей
+ * очереди блокируется до конца транзакции: из двух одновременных запросов второй ждёт строку, не
+ * находит пустого ответственного и получает 409. Потом — участник (тикет crm-pipedrive-look/80):
+ * того, кого отключили, пока запрос шёл, ответственным не сделать.
  */
 async function takeDeal(ctx: DealContext, id: string): Promise<Result<DealView>> {
   if (!UUID.test(id)) return refuse(404, 'DEAL_NOT_FOUND')
-  const taken = await ctx.db
-    .updateTable('deal')
-    .set({ owner_id: ctx.actorId, updated_at: sql`now()` })
+  const queued = await ctx.db
+    .selectFrom('deal')
+    .select('id')
     .where('id', '=', id)
     .where('owner_id', 'is', null)
     .where('deleted_at', 'is', null)
     .where('merged_into_id', 'is', null)
-    .returning('id')
+    .forUpdate()
     .executeTakeFirst()
-  if (!taken) {
+  if (!queued) {
     // Сделку только что взял другой — и она ушла из охвата «свои»: всё равно 409, а не 404,
     // иначе проигравший в гонке решит, что сделки нет. Ответ без данных сделки.
     const row = await ctx.db
@@ -1065,6 +1087,13 @@ async function takeDeal(ctx: DealContext, id: string): Promise<Result<DealView>>
       .executeTakeFirst()
     return row ? refuse(409, 'DEAL_ALREADY_TAKEN') : refuse(404, 'DEAL_NOT_FOUND')
   }
+  const owner = await resolveOwner(ctx, ctx.actorId, null)
+  if (!owner.ok) return owner
+  await ctx.db
+    .updateTable('deal')
+    .set({ owner_id: owner.value, updated_at: sql`now()` })
+    .where('id', '=', id)
+    .execute()
   await recordChanges(ctx, { type: 'deal', id }, [
     { field: 'ownerId', before: null, after: ctx.actorId },
   ])
@@ -1369,7 +1398,11 @@ export function dealsRoutes({
     async (c) => typed(respond(c, await listDeals(c, await dealContext(c)))),
     dealInputHook,
   )
-  app.get('/owners', view, async (c) => respond(c, ok(await dealOwners(await dealContext(c)))))
+  app.get('/owners', view, async (c) => {
+    const mode = c.req.query('for') ?? 'filter'
+    if (mode !== 'filter' && mode !== 'write') return fail(c, invalid('for'))
+    return respond(c, ok(await dealOwners(await dealContext(c), mode)))
+  })
   app.openapi(
     getDealRoute,
     async (c) => {

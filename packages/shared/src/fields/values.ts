@@ -43,11 +43,13 @@ export type FieldValueProblem =
   | 'too_long'
   /** Не по формату: дата, время, телефон, email, ссылка. */
   | 'format'
+  /** Год даты вне DATE_YEAR_MIN–DATE_YEAR_MAX. */
+  | 'year'
   /** Ссылка не http:// и не https://. */
   | 'scheme'
   /** Сумма меньше нуля или больше предела; интервал «с» позже «по». */
   | 'range'
-  /** Больше двух знаков после запятой. */
+  /** Больше двух знаков после запятой, в том числе сумма меньше копейки. */
   | 'precision'
   /** Валюта не из списка. */
   | 'currency'
@@ -77,7 +79,8 @@ export interface FieldValueContext {
   users?: ReadonlyMap<string, { disabled: boolean }>
   /**
    * Значение, которое уже лежит в записи: архивный вариант и отключённый пользователь, которые
-   * в нём уже есть, остаются допустимыми — запрещены они только для нового значения.
+   * в нём уже есть, остаются допустимыми — запрещены они только для нового значения. Так же
+   * дата, записанная до границ года.
    */
   previous?: unknown
 }
@@ -90,16 +93,39 @@ const good = (value: FieldValue | null): FieldValueResult => ({ ok: true, value 
 const bad = (problem: FieldValueProblem): FieldValueResult => ({ ok: false, problem })
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+const LONG_YEAR = /^\d{5,6}-\d{2}-\d{2}$/
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 /** Ссылка http(s): непустой хост, без пробелов (пакет общий для браузера и сервера, без URL). */
 const HTTP_URL = /^https?:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/i
 /** Любая другая схема (`javascript:`, `ftp:`, `mailto:`…) — не ссылка для этого поля. */
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i
 
-function isDate(value: unknown): value is string {
-  if (typeof value !== 'string' || !DATE.test(value)) return false
+/**
+ * Границы года любой даты — одни для форм, API, условий фильтров и переноса из Pipedrive (тикет
+ * crm-pipedrive-look/87; решено без владельца, подтвердить). Запас большой: дни рождения и старые
+ * договоры — от 1800, «безстроково» пишут и 2999 годом. Отсекаются описки: 0026, 0202, 20265.
+ */
+export const DATE_YEAR_MIN = 1800
+export const DATE_YEAR_MAX = 2999
+
+/**
+ * Что не так с днём `ГГГГ-ММ-ДД`; null — годится. `format` — не день календаря: 30 февраля, год
+ * 0000 (его нет у PostgreSQL, тикет crm-integrations-api/28). `year` — день есть, но год вне
+ * DATE_YEAR_MIN–DATE_YEAR_MAX; пять цифр года отдаёт поле даты браузера.
+ */
+export function calendarDayProblem(value: unknown): 'format' | 'year' | null {
+  if (typeof value !== 'string') return 'format'
+  if (LONG_YEAR.test(value)) return 'year'
+  if (!DATE.test(value) || value.startsWith('0000')) return 'format'
   const date = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
+  if (Number.isNaN(date.getTime()) || !date.toISOString().startsWith(value)) return 'format'
+  const year = Number(value.slice(0, 4))
+  return year < DATE_YEAR_MIN || year > DATE_YEAR_MAX ? 'year' : null
+}
+
+/** День `ГГГГ-ММ-ДД` из календаря с годом в границах. */
+export function isCalendarDay(value: unknown): value is string {
+  return calendarDayProblem(value) === null
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -126,15 +152,26 @@ function money(raw: unknown): FieldValueResult {
   if (amount < 0 || amount > FIELD_MONEY_MAX_AMOUNT) return bad('range')
   const cents = Math.round(amount * 100)
   if (Math.abs(cents - amount * 100) > 1e-6) return bad('precision')
+  // Меньше копейки, но не ноль: допуск выше пропустил бы её, и сохранился бы 0.
+  if (cents === 0 && amount > 0) return bad('precision')
   const known = FIELD_MONEY_CURRENCIES.find((c) => c === currency)
   if (known === undefined) return bad('currency')
   return good({ amount: cents / 100, currency: known })
 }
 
-function dateRange(raw: unknown): FieldValueResult {
+/** `previous` — прежний день записи: с годом вне границ он допустим, пока его не меняют. */
+function dateProblem(raw: unknown, previous: unknown): 'format' | 'year' | null {
+  const problem = calendarDayProblem(raw)
+  return problem === 'year' && raw === previous ? null : problem
+}
+
+function dateRange(raw: unknown, previous: unknown): FieldValueResult {
   if (!isPlainObject(raw) || !hasExactKeys(raw, ['from', 'to'])) return bad('type')
-  const { from, to } = raw
-  if (!isDate(from) || !isDate(to)) return bad('format')
+  const { from, to } = raw as { from: string; to: string }
+  const before = isPlainObject(previous) ? previous : {}
+  const problems = [dateProblem(from, before.from), dateProblem(to, before.to)]
+  if (problems.includes('format')) return bad('format')
+  if (problems.includes('year')) return bad('year')
   return from <= to ? good({ from, to }) : bad('range')
 }
 
@@ -187,14 +224,16 @@ export function normalizeFieldValue(
       return typeof raw === 'number' && Number.isFinite(raw) ? good(raw) : bad('type')
     case 'money':
       return money(raw)
-    case 'date':
+    case 'date': {
       if (typeof raw !== 'string') return bad('type')
-      return isDate(raw) ? good(raw) : bad('format')
+      const problem = dateProblem(raw, previous)
+      return problem === null ? good(raw) : bad(problem)
+    }
     case 'time':
       if (typeof raw !== 'string') return bad('type')
       return TIME.test(raw) ? good(raw) : bad('format')
     case 'date_range':
-      return dateRange(raw)
+      return dateRange(raw, previous)
     case 'single_option': {
       if (typeof raw !== 'string') return bad('type')
       const ids = optionIds(rules, [raw], [previous])

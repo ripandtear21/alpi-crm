@@ -54,6 +54,7 @@ import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
+import { EmailLink } from '../../ui/email-link.tsx'
 import { Notice, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
 import { PhoneLink } from '../../ui/phone-number.tsx'
@@ -579,7 +580,13 @@ export function TasksPage({
         }
         checked={task.doneAt !== null}
         disabled={task.doneAt !== null || completeTask.isPending}
-        onChange={() => completeTask.mutate({ taskId: task.id, result: null })}
+        onChange={() => {
+          setNotice(null)
+          completeTask.mutate(
+            { taskId: task.id, result: null },
+            { onError: (error) => setNotice({ kind: 'alert', text: errorText(error) }) },
+          )
+        }}
       />
     ),
     subject: (task) => {
@@ -618,11 +625,7 @@ export function TasksPage({
       overdueClip(task, task.contactIds.map((id) => linkName('contact', id)).join(', ')),
     contactEmail: (task) =>
       task.contactEmail
-        ? clip(
-            task.contactEmail,
-            undefined,
-            <a href={`mailto:${task.contactEmail}`}>{task.contactEmail}</a>,
-          )
+        ? clip(task.contactEmail, undefined, <EmailLink value={task.contactEmail} />)
         : '',
     contactPhone: (task) =>
       task.contactPhone

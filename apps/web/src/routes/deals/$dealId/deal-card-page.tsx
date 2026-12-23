@@ -4,8 +4,8 @@ import {
   type PipelineSummary,
   type RolePermissions,
 } from '@alpi/shared'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import type { FieldMember } from '../../../components/custom-fields/field-editor.tsx'
@@ -13,6 +13,7 @@ import {
   useAllMembers,
   useDealOwners,
   useOwnerName,
+  useTransferOwners,
 } from '../../../components/custom-fields/project-members.ts'
 import {
   projectQueryKey,
@@ -33,6 +34,7 @@ import { currenciesAt, useDescribeChange, withMergedMark } from './deal-changes.
 import { DealHeader } from './deal-header.tsx'
 import { type DealRights, dealRights } from './deal-rights.ts'
 import { DealSidebar } from './deal-sidebar.tsx'
+import { dropDealCache, HandedOverNotice } from './handed-over.tsx'
 import { MergedDealNotice } from './merge/undo-deal-merge.tsx'
 import { registrationsQueryKey } from './registrations/registrations.tsx'
 import './deal-card.css'
@@ -74,8 +76,11 @@ export interface DealCardModel {
    * что в `owners`; null — список недоступен.
    */
   members: FieldMember[] | null
-  /** Кому можно передать сделку — как в ячейке списка сделок; null — список недоступен. */
-  owners: FieldMember[] | null
+  /**
+   * Кому можно передать сделку — как в ячейке списка сделок: свою — всем действующим участникам,
+   * остальные — людям в охвате; null — список недоступен.
+   */
+  owners: { id: string; name: string }[] | null
   /** Имя ответственного или нейтральная подпись. */
   ownerName: (ownerId: string | null) => string
   /**
@@ -83,6 +88,11 @@ export interface DealCardModel {
    * Возвращает отказ API или null.
    */
   act: (action: () => Promise<DealCard | undefined>) => Promise<unknown>
+  /**
+   * Сменить ответственного (`null` — в общую очередь); `name` — его имя. Сделка ушла из охвата —
+   * вместо карточки сообщение (handed-over.tsx). Возвращает отказ API или null, как `act`.
+   */
+  transfer: (ownerId: string | null, name: string) => Promise<unknown>
   /** Сделка из ответа правки пользовательского поля: в кэш, лента перечитывается. */
   replace: (changed: DealCard) => void
   /** Перечитать сделку и ленту: после слияния и отката. */
@@ -114,6 +124,14 @@ export function DealCardPage({
     />
   )
 }
+
+/** Сделку слили с другой: 404 с кодом DEAL_MERGED. */
+const isMerged = (error: unknown) =>
+  error instanceof DealCardApiError && error.status === 404 && error.code === 'DEAL_MERGED'
+
+/** Сделки нет: удалена, вне охвата или не существовала. */
+const isMissing = (error: unknown) =>
+  error instanceof DealCardApiError && error.status === 404 && !isMerged(error)
 
 /** Экран сделки без маршрута: страница `/deals/<id>` и боковая панель канбана (тикет crm-pipedrive-look/09). */
 export interface DealCardScreenProps {
@@ -155,9 +173,17 @@ export function DealCardScreen({
     heading.focus()
   })
   const dealKey = projectQueryKey(projectId, 'deal', dealId)
+  /**
+   * Кому передали сделку. `gone` — она ушла из охвата (перечитывание ответило 404); нет — на
+   * перечитывание ответа не было, это покажет следующее: `reads` — сколько раз сделка к тому
+   * времени менялась в кэше. null — не передавали или она видна.
+   */
+  const [handed, setHanded] = useState<{ to: string; gone: boolean; reads: number } | null>(null)
+  const dealReads = () => queryClient.getQueryState(dealKey)?.dataUpdateCount ?? 0
   const deal = useQuery({
     queryKey: dealKey,
     queryFn: () => api.deal(projectId, dealId),
+    enabled: !handed?.gone,
     retry: false,
   })
   const primaryContactId = deal.data?.primaryContactId
@@ -187,6 +213,8 @@ export function DealCardScreen({
   // участников. Ответственного нет ни там, ни там (отключён) — имя из строки списка сделок.
   const allMembers = useAllMembers(api, projectId, access.data?.permissions)
   const owners = useDealOwners(api, projectId)
+  const rights = access.data && deal.data ? dealRights(access.data, deal.data) : null
+  const anyone = useTransferOwners(api, projectId, rights?.transferToAnyone ?? false)
   const members = allMembers.members ?? owners.members
   const listedOwnerName = useOwnerName({
     projectId,
@@ -198,14 +226,34 @@ export function DealCardScreen({
   })
 
   const action = useMutation({
-    mutationFn: (run: () => Promise<DealCard | undefined>) => run(),
-    onSuccess: (changed) => {
-      if (changed) queryClient.setQueryData(dealKey, changed)
-      else queryClient.invalidateQueries({ queryKey: dealKey })
-      onChange?.()
+    // Запрос уходит всегда: признак браузера «сети нет» бывает неверным. Он только объясняет отказ,
+    // когда сервер не ответил (тикет crm-pipedrive-look/77). Ждать сеть правке не даёт networkMode
+    // каркаса (session-cache.ts).
+    mutationFn: async (run: () => Promise<DealCard | undefined>) => {
+      try {
+        return await run()
+      } catch (error) {
+        if (error instanceof DealCardApiError || window.navigator.onLine) throw error
+        throw new DealCardApiError(0, 'OFFLINE')
+      }
     },
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, 'deals', dealId) }),
+    // Правка закончена, когда карточка показывает новую сделку: иначе закрытая форма на миг
+    // показала бы прежнее значение. Ответ без сделки (снят участник, строка товара) — новая сделка
+    // перечитывается; о новых данных кэш сообщает карточке не сразу, а через notifyManager.
+    onSuccess: async (changed) => {
+      if (changed) queryClient.setQueryData(dealKey, changed)
+      const reread = changed ? undefined : queryClient.invalidateQueries({ queryKey: dealKey })
+      onChange?.()
+      await reread
+      await new Promise<void>((done) => notifyManager.schedule(done))
+    },
+    // Ленту правка не ждёт: без связи её запросы повторяются несколько секунд, и всё это время не
+    // было бы ни отказа, ни отмены.
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: timelineQueryKey(projectId, 'deals', dealId),
+      })
+    },
   })
   const describeCustom = useDescribeCustomChange(projectId, 'deal', access.data?.permissions)
   const describeChange = useDescribeChange({
@@ -213,6 +261,7 @@ export function DealCardScreen({
     reasons: reasons.data ?? [],
     ownerName: (ownerId) => ownerName(ownerId),
     loadProducts: () => api.products(projectId),
+    records: { api, projectId, permissions: access.data?.permissions },
   })
 
   const refresh = () => {
@@ -235,14 +284,26 @@ export function DealCardScreen({
     )
   }
 
+  // Уход показало следующее чтение: прежние данные из кэша убираются и тогда. Эффект — после всех
+  // запросов экрана: запрос, чей эффект идёт позже, тут же загрузил бы убранный контакт снова.
+  // Сделку успели прочитать — после передачи она видна, и такой 404 уже не о передаче.
+  const goneLater =
+    handed !== null && !handed.gone && isMissing(deal.error) && handed.reads === dealReads()
+  useEffect(() => {
+    if (!goneLater) return
+    setHanded((last) => last && { ...last, gone: true })
+    dropDealCache(queryClient, projectId, dealId)
+  }, [goneLater, queryClient, projectId, dealId])
+
+  if (handed && (handed.gone || goneLater)) return <HandedOverNotice name={handed.to} />
   if (deal.isError) {
     const failure = deal.error instanceof DealCardApiError ? deal.error : null
-    if (failure?.status === 404 && failure.code === 'DEAL_MERGED') {
+    if (isMerged(failure)) {
       return (
         <MergedDealNotice
           api={api}
           projectId={projectId}
-          details={failure.details ?? {}}
+          details={failure?.details ?? {}}
           canUndo={access.data ? can(access.data.permissions, 'deals', 'edit') : false}
           onUndone={refresh}
         />
@@ -262,15 +323,45 @@ export function DealCardScreen({
       </p>
     )
   }
-  if (deal.isPending || access.isPending || pipelines.isPending) {
+  if (deal.isPending || access.isPending || pipelines.isPending || !rights) {
     return <Skeleton lines={5} label={t('loading')} />
+  }
+
+  const act = (run: () => Promise<DealCard | undefined>): Promise<unknown> =>
+    action.mutateAsync(run).then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+  async function transfer(ownerId: string | null, name: string) {
+    let gone = false
+    let unread = false
+    const failure = await act(async () => {
+      const changed = await api.update(projectId, dealId, { ownerId })
+      // Видна ли ещё сделка, знает сервер: состава команд у клиента нет.
+      try {
+        await api.deal(projectId, dealId)
+        setHanded(null)
+      } catch (error) {
+        gone = isMissing(error)
+        unread = !gone && !isMerged(error)
+        setHanded(gone ? { to: name, gone, reads: 0 } : null)
+        // Сделку тут же слили: сообщение о слиянии покажет перечитывание (ответ без сделки).
+        if (isMerged(error)) return undefined
+      }
+      return changed
+    })
+    if (gone) dropDealCache(queryClient, projectId, dealId)
+    // После правки: новую сделку в кэш кладёт она сама, это ещё не чтение.
+    if (unread) setHanded({ to: name, gone: false, reads: dealReads() })
+    return failure
   }
 
   const model: DealCardModel = {
     api,
     projectId,
     deal: deal.data,
-    rights: dealRights(access.data, deal.data),
+    rights,
     permissions: access.data.permissions,
     user,
     contact: contact.data ?? null,
@@ -278,13 +369,10 @@ export function DealCardScreen({
     pipelines: pipelines.data,
     reasons: reasons.data ?? [],
     members,
-    owners: owners.members,
+    owners: anyone ?? owners.members?.map(({ userId, name }) => ({ id: userId, name })) ?? null,
     ownerName,
-    act: (run) =>
-      action.mutateAsync(run).then(
-        () => null,
-        (error: unknown) => error,
-      ),
+    act,
+    transfer,
     replace: (changed) => {
       queryClient.setQueryData(dealKey, changed)
       onChange?.()

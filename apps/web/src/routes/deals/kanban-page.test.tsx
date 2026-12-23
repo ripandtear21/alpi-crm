@@ -1618,6 +1618,33 @@ describe('панель над канбаном: три строки как в Pi
     expect(quick.parentElement?.classList.contains('page-toolbar__start')).toBe(true)
   })
 
+  // Тикет crm-pipedrive-look/74: на 390 px фильтры занимали почти весь первый экран.
+  it('телефон: быстрые фильтры — одна строка, остальное за «Ще»; там же число включённого', async () => {
+    setViewportWidth(390)
+    const rows = await renderPanel()
+    expect(rows).toHaveLength(2)
+    const more = screen.getByRole('button', { name: 'Ще: сортування, умови, закриті угоди' })
+    expect(rows[1]).toEqual({ start: ['Великі'], end: [more.getAttribute('aria-label')] })
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: 'Додати умову' })).toBeNull()
+
+    fireEvent.click(more)
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    const opened = document.getElementById(more.getAttribute('aria-controls') ?? '')
+    expect(controls(opened)).toEqual([
+      'За спаданням',
+      'Сортувати за: Створено',
+      'Додати умову',
+      'Показати закриті угоди',
+    ])
+    expect(await axeViolations(document.querySelector('.page-toolbar') as Element)).toEqual([])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показати закриті угоди' }))
+    fireEvent.click(more)
+    expect(screen.queryByRole('button', { name: 'Сховати закриті угоди' })).toBeNull()
+    expect(more.getAttribute('aria-label')).toMatch(/увімкнено — 1$/)
+  })
+
   it('у выбора воронки нет видимой подписи, доступное имя — «Воронка»', async () => {
     await renderPanel()
     const select = screen.getByRole('combobox', { name: 'Воронка' })

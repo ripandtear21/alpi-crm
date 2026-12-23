@@ -66,6 +66,16 @@ function write(scope: HTMLElement, html: string) {
 }
 
 describe('окно «Нова нотатка»', () => {
+  // Тикет crm-pipedrive-look/81.
+  it('«Нічого не знайдено» — только после ответа сервера', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    const box = await dialog()
+    await user.type(within(box).getByRole('combobox', { name: 'Пошук запису' }), 'Щось')
+    expect(within(box).queryByText('Нічого не знайдено.')).toBeNull()
+    expect(await within(box).findByText('Нічого не знайдено.')).toBeTruthy()
+  })
+
   it('выбрать сделку поиском, написать текст, сохранить — заметка в её ленте', async () => {
     const user = userEvent.setup()
     const { timeline, onSaved } = renderDialog()

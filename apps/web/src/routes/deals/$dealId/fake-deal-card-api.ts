@@ -56,6 +56,8 @@ export interface FakeDealCardApi extends DealCardApi {
    * участники `memberList`; null — запрос отвечает 403.
    */
   ownerList?: ProjectOwner[] | null
+  /** Кому передать свою сделку (`/v1/deals/owners?for=write`). undefined — те же, что `owners`. */
+  transferList?: ProjectOwner[]
   /** Имена ответственных в строках списка сделок (`ownerName`): id → имя. */
   ownerNames: Record<string, string>
   me: ProjectAccess
@@ -508,6 +510,9 @@ export function fakeDealCardApi({
         { id: USER_ID, name: 'Власник' },
         ...others.map((m) => ({ id: m.userId, name: m.name })),
       ]
+    },
+    async transferOwners(projectId) {
+      return api.transferList ? structuredClone(api.transferList) : api.owners(projectId)
     },
     async ownerName(_projectId, ownerId) {
       return api.ownerNames[ownerId] ?? null

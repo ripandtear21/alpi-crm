@@ -498,6 +498,47 @@ describe('mapCustomValues', () => {
       [curator.key]: 7999,
     })
 
+    // Чего проверка значений не пропустит (тикет crm-integrations-api/28), проход не роняет: год
+    // 0000 — в pipedrive_unmapped, остальные поля записи на месте. Сумму перенос округляет сам.
+    const old = await map(project, fields, {
+      id: 9103,
+      custom_fields: {
+        [date.key]: '0000-01-01',
+        [period.key]: { value: '0000-01-01', until: '2026-12-20' },
+        [money.key]: { value: 0.000000001, currency: 'EUR' },
+        [count.key]: 5,
+      },
+    })
+    expect(old.custom).toEqual({ [code(count)]: 5, [code(money)]: { amount: 0, currency: 'EUR' } })
+    expect(await unmapped(project.id, 'deal', 9103)).toEqual({
+      [date.key]: '0000-01-01',
+      [period.key]: { value: '0000-01-01', until: '2026-12-20' },
+    })
+
+    // Год вне границ (тикет crm-pipedrive-look/87): значение цело, проблема несёт исходный день.
+    expect(old.unmappedFields.sort()).toEqual([date.key, period.key].sort())
+    const years = await map(project, fields, {
+      id: 9104,
+      custom_fields: {
+        [date.key]: '0026-12-13',
+        [period.key]: { value: '2026-12-01', until: '20265-12-20' },
+        [count.key]: 6,
+      },
+    })
+    expect(years.custom).toEqual({ [code(count)]: 6 })
+    const yearIssues = [`${date.key}:0026-12-13`, `${period.key}:20265-12-20`]
+    expect(years.unmappedFields.sort()).toEqual(yearIssues.sort())
+    expect(await unmapped(project.id, 'deal', 9104)).toEqual({
+      [date.key]: '0026-12-13',
+      [period.key]: { value: '2026-12-01', until: '20265-12-20' },
+    })
+    await raiseUnmappedFields(h.appDb, project.id, 'deal', years.unmappedFields)
+    for (const id of yearIssues) {
+      expect(await issues(project.id, id)).toEqual([
+        { entity: 'deal_field', code: UNMAPPED_FIELD, blocking: false },
+      ])
+    }
+
     // Повтор той же записи без лишних значений — ключ custom_fields убран из pipedrive_unmapped.
     await map(project, fields, { id: 9102, custom_fields: { [count.key]: 4 } })
     expect(await unmapped(project.id, 'deal', 9102)).toEqual({})

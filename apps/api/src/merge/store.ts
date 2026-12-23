@@ -5,6 +5,7 @@ import { requestAuthor } from '../api-keys/actor.ts'
 import { diffFields, type FieldChange } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, type Refusal, refuse, UUID } from '../contacts/http.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
+import { visibleHistoryFields } from '../fields/access.ts'
 import { visibleCustom } from '../fields/values.ts'
 import { sqlState } from '../roles/roles.ts'
 import { requestViewer } from '../roles/scope.ts'
@@ -14,6 +15,9 @@ import {
   type MergeEntity,
   type MergePair,
   type MovedItem,
+  moved,
+  skipped,
+  type UndoSkip,
 } from './registry.ts'
 
 // Запись слияния и перешедшее (таблицы merge_record и merge_moved_item, migrations/0026_merge.ts)
@@ -95,6 +99,25 @@ export async function previewFields(
     Object.fromEntries(fields.filter(isCustom).map((item) => [customCode(item), item.value])),
   ])
   return fields.filter((item) => !isCustom(item) || Object.hasOwn(visible, customCode(item)))
+}
+
+/**
+ * Невернувшееся для ответа отката (тикет crm-integrations-api/29): пользовательские поля, на
+ * группу которых у роли нет права, — одной строкой `hidden_field` без кода, значения и числа
+ * полей. Правило — как у истории записи (fields/access.ts, visibleHistoryFields): поле в архиве
+ * остаётся с кодом, а у удалённого группу не узнать, и оно закрыто. Журнал проекта пишет `skips`
+ * целиком.
+ */
+export async function visibleSkips(
+  ctx: MergeContext,
+  entity: MergeEntity,
+  skips: readonly UndoSkip[],
+): Promise<UndoSkip[]> {
+  const allowed = new Set<string | null>(await visibleHistoryFields(ctx, entity))
+  const visible = skips.filter((skip) => !isCustom(skip) || allowed.has(skip.field))
+  return visible.length === skips.length
+    ? visible
+    : [...visible, skipped(moved('hidden_field', {}), 'changed')]
 }
 
 /** Состояние записи для истории: ответ API и все пользовательские поля (без фильтра роли). */

@@ -830,4 +830,137 @@ test.describe
         )
         .toBe(320)
     })
+
+    test("Окна «Об'єднати з…» контакта и сделки, 1440 и 390 px: пять строк найденного видны сразу, выделенная стрелкой — целиком (тикет crm-pipedrive-look/81)", async () => {
+      const text = `${TAG} злиття`
+      const ids: string[] = []
+      for (let i = 1; i <= 8; i++) ids.push((await newDeal(`${text} ${i}`)).id)
+      const query = new URLSearchParams({ q: text, limit: '10' })
+      const contacts = await json<{ id: string }[]>(
+        await manager.request.get(`/api/v1/contacts?${query}`, { headers: headers() }),
+      )
+      expect(contacts.length).toBeGreaterThanOrEqual(8)
+
+      // Видимость — в браузере: ratio считает и то, что обрезало тело окна. Не 1 — из-за
+      // дробных пикселей.
+      const seen = (row: Locator) => expect(row).toBeInViewport({ ratio: 0.98 })
+      const windows = [
+        [`/p/alpi/contacts/${contacts[0]?.id}`, 'Інші дії з контактом', "Об'єднати контакти"],
+        [`/p/alpi/deals/${ids[0]}`, 'Інші дії з угодою', "Об'єднати угоди"],
+      ] as const
+      const wide = manager.viewportSize() ?? { width: 1440, height: 900 }
+      try {
+        for (const viewport of [wide, { width: 390, height: 844 }]) {
+          await manager.setViewportSize(viewport)
+          for (const [address, menu, title] of windows) {
+            await manager.goto(address)
+            await manager.getByRole('button', { name: menu }).click()
+            await manager.getByRole('menuitem', { name: "Об'єднати з…" }).click()
+            const dialog = manager.getByRole('dialog', { name: title })
+            await dialog.getByRole('combobox').fill(text)
+            const rows = dialog.getByRole('option')
+            // Поиск нечёткий: строк не меньше семи, прочие сделки сценария — ниже.
+            await expect(rows.nth(6)).toBeAttached()
+            for (let i = 0; i < 5; i++) await seen(rows.nth(i))
+            const steps = [
+              ...[0, 1, 2, 3, 4, 5, 6].map((row) => ['ArrowDown', row] as const),
+              ...[5, 4, 3, 2, 1, 0].map((row) => ['ArrowUp', row] as const),
+            ]
+            for (const [key, row] of steps) {
+              await manager.keyboard.press(key)
+              await expect(rows.nth(row)).toHaveAttribute('aria-selected', 'true')
+              await seen(rows.nth(row))
+            }
+          }
+        }
+      } finally {
+        await manager.setViewportSize(wide)
+      }
+    })
+
+    test('«Новий контакт», поиск организации: тело окна не прыгает на буквах, «+ Email» при открытом списке срабатывает с первого раза — мышью и касанием (тикет crm-pipedrive-look/81)', async ({
+      browser,
+      baseURL,
+    }) => {
+      const text = `Орг ${randomBytes(3).toString('hex')}`
+      for (let i = 1; i <= 6; i++) {
+        await json(
+          await admin.request.post('/api/v1/organizations', {
+            headers: headers(),
+            data: { name: `${text} ${i}` },
+          }),
+          201,
+        )
+      }
+      for (const touch of [false, true]) {
+        const context = await browser.newContext({
+          ...(baseURL ? { baseURL } : {}),
+          locale: 'uk-UA',
+          storageState: await managerContext.storageState(),
+          viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+          hasTouch: touch,
+        })
+        try {
+          const page = await context.newPage()
+          // Ответ сервера идёт дольше, чем человек набирает букву.
+          await page.route(/\/v1\/organizations\?/, async (route) => {
+            await new Promise((done) => setTimeout(done, 250))
+            await route.continue()
+          })
+          await page.goto('/p/alpi/tasks')
+          await expect(page.getByRole('heading', { name: 'Задачі', level: 1 })).toBeVisible()
+          // Клавиша действует, когда кнопка «+» с правами роли уже на экране.
+          await expect(
+            page.getByRole('banner').getByRole('button', { name: 'Швидке додавання' }),
+          ).toBeVisible()
+          await page.locator('body').press('p')
+          const dialog = page.getByRole('dialog', { name: 'Новий контакт' })
+          const field = dialog.getByRole('combobox', { name: 'Знайти організацію' })
+          await expect(field).toBeVisible()
+          await field.focus()
+          await page.keyboard.type(text.slice(0, 1))
+          const rows = dialog.getByRole('listbox').getByRole('option')
+          await expect(rows.first()).toBeInViewport()
+
+          // Прокрутка тела в каждом кадре, пока печатают дальше.
+          const body = dialog.locator('.ui-dialog__body')
+          await body.evaluate((element) => {
+            const tops: number[] = []
+            Object.assign(window, { tops })
+            const frame = () => {
+              tops.push(Math.round(element.scrollTop))
+              requestAnimationFrame(frame)
+            }
+            frame()
+          })
+          for (const letter of text.slice(1)) {
+            await page.keyboard.type(letter)
+            await page.waitForTimeout(350)
+          }
+          await expect(rows.filter({ hasText: text })).not.toHaveCount(0)
+          await expect(rows.nth(5)).toBeInViewport({ ratio: 0.98 })
+          const tops = await page.evaluate(() => (window as unknown as { tops: number[] }).tops)
+          expect.soft([...new Set(tops)]).toHaveLength(1)
+
+          const emails = dialog.locator('input[type="email"]')
+          await expect(emails).toHaveCount(1)
+          const add = dialog.getByRole('button', { name: '+ Email' })
+          await expect(add).toBeInViewport({ ratio: 0.5 })
+          const box = await add.boundingBox()
+          if (!box) throw new Error('«+ Email» не видна')
+          const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+          if (touch) await page.touchscreen.tap(x, y)
+          else {
+            await page.mouse.move(x, y)
+            await page.mouse.down()
+            await page.waitForTimeout(80)
+            await page.mouse.up()
+          }
+          await expect(emails).toHaveCount(2)
+          await expect(dialog.getByRole('listbox')).toHaveCount(0)
+        } finally {
+          await context.close()
+        }
+      }
+    })
   })

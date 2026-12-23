@@ -1,4 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
+import { isCalendarDay } from '@alpi/shared'
 import { type Expression, type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
@@ -185,9 +186,7 @@ export interface PdDeal {
 /** Дата `YYYY-MM-DD`, которая существует; иначе null. */
 export function calendarDate(value: string | null | undefined): string | null {
   const date = (value ?? '').trim().slice(0, 10)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
-  const parsed = new Date(`${date}T00:00:00Z`)
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(date) ? date : null
+  return isCalendarDay(date) ? date : null
 }
 
 /** Сделка Pipedrive v2 в вид CRM. */

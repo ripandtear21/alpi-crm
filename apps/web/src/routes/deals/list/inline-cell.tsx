@@ -37,8 +37,10 @@ import {
   initialDraft,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
+import { useTransferOwners } from '../../../components/custom-fields/project-members.ts'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
+import { useUnfinishedText } from '../../../components/date-input/date-input.tsx'
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
@@ -52,6 +54,7 @@ import {
   dealValueEditors,
   type ValueEditor,
 } from '../$dealId/deal-sidebar.tsx'
+import { dropDealCache } from '../$dealId/handed-over.tsx'
 import { customColumn, relatedColumn } from './custom-values.ts'
 import {
   type ContactRow,
@@ -109,11 +112,12 @@ export function InlineCell({
   /** Подпись поля — имя редактора и кнопки «Змінити «…»». */
   label: string
   editor: CellEditor
-  /** Отказ сохранения: значение вернулось, текст — в live-область списка. */
-  onFailed: (error: unknown) => void
+  /** Отказ сохранения: текст — в live-область списка; ответ снимает именно это сообщение. */
+  onFailed: (error: unknown) => () => void
   children: ReactNode
 }) {
   const { t } = useTranslation('lists')
+  const unfinishedText = useUnfinishedText()
   const [draft, setDraft] = useState<FieldDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
@@ -122,6 +126,9 @@ export function InlineCell({
   const openRef = useRef(false)
   // Вернуть фокус на карандаш после закрытия: Enter и Escape — да, уход фокуса — нет.
   const refocus = useRef(false)
+  // Снять сообщение этой ячейки: сохранили, Escape, закрыли или строка ушла с открытым редактором.
+  const dismiss = useRef<(() => void) | null>(null)
+  useEffect(() => () => void (openRef.current && dismiss.current?.()), [])
   const editing = draft !== null
 
   useEffect(() => {
@@ -137,25 +144,36 @@ export function InlineCell({
     openRef.current = true
     setDraft(editor.initial)
   }
-  const close = (focusPencil: boolean) => {
+  const close = (focusPencil: boolean, failed = false) => {
+    if (!failed) dismiss.current?.()
     openRef.current = false
     refocus.current = focusPencil
     setDraft(null)
   }
   const commit = async (focusPencil: boolean) => {
     if (!openRef.current || draft === null || saving) return
+    // Недописанная дата: прежнее значение цело, ячейка открыта с введённым — можно дописать.
+    const problem = unfinishedText(formRef.current)
+    if (problem) {
+      dismiss.current = onFailed(
+        new CellInvalid(t('inline.invalidWith', { field: label, problem })),
+      )
+      return
+    }
     if (sameDraft(draft, editor.initial)) {
       close(focusPencil)
       return
     }
     setSaving(true)
+    let failed = false
     try {
       await editor.save(draft)
     } catch (error) {
-      onFailed(error)
+      failed = true
+      dismiss.current = onFailed(error)
     } finally {
       setSaving(false)
-      close(focusPencil)
+      close(focusPencil, failed)
     }
   }
 
@@ -326,6 +344,7 @@ export function useDealInlineEdit({
   owners,
   columnLabel,
   onFailed,
+  onTransferred,
 }: {
   /** Только список сделок: у контактов и организаций — своя правка (тикет 18). */
   enabled: boolean
@@ -338,12 +357,17 @@ export function useDealInlineEdit({
   /** Свои поля основного контакта и организации — колонки тикета 16. */
   relatedFields: readonly (RelatedFieldDefinition & { via: 'contact' | 'organization' })[]
   pipelines: readonly PipelineSummary[]
-  /** Кому можно передать сделку (`/deals/owners`); они же — участники для поля «користувач». */
+  /**
+   * Кому можно передать чужую сделку (`/deals/owners`); они же — участники для поля
+   * «користувач». Свою — всем действующим участникам (useTransferOwners).
+   */
   owners: readonly ListOwner[]
   /** Подпись колонки — подпись редактора. */
   columnLabel: (key: string) => string
   /** Текст отказа — в live-область списка. */
-  onFailed: (text: string) => void
+  onFailed: (text: string) => () => void
+  /** Свою сделку передали: текст — в ту же область. Строка могла уйти из списка вместе с охватом. */
+  onTransferred: (text: string) => void
 }): DealInlineEdit {
   const { t } = useTranslation('lists')
   const locale = useFieldLocale()
@@ -355,6 +379,12 @@ export function useDealInlineEdit({
     name: owner.name,
     disabled: false,
   }))
+
+  const anyone = useTransferOwners(
+    api,
+    projectId,
+    enabled && access !== undefined && can(access.permissions, 'deals', 'edit'),
+  )
 
   /** После сохранения: строка, счётчик и итог списка, канбан и карточка — заново с сервера. */
   const refresh = () =>
@@ -380,11 +410,14 @@ export function useDealInlineEdit({
     await refresh()
   }
 
+  // Отказ из окна обязательных полей: новая смена этапа той же сделки снимает его сообщение.
+  const stageFailed = useRef<{ rowId: string; dismiss: () => void } | null>(null)
   /**
    * Смена этапа: отказ об обязательных полях открывает окно, его «Зберегти» повторяет смену со
    * значениями (как шапка карточки, тикет crm-fields/04); другой отказ — наружу.
    */
   const changeStage = async (row: DealRow, stageId: string, custom?: Record<string, unknown>) => {
+    if (stageFailed.current?.rowId === row.id) stageFailed.current.dismiss()
     try {
       await api.changeDealStage(projectId, row.id, stageId, custom)
       await refresh()
@@ -433,10 +466,12 @@ export function useDealInlineEdit({
 
     if (key === 'owner') {
       if (!rights.transfer) return null
+      // Списка всех участников нет (грузится или отказ) — люди в охвате: им свою передать можно тоже.
+      const people = rights.transferToAnyone ? (anyone ?? owners) : owners
       const choices =
-        owners.some((owner) => owner.id === row.ownerId) || row.ownerId === null
-          ? owners
-          : [...owners, { id: row.ownerId, name: row.ownerName ?? row.ownerId }]
+        people.some((owner) => owner.id === row.ownerId) || row.ownerId === null
+          ? people
+          : [...people, { id: row.ownerId, name: row.ownerName ?? row.ownerId }]
       return {
         initial: row.ownerId ?? '',
         input: (draft, set) => (
@@ -446,7 +481,8 @@ export function useDealInlineEdit({
             value={asText(draft)}
             onChange={(e) => set(e.target.value)}
           >
-            <option value="">{t('queue')}</option>
+            {/* В очередь — только с правом «передача сделок», даже свою (сервер). */}
+            {rights.release && <option value="">{t('queue')}</option>}
             {choices.map((owner) => (
               <option key={owner.id} value={owner.id}>
                 {owner.name}
@@ -454,7 +490,18 @@ export function useDealInlineEdit({
             ))}
           </Select>
         ),
-        save: (draft) => updateDeal(row, { ownerId: asText(draft) === '' ? null : asText(draft) }),
+        save: async (draft) => {
+          const ownerId = asText(draft) === '' ? null : asText(draft)
+          await api.updateDeal(projectId, row.id, { ownerId })
+          // Своя сделка могла уйти из охвата: открытая раньше карточка перечитается, а не
+          // покажет по «назад» прежние данные.
+          if (rights.transferToAnyone) dropDealCache(queryClient, projectId, row.id)
+          await refresh()
+          const name = choices.find((owner) => owner.id === ownerId)?.name
+          if (rights.transferToAnyone && name !== undefined) {
+            onTransferred(t('inline.transferred', { title: row.title, name }))
+          }
+        },
       }
     }
 
@@ -598,7 +645,8 @@ export function useDealInlineEdit({
       setFilling(await changeStage(current.row, current.stageId, custom))
     } catch (error) {
       setFilling(null)
-      onFailed(failText(columnLabel('stage'), error))
+      const dismiss = onFailed(failText(columnLabel('stage'), error))
+      stageFailed.current = { rowId: current.row.id, dismiss }
     } finally {
       setFillingBusy(false)
     }
@@ -663,7 +711,7 @@ export function useRecordInlineEdit({
   /** Подпись колонки — подпись редактора. */
   columnLabel: (key: string) => string
   /** Текст отказа — в live-область списка. */
-  onFailed: (text: string) => void
+  onFailed: (text: string) => () => void
 }): RecordInlineEdit {
   const { t } = useTranslation('lists')
   const { t: tCard } = useTranslation('contact-card')

@@ -3,8 +3,10 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import EmbeddedPostgres from 'embedded-postgres'
+import { INITDB_FLAGS, LOOPBACK_FLAGS, withTimeout } from './server.ts'
 
 export { migrationsAfter } from './migrations.ts'
+export { type PersistentDatabase, startPersistentDatabase } from './persistent.ts'
 
 export interface TestDatabase {
   /** Строка подключения суперпользователя к базе `postgres`. */
@@ -14,8 +16,13 @@ export interface TestDatabase {
 }
 
 export interface StartTestDatabaseOptions {
-  /** Порт сервера. По умолчанию — свободный порт; задают тесты сбоя запуска. */
+  /**
+   * Порт сервера. По умолчанию — свободный порт; задают тесты сбоя запуска. Если заданный порт
+   * занят, запуск не повторяется: вызывающему нужен именно он.
+   */
   port?: number
+  /** Откуда брать порт, когда `port` не задан. По умолчанию — `findFreePort`; подменяют тесты. */
+  findPort?: () => Promise<number>
   /** Где создать временную папку `alpi-pg-*`. По умолчанию — системная временная папка. */
   parentDir?: string
 }
@@ -23,27 +30,68 @@ export interface StartTestDatabaseOptions {
 /**
  * Поднимает настоящий PostgreSQL (npm-пакет embedded-postgres, без Docker) во временной
  * папке на свободном порту. Вызывать в beforeAll, `stop()` — в afterAll.
+ *
+ * Найденный порт освобождается до запуска PostgreSQL, и его может занять другой процесс. Тогда —
+ * и только тогда — запуск повторяется с новой папкой на новом порту.
  */
 export async function startTestDatabase(
   options: StartTestDatabaseOptions = {},
 ): Promise<TestDatabase> {
-  // Порт — до создания папки: если его не получить, удалять будет нечего.
-  const port = options.port ?? (await findFreePort())
-  const root = await mkdtemp(path.join(options.parentDir ?? tmpdir(), 'alpi-pg-'))
+  const findPort = options.findPort ?? findFreePort
+  /** Журналы попыток, после которых запуск повторили. */
+  const retried: string[] = []
+  for (;;) {
+    // Порт — до создания папки: если его не получить, удалять будет нечего.
+    const port = options.port ?? (await findPort())
+    const root = await mkdtemp(path.join(options.parentDir ?? tmpdir(), 'alpi-pg-'))
+    const log: string[] = []
+    try {
+      return await launch(root, port, log)
+    } catch (error) {
+      const text = log.join('\n')
+      const attempt = `Попытка ${retried.length + 1}, порт ${port}:\n${text}`
+      const canRetry = options.port === undefined && retried.length < MAX_RETRIES
+      if (!canRetry || !isPortBusy(log, port)) {
+        const journal = retried.length > 0 ? [...retried, attempt].join('\n') : text
+        throw new Error(`embedded PostgreSQL не запустился:\n${journal}`, { cause: error })
+      }
+      retried.push(attempt)
+      // Повтор не молчит: частые повторы — повод искать, кто занимает порты.
+      console.warn(`Порт заняли до запуска PostgreSQL, берём другой. ${attempt}`)
+    }
+  }
+}
+
+/** Сколько раз повторить запуск, если найденный порт заняли. */
+const MAX_RETRIES = 3
+
+/**
+ * Сервер не запустился, потому что порт занят. Признак — подсказка PostgreSQL к ошибке bind: она
+ * выводится только при EADDRINUSE, а при других ошибках bind её нет. Причину в самой строке
+ * «could not bind» (`%m`) пишет операционная система, её текст зависит от системы и языка.
+ * Подсказка — всегда на английском: embedded-postgres задаёт серверу lc_messages en_US, C.UTF-8
+ * или C при любом LANG (по английской строке он узнаёт и о готовности сервера).
+ */
+function isPortBusy(log: string[], port: number): boolean {
+  // Журнал приходит кусками, и граница куска может попасть внутрь строки.
+  return log.join('').includes(`Is another postmaster already running on port ${port}?`)
+}
+
+/**
+ * Одна попытка запуска в папке `root`. При сбое удаляет папку и отклоняется с исходной ошибкой;
+ * вывод initdb и сервера — в `log`.
+ */
+async function launch(root: string, port: number, log: string[]): Promise<TestDatabase> {
   const user = 'postgres'
   const password = 'postgres'
-  const log: string[] = []
   const pg = new EmbeddedPostgres({
     databaseDir: path.join(root, 'data'),
     port,
     user,
     password,
     authMethod: 'scram-sha-256',
-    // Кодировка и правила строк — одни при любом LANG. Без флагов initdb берёт их из локали: без
-    // LANG база получалась SQL_ASCII, где нет правила сравнения pg_unicode_fast (deals/board.ts),
-    // а lower() не меняет кириллицу. Поставщик builtin — сам PostgreSQL, поэтому его C.UTF-8 есть
-    // и там, где такой локали нет у системы (Windows).
-    initdbFlags: ['--encoding=UTF8', '--locale-provider=builtin', '--builtin-locale=C.UTF-8'],
+    initdbFlags: INITDB_FLAGS,
+    postgresFlags: LOOPBACK_FLAGS,
     // Папку удаляет наш removeDir с повторами: при persistent: false её удаляет сама
     // библиотека внутри pg.stop() без повторов, и на Windows тесты падали на EBUSY.
     persistent: true,
@@ -63,7 +111,7 @@ export async function startTestDatabase(
     await removeDir(root).catch((rmError: unknown) => {
       log.push(`Не удалось удалить временную папку ${root}: ${String(rmError)}`)
     })
-    throw new Error(`embedded PostgreSQL не запустился:\n${log.join('\n')}`, { cause: error })
+    throw error
   }
 
   return {
@@ -79,9 +127,8 @@ export async function startTestDatabase(
   }
 }
 
-// shortcut: порт освобождается до запуска PostgreSQL, и его может занять другой процесс;
-// переделать на повтор с новым портом, если тесты начнут падать с «address already in use».
-function findFreePort(): Promise<number> {
+/** Порт, свободный на 127.0.0.1 в момент вызова. До запуска сервера его могут занять. */
+export function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer()
     server.once('error', reject)
@@ -100,19 +147,6 @@ function findFreePort(): Promise<number> {
 
 /** Сколько ждать остановки сервера после неудачного запуска. */
 const STOP_AFTER_FAILED_START_MS = 5_000
-
-/** Отклоняется, если `promise` не завершился за `ms`; таймер снимается сразу после исхода. */
-async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Не завершилось за ${ms} мс`)), ms)
-  })
-  try {
-    return await Promise.race([promise, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
-}
 
 // На Windows файлы базы могут быть заняты ещё несколько мгновений после остановки сервера.
 function removeDir(dir: string): Promise<void> {

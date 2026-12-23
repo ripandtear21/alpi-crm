@@ -42,6 +42,8 @@ export interface DealMergePreview {
   products: number
   convertedProducts: number
   participants: number
+  /** Сколько меток второй сделки перейдёт. */
+  labels: number
   primaryContactId: string | null
   notes: number
   files: number

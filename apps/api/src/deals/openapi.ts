@@ -151,7 +151,7 @@ const Amount = z.number().min(0).max(MAX_AMOUNT).openapi({
 })
 const CloseDate = z.string().regex(DATE).nullable().openapi({
   format: 'date',
-  description: 'Ожидаемая дата закрытия (YYYY-MM-DD); null — снять',
+  description: 'Ожидаемая дата закрытия (YYYY-MM-DD, год от 1800 до 2999); null — снять',
 })
 const OwnerId = z.string().min(1).max(100).nullable().openapi({
   description: 'Ответственный — id действующего участника проекта; null — общая очередь',
@@ -675,7 +675,7 @@ export const stageRoute = action(
 export const ownerRoute = action(
   'owner',
   'Сменить ответственного',
-  'Назначить, сменить или снять (null — общая очередь) ответственного — только с правом «передача сделок», в том числе на сделке общей очереди. Ответственный — действующий участник проекта, иначе 422 OWNER_NOT_MEMBER.',
+  'Назначить, сменить или снять (null — общая очередь) ответственного ключом — только с правом «передача сделок», в том числе на сделке общей очереди. Без этого права свою сделку другому участнику передаёт только пользователь, который за неё отвечает; у ключа своих сделок нет. Ответственный — действующий участник проекта, иначе 422 OWNER_NOT_MEMBER.',
   z.strictObject({ ownerId: OwnerId }),
   { ownerId: EXAMPLE_IDS.owner },
   true,

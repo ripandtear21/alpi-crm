@@ -50,9 +50,11 @@ const PASSWORD_CHANGE_PATH = '/change-password'
  * Действует на все маршруты, зарегистрированные после него, включая сам Better Auth.
  * Неизвестный путь Better Auth закрыт так же, как любой другой: список открытого — явный.
  */
-export function accessGuard(auth: Auth) {
+export function accessGuard(auth: Auth, watchAddress?: (ip: string | null) => void) {
   return createMiddleware<AccessEnv>(async (c, next) => {
-    c.set('clientIp', normalizeIp(getIP(c.req.raw, auth.options)))
+    const clientIp = normalizeIp(getIP(c.req.raw, auth.options))
+    c.set('clientIp', clientIp)
+    watchAddress?.(clientIp)
     const authPath = c.req.path.startsWith(`${AUTH_BASE_PATH}/`)
       ? c.req.path.slice(AUTH_BASE_PATH.length)
       : null

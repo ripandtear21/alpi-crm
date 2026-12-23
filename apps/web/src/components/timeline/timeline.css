@@ -211,6 +211,16 @@
   margin-top: 3px;
 }
 
+/* «Виконано» пальцем: флажок 24 px вместо 13 (тикет crm-pipedrive-look/74). */
+@media (pointer: coarse) {
+  .focus__check {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin-top: 0;
+  }
+}
+
 .focus__type {
   color: var(--ink-2);
   display: inline-flex;

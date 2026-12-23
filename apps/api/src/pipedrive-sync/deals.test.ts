@@ -404,6 +404,12 @@ describe('преобразование', () => {
     expect(odd.amount).toBe(0)
     expect(odd.expectedCloseDate).toBeNull()
     expect(Object.keys(odd.unmapped).sort()).toEqual(['expected_close_date', 'title', 'value'])
+    // Года 0000 у PostgreSQL нет (тикет crm-integrations-api/28).
+    const zero = toDeal(deal(6, { expected_close_date: '0000-01-01' }))
+    expect([zero.expectedCloseDate, zero.unmapped]).toEqual([
+      null,
+      { expected_close_date: '0000-01-01' },
+    ])
     expect(toDeal(deal(4, { title: ' ' })).title).toBe('Pipedrive 4')
     expect(iso(toDeal(deal(5)).stageChangedAt)).toBe(at(T1))
   })
@@ -1340,6 +1346,52 @@ describe('запись', () => {
     expect((await dealIn(1110)).custom).toEqual({})
     expect(await sync.owner.selectFrom('webhook_event').select('id').execute()).toEqual([])
     expect(await sync.owner.selectFrom('change_log').select('id').execute()).toEqual([])
+  })
+
+  it('ожидаемая дата с годом 0000 — сделка пишется без даты, проход идёт дальше', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    const writes = [
+      ...(await upsert(deal(1290, { ...won, expected_close_date: '0000-01-01' }))),
+      ...(await upsert(deal(1291, won))),
+    ]
+    expect(writes.map((w) => w.outcome)).toEqual(['created', 'created'])
+    const row = await sync.owner
+      .selectFrom('deal')
+      .select('expected_close_date')
+      .where('id', '=', (await dealIn(1290)).id)
+      .executeTakeFirstOrThrow()
+    expect(row.expected_close_date).toBeNull()
+    expect(await openIssues('expected_close_date', 'deal_field')).toEqual([
+      { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+    ])
+  })
+
+  it('ожидаемая дата с годом вне границ — сделка без даты, проблема с исходным значением одна на повторы', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    for (const day of ['0026-05-10', '20265-05-10']) {
+      const id = `expected_close_date:${day}`
+      expect(await openIssues(id, 'deal_field')).toEqual([])
+      const pdId = day === '0026-05-10' ? 1292 : 1293
+      const [write] = await upsert(deal(pdId, { ...won, expected_close_date: day }))
+      expect(write?.outcome).toBe('created')
+      await upsert(deal(pdId, { ...won, expected_close_date: day, update_time: T2 }))
+      expect(await openIssues(id, 'deal_field')).toEqual([
+        { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+      ])
+      const kept = await sync.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('data')
+        .where('entity_type', '=', 'deal')
+        .where('entity_id', '=', String(pdId))
+        .executeTakeFirstOrThrow()
+      expect(kept.data).toMatchObject({ standard_fields: { expected_close_date: day } })
+      const row = await sync.owner
+        .selectFrom('deal')
+        .select('expected_close_date')
+        .where('id', '=', (await dealIn(pdId)).id)
+        .executeTakeFirstOrThrow()
+      expect(row.expected_close_date).toBeNull()
+    }
   })
 
   it('изоляция: сделка проекта A не видна из B', async () => {

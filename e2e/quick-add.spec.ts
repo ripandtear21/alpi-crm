@@ -50,6 +50,22 @@ test('«+» в шапке: P — новый контакт, N — заметка
   await expect(contactDialog).toBeVisible()
   await contactDialog.getByLabel("Ім'я", { exact: true }).fill(FIRST_NAME)
   await contactDialog.getByLabel('Прізвище', { exact: true }).fill(LAST_NAME)
+
+  // Связь пропала при открытом окне (тикет crm-build/22): полоса с повтором внутри окна, щелчок
+  // по ней доходит до кнопки, а не до затемнения, — окно и введённое на месте. Переход на тот же
+  // экран (новый якорь) заставляет вкладку прочитать сессию.
+  const sessionUrl = '**/api/auth/get-session'
+  await page.route(sessionUrl, (route) => route.abort())
+  await page.evaluate(() => {
+    window.location.hash = 'session'
+  })
+  const retry = page.getByRole('button', { name: 'Спробувати ще раз' })
+  await retry.click()
+  await expect(contactDialog).toBeVisible()
+  await page.unroute(sessionUrl)
+  await expect(retry).toBeHidden()
+  await expect(contactDialog.getByLabel('Прізвище', { exact: true })).toHaveValue(LAST_NAME)
+
   await contactDialog.getByRole('button', { name: 'Зберегти' }).click()
   await expect(contactDialog).toBeHidden()
   await expect(page.getByText(`Контакт «${FULL_NAME}» додано.`)).toBeVisible()

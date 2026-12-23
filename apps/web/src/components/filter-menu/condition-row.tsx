@@ -1,5 +1,6 @@
 import {
   type ConditionEntity,
+  calendarDayProblem,
   customFieldKey,
   customOperators,
   type DateRangePart,
@@ -12,6 +13,7 @@ import {
   type FilterOperator,
   type FilterValue,
   fieldName,
+  filterMomentProblem,
   findCustomField,
   isOwnDealField,
   isRelativeDate,
@@ -29,6 +31,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
+import { DateInput, UNFINISHED, useDateProblem } from '../date-input/date-input.tsx'
 import { LabelChip } from '../deal-labels/label-chip.tsx'
 import './filter-menu.css'
 import { ObjectIcon, TrashIcon } from './filter-menu-icons.tsx'
@@ -286,20 +289,71 @@ function modeOf(value: unknown, pending: string | null, fallback: string): strin
     : `moment:${value.relative}`
 }
 
-/** Дата ISO → значение поля type="date" в часовом поясе браузера. */
-function toDateInput(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+/** Введённая в поле даты строка, которая моментом не стала: недописана или год вне границ. */
+const isBadDay = (value: unknown) => value === UNFINISHED || calendarDayProblem(value) === 'year'
+
+/**
+ * В условии недописанная дата или год вне границ (тикет crm-pipedrive-look/87). Смотреть лишь у
+ * условия, которое parseFilter не принял: у текста такое значение — обычный текст.
+ */
+export function hasBadDate(value: FilterValue | undefined): boolean {
+  if (Array.isArray(value)) return value.some(isBadDay)
+  return isBadDay(isStageEntry(value) ? value.at : value)
 }
 
-/** Значение поля type="date" → полночь этого дня в часовом поясе браузера, ISO 8601. */
+/**
+ * Дата ISO → значение поля type="date" в часовом поясе браузера. Дата, которую база не примет
+ * (30 февраля в сохранённом раньше фильтре), — пустое поле: Date показал бы другой день.
+ */
+function toDateInput(value: unknown): string {
+  if (typeof value === 'string' && isBadDay(value)) return value
+  if (typeof value !== 'string' || filterMomentProblem(value) === 'format') return ''
+  const date = new Date(value)
+  const pad = (n: number, digits = 2) => String(n).padStart(digits, '0')
+  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/**
+ * Значение поля type="date" → полночь этого дня в часовом поясе браузера, ISO 8601. Негодное
+ * остаётся как введено: parseFilter его не примет, поле покажет ошибку.
+ */
 function fromDateInput(value: string): string | undefined {
-  if (!value) return undefined
-  const date = new Date(`${value}T00:00:00`)
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+  if (value === '') return undefined
+  return calendarDayProblem(value) === null ? new Date(`${value}T00:00:00`).toISOString() : value
+}
+
+/** Поле даты или времени условия. Ошибка — у поля, но не раньше, чем из него ушли. */
+function DateField({
+  label,
+  type,
+  value,
+  disabled,
+  onValue,
+}: {
+  label: string
+  type: 'date' | 'time'
+  value: string
+  disabled: boolean
+  onValue: (value: string) => void
+}) {
+  const dateProblem = useDateProblem()
+  const [typing, setTyping] = useState(false)
+  const problem = typing ? null : dateProblem(type, value)
+  return (
+    <Field label={label} className="condition-values__item" error={problem ?? undefined}>
+      <DateInput
+        size="sm"
+        type={type}
+        disabled={disabled}
+        value={value}
+        onValue={(next) => {
+          setTyping(true)
+          onValue(next)
+        }}
+        onBlur={() => setTyping(false)}
+      />
+    </Field>
+  )
 }
 
 /**
@@ -374,17 +428,13 @@ function DateControl({
         </Select>
       </Field>
       {kind === 'exact' && (
-        <Field label={t('editor.value')} className="condition-values__item">
-          <Input
-            size="sm"
-            type="date"
-            disabled={disabled}
-            value={day ? (typeof value === 'string' ? value : '') : toDateInput(value)}
-            onChange={(event) =>
-              onChange(day ? event.target.value || undefined : fromDateInput(event.target.value))
-            }
-          />
-        </Field>
+        <DateField
+          label={t('editor.value')}
+          type="date"
+          disabled={disabled}
+          value={day ? (typeof value === 'string' ? value : '') : toDateInput(value)}
+          onValue={(next) => onChange(day ? next || undefined : fromDateInput(next))}
+        />
       )}
       {kind === 'custom' && (
         <Field label={t('date.days')} className="condition-values__item">
@@ -642,6 +692,11 @@ export function ConditionRow({
         : typeof value === 'string'
           ? value
           : ''
+    if (type === 'date' || type === 'time') {
+      return (
+        <DateField label={label} type={type} value={shown} disabled={readOnly} onValue={onInput} />
+      )
+    }
     return (
       <Field label={label} className="condition-values__item">
         <Input

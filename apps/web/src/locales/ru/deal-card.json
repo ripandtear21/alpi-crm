@@ -14,6 +14,11 @@
     "hidden": "Другой менеджер",
     "take": "Взять в работу"
   },
+  "handedOver": {
+    "title": "Сделка передана",
+    "text": "Новый ответственный — {{name}}. Сделка больше не входит в доступные вам, поэтому карточка закрыта.",
+    "back": "К сделкам"
+  },
   "status": {
     "open": "Открыта",
     "won": "Выиграна",
@@ -226,6 +231,7 @@
   },
   "errors": {
     "unknown": "Не удалось выполнить действие. Попробуйте ещё раз.",
+    "OFFLINE": "Нет сети. Повторите, когда связь появится.",
     "PERMISSION_DENIED": "Нет права на это действие.",
     "INVALID_DEAL": "Значение не подходит.",
     "DEAL_NOT_FOUND": "Сделка не найдена.",
@@ -287,6 +293,10 @@
     "participants_few": "{{count}} участника",
     "participants_many": "{{count}} участников",
     "participants_other": "{{count}} участника",
+    "labels_one": "{{count}} метка",
+    "labels_few": "{{count}} метки",
+    "labels_many": "{{count}} меток",
+    "labels_other": "{{count}} метки",
     "notes_one": "{{count}} заметка",
     "notes_few": "{{count}} заметки",
     "notes_many": "{{count}} заметок",
@@ -342,8 +352,11 @@
         "deal_product": "Строка товаров",
         "deal_participant": "Участник",
         "primary_participant": "Контакт второй сделки",
+        "deal_label": "Метка",
         "note": "Заметка",
-        "file": "Файл"
+        "file": "Файл",
+        "registration": "Регистрация",
+        "hidden_field": "Недоступное поле"
       }
     }
   }

@@ -400,6 +400,9 @@ describe('преобразование', () => {
     expect(odd.typeKey).toBeNull()
     // Выполнена без времени выполнения — время изменения.
     expect(iso(odd.doneAt)).toBe(at(T2))
+    // Года 0000 у PostgreSQL нет (тикет crm-integrations-api/28).
+    const zero = toTask(activity(4, { due_date: '0000-01-01' }))
+    expect([zero.dueDate, zero.unmapped]).toEqual([null, { due_date: '0000-01-01' }])
     expect(toTask(activity(2, { subject: '   ' })).subject).toBeNull()
     expect(toTask(activity(3, { owner_id: 0 })).ownerPipedriveId).toBeNull()
   })
@@ -797,6 +800,38 @@ describe('запись', () => {
     expect((await taskIn(5008, franch)).deleted_at).not.toBeNull()
     // Состоявшаяся запись закрывает и блокирующую.
     expect(await openIssues(5008)).toEqual([])
+  })
+
+  it('срок с годом 0000 — задача пишется на день создания, проход идёт дальше', async () => {
+    const writes = [
+      ...(await upsertTask(ctx, activity(5090, { person_id: 903, due_date: '0000-01-01' }))),
+      ...(await upsertTask(ctx, activity(5091, { person_id: 903 }))),
+    ]
+    expect(writes.map((w) => w.outcome)).toEqual(['created', 'created'])
+    expect(await openIssues('due_date', 'activity_field')).toEqual([
+      { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+    ])
+  })
+
+  it('срок с годом вне границ — задача на день создания, проблема с исходным значением', async () => {
+    for (const [id, due_date] of [
+      [5092, '0026-03-10'],
+      [5093, '20265-03-10'],
+    ] as const) {
+      const [write] = await upsertTask(ctx, activity(id, { person_id: 903, due_date }))
+      expect(write?.outcome).toBe('created')
+      expect((await taskIn(id, alpi)).start).toBe(T1.slice(0, 10))
+      expect(await openIssues(`due_date:${due_date}`, 'activity_field')).toEqual([
+        { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+      ])
+      const kept = await sync.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('data')
+        .where('entity_type', '=', 'task')
+        .where('entity_id', '=', String(id))
+        .executeTakeFirstOrThrow()
+      expect(kept.data).toMatchObject({ standard_fields: { due_date } })
+    }
   })
 
   it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {

@@ -194,14 +194,10 @@
   gap: var(--s-4);
 }
 
-/* Окно «Позначити як програну»: список причин открывается сразу и целиком лежит в теле окна — тело
- * обрезает всё, что ниже его края (.ui-dialog__body). Пять строк помещаются над подвалом при этой
- * высоте комментария; на низком экране строк меньше: 300px — шапка, поле и подвал окна с полями. */
-.lost-dialog .ui-popup {
-  max-height: min(
-    calc(var(--popup-row) * 5 + 12px),
-    max(calc(100dvh - 300px), calc(var(--popup-row) * 2))
-  );
+/* Окно «Позначити як програну»: список причин открывается сразу и целиком лежит в теле окна — пять
+ * строк помещаются над подвалом при этой высоте комментария (высота списка — ui.css). */
+.lost-dialog {
+  --popup-rows: 5;
 }
 .lost-dialog .ui-textarea {
   min-height: 136px;
@@ -215,6 +211,61 @@
 
 /* Телефон: одна колонка на всю ширину, этапы — вкладками над ней. */
 @media (max-width: 768px) {
+  /*
+   * Панель — три строки (тикет crm-pipedrive-look/74): виды и «+ Угода»; счётчик, воронка и меню
+   * «Фільтр»; закреплённые фильтры и «Ще». Незбережений фильтр — своей строкой.
+   */
+  .kanban-toolbar .page-toolbar__end:has(> .kanban-toolbar__pipeline) {
+    flex: 1 1 100%;
+  }
+
+  .kanban-toolbar .kanban-toolbar__pipeline {
+    flex: 1 1 7rem;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .kanban-toolbar .filter-menu__trigger {
+    max-width: 9.5rem;
+  }
+
+  .kanban-toolbar .page-toolbar__row:has(> .page-toolbar__start > .pinned-filters-bar) {
+    flex-wrap: nowrap;
+  }
+
+  /* Сжимаются только закреплённые: иначе «Ще» сжимается вместе с ними и ложится поверх чипа. */
+  .kanban-toolbar .page-toolbar__start:has(> .pinned-filters-bar) + .page-toolbar__end {
+    flex: none;
+  }
+
+  .kanban-toolbar .page-toolbar__start > .pinned-filters-bar {
+    flex: 1 1 0;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  /* Поле 4 px вокруг чипов — их рамке и контуру фокуса: прокрутка обрезает всё за своим краем. */
+  .kanban-toolbar .pinned-filters {
+    flex-wrap: nowrap;
+    margin: -4px;
+    padding: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .kanban-toolbar .pinned-filters__item {
+    flex: none;
+  }
+
+  .kanban-more {
+    display: grid;
+    gap: var(--s-2);
+  }
+
+  .kanban-more[hidden] {
+    display: none;
+  }
+
   .kanban .kanban-col {
     width: auto;
   }

@@ -30,7 +30,9 @@ function useFieldName() {
         ? t('side.language')
         : field === 'organizationId'
           ? t('side.organization')
-          : t('merge.customField', { code: field })
+          : field === 'ownerId'
+            ? t('merge.owner')
+            : t('merge.customField', { code: field })
 }
 
 /** Подтверждение отката и его итог. */
@@ -38,6 +40,7 @@ export function UndoMergeDialog({
   projectId,
   mergeId,
   mergedName,
+  mergedInTrash = false,
   onClose,
   onUndone,
 }: {
@@ -45,17 +48,29 @@ export function UndoMergeDialog({
   mergeId: string
   /** Имя слитого контакта для текста подтверждения; null — неизвестно (журнал). */
   mergedName: string | null
+  /** Слитый контакт в корзине; без имени неизвестно и это — текст говорит об обоих случаях. */
+  mergedInTrash?: boolean
   onClose: () => void
   /** Откат прошёл: вызывается сразу, итог остаётся на экране до «Закрити». */
   onUndone: (result: UndoResult) => void
 }) {
+  const { t } = useTranslation('contact-card')
   const merges = useMergesApi()
   return (
     <UndoDialog
       ns="contact-card"
+      projectId={projectId}
       undo={() => merges.undo(projectId, mergeId)}
-      mergedName={mergedName}
-      doneName={(result) => contactName(result.mergedContact)}
+      confirmText={
+        mergedName === null
+          ? t('merge.undo.textUnknown')
+          : t(mergedInTrash ? 'merge.undo.textInTrash' : 'merge.undo.text', { name: mergedName })
+      }
+      doneText={(result) =>
+        t(result.mergedInTrash ? 'merge.undo.doneInTrash' : 'merge.undo.done', {
+          name: contactName(result.mergedContact),
+        })
+      }
       fieldName={useFieldName()}
       onClose={onClose}
       onUndone={onUndone}
@@ -94,6 +109,7 @@ export function ContactMerges({
           projectId={projectId}
           mergeId={target.id}
           mergedName={target.name}
+          mergedInTrash={list.data?.find((item) => item.id === target.id)?.mergedInTrash ?? false}
           onClose={close}
           onUndone={() => {
             void list.refetch()

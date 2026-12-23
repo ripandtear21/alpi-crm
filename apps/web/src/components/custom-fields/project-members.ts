@@ -61,6 +61,24 @@ export function useDealOwners(
   }
 }
 
+/**
+ * Кому ответственный может передать свою сделку (тикет crm-pipedrive-look/78): все действующие
+ * участники проекта. Отдельно от useDealOwners: тот список — ещё и фильтр «Власники» и имена.
+ */
+export function useTransferOwners(
+  api: { transferOwners(projectId: string): Promise<ProjectOwner[]> },
+  projectId: string,
+  enabled: boolean,
+): ProjectOwner[] | null {
+  const owners = useQuery({
+    queryKey: projectQueryKey(projectId, 'deal-transfer-owners'),
+    queryFn: () => api.transferOwners(projectId),
+    enabled,
+    retry: false,
+  })
+  return enabled && owners.isSuccess ? owners.data : null
+}
+
 /** Все участники проекта. Нет права их видеть — запроса нет, список null. */
 export function useAllMembers(
   api: Pick<MembersSource, 'members'>,

@@ -2,7 +2,6 @@ import type { Database } from '@alpi/db'
 import {
   can,
   type FilterGroup,
-  hasPhoneOrEmail,
   type ListCount,
   type ListSort,
   mentionsField,
@@ -26,6 +25,7 @@ import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts
 import { type ContactKeyRows, keysOfContacts } from '../contacts/keys.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { shownName } from '../contacts/shown-name.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import {
   compileDealFilter,
@@ -919,16 +919,14 @@ export async function listDealsPage(
             )
             .execute()
         ).map((row) => {
-          const name = [row.first_name, row.last_name].filter(Boolean).join(' ')
-          const inTrash = row.deleted_at !== null
           const contact = {
             // Телефон или email вместо имени закрыты у контакта в корзине, как и сами колонки;
             // то же правило у сортировки (sortableContactName).
-            name: inTrash && hasPhoneOrEmail(name) ? NAMELESS : name,
+            name: shownName(row),
             phone: row.phone ?? null,
             email: row.email ?? null,
             custom: row.custom,
-            inTrash,
+            inTrash: row.deleted_at !== null,
           }
           return [row.id, contact]
         }),
@@ -1314,17 +1312,23 @@ export async function dealTotals(
 // ---- Ответственные --------------------------------------------------------------------------
 
 /**
- * `GET /v1/deals/owners`: действующие участники проекта, чьи сделки пользователь видит по
- * охвату (свои — только он сам, команда — его команда, все — все), по имени.
+ * `GET /v1/deals/owners`: действующие участники проекта по имени. `filter` (без параметра) — чьи
+ * сделки пользователь видит по охвату (свои — только он сам, команда — его команда, все — все).
+ * `write` — кому он может передать **свою** сделку: всем (deals.ts, resolveOwner; тикет
+ * crm-pipedrive-look/78); без права «сделки: изменять» — никому.
  */
-export async function dealOwners(ctx: DealContext): Promise<DealOwner[]> {
-  return ctx.db
+export async function dealOwners(
+  ctx: DealContext,
+  mode: 'filter' | 'write' = 'filter',
+): Promise<DealOwner[]> {
+  if (mode === 'write' && !can(ctx.permissions, 'deals', 'edit')) return []
+  let query = ctx.db
     .selectFrom('project_member as m')
     .innerJoin('user as u', 'u.id', 'm.user_id')
     .select(['u.id', 'u.name'])
     .where('m.disabled_at', 'is', null)
-    .where(ownerInScope(sql.ref('m.user_id'), ctx.scope.read, ctx.viewer))
-    .orderBy('u.name')
-    .orderBy('u.id')
-    .execute()
+  if (mode === 'filter') {
+    query = query.where(ownerInScope(sql.ref('m.user_id'), ctx.scope.read, ctx.viewer))
+  }
+  return query.orderBy('u.name').orderBy('u.id').execute()
 }

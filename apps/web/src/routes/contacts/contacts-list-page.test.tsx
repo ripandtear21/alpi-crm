@@ -12,6 +12,7 @@ import {
   sampleContact,
 } from '../../components/contact-form/fake-contacts-api.ts'
 import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../components/filter-menu/fake-filter-menu-api.ts'
 import { ContactsApiProvider } from '../../components/organization-form/contacts-api-context.tsx'
@@ -50,8 +51,11 @@ function withoutCreate(permissions: RolePermissions): RolePermissions {
 async function renderContacts(
   permissions: RolePermissions = fullPermissions(),
   rows: ContactRow[] = [fakeContactRow({ firstName: 'Ірина', lastName: 'Мельник' })],
+  /** Набор колонок, который пользователь выбрал раньше; нет — по умолчанию. */
+  columns?: string[],
 ) {
   const lists = fakeListsApi({ contacts: rows }, permissions)
+  if (columns) lists.savedColumns.contacts = columns
   const contacts = fakeContactsApi({
     contacts: [sampleContact({ phones: ['+380671234567'] })],
   })
@@ -113,6 +117,27 @@ describe('«+ Людина» в списке контактов', () => {
     expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${created?.id}`)
     const table = await screen.findByRole('table', { name: /за фільтром/ })
     await within(table).findByRole('link', { name: 'Остап Вигаданий' })
+  })
+
+  // Тикет crm-pipedrive-look/81: на каждой букве список сменялся словами «ничего не найдено».
+  it('поиск организации: «Нічого не знайдено» — только после ответа сервера', async () => {
+    const full = fullPermissions()
+    const { contacts } = await renderContacts({
+      ...full,
+      actions: { ...full.actions, organizations: [] },
+    })
+    let answer = () => {}
+    contacts.searchOrganizations = () =>
+      new Promise((resolve) => {
+        answer = () => resolve([])
+      })
+    fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+    fill(dialog, 'Знайти організацію', 'Щось')
+    await new Promise((done) => setTimeout(done, 50))
+    expect(within(dialog).queryByText('Нічого не знайдено')).toBeNull()
+    answer()
+    expect(await within(dialog).findByText('Нічого не знайдено')).toBeTruthy()
   })
 
   it('дубль телефона — предупреждение со ссылкой на существующий контакт, как в форме', async () => {
@@ -307,6 +332,31 @@ describe('колонки списка контактов', () => {
     expect(cells(table, 'Закритий').slice(2, 4)).toEqual(['', ''])
   })
 
+  // Тикет crm-pipedrive-look/84: раскладку happy-dom не считает — проверяются классы и подсказки,
+  // правило — в deals/list/lists-css.test.ts, ширина на 1440 px — замером в браузере.
+  it('колонки по умолчанию: имя, организация, email и владелец сжимаются, полный текст — в подсказке', async () => {
+    await renderContacts(fullPermissions(), rows())
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    const link = await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    expect(table.classList).toContain('list-table--default')
+    const shrinking = (link.closest('tr') as HTMLElement).querySelectorAll<HTMLElement>(
+      '.list-shrink',
+    )
+    const full = ['Ірина Мельник', 'ТОВ Вигадка', 'iryna@example.test', 'Остап Тестовий']
+    expect([...shrinking].map((element) => element.textContent)).toEqual(full)
+    expect([...shrinking].map((element) => element.title)).toEqual(full)
+  })
+
+  it.each([
+    ['часть набора по умолчанию', ['name', 'email'], true],
+    ['набор со своей колонкой', ['name', 'email', 'createdAt'], false],
+  ])('%s: сжатие — %o → %s', async (_title, columns, fits) => {
+    await renderContacts(fullPermissions(), rows(), columns)
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await waitFor(() => expect(headers(table)).toHaveLength(columns.length))
+    expect(table.classList.contains('list-table--default')).toBe(fits)
+  })
+
   it('таблица с новыми колонками — без нарушений axe', async () => {
     await renderContacts(fullPermissions(), rows())
     const table = await screen.findByRole('table', { name: /за фільтром/ })
@@ -327,6 +377,13 @@ describe('правка в ячейке списка контактов', () => {
     groupId: '00000000-0000-4000-9700-000000009999',
     code: 'hobby',
     nameUk: 'Хобі',
+  })
+  const born = fieldDef({
+    entity: 'contact',
+    groupId: hobby.groupId,
+    code: 'born',
+    type: 'date',
+    nameUk: 'День народження',
   })
   const locked = fieldDef({
     entity: 'contact',
@@ -358,7 +415,7 @@ describe('правка в ячейке списка контактов', () => {
       },
       permissions,
     )
-    lists.customFields = [hobby, locked, secret]
+    lists.customFields = [hobby, born, locked, secret]
     lists.permissions.fieldGroups = {
       ...lists.permissions.fieldGroups,
       [READ_ONLY_GROUP]: 'read',
@@ -371,6 +428,7 @@ describe('правка в ячейке списка контактов', () => {
       'organization',
       'language',
       `custom.${hobby.id}`,
+      `custom.${born.id}`,
       `custom.${locked.id}`,
       `custom.${secret.id}`,
     ]
@@ -539,6 +597,33 @@ describe('правка в ячейке списка контактов', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/неправильне значення/)
     expect(await within(await table()).findByRole('link', { name: 'Ірина Мельник' })).toBeTruthy()
     expect(contacts.calls).toEqual([])
+  })
+
+  // Тикет crm-pipedrive-look/87: сообщение ячейки снимает сама ячейка.
+  it('недописанная дата: сообщение, запроса нет; дописали и сохранили — сообщения нет', async () => {
+    const { lists } = await renderEditable()
+    fireEvent.click(await pencil('День народження'))
+    const input = within(await row()).getByLabelText('День народження', { selector: 'input' })
+    typePart(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toContain('Введіть дату повністю')
+    const sentCustom = () => lists.calls.filter((call) => call.method === 'updateRelated')
+    expect(sentCustom()).toEqual([])
+
+    typeWhole(input, '1931-07-04')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('04.07.1931'))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(sentCustom()).toHaveLength(1)
+
+    fireEvent.click(await pencil('День народження'))
+    const again = within(await row()).getByLabelText('День народження', { selector: 'input' })
+    typePart(again)
+    fireEvent.blur(again)
+    await screen.findByRole('alert')
+    fireEvent.keyDown(again, { key: 'Escape' })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(sentCustom()).toHaveLength(1)
   })
 
   it('организация контакта: поиск записи в ячейке, выбор, Enter — организация в строке', async () => {

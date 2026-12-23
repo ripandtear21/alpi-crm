@@ -43,16 +43,17 @@ import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { cx } from '../../../ui/cx.ts'
+import { EmailLink } from '../../../ui/email-link.tsx'
 import { Notice, Skeleton, useAutoHide } from '../../../ui/feedback.tsx'
 import { Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
 import { PhoneLink } from '../../../ui/phone-number.tsx'
+import { customCell } from './custom-cell.tsx'
 import {
   customColumn,
   customColumnSortable,
   customFieldName,
   customFieldOf,
-  formatCustomValue,
   liveFields,
   relatedColumn,
 } from './custom-values.ts'
@@ -155,8 +156,7 @@ const DEAL_RELATED_CELLS: Record<
   },
   'contact.email': {
     label: 'column.contacts.email',
-    cell: (row) =>
-      row.contactEmail ? <a href={`mailto:${row.contactEmail}`}>{row.contactEmail}</a> : '',
+    cell: (row) => (row.contactEmail ? <EmailLink value={row.contactEmail} /> : ''),
   },
   'organization.address': {
     label: 'column.organizations.address',
@@ -392,7 +392,7 @@ export function ListView<E extends FilterEntity>({
       key: customColumn(field),
       numeric: field.type === 'number' || field.type === 'money',
       cell: (row) =>
-        formatCustomValue(
+        customCell(
           field,
           (row as { custom?: Record<string, unknown> }).custom?.[field.code],
           format,
@@ -422,12 +422,15 @@ export function ListView<E extends FilterEntity>({
         record: field.via,
         label: relatedLabel(field.via, customFieldName(field, i18n.language)),
         numeric: field.type === 'number' || field.type === 'money',
-        cell: (row) =>
-          formatCustomValue(field, (row as unknown as DealRow)[values]?.[field.code], format),
+        cell: (row) => customCell(field, (row as unknown as DealRow)[values]?.[field.code], format),
       }
     }
   }
   const shownColumns = visible.filter((key) => allColumns[key])
+  // Набор по умолчанию (или его часть) помещается на 1440 px: .list-shrink в lists.css. Набор со
+  // своими колонками показан как есть и прокручивается вбок (тикет crm-pipedrive-look/84).
+  const defaultColumns: readonly string[] = DEFAULT_LIST_COLUMNS[entity]
+  const defaultSet = shownColumns.every((key) => defaultColumns.includes(key))
   // Колонки контакта и организации на экране — в запрос выдачи: без них сервер их не отдаёт.
   const requestedColumns = shownColumns.filter((key) => allColumns[key]?.record)
   const page = useInfiniteQuery({
@@ -475,6 +478,12 @@ export function ListView<E extends FilterEntity>({
       : (allColumns[key]?.label ?? t(`column.${entity}.${key}` as 'column.deals.title'))
   }
   const [sortColumn, sortDirection] = sort.split(':')
+  // Отказ правки в ячейке: ответ снимает своё сообщение и не трогает показанное после него.
+  const showFailure = (text: string) => {
+    const failure = { kind: 'alert' as const, text }
+    setNotice(failure)
+    return () => setNotice((shown) => (shown === failure ? null : shown))
+  }
   // Правка в ячейке (тикет crm-pipedrive-look/17): только список сделок; отказ — в live-область.
   const inline = useDealInlineEdit({
     enabled: entity === 'deals',
@@ -486,7 +495,8 @@ export function ListView<E extends FilterEntity>({
     pipelines: pipelines ?? [],
     owners: people.data ?? [],
     columnLabel,
-    onFailed: (text) => setNotice({ kind: 'alert', text }),
+    onFailed: showFailure,
+    onTransferred: (text) => setNotice({ kind: 'status', text, autoHide: true }),
   })
   // Правка в ячейке списков контактов и организаций (тикет crm-pipedrive-look/18).
   const recordInline = useRecordInlineEdit({
@@ -497,7 +507,7 @@ export function ListView<E extends FilterEntity>({
     fields: customFields,
     owners: people.data ?? [],
     columnLabel,
-    onFailed: (text) => setNotice({ kind: 'alert', text }),
+    onFailed: showFailure,
   })
 
   function changeMenu(next: ListMenuState) {
@@ -820,7 +830,7 @@ export function ListView<E extends FilterEntity>({
       ) : (
         <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>
           <div className="ui-table-wrap">
-            <table className="ui-table list-table">
+            <table className={cx('ui-table list-table', defaultSet && 'list-table--default')}>
               <caption className="visually-hidden">
                 {t(`${entity}.caption` as 'deals.caption')}
               </caption>

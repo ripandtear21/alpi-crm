@@ -370,6 +370,117 @@ describe('бронь и пакеты из полей Pipedrive', () => {
     ])
   })
 
+  it('«Дата брони» с годом 0000 — строки по дате нет, значение в pipedrive_unmapped, проход идёт дальше', async () => {
+    const bad = [
+      deal(1090, { [BOOKING_DATE]: '0000-01-01' }),
+      deal(1091, { [BOOKING_DATE]: '0000-01-01', [AFTER_BOOKING]: YES }),
+    ]
+    const results = await pass([...bad, deal(1092, { [BOOKING_DATE]: '2026-05-10' })])
+    expect(results.get('deal_product')).toMatchObject({ failed: [] })
+    expect(await lines(1090)).toEqual([])
+    // «Після броні» = «Так»: бронь есть, время — изменения сделки.
+    expect(await lines(1091)).toMatchObject([{ product: 'Бронь', createdAt: new Date(T1) }])
+    expect(await lines(1092)).toHaveLength(1)
+    const kept = await sync.owner
+      .selectFrom('pipedrive_unmapped')
+      .select('data')
+      .where('entity_type', '=', 'deal')
+      .where('entity_id', '=', '1090')
+      .executeTakeFirstOrThrow()
+    expect(kept.data).toMatchObject({ custom_fields: { [BOOKING_DATE]: '0000-01-01' } })
+  })
+
+  /** Открытые проблемы поля «Дата брони»: id проблемы — ключ и, у года вне границ, день. */
+  async function bookingIssues() {
+    const rows = await sync.owner
+      .selectFrom('pipedrive_issue')
+      .select(['pipedrive_id', 'code', 'blocking', 'project_id'])
+      .where('entity', '=', 'deal_field')
+      .where('pipedrive_id', 'like', `${BOOKING_DATE}%`)
+      .where('resolved_at', 'is', null)
+      .orderBy('pipedrive_id')
+      .execute()
+    return rows.map((r) => [r.pipedrive_id, r.code, r.blocking, r.project_id === alpi])
+  }
+  async function keptBookingDate(pipedriveId: number) {
+    const row = await sync.owner
+      .selectFrom('pipedrive_unmapped')
+      .select('data')
+      .where('entity_type', '=', 'deal')
+      .where('entity_id', '=', String(pipedriveId))
+      .executeTakeFirstOrThrow()
+    return (row.data.custom_fields as Record<string, unknown>)[BOOKING_DATE]
+  }
+
+  it('«Дата брони» с годом вне 1800–2999 — «Бронь» есть, без даты брони; проблема с исходным значением', async () => {
+    const booked = [
+      deal(1093, { [BOOKING_DATE]: '0026-05-10' }, { update_time: T2 }),
+      deal(1094, { [BOOKING_DATE]: '20265-05-10' }, { update_time: T3 }),
+      deal(1095, { [BOOKING_DATE]: '1799-12-31', [AFTER_BOOKING]: YES }, { update_time: T2 }),
+      deal(1096, { [BOOKING_DATE]: { value: '3000-01-01' }, [AFTER_BOOKING]: NO }),
+      deal(1097, { [BOOKING_DATE]: '1800-01-01' }),
+    ]
+    const results = await pass(booked)
+    expect(results.get('deal')?.failed).toEqual([])
+    expect(results.get('deal_product')).toMatchObject({ failed: [] })
+    // Одна строка на сделку, время — изменения сделки.
+    for (const [id, at] of [
+      [1093, T2],
+      [1094, T3],
+      [1095, T2],
+      [1096, T1],
+    ] as const) {
+      expect(await lines(id), String(id)).toMatchObject([
+        { product: 'Бронь', createdAt: new Date(at), link: `${id}:${BOOKING_DATE}:booking` },
+      ])
+    }
+    expect(await lines(1097)).toHaveLength(1)
+    // 0000 — из теста выше: такого дня нет, проблема — на самом поле.
+    expect(await bookingIssues()).toEqual([
+      [BOOKING_DATE, 'UNMAPPED_FIELD', false, true],
+      [`${BOOKING_DATE}:0026-05-10`, 'UNMAPPED_FIELD', false, true],
+      [`${BOOKING_DATE}:1799-12-31`, 'UNMAPPED_FIELD', false, true],
+      [`${BOOKING_DATE}:20265-05-10`, 'UNMAPPED_FIELD', false, true],
+      [`${BOOKING_DATE}:3000-01-01`, 'UNMAPPED_FIELD', false, true],
+    ])
+    expect(await keptBookingDate(1093)).toBe('0026-05-10')
+
+    // Повтор той же версии ничего не меняет, вторая такая же проблема не открывается.
+    const before = await lines(1093)
+    const again = await pass(booked)
+    expect(again.get('deal_product')?.outcomes).toMatchObject({ created: 0, deleted: 0 })
+    expect(await lines(1093)).toEqual(before)
+    expect(await bookingIssues()).toHaveLength(5)
+  })
+
+  it('уже перенесённая сделка: дата стала описочной — та же строка «Бронь»; исправили — со временем даты', async () => {
+    await pass([deal(1098, { [BOOKING_DATE]: '2026-05-10' })])
+    const [line] = await lines(1098)
+    expect(line).toMatchObject({ product: 'Бронь', createdAt: new Date('2026-05-09T21:00:00Z') })
+
+    const typo = await pass([deal(1098, { [BOOKING_DATE]: '0026-05-10' }, { update_time: T2 })])
+    expect(typo.get('deal_product')?.outcomes).toMatchObject({ deleted: 0, unchanged: 1 })
+    expect(await lines(1098)).toEqual([line])
+    expect(await keptBookingDate(1098)).toBe('0026-05-10')
+
+    // Строка, которую прежний перенос завёл с годом 0026, тоже остаётся.
+    await sync.owner
+      .updateTable('deal_product')
+      .set({ created_at: sql`'0026-05-09T21:57:56Z'::timestamptz` })
+      .where('id', '=', line?.id ?? '')
+      .execute()
+    await pass([deal(1098, { [BOOKING_DATE]: '0026-05-10' }, { update_time: T2 })])
+    expect((await lines(1098)).map((l) => l.id)).toEqual([line?.id])
+
+    await pass([deal(1098, { [BOOKING_DATE]: '2026-05-12' }, { update_time: T3 })])
+    expect(await lines(1098)).toMatchObject([
+      { product: 'Бронь', createdAt: new Date('2026-05-11T21:00:00Z') },
+    ])
+    // Дату убрали совсем — брони нет.
+    await pass([deal(1098, { [BOOKING_DATE]: null }, { update_time: T4 })])
+    expect(await lines(1098)).toEqual([])
+  })
+
   it('у сделки уже есть товар «PRO» из Pipedrive — вторая строка «PRO» не создана', async () => {
     expect(await lines(1005)).toMatchObject([
       { product: 'PRO', price: '4500.00', linkType: 'deal_product', link: '7001' },

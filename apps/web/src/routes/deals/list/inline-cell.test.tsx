@@ -10,9 +10,14 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
-import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -23,6 +28,7 @@ import {
   fakeListsApi,
   fakeOrganizationRow,
   LIST_COLLEAGUE,
+  LIST_ME,
   LIST_STAGE_CALL,
 } from './fake-lists-api.ts'
 import { ListsApiError } from './lists-api.ts'
@@ -84,6 +90,7 @@ async function renderList(api: FakeListsApi) {
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
+  return queryClient
 }
 
 const table = () => screen.findByRole('table', { name: /за фільтром/ })
@@ -179,6 +186,174 @@ describe('правка в ячейке списка сделок (тикет crm
     ])
   })
 
+  // Тикет crm-pipedrive-look/87.
+  it('недописанная дата: ошибка, запроса нет, ячейка открыта; пустое поле очищается', async () => {
+    const { api, deal } = setup()
+    deal.custom = { close: '2026-11-25' }
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле close'))
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
+    typePart(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      '«Поле close»: Введіть дату повністю або очистьте поле. Значення не збережено.',
+    )
+    expect(updates(api)).toEqual([])
+    expect(input.isConnected).toBe(true)
+
+    typeWhole(input, '')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(updates(api)).toEqual([
+        { method: 'updateDeal', entity: deal.id, value: { custom: { close: null } } },
+      ]),
+    )
+  })
+
+  it('часть даты в пустой ячейке — ошибка; Escape закрывает без запроса', async () => {
+    const { api } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле close'))
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
+    typePart(input)
+    fireEvent.blur(input)
+    expect((await screen.findByRole('alert')).textContent).toContain('Введіть дату повністю')
+    expect(input.isConnected).toBe(true)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input.isConnected).toBe(false)
+    expect(updates(api)).toEqual([])
+  })
+
+  it.each(['0026-12-23', '20265-12-23'])('год вне границ (%s): отказ, запроса нет', async (day) => {
+    const { api } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле close'))
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
+    typeWhole(input, day)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toContain('Рік має бути від 1800')
+    expect(updates(api)).toEqual([])
+  })
+
+  describe('сообщение ячейки снимается вместе с причиной', () => {
+    const PART = '«Поле close»: Введіть дату повністю або очистьте поле. Значення не збережено.'
+    const alert = () => screen.queryByRole('alert')?.textContent ?? null
+    const openClose = async (title: string) => {
+      fireEvent.click(await pencil(title, 'Поле close'))
+      return within(await rowOf(title)).getByLabelText('Поле close', { selector: 'input' })
+    }
+    /** Открыть дату строки, стереть часть и нажать Enter: сообщение на экране. */
+    const leavePart = async (title: string) => {
+      const input = await openClose(title)
+      typePart(input)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(alert()).toBe(PART))
+      return input
+    }
+
+    it('дату дописали и сохранили', async () => {
+      const { api } = setup()
+      await renderList(api)
+      const input = await leavePart('Альфа')
+      typeWhole(input, '2026-12-20')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('20.12.2026'))
+      await waitFor(() => expect(alert()).toBeNull())
+      expect(updates(api)).toHaveLength(1)
+    })
+
+    it('Escape; закрытие без изменений', async () => {
+      const { api } = setup()
+      await renderList(api)
+      fireEvent.keyDown(await leavePart('Альфа'), { key: 'Escape' })
+      expect(alert()).toBeNull()
+
+      const input = await leavePart('Альфа')
+      typeWhole(input, '')
+      fireEvent.blur(input)
+      await waitFor(() => expect(alert()).toBeNull())
+      expect(input.isConnected).toBe(false)
+      expect(updates(api)).toEqual([])
+    })
+
+    it('отказ закрыл ячейку — сообщение остаётся до удачного сохранения этой ячейки', async () => {
+      const { api } = setup()
+      await renderList(api)
+      const wrong = await openClose('Альфа')
+      typeWhole(wrong, '0026-12-20')
+      fireEvent.keyDown(wrong, { key: 'Enter' })
+      await waitFor(() => expect(alert()).toContain('Рік має бути від 1800'))
+      expect(wrong.isConnected).toBe(false)
+
+      const input = await openClose('Альфа')
+      expect(alert()).toContain('Рік має бути від 1800')
+      typeWhole(input, '2026-12-20')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('20.12.2026'))
+      await waitFor(() => expect(alert()).toBeNull())
+    })
+
+    it('сообщение другой ячейки не тронуто', async () => {
+      const { api } = setup()
+      await renderList(api)
+      const alfa = await leavePart('Альфа')
+      // «Бета» отказала позже: на экране её сообщение, «Альфа» закрывается без него.
+      const beta = await openClose('Бета')
+      typeWhole(beta, '0026-12-20')
+      fireEvent.keyDown(beta, { key: 'Enter' })
+      await waitFor(() => expect(alert()).toContain('Рік має бути від 1800'))
+      fireEvent.keyDown(alfa, { key: 'Escape' })
+      expect(alfa.isConnected).toBe(false)
+      expect(alert()).toContain('Рік має бути від 1800')
+
+      // Удачное сохранение соседней ячейки чужого сообщения тоже не снимает.
+      fireEvent.click(await pencil('Альфа', 'Сума'))
+      const amount = within(await rowOf('Альфа')).getByRole('spinbutton', { name: 'Сума' })
+      fireEvent.change(amount, { target: { value: '1500' } })
+      fireEvent.keyDown(amount, { key: 'Enter' })
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toMatch(/1 500/))
+      expect(alert()).toContain('Рік має бути від 1800')
+    })
+
+    it('строка ушла из списка с открытой ячейкой', async () => {
+      const { api } = setup()
+      const queryClient = await renderList(api)
+      await leavePart('Альфа')
+      api.rows.deals = api.rows.deals.filter((row) => row.title !== 'Альфа')
+      const key = projectQueryKey(PROJECT_ALPI.id, 'lists', 'deals')
+      void queryClient.invalidateQueries({ queryKey: key })
+      await waitFor(() => expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull())
+      expect(alert()).toBeNull()
+    })
+
+    it('отказ из окна обязательных полей снимает новая смена этапа той же сделки', async () => {
+      const { api } = setup()
+      api.stageRequirements[LIST_STAGE_CALL] = ['budget']
+      await renderList(api)
+      const change = async () => {
+        fireEvent.click(await pencil('Альфа', 'Етап'))
+        const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
+        fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
+        fireEvent.keyDown(stage, { key: 'Enter' })
+        const dialog = await screen.findByRole('dialog', { name: /Заповніть поля/ })
+        fireEvent.change(within(dialog).getByRole('textbox', { name: /Поле budget/ }), {
+          target: { value: '15 000' },
+        })
+        return dialog
+      }
+      const first = await change()
+      api.failNext = new ListsApiError(500, 'INTERNAL')
+      fireEvent.click(within(first).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() => expect(alert()).toMatch(/Етап/))
+
+      const second = await change()
+      expect(alert()).toBeNull()
+      fireEvent.click(within(second).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
+      expect(alert()).toBeNull()
+    })
+  })
+
   it('своё текстовое поле: Enter сохраняет; ответственный — выбор из списка', async () => {
     const { api, deal } = setup()
     await renderList(api)
@@ -199,6 +374,93 @@ describe('правка в ячейке списка сделок (тикет crm
       { method: 'updateDeal', entity: deal.id, value: { custom: { note: 'Тепла' } } },
       { method: 'updateDeal', entity: deal.id, value: { ownerId: LIST_COLLEAGUE.id } },
     ])
+  })
+
+  /** Права без «передачи сделок»; охват изменения — все. */
+  const withoutTransfer = () => {
+    const permissions = fullPermissions()
+    permissions.standalone = permissions.standalone.filter((p) => p !== 'transfer_deals')
+    return permissions
+  }
+  const optionsOf = async (title: string) => {
+    const owner = within(await rowOf(title)).getByRole('combobox', { name: 'Відповідальний' })
+    return within(owner)
+      .getAllByRole('option')
+      .map((option) => option.textContent)
+  }
+
+  it('менеджер передаёт свою сделку: в ячейке — все участники, строка уходит, сообщение без ошибки', async () => {
+    const { api, deal } = setup({ permissions: withoutTransfer() })
+    api.ownerList = [LIST_ME]
+    const update = api.updateDeal.bind(api)
+    api.updateDeal = async (...args) => {
+      await update(...args)
+      api.rows.deals = api.rows.deals.filter((row) => row.ownerId === LIST_ME.id)
+    }
+    const queryClient = await renderList(api)
+    // Эти экраны открывали раньше: «назад» не должно показать их прежние данные.
+    const seen = [
+      projectQueryKey(PROJECT_ALPI.id, 'deal', deal.id),
+      projectQueryKey(PROJECT_ALPI.id, 'contact', 'contact-1'),
+      projectQueryKey(PROJECT_ALPI.id, 'timeline', 'deals', deal.id, 'all'),
+      projectQueryKey(PROJECT_ALPI.id, 'registrations', 'deal', deal.id),
+      projectQueryKey(PROJECT_ALPI.id, 'contact-deals', 'contact-1'),
+      projectQueryKey(PROJECT_ALPI.id, 'lists', 'contacts', 'rows'),
+    ]
+    for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
+    fireEvent.click(await pencil('Альфа', 'Відповідальний'))
+    // Без общей очереди: в неё сервер без «передачи сделок» не вернёт.
+    await waitFor(async () =>
+      expect(await optionsOf('Альфа')).toEqual([LIST_ME.name, LIST_COLLEAGUE.name]),
+    )
+    const owner = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Відповідальний' })
+    fireEvent.change(owner, { target: { value: LIST_COLLEAGUE.id } })
+    fireEvent.keyDown(owner, { key: 'Enter' })
+    expect(
+      await screen.findByText('Угоду «Альфа» передано. Новий відповідальний — Остап Тестовий.'),
+    ).toBeTruthy()
+    expect(seen.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)).toEqual([])
+    expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull()
+    expect(screen.getByRole('row', { name: /Бета/ })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(updates(api)).toEqual([
+      { method: 'updateDeal', entity: deal.id, value: { ownerId: LIST_COLLEAGUE.id } },
+    ])
+  })
+
+  it('чужая сделка: без «передачи сделок» не передаётся, с ним — только людям в охвате', async () => {
+    const foreign = { ownerId: LIST_COLLEAGUE.id, ownerName: LIST_COLLEAGUE.name }
+    const { api, deal } = setup({ permissions: withoutTransfer() })
+    Object.assign(deal, foreign)
+    await renderList(api)
+    await pencil('Альфа', 'Сума')
+    expect(
+      within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Відповідальний»' }),
+    ).toBeNull()
+    cleanup()
+
+    const lead = setup()
+    Object.assign(lead.deal, foreign)
+    lead.api.ownerList = [LIST_COLLEAGUE]
+    await renderList(lead.api)
+    fireEvent.click(await pencil('Альфа', 'Відповідальний'))
+    expect(await optionsOf('Альфа')).toEqual(['Без відповідального', LIST_COLLEAGUE.name])
+  })
+
+  it('массового меню у менеджера нет, «Власники» фильтра прежние', async () => {
+    const permissions = withoutTransfer()
+    permissions.standalone = permissions.standalone.filter((p) => p !== 'bulk_operations')
+    const { api } = setup({ permissions })
+    api.ownerList = [LIST_ME]
+    await renderList(api)
+    await pencil('Альфа', 'Відповідальний')
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Вибрати «Альфа»' }))
+    expect(screen.queryByRole('button', { name: 'Масова дія' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Власники' }))
+    expect(await within(popup).findByRole('menuitemradio', { name: LIST_ME.name })).toBeTruthy()
+    expect(within(popup).queryByRole('menuitemradio', { name: LIST_COLLEAGUE.name })).toBeNull()
   })
 
   it('Escape отменяет: запроса нет, прежнее значение, фокус — на карандаше', async () => {

@@ -151,6 +151,10 @@ export async function prepareCustom(
     const field = byCode.get(code)
     if (!field) continue
     const previous = current[code] ?? null
+    // Значение не меняют — проверять нечего: проверки могли стать строже, чем при его записи
+    // (год 0000, тикет crm-integrations-api/28), и старое значение не должно мешать другой правке.
+    // Пустое поле проверяется всегда: Infinity (1e999 в JSON) canonical записал бы как null.
+    if (previous !== null && canonical(previous) === canonical(input[code])) continue
     const result = normalizeFieldValue(
       {
         type: field.type as FieldType,

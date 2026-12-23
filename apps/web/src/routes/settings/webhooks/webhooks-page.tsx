@@ -17,6 +17,7 @@ import {
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -706,6 +707,23 @@ function DeliveryLog({
   const [since, setSince] = useState('')
   const [catchUpDay, setCatchUpDay] = useState('')
   const [confirmCatchUp, setConfirmCatchUp] = useState(false)
+  const dateProblem = useDateProblem()
+  // Недописанный день или описка в годе: текст у поля после нажатия его кнопки.
+  const [dayError, setDayError] = useState<{ field: 'since' | 'catchUp'; text: string } | null>(
+    null,
+  )
+  /** Действие `run` с днём поля; день не годится — текст у поля, действия нет. */
+  const withDay = (field: 'since' | 'catchUp', day: string, run: () => void) => () => {
+    const text = dateProblem('date', day)
+    setDayError(text ? { field, text } : null)
+    if (!text) run()
+  }
+  const changeDay = (set: (day: string) => void) => (day: string) => {
+    set(day)
+    setDayError(null)
+  }
+  const dayErrorOf = (field: 'since' | 'catchUp') =>
+    dayError?.field === field ? dayError.text : undefined
   const catchUpHintId = useId()
   const [notice, setNotice] = useState<Notice>(null)
   const disabled = endpoint.state !== 'active'
@@ -749,7 +767,7 @@ function DeliveryLog({
   const deliveries = log.data?.pages.flatMap((page) => page.data) ?? []
   const bound = catchUpBound(endpoint)
   // День `YYYY-MM-DD` из поля — календарный: модуль формата пишет его без сдвига поясом.
-  const catchUpDate = catchUpDay === '' ? '' : format.formatDate(catchUpDay)
+  const catchUpDate = confirmCatchUp ? format.formatDate(catchUpDay) : ''
 
   const runCatchUp = () => {
     setConfirmCatchUp(false)
@@ -794,29 +812,20 @@ function DeliveryLog({
       </div>
       {canEdit && (
         <div className="webhooks__filters">
-          <Field label={t('log.since')}>
-            <Input
-              size="sm"
-              type="date"
-              value={since}
-              onChange={(event) => setSince(event.target.value)}
-            />
+          <Field label={t('log.since')} error={dayErrorOf('since')}>
+            <DateInput size="sm" type="date" value={since} onValue={changeDay(setSince)} />
           </Field>
           <Button
             size="sm"
             disabled={disabled || since === '' || retry.isPending}
-            onClick={() =>
+            onClick={withDay('since', since, () => {
+              // Дата без времени — с начала этого дня по местному времени.
+              const from = new Date(`${since}T00:00:00`).toISOString()
               void runRetry(
-                // Дата без времени — с начала этого дня по местному времени.
-                () =>
-                  api.retryFailed(
-                    projectId,
-                    endpoint.id,
-                    new Date(`${since}T00:00:00`).toISOString(),
-                  ),
+                () => api.retryFailed(projectId, endpoint.id, from),
                 (n) => t('log.retryFailedQueued', { n }),
               )
-            }
+            })}
           >
             {t('log.retryFailed')}
           </Button>
@@ -824,21 +833,21 @@ function DeliveryLog({
       )}
       {canEdit && (
         <div className="webhooks__filters">
-          <Field label={t('log.catchUpSince')}>
-            <Input
+          <Field label={t('log.catchUpSince')} error={dayErrorOf('catchUp')}>
+            <DateInput
               size="sm"
               type="date"
               aria-describedby={catchUpHintId}
               min={localDay(bound)}
               max={localDay(Date.now())}
               value={catchUpDay}
-              onChange={(event) => setCatchUpDay(event.target.value)}
+              onValue={changeDay(setCatchUpDay)}
             />
           </Field>
           <Button
             size="sm"
             disabled={disabled || catchUpDay === '' || retry.isPending}
-            onClick={() => setConfirmCatchUp(true)}
+            onClick={withDay('catchUp', catchUpDay, () => setConfirmCatchUp(true))}
           >
             {t('log.catchUp')}
           </Button>

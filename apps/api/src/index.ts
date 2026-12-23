@@ -2,6 +2,7 @@ import { assertRestrictedRole, createDb } from '@alpi/db'
 import { serve } from '@hono/node-server'
 import { createApp } from './app.ts'
 import { createAuth } from './auth/auth.ts'
+import { createAddressWatch } from './auth/client-address.ts'
 import type { BulkActionRegistry } from './bulk/registry.ts'
 import { readApiEnv } from './config.ts'
 import { DEAL_BULK_REGISTRY } from './deals/bulk.ts'
@@ -15,6 +16,9 @@ import { trashPurgers } from './trash/purgers.ts'
 
 const env = readApiEnv()
 const port = Number(process.env.PORT ?? 3000)
+// Адрес, на котором слушает API; пусто — все (в контейнере до API добирается только Caddy).
+// Локальный стенд (cli/local-stand.ts) и стенд e2e задают 127.0.0.1.
+const hostname = process.env.API_HOST?.trim()
 
 const db = createDb(env.databaseUrl)
 // Под суперпользователем, ролью с BYPASSRLS или владельцем таблиц изоляция проектов
@@ -78,6 +82,8 @@ const jobs = await startJobs({
 const app = createApp({
   auth,
   db,
+  // Прокси настроен неверно — предупреждение в журнале процесса, а не общий счётчик молча.
+  watchAddress: createAddressWatch(),
   bulk: { actions: bulkActions, enqueue: jobs.enqueueBulk },
   // Тот же реестр обработчиков, что у действия history.undo выше.
   undo: undoHandlers,
@@ -95,7 +101,7 @@ const app = createApp({
   inbound: { enqueueReplay: jobs.enqueueInboundReplay },
 })
 
-const server = serve({ fetch: app.fetch, port }, (info) => {
+const server = serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {}) }, (info) => {
   console.log(`API слушает порт ${info.port}`)
 })
 

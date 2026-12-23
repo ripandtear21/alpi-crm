@@ -171,6 +171,13 @@
     "iconChanged": "значок {{before}} → {{after}}",
     "colorChanged": "цвет {{before}} → {{after}}",
     "labelDeleted": "{{name}}, снята со сделок: {{count}}",
+    "bulkOther": "другая массовая операция",
+    "list": {
+      "deals": "сделки",
+      "contacts": "контакты",
+      "organizations": "организации",
+      "other": "другой список"
+    },
     "noteOfDeal": "заметка сделки {{id}}",
     "noteOfContact": "заметка контакта {{id}}",
     "noteOfOrganization": "заметка организации {{id}}",

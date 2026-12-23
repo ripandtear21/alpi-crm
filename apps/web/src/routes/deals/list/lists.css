@@ -66,6 +66,15 @@
   margin: 0;
 }
 
+/* Пальцем: нажимается поле 44 px вокруг флажка 16 px. Отступ гасится полем с минусом, поэтому
+   колонки и строки не меняются (тикет crm-pipedrive-look/74); «Виконано» — в tasks-page.css. */
+@media (pointer: coarse) {
+  .list-table__check .ui-check {
+    margin: -14px;
+    padding: 14px;
+  }
+}
+
 /* Строка списка — в одну линию, как в Pipedrive: на узком экране таблица прокручивается вбок
    (.ui-table-wrap), а не переносит значения и не растёт выше 36 px (тикет crm-pipedrive-look/59). */
 .list-table td,
@@ -82,6 +91,24 @@
 
 .ui-table.list-table :is(td, th):not(:first-child) {
   padding-left: 10px;
+}
+
+/* Имя, организация, email и владелец сжимаются с многоточием, когда таблице не хватает ширины:
+   контакты с колонками по умолчанию помещаются на 1440 px при любых данных (тикет
+   crm-pipedrive-look/84). Обрезка — line-clamp, а не text-overflow: строка, которой можно
+   переноситься, не распирает колонку, и пока места хватает, текст виден целиком. overflow — clip:
+   фокус на ссылке не прокручивает скрытую часть. Уже 1280 px таблица, как и раньше,
+   прокручивается вбок. */
+@media (min-width: 1280px) {
+  .list-table--default .list-shrink {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    min-width: 88px;
+    overflow: clip;
+    white-space: normal;
+    word-break: break-all;
+  }
 }
 
 /* Кольцо фокуса ссылки — внутрь: значение ячейки обрезается по своему краю (.list-cell__value,

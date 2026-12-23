@@ -32,7 +32,7 @@ export interface TaskDraft {
   result: TaskResult | ''
 }
 
-const pad = (value: number) => String(value).padStart(2, '0')
+const pad = (value: number, digits = 2) => String(value).padStart(digits, '0')
 
 /** Сегодня по часам браузера, YYYY-MM-DD. */
 export function todayIso(now: Date = new Date()): string {
@@ -42,11 +42,14 @@ export function todayIso(now: Date = new Date()): string {
 /** Дата YYYY-MM-DD как полночь UTC; кривая — null. */
 function parseDay(date: string): Date | null {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
-  return day ? new Date(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]))) : null
+  // Не Date.UTC: он читает год 26 как 1926.
+  const at = new Date(0)
+  if (day) at.setUTCFullYear(Number(day[1]), Number(day[2]) - 1, Number(day[3]))
+  return day ? at : null
 }
 
 function formatDay(at: Date): string {
-  return `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`
+  return `${pad(at.getUTCFullYear(), 4)}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`
 }
 
 /**
@@ -76,11 +79,10 @@ export function addMonths(date: string, months: number): string {
 
 /** Минуты от начала эпохи для «наивных» даты и времени; кривое значение — null. */
 function toMinutes(date: string, time: string): number | null {
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  const day = parseDay(date)
   const clock = /^(\d{2}):(\d{2})$/.exec(time === '' ? '00:00' : time)
   if (!day || !clock) return null
-  const days = Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])) / 60_000
-  return days + Number(clock[1]) * 60 + Number(clock[2])
+  return day.getTime() / 60_000 + Number(clock[1]) * 60 + Number(clock[2])
 }
 
 function fromMinutes(total: number): { date: string; time: string } {

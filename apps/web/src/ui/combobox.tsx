@@ -43,16 +43,33 @@ export function Combobox({
   const [active, setActive] = useState(-1)
   // Фокус потерял документ (другое окно или вкладка), а не поле: оно осталось activeElement.
   const documentLeft = useRef(false)
+  const root = useRef<HTMLDivElement>(null)
   const baseId = useId()
   const listId = `${baseId}-list`
   const optionId = (index: number) => `${baseId}-option-${index}`
 
   const showList = open && (value.trim() !== '' || (openOnFocus && options.length > 0))
   const activeOption = showList ? options[active] : undefined
-  const activeId = openOnFocus && activeOption ? optionId(active) : undefined
+  const activeId = activeOption ? optionId(active) : undefined
+  // Место под список в теле окна (.ui-combobox__room) — с первого открытия и до конца жизни поля.
+  // Высота списка меняется на каждой букве, а по нажатию рядом он исчезает: без постоянного места
+  // тело окна прокручивалось бы туда и обратно и уводило кнопку из-под пальца до отпускания.
+  const [roomKept, setRoomKept] = useState(false)
+  if (showList && !roomKept) setRoomKept(true)
 
-  // Фокус остаётся в поле, поэтому длинный список браузер сам к выделенному варианту не
-  // докручивает. `?.` — в тестах без раскладки scrollIntoView может не быть.
+  // Список внизу тела окна уходит под подвал (тикет crm-pipedrive-look/81): при открытии один раз
+  // прокручиваем тело к месту под него, а если не помещаются оба — чтобы осталось видно поле.
+  // Только в окне: страницу под полем открытие списка не двигает. `?.` — в тестах без раскладки
+  // scrollIntoView может не быть.
+  useEffect(() => {
+    if (!showList || !root.current?.closest('dialog')) return
+    for (const part of ['.ui-combobox__room', 'input']) {
+      root.current.querySelector(part)?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [showList])
+
+  // Фокус остаётся в поле, поэтому к выделенному варианту браузер сам не докручивает ни длинный
+  // список, ни тело окна.
   useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
   }, [activeId])
@@ -97,7 +114,8 @@ export function Combobox({
   }
 
   return (
-    <div className={cx('ui-combobox', className)}>
+    <div ref={root} className={cx('ui-combobox', className)}>
+      {roomKept && <div className="ui-combobox__room" aria-hidden="true" />}
       <label className="ui-field__label">
         <span className={hideLabel ? 'vh' : undefined}>{label}</span>
         <input
@@ -137,9 +155,9 @@ export function Combobox({
           className="ui-popup"
           // Без tabindex прокручиваемый список — сам остановка Tab: фокус ушёл бы на него, а он
           // по blur поля исчезает.
-          tabIndex={openOnFocus ? -1 : undefined}
+          tabIndex={-1}
           // Нажатие на отступ или полосу прокрутки списка не забирает фокус у поля и не закрывает список.
-          onMouseDown={openOnFocus ? (event) => event.preventDefault() : undefined}
+          onMouseDown={(event) => event.preventDefault()}
         >
           {options.map((option, index) => (
             <div

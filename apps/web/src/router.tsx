@@ -11,7 +11,8 @@ import {
   useRouter,
   useRouterState,
 } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { type ReactNode, useEffect, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { type ContactsApi, createContactsApi } from './components/contact-form/contacts-api.ts'
 import {
@@ -29,7 +30,9 @@ import { FormatProvider } from './format/format-provider.tsx'
 import type { PreferencesApi } from './format/preferences-api.ts'
 import { AppLayout } from './layout/app-layout.tsx'
 import { DelayedNoAccess, NoAccess } from './layout/no-access.tsx'
+import { RouteError } from './layout/route-error.tsx'
 import { SectionPlaceholder } from './layout/section-placeholder.tsx'
+import { SessionNoticeProvider } from './layout/session-notice.tsx'
 import type { WebhookAlertsApi } from './layout/webhook-alerts-api.ts'
 import { type AuthApi, createAuthApi } from './routes/auth/auth-api.ts'
 import { ChangePasswordPage } from './routes/auth/change-password-page.tsx'
@@ -96,6 +99,7 @@ import { TasksPage } from './routes/tasks/tasks-page.tsx'
 import { createTasksScreenApi, type TasksScreenApi } from './routes/tasks/tasks-screen-api.ts'
 import type { TasksSearch } from './routes/tasks/tasks-selection.ts'
 import { createSessionCache, type SessionCache, watchOtherUser } from './session-cache.ts'
+import { Skeleton } from './ui/feedback.tsx'
 import { ToastProvider } from './ui/toast.tsx'
 
 export interface RouterContext {
@@ -171,7 +175,7 @@ const changePasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/change-password',
   beforeLoad: async ({ context }) => {
-    const session = await context.auth.getSession()
+    const session = await context.sessionCache.read()
     if (!session) throw redirect({ to: '/sign-in' })
     if (!session.user.mustChangePassword) throw redirect({ to: '/' })
   },
@@ -182,7 +186,7 @@ const twoFactorSetupRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/two-factor-setup',
   beforeLoad: async ({ context }) => {
-    const session = await context.auth.getSession()
+    const session = await context.sessionCache.read()
     if (!session) throw redirect({ to: '/sign-in' })
     if (session.user.mustChangePassword) throw redirect({ to: '/change-password' })
     // Уже включена — на главную; сессию без второго фактора оттуда отправят на вход.
@@ -223,11 +227,21 @@ function AppShell() {
     webhookAlerts,
     duplicatesCounter,
     preferences,
+    sessionCache,
   } = appRoute.useRouteContext()
   const router = useRouter()
   const userId = session.user.id
-  // В другой вкладке вошёл другой человек: перечитать сессию — и экраны с кэшем станут его.
-  useEffect(() => watchOtherUser(userId, () => void router.invalidate()), [userId, router])
+  const viewer = useSyncExternalStore(sessionCache.subscribe, sessionCache.viewer)
+  // В другой вкладке вошёл другой человек: сначала снять экраны прежнего (flushSync — до запросов),
+  // потом перечитать сессию — и экраны с кэшем станут его.
+  useEffect(
+    () =>
+      watchOtherUser(userId, () => {
+        flushSync(() => sessionCache.leave())
+        void router.invalidate()
+      }),
+    [userId, router, sessionCache],
+  )
   // Код проекта — из адреса (`/p/<код>/…`); шапке он нужен так же, как экрану.
   const code = useRouterState({
     select: (state) =>
@@ -241,6 +255,15 @@ function AppShell() {
   // тот, кто свой не выбирал; моменты времени экранов — в его часовом поясе (тикет 48).
   const project = projects.find((candidate) => candidate.code === code)
   const projectId = project?.id
+  // Вошёл другой человек, а его проектов ещё нет: ни экрана, ни шапки, ни окон и меню прежнего
+  // (тикет crm-pipedrive-look/77) — их дерево снято вместе с введённым.
+  if (viewer !== undefined && viewer !== userId) {
+    return (
+      <main className="app-layout__main">
+        <Skeleton />
+      </main>
+    )
+  }
   // Кэш — вошедшего пользователя (session-cache.ts). Сменился кэш — каркас рисуется заново:
   // в состоянии экранов тоже данные прежнего пользователя.
   return (
@@ -304,6 +327,12 @@ const legacyRoute = createRoute({
   beforeLoad: toProjectAddress,
   component: NoProjectsPage,
 })
+
+/** Полоса «сессия не читается» — вне экранов: до первого из них сессия тоже может не читаться. */
+function WithSessionNotice({ children }: { children: ReactNode }) {
+  const { sessionCache } = useRouter().options.context
+  return <SessionNoticeProvider sessionCache={sessionCache}>{children}</SessionNoticeProvider>
+}
 
 /** Сюда приводит адрес без проекта, когда проектов нет, или `/p/…` без экрана. */
 function NoProjectsPage() {
@@ -938,6 +967,7 @@ export function createAppRouter({
   taskCalendar = createTaskCalendarApi(),
   queryClient = new QueryClient(),
 }: AppRouterOptions = {}) {
+  const sessionCache = createSessionCache(auth, queryClient)
   const context: RouterContext = {
     auth,
     projects,
@@ -964,9 +994,16 @@ export function createAppRouter({
     preferences,
     tasksScreen,
     taskCalendar,
-    sessionCache: createSessionCache(auth, queryClient),
+    sessionCache,
   }
-  const options = { routeTree, context, parseSearch, stringifySearch }
+  const options = {
+    routeTree,
+    context,
+    parseSearch,
+    stringifySearch,
+    defaultErrorComponent: RouteError,
+    InnerWrap: WithSessionNotice,
+  }
   return createRouter(history ? { ...options, history } : options)
 }
 

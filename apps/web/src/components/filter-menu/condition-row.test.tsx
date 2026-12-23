@@ -4,13 +4,22 @@ import {
   type FilterOperator,
   type FilterValue,
   operatorsOf,
+  parseFilter,
 } from '@alpi/shared'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
 import { dealFilterOptions } from '../../routes/deals/list/filter-options.ts'
-import { type ConditionDraft, ConditionRow, objectOf, objectsOf } from './condition-row.tsx'
+import { typePart } from '../date-input/type-date.ts'
+import {
+  type ConditionDraft,
+  ConditionRow,
+  conditionOf,
+  hasBadDate,
+  objectOf,
+  objectsOf,
+} from './condition-row.tsx'
 
 // Строка условия окна фильтра как в Pipedrive (тикет crm-pipedrive-look/65): объект, поле,
 // оператор и корзина — в одной строке, значение — строкой ниже; несколько значений списка —
@@ -134,6 +143,43 @@ describe('строка условия: раскладка как в Pipedrive', 
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ value: [STAGE_NEW, STAGE_CALL] }),
     )
+  })
+
+  // Тикет crm-integrations-api/28: фильтр мог быть сохранён до проверки дат.
+  it.each(['2026-02-30T00:00:00Z', '0000-05-05T00:00:00Z', '2026-03-10T12:00:00+23:00'])(
+    'дата, которую фильтр не принимает (%s), — пустое поле, а не другой день',
+    (at) => {
+      const shown = (condition: Parameters<typeof renderRow>[0]) => {
+        const { row } = renderRow(condition)
+        const input = row.querySelector<HTMLInputElement>('input[type="date"]')
+        cleanup()
+        return input?.value
+      }
+      expect(shown({ field: 'createdAt', op: 'gt', value: at })).toBe('')
+      expect(shown({ field: 'stageEntered', op: 'gt', value: { stage: STAGE_NEW, at } })).toBe('')
+      const good = '2026-03-10T12:00:00Z'
+      expect(shown({ field: 'createdAt', op: 'gt', value: good })).toBe('2026-03-10')
+    },
+  )
+
+  // Тикет crm-pipedrive-look/87.
+  it('сохранённый раньше год 0026 виден как есть, с ошибкой у поля', () => {
+    const { row } = renderRow({ field: 'createdAt', op: 'gt', value: '0026-05-05T12:00:00Z' })
+    expect(row.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe('0026-05-05')
+    expect(within(row).getByText('Рік має бути від 1800 до 2999.')).toBeTruthy()
+  })
+
+  it('недописанная дата — не пустое условие: наружу уходит значение, которое фильтр не примет', () => {
+    const { row, onChange } = renderRow({
+      field: 'createdAt',
+      op: 'gt',
+      value: '2026-03-10T12:00:00Z',
+    })
+    typePart(row.querySelector('input[type="date"]') as HTMLElement)
+    const next = onChange.mock.lastCall?.[0] as ConditionDraft
+    expect(next.value).toBeDefined()
+    expect(hasBadDate(next.value)).toBe(true)
+    expect(parseFilter('deals', { and: [conditionOf(next)] }, []).ok).toBe(false)
   })
 
   it('удаление условия — кнопкой «Видалити умову»', () => {

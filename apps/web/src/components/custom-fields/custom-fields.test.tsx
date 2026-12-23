@@ -12,6 +12,7 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
+import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import { CustomFieldGroups, FILLED_ONLY_KEY } from './custom-field-groups.tsx'
 import {
@@ -435,6 +436,18 @@ describe('правка на месте', () => {
     expect(api.saves).toEqual([])
   })
 
+  it('деньги меньше копейки — текст про два знака, запрос не уходит', async () => {
+    const target = field('money', { nameUk: 'Вартість' })
+    const { api } = renderGroups({ fields: [target] })
+    const form = await openEditor('Вартість')
+    change(within(form).getByLabelText('Вартість'), '0,000000001')
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect((await within(form.parentElement as HTMLElement).findByRole('alert')).textContent).toBe(
+      'Не більше двох знаків після коми.',
+    )
+    expect(api.saves).toEqual([])
+  })
+
   it('пустое значение убирает поле: в запросе null', async () => {
     const target = field('text', { nameUk: 'Місто' })
     const { api, store } = renderGroups({ fields: [target], custom: { f_text: 'Київ' } })
@@ -444,6 +457,82 @@ describe('правка на месте', () => {
     expect(api.saves[0]?.custom).toEqual({ f_text: null })
     expect(store.custom).toEqual({})
     expect(await within(rowOf(target.code)).findByText('—')).toBeTruthy()
+  })
+})
+
+// Тикет crm-pipedrive-look/87: Enter после стёртой части даты сохранял пустое значение.
+describe('недописанная дата и год вне границ', () => {
+  const press = (form: HTMLElement) =>
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+  const errorIn = async (code: string) =>
+    (await within(rowOf(code)).findByRole('alert')).textContent
+
+  it.each([
+    ['date', '2026-11-25', 'Введіть дату повністю або очистьте поле.'],
+    ['time', '09:30', 'Введіть час повністю (ГГ:ХХ) або очистьте поле.'],
+  ] as const)('%s: ошибка у поля, запроса нет, прежнее значение цело', async (type, old, text) => {
+    const target = field(type, { nameUk: 'Коли' })
+    const { api, store } = renderGroups({ fields: [target], custom: { [target.code]: old } })
+    const form = await openEditor('Коли')
+    typePart(within(form).getByLabelText('Коли'))
+    press(form)
+    expect(await errorIn(target.code)).toBe(text)
+    expect(screen.getByRole('form', { name: 'Коли' })).toBeTruthy()
+    expect(api.saves).toEqual([])
+    expect(store.custom).toEqual({ [target.code]: old })
+
+    // Дописали — сохраняется; очистили целиком — поле убирается.
+    typeWhole(within(form).getByLabelText('Коли'), '')
+    await save(form)
+    expect(api.saves.map((item) => item.custom)).toEqual([{ [target.code]: null }])
+  })
+
+  it('часть даты в пустом поле — ошибка, а не молчаливое закрытие', async () => {
+    const target = field('date', { nameUk: 'Коли' })
+    const { api } = renderGroups({ fields: [target] })
+    const form = await openEditor('Коли')
+    typePart(within(form).getByLabelText('Коли'))
+    press(form)
+    expect(await errorIn(target.code)).toBe('Введіть дату повністю або очистьте поле.')
+    expect(api.saves).toEqual([])
+  })
+
+  it('интервал: одна дата недописана — ошибка, обе стёрты — поле убирается', async () => {
+    const old = { from: '2026-11-01', to: '2026-11-05' }
+    const target = field('date_range', { nameUk: 'Термін' })
+    const { api } = renderGroups({ fields: [target], custom: { [target.code]: old } })
+    const form = await openEditor('Термін')
+    typePart(within(form).getByLabelText('Термін: по'))
+    press(form)
+    expect(await errorIn(target.code)).toBe('Вкажіть обидві дати повністю.')
+    expect(api.saves).toEqual([])
+    typeWhole(within(form).getByLabelText('Термін: з'), '')
+    typeWhole(within(form).getByLabelText('Термін: по'), '')
+    await save(form)
+    expect(api.saves.map((item) => item.custom)).toEqual([{ [target.code]: null }])
+  })
+
+  it.each(['0026-12-23', '20265-12-23'])('год вне границ (%s) — отказ в форме', async (day) => {
+    const target = field('date', { nameUk: 'Коли' })
+    const { api } = renderGroups({ fields: [target], custom: { [target.code]: '2026-11-25' } })
+    const form = await openEditor('Коли')
+    typeWhole(within(form).getByLabelText('Коли'), day)
+    press(form)
+    expect(await errorIn(target.code)).toBe('Рік має бути від 1800 до 2999.')
+    expect(api.saves).toEqual([])
+  })
+
+  it('отказ сервера по году — тем же текстом', async () => {
+    const target = field('date', { nameUk: 'Коли' })
+    const { api } = renderGroups({ fields: [target] })
+    api.failNext = new CustomFieldsApiError(422, 'CUSTOM_FIELD_INVALID', {
+      field: target.code,
+      reason: 'year',
+    })
+    const form = await openEditor('Коли')
+    typeWhole(within(form).getByLabelText('Коли'), '2026-11-25')
+    press(form)
+    expect(await errorIn(target.code)).toBe('Рік має бути від 1800 до 2999.')
   })
 })
 

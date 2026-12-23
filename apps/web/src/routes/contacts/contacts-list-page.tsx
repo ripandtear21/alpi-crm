@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ContactFormDialog, contactName } from '../../components/contact-form/contact-form.tsx'
 import type { ContactRecord } from '../../components/contact-form/contacts-api.ts'
@@ -19,6 +19,7 @@ import {
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
+import { EmailLink } from '../../ui/email-link.tsx'
 import { PhoneLink } from '../../ui/phone-number.tsx'
 import { relatedFilterOptions, useConditionDirectories } from '../deals/list/filter-options.ts'
 import { type ListColumnDef, ListView } from '../deals/list/list-view.tsx'
@@ -30,6 +31,16 @@ import type { ContactRow, ListsApi } from '../deals/list/lists-api.ts'
 // сохранения контакт появляется в списке, а рядом с заголовком — сообщение со ссылкой на его
 // карточку. Колонки по умолчанию — как в Pipedrive (тикет crm-pipedrive-look/19): закрытые и
 // открытые сделки, дата следующей задачи и «Власник».
+
+/**
+ * Текст, который может сжаться с многоточием, чтобы колонки по умолчанию поместились на экране
+ * (.list-shrink в deals/list/lists.css, тикет crm-pipedrive-look/84); целиком — в подсказке.
+ */
+const shrink = (text: string, content: ReactNode = text) => (
+  <span className="list-shrink" title={text}>
+    {content}
+  </span>
+)
 
 export function ContactsListPage({
   api,
@@ -109,30 +120,33 @@ function ContactsListBody({
   const columns: Record<string, ListColumnDef<ContactRow>> = {
     name: {
       key: 'name',
-      cell: (row) => (
-        <Link to="/p/$code/contacts/$contactId" params={{ code, contactId: row.id }}>
-          {name(row)}
-        </Link>
-      ),
+      cell: (row) =>
+        shrink(
+          name(row),
+          <Link to="/p/$code/contacts/$contactId" params={{ code, contactId: row.id }}>
+            {name(row)}
+          </Link>,
+        ),
     },
     phone: { key: 'phone', cell: (row) => (row.phone ? <PhoneLink value={row.phone} /> : '') },
     email: {
       key: 'email',
-      cell: (row) => (row.email ? <a href={`mailto:${row.email}`}>{row.email}</a> : ''),
+      cell: (row) => (row.email ? shrink(row.email, <EmailLink value={row.email} />) : ''),
     },
     organization: {
       key: 'organization',
       cell: (row) =>
-        row.organizationId && row.organizationName ? (
-          <Link
-            to="/p/$code/organizations/$organizationId"
-            params={{ code, organizationId: row.organizationId }}
-          >
-            {row.organizationName}
-          </Link>
-        ) : (
-          ''
-        ),
+        row.organizationId && row.organizationName
+          ? shrink(
+              row.organizationName,
+              <Link
+                to="/p/$code/organizations/$organizationId"
+                params={{ code, organizationId: row.organizationId }}
+              >
+                {row.organizationName}
+              </Link>,
+            )
+          : '',
     },
     language: {
       key: 'language',
@@ -160,7 +174,7 @@ function ContactsListBody({
         ),
     },
     // «Власник»: имя владельца контакта; без владельца — пустая ячейка.
-    owner: { key: 'owner', cell: (row) => row.ownerName ?? '' },
+    owner: { key: 'owner', cell: (row) => (row.ownerName ? shrink(row.ownerName) : '') },
   }
 
   return (

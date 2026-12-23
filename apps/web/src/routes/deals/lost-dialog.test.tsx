@@ -352,16 +352,24 @@ describe('окно «Позначити як програну»', () => {
 // Тело окна обрезает всё ниже своего края. happy-dom раскладку не считает, поэтому проверяются
 // правила файла; само место списка на экране — скриншоты тикета crm-pipedrive-look/69.
 it('список причин ограничен пятью строками и высотой экрана, под ним — место поля комментария', () => {
-  const css = readFileSync(
-    fileURLToPath(import.meta.url).replace(/lost-dialog\.test\.tsx$/, 'kanban.css'),
-    'utf8',
-  )
-  const rule = (selector: string) =>
+  const file = (path: string) =>
+    readFileSync(
+      fileURLToPath(import.meta.url).replace(/routes\/deals\/lost-dialog\.test\.tsx$/, path),
+      'utf8',
+    )
+  const rule = (css: string, selector: string) =>
     css.split(`\n${selector} {`)[1]?.split('}')[0]?.replace(/\s+/g, ' ')
-  expect(rule('.lost-dialog .ui-popup')).toContain(
-    'max-height: min( calc(var(--popup-row) * 5 + 12px), max(calc(100dvh - 300px), calc(var(--popup-row) * 2)) );',
+  const kanban = file('routes/deals/kanban.css')
+  expect(rule(kanban, '.lost-dialog')).toContain('--popup-rows: 5;')
+  expect(rule(kanban, '.lost-dialog .ui-textarea')).toContain('min-height: 136px;')
+  // Высота списка в любом окне — общая (тикет crm-pipedrive-look/81).
+  const ui = file('ui/ui.css')
+  expect(ui.replace(/\s+/g, ' ')).toContain(
+    '--dialog-list-h: min( calc(var(--popup-row) * var(--popup-rows, 8) + 12px), max(calc(100dvh - 300px), calc(var(--popup-row) * 2)) );',
   )
-  expect(rule('.lost-dialog .ui-textarea')).toContain('min-height: 136px;')
+  expect(rule(ui, '.ui-dialog .ui-combobox .ui-popup')).toContain(
+    'max-height: var(--dialog-list-h);',
+  )
 })
 
 function providers(children: ReactNode, cards: FakeDealCardApi) {

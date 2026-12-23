@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { CONTACT_ID, fakeContactsApi } from '../../components/contact-form/fake-contacts-api.ts'
 import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
 import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
 import {
   dealLabel,
@@ -146,6 +147,30 @@ describe('окно «Нова угода»: организация, дата з�
     expect(await within(card).findByRole('img', { name: 'Гарячий клієнт, VIP' })).toBeTruthy()
   })
 
+  // Тикет crm-pipedrive-look/81: до ответа сервера «ничего не найдено» — неправда.
+  it.each(['Контакт', 'Організація'])(
+    'поле «%s»: «Нічого не знайдено» — только после ответа сервера',
+    async (label) => {
+      const api = fakeDealsApi()
+      api.me.permissions.actions.organizations = []
+      const { form } = await openDialog({ api })
+      let answer = () => {}
+      const search = () =>
+        new Promise<never[]>((resolve) => {
+          answer = () => resolve([])
+        })
+      api.searchContacts = search
+      api.searchOrganizations = search
+      fireEvent.change(within(form).getByRole('combobox', { name: label }), {
+        target: { value: 'Щось' },
+      })
+      await new Promise((done) => setTimeout(done, 50))
+      expect(within(form).queryByText('Нічого не знайдено')).toBeNull()
+      answer()
+      expect(await within(form).findByText('Нічого не знайдено')).toBeTruthy()
+    },
+  )
+
   it('новая организация создаётся из поиска и уходит в POST; пустые поля не отправляются', async () => {
     const { api, form } = await openDialog()
     fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
@@ -203,6 +228,28 @@ describe('окно «Нова угода»: организация, дата з�
     expect(within(labelsGroup).queryByRole('alert')).toBeNull()
     const note = document.getElementById(date.getAttribute('aria-describedby') ?? '')
     expect(note?.textContent).toBe('Перевірте поле «очікувана дата закриття».')
+  })
+
+  // Тикет crm-pipedrive-look/87.
+  it('недописанная дата, год 0026 и 20265 — ошибка у поля, сделка не создаётся; пустая — создаётся', async () => {
+    const { api, form } = await openDialog()
+    await chooseMarko(form)
+    const date = within(form).getByLabelText('Очікувана дата закриття')
+    const note = () => document.getElementById(date.getAttribute('aria-describedby') ?? '')
+    typePart(date)
+    submit()
+    expect(note()?.textContent).toBe('Введіть дату повністю або очистьте поле.')
+    for (const day of ['0026-12-31', '20265-12-31']) {
+      typeWhole(date, day)
+      expect(note()).toBeNull()
+      submit()
+      expect(note()?.textContent).toBe('Рік має бути від 1800 до 2999.')
+    }
+    expect(api.calls).toEqual([])
+    typeWhole(date, '')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).not.toHaveProperty('expectedCloseDate')
   })
 
   it('организации больше нет (404) — у поля «Організація»', async () => {

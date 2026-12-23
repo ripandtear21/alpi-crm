@@ -4,6 +4,17 @@
    сделки» в истории сделки. На узком экране (375 px) — одна колонка, длинные имена и названия
    переносятся. */
 
+/* Поиск второй записи — единственное в теле окна: место под список держим сразу, иначе тело
+   высотой в одно поле обрезает его целиком (тикет crm-pipedrive-look/81). Отступ, а не высота:
+   список стоит у нижнего края самого поля. */
+.merge-dialog {
+  --popup-rows: 5;
+}
+
+.merge-dialog .ui-combobox {
+  margin-bottom: calc(var(--s-2) + var(--dialog-list-h));
+}
+
 .merge-direction {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

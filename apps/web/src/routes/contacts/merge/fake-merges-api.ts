@@ -25,6 +25,7 @@ export function sampleMerge(overrides: Partial<ContactMergeRecord> = {}): Contac
   return {
     ...sampleMergeRecord('contact', fakeId(), '2026-12-20T10:00:00.000Z'),
     mergedContact: { id: '', firstName: 'Ірина', lastName: null },
+    mergedInTrash: false,
     ...overrides,
   }
 }
@@ -99,6 +100,7 @@ export function fakeMergesApi({
         merge: mergeRecordOf(record),
         contact: contact(record.survivorId),
         mergedContact: contact(record.mergedId),
+        mergedInTrash: record.mergedInTrash,
         skipped: structuredClone(api.skipped),
       }
       return result
