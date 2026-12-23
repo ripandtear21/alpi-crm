@@ -38,6 +38,9 @@ const ORGANIZATIONS = [
   '00000000-0000-4000-8000-0000000016a3',
 ] as const
 
+/** Участники проекта — владельцы организаций; id появляются в beforeAll. */
+const OWNERS: string[] = []
+
 /** Номер `k` контакта `n`: телефоны живых контактов не повторяются. */
 const phone = (n: number, k: number) => `+38067${String(1_000_000 + n * 10 + k)}`
 const email = (n: number, k: number) => `client${n}.${k}@example.com`
@@ -126,6 +129,13 @@ const CASES: Case[] = [
   },
   {
     entity: 'organization',
+    field: 'ownerId',
+    base: () => OWNERS[0],
+    keyed: [() => OWNERS[1], same(null)],
+    human: () => OWNERS[2],
+  },
+  {
+    entity: 'organization',
     field: 'custom.founded',
     base: same('2001-09-01'),
     keyed: [same('2002-09-01'), same('2003-09-01')],
@@ -166,6 +176,11 @@ describe('отмена изменений ключа: телефоны, email, �
     admin = await h.signIn('owner')
     project = (await h.createProject(admin, 'Поля записів')).id
     role = await createRole(h, project, fullPermissions())
+    for (let i = 0; i < 3; i++) {
+      const owner = await h.signIn('user')
+      await h.addMember(project, owner.id, 'manager')
+      OWNERS.push(owner.id)
+    }
     const { id } = await h.owner
       .insertInto('pipeline')
       .values({ project_id: project, code: 'records', name: 'Воронка', position: 1 })
@@ -306,6 +321,7 @@ describe('отмена изменений ключа: телефоны, email, �
         name: 'Вигадана школа',
         address: 'вул. Вигадана, 1',
         website: 'https://school.example.com',
+        owner_id: OWNERS[0] ?? null,
         custom: custom('organization'),
       })
       .returning('id')
