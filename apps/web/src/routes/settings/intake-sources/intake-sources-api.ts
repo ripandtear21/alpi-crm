@@ -5,6 +5,7 @@ import type {
   InboundRequestView,
   IntakeSourceCreateInput,
   IntakeSourceSummary,
+  IntakeSourceUpdateInput,
   IntakeSourceWithKey,
   Page,
   PipelineSummary,
@@ -31,6 +32,12 @@ export interface IntakeSourcesApi {
   /** Воронки проекта: для выбора воронки нового источника. */
   pipelines(projectId: string): Promise<PipelineSummary[]>
   create(projectId: string, input: IntakeSourceCreateInput): Promise<IntakeSourceWithKey>
+  /** Меняет, куда идёт регистрация (тикет crm-intake/13). */
+  update(
+    projectId: string,
+    sourceId: string,
+    input: IntakeSourceUpdateInput,
+  ): Promise<IntakeSourceSummary>
   reissueKey(projectId: string, sourceId: string): Promise<IntakeSourceWithKey>
   disable(projectId: string, sourceId: string): Promise<IntakeSourceSummary>
   enable(projectId: string, sourceId: string): Promise<IntakeSourceSummary>
@@ -76,6 +83,7 @@ export function createIntakeSourcesApi(
     list: (projectId) => send(projectId, 'GET', base),
     pipelines: (projectId) => send(projectId, 'GET', '/v1/pipelines'),
     create: (projectId, input) => send(projectId, 'POST', base, input),
+    update: (projectId, id, input) => send(projectId, 'PATCH', `${base}/${id}`, input),
     reissueKey: (projectId, id) => send(projectId, 'POST', `${base}/${id}/reissue-key`),
     disable: (projectId, id) => send(projectId, 'POST', `${base}/${id}/disable`),
     enable: (projectId, id) => send(projectId, 'POST', `${base}/${id}/enable`),

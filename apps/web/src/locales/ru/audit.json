@@ -141,6 +141,7 @@
     "intake_source": {
       "created": "Создан источник регистраций",
       "key_reissued": "Сменён ключ источника регистраций",
+      "updated": "Изменён источник регистраций",
       "disabled": "Отключён источник регистраций",
       "enabled": "Включён источник регистраций"
     },
@@ -187,6 +188,10 @@
     "restored": "возвращено из архива",
     "reordered": "новый порядок",
     "presetApplied": "настройка {{preset}}",
+    "sourceDeal": {
+      "open_deal": "{{name}}: в открытую сделку клиента",
+      "new_deal": "{{name}}: всегда новая сделка"
+    },
     "caughtUp": "{{url}}: события с {{since}}, в очереди: {{n}}",
     "replayStarted": "входящие с {{since}}",
     "replayFinished": "входящие с {{since}}: принято {{accepted}}, повторов {{repeats}}, ошибок {{errors}}, без регистрации {{unmatched}}",
