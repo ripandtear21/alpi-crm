@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-history · Ticket: 16 · PR: - · Language: ru
 
 ## 2. Движок: чужая правка — конфликт у всех полей
 
-Code: `apps/api/src/history/undo/engine.ts:597-600` · key lines: 598, 599
+Code: `apps/api/src/history/undo/engine.ts:598-601` · key lines: 599, 600
 ```ts
   const conflicts = new Map<string, ConflictRow>()
   for (const row of later.rows) conflicts.set(`${row.entity_id}/${row.field}`, row)
@@ -188,7 +188,7 @@ async function organizationRefusals(
 
 ## 7. Блокировки порции
 
-Code: `apps/api/src/history/undo/locks.ts:46-84` · key lines: 58, 71, 80, 83
+Code: `apps/api/src/history/undo/locks.ts:62-100` · key lines: 74, 87, 96, 99
 ```ts
 export async function lockPortion(
   trx: Transaction<Database>,
@@ -227,7 +227,7 @@ export async function lockPortion(
       .forUpdate()
       .execute()
   }
-  await lockReturningTasks(trx, undoId, deals)
+  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs))
 }
 ```
 - Что делает: до проверок блокирует номера, организации, контакты, а потом сделки, участников и задачи; несколько строк — по id.
@@ -320,7 +320,7 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
 
 ## 11. Как проверено
 
-По одному файлу, `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, exit 0: новый `record-fields.test.ts` (53 теста), `fields.test.ts`, `key-undo.test.ts`, `bulk-undo.test.ts`, `undo.test.ts`, `registry.test.ts`, `undo-events.test.ts`, `history/routes.test.ts`, `history.test.ts`, `crm-history.acceptance.test.ts`, `fields/values.test.ts`, `fields/requirements.test.ts`, `contacts.test.ts`, `transfer-tasks.test.ts`, `lines-touch.test.ts`, `api-keys-page.test.tsx`, `history-page.test.tsx`. `gate fast` — exit 0. Четырнадцать мутантов в копии дерева красные; один сначала выжил (организация, которую роль не видит, при возврате к пустому полю), для него добавлен тест. Серий прогонов не было: Mac загружен. Снимков нет. Полный набор и e2e проверяет CI.
+По одному файлу, `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, exit 0: новый `record-fields.test.ts` (53 теста), `fields.test.ts`, `key-undo.test.ts`, `bulk-undo.test.ts`, `undo.test.ts`, `registry.test.ts`, `undo-events.test.ts`, `history/routes.test.ts`, `history.test.ts`, `crm-history.acceptance.test.ts`, `fields/values.test.ts`, `fields/requirements.test.ts`, `contacts.test.ts`, `transfer-tasks.test.ts`, `lines-touch.test.ts`, `bulk-locks.test.ts`, `api-keys-page.test.tsx`, `history-page.test.tsx`. `gate fast` — exit 0. Четырнадцать мутантов в копии дерева красные; один сначала выжил (организация, которую роль не видит, при возврате к пустому полю), для него добавлен тест. Серий прогонов не было: Mac загружен. Снимков нет. Полный набор и e2e проверяет CI.
 
 ## Проверить себя
 
@@ -329,7 +329,7 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
    - Строки: `apps/api/src/history/key-undo/contact-keys.ts:190-219`
 2. Человек добавил контакту номер после ключа. Что останется и почему?
    - Ответ: весь нынешний список, вместе с его номером. Список телефонов — одно поле истории, и чужая правка после первого изменения ключа — конфликт этого поля.
-   - Строки: `apps/api/src/history/undo/engine.ts:597-600`
+   - Строки: `apps/api/src/history/undo/engine.ts:598-601`
 3. Почему у удалённого, архивного и скрытого своего поля один код отказа?
    - Ответ: по разному коду тот, кому поле закрыто, узнал бы, что оно есть. Поэтому причина общая и ставится раньше сверки значения.
    - Строки: `apps/api/src/history/key-undo/custom.ts:79-109`
