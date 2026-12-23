@@ -278,14 +278,29 @@ export function attemptLimit(db: Kysely<Database>) {
       .execute()
   }
 
-  /** Все сессии человека закрыты — его известные браузеры забыты, этот тоже. */
+  /**
+   * Все сессии человека закрыты — его известные браузеры забыты, этот тоже, а начатые входы
+   * отменены (pending-sign-in.ts). Библиотека удаляет сессии раньше, и начатый вход мог успеть
+   * закончиться между этими шагами: сессии закрываются ещё раз, кроме той, что остаётся человеку.
+   */
   async function forgetRevoked(ctx: HookContext): Promise<void> {
-    const userId = REVOKE_OWN_PATHS.has(ctx.path)
-      ? ctx.context.session?.user.id
-      : ctx.path === REVOKE_USER_PATH
-        ? String(ctx.body.userId)
-        : undefined
-    if (userId) await db.deleteFrom('known_device').where('user_id', '=', userId).execute()
+    const { session, returned } = ctx.context
+    let userId: string | undefined
+    let kept: string | undefined
+    if (ctx.path === REVOKE_USER_PATH) userId = String(ctx.body.userId)
+    else if (REVOKE_OWN_PATHS.has(ctx.path)) {
+      userId = session?.user.id
+      if (ctx.path === '/revoke-other-sessions') kept = session?.session.token
+    } else if (ctx.path === '/change-password') {
+      // Токен новой сессии в ответе есть, только если остальные закрыты.
+      kept = (returned as { token?: string | null } | undefined)?.token ?? undefined
+      if (kept) userId = session?.user.id
+    }
+    if (!userId) return
+    await db.deleteFrom('known_device').where('user_id', '=', userId).execute()
+    let raced = db.deleteFrom('session').where('user_id', '=', userId)
+    if (kept) raced = raced.where('token', '<>', kept)
+    await raced.execute()
   }
 
   /** Сделать браузер известным: он вошёл этой учётной записью с кодом 2FA. */

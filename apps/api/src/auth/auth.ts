@@ -5,6 +5,7 @@ import { admin, twoFactor } from 'better-auth/plugins'
 import type { Kysely } from 'kysely'
 import { authAuditHooks } from '../audit/auth-events.ts'
 import { ATTEMPT_LIMITED_PATHS, attemptLimit } from './attempt-limit.ts'
+import { pendingSignIns } from './pending-sign-in.ts'
 
 export { SIGN_IN_RATE_LIMIT } from './attempt-limit.ts'
 
@@ -88,6 +89,8 @@ export function createAuth(config: AuthConfig) {
   const auditHooks = authAuditHooks(config.db)
   // Пределы неудачных попыток (тикет crm-build/22).
   const attempts = attemptLimit(config.db)
+  // Начатые входы, которые отменяет смена пароля (тикет crm-build/23).
+  const pending = pendingSignIns(config.db)
   /** Есть ли у запроса действующая сессия: проверка по базе, срок сессии не продлевает. */
   async function hasSession(request: Request): Promise<boolean> {
     const { headers } = request
@@ -175,6 +178,7 @@ export function createAuth(config: AuthConfig) {
           },
         },
       },
+      verification: { create: { after: pending.started } },
     },
     // «Запомнить устройство» (вход без кода с этого браузера) не поддерживаем: такой вход
     // создаёт сессию без второго фактора.
@@ -184,8 +188,11 @@ export function createAuth(config: AuthConfig) {
         await attempts.before(ctx)
         // Журнал: выход пишется до удаления сессии (audit/auth-events.ts).
         await auditHooks.before(ctx)
-        if (SECOND_FACTOR_PATHS.has(ctx.path) && ctx.body?.trustDevice !== undefined) {
-          return { context: { body: { ...ctx.body, trustDevice: false } } }
+        if (SECOND_FACTOR_PATHS.has(ctx.path)) {
+          await pending.before(ctx)
+          if (ctx.body?.trustDevice !== undefined) {
+            return { context: { body: { ...ctx.body, trustDevice: false } } }
+          }
         }
         if (ctx.path === '/change-password') {
           // Новый пароль, совпадающий с текущим, — не смена: иначе флаг временного пароля
@@ -209,12 +216,14 @@ export function createAuth(config: AuthConfig) {
           }
         }
       }),
+      // Сначала отменённый вход: журнал и счётчик должны увидеть отказ, а не удачу.
       // Журнал (audit/auth-events.ts), затем счётчик попыток: вход и отзыв сессий уже состоялись, и
       // отказ счётчика не должен оставить их без записи. А отказ журнала — удачу без возврата места
       // и закрытые сессии с известным браузером, поэтому finally. Затем снятие флага временного
       // пароля: пароль сменён — временного пароля больше нет. Отказ смены (неверный текущий пароль,
       // короткий новый) приходит сюда ошибкой и флаг не снимает.
       after: createAuthMiddleware(async (ctx) => {
+        if (SECOND_FACTOR_PATHS.has(ctx.path)) await pending.after(ctx)
         try {
           // Хук журнала ничего не возвращает (только пишет или бросает ошибку); его ответ не
           // передаём дальше — он подменил бы ответ эндпоинта.

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { act, configure, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
@@ -65,6 +66,17 @@ function WithoutToasts() {
     <Dialog open={open} onClose={() => setOpen(false)} title="Вход">
       Код
     </Dialog>
+  )
+}
+
+/** Страница с двумя полями и ссылкой между ними и полосой. */
+function Fields({ withPhone = true }: { withPhone?: boolean }) {
+  return (
+    <>
+      <input aria-label="Имя" />
+      {withPhone && <input aria-label="Телефон" />}
+      <a href="#next">Дальше</a>
+    </>
   )
 }
 
@@ -185,4 +197,88 @@ describe.each([
     await user.click(retryButton())
     expect(retry).toHaveBeenCalledTimes(1)
   })
+
+  it('полоса исчезла вместе с кнопкой: фокус с клавиатуры возвращается в последнее поле', async () => {
+    const { set, retry, user } = renderPage(<Fields />)
+    screen.getByLabelText('Имя').focus()
+    set('offline')
+    await user.tab()
+    expect(document.activeElement).toBe(screen.getByLabelText('Телефон'))
+    await user.tab()
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Дальше' }))
+    await user.tab()
+    expect(document.activeElement).toBe(retryButton())
+    // Причина сменилась — та же кнопка, фокус на ней.
+    set('busy')
+    expect(document.activeElement).toBe(retryButton())
+    await user.keyboard('{Enter}')
+    expect(retry).toHaveBeenCalledTimes(1)
+    set(null)
+    expect(document.activeElement).toBe(screen.getByLabelText('Телефон'))
+  })
+
+  it('в окне фокус возвращается в поле окна', async () => {
+    const { set, user } = renderWindows()
+    await user.click(screen.getByRole('button', { name: 'Открыть' }))
+    const field = screen.getByLabelText('Название')
+    field.focus()
+    set('offline')
+    retryButton().focus()
+    set(null)
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('поля уже нет — фокус никуда не прыгает; фокус не на кнопке — остаётся где был', async () => {
+    const { cache, set, rerender } = renderPage(<Fields />)
+    screen.getByLabelText('Телефон').focus()
+    set('offline')
+    retryButton().focus()
+    rerender(
+      <I18nextProvider i18n={createI18n('ru')}>
+        <SessionNoticeProvider sessionCache={cache}>
+          <Fields withPhone={false} />
+        </SessionNoticeProvider>
+      </I18nextProvider>,
+    )
+    set(null)
+    expect(document.activeElement).toBe(document.body)
+
+    set('offline')
+    const link = screen.getByRole('link', { name: 'Дальше' })
+    screen.getByLabelText('Имя').focus()
+    link.focus()
+    set(null)
+    expect(document.activeElement).toBe(link)
+
+    // Человек сам убрал фокус со страницы.
+    screen.getByLabelText('Имя').focus()
+    set('offline')
+    screen.getByLabelText('Имя').blur()
+    set(null)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('щелчок по кнопке не уводит фокус из поля', async () => {
+    const { set, retry, user } = renderPage(<Fields />)
+    const field = screen.getByLabelText('Имя')
+    field.focus()
+    set('offline')
+    await user.click(retryButton())
+    expect(retry).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(field)
+  })
+})
+
+// happy-dom стили не применяет, поэтому проверяются правила файла.
+it('пустая область остаётся в дереве доступности: ни display: none, ни visibility: hidden', () => {
+  const { set } = renderPage(<Fields />)
+  const region = document.querySelector('.session-notice')
+  expect(region?.getAttribute('aria-live')).toBe('polite')
+  expect(region?.childNodes).toHaveLength(0)
+  const css = readFileSync(`${import.meta.dirname}/session-notice.css`, 'utf8')
+  expect(css).toContain('.session-notice:empty')
+  expect(css.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/display:\s*none|visibility:\s*hidden/)
+  set('offline')
+  expect(document.querySelector('.session-notice')).toBe(region)
+  expect(region?.textContent).not.toBe('')
 })

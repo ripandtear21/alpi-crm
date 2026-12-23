@@ -260,14 +260,17 @@ export interface SignInAttemptTable {
   pending: Generated<boolean>
 }
 
-/** Браузер, где учётная запись вошла с кодом 2FA (migrations/0064_sign_in_attempt.ts). */
+/**
+ * Браузер, где учётная запись вошла с кодом 2FA (migrations/0064_sign_in_attempt.ts), или начатый
+ * вход, который ждёт кода (apps/api/src/auth/pending-sign-in.ts).
+ */
 export interface KnownDeviceTable {
   /** Номер из подписанной cookie. */
   id: string
   user_id: string
-  /** SHA-256 от email в нижнем регистре. */
+  /** SHA-256 от email в нижнем регистре; у начатого входа — `pending`. */
   account: string
-  /** Последний вход с кодом, миллисекунды Unix; bigint `pg` читает строкой. */
+  /** Последний вход с кодом (начало входа), миллисекунды Unix; bigint `pg` читает строкой. */
   seen_at: ColumnType<string, number | string, number | string>
 }
 
