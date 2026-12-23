@@ -25,6 +25,8 @@ export { MergeApiError as MergesApiError } from '../../../components/merge/merge
 /** Слияние в карточке оставшегося: с именем слитого контакта. */
 export interface ContactMergeRecord extends MergeRecord {
   mergedContact: { id: string; firstName: string; lastName: string | null }
+  /** Слитый контакт в корзине: откат оставит его там и положит туда же его сделки. */
+  mergedInTrash: boolean
 }
 
 /** Что перейдёт (MergePreview в apps/api/src/merge/contacts.ts). */
@@ -69,7 +71,7 @@ export interface UndoResult {
   merge: MergeRecord
   contact: ContactRecord
   mergedContact: ContactRecord
-  /** Слитый контакт вернулся в корзину, и его живые сделки — вместе с ним. */
+  /** Слитый контакт в корзине, и его живые сделки ушли туда вместе с ним. */
   mergedInTrash: boolean
   skipped: UndoSkip[]
 }

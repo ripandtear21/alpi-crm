@@ -10,12 +10,17 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
-import type { MergeResult, UndoResult } from './contacts.ts'
+import { purgeProjectTrash } from '../trash/purge.ts'
+import { TRASH_PURGERS } from '../trash/purgers.ts'
+import type { ContactMergeView, MergeResult, UndoResult } from './contacts.ts'
 import type { DealMergeResult } from './deal-core.ts'
 
 // Откат слияния контактов, когда слитый контакт лежит в корзине (тикет crm-pipedrive-look/82): так
-// бывает, когда его удалили в Pipedrive. Контакт и его сделки возвращаются в корзину с одной
+// бывает, когда его удалили в Pipedrive. Контакт и его сделки уходят в корзину с одной новой
 // отметкой, и обычное восстановление контакта поднимает их вместе. Имена и телефоны — вымышленные.
+
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
 
 interface Place {
   id: string
@@ -27,6 +32,8 @@ describe('откат слияния контакта, который лежит 
   let admin: SignedInUser
   /** Менять контакты и сделки может, удалять сделки — нет. */
   let editor: SignedInUser
+  /** Контакты — все; сделки меняет и удаляет только свои. */
+  let ownDeals: SignedInUser
   let project: string
   let counter = 0
 
@@ -35,14 +42,19 @@ describe('откат слияния контакта, который лежит 
     admin = await h.signIn('owner')
     project = (await h.createProject(admin, 'Злиття і кошик')).id
     editor = await h.signIn()
-    const role = await createRole(h, project, {
-      actions: { contacts: ['view', 'edit'], deals: ['view', 'edit'] },
-      scopes: { contacts: { read: 'all', write: 'all' }, deals: { read: 'all', write: 'all' } },
-    } as never)
-    await h.owner
-      .insertInto('project_member')
-      .values({ project_id: project, user_id: editor.id, role_id: role })
-      .execute()
+    ownDeals = await h.signIn()
+    const member = async (user: SignedInUser, deals: string[], scope: 'all' | 'own') => {
+      const role = await createRole(h, project, {
+        actions: { contacts: ['view', 'edit'], deals },
+        scopes: { contacts: { read: 'all', write: 'all' }, deals: { read: scope, write: scope } },
+      } as never)
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: project, user_id: user.id, role_id: role })
+        .execute()
+    }
+    await member(editor, ['view', 'edit'], 'all')
+    await member(ownDeals, ['view', 'edit', 'delete'], 'own')
   })
 
   afterAll(async () => {
@@ -139,6 +151,19 @@ describe('откат слияния контакта, который лежит 
     send<UndoResult>('POST', `/v1/merges/${mergeId}/undo`, undefined, 200, user)
   const refusedUndo = (mergeId: string) =>
     send<{ code: string; details?: unknown }>('POST', `/v1/merges/${mergeId}/undo`, undefined, 409)
+  /** Отмену не дали: на сделки, которые уйдут в корзину, нет прав. Ни сделок, ни их числа. */
+  async function forbiddenUndo(mergeId: string, user: SignedInUser) {
+    const before = await everything()
+    expect(await send('POST', `/v1/merges/${mergeId}/undo`, undefined, 403, user)).toEqual({
+      type: 'about:blank',
+      title: 'Forbidden',
+      status: 403,
+      code: 'MERGE_UNDO_TRASH_FORBIDDEN',
+    })
+    expect(await everything()).toEqual(before)
+  }
+  const setOwner = (dealIds: string[], owner: SignedInUser) =>
+    h.owner.updateTable('deal').set({ owner_id: owner.id }).where('id', 'in', dealIds).execute()
   const restore = (contactId: string, status = 200) =>
     send<{ code?: string }>('POST', `/v1/contacts/${contactId}/restore`, undefined, status)
 
@@ -191,16 +216,18 @@ describe('откат слияния контакта, который лежит 
     const { survivor, second, kept, hidden } = await pair()
     const id = await merge(survivor.id, second.id)
     await trashBySync(second.id)
-    const { deletedAt } = await contactState(second.id)
+    const { deletedAt: oldMark } = await contactState(second.id)
 
     // Скрытый слиянием контакт из корзины не восстановить: сначала отменяют слияние.
     expect(await restore(second.id, 404)).toMatchObject({ code: 'CONTACT_MERGED' })
 
-    // Права — прежние: менять контакты и сделки; права удалять сделки отмена не требует.
-    const result = await undo(id, editor)
+    const result = await undo(id)
     expect(result.mergedInTrash).toBe(true)
     expect(result.mergedContact).toMatchObject({ id: second.id, phones: [] })
-    expect(await contactState(second.id)).toEqual({ mergedInto: null, deletedAt })
+    // Отметка — новая, времени отмены, у контакта и сделки одна.
+    const { mergedInto, deletedAt } = await contactState(second.id)
+    expect(mergedInto).toBeNull()
+    expect(new Date(deletedAt ?? 0).getTime()).toBeGreaterThan(Date.now() - DAY)
     expect(await dealState(hidden)).toEqual({ contactId: second.id, mergedInto: null, deletedAt })
     expect(await liveDeals(second.id)).toEqual([])
     expect(await dealState(kept)).toEqual({
@@ -227,17 +254,26 @@ describe('откат слияния контакта, который лежит 
     expect(await send<ContactView>('GET', `/v1/contacts/${survivor.id}`)).toMatchObject({
       phones: survivor.phones,
     })
-    // История сделки говорит, когда она ушла в корзину и вернулась.
-    const trail = await h.owner
-      .selectFrom('change_log')
-      .select(['before', 'after'])
-      .where('entity_id', '=', hidden)
-      .where('field', '=', 'deletedAt')
-      .orderBy('occurred_at')
-      .execute()
-    expect(trail.map((row) => [row.before === null, row.after === null])).toEqual([
-      [true, false],
-      [false, true],
+    // История говорит, когда сделка и контакт ушли в корзину и вернулись; у контакта прежняя отметка
+    // сменилась новой.
+    const trail = async (entityId: string) =>
+      (
+        await h.owner
+          .selectFrom('change_log')
+          .select(['before', 'after'])
+          .where('entity_id', '=', entityId)
+          .where('field', '=', 'deletedAt')
+          .orderBy('occurred_at')
+          .execute()
+      ).map((row) => [row.before, row.after])
+    const iso = (value: string | null) => new Date(value ?? 0).toISOString()
+    expect(await trail(hidden)).toEqual([
+      [null, iso(deletedAt)],
+      [iso(deletedAt), null],
+    ])
+    expect(await trail(second.id)).toEqual([
+      [iso(oldMark), iso(deletedAt)],
+      [iso(deletedAt), null],
     ])
   })
 
@@ -250,9 +286,9 @@ describe('откат слияния контакта, который лежит 
     await send('DELETE', `/v1/deals/${apart}`, undefined, 204)
     const { deletedAt: apartMark } = await dealState(apart)
     await trashBySync(second.id)
-    const { deletedAt } = await contactState(second.id)
 
     await undo(id)
+    const { deletedAt } = await contactState(second.id)
     expect(await liveDeals(second.id)).toEqual([])
     expect(await dealState(hidden)).toMatchObject({ contactId: second.id, deletedAt })
     expect(await dealState(moved)).toMatchObject({ contactId: second.id, deletedAt })
@@ -264,16 +300,68 @@ describe('откат слияния контакта, который лежит 
     expect(await dealState(apart)).toMatchObject({ deletedAt: apartMark })
   })
 
-  it('контакт не в корзине: он и его сделки сразу живые', async () => {
+  it('контакт не в корзине: он и его сделки сразу живые, права удалять сделки не нужно', async () => {
     const { survivor, second, kept, hidden } = await pair()
     const moved = await openDeal(second.id, await pipeline())
     const id = await merge(survivor.id, second.id)
-    const result = await undo(id)
+    const result = await undo(id, editor)
     expect(result.mergedInTrash).toBe(false)
     expect(result.mergedContact).toMatchObject({ phones: second.phones })
     expect(await contactState(second.id)).toEqual({ mergedInto: null, deletedAt: null })
     expect(await liveDeals(second.id)).toEqual([hidden, moved].sort())
     expect(await liveDeals(survivor.id)).toEqual([kept])
+  })
+
+  it('права — как у удаления контакта с его сделками: нет права «удалять» или среди них чужая — 403 без данных сделок', async () => {
+    const { survivor, second, kept, hidden } = await pair()
+    const moved = await openDeal(second.id, await pipeline())
+    const apart = await openDeal(second.id, await pipeline())
+    const id = await merge(survivor.id, second.id)
+    // Чужая, но удалённая отдельно: отмена её в корзину не кладёт, и прав на неё не нужно.
+    await setOwner([apart], admin)
+    await send('DELETE', `/v1/deals/${apart}`, undefined, 204)
+    await setOwner([kept, hidden], ownDeals)
+    await setOwner([moved], admin)
+    await trashBySync(second.id)
+
+    await forbiddenUndo(id, editor)
+    // Чужая — просто перешедшая сделка.
+    await forbiddenUndo(id, ownDeals)
+    await setOwner([moved], ownDeals)
+    // Чужая — скрытая объединением сделка: в корзину уйдёт и она.
+    await setOwner([hidden], admin)
+    await forbiddenUndo(id, ownDeals)
+    await setOwner([hidden], ownDeals)
+    const result = await undo(id, ownDeals)
+    expect(result.mergedInTrash).toBe(true)
+    const { deletedAt } = await contactState(second.id)
+    expect(await dealState(hidden)).toMatchObject({ deletedAt })
+    expect(await dealState(moved)).toMatchObject({ deletedAt })
+  })
+
+  it('в корзину с контактом ничего не уходит — права на сделки не нужны', async () => {
+    const survivor = await createContact()
+    const second = await createContact()
+    await openDeal(survivor.id, await pipeline())
+    const id = await merge(survivor.id, second.id)
+    await trashBySync(second.id)
+    expect((await undo(id, editor)).mergedInTrash).toBe(true)
+  })
+
+  it('список слияний говорит, что слитый контакт в корзине', async () => {
+    const survivor = await createContact()
+    const live = await createContact()
+    const trashed = await createContact()
+    await merge(survivor.id, live.id)
+    await merge(survivor.id, trashed.id)
+    await trashBySync(trashed.id)
+    const list = await send<ContactMergeView[]>('GET', `/v1/contacts/${survivor.id}/merges`)
+    expect(new Map(list.map((item) => [item.mergedId, item.mergedInTrash]))).toEqual(
+      new Map([
+        [live.id, false],
+        [trashed.id, true],
+      ]),
+    )
   })
 
   it('этап сделки удалили — 409 STAGE_DELETED, данные не изменились', async () => {
@@ -310,6 +398,8 @@ describe('откат слияния контакта, который лежит 
       .set({ pipeline_id: shared.id, stage_id: shared.stageId })
       .where('id', '=', moved)
       .execute()
+    // Без прав на сделки — отказ без id мешающей.
+    await forbiddenUndo(id, editor)
     const before = await everything()
     expect(await refusedUndo(id)).toMatchObject({
       code: 'MERGE_UNDO_DEAL_CONFLICT',
@@ -344,5 +434,59 @@ describe('откат слияния контакта, который лежит 
     await restore(contact.id)
     await send('POST', `/v1/merges/${record.id}/undo`)
     expect(await liveDeals(contact.id)).toEqual([hidden])
+  })
+
+  it('отмена под конец срока: очистка корзины ничего не стирает ещё 30 дней, потом стирает как обычно', async () => {
+    // Свой проект: очистка с датой вперёд стёрла бы корзину других проверок.
+    project = (await h.createProject(admin, 'Злиття і очистка')).id
+    const { survivor, second, kept, hidden } = await pair()
+    const moved = await openDeal(second.id, await pipeline())
+    for (const path of [`contacts/${second.id}`, `deals/${hidden}`, `deals/${moved}`]) {
+      await send('POST', `/v1/${path}/notes`, { text: 'Має вціліти' }, 201)
+    }
+    const id = await merge(survivor.id, second.id)
+    // Слили почти 30 дней назад, и почти сразу контакт удалили в Pipedrive.
+    await trashBySync(second.id)
+    await h.owner
+      .updateTable('merge_record')
+      .set({
+        merged_at: new Date(Date.now() - 30 * DAY + HOUR),
+        undo_until: new Date(Date.now() + HOUR),
+      } as never)
+      .where((eb) => eb.or([eb('id', '=', id), eb('parent_id', '=', id)]))
+      .execute()
+    await h.owner
+      .updateTable('contact')
+      .set({ deleted_at: new Date(Date.now() - 30 * DAY + 2 * HOUR) })
+      .where('id', '=', second.id)
+      .execute()
+    await undo(id)
+
+    const purge = (at: number) =>
+      purgeProjectTrash(h.appDb, project, TRASH_PURGERS, new Date(Date.now() + at))
+    const left = async () => {
+      const count = async (query: ReturnType<typeof sql<{ n: string }>>) =>
+        Number((await query.execute(h.owner)).rows[0]?.n)
+      const ids = sql.join([second.id, hidden, moved].map((value) => sql`${value}`))
+      return {
+        contacts: await count(sql`select count(*) as n from contact where id = ${second.id}`),
+        deals: await count(sql`select count(*) as n from deal where id::text in (${ids})`),
+        notes: await count(
+          sql`select count(*) as n from note where contact_id::text in (${ids}) or deal_id::text in (${ids})`,
+        ),
+        history: await count(
+          sql`select count(*) as n from change_log where entity_id::text in (${ids})`,
+        ),
+      }
+    }
+    const all = await left()
+    expect(all).toMatchObject({ contacts: 1, deals: 2, notes: 3 })
+    // Прежняя отметка истекла бы через два часа.
+    await purge(3 * HOUR)
+    await purge(30 * DAY - HOUR)
+    expect(await left()).toEqual(all)
+    await purge(30 * DAY + HOUR)
+    expect(await left()).toEqual({ contacts: 0, deals: 0, notes: 0, history: 0 })
+    expect(await liveDeals(survivor.id)).toEqual([kept])
   })
 })

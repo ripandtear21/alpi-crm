@@ -840,33 +840,68 @@ describe('карточка контакта: слияние (тикет crm-inta
       'контакт в корзине',
       'uk',
       true,
-      'Контакт «Олег Коваль» у кошику. Якщо до нього повернулися угоди, вони теж там: відновіть контакт, і вони повернуться разом із ним.',
+      "Контакт «Олег Коваль» у кошику. Після скасування до нього повернеться все, що перейшло під час об'єднання, але він залишиться в кошику, і його угоди теж опиняться там. Відновити контакт разом з угодами можна буде протягом 30 днів. Те, що з'явилося після об'єднання, залишиться в цьому контакті.",
+      'Контакт «Олег Коваль» і його угоди тепер у кошику. Відновіть контакт, і вони повернуться разом. Угоди, видалені окремо, треба відновлювати окремо.',
     ],
-    ['контакт не в корзине', 'uk', false, 'Контакт «Олег Коваль» знову доступний.'],
+    [
+      'контакт не в корзине',
+      'uk',
+      false,
+      "Контакт «Олег Коваль» знову з'явиться, і до нього повернеться все, що перейшло під час об'єднання. Те, що з'явилося після об'єднання, залишиться в цьому контакті.",
+      'Контакт «Олег Коваль» знову доступний.',
+    ],
     [
       'контакт в корзине',
       'ru',
       true,
-      'Контакт «Олег Коваль» в корзине. Если к нему вернулись сделки, они тоже там: восстановите контакт, и они вернутся вместе с ним.',
+      'Контакт «Олег Коваль» в корзине. После отмены к нему вернётся всё, что перешло при объединении, но он останется в корзине, и его сделки тоже окажутся там. Восстановить контакт вместе со сделками можно будет в течение 30 дней. То, что появилось после объединения, останется в этом контакте.',
+      'Контакт «Олег Коваль» и его сделки теперь в корзине. Восстановите контакт, и они вернутся вместе. Сделки, удалённые отдельно, нужно восстанавливать отдельно.',
     ],
-    ['контакт не в корзине', 'ru', false, 'Контакт «Олег Коваль» снова доступен.'],
-  ] as const)('итог отмены: %s (%s)', async (_name, language, mergedInTrash, text) => {
+    [
+      'контакт не в корзине',
+      'ru',
+      false,
+      'Контакт «Олег Коваль» снова появится, и к нему вернётся всё, что перешло при объединении. То, что появилось после объединения, останется в этом контакте.',
+      'Контакт «Олег Коваль» снова доступен.',
+    ],
+  ] as const)(
+    'вопрос и итог отмены: %s (%s)',
+    async (_name, language, mergedInTrash, ask, text) => {
+      const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+      const merges = fakeMergesApi({ contacts: () => api.contacts })
+      merges.merges.push(
+        sampleMerge({
+          survivorId: CONTACT_ID,
+          mergedId: OTHER_CONTACT_ID,
+          mergedContact: { id: OTHER_CONTACT_ID, firstName: 'Олег', lastName: 'Коваль' },
+          mergedInTrash,
+        }),
+      )
+      await renderCard({ api, merges, language })
+      const action = /^(Скасувати об'єднання|Отменить объединение)$/
+      fireEvent.click(await screen.findByRole('button', { name: action }))
+      const confirm = await screen.findByRole('dialog')
+      expect(within(confirm).getByText(ask)).toBeTruthy()
+      fireEvent.click(within(confirm).getByRole('button', { name: action }))
+      expect((await screen.findByRole('status')).textContent).toBe(text)
+    },
+  )
+
+  it('отмену не дали из-за сделок, которые ушли бы в корзину, — понятный текст', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
     const merges = fakeMergesApi({ contacts: () => api.contacts })
-    merges.mergedInTrash = mergedInTrash
     merges.merges.push(
-      sampleMerge({
-        survivorId: CONTACT_ID,
-        mergedId: OTHER_CONTACT_ID,
-        mergedContact: { id: OTHER_CONTACT_ID, firstName: 'Олег', lastName: 'Коваль' },
-      }),
+      sampleMerge({ survivorId: CONTACT_ID, mergedId: OTHER_CONTACT_ID, mergedInTrash: true }),
     )
-    await renderCard({ api, merges, language })
-    const action = /^(Скасувати об'єднання|Отменить объединение)$/
-    fireEvent.click(await screen.findByRole('button', { name: action }))
+    merges.fail = new MergesApiError(403, 'MERGE_UNDO_TRASH_FORBIDDEN')
+    await renderCard({ api, merges })
+    const action = { name: "Скасувати об'єднання" }
+    fireEvent.click(await screen.findByRole('button', action))
     const confirm = await screen.findByRole('dialog')
-    fireEvent.click(within(confirm).getByRole('button', { name: action }))
-    expect((await screen.findByRole('status')).textContent).toBe(text)
+    fireEvent.click(within(confirm).getByRole('button', action))
+    expect((await within(confirm).findByRole('alert')).textContent).toBe(
+      'Прихований контакт у кошику, і після скасування його угоди теж потраплять туди, а права видалити їх у вас немає.',
+    )
   })
 
   // Тикет crm-pipedrive-look/75: итог отмены называл своё поле кодом, владельца — `ownerId`.

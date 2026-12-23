@@ -52,7 +52,11 @@ export function UndoDealMergeDialog({
       ns="deal-card"
       projectId={projectId}
       undo={() => merges.undo(projectId, mergeId)}
-      mergedName={mergedTitle}
+      confirmText={
+        mergedTitle === null
+          ? t('merge.undo.textUnknown')
+          : t('merge.undo.text', { title: mergedTitle })
+      }
       doneText={(result) => t('merge.undo.done', { title: result.mergedDeal.title })}
       fieldName={useFieldName()}
       onClose={onClose}

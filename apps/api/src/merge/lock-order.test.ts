@@ -268,6 +268,40 @@ describe('порядок блокировок слияния', () => {
     expect(await state()).toEqual({ contact: live, deal: live })
   })
 
+  it('фоновая очистка корзины не стирает контакт, чью отметку обновил откат, пока она ждала', async () => {
+    const survivor = await createContact('Залишиться')
+    const merged = await createContact('Повернеться в кошик')
+    const { merge: record } = await json<{ merge: { id: string } }>(
+      await call('POST', `/v1/contacts/${survivor.id}/merge`, { merge_contact_id: merged.id }),
+    )
+    const day = 86_400_000
+    await h.owner
+      .updateTable('contact')
+      .set({ deleted_at: new Date(Date.now() - 2 * day) })
+      .where('id', '=', merged.id)
+      .execute()
+
+    // Откат встаёт на телефоне, уже держа оба контакта; очистка выбрала контакт по прежней отметке.
+    const held = await holdLock(
+      sql`select id from contact_phone where contact_id = ${survivor.id} for update`,
+    )
+    const undoing = call('POST', `/v1/merges/${record.id}/undo`)
+    await waitForWaiters(1, 'откат ждёт телефон')
+    const purging = withProject(h.appDb, project, (trx) =>
+      CONTACT_PURGER.purgeExpired(trx, new Date(Date.now() - day)),
+    )
+    await waitForWaiters(2, 'очистка ждёт контакт')
+    await held.release()
+    await json(await undoing)
+    await purging
+    const row = await h.owner
+      .selectFrom('contact')
+      .select('merged_into_id')
+      .where('id', '=', merged.id)
+      .executeTakeFirst()
+    expect(row).toEqual({ merged_into_id: null })
+  })
+
   it('откат слияния сделок одновременно с окончательным удалением оставшейся — без 500', async () => {
     const contact = await createContact('Видалення')
     const kept = await createDeal(contact.id, 'Залишиться')

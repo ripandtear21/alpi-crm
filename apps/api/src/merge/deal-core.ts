@@ -267,7 +267,7 @@ async function openDealConflict(ctx: DealMergeContext, merged: DealRow): Promise
  * (409 MERGE_UNDO_NESTED). Строки сделок читаются здесь, после блокировки: откат слияния
  * контактов перед этим уже вернул основной контакт слитой сделки.
  *
- * `trashedContactId` — контакт, который этот же откат возвращает в корзину (тикет
+ * `trashedContactId` — контакт, который этот же откат оставляет в корзине (тикет
  * crm-pipedrive-look/82): его сделка возвращается, а в корзину её тут же кладёт вызывающий.
  */
 export async function undoDealMerge(
