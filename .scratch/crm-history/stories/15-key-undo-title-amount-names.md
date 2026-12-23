@@ -178,7 +178,7 @@ Code: `apps/api/src/history/preview.ts:16-23` · key lines: 17, 20, 21
 
 ## 9. Окно отмены: «було — стане»
 
-Code: `apps/web/src/routes/settings/history/undo-dialog.tsx:538-549` · key lines: 541, 543, 548
+Code: `apps/web/src/routes/settings/history/undo-dialog.tsx:540-551` · key lines: 543, 545, 550
 ```tsx
 function ChangeText({ change }: { change: UndoPreviewField['change'] }) {
   const { t } = useTranslation('history')
