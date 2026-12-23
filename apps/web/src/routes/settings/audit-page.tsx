@@ -94,6 +94,8 @@ function part(details: Record<string, unknown>, key: 'before' | 'after') {
 /** Что именно изменилось — одной строкой. */
 function useSummary() {
   const { t } = useTranslation('audit')
+  // Имена массовых операций — те же, что на экране «Історія змін».
+  const { t: tHistory } = useTranslation('history')
   const format = useFormat()
   /** Дата «с …» из подробностей — по личным настройкам формата; не дата — как есть. */
   const sinceText = (value: unknown): string => {
@@ -101,6 +103,11 @@ function useSummary() {
     return Number.isNaN(since) ? text(value) : format.formatDateTime(since)
   }
   const count = (value: unknown) => (typeof value === 'number' ? value : '')
+  /** Имя записи в кавычках; читающему она не видна или удалена — id. */
+  const nameOf = (entry: AuditEntry<ProjectAuditAction>, id: string): string => {
+    const title = entry.titles?.[id]
+    return title === undefined ? id : `«${title}»`
+  }
   return (entry: AuditEntry<ProjectAuditAction>): string => {
     const before = part(entry.details, 'before')
     const after = part(entry.details, 'after')
@@ -145,23 +152,25 @@ function useSummary() {
       case 'organization.purged':
       case 'deal.purged':
         return entry.entityId ?? ''
-      // Тикет crm-intake/01: слияние контактов и его откат — id оставшегося и слитого.
+      // Тикет crm-intake/01: слияние контактов и его откат — оставшийся и слитый.
       case 'contact.merged':
       case 'contact.unmerged':
         return t(entry.action === 'contact.merged' ? 'summary.merged' : 'summary.unmerged', {
-          merged: text(entry.details.mergedContactId),
-          survivor: entry.entityId ?? '',
+          merged: nameOf(entry, text(entry.details.mergedContactId)),
+          survivor: nameOf(entry, entry.entityId ?? ''),
         })
-      // Тикет crm-intake/02: слияние сделок и его откат — id оставшейся и слитой.
+      // Тикет crm-intake/02: слияние сделок и его откат — оставшаяся и слитая.
       case 'deal.merged':
       case 'deal.unmerged':
         return t(entry.action === 'deal.merged' ? 'summary.dealMerged' : 'summary.dealUnmerged', {
-          merged: text(entry.details.mergedDealId),
-          survivor: entry.entityId ?? '',
+          merged: nameOf(entry, text(entry.details.mergedDealId)),
+          survivor: nameOf(entry, entry.entityId ?? ''),
         })
       // Тикет crm-deals/12: выгрузка списка в CSV.
       case 'export.downloaded':
-        return text(entry.details.list)
+        return t(`summary.list.${text(entry.details.list) as 'deals'}`, {
+          defaultValue: t('summary.list.other'),
+        })
       case 'team.lead_assigned':
         return t('summary.leadAssigned', {
           team: text(entry.details.team),
@@ -169,7 +178,9 @@ function useSummary() {
           after: text(after.leadName),
         })
       case 'bulk.started':
-        return text(entry.details.action)
+        return tHistory(`actions.${text(entry.details.action) as 'deals.trash'}`, {
+          defaultValue: t('summary.bulkOther'),
+        })
       // Тикет crm-deals/02: воронки, этапы и причины проигрыша.
       case 'pipeline.created':
       case 'lost_reason_group.created':
@@ -233,10 +244,10 @@ function useSummary() {
       case 'task_type.reordered':
       case 'deal_label.reordered':
         return t('summary.reordered')
-      // Тикет crm-pipedrive-look/02: закрепление заметки — чья заметка (запись и её id).
+      // Тикет crm-pipedrive-look/02: закрепление заметки — чья заметка.
       case 'note.pinned':
       case 'note.unpinned': {
-        const id = text(entry.details.recordId)
+        const id = nameOf(entry, text(entry.details.recordId))
         if (entry.details.recordType === 'contact') return t('summary.noteOfContact', { id })
         if (entry.details.recordType === 'organization') {
           return t('summary.noteOfOrganization', { id })
