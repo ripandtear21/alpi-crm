@@ -1,7 +1,8 @@
 # Отмена изменений ключа возвращает название и сумму сделки и имена контактов
 
 Type: task
-Status: claimed 2026-12-23T11:05Z
+Status: done 2026-12-23T12:51Z
+PR: #448
 Blocked by: 05, 11
 Source: ответ владельца 2026-12-23 «Да, возвращать» на вопрос 20 (`.scratch/crm-build/launch-questions.md`), передан управляющей сессией; условия ниже — управляющей сессии, не решение владельца
 
@@ -30,16 +31,21 @@ Source: ответ владельца 2026-12-23 «Да, возвращать» 
 - [ ] Тесты на пункты 1–7, у каждого поля: возврат, поздняя правка человеком и другим ключом, несколько изменений за период, повторный запуск, запись в корзине, нет прав, зеркало Pipedrive (проект только для чтения).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/fields.test.ts --maxWorkers 1 --testTimeout 60000` exit 0, 28 тестов, 5 прогонов подряд · mac - · 8dd9e8d392fb5262eac651761a3708204faefda0
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/fields.test.ts --maxWorkers 1 --testTimeout 60000` exit 0, 32 теста, 5 прогонов подряд (после проверки) · mac - · f65d1d861f7862d22d7c0ddc1976b5ff83e574db
+  - evidence: review pass · PR #448 · - - · 9f193ad26509907b913f52972990487313d4e5db
 - [ ] Тест предпросмотра: «было — станет», скрытое не раскрыто.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0; значения вне прав и скрытые — `fields.test.ts` exit 0 · mac - · 8dd9e8d392fb5262eac651761a3708204faefda0
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx --maxWorkers 1 --testTimeout 60000` exit 0, 5 прогонов подряд (после проверки) · mac - · f65d1d861f7862d22d7c0ddc1976b5ff83e574db
+  - evidence: review pass · PR #448 · - - · 9f193ad26509907b913f52972990487313d4e5db
 - [ ] Массовые операции отменяются как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts --maxWorkers 1 --testTimeout 60000` exit 0, `undo.test.ts` exit 0 · mac - · 8dd9e8d392fb5262eac651761a3708204faefda0
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts --maxWorkers 1 --testTimeout 60000` exit 0, `undo.test.ts` exit 0 (после проверки) · mac - · f65d1d861f7862d22d7c0ddc1976b5ff83e574db
+  - evidence: review pass · PR #448 · - - · 9f193ad26509907b913f52972990487313d4e5db
 - [ ] Снимки предпросмотра и отчёта, 1440 px, uk и ru.
   - evidence: screenshot pass · preview-1440-uk.png, preview-1440-ru.png, report-1440-uk.png, report-1440-ru.png — Chromium на данных сида, в репозиторий не положены · mac dev · 8dd9e8d392fb5262eac651761a3708204faefda0
   - evidence: screenshot pass · preview-other-fields-1440-uk.png — строка о полях, учтённых только в числах; в репозиторий не положен · mac dev · f65d1d861f7862d22d7c0ddc1976b5ff83e574db
+  - evidence: review pass · PR #448 · - - · 9f193ad26509907b913f52972990487313d4e5db
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51335355640 · ci - · 9f193ad26509907b913f52972990487313d4e5db
 
 Проверка: линза правильности (`correctness`) с вниманием к потере данных и правам.
 

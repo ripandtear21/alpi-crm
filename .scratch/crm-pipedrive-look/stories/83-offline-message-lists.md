@@ -205,3 +205,30 @@ export function CreateWindowHost({ children }: { children: ReactNode }) {
 4. Почему после 403 список сделок исчезает, а открытое окно «Нова угода» остаётся?
    - Ответ: список показывает закрытые данные, их убирает сброс кэша. Окно хранит введённое человеком и то, без чего форма не работает; сохранить без права всё равно не даст сервер.
    - Строки: `apps/web/src/held-data.ts:11-18`
+
+## 12. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Тикет crm-pipedrive-look/83, третий круг, проверена голова e5739adc (линза правильности). CI зелёный.
+> - Открытое окно создания переживает 401, 403 и обрыв связи, введённое на месте; отправка без доступа показывает отказ.
+> - После отказа закрытые данные с экрана уходят; после закрытия окна, смены проекта и входа другого человека удержанного нет.
+> - Окно перенесено из карточки, строки и колонки без потери фокуса и подставленных значений.
+> - После 500 на следующей странице канбана карточки остаются. Слияние main ничего не потеряло.
+>
+> Проверено: пробы 20 и 61, denied-forms 42, offline-edits, held-data, denied-data, focus, quick-add, contact-card-page, new-deal-dialog, task-form, story-check — 0. При нагрузке около 30 kanban-page, deal-owner и user-switch падали по времени и прошли повторно.
+>
+> CI: прогон 51330709662 на 078bd787 — зелёный.
+>
+> Could not verify: настоящий браузер.
+> Consider: `apps/web/src/components/timeline/focus.tsx:317` [low, внесено правкой] — на канбане «назад» закрывает панель сделки, а окно «+ Заплануй задачу» остаётся; `apps/web/src/routes/deals/$dealId/deal-header.tsx:216` [low] — окно задачи после выигрыша при отказе закрывается с потерей текста. Оба — в тикет 86.
+> Noted: `offline-reread.test.tsx` нестабилен из-за короткого ожидания в тесте; `apps/web/src/components/organization-form/organization-dialog.tsx` — фокус после закрытия, так и в main.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 192020 (третий круг)
+
+Code: `apps/web/src/components/timeline/focus.tsx:317-317` · key lines: 317
+
+```tsx
+              planning.show(
+```
