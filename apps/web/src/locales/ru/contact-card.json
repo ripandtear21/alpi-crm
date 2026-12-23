@@ -109,6 +109,8 @@
     "participations": "Участие в сделках: {{count}}",
     "notes": "Заметки: {{count}}",
     "files": "Файлы: {{count}}",
+    "tasks": "Задачи: {{count}}",
+    "tasksHidden": "Есть задачи вне вашего доступа. Они тоже перейдут.",
     "duplicateCleared": "Отметка «возможный дубль» между ними снимется",
     "outOfScope": "Сделок вне вашего доступа: {{count}}. Они тоже перейдут.",
     "dealPairs": {
@@ -152,6 +154,9 @@
         "survivor_participant": "Участие в сделке",
         "note": "Заметка",
         "file": "Файл",
+        "task": "Задача",
+        "task_contact": "Связь с задачей",
+        "hidden_task": "Задачи вне вашего доступа",
         "registration": "Регистрация",
         "possible_duplicate": "Отметка «возможный дубль»",
         "hidden_field": "Недоступное поле"

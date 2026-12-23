@@ -127,14 +127,24 @@ const at = (alias: 'c' | 'l') =>
 
 /**
  * Сделка, с которой задача перешла: сейчас она может быть привязана уже к другой — тогда это
- * «было» первой смены привязки после операции.
+ * «было» первой смены привязки после операции. Ту сделку потом слили — берётся оставшаяся, по всей
+ * цепочке: слитая скрыта и сама не возвращается, а её задачи уже у оставшейся (тикет
+ * crm-pipedrive-look/88).
  */
-const dealAtMove = sql<string | null>`coalesce(
-  (select l.before #>> '{}' from change_log l
-    where l.project_id = c.project_id and l.entity_type = 'task' and l.entity_id = c.entity_id
-      and l.field = 'dealId' and ${at('l')} > ${at('c')}
-    order by ${at('l')}, l.id limit 1),
-  t.deal_id::text)`
+const dealAtMove = sql<string | null>`(
+  with recursive moved_with (id, next) as (
+    select d.id, d.merged_into_id from deal d
+      where d.project_id = c.project_id and d.id = coalesce(
+        (select (l.before #>> '{}')::uuid from change_log l
+          where l.project_id = c.project_id and l.entity_type = 'task' and l.entity_id = c.entity_id
+            and l.field = 'dealId' and ${at('l')} > ${at('c')}
+          order by ${at('l')}, l.id limit 1),
+        t.deal_id)
+    union all
+    select d.id, d.merged_into_id from moved_with
+      join deal d on d.project_id = c.project_id and d.id = moved_with.next
+  )
+  select id::text from moved_with where next is null)`
 
 /**
  * Перед порцией отмены `undoId`: сделки `dealIds`, их прежние ответственные и потом задачи,

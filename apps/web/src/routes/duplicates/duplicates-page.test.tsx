@@ -4,7 +4,11 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
-import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../components/project-switcher/fake-projects-api.ts'
+import { tasksQueryKey } from '../../components/task-form/tasks-api-context.tsx'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { setViewportWidth } from '../../test/viewport.ts'
@@ -86,9 +90,9 @@ async function renderAt(
   {
     language = 'uk',
     api = createFakeDuplicatesApi([THREE, DEALS]),
-  }: { language?: Language; api?: FakeDuplicatesApi } = {},
+    queryClient = new QueryClient(),
+  }: { language?: Language; api?: FakeDuplicatesApi; queryClient?: QueryClient } = {},
 ) {
-  const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
     auth: fakeAuthApi(),
@@ -214,6 +218,29 @@ describe('экран «Дублі»', () => {
         1,
       ),
     )
+  })
+
+  // Тикет crm-pipedrive-look/88: задачи переходят вместе с заметками и файлами.
+  it('задачи: число в предпросмотре, после слияния и отката прежний список из кэша забыт', async () => {
+    const queryClient = new QueryClient()
+    const list = [...tasksQueryKey(PROJECT_ALPI.id), 'list', 'прежний экран']
+    queryClient.setQueryData(list, ['задача'])
+    const api = await renderAt('/duplicates', { queryClient })
+    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
+    expect(await within(dialog).findAllByText('задачі: 4')).toHaveLength(2)
+    expect(within(dialog).queryByText(/поза вашим доступом/)).toBeNull()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
+    const undo = await within(dialog).findAllByRole('button', { name: "Скасувати об'єднання" })
+    await waitFor(() => expect((undo[0] as HTMLButtonElement).disabled).toBe(false))
+    expect(queryClient.getQueryData(list)).toBeUndefined()
+
+    queryClient.setQueryData(list, ['задача'])
+    fireEvent.click(undo[0] as HTMLElement)
+    await waitFor(() => expect(api.calls).toContain('undo merge-1'))
+    await waitFor(() => expect(queryClient.getQueryData(list)).toBeUndefined())
   })
 
   // Тикет crm-pipedrive-look/70: предпросмотр уже слитой пары API отвечает 404 CONTACT_MERGED.
