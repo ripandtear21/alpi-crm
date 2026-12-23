@@ -16,6 +16,8 @@ import { archiveDir, DEFAULT_ARCHIVE_DIR, runPipedriveSyncCli } from './pipedriv
 // fetch подменён, Pipedrive выдуман.
 
 const NOW = new Date('2026-12-13T09:00:00Z')
+/** Отчёт прогона, начатого в NOW. */
+const REPORT = 'probe-2026-12-13-090000.md'
 
 async function run(args: string[], env?: Record<string, string>) {
   const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
@@ -34,13 +36,13 @@ async function run(args: string[], env?: Record<string, string>) {
 }
 
 describe('pipedrive-sync probe', () => {
-  it('пишет отчёт probe-<дата>.md с правами только владельцу и печатает итог', async () => {
+  it('пишет отчёт probe-<дата>-<время>.md с правами только владельцу и печатает итог', async () => {
     const { exit, lines, archive, output } = await run(['probe'])
     expect(exit).toBe(0)
-    const file = join(archive, 'probe-2026-12-13.md')
+    const file = join(archive, REPORT)
     expect(statSync(file).mode & 0o777).toBe(0o600)
     const report = readFileSync(file, 'utf8')
-    expect(report).toContain('# Пробный прогон Pipedrive — 2026-12-13')
+    expect(report).toContain('# Пробный прогон Pipedrive — 2026-12-13 09:00:00 UTC')
     expect(lines).toContain(`Отчёт: ${file}`)
     expect(output).toContain(
       'Сделки: 8 (открытые 4, из них в архиве Pipedrive 1; выигранные 1, проигранные 1, удалённые 1, остальные архивные 1)',
@@ -54,10 +56,48 @@ describe('pipedrive-sync probe', () => {
 
   it('в отчёте и выводе нет персональных данных из Pipedrive и нет токена', async () => {
     const { archive, output } = await run(['probe'])
-    const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+    const report = readFileSync(join(archive, REPORT), 'utf8')
     for (const text of [report, output]) {
       for (const value of [...FAKE_PERSONAL, FAKE_TOKEN]) expect(text).not.toContain(value)
     }
+  })
+
+  it('второй прогон за день не затирает первый', async () => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    for (const time of ['09:00:00', '15:30:05']) {
+      const exit = await runPipedriveSyncCli(['probe'], {
+        env: { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, PIPEDRIVE_SYNC_ARCHIVE_DIR: archive },
+        cwd: archive,
+        out: { log: () => {}, error: () => {} },
+        fetch: fakePipedrive().fetch,
+        now: () => new Date(`2026-12-13T${time}Z`),
+        sleep: async () => {},
+      })
+      expect(exit).toBe(0)
+    }
+    expect(readdirSync(archive).sort()).toEqual([REPORT, 'probe-2026-12-13-153005.md'])
+  })
+
+  it('Pipedrive не прислал поле — первой строкой итога, код 0', async () => {
+    const real = fakePipedrive()
+    const lines: string[] = []
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const exit = await runPipedriveSyncCli(['probe'], {
+      env: { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, PIPEDRIVE_SYNC_ARCHIVE_DIR: archive },
+      cwd: archive,
+      out: { log: (m) => lines.push(m), error: () => {} },
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const res = await real.fetch(input, init)
+        if (new URL(String(input)).pathname !== '/api/v2/activities') return res
+        const text = (await res.text()).replaceAll('"outcome"', '"other"')
+        return new Response(text, { headers: { 'content-type': 'application/json' } })
+      }) as typeof fetch,
+      now: () => NOW,
+      sleep: async () => {},
+    })
+    expect(exit).toBe(0)
+    const summary = lines.slice(lines.findIndex((line) => line.startsWith('Итог')) + 1)
+    expect(summary[0]).toMatch(/^ {2}Pipedrive не прислал поля: outcome \(задач: 3\)\./)
   })
 
   it('делает только GET-запросы', async () => {
@@ -73,7 +113,7 @@ describe('pipedrive-sync probe', () => {
       /Пробный прогон остановлен: Бюджет токенов Pipedrive исчерпан: .*--max-tokens 50; отчёт неполный/,
     )
     expect(fake.requests.length).toBeLessThanOrEqual(5)
-    expect(readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')).toContain('## Не посчитано')
+    expect(readFileSync(join(archive, REPORT), 'utf8')).toContain('## Не посчитано')
   })
 
   it('без PIPEDRIVE_API_TOKEN — код 1, сообщение, где задать токен, и ни одного запроса', async () => {
@@ -127,7 +167,7 @@ describe('pipedrive-sync probe', () => {
       /Пробный прогон остановлен: .*429 на GET \/api\/v2\/activities: исчерпан дневной лимит/,
     )
     expect(fake.requests.some((r) => r.url.pathname.startsWith('/v1/leads'))).toBe(false)
-    const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+    const report = readFileSync(join(archive, REPORT), 'utf8')
     expect(report).toMatch(/- остановлено: .*дневной лимит/)
   })
 
@@ -161,14 +201,14 @@ describe('pipedrive-sync probe', () => {
     expect(summary[0]).toMatch(/^ {2}Не посчитано: заметки\. Отчёт неполный/)
     expect(summary[1]).toMatch(/^ {2}Сделки: 8/)
     expect(errors.at(-1)).toBe('Пробный прогон неполный, не посчитано: заметки')
-    expect(readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')).toContain('**Не посчитано')
+    expect(readFileSync(join(archive, REPORT), 'utf8')).toContain('**Не посчитано')
   })
 
   it('пока прогон идёт, посчитанное лежит в partial.md с правами 0600; в конце файла нет', async () => {
     let partial = ''
     let mode = 0
     const { archive } = await probeFailing('/v1/notes', (dir) => {
-      const file = join(dir, 'probe-2026-12-13.partial.md')
+      const file = join(dir, 'probe-2026-12-13-090000.partial.md')
       partial = readFileSync(file, 'utf8')
       mode = statSync(file).mode & 0o777
       return new Response('{}', { status: 404 })
@@ -177,13 +217,13 @@ describe('pipedrive-sync probe', () => {
     expect(partial).toContain('**Не посчитано: «заметки» и все шаги после.')
     expect(partial).toContain('Сделки: 8')
     expect(partial).not.toContain(FAKE_TOKEN)
-    expect(readdirSync(archive)).toEqual(['probe-2026-12-13.md'])
+    expect(readdirSync(archive)).toEqual([REPORT])
   })
 
   it('в папку отчётов писать нельзя — код 1 до первого запроса', async () => {
     const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
     // На месте промежуточного отчёта — папка: файл не записать.
-    mkdirSync(join(archive, 'probe-2026-12-13.partial.md'))
+    mkdirSync(join(archive, 'probe-2026-12-13-090000.partial.md'))
     const { exit, fake, errors } = await run(['probe'], {
       PIPEDRIVE_API_TOKEN: FAKE_TOKEN,
       PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
@@ -220,7 +260,7 @@ describe('pipedrive-sync probe: маршруты из базы', () => {
       PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
       ...(databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl }),
     })
-    return { ...result, report: readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8') }
+    return { ...result, report: readFileSync(join(archive, REPORT), 'utf8') }
   }
   /** Прогон дошёл до конца, но маршруты — «не проверено», а не «нет»; причина — в выводе и отчёте. */
   const expectUnchecked = (result: Awaited<ReturnType<typeof probe>>, why: string) => {
@@ -280,7 +320,7 @@ describe('pipedrive-sync probe: маршруты из базы', () => {
         now: () => NOW,
         sleep: async () => {},
       })
-      const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+      const report = readFileSync(join(archive, REPORT), 'utf8')
 
       const loaded = await load(base)
       expect(loaded?.unrouted).toEqual([{ id: 2, open: 14, skipped: action === 'skip' }])

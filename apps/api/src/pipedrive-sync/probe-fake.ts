@@ -155,6 +155,7 @@ const TASK_FIELDS = [
     options: [
       { id: 262, label: 'Середній' },
       { id: 263, label: 'Високий' },
+      { id: 264, label: 'Терміново' },
     ],
   },
   {
@@ -390,12 +391,13 @@ const activity = (
 })
 
 const ACTIVITIES = [
-  activity(1, true, 101, 263, 501),
+  // Важность «Терміново» CRM не знает.
+  activity(1, true, 101, 264, 501),
   // Варианта 999 в справочнике нет, а вместо важности и языка — свободный текст с именем.
   activity(2, true, 999, 'Тарас Шевчук', 'Тарас Шевчук'),
   // Важность словом загрузка понимает.
   activity(3, false, null, 'High', null),
-  { ...activity(4, true, 102, 262, 502), is_deleted: true },
+  { ...activity(4, true, 102, 264, 502), is_deleted: true },
 ]
 
 const LEADS = [

@@ -48,7 +48,9 @@ export function loadArchive(root: string, run: string, secret: string): LoadArch
     },
     dealLines: () => lookupList(root, run, 'deal_products', (raw) => idField(raw, 'deal_id')),
     async fetch(name, def, client, ctx) {
-      const pages = def.pages?.[name]?.(client, ctx)
+      // Список, который уже пришёл вместе с соседними, второй раз не читается.
+      const held = short?.def === def ? (await short.lists)[name] : undefined
+      const pages = held ? undefined : def.pages?.[name]?.(client, ctx)
       if (!pages && short?.def !== def) short = { def, lists: def.fetchAll(client, ctx) }
       const items = pages ? records(pages) : ((await short?.lists)?.[name] ?? [])
       const count = await writeList(root, run, name, items, secret)

@@ -33,6 +33,8 @@ export const ARCHIVE_LISTS = [
   'organization_fields',
   // Поле меток сделок (тикет 24): варианты системного поля «Мітка» — справочник меток.
   'deal_labels',
+  // Поля задач (тикет 38): из них — варианты важности. В архивах, снятых раньше, списка нет.
+  'activity_fields',
   'organizations',
   'persons',
   'deals',

@@ -44,6 +44,7 @@ import { fetchNotes, NOTES_PATH, upsertNote } from './notes.ts'
 import { pdTime, pipedriveIdSchema } from './pd-schema.ts'
 import { purchaseLines } from './purchases.ts'
 import { listRoutes, listSkippedPipelines, type PipedriveRoute } from './routes.ts'
+import { TASK_FIELDS_PATH, taskPriorities } from './task-priority.ts'
 import { fetchTasks, TASKS_PATH, taskTypeIds, upsertTask } from './tasks.ts'
 import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './users.ts'
 
@@ -58,6 +59,9 @@ import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './u
 //   читается и пишется вместе с описаниями полей (сущность `field`, список `deal_labels`; опрос
 //   читает их раз в час); метки на сделке пишутся сразу после записи сделки (сущность `deal`),
 //   поэтому их подхватывают загрузка, досвязывание, опрос, перечитывание и сверка.
+//
+// - Важность задач (тикет 38, task-priority.ts): варианты — в справочнике полей задач, он читается
+//   с описаниями полей (сущность `field`, список `activity_fields`), в CRM сам не пишется.
 //
 // - Запись — только в проекты загрузки (`LoadContext.projects`): копии организации и контакта
 //   пишутся в цели projectTargets, пересечённые с ними; сделка воронки, чей маршрут ведёт в
@@ -750,12 +754,19 @@ export const ENTITIES: readonly EntityDef[] = [
   {
     name: 'field',
     linkTypes: ['field', 'field_option', 'deal_label'],
-    lists: ['deal_fields', 'person_fields', 'organization_fields', 'deal_labels'],
+    lists: [
+      'deal_fields',
+      'person_fields',
+      'organization_fields',
+      'deal_labels',
+      'activity_fields',
+    ],
     needs: [
       'deal_fields',
       'person_fields',
       'organization_fields',
       'deal_labels',
+      'activity_fields',
       'deals',
       'persons',
       'organizations',
@@ -763,6 +774,8 @@ export const ENTITIES: readonly EntityDef[] = [
     ],
     cursorList: null,
     issueEntity: null,
+    // Отдельно от остальных: архиву, снятому раньше, не хватает только этого списка.
+    pages: { activity_fields: (client) => client.getAllCursor(TASK_FIELDS_PATH) },
     async fetchAll(client) {
       // Поле меток (тикет 24) — системное поле того же ответа dealFields: второй раз не читается.
       const dealSystem: unknown[] = []
@@ -771,6 +784,7 @@ export const ENTITIES: readonly EntityDef[] = [
         person_fields: await fetchPdFields(client, 'contact'),
         organization_fields: await fetchPdFields(client, 'organization'),
         deal_labels: labelFieldList(dealSystem),
+        activity_fields: await allPages(client.getAllCursor(TASK_FIELDS_PATH)),
       }
     },
     // Описания полей опрос читает целиком раз в час (тикет 16).
@@ -984,7 +998,7 @@ export const ENTITIES: readonly EntityDef[] = [
     name: 'task',
     linkTypes: ['task'],
     lists: ['activities'],
-    needs: ['users', 'activity_types', 'activities'],
+    needs: ['users', 'activity_types', 'activity_fields', 'activities'],
     cursorList: 'activities',
     issueEntity: 'activity',
     ...fetchBoth({ activities: (client) => client.getAllCursor(TASKS_PATH) }),
@@ -1018,6 +1032,7 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
+        priorities: taskPriorities(await ctx.list('activity_fields')),
         projects: ctx.projects,
         homes: homesOf(ctx),
         skippedDeals: await ctx.skippedDeals(),
