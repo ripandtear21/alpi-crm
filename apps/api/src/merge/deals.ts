@@ -24,6 +24,7 @@ import {
   readMergedId,
   undoableMerges,
 } from './store.ts'
+import { type TaskCounts, taskCounts } from './tasks.ts'
 
 // Слияние сделок с откатом (тикет crm-intake/02; пункты 26, 29, 30, 36; ADR 0005). Только по
 // сессии: ключу API маршруты закрыты (403 API_KEY_NOT_ALLOWED).
@@ -64,7 +65,7 @@ type Result<T> = DealResult<T>
 // ---- Слияние ---------------------------------------------------------------------------------
 
 /** Что перейдёт при слиянии — ответ предпросмотра. */
-export interface DealMergePreview {
+export interface DealMergePreview extends TaskCounts {
   survivor: DealView
   merged: DealView
   /**
@@ -123,6 +124,7 @@ async function preview(
     primaryContactId: primary ? (primary.value as { contactId: string }).contactId : null,
     notes: of('note').length,
     files: of('file').length,
+    ...(await taskCounts(ctx, items)),
   })
 }
 
