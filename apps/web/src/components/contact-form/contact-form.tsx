@@ -402,6 +402,13 @@ export function ContactFormDialog({
           </div>
         ) : (
           <div className="record-form__search">
+            {/* Не нашлось и не искали — разное: без этого человек создал бы вторую такую же.
+                Над полем: под ним открыт список с «Створити організацію». */}
+            {suggestions.isError && (
+              <p className="ui-field__error" role="alert">
+                {offlineText(suggestions.error) ?? t('form.organizationSearchFailed')}
+              </p>
+            )}
             <Combobox
               label={t('form.organizationSearch')}
               value={organizationSearch}
@@ -411,12 +418,6 @@ export function ContactFormDialog({
               placeholder={t('form.organizationPlaceholder')}
               {...(suggestions.isSuccess ? { emptyText: t('form.noOrganizations') } : {})}
             />
-            {/* Не нашлось и не искали — разное: без этого человек создал бы вторую такую же. */}
-            {suggestions.isError && (
-              <p className="ui-field__error" role="alert">
-                {offlineText(suggestions.error) ?? t('form.organizationSearchFailed')}
-              </p>
-            )}
           </div>
         )}
         <RequiredFieldInputs

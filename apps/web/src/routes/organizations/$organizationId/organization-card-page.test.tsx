@@ -211,9 +211,10 @@ describe('карточка организации: контакты и сдел�
     api.searchOrganizations = () => Promise.reject(new Error('500'))
     const field = within(form).getByRole('combobox', { name: 'Знайти організацію' })
     fireEvent.change(field, { target: { value: 'Щось' } })
-    expect((await within(form).findByRole('alert')).textContent).toBe(
-      'Не вдалося знайти організації. Спробуйте ще раз.',
-    )
+    const alert = await within(form).findByRole('alert')
+    expect(alert.textContent).toBe('Не вдалося знайти організації. Спробуйте ще раз.')
+    // Над полем: под ним открыт список с «Створити організацію» и закрыл бы сообщение.
+    expect(alert.compareDocumentPosition(field)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(within(form).queryByText('Нічого не знайдено')).toBeNull()
 
     api.searchOrganizations = search
