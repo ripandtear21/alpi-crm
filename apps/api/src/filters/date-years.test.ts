@@ -122,6 +122,43 @@ describe('год даты вне границ', () => {
     }
   })
 
+  it.each([
+    ['сессия', () => bySession],
+    ['ключ API', () => byKey],
+  ])(
+    '%s: день, которого нет, в начале задачи — 400, с концом и без; задача прежняя',
+    async (_, by) => {
+      const send = by()
+      const task = await newTask('2026-12-10')
+      for (const startDate of ['2026-13-01', '2026-02-30', '0000-01-01']) {
+        for (const body of [
+          { startDate },
+          { startDate, endDate: '2026-12-11' },
+          { startDate, endDate: startDate },
+        ]) {
+          const res = await send('PATCH', `/v1/tasks/${task}`, body)
+          expect(res.status, JSON.stringify(body)).toBe(400)
+          expect(await problemOf(res)).toMatchObject({
+            code: 'INVALID_TASK',
+            details: { path: 'startDate' },
+          })
+        }
+        const created = await send('POST', '/v1/tasks', {
+          subject: 'Дзвінок',
+          typeId: taskType,
+          ownerId: admin.id,
+          startDate,
+        })
+        expect(created.status, startDate).toBe(400)
+      }
+      const end = await send('PATCH', `/v1/tasks/${task}`, { endDate: '2026-13-01' })
+      expect(end.status).toBe(400)
+      expect(await problemOf(end)).toMatchObject({ details: { path: 'endDate' } })
+      const kept = await bySession('GET', `/v1/tasks/${task}`)
+      expect(await kept.json()).toMatchObject({ startDate: '2026-12-10', endDate: '2026-12-10' })
+    },
+  )
+
   it('старая сделка с годом 0026 читается; та же дата правке не мешает, другая — отказ', async () => {
     const deal = await newDeal()
     const custom = { due: OLD, period: { from: OLD, to: '2026-01-01' } }

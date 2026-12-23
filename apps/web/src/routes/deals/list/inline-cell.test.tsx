@@ -235,6 +235,125 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(updates(api)).toEqual([])
   })
 
+  describe('сообщение ячейки снимается вместе с причиной', () => {
+    const PART = '«Поле close»: Введіть дату повністю або очистьте поле. Значення не збережено.'
+    const alert = () => screen.queryByRole('alert')?.textContent ?? null
+    const openClose = async (title: string) => {
+      fireEvent.click(await pencil(title, 'Поле close'))
+      return within(await rowOf(title)).getByLabelText('Поле close', { selector: 'input' })
+    }
+    /** Открыть дату строки, стереть часть и нажать Enter: сообщение на экране. */
+    const leavePart = async (title: string) => {
+      const input = await openClose(title)
+      typePart(input)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(alert()).toBe(PART))
+      return input
+    }
+
+    it('дату дописали и сохранили', async () => {
+      const { api } = setup()
+      await renderList(api)
+      const input = await leavePart('Альфа')
+      typeWhole(input, '2026-12-20')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('20.12.2026'))
+      await waitFor(() => expect(alert()).toBeNull())
+      expect(updates(api)).toHaveLength(1)
+    })
+
+    it('Escape; закрытие без изменений', async () => {
+      const { api } = setup()
+      await renderList(api)
+      fireEvent.keyDown(await leavePart('Альфа'), { key: 'Escape' })
+      expect(alert()).toBeNull()
+
+      const input = await leavePart('Альфа')
+      typeWhole(input, '')
+      fireEvent.blur(input)
+      await waitFor(() => expect(alert()).toBeNull())
+      expect(input.isConnected).toBe(false)
+      expect(updates(api)).toEqual([])
+    })
+
+    it('отказ закрыл ячейку — сообщение остаётся до удачного сохранения этой ячейки', async () => {
+      const { api } = setup()
+      await renderList(api)
+      const wrong = await openClose('Альфа')
+      typeWhole(wrong, '0026-12-20')
+      fireEvent.keyDown(wrong, { key: 'Enter' })
+      await waitFor(() => expect(alert()).toContain('Рік має бути від 1800'))
+      expect(wrong.isConnected).toBe(false)
+
+      const input = await openClose('Альфа')
+      expect(alert()).toContain('Рік має бути від 1800')
+      typeWhole(input, '2026-12-20')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('20.12.2026'))
+      await waitFor(() => expect(alert()).toBeNull())
+    })
+
+    it('сообщение другой ячейки не тронуто', async () => {
+      const { api } = setup()
+      await renderList(api)
+      const alfa = await leavePart('Альфа')
+      // «Бета» отказала позже: на экране её сообщение, «Альфа» закрывается без него.
+      const beta = await openClose('Бета')
+      typeWhole(beta, '0026-12-20')
+      fireEvent.keyDown(beta, { key: 'Enter' })
+      await waitFor(() => expect(alert()).toContain('Рік має бути від 1800'))
+      fireEvent.keyDown(alfa, { key: 'Escape' })
+      expect(alfa.isConnected).toBe(false)
+      expect(alert()).toContain('Рік має бути від 1800')
+
+      // Удачное сохранение соседней ячейки чужого сообщения тоже не снимает.
+      fireEvent.click(await pencil('Альфа', 'Сума'))
+      const amount = within(await rowOf('Альфа')).getByRole('spinbutton', { name: 'Сума' })
+      fireEvent.change(amount, { target: { value: '1500' } })
+      fireEvent.keyDown(amount, { key: 'Enter' })
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toMatch(/1 500/))
+      expect(alert()).toContain('Рік має бути від 1800')
+    })
+
+    it('строка ушла из списка с открытой ячейкой', async () => {
+      const { api } = setup()
+      const queryClient = await renderList(api)
+      await leavePart('Альфа')
+      api.rows.deals = api.rows.deals.filter((row) => row.title !== 'Альфа')
+      const key = projectQueryKey(PROJECT_ALPI.id, 'lists', 'deals')
+      void queryClient.invalidateQueries({ queryKey: key })
+      await waitFor(() => expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull())
+      expect(alert()).toBeNull()
+    })
+
+    it('отказ из окна обязательных полей снимает новая смена этапа той же сделки', async () => {
+      const { api } = setup()
+      api.stageRequirements[LIST_STAGE_CALL] = ['budget']
+      await renderList(api)
+      const change = async () => {
+        fireEvent.click(await pencil('Альфа', 'Етап'))
+        const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
+        fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
+        fireEvent.keyDown(stage, { key: 'Enter' })
+        const dialog = await screen.findByRole('dialog', { name: /Заповніть поля/ })
+        fireEvent.change(within(dialog).getByRole('textbox', { name: /Поле budget/ }), {
+          target: { value: '15 000' },
+        })
+        return dialog
+      }
+      const first = await change()
+      api.failNext = new ListsApiError(500, 'INTERNAL')
+      fireEvent.click(within(first).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() => expect(alert()).toMatch(/Етап/))
+
+      const second = await change()
+      expect(alert()).toBeNull()
+      fireEvent.click(within(second).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
+      expect(alert()).toBeNull()
+    })
+  })
+
   it('своё текстовое поле: Enter сохраняет; ответственный — выбор из списка', async () => {
     const { api, deal } = setup()
     await renderList(api)

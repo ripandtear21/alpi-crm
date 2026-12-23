@@ -70,7 +70,8 @@
       "task_type": "Тип задачи",
       "deal_field": "Поле сделки",
       "person_field": "Поле человека",
-      "organization_field": "Поле организации"
+      "organization_field": "Поле организации",
+      "activity_field": "Поле задачи"
     },
     "columns": {
       "code": "Проблема",

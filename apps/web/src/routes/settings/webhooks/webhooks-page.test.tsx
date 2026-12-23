@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { resources } from '../../../i18n/resources.ts'
@@ -384,6 +385,42 @@ describe('экран вебхуков: «наздогнати події з да
     fireEvent.change(within(log).getByLabelText('Події з дати'), { target: { value: day } })
     fireEvent.click(within(log).getByRole('button', { name: 'Наздогнати події з дати' }))
   }
+
+  // Тикет crm-pipedrive-look/87.
+  it.each([
+    ['Невдалі з дати', 'Надіслати всі невдалі з дати', 'retryFailed'],
+    ['Події з дати', 'Наздогнати події з дати', 'catchUp'],
+  ])(
+    '«%s»: недописанный день и год вне границ — текст у поля, запроса и окна нет',
+    async (label, action, method) => {
+      const api = await renderAt('/settings/webhooks')
+      const log = await openLog()
+      const input = within(log).getByLabelText(label)
+      const button = within(log).getByRole<HTMLButtonElement>('button', { name: action })
+      typePart(input)
+      fireEvent.click(button)
+      expect((await within(log).findByRole('alert')).textContent).toBe(
+        'Введіть дату повністю або очистьте поле.',
+      )
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      for (const day of ['20265-12-23', '0026-12-23']) {
+        typeWhole(input, day)
+        expect(within(log).queryByRole('alert')).toBeNull()
+        fireEvent.click(button)
+        expect(within(log).getByRole('alert').textContent).toBe('Рік має бути від 1800 до 2999.')
+      }
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(api.calls.some((call) => call.method === method)).toBe(false)
+
+      // Очистили — кнопка снова недоступна, как без даты; дописали — действие идёт.
+      typeWhole(input, '')
+      expect(button.disabled).toBe(true)
+      typeWhole(input, localDay(new Date()))
+      fireEvent.click(button)
+      if (method === 'catchUp') await screen.findByRole('dialog')
+      else await waitFor(() => expect(api.calls.at(-1)?.method).toBe(method))
+    },
+  )
 
   it('дата, подтверждение, число поставленных событий; отмена ничего не отправляет', async () => {
     const api = await renderAt('/settings/webhooks')

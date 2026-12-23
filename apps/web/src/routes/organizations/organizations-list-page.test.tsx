@@ -15,6 +15,7 @@ import {
   fieldDef,
   fieldGroup,
 } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { ContactsApiProvider } from '../../components/organization-form/contacts-api-context.tsx'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
@@ -257,6 +258,13 @@ describe('колонка «Власник» списка организаций 
 describe('правка в ячейке списка организаций', () => {
   const READ_ONLY_GROUP = '00000000-0000-4000-9700-000000009998'
   const segment = fieldDef({ entity: 'organization', groupId: group.id, code: 'segment' })
+  const founded = fieldDef({
+    entity: 'organization',
+    groupId: group.id,
+    code: 'founded',
+    type: 'date',
+    nameUk: 'Дата заснування',
+  })
   const locked = fieldDef({
     entity: 'organization',
     groupId: READ_ONLY_GROUP,
@@ -285,7 +293,7 @@ describe('правка в ячейке списка организаций', () 
       },
       permissions,
     )
-    lists.customFields = [{ ...segment, nameUk: 'Сегмент' }, locked, secret]
+    lists.customFields = [{ ...segment, nameUk: 'Сегмент' }, founded, locked, secret]
     lists.permissions.fieldGroups = {
       ...lists.permissions.fieldGroups,
       [READ_ONLY_GROUP]: 'read',
@@ -296,6 +304,7 @@ describe('правка в ячейке списка организаций', () 
       'address',
       'website',
       `custom.${segment.id}`,
+      `custom.${founded.id}`,
       `custom.${locked.id}`,
       `custom.${secret.id}`,
     ]
@@ -430,6 +439,33 @@ describe('правка в ячейке списка организаций', () 
     expect(await pencils()).not.toContain('Змінити «Таємне»')
     // Поле скрытой группы роль не видит вовсе: колонки нет.
     expect(within(await table()).queryByRole('columnheader', { name: /Таємне/ })).toBeNull()
+  })
+
+  // Тикет crm-pipedrive-look/87: сообщение ячейки снимает сама ячейка.
+  it('недописанная дата: сообщение, запроса нет; дописали и сохранили — сообщения нет', async () => {
+    const { lists } = await renderEditable()
+    fireEvent.click(await pencil('Дата заснування'))
+    const input = within(await row()).getByLabelText('Дата заснування', { selector: 'input' })
+    typePart(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toContain('Введіть дату повністю')
+    const sentCustom = () => lists.calls.filter((call) => call.method === 'updateRelated')
+    expect(sentCustom()).toEqual([])
+
+    typeWhole(input, '1899-07-04')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('04.07.1899'))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(sentCustom()).toHaveLength(1)
+
+    fireEvent.click(await pencil('Дата заснування'))
+    const again = within(await row()).getByLabelText('Дата заснування', { selector: 'input' })
+    typePart(again)
+    fireEvent.blur(again)
+    await screen.findByRole('alert')
+    fireEvent.keyDown(again, { key: 'Escape' })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(sentCustom()).toHaveLength(1)
   })
 
   it('без права «організації: змінювати» карандашей нет', async () => {

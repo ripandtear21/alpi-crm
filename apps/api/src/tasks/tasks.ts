@@ -112,14 +112,12 @@ function shiftDate(date: string, from: string, to: string): string {
 }
 
 /**
- * Даты и время задачи: существующие дни с годом в границах, конец не раньше начала, время
- * конца — только с временем начала. Иначе 400 с полем. Дата, которая уже лежит в задаче
- * (`before`), заново не проверяется: границы года появились позже неё (crm-pipedrive-look/87).
+ * Конец и время задачи (начало проверено раньше, prepare): конец — существующий день с годом в
+ * границах, не раньше начала, время конца — только с временем начала. Иначе 400 с полем. Дата,
+ * которая уже лежит в задаче (`before`), заново не проверяется: границы года появились позже неё
+ * (crm-pipedrive-look/87).
  */
 function checkPeriod(v: TaskValues, before: TaskRow | undefined): Result<null> {
-  if (v.start_date !== before?.start_date && !isCalendarDay(v.start_date)) {
-    return invalid('startDate')
-  }
   if (v.end_date !== before?.end_date && !isCalendarDay(v.end_date)) return invalid('endDate')
   if (v.end_time !== null && v.start_time === null) return invalid('endTime')
   if (v.end_date < v.start_date) return invalid('endDate')
@@ -206,7 +204,10 @@ async function prepare(
   const dealId = input.dealId === undefined ? undefined : (input.dealId?.toLowerCase() ?? null)
   const organizationId =
     input.organizationId === undefined ? undefined : (input.organizationId?.toLowerCase() ?? null)
-  if (startDate === undefined) return invalid('startDate')
+  // Начало проверяется до сдвига конца: сдвиг на несуществующий день посчитать нельзя.
+  if (startDate === undefined || (startDate !== before?.start_date && !isCalendarDay(startDate))) {
+    return invalid('startDate')
+  }
   if (typeId === undefined) return invalid('typeId')
   // У ключа API «себя» нет: ответственного он называет сам.
   if (ownerId === null) return invalid('ownerId')

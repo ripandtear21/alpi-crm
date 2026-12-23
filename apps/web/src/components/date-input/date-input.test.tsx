@@ -100,6 +100,18 @@ describe('текст ошибки', () => {
     },
   )
 
+  it.each([
+    ['uk', 'Введіть дату й час повністю.', 'Рік має бути від'],
+    ['ru', 'Введите дату и время полностью.', 'Год должен быть от'],
+  ] as const)('%s: дата и время — недописано, год 0026 и 20265', (language, unfinished, year) => {
+    const problem = problemsOf(language)
+    expect(problem('datetime-local', UNFINISHED)).toBe(unfinished)
+    expect(problem('datetime-local', '0026-12-23T09:30')).toContain(year)
+    expect(problem('datetime-local', '20265-12-23T09:30')).toContain(year)
+    expect(problem('datetime-local', '2026-12-23T09:30')).toBeNull()
+    expect(problem('datetime-local', '')).toBeNull()
+  })
+
   it('пустое, годное и прежнее значение записи — не ошибка', () => {
     const problem = problemsOf('uk')
     expect(problem('date', '')).toBeNull()

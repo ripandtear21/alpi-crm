@@ -112,8 +112,8 @@ export function InlineCell({
   /** Подпись поля — имя редактора и кнопки «Змінити «…»». */
   label: string
   editor: CellEditor
-  /** Отказ сохранения: значение вернулось, текст — в live-область списка. */
-  onFailed: (error: unknown) => void
+  /** Отказ сохранения: текст — в live-область списка; ответ снимает именно это сообщение. */
+  onFailed: (error: unknown) => () => void
   children: ReactNode
 }) {
   const { t } = useTranslation('lists')
@@ -126,6 +126,9 @@ export function InlineCell({
   const openRef = useRef(false)
   // Вернуть фокус на карандаш после закрытия: Enter и Escape — да, уход фокуса — нет.
   const refocus = useRef(false)
+  // Снять сообщение этой ячейки: сохранили, Escape, закрыли или строка ушла с открытым редактором.
+  const dismiss = useRef<(() => void) | null>(null)
+  useEffect(() => () => void (openRef.current && dismiss.current?.()), [])
   const editing = draft !== null
 
   useEffect(() => {
@@ -141,7 +144,8 @@ export function InlineCell({
     openRef.current = true
     setDraft(editor.initial)
   }
-  const close = (focusPencil: boolean) => {
+  const close = (focusPencil: boolean, failed = false) => {
+    if (!failed) dismiss.current?.()
     openRef.current = false
     refocus.current = focusPencil
     setDraft(null)
@@ -150,20 +154,26 @@ export function InlineCell({
     if (!openRef.current || draft === null || saving) return
     // Недописанная дата: прежнее значение цело, ячейка открыта с введённым — можно дописать.
     const problem = unfinishedText(formRef.current)
-    if (problem)
-      return onFailed(new CellInvalid(t('inline.invalidWith', { field: label, problem })))
+    if (problem) {
+      dismiss.current = onFailed(
+        new CellInvalid(t('inline.invalidWith', { field: label, problem })),
+      )
+      return
+    }
     if (sameDraft(draft, editor.initial)) {
       close(focusPencil)
       return
     }
     setSaving(true)
+    let failed = false
     try {
       await editor.save(draft)
     } catch (error) {
-      onFailed(error)
+      failed = true
+      dismiss.current = onFailed(error)
     } finally {
       setSaving(false)
-      close(focusPencil)
+      close(focusPencil, failed)
     }
   }
 
@@ -355,7 +365,7 @@ export function useDealInlineEdit({
   /** Подпись колонки — подпись редактора. */
   columnLabel: (key: string) => string
   /** Текст отказа — в live-область списка. */
-  onFailed: (text: string) => void
+  onFailed: (text: string) => () => void
   /** Свою сделку передали: текст — в ту же область. Строка могла уйти из списка вместе с охватом. */
   onTransferred: (text: string) => void
 }): DealInlineEdit {
@@ -400,11 +410,14 @@ export function useDealInlineEdit({
     await refresh()
   }
 
+  // Отказ из окна обязательных полей: новая смена этапа той же сделки снимает его сообщение.
+  const stageFailed = useRef<{ rowId: string; dismiss: () => void } | null>(null)
   /**
    * Смена этапа: отказ об обязательных полях открывает окно, его «Зберегти» повторяет смену со
    * значениями (как шапка карточки, тикет crm-fields/04); другой отказ — наружу.
    */
   const changeStage = async (row: DealRow, stageId: string, custom?: Record<string, unknown>) => {
+    if (stageFailed.current?.rowId === row.id) stageFailed.current.dismiss()
     try {
       await api.changeDealStage(projectId, row.id, stageId, custom)
       await refresh()
@@ -632,7 +645,8 @@ export function useDealInlineEdit({
       setFilling(await changeStage(current.row, current.stageId, custom))
     } catch (error) {
       setFilling(null)
-      onFailed(failText(columnLabel('stage'), error))
+      const dismiss = onFailed(failText(columnLabel('stage'), error))
+      stageFailed.current = { rowId: current.row.id, dismiss }
     } finally {
       setFillingBusy(false)
     }
@@ -697,7 +711,7 @@ export function useRecordInlineEdit({
   /** Подпись колонки — подпись редактора. */
   columnLabel: (key: string) => string
   /** Текст отказа — в live-область списка. */
-  onFailed: (text: string) => void
+  onFailed: (text: string) => () => void
 }): RecordInlineEdit {
   const { t } = useTranslation('lists')
   const { t: tCard } = useTranslation('contact-card')

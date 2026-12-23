@@ -11,7 +11,7 @@ import { Input } from '../../ui/field.tsx'
 /** Черновик недописанной даты или времени: ни пустое, ни годное значение. */
 export const UNFINISHED = 'unfinished'
 
-type DateType = 'date' | 'time'
+type DateType = 'date' | 'time' | 'datetime-local'
 
 /** Значение без признака недописанного: для показа и расчётов. */
 export const finishedOnly = (value: string): string => (value === UNFINISHED ? '' : value)
@@ -66,9 +66,11 @@ export function useDateProblem(): (
   return (type, value, previous) => {
     if (value === '' || value === previous) return null
     if (type === 'time') return value === UNFINISHED ? t('problems.format_time') : null
-    const problem = calendarDayProblem(value)
+    // У «даты и времени» год проверяется по дню: «20265-12-23T09:30» Date не читает вовсе.
+    const problem = calendarDayProblem(value.split('T')[0])
     if (problem === null) return null
-    return t(problem === 'year' ? 'problems.year' : 'problems.format_date')
+    if (problem === 'year') return t('problems.year')
+    return t(type === 'date' ? 'problems.format_date' : 'problems.format_datetime')
   }
 }
 
