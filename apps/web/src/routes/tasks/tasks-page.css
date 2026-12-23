@@ -312,6 +312,21 @@
   color: var(--danger);
 }
 
+/* Заголовок группы «Без дати» (тикет crm-tasks/16): текст остаётся слева, когда таблицу листают вбок. */
+.tasks-group th {
+  padding-block: var(--s-2);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  text-align: left;
+}
+
+.tasks-group th > span {
+  position: sticky;
+  left: var(--s-3);
+}
+
 .tasks-note {
   display: inline-block;
   max-width: 24ch;

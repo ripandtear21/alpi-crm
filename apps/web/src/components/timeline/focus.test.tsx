@@ -144,6 +144,16 @@ describe('«Фокус» на карточке сделки', () => {
     expect(within(region).queryByText('Інша угода')).toBeNull()
   })
 
+  it('задача без даты — «Без дати», не просрочена (тикет crm-tasks/16)', async () => {
+    const tasks = fakeTasksApi()
+    tasks.tasks.push(fakeTask({ subject: 'Колись', dealId: ids.deal, startDate: null }))
+    renderDeal({ tasks })
+    const [item] = await focusItems()
+    const when = item?.querySelector('[data-due]')
+    expect(when?.getAttribute('data-due')).toBe('undated')
+    expect(when?.textContent).toBe('Без дати')
+  })
+
   it('отметка «виконано» убирает задачу из «Фокуса» и добавляет запись в историю', async () => {
     const { tasks } = renderDeal({ tasks: dealTasks() })
     const region = await focusRegion()

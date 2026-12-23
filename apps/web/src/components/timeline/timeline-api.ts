@@ -63,7 +63,8 @@ export interface TimelineTask {
   state: 'done' | 'deleted'
   subject: string
   type: { name: string; icon: TaskTypeIcon }
-  startDate: string
+  /** null — задача без даты. */
+  startDate: string | null
   /** HH:MM; null — задача на день. */
   startTime: string | null
   doneAt: string | null

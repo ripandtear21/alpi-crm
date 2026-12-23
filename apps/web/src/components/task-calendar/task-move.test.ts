@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DayColumnTask } from './day-column.tsx'
-import { addDays, mondayOf, taskMove } from './task-move.ts'
+import { addDays, coversDay, mondayOf, taskMove } from './task-move.ts'
 
 // Перенос задачи перетаскиванием (тикет crm-tasks/10): длительность сохраняется, строка
 // «без часу» снимает время, клетка месяца меняет только день.
@@ -84,6 +84,20 @@ describe('taskMove', () => {
         time: null,
       }),
     ).toEqual({ startDate: '2026-12-11', startTime: null, endDate: '2026-12-13', endTime: null })
+  })
+
+  it('задача без даты получает день, куда её бросили; на сетку — ещё и 30 минут', () => {
+    const undated = task({ startDate: null, startTime: null, endDate: null, endTime: null })
+    const day = { startDate: '2026-12-15', startTime: null, endDate: '2026-12-15', endTime: null }
+    expect(taskMove(undated, { date: '2026-12-15' })).toEqual(day)
+    expect(taskMove(undated, { date: '2026-12-15', time: null })).toEqual(day)
+    expect(taskMove(undated, { date: '2026-12-15', time: '23:45' })).toEqual({
+      startDate: '2026-12-15',
+      startTime: '23:45',
+      endDate: '2026-12-16',
+      endTime: '00:15',
+    })
+    expect(coversDay(undated, '2026-12-15')).toBe(false)
   })
 
   it('в клетку месяца — тот же час, обе даты сдвигаются', () => {

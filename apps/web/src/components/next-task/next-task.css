@@ -27,6 +27,11 @@
   background: transparent;
   box-shadow: 0 0 0 1px var(--line-2);
 }
+/* Есть, но без даты — серая пунктиром. */
+.next-task[data-state="undated"] {
+  border: 1px dashed var(--ink-3);
+  box-shadow: none;
+}
 /* Сегодня — зелёная. */
 .next-task--ok {
   color: var(--win);

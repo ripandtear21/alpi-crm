@@ -18,7 +18,8 @@ import { useCompleteTask } from '../task-form/use-complete-task.ts'
 import './next-task.css'
 
 // Метка следующей задачи сделки (тикет crm-tasks/07) на карточке канбана и в колонке списка
-// «Наступна задача»: жёлтый ⚠ — задач нет, серая — будущая, зелёная — сегодня, красная —
+// «Наступна задача»: жёлтый ⚠ — задач нет, серая с пунктиром — есть только задачи без даты (тикет
+// crm-tasks/16), серая — будущая, зелёная — сегодня, красная —
 // просрочена; значок — тип ближайшей задачи. По клику — окно: ближайшая задача (тема, время,
 // «Виконано» через useCompleteTask) и «+ Заплануй задачу» (TaskDialog со сделкой). Задача вне
 // охвата задач — «задача поза вашим охопленням», без темы. Состояние считает сервер
@@ -29,8 +30,8 @@ export interface NextTaskLabel {
   state: NextTaskState
   /** Ближайшая задача — только если она в охвате задач пользователя. */
   taskId?: string
-  /** YYYY-MM-DD в часовом поясе проекта. */
-  startDate?: string
+  /** YYYY-MM-DD в часовом поясе проекта; null — задача без даты. */
+  startDate?: string | null
   /** HH:MM; null — задача на день. */
   startTime?: string | null
   typeId?: string
@@ -49,6 +50,7 @@ export interface NextTaskBadgeProps {
 /** Цвет метки: жёлтый, серый, зелёный, красный (next-task.css). */
 const TONES: Record<NextTaskState, 'warn' | 'muted' | 'ok' | 'danger'> = {
   none: 'warn',
+  undated: 'muted',
   future: 'muted',
   today: 'ok',
   overdue: 'danger',
@@ -198,18 +200,19 @@ function NearestTask({
       </p>
     )
   }
-  const date = nextTask.startDate ?? task.data.startDate
+  const date = nextTask.startDate === undefined ? task.data.startDate : nextTask.startDate
   const time = nextTask.startDate === undefined ? task.data.startTime : nextTask.startTime
   // Дата — календарный день проекта, время — на часах: модуль формата (тикет
   // crm-pipedrive-look/39) не сдвигает их поясом браузера. «01.12.2026, 09:30» / «Dec 1, 2026,
   // 9:30 AM».
-  const day = format.formatDate(date)
+  const when =
+    date === null
+      ? t('nextTask.undated')
+      : `${format.formatDate(date)}, ${time ? format.formatTime(time) : t('nextTask.allDay')}`
   return (
     <div className="next-task-dialog__task">
       <p className="next-task-dialog__subject">{task.data.subject}</p>
-      <p className="next-task-dialog__when">
-        {day}, {time ? format.formatTime(time) : t('nextTask.allDay')}
-      </p>
+      <p className="next-task-dialog__when">{when}</p>
       <Checkbox
         label={t('nextTask.done')}
         checked={task.data.doneAt !== null}

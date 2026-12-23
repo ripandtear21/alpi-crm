@@ -28,6 +28,7 @@ import {
   inputOf,
   newDraft,
   type TaskDraft,
+  todayIso,
   toInput,
   withDuration,
   withStartDate,
@@ -48,6 +49,8 @@ import './task-form.css'
 // одного типа), время — одной строкой [дата][час] – [час][дата] под подписью «Час» (у самих
 // полей — только доступные имена), «Важливість», «Показувати як» и «Тривалість» — узкими полями
 // одним рядом.
+// Дата необязательна (тикет crm-tasks/16): «Без дати» снимает её вместе со временем, снятая отметка
+// возвращает прежние дату и время; до сохранения они остаются в черновике.
 
 /** Начальные значения новой задачи (окно «следующая задача», клик по сетке календаря). */
 export interface TaskDefaults {
@@ -227,7 +230,8 @@ function TaskFormBody({
     update({ ...draft, [key]: value })
   // Недописанное начало конец задачи не трогает: допишут — длительность останется прежней.
   const setStart = (key: 'startDate' | 'startTime', value: string) => {
-    if (value === UNFINISHED) return set(key, value)
+    // Дату убрали: конец и время — прежние, но не видны и не сохраняются, пока её не вернут.
+    if (value === UNFINISHED || (key === 'startDate' && value === '')) return set(key, value)
     const moved = (key === 'startDate' ? withStartDate : withStartTime)(
       { ...draft, ...wholeStart.current },
       value,
@@ -236,11 +240,12 @@ function TaskFormBody({
     update({ ...moved, startDate: draft.startDate, startTime: draft.startTime, [key]: value })
   }
 
+  const undated = draft.startDate === ''
+
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (draft.typeId === '') return setInvalid(t('errors.typeRequired'))
-    if (draft.startDate === '') return setInvalid(t('errors.dateRequired'))
-    for (const field of DATE_FIELDS) {
+    for (const field of undated ? [] : DATE_FIELDS) {
       const type = field === 'startDate' || field === 'endDate' ? 'date' : 'time'
       const problem = dateProblem(type, draft[field], task?.[field])
       if (problem !== null) {
@@ -252,7 +257,7 @@ function TaskFormBody({
     save.mutate(draft)
   }
 
-  const duration = durationOf(draft)
+  const duration = undated ? null : durationOf(draft)
   const durations: number[] = [...DURATION_OPTIONS]
   if (duration !== null && duration > 0 && !durations.includes(duration)) {
     durations.push(duration)
@@ -304,7 +309,6 @@ function TaskFormBody({
                 type="date"
                 aria-label={t('form.startDate')}
                 aria-invalid={badDate === 'startDate' || undefined}
-                required
                 value={draft.startDate}
                 onValue={(value) => setStart('startDate', value)}
               />
@@ -312,7 +316,8 @@ function TaskFormBody({
                 type="time"
                 aria-label={t('form.startTime')}
                 aria-invalid={badDate === 'startTime' || undefined}
-                value={draft.startTime}
+                disabled={undated}
+                value={undated ? '' : draft.startTime}
                 onValue={(value) => setStart('startTime', value)}
               />
             </div>
@@ -324,20 +329,32 @@ function TaskFormBody({
                 type="time"
                 aria-label={t('form.endTime')}
                 aria-invalid={badDate === 'endTime' || undefined}
-                disabled={draft.startTime === ''}
-                value={draft.endTime}
+                disabled={undated || draft.startTime === ''}
+                value={undated ? '' : draft.endTime}
                 onValue={(value) => set('endTime', value)}
               />
               <DateInput
                 type="date"
                 aria-label={t('form.endDate')}
                 aria-invalid={badDate === 'endDate' || undefined}
+                disabled={undated}
                 min={finishedOnly(draft.startDate)}
-                value={draft.endDate}
+                value={undated ? '' : draft.endDate}
                 onValue={(value) => set('endDate', value)}
               />
             </div>
           </div>
+          <Checkbox
+            className="task-form__undated"
+            label={t('form.undated')}
+            checked={undated}
+            onChange={(event) =>
+              setStart(
+                'startDate',
+                event.target.checked ? '' : wholeStart.current.startDate || todayIso(),
+              )
+            }
+          />
         </fieldset>
         <div className="task-form__row">
           <Field label={t('form.priority')} className="task-form__narrow">
@@ -366,7 +383,7 @@ function TaskFormBody({
           </Field>
           <Field label={t('form.duration')} className="task-form__narrow">
             <Select
-              disabled={draft.startTime === ''}
+              disabled={undated || draft.startTime === ''}
               value={duration !== null && duration > 0 ? String(duration) : ''}
               onChange={(event) => update(withDuration(draft, Number(event.target.value)))}
             >
@@ -481,19 +498,26 @@ function TaskFormBody({
           )}
         </DialogActions>
       </form>
-      <OwnerDay
-        projectId={projectId}
-        draft={{
-          ...draft,
-          startDate: finishedOnly(draft.startDate),
-          startTime: finishedOnly(draft.startTime),
-          endDate: finishedOnly(draft.endDate),
-          endTime: finishedOnly(draft.endTime),
-        }}
-        draftId={task?.id ?? 'draft'}
-        subject={draft.subject.trim() || typeName || t('day.untitled')}
-        ownerName={ownerOptions.find((owner) => owner.id === draft.ownerId)?.name ?? ''}
-      />
+      {undated ? (
+        <section className="task-form__day" aria-label={t('day.title')}>
+          <h3 className="task-form__day-title">{t('day.undated')}</h3>
+          <p className="task-form__day-note">{t('day.undatedNote')}</p>
+        </section>
+      ) : (
+        <OwnerDay
+          projectId={projectId}
+          draft={{
+            ...draft,
+            startDate: finishedOnly(draft.startDate),
+            startTime: finishedOnly(draft.startTime),
+            endDate: finishedOnly(draft.endDate),
+            endTime: finishedOnly(draft.endTime),
+          }}
+          draftId={task?.id ?? 'draft'}
+          subject={draft.subject.trim() || typeName || t('day.untitled')}
+          ownerName={ownerOptions.find((owner) => owner.id === draft.ownerId)?.name ?? ''}
+        />
+      )}
     </div>
   )
 }

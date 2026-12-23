@@ -227,6 +227,18 @@ describe('колонки списка контактов', () => {
     }),
   ]
 
+  it('ближайшая задача без даты — «Без дати», а не пустая ячейка (тикет crm-tasks/16)', async () => {
+    const undated = { nextTaskDate: null, nextTaskUndated: true } as const
+    await renderContacts(fullPermissions(), [
+      fakeContactRow({ firstName: 'Ірина', lastName: 'Мельник', ...undated }),
+      fakeContactRow({ firstName: 'Павло', lastName: 'Без задач', nextTaskDate: null }),
+    ])
+    const table = await screen.findByRole('table', { name: /за фільтром/ })
+    await within(table).findByRole('link', { name: 'Ірина Мельник' })
+    expect(cells(table, 'Ірина Мельник')).toContain('Без дати')
+    expect(cells(table, 'Павло Без задач')).not.toContain('Без дати')
+  })
+
   /** Заголовки колонок данных: без колонки флажков и без значка сортировки (aria-hidden). */
   function headers(table: HTMLElement): string[] {
     return within(table)

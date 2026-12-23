@@ -78,6 +78,18 @@ describe('ячейка «Наступна задача»', () => {
     expect(cell.querySelector('time')).toBeNull()
   })
 
+  it('есть только задача без даты — «Без дати» рядом с меткой (тикет crm-tasks/16)', () => {
+    const cell = renderCell(
+      { state: 'undated', taskId: 'task-1', startDate: null, startTime: null },
+      'ru',
+    )
+    expect(
+      screen.getByRole('button', { name: 'Следующая задача: есть задача без даты' }),
+    ).toBeTruthy()
+    expect(cell.querySelector('.list-next-task__when')?.textContent).toBe('Без даты')
+    expect(cell.querySelector('time')).toBeNull()
+  })
+
   it('задача вне охвата — метка без даты; выигранная сделка — пусто', () => {
     expect(renderCell({ state: 'today', hidden: true }).querySelector('time')).toBeNull()
     expect(renderCell(null).textContent).toBe('')

@@ -57,6 +57,7 @@
     "assignedMany": "Вам передали задачи: {{count}}",
     "by": "От: {{name}}",
     "taskHidden": "Задача недоступна",
+    "undated": "Без даты",
     "remindBefore": "Напоминать за",
     "minutes": "{{count}} мин"
   },

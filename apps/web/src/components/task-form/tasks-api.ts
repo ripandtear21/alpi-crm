@@ -15,10 +15,11 @@ export interface Task {
   id: string
   typeId: string
   subject: string
-  startDate: string
+  /** null — задача без даты (тикет crm-tasks/16): тогда пусты и конец, и время. */
+  startDate: string | null
   /** HH:MM; null — задача на день. */
   startTime: string | null
-  endDate: string
+  endDate: string | null
   endTime: string | null
   priority: TaskPriority | null
   busy: TaskBusy
@@ -42,9 +43,10 @@ export interface TaskInput {
   typeId: string
   /** Пусто — API подставит название типа. */
   subject: string | null
-  startDate: string
+  /** null — без даты: endDate, startTime и endTime — тоже null. */
+  startDate: string | null
   startTime: string | null
-  endDate: string
+  endDate: string | null
   /** Только вместе с startTime. */
   endTime: string | null
   priority: TaskPriority | null

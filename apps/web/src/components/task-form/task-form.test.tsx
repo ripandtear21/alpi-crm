@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
@@ -16,6 +16,7 @@ import {
   FAKE_TASK_IDS as ids,
 } from './fake-tasks-api.ts'
 import { TaskDialog } from './task-dialog.tsx'
+import { todayIso } from './task-draft.ts'
 import { TaskForm, type TaskFormProps } from './task-form.tsx'
 import { TasksApiProvider } from './tasks-api-context.tsx'
 
@@ -190,6 +191,81 @@ describe('Форма задачи: запрос создания', () => {
 })
 
 // Тикет crm-pipedrive-look/87.
+describe('Форма задачи: без даты (тикет crm-tasks/16)', () => {
+  const undated = () => screen.getByRole('checkbox', { name: 'Без дати' }) as HTMLInputElement
+  const disabled = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).disabled
+  const NO_DATE = { startDate: null, startTime: null, endDate: null, endTime: null }
+
+  it('«Без дати» — уходят пустые начало, конец и время; снятая отметка возвращает прежние', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    // Новая задача, как и раньше, — на сегодня: дату убирают сами.
+    expect(undated().checked).toBe(false)
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    setValue('Дата закінчення', '2026-12-12')
+    setValue('Час закінчення', '11:00')
+
+    await userEvent.click(undated())
+    expect(fieldValue('Дата початку')).toBe('')
+    for (const label of ['Час початку', 'Час закінчення', 'Дата закінчення']) {
+      expect(fieldValue(label), label).toBe('')
+      expect(disabled(label), label).toBe(true)
+    }
+    expect(disabled('Тривалість')).toBe(true)
+    expect(await save(api)).toMatchObject(NO_DATE)
+
+    await userEvent.click(undated())
+    expect(fieldValue('Дата початку')).toBe('2026-12-10')
+    expect(fieldValue('Час початку')).toBe('10:00')
+    expect(fieldValue('Дата закінчення')).toBe('2026-12-12')
+    expect(fieldValue('Час закінчення')).toBe('11:00')
+  })
+
+  it('стёртая дата — то же самое; другая дата после неё сохраняет время и длительность', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    setValue('Час закінчення', '11:30')
+    setValue('Дата початку', '')
+    expect(undated().checked).toBe(true)
+    setValue('Дата початку', '2026-12-15')
+    expect(await save(api)).toMatchObject({
+      startDate: '2026-12-15',
+      startTime: '10:00',
+      endDate: '2026-12-15',
+      endTime: '11:30',
+    })
+  })
+
+  it('задача без даты: снять отметку — сегодня; сохранить без изменений — без запроса; снять дату у другой — четыре поля', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({ subject: 'Колись', startDate: null })
+    const dated = fakeTask({ startDate: '2026-12-10', startTime: '10:00', endTime: '10:30' })
+    api.tasks.push(task, dated)
+    const press = () => userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    const { saved } = renderForm(api, { task })
+    await screen.findByRole('form', { name: 'Змінити задачу' })
+    expect(undated().checked).toBe(true)
+    await press()
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(api.calls.update).toEqual([])
+    await userEvent.click(undated())
+    expect(fieldValue('Дата початку')).toBe(todayIso())
+    expect(fieldValue('Дата закінчення')).toBe(todayIso())
+    cleanup()
+
+    renderForm(api, { task: dated })
+    await screen.findByRole('form', { name: 'Змінити задачу' })
+    await userEvent.click(undated())
+    await press()
+    await waitFor(() => expect(api.calls.update).toEqual([{ taskId: dated.id, change: NO_DATE }]))
+  })
+})
+
 describe('Форма задачи: недописанные дата и время', () => {
   const press = () => userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
   const input = (label: string) => screen.getByLabelText(label)
@@ -568,10 +644,12 @@ describe('Календар дня: формат даты и времени (ти
     expect(item()).toContain('15:13–16:00')
   })
 
-  it('стёртая дата начала — заголовок пустой, форма на месте (модулю формата не передаётся)', async () => {
-    const { title } = await dayOf()
+  it('стёртая дата начала — вместо дня «Без дати», форма на месте (модулю формата не передаётся)', async () => {
+    await dayOf()
     setValue('Дата початку', '')
-    expect(title()).toBe('')
+    const day = screen.getByRole('region', { name: 'Календар дня' })
+    expect(within(day).getByRole('heading').textContent).toBe('Без дати')
+    expect(within(day).queryByRole('list')).toBeNull()
     expect(screen.getByRole('form', { name: 'Нова задача' })).toBeTruthy()
   })
 
@@ -640,7 +718,8 @@ describe('Форма задачи: подписи и сетка полей', () 
     renderForm(fakeTasksApi())
     await form()
     const time = screen.getByRole('group', { name: 'Час' })
-    const order = Array.from(time.querySelectorAll('input'), (input) => accessibleName(input))
+    const inputs = time.querySelectorAll('.task-form__time input')
+    const order = Array.from(inputs, (input) => accessibleName(input))
     expect(order).toEqual(['Дата початку', 'Час початку', 'Час закінчення', 'Дата закінчення'])
     expect(time.textContent).toContain('–')
     // Все поля формы — обычной высоты, без уменьшенных.

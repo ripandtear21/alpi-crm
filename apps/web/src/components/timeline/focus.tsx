@@ -58,14 +58,14 @@ export interface FocusProps {
 /** Ключ sessionStorage «Сховати всі» закреплённых заметок: `'true'` — свёрнуты. */
 export const PINNED_HIDDEN_KEY = 'alpi.focus.pinnedHidden'
 
-type Due = 'overdue' | 'today' | 'future'
+type Due = 'overdue' | 'today' | 'future' | 'undated'
 
 const pad = (value: number) => String(value).padStart(2, '0')
 
 /**
  * Срок задачи: просрочена — конец прошёл (конец — дата и время конца, нет времени конца — время
  * начала; задача на день — со следующего дня после даты конца), как фильтр `overdue` API
- * (apps/api/src/tasks/list.ts); сегодня — уже началась и не просрочена; иначе — будущая.
+ * (apps/api/src/tasks/list.ts); без даты — не просрочена никогда; сегодня — уже началась и не просрочена; иначе — будущая.
  * shortcut: «сейчас» — по часам браузера, а не в часовом поясе проекта (клиент его не знает);
  * переделать, когда API отдаст часовой пояс проекта или срок задачи.
  */
@@ -73,6 +73,7 @@ export function taskDue(
   task: Pick<Task, 'startDate' | 'endDate' | 'startTime' | 'endTime'>,
   now = new Date(),
 ): Due {
+  if (task.startDate === null || task.endDate === null) return 'undated'
   const today = todayIso(now)
   const end = task.endTime ?? task.startTime
   const overdue =
@@ -374,7 +375,12 @@ function FocusItem({
     onSuccess: onDeleted,
   })
   const due = taskDue(task)
-  const date = format.formatDate(task.startDate)
+  const when =
+    task.startDate === null
+      ? t('focus.undated')
+      : `${format.formatDate(task.startDate)} ${
+          task.startTime === null ? t('focus.allDay') : format.formatTime(task.startTime)
+        }`
   const error = complete.isError
     ? taskErrorText(complete.error)
     : remove.isError
@@ -404,7 +410,7 @@ function FocusItem({
         )}
         <p className="focus__meta">
           <span className={cx('focus__when', `focus__when--${due}`)} data-due={due}>
-            {date} {task.startTime === null ? t('focus.allDay') : format.formatTime(task.startTime)}
+            {when}
           </span>
           {owner && <span>{owner.name}</span>}
         </p>
