@@ -53,7 +53,8 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 //   значение, которое разошлось с последней строкой операций (записали мимо истории), —
 //   CHANGED_AFTER без автора; прежнего значения в истории нет — NOT_UNDOABLE; отказ обработчика —
 //   REFUSED на поле. Связанные поля (сумма и валюта) возвращаются или пропускаются вместе, и
-//   правка одного из них — конфликт обоих, даже если откатываемые операции его не меняли.
+//   правка одного из них — конфликт обоих, даже если откатываемые операции его не меняли. Такое
+//   поле пары сверяется со своей последней строкой истории; нет строк — сверить не с чем.
 // - Предпросмотр и откат считают одной функцией (planRecords): числа совпадают на неизменённых
 //   данных; откат ещё пишет отчёт и выполняет план в точке сохранения на запись — отказ одной
 //   записи (REFUSED) не останавливает остальные.
@@ -401,6 +402,38 @@ function fieldProblem(target: TargetField, state: UndoFieldState | undefined): F
 }
 
 /**
+ * Поля групп `linked`, которых операции не меняли, хотя меняли другое поле той же группы: id записи
+ * → поле → значение после последней строки его истории в CRM. Без строк истории поля в ответе нет.
+ */
+async function untouchedPartners(
+  trx: Transaction<Database>,
+  type: string,
+  linked: ReadonlyMap<string, string>,
+  targetFields: ReadonlyMap<string, ReadonlyMap<string, TargetField>>,
+): Promise<Map<string, Map<string, unknown>>> {
+  const wanted = [...targetFields].flatMap(([id, fields]) => {
+    const groups = new Set([...fields.keys()].map((field) => linked.get(field)))
+    return [...linked].flatMap(([field, group]) =>
+      groups.has(group) && !fields.has(field) ? [{ id, field }] : [],
+    )
+  })
+  const found = new Map<string, Map<string, unknown>>()
+  if (wanted.length === 0) return found
+  const { rows } = await sql<{ entity_id: string; field: string; after: unknown }>`
+    select distinct on (c.entity_id, c.field) c.entity_id, c.field, c.after
+    from change_log c
+    join unnest(${wanted.map((w) => w.id)}::uuid[], ${wanted.map((w) => w.field)}::text[])
+      as w (id, field) on w.id = c.entity_id and w.field = c.field
+    where c.entity_type = ${type} and c.source is null
+    order by c.entity_id, c.field, coalesce(c.recorded_at, c.occurred_at) desc, c.id desc
+  `.execute(trx)
+  for (const { entity_id, field, after } of rows) {
+    found.set(entity_id, (found.get(entity_id) ?? new Map<string, unknown>()).set(field, after))
+  }
+  return found
+}
+
+/**
  * План по записям `refs` (запись в отчёт и изменения не делаются): одна функция для предпросмотра
  * и отката. `lock` — заблокировать строки записей до конца транзакции (откат).
  */
@@ -539,6 +572,9 @@ async function planGroup(
     return row && (row.after_last || handler.inspected.has(field)) ? row : undefined
   }
 
+  // Второе поле пары, которое откатываемые операции не меняли: id → поле → значение по истории.
+  const partners = await untouchedPartners(trx, type, handler.linked, targetFields)
+
   // Сверка: значения сейчас и отказы обработчика — под той же блокировкой, что и возврат.
   const inspection = await handler.inspect?.(
     trx,
@@ -547,10 +583,12 @@ async function planGroup(
       const values = [...(targetFields.get(id) ?? [])].flatMap(([field, target]) =>
         handler.inspected.has(field) ? [{ field, value: target.before }] : [],
       )
+      for (const [field, value] of partners.get(id) ?? []) values.push({ field, value })
       return values.length > 0 ? [{ id, values }] : []
     }),
     ctx,
     ownIds,
+    { lock },
   )
 
   // Созданное: самая поздняя правка после создания от любого автора, кроме своих (ownIds).
@@ -641,6 +679,14 @@ async function planGroup(
       if (!handler.inspected.has(field) || problems.has(groupOf(field))) continue
       const problem = fieldProblem(target, inspected?.get(field))
       if (problem) problems.set(groupOf(field), problem)
+    }
+    for (const [field, value] of partners.get(id) ?? []) {
+      // Записали мимо истории — тоже поздняя правка пары.
+      if (
+        !problems.has(groupOf(field)) &&
+        !isDeepStrictEqual(inspected?.get(field)?.current, value)
+      )
+        problems.set(groupOf(field), { reason: 'CHANGED_AFTER' })
     }
     for (const [field, target] of [...fields].sort(([a], [b]) => a.localeCompare(b))) {
       const conflict = conflictOf(id, field)

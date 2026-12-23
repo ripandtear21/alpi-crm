@@ -102,15 +102,16 @@ export interface UndoEntityHandler {
    */
   readonly linked: ReadonlyMap<string, string>
   /**
-   * Сверка полей `inspected` перед возвратом: значения сейчас и отказы. Зовётся и предпросмотром, и
-   * откатом (тогда строки записей уже заблокированы). `operationIds` — откатываемые операции и сам
-   * откат.
+   * Сверка полей `inspected` перед возвратом: значения сейчас и отказы. `lock` — это откат: строки
+   * записей заблокированы, а записи, которые он обрабатывает раньше, уже обработаны; иначе —
+   * предпросмотр. `operationIds` — откатываемые операции и сам откат.
    */
   inspect?(
     trx: Transaction<Database>,
     records: readonly UndoInspectRecord[],
     ctx: UndoContext,
     operationIds: readonly string[],
+    options: { lock: boolean },
   ): Promise<UndoInspection>
   /** Состояние записей `ids`; `lock` — заблокировать строки до конца порции (откат, не предпросмотр). */
   states(
@@ -251,7 +252,7 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
     ...(trash ? { trash } : {}),
   }
   if (inspectors.length > 0) {
-    handler.inspect = async (trx, records, ctx, operationIds) => {
+    handler.inspect = async (trx, records, ctx, operationIds, options) => {
       const merged = new Map<string, Map<string, UndoFieldState>>()
       for (const part of inspectors) {
         const own = records.flatMap(({ id, values }) => {
@@ -259,7 +260,7 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
           return mine.length > 0 ? [{ id, values: mine }] : []
         })
         if (own.length === 0) continue
-        const found = await part.inspect?.(trx, own, ctx, operationIds)
+        const found = await part.inspect?.(trx, own, ctx, operationIds, options)
         for (const [id, states] of found ?? []) {
           merged.set(id, new Map([...(merged.get(id) ?? []), ...states]))
         }

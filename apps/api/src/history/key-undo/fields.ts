@@ -24,7 +24,7 @@ import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 //   заблокирована планом до сверки: между проверкой и записью её никто не изменит.
 // - Сумма и валюта — одна пара (`linked`): вместе возвращаются или вместе пропускаются. У сделки
 //   есть строки товаров — DEAL_HAS_PRODUCTS: их цены — в валюте сделки, и сумму подставляют по ним
-//   («підставити», deals/lines.ts). Строки, которые уберёт сам откат, не мешают.
+//   («підставити», deals/lines.ts). Строки, которые убрал сам откат, не мешают.
 // - Производное (поиск, порядок списков, суммы колонок) считается по столбцам записи; возможные
 //   дубли пересчитывает та же задача, что после правки контакта. Названия сделок от имени контакта
 //   после создания не зависят: возврат имени их не трогает. Событий у этих полей нет и при обычной
@@ -52,6 +52,7 @@ interface ColumnFields {
     records: readonly UndoInspectRecord[],
     ctx: UndoContext,
     operationIds: readonly string[],
+    options: { lock: boolean },
   ) => Promise<ReadonlyMap<string, ReadonlyMap<string, string>>>
   /** После записи: то же, что делает обычная правка сверх самой записи. */
   written?: (trx: Transaction<Database>, id: string, ctx: UndoContext) => Promise<void>
@@ -91,13 +92,13 @@ function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
     entityType,
     fields: new Set(Object.keys(fields)),
     ...(linked ? { linked } : {}),
-    async inspect(trx, records, ctx, operationIds): Promise<UndoInspection> {
+    async inspect(trx, records, ctx, operationIds, options): Promise<UndoInspection> {
       const current = await currentValues(
         trx,
         config,
         records.map((r) => r.id),
       )
-      const refused = await refusals?.(trx, records, ctx, operationIds)
+      const refused = await refusals?.(trx, records, ctx, operationIds, options)
       return new Map(
         records.map(({ id, values }) => [
           id,
@@ -154,14 +155,16 @@ const isText = (value: unknown, max: number) =>
 const MAX_NAME_LENGTH = 100
 
 /**
- * У каких сделок останутся строки товаров: все, кроме созданных откатываемыми операциями и никем
- * потом не тронутых, — те откат удаляет сам и раньше сделки (engine.ts, ENTITY_ORDER). Поэтому
- * предпросмотр, где строки ещё на месте, отвечает то же, что откат.
+ * У каких сделок останутся строки товаров. При откате (`lock`) — у всех, где строка есть сейчас:
+ * свои строки откат удаляет раньше сделки (engine.ts, ENTITY_ORDER), и оставшаяся — та, чьё
+ * удаление получило отказ. В предпросмотре строки ещё на месте: не считаются созданные
+ * откатываемыми операциями и никем потом не тронутые — их откат удалит.
  */
 async function dealsKeepingLines(
   trx: Transaction<Database>,
   dealIds: readonly string[],
   operationIds: readonly string[],
+  { lock }: { lock: boolean },
 ): Promise<Set<string>> {
   const { rows } = await sql<{ id: string; deal_id: string; created_at: Date | null }>`
     select l.id, l.deal_id, h.created_at
@@ -175,6 +178,7 @@ async function dealsKeepingLines(
   for (const line of rows) {
     if (kept.has(line.deal_id)) continue
     const removed =
+      !lock &&
       line.created_at !== null &&
       !(await DEAL_PRODUCT_UNDO_BASE.editAfter?.(
         trx,
@@ -206,7 +210,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
     },
   },
   linked: [MONEY_FIELDS],
-  async refusals(trx, records, _ctx, operationIds) {
+  async refusals(trx, records, _ctx, operationIds, options) {
     const money = records.filter(({ values }) =>
       values.some(({ field }) => MONEY_FIELDS.some((f) => f === field)),
     )
@@ -215,6 +219,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
       trx,
       money.map((r) => r.id),
       operationIds,
+      options,
     )
     return new Map(
       [...kept].map((id) => [id, new Map(MONEY_FIELDS.map((f) => [f, 'DEAL_HAS_PRODUCTS']))]),

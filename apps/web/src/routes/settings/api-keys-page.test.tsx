@@ -1,7 +1,7 @@
 import type { UndoPreviewField, UndoReportItem } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
@@ -478,6 +478,47 @@ describe('откат изменений ключа за период (тикет
       expect(lines(back)).toEqual(texts.expected.map(matches))
       expect(lines(skipped)).toEqual(texts.skipped.map(matches))
       expect(screen.getByText(texts.more)).toBeTruthy()
+    },
+  )
+
+  it.each([
+    {
+      language: 'uk' as const,
+      open: 'Скасувати зміни за період…',
+      show: 'Переглянути',
+      back: 'Що повернеться',
+      others: 'Інші поля (1) у списку не названі: вони враховані лише в числах угорі.',
+    },
+    {
+      language: 'ru' as const,
+      open: 'Отменить изменения за период…',
+      show: 'Посмотреть',
+      back: 'Что вернётся',
+      others: 'Другие поля (1) в списке не названы: они учтены только в числах вверху.',
+    },
+  ])(
+    'предпросмотр ($language): поля, которых нет в списке, названы числом; все в списке — строки нет',
+    async (texts) => {
+      const title: UndoPreviewField = {
+        ...(keyReport()[1] as UndoReportItem),
+        field: 'title',
+        title: 'Збій',
+        change: { from: 'Збій', to: 'Курс' },
+      }
+      // В числах два поля — этапы двух сделок; в списке одно, потом оба.
+      for (const total of [1, 2]) {
+        const history = fakeHistoryApi([], keyReport())
+        history.changes = {
+          total,
+          rows: [title, { ...title, entityId: DEAL_B }].slice(0, total),
+        }
+        await renderAt('/settings/api-keys', { history, language: texts.language })
+        const period = await openPeriod(texts.open)
+        fireEvent.click(within(period).getByRole('button', { name: texts.show }))
+        await screen.findByRole('region', { name: texts.back })
+        expect(screen.queryAllByText(texts.others)).toHaveLength(total === 1 ? 1 : 0)
+        cleanup()
+      }
     },
   )
 

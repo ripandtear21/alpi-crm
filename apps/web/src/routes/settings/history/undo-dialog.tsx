@@ -287,7 +287,9 @@ function Preview({ projectId, counts }: { projectId: string; counts: UndoPreview
           </ul>
         </section>
       )}
-      {counts.changes && <PreviewChanges projectId={projectId} changes={counts.changes} />}
+      {counts.changes && (
+        <PreviewChanges projectId={projectId} changes={counts.changes} fields={fields} />
+      )}
       {counts.records.reverted === 0 ? (
         <Notice kind="status">{t('dialog.nothingToRevert')}</Notice>
       ) : (
@@ -297,13 +299,19 @@ function Preview({ projectId, counts }: { projectId: string; counts: UndoPreview
   )
 }
 
-/** Поля предпросмотра: что вернётся («було — стане») и что останется как есть, с причиной. */
+/**
+ * Поля предпросмотра: что вернётся («було — стане») и что останется как есть, с причиной. `fields` —
+ * сколько полей в предпросмотре всего: этапа, ответственного и других прежних полей в строках нет,
+ * они только в числах.
+ */
 function PreviewChanges({
   projectId,
   changes: { total, rows },
+  fields,
 }: {
   projectId: string
   changes: NonNullable<UndoPreview['changes']>
+  fields: number
 }) {
   const { t } = useTranslation('history')
   return (
@@ -322,6 +330,9 @@ function PreviewChanges({
         <p className="undo-dialog__hint">
           {t('dialog.changesShown', { shown: rows.length, total })}
         </p>
+      )}
+      {fields > total && (
+        <p className="undo-dialog__hint">{t('dialog.otherFields', { count: fields - total })}</p>
       )}
     </>
   )

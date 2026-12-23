@@ -134,7 +134,7 @@ describe('сборка реестра обработчиков отката', ()
       { field: 'title', value: 'Було' },
       { field: 'amount', value: 5 },
     ]
-    const found = await deal?.inspect?.(trx, [{ id: 'id', values }], ctx, [])
+    const found = await deal?.inspect?.(trx, [{ id: 'id', values }], ctx, [], { lock: false })
     expect(asked).toEqual([['amount'], ['title']])
     expect(Object.fromEntries(found?.get('id') ?? [])).toEqual({
       title: { current: 'Було' },

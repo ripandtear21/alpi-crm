@@ -505,6 +505,139 @@ describe('отмена изменений ключа: название и сум
       expect(report.counts.fields).toEqual(counts.fields)
     })
 
+    /** Удаление строк сделки `deal` ломается: `body` — что делает триггер базы; ответ — убрать его. */
+    async function breakLineDelete(deal: string, body: string): Promise<() => Promise<void>> {
+      const name = `break_line_${++counter}`
+      await sql
+        .raw(`create function ${name}() returns trigger language plpgsql as $$ begin
+          if old.deal_id = '${deal}' then ${body}; end if; return old; end $$`)
+        .execute(h.owner)
+      await sql
+        .raw(`create trigger ${name} before delete on deal_product
+          for each row execute function ${name}()`)
+        .execute(h.owner)
+      return async () => {
+        await sql.raw(`drop function ${name}() cascade`).execute(h.owner)
+      }
+    }
+    const DEADLOCK = "raise exception 'взаимная блокировка' using errcode = '40P01'"
+
+    /** Ключ добавил в сделку строку товара; id строки. */
+    async function keyLine(key: KeyClient, deal: string): Promise<string> {
+      const res = await key.call(app, 'POST', `/v1/deals/${deal}/products`, {
+        project,
+        body: { productId: product, quantity: 1 },
+      })
+      return (await json<DealView>(res, 201)).products[0]?.id ?? ''
+    }
+
+    it('удаление строки ключа получило отказ базы: строка осталась — сумма и валюта не тронуты с причиной, повторный запуск — 409', async () => {
+      const key = await newKey()
+      const { deal } = await seed()
+      const from = started()
+      const line = await keyLine(key, deal)
+      await patch(key, 'deal', deal, { title: 'Збій', amount: 900, currency: 'UAH' })
+      const repair = await breakLineDelete(deal, DEADLOCK)
+      let report: UndoProgress
+      try {
+        report = await undo(key, from)
+      } finally {
+        await repair()
+      }
+
+      expect(itemOf(report.items, line, null)).toMatchObject({
+        reason: 'REFUSED',
+        detail: 'DB_40P01',
+      })
+      for (const field of ['amount', 'currency']) {
+        expect(itemOf(report.items, deal, field)).toMatchObject({
+          outcome: 'skipped',
+          reason: 'REFUSED',
+          detail: 'DEAL_HAS_PRODUCTS',
+        })
+        expect(await historyOf(deal, field)).toHaveLength(1)
+      }
+      const kept = { title: 'Курс для Олени', amount: 900, currency: 'UAH' }
+      expect(await row('deal', deal)).toMatchObject(kept)
+
+      const again = await undoCall(key, from, later(), 'undo')
+      expect((await json<{ code: string }>(again, 409)).code).toBe('NOTHING_TO_UNDO')
+      expect(await row('deal', deal)).toMatchObject(kept)
+    })
+
+    it('отмена оборвалась на удалении строки и продолжена: строка убрана со второго раза — сумма и валюта вернулись', async () => {
+      const key = await newKey()
+      const { deal } = await seed()
+      const from = started()
+      const line = await keyLine(key, deal)
+      await patch(key, 'deal', deal, { amount: 900, currency: 'UAH' })
+      const job = await start(key, from)
+      const repair = await breakLineDelete(deal, 'perform pg_terminate_backend(pg_backend_pid())')
+      try {
+        await expect(run(job)).rejects.toThrow()
+      } finally {
+        await repair()
+      }
+      expect(await row('deal', deal)).toMatchObject({ amount: 900, currency: 'UAH' })
+
+      const report = await run(job)
+      expect(itemOf(report.items, line, null)).toMatchObject({ outcome: 'reverted' })
+      expect(report.counts.fields).toMatchObject({ reverted: 2 })
+      expect(await row('deal', deal)).toMatchObject({ amount: 100.5, currency: 'EUR' })
+    })
+
+    it('строка ключа осталась после отказа в одной отмене; её убрали — следующая отмена, за период суммы, сумму возвращает', async () => {
+      const key = await newKey()
+      const { deal } = await seed()
+      const from = started()
+      const line = await keyLine(key, deal)
+      await pause()
+      const middle = new Date()
+      await pause()
+      await patch(key, 'deal', deal, { amount: 900 })
+      const repair = await breakLineDelete(deal, DEADLOCK)
+      try {
+        const report = await undo(key, from, middle)
+        expect(itemOf(report.items, line, null)).toMatchObject({ detail: 'DB_40P01' })
+      } finally {
+        await repair()
+      }
+      expect(changeOf(await preview(key, middle), deal, 'amount')).toMatchObject({
+        detail: 'DEAL_HAS_PRODUCTS',
+      })
+
+      const removed = await admin.call(app, 'DELETE', `/v1/deals/${deal}/products/${line}`, {
+        project,
+      })
+      expect(removed.status).toBe(204)
+      const report = await undo(key, middle)
+      expect(itemOf(report.items, deal, 'amount')).toMatchObject({ outcome: 'reverted' })
+      expect((await row('deal', deal)).amount).toBe(100.5)
+    })
+
+    it('ключ менял только сумму, а валюту записали мимо истории: разошлась со своей последней строкой — сумма не тронута; совпала — вернулась', async () => {
+      const key = await newKey()
+      const [silent, same] = [(await seed()).deal, (await seed()).deal]
+      for (const id of [silent, same]) {
+        await patch(admin, 'deal', id, { currency: 'USD' })
+        await patch(admin, 'deal', id, { currency: 'UAH' })
+      }
+      const from = started()
+      await pause()
+      for (const id of [silent, same]) await patch(key, 'deal', id, { amount: 900 })
+      await sql`update deal set currency = 'USD' where id = ${silent}`.execute(h.owner)
+
+      const counts = await preview(key, from)
+      const report = await undo(key, from)
+
+      const skipped = { reason: 'CHANGED_AFTER', laterEdit: null }
+      expect(changeOf(counts, silent, 'amount')).toMatchObject({ ...skipped, change: null })
+      expect(itemOf(report.items, silent, 'amount')).toMatchObject(skipped)
+      expect(itemOf(report.items, silent, 'currency')).toBeUndefined()
+      expect(await row('deal', silent)).toMatchObject({ amount: 900, currency: 'USD' })
+      expect(await row('deal', same)).toMatchObject({ amount: 100.5, currency: 'UAH' })
+    })
+
     it('строку ключа потом правил человек: она остаётся, и сумма не возвращается — в предпросмотре и в отчёте', async () => {
       const key = await newKey()
       const { deal } = await seed()
@@ -725,8 +858,10 @@ describe('отмена изменений ключа: название и сум
       const handler = UNDO_REGISTRY.get('deal') as UndoEntityHandler
       const hiding: UndoEntityHandler = {
         ...handler,
-        async inspect(trx, records, ctx, ids) {
-          const states = new Map((await handler.inspect?.(trx, records, ctx, ids))?.get(deal))
+        async inspect(trx, records, ctx, ids, options) {
+          const states = new Map(
+            (await handler.inspect?.(trx, records, ctx, ids, options))?.get(deal),
+          )
           states.set('title', { current: states.get('title')?.current, hidden: true })
           return new Map([[deal, states]])
         },
