@@ -152,6 +152,23 @@ describe('экран источников: список', () => {
 })
 
 describe('экран источников: ключ', () => {
+  it('ключ сменён, а перечитать список не вышло — окно с ключом остаётся: второй раз его не показать', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    api.list = async () => {
+      throw new RolesApiError(500, 'INTERNAL')
+    }
+    fireEvent.click(within(card).getByRole('button', { name: 'Змінити ключ' }))
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Змінити ключ' }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Ключ джерела «Лендинг вебінару»' })
+    expect(await screen.findByText(LOAD_FAILED)).toBeTruthy()
+    const key = within(dialog).getByRole('textbox', { name: 'Ключ джерела' }) as HTMLInputElement
+    expect(key.value).toBe(api.issuedKeys.at(-1))
+    expect(document.body.contains(dialog)).toBe(true)
+  })
+
   it('создание показывает ключ один раз, пример curl и ссылку на API; после закрытия ключа нигде нет', async () => {
     const clipboard = stubClipboard()
     const api = await renderAt('/settings/intake-sources')
@@ -240,6 +257,9 @@ describe('экран источников: ключ', () => {
   })
 })
 
+/** Список источников не загрузился: сервер ответил ошибкой. */
+const LOAD_FAILED = 'Не вдалося завантажити джерела. Оновіть сторінку.'
+
 describe('экран источников: куда идёт регистрация (тикет crm-intake/13)', () => {
   const OPEN = 'Змінити угоду для реєстрації'
 
@@ -283,6 +303,36 @@ describe('экран источников: куда идёт регистрац�
     expect(await within(dialog).findByText('Немає права на цю дію.')).toBeTruthy()
     expect(select.value).toBe('new_deal')
     expect(card.textContent).toContain('У відкриту угоду клієнта')
+  })
+
+  it('сервер отказал и правке, и перечитыванию списка — окно и выбор на месте, список сказал о сбое; повтор сохраняет', async () => {
+    const api = fakeIntakeSourcesApi()
+    const { list, update } = api
+    await renderAt('/settings/intake-sources', { api })
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    fireEvent.click(within(card).getByRole('button', { name: OPEN }))
+    const dialog = await screen.findByRole('dialog')
+    const select = within(dialog).getByRole('combobox') as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'new_deal' } })
+    const broken = async () => {
+      throw new RolesApiError(500, 'INTERNAL')
+    }
+    api.update = broken
+    api.list = broken
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    expect(await screen.findByText(LOAD_FAILED)).toBeTruthy()
+    expect(
+      await within(dialog).findByText('Не вдалося виконати дію. Спробуйте ще раз.'),
+    ).toBeTruthy()
+    // То же самое окно, а не открытое заново.
+    expect(screen.getByRole('dialog')).toBe(dialog)
+    expect(select.value).toBe('new_deal')
+
+    Object.assign(api, { list, update })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const again = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    expect(again.textContent).toContain('Завжди нова угода')
   })
 
   it('новый источник: по умолчанию — в открытую сделку, можно выбрать «всегда новая»', async () => {

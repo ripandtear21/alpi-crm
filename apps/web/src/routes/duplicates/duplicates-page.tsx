@@ -20,6 +20,7 @@ import { EmptyState, Notice, Skeleton } from '../../ui/feedback.tsx'
 import { PhoneNumber } from '../../ui/phone-number.tsx'
 import { DealPairs } from '../contacts/merge/merge-dialog.tsx'
 import type { DealPairChoice } from '../contacts/merge/merges-api.tsx'
+import { isRepeatClick, useDealPairs, useFootMessage } from '../contacts/merge/use-deal-pairs.tsx'
 import { dropMovedTasks } from '../deals/$dealId/handed-over.tsx'
 import {
   type DuplicateContact,
@@ -36,10 +37,11 @@ import './duplicates.css'
 // предпросмотр каждого слияния (`…/merge/preview`) и подтверждение; группа из нескольких
 // записей — последовательные слияния в выбранную, каждое со своим откатом (решено без
 // владельца — подтвердить). Открытые сделки контактов в одной воронке — блоком окна слияния
-// карточки контакта: остаются открытыми, пару можно объединить по желанию (тикет crm-deals/17).
-// Отказ сервера в предпросмотре или слиянии показывается как пришёл. «Не дубль» и «Об'єднати» — в строке своей пары (тикет
-// crm-pipedrive-look/64): «Об'єднати» пары сливает только её две записи; у группы из трёх и
-// больше записей остаётся «Об'єднати всі (N)» — слияние всей группы.
+// карточки контакта: остаются открытыми, у каждой можно выбрать, с какой её объединить (тикеты
+// crm-deals/17, crm-intake/14).
+// Отказ сервера в предпросмотре или слиянии показывается как пришёл. «Не дубль» и «Об'єднати» — в
+// строке своей пары (тикет crm-pipedrive-look/64): «Об'єднати» пары сливает только её две записи;
+// у группы из трёх и больше записей остаётся «Об'єднати всі (N)» — слияние всей группы.
 // Экран — только с правом «контакти: змінювати» (счётчик в шапке).
 
 const recordName = (record: DuplicateContact) =>
@@ -339,12 +341,6 @@ function PreviewOf({
       {preview.isError && <Notice kind="alert">{errorText(preview.error)}</Notice>}
       {preview.data && (
         <>
-          <DealPairs
-            pairs={preview.data.dealPairs}
-            chosen={chosen}
-            taken={taken}
-            onChange={onChange}
-          />
           <ul className="duplicates__preview">
             {PREVIEW_ITEMS.filter((key) => previewCount(preview.data, key) > 0).map((key) => (
               <li key={key}>{t(`preview.${key}`, { count: previewCount(preview.data, key) })}</li>
@@ -355,6 +351,12 @@ function PreviewOf({
                 <li>{t('preview.nothing')}</li>
               )}
           </ul>
+          <DealPairs
+            deals={preview.data.mergeableDeals}
+            chosen={chosen}
+            taken={taken}
+            onChange={onChange}
+          />
         </>
       )}
     </li>
@@ -386,47 +388,32 @@ function MergeDialog({
   // По умолчанию остаётся самая старая запись: у неё обычно история и сделки.
   const oldest = [...group.records].sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))[0]
   const [survivorId, setSurvivorId] = useState(oldest?.id ?? '')
-  /** Для каждой сливаемой записи — сделки, которые объединить вместе с ней. */
-  const [dealPairs, setDealPairs] = useState<Record<string, DealPairChoice[]>>({})
   const [done, setDone] = useState<DoneMerge[]>([])
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const message = useFootMessage()
   const others = group.records.filter((record) => record.id !== survivorId)
-  /** Сделки, которые скроют слияния остальных записей группы: в паре записи `id` их уже нет. */
-  const takenFor = (id: string) =>
-    Object.entries(dealPairs)
-      .filter(([other]) => other !== id)
-      .flatMap(([, pairs]) => pairs.map((pair) => pair.mergeDealId))
-  /** Новый выбор записи `id`; пары других записей со сделкой, которую он скрывает, снимаются. */
-  const choose = (id: string, pairs: DealPairChoice[]) => {
-    const hidden = pairs.map((pair) => pair.mergeDealId)
-    setDealPairs((value) => ({
-      ...Object.fromEntries(
-        Object.entries(value).map(([other, list]) => [
-          other,
-          list.filter(
-            (pair) => !hidden.includes(pair.keepDealId) && !hidden.includes(pair.mergeDealId),
-          ),
-        ]),
-      ),
-      [id]: pairs,
-    }))
-  }
   const started = done.length > 0
+  const root = duplicatesQueryKey(projectId)
+  const previewKey = (id: string) => [...root, 'preview', survivorId, id]
   const previews = useQueries({
     queries: others.map((record) => ({
-      queryKey: [...duplicatesQueryKey(projectId), 'preview', survivorId, record.id],
+      queryKey: previewKey(record.id),
       queryFn: () => api.preview(projectId, survivorId, record.id),
       // После первого слияния предпросмотр не показывается, а о слитой паре API ответил бы 404.
       enabled: !started,
       retry: false,
     })),
   })
+  /** Для каждой сливаемой записи — сделки, которые объединить вместе с ней. */
+  const pairs = useDealPairs(
+    Object.fromEntries(
+      others.map((record, index) => [record.id, previews[index]?.data?.mergeableDeals]),
+    ),
+  )
   const name = (id: string) => {
     const record = group.records.find((r) => r.id === id)
     return record ? recordName(record) : id
   }
-  const root = duplicatesQueryKey(projectId)
   /** Группы и счётчик заново; `previews: false` — без предпросмотров этого окна. */
   const refresh = ({ previews }: { previews: boolean }) =>
     queryClient.invalidateQueries({
@@ -435,30 +422,48 @@ function MergeDialog({
     })
 
   async function confirm() {
+    if (pairs.takeDropped()) {
+      message.show(t('errors.MERGE_DEAL_PAIR_INVALID'))
+      return
+    }
     setBusy(true)
-    setError(null)
+    message.clear()
     let merged = false
+    let pairRefused = false
     try {
       // По одному: каждое слияние — своё действие со своим откатом.
       for (const record of others) {
         if (done.some((merge) => merge.mergedId === record.id && !merge.undone)) continue
-        const { mergeId } = await api.merge(projectId, survivorId, record.id, dealPairs[record.id])
+        const { mergeId } = await api.merge(projectId, survivorId, record.id, pairs.of(record.id))
         merged = true
         setDone((list) => [...list, { mergedId: record.id, mergeId, undone: false }])
       }
     } catch (failure) {
-      setError(errorText(failure))
+      message.show(errorText(failure))
+      pairRefused =
+        failure instanceof DuplicatesApiError && failure.code === 'MERGE_DEAL_PAIR_INVALID'
     } finally {
       setBusy(false)
       if (merged) dropMovedTasks(queryClient, projectId)
       // Здесь `started` ещё прежний: окно перерисуется позже, и `enabled` слитую пару не удержит.
       await refresh({ previews: !merged })
+      // Только после отказа из-за пары: о прочих отказах сказано другое, снятая пара — ещё нет.
+      if (pairRefused) {
+        pairs.settle(
+          Object.fromEntries(
+            others.map(({ id }) => [
+              id,
+              queryClient.getQueryData<MergePreview>(previewKey(id))?.mergeableDeals,
+            ]),
+          ),
+        )
+      }
     }
   }
 
   async function undo(merge: DoneMerge) {
     setBusy(true)
-    setError(null)
+    message.clear()
     try {
       await api.undo(projectId, merge.mergeId)
       dropMovedTasks(queryClient, projectId)
@@ -466,7 +471,7 @@ function MergeDialog({
         list.map((item) => (item.mergeId === merge.mergeId ? { ...item, undone: true } : item)),
       )
     } catch (failure) {
-      setError(errorText(failure))
+      message.show(errorText(failure))
     } finally {
       setBusy(false)
       await refresh({ previews: false })
@@ -480,16 +485,21 @@ function MergeDialog({
       title={t('merge.title')}
       className="duplicates__dialog"
       footer={
-        started ? (
-          <Button onClick={onClose}>{t('merge.close')}</Button>
-        ) : (
-          <>
-            <Button onClick={onClose}>{t('merge.cancel')}</Button>
-            <Button variant="primary" busy={busy} onClick={confirm}>
+        <>
+          {message.node}
+          <Button onClick={onClose}>{t(started ? 'merge.close' : 'merge.cancel')}</Button>
+          {!started && (
+            <Button
+              variant="primary"
+              busy={busy}
+              onClick={(event) => {
+                if (!isRepeatClick(event)) void confirm()
+              }}
+            >
               {t('merge.confirm', { count: others.length })}
             </Button>
-          </>
-        )
+          )}
+        </>
       }
     >
       {!started && (
@@ -504,7 +514,8 @@ function MergeDialog({
                   checked={record.id === survivorId}
                   onChange={() => {
                     setSurvivorId(record.id)
-                    setDealPairs({})
+                    pairs.reset()
+                    message.clear()
                   }}
                 />
                 <span>
@@ -531,9 +542,9 @@ function MergeDialog({
                 key={`${survivorId}:${record.id}`}
                 merged={record}
                 preview={previews[index] as UseQueryResult<MergePreview>}
-                chosen={dealPairs[record.id] ?? []}
-                taken={takenFor(record.id)}
-                onChange={(pairs) => choose(record.id, pairs)}
+                chosen={pairs.of(record.id)}
+                taken={pairs.takenFor(record.id)}
+                onChange={(next) => pairs.choose(record.id, next)}
               />
             ))}
           </ul>
@@ -558,7 +569,6 @@ function MergeDialog({
           ))}
         </ul>
       )}
-      {error && <Notice kind="alert">{error}</Notice>}
     </Dialog>
   )
 }
