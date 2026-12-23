@@ -266,3 +266,31 @@ Code: `apps/web/src/routes/settings/intake-sources/intake-sources-page.tsx:155-1
 3. Почему сделку, выбранную в одной строке, нельзя выбрать в другой, хотя её видно?
    - Ответ: сделка входит не больше чем в одну пару. Её оставили в списке с пометкой, чтобы было ясно, куда она делась.
    - Строки: `apps/web/src/routes/contacts/merge/merge-dialog.tsx:343-387`
+
+## 11. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Тикет crm-intake/14, проверена голова 399b623a. Слияние без выбранной пары с первого нажатия исправлено на карточке контакта и на странице «Дублі».
+>
+> Act on: none
+> CI: прогон 51418585173 на 399b623a — зелёный.
+>
+> Could not verify: удержание Enter и программа чтения с экрана в настоящем браузере.
+> Consider: none
+> Noted: `apps/web/src/routes/contacts/merge/merge-dialog.tsx:148`, `apps/web/src/routes/duplicates/duplicates-page.tsx:496` [low] — удержание Enter может показать сообщение и сразу отправить слияние; `duplicates-page.tsx:442` [low] — в группе из трёх записей после отказа на втором слиянии сообщение просит повторить, а кнопки уже нет, окно надо открыть заново.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 315423
+
+Code: `apps/web/src/routes/contacts/merge/merge-dialog.tsx:148-148` · key lines: 148
+
+```tsx
+              if (!isRepeatClick(event)) void confirm()
+```
+
+Code: `apps/web/src/routes/duplicates/duplicates-page.tsx:496-496` · key lines: 496
+
+```tsx
+                if (!isRepeatClick(event)) void confirm()
+```

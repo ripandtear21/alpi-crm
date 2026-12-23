@@ -1,7 +1,8 @@
 # Ускорить запись `pipedrive-sync load`
 
 Type: task
-Status: claimed 2026-12-23T11:26Z
+Status: done 2026-12-23T20:31Z
+PR: #437
 Risk: high
 Blocked by: 30
 Source: замер в crm-pipedrive-sync/30 (PR #430), 2026-12-22; решение управляющей сессии, не решение владельца: владелец может изменить
@@ -28,18 +29,23 @@ Source: замер в crm-pipedrive-sync/30 (PR #430), 2026-12-22; решени�
 
 - [ ] Профиль до правки записан в «Результат».
   - evidence: commit pass · crm-pipedrive-sync/31: закреплённые заметки не читают все ссылки проекта, замеры и инструкция · - - · 2d0f3ea51dd4f4d353e5295815e8e7836888ee5a
+  - evidence: review pass · PR #437 · - - · 44c811f80de497b8b7acbbecc8da0380491e89bd
 - [ ] На одних поддельных данных содержимое базы до и после правки совпадает: даты, авторы, `change_log`, ссылки, проблемы; сравнение повторяемо.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-resume.test.ts` exit 0 (7 тестов, 5 прогонов: все таблицы двух баз совпали); разово та же проверка против базы, написанной кодом cbb75238, exit 0 · mac - · 2d0f3ea51dd4f4d353e5295815e8e7836888ee5a
+  - evidence: review pass · PR #437 · - - · 44c811f80de497b8b7acbbecc8da0380491e89bd
 - [ ] Тесты: обрыв посреди сущности, повтор без дублей, ошибка одной записи не роняет соседние.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-resume.test.ts` exit 0 (обрыв посреди пяти сущностей, повтор без дублей, ошибка одной записи); 10 мутантов красные · mac - · 2d0f3ea51dd4f4d353e5295815e8e7836888ee5a
   - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/load-resume.test.ts exit 0 (доработка: 14 тестов, ошибки до одного и двух обрывов подряд, досвязывание, предел ошибок, отпечаток списков; 16 мутантов красные) · mac - · d6fb62401dc8ccd3a730fc81670dc79f0d78c476
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-resume.test.ts` exit 0 (третий круг: 25 тестов, обрыв --entities на шести сущностях и полная загрузка после него; 5 мутантов красные) · mac - · c0054214bd25db2e966fd251c35fd92d3bd70aa1
   - evidence: test-run pass · CI run 51362852170 success на 2f6ad6ca (пятый круг): load-crash-*.test.ts — перебор обрывов, 12 файлов, load-crash.test.ts — полнота; load-resume.test.ts 31 тест · mac - · 899134ce0b15ce79febcb75d422fa22279fcde57
   - evidence: test-run pass · CI run 51387636179 success на 3d726972 (шестой круг): load-crash-*.test.ts — перебор обрывов, 20 файлов, load-crash.test.ts — полнота; load-order.test.ts, load-check.test.ts, load-resume.test.ts · mac - · 3d7269725fd6df18d8385f468c1f9f208a3e2ac2
+  - evidence: review pass · PR #437 · - - · 44c811f80de497b8b7acbbecc8da0380491e89bd
 - [ ] Замеры до и после, числа в инструкции обновлены.
   - evidence: commit pass · crm-pipedrive-sync/31: закреплённые заметки не читают все ссылки проекта, замеры и инструкция · - - · 2d0f3ea51dd4f4d353e5295815e8e7836888ee5a
   - evidence: commit pass · cb64636dc60754d424021ff8ffe5363aeb927aef · - - · d6fb62401dc8ccd3a730fc81670dc79f0d78c476
+  - evidence: review pass · PR #437 · - - · 44c811f80de497b8b7acbbecc8da0380491e89bd
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51429758035 · ci - · 44c811f80de497b8b7acbbecc8da0380491e89bd
 
 Проверка: линза правильности (`correctness`), затем полное ревью ветки (`Risk: high`).
 
