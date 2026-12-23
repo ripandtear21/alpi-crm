@@ -48,9 +48,9 @@ import {
   type LoadEntity,
 } from '../pipedrive-sync/entities.ts'
 import {
-  failedRecords,
   LoadError,
   type LoadProject,
+  loadFailures,
   loadSummary,
   parseProjectArg,
   renderLoadReport,
@@ -361,12 +361,9 @@ async function runLoadCommand(
     out.log(`Итог: ${redact(file)}`)
     if (dryRun) out.log('Проверка --dry-run: всё записанное откатилось, зеркало не включалось')
     for (const line of loadSummary(result)) out.log(`  ${redact(line)}`)
-    const failed = failedRecords(result).length
-    if (failed > 0) {
-      out.error(`Не записано записей: ${failed} — id и коды в итоге`)
-      return 1
-    }
-    return 0
+    const failures = loadFailures(result)
+    for (const line of failures) out.error(line)
+    return failures.length > 0 ? 1 : 0
   } catch (error) {
     out.error(`Загрузка остановлена: ${redact(describeError(error))}`)
     out.error('Та же команда ещё раз продолжит загрузку с места остановки.')

@@ -172,6 +172,23 @@ export async function hasList(root: string, run: string, list: ArchiveList): Pro
 }
 
 /**
+ * Отпечаток списков запуска — размер и время файлов, без чтения: список выгрузили заново или
+ * подменили — отпечаток другой, даже если записей столько же.
+ */
+export async function listsStamp(
+  root: string,
+  run: string,
+  lists: readonly ArchiveList[],
+): Promise<string> {
+  const parts: string[] = []
+  for (const list of lists) {
+    const info = await lstatOrNull(listFile(root, run, list))
+    parts.push(`${list} ${info ? `${info.size} ${info.mtimeMs}` : '—'}`)
+  }
+  return parts.join('; ')
+}
+
+/**
  * Пишет список целиком: строки JSON во временный файл 0600, затем переименование. Строка с
  * `secret` (токен API) пишется с `***` вместо него. Временный файл прошлого запуска удаляется,
  * новый создаётся только новым (`wx`): по символической ссылке запись не идёт.

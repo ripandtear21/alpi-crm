@@ -115,6 +115,8 @@ export interface EntityResult {
   outcomes: Record<string, number>
   /** id Pipedrive (у лида — uuid) и код ошибки (SQLSTATE или FORMAT) — без данных записи. */
   failed: { id: number | string; code: string }[]
+  /** Ошибок прерванной загрузки, чьи id не поместились в её состояние (load.ts, MAX_SAVED_FAILED). */
+  unlisted?: number | undefined
 }
 
 export const emptyResult = (): EntityResult => ({ outcomes: {}, failed: [] })
@@ -127,6 +129,7 @@ function add(result: EntityResult, outcome: string, n = 1): void {
 export function mergeResult(target: EntityResult, source: EntityResult): void {
   for (const [outcome, n] of Object.entries(source.outcomes)) add(target, outcome, n)
   target.failed.push(...source.failed)
+  if (source.unlisted) target.unlisted = (target.unlisted ?? 0) + source.unlisted
 }
 
 /** Записей между сохранениями места внутри сущности (WriteProgress). */
@@ -146,8 +149,8 @@ export interface WritePlace {
  * записей (та же версия — `unchanged`).
  */
 export interface WriteProgress {
-  /** Место прошлого запуска в списке из `total` записей; null — писать с начала. */
-  from(total: number): WritePlace | null
+  /** Место прошлого запуска; null — писать с начала. */
+  from: WritePlace | null
   /** Записей между сохранениями места (PLACE_STEP). */
   step: number
   save(place: WritePlace): Promise<void>
@@ -160,7 +163,7 @@ async function writeInSteps(
   write: (part: unknown[], result: EntityResult) => Promise<void>,
 ): Promise<EntityResult> {
   const result = emptyResult()
-  const from = progress?.from(records.length)
+  const from = progress?.from
   if (from) mergeResult(result, from.result)
   for (let done = from?.done ?? 0; done < records.length; ) {
     const part = records.slice(done, done + (progress?.step ?? PLACE_STEP))

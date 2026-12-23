@@ -1,13 +1,15 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDb, type Database, migrateToLatest } from '@alpi/db'
 import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
-import { runLoad } from './load.ts'
+import { type EntityResult, type LoadEntity, PLACE_STEP, type WritePlace } from './entities.ts'
+import { failedRecords, loadFailures, MAX_SAVED_FAILED, renderLoadReport, runLoad } from './load.ts'
 import { deal, LOAD_TOKEN, person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
@@ -32,7 +34,9 @@ const BAD_TEXT = 'зламаний\u0000текст'
 
 interface Base {
   owner: Kysely<Database>
+  ownerUrl: string
   app: Kysely<Database>
+  appUrl: string
   archive: string
   projects: { code: string; id: string }[]
   fake: FakePipedrive
@@ -122,10 +126,19 @@ let torn: Base
 /** Начало теста: времена не раньше него — «сейчас» (testing/db-content.ts). */
 let startedAt: Date
 
+const opened: Base[] = []
+
 async function openBase(database: string): Promise<Base> {
+  const root = createDb(testDb.connectionString)
+  try {
+    await sql`create database ${sql.id(database)}`.execute(root)
+  } finally {
+    await root.destroy()
+  }
   const url = new URL(testDb.connectionString)
   url.pathname = `/${database}`
-  const owner = createDb(url.href)
+  const ownerUrl = url.href
+  const owner = createDb(ownerUrl)
   await migrateToLatest(owner)
   const password = randomBytes(16).toString('hex')
   const role = `resume_${database}`
@@ -146,26 +159,23 @@ async function openBase(database: string): Promise<Base> {
   await setRoute(app, { pipedrivePipelineId: 1, projectCode: 'alpi' })
   await setRoute(app, { pipedrivePipelineId: 2, projectCode: 'franch' })
   const fake = dataset()
-  return {
+  const base = {
     owner,
+    ownerUrl,
     app,
+    appUrl: url.href,
     archive: mkdtempSync(join(tmpdir(), 'pipedrive-resume-')),
     projects,
     fake,
     fetch: withDuplicates(fake),
   }
+  opened.push(base)
+  return base
 }
 
 beforeAll(async () => {
   startedAt = new Date()
   testDb = await startTestDatabase()
-  const root = createDb(testDb.connectionString)
-  try {
-    await sql`create database even`.execute(root)
-    await sql`create database torn`.execute(root)
-  } finally {
-    await root.destroy()
-  }
   even = await openBase('even')
   torn = await openBase('torn')
   // Индекс, с которым загрузка работала до миграции 0065.
@@ -177,9 +187,9 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  for (const base of [even, torn]) {
-    await base?.app.destroy()
-    await base?.owner.destroy()
+  for (const base of opened) {
+    await base.app.destroy()
+    await base.owner.destroy()
   }
   await testDb?.stop()
 })
@@ -192,7 +202,7 @@ const client = (base: Base) =>
     now: () => NOW.getTime(),
   })
 
-async function load(base: Base) {
+async function load(base: Base, extra: Partial<Parameters<typeof runLoad>[0]> = {}) {
   const logs: string[] = []
   const run = runLoad({
     db: base.app,
@@ -205,6 +215,7 @@ async function load(base: Base) {
     now: () => NOW,
     log: (message) => logs.push(message),
     placeStep: STEP,
+    ...extra,
   })
   return {
     logs,
@@ -237,14 +248,26 @@ const goOn = (base: Base) => sql`drop trigger test_stop on external_link`.execut
 /** Строки «продолжение с места» — без строки о продолжении самой загрузки. */
 const continued = (logs: string[]) => logs.filter((m) => /^Продолжение (?!загрузки)/.test(m))
 
-/** Место, сохранённое оборванной загрузкой. */
-async function savedPlace(base: Base) {
+/** Состояние оборванной загрузки. */
+async function savedState(base: Base) {
   const row = await base.owner
     .selectFrom('pipedrive_cursor')
     .select('backfill_state')
     .where('entity', '=', 'load')
     .executeTakeFirstOrThrow()
-  return (row.backfill_state as { place?: { entity: string; done: number; total: number } }).place
+  return row.backfill_state as {
+    run: string
+    results: Partial<Record<LoadEntity, EntityResult>>
+    places: Partial<Record<LoadEntity, WritePlace>>
+  }
+}
+
+/** Место, сохранённое оборванной загрузкой. */
+async function savedPlace(base: Base) {
+  const { places } = await savedState(base)
+  const [saved, ...others] = Object.entries(places)
+  expect(others).toEqual([])
+  return saved ? { entity: saved[0], ...saved[1] } : undefined
 }
 
 /** Содержимое обеих баз совпало во всех таблицах; возвращает его. */
@@ -430,25 +453,226 @@ describe('загрузка с обрывами пишет то же, что ро
     expect(await openIssues(torn, 'deal')).not.toContain('1060 NO_ROUTE')
   })
 
-  it('список выгружен заново другой длины — сохранённое место к нему не относится', async () => {
+  it('список выгружен заново, записей столько же — сохранённое место к нему не относится', async () => {
     torn.fake.state.deals.set(1074, deal(74, { person_id: 950, status: 'won', won_time: T3 }))
     await stopAt(torn, 'deal', 1074)
     expect((await load(torn)).result).toBeNull()
     await goOn(torn)
-    const row = await torn.owner
-      .selectFrom('pipedrive_cursor')
-      .select('backfill_state')
-      .where('entity', '=', 'load')
-      .executeTakeFirstOrThrow()
-    const { run } = row.backfill_state as { run: string }
-    rmSync(join(torn.archive, run, 'deals.jsonl'))
-    // Новая сделка — первой в списке: с прежнего места она осталась бы незаписанной.
-    const deals = [...torn.fake.state.deals]
+    const total = (await savedPlace(torn))?.total
+    rmSync(join(torn.archive, (await savedState(torn)).run, 'deals.jsonl'))
+    // Новая сделка — первой в списке вместо прежней первой: с прежнего места она осталась бы
+    // незаписанной.
+    const [, ...deals] = [...torn.fake.state.deals]
     torn.fake.state.deals.clear()
     torn.fake.state.deals.set(1075, deal(75, { person_id: 950, status: 'won', won_time: T3 }))
     for (const [id, raw] of deals) torn.fake.state.deals.set(id, raw)
     const resumed = await load(torn)
+    expect(resumed.result?.archived.find((a) => a.list === 'deals')?.count).toBe(total)
     expect(continued(resumed.logs)).toEqual([])
     expect(await isLinked(torn, 'deal', 1075)).toBe(true)
+  })
+})
+
+/** Команда `pipedrive-sync load`: вывод, код выхода и последний файл итога. */
+async function command(base: Base, args: string[] = []) {
+  const lines: string[] = []
+  const exit = await runPipedriveSyncCli(
+    ['load', ...base.projects.flatMap((p) => ['--project', `${p.code}=${p.id}`]), ...args],
+    {
+      env: {
+        PIPEDRIVE_API_TOKEN: LOAD_TOKEN,
+        DATABASE_URL: base.appUrl,
+        MIGRATION_DATABASE_URL: base.ownerUrl,
+        PIPEDRIVE_SYNC_ARCHIVE_DIR: base.archive,
+      },
+      cwd: base.archive,
+      out: { log: (m) => lines.push(m), error: (m) => lines.push(m) },
+      fetch: base.fetch,
+      now: () => NOW,
+      sleep: async () => {},
+    },
+  )
+  const file = lines.find((line) => line.startsWith('Итог: '))?.slice('Итог: '.length)
+  return { exit, output: lines.join('\n'), report: file ? readFileSync(file, 'utf8') : null }
+}
+
+const errorTable = (report: string | null) => report?.split('## Ошибки записи')[1]
+
+/** Строка сущности в таблице «Запись» итога; пометка о прошлом запуске убрана. */
+const entityRow = (report: string | null, entity: string) =>
+  report
+    ?.split('## Запись')[1]
+    ?.split('\n')
+    .find((line) => line.startsWith(`| ${entity} |`))
+    ?.replace('записано в прошлом запуске: ', '')
+    // Порядок исходов jsonb не хранит.
+    .split(/, | \| /)
+    .sort()
+    .join(', ')
+
+/** Запись ссылки `entityType` № `externalId` отклоняется ограничением базы — ошибка записи. */
+async function rejectLink(base: Base, entityType: string, externalId: number) {
+  await sql`
+    alter table external_link add constraint ${sql.id(`test_${entityType}`)}
+      check (entity_type <> ${sql.lit(entityType)} or external_id <> ${sql.lit(String(externalId))})
+  `.execute(base.owner)
+}
+const acceptLink = (base: Base, entityType: string) =>
+  sql`alter table external_link drop constraint ${sql.id(`test_${entityType}`)}`.execute(base.owner)
+
+describe('итог прерванной загрузки называет все ошибки записи', () => {
+  it('два обрыва подряд после ошибок в контактах и сделках: итог и код выхода как у ровной; следующая загрузка чистая', async () => {
+    const whole = await openBase('report_even')
+    const base = await openBase('report_torn')
+    const expected = await command(whole)
+    expect(expected.exit).toBe(1)
+    expect(errorTable(expected.report)).toContain('| contact | 934 | 22021 |')
+    expect(errorTable(expected.report)).toContain('| deal | 1068 | FORMAT |')
+
+    await stopAt(base, 'task', 3018)
+    expect(await command(base)).toMatchObject({ exit: 1, report: null })
+    await stopAt(base, 'note', 4013)
+    expect(await command(base)).toMatchObject({ exit: 1, report: null })
+    await goOn(base)
+    const resumed = await command(base)
+    expect(resumed.exit).toBe(1)
+    expect(errorTable(resumed.report)).toBe(errorTable(expected.report))
+    const count = /Не записано записей: \d+/
+    expect(resumed.output.match(count)?.[0]).toBe(expected.output.match(count)?.[0])
+    for (const entity of ['organization', 'contact', 'deal']) {
+      expect(entityRow(resumed.report, entity)).toBe(entityRow(expected.report, entity))
+    }
+    expect(resumed.report).toContain('Загрузка прерывалась.')
+
+    // Записи с ошибкой в Pipedrive исправили: новая загрузка не помнит ошибок законченной.
+    const { state } = base.fake
+    for (const id of [934, 936]) state.persons.delete(id)
+    for (const id of [1067, 1068]) state.deals.delete(id)
+    for (const id of [3102, 3103]) state.activities.delete(id)
+    for (const id of [4203]) state.notes.delete(id)
+    const next = await command(base)
+    expect(next.output).not.toContain('Продолжение')
+    expect(errorTable(next.report)?.trim()).toBe('Нет.')
+    expect(next.exit).toBe(0)
+  })
+
+  it('причина ошибки ушла: продолжение записывает и законченную сущность, и пройденную часть', async () => {
+    const base = await openBase('retry')
+    await rejectLink(base, 'contact', 903)
+    await rejectLink(base, 'deal', 1004)
+    await stopAt(base, 'deal', 1036)
+    expect((await load(base)).result).toBeNull()
+    const places = (await savedState(base)).places
+    expect(places.deal?.result.failed).toContainEqual({ id: 1004, code: '23514' })
+    expect(await isLinked(base, 'contact', 903)).toBe(false)
+    await goOn(base)
+    await acceptLink(base, 'contact')
+    await acceptLink(base, 'deal')
+    const resumed = await load(base)
+    expect(continued(resumed.logs)).toHaveLength(1)
+    expect(summary(resumed, 'contact').failed.map((f) => f.id)).toEqual([934, 936])
+    expect(summary(resumed, 'deal').failed.map((f) => f.id)).toEqual([1067, 1068])
+    expect(await isLinked(base, 'contact', 903)).toBe(true)
+    expect(await isLinked(base, 'deal', 1004)).toBe(true)
+    // Сделки контакта записались раньше него — их связало досвязывание.
+    const pending = await openIssues(base, 'deal')
+    expect(pending.filter((issue) => issue.endsWith('PENDING_LINK'))).toEqual(['1062 PENDING_LINK'])
+  })
+
+  it('обрыв в досвязывании: дочитанные записи дописываются, их ошибки — в итоге', async () => {
+    const base = await openBase('relink')
+    const { state } = base.fake
+    // Обоих контактов нет в списке, по id они есть: 999 не пишется, на 998 — обрыв.
+    state.byId.set('persons/999', person(999, { org_id: null, first_name: BAD_TEXT }) as Raw)
+    state.byId.set('persons/998', person(998, { org_id: null }) as Raw)
+    state.deals.set(1076, deal(76, { person_id: 998, status: 'won', won_time: T3 }))
+    await stopAt(base, 'contact', 998)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    const resumed = await load(base)
+    const { relink } = resumed.result ?? {}
+    expect(relink?.fetched).toBe(2)
+    expect(relink?.entities.find((e) => e.name === 'contact')?.result.failed).toEqual([
+      { id: 999, code: '22021' },
+    ])
+    expect(await isLinked(base, 'contact', 998)).toBe(true)
+    expect(await openIssues(base, 'deal')).not.toContain('1076 PENDING_LINK')
+  })
+
+  it('ошибок больше предела состояния: лишние — числом в итоге, код выхода 1, состояние не растёт', async () => {
+    const base = await openBase('many')
+    for (let id = 20_001; id <= 20_000 + MAX_SAVED_FAILED + 3; id++) {
+      base.fake.state.persons.set(id, person(id, { add_time: null, update_time: null }) as Raw)
+    }
+    await stopAt(base, 'task', 3018)
+    const step = { placeStep: PLACE_STEP }
+    expect((await load(base, step)).result).toBeNull()
+    // Второй обрыв там же: лишние ошибки не посчитаны дважды.
+    expect((await load(base, step)).result).toBeNull()
+    await goOn(base)
+    const saved = (await savedState(base)).results.contact
+    expect(saved?.failed).toHaveLength(MAX_SAVED_FAILED)
+    // Ещё две ошибки контактов — из самой выгрузки (934, 936).
+    expect(saved?.unlisted).toBe(5)
+    const { result } = await load(base, step)
+    if (!result) throw new Error('загрузка не закончилась')
+    expect(failedRecords(result).filter((f) => f.entity === 'contact')).toHaveLength(
+      MAX_SAVED_FAILED,
+    )
+    expect(renderLoadReport(result)).toContain('Ещё ошибок: 5 —')
+    const listed = failedRecords(result).length
+    expect(loadFailures(result)).toEqual([`Не записано записей: ${listed + 5} — id и коды в итоге`])
+  })
+
+  it('--entities после обрыва: ошибки и недописанное остальных сущностей — в итоге', async () => {
+    const base = await openBase('subset')
+    await stopAt(base, 'deal', 1036)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    const { result } = await load(base, { entities: ['note'] })
+    if (!result) throw new Error('загрузка не закончилась')
+    expect(result.entities.map((e) => e.name)).toEqual([
+      'note',
+      'user',
+      'dictionary',
+      'field',
+      'organization',
+      'contact',
+      'deal',
+    ])
+    expect(failedRecords(result)).toContainEqual({ entity: 'contact', id: 934, code: '22021' })
+    expect(entityRow(renderLoadReport(result), 'deal')).toContain('не дописано: пройдено 30 из')
+  })
+
+  it('--from-archive другой папки: места и ошибок прерванной загрузки в ней нет', async () => {
+    const base = await openBase('other_archive')
+    await stopAt(base, 'deal', 1036)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    const { run } = await savedState(base)
+    cpSync(join(base.archive, run), join(base.archive, '2026-12-13'), { recursive: true })
+    const other = await load(base, { fromArchive: '2026-12-13' })
+    expect(other.result).toMatchObject({ run: '2026-12-13', resumed: false })
+    expect(other.result?.entities.filter((e) => e.skipped)).toEqual([])
+    expect(continued(other.logs)).toEqual([])
+    expect(summary(other, 'contact').failed.map((f) => f.id)).toEqual([934, 936])
+  })
+
+  it('состояние прежней версии команды без итогов: итог честно неполный, код выхода 1', async () => {
+    const base = await openBase('old_state')
+    await stopAt(base, 'task', 3018)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    await sql`
+      update pipedrive_cursor set backfill_state = backfill_state - 'results' - 'places' - 'fetched'
+      where entity = 'load'
+    `.execute(base.owner)
+    const { result } = await load(base)
+    if (!result) throw new Error('загрузка не закончилась')
+    expect(renderLoadReport(result)).toMatch(/\| contact \| \d+ \| записано/)
+    expect(renderLoadReport(result)).toContain(
+      'записано в прошлом запуске, итог не сохранился | неизвестно |',
+    )
+    expect(loadFailures(result).join('\n')).toContain('Ошибки записи прерванного запуска')
   })
 })

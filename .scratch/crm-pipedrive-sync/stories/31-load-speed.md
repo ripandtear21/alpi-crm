@@ -51,7 +51,7 @@ Code: `apps/api/src/pipedrive-sync/notes.ts:358-368` · key lines: 360, 363, 364
 
 ## 4. Место внутри сущности
 
-Code: `apps/api/src/pipedrive-sync/entities.ts:157-172` · key lines: 163, 164, 166, 168
+Code: `apps/api/src/pipedrive-sync/entities.ts:160-175` · key lines: 167, 168, 170, 172
 ```ts
 async function writeInSteps(
   records: readonly unknown[],
@@ -59,7 +59,7 @@ async function writeInSteps(
   write: (part: unknown[], result: EntityResult) => Promise<void>,
 ): Promise<EntityResult> {
   const result = emptyResult()
-  const from = progress?.from(records.length)
+  const from = progress?.from
   if (from) mergeResult(result, from.result)
   for (let done = from?.done ?? 0; done < records.length; ) {
     const part = records.slice(done, done + (progress?.step ?? PLACE_STEP))
@@ -75,37 +75,60 @@ async function writeInSteps(
 - Почему здесь: одна функция для шести длинных сущностей; опрос и ночная сверка `progress` не передают и идут прежним путём.
 - Без него: обрыв на последней тысяче задач означал бы пройти все 600 тысяч ещё раз.
 - Требование: [Что сделать, п. 3](../issues/31-load-speed.md#что-сделать)
-- Риски и пробелы test-ов: место сохраняется после записей, поэтому повторяется до 500 уже записанных; дублей нет, их версия та же. Ошибки пройденных записей повтор не пробует ещё раз.
+- Риски и пробелы test-ов: место сохраняется после записей, поэтому повторяется до 500 уже записанных; дублей нет, их версия та же. В итоге они стоят как `unchanged`, а не `created` — итог говорит об этом сам.
 
 ## 5. Когда сохранённому месту верить нельзя
 
-Code: `apps/api/src/pipedrive-sync/load.ts:726-739` · key lines: 729, 730, 735, 736
+Code: `apps/api/src/pipedrive-sync/load.ts:832-838` · key lines: 832, 835, 837
 ```ts
-    const result = await def.write(ctx, undefined, {
-      from(total) {
-        // Список другой длины — выгружен заново: место относится не к нему.
-        if (place?.entity !== def.name || place.scope !== scope || place.total !== total)
-          return null
-        options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${total}`)
-        return place
-      },
-      step: options.placeStep ?? PLACE_STEP,
-      save: (reached) => {
-        place = { entity: def.name, scope, ...reached }
-        return save()
-      },
-    })
+      const stamp = await listsStamp(root, run, def.needs)
+      const place = places.get(def.name)
+      let from: WritePlace | null = null
+      if (place && place.scope === scope && place.stamp === stamp) {
+        options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${place.total}`)
+        from = { ...place, result: await retryFailed(ctx, def, place.result) }
+      }
 ```
 
-- Что делает: берёт место, только если сущность, проекты загрузки, маршруты воронок и длина списка те же; иначе начинает сущность с начала.
-- Почему здесь: состояние загрузки уже хранит `load.ts` в `pipedrive_cursor`; место лежит в той же строке.
+- Что делает: берёт место, только если проекты загрузки, маршруты воронок и файлы списков (размер и время) те же; иначе начинает сущность с начала.
+- Почему здесь: состояние загрузки уже хранит `load.ts` в `pipedrive_cursor`; место лежит в той же строке. Файлы не читаются, поэтому проверка не зависит от числа записей.
 - Без него: владелец завёл недостающий маршрут после обрыва, а сделки этой воронки из пройденной части остались бы незаписанными.
 - Требование: [Что сделать, пп. 3 и 4](../issues/31-load-speed.md#что-сделать)
-- Риски и пробелы test-ов: другой маршрут и список другой длины проверяет `load-resume.test.ts`. Список той же длины с другим порядком записей не распознаётся; архив одного запуска для этого надо подменить руками.
+- Риски и пробелы test-ов: другой маршрут и заново выгруженный список с тем же числом записей проверяет `load-resume.test.ts`. Копия архива с новым временем файлов тоже начнёт сущность сначала — это только лишнее время.
 
-## 6. Содержимое базы то же
+## 6. Ошибки записи переживают обрыв
 
-Code: `apps/api/src/pipedrive-sync/load-resume.test.ts:250-259` · key lines: 252, 253, 254, 256
+Code: `apps/api/src/pipedrive-sync/load.ts:501-518` · key lines: 512, 515, 516
+```ts
+async function retryFailed(
+  ctx: LoadContext,
+  def: EntityDef,
+  saved: EntityResult,
+): Promise<EntityResult> {
+  const list = def.issueEntity === null ? null : idList(def)
+  if (list === null || saved.failed.length === 0) return saved
+  const failed = new Set(saved.failed.map((f) => f.id))
+  const ids = new Set<number>()
+  for (const raw of await ctx.list(list)) {
+    const id = recordId(raw)
+    if (id !== null && failed.has(id)) ids.add(id)
+  }
+  const result = emptyResult()
+  mergeResult(result, { ...saved, failed: saved.failed.filter((f) => !ids.has(Number(f.id))) })
+  mergeResult(result, await def.write(ctx, ids))
+  return result
+}
+```
+
+- Что делает: при продолжении ещё раз пишет записи, которые не записались до обрыва, и у законченных сущностей, и в пройденной части. В итоге остаются только те ошибки, что не ушли.
+- Почему здесь: итоги всех записанных сущностей теперь лежат в состоянии загрузки до её конца, и повтор идёт в том же порядке зависимостей.
+- Без него: ошибки контактов и сделок после обрыва на задачах пропадали из итога, и команда могла закончиться кодом 0.
+- Требование: [Что сделать, пп. 3 и 4](../issues/31-load-speed.md#что-сделать)
+- Риски и пробелы test-ов: два обрыва подряд сравнивает с ровной загрузкой `load-resume.test.ts`. Пользователей и лиды выборочно не пишут: их ошибки остаются в итоге до новой загрузки. Состояние хранит id 1000 ошибок сущности, остальные — числом.
+
+## 7. Содержимое базы то же
+
+Code: `apps/api/src/pipedrive-sync/load-resume.test.ts:273-282` · key lines: 275, 276, 277, 279
 ```ts
 /** Содержимое обеих баз совпало во всех таблицах; возвращает его. */
 async function expectSame() {
@@ -125,17 +148,17 @@ async function expectSame() {
 - Требование: [Done when](../issues/31-load-speed.md#done-when)
 - Риски и пробелы test-ов: обе базы пишет нынешний код; против базы, написанной прежним кодом, сравнение сделано один раз.
 
-## 7. Что сознательно не меняли
+## 8. Что сознательно не меняли
 
 Каждая запись по-прежнему своя транзакция; триггеры, row-level security, роль приложения и `change_log` не тронуты. Чтение ссылок пачкой по 500 и другие отложенные правки — предложениями с оценкой в [«Результате»](../issues/31-load-speed.md#результат): расчёт уже около двух часов.
 - Требование: [Что сделать, п. 4](../issues/31-load-speed.md#что-сделать)
 
-## 8. Как проверено
+## 9. Как проверено
 
 - `gate fast` (lint и typecheck) — exit 0.
-- `load-resume.test.ts` (7 тестов) и `project-isolation.test.ts` (79) — exit 0, по пять прогонов. Остальные 28 файлов тестов `pipedrive-sync` и `cli/pipedrive-sync.test.ts` — exit 0.
-- 10 мутантов в копии дерева (место, маршруты, длина списка, итог, порядок сохранения, ошибка записи, ссылки заметок, прежний индекс) — все красные.
-- Загрузка 25 % объёма на поддельном Pipedrive: контакт 3,5 мс, сделка 5,5, задача 4,1, заметка 4,9, код выхода 0. Полный объём — расчёт. Настоящий Pipedrive не запрашивался.
+- `load-resume.test.ts` (14 тестов) и `project-isolation.test.ts` (79) — exit 0, по пять прогонов. Остальные 28 файлов тестов `pipedrive-sync`, `cli/pipedrive-sync.test.ts` и `cli/local-stand.test.ts` — exit 0.
+- Мутанты в копии дерева — все красные: 10 первого круга и 16 доработки (итоги, ошибки, предел, отпечаток списков, дочитанные записи). Один из 16 сначала выжил, тест усилен.
+- Загрузка 25 % объёма на поддельном Pipedrive: контакт 3,5 мс, сделка 5,5, задача 4,1, заметка 4,9, код выхода 0. После доработки — короткий прогон 4 %: запросов на запись столько же. Полный объём — расчёт. Настоящий Pipedrive не запрашивался.
 - Требование: [Done when](../issues/31-load-speed.md#done-when)
 
 ## Проверить себя
@@ -145,7 +168,10 @@ async function expectSame() {
    - Строки: `packages/db/migrations/0065_external_link_record_idx.ts:6-13`
 2. Процесс убили между записью части и сохранением места. Что случится при повторе?
    - Ответ: До 500 уже записанных записей пройдут ещё раз без дублей: место сохраняется после записи и обогнать её не может.
-   - Строки: `apps/api/src/pipedrive-sync/entities.ts:165-169`
+   - Строки: `apps/api/src/pipedrive-sync/entities.ts:168-173`
 3. Зачем рядом с местом хранить маршруты и проекты?
    - Ответ: От них зависит, куда пишется запись. Сменились — пройденные записи могли бы попасть в другой проект, и сущность надо пройти с начала.
-   - Строки: `apps/api/src/pipedrive-sync/load.ts:375-382`
+   - Строки: `apps/api/src/pipedrive-sync/load.ts:433-440`
+4. Загрузка оборвалась дважды, а у сделок были ошибки. Может ли команда закончиться кодом 0?
+   - Ответ: Только если при продолжении эти сделки записались. Иначе ошибки остаются в итоге, и код выхода 1 — даже когда их id не поместились в состояние.
+   - Строки: `apps/api/src/pipedrive-sync/load.ts:932-943`
