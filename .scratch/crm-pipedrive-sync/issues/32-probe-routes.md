@@ -35,8 +35,10 @@ Source: поручение управляющей сессии 2026-12-23. По 
 
 - [ ] Тесты: маршрут есть, маршрута нет, база не задана, база недоступна, воронка без сделок, контакт с парами в двух воронках.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/cli/pipedrive-sync.test.ts --maxWorkers 1` exit 0 · mac - · 40903a3c74503021eaf3779b3cd737d0f90875d6
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/cli/pipedrive-sync.test.ts --maxWorkers 1` exit 0 · mac - · 4819a2a32c1579b6f0099434a1e0d5c1521bea0a
 - [ ] Тесты: справочники, смена привязок, полная загрузка — видимость полей как у чистой загрузки; фильтр по отвязанной воронке не переносится пустым.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-changed.test.ts --maxWorkers 1` exit 0 · mac - · 40903a3c74503021eaf3779b3cd737d0f90875d6
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-changed.test.ts --maxWorkers 1` exit 0 · mac - · 4819a2a32c1579b6f0099434a1e0d5c1521bea0a
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
