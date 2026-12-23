@@ -7,21 +7,21 @@ import {
   type BulkJobInfo,
   BulkRecordError,
 } from '../../bulk/registry.ts'
-import { lockReturningTasks } from '../../tasks/deal-transfer.ts'
 import type { OperationDescription } from '../operation.ts'
 import {
   executePlan,
   HISTORY_UNDO_ACTION,
   mayUndo,
+  orderedRecords,
   parseRecordKey,
   planRecords,
   recordKey,
   refusalCode,
-  touchedRecords,
   type UndoSubject,
   undoContext,
 } from './engine.ts'
 import { emitOperationUndone } from './events.ts'
+import { lockPortion } from './locks.ts'
 import type { UndoContext, UndoRegistry } from './registry.ts'
 import { type PlannedItem, undoCounts, writeItems } from './report.ts'
 
@@ -124,18 +124,12 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     validate: () => 'откат запускается только маршрутами отката',
     async select(trx, _filter, ctx) {
       const undo = await undoOf(trx, ctx)
-      return (await touchedRecords(trx, await targetsOf(trx, undo.id))).map(recordKey)
+      return (await orderedRecords(trx, registry, await targetsOf(trx, undo.id))).map(recordKey)
     },
     // Записи вне прав не отдаются каркасу: они идут в отчёт отката (apply).
     async inScope(trx, ids, bulk) {
-      await lockContacts(trx, ids)
-      // Со сделками вернутся их задачи (bulk-undo/deal-fields.ts): блокировки — до первой записи.
-      const deals = ids.map(parseRecordKey).filter((ref) => ref?.entityType === 'deal')
-      await lockReturningTasks(
-        trx,
-        undoIdOf(bulk.params),
-        deals.map((ref) => ref?.entityId ?? ''),
-      )
+      const refs = ids.map(parseRecordKey).filter((ref) => ref !== null)
+      await lockPortion(trx, undoIdOf(bulk.params), refs)
       return new Set(ids)
     },
     async apply(trx, key, bulk) {
@@ -207,27 +201,6 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       await emitOperationUndone(trx, job, undoId, counts)
     },
   }
-}
-
-/**
- * Контакты порции — до её сделок и в порядке id (тикет crm-history/15): откат идёт от сделок к
- * контактам, а слияние, корзина контакта и правка сделки блокируют контакт раньше сделки
- * (deals/store.ts, lockDeals) — порция, в которой есть и сделки, и контакты, сцепилась бы с ними
- * (40P01).
- */
-async function lockContacts(trx: Transaction<Database>, keys: readonly string[]): Promise<void> {
-  const ids = keys.flatMap((key) => {
-    const ref = parseRecordKey(key)
-    return ref?.entityType === 'contact' ? [ref.entityId] : []
-  })
-  if (ids.length === 0) return
-  await trx
-    .selectFrom('contact')
-    .select('id')
-    .where('id', 'in', ids)
-    .orderBy('id')
-    .forUpdate()
-    .execute()
 }
 
 /** Пропуск записи целиком: вне прав (NO_PERMISSION) или отказ (REFUSED с кодом). */

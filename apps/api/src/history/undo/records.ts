@@ -56,6 +56,21 @@ function dealContext(trx: Transaction<Database>, ctx: UndoContext): DealContext 
   }
 }
 
+/** Контекст функций контактов от имени того, кто откатывает. */
+export function contactContext(trx: Transaction<Database>, ctx: UndoContext): ContactContext {
+  const { permissions } = ctx.access
+  return {
+    db: trx,
+    projectId: ctx.projectId,
+    actorId: ctx.actorId,
+    ip: null,
+    scope: permissions.scopes.contacts,
+    permissions,
+    viewer: ctx.viewer,
+    dependents: DEAL_CONTACT_DEPENDENTS,
+  }
+}
+
 const iso = (value: unknown) => (typeof value === 'string' ? value : null)
 
 export const DEAL_UNDO_BASE: UndoHandlerPart = {
@@ -141,20 +156,9 @@ export const CONTACT_UNDO_BASE: UndoHandlerPart = {
     return new Set(rows.map((row) => row.id))
   },
   async trash(trx, id, ctx) {
-    const { permissions } = ctx.access
-    const contact: ContactContext = {
-      db: trx,
-      projectId: ctx.projectId,
-      actorId: ctx.actorId,
-      ip: null,
-      scope: permissions.scopes.contacts,
-      permissions,
-      viewer: ctx.viewer,
-      dependents: DEAL_CONTACT_DEPENDENTS,
-    }
     // Без подтверждения: контакт, у которого остались живые сделки, не трогается
     // (CONTACT_HAS_DEALS) — сделки, созданные той же операцией, откат убирает раньше контакта.
-    refused(await trashContact(contact, id, null))
+    refused(await trashContact(contactContext(trx, ctx), id, null))
   },
 }
 
@@ -166,7 +170,9 @@ export const ORGANIZATION_UNDO_BASE: UndoHandlerPart = {
       .selectFrom('organization')
       .select(['id', 'deleted_at'])
       .where('id', 'in', [...ids])
-    const rows = await (lock ? query.forUpdate() : query).execute()
+    // Ключа организации откат не меняет — та же блокировка, что у порции (undo/locks.ts): она не
+    // мешает правкам контактов и сделок, которые на неё ссылаются.
+    const rows = await (lock ? query.forNoKeyUpdate() : query).execute()
     return new Map(rows.map((row) => [row.id, stateOf(row)]))
   },
   async inScope(trx, ids, ctx, purpose) {

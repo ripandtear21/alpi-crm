@@ -33,10 +33,12 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 //
 // - Какие записи — из history_operation_record откатываемых операций (не из change_log:
 //   окончательное удаление стирает историю записи, а затронутое остаётся).
-// - Поле возвращается к `before` первой строки истории откатываемых операций, если после их
-//   последней строки по этому полю нет строк других операций или ручных правок (строки самого
-//   отката — не чужие); иначе — CHANGED_AFTER с автором и временем самой поздней такой строки (по
-//   истории, а не сравнением значений — решено без владельца, подтвердить).
+// - Поле возвращается к `before` первой строки истории откатываемых операций, если после неё по
+//   этому полю нет строк других операций или ручных правок (строки самого отката — не чужие);
+//   иначе — CHANGED_AFTER с автором и временем самой поздней такой строки (по истории, а не
+//   сравнением значений — решено без владельца, подтвердить). Чужая правка между двумя изменениями
+//   ключа — такой же конфликт: правило одно для всех полей (тикет 16, пункт 10; решено без
+//   владельца, подтвердить). У массовой операции строка поля записи одна, «между» у неё не бывает.
 // - Запись целиком: нет строки — PURGED, а удалённая окончательно самими откатываемыми операциями
 //   (строка истории `deleted` заметки ключа, записанная до тикета 12) — NOT_UNDOABLE; вне прав — NO_PERMISSION; слита —
 //   MERGED; в корзине не из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в
@@ -46,12 +48,13 @@ import { countItems, type PlannedItem, writeItems } from './report.ts'
 //   операции, другого отката, системы (ответ владельца 1 от 2026-12-02, тикет 11); иначе
 //   CHANGED_AFTER_CREATE с автором и временем самой поздней правки. Созданная, которую в корзину
 //   положили сами откатываемые операции (`deletedAt` в их строках, без конфликта по нему), —
-//   «повернуто» без действия: она уже там (тикет 13). Изменённая запись — по полям; поле, которого
+//   «повернуто» без действия: она уже там (тикет 13). Изменённую запись, которую операции убрали в
+//   корзину ещё раз после того, как человек её вернул, откат не трогает: CHANGED_AFTER на запись
+//   целиком. Остальная изменённая запись — по полям; поле, которого
 //   обработчик не знает (у заметки — прежние `updatedAt`), — NOT_UNDOABLE на поле.
-// - Сверяемые поля (registry.ts, `inspected`; тикет 15: название, сумма и валюта сделки, имя и
-//   фамилия контакта) — строже: чужая правка между изменениями ключа — тоже CHANGED_AFTER;
-//   значение, которое разошлось с последней строкой операций (записали мимо истории), —
-//   CHANGED_AFTER без автора; прежнего значения в истории нет — NOT_UNDOABLE; отказ обработчика —
+// - Сверяемые поля (registry.ts, `inspected`; тикеты 15, 16 — key-undo/) — строже: значение,
+//   которое разошлось с последней строкой операций (записали мимо истории), — CHANGED_AFTER без
+//   автора; поля больше нет или оно недоступно — его отказ, даже если значение разошлось; прежнего значения в истории нет — NOT_UNDOABLE; отказ обработчика —
 //   REFUSED на поле. Связанные поля (сумма и валюта) возвращаются или пропускаются вместе, и
 //   правка одного из них — конфликт обоих, даже если откатываемые операции его не меняли. Такое
 //   поле пары сверяется со своей последней строкой истории; нет строк — сверить не с чем.
@@ -179,7 +182,7 @@ export function mayUndo(
 }
 
 /** Проект текущей транзакции (withProject). */
-async function currentProject(trx: Kysely<Database>): Promise<string> {
+export async function currentProject(trx: Kysely<Database>): Promise<string> {
   const { rows } = await sql<{ id: string | null }>`
     select nullif(current_setting('app.project_id', true), '') as id
   `.execute(trx)
@@ -309,6 +312,29 @@ export async function touchedRecords(
     )
 }
 
+/**
+ * Записи операций `operationIds` в порядке отката: touchedRecords, а внутри вида — как просит его
+ * обработчик (registry.ts, `order`). Порядок считается один раз, при запуске: его хранит задача.
+ */
+export async function orderedRecords(
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  operationIds: readonly string[],
+): Promise<RecordRef[]> {
+  const refs = await touchedRecords(trx, operationIds)
+  const ordered: RecordRef[] = []
+  for (const type of new Set(refs.map((ref) => ref.entityType))) {
+    const own = refs.filter((ref) => ref.entityType === type)
+    const ids = await registry.get(type)?.order?.(
+      trx,
+      own.map((ref) => ref.entityId),
+      operationIds,
+    )
+    ordered.push(...(ids?.map((entityId) => ({ entityType: type, entityId })) ?? own))
+  }
+  return ordered
+}
+
 /** Контекст обработчиков: кто откатывает, его права и охват сейчас. */
 export async function undoContext(
   trx: Transaction<Database>,
@@ -340,7 +366,7 @@ interface LaterRow {
   actor_intake_source_id: string | null
 }
 
-/** Правка не раньше последней строки операций; иначе — между их строками. */
+/** `after_last` — правка не раньше последней строки операций; иначе — между их строками. */
 interface ConflictRow extends LaterRow {
   after_last: boolean
 }
@@ -393,6 +419,9 @@ type FieldProblem = Pick<PlannedItem, 'reason'> & Partial<Pick<PlannedItem, 'det
 /** Сверка поля с историей и обработчиком; null — вернуть можно (или уже как было). */
 function fieldProblem(target: TargetField, state: UndoFieldState | undefined): FieldProblem | null {
   if (target.unknown || !state) return { reason: 'NOT_UNDOABLE' }
+  if (state.unavailable && state.refusal !== undefined) {
+    return { reason: 'REFUSED', detail: state.refusal }
+  }
   // Значение записали мимо истории (синхронизация Pipedrive): тоже поздняя правка, автора нет.
   if (!isDeepStrictEqual(state.current, target.after)) return { reason: 'CHANGED_AFTER' }
   if (state.refusal !== undefined && !target.settled) {
@@ -538,7 +567,7 @@ async function planGroup(
 
   // Поле (у связанных полей — их группа) → самая поздняя строка другой операции или ручной правки
   // не раньше первой строки откатываемых операций (одна транзакция — одна операция, поэтому равное
-  // время — тоже чужое). Конфликт ли строка между первой и последней — conflictOf ниже.
+  // время — тоже чужое).
   const groupOf = (field: string) => handler.linked.get(field) ?? field
   const later = await sql<ConflictRow>`
     with grp as (
@@ -567,10 +596,8 @@ async function planGroup(
   `.execute(trx)
   const conflicts = new Map<string, ConflictRow>()
   for (const row of later.rows) conflicts.set(`${row.entity_id}/${row.field}`, row)
-  const conflictOf = (id: string, field: string): ConflictRow | undefined => {
-    const row = conflicts.get(`${id}/${groupOf(field)}`)
-    return row && (row.after_last || handler.inspected.has(field)) ? row : undefined
-  }
+  const conflictOf = (id: string, field: string): ConflictRow | undefined =>
+    conflicts.get(`${id}/${groupOf(field)}`)
 
   // Второе поле пары, которое откатываемые операции не меняли: id → поле → значение по истории.
   const partners = await untouchedPartners(trx, type, handler.linked, targetFields)
@@ -633,13 +660,27 @@ async function planGroup(
     // В корзине из-за самих откатываемых операций: `deletedAt` есть в их строках, и после них по
     // нему никто не правил. Изменённой записи поле вернёт обработчик; созданная уже там, куда её
     // убрал бы откат, — «повернуто» без действия (тикет crm-history/13).
-    const trashedByOps = fields.has('deletedAt') && !conflictOf(id, 'deletedAt')
+    const trashEdit = conflictOf(id, 'deletedAt')
+    const trashedByOps = fields.has('deletedAt') && !trashEdit?.after_last
     if (state.kind === 'trashed' && !trashedByOps) {
       plans.push(none([skipWhole(ref, 'TRASHED_AFTER')]))
       continue
     }
     if (createdAt && state.kind === 'trashed') {
       plans.push(none([item(ref, null, { outcome: 'reverted', reason: null })]))
+      continue
+    }
+    if (state.kind === 'trashed' && trashEdit) {
+      // Человек вернул запись из корзины, а операции убрали её снова: она остаётся в корзине, и
+      // остальные её поля — как есть.
+      plans.push(
+        none([
+          skipWhole(ref, 'CHANGED_AFTER', {
+            laterEdit: laterEdit(trashEdit),
+            laterChangeId: trashEdit.id,
+          }),
+        ]),
+      )
       continue
     }
     if (createdAt) {
@@ -822,7 +863,7 @@ export async function previewUndo(
   if (!resolved.ok) return resolved
   const ctx = await undoContext(trx, randomUUID(), request.actorId, access as MemberAccess)
   const { operationIds } = resolved.value
-  const refs = await touchedRecords(trx, operationIds)
+  const refs = await orderedRecords(trx, registry, operationIds)
   const items = (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items)
   const changes = items.flatMap(({ laterChangeId, change, ...row }) =>
     change === undefined ? [] : [{ ...row, change }],
@@ -864,7 +905,7 @@ export async function startUndo(
   const { operationIds } = resolved.value
   const undoId = randomUUID()
   const ctx = await undoContext(trx, undoId, request.actorId, access as MemberAccess)
-  const refs = await touchedRecords(trx, operationIds)
+  const refs = await orderedRecords(trx, registry, operationIds)
   const preview = countItems(
     (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items),
   )

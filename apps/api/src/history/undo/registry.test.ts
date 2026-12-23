@@ -149,6 +149,55 @@ describe('сборка реестра обработчиков отката', ()
       UndoRegistryError,
     )
   })
+
+  // Тикет crm-history/16.
+  it('поля по началу имени (`custom.`) достаются своей части — и сверка, и возврат; поле с полным именем — его части; порядок записей — не больше одного на вид', async () => {
+    const named: UndoFieldValue[][] = []
+    const custom: UndoFieldValue[][] = []
+    const part = (calls: UndoFieldValue[][]): UndoHandlerPart => ({
+      ...fieldsPart([], calls),
+      async inspect(_trx, records) {
+        return new Map(
+          records.map((r) => [r.id, new Map(r.values.map((v) => [v.field, { current: v.value }]))]),
+        )
+      },
+    })
+    const order = async (_trx: unknown, ids: readonly string[]) => [...ids].reverse()
+    const deal = buildUndoRegistry([
+      base,
+      { ...part(named), fields: new Set(['title']), order },
+      { ...part(custom), prefix: 'custom.' },
+    ]).get('deal')
+    for (const names of [deal?.fields, deal?.inspected]) {
+      expect(names?.has('custom.city')).toBe(true)
+      expect(names?.has('title')).toBe(true)
+      expect(names?.has('customCity')).toBe(false)
+    }
+    expect(await deal?.order?.(trx, ['a', 'b'], [])).toEqual(['b', 'a'])
+
+    const values = [
+      { field: 'custom.city', value: 'Було' },
+      { field: 'title', value: 'Було' },
+    ]
+    const found = await deal?.inspect?.(trx, [{ id: 'id', values }], ctx, [], { lock: false })
+    expect([...(found?.get('id')?.keys() ?? [])].sort()).toEqual(['custom.city', 'title'])
+    await deal?.revert?.(trx, 'id', values, ctx)
+    expect(named).toEqual([[{ field: 'title', value: 'Було' }]])
+    expect(custom).toEqual([[{ field: 'custom.city', value: 'Було' }]])
+    await expect(
+      deal?.revert?.(trx, 'id', [{ field: 'customCity', value: 'x' }], ctx),
+    ).rejects.toThrow(/customCity/)
+
+    expect(() => buildUndoRegistry([base, { entityType: 'deal', prefix: 'custom.' }])).toThrow(
+      /revert/,
+    )
+    expect(() =>
+      buildUndoRegistry([
+        { ...base, order },
+        { entityType: 'deal', order },
+      ]),
+    ).toThrow(/order/)
+  })
 })
 
 describe('отказ функции модуля в откате', () => {

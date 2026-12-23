@@ -189,7 +189,7 @@ const MAX_NAME_LENGTH = 100
 const MAX_KEYS = 10
 
 /** Изменяемые поля контакта; при изменении отсутствующее поле не меняется. */
-interface ContactInput {
+export interface ContactInput {
   firstName?: string
   lastName?: string | null
   language?: ContactLanguage | null
@@ -748,7 +748,8 @@ async function createContact(
   return ok(await contactView(ctx, row))
 }
 
-async function updateContact(
+/** Правка контакта. Зовут маршруты и отмена изменений ключа (history/key-undo/contact-keys.ts). */
+export async function updateContact(
   ctx: ContactContext,
   id: string,
   input: ContactInput,

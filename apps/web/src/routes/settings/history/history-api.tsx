@@ -106,6 +106,8 @@ export interface HistoryApi {
   undo(projectId: string, undoId: string, cursor?: string | null): Promise<UndoProgress>
   /** Имена участников проекта (`GET /deals/owners`): кто запускал и кто менял. */
   people(projectId: string): Promise<HistoryPerson[]>
+  /** Организация сделки в предпросмотре: название; нет доступа или её самой — отказ. */
+  organization(projectId: string, id: string): Promise<{ name: string }>
 }
 
 /** Отказ API: код ответа и код ошибки из тела. */
@@ -176,6 +178,7 @@ export function createHistoryApi(
       return { ...rest, nextCursor: next_cursor }
     },
     people: (projectId) => json(projectId, 'GET', '/deals/owners'),
+    organization: (projectId, id) => json(projectId, 'GET', `/organizations/${id}`),
   }
   return api
 }

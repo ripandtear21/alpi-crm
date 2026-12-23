@@ -24,6 +24,7 @@ import {
 import { problem } from '../http/problem.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
+import { withoutHiddenFields } from './hidden-fields.ts'
 import { previewResponse } from './preview.ts'
 import { recordTitles, titleKey } from './titles.ts'
 import {
@@ -385,6 +386,25 @@ async function undoProgress(c: Ctx) {
     c,
     page.map((row) => ({ entityType: row.entity_type, entityId: row.entity_id })),
   )
+  const report: UndoReportRow[] = page.map((row) => ({
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    title: titles.get(titleKey(row.entity_type, row.entity_id)) ?? null,
+    field: row.field,
+    outcome: row.outcome,
+    reason: row.reason as UndoSkipReason | null,
+    detail: row.detail,
+    laterEdit:
+      row.later_at === null
+        ? null
+        : {
+            at: new Date(row.later_at).toISOString(),
+            actorId: row.later_actor_id,
+            apiKeyId: row.later_api_key_id,
+            intakeSourceId: row.later_intake_source_id,
+          },
+    mergedIntoId: row.merged_into_id,
+  }))
   return c.json<UndoProgress>({
     id: undo.id,
     actorId: undo.actor_id ?? '',
@@ -403,25 +423,7 @@ async function undoProgress(c: Ctx) {
     startedAt: iso(undo.started_at),
     finishedAt: iso(undo.finished_at),
     counts: await reportCounts(db, id),
-    items: page.map((row) => ({
-      entityType: row.entity_type,
-      entityId: row.entity_id,
-      title: titles.get(titleKey(row.entity_type, row.entity_id)) ?? null,
-      field: row.field,
-      outcome: row.outcome,
-      reason: row.reason as UndoSkipReason | null,
-      detail: row.detail,
-      laterEdit:
-        row.later_at === null
-          ? null
-          : {
-              at: new Date(row.later_at).toISOString(),
-              actorId: row.later_actor_id,
-              apiKeyId: row.later_api_key_id,
-              intakeSourceId: row.later_intake_source_id,
-            },
-      mergedIntoId: row.merged_into_id,
-    })),
+    items: await withoutHiddenFields(c, report),
     next_cursor:
       rows.length > limit && last
         ? encodePageCursor(ITEMS_SORT, { v: last.created_key, id: last.id })
