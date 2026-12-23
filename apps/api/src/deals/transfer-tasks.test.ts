@@ -987,6 +987,43 @@ describe('открытые задачи идут за сделкой', () => {
       },
     )
 
+    // У задач слитой сделки прежний ответственный свой (тикет crm-pipedrive-look/86): отмена берёт и
+    // его раньше задач.
+    it('отмена после слияния: другой держит ответственного второй сделки и пишет её задачу', async () => {
+      const [holder, second, receiver] = [
+        await newManager(),
+        await newManager(),
+        await newManager(),
+      ]
+      const [kept, merged] = [await dealOf(holder.id), await dealOf(second.id)]
+      const [own, joined] = [await taskOf(kept, holder.id), await taskOf(merged, second.id)]
+      const assigning = await startAssign(head, [kept, merged], receiver.id)
+      await run(assigning)
+      await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+      const { bulkJobId } = await json<UndoStartedResponse>(
+        await call(admin, 'POST', `/v1/history/operations/${await operationOf(assigning)}/undo`),
+        202,
+      )
+      let running: Promise<void> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку, если она есть, замечает порция, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await trx
+          .updateTable('project_member')
+          .set({ updated_at: sql`now()` })
+          .where('project_id', '=', project)
+          .where('user_id', '=', second.id)
+          .execute()
+        // Сделки — в разных порциях: ответственного второй порция оставшейся знает только от задачи.
+        running = runBulkJob(h.appDb, actions, messageOf(bulkJobId), { batchSize: 1 })
+        await lockWaiters(1)
+        await trx.updateTable('task').set({ note: 'x' }).where('id', '=', joined).execute()
+      })
+      await running
+      expect(await dealOwner(kept)).toBe(holder.id)
+      expect(await owners(own, joined)).toEqual([holder.id, second.id])
+    })
+
     it('другой держит задачу и ждёт сделку порции: порция откатывается целиком, повтор передаёт все', async () => {
       const receiver = await newManager()
       const deals = [await dealOf(from.id), await dealOf(from.id)]
