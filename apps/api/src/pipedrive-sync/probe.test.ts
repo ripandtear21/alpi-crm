@@ -600,10 +600,12 @@ describe('что CRM переносит с изменениями', () => {
     expect(unknown.summary).toContain('Сделки, у которых больше 20 меток: не посчитано')
   })
 
-  it('результат и язык задач — по вариантам справочника; чужое — id или «вне справочника»', async () => {
+  it('результат, важность и язык задач — по вариантам справочника; чужое — id или «вне справочника»', async () => {
     const { report, summary } = await probe()
     for (const line of [
       'Задачи с результатом, которого CRM не знает: 2 (Відповів — 1; id 999, вне справочника — 1)',
+      // «High» загрузка понимает, задача 4 удалена: обе не в счёт.
+      'Задачи с важностью, которую CRM не знает: 2 (Високий — 1; вне справочника — 1)',
       'Задачи с языком, которого CRM не знает, поле «Мова розмови»: 2 (Українська — 1; вне справочника — 1)',
     ]) {
       expect(summary).toContain(line)
@@ -614,21 +616,28 @@ describe('что CRM переносит с изменениями', () => {
     expect(loadsTaskField('subject')).toBe(true)
   })
 
-  it('результатов нет — ноль; поля языка нет — так и написано', async () => {
+  it('результатов и чужой важности нет — ноль; поля языка нет — так и написано', async () => {
     const { summary } = await probeWith(async (path, real) => {
       if (path === '/api/v2/activityFields') {
         return editData(await real(), (fields) => fields.slice(0, 2))
       }
       if (path !== '/api/v2/activities') return undefined
-      return editData(await real(), (tasks) => tasks.map((t) => ({ ...t, outcome: null })))
+      return editData(await real(), (tasks) =>
+        tasks.map((t, i) => ({
+          ...t,
+          outcome: null,
+          priority: ['low', ' Medium ', 'HIGH', null][i],
+        })),
+      )
     })
     expect(summary).toContain('Задачи с результатом, которого CRM не знает: 0')
+    expect(summary).toContain('Задачи с важностью, которую CRM не знает: 0')
     expect(summary).toContain(
       'Задачи с языком, которого CRM не знает: поля языка у задач в Pipedrive нет',
     )
   })
 
-  it('справочник полей задач не прочитан — результаты по id, язык «не посчитано»', async () => {
+  it('справочник полей задач не прочитан — результаты и важность по id, язык «не посчитано»', async () => {
     const { result, summary } = await probeWith(async (path) =>
       path === '/api/v2/activityFields' ? new Response('{}', { status: 404 }) : undefined,
     )
@@ -636,17 +645,44 @@ describe('что CRM переносит с изменениями', () => {
     expect(summary).toContain(
       'Задачи с результатом, которого CRM не знает: 2 (id 101, справочник не прочитан — 1; id 999, справочник не прочитан — 1)',
     )
+    expect(summary).toContain(
+      'Задачи с важностью, которую CRM не знает: 2 (id 263, справочник не прочитан — 1; справочник не прочитан — 1)',
+    )
     expect(summary).toContain('Задачи с языком, которого CRM не знает: не посчитано')
   })
 
-  it('Pipedrive не прислал outcome — число неполное, а не 0', async () => {
+  it('Pipedrive не прислал outcome и priority — числа неполные, а не 0', async () => {
     const { summary } = await probeWith(async (path, real) =>
       path === '/api/v2/activities'
-        ? editData(await real(), (tasks) => tasks.map(({ outcome: _, ...t }) => t))
+        ? editData(await real(), (tasks) =>
+            tasks.map(({ outcome: _, priority, ...t }) => (t.id === 1 ? { ...t, priority } : t)),
+          )
         : undefined,
     )
     expect(summary).toContain('Задачи с результатом, которого CRM не знает: неизвестно')
     expect(summary).toContain('Число результатов неполное: Pipedrive не прислал поле у 3 задач')
+    expect(summary).toContain('Задачи с важностью, которую CRM не знает: не меньше 1 (Високий — 1)')
+    expect(summary).toContain('Число важностей неполное: Pipedrive не прислал поле у 2 задач')
+  })
+
+  it('список v1 длиннее 1000 страниц дочитывается: ограничивают только токены', async () => {
+    let page = 0
+    const { result } = await probeWith(async (path) => {
+      if (path !== '/v1/notes') return undefined
+      page++
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: [{ id: page, content: '' }],
+          additional_data: {
+            pagination: { more_items_in_collection: page < 1001, next_start: page },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    })
+    expect(result.skipped).toEqual([])
+    expect(result.notes?.total).toBe(1001)
   })
 
   // Цена всего прогона на поддельных данных — 510 токенов; товары остальных сделок — с 470 до 490.
@@ -693,6 +729,9 @@ describe('что CRM переносит с изменениями', () => {
     expect(summary).toContain(
       'Задачи с результатом, которого CRM не знает: не меньше 2 (Відповів — 1; id 999, вне справочника — 1)',
     )
+    expect(summary).toContain(
+      'Задачи с важностью, которую CRM не знает: не меньше 2 (Високий — 1; вне справочника — 1)',
+    )
     expect(summary).toContain('Числа о задачах неполные: прочитано задач 3, список не дочитан')
   })
 
@@ -701,7 +740,7 @@ describe('что CRM переносит с изменениями', () => {
     for (const line of [
       'Строки товаров со скидкой суммой и с отрицательной ценой: не посчитано',
       'Сделки, у которых больше 20 меток: не посчитано',
-      'Задачи с результатом и языком, которых CRM не знает: не посчитано',
+      'Задачи с результатом, важностью и языком, которых CRM не знает: не посчитано',
     ]) {
       expect(summary).toContain(line)
       expect(report).toContain(`- ${line}`)

@@ -163,6 +163,15 @@ function fit(value: string, max: number): { value: string | null; overflow: bool
   return { value: trimmed.slice(0, max).trimEnd(), overflow: true }
 }
 
+/**
+ * Важность задачи Pipedrive в виде CRM. Варианты Pipedrive — id из описания полей задач; с
+ * вариантами CRM совпадает только текст low/medium/high, остальное — null (в pipedrive_unmapped).
+ */
+export function toTaskPriority(value: unknown): TaskPriority | null {
+  const word = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return (TASK_PRIORITIES as readonly string[]).includes(word) ? (word as TaskPriority) : null
+}
+
 /** Задача Pipedrive v2 в вид CRM. */
 export function toTask(raw: unknown): PdTask {
   const pd = parse(activitySchema, ENTITY, raw)
@@ -179,12 +188,7 @@ export function toTask(raw: unknown): PdTask {
   const durationMinutes = pd.duration ? minutesOf(pd.duration) : null
   if (pd.duration && durationMinutes === null) unmapped.duration = pd.duration
 
-  // Варианты важности Pipedrive — id из описания полей задач; с вариантами CRM совпадает только
-  // текст low/medium/high, остальное — в pipedrive_unmapped.
-  const priorityText = typeof pd.priority === 'string' ? pd.priority.trim().toLowerCase() : ''
-  const priority = (TASK_PRIORITIES as readonly string[]).includes(priorityText)
-    ? (priorityText as TaskPriority)
-    : null
+  const priority = toTaskPriority(pd.priority)
   if (pd.priority !== null && pd.priority !== undefined && priority === null) {
     unmapped.priority = pd.priority
   }

@@ -148,6 +148,16 @@ const TASK_FIELDS = [
     ],
   },
   {
+    field_code: 'priority',
+    field_name: 'Пріоритет',
+    field_type: 'enum',
+    is_custom_field: false,
+    options: [
+      { id: 262, label: 'Середній' },
+      { id: 263, label: 'Високий' },
+    ],
+  },
+  {
     field_code: FIELD_KEYS.taskLanguage,
     field_name: 'Мова розмови',
     field_type: 'enum',
@@ -364,20 +374,28 @@ const ORGANIZATIONS = [
   },
 ]
 
-const activity = (id: number, done: boolean, outcome: unknown, language: unknown) => ({
+const activity = (
+  id: number,
+  done: boolean,
+  outcome: unknown,
+  priority: unknown,
+  language: unknown,
+) => ({
   id,
   subject: 'Дзвінок Тарасу',
   done,
   outcome,
+  priority,
   custom_fields: { [FIELD_KEYS.taskLanguage]: language },
 })
 
 const ACTIVITIES = [
-  activity(1, true, 101, 501),
-  // Варианта 999 в справочнике нет, а вместо языка — свободный текст с именем.
-  activity(2, true, 999, 'Тарас Шевчук'),
-  activity(3, false, null, null),
-  { ...activity(4, true, 102, 502), is_deleted: true },
+  activity(1, true, 101, 263, 501),
+  // Варианта 999 в справочнике нет, а вместо важности и языка — свободный текст с именем.
+  activity(2, true, 999, 'Тарас Шевчук', 'Тарас Шевчук'),
+  // Важность словом загрузка понимает.
+  activity(3, false, null, 'High', null),
+  { ...activity(4, true, 102, 262, 502), is_deleted: true },
 ]
 
 const LEADS = [

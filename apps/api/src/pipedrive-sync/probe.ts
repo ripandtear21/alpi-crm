@@ -13,7 +13,7 @@
 // Не прочитала — «не проверено», а не «маршрута нет».
 //
 // Что CRM переносит с изменениями (тикет 33) — скидка суммой, отрицательная цена, лишние метки,
-// результат и язык задачи — считается правилами самой загрузки (deal-products.ts, labels.ts,
+// результат, важность и язык задачи — считается правилами самой загрузки (deal-products.ts, labels.ts,
 // tasks.ts). Прогон остановился посередине — числа названы неполными, а не нулём.
 //
 // Клиент — общий клиент Pipedrive (pipedrive-filters/client.ts): только GET, токен в заголовке,
@@ -40,7 +40,7 @@ import {
 import { isOpenDeal } from './deals.ts'
 import { pdLabelIds } from './labels.ts'
 import type { PipedriveRoute } from './routes.ts'
-import { loadsTaskField, TASKS_PATH } from './tasks.ts'
+import { loadsTaskField, TASKS_PATH, toTaskPriority } from './tasks.ts'
 
 /** Предел расхода прогона по умолчанию, токенов (п. 7 тикета). */
 export const DEFAULT_PROBE_MAX_TOKENS = 100_000
@@ -157,7 +157,7 @@ export interface DealLineStat {
   unreadable: number
 }
 
-/** Задачи, у которых заполнено поле, не известное загрузке; `variants` — задач по вариантам. */
+/** Задачи со значением поля, которого загрузка не знает; `variants` — задач по вариантам. */
 export interface TaskFieldStat {
   name: string
   tasks: number
@@ -172,6 +172,9 @@ export interface TaskVariantStat {
   outcome: TaskFieldStat
   /** Задач, у которых Pipedrive не прислал `outcome`: хоть одна — число неполное. */
   outcomeMissing: number
+  /** Важность, которую загрузка не поймёт (toTaskPriority), и задачи без `priority` в ответе. */
+  priority: TaskFieldStat
+  priorityMissing: number
   /** Поля языка; `null` — справочник полей задач не прочитан, пусто — такого поля нет. */
   languages: TaskFieldStat[] | null
 }
@@ -303,6 +306,9 @@ export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult
   const client = createPipedriveClient({
     token: options.token,
     maxTokens: options.maxTokens,
+    // Страницы v1 бывают по 100 записей: при пределе страниц по умолчанию (1000) список заметок
+    // оборвался бы на 100 тыс. От бесконечного обхода защищает предел токенов.
+    maxPages: Number.POSITIVE_INFINITY,
     weight: (path, kind) => REQUEST_COST[path] ?? requestWeight(path, kind),
     fetch: recorder.fetch,
     ...(options.sleep ? { sleep: options.sleep } : {}),
@@ -683,9 +689,10 @@ async function collect(
   })
   await stage('задачи', async () => {
     const stat = { done: 0, undone: 0, deleted: 0 }
-    const outcomeOptions = taskFieldsRead
-      ? optionNames(taskFields.find((f) => f.field_code === 'outcome'))
-      : null
+    const optionsOf = (code: string) =>
+      taskFieldsRead ? optionNames(taskFields.find((f) => f.field_code === code)) : null
+    const outcomeOptions = optionsOf('outcome')
+    const priorityOptions = optionsOf('priority')
     const languages = taskFields.filter(isLanguageField).map((field) => ({
       code: text(field.field_code),
       custom: field.is_custom_field === true,
@@ -697,6 +704,8 @@ async function collect(
       read: 0,
       outcome: { name: 'Результат', tasks: 0, variants: new Map() },
       outcomeMissing: 0,
+      priority: { name: 'Важность', tasks: 0, variants: new Map() },
+      priorityMissing: 0,
       languages: taskFieldsRead ? languages.map((l) => l.stat) : null,
     }
     result.taskVariants = variants
@@ -711,6 +720,10 @@ async function collect(
         variants.read++
         if (a.outcome === undefined) variants.outcomeMissing++
         if (!loadsTaskField('outcome')) countVariant(variants.outcome, a.outcome, outcomeOptions)
+        if (a.priority === undefined) variants.priorityMissing++
+        if (toTaskPriority(a.priority) === null) {
+          countVariant(variants.priority, a.priority, priorityOptions)
+        }
         for (const { code, custom, options, stat: language } of languages) {
           if (loadsTaskField(custom ? 'custom_fields' : code)) continue
           countVariant(language, custom ? rec(a.custom_fields)[code] : a[code], options)
@@ -1283,7 +1296,7 @@ function changedCounts(result: ProbeResult): string[] {
       : `Сделки, у которых больше ${MAX_LABELS_PER_DEAL} меток: не посчитано`,
   )
   if (!tasks) {
-    out.push('Задачи с результатом и языком, которых CRM не знает: не посчитано')
+    out.push('Задачи с результатом, важностью и языком, которых CRM не знает: не посчитано')
     return out
   }
   out.push(
@@ -1293,6 +1306,12 @@ function changedCounts(result: ProbeResult): string[] {
     out.push(
       `Число результатов неполное: Pipedrive не прислал поле у ${tasks.outcomeMissing} задач`,
     )
+  }
+  out.push(
+    `Задачи с важностью, которую CRM не знает: ${variantCounts(tasks.priority, tasks.complete && tasks.priorityMissing === 0)}`,
+  )
+  if (tasks.priorityMissing > 0) {
+    out.push(`Число важностей неполное: Pipedrive не прислал поле у ${tasks.priorityMissing} задач`)
   }
   if (tasks.languages === null) {
     out.push('Задачи с языком, которого CRM не знает: не посчитано')
@@ -1320,7 +1339,7 @@ function changedSection(result: ProbeResult): string[] {
     '',
     ...changedCounts(result).map((line) => `- ${line}`),
     '',
-    `Что будет в CRM: у строки со скидкой — цена до скидки; у строки с отрицательной ценой — цена 0; у сделки — первые ${MAX_LABELS_PER_DEAL} меток по порядку справочника; результат и язык задачи загрузка не читает, поэтому CRM не знает ни одного их варианта.`,
+    `Что будет в CRM: у строки со скидкой — цена до скидки; у строки с отрицательной ценой — цена 0; у сделки — первые ${MAX_LABELS_PER_DEAL} меток по порядку справочника; результат и язык задачи загрузка не читает, поэтому CRM не знает ни одного их варианта; важность, которую CRM не знает, у задачи останется пустой — загрузка об этом не сообщает.`,
     '',
   ]
   const stat = result.lines
