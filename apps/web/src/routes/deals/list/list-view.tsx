@@ -478,6 +478,12 @@ export function ListView<E extends FilterEntity>({
       : (allColumns[key]?.label ?? t(`column.${entity}.${key}` as 'column.deals.title'))
   }
   const [sortColumn, sortDirection] = sort.split(':')
+  // Отказ правки в ячейке: ответ снимает своё сообщение и не трогает показанное после него.
+  const showFailure = (text: string) => {
+    const failure = { kind: 'alert' as const, text }
+    setNotice(failure)
+    return () => setNotice((shown) => (shown === failure ? null : shown))
+  }
   // Правка в ячейке (тикет crm-pipedrive-look/17): только список сделок; отказ — в live-область.
   const inline = useDealInlineEdit({
     enabled: entity === 'deals',
@@ -489,7 +495,7 @@ export function ListView<E extends FilterEntity>({
     pipelines: pipelines ?? [],
     owners: people.data ?? [],
     columnLabel,
-    onFailed: (text) => setNotice({ kind: 'alert', text }),
+    onFailed: showFailure,
     onTransferred: (text) => setNotice({ kind: 'status', text, autoHide: true }),
   })
   // Правка в ячейке списков контактов и организаций (тикет crm-pipedrive-look/18).
@@ -501,7 +507,7 @@ export function ListView<E extends FilterEntity>({
     fields: customFields,
     owners: people.data ?? [],
     columnLabel,
-    onFailed: (text) => setNotice({ kind: 'alert', text }),
+    onFailed: showFailure,
   })
 
   function changeMenu(next: ListMenuState) {

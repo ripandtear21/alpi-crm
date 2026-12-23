@@ -20,6 +20,7 @@ import {
   fieldDef,
   fieldGroup,
 } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import {
   type DealLabelIds,
   DealLabelsApiProvider,
@@ -1134,6 +1135,30 @@ describe('карточка сделки: «Заповніть» — важные
     fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(within(block).queryByText('Дата закриття')).toBeNull())
     expect(api.deals[0]?.expectedCloseDate).toBe('2026-12-31')
+  })
+
+  // Тикет crm-pipedrive-look/87.
+  it('дата закрытия: недописанная и год 0026 — ошибка у поля, запроса нет; пустая — очищает', async () => {
+    const api = cardApi(sampleDeal({ expectedCloseDate: '2026-12-31' }))
+    await renderCard({ api, fields: importantFields(api) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Змінити: Дата закриття' }))
+    const form = await screen.findByRole('form', { name: 'Дата закриття' })
+    const input = within(form).getByLabelText('Дата закриття')
+    const press = () => fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    typePart(input)
+    press()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Введіть дату повністю або очистьте поле.',
+    )
+    typeWhole(input, '0026-12-31')
+    press()
+    await waitFor(() =>
+      expect(within(form).getByRole('alert').textContent).toBe('Рік має бути від 1800 до 2999.'),
+    )
+    expect(api.deals[0]?.expectedCloseDate).toBe('2026-12-31')
+    typeWhole(input, '')
+    press()
+    await waitFor(() => expect(api.deals[0]?.expectedCloseDate).toBeNull())
   })
 
   it('axe: блок с группами и открытой правкой — без нарушений; тексты ru', async () => {

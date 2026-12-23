@@ -1,5 +1,12 @@
 import type { Database } from '@alpi/db'
-import { can, hasPhoneOrEmail, hasStandalone, isCalendarDay, NAMELESS } from '@alpi/shared'
+import {
+  calendarDayProblem,
+  can,
+  hasPhoneOrEmail,
+  hasStandalone,
+  isCalendarDay,
+  NAMELESS,
+} from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql, type UpdateObject } from 'kysely'
@@ -154,9 +161,13 @@ function readUuid(value: unknown): string | undefined {
   return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : undefined
 }
 
-function readDate(value: unknown): string | null | undefined {
-  if (value === null) return null
-  return isCalendarDay(value) ? value : undefined
+/**
+ * Дата закрытия, которую нельзя записать: не день календаря или год вне границ. Дата, которая
+ * уже лежит в сделке (`current`), остаётся допустимой: границы года появились позже неё (тикет
+ * crm-pipedrive-look/87).
+ */
+function badCloseDate(value: unknown, current: string | null = null): boolean {
+  return value !== null && value !== current && !isCalendarDay(value)
 }
 
 function readCurrency(value: unknown): DealCurrency | undefined {
@@ -187,7 +198,10 @@ const FIELD_KEYS = [
   'custom',
 ] as const
 
-function readFields(body: Record<string, unknown>): Result<DealFields> {
+function readFields(
+  body: Record<string, unknown>,
+  { existing = false }: { existing?: boolean } = {},
+): Result<DealFields> {
   const fields: DealFields = {}
   if (body.title !== undefined) {
     const title = requiredText(body.title, MAX_TITLE_LENGTH)
@@ -210,9 +224,11 @@ function readFields(body: Record<string, unknown>): Result<DealFields> {
     fields.organizationId = id
   }
   if (body.expectedCloseDate !== undefined) {
-    const date = readDate(body.expectedCloseDate)
-    if (date === undefined) return invalid('expectedCloseDate')
-    fields.expectedCloseDate = date
+    const date = body.expectedCloseDate
+    // Год вне границ у существующей сделки сверяет updateDeal: там известна прежняя дата.
+    const later = existing && calendarDayProblem(date) === 'year'
+    if (badCloseDate(date) && !later) return invalid('expectedCloseDate')
+    fields.expectedCloseDate = date as string | null
   }
   if (body.ownerId !== undefined) {
     const owner = body.ownerId
@@ -720,7 +736,7 @@ async function updateDeal(
   if (!body) return invalid('')
   const extra = unknownKey(body, keys)
   if (extra !== null) return invalid(extra)
-  const fields = readFields(body)
+  const fields = readFields(body, { existing: true })
   if (!fields.ok) return fields
   const input = fields.value
   const customInput = readCustomInput(body.custom)
@@ -732,6 +748,9 @@ async function updateDeal(
   let custom: CustomWrite | undefined
   const changed = await changeDeal(ctx, id, async (row) => {
     const set: DealSet = {}
+    if (badCloseDate(input.expectedCloseDate ?? null, row.expected_close_date)) {
+      return invalid('expectedCloseDate')
+    }
     const prepared = await prepareCustom(ctx, 'deal', row.custom, customInput ?? {})
     if (!prepared.ok) return prepared
     // Поле «всегда» не очищается; правка других полей старой сделки с пустым полем проходит.

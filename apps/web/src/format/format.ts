@@ -104,14 +104,17 @@ function tidy(text: string): string {
     .replace(/\u2009/g, ' ')
 }
 
+// Год — четырьмя цифрами: 0026 видно как описку, «26» читается как 2026 (тикет
+// crm-pipedrive-look/87).
+function joinParts(parts: readonly { type: string; value: string }[]): string {
+  return parts.map(({ type, value }) => (type === 'year' ? value.padStart(4, '0') : value)).join('')
+}
+
 // «грудень 2026 р.», «4 декабря 2026 г.» — ICU дописывает к году «р.»/«г.»; в интерфейсе их нет.
 function withoutYearSuffix(parts: Intl.DateTimeFormatPart[]): string {
   let end = parts.length
   while (end > 0 && parts[end - 1]?.type === 'literal') end -= 1
-  return parts
-    .slice(0, end)
-    .map((part) => part.value)
-    .join('')
+  return joinParts(parts.slice(0, end))
 }
 
 export function createFormat(settings: FormatSettings): Format {
@@ -138,7 +141,9 @@ export function createFormat(settings: FormatSettings): Format {
     if (typeof value === 'string') {
       const day = DAY.exec(value)
       if (day) {
-        return { ms: Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])), timeZone: 'UTC' }
+        // Не Date.UTC: он читает год 26 как 1926.
+        const ms = new Date(0).setUTCFullYear(Number(day[1]), Number(day[2]) - 1, Number(day[3]))
+        return { ms, timeZone: 'UTC' }
       }
     }
     return { ms: new Date(value).getTime(), timeZone }
@@ -150,15 +155,14 @@ export function createFormat(settings: FormatSettings): Format {
   }
 
   function text(value: DateInput, formatLocale: string, options: Intl.DateTimeFormatOptions) {
-    const { ms, timeZone: zone } = instant(value)
-    return tidy(dateTimeFormat(formatLocale, { ...options, timeZone: zone }).format(ms))
+    return tidy(joinParts(parts(value, formatLocale, options)))
   }
 
   /** Год, месяц и день значения в его часовом поясе — для диапазона. */
-  function calendar(value: DateInput): { year: number; month: number } {
+  function calendar(value: DateInput): { year: string; month: string } {
     const found = parts(value, US_LOCALE, { year: 'numeric', month: 'numeric' })
-    const field = (type: string) => Number(found.find((part) => part.type === type)?.value)
-    return { year: field('year'), month: field('month') }
+    const field = (type: string) => found.find((part) => part.type === type)?.value ?? ''
+    return { year: field('year').padStart(4, '0'), month: field('month') }
   }
 
   function timeOptions(seconds: boolean | undefined): Intl.DateTimeFormatOptions {
@@ -245,7 +249,8 @@ export function createFormat(settings: FormatSettings): Format {
       if (us) {
         const { ms: start, timeZone: zone } = instant(from)
         const options = { month: 'short', day: 'numeric', year: 'numeric', timeZone: zone } as const
-        return tidy(dateTimeFormat(US_LOCALE, options).formatRange(start, instant(to).ms))
+        const range = dateTimeFormat(US_LOCALE, options).formatRangeToParts(start, instant(to).ms)
+        return tidy(joinParts(range))
       }
       const start = calendar(from)
       const end = calendar(to)

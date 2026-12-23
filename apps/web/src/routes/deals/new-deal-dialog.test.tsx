@@ -5,6 +5,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
+import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
 import {
   dealLabel,
@@ -219,6 +220,28 @@ describe('окно «Нова угода»: организация, дата з�
     expect(within(labelsGroup).queryByRole('alert')).toBeNull()
     const note = document.getElementById(date.getAttribute('aria-describedby') ?? '')
     expect(note?.textContent).toBe('Перевірте поле «очікувана дата закриття».')
+  })
+
+  // Тикет crm-pipedrive-look/87.
+  it('недописанная дата, год 0026 и 20265 — ошибка у поля, сделка не создаётся; пустая — создаётся', async () => {
+    const { api, form } = await openDialog()
+    await chooseMarko(form)
+    const date = within(form).getByLabelText('Очікувана дата закриття')
+    const note = () => document.getElementById(date.getAttribute('aria-describedby') ?? '')
+    typePart(date)
+    submit()
+    expect(note()?.textContent).toBe('Введіть дату повністю або очистьте поле.')
+    for (const day of ['0026-12-31', '20265-12-31']) {
+      typeWhole(date, day)
+      expect(note()).toBeNull()
+      submit()
+      expect(note()?.textContent).toBe('Рік має бути від 1800 до 2999.')
+    }
+    expect(api.calls).toEqual([])
+    typeWhole(date, '')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).not.toHaveProperty('expectedCloseDate')
   })
 
   it('организации больше нет (404) — у поля «Організація»', async () => {

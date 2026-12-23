@@ -545,6 +545,17 @@ describe('лиды Pipedrive', () => {
     expect(await openIssues(missing)).toEqual([])
   })
 
+  // Тикет crm-pipedrive-look/87.
+  it('ожидаемая дата с годом вне границ — лид без даты, проблема поля с исходным значением', async () => {
+    const id = '0b6e2f7a-aaaa-4c1d-9a00-00000000000a'
+    const write = lead(id, { person_id: 912, expected_close_date: '20265-02-01' })
+    expect((await upsertLead(ctx, write))[0]?.outcome).toBe('created')
+    expect((await leadDeal(id)).expected_close_date).toBeNull()
+    expect(await openIssues('expected_close_date:20265-02-01', 'deal_field')).toEqual([
+      { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+    ])
+  })
+
   it('основная воронка: архивная или допродажная пропускается, удалённый первый этап — следующий живой', async () => {
     const mainPipeline = (await linked('pipeline', PIPELINE_MAIN)) ?? ''
     const firstStage = (await linked('stage', 41)) ?? ''

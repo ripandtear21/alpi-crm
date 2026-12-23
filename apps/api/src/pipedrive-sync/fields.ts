@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
+  calendarDayProblem,
   FIELD_NAME_MAX_LENGTH,
   type FieldEntity,
   type FieldType,
@@ -40,6 +41,10 @@ import {
 // - Чему нет места в CRM (неподдержанный тип, поле или вариант без ссылки, значение не по
 //   правилам CRM) — в `pipedrive_unmapped.data.custom_fields` записи и проблема UNMAPPED_FIELD
 //   (не блокирующая). Удалённое в Pipedrive поле в CRM не удаляется — проблема FIELD_DELETED.
+// - Неверная дата — та же проблема: своё поле, «Дата брони», ожидаемая дата сделки и лида
+//   (`deal_field`), срок задачи (`activity_field`). У года вне границ (DATE_YEAR_MIN–MAX) id
+//   проблемы — `<ключ>:<день Pipedrive>`: исходное значение видно в самой проблеме (тикет
+//   crm-pipedrive-look/87).
 
 /** Тип поля Pipedrive → тип поля CRM. Чего здесь нет — UNMAPPED_FIELD. */
 export const PD_FIELD_TYPES: Readonly<Record<string, FieldType>> = {
@@ -62,12 +67,16 @@ export function crmFieldType(pdType: string): FieldType | null {
   return Object.hasOwn(PD_FIELD_TYPES, pdType) ? (PD_FIELD_TYPES[pdType] ?? null) : null
 }
 
+/** День брони: неверный — проблема, в отличие от остальных полей брони и пакетов. */
+export const BOOKING_DATE_FIELD = 'Дата брони'
+
 /**
  * Поля сделки брони и пакетов — по названию в Pipedrive (ответ владельца B 2026-12-04;
  * docs/research/pipedrive-fields-audit.md). Ключи сверяются с отчётом пробного прогона
- * (тикет 05). Поля не заводятся, их значения — в `pipedrive_unmapped` без UNMAPPED_FIELD.
+ * (тикет 05). Поля не заводятся, их значения — в `pipedrive_unmapped` без UNMAPPED_FIELD (кроме
+ * неверной «Дати брони»).
  */
-export const PURCHASE_FIELDS = ['Пакет', 'Пакет послуг', 'Дата брони', 'Після броні'] as const
+export const PURCHASE_FIELDS = ['Пакет', 'Пакет послуг', BOOKING_DATE_FIELD, 'Після броні'] as const
 
 export function isPurchaseField(entity: FieldEntity, name: string): boolean {
   return entity === 'deal' && PURCHASE_FIELDS.some((n) => n === name.trim())
@@ -509,7 +518,10 @@ async function syncOptions(
 export interface MappedCustom {
   /** Код поля CRM → значение, как лежит в `custom`. */
   custom: Record<string, FieldValue>
-  /** Ключи полей Pipedrive для проблемы UNMAPPED_FIELD (поля брони и пакетов сюда не входят). */
+  /**
+   * Ключи полей Pipedrive для проблемы UNMAPPED_FIELD, у года вне границ — `<ключ>:<день>`. Из
+   * полей брони и пакетов — только неверная «Дата брони».
+   */
   unmappedFields: string[]
 }
 
@@ -528,6 +540,20 @@ function pdText(value: unknown): unknown {
 
 function pdDate(value: unknown): unknown {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : value
+}
+
+/** День значения даты Pipedrive без времени, как записан: год — от 4 до 6 цифр; не дата — null. */
+export function pdDay(value: unknown): string | null {
+  const text = pdText(value)
+  if (typeof text !== 'string') return null
+  return /^\d{4,6}-\d{2}-\d{2}/.exec(text.trim())?.[0] ?? null
+}
+
+/** id проблемы неверной даты поля `key`: у года вне границ — вместе с днём Pipedrive. */
+function dateIssueId(key: string, raw: unknown): string {
+  const days = (isObject(raw) ? [raw.value, raw.until] : [raw]).map(pdDay)
+  const day = days.find((d) => calendarDayProblem(d) === 'year')
+  return day ? `${key}:${day}` : key
 }
 
 /** Значение Pipedrive в вид CRM до проверки правилами типа (без вариантов и пользователей). */
@@ -667,6 +693,10 @@ export async function mapCustomValues(
     const crm = pairedField(entity, key, fields, fieldLinks, crmFields)
     if (crm === 'purchase') {
       unmapped[key] = raw
+      const isBookingDate = fields.get(key)?.name.trim() === BOOKING_DATE_FIELD
+      if (isBookingDate && calendarDayProblem(pdDay(raw)) !== null) {
+        unmappedFields.push(dateIssueId(key, raw))
+      }
       continue
     }
     const value = crm
@@ -676,7 +706,8 @@ export async function mapCustomValues(
       custom[crm.code] = value
     } else {
       unmapped[key] = raw
-      unmappedFields.push(key)
+      const isDate = crm?.type === 'date' || crm?.type === 'date_range'
+      unmappedFields.push(isDate ? dateIssueId(key, raw) : key)
     }
   }
 
@@ -739,7 +770,8 @@ export type UnmappedSection =
  * Раздел `key` в `pipedrive_unmapped.data` записи Pipedrive `pdId` типа `entity` (тип ссылки,
  * `external_link.entity_type`) в проекте транзакции: заменяет его целиком, другие разделы не
  * трогает; пусто — убирает раздел. Пишется в транзакции записи копии, рядом с её ссылкой:
- * очистка корзины стирает строки без живой ссылки (тикет 28).
+ * очистка корзины стирает строки без живой ссылки (тикет 28). Неверная стандартная дата
+ * (STANDARD_DATES) здесь же поднимает проблему UNMAPPED_FIELD.
  */
 export async function writeUnmappedSection(
   trx: Transaction<Database>,
@@ -771,6 +803,43 @@ export async function writeUnmappedSection(
         data: sql`pipedrive_unmapped.data || excluded.data`,
         updated_at: sql`now()`,
       }),
+    )
+    .execute()
+  if (key === STANDARD_FIELDS_KEY) await raiseStandardDate(trx, entity, unmapped)
+}
+
+/** Стандартные даты записей Pipedrive: ключ поля и сущность его проблемы. */
+const STANDARD_DATES: Partial<Record<PipedriveEntityType, { key: string; entity: string }>> = {
+  deal: { key: 'expected_close_date', entity: ISSUE_ENTITY.deal },
+  lead: { key: 'expected_close_date', entity: ISSUE_ENTITY.deal },
+  task: { key: 'due_date', entity: 'activity_field' },
+}
+
+/**
+ * Проблема UNMAPPED_FIELD даты, которая не легла в запись. В транзакции записи, а не после неё
+ * (raiseIssue): вместе с исходным значением в `pipedrive_unmapped`.
+ */
+async function raiseStandardDate(
+  trx: Transaction<Database>,
+  entity: PipedriveEntityType,
+  unmapped: Record<string, unknown>,
+): Promise<void> {
+  const date = STANDARD_DATES[entity]
+  if (!date || !(date.key in unmapped)) return
+  await trx
+    .insertInto('pipedrive_issue')
+    .values({
+      project_id: currentProject,
+      entity: date.entity,
+      pipedrive_id: dateIssueId(date.key, unmapped[date.key]),
+      code: UNMAPPED_FIELD,
+      blocking: false,
+    })
+    .onConflict((oc) =>
+      oc
+        .columns(['entity', 'pipedrive_id', 'code', 'project_id'])
+        .where('resolved_at', 'is', null)
+        .doUpdateSet({ last_seen_at: sql`now()` }),
     )
     .execute()
 }

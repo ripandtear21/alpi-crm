@@ -1,8 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
+import { CustomFieldsApiProvider } from '../../../components/custom-fields/custom-fields-api.tsx'
+import {
+  type FakeCustomFieldsApi,
+  fakeCustomFieldsApi,
+  fieldDef,
+} from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import {
   fakeProjectsApi,
   PROJECT_ALPI,
@@ -10,6 +16,7 @@ import {
 import { createFormat, DEFAULT_FORMAT_SETTINGS } from '../../../format/format.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { apiHistoryFields } from '../../../test/api-history-fields.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
 import {
@@ -108,7 +115,11 @@ function report(): FakeReportItem[] {
   ]
 }
 
-async function renderAt(history: FakeHistoryApi, language: Language = 'uk') {
+async function renderAt(
+  history: FakeHistoryApi,
+  language: Language = 'uk',
+  customFields: FakeCustomFieldsApi = fakeCustomFieldsApi(),
+) {
   history.members = [
     { id: 'user-1', name: 'Власник' },
     { id: 'user-2', name: 'Олена' },
@@ -124,7 +135,9 @@ async function renderAt(history: FakeHistoryApi, language: Language = 'uk') {
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <HistoryApiProvider api={history}>
-          <RouterProvider router={router} />
+          <CustomFieldsApiProvider api={customFields}>
+            <RouterProvider router={router} />
+          </CustomFieldsApiProvider>
         </HistoryApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -329,5 +342,105 @@ describe('история операций', () => {
     )
     const link = await screen.findByRole('link', { name: 'Історія операцій' })
     expect(link.getAttribute('href')).toMatch(/\/settings\/history$/)
+  })
+})
+
+// Тикет crm-pipedrive-look/87: в отчёте были `title`, `amount` и `custom.<код>`.
+describe('отчёт отката: поля и записи названы словами', () => {
+  const FIELD = fieldDef({
+    groupId: 'group-1',
+    code: 'city_code',
+    nameUk: 'Місто',
+    nameRu: 'Город',
+  })
+  const TEXTS = {
+    uk: { undo: /^Скасувати/, archive: 'Архівування угод', confirm: 'Скасувати операцію' },
+    ru: { undo: /^Отменить/, archive: 'Архивирование сделок', confirm: 'Отменить операцию' },
+  } as const
+
+  /** Строки отчёта отката с такими полями — текст после «·» до причины. */
+  async function shownRows(items: Partial<FakeReportItem>[], language: Language) {
+    const history = fakeHistoryApi(
+      operations(),
+      items.map((item, index) => ({
+        entityType: 'deal',
+        entityId: `${String(index).padStart(8, '0')}-0000-4000-9100-000000000001`,
+        field: null,
+        outcome: 'skipped',
+        reason: 'NOT_UNDOABLE',
+        detail: null,
+        laterEdit: null,
+        mergedIntoId: null,
+        title: 'Запис',
+        ...item,
+      })),
+    )
+    // Запуск без возвращаемых записей окно не даёт — одна строка вернулась.
+    history.report.push({
+      ...(history.report[0] as FakeReportItem),
+      entityId: DEAL_A,
+      field: 'stageId',
+      outcome: 'reverted',
+      reason: null,
+    })
+    history.undoSteps = 0
+    await renderAt(history, language, fakeCustomFieldsApi({ fields: [FIELD] }))
+    const texts = TEXTS[language]
+    const row = await screen.findByText(texts.archive)
+    fireEvent.click(
+      within(row.closest('li') as HTMLElement).getByRole('button', { name: texts.undo }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: new RegExp(texts.archive) })
+    const confirm = await within(dialog).findByRole('button', { name: texts.confirm })
+    fireEvent.click(confirm)
+    const list = await within(dialog).findByRole('region', {
+      name: 'Пропустили',
+    })
+    await waitFor(() => expect(list.textContent).not.toContain('…'))
+    return within(list)
+      .getAllByRole('listitem')
+      .map((item) => item.textContent ?? '')
+  }
+
+  it('uk и ru: «Назва», «Сума», имя пользовательского поля, поле без описания — без кода', async () => {
+    const items = [
+      { field: 'title' },
+      { field: 'amount' },
+      { field: 'custom.city_code' },
+      { field: 'custom.removed_code' },
+      { entityType: 'contact', field: 'ownerId' },
+      { entityType: 'organization', field: 'name' },
+      { entityType: 'task', field: 'some_new_field' },
+      { reason: 'REFUSED' as const, detail: 'SOME_NEW_CODE' },
+    ]
+    expect(await shownRows(items, 'uk')).toEqual([
+      'Угода «Запис» · Назва — Не скасовується',
+      'Угода «Запис» · Сума — Не скасовується',
+      'Угода «Запис» · Місто — Не скасовується',
+      'Угода «Запис» · інше поле — Не скасовується',
+      'Контакт «Запис» · Власник — Не скасовується',
+      'Організація «Запис» · Назва — Не скасовується',
+      'Задача «Запис» · інше поле — Не скасовується',
+      'Угода «Запис» — Відмова',
+    ])
+    cleanup()
+    const ru = await shownRows(items, 'ru')
+    expect(ru[0]).toBe('Сделка «Запис» · Заголовок — Не отменяется')
+    expect(ru[1]).toContain('· Стоимость —')
+    expect(ru[2]).toContain('· Город —')
+    expect(ru[3]).toContain('· другое поле —')
+  })
+
+  it.each(['uk', 'ru'] as const)('%s: у каждого поля истории есть название', async (language) => {
+    const items = Object.entries(apiHistoryFields()).flatMap(([entityType, fields]) =>
+      fields.map((field) => ({ entityType, field })),
+    )
+    const shown = await shownRows(items, language)
+    expect(shown).toHaveLength(items.length)
+    const names = shown.map((text) => / · (.+) — /.exec(text)?.[1])
+    for (const [index, { entityType, field }] of items.entries()) {
+      expect(names[index], `${entityType}.${field}`).toMatch(/^[^a-z]+$|^Email$/)
+      expect(names[index], `${entityType}.${field}`).not.toMatch(/інше поле|другое поле/)
+    }
   })
 })
