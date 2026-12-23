@@ -7,7 +7,7 @@
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runLocalStand } from '../../cli/local-stand.ts'
-import { ACTIVITY_TYPES, PIPELINES, PRODUCTS, STAGES, USERS } from '../load-fake.ts'
+import { ACTIVITY_TYPES, PIPELINES, PRODUCTS, STAGES, TASK_FIELDS, USERS } from '../load-fake.ts'
 
 /** Токен замера — выдуманный. */
 export const VOLUME_TOKEN = 'vygadanyi-volume-token-0123456789abcdef'
@@ -305,6 +305,7 @@ export function volumeFake(
     '/api/v2/dealFields': fieldDefs('d', DEAL_FIELDS),
     '/api/v2/personFields': fieldDefs('p', PERSON_FIELDS),
     '/api/v2/organizationFields': [],
+    '/api/v2/activityFields': TASK_FIELDS,
   }
   return (async (input: string | URL | Request) => {
     const url = new URL(String(input))

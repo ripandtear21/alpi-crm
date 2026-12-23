@@ -19,6 +19,7 @@ import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
 import { NOTE_TEXT_INVALID } from './notes.ts'
 import { isNewer, pdTime } from './pd-schema.ts'
+import { type PriorityVariant, taskPriorities } from './task-priority.ts'
 import { NO_OWNER } from './tasks.ts'
 
 // Последняя сверка первичной загрузки (тикет crm-pipedrive-sync/31): у каждой записи архива есть
@@ -39,6 +40,7 @@ import { NO_OWNER } from './tasks.ts'
 //   `waiting`; не записанная из-за связи — `skipped` с этим кодом. Отложенного без следа нет.
 // - Повтор id в списке — та же запись: считается в `repeated`, а не второй раз.
 // - Поле Pipedrive записывается, только когда у него есть значения (entities.ts, filledByProject).
+// - Тем же проходом считаются записанные задачи по вариантам важности (тикет 38).
 // - Итог — числа и id Pipedrive, без данных записей.
 
 /** Номеров записей в итоге на список и причину. */
@@ -66,6 +68,8 @@ export const NO_PRODUCT_LINES = 'товаров сделки нет в архи�
 const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
 const OWNER_UNLISTED = 'ответственного нет в списке пользователей'
 const PIPELINE_MISSING = 'воронка не записана'
+/** Поле задачи: из справочника берутся только названия вариантов важности. */
+const TASK_FIELD = 'только справочник'
 export const WRONG_PROJECT = 'в CRM не в своём проекте'
 export const SEVERAL_COPIES = 'в CRM живые копии в нескольких проектах'
 
@@ -147,6 +151,7 @@ export const REASONS: Record<string, Reason> = {
   'архивный лид': plain,
   'ни к чему не привязана': plain,
   'нет значений': plain,
+  [TASK_FIELD]: plain,
   'пишется товарами сделки': plain,
   'у сделок нет товаров': plain,
 }
@@ -195,7 +200,12 @@ export interface LoadCheck {
   lists: ListCheck[]
   /** Воронки из списка «не переносить» — все; остальные без маршрута — с открытыми сделками. */
   pipelines: PipelineCheck[]
+  /** Записанных задач по вариантам важности Pipedrive; null — задачи не записаны. */
+  priorities: PriorityCheck[] | null
 }
+
+/** Вариант важности из справочника или из задач и сколько с ним записанных задач. */
+export type PriorityCheck = PriorityVariant & { tasks: number }
 
 type Verdict = 'written' | 'failed' | 'missing' | { skipped: string }
 type Raw = Record<string, unknown>
@@ -610,6 +620,7 @@ export async function checkLists(
         return known ? { skipped: UNMAPPED_FIELD } : 'missing'
       }
     }
+    if (list === 'activity_fields') return () => ({ skipped: TASK_FIELD })
     if (list === 'activity_types') {
       const links = await linked(ctx, 'task_type')
       return (_raw, id) => (links.has(idKey(id)) ? 'written' : 'missing')
@@ -634,6 +645,18 @@ export async function checkLists(
       const code = blockingCode(`pipeline:${id}`)
       return code === undefined ? 'missing' : { skipped: code }
     }
+  }
+
+  const rule = taskPriorities(await ctx.list('activity_fields'))
+  const priorities = new Map(
+    rule.variants.map((v): [string, PriorityCheck] => [v.id, { ...v, tasks: 0 }]),
+  )
+  const countPriority = (value: unknown) => {
+    const variant = rule.find(value)
+    if (variant === null) return
+    const known = priorities.get(variant.id) ?? { ...variant, tasks: 0 }
+    known.tasks += 1
+    priorities.set(variant.id, known)
   }
 
   async function check(list: ArchiveList, entity: LoadEntity): Promise<ListCheck> {
@@ -685,6 +708,7 @@ export async function checkLists(
         continue
       }
       out[verdict] += 1
+      if (verdict === 'written' && list === 'activities') countPriority(raw.priority)
       if (verdict === 'written' && waits(id)) out.waiting += 1
       if (verdict === 'missing' && out.missingIds.length < MAX_IDS) out.missingIds.push(id)
     }
@@ -719,5 +743,6 @@ export async function checkLists(
   return {
     lists: ARCHIVE_LISTS.flatMap((list) => checks.get(list) ?? []),
     pipelines: [...pipelines.values()].sort((a, b) => a.id - b.id),
+    priorities: state.written.has('task') ? [...priorities.values()] : null,
   }
 }

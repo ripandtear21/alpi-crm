@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { isCalendarDay, noteToPlainText, TASK_PRIORITIES, type TaskPriority } from '@alpi/shared'
+import { isCalendarDay, noteToPlainText, type TaskPriority } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
@@ -18,6 +18,13 @@ import {
   sameTime,
   timeSchema,
 } from './pd-schema.ts'
+import {
+  PRIORITY_WORDS,
+  priorityEdited,
+  priorityLeft,
+  setLeftPriority,
+  type TaskPriorities,
+} from './task-priority.ts'
 import { deletedByUser, projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
@@ -46,6 +53,9 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   пишет задачу в новый проект и кладёт копию старого в корзину; копия в корзине той же версии
 //   возвращается, только когда живая копия есть в другом проекте (перенос обратно), — удалённую
 //   в Pipedrive задачу та же версия не вернёт.
+// - Важность — по справочнику полей задач (task-priority.ts). Непонятый номер ждёт в
+//   `pipedrive_unmapped`; вариант стал понятен — важность дописывает любая версия, и старая
+//   (fillPriority). Важность, которую меняли в CRM, не меняет и новая версия Pipedrive.
 // - Удаление в Pipedrive — копии в корзину, их `updated_at` = время удаления: более старая
 //   версия их не вернёт. Задачи в Pipedrive не объединяются.
 // - Проблемы — в транзакции записи (issues.ts), только id и код.
@@ -163,17 +173,8 @@ function fit(value: string, max: number): { value: string | null; overflow: bool
   return { value: trimmed.slice(0, max).trimEnd(), overflow: true }
 }
 
-/**
- * Важность задачи Pipedrive в виде CRM. Варианты Pipedrive — id из описания полей задач; с
- * вариантами CRM совпадает только текст low/medium/high, остальное — null (в pipedrive_unmapped).
- */
-export function toTaskPriority(value: unknown): TaskPriority | null {
-  const word = typeof value === 'string' ? value.trim().toLowerCase() : ''
-  return (TASK_PRIORITIES as readonly string[]).includes(word) ? (word as TaskPriority) : null
-}
-
-/** Задача Pipedrive v2 в вид CRM. */
-export function toTask(raw: unknown): PdTask {
+/** Задача Pipedrive v2 в вид CRM; `priorities` — правило важности (не задано — только слова). */
+export function toTask(raw: unknown, priorities: TaskPriorities = PRIORITY_WORDS): PdTask {
   const pd = parse(activitySchema, ENTITY, raw)
   const unmapped: Record<string, unknown> = {}
   const { createdAt, updatedAt } = pdTimes(ENTITY, pd.id, pd.add_time, pd.update_time)
@@ -188,10 +189,8 @@ export function toTask(raw: unknown): PdTask {
   const durationMinutes = pd.duration ? minutesOf(pd.duration) : null
   if (pd.duration && durationMinutes === null) unmapped.duration = pd.duration
 
-  const priority = toTaskPriority(pd.priority)
-  if (pd.priority !== null && pd.priority !== undefined && priority === null) {
-    unmapped.priority = pd.priority
-  }
+  const variant = priorities.find(pd.priority)
+  if (variant?.priority === null) unmapped.priority = pd.priority
 
   const noteText = fit(pd.note ? noteToPlainText(pd.note) : '', NOTE_MAX)
   if (noteText.overflow) unmapped.note = pd.note
@@ -212,7 +211,7 @@ export function toTask(raw: unknown): PdTask {
     durationMinutes,
     busy: pd.busy === false ? 'free' : 'busy',
     doneAt: pd.done === true ? (pdTime(pd.marked_as_done_time) ?? updatedAt) : null,
-    priority,
+    priority: variant?.priority ?? null,
     note: noteText.value,
     ownerPipedriveId: pd.owner_id,
     creatorPipedriveId: pd.creator_user_id,
@@ -312,6 +311,8 @@ export interface TaskSyncContext {
   users: ReadonlyMap<number, SyncedUser>
   /** Ключ типа задачи Pipedrive → id типа (`taskTypeIds`). */
   taskTypes: ReadonlyMap<string, number>
+  /** Правило важности по справочнику полей задач (taskPriorities); не задано — только слова. */
+  priorities?: TaskPriorities
   /** Сделки воронок, которые не переносят (LoadContext.skippedDeals): их задачи — тоже. */
   skippedDeals?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
@@ -357,6 +358,12 @@ async function taskRow(trx: Transaction<Database>, pipedriveId: number) {
       'deleted_by',
       'deleted_by_api_key_id',
       'organization_id',
+      'priority',
+      priorityEdited(sql.ref('task.id')).as('priority_edited'),
+      priorityLeft(
+        { id: sql.ref('task.id'), priority: sql.ref('task.priority') },
+        sql`${String(pipedriveId)}`,
+      ).as('priority_left'),
     ])
     .where('id', '=', id)
     .forUpdate()
@@ -541,12 +548,33 @@ async function fillPendingLinks(
   if (!parties.pending) issues.resolve.push(taskKey(projectId, pd.pipedriveId, PENDING_LINK))
 }
 
+/** Важность, которую ждёт живая задача: её непонятый номер теперь понят; иначе null. */
+function leftPriority({ priorities }: TaskSyncContext, row: TaskRow | null): TaskPriority | null {
+  if (row === null || row.deleted_at !== null || row.priority_left === null) return null
+  return priorities?.find(row.priority_left)?.priority ?? null
+}
+
+/**
+ * Дописывает важность живой задаче, чей номер раньше не поняли. Номер — от последней записанной
+ * версии, поэтому версия, с которой пришла запись, не важна, и `updated_at` не меняется.
+ */
+async function fillPriority(
+  trx: Transaction<Database>,
+  ctx: TaskSyncContext,
+  pipedriveId: number,
+  row: TaskRow | null,
+): Promise<void> {
+  const priority = leftPriority(ctx, row)
+  if (row !== null && priority !== null) await setLeftPriority(trx, row.id, pipedriveId, priority)
+}
+
 /**
  * Задача `pd` в проекте `projectId`, который она получила по своим данным (транзакция
  * `withSyncProject`). Проверки — до первой записи: заблокированная задача ничего не меняет (и
  * участие ответственного не заводится). Блокирующие проблемы закрывает только состоявшаяся
  * запись. `liveElsewhere` — в другом проекте живая копия задачи: копия здесь в корзине той же
- * версии — перенос обратно, она возвращается.
+ * версии — перенос обратно, она возвращается. `editedElsewhere` — копия другого проекта (и в
+ * корзине), важность которой меняли в CRM: переносится с задачей.
  */
 async function writeTask(
   trx: Transaction<Database>,
@@ -554,6 +582,7 @@ async function writeTask(
   projectId: string,
   pd: PdTask,
   liveElsewhere: boolean,
+  editedElsewhere: Pick<TaskRow, 'priority'> | undefined,
   issues: PendingIssues,
 ): Promise<TargetWrite> {
   const row = await taskRow(trx, pd.pipedriveId)
@@ -567,6 +596,7 @@ async function writeTask(
       if (live && same && (await hasOpenIssue(trx, pd.pipedriveId, PENDING_LINK))) {
         await fillPendingLinks(trx, projectId, pd, row, issues)
       }
+      await fillPriority(trx, ctx, pd.pipedriveId, row)
       return { id: row.id, outcome: 'unchanged', current: live }
     }
   }
@@ -612,11 +642,12 @@ async function writeTask(
     .select('timezone')
     .where('id', '=', projectId)
     .executeTakeFirstOrThrow()
+  const edited = row?.priority_edited ? row : editedElsewhere
   const values = {
     type_id: type.id,
     subject: pd.subject ?? type.name,
     ...scheduleOf(pd, project.timezone),
-    priority: pd.priority,
+    priority: edited ? edited.priority : pd.priority,
     busy: pd.busy,
     note: pd.note,
     owner_id: owner.ownerId,
@@ -696,7 +727,7 @@ async function retireIn(
  * порядок зависимостей). Проекты — `ctx.projects` (зеркала; не задано — все).
  */
 export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<TaskWrite[]> {
-  const pd = toTask(raw)
+  const pd = toTask(raw, ctx.priorities)
   if (pd.deleted) return trashTask(ctx.db, pd.pipedriveId, pd.updatedAt, ctx.projects)
 
   // Копии задачи и их открытые проблемы по проектам. Копия новее этой версии — версия
@@ -712,8 +743,15 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
     )
   }
   const newer = seen.find((s) => s.row && isNewer(s.row.updated_at, pd.updatedAt))
-  if (newer)
+  if (newer) {
+    // Задачу правили в CRM, а важность её номера стала понятна только теперь.
+    if (leftPriority(ctx, newer.row) !== null) {
+      await withSyncProject(ctx.db, newer.projectId, async (trx) =>
+        fillPriority(trx, ctx, pd.pipedriveId, await taskRow(trx, pd.pipedriveId)),
+      )
+    }
     return [{ projectId: newer.projectId, id: newer.row?.id ?? null, outcome: 'unchanged' }]
+  }
 
   const accountKey = taskKey(null, pd.pipedriveId, PENDING_LINK)
   const projectId = await targetProject(ctx, pd)
@@ -742,10 +780,11 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
     return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers(true))]
   }
   const liveElsewhere = elsewhere.some((row) => row !== null && row.deleted_at === null)
+  const editedElsewhere = elsewhere.find((row) => row?.priority_edited) ?? undefined
   const issues = newIssues(pd.updatedAt)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, async () => {
-      const done = await writeTask(trx, ctx, projectId, pd, liveElsewhere, issues)
+      const done = await writeTask(trx, ctx, projectId, pd, liveElsewhere, editedElsewhere, issues)
       if (done.current) issues.resolve.push(accountKey)
       return done
     }),
