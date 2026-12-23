@@ -9,12 +9,13 @@ Kind: pr · Epic: crm-build · Ticket: 27 · PR: - · Language: ru
 
 ## 2. Общий повтор: откат, пауза, новая попытка
 
-Code: `apps/api/src/http/busy-retry.ts:41-64` · key lines: 45, 54, 57, 59, 61
+Code: `apps/api/src/http/busy-retry.ts:43-67` · key lines: 48, 57, 60, 62, 64
 
 ```ts
 export async function retryBusy<T, Code extends string>(
   db: Kysely<Database>,
   change: () => Promise<Outcome<T, Code>>,
+  retryForMs = BUSY_RETRY_FOR_MS,
 ): Promise<Outcome<T, Code | 'RECORDS_BUSY'>> {
   await sql`savepoint busy_retry`.execute(db)
   let retryUntil: number | undefined
@@ -26,7 +27,7 @@ export async function retryBusy<T, Code extends string>(
     } catch (error) {
       if (!isConcurrencyFailure(error)) throw error
       await sql`rollback to savepoint busy_retry`.execute(db)
-      retryUntil ??= performance.now() + BUSY_RETRY_FOR_MS
+      retryUntil ??= performance.now() + retryForMs
       const pause = pauseMs(attempt)
       if (attempt === BUSY_ATTEMPTS || performance.now() + pause > retryUntil) {
         console.warn(`API: записи заняты, попыток: ${attempt}`, error)
@@ -45,33 +46,34 @@ export async function retryBusy<T, Code extends string>(
 
 ## 3. Смена ответственного сделки
 
-Code: `apps/api/src/deals/deals.ts:454-460` · key lines: 459
+Code: `apps/api/src/deals/deals.ts:804-810` · key lines: 807, 810
 
 ```ts
-function changeOwner(
-  ctx: DealContext,
-  id: string,
-  change: (row: DealRow) => Promise<Result<DealSet | null>>,
-): Promise<Result<DealView>> {
-  return retryBusy(ctx.db, () => changeDeal(ctx, id, change))
-}
+  const attempt = async () => {
+    // Новый основной контакт — до строки сделки (порядок «контакт, потом сделка», тикет
+    // crm-intake/12): слияние контактов держит контакт и потом пишет в его сделки.
+    if (input.primaryContactId !== undefined) await shareContacts(ctx.db, [input.primaryContactId])
+    return changeDeal(ctx, id, change)
+  }
+  const changed = await (input.ownerId === undefined ? attempt() : changeOwner(ctx, attempt))
 ```
-- Что делает: оба запроса, которые меняют ответственного, идут через общий повтор. Прежний `retryDeadlock` убран.
-- Почему здесь: файл назван в тикете; повтор здесь уже был, но один.
-- Без него: если сделка сцепилась на своей же записи, прежний откат её не отпускал, и второй раз сцеплялся всегда.
+- Что делает: попытка целиком — новый основной контакт, потом сделка — идёт через общий повтор, если меняется ответственный. Так же сделан и `POST /v1/deals/:id/owner`. Прежний `retryDeadlock` убран.
+- Почему здесь: файл назван в тикете; повтор здесь уже был, но один. Контакт блокируется внутри попытки, чтобы откат отпустил и его; порядок «контакт, потом сделка» прежний.
+- Без него: блокировку, взятую до точки сохранения, откат не отпускает. Тот, кто ждёт контакт, не закончит, и все попытки сцепятся.
 - Требование: [Что сделать, пункт 1](../issues/27-deadlock-retries.md#что-сделать)
-- Риски и пробелы test-ов: «взяти в роботу» и другие действия со сделкой повтора не имели и не получили.
+- Риски и пробелы test-ов: «взяти в роботу» и другие действия со сделкой повтора не имели и не получили. История своих полей (`finishCustom`) пишется после повтора, как и раньше: сцепка на ней даст 500.
 
 ## 4. Массовые действия с задачами
 
-Code: `apps/api/src/tasks/bulk.ts:88-93` · key lines: 92
+Code: `apps/api/src/tasks/bulk.ts:91-97` · key lines: 96
 
 ```ts
 export function bulkTasks(
   ctx: TaskContext,
   input: BulkTasksInput,
+  retryForMs?: number,
 ): Promise<Result<BulkTasksResponse>> {
-  return retryBusy(ctx.db, () => changeTasks(ctx, input))
+  return retryBusy(ctx.db, () => changeTasks(ctx, input), retryForMs)
 }
 ```
 - Что делает: «виконано» и «передати» целиком, вместе с историей, событиями и уведомлением, идут внутри одной попытки.
@@ -104,9 +106,9 @@ Code: `apps/web/src/routes/deals/list/inline-cell.tsx:403-406` · key lines: 404
 
 ## 7. Как проверено
 
-- `pnpm vitest run apps/api/src/http/busy-retry.test.ts --maxWorkers 1` exit 0: успех с последней попытки, отказ без следов в базе, предел времени.
+- `pnpm vitest run apps/api/src/http/busy-retry.test.ts --maxWorkers 1` exit 0: успех с последней попытки, отказ без следов в базе, предел времени по подставным часам.
 - `pnpm vitest run apps/api/src/tasks/bulk.test.ts apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1` exit 0: две транзакции по очереди сцепляются и с первой попыткой, и с повтором.
-- Проверка самих тестов: с двумя попытками вместо пяти краснеют оба теста задач; с прежним именем точки сохранения — тест записи сделки.
+- Проверка самих тестов: с двумя попытками вместо пяти краснеют оба теста задач; с прежним именем точки сохранения — тест записи сделки; с блокировкой контакта до повтора — тест нового основного контакта.
 - Прежний тест «вторая попытка» — по 30 раз подряд на оба действия, exit 0.
 - Причина: процесс базы, который ждал запрос, остановили на секунду. Прежний код дал ту же ошибку, что CI, новый прошёл. Опыт в тесты не вошёл.
 - `gate fast` exit 0. Полный набор и сквозные проверки — CI.
@@ -115,10 +117,10 @@ Code: `apps/web/src/routes/deals/list/inline-cell.tsx:403-406` · key lines: 404
 
 1. Почему нельзя просто повторить пять раз без паузы?
    - Ответ: повтор берёт запись раньше, чем просыпается тот, кто её ждал, и сцепляется с ним снова; пауза после отката даёт ему закончить.
-   - Строки: `apps/api/src/http/busy-retry.ts:54-61`
+   - Строки: `apps/api/src/http/busy-retry.ts:57-64`
 2. Почему отказ — 503, хотя слияние в похожем случае отвечает 409?
    - Ответ: ответы 4xx сохраняются для повтора с тем же `Idempotency-Key`, и внешний сервис получал бы старый отказ вместо новой попытки.
    - Строки: `apps/api/src/http/busy-retry.ts:35-36`
 3. Почему уведомление о передаче не придёт дважды, если удалась только третья попытка?
    - Ответ: оно пишется внутри попытки той же транзакцией, и откат к точке сохранения убирает его вместе с остальным.
-   - Строки: `apps/api/src/http/busy-retry.ts:49-54`
+   - Строки: `apps/api/src/http/busy-retry.ts:52-57`
