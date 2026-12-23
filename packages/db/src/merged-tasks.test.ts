@@ -38,12 +38,21 @@ describe('задачи прежних слияний (0066_merged_tasks)', () =>
     c: '',
     undone: '',
     kept: '',
+    again: '',
     orphan: '',
     otherMerged: '',
     otherSurvivor: '',
   }
   const contact = { a: '', b: '', c: '', third: '' }
-  const merge = { dealAB: '', dealBC: '', contactAB: '', contactBC: '', other: '' }
+  const merge = {
+    undoneFirst: '',
+    again: '',
+    dealAB: '',
+    dealBC: '',
+    contactAB: '',
+    contactBC: '',
+    other: '',
+  }
   const task = {
     open: '',
     done: '',
@@ -52,6 +61,7 @@ describe('задачи прежних слияний (0066_merged_tasks)', () =>
     ofC: '',
     ofOrphan: '',
     ofUndone: '',
+    ofAgain: '',
     ofOther: '',
     person: '',
     sharedAB: '',
@@ -86,6 +96,11 @@ describe('задачи прежних слияний (0066_merged_tasks)', () =>
     deal.kept = await dealOf(main)
     task.ofUndone = await taskOf(main, { deal_id: deal.undone })
     await mergeOf(main, 'deal', deal.kept, deal.undone, MERGED_AT[0], true)
+    // Отменили и слили снова в ту же сделку: перешедшее — у второго слияния.
+    deal.again = await dealOf(main)
+    task.ofAgain = await taskOf(main, { deal_id: deal.again })
+    merge.undoneFirst = await mergeOf(main, 'deal', deal.kept, deal.again, MERGED_AT[0], true)
+    merge.again = await mergeOf(main, 'deal', deal.kept, deal.again, MERGED_AT[1])
     // Скрыта без записи слияния: куда перенести с возможностью отката, не известно.
     deal.orphan = await dealOf(main)
     task.ofOrphan = await taskOf(main, { deal_id: deal.orphan })
@@ -345,6 +360,12 @@ describe('задачи прежних слияний (0066_merged_tasks)', () =>
     expect((await stateOf(task.ofOrphan)).deal).toBe(deal.orphan)
     expect(await historyOf(task.ofUndone)).toEqual([])
     expect(await historyOf(task.ofOrphan)).toEqual([])
+  })
+
+  it('слияние отменили и сделали снова: перешедшее записано у действующего', async () => {
+    expect((await stateOf(task.ofAgain)).deal).toBe(deal.kept)
+    expect(await itemsOf(merge.again)).toEqual([['task', task.ofAgain, null]])
+    expect(await itemsOf(merge.undoneFirst)).toEqual([])
   })
 
   it('каждый проект — со своими записями', async () => {
