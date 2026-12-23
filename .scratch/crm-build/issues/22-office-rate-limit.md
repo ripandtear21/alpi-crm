@@ -47,10 +47,12 @@ Better Auth считает запросы по IP-адресу и пути, бе
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
 - [ ] Подбор пароля и кода 2FA одной учётной записи ограничен не слабее прежнего, в том числе с разных адресов. Перебор многих учётных записей с одного адреса ограничен.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · abef78c19d2dc4ebf366c709938aaca55e5b8089
 - [ ] Посторонний, который знает только email, не может надолго закрыть вход сотруднику: способ, его предел и что остаётся возможным — в «Результате».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
 - [ ] При 429 работающий человек видит понятное сообщение, экран не падает в «Something went wrong!», введённое не теряется.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/user-switch.test.tsx apps/web/src/session-cache.test.tsx --maxWorkers 1` exit 0 · mac - · 1c64d886b8eb303687b80c6ecd906a92c0d0ff7c
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/user-switch.test.tsx apps/web/src/session-cache.test.tsx apps/web/src/layout/session-notice.test.tsx --maxWorkers 1` exit 0 · mac - · abef78c19d2dc4ebf366c709938aaca55e5b8089
 
 Проверка: линза правильности (`correctness`) с вниманием к защите входа, затем полное ревью ветки (`Risk: high`).
 
