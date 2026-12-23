@@ -1,4 +1,4 @@
-import { noteToPlainText, sanitizeNoteHtml } from '@alpi/shared'
+import { MAX_NOTE_LENGTH, noteToPlainText, sanitizeNoteHtml } from '@alpi/shared'
 import { describe, expect, it } from 'vitest'
 import { addNotes, SEED_NOTE_MARKS } from './notes-plan.ts'
 import { buildSeedPlan } from './plan.ts'
@@ -17,11 +17,11 @@ describe('план заметок seed', () => {
   if (!alpi || !franch) throw new Error('нет проектов плана')
   const deals = new Map(alpi.deals.map((d) => [d.key, d]))
 
-  it('в ALPI три заметки на трёх открытых сделках воронки ALPI менеджера сценария; автор — он', () => {
+  it('в ALPI пять заметок на пяти открытых сделках воронки ALPI менеджера сценария; автор — он', () => {
     const { notes } = alpi.notes
-    expect(notes).toHaveLength(3)
-    expect(new Set(notes.map((n) => n.key)).size).toBe(3)
-    expect(new Set(notes.map((n) => n.dealKey)).size).toBe(3)
+    expect(notes).toHaveLength(5)
+    expect(new Set(notes.map((n) => n.key)).size).toBe(5)
+    expect(new Set(notes.map((n) => n.dealKey)).size).toBe(5)
     for (const note of notes) {
       expect(note.key).toMatch(/^note-/)
       expect(note.authorKey).toBe(MANAGER)
@@ -36,7 +36,7 @@ describe('план заметок seed', () => {
     }
   })
 
-  it('закреплённая, с форматированием (жирный, список, ссылка) и с картинкой; HTML — белого списка', () => {
+  it('закреплённая, с форматированием (жирный, список, ссылка), с картинкой, с таблицей и длинная; HTML — белого списка', () => {
     const { notes } = alpi.notes
     const byMark = (mark: string) => notes.find((n) => noteToPlainText(n.html).includes(mark))
     const pinned = byMark(SEED_NOTE_MARKS.pinned)
@@ -48,6 +48,11 @@ describe('план заметок seed', () => {
     expect(formatted?.html).toMatch(/<a href="https:\/\/[^"]+">.+<\/a>/)
     expect(notes.filter((n) => n.image !== null)).toEqual([image])
     expect(image?.image?.name).toMatch(/\.png$/)
+    const table = byMark(SEED_NOTE_MARKS.table)
+    expect(table?.html.match(/<tr>/g)).toHaveLength(4)
+    const long = byMark(SEED_NOTE_MARKS.long)
+    expect(long?.html.length).toBeGreaterThan(20_000)
+    expect(long?.html.length).toBeLessThanOrEqual(MAX_NOTE_LENGTH)
     for (const note of notes) expect(sanitizeNoteHtml(note.html)).toBe(note.html)
   })
 
@@ -61,7 +66,7 @@ describe('план заметок seed', () => {
     }
     addNotes(project, { authorKey: MANAGER, now: NOW })
     const taken = project.notes.notes.map((n) => n.dealKey)
-    expect(taken).toHaveLength(3)
+    expect(taken).toHaveLength(5)
     expect(taken.filter((key) => key === won || key === archived || key === other)).toEqual([])
 
     const [busy] = taken

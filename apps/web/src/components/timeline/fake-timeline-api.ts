@@ -1,3 +1,4 @@
+import { notePreview } from '@alpi/shared'
 import type { FakeTasksApi } from '../task-form/fake-tasks-api.ts'
 import type { Task } from '../task-form/tasks-api.ts'
 import {
@@ -132,10 +133,15 @@ export function fakeTimelineApi(
       }
       // Как API: числа — только у первой страницы (без курсора).
       return {
-        items: structuredClone(list),
+        items: structuredClone(list).map((item) =>
+          item.note ? { ...item, note: { ...item.note, ...notePreview(item.note.text) } } : item,
+        ),
         nextCursor: null,
         ...(query.cursor ? {} : { counts }),
       }
+    },
+    async note(_projectId, _entity, _id, noteId) {
+      return noteView(note(noteId))
     },
     async addNote(_projectId, _entity, _id, text) {
       const at = nextTime(api.items)
@@ -162,6 +168,7 @@ export function fakeTimelineApi(
       return sorted()
         .filter((item) => item.kind === 'note' && api.pinned.has(item.id))
         .map(noteView)
+        .map((view) => ({ ...view, ...notePreview(view.text) }))
     },
     async pinNote(_projectId, _entity, _id, noteId, pinned) {
       const found = note(noteId)

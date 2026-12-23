@@ -32,7 +32,7 @@ import { PhoneList } from '../../ui/phone-number.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import { useOwnerName, useProjectMembers } from '../custom-fields/project-members.ts'
-import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
+import { NoteEditor, type NoteImages, noteFits } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
@@ -40,6 +40,7 @@ import { rawValue } from './raw-value.ts'
 import {
   MAX_FILE_BYTES,
   MAX_PINNED_NOTES,
+  type Note,
   type TimelineApi,
   TimelineApiError,
   type TimelineCounts,
@@ -77,6 +78,9 @@ import './timeline.css'
 // одинаковые карточки (timeline.css); чипы-фильтры «Історії» — тот же компонент Tabs, что вкладки
 // панели ввода (роль tab, выбранный — aria-selected), панель выбранного чипа — список истории.
 // «Видалити нотатку» — пункт меню «⋯» заметки рядом с «Закріпити»; подтверждение — на месте.
+//
+// Длинная заметка (тикет crm-deals/24) приходит началом: «Показати повністю» и «Змінити» читают её
+// целиком одним запросом (NoteText, NoteEditForm).
 
 /** Корень ключей кэша ленты записи: экран сбрасывает его после своих изменений записи. */
 export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: string): QueryKey {
@@ -287,7 +291,7 @@ function NoteForm(props: TimelineProps & { onAdded: () => void }) {
     },
   })
   const save = () => {
-    if (!isNoteEmpty(text)) add.mutate(text)
+    if (noteFits(text) && !isNoteEmpty(text)) add.mutate(text)
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -736,15 +740,106 @@ export function PinIcon() {
   )
 }
 
-/** «Змінити» заметки: редактор с её HTML; «Зберегти нотатку» отправляет новый текст. */
-export function NoteEditForm(
-  props: TimelineRecord & {
-    noteId: string
-    html: string
-    onSaved: () => void
-    onCancel: () => void
-  },
-) {
+/** Текст заметки из ленты или списка закреплённых: у длинной — только начало. */
+type NoteStart = Pick<Note, 'text' | 'updatedAt' | 'truncated'>
+
+/**
+ * Заметка целиком (тикет crm-deals/24): у короткой — текст из ленты, у длинной — запрос одной
+ * заметки, когда он нужен (`wanted`). Ключ — с временем правки: после неё текст читается заново.
+ */
+function useFullNote(record: TimelineRecord, noteId: string, note: NoteStart, wanted: boolean) {
+  const { api, projectId, entity, id } = record
+  const query = useQuery({
+    queryKey: [...timelineQueryKey(projectId, entity, id), 'note', noteId, note.updatedAt],
+    queryFn: () => api.note(projectId, entity, id, noteId),
+    enabled: wanted && note.truncated === true,
+    retry: false,
+  })
+  return note.truncated ? { ...query, text: query.data?.text } : { ...query, text: note.text }
+}
+
+/** Текст заметки: длинная — начало и «Показати повністю», весь текст — по нажатию. */
+export function NoteText({
+  noteId,
+  note,
+  ...record
+}: TimelineRecord & { noteId: string; note: NoteStart }) {
+  const { t } = useTranslation('timeline')
+  const images = useNoteImages(record)
+  const [wanted, setWanted] = useState(false)
+  const full = useFullNote(record, noteId, note, wanted)
+  const shown = wanted && full.text !== undefined
+  return (
+    <>
+      <NoteHtml
+        className="timeline__note"
+        html={shown ? (full.text ?? '') : note.text}
+        images={images}
+      />
+      {note.truncated && (
+        <div className="timeline__actions">
+          <Button
+            size="sm"
+            variant="quiet"
+            aria-expanded={shown}
+            busy={wanted && full.isFetching && !shown}
+            onClick={() => {
+              if (wanted && full.isError) void full.refetch()
+              else setWanted(!shown)
+            }}
+          >
+            {shown ? t('note.showLess') : t('note.showFull')}
+          </Button>
+        </div>
+      )}
+      {wanted && full.isError && !shown && (
+        <p className="ui-notice" role="alert">
+          {t('note.loadFailed')}
+        </p>
+      )}
+    </>
+  )
+}
+
+interface NoteEditProps extends TimelineRecord {
+  noteId: string
+  note: NoteStart
+  onSaved: () => void
+  onCancel: () => void
+}
+
+/**
+ * «Змінити» заметки. Редактор открывается только со всем текстом: сохранённое начало длинной
+ * заметки стёрло бы её конец.
+ */
+export function NoteEditForm(props: NoteEditProps) {
+  const { t } = useTranslation('timeline')
+  const { text, isError } = useFullNote(props, props.noteId, props.note, true)
+  // Текст, с которым открыт редактор, держится до конца правки: лента перечиталась с новым
+  // временем заметки — набранное не пропадает.
+  const [opened, setOpened] = useState(text)
+  if (opened === undefined && text !== undefined) setOpened(text)
+  if (opened !== undefined) return <NoteEditFields {...props} html={opened} />
+  return (
+    <>
+      {isError ? (
+        <p className="ui-notice" role="alert">
+          {t('note.loadFailed')}
+        </p>
+      ) : (
+        <Progress label={t('note.loading')} />
+      )}
+      <div className="timeline__actions">
+        <Button size="sm" variant="quiet" onClick={props.onCancel}>
+          {t('cancel')}
+        </Button>
+      </div>
+    </>
+  )
+}
+
+/** Редактор с HTML заметки; «Зберегти нотатку» отправляет новый текст. */
+function NoteEditFields(props: NoteEditProps & { html: string }) {
   const { api, projectId, entity, id, noteId, html, onSaved, onCancel } = props
   const { t } = useTranslation('timeline')
   const errorText = useErrorText()
@@ -755,7 +850,7 @@ export function NoteEditForm(
     onSuccess: onSaved,
   })
   const submit = () => {
-    if (!isNoteEmpty(draft)) save.mutate(draft)
+    if (noteFits(draft) && !isNoteEmpty(draft)) save.mutate(draft)
   }
   return (
     <form
@@ -800,7 +895,6 @@ function NoteBody(
   const { onChanged } = props
   const { t } = useTranslation('timeline')
   const errorText = useErrorText()
-  const images = useNoteImages(props)
   const [editing, setEditing] = useState(false)
   // «Видалити нотатку» выбрана в меню — ждём подтверждения на месте.
   const [asking, setAsking] = useState(false)
@@ -845,7 +939,7 @@ function NoteBody(
         entity={entity}
         id={id}
         noteId={item.id}
-        html={note.text}
+        note={note}
         onSaved={() => {
           setEditing(false)
           onChanged()
@@ -856,7 +950,14 @@ function NoteBody(
   }
   return (
     <>
-      <NoteHtml className="timeline__note" html={note.text} images={images} />
+      <NoteText
+        api={api}
+        projectId={projectId}
+        entity={entity}
+        id={id}
+        noteId={item.id}
+        note={note}
+      />
       {(canEdit || menu.length > 0) && (
         <div className="timeline__actions">
           {canEdit && (

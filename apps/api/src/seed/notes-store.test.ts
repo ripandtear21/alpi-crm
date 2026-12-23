@@ -110,12 +110,12 @@ describe('заметки и владельцы pnpm seed', () => {
   }
 
   it(
-    'seed пишет три помеченные заметки менеджера сценария; картинка — файл сделки в хранилище; повторный запуск без дублей',
+    'seed пишет пять помеченных заметок менеджера сценария; картинка — файл сделки в хранилище; повторный запуск без дублей',
     async () => {
       expect(await runSeed(deps, SCALE)).toBe(0)
       const alpi = await projectId('alpi')
       const notes = await seedNotes(alpi)
-      expect(notes).toHaveLength(3)
+      expect(notes).toHaveLength(5)
       for (const note of notes) {
         expect(note.author).toBe(MANAGER)
         expect(note.owner).toBe(MANAGER)
@@ -144,7 +144,7 @@ describe('заметки и владельцы pnpm seed', () => {
       expect(await seedNotes(await projectId('franch'))).toEqual([])
       const first = await counts()
       // Ещё заметки — у запросов тестового ключа API (history-store.ts), без пометки «note».
-      expect(first).toMatchObject({ files: 1, links: 4 })
+      expect(first).toMatchObject({ files: 1, links: 6 })
 
       expect(await runSeed(deps, SCALE)).toBe(0)
       expect(await counts()).toEqual(first)
@@ -180,11 +180,11 @@ describe('заметки и владельцы pnpm seed', () => {
       const [ref] = noteImageRefs(image?.text ?? '')
       const stored = path.join(storageDir, ...objectKey(alpi, ref?.fileId ?? '').split('/'))
       await access(stored)
-      // Ручная заметка — на сделке заметки с картинкой; сделки двух других заметок seed ничего,
+      // Ручная заметка — на сделке заметки с картинкой; сделки других заметок seed ничего,
       // кроме заметок seed, не держит.
       const dealId = image?.deal_id ?? ''
       const others = notes.flatMap((n) => (n.deal_id && n.deal_id !== dealId ? [n.deal_id] : []))
-      expect(others).toHaveLength(2)
+      expect(others).toHaveLength(4)
       const author = await h.owner
         .selectFrom('user')
         .select('id')
@@ -215,7 +215,7 @@ describe('заметки и владельцы pnpm seed', () => {
   )
 
   it(
-    'хранилище не принимает картинку — seed проходит: две заметки без картинки, картинка пропущена с причиной; следующий запуск с рабочим хранилищем её досоздаёт',
+    'хранилище не принимает картинку — seed проходит: остальные заметки созданы, картинка пропущена с причиной; следующий запуск с рабочим хранилищем её досоздаёт',
     async () => {
       // STORAGE_DIR внутри обычного файла: каталог хранилища не создать (как каталог без прав).
       const dir = await mkdtemp(path.join(tmpdir(), 'alpi-seed-broken-'))
@@ -233,15 +233,17 @@ describe('заметки и владельцы pnpm seed', () => {
       const notes = await seedNotes(alpi)
       const marks = (list: { text: string }[]) =>
         Object.values(SEED_NOTE_MARKS).filter((mark) => list.some((n) => n.text.includes(mark)))
-      expect(marks(notes)).toEqual([SEED_NOTE_MARKS.pinned, SEED_NOTE_MARKS.formatted])
-      expect(await counts()).toMatchObject({ files: 0, links: 2 })
+      expect(marks(notes)).toEqual(
+        Object.values(SEED_NOTE_MARKS).filter((mark) => mark !== SEED_NOTE_MARKS.image),
+      )
+      expect(await counts()).toMatchObject({ files: 0, links: 4 })
       expect(lines.join('\n')).toMatch(
-        /«ALPI[^»]*»: создано заметок сделок 2, картинок 0; заметок с картинкой пропущено 1 \(хранилище файлов не приняло картинку: /,
+        /«ALPI[^»]*»: создано заметок сделок 4, картинок 0; заметок с картинкой пропущено 1 \(хранилище файлов не приняло картинку: /,
       )
 
       expect(await runSeed(deps, SCALE)).toBe(0)
       expect(marks(await seedNotes(alpi))).toEqual(Object.values(SEED_NOTE_MARKS))
-      expect(await counts()).toMatchObject({ files: 1, links: 4 })
+      expect(await counts()).toMatchObject({ files: 1, links: 6 })
     },
     SLOW,
   )

@@ -1,4 +1,10 @@
-import { MAX_NOTE_DEPTH } from '@alpi/shared'
+import {
+  MAX_NOTE_DEPTH,
+  MAX_NOTE_INPUT_LENGTH,
+  MAX_NOTE_LENGTH,
+  MAX_NOTE_SPAN,
+  NOTE_PREVIEW_LENGTH,
+} from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { requirePermission } from '../middleware/permissions.ts'
 import {
@@ -11,7 +17,7 @@ import {
   pageSchema,
   pathParams,
 } from '../openapi/openapi.ts'
-import { ENTITY_RESOURCE, type EntityType } from '../timeline/entity.ts'
+import { ENTITY_PATH, ENTITY_RESOURCE, ENTITY_TYPES, type EntityType } from '../timeline/entity.ts'
 
 // Заметки записи, открытые ключу API (тикет crm-api/04; spec.md эпика, «Заметки по ключу»), в
 // описании OpenAPI: список, создание, изменение и удаление своей заметки. Файлы ключу не
@@ -20,24 +26,37 @@ import { ENTITY_RESOURCE, type EntityType } from '../timeline/entity.ts'
 //
 // Закреплённые заметки (тикет crm-pipedrive-look/02): закрепить и открепить любую заметку записи
 // (`PUT` и `DELETE .../pin`), `pinned` при создании, отбор `?pinned=` и `pinnedAt` в ответе.
-
-/** Наибольшая заметка — символов очищенного HTML (тикет crm-pipedrive-look/45). */
-export const MAX_NOTE_LENGTH = 20_000
+//
+// Длинные заметки и таблицы (тикет crm-deals/24): до MAX_NOTE_LENGTH символов очищенного HTML.
+// Список отдаёт начало (notePreview) и `truncated`, весь текст — `GET .../notes/{noteId}`.
 
 /**
- * Наибольший текст заметки на входе, до очистки: разметка Pipedrive и вставок из буфера (style,
- * class, span) после очистки уходит, предел — у очищенного HTML (MAX_NOTE_LENGTH).
+ * Наибольшее тело запроса с заметкой (app.ts, hasLongText): заметка в MAX_NOTE_LENGTH украинских
+ * букв, записанных в JSON как `\uXXXX` (6 байт на букву), и MAX_NOTE_INPUT_LENGTH букв в UTF-8.
  */
-export const MAX_NOTE_INPUT_LENGTH = 100_000
+export const MAX_NOTE_BODY_BYTES = 1024 * 1024
+
+const NOTE_PATH = new RegExp(
+  `^/v1/(${ENTITY_TYPES.map((type) => ENTITY_PATH[type]).join('|')})/[^/]+/notes(/[^/]+)?$`,
+)
+
+/** Запись текста заметки: POST `…/notes`, PATCH и PUT `…/notes/<id>`. */
+export function isNoteWrite(method: string, path: string): boolean {
+  const match = NOTE_PATH.exec(path)
+  if (!match) return false
+  return match[2] === undefined ? method === 'POST' : method === 'PATCH' || method === 'PUT'
+}
 
 const NOTE_TEXT_DESCRIPTION =
   'HTML из белого списка, очищается сервером: p, br, b/strong, i/em, u, s/strike, ul, ol, li, ' +
   'blockquote, a (href — http, https, mailto, tel), img (src — путь файла CRM этого проекта ' +
   '`/v1/{deals|contacts|organizations}/<id>/files/<id>`, картинка JPEG, PNG, WebP или GIF; alt). ' +
-  'Остальное удаляется, текст остаётся. Простой текст без тегов сохраняется экранированным, ' +
-  `переносы строк — <br>. Не больше ${MAX_NOTE_INPUT_LENGTH} символов на входе, теги вложены не ` +
+  `Таблица — table, tr, th, td с colspan и rowspan до ${MAX_NOTE_SPAN}; thead, tbody и tfoot ` +
+  'снимаются, ячейки thead становятся th. Остальное удаляется, текст остаётся. Простой текст ' +
+  `без тегов сохраняется экранированным, переносы строк — <br>. Не больше ${MAX_NOTE_INPUT_LENGTH} символов на входе, теги вложены не ` +
   `глубже ${MAX_NOTE_DEPTH}, не больше ${MAX_NOTE_LENGTH} символов после очистки; иначе или ` +
-  'пустая после очистки — 400 INVALID_NOTE.'
+  'пустая после очистки — 400 INVALID_NOTE с причиной в `details.reason`: too_long (и предел ' +
+  '`details.max`), too_deep или empty.'
 
 /** Больше закреплённых заметок у одной записи нельзя — как в Pipedrive. */
 export const MAX_PINNED_NOTES = 100
@@ -60,14 +79,17 @@ const NOTE_EXAMPLE = {
   createdAt: '2026-11-04T10:20:00.000Z',
   updatedAt: '2026-11-04T10:20:00.000Z',
   pinnedAt: null,
+  truncated: false,
 }
+
+const LIST_TEXT_DESCRIPTION = `В списке заметок — начало длинной заметки: до ${NOTE_PREVIEW_LENGTH} символов HTML, теги закрыты; весь текст — \`GET /v1/<раздел>/{id}/notes/{noteId}\`.`
 
 const PINNED_EXAMPLE = { ...NOTE_EXAMPLE, pinnedAt: '2026-11-04T10:25:00.000Z' }
 
 export const NoteSchema = z
   .object({
     id: IdSchema,
-    text: z.string().openapi({ description: NOTE_TEXT_DESCRIPTION }),
+    text: z.string().openapi({ description: `${NOTE_TEXT_DESCRIPTION} ${LIST_TEXT_DESCRIPTION}` }),
     authorId: z.string().nullable().openapi({ description: 'Автор-пользователь; null — ключ API' }),
     authorApiKeyId: IdSchema.nullable().openapi({ description: 'Автор — ключ API; иначе null' }),
     authorName: z.string().nullable().openapi({
@@ -78,11 +100,19 @@ export const NoteSchema = z
     pinnedAt: IsoTimeSchema.nullable().openapi({
       description: 'Закреплена с этого момента; null — не закреплена',
     }),
+    truncated: z.boolean().openapi({
+      description:
+        'true — в `text` только начало заметки, так бывает только в списке. Не записывайте такой ' +
+        'текст обратно: конец заметки потеряется',
+    }),
   })
   .openapi('Note')
 
 const NoteBody = z.strictObject({
-  text: z.string().max(MAX_NOTE_INPUT_LENGTH).openapi({ description: NOTE_TEXT_DESCRIPTION }),
+  // Длину проверяет readNoteText: у отказа есть причина.
+  text: z
+    .string()
+    .openapi({ description: NOTE_TEXT_DESCRIPTION, maxLength: MAX_NOTE_INPUT_LENGTH }),
 })
 
 const CreateNoteBody = NoteBody.extend({
@@ -119,8 +149,7 @@ export function noteRoutes(type: EntityType) {
       path: '/{id}/notes',
       tags,
       summary: `Заметки ${record}`,
-      description:
-        'Новые сверху; курсорная выдача. `?pinned=` — отбор закреплённых или незакреплённых, порядок тот же. Запись вне охвата чтения — 404.',
+      description: `Новые сверху; курсорная выдача. \`?pinned=\` — отбор закреплённых или незакреплённых, порядок тот же. Заметка длиннее ${NOTE_PREVIEW_LENGTH} символов приходит началом, с \`truncated: true\`. Запись вне охвата чтения — 404.`,
       middleware: [requirePermission(resource, 'view')],
       request: { params: RecordParams, query: NotesQuery },
       responses: {
@@ -129,6 +158,17 @@ export function noteRoutes(type: EntityType) {
           content: jsonContent(pageSchema(NoteSchema), { data: [NOTE_EXAMPLE], next_cursor: null }),
         },
       },
+    }),
+    get: keyRoute({
+      method: 'get',
+      path: '/{id}/notes/{noteId}',
+      tags,
+      summary: `Заметка ${record}`,
+      description:
+        'Весь текст заметки, с теми же правами, что список. Заметка в корзине или другой записи — 404 `NOTE_NOT_FOUND`.',
+      middleware: [requirePermission(resource, 'view')],
+      request: { params: NoteParams },
+      responses: noteResponse(200, 'Заметка'),
     }),
     create: keyRoute({
       method: 'post',

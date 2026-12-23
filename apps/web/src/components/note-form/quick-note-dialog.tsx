@@ -6,7 +6,7 @@ import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
-import { NoteEditor, type NoteImages } from '../note-editor/note-editor.tsx'
+import { NoteEditor, type NoteImages, noteFits } from '../note-editor/note-editor.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { SEARCH_MIN_LENGTH, type SearchApi, type SearchResults } from '../search-bar/search-api.ts'
 import {
@@ -133,7 +133,7 @@ export function QuickNoteDialog({
     },
   })
 
-  const canSave = record !== null && !isNoteEmpty(text)
+  const canSave = record !== null && noteFits(text) && !isNoteEmpty(text)
   const submit = (event?: FormEvent) => {
     event?.preventDefault()
     if (record && canSave && !save.isPending) save.mutate(record)

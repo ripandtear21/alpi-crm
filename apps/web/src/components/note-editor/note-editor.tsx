@@ -1,4 +1,9 @@
-import { isSafeNoteLink, type NoteImageRef, plainTextToNoteHtml } from '@alpi/shared'
+import {
+  isSafeNoteLink,
+  MAX_NOTE_LENGTH,
+  type NoteImageRef,
+  plainTextToNoteHtml,
+} from '@alpi/shared'
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -17,6 +22,7 @@ import { Input } from '../../ui/field.tsx'
 import { noteImageNode, noteNodes, previewImages, readNoteHtml } from './note-dom.ts'
 import { ImageIcon, LinkIcon } from './note-editor-icons.tsx'
 import { isNoteImageType, MAX_IMAGE_BYTES, NOTE_IMAGE_TYPES } from './note-image.ts'
+import { useLengthLimit } from './use-length-limit.ts'
 import './note-editor.css'
 
 // Редактор заметки с форматированием (тикет crm-pipedrive-look/45, пункт 5): поле с панелью, как
@@ -30,6 +36,11 @@ import './note-editor.css'
 //
 // Форматирование — своими операциями над выделением (Range), не document.execCommand: тот
 // устарел, в разных браузерах даёт разную разметку (span со style) и не работает в happy-dom.
+//
+// Таблицы (тикет crm-deals/24) редактор показывает и правит текст ячеек; создавать их нечем, кроме
+// вставки из буфера. Начертание и ссылка на выделении через несколько ячеек не ставятся: обёртка
+// разорвала бы строки таблицы. Список внутри ячейки — только из её содержимого. У предела длины —
+// счётчик, за ним — отказ; сохранять такую заметку форма не должна (noteFits).
 //
 // Используют: поле заметки и «Змінити» в «Історії» (timeline.tsx), «Змінити» закреплённой
 // заметки в «Фокусі» (тикет 32), окно заметки быстрого добавления (тикет 21).
@@ -59,6 +70,9 @@ export interface NoteEditorProps {
   onSubmit?(): void
 }
 
+/** Заметку такой длины API примет. */
+export const noteFits = (html: string) => html.length <= MAX_NOTE_LENGTH
+
 type InlineTag = 'b' | 'i' | 'u' | 's'
 type ListTag = 'ul' | 'ol'
 
@@ -73,6 +87,8 @@ const SAME_INLINE: Record<InlineTag, string[]> = {
 const KEYS: Record<string, InlineTag> = { b: 'b', i: 'i', u: 'u' }
 
 const BLOCKS = new Set(['P', 'BLOCKQUOTE', 'LI'])
+
+const CELLS = ['TD', 'TH']
 
 /** Символ нулевой ширины — место курсора в пустом начертании (note-dom.ts его убирает). */
 const ZERO_WIDTH = '\u200B'
@@ -92,6 +108,8 @@ export function NoteEditor(props: NoteEditorProps) {
   const [uploading, setUploading] = useState(0)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [empty, setEmpty] = useState(true)
+  const [length, setLength] = useState(initialHtml.length)
+  const limit = useLengthLimit(length, MAX_NOTE_LENGTH, 'html')
 
   const root = () => rootRef.current
 
@@ -99,7 +117,9 @@ export function NoteEditor(props: NoteEditorProps) {
     const element = root()
     if (!element) return
     setEmpty(element.textContent === '' && !element.querySelector('img'))
-    onChange(readNoteHtml(element))
+    const html = readNoteHtml(element)
+    setLength(html.length)
+    onChange(html)
   }
 
   const preview = (element: HTMLElement) => {
@@ -158,6 +178,12 @@ export function NoteEditor(props: NoteEditorProps) {
     return null
   }
 
+  /** Концы выделения — в разных ячейках таблицы (или один конец — вне её). */
+  function crossesCells(range: Range): boolean {
+    const cell = (node: Node) => closest(node, CELLS)
+    return cell(range.startContainer) !== cell(range.endContainer)
+  }
+
   function unwrap(element: HTMLElement) {
     element.replaceWith(...element.childNodes)
   }
@@ -175,7 +201,7 @@ export function NoteEditor(props: NoteEditorProps) {
    */
   function toggleInline(tag: InlineTag) {
     const range = currentRange()
-    if (!range) return
+    if (!range || crossesCells(range)) return
     const existing = closest(range.commonAncestorContainer, SAME_INLINE[tag])
     if (range.collapsed) {
       const caret = document.createTextNode(ZERO_WIDTH)
@@ -205,9 +231,9 @@ export function NoteEditor(props: NoteEditorProps) {
     emit()
   }
 
-  /** Блоки верхнего уровня поля, которых касается выделение (или место ввода). */
+  /** Блоки верхнего уровня поля (или ячейки таблицы), которых касается выделение. */
   function touchedBlocks(range: Range): ChildNode[] {
-    const element = root() as HTMLDivElement
+    const element = closest(range.commonAncestorContainer, CELLS) ?? (root() as HTMLDivElement)
     const touched = [...element.childNodes].filter((node) => range.intersectsNode(node))
     if (touched.length > 0) return touched
     const paragraph = document.createElement('p')
@@ -218,6 +244,7 @@ export function NoteEditor(props: NoteEditorProps) {
   /** Список: блоки под выделением становятся пунктами; уже список того же вида — абзацами. */
   function toggleList(tag: ListTag) {
     const range = rangeOrEnd()
+    if (crossesCells(range)) return
     const blocks = touchedBlocks(range)
     const upper = tag.toUpperCase()
     const caret = document.createRange()
@@ -267,6 +294,7 @@ export function NoteEditor(props: NoteEditorProps) {
       return
     }
     const range = saved.current ?? rangeOrEnd()
+    if (crossesCells(range)) range.collapse(false)
     const anchor = document.createElement('a')
     anchor.setAttribute('href', url)
     if (range.collapsed) anchor.textContent = raw
@@ -407,7 +435,7 @@ export function NoteEditor(props: NoteEditorProps) {
     })
   }
 
-  const errorText = error ?? uploadError ?? undefined
+  const errorText = limit.error ?? error ?? uploadError ?? undefined
   return (
     <div className={cx('note-editor', disabled && 'note-editor--disabled')}>
       <div id={`${id}-label`} className="ui-field__label">
@@ -506,6 +534,11 @@ export function NoteEditor(props: NoteEditorProps) {
       {uploading > 0 && (
         <span className="ui-field__hint" role="status">
           {t('editor.imageUploading')}
+        </span>
+      )}
+      {limit.hint && (
+        <span className="ui-field__hint" role="status">
+          {limit.hint}
         </span>
       )}
       {errorText && (

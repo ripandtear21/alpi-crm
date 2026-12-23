@@ -9,9 +9,10 @@ import type { Rgb } from './png.ts'
 // - Заметки — у открытых сделок воронки проекта, которые ведёт `authorKey` (в ALPI —
 //   seed.manager02@example.com, менеджер сценария приёмки e2e/crm-pipedrive-look-acceptance.spec.ts);
 //   автор заметки — он же.
-// - Три заметки на трёх разных сделках: закреплённая (видна в «Фокусе» сверху), с
-//   форматированием (жирный, список, ссылка) и с картинкой — файлом этой же сделки. Тексты —
-//   HTML белого списка (sanitizeNoteHtml, @alpi/shared): очистка их не меняет.
+// - Пять заметок на пяти разных сделках: закреплённая (видна в «Фокусе» сверху), с
+//   форматированием (жирный, список, ссылка), с картинкой — файлом этой же сделки, с таблицей и
+//   длинная — лента показывает её начало (тикет crm-deals/24). Тексты — HTML белого списка
+//   (sanitizeNoteHtml, @alpi/shared): очистка их не меняет.
 // - Ключи заметок (`note-…`) стабильны: по ним повторный запуск находит созданное (external_link,
 //   как у сделок).
 
@@ -52,6 +53,8 @@ export const SEED_NOTE_MARKS = {
   pinned: 'дзвонити лише після 14:00',
   formatted: 'Підсумок зустрічі',
   image: 'Схема підключення від клієнта',
+  table: 'Порівняння курсів для клієнта',
+  long: 'Розшифровка довгої розмови',
 } as const
 
 export interface NotesOptions {
@@ -80,8 +83,29 @@ function busyDeals(project: ProjectPlan): Set<string> {
 
 const HOUR = 3_600_000
 
+/** Таблица шире телефона: в заметке она прокручивается в своём блоке. */
+const COURSES = [
+  ['Курс', 'Рівень', 'Формат', 'Занять', 'Тривалість', 'Викладач', 'Ціна'],
+  ['Англійська', 'B1', 'Група до 8 осіб', '48', '6 місяців', 'Вигадана Олена', '300 €'],
+  ['Англійська', 'B1', 'Індивідуально', '32', '4 місяці', 'Вигаданий Павло', '640 €'],
+  ['Німецька', 'A2', 'Група до 6 осіб', '40', '5 місяців', 'Вигадана Ірина', '350 €'],
+]
+
+function tableHtml([head = [], ...rows]: string[][]): string {
+  const row = (tag: string, cells: string[]) =>
+    `<tr>${cells.map((cell) => `<${tag}>${cell}</${tag}>`).join('')}</tr>`
+  return `<table>${row('th', head)}${rows.map((cells) => row('td', cells)).join('')}</table>`
+}
+
+/** Около 30 000 символов: больше прежнего предела заметки в 20 000. */
+const LONG_TALK = Array.from(
+  { length: 200 },
+  (_, n) =>
+    `<p><b>Репліка ${n + 1}.</b> Клієнт розповідає про свої цілі, менеджер уточнює розклад, рівень і бюджет навчання та записує домовленості.</p>`,
+).join('')
+
 /**
- * Заполняет `project.notes`: три заметки на открытых сделках `authorKey` в основной воронке
+ * Заполняет `project.notes`: пять заметок на открытых сделках `authorKey` в основной воронке
  * проекта (см. заголовок). Берутся только сделки основного плана (`deal-…`; сделки приёма
  * сливаются и скрываются) и не те, что трогают операции и запросы ключа: операция могла бы
  * передать сделку другому менеджеру или закрыть её.
@@ -93,17 +117,15 @@ export function addNotes(project: ProjectPlan, options: NotesOptions): void {
     return
   }
   const busy = busyDeals(project)
-  const deals = project.deals
-    .filter(
-      (deal) =>
-        deal.ownerKey === authorKey &&
-        deal.status === 'open' &&
-        !deal.archived &&
-        deal.pipelineCode === project.code &&
-        deal.key.startsWith('deal-') &&
-        !busy.has(deal.key),
-    )
-    .slice(0, 3)
+  const deals = project.deals.filter(
+    (deal) =>
+      deal.ownerKey === authorKey &&
+      deal.status === 'open' &&
+      !deal.archived &&
+      deal.pipelineCode === project.code &&
+      deal.key.startsWith('deal-') &&
+      !busy.has(deal.key),
+  )
   const texts: Omit<PlannedNote, 'key' | 'dealKey' | 'authorKey' | 'createdAt'>[] = [
     {
       html: `<p><b>Важливо:</b> клієнт просить ${SEED_NOTE_MARKS.pinned}.</p>`,
@@ -128,6 +150,16 @@ export function addNotes(project: ProjectPlan, options: NotesOptions): void {
         top: [37, 99, 235],
         bottom: [250, 204, 21],
       },
+    },
+    {
+      html: `<p>${SEED_NOTE_MARKS.table}:</p>${tableHtml(COURSES)}`,
+      pinned: false,
+      image: null,
+    },
+    {
+      html: `<p>${SEED_NOTE_MARKS.long}:</p>${LONG_TALK}`,
+      pinned: false,
+      image: null,
     },
   ]
   project.notes = {

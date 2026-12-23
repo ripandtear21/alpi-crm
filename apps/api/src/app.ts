@@ -47,6 +47,7 @@ import { apiKeyAuth } from './middleware/api-key.ts'
 import { mirrorMode } from './middleware/mirror-mode.ts'
 import type { PermissionsEnv } from './middleware/permissions.ts'
 import { projectContext, SAFE_METHODS } from './middleware/project-context.ts'
+import { isNoteWrite, MAX_NOTE_BODY_BYTES } from './notes/openapi.ts'
 import { notificationsRoutes } from './notifications/routes.ts'
 import { DOCS_CSP, DOCS_HTML, v1Document, validationHook } from './openapi/openapi.ts'
 import { organizationListRoutes } from './organizations/list.ts'
@@ -63,6 +64,7 @@ import { filterFavoritesRoutes, filterPinsRoutes, filtersRoutes } from './saved-
 import { searchRoutes } from './search/search.ts'
 import { type FileStorage, NO_FILE_STORAGE } from './storage/storage.ts'
 import { taskTypesRoutes } from './task-types/task-types.ts'
+import { isTaskWrite } from './tasks/openapi.ts'
 import { tasksRoutes } from './tasks/tasks.ts'
 import { teamsRoutes } from './teams/teams.ts'
 import { entityRecordsRoutes } from './timeline/timeline.ts'
@@ -73,9 +75,14 @@ import { NO_WEBHOOKS, webhookEndpointsRoutes } from './webhook-endpoints/routes.
 /**
  * Наибольшее тело запроса. JSON API (роли, вход) — единицы килобайт; большие тела не должны
  * доходить до разбора JSON и до транзакции проекта. Загрузка файлов (files/files.ts) идёт мимо
- * этого предела: у неё свой, 25 МБ, на своём маршруте.
+ * этого предела: у неё свой, 25 МБ, на своём маршруте; у записи заметок и задач — тоже свой,
+ * MAX_NOTE_BODY_BYTES (notes/openapi.ts). Приём регистраций /intake — только с этим.
  */
 export const MAX_BODY_BYTES = 100 * 1024
+
+/** Запросы, которые несут заметку до 100 000 знаков (тикет crm-deals/24). */
+const hasLongText = (method: string, path: string) =>
+  isNoteWrite(method, path) || isTaskWrite(method, path)
 
 /** Ответ `GET /me`: кто вошёл. */
 export interface MeResponse {
@@ -285,10 +292,10 @@ export function createApp({
   readTimeoutMs,
   busyRetryForMs,
 }: AppDeps) {
-  const jsonBodyLimit = bodyLimit({
-    maxSize: MAX_BODY_BYTES,
-    onError: (c) => problem(c, 413, 'PAYLOAD_TOO_LARGE'),
-  })
+  const jsonBodyLimit = (maxSize: number) =>
+    bodyLimit({ maxSize, onError: (c) => problem(c, 413, 'PAYLOAD_TOO_LARGE') })
+  const usualBody = jsonBodyLimit(MAX_BODY_BYTES)
+  const longTextBody = jsonBodyLimit(MAX_NOTE_BODY_BYTES)
   const sessionGuard = accessGuard(auth, watchAddress)
   const v1 = v1Routes({
     busyRetryForMs,
@@ -312,9 +319,11 @@ export function createApp({
       .get('/v1/docs', (c) => c.html(DOCS_HTML, 200, { 'Content-Security-Policy': DOCS_CSP }))
       // До входа и до контекста проекта: большое тело отклоняется, не дойдя ни до Better Auth,
       // ни до базы.
-      .use('*', (c, next) =>
-        isFileUpload(c.req.method, c.req.path) ? next() : jsonBodyLimit(c, next),
-      )
+      .use('*', (c, next) => {
+        const { method, path } = c.req
+        if (isFileUpload(method, path)) return next()
+        return hasLongText(method, path) ? longTextBody(c, next) : usualBody(c, next)
+      })
       // Приём регистраций (/api/intake, эпик crm-intake): только ключ источника — до проверки
       // ключа API и сессии; проект и воронку запросу даёт источник (intake/auth.ts).
       .route('/intake', intakeRoutes(db, rateLimit))

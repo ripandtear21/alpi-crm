@@ -86,6 +86,14 @@ describe('клиент ленты: закреплённые заметки', () 
     ])
   })
 
+  it('вся заметка — GET …/notes/:noteId', async () => {
+    const note = { id: 'n1', text: 'весь текст', truncated: false }
+    const { calls, fetchImpl } = recordingFetch([note])
+    const api = createTimelineApi(fetchImpl)
+    expect(await api.note('project-1', 'contacts', 'rec-1', 'n1')).toEqual(note)
+    expect(calls).toEqual([{ url: '/api/v1/contacts/rec-1/notes/n1', method: 'GET' }])
+  })
+
   it('422 PIN_LIMIT_REACHED — TimelineApiError с кодом', async () => {
     const fetchImpl = (async () =>
       new Response(JSON.stringify({ code: 'PIN_LIMIT_REACHED' }), { status: 422 })) as typeof fetch
