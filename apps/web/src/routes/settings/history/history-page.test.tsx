@@ -451,6 +451,44 @@ describe('отчёт отката: поля и записи названы сл�
     expect(ru[3]).toContain('· другое поле —')
   })
 
+  // Тикет crm-history/16.
+  it.each([
+    {
+      language: 'uk' as const,
+      note: 'Нотатка 00000000 — Видалено після операції · залишається в кошику, за потреби відновіть вручну: Угода «Курс»',
+      deal: 'Угода «Збій» — Відмова: етап видалено · залишається в кошику, за потреби відновіть вручну',
+      plain: 'Нотатка 00000002 — Видалено після операції',
+      parent: 'Угода «Курс»',
+    },
+    {
+      language: 'ru' as const,
+      note: 'Заметка 00000000 — Удалено после операции · остаётся в корзине, при необходимости восстановите вручную: Сделка «Курс»',
+      deal: 'Сделка «Збій» — Отказ: этап удалён · остаётся в корзине, при необходимости восстановите вручную',
+      plain: 'Заметка 00000002 — Удалено после операции',
+      parent: 'Сделка «Курс»',
+    },
+  ])(
+    '$language: запись осталась в корзине — отчёт говорит это словами; у заметки — ссылка на её сделку, если смотрящий её видит',
+    async ({ language, note, deal, plain, parent }) => {
+      const trashed = { entityType: 'note', title: null, reason: 'TRASHED_AFTER' as const }
+      const rows = await shownRows(
+        [
+          {
+            ...trashed,
+            trash: { parent: { entityType: 'deal', entityId: DEAL_B, title: 'Курс' } },
+          },
+          { title: 'Збій', reason: 'REFUSED', detail: 'STAGE_DELETED', trash: { parent: null } },
+          trashed,
+        ],
+        language,
+      )
+      expect(rows).toEqual([note, deal, plain])
+      expect(screen.getByRole('link', { name: parent }).getAttribute('href')).toContain(
+        `/deals/${DEAL_B}`,
+      )
+    },
+  )
+
   it.each(['uk', 'ru'] as const)('%s: у каждого поля истории есть название', async (language) => {
     const items = Object.entries(apiHistoryFields()).flatMap(([entityType, fields]) =>
       fields.map((field) => ({ entityType, field })),

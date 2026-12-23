@@ -21,6 +21,7 @@ import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
+import { ChangeText, CUSTOM } from './change-text.tsx'
 import {
   type HistoryApi,
   HistoryApiError,
@@ -37,8 +38,9 @@ import './history.css'
 // (массовая операция — operationUndo ниже; ключ API за период — тикет 09), прогресс и отчёт —
 // общий `GET /history/undos/:id`. Строки раздела слияний (откат ключа) в списки отчёта не идут:
 // их показывает `reportSection` того, кто открыл окно (тикет crm-history/09). Поля, которые
-// возвращает отмена изменений ключа (название, сумма, имена; тикет 15), предпросмотр показывает
-// построчно: «було — стане» или причина, почему поле останется как есть.
+// возвращает отмена изменений ключа (тикеты 15, 16), предпросмотр показывает построчно: «було —
+// стане» (change-text.tsx) или причина, почему поле останется как есть. Своё поле, скрытое от
+// смотрящего, приходит без кода (`custom`) — «інше поле».
 
 /** Предпросмотр и запуск отката одной цели. Отказ — HistoryApiError с кодом RFC 9457. */
 export interface UndoActions {
@@ -316,6 +318,8 @@ function PreviewChanges({
   fields: number
 }) {
   const { t } = useTranslation('history')
+  // Строка без поля — запись целиком: в числе полей её нет. Такие строки API отдаёт первыми.
+  const listed = total - rows.filter((row) => row.field === null).length
   return (
     <>
       <RowList
@@ -333,8 +337,8 @@ function PreviewChanges({
           {t('dialog.changesShown', { shown: rows.length, total })}
         </p>
       )}
-      {fields > total && (
-        <p className="undo-dialog__hint">{t('dialog.otherFields', { count: fields - total })}</p>
+      {fields > listed && (
+        <p className="undo-dialog__hint">{t('dialog.otherFields', { count: fields - listed })}</p>
       )}
     </>
   )
@@ -412,17 +416,24 @@ function RowList({ projectId, title, items }: { projectId: string; title: string
     <section aria-label={title}>
       <h3 className="undo-dialog__subtitle">{title}</h3>
       <ul className="undo-dialog__report">
-        {items.map((item) => (
-          <ReportRow key={rowKey(item)} projectId={projectId} item={item} name={name} when={when} />
+        {keyed(items).map(({ key, item }) => (
+          <ReportRow key={key} projectId={projectId} item={item} name={name} when={when} />
         ))}
       </ul>
     </section>
   )
 }
 
-const rowKey = (item: UndoReportItem) => `${item.entityType}:${item.entityId}:${item.field ?? ''}`
-
-const CUSTOM = 'custom.'
+/** Строки с ключами: у скрытых своих полей одной записи имя одно, поэтому в ключе есть и номер. */
+function keyed(items: Row[]): { key: string; item: Row }[] {
+  const seen = new Map<string, number>()
+  return items.map((item) => {
+    const row = `${item.entityType}:${item.entityId}:${item.field ?? ''}`
+    const number = seen.get(row) ?? 0
+    seen.set(row, number + 1)
+    return { key: `${row}:${number}`, item }
+  })
+}
 
 /**
  * Поле строки отчёта — как на экране записи: у сделки — подписи её карточки, у контакта и
@@ -515,7 +526,7 @@ function ReportRow({
       {item.reason === null && item.change !== undefined && (
         <span>
           {' — '}
-          <ChangeText change={item.change} />
+          <ChangeText projectId={projectId} item={{ ...item, change: item.change }} name={name} />
         </span>
       )}
       {item.reason !== null && (
@@ -536,24 +547,24 @@ function ReportRow({
               </EntityLink>
             </>
           )}
+          {item.trash && ` · ${t('dialog.inTrash')}`}
+          {item.trash?.parent && (
+            <>
+              {': '}
+              <EntityLink type={item.trash.parent.entityType} id={item.trash.parent.entityId}>
+                {t('dialog.titled', {
+                  entity: t(
+                    `dialog.entity.${item.trash.parent.entityType}` as 'dialog.entity.deal',
+                  ),
+                  title: item.trash.parent.title,
+                })}
+              </EntityLink>
+            </>
+          )}
         </span>
       )}
     </li>
   )
-}
-
-/** «було — стане»; null — значений смотрящему не показывают. */
-function ChangeText({ change }: { change: UndoPreviewField['change'] }) {
-  const { t } = useTranslation('history')
-  const format = useFormat()
-  if (change === null) return t('dialog.changeHidden')
-  const text = (value: unknown) => {
-    if (value === null || value === undefined || value === '') return t('dialog.emptyValue')
-    return typeof value === 'number'
-      ? format.formatNumber(value, { maximumFractionDigits: 2 })
-      : `«${String(value)}»`
-  }
-  return t('dialog.change', { from: text(change.from), to: text(change.to) })
 }
 
 /** Кто менял после операции: участник, ключ API, источник регистраций или система. */

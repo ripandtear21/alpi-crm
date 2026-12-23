@@ -142,13 +142,24 @@ export async function clearedRequired(
   write: Pick<CustomWrite, 'removed'>,
 ): Promise<MissingFields> {
   if (write.removed.length === 0) return NOTHING_MISSING
-  let query = viewer.db
+  return split(viewer, entity, await alwaysRequired(viewer.db, entity, pipelineId, write.removed))
+}
+
+/** Поля «всегда» среди кодов `codes` (у сделки — видимые в воронке `pipelineId`). */
+export async function alwaysRequired(
+  db: FieldViewer['db'],
+  entity: FieldEntity,
+  pipelineId: string | null,
+  codes: readonly string[],
+) {
+  if (codes.length === 0) return []
+  let query = db
     .selectFrom('field_definition as f')
     .innerJoin('field_group as g', 'g.id', 'f.group_id')
     .select(['f.code', 'f.name_uk', 'f.name_ru', 'f.group_id'])
     .where('f.entity', '=', entity)
     .where('f.required', '=', 'always')
-    .where('f.code', 'in', write.removed)
+    .where('f.code', 'in', [...codes])
   if (entity === 'deal' && pipelineId !== null) {
     query = query.where((eb) =>
       eb.or([
@@ -163,8 +174,7 @@ export async function clearedRequired(
       ]),
     )
   }
-  const rows = await query.orderBy('g.position').orderBy('f.position').orderBy('f.id').execute()
-  return split(viewer, entity, rows)
+  return query.orderBy('g.position').orderBy('f.position').orderBy('f.id').execute()
 }
 
 function split(

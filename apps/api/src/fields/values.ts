@@ -6,6 +6,7 @@ import {
   fieldGroupAccess,
   hasOptions,
   normalizeFieldValue,
+  type RolePermissions,
 } from '@alpi/shared'
 import { type RawBuilder, sql } from 'kysely'
 import {
@@ -73,6 +74,25 @@ function canonical(value: unknown): string {
   )
 }
 
+/** Описания полей и всё, по чему проверяются значения (loadCustomRules). */
+export interface CustomRules {
+  entity: FieldEntity
+  permissions: RolePermissions
+  /** В порядке id. */
+  fields: {
+    id: string
+    code: string
+    type: string
+    first_value_at: Date | string | null
+    archived_at: Date | string | null
+    purge_requested_at: Date | string | null
+    converting_to: string | null
+    group_id: string
+  }[]
+  options: { id: string; field_id: string; archived_at: Date | string | null }[]
+  users: Map<string, { disabled: boolean }>
+}
+
 /**
  * Проверяет `input` для записи сущности `entity` с текущими значениями `current` и считает,
  * что меняется. Ничего не пишет.
@@ -83,21 +103,78 @@ export async function prepareCustom(
   current: CustomValues,
   input: CustomValues,
 ): Promise<Outcome<CustomWrite, CustomFieldErrorCode>> {
-  const codes = Object.keys(input)
-  if (codes.length === 0) return ok(NO_WRITE)
-  const { db } = viewer
-  const fields = await db
+  if (Object.keys(input).length === 0) return ok(NO_WRITE)
+  return checkCustom(await loadCustomRules(viewer, entity, [input]), current, input)
+}
+
+/**
+ * Правила для значений `inputs` (по одному на запись) — одним набором запросов на все записи.
+ * `lock: false` — без блокировки описаний: в транзакции только на чтение (предпросмотр отката,
+ * history/key-undo/custom.ts) она запрещена.
+ */
+export async function loadCustomRules(
+  viewer: FieldViewer,
+  entity: FieldEntity,
+  inputs: readonly CustomValues[],
+  { lock = true }: { lock?: boolean } = {},
+): Promise<CustomRules> {
+  const { db, permissions } = viewer
+  const codes = [...new Set(inputs.flatMap((input) => Object.keys(input)))]
+  if (codes.length === 0) return { entity, permissions, fields: [], options: [], users: new Map() }
+  const query = db
     .selectFrom('field_definition')
     .select(['id', 'code', 'type', 'first_value_at', 'archived_at', 'purge_requested_at'])
     .select(['converting_to', 'group_id'])
     .where('entity', '=', entity)
     .where('code', 'in', codes)
     .orderBy('id')
-    .forKeyShare()
-    .execute()
+  const fields = await (lock ? query.forKeyShare() : query).execute()
+
+  // Запросы по очереди: транзакция проекта — одно соединение.
+  const listFields = fields.filter((f) => hasOptions(f.type as FieldType)).map((f) => f.id)
+  const options =
+    listFields.length === 0
+      ? []
+      : await db
+          .selectFrom('field_option')
+          .select(['id', 'field_id', 'archived_at'])
+          .where('field_id', 'in', listFields)
+          .orderBy('position')
+          .orderBy('created_at')
+          .orderBy('id')
+          .execute()
+  const userFields = fields.filter((f) => f.type === 'user').map((f) => f.code)
+  const userIds = [
+    ...new Set(
+      inputs.flatMap((input) =>
+        userFields.map((code) => input[code]).filter((id) => typeof id === 'string'),
+      ),
+    ),
+  ]
+  const members =
+    userIds.length === 0
+      ? []
+      : await db
+          .selectFrom('project_member')
+          .select(['user_id', 'disabled_at'])
+          .where('user_id', 'in', userIds)
+          .execute()
+  const users = new Map(members.map((m) => [m.user_id, { disabled: m.disabled_at !== null }]))
+  return { entity, permissions, fields, options, users }
+}
+
+/** Проверка `input` записи с текущими значениями `current` по уже прочитанным правилам `rules`. */
+export function checkCustom(
+  rules: CustomRules,
+  current: CustomValues,
+  input: CustomValues,
+): Outcome<CustomWrite, CustomFieldErrorCode> {
+  const codes = Object.keys(input)
+  const { entity, permissions, options, users } = rules
+  const fields = rules.fields.filter((field) => codes.includes(field.code))
   const byCode = new Map(fields.map((f) => [f.code, f]))
   const accessOf = (field: { group_id: string }) =>
-    fieldGroupAccess(viewer.permissions, { id: field.group_id, entity })
+    fieldGroupAccess(permissions, { id: field.group_id, entity })
   // Сначала «неизвестные» по всем кодам, потом остальные отказы: иначе по тому, какой отказ
   // пришёл при паре кодов, можно было бы угадать, что скрытое поле есть.
   for (const code of codes) {
@@ -119,32 +196,6 @@ export async function prepareCustom(
       return refuse(409, 'CUSTOM_FIELD_CONVERTING', { field: field.code })
     }
   }
-
-  // Запросы по очереди: транзакция проекта — одно соединение.
-  const listFields = fields.filter((f) => hasOptions(f.type as FieldType)).map((f) => f.id)
-  const options =
-    listFields.length === 0
-      ? []
-      : await db
-          .selectFrom('field_option')
-          .select(['id', 'field_id', 'archived_at'])
-          .where('field_id', 'in', listFields)
-          .orderBy('position')
-          .orderBy('created_at')
-          .orderBy('id')
-          .execute()
-  const userIds = fields
-    .filter((f) => f.type === 'user' && typeof input[f.code] === 'string')
-    .map((f) => input[f.code] as string)
-  const members =
-    userIds.length === 0
-      ? []
-      : await db
-          .selectFrom('project_member')
-          .select(['user_id', 'disabled_at'])
-          .where('user_id', 'in', userIds)
-          .execute()
-  const users = new Map(members.map((m) => [m.user_id, { disabled: m.disabled_at !== null }]))
 
   const write: CustomWrite = { set: {}, removed: [], changes: [], firstValueFieldIds: [] }
   for (const code of codes) {
