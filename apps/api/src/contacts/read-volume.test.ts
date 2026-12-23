@@ -53,6 +53,8 @@ const rowsRead = (node: PlanNode): number =>
 
 describe('запросы менеджера не растут как «контакты × сделки»', () => {
   let h: ApiHarness
+  /** Владелец проекта: у него есть право выгрузки. */
+  let admin: SignedInUser
   let manager: SignedInUser
   /** Тимлид: в его команде — менеджер. */
   let lead: SignedInUser
@@ -66,7 +68,7 @@ describe('запросы менеджера не растут как «конт�
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_read_volume')
-    const admin = await h.signIn('owner')
+    admin = await h.signIn('owner')
     manager = await h.signIn()
     const other = await h.signIn()
     projectId = (await h.createProject(admin, 'Обсяг')).id
@@ -411,6 +413,23 @@ describe('запросы менеджера не растут как «конт�
     },
     120_000,
   )
+
+  it('выгрузка CSV с набором контактов: памяти на набор столько же, сколько у экранов', async () => {
+    // Набор, который не поместился в обычные 8 МБ, база перебирала бы заново для каждой сделки.
+    commands = []
+    const either = encodeURIComponent(
+      JSON.stringify({ or: [PERSON[0], { field: 'status', op: 'eq', value: 'won' }] }),
+    )
+    const path = `/v1/deals/export.csv?status=any&archived=any&filter=${either}`
+    const res = await admin.call(app, 'GET', path, { project: projectId })
+    expect(res.status).toBe(200)
+    expect((await res.text()).split('\n').length).toBeGreaterThan(DEALS / 4)
+    const portions = commands.filter(({ sql: text }) => /deal\.primary_contact_id in \(/.test(text))
+    const settings = commands.filter(({ sql: text }) => text.includes("'hash_mem_multiplier'"))
+    expect(portions.length).toBeGreaterThan(0)
+    // Одна настройка — у самого запроса, остальные — по одной на порцию.
+    expect(settings).toHaveLength(portions.length + 1)
+  })
 
   it('проверка не пустая: менеджер видит часть контактов, а не все и не ноль', async () => {
     const { body } = await heaviest('/v1/contacts/count')
