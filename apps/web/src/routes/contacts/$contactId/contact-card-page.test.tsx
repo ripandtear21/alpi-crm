@@ -60,7 +60,7 @@ import {
 import { RegistrationsApiProvider } from '../../deals/$dealId/registrations/registrations-api.tsx'
 import { type FakeDealsApi, fakeDealsApi } from '../../deals/fake-deals-api.ts'
 import { type FakeMergesApi, fakeMergesApi, sampleMerge } from '../merge/fake-merges-api.ts'
-import { MergesApiError, MergesApiProvider } from '../merge/merges-api.tsx'
+import { type MergeableDeals, MergesApiError, MergesApiProvider } from '../merge/merges-api.tsx'
 
 // Карточка контакта (тикет crm-deals/14) в настоящем дереве маршрутов: вошедший пользователь
 // user-1, подставные API контактов, канбана и ленты. Имена и телефоны вымышленные.
@@ -772,18 +772,27 @@ describe('карточка контакта: слияние (тикет crm-inta
     expect(merges.calls).toContain(`merge ${OTHER_CONTACT_ID} ${CONTACT_ID}`)
   })
 
-  // Тикет crm-deals/17: по умолчанию обе сделки остаются открытыми.
+  // Тикеты crm-deals/17 и crm-intake/14: по умолчанию все сделки остаются открытыми, у каждой
+  // сделки скрываемого контакта — выбор, с какой её объединить.
   describe('открытые сделки обоих в одной воронке', () => {
-    const dealOf = (id: string, title: string) => ({ id, title, amount: 1200, currency: 'EUR' })
-    const pairOf = (survivor: string, hidden: string) => ({
-      pipeline: { id: 'p-1', name: 'Продажі' },
-      survivorDeal: dealOf(survivor, `Угода ${survivor}`),
-      mergedDeal: dealOf(hidden, `Угода ${hidden}`),
+    const dealOf = (id: string) => ({
+      id,
+      title: `Угода ${id}`,
+      amount: 1200,
+      currency: 'EUR',
+      createdAt: '2026-03-12T10:00:00.000Z',
+    })
+    const inPipeline = (name: string, survivor: string[], hidden: string[]): MergeableDeals => ({
+      pipeline: { id: `p-${name}`, name },
+      survivorDeals: survivor.map(dealOf),
+      mergedDeals: hidden.map(dealOf),
     })
 
-    async function openPairs(pairs: ReturnType<typeof pairOf>[]) {
+    async function openDeals(mergeableDeals: MergeableDeals[]) {
       const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
-      const merges = fakeMergesApi({ contacts: () => api.contacts, preview: { dealPairs: pairs } })
+      /** Что ответит предпросмотр; тест меняет, пока окно открыто. */
+      const preview = { mergeableDeals }
+      const merges = fakeMergesApi({ contacts: () => api.contacts, preview })
       const { router } = await renderCard({ api, merges })
       const dialog = await chooseOther()
       const block = await within(dialog).findByRole('region', {
@@ -791,12 +800,24 @@ describe('карточка контакта: слияние (тикет crm-inta
       })
       const sides = () =>
         within(block)
-          .getAllByRole('term')
+          .queryAllByRole('term')
           .map((term) => `${term.textContent}: ${term.nextElementSibling?.firstChild?.textContent}`)
-      const box = (a: string, b: string) =>
-        within(block).getByRole('checkbox', {
-          name: `Об'єднати ці угоди: «Угода ${a}» і «Угода ${b}»`,
-        }) as HTMLInputElement
+      const choice = (id: string) =>
+        within(block).getByRole('combobox', {
+          name: new RegExp(`^Що зробити з угодою «Угода ${id}» \\(1\\s200.*12\\.03\\.2026\\)$`),
+        }) as HTMLSelectElement
+      const choose = (id: string, partner: string) =>
+        fireEvent.change(choice(id), { target: { value: partner } })
+      const options = (id: string) =>
+        [...choice(id).options].map((item) => `${item.disabled ? '- ' : ''}${item.textContent}`)
+      const swap = (a: string, b: string) =>
+        fireEvent.click(
+          within(block).getByRole('button', {
+            name: new RegExp(
+              `^Поміняти, яка угода залишиться: «Угода ${a}» \\(.+\\) чи «Угода ${b}» \\(.+\\)$`,
+            ),
+          }),
+        )
       const submit = async () => {
         const button = within(dialog).getByRole('button', {
           name: "Об'єднати",
@@ -808,14 +829,33 @@ describe('карточка контакта: слияние (тикет crm-inta
         )
       }
       const merged = () => merges.calls.filter((call) => call.startsWith('merge '))
-      return { block, sides, box, submit, merged }
+      const click = () => fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати" }))
+      /** Сообщения рядом с кнопками окна: подвал виден при любой прокрутке списка. */
+      const messages = () =>
+        [...dialog.querySelectorAll('.ui-dialog__foot [role="alert"]')].map((n) => n.textContent)
+      return {
+        ...{ dialog, block, merges, preview, messages },
+        ...{ sides, choice, choose, options, swap, submit, merged, click },
+      }
     }
 
-    it('ничего не выбрано — обе остаются открытыми, слияние уходит без пар', async () => {
-      const { block, sides, box, submit, merged } = await openPairs([pairOf('s', 'm')])
-      expect(within(block).getByText('Воронка «Продажі»')).toBeTruthy()
-      expect(sides()).toEqual(['Залишиться відкритою: Угода s', 'Залишиться відкритою: Угода m'])
-      expect(box('s', 'm').checked).toBe(false)
+    const DROPPED =
+      "Список угод змінився, і пари з угодами, яких у ньому вже немає, не об'єднуються. Перевірте вибір і об'єднайте ще раз."
+    const MERGE = `merge ${CONTACT_ID} ${OTHER_CONTACT_ID}`
+    /** Человек вернулся на вкладку: список в окне перечитывается сам. */
+    const comeBack = () => fireEvent(window, new Event('visibilitychange'))
+
+    it('ничего не выбрано — у сделки «лишити окремою», слияние уходит без пар', async () => {
+      const { block, sides, choice, options, submit, merged } = await openDeals([
+        inPipeline('Продажі', ['s'], ['m']),
+      ])
+      expect(within(block).getByRole('heading', { name: 'Воронка «Продажі»' })).toBeTruthy()
+      expect(choice('m').selectedOptions[0]?.textContent).toBe('Лишити окремою')
+      expect(options('m')).toEqual([
+        'Лишити окремою',
+        expect.stringMatching(/^Об'єднати з «Угода s» \(1\s200.*створено 12\.03\.2026\)$/),
+      ])
+      expect(sides()).toEqual([])
       expect(within(block).queryByRole('button')).toBeNull()
       expect(await axeViolations(block)).toEqual([])
       await submit()
@@ -823,33 +863,186 @@ describe('карточка контакта: слияние (тикет crm-inta
     })
 
     it('пара выбрана — остаётся сделка оставшегося, «Поміняти» — другая; выбор уходит в слияние', async () => {
-      const { block, sides, box, submit, merged } = await openPairs([pairOf('s', 'm')])
-      fireEvent.click(box('s', 'm'))
-      expect(sides()).toEqual(['Залишиться: Угода s', 'Буде приховано: Угода m'])
-      fireEvent.click(
-        within(block).getByRole('button', {
-          name: 'Поміняти, яка угода залишиться: «Угода s» чи «Угода m»',
-        }),
-      )
-      expect(sides()).toEqual(['Залишиться: Угода m', 'Буде приховано: Угода s'])
+      const { block, sides, choose, swap, submit, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m']),
+      ])
+      choose('m', 's1')
+      expect(sides()).toEqual(['Залишиться: Угода s1', 'Буде приховано: Угода m'])
+      expect(await axeViolations(block)).toEqual([])
+      swap('s1', 'm')
+      expect(sides()).toEqual(['Залишиться: Угода m', 'Буде приховано: Угода s1'])
+      // Другая сделка в пару — выбранная остающаяся сделка прежняя.
+      choose('m', 's2')
+      expect(sides()).toEqual(['Залишиться: Угода m', 'Буде приховано: Угода s2'])
       await submit()
       await waitFor(() =>
-        expect(merged()).toEqual([`merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=m<s`]),
+        expect(merged()).toEqual([`merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=m<s2`]),
       )
     })
 
-    it('сделка — только в одной паре: остальные её пары недоступны, пока выбор не снят', async () => {
-      const { block, box } = await openPairs([
-        pairOf('s1', 'm1'),
-        pairOf('s1', 'm2'),
-        pairOf('s2', 'm2'),
+    it('сделка — только в одной паре: в списках остальных занята, пока выбор не снят', async () => {
+      const { choose, options, swap, submit, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
       ])
-      fireEvent.click(box('s1', 'm1'))
-      expect(box('s1', 'm2').disabled).toBe(true)
-      expect(box('s2', 'm2').disabled).toBe(false)
-      expect(within(block).getByText('Одну з цих угод уже вибрано в іншій парі.')).toBeTruthy()
-      fireEvent.click(box('s1', 'm1'))
-      expect(box('s1', 'm2').disabled).toBe(false)
+      const busy = expect.stringMatching(/^- Уже в іншій парі: «Угода s1»/)
+      const free = expect.stringMatching(/^Об'єднати з «Угода s1»/)
+      choose('m1', 's1')
+      expect(options('m2')[1]).toEqual(busy)
+      expect(options('m1')[1]).toEqual(free)
+      swap('s1', 'm1')
+      expect(options('m2')[1]).toEqual(busy)
+      choose('m1', '')
+      expect(options('m2')[1]).toEqual(free)
+      choose('m2', 's1')
+      await submit()
+      await waitFor(() =>
+        expect(merged()).toEqual([`merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=s1<m2`]),
+      )
+    })
+
+    it('сделку пары закрыли, сервер отказал — сообщение у кнопок до повтора, повтор уходит без пары', async () => {
+      const { dialog, merges, preview, choice, choose, click, messages, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      choose('m2', 's2')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1', 'm2'])]
+      merges.fail = new MergesApiError(422, 'MERGE_DEAL_PAIR_INVALID')
+      click()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
+      expect(choice('m2').value).toBe('s2')
+      expect(messages()).toEqual([DROPPED])
+      expect(within(dialog).getAllByText(/^Список угод змінився/)).toHaveLength(1)
+      click()
+      await waitFor(() =>
+        expect(merged()).toEqual([`${MERGE} pairs=s1<m1,s2<m2`, `${MERGE} pairs=s2<m2`]),
+      )
+    })
+
+    it('список обновился сам: первое нажатие не сливает, а говорит о снятой паре, второе уходит без неё', async () => {
+      const { dialog, preview, choice, choose, click, messages, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      choose('m2', 's2')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1', 'm2'])]
+      comeBack()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
+      click()
+      expect(merged()).toEqual([])
+      expect(messages()).toEqual([DROPPED])
+      expect(choice('m2').value).toBe('s2')
+      expect(await axeViolations(dialog)).toEqual([])
+      click()
+      await waitFor(() => expect(merged()).toEqual([`${MERGE} pairs=s2<m2`]))
+    })
+
+    it('снятая пара не забыта, если до нажатия изменили другую строку; её сделка снова свободна', async () => {
+      const { block, preview, choice, choose, click, messages, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      expect(choice('m2').options[1]?.disabled).toBe(true)
+      preview.mergeableDeals = [inPipeline('Продажі', ['s1', 's2'], ['m2'])]
+      comeBack()
+      await waitFor(() => expect(within(block).getAllByRole('combobox')).toHaveLength(1))
+      expect(choice('m2').options[1]?.disabled).toBe(false)
+      choose('m2', 's1')
+      click()
+      expect(merged()).toEqual([])
+      expect(messages()).toEqual([DROPPED])
+      click()
+      await waitFor(() => expect(merged()).toEqual([`${MERGE} pairs=s1<m2`]))
+    })
+
+    it('после сообщения снялась ещё одна пара — нажатие снова ничего не шлёт, сообщение объявлено заново', async () => {
+      const { dialog, preview, choice, choose, click, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      choose('m2', 's2')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1', 'm2'])]
+      comeBack()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
+      click()
+      const first = within(dialog).getByRole('alert')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s3'], ['m1', 'm2'])]
+      comeBack()
+      await waitFor(() => expect(choice('m2').value).toBe(''))
+      click()
+      expect(merged()).toEqual([])
+      const second = within(dialog).getByRole('alert')
+      expect(second.textContent).toBe(DROPPED)
+      // Тот же элемент с тем же текстом программа чтения с экрана второй раз не прочтёт.
+      expect(second).not.toBe(first)
+      click()
+      await waitFor(() => expect(merged()).toEqual([MERGE]))
+    })
+
+    it('двойной щелчок не сливает вслепую: второй щелчок подряд не считается', async () => {
+      const { dialog, preview, choice, choose, click, merged } = await openDeals([
+        inPipeline('Продажі', ['s1'], ['m1']),
+      ])
+      choose('m1', 's1')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1'])]
+      comeBack()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
+      const button = within(dialog).getByRole('button', { name: "Об'єднати" })
+      fireEvent.click(button, { detail: 1 })
+      fireEvent.click(button, { detail: 2 })
+      expect(merged()).toEqual([])
+      click()
+      await waitFor(() => expect(merged()).toEqual([MERGE]))
+    })
+
+    it('после отказа список не перечитался — «Спробувати ще раз» читает его снова', async () => {
+      const { dialog, merges, preview, choose, click, messages, merged } = await openDeals([
+        inPipeline('Продажі', ['s1'], ['m1']),
+      ])
+      choose('m1', 's1')
+      const read = merges.preview
+      merges.preview = async () => {
+        merges.preview = read
+        throw new MergesApiError(500, 'INTERNAL')
+      }
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1'])]
+      merges.fail = new MergesApiError(422, 'MERGE_DEAL_PAIR_INVALID')
+      click()
+      const retry = await within(dialog).findByRole('button', { name: 'Спробувати ще раз' })
+      expect(messages()).toEqual([DROPPED])
+      fireEvent.click(retry)
+      await within(dialog).findByRole('region', { name: 'Відкриті угоди в одній воронці' })
+      const again = within(dialog).getByRole('combobox', { name: /«Угода m1»/ })
+      expect((again as HTMLSelectElement).value).toBe('')
+      expect(within(dialog).queryByRole('button', { name: 'Спробувати ще раз' })).toBeNull()
+      // Пара снялась уже после отказа: о ней сказано ещё раз, до отправки.
+      click()
+      expect(merged()).toHaveLength(1)
+      click()
+      await waitFor(() => expect(merged()).toEqual([`${MERGE} pairs=s1<m1`, MERGE]))
+    })
+
+    it('по десять сделок в воронке и вторая воронка: строка на сделку, а не на сочетание', async () => {
+      const ids = (prefix: string) => Array.from({ length: 10 }, (_, i) => `${prefix}${i}`)
+      const { block, choose, options, submit, merged } = await openDeals([
+        inPipeline('Продажі', ids('s'), ids('m')),
+        inPipeline('Допродаж', ['x'], ['y1', 'y2']),
+      ])
+      const rows = (name: string) =>
+        within(within(block).getByRole('list', { name: `Воронка «${name}»` })).getAllByRole(
+          'listitem',
+        )
+      expect(rows('Продажі')).toHaveLength(10)
+      expect(rows('Допродаж')).toHaveLength(2)
+      // Сделки другой воронки в списке нет.
+      expect(options('m0')).toHaveLength(11)
+      expect(options('y1')).toHaveLength(2)
+      choose('m9', 's0')
+      choose('y2', 'x')
+      await submit()
+      await waitFor(() =>
+        expect(merged()).toEqual([`merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=s0<m9,x<y2`]),
+      )
     })
   })
 
@@ -865,6 +1058,9 @@ describe('карточка контакта: слияние (тикет crm-inta
     expect((await within(dialog).findByRole('alert')).textContent).toBe(
       "Немає права змінювати угоди, які було об'єднано разом із контактами.",
     )
+    // Предпросмотр не перечитывается: его сбой закрыл бы кнопку повтора.
+    await waitFor(() => expect(submit.disabled).toBe(false))
+    expect(merges.calls.filter((call) => call.startsWith('preview'))).toHaveLength(1)
   })
 
   it("слияния за 30 дней в карточке оставшегося: «Скасувати об'єднання», подтверждение и итог", async () => {

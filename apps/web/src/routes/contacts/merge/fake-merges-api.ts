@@ -74,7 +74,7 @@ export function fakeMergesApi({
         tasksHidden: false,
         dealsOutOfScope: 0,
         duplicateMarkCleared: false,
-        dealPairs: [],
+        mergeableDeals: [],
         ...preview,
       }
     },

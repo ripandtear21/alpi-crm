@@ -1,7 +1,7 @@
 /* Слияние контактов (тикет crm-intake/01) и сделок (тикет crm-intake/02) — одни стили (тикет
    crm-intake/12): направление в окне подтверждения, предпросмотр, список слияний в карточке и
-   страница слитой записи; пары открытых сделок (тикеты crm-intake/04, crm-deals/17); пометка «из слитой
-   сделки» в истории сделки. На узком экране (375 px) — одна колонка, длинные имена и названия
+   страница слитой записи; открытые сделки в окне (тикеты crm-intake/04, crm-deals/17, crm-intake/14);
+   пометка «из слитой сделки» в истории сделки. На узком экране (375 px) — одна колонка, длинные имена и названия
    переносятся. */
 
 /* Поиск второй записи — единственное в теле окна: место под список держим сразу, иначе тело
@@ -63,6 +63,12 @@
   margin-top: var(--s-3);
 }
 
+/* Сообщение у кнопок окна: своей строкой подвала над ними. */
+.merge-message {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
 .merge-list {
   list-style: none;
   margin: 0;
@@ -90,14 +96,22 @@
   overflow-wrap: anywhere;
 }
 
-/* Пары открытых сделок обоих контактов в одной воронке (тикеты crm-intake/04, crm-deals/17). */
+/* Открытые сделки скрываемого контакта по воронкам: у каждой — выбор, с какой объединить (тикеты
+   crm-deals/17, crm-intake/14). Список прокручивается вместе с телом окна, подвал с кнопками виден. */
+.merge-pairs__pipeline {
+  margin: var(--s-3) 0 0;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .merge-pairs__list {
   list-style: none;
   margin: var(--s-2) 0 var(--s-3);
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--s-3);
+  gap: var(--s-2);
 }
 
 .merge-pair {
@@ -108,34 +122,34 @@
   overflow-wrap: anywhere;
 }
 
-.merge-pair__pipeline {
-  margin: 0 0 var(--s-2);
-  font-weight: 600;
-}
-
+.merge-pair__choice,
 .merge-pair__deals {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s-3);
-  margin: 0 0 var(--s-2);
+  gap: var(--s-2) var(--s-3);
+  margin: 0;
+}
+
+.merge-pair__choice {
+  align-items: center;
+}
+
+.merge-pair__result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--line);
+}
+
+.merge-pair__deals {
+  width: 100%;
 }
 
 .merge-pair__deal {
   min-width: 0;
-}
-
-.merge-pair__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-2);
-}
-
-.merge-pair__busy {
-  margin: var(--s-1) 0 0;
-  font-size: var(--fs-small);
-  color: var(--ink-3);
 }
 
 .merge-pair__deal dt {
@@ -147,7 +161,7 @@
   margin: var(--s-1) 0 0;
 }
 
-.merge-pair__amount {
+.merge-pair__meta {
   display: block;
   font-size: var(--fs-small);
   color: var(--ink-3);
@@ -161,6 +175,7 @@
 
 @media (max-width: 480px) {
   .merge-direction,
+  .merge-pair__choice,
   .merge-pair__deals {
     grid-template-columns: minmax(0, 1fr);
   }

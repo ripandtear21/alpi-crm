@@ -47,27 +47,28 @@ export interface MergePreview {
   dealsOutOfScope: number
   duplicateMarkCleared: boolean
   /**
-   * Открытые сделки обоих в одной воронке — все сочетания, которые пользователь вправе объединить
-   * в том же действии. Невыбранные остаются открытыми (тикет crm-deals/17).
+   * Открытые сделки обоих, которые пользователь вправе объединить в том же действии, — по
+   * воронкам, полными списками. Невыбранные остаются открытыми (тикеты crm-deals/17, crm-intake/14).
    */
-  dealPairs: DealPairPreview[]
+  mergeableDeals: MergeableDeals[]
 }
 
-/** Сделка пары в предпросмотре (часть DealView в apps/api/src/deals/store.ts). */
+/** Сделка в предпросмотре (часть DealView в apps/api/src/deals/store.ts). */
 export interface MergePairDeal {
   id: string
   title: string
   amount: number
   currency: string
+  createdAt: string
 }
 
-/** Пара открытых сделок в одной воронке (DealPairPreview в apps/api/src/merge/contacts.ts). */
-export interface DealPairPreview {
+/** Открытые сделки обоих в одной воронке (MergeableDealsPreview в apps/api/src/merge/contacts.ts). */
+export interface MergeableDeals {
   pipeline: { id: string; name: string }
-  /** Сделка контакта, который остаётся. */
-  survivorDeal: MergePairDeal
-  /** Сделка контакта, который будет скрыт. */
-  mergedDeal: MergePairDeal
+  /** Сделки контакта, который остаётся; хотя бы одна. */
+  survivorDeals: MergePairDeal[]
+  /** Сделки контакта, который будет скрыт; хотя бы одна. */
+  mergedDeals: MergePairDeal[]
 }
 
 /** Пара, которую пользователь решил объединить: какая сделка остаётся, какая скрывается. */

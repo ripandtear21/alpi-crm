@@ -368,6 +368,17 @@ export async function reloadDeal(ctx: Pick<DealContext, 'db'>, id: string): Prom
   return selectDeals(ctx.db).where('id', '=', id).executeTakeFirstOrThrow()
 }
 
+/** Сделки `ids` одним запросом, порядок любой. Без охвата: проверяет вызывающий. */
+export async function reloadDeals(
+  ctx: Pick<DealContext, 'db'>,
+  ids: readonly string[],
+): Promise<DealRow[]> {
+  if (ids.length === 0) return []
+  return selectDeals(ctx.db)
+    .where('id', 'in', [...ids])
+    .execute()
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**

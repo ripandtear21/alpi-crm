@@ -128,16 +128,6 @@ function IntakeSourcesEditor({
       </section>
     )
   }
-  if (loadFailed(list)) {
-    return (
-      <section>
-        <h1>{t('title')}</h1>
-        <p className="ui-notice" role="alert">
-          {t('loadFailed')}
-        </p>
-      </section>
-    )
-  }
 
   const confirmAction = async () => {
     if (!confirm) return
@@ -162,7 +152,14 @@ function IntakeSourcesEditor({
     }
   }
 
-  return (
+  const page = loadFailed(list) ? (
+    <section>
+      <h1>{t('title')}</h1>
+      <p className="ui-notice" role="alert">
+        {t('loadFailed')}
+      </p>
+    </section>
+  ) : (
     <section className="directory intake-sources">
       <h1>{t('title')}</h1>
       <p className="directory__hint">{t('hint')}</p>
@@ -191,6 +188,14 @@ function IntakeSourcesEditor({
           <InboundJournal api={api} projectId={projectId} source={source} />
         </SourceCard>
       ))}
+    </section>
+  )
+
+  // Окна — вне страницы: список перечитывается после каждого действия, и его отказ не должен
+  // закрыть окно с выбором или с ключом, который показывается один раз.
+  return (
+    <>
+      {page}
       {creating && (
         <CreateDialog
           api={api}
@@ -243,7 +248,7 @@ function IntakeSourcesEditor({
         </Dialog>
       )}
       {issued && <KeyDialog issued={issued} onClose={() => setIssued(null)} />}
-    </section>
+    </>
   )
 }
 

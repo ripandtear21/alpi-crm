@@ -215,7 +215,7 @@ test.describe
       await expect(page.getByRole('link', { name: nameOf(survivor) })).toBeVisible()
     })
 
-    test('8–9. Окно слияния контактов с открытыми сделками в одной воронке: пара отмечена — после одна открытая сделка; откат возвращает оба контакта и обе сделки, заметка остаётся', async () => {
+    test('8–9. Окно слияния контактов с открытыми сделками в одной воронке: пара выбрана — после одна открытая сделка; откат возвращает оба контакта и обе сделки, заметка остаётся', async () => {
       const c = await registered(registrationOf(fakePerson(`Христина Основна ${tag()}`)))
       const dPerson = fakePerson(`Дарина Друга ${tag()}`)
       const d = await registered(registrationOf(dPerson))
@@ -229,12 +229,14 @@ test.describe
       await dialog.getByRole('option', { name: new RegExp(dPerson.name) }).click()
       const pairs = dialog.getByRole('region', { name: 'Відкриті угоди в одній воронці' })
       await expect(pairs).toContainText(`Воронка «${PIPELINE}»`)
-      // По умолчанию обе сделки остаются открытыми (тикет crm-deals/17): пару отмечает человек.
-      await expect(pairs.getByText('Залишиться відкритою')).toHaveCount(2)
-      const merge = pairs.getByRole('checkbox', { name: /^Об'єднати ці угоди/ })
-      await expect(merge).not.toBeChecked()
-      await merge.check()
-      await expect(pairs.getByText('Буде приховано')).toHaveCount(1)
+      // По умолчанию обе сделки остаются открытыми (тикет crm-deals/17): пару выбирает человек.
+      const choice = pairs.getByRole('combobox', { name: /^Що зробити з угодою/ })
+      await expect(choice).toHaveValue('')
+      // Точное совпадение: «буде приховано» есть и в пояснении над списком.
+      const hides = pairs.getByText('Буде приховано', { exact: true })
+      await expect(hides).toHaveCount(0)
+      await choice.selectOption(c.deal_id ?? '')
+      await expect(hides).toHaveCount(1)
       await expect(pairs.getByRole('button', { name: /^Поміняти/ })).toBeVisible()
       await dialog.getByRole('button', { name: "Об'єднати", exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)

@@ -976,6 +976,14 @@ describe('слияние контактов с откатом', () => {
     const previewWith = (user: SignedInUser, survivorId: string, mergedId: string) =>
       call(user, 'POST', `/v1/contacts/${survivorId}/merge/preview`, { merge_contact_id: mergedId })
 
+    /** Предпросмотр сделок коротко: воронка и id сделок оставшегося и скрываемого по порядку. */
+    const listed = (preview: MergePreview) =>
+      preview.mergeableDeals.map(({ pipeline, survivorDeals, mergedDeals }) => [
+        pipeline.id,
+        survivorDeals.map((deal) => deal.id),
+        mergedDeals.map((deal) => deal.id),
+      ])
+
     const records = (mergedId: string) =>
       h.owner
         .selectFrom('merge_record')
@@ -990,11 +998,9 @@ describe('слияние контактов с откатом', () => {
       const s = [await openDeal(survivor.id, shared), await openDeal(survivor.id, shared)]
       const m = [await openDeal(second.id, shared), await openDeal(second.id, shared)]
 
-      // Предпросмотр предлагает каждое сочетание, но ничего не выбирает.
+      // Предпросмотр перечисляет сделки каждого контакта, но ничего не выбирает.
       const preview = await ok<MergePreview>(await previewWith(admin, survivor.id, second.id))
-      expect(preview.dealPairs.map((p) => [p.survivorDeal.id, p.mergedDeal.id])).toEqual(
-        s.flatMap((left) => m.map((right) => [left, right])),
-      )
+      expect(listed(preview)).toEqual([[shared.id, s, m]])
 
       const { merge: record } = await ok<MergeResult>(
         await mergeWith(admin, survivor.id, second.id),
@@ -1020,12 +1026,7 @@ describe('слияние контактов с откатом', () => {
       const elsewhere = await openDeal(second.id, own)
 
       const preview = await ok<MergePreview>(await previewWith(admin, survivor.id, second.id))
-      expect(preview.dealPairs).toHaveLength(1)
-      expect(preview.dealPairs[0]).toMatchObject({
-        pipeline: { id: shared.id },
-        survivorDeal: { id: s },
-        mergedDeal: { id: m },
-      })
+      expect(listed(preview)).toEqual([[shared.id, [s], [m]]])
 
       const result = await ok<MergeResult>(await mergeWith(admin, survivor.id, second.id, [[s, m]]))
       expect(await openIn(survivor.id, shared.id)).toEqual([s])
@@ -1047,6 +1048,97 @@ describe('слияние контактов с откатом', () => {
       ])
       // В списке слияний сделки вложенного нет: откатывается только со слиянием контактов.
       expect(await ok<unknown[]>(await call(admin, 'GET', `/v1/deals/${s}/merges`))).toEqual([])
+    })
+
+    it('по десять сделок у контакта в одной воронке и вторая воронка: каждая сделка — один раз; объединяются все десять пар', async () => {
+      const survivor = await createContact({})
+      const second = await createContact({})
+      const first = await pipeline()
+      const next = await pipeline()
+      const alone = await pipeline()
+      const s: string[] = []
+      const m: string[] = []
+      for (let i = 0; i < 10; i += 1) {
+        s.push(await openDeal(survivor.id, first))
+        m.push(await openDeal(second.id, first))
+      }
+      const sNext = await openDeal(survivor.id, next)
+      const mNext = [await openDeal(second.id, next), await openDeal(second.id, next)]
+      // Воронка, где сделка есть только у одного из двух: объединять не с чем.
+      await openDeal(second.id, alone)
+
+      const preview = await ok<MergePreview>(await previewWith(admin, survivor.id, second.id))
+      expect(listed(preview)).toEqual([
+        [first.id, s, m],
+        [next.id, [sNext], mNext],
+      ])
+
+      // Сделки разных воронок в пару не складываются, даже когда остальные пары верны.
+      const crossed = await mergeWith(admin, survivor.id, second.id, [
+        [s[0] as string, m[0] as string],
+        [sNext, m[1] as string],
+      ])
+      expect(crossed.status).toBe(422)
+      expect(await problemOf(crossed)).toMatchObject({
+        code: 'MERGE_DEAL_PAIR_INVALID',
+        details: { dealId: sNext },
+      })
+
+      const pairs = s.map((id, i) => [id, m[9 - i] as string] as const)
+      const { merge: record } = await ok<MergeResult>(
+        await mergeWith(admin, survivor.id, second.id, pairs),
+      )
+      expect(await openIn(survivor.id, first.id)).toEqual([...s].sort())
+      expect(await openIn(survivor.id, next.id)).toEqual([sNext, ...mNext].sort())
+      for (const [keep, hidden] of pairs) {
+        expect(await dealRow(hidden)).toMatchObject({ merged_into_id: keep })
+      }
+
+      await ok<UndoResult>(await undo(admin, record.id))
+      expect(await openIn(survivor.id, first.id)).toEqual([...s].sort())
+      expect(await openIn(second.id, first.id)).toEqual([...m].sort())
+      expect(await openIn(second.id, next.id)).toEqual([...mNext].sort())
+    })
+
+    it('сделка вне прав среди видимых: в списке её нет, ни названием, ни числом', async () => {
+      const survivor = await createContact({})
+      const second = await createContact({})
+      const shared = await pipeline()
+      const next = await pipeline()
+      const own = { ownerId: dealsOwn.id }
+      const foreignTitle = uniqueName('Чужа угода ')
+      const foreign = { ownerId: manager2.id, title: foreignTitle }
+      const s = await openDeal(survivor.id, shared, own)
+      const hiddenS = await openDeal(survivor.id, shared, foreign)
+      const m = await openDeal(second.id, shared, own)
+      const hiddenM = await openDeal(second.id, shared, foreign)
+      // Вторая воронка: своя сделка скрываемого есть, а у оставшегося — только чужая. Показать
+      // воронку значило бы сказать, что чужая сделка там есть.
+      const mNext = await openDeal(second.id, next, own)
+      const hiddenNext = await openDeal(survivor.id, next, foreign)
+
+      const res = await previewWith(dealsOwn, survivor.id, second.id)
+      const text = await res.text()
+      expect(res.status, text).toBe(200)
+      expect(listed(JSON.parse(text) as MergePreview)).toEqual([[shared.id, [s], [m]]])
+      for (const secret of [foreignTitle, hiddenS, hiddenM, hiddenNext, next.id]) {
+        expect(text).not.toContain(secret)
+      }
+      for (const pair of [
+        [s, hiddenM],
+        [hiddenS, m],
+        [hiddenNext, mNext],
+      ] as [string, string][]) {
+        const refused = await mergeWith(dealsOwn, survivor.id, second.id, [pair])
+        expect(refused.status).toBe(422)
+        expect(await problemOf(refused)).toMatchObject({ code: 'MERGE_DEAL_PAIR_INVALID' })
+      }
+      // Администратор видит всё — значит, скрывали именно права.
+      const full = await ok<MergePreview>(await previewWith(admin, survivor.id, second.id))
+      expect(listed(full)).toEqual([
+        [shared.id, [s, hiddenS], [m, hiddenM]],
+        [next.id, [hiddenNext], [mNext]],
+      ])
     })
 
     it('направление: остаться может и сделка скрываемого контакта', async () => {
@@ -1207,7 +1299,7 @@ describe('слияние контактов с откатом', () => {
         const absent = await mergeWith(user, survivor.id, second.id, [[mine, randomUUID()]])
         expect(await problemOf(absent)).toEqual({ code, details })
         const preview = await silent(await previewWith(user, survivor.id, second.id), 200)
-        expect((JSON.parse(preview) as MergePreview).dealPairs).toEqual([])
+        expect((JSON.parse(preview) as MergePreview).mergeableDeals).toEqual([])
         expect(preview).not.toContain(foreign)
       }
       expect((await contactRow(second.id))?.merged_into_id).toBeNull()
@@ -1408,9 +1500,7 @@ describe('слияние контактов с откатом', () => {
       const res = await previewWith(admin, survivor.id, second.id)
       const text = await res.text()
       expect(res.status, text).toBe(200)
-      expect((JSON.parse(text) as MergePreview).dealPairs.map((p) => p.survivorDeal.id)).toEqual([
-        s,
-      ])
+      expect(listed(JSON.parse(text) as MergePreview)).toEqual([[inA.id, [s], [m]]])
       expect(text).not.toContain(sB)
       expect(text).not.toContain(mB)
       // Сделка другого проекта в паре — как несуществующая.

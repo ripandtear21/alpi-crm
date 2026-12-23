@@ -29,7 +29,7 @@ import {
 import { shownNameParts } from '../contacts/shown-name.ts'
 import { DEAL_CONTACT_DEPENDENTS, deletable } from '../deals/dependents.ts'
 import { dealInScope, ownerAllowed } from '../deals/scope.ts'
-import { type DealView, dealViews, lockDeals, reloadDeal } from '../deals/store.ts'
+import { type DealView, dealViews, lockDeals, reloadDeals } from '../deals/store.ts'
 import { emitEvent } from '../events/emit.ts'
 import { type PermissionsEnv, requestAccess, requirePermission } from '../middleware/permissions.ts'
 import { CONTACT_MERGE_REGISTRY, movedDealIds } from './contact-registry.ts'
@@ -80,8 +80,8 @@ import { HIDDEN_TASK, type TaskCounts, taskCounts } from './tasks.ts'
 //   проекта (`contact.merged`), событие `contact.merged`.
 //   Необязательное `deal_pairs` — какие открытые сделки объединить в том же действии (ниже).
 // - `POST /v1/contacts/:id/merge/preview` с `{ merge_contact_id }` — то же без записи: что
-//   перейдёт, какие поля заполнятся, сколько сделок вне охвата пользователя, какие пары сделок
-//   можно объединить.
+//   перейдёт, какие поля заполнятся, сколько сделок вне охвата пользователя, из каких сделок
+//   можно составить пары.
 // - `GET /v1/contacts/:id/merges` — слияния в этот контакт, которые ещё можно откатить.
 // - `POST /v1/merges/:id/undo` — откат: возвращает ровно записанное в merge_moved_item. Маршрут
 //   общий со сделками (merge/deals.ts, mergesRoutes), ветка контакта — undoContactMerge.
@@ -98,8 +98,9 @@ import { HIDDEN_TASK, type TaskCounts, taskCounts } from './tasks.ts'
 // `{ keep_deal_id, merge_deal_id }`: открытые неархивные сделки двух контактов в одной воронке,
 // каждая сделка — не больше чем в одной паре. Право на пару — «сделки: изменять» и обе сделки в
 // охвате чтения и изменения сделок. Другая пара, в том числе без права на неё, — 422
-// MERGE_DEAL_PAIR_INVALID: ответ не говорит, есть ли такие сделки. Предпросмотр называет только
-// пары, на которые у пользователя есть право.
+// MERGE_DEAL_PAIR_INVALID: ответ не говорит, есть ли такие сделки. Предпросмотр (`mergeableDeals`)
+// перечисляет по воронкам сделки каждого контакта, на которые у пользователя есть право, без
+// предела числа; воронки, где такие есть только у одного из двух, в нём нет (тикет crm-intake/14).
 //
 // Одна транзакция: блокировки контактов, затем сделок одним списком по id; строка слияния
 // контактов (на неё ссылаются parent_id слияний сделок); слияние выбранных пар
@@ -150,8 +151,8 @@ export type MergeErrorCode =
    */
   | 'MERGE_DEAL_FORBIDDEN'
   /**
-   * Пара из `deal_pairs` со сделкой `details.dealId` (та, что должна остаться) — не из пар
-   * предпросмотра, или одна из её сделок уже в другой паре.
+   * Пара из `deal_pairs` со сделкой `details.dealId` (та, что должна остаться) — не из сделок двух
+   * контактов в одной воронке предпросмотра, или одна из её сделок уже в другой паре.
    */
   | 'MERGE_DEAL_PAIR_INVALID'
   | 'MERGE_NOT_FOUND'
@@ -240,52 +241,38 @@ async function mergeable(
   return scoped.ok ? ok(row) : scoped
 }
 
-/** Пара сделок, которую можно объединить: сделка оставшегося контакта и сделка скрываемого. */
-interface DealPair {
+/** Открытая сделка одного из двух контактов, на которую у пользователя есть право. */
+interface MergeableDeal {
+  id: string
+  contactId: string
+  ownerId: string | null
   pipelineId: string
   pipelineName: string
-  survivorDealId: string
-  mergedDealId: string
 }
 
-/**
- * Открытые неархивные сделки обоих контактов в одной воронке — все сочетания, на обе сделки
- * которых у пользователя есть право.
- *
- * shortcut: сочетания, а не списки сделок двух контактов; переделать на выбор сделки из списка,
- * если у контактов станет обычным по десятку открытых сделок в одной воронке.
- */
-async function mergeableDeals(ctx: MergeContext, pair: MergePair): Promise<DealPair[]> {
+/** Открытые неархивные сделки обоих контактов, на которые у пользователя есть право. */
+async function mergeableDeals(ctx: MergeContext, pair: MergePair): Promise<MergeableDeal[]> {
   const rows = await ctx.db
-    .selectFrom('deal as s')
-    .innerJoin('deal as m', 'm.pipeline_id', 's.pipeline_id')
-    .innerJoin('pipeline as p', 'p.id', 's.pipeline_id')
+    .selectFrom('deal as d')
+    .innerJoin('pipeline as p', 'p.id', 'd.pipeline_id')
     .select([
-      's.pipeline_id as pipelineId',
+      'd.id',
+      'd.primary_contact_id as contactId',
+      'd.owner_id as ownerId',
+      'd.pipeline_id as pipelineId',
       'p.name as pipelineName',
-      's.id as survivorDealId',
-      'm.id as mergedDealId',
-      's.owner_id as survivorOwnerId',
-      'm.owner_id as mergedOwnerId',
     ])
-    .where('s.primary_contact_id', '=', pair.survivorId)
-    .where('m.primary_contact_id', '=', pair.mergedId)
-    .where('s.status', '=', 'open')
-    .where('m.status', '=', 'open')
-    .where('s.archived_at', 'is', null)
-    .where('m.archived_at', 'is', null)
-    .where('s.deleted_at', 'is', null)
-    .where('m.deleted_at', 'is', null)
-    .where('s.merged_into_id', 'is', null)
-    .where('m.merged_into_id', 'is', null)
+    .where('d.primary_contact_id', 'in', [pair.survivorId, pair.mergedId])
+    .where('d.status', '=', 'open')
+    .where('d.archived_at', 'is', null)
+    .where('d.deleted_at', 'is', null)
+    .where('d.merged_into_id', 'is', null)
     .orderBy('p.position')
-    .orderBy('s.pipeline_id')
-    .orderBy('s.created_at')
-    .orderBy('s.id')
-    .orderBy('m.created_at')
-    .orderBy('m.id')
+    .orderBy('d.pipeline_id')
+    .orderBy('d.created_at')
+    .orderBy('d.id')
     .execute()
-  return rows.filter((row) => dealsAllowed(ctx, [row.survivorOwnerId, row.mergedOwnerId]))
+  return rows.filter((row) => dealsAllowed(ctx, [row.ownerId]))
 }
 
 /** Охват сделок для слияния пар сделок и их отката. */
@@ -303,21 +290,24 @@ function dealsAllowed(ctx: MergeContext, ownerIds: readonly (string | null)[]): 
 }
 
 /**
- * Отказ выбранным парам `chosen`: каждая — одна из `allowed`, сделка — не больше чем в одной паре.
- * null — пары годятся.
+ * Отказ выбранным парам `chosen`: обе сделки — из `allowed`, разных контактов и одной воронки,
+ * сделка — не больше чем в одной паре. null — пары годятся.
  */
 function pairsRefusal(
-  allowed: readonly DealPair[],
+  allowed: readonly MergeableDeal[],
   chosen: readonly MergePair[],
 ): Refusal<MergeErrorCode> | null {
+  const byId = new Map(allowed.map((deal) => [deal.id, deal]))
   const used = new Set<string>()
   for (const { survivorId, mergedId } of chosen) {
-    const found = allowed.some(
-      (pair) =>
-        (pair.survivorDealId === survivorId && pair.mergedDealId === mergedId) ||
-        (pair.survivorDealId === mergedId && pair.mergedDealId === survivorId),
-    )
-    if (!found || used.has(survivorId) || used.has(mergedId)) {
+    const kept = byId.get(survivorId)
+    const hidden = byId.get(mergedId)
+    const fits =
+      kept !== undefined &&
+      hidden !== undefined &&
+      kept.contactId !== hidden.contactId &&
+      kept.pipelineId === hidden.pipelineId
+    if (!fits || used.has(survivorId) || used.has(mergedId)) {
       return refuse(422, 'MERGE_DEAL_PAIR_INVALID', { dealId: survivorId })
     }
     used.add(survivorId).add(mergedId)
@@ -382,17 +372,17 @@ export interface MergePreview extends TaskCounts {
   dealsOutOfScope: number
   /** Отметка «возможный дубль» между этими двумя снимется. */
   duplicateMarkCleared: boolean
-  /** Пары открытых сделок, которые можно объединить в том же действии (`deal_pairs`). */
-  dealPairs: DealPairPreview[]
+  /** Открытые сделки, пары из которых можно объединить в том же действии (`deal_pairs`). */
+  mergeableDeals: MergeableDealsPreview[]
 }
 
-/** Пара открытых сделок в одной воронке в предпросмотре. */
-export interface DealPairPreview {
+/** Открытые сделки обоих контактов в одной воронке; у каждого — хотя бы одна. */
+export interface MergeableDealsPreview {
   pipeline: { id: string; name: string }
-  /** Сделка оставшегося контакта. */
-  survivorDeal: DealView
-  /** Сделка скрываемого контакта. */
-  mergedDeal: DealView
+  /** Сделки оставшегося контакта. */
+  survivorDeals: DealView[]
+  /** Сделки скрываемого контакта. */
+  mergedDeals: DealView[]
 }
 
 export interface MergeResult {
@@ -441,13 +431,13 @@ function readMergeRequest(body: Record<string, unknown> | null): Result<MergeReq
   return ok({ mergedId: mergedId.value, dealPairs })
 }
 
-/** Пара проверена и заблокирована: строки обоих контактов и пары их сделок. */
+/** Пара проверена и заблокирована: строки обоих контактов и их сделки, которые можно объединить. */
 async function checkedPair(
   ctx: MergeContext,
   survivorId: string,
   mergedId: string,
 ): Promise<
-  Result<{ pair: MergePair; survivor: ContactRow; merged: ContactRow; deals: DealPair[] }>
+  Result<{ pair: MergePair; survivor: ContactRow; merged: ContactRow; deals: MergeableDeal[] }>
 > {
   if (!UUID.test(survivorId)) return refuse(404, 'CONTACT_NOT_FOUND')
   const id = survivorId.toLowerCase()
@@ -462,24 +452,40 @@ async function checkedPair(
   return ok({ pair, survivor: survivor.value, merged: merged.value, deals })
 }
 
-/** Пары сделок для предпросмотра. */
-async function dealPairsPreview(
+/**
+ * Сделки для предпросмотра — по воронкам. Воронка, где право есть на сделки только одного из двух
+ * контактов, не называется: объединять в ней не с чем, а сказать о ней — выдать чужую сделку.
+ */
+async function mergeableDealsPreview(
   ctx: MergeContext,
-  deals: readonly DealPair[],
-): Promise<DealPairPreview[]> {
-  const rows = []
-  for (const id of new Set(deals.flatMap((pair) => [pair.survivorDealId, pair.mergedDealId]))) {
-    rows.push(await reloadDeal(ctx, id))
-  }
+  pair: MergePair,
+  deals: readonly MergeableDeal[],
+): Promise<MergeableDealsPreview[]> {
+  const pipelines = [...new Map(deals.map((deal) => [deal.pipelineId, deal.pipelineName]))]
+  const groups = pipelines
+    .map(([id, name]) => {
+      const idsOf = (contactId: string) =>
+        deals
+          .filter((deal) => deal.pipelineId === id && deal.contactId === contactId)
+          .map((deal) => deal.id)
+      return {
+        pipeline: { id, name },
+        survivorIds: idsOf(pair.survivorId),
+        mergedIds: idsOf(pair.mergedId),
+      }
+    })
+    .filter((group) => group.survivorIds.length > 0 && group.mergedIds.length > 0)
+  const rows = await reloadDeals(
+    ctx,
+    groups.flatMap((group) => [...group.survivorIds, ...group.mergedIds]),
+  )
   const views = new Map((await dealViews(ctx, rows)).map((view) => [view.id, view]))
-  return deals.flatMap((pair) => {
-    const survivorDeal = views.get(pair.survivorDealId)
-    const mergedDeal = views.get(pair.mergedDealId)
-    if (!survivorDeal || !mergedDeal) return []
-    return [
-      { pipeline: { id: pair.pipelineId, name: pair.pipelineName }, survivorDeal, mergedDeal },
-    ]
-  })
+  const viewsOf = (ids: readonly string[]) => ids.flatMap((id) => views.get(id) ?? [])
+  return groups.map(({ pipeline, survivorIds, mergedIds }) => ({
+    pipeline,
+    survivorDeals: viewsOf(survivorIds),
+    mergedDeals: viewsOf(mergedIds),
+  }))
 }
 
 async function preview(
@@ -525,7 +531,7 @@ async function preview(
     ...(await taskCounts(ctx, items)),
     dealsOutOfScope: outOfScope,
     duplicateMarkCleared: of('possible_duplicate').length > 0,
-    dealPairs: await dealPairsPreview(ctx, deals),
+    mergeableDeals: await mergeableDealsPreview(ctx, pair, deals),
   })
 }
 
