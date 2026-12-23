@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { useMissingFieldsText } from '../../../components/custom-fields/required-fields-form.tsx'
 import { useProjectCode } from '../../../components/project-switcher/current-project.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { DealCardApiError } from './deal-card-api.ts'
 
 // Отказы API на действия карточки. «Одна открытая сделка у человека в воронке» (409
@@ -16,7 +17,10 @@ import { DealCardApiError } from './deal-card-api.ts'
 export function useCardErrorText() {
   const { t } = useTranslation('deal-card')
   const missingText = useMissingFieldsText()
+  const offlineText = useOfflineText()
   return (error: unknown): string => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof DealCardApiError ? error.code : ''
     const missing =
       error instanceof DealCardApiError ? readRequiredFieldsMissing(code, error.details) : null

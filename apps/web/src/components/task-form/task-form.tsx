@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useHeld } from '../../held-data.ts'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { DialogActions } from '../../ui/dialog.tsx'
@@ -86,27 +87,31 @@ type DateField = (typeof DATE_FIELDS)[number]
 
 const NO_LINKS: TaskLinks = { deal: null, contacts: [], organization: null }
 
-/** Справочники формы: типы, ответственные и подписи привязки. Пока грузятся — индикатор. */
+/**
+ * Справочники формы: типы, ответственные и подписи привязки. Пока грузятся — индикатор. Прочитаны —
+ * форма с введённым остаётся, что бы ни ответило перечитывание (held-data.ts).
+ */
 export function TaskForm(props: TaskFormProps) {
   const { t } = useTranslation('tasks')
   const api = useTasksApi()
   const { projectId, task, anchor, linksOf } = props
-  const types = useQuery({
+  const linksKey = tasksQueryKey(
+    projectId,
+    'links',
+    task?.id ?? null,
+    anchor ?? null,
+    linksOf ? [linksOf.dealId, linksOf.organizationId, linksOf.contactIds] : null,
+  )
+  const typesQuery = useQuery({
     queryKey: tasksQueryKey(projectId, 'types'),
     queryFn: () => api.types(projectId),
   })
-  const owners = useQuery({
+  const ownersQuery = useQuery({
     queryKey: tasksQueryKey(projectId, 'owners'),
     queryFn: () => api.owners(projectId),
   })
-  const links = useQuery({
-    queryKey: tasksQueryKey(
-      projectId,
-      'links',
-      task?.id ?? null,
-      anchor ?? null,
-      linksOf ? [linksOf.dealId, linksOf.organizationId, linksOf.contactIds] : null,
-    ),
+  const linksQuery = useQuery({
+    queryKey: linksKey,
     queryFn: () => {
       const source = task ?? linksOf
       if (source) return api.linkNames(projectId, source)
@@ -116,15 +121,20 @@ export function TaskForm(props: TaskFormProps) {
     staleTime: Number.POSITIVE_INFINITY,
   })
 
-  if (types.isError || owners.isError || links.isError) {
+  const types = useHeld(typesQuery.data, projectId)
+  const owners = useHeld(ownersQuery.data, projectId)
+  const links = useHeld(linksQuery.data, JSON.stringify(linksKey))
+  if (!types || !owners || !links) {
+    if (!typesQuery.isError && !ownersQuery.isError && !linksQuery.isError) {
+      return <Progress label={t('form.loading')} />
+    }
     return (
       <p className="task-form__error" role="alert">
         {t('errors.load')}
       </p>
     )
   }
-  if (!types.data || !owners.data || !links.data) return <Progress label={t('form.loading')} />
-  return <TaskFormBody {...props} types={types.data} owners={owners.data} links={links.data} />
+  return <TaskFormBody {...props} types={types} owners={owners} links={links} />
 }
 
 function TaskFormBody({

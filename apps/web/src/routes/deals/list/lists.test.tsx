@@ -7,7 +7,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
-import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
+import { tasksQueryKey } from '../../../components/task-form/tasks-api-context.tsx'
 import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
@@ -728,6 +732,7 @@ describe('список сделок', () => {
     })
     api.pageSize = 2
     api.bulkStep = 2
+    const forgotten = vi.spyOn(QueryClient.prototype, 'removeQueries')
     await renderAt('/deals/list', api)
     await waitFor(async () => expect(await titles()).toHaveLength(2))
 
@@ -749,6 +754,12 @@ describe('список сделок', () => {
       selection: { filter: { and: [{ field: 'status', op: 'eq', value: 'open' }] } },
     })
     expect(api.rows.deals.every((d) => d.archivedAt !== null)).toBe(true)
+    // Массовая передача уносит задачи: прежний список задач не показывается (crm-pipedrive-look/85).
+    expect(forgotten).toHaveBeenCalledWith({
+      queryKey: tasksQueryKey(PROJECT_ALPI.id),
+      type: 'inactive',
+    })
+    forgotten.mockRestore()
     fireEvent.click(
       within(dialog).getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement,
     )

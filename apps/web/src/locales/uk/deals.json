@@ -36,6 +36,7 @@
     "deals_other": "угоди",
     "empty": "Угод немає.",
     "loadMore": "Завантажити ще",
+    "loadMoreFailed": "Не вдалося завантажити ще угоди.",
     "loadingMore": "Завантаження…",
     "openAsList": "ще {{count}} — відкрити списком",
     "dropWon": "Виграно",

@@ -14,6 +14,8 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
+import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import {
   AddForm,
@@ -82,7 +84,7 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
 
   if (pipelines.isPending || (rights.pending && !pipelines.isError))
     return <p>{t('pipelines.loading')}</p>
-  if (pipelines.isError) {
+  if (loadFailed(pipelines)) {
     const denied = pipelines.error instanceof RolesApiError && pipelines.error.status === 403
     return (
       <section>
@@ -110,6 +112,7 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
       <h1>{t('pipelines.title')}</h1>
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
       {pipelines.data.length === 0 && <p>{t('pipelines.empty')}</p>}
       {pipelines.data.map((pipeline, index) => (
         <PipelineCard
@@ -610,7 +613,7 @@ function CardFieldsForm({
     retry: false,
   })
   const eligible = fields.filter((field) => shownInPipeline(field, pipeline.id))
-  if (current.isPending || current.isError || eligible.length === 0) return null
+  if (current.isPending || loadFailed(current) || eligible.length === 0) return null
   const language = i18n.language === 'ru' ? 'ru' : 'uk'
   if (!editable) {
     const names = current.data.fieldIds.flatMap((id) => {
@@ -663,6 +666,7 @@ function CardFieldSlots({
   onSave: (fieldIds: string[]) => Promise<unknown>
 }) {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   const [slots, setSlots] = useState<string[]>(() =>
     Array.from({ length: KANBAN_CARD_FIELDS_LIMIT }, (_, index) => initial[index] ?? ''),
   )
@@ -682,9 +686,11 @@ function CardFieldSlots({
             const code = error instanceof RolesApiError ? error.code : ''
             setNotice({
               kind: 'alert',
-              text: t(`pipelines.cardFields.errors.${code}` as 'pipelines.cardFields.failed', {
-                defaultValue: t('pipelines.cardFields.failed'),
-              }),
+              text:
+                offlineText(error) ??
+                t(`pipelines.cardFields.errors.${code}` as 'pipelines.cardFields.failed', {
+                  defaultValue: t('pipelines.cardFields.failed'),
+                }),
             })
           })
           .finally(() => setPending(false))

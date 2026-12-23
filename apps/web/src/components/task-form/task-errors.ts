@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { useOfflineText } from '../../offline.ts'
 import { TasksApiError } from './tasks-api.ts'
 
 // Отказ API задач — понятным текстом на языке интерфейса, без кодов и номеров ответа.
@@ -20,8 +21,9 @@ const isCode = (code: string): code is Code => (CODES as readonly string[]).incl
 
 export function useTaskErrorText(): (error: unknown) => string {
   const { t } = useTranslation('tasks')
+  const offlineText = useOfflineText()
   return (error) => {
-    if (!(error instanceof TasksApiError)) return t('errors.unknown')
+    if (!(error instanceof TasksApiError)) return offlineText(error) ?? t('errors.unknown')
     if (error.status === 403) {
       if (error.path === 'ownerId') return t('errors.ownerDenied')
       if (error.path === 'dealId') return t('errors.dealDenied')

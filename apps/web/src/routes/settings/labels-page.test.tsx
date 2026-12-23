@@ -309,9 +309,9 @@ describe('экран меток сделок', () => {
     const name = within(hot).getByRole('textbox', { name: 'Назва мітки «Гаряча»' })
     fireEvent.change(name, { target: { value: 'Тепла' } })
     fireEvent.click(within(hot).getByRole('button', { name: 'Перейменувати' }))
-    expect((await screen.findByRole('alert', {}, { timeout: 700 })).textContent).toBe(
-      'Не вдалося зберегти мітку. Спробуйте ще раз.',
-    )
+    // Рядом с отказом — «Дані не оновлено»: список тоже не перечитан.
+    const refusal = 'Не вдалося зберегти мітку. Спробуйте ще раз.'
+    expect(await screen.findByText(refusal, {}, { timeout: 700 })).toBeTruthy()
   })
 
   it('русский интерфейс', async () => {

@@ -46,6 +46,7 @@ import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
 import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
 import { dealRights } from '../$dealId/deal-rights.ts'
@@ -54,7 +55,7 @@ import {
   dealValueEditors,
   type ValueEditor,
 } from '../$dealId/deal-sidebar.tsx'
-import { dropDealCache } from '../$dealId/handed-over.tsx'
+import { dropDealCache, dropMovedTasks } from '../$dealId/handed-over.tsx'
 import { customColumn, relatedColumn } from './custom-values.ts'
 import {
   type ContactRow,
@@ -374,6 +375,7 @@ export function useDealInlineEdit({
   const queryClient = useQueryClient()
   const [filling, setFilling] = useState<Filling | null>(null)
   const [fillingBusy, setFillingBusy] = useState(false)
+  const failedText = useFailedText()
   const members: FieldMember[] = owners.map((owner) => ({
     userId: owner.id,
     name: owner.name,
@@ -393,17 +395,13 @@ export function useDealInlineEdit({
       queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'deals') }),
     ])
 
-  const failText = (label: string, error: unknown) =>
-    error instanceof CellInvalid
-      ? error.message
-      : t(
-          error instanceof ListsApiError && error.status === 403
-            ? 'inline.denied'
-            : 'inline.failed',
-          {
-            field: label,
-          },
-        )
+  const failText = (label: string, error: unknown) => {
+    if (error instanceof CellInvalid) return error.message
+    if (error instanceof ListsApiError && error.status === 403) {
+      return t('inline.denied', { field: label })
+    }
+    return failedText(label, error)
+  }
 
   const updateDeal = async (row: DealRow, change: DealCellChange) => {
     await api.updateDeal(projectId, row.id, change)
@@ -493,6 +491,7 @@ export function useDealInlineEdit({
         save: async (draft) => {
           const ownerId = asText(draft) === '' ? null : asText(draft)
           await api.updateDeal(projectId, row.id, { ownerId })
+          dropMovedTasks(queryClient, projectId)
           // Своя сделка могла уйти из охвата: открытая раньше карточка перечитается, а не
           // покажет по «назад» прежние данные.
           if (rights.transferToAnyone) dropDealCache(queryClient, projectId, row.id)
@@ -675,6 +674,16 @@ export function useDealInlineEdit({
 /** Список контактов или организаций — своя правка в ячейке (тикет crm-pipedrive-look/18). */
 export type RecordListEntity = 'contacts' | 'organizations'
 
+/** Отказ без своего текста: нет сети — текст о сети (offline.ts), иначе общий. */
+function useFailedText() {
+  const { t } = useTranslation('lists')
+  const offlineText = useOfflineText()
+  return (field: string, error: unknown): string => {
+    const problem = offlineText(error)
+    return problem ? t('inline.failedWith', { field, problem }) : t('inline.failed', { field })
+  }
+}
+
 /** Правка ячеек списка контактов или организаций. */
 export interface RecordInlineEdit {
   /** Ячейка колонки `key`: значение с правкой, если поле правится этой ролью, иначе как есть. */
@@ -718,6 +727,7 @@ export function useRecordInlineEdit({
   const queryClient = useQueryClient()
   const contactsApi = useContactsApi()
   const contactError = useContactError()
+  const failedText = useFailedText()
   const customEditor = useCustomCellEditor(
     owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false })),
   )
@@ -745,7 +755,7 @@ export function useRecordInlineEdit({
       if (INVALID_INPUT.includes(error.code)) return t('inline.invalid', { field: label })
       return t('inline.failedWith', { field: label, problem: contactError(error).text })
     }
-    return t('inline.failed', { field: label })
+    return failedText(label, error)
   }
 
   /** Обязательное текстовое поле: пустое — «неправильне значення», запроса нет. */

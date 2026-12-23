@@ -17,6 +17,10 @@ import {
 import { RecordDealsList } from '../../../components/contact-form/record-deals.tsx'
 import { type RecordRights, recordRights } from '../../../components/contact-form/record-rights.ts'
 import { CopyLinkButton } from '../../../components/copy-link/copy-link-button.tsx'
+import {
+  CreateWindowHost,
+  useCreateWindow,
+} from '../../../components/create-window/create-window.tsx'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import { CustomFieldGroups } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { customOf } from '../../../components/custom-fields/custom-fields-api.tsx'
@@ -30,6 +34,7 @@ import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -70,14 +75,15 @@ export function OrganizationCardPage({
   const { current } = useCurrentProject()
   if (!current) return <NoAccess />
   return (
-    <OrganizationCardScreen
-      key={`${current.id}|${organizationId}`}
-      api={api}
-      timeline={timeline}
-      projectId={current.id}
-      organizationId={organizationId}
-      user={user}
-    />
+    <CreateWindowHost key={`${current.id}|${organizationId}`}>
+      <OrganizationCardScreen
+        api={api}
+        timeline={timeline}
+        projectId={current.id}
+        organizationId={organizationId}
+        user={user}
+      />
+    </CreateWindowHost>
   )
 }
 
@@ -101,7 +107,8 @@ function OrganizationCardScreen({
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const code = useProjectCode()
-  const [dialog, setDialog] = useState<'remove' | 'contact' | null>(null)
+  const [removing, setRemoving] = useState(false)
+  const { show: showWindow } = useCreateWindow()
   const organizationKey = projectQueryKey(projectId, 'organization', organizationId)
   const contactsKey = projectQueryKey(projectId, 'organization-contacts', organizationId)
   const organization = useQuery({
@@ -164,6 +171,22 @@ function OrganizationCardScreen({
     queryClient.invalidateQueries({
       queryKey: timelineQueryKey(projectId, 'organizations', organizationId),
     })
+  const createContact = () =>
+    showWindow(
+      <ContactFormDialog
+        api={api}
+        projectId={projectId}
+        contact={null}
+        organization={record}
+        permissions={access.data.permissions}
+        canCreateOrganization={rights.organizationCreate}
+        onClose={() => showWindow(null)}
+        onSaved={() => {
+          showWindow(null)
+          void queryClient.invalidateQueries({ queryKey: contactsKey })
+        }}
+      />,
+    )
   // «Видалити» — в меню «⋯», как в Pipedrive (тикет crm-pipedrive-look/56). Предупреждение окна
   // считает контакты и сделки организации: до их загрузки пункт недоступен.
   const more: MenuItem[] = rights.organizationDelete
@@ -173,7 +196,7 @@ function OrganizationCardScreen({
           label: t('actions.remove'),
           danger: true,
           disabled: contacts.isPending || deals.isPending,
-          onSelect: () => setDialog('remove'),
+          onSelect: () => setRemoving(true),
         },
       ]
     : []
@@ -247,7 +270,7 @@ function OrganizationCardScreen({
             <h2 id="organization-contacts" className="record-card__block-head">
               {t('contacts.title')}
               {rights.contactCreate && (
-                <Button size="sm" variant="quiet" onClick={() => setDialog('contact')}>
+                <Button size="sm" variant="quiet" onClick={createContact}>
                   {t('contacts.create')}
                 </Button>
               )}
@@ -298,29 +321,14 @@ function OrganizationCardScreen({
           />
         </div>
       </div>
-      {dialog === 'contact' && (
-        <ContactFormDialog
-          api={api}
-          projectId={projectId}
-          contact={null}
-          organization={record}
-          permissions={access.data.permissions}
-          canCreateOrganization={rights.organizationCreate}
-          onClose={() => setDialog(null)}
-          onSaved={() => {
-            setDialog(null)
-            void queryClient.invalidateQueries({ queryKey: contactsKey })
-          }}
-        />
-      )}
-      {dialog === 'remove' && (
+      {removing && (
         <RemoveOrganizationDialog
           api={api}
           projectId={projectId}
           organization={record}
           contacts={countText(contactCount, contactCount >= RECORD_LIST_LIMIT)}
           deals={countText(deals.data?.items.length ?? 0, deals.data?.more ?? false)}
-          onClose={() => setDialog(null)}
+          onClose={() => setRemoving(false)}
           onRemoved={() => {
             queryClient.removeQueries({ queryKey: organizationKey })
             void navigate({ to: '/p/$code/contacts', params: { code } })
@@ -360,6 +368,7 @@ function OrganizationForm({
   onSaved: (organization: OrganizationRecord) => void
 }) {
   const { t } = useTranslation('organization-card')
+  const offlineText = useOfflineText()
   const [name, setName] = useState(organization.name)
   const [address, setAddress] = useState(organization.address ?? '')
   const [website, setWebsite] = useState(organization.website ?? '')
@@ -386,7 +395,7 @@ function OrganizationForm({
       )
     } catch (failure) {
       const code = failure instanceof ContactsApiError ? failure.code : ''
-      setError(t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
+      setError(offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
     } finally {
       setSending(false)
     }
@@ -442,6 +451,7 @@ function OrganizationContacts({
 }) {
   const { t } = useTranslation('organization-card')
   const { t: tc } = useTranslation('contact-card')
+  const offlineText = useOfflineText()
   const code = useProjectCode()
   const [search, setSearch] = useState('')
   const [error, setError] = useState<{ text: string; contactId?: string } | null>(null)
@@ -460,7 +470,9 @@ function OrganizationContacts({
       onChanged()
     } catch (failure) {
       const code = failure instanceof ContactsApiError ? failure.code : ''
-      setError({ text: tc(`errors.${code}`, { defaultValue: tc('errors.unknown') }) })
+      setError({
+        text: offlineText(failure) ?? tc(`errors.${code}`, { defaultValue: tc('errors.unknown') }),
+      })
     }
   }
 
@@ -542,6 +554,7 @@ function RemoveOrganizationDialog({
   onRemoved: () => void
 }) {
   const { t } = useTranslation('organization-card')
+  const offlineText = useOfflineText()
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
 
@@ -553,7 +566,7 @@ function RemoveOrganizationDialog({
       onRemoved()
     } catch (failure) {
       const code = failure instanceof ContactsApiError ? failure.code : ''
-      setError(t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
+      setError(offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
     } finally {
       setSending(false)
     }

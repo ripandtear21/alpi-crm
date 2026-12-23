@@ -7,6 +7,7 @@ import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { taskWritePredicate } from './scope.ts'
 import {
   checkTaskOwner,
+  lockDealsOfTasks,
   type Result,
   selectTasks,
   TASK_LOGGED_FIELDS,
@@ -58,11 +59,16 @@ export interface BulkTasksResponse {
 /**
  * Выбранные задачи, которые можно менять, — заблокированные до конца транзакции (по порядку id:
  * два встречных массовых действия не ждут друг друга по кругу). Чужие строки не читаются и не
- * блокируются: охват — в самом запросе.
+ * блокируются: охват — в самом запросе. `completing` — «виконано»: сначала сделки этих задач.
  */
-async function writableTasks(ctx: TaskContext, ids: readonly string[]): Promise<TaskRow[]> {
+async function writableTasks(
+  ctx: TaskContext,
+  ids: readonly string[],
+  completing: boolean,
+): Promise<TaskRow[]> {
   const valid = ids.filter((id) => UUID.test(id))
   if (valid.length === 0) return []
+  if (completing) await lockDealsOfTasks(ctx, valid)
   return (await selectTasks(ctx.db)
     .where('task.id', 'in', valid)
     .where('task.project_id', '=', ctx.projectId)
@@ -80,7 +86,7 @@ export async function bulkTasks(
 ): Promise<Result<BulkTasksResponse>> {
   // id — строчными, как их отдаёт база; повторы — одна задача.
   const ids = [...new Set(input.ids.map((id) => id.toLowerCase()))]
-  const rows = await writableTasks(ctx, ids)
+  const rows = await writableTasks(ctx, ids, input.action === 'complete')
   const found = new Set(rows.map((row) => row.id))
   const denied = ids.filter((id) => !found.has(id))
   if (denied.length > 0) return refuse(403, 'PERMISSION_DENIED', { ids: denied })

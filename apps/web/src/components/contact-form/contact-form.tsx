@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useHeld } from '../../held-data.ts'
+import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -69,8 +71,11 @@ const NEW_ORGANIZATION = 'new-organization'
 export function useContactError() {
   const { t } = useTranslation('contact-card')
   const missingText = useMissingFieldsText()
+  const offlineText = useOfflineText()
   return (failure: unknown): FormError => {
-    if (!(failure instanceof ContactsApiError)) return { text: t('errors.unknown') }
+    if (!(failure instanceof ContactsApiError)) {
+      return { text: offlineText(failure) ?? t('errors.unknown') }
+    }
     const missing = readRequiredFieldsMissing(failure.code, failure.details)
     if (missing)
       return { text: t('errors.REQUIRED_FIELDS_MISSING', { fields: missingText(missing) }) }
@@ -187,13 +192,15 @@ export function ContactFormDialog({
     enabled: contact === null,
     retry: false,
   })
-  const required = contact === null ? requiredAlways(fieldDefinitions.data ?? []) : []
-  const { members } = useProjectMembers(
+  const definitions = useHeld(fieldDefinitions.data)
+  const required = contact === null ? requiredAlways(definitions ?? []) : []
+  const project = useProjectMembers(
     fieldsApi,
     projectId,
     permissions,
     required.some((field) => field.type === 'user'),
   )
+  const members = useHeld(project.members ?? undefined)
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})

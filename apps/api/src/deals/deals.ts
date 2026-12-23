@@ -53,8 +53,10 @@ import {
 import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { readPrice } from '../products/products.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
+import { moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
 import {
   deleteDealLabel,
@@ -129,6 +131,7 @@ import {
 //   свою сделку ответственный передаёт любому действующему участнику проекта (тикет
 //   crm-pipedrive-look/78); любая другая смена ответственного (в том числе в очередь) — право
 //   «передача сделок» (`transfer_deals`), новый ответственный — в охвате изменения пользователя.
+//   Открытые задачи прежнего ответственного переходят новому (tasks/deal-transfer.ts).
 // - Каждое действие меняет ровно названные в нём поля (ADR 0003): смена этапа не выигрывает
 //   сделку, выигрыш не двигает этап, сумму никто не пересчитывает.
 // - События (тикет crm-api/05, events/deal-events.ts) пишутся той же транзакцией сразу после
@@ -394,7 +397,8 @@ async function resolveOwner(
 
 /**
  * Меняет сделку `row` на `set` одной записью и пишет «было → стало» по всем изменившимся
- * полям. `target` — воронка и контакт сделки после изменения (для ответа 409).
+ * полям. `target` — воронка и контакт сделки после изменения (для ответа 409). Сменился
+ * ответственный — открытые задачи прежнего идут за сделкой, новому — одно уведомление о них.
  */
 async function applyChange(
   ctx: DealContext,
@@ -420,6 +424,15 @@ async function applyChange(
   const after = await dealView(ctx, updated)
   await recordChanges(ctx, { type: 'deal', id: row.id }, diffFields(before, after, LOGGED_FIELDS))
   await emitDealChanges(ctx, row, updated)
+  if (updated.owner_id !== null && updated.owner_id !== row.owner_id) {
+    await notifyTaskAssignment(ctx.db, {
+      projectId: ctx.projectId,
+      recipientId: updated.owner_id,
+      taskIds: await moveDealTasks(ctx, row.id, row.owner_id, updated.owner_id),
+      actorId: ctx.actorId,
+      actorApiKeyId: ctx.actorApiKeyId ?? null,
+    })
+  }
   return ok(after)
 }
 
@@ -436,6 +449,24 @@ async function changeDeal(
   // null — менять нечего (сделка уже в нужном состоянии).
   if (set.value === null) return ok(await dealView(ctx, found.value))
   return applyChange(ctx, found.value, set.value)
+}
+
+/** SQLSTATE взаимной блокировки: база откатила одну из сцепившихся транзакций. */
+const DEADLOCK_DETECTED = '40P01'
+
+/**
+ * Смена ответственного `change` (changeDeal) в точке сохранения: взаимная блокировка — ещё одна
+ * попытка, а не 500. Свои пути держат порядок «сделка, потом задача» (tasks/deal-transfer.ts), а
+ * перенос из Pipedrive меняет задачу раньше её сделки. Откат к точке отпускает сделку: тот, с кем
+ * сцепились, заканчивает, и вторая попытка видит его запись.
+ */
+async function retryDeadlock<T>(ctx: DealContext, change: () => Promise<T>): Promise<T> {
+  try {
+    return await inSavepoint(ctx.db, change)
+  } catch (error) {
+    if (sqlState(error) !== DEADLOCK_DETECTED) throw error
+    return change()
+  }
 }
 
 // ---- Создание -------------------------------------------------------------------------------
@@ -746,7 +777,7 @@ async function updateDeal(
   // crm-intake/12): слияние контактов держит контакт и потом пишет в его сделки.
   if (input.primaryContactId !== undefined) await shareContacts(ctx.db, [input.primaryContactId])
   let custom: CustomWrite | undefined
-  const changed = await changeDeal(ctx, id, async (row) => {
+  const change = async (row: DealRow): Promise<Result<DealSet | null>> => {
     const set: DealSet = {}
     if (badCloseDate(input.expectedCloseDate ?? null, row.expected_close_date)) {
       return invalid('expectedCloseDate')
@@ -789,7 +820,10 @@ async function updateDeal(
     }
     // Менять нечего (например, только `custom` с теми же значениями) — сделка не трогается.
     return ok(Object.keys(set).length === 0 ? null : set)
-  })
+  }
+  const changed = await (input.ownerId === undefined
+    ? changeDeal(ctx, id, change)
+    : retryDeadlock(ctx, () => changeDeal(ctx, id, change)))
   if (changed.ok && custom) {
     await finishCustom(ctx, { type: 'deal', id: changed.value.id }, custom, { history: true })
   }
@@ -1017,12 +1051,14 @@ async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result
   const fields = readFields({ ownerId: body.ownerId })
   if (!fields.ok) return fields
   const requested = fields.value.ownerId ?? null
-  return changeDeal(ctx, id, async (row) => {
-    if (requested === row.owner_id) return ok(null)
-    const owner = await resolveOwner(ctx, requested, row.owner_id)
-    if (!owner.ok) return owner
-    return ok({ owner_id: owner.value })
-  })
+  return retryDeadlock(ctx, () =>
+    changeDeal(ctx, id, async (row) => {
+      if (requested === row.owner_id) return ok(null)
+      const owner = await resolveOwner(ctx, requested, row.owner_id)
+      if (!owner.ok) return owner
+      return ok({ owner_id: owner.value })
+    }),
+  )
 }
 
 /**

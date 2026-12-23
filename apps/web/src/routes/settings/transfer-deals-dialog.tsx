@@ -1,10 +1,11 @@
 import type { BulkJobProgress, MemberSummary } from '@alpi/shared'
-import { useQuery } from '@tanstack/react-query'
-import { type FormEvent, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
+import { dropMovedTasks } from '../deals/$dealId/handed-over.tsx'
 import { useHistoryApi } from './history/history-api.tsx'
 import { operationUndo, UndoDialog } from './history/undo-dialog.tsx'
 import { type MembersApi, MembersApiError } from './members-api.ts'
@@ -59,6 +60,7 @@ export function TransferDealsDialog({
   const { t } = useTranslation('settings')
   const { t: tHistory } = useTranslation('history')
   const history = useHistoryApi()
+  const queryClient = useQueryClient()
   const [step, setStep] = useState<Step>({ kind: 'choose' })
   const [message, setMessage] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -72,6 +74,12 @@ export function TransferDealsDialog({
     retry: false,
     refetchInterval: (query) => (finished(query.state.data) ? false : POLL_MS),
   })
+
+  // Со сделками ушли их открытые задачи (тикет crm-pipedrive-look/85): «Задачі» перечитываются.
+  const transferred = finished(job.data)
+  useEffect(() => {
+    if (transferred) dropMovedTasks(queryClient, projectId)
+  }, [transferred, queryClient, projectId])
 
   async function transfer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -117,6 +125,7 @@ export function TransferDealsDialog({
         projectId={projectId}
         title={tHistory('dialog.titleOf', { action: tHistory('actions.deals.transfer') })}
         actions={operationUndo(history, projectId, { bulkJobId: step.jobId })}
+        onFinished={() => dropMovedTasks(queryClient, projectId)}
         onClose={onClose}
       />
     )

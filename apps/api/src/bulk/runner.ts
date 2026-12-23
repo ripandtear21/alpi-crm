@@ -3,6 +3,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { bulkOperationId, closeOperation, describeOperation } from '../history/operation.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
+import { notifyMovedTasks } from '../tasks/deal-transfer.ts'
 import {
   type BulkAction,
   type BulkActionRegistry,
@@ -25,6 +26,9 @@ import {
 // Откат операций (тикет crm-history/03, history/undo/action.ts) — тоже массовое действие: оно
 // описывает себя операцией `undo` (`operation`), отклонённые по правам записи пишет в свой отчёт
 // (`denied`) и после последней порции пишет итог в журнал (`finish`).
+//
+// С передачей сделок переходят их открытые задачи (тикет crm-pipedrive-look/85). Уведомление о
+// них — одно на операцию, вместе с её концом (`done`, `failed`): порций может быть много.
 
 /** Сообщение очереди: какая операция какого проекта. */
 export interface BulkJobMessage {
@@ -115,6 +119,7 @@ export async function failBulkJob(
     .executeTakeFirst()
   await closeOperation(trx, { bulkJobId })
   if (stopped) {
+    await notifyMovedTasks(trx, bulkJobId)
     await trx
       .updateTable('history_operation')
       .set({ undone_by: null })
@@ -310,6 +315,7 @@ async function runPortion(
     .execute()
   if (finished) {
     await action.finish?.(trx, info)
+    await notifyMovedTasks(trx, job.id)
     await closeOperation(trx, { bulkJobId: job.id })
   }
   return !finished

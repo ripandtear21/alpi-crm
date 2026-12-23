@@ -9,7 +9,7 @@ import {
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { sql } from 'kysely'
 import { diffFields, type FieldChange, recordChanges } from '../change-log/record.ts'
-import { type Ctx, fail, ok, refusalHook, refuse, typed } from '../contacts/http.ts'
+import { type Ctx, fail, ok, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { readTaskListFilter } from '../filters/tasks.ts'
@@ -31,6 +31,7 @@ import {
 import { taskDealLinkAllowed } from './scope.ts'
 import {
   checkTaskOwner,
+  lockDealsOfTasks,
   type Result,
   reloadTask,
   TASK_LOGGED_FIELDS,
@@ -333,6 +334,9 @@ async function updateTask(
   id: string,
   input: TaskInput,
 ): Promise<Result<TaskView>> {
+  // Сделка новой привязки — до строки задачи (deal-transfer.ts, порядок блокировок). Можно ли к
+  // ней привязать, отвечает prepare: он же проверяет остальное.
+  if (input.dealId) await taskDealLinkAllowed(ctx, input.dealId)
   const found = await writableTask(ctx, id)
   if (!found.ok) return found
   const before = found.value
@@ -362,6 +366,7 @@ async function completeTask(
   id: string,
   result: TaskResult | null | undefined,
 ): Promise<Result<TaskView>> {
+  if (UUID.test(id)) await lockDealsOfTasks(ctx, [id])
   const found = await writableTask(ctx, id)
   if (!found.ok) return found
   const before = found.value

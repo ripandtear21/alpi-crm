@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { useCustomFieldName } from './custom-field-name.ts'
@@ -25,10 +26,11 @@ export type MergeTexts = 'contact-card' | 'deal-card'
  */
 export function useMergeErrorText(ns: MergeTexts) {
   const { t } = useTranslation(ns)
+  const offlineText = useOfflineText()
   return (failure: unknown): string => {
     const code = mergeErrorCode(failure)
     return code === ''
-      ? t('errors.unknown')
+      ? (offlineText(failure) ?? t('errors.unknown'))
       : t(`merge.errors.${code}`, { defaultValue: t('errors.unknown') })
   }
 }

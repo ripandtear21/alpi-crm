@@ -1,5 +1,4 @@
 import type { Database } from '@alpi/db'
-import type { UndoCounts } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import type { UndoTarget } from '../operation.ts'
 import {
@@ -7,6 +6,7 @@ import {
   previewUndo,
   startUndo,
   type UndoOptions,
+  type UndoPreviewPlan,
   type UndoRequest,
   type UndoResult,
   type UndoStarted,
@@ -19,7 +19,8 @@ import { MERGE_SECTION_ENTITY, type PlannedItem } from '../undo/report.ts'
 // выбирает ключ API и период «з — по»: откатываются все операции `api_key_request` этого ключа
 // с началом в периоде. Выбор операций, поля, конфликты, права и созданное — движок отката
 // (history/undo/engine.ts, цель `{ apiKeyId, from, to }`); обработчики заметок, файлов, строк
-// товаров и правки человеком у созданной сделки — parts.ts. Здесь — раздел слияний отчёта и
+// товаров и правки человеком у созданной сделки — parts.ts; название, сумма и валюта сделки, имя
+// и фамилия контакта — fields.ts (тикет 15). Здесь — раздел слияний отчёта и
 // предпросмотр и запуск для маршрутов ключей (api-keys/routes.ts).
 //
 // Слияния, сделанные ключом за период, откат не разъединяет (пункт 12): в отчёте они — строки с
@@ -109,7 +110,7 @@ export async function previewKeyUndo(
   registry: UndoRegistry,
   request: KeyUndoRequest,
   { maxOperations = KEY_UNDO_MAX_OPERATIONS }: UndoOptions = {},
-): Promise<UndoResult<UndoCounts>> {
+): Promise<UndoResult<UndoPreviewPlan>> {
   await limitStatements(trx)
   return previewUndo(trx, registry, request, { maxOperations })
 }

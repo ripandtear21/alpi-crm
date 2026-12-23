@@ -1,4 +1,5 @@
 import { QueryClient } from '@tanstack/react-query'
+import { dropDeniedData } from './denied-data.ts'
 import { type AuthApi, type Session, SessionReadError } from './routes/auth/auth-api.ts'
 
 // Кэш запросов — за вошедшим пользователем (тикет crm-pipedrive-look/68). Ключи запросов
@@ -66,6 +67,7 @@ export function createSessionCache(auth: AuthApi, initial: QueryClient): Session
     ...defaults,
     mutations: { networkMode: 'always', ...defaults.mutations },
   })
+  dropDeniedData(initial)
   let queryClient = initial
   let cacheKey = 0
   let asked = 0
@@ -150,6 +152,7 @@ export function createSessionCache(auth: AuthApi, initial: QueryClient): Session
         if (known !== undefined && known !== userId) {
           const previous = queryClient
           queryClient = new QueryClient({ defaultOptions: previous.getDefaultOptions() })
+          dropDeniedData(queryClient)
           cacheKey += 1
           previous.clear()
         }

@@ -6,6 +6,8 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
+import { loadFailed } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import {
   AddForm,
@@ -63,7 +65,7 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
 
   if (groups.isPending || (rights.pending && !groups.isError))
     return <p>{t('lostReasons.loading')}</p>
-  if (groups.isError) {
+  if (loadFailed(groups)) {
     const denied = groups.error instanceof RolesApiError && groups.error.status === 403
     return (
       <section>
@@ -92,6 +94,7 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
       <p className="directory__hint">{t('lostReasons.hint')}</p>
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
       {groups.data.length === 0 && <p>{t('lostReasons.empty')}</p>}
       {groups.data.map((group, index) => (
         <GroupCard

@@ -6,8 +6,8 @@ import {
   isCalendarDay,
   MAX_API_KEY_NAME_LENGTH,
   type RoleTemplateKey,
-  type UndoCounts,
   type UndoErrorCode,
+  type UndoPreview,
 } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
@@ -24,6 +24,7 @@ import {
 } from '../contacts/http.ts'
 import { loadFieldGroupRefs } from '../fields/access.ts'
 import { previewKeyUndo, startKeyUndo } from '../history/key-undo/key-undo.ts'
+import { previewResponse } from '../history/preview.ts'
 import type { EnqueueUndo, UndoFailure, UndoStarted } from '../history/undo/engine.ts'
 import type { UndoRegistry } from '../history/undo/registry.ts'
 import { omitFromIdempotentReplay } from '../http/idempotency.ts'
@@ -365,7 +366,9 @@ export function apiKeyUndoRoutes({ undo, enqueue, maxOperations }: ApiKeyUndoDep
       )
       await sql`rollback to savepoint key_undo_preview`.execute(db)
       await sql`release savepoint key_undo_preview`.execute(db)
-      return result.ok ? c.json<UndoCounts>(result.value) : refused(c, result)
+      return result.ok
+        ? c.json<UndoPreview>(await previewResponse(c, result.value))
+        : refused(c, result)
     })
     .post('/:id/undo', async (c) => {
       const period = readPeriod(await readBody(c))

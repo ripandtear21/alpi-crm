@@ -10,6 +10,7 @@ import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { FieldsApiError, type FieldsSettingsApi } from './fields-api.ts'
 
 // Данные экрана полей: ключи кэша, общие запросы вкладок и текст отказа API.
@@ -68,7 +69,10 @@ export function useRefresh(projectId: string) {
 /** Текст отказа API по коду ошибки. */
 export function useErrorText() {
   const { t } = useTranslation('fields-settings')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof FieldsApiError ? error.code : ''
     return t(`errors.${code}`, { defaultValue: t('errors.unknown') })
   }

@@ -1,5 +1,5 @@
 import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary } from '@alpi/shared'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { FieldDraft } from '../../components/custom-fields/field-values.ts'
@@ -25,6 +25,8 @@ import {
   projectQueryKey,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
+import { useHeld } from '../../held-data.ts'
+import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -95,12 +97,28 @@ function fieldOfPath(path: string): ErrorField | undefined {
   return undefined
 }
 
+/** «Нова угода», которая сама берёт ответственных: для окна вне экрана (create-window.tsx). */
+export function NewDealWindow({
+  ownersKey,
+  ...props
+}: Omit<Parameters<typeof NewDealDialog>[0], 'owners'> & {
+  /** Ключ кэша, под которым ответственных держит экран. */
+  ownersKey: QueryKey
+}) {
+  const owners = useQuery({
+    queryKey: ownersKey,
+    queryFn: () => props.api.owners(props.projectId),
+    retry: false,
+  })
+  return <NewDealDialog {...props} owners={owners.data} />
+}
+
 export function NewDealDialog({
   api,
   projectId,
   pipelines,
   pipelineId: initialPipelineId,
-  owners,
+  owners: loadedOwners,
   userId,
   contact,
   onClose,
@@ -108,11 +126,11 @@ export function NewDealDialog({
 }: {
   api: DealsApi
   projectId: string
-  /** Действующие воронки проекта. */
+  /** Действующие воронки проекта — какими были при открытии окна. */
   pipelines: PipelineSummary[]
   pipelineId: string
-  /** Возможные ответственные; пусто — только я. */
-  owners: DealOwner[]
+  /** Возможные ответственные; нет или пусто — только я. */
+  owners: DealOwner[] | undefined
   userId: string
   /** Контакт выбран заранее (кнопка «+ Угода» в карточке контакта, тикет crm-deals/14). */
   contact?: ContactOption
@@ -121,6 +139,7 @@ export function NewDealDialog({
   onCreated: (deal: { id: string; title: string }) => void
 }) {
   const { t } = useTranslation('deals')
+  const offlineText = useOfflineText()
   const code = useProjectCode()
   const queryClient = useQueryClient()
   const formId = useId()
@@ -169,17 +188,21 @@ export function NewDealDialog({
     queryFn: () => api.access(projectId),
     retry: false,
   })
-  const permissions = access.data?.permissions ?? null
+  // Отказ в доступе убирает данные из кэша, а форма с введённым остаётся (held-data.ts).
+  const permissions = useHeld(access.data)?.permissions ?? null
+  const dealFieldList = useHeld(fields.data) ?? []
+  const contactFieldList = useHeld(contactFields.data)
+  const owners = useHeld(loadedOwners) ?? []
   const canCreateOrganization = permissions !== null && can(permissions, 'organizations', 'create')
   const { editable: required, readOnly } = splitByAccess(
-    pipeline ? requiredOnStage(fields.data ?? [], pipeline, stageId) : [],
+    pipeline ? requiredOnStage(dealFieldList, pipeline, stageId) : [],
     permissions,
   )
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
   const { editable: contactRequired, readOnly: contactReadOnly } = splitByAccess(
-    isNewContact ? requiredAlways(contactFields.data ?? []) : [],
+    isNewContact ? requiredAlways(contactFieldList ?? []) : [],
     permissions,
   )
   // Отдельно от полей сделки: коды полей уникальны только внутри сущности.
@@ -269,7 +292,9 @@ export function NewDealDialog({
   }))
 
   function errorFor(failure: unknown): FormError {
-    if (!(failure instanceof DealsApiError)) return { text: t('errors.unknown') }
+    if (!(failure instanceof DealsApiError)) {
+      return { text: offlineText(failure) ?? t('errors.unknown') }
+    }
     const manager =
       typeof failure.details.managerName === 'string' ? failure.details.managerName : null
     const missing = readRequiredFieldsMissing(failure.code, failure.details)
@@ -342,7 +367,7 @@ export function NewDealDialog({
     }
     if (!pipeline) return
     // Описания полей нового контакта ещё грузятся — его поля «всегда» неизвестны: ждём.
-    if (isNewContact && contactFields.isPending) return
+    if (isNewContact && !contactFieldList && contactFields.isPending) return
     const collected = collectRequired(required, drafts)
     setProblems(collected.ok ? {} : collected.problems)
     const contactCollected = collectRequired(contactRequired, contactDrafts)
