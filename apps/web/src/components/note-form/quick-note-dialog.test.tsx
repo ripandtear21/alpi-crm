@@ -76,6 +76,18 @@ describe('окно «Нова нотатка»', () => {
     expect(await within(box).findByText('Нічого не знайдено.')).toBeTruthy()
   })
 
+  // Тикет crm-pipedrive-look/86: прежний пустой ответ относился к прежнему тексту.
+  it('после пустого ответа новый поиск не говорит «Нічого не знайдено» до своего', async () => {
+    renderDialog()
+    const box = await dialog()
+    const field = within(box).getByRole('combobox', { name: 'Пошук запису' })
+    fireEvent.change(field, { target: { value: 'Щось' } })
+    expect(await within(box).findByText('Нічого не знайдено.')).toBeTruthy()
+    fireEvent.change(field, { target: { value: 'Щось інше' } })
+    expect(within(box).queryByText('Нічого не знайдено.')).toBeNull()
+    expect(await within(box).findByText('Нічого не знайдено.')).toBeTruthy()
+  })
+
   it('выбрать сделку поиском, написать текст, сохранить — заметка в её ленте', async () => {
     const user = userEvent.setup()
     const { timeline, onSaved } = renderDialog()

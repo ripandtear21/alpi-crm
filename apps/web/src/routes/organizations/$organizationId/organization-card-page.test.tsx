@@ -201,6 +201,26 @@ describe('карточка организации: контакты и сдел�
     expect(await screen.findByRole('link', { name: 'Марта' })).toBeTruthy()
   })
 
+  // Тикет crm-pipedrive-look/86: отказ поиска выглядел так же, как ожидание ответа.
+  it('новый контакт: поиск организации не удался — об этом сказано у поля; удался — сообщения нет', async () => {
+    const { api } = await renderCard()
+    fireEvent.click(screen.getByRole('button', { name: '+ Новий контакт' }))
+    const form = await screen.findByRole('form', { name: 'Новий контакт' })
+    fireEvent.click(within(form).getByRole('button', { name: 'Прибрати організацію' }))
+    const search = api.searchOrganizations
+    api.searchOrganizations = () => Promise.reject(new Error('500'))
+    const field = within(form).getByRole('combobox', { name: 'Знайти організацію' })
+    fireEvent.change(field, { target: { value: 'Щось' } })
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Не вдалося знайти організації. Спробуйте ще раз.',
+    )
+    expect(within(form).queryByText('Нічого не знайдено')).toBeNull()
+
+    api.searchOrganizations = search
+    fireEvent.change(field, { target: { value: 'Щось інше' } })
+    await waitFor(() => expect(within(form).queryByRole('alert')).toBeNull())
+  })
+
   // Обязательность «всегда» (тикет crm-fields/04): поле — сразу в форме нового контакта.
   it('новый контакт: поле «всегда» в форме; без значения запрос не уходит', async () => {
     const group = fieldGroup({ entity: 'contact' })

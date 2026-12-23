@@ -8,8 +8,8 @@ import { afterEach, beforeEach, vi } from 'vitest'
 /**
  * `connected` — запросы доходят до сервера; `reported` — что о сети говорит браузер; `refused` —
  * код, которым сервер отвечает на каждый запрос (401 — сессия истекла, 403 — нет права);
- * `delay` — сколько идёт ответ, мс: экран успевает показать ожидание; `open` — сколько запросов с
- * такой задержкой ещё без ответа.
+ * `delay` — сколько идёт ответ, мс: экран успевает показать ожидание; `open` — сколько запросов ещё
+ * без ответа; `held` — сколько из них держит сам тест; `lost` — сколько запросов оборвалось.
  */
 export const network = {
   connected: true,
@@ -17,6 +17,8 @@ export const network = {
   refused: null as number | null,
   delay: 0,
   open: 0,
+  held: 0,
+  lost: 0,
 }
 
 /** Отказ сервера: код ответа несёт ошибка любого клиента API. */
@@ -48,19 +50,46 @@ export function overNetwork<T extends object>(api: T): T {
       const value = Reflect.get(target, name) as unknown
       if (typeof value !== 'function') return value
       return (...args: unknown[]) => {
-        if (!network.connected) return Promise.reject(new TypeError('Failed to fetch'))
+        if (!network.connected) {
+          network.lost += 1
+          return Promise.reject(new TypeError('Failed to fetch'))
+        }
         const answer = () => {
           if (network.refused !== null) throw refusal(network.refused)
           return value.apply(target, args) as unknown
         }
-        if (network.delay === 0 && network.refused === null) return answer()
+        const wait = network.delay > 0 || network.refused !== null
+        const result = wait
+          ? new Promise((done) => setTimeout(done, network.delay)).then(answer)
+          : answer()
+        if (!(result instanceof Promise)) return result
         network.open += 1
-        return new Promise((done) => setTimeout(done, network.delay)).then(answer).finally(() => {
+        return result.finally(() => {
           network.open -= 1
         })
       }
     },
   })
+}
+
+/** Проверок подряд, что запросов нет: ответ одного открывает часть экрана, а она просит своё. */
+const QUIET_TICKS = 5
+/** Дальше ждать нечего: экран перечитывает себя без конца. */
+const MAX_TICKS = 2_000
+
+/**
+ * Запросы экрана через сеть теста получили ответ, и экран его показал (тикет
+ * crm-pipedrive-look/86). Ждёт самих ответов, а не времени: под нагрузкой 60 мс не хватало.
+ * Повтор, который запрос отложил после отказа, не ждёт — его начало видно по `network`.
+ */
+export async function settled(): Promise<void> {
+  let quiet = 0
+  for (let tick = 0; quiet < QUIET_TICKS; tick += 1) {
+    if (tick === MAX_TICKS) throw new Error(`запросов без ответа: ${network.open}`)
+    // Отдельный act на каждый шаг: показанное после ответа просит своё только после отрисовки.
+    await act(() => new Promise((done) => setTimeout(done, 0)))
+    quiet = network.open > network.held ? 0 : quiet + 1
+  }
 }
 
 /** Подменить сеть в тестах файла: каждый тест начинается со связью. */
@@ -70,6 +99,8 @@ export function mockNetwork(): void {
     network.reported = true
     network.refused = null
     network.delay = 0
+    network.held = 0
+    network.lost = 0
     vi.spyOn(window.navigator, 'onLine', 'get').mockImplementation(() => network.reported)
   })
   afterEach(() => {

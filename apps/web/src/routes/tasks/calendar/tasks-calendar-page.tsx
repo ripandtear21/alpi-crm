@@ -190,6 +190,15 @@ export function TasksCalendarPage({
   useLayoutEffect(() => {
     if (sideways) scrollToDay(weekRef.current, anchor)
   }, [sideways, anchor])
+  /**
+   * Стрелка. Неделя на телефоне открывается с дня `anchor`, поэтому соседняя — с понедельника, а
+   * текущая — с сегодня (тикет crm-pipedrive-look/86).
+   */
+  const turn = (direction: 1 | -1) => {
+    const next = step(view, anchor, direction)
+    if (!sideways) setAnchor(next)
+    else setAnchor(mondayOf(next) === mondayOf(today) ? today : mondayOf(next))
+  }
   const query: TasksScreenQuery = { from, to, owners, types, withDone: true }
   const list = useQuery({
     queryKey: tasksQueryKey(projectId, 'calendar', query),
@@ -359,20 +368,10 @@ export function TasksCalendarPage({
                 >
                   {t('nav.today')}
                 </Button>
-                <Button
-                  size="sm"
-                  icon
-                  aria-label={t('nav.previous')}
-                  onClick={() => setAnchor(step(view, anchor, -1))}
-                >
+                <Button size="sm" icon aria-label={t('nav.previous')} onClick={() => turn(-1)}>
                   ‹
                 </Button>
-                <Button
-                  size="sm"
-                  icon
-                  aria-label={t('nav.next')}
-                  onClick={() => setAnchor(step(view, anchor, 1))}
-                >
+                <Button size="sm" icon aria-label={t('nav.next')} onClick={() => turn(1)}>
                   ›
                 </Button>
               </fieldset>

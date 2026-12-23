@@ -103,6 +103,15 @@
   font-size: 14px;
   cursor: pointer;
 }
+/* Пальцем: кнопка 44 px в высоту (styles/base.css), а в ширину — сколько даёт одна строка панели:
+   28 px мало (тикет crm-pipedrive-look/86). */
+@media (pointer: coarse) {
+  .note-editor__tool {
+    flex: 1 1 32px;
+    max-width: var(--touch-min);
+    height: var(--touch-min);
+  }
+}
 .note-editor__tool > span {
   display: inline-flex;
   align-items: center;

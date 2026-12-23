@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { TASK_DRAG_TYPE } from '../../../components/task-calendar/day-column.tsx'
 import {
@@ -261,6 +261,50 @@ describe('календарь «Задачі»: виды', () => {
     week.scrollTop = 0
     await userEvent.click(screen.getByRole('button', { name: 'Сьогодні' }))
     expect(week.scrollTop).toBe(8 * 40)
+  })
+
+  // Тикет crm-pipedrive-look/86: соседняя неделя открывалась с того же дня недели, что сегодня.
+  it('телефон: стрелки открывают соседнюю неделю с понедельника, текущую — с сегодня', async () => {
+    // happy-dom страницу не раскладывает: колонка часов — 44 px, дни — по 140 px, как в стилях.
+    const sizes = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      const index = [...document.querySelectorAll('.tasks-calendar__day')].indexOf(this)
+      const scrolled = this.closest('.tasks-calendar__week--sideways')?.scrollLeft ?? 0
+      if (index >= 0) return new DOMRect(44 + 140 * index - scrolled, 0, 140, 24)
+      return new DOMRect(0, 0, this.matches('.tasks-calendar__all-day-label') ? 44 : 390, 24)
+    })
+    /** Первый день в видимой части недели. */
+    const first = () => {
+      const week = document.querySelector('.tasks-calendar__week--sideways') as HTMLElement
+      return document
+        .querySelectorAll('.tasks-calendar__day')
+        [Math.round(week.scrollLeft / 140)]?.getAttribute('data-date')
+    }
+    try {
+      setViewportWidth(390)
+      renderPage()
+      await day('четвер, 10 грудня 2026')
+      await userEvent.click(viewButton('Тиждень'))
+      await day('понеділок, 7 грудня 2026')
+      expect(first()).toBe(TODAY)
+
+      await userEvent.click(screen.getByRole('button', { name: 'Вперед' }))
+      await day('понеділок, 14 грудня 2026')
+      expect(first()).toBe('2026-12-14')
+      await userEvent.click(screen.getByRole('button', { name: 'Вперед' }))
+      await day('понеділок, 21 грудня 2026')
+      expect(first()).toBe('2026-12-21')
+      await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
+      await day('понеділок, 7 грудня 2026')
+      expect(first()).toBe(TODAY)
+      await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
+      await day('понеділок, 30 листопада 2026')
+      expect(first()).toBe('2026-11-30')
+    } finally {
+      sizes.mockRestore()
+    }
   })
 
   it('телефон повернули: неделя листается вбок только на узком экране, часы снова с 8:00', async () => {

@@ -148,6 +148,7 @@ export function ContactFormDialog({
   onSaved: (contact: ContactRecord) => void
 }) {
   const { t } = useTranslation('contact-card')
+  const offlineText = useOfflineText()
   const formId = useId()
   const nextKey = useRef(0)
   const rows = (values: string[]): Row[] =>
@@ -400,15 +401,23 @@ export function ContactFormDialog({
             </Button>
           </div>
         ) : (
-          <Combobox
-            label={t('form.organizationSearch')}
-            value={organizationSearch}
-            onValueChange={setOrganizationSearch}
-            options={organizationOptions}
-            onSelect={(option) => void chooseOrganization(option)}
-            placeholder={t('form.organizationPlaceholder')}
-            {...(suggestions.isSuccess ? { emptyText: t('form.noOrganizations') } : {})}
-          />
+          <div className="record-form__search">
+            <Combobox
+              label={t('form.organizationSearch')}
+              value={organizationSearch}
+              onValueChange={setOrganizationSearch}
+              options={organizationOptions}
+              onSelect={(option) => void chooseOrganization(option)}
+              placeholder={t('form.organizationPlaceholder')}
+              {...(suggestions.isSuccess ? { emptyText: t('form.noOrganizations') } : {})}
+            />
+            {/* Не нашлось и не искали — разное: без этого человек создал бы вторую такую же. */}
+            {suggestions.isError && (
+              <p className="ui-field__error" role="alert">
+                {offlineText(suggestions.error) ?? t('form.organizationSearchFailed')}
+              </p>
+            )}
+          </div>
         )}
         <RequiredFieldInputs
           fields={required}
