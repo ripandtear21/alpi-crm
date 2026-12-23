@@ -34,14 +34,13 @@ const isKeyField = (field: string): field is KeyField => field === 'phones' || f
 interface Holder {
   contactId: string
   holderId: string
-  /** Этот же откат номер у него уберёт (для предпросмотра). */
+  /** Этот же откат уберёт контакт в корзину: его создали откатываемые операции. */
+  removed: boolean
+  /** Этот же откат вернёт ему список без этого номера, если вернёт его телефоны. */
   released: boolean
 }
 
-/**
- * У кого сейчас телефоны `wanted`. Номер освободится, если откат уберёт контакт (его создали
- * операции `operationIds`, и потом его никто не правил) или вернёт ему список без этого номера.
- */
+/** У кого сейчас телефоны `wanted` и освободит ли их откат операций `operationIds`. */
 async function phoneHolders(
   trx: Transaction<Database>,
   wanted: readonly { contactId: string; phone: string }[],
@@ -51,31 +50,28 @@ async function phoneHolders(
   const ops = sql`${[...operationIds]}::uuid[]`
   const at = (alias: string) => sql.raw(`coalesce(${alias}.recorded_at, ${alias}.occurred_at)`)
   const { rows } = await sql<Holder>`
-    select w.contact_id as "contactId", c.id as "holderId", (
-      exists (
-        select from history_operation_created h
-        where h.entity_type = 'contact' and h.entity_id = c.id and h.operation_id = any(${ops})
-          and not exists (
-            select from change_log e
-            where e.entity_type = 'contact' and e.entity_id = c.id and e.source is null
-              and ${at('e')} > h.created_at
-              and (e.operation_id is null or not e.operation_id = any(${ops}))
-          )
-      )
-      or coalesce((
-        select not f.before @> to_jsonb(w.phone) and not exists (
+    select w.contact_id as "contactId", c.id as "holderId", exists (
+      select from history_operation_created h
+      where h.entity_type = 'contact' and h.entity_id = c.id and h.operation_id = any(${ops})
+        and not exists (
           select from change_log e
-          where e.entity_type = 'contact' and e.entity_id = c.id and e.field = 'phones'
-            and e.source is null and ${at('e')} >= ${at('f')}
+          where e.entity_type = 'contact' and e.entity_id = c.id and e.source is null
+            and ${at('e')} > h.created_at
             and (e.operation_id is null or not e.operation_id = any(${ops}))
         )
-        from change_log f
-        where f.entity_type = 'contact' and f.entity_id = c.id and f.field = 'phones'
-          and f.source is null and f.operation_id = any(${ops})
-        order by ${at('f')}, f.id
-        limit 1
-      ), false)
-    ) as released
+    ) as removed, coalesce((
+      select not f.before @> to_jsonb(w.phone) and not exists (
+        select from change_log e
+        where e.entity_type = 'contact' and e.entity_id = c.id and e.field = 'phones'
+          and e.source is null and ${at('e')} >= ${at('f')}
+          and (e.operation_id is null or not e.operation_id = any(${ops}))
+      )
+      from change_log f
+      where f.entity_type = 'contact' and f.entity_id = c.id and f.field = 'phones'
+        and f.source is null and f.operation_id = any(${ops})
+      order by ${at('f')}, f.id
+      limit 1
+    ), false) as released
     from unnest(${wanted.map((w) => w.contactId)}::uuid[], ${wanted.map((w) => w.phone)}::text[])
       as w (contact_id, phone)
     join contact_phone k on k.phone = w.phone and k.contact_id <> w.contact_id
@@ -106,6 +102,47 @@ async function wantedPhones(
   )
 }
 
+/**
+ * Каким контактам телефоны `wanted` вернуть нельзя: номер у другого, и откат его не освободит. Для
+ * предпросмотра — в нём ещё ничего не сделано: номер освободится, если откат уберёт того, у кого он
+ * сейчас, или вернёт ему прежние телефоны, а им, в свою очередь, никто не мешает. Номера по кругу
+ * (ключ поменял их местами) не освобождает никто.
+ */
+async function keepPhones(
+  trx: Transaction<Database>,
+  wanted: readonly { contactId: string; phone: string }[],
+  operationIds: readonly string[],
+): Promise<Set<string>> {
+  const holdersOf = new Map<string, Holder[]>()
+  let next = wanted
+  const asked = new Set(next.map((w) => w.contactId))
+  while (next.length > 0) {
+    const holders = await phoneHolders(trx, next, operationIds)
+    const ids = new Set<string>()
+    for (const holder of holders) {
+      holdersOf.set(holder.contactId, [...(holdersOf.get(holder.contactId) ?? []), holder])
+      if (holder.released && !holder.removed && !asked.has(holder.holderId)) {
+        ids.add(holder.holderId)
+        asked.add(holder.holderId)
+      }
+    }
+    next = ids.size === 0 ? [] : await wantedPhones(trx, [...ids], operationIds)
+  }
+  const kept = new Map<string, boolean>()
+  const keeps = (id: string): boolean => {
+    const known = kept.get(id)
+    if (known !== undefined) return known
+    // Пока ответа нет, контакт мешает сам себе: так круг и находится.
+    kept.set(id, true)
+    const result = (holdersOf.get(id) ?? []).some(
+      (h) => !h.removed && (!h.released || keeps(h.holderId)),
+    )
+    kept.set(id, result)
+    return result
+  }
+  return new Set(wanted.map((w) => w.contactId).filter(keeps))
+}
+
 export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
   entityType: 'contact',
   fields: new Set<KeyField>(['phones', 'emails']),
@@ -121,9 +158,10 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
           : [],
       ),
     )
-    const holders = await phoneHolders(trx, wanted, operationIds)
     // При откате тот, кто освобождает номер, уже обработан: у кого он есть сейчас, у того и останется.
-    const taken = new Set(holders.filter((h) => lock || !h.released).map((h) => h.contactId))
+    const taken = lock
+      ? new Set((await phoneHolders(trx, wanted, operationIds)).map((h) => h.contactId))
+      : await keepPhones(trx, wanted, operationIds)
     return new Map(
       records.map(({ id, values }) => [
         id,

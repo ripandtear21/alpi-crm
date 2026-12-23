@@ -688,6 +688,39 @@ describe('отмена изменений ключа: телефоны, email, �
       expect((await row('contact', created.id)).deleted_at).not.toBeNull()
     })
 
+    it('ключ поменял номера двух контактов местами — не вернуть никому, предпросмотр говорит то же; по цепочке из трёх контактов номера вернулись', async () => {
+      const key = await newKey()
+      const [a, b, first, second, third] = [
+        await seed(),
+        await seed(),
+        await seed(),
+        await seed(),
+        await seed(),
+      ]
+      const from = started()
+      const set = (record: { contact: string }, phones: string[]) =>
+        patch(key, 'contact', record.contact, { phones })
+      await set(a, [])
+      await set(b, [phone(a.n, 2)])
+      await set(a, [phone(b.n, 2)])
+      await set(first, [])
+      await set(third, [])
+      await set(second, [phone(first.n, 2)])
+      await set(third, [phone(second.n, 2)])
+
+      // undo сверяет числа предпросмотра и отчёта.
+      const done = await undo(key, from)
+
+      for (const { contact } of [a, b]) {
+        expect(itemOf(done.items, contact, 'phones')).toMatchObject(refused('PHONE_TAKEN'))
+      }
+      expect(await keysOf(a.contact, 'phones')).toEqual([phone(b.n, 2)])
+      expect(await keysOf(b.contact, 'phones')).toEqual([phone(a.n, 2)])
+      for (const { contact, n } of [first, second, third]) {
+        expect(await keysOf(contact, 'phones')).toEqual([phone(n, 2), phone(n, 1)])
+      }
+    })
+
     it('номер потом записали другому контакту — причина без данных этого контакта, номера у обоих как есть, имя вернулось', async () => {
       const key = await newKey()
       const [mine, other] = [await seed(), await seed()]
@@ -1106,6 +1139,16 @@ describe('отмена изменений ключа: телефоны, email, �
         { field: 'organizationId', before: ORGANIZATIONS[0], after: ORGANIZATIONS[1] },
       ])
       await patch(admin, 'deal', deal, { custom: { later: 'Таємниця-3' } })
+      // До операции организации не было: поле вернётся, но нынешняя организация не названа.
+      const bare = (await seed()).deal
+      const cleared = await bulkEdit(user.id, bare, [
+        { field: 'organizationId', before: null, after: ORGANIZATIONS[1] },
+      ])
+      const emptied = await json<UndoPreview>(
+        await user.call(app, 'POST', `/v1/history/operations/${cleared}/undo/preview`, { project }),
+      )
+      expect(changeOf(emptied, bare, 'organizationId')).toMatchObject({ ...reverted, change: null })
+      expect(JSON.stringify(emptied)).not.toContain(ORGANIZATIONS[1])
 
       const path = `/v1/history/operations/${operation}/undo`
       const counts = await json<UndoPreview>(
