@@ -1,5 +1,7 @@
 import { sql } from 'kysely'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { hasList } from './archive.ts'
+import { LOAD_ENTITIES } from './entities.ts'
 import { type LoadResult, loadFailures, loadReviews } from './load.ts'
 import { deal, person } from './load-fake.ts'
 import { FAKE_LEAD_PERSON, lead } from './sync-fake.ts'
@@ -319,6 +321,30 @@ describe('настройки сменили между законченными 
     expect(await copies('contact', '960')).toEqual(['franch'])
     expect(await copies('organization', '860')).toEqual(['franch'])
     expect(await copies('contact', '902')).toEqual(['alpi', 'franch'])
+  }, 60_000)
+
+  it('сделки нет в новой выгрузке: переходит и при --entities без товаров, а список товаров остаётся не начатым', async () => {
+    const base = await openBase('moved_late', (state) => {
+      const [task] = state.activities.values()
+      state.activities.set(3098, { ...task, id: 3098, deal_id: 1098 })
+      state.byId.set('deals/1098', deal(98, { pipeline_id: 2, stage_id: 21, products_count: 1 }))
+      const [line] = state.dealProducts.values()
+      state.dealProducts.set(7098, { ...line, id: 7098, deal_id: 1098 })
+    })
+    await load(base)
+    expect((await live(base)).join('\n')).toMatch(/franch \| deal 1098 /)
+    await setSettings(base, MOVED)
+    const deals = finished(
+      await load(base, { entities: LOAD_ENTITIES.slice(0, LOAD_ENTITIES.indexOf('deal') + 1) }),
+    )
+    expect((await live(base)).join('\n')).toMatch(/alpi \| deal 1098 /)
+    expect(await hasList(base.archive, deals.run, 'deals')).toBe(true)
+    expect(await hasList(base.archive, deals.run, 'deal_products')).toBe(false)
+
+    expect(lines(finished(await load(base)))).toEqual([])
+    const records = (await live(base)).join('\n')
+    expect(records).toMatch(/alpi \| task 3098 /)
+    expect(records).not.toMatch(/franch \| (deal 1098|task 3098) /)
   }, 60_000)
 
   it('запись, которую удалил пользователь CRM, смена маршрута не возвращает', async () => {

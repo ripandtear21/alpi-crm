@@ -1146,7 +1146,7 @@ async function misplacedDeals(ctx: LoadContext): Promise<Set<number>> {
  * загрузками убирает ночная сверка.
  */
 async function fetchMisplaced(
-  client: LoadClient,
+  options: LoadOptions,
   ctx: LoadContext,
   archive: LoadArchive,
   progress: LoadState,
@@ -1161,15 +1161,18 @@ async function fetchMisplaced(
   const added: unknown[] = []
   for (const id of ids) {
     try {
-      const raw = await def.fetchOne?.(client, id)
+      const raw = await def.fetchOne?.(options.client, id)
       if (recordId(raw) === id) added.push(raw)
     } catch (error) {
       if (!isNotFound(error)) throw error
     }
   }
   if (added.length === 0) return
-  // Строки — раньше сделок, как в relink: сделку в архиве второй раз не дочитают.
-  const lines = await fetchDealProducts(client, added)
+  // Строки — раньше сделок и только в уже выгруженный список, как в relink: сделку в архиве второй
+  // раз не дочитают, а начатый здесь список сошёл бы за выгруженный целиком.
+  const lines = (await hasList(options.archiveRoot, progress.run, 'deal_products'))
+    ? await fetchDealProducts(options.client, added)
+    : []
   for (const [to, items] of [['deal_products', lines] as const, ['deals', added] as const]) {
     if (items.length === 0) continue
     await archive.append(to, items)
@@ -1315,7 +1318,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
 
   if (requested.has('deal') && !written.has('deal')) {
-    await fetchMisplaced(options.client, ctx, archive, progress, sameAccount)
+    await fetchMisplaced(options, ctx, archive, progress, sameAccount)
   }
 
   // Зеркало — после выгрузки и до первой записи: ошибка выгрузки проекты не закрывает.
