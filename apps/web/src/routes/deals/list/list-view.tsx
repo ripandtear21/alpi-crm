@@ -427,6 +427,10 @@ export function ListView<E extends FilterEntity>({
     }
   }
   const shownColumns = visible.filter((key) => allColumns[key])
+  // Набор по умолчанию (или его часть) помещается на 1440 px: .list-shrink в lists.css. Набор со
+  // своими колонками показан как есть и прокручивается вбок (тикет crm-pipedrive-look/84).
+  const defaultColumns: readonly string[] = DEFAULT_LIST_COLUMNS[entity]
+  const defaultSet = shownColumns.every((key) => defaultColumns.includes(key))
   // Колонки контакта и организации на экране — в запрос выдачи: без них сервер их не отдаёт.
   const requestedColumns = shownColumns.filter((key) => allColumns[key]?.record)
   const page = useInfiniteQuery({
@@ -820,7 +824,7 @@ export function ListView<E extends FilterEntity>({
       ) : (
         <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>
           <div className="ui-table-wrap">
-            <table className="ui-table list-table">
+            <table className={cx('ui-table list-table', defaultSet && 'list-table--default')}>
               <caption className="visually-hidden">
                 {t(`${entity}.caption` as 'deals.caption')}
               </caption>
