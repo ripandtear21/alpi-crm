@@ -59,13 +59,19 @@ Source: замер скорости проверки готовности (crm-b
 - [ ] Тест: новое правило видимости даёт те же контакты, что прежнее, на всех охватах: создатель, основной, участник, общая очередь, команда, ключ API, корзина, слитые записи, другой проект.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/scope.test.ts --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/read-volume.test.ts --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/scope.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related-rows.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
 - [ ] Замер до и после на 5, 50 и 220 тыс. сделок по таблице выше, планы самых медленных запросов.
   - evidence: commit pass · crm-build/24: замер до и после, условия замера и результат в тикете, 503 QUERY_TIMEOUT в описании API · - - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/read-volume.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
 - [ ] Тест: «Задачі» с сотней связанных записей — один запрос названий; закрытая запись названия не раскрывает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/list-names.test.ts --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/list-names.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
 - [ ] Тест: запрос дольше предела получает понятный ответ, соединение возвращается в пул.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/query-limit.test.ts --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/http/query-limit.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`) с вниманием к правам, затем полное ревью ветки (`Risk: high`).
