@@ -24,7 +24,11 @@ export class DealAlreadyCreatedError extends Error {
   }
 }
 
-/** Отказы до разбора запроса и сам ключ: о судьбе прошлой попытки с тем же ключом не говорят. */
+/**
+ * Отказы до разбора запроса и сам ключ: о судьбе прошлой попытки с тем же ключом не говорят. 403
+ * без `Idempotent-Replayed` — тоже: так сервер отвечает и на повтор созданного, если прав стало
+ * меньше. С заголовком это сохранённый отказ: запрос не выполнялся.
+ */
 const SILENT_STATUSES = new Set([401, 403, 408, 429])
 const SILENT_CODES = new Set([
   'IDEMPOTENCY_IN_PROGRESS',
@@ -34,6 +38,8 @@ const SILENT_CODES = new Set([
 
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const isReused = (error: unknown) => codeOf(error) === 'IDEMPOTENCY_KEY_REUSED'
+/** Отказ, сохранённый у ключа (`Idempotent-Replayed: true`), а не ответ на этот запрос. */
+const isReplayed = (error: unknown) => (error as { replayed?: unknown } | null)?.replayed === true
 
 /** Случайное значение; randomUUID браузер даёт только по https и на localhost. */
 function newKey(): string {
@@ -53,6 +59,8 @@ export class CreateAttempt<I extends { title: string }, R extends { id: string }
     try {
       return await this.send(input, post)
     } catch (error) {
+      // Отказ — прошлой попытке; с тех пор права могли вернуть. Ключ уже новый: ответ будет свежим.
+      if (isReplayed(error)) return this.send(input, post)
       if (!isReused(error)) throw error
       return this.afterReused(input, post, error)
     }
@@ -101,6 +109,7 @@ export class CreateAttempt<I extends { title: string }, R extends { id: string }
  */
 function refused(error: unknown, first: boolean): boolean {
   if (!serverAnswered(error)) return false
+  if (isReplayed(error)) return true
   const { status } = error as unknown as { status: number }
   if (status >= 500 || status === 408 || SILENT_CODES.has(String(codeOf(error)))) return false
   return first || !SILENT_STATUSES.has(status)

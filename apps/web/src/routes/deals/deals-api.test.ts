@@ -72,6 +72,20 @@ describe('клиент «Нова угода»', () => {
     expect(new Set(sent.map((entry) => entry.key))).toEqual(new Set([null]))
   })
 
+  it.each([
+    ['true', true],
+    [null, false],
+  ])('Idempotent-Replayed: %s — replayed отказа %s', async (header, replayed) => {
+    const { api } = stub(() =>
+      Response.json(
+        { code: 'PERMISSION_DENIED' },
+        { status: 403, headers: header === null ? {} : { 'Idempotent-Replayed': header } },
+      ),
+    )
+    const failure = await api.pipelines(PROJECT_ID).catch((error: unknown) => error)
+    expect(failure).toMatchObject({ status: 403, code: 'PERMISSION_DENIED', replayed })
+  })
+
   it('отказ 422 — DealsApiError с кодом и подробностями', async () => {
     const { api } = stub(() =>
       Response.json({ code: 'DEAL_LABEL_LIMIT_REACHED', details: { limit: 20 } }, { status: 422 }),

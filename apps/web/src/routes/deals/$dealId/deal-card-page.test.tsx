@@ -677,6 +677,23 @@ describe('карточка сделки: допродажа', () => {
     await waitFor(() => expect(api.deals).toHaveLength(3))
   })
 
+  it('ответ 403 на допродажу потерян, название изменили — уходит новое, допродажа создаётся', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+    api.idempotency.loseNext = true
+    api.idempotency.refuseNext = { status: 403, code: 'PERMISSION_DENIED' }
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await within(dialog).findByText('Не вдалося виконати дію. Спробуйте ще раз.')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
+      target: { value: 'Інший курс' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await waitFor(() => expect(api.deals).toHaveLength(2))
+    expect(api.deals[1]?.title).toBe('Інший курс')
+  })
+
   it('ответ на допродажу потерялся, название изменили — ссылка на созданную, второй молча нет', async () => {
     const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
     api.idempotency.loseNext = true

@@ -8,7 +8,7 @@ import type {
   PipelineSummary,
   ProjectAccess,
 } from '@alpi/shared'
-import { IDEMPOTENCY_KEY_HEADER, readPage } from '@alpi/shared'
+import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAYED_HEADER, readPage } from '@alpi/shared'
 import {
   createFilterMenuApi,
   type FilterMenuApi,
@@ -179,13 +179,21 @@ export class DealsApiError extends Error {
   readonly code: string
   /** Подробности отказа: `fields`, `dealId`, `managerName`, `path`… */
   readonly details: Record<string, unknown>
+  /** Сохранённый отказ прошлого запроса с тем же `Idempotency-Key` (create-attempt.tsx). */
+  readonly replayed: boolean
 
-  constructor(status: number, code: string, details: Record<string, unknown> = {}) {
+  constructor(
+    status: number,
+    code: string,
+    details: Record<string, unknown> = {},
+    replayed = false,
+  ) {
     super(`API ответил ${status} ${code}`)
     this.name = 'DealsApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.replayed = replayed
   }
 }
 
@@ -262,6 +270,7 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         typeof payload?.details === 'object' && payload.details !== null
           ? (payload.details as Record<string, unknown>)
           : {},
+        res.headers.get(IDEMPOTENT_REPLAYED_HEADER) === 'true',
       )
     }
     return (await res.json()) as T

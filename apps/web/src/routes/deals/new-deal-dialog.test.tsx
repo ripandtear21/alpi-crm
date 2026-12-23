@@ -377,6 +377,20 @@ describe('окно «Нова угода»: повтор после потеря
     },
   )
 
+  it('ответ 403 потерян, поля исправили — исправленные уходят, сделка создаётся', async () => {
+    const api = fakeDealsApi([])
+    api.idempotency.loseNext = true
+    api.idempotency.refuseNext = { status: 403, code: 'PERMISSION_DENIED' }
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    submit()
+    await within(form).findByRole('alert')
+    setTitle(form, 'Марко — курс')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals.map((deal) => deal.title)).toEqual(['Марко — курс'])
+  })
+
   it('сервер отказал — тот же запрос уходит с новым ключом и проходит, когда причины больше нет', async () => {
     const api = fakeDealsApi([])
     api.failNext = new DealsApiError(409, 'CONTACT_OUT_OF_SCOPE', {})

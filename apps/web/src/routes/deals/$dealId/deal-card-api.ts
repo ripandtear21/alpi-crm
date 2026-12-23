@@ -1,5 +1,6 @@
 import {
   IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENT_REPLAYED_HEADER,
   type LostReasonGroupSummary,
   type Page,
   type PipelineSummary,
@@ -147,12 +148,20 @@ export class DealCardApiError extends Error {
   readonly status: number
   readonly code: string
   readonly details: Record<string, unknown> | null
+  /** Сохранённый отказ прошлого запроса с тем же `Idempotency-Key` (../create-attempt.tsx). */
+  readonly replayed: boolean
 
-  constructor(status: number, code: string, details: Record<string, unknown> | null = null) {
+  constructor(
+    status: number,
+    code: string,
+    details: Record<string, unknown> | null = null,
+    replayed = false,
+  ) {
     super(`API ответил ${status} ${code}`)
     this.status = status
     this.code = code
     this.details = details
+    this.replayed = replayed
   }
 }
 
@@ -272,6 +281,7 @@ export function createDealCardApi(
         res.status,
         typeof payload?.code === 'string' ? payload.code : '',
         details,
+        res.headers.get(IDEMPOTENT_REPLAYED_HEADER) === 'true',
       )
     }
     return (res.status === 204 ? undefined : await res.json()) as T

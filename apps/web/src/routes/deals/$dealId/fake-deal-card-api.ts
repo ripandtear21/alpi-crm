@@ -188,10 +188,7 @@ export function fakeDealCardApi({
   const api: FakeDealCardApi = {
     deals: structuredClone(deals),
     mergedInto: {},
-    idempotency: fakeIdempotency(
-      (status, code) => new DealCardApiError(status, code),
-      (error) => (error instanceof DealCardApiError ? error.status : null),
-    ),
+    idempotency: fakeIdempotency(DealCardApiError),
     contacts: [
       {
         id: CONTACT_ID,

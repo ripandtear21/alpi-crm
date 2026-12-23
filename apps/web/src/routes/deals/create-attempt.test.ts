@@ -11,13 +11,9 @@ interface Input {
 }
 
 function setup() {
-  const server = fakeIdempotency(
-    (status, code) => new DealsApiError(status, code),
-    (error) => (error instanceof DealsApiError ? error.status : null),
-  )
+  const server = fakeIdempotency(DealsApiError)
   const attempt = new CreateAttempt<Input, { id: string }>()
   const created: string[] = []
-  let refusal: DealsApiError | null = null
   /** Отказ до обработчика и до ключа: сессия, права, обрыв по дороге к серверу. */
   let before: Error | null = null
   const create = (title: string) =>
@@ -29,11 +25,6 @@ function setup() {
         throw error
       }
       return server.run(key, input, async () => {
-        if (refusal) {
-          const error = refusal
-          refusal = null
-          throw error
-        }
         created.push(input.title)
         return { id: `deal-${created.length}` }
       })
@@ -43,7 +34,7 @@ function setup() {
     created,
     create,
     refuseNext: (status: number, code: string) => {
-      refusal = new DealsApiError(status, code)
+      server.refuseNext = { status, code }
     },
     failBefore: (error: Error) => {
       before = error
@@ -97,7 +88,7 @@ describe('попытка создать сделку', () => {
 
   it.each([
     [401, 'UNAUTHORIZED'],
-    [403, 'PERMISSION_DENIED'],
+    [403, 'PROJECT_FORBIDDEN'],
     [409, 'IDEMPOTENCY_IN_PROGRESS'],
     [502, ''],
   ])('после потерянного ответа %s %s о сделке не говорит — ключ прежний', async (status, code) => {
@@ -108,6 +99,72 @@ describe('попытка создать сделку', () => {
     expect(await failure('А')).toMatchObject({ status, code })
     expect(await create('А')).toEqual({ id: 'deal-1' })
     expect(created).toEqual(['А'])
+  })
+
+  // Всё, чем обработчик отклоняет создание, сервер хранит у ключа. Ни один отказ окно не запирает.
+  describe.each([
+    [400, 'INVALID_DEAL'],
+    [403, 'PERMISSION_DENIED'],
+    [403, 'CUSTOM_FIELD_READ_ONLY'],
+    [404, 'CONTACT_NOT_FOUND'],
+    [409, 'CONTACT_OUT_OF_SCOPE'],
+    [422, 'STAGE_REQUIREMENTS_MISSING'],
+  ])('сохранённый отказ %s %s', (status, code) => {
+    it('потерян, поля исправили — уходят сразу', async () => {
+      const { server, created, create, failure, refuseNext } = setup()
+      refuseNext(status, code)
+      server.loseNext = true
+      await failure('А')
+      expect(await create('Б')).toEqual({ id: 'deal-1' })
+      expect(created).toEqual(['Б'])
+    })
+
+    it('потерян, поля прежние, причины больше нет — создаётся, прежний отказ не показан', async () => {
+      const { server, created, create, failure, refuseNext } = setup()
+      refuseNext(status, code)
+      server.loseNext = true
+      await failure('А')
+      expect(await create('А')).toEqual({ id: 'deal-1' })
+      expect(created).toEqual(['А'])
+    })
+
+    it.each(['А', 'Б'])(
+      'запрос не дошёл, повтор отклонён — следующее нажатие (%s) проходит',
+      async (next) => {
+        const { created, create, failure, refuseNext, failBefore } = setup()
+        failBefore(new TypeError('Failed to fetch'))
+        await failure('А')
+        refuseNext(status, code)
+        expect(await failure('А')).toMatchObject({ status, code })
+        expect(await create(next)).toEqual({ id: 'deal-1' })
+        expect(created).toEqual([next])
+      },
+    )
+
+    it('причина осталась — отказ свежий, а не сохранённый', async () => {
+      const { server, created, failure, refuseNext } = setup()
+      refuseNext(status, code)
+      server.loseNext = true
+      await failure('А')
+      const { run } = server
+      server.run = (key, body) =>
+        run(key, body, () => Promise.reject(new DealsApiError(status, code)))
+      expect(await failure('А')).toMatchObject({ status, code, replayed: false })
+      expect(created).toEqual([])
+    })
+  })
+
+  it('сделка создана, ответ потерян, прав стало меньше — 403 без заголовка ключ не меняет; права вернули — та же сделка', async () => {
+    const { server, created, create, failure, keyCount } = setup()
+    server.loseNext = true
+    await failure('А')
+    server.accessLost = true
+    expect(await failure('А')).toMatchObject({ status: 403, replayed: false })
+    expect(await failure('Б')).toMatchObject({ status: 403, replayed: false })
+    server.accessLost = false
+    expect(await create('А')).toEqual({ id: 'deal-1' })
+    expect(created).toEqual(['А'])
+    expect(keyCount()).toBe(1)
   })
 
   it('отказ на первый запрос — ключ новый: сохранённый отказ не повторится', async () => {

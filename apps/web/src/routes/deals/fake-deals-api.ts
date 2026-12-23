@@ -248,10 +248,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     cardFieldIds: {},
     calls: [],
     failNext: null,
-    idempotency: fakeIdempotency(
-      (status, code) => new DealsApiError(status, code),
-      (error) => (error instanceof DealsApiError ? error.status : null),
-    ),
+    idempotency: fakeIdempotency(DealsApiError),
     pageSize: 50,
     rates: null,
     contacts: [
