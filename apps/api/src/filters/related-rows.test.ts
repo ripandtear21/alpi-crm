@@ -11,6 +11,7 @@ import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import {
   type ConditionEntity,
   type FilterCondition,
+  type FilterGroup,
   type FilterOperator,
   fullPermissions,
   type Scope,
@@ -21,7 +22,7 @@ import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
 import { apiKeyViewer, type Viewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
-import { compileFilter, type FilterViewer } from './compile.ts'
+import { compileDealFilter, compileFilter, type FilterViewer } from './compile.ts'
 
 // Условия по связанной записи (тикет crm-build/24) переписаны ради плана запроса и обязаны
 // давать ровно ту же выдачу, что прежние. Прежние условия записаны здесь дословно; на одних
@@ -118,6 +119,15 @@ function legacy(
     ? sql<SqlBool>`(not ${exists('not_empty')})`
     : exists(condition.op)
 }
+
+/**
+ * Условия списка всеми формами, которыми их строит сервер: у сделок страница берёт контакт
+ * соединением таблиц, а счётчик, итог и массовое действие — набором (compileDealFilter).
+ */
+const formsOf = (entity: ConditionEntity, filter: FilterGroup, viewer: FilterViewer) =>
+  entity === 'deals'
+    ? [true, false].map((firstRows) => compileDealFilter(filter, viewer, false, { firstRows }))
+    : [compileFilter(entity, filter, viewer)]
 
 const USERS = { me: 'user-me', mate: 'user-mate', other: 'user-other', lonely: 'user-lonely' }
 
@@ -358,12 +368,9 @@ describe('условия по связанной записи: выдача ра
             for (const projectId of projects) {
               const what = `${name}, ${scope}: ${condition.field} ${condition.op}`
               const before = await idsOf(projectId, entity, legacy(entity, via, condition, viewer))
-              const now = await idsOf(
-                projectId,
-                entity,
-                compileFilter(entity, { and: [condition] }, viewer),
-              )
-              expect(now, what).toEqual(before)
+              for (const form of formsOf(entity, { and: [condition] }, viewer)) {
+                expect(await idsOf(projectId, entity, form), what).toEqual(before)
+              }
               const rows = {
                 deals: DEALS,
                 contacts: CONTACTS,
@@ -437,9 +444,16 @@ describe('условия по связанной записи: выдача ра
             CONDITIONS[via].slice(0, 3),
           ),
         ]
-        const ask = (filter: Parameters<typeof compileFilter>[1]) =>
-          idsOf(projectId, entity, compileFilter(entity, filter, viewer))
-        const single = await Promise.all(conditions.map((c) => ask({ and: [c] })))
+        /** Выдача условий — одна у всех форм. */
+        const ask = async (filter: FilterGroup) => {
+          const [ids, ...others] = await Promise.all(
+            formsOf(entity, filter, viewer).map((form) => idsOf(projectId, entity, form)),
+          )
+          for (const other of others) expect(other, JSON.stringify(filter)).toEqual(ids)
+          return ids as string[]
+        }
+        const single: string[][] = []
+        for (const c of conditions) single.push(await ask({ and: [c] }))
         for (let i = 0; i < conditions.length; i++) {
           for (let j = i + 1; j < conditions.length; j++) {
             const pair = [conditions[i], conditions[j]] as FilterCondition[]

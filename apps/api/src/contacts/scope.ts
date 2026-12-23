@@ -63,6 +63,19 @@ export const DEAL_RULE: ContactScopeRule = (eb, scope, viewer) => {
   ])
 }
 
+/**
+ * Сделка строки `deal` сама открывает свой основной контакт не в корзине — DEAL_RULE для одной
+ * уже прочитанной сделки. Верно — остальные сделки контакта искать не нужно; неверно — контакт
+ * ещё может быть виден иначе, решает contactScopePredicate (фильтр сделок по контакту,
+ * filters/compile.ts). Слитый контакт скрыт при любом охвате: его отсекает вызывающий. Охват «все»
+ * видит контакт при любой сделке.
+ */
+export function dealShowsPrimaryContact(scope: Scope, viewer: Viewer): RawBuilder<SqlBool> {
+  if (scope === 'all') return sql<SqlBool>`true`
+  return sql<SqlBool>`(deal.deleted_at is null and deal.merged_into_id is null
+    and ${dealInScope(sql.ref('deal.owner_id'), scope, viewer)})`
+}
+
 /** Правила охвата контактов: контакт виден, если подходит хотя бы одно. */
 export const CONTACT_SCOPE_RULES: readonly ContactScopeRule[] = [CREATED_BY_RULE, DEAL_RULE]
 

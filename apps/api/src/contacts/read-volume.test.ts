@@ -34,8 +34,13 @@ interface PlanNode {
   'Rows Removed by Filter'?: number
   'Rows Removed by Join Filter'?: number
   'Rows Removed by Index Recheck'?: number
+  'Shared Hit Blocks': number
+  'Shared Read Blocks': number
   Plans?: PlanNode[]
 }
+
+/** Страницы базы, прочитанные узлом плана и всеми под ним (у верхнего узла — весь запрос). */
+const pagesRead = (node: PlanNode): number => node['Shared Hit Blocks'] + node['Shared Read Blocks']
 
 /** Строки, прочитанные узлом плана и всеми под ним (числа узла — на один проход). */
 const rowsRead = (node: PlanNode): number =>
@@ -216,11 +221,11 @@ describe('запросы менеджера не растут как «конт�
     await h?.stop()
   })
 
-  /** Запрос человека к API и строки, прочитанные самой тяжёлой его командой. */
+  /** Запрос человека к API и строки (страницы — `pages`), прочитанные самой тяжёлой его командой. */
   async function heaviest(
     path: string,
     person = manager,
-  ): Promise<{ rows: number; text: string; body: unknown }> {
+  ): Promise<{ rows: number; pages: number; text: string; body: unknown }> {
     commands = []
     const res = await person.call(app, 'GET', path, { project: projectId })
     const body: unknown = await res.json()
@@ -228,18 +233,20 @@ describe('запросы менеджера не растут как «конт�
     const asked = commands.filter(({ sql: text }) => /^\s*(select|with)\b.*\bfrom\b/is.test(text))
     expect(asked.length).toBeGreaterThan(0)
     let worst = { rows: 0, text: '' }
+    let pages = 0
     await withProject(h.appDb, projectId, async (trx) => {
       for (const { sql: text, parameters } of asked) {
         const { rows } = await trx.executeQuery<{ 'QUERY PLAN': { Plan: PlanNode }[] }>(
-          CompiledQuery.raw(`explain (analyze, format json) ${text}`, [...parameters]),
+          CompiledQuery.raw(`explain (analyze, buffers, format json) ${text}`, [...parameters]),
         )
         const plan = rows[0]?.['QUERY PLAN'][0]?.Plan
         if (!plan) throw new Error('нет плана')
+        pages = Math.max(pages, pagesRead(plan))
         const read = rowsRead(plan)
         if (read > worst.rows) worst = { rows: read, text }
       }
     })
-    return { ...worst, body }
+    return { ...worst, pages, body }
   }
 
   const filter = (condition: unknown) => encodeURIComponent(JSON.stringify({ and: [condition] }))
@@ -349,6 +356,61 @@ describe('запросы менеджера не растут как «конт�
       }, 180_000)
     }
   }
+
+  // Поиск контакта (организации) у каждой сделки по индексу строк почти не читает, а страниц —
+  // по несколько на сделку: на 220 тысячах сделок страница с условием по имени контакта читала их
+  // в 12–17 раз больше, чем в первой версии тикета. Поэтому здесь считаются страницы, а предел —
+  // сколько их у того же запроса без условия и ещё по проходу по таблицам, из которых собран набор.
+  // Страница с обязательным условием по контакту сюда не входит: она проверяет контакты по одному и
+  // останавливается, когда набрала строки (joinedDealContact в filters/compile.ts). Останавливаться
+  // есть где на большом списке, а здесь сделок мало; её чтения сравнивает замер в тикете.
+  const LINKED: Record<string, unknown> = {
+    'имя контакта': { and: [PERSON[0]] },
+    'имя контакта не содержит': {
+      and: [{ field: 'contact.name', op: 'not_contains', value: 'Ковал' }],
+    },
+    'имя контакта і дата создания': {
+      and: [PERSON[0], { field: 'createdAt', op: 'gte', value: '2020-01-01T00:00:00.000Z' }],
+    },
+    'имя контакта або выиграна': { or: [PERSON[0], { field: 'status', op: 'eq', value: 'won' }] },
+    организация: { and: [COMPANY] },
+    'организация або имя контакта': { or: [COMPANY, PERSON[0]] },
+    'организация і имя контакта': { and: [COMPANY, PERSON[0]] },
+  }
+  /** Обязательные условия по контакту: у страницы они идут соединением таблиц. */
+  const JOINED = new Set([
+    'имя контакта',
+    'имя контакта не содержит',
+    'имя контакта і дата создания',
+    'организация і имя контакта',
+  ])
+  it.each(['менеджер', 'тимлид'] as const)(
+    'сделки, %s: условие по контакту и организации читает их таблицы один раз, а не по разу на сделку',
+    async (who) => {
+      const person = who === 'тимлид' ? lead : manager
+      const { rows: sizes } = await sql<{ pages: number }>`
+        select sum(pg_relation_size(oid) / 8192)::int as pages from pg_class
+        where relname in ('contact', 'organization', 'deal') and relkind = 'r'
+      `.execute(h.owner)
+      const tables = sizes[0]?.pages as number
+      const over: string[] = []
+      for (const path of [
+        deals,
+        '/v1/deals/count?status=any&archived=any',
+        '/v1/deals/totals?status=any&archived=any',
+      ]) {
+        const plain = await heaviest(path, person)
+        for (const [name, tree] of Object.entries(LINKED)) {
+          const filter = encodeURIComponent(JSON.stringify(tree))
+          const { pages } = await heaviest(`${path}&filter=${filter}`, person)
+          if (path === deals && JOINED.has(name)) continue
+          if (pages > plain.pages + tables) over.push(`${path}: ${name} — ${pages} страниц`)
+        }
+      }
+      expect(over).toEqual([])
+    },
+    120_000,
+  )
 
   it('проверка не пустая: менеджер видит часть контактов, а не все и не ноль', async () => {
     const { body } = await heaviest('/v1/contacts/count')

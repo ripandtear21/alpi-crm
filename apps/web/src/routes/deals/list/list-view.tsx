@@ -659,11 +659,10 @@ export function ListView<E extends FilterEntity>({
   const allLoadedSelected = loadedIds.length > 0 && loadedIds.every((id) => selected.has(id))
   // Счётчик не обновился — прежнее число не показывается: оно могло устареть (тикет crm-build/24).
   const known = count.isError ? undefined : count.data
+  /** Число текстом — одно на счётчик, выбор и массовое действие; ещё или уже нет — словами. */
   const total = known
-    ? known.approximate
-      ? `${formatter.formatNumber(known.count)}+`
-      : String(known.count)
-    : '—'
+    ? `${formatter.formatNumber(known.count)}${known.approximate ? '+' : ''}`
+    : t('countUnknown')
   // «Все по фильтру» — весь выбор одним деревом: API массовых операций не принимает filter_id.
   const byFilter = bulkFilter(menu, saved.data ?? [])
   const selection: SelectionActions | null =
@@ -715,11 +714,7 @@ export function ListView<E extends FilterEntity>({
               )}
               {!denied && known && (
                 <span className="list-count" aria-live="polite">
-                  {countLabel
-                    ? countLabel(known, total)
-                    : t('count', {
-                        total: known.approximate ? total : formatter.formatNumber(known.count),
-                      })}
+                  {countLabel ? countLabel(known, total) : t('count', { total })}
                 </span>
               )}
               {pipelines && (

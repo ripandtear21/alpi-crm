@@ -207,6 +207,27 @@ describe('счётчик и предел времени (тикет crm-build/24
     expect(await titles()).toEqual(['Перша'])
   })
 
+  it('выбрано всё по фильтру, а число пропало — в выборе и действии словами, не прочерком', async () => {
+    const api = deals()
+    api.count = (async () => ({ count: 12_345, approximate: false })) as FakeListsApi['count']
+    await renderAt('/deals/list', api)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /^Вибрати всі 12\s345 за фільтром$/ }),
+    )
+    api.count = (() =>
+      Promise.reject(new ListsApiError(503, 'QUERY_TIMEOUT'))) as FakeListsApi['count']
+    await refetchOnFocus()
+    expect(
+      await screen.findByText('Вибрано всі за фільтром: кількість невідома', undefined, {
+        timeout: 5_000,
+      }),
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    expect(within(dialog).getByText('Усі записи за фільтром: кількість невідома')).toBeTruthy()
+  }, 15_000)
+
   it('403 на список — ни счётчика, ни строки итога, и после обновления, когда числа уже были', async () => {
     const api = deals()
     const denied = () => Promise.reject(new ListsApiError(403, 'FORBIDDEN'))

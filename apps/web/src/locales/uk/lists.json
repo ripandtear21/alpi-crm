@@ -41,6 +41,7 @@
   "count": "Знайдено: {{total}}",
   "countPending": "Рахуємо…",
   "countFailed": "Кількість невідома",
+  "countUnknown": "кількість невідома",
   "listView": "Список",
   "toolbar": {
     "more": "Інші дії зі списком"
