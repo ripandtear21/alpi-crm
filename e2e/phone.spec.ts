@@ -1,5 +1,5 @@
-import type { Locator } from '@playwright/test'
-import { dealIdOf, expect, signIn, test } from './support/app.ts'
+import type { BrowserContext, Locator } from '@playwright/test'
+import { test as base, dealIdOf, expect, newPhoneContext, signIn } from './support/app.ts'
 import { seedUser } from './support/env.ts'
 
 // Шаги 2–3 сценария приёмки на ширине 375 px: канбан — вкладками этапов, перетаскивания нет,
@@ -8,10 +8,33 @@ import { seedUser } from './support/env.ts'
 
 const DEAL_TITLE = 'Приймання з телефона: курс для Олени'
 
+/**
+ * Вход на телефоне — один на файл, тесты открываются уже в этой сессии. Better Auth отвечает 429
+ * на четвёртую проверку кода 2FA с одного адреса, если между соседними меньше 10 с, а проект
+ * desktop прямо перед этим файлом входит дважды с того же 127.0.0.1.
+ */
+const test = base.extend<
+  object,
+  { adminSession: Awaited<ReturnType<BrowserContext['storageState']>> }
+>({
+  adminSession: [
+    async ({ browser }, use) => {
+      const context = await newPhoneContext(browser)
+      await signIn(await context.newPage(), seedUser('seed.admin@example.com'))
+      const session = await context.storageState()
+      await context.close()
+      await use(session)
+    },
+    { scope: 'worker' },
+  ],
+  storageState: async ({ adminSession }, use) => {
+    await use(adminSession)
+  },
+})
+
 test('Телефон 375 px: сделка с новым контактом и смена этапа через меню карточки', async ({
   page,
 }) => {
-  await signIn(page, seedUser('seed.admin@example.com'))
   await page.goto('/p/alpi/deals')
   await page.getByLabel('Воронка', { exact: true }).selectOption({ label: 'ALPI' })
   const stages = page.getByRole('tablist', { name: 'Етапи' })
@@ -58,7 +81,6 @@ test('Телефон 390 px: шапка в строку, фильтры канб
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await signIn(page, seedUser('seed.admin@example.com'))
 
   const box = async (locator: Locator) => {
     const found = await locator.boundingBox()
