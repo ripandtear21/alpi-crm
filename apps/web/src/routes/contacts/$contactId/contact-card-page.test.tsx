@@ -790,7 +790,9 @@ describe('карточка контакта: слияние (тикет crm-inta
 
     async function openDeals(mergeableDeals: MergeableDeals[]) {
       const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
-      const merges = fakeMergesApi({ contacts: () => api.contacts, preview: { mergeableDeals } })
+      /** Что ответит предпросмотр; тест меняет, пока окно открыто. */
+      const preview = { mergeableDeals }
+      const merges = fakeMergesApi({ contacts: () => api.contacts, preview })
       const { router } = await renderCard({ api, merges })
       const dialog = await chooseOther()
       const block = await within(dialog).findByRole('region', {
@@ -802,7 +804,7 @@ describe('карточка контакта: слияние (тикет crm-inta
           .map((term) => `${term.textContent}: ${term.nextElementSibling?.firstChild?.textContent}`)
       const choice = (id: string) =>
         within(block).getByRole('combobox', {
-          name: `Що зробити з угодою «Угода ${id}»`,
+          name: new RegExp(`^Що зробити з угодою «Угода ${id}» \\(1\\s200.*12\\.03\\.2026\\)$`),
         }) as HTMLSelectElement
       const choose = (id: string, partner: string) =>
         fireEvent.change(choice(id), { target: { value: partner } })
@@ -811,7 +813,9 @@ describe('карточка контакта: слияние (тикет crm-inta
       const swap = (a: string, b: string) =>
         fireEvent.click(
           within(block).getByRole('button', {
-            name: `Поміняти, яка угода залишиться: «Угода ${a}» чи «Угода ${b}»`,
+            name: new RegExp(
+              `^Поміняти, яка угода залишиться: «Угода ${a}» \\(.+\\) чи «Угода ${b}» \\(.+\\)$`,
+            ),
           }),
         )
       const submit = async () => {
@@ -825,7 +829,10 @@ describe('карточка контакта: слияние (тикет crm-inta
         )
       }
       const merged = () => merges.calls.filter((call) => call.startsWith('merge '))
-      return { block, sides, choice, choose, options, swap, submit, merged }
+      return {
+        ...{ dialog, block, merges, preview },
+        ...{ sides, choice, choose, options, swap, submit, merged },
+      }
     }
 
     it('ничего не выбрано — у сделки «лишити окремою», слияние уходит без пар', async () => {
@@ -883,6 +890,27 @@ describe('карточка контакта: слияние (тикет crm-inta
       )
     })
 
+    it('сделку пары закрыли, сервер отказал — список перечитан, пара снята, повтор уходит без неё', async () => {
+      const { dialog, block, merges, preview, choice, choose, submit, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      choose('m2', 's2')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1', 'm2'])]
+      merges.fail = new MergesApiError(422, 'MERGE_DEAL_PAIR_INVALID')
+      fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати" }))
+      expect(await within(block).findByText(/^Список угод змінився: пари/)).toBeTruthy()
+      expect(choice('m1').value).toBe('')
+      expect(choice('m2').value).toBe('s2')
+      await submit()
+      await waitFor(() =>
+        expect(merged()).toEqual([
+          `merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=s1<m1,s2<m2`,
+          `merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=s2<m2`,
+        ]),
+      )
+    })
+
     it('по десять сделок в воронке и вторая воронка: строка на сделку, а не на сочетание', async () => {
       const ids = (prefix: string) => Array.from({ length: 10 }, (_, i) => `${prefix}${i}`)
       const { block, choose, options, submit, merged } = await openDeals([
@@ -919,6 +947,9 @@ describe('карточка контакта: слияние (тикет crm-inta
     expect((await within(dialog).findByRole('alert')).textContent).toBe(
       "Немає права змінювати угоди, які було об'єднано разом із контактами.",
     )
+    // Предпросмотр не перечитывается: его сбой закрыл бы кнопку повтора.
+    await waitFor(() => expect(submit.disabled).toBe(false))
+    expect(merges.calls.filter((call) => call.startsWith('preview'))).toHaveLength(1)
   })
 
   it("слияния за 30 дней в карточке оставшегося: «Скасувати об'єднання», подтверждение и итог", async () => {

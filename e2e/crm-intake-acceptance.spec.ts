@@ -232,9 +232,11 @@ test.describe
       // По умолчанию обе сделки остаются открытыми (тикет crm-deals/17): пару выбирает человек.
       const choice = pairs.getByRole('combobox', { name: /^Що зробити з угодою/ })
       await expect(choice).toHaveValue('')
-      await expect(pairs.getByText('Буде приховано')).toHaveCount(0)
+      // Точное совпадение: «буде приховано» есть и в пояснении над списком.
+      const hides = pairs.getByText('Буде приховано', { exact: true })
+      await expect(hides).toHaveCount(0)
       await choice.selectOption(c.deal_id ?? '')
-      await expect(pairs.getByText('Буде приховано')).toHaveCount(1)
+      await expect(hides).toHaveCount(1)
       await expect(pairs.getByRole('button', { name: /^Поміняти/ })).toBeVisible()
       await dialog.getByRole('button', { name: "Об'єднати", exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)

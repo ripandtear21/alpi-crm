@@ -18,7 +18,7 @@ import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { EmptyState, Notice, Skeleton } from '../../ui/feedback.tsx'
 import { PhoneNumber } from '../../ui/phone-number.tsx'
-import { DealPairs } from '../contacts/merge/merge-dialog.tsx'
+import { currentPairs, DealPairs } from '../contacts/merge/merge-dialog.tsx'
 import type { DealPairChoice } from '../contacts/merge/merges-api.tsx'
 import { dropMovedTasks } from '../deals/$dealId/handed-over.tsx'
 import {
@@ -393,11 +393,6 @@ function MergeDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const others = group.records.filter((record) => record.id !== survivorId)
-  /** Сделки, которые скроют слияния остальных записей группы: в паре записи `id` их уже нет. */
-  const takenFor = (id: string) =>
-    Object.entries(dealPairs)
-      .filter(([other]) => other !== id)
-      .flatMap(([, pairs]) => pairs.map((pair) => pair.mergeDealId))
   /** Новый выбор записи `id`; пары других записей со сделкой, которую он скрывает, снимаются. */
   const choose = (id: string, pairs: DealPairChoice[]) => {
     const hidden = pairs.map((pair) => pair.mergeDealId)
@@ -423,6 +418,16 @@ function MergeDialog({
       retry: false,
     })),
   })
+  /** Выбранные пары записи `id`, обе сделки которых ещё есть в её предпросмотре. */
+  const pairsOf = (id: string) => {
+    const index = others.findIndex((record) => record.id === id)
+    return currentPairs(previews[index]?.data?.mergeableDeals ?? [], dealPairs[id] ?? [])
+  }
+  /** Сделки, которые скроют слияния остальных записей группы: в паре записи `id` их уже нет. */
+  const takenFor = (id: string) =>
+    others
+      .filter((record) => record.id !== id)
+      .flatMap((record) => pairsOf(record.id).map((pair) => pair.mergeDealId))
   const name = (id: string) => {
     const record = group.records.find((r) => r.id === id)
     return record ? recordName(record) : id
@@ -443,7 +448,7 @@ function MergeDialog({
       // По одному: каждое слияние — своё действие со своим откатом.
       for (const record of others) {
         if (done.some((merge) => merge.mergedId === record.id && !merge.undone)) continue
-        const { mergeId } = await api.merge(projectId, survivorId, record.id, dealPairs[record.id])
+        const { mergeId } = await api.merge(projectId, survivorId, record.id, pairsOf(record.id))
         merged = true
         setDone((list) => [...list, { mergedId: record.id, mergeId, undone: false }])
       }

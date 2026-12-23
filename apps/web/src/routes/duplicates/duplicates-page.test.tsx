@@ -13,6 +13,7 @@ import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { setViewportWidth } from '../../test/viewport.ts'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
+import type { MergeableDeals } from '../contacts/merge/merges-api.tsx'
 import type { DuplicateGroup } from './duplicates-api.ts'
 import { createFakeDuplicatesApi, type FakeDuplicatesApi } from './fake-duplicates-api.ts'
 
@@ -267,12 +268,17 @@ describe('экран «Дублі»', () => {
       mergedDeals: [dealOf(hidden)],
     })
 
+    const DROPPED =
+      "Список угод змінився: пари, яких у ньому вже немає, знято. Перевірте вибір перед об'єднанням."
+
     /** Остаётся контакт 2 (самый старый) со сделкой `k`; у контакта 1 — сделка `a`, у 3 — `c`. */
     async function openPairs() {
-      const api = createFakeDuplicatesApi([THREE], undefined, {
+      /** Что ответит предпросмотр; тест меняет, пока окно открыто. */
+      const deals: Record<string, MergeableDeals[]> = {
         [ID(1)]: [dealsOf('k', 'a')],
         [ID(3)]: [dealsOf('k', 'c')],
-      })
+      }
+      const api = createFakeDuplicatesApi([THREE], undefined, deals)
       await renderAt('/duplicates', { api })
       const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
       fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
@@ -284,13 +290,15 @@ describe('экран «Дублі»', () => {
       )
       const choice = (hidden: string) =>
         within(dialog).getByRole('combobox', {
-          name: `Що зробити з угодою «Угода ${hidden}»`,
+          name: new RegExp(`^Що зробити з угодою «Угода ${hidden}» \\(100.*12\\.03\\.2026\\)$`),
         }) as HTMLSelectElement
       const pair = (hidden: string) => fireEvent.change(choice(hidden), { target: { value: 'k' } })
       const swap = (hidden: string) =>
         fireEvent.click(
           within(dialog).getByRole('button', {
-            name: `Поміняти, яка угода залишиться: «Угода k» чи «Угода ${hidden}»`,
+            name: new RegExp(
+              `^Поміняти, яка угода залишиться: «Угода k» \\(.+\\) чи «Угода ${hidden}» \\(.+\\)$`,
+            ),
           }),
         )
       const confirm = async () => {
@@ -300,7 +308,7 @@ describe('экран «Дублі»', () => {
         )
         return api.calls.filter((call) => call.startsWith('merge'))
       }
-      return { choice, pair, swap, confirm }
+      return { api, deals, dialog, choice, pair, swap, confirm }
     }
 
     it('пары не выбраны — слияния уходят без них', async () => {
@@ -331,6 +339,32 @@ describe('экран «Дублі»', () => {
         `merge ${ID(2)} ${ID(1)} pairs=a<k`,
         `merge ${ID(2)} ${ID(3)}`,
       ])
+    })
+
+    it('сделку пары закрыли, сервер отказал — пара снята, об этом сказано, сделка снова свободна, повтор уходит без пары', async () => {
+      const { api, deals, dialog, choice, pair, swap } = await openPairs()
+      pair('a')
+      swap('a')
+      expect(choice('c').options[1]?.disabled).toBe(true)
+      // Сделку `a` закрыли; у контакта 1 осталась другая.
+      deals[ID(1)] = [dealsOf('k', 'b')]
+      api.failNext('MERGE_DEAL_PAIR_INVALID', 422)
+      const submit = () =>
+        fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
+      submit()
+      expect(await within(dialog).findByText(DROPPED)).toBeTruthy()
+      expect(choice('b').value).toBe('')
+      expect(choice('c').options[1]?.disabled).toBe(false)
+      expect(choice('c').options[1]?.textContent).toMatch(/^Об'єднати з «Угода k»/)
+
+      submit()
+      await waitFor(() =>
+        expect(api.calls.filter((call) => call.startsWith('merge'))).toEqual([
+          `merge ${ID(2)} ${ID(1)} pairs=a<k`,
+          `merge ${ID(2)} ${ID(1)}`,
+          `merge ${ID(2)} ${ID(3)}`,
+        ]),
+      )
     })
   })
 
