@@ -64,6 +64,11 @@ export type TasksErrorCode =
   | 'FILTER_NOT_FOUND'
   /** `filter_id`: фильтр не задач. */
   | 'FILTER_TYPE_MISMATCH'
+  /**
+   * Записи всё время меняет кто-то ещё: попытки кончились, не изменилось ничего, запрос можно
+   * повторить (http/busy-retry.ts).
+   */
+  | 'RECORDS_BUSY'
 
 export type Result<T> = Outcome<T, TasksErrorCode>
 

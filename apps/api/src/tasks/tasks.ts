@@ -478,7 +478,7 @@ const noContent = (c: Ctx, outcome: Result<null>) =>
  * вызывает сессия. Массовые действия (bulk.ts), восстановление и окончательное удаление — только
  * сессией: ключ получает 403 API_KEY_NOT_ALLOWED. Порядок регистрации — порядок разбора: `owners` — до `/:id`.
  */
-export function tasksRoutes() {
+export function tasksRoutes({ busyRetryForMs }: { busyRetryForMs?: number | undefined } = {}) {
   const app = new OpenAPIHono<PermissionsEnv>()
   const hook = refusalHook('INVALID_TASK')
   const id = (c: Ctx) => c.req.param('id') ?? ''
@@ -520,7 +520,7 @@ export function tasksRoutes() {
       const [issue] = parsed.error.issues
       return fail(c, refuse(400, 'INVALID_TASK', { path: issue?.path.map(String).join('.') ?? '' }))
     }
-    return respond(c, await bulkTasks(await taskContext(c), parsed.data))
+    return respond(c, await bulkTasks(await taskContext(c), parsed.data, busyRetryForMs))
   })
   app.openapi(
     getTaskRoute,

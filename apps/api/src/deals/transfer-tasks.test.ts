@@ -20,6 +20,7 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
+import { deadlockOnEvents } from '../testing/deadlock.ts'
 import { problemOf } from '../testing/problem.ts'
 import { assignDeals, DEAL_BULK_REGISTRY } from './bulk.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from './transfer.ts'
@@ -919,6 +920,115 @@ describe('открытые задачи идут за сделкой', () => {
       expect(await historyOf(task)).toEqual([moved(from.id)])
       expect(await notificationsOf(to.id)).toEqual([assigned(1, from.id, task)])
     })
+
+    // Запись сделки ждёт организацию (внешний ключ) в своей точке сохранения: откат обязан отпустить
+    // и саму сделку, взятую раньше, — иначе тот, кто её ждёт, не закончит и повтор сцепится снова.
+    it('сцепились на записи самой сделки: повтор отпускает сделку, передача проходит (тикет crm-build/27)', async () => {
+      const deal = await dealOf(from.id)
+      const task = await taskOf(deal, from.id)
+      const organization = await h.owner
+        .insertInto('organization')
+        .values({ project_id: project, name: 'ТОВ «Вигадка»' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      let giving: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку замечает передача, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await trx
+          .selectFrom('organization')
+          .select('id')
+          .where('id', '=', organization.id)
+          .forUpdate()
+          .execute()
+        giving = call(from, 'PUT', `/v1/deals/${deal}`, {
+          ownerId: to.id,
+          organizationId: organization.id,
+        })
+        await lockWaiters(1)
+        await trx.updateTable('deal').set({ title: 'З Pipedrive' }).where('id', '=', deal).execute()
+      })
+      await json((await giving) as Response)
+      expect(await dealOwner(deal)).toBe(to.id)
+      expect(await owners(task)).toEqual([to.id])
+      expect(await historyOf(task)).toEqual([moved(from.id)])
+      expect(await notificationsOf(to.id)).toEqual([assigned(1, from.id, task)])
+    })
+
+    // Новый основной контакт блокируется раньше сделки: откат обязан отпустить и его.
+    it('сцепились на новом основном контакте: повтор отпускает контакт, передача проходит (тикет crm-build/27)', async () => {
+      const deal = await dealOf(from.id)
+      const task = await taskOf(deal, from.id)
+      // Контакт другой своей сделки: менеджер вправе его привязать.
+      const { id: contactId } = await h.owner
+        .selectFrom('deal')
+        .select('primary_contact_id as id')
+        .where('id', '=', await dealOf(from.id))
+        .executeTakeFirstOrThrow()
+      let giving: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку замечает передача, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await trx.updateTable('deal').set({ title: 'З Pipedrive' }).where('id', '=', deal).execute()
+        giving = call(from, 'PUT', `/v1/deals/${deal}`, {
+          ownerId: to.id,
+          primaryContactId: contactId,
+        })
+        await lockWaiters(1)
+        await trx
+          .updateTable('contact')
+          .set({ last_name: 'З Pipedrive' })
+          .where('id', '=', contactId)
+          .execute()
+      })
+      await json((await giving) as Response)
+      expect(
+        await h.owner
+          .selectFrom('deal')
+          .select(['owner_id', 'primary_contact_id'])
+          .where('id', '=', deal)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ owner_id: to.id, primary_contact_id: contactId })
+      expect(await owners(task)).toEqual([to.id])
+      expect(await historyOf(task)).toEqual([moved(from.id)])
+      expect(await notificationsOf(to.id)).toEqual([assigned(1, from.id, task)])
+    })
+
+    it.each(PATHS)(
+      '%s /v1/deals/:id%s сцепляется на каждой попытке: 503 RECORDS_BUSY, не записано ничего; тот же запрос потом проходит (тикет crm-build/27)',
+      async (method, action) => {
+        const deal = await dealOf(from.id)
+        const task = await taskOf(deal, from.id)
+        const request = () =>
+          from.call(app, method, `/v1/deals/${deal}${action}`, {
+            project,
+            body: { ownerId: to.id },
+            headers: { 'Idempotency-Key': `busy-${deal}` },
+          })
+        const res = await deadlockOnEvents(h.owner, request)
+        expect(res.status).toBe(503)
+        expect(await problemOf(res)).toEqual({ code: 'RECORDS_BUSY' })
+        expect(await dealOwner(deal)).toBe(from.id)
+        expect(await owners(task)).toEqual([from.id])
+        expect(
+          await h.owner
+            .selectFrom('change_log')
+            .select('field')
+            .where('entity_type', '=', 'deal')
+            .where('entity_id', '=', deal)
+            .execute(),
+        ).toEqual([])
+        expect(await historyOf(task)).toEqual([])
+        expect(await eventsOf(deal)).toEqual([])
+        expect(await notificationsOf(to.id)).toEqual([])
+
+        // Отказ не сохранён для повтора с тем же Idempotency-Key: запрос выполняется.
+        await json(await request())
+        expect(await dealOwner(deal)).toBe(to.id)
+        expect(await owners(task)).toEqual([to.id])
+        expect(await notificationsOf(to.id)).toEqual([assigned(1, from.id, task)])
+      },
+    )
 
     async function newManager() {
       const user = await h.signIn()

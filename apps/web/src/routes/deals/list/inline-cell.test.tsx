@@ -18,7 +18,7 @@ import {
   fakeProjectsApi,
   PROJECT_ALPI,
 } from '../../../components/project-switcher/fake-projects-api.ts'
-import { createI18n } from '../../../i18n/index.ts'
+import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeDealsApi } from '../fake-deals-api.ts'
@@ -72,7 +72,7 @@ function fakeField(
   } as FieldDefinitionSummary
 }
 
-async function renderList(api: FakeListsApi) {
+async function renderList(api: FakeListsApi, language: Language = 'uk') {
   const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: ['/deals/list'] }),
@@ -83,7 +83,7 @@ async function renderList(api: FakeListsApi) {
     queryClient,
   })
   render(
-    <I18nextProvider i18n={createI18n('uk')}>
+    <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>
@@ -528,6 +528,32 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(within(await rowOf('Альфа')).queryByRole('spinbutton')).toBeNull()
     expect(text(await rowOf('Альфа'))).toMatch(/1 000/)
   })
+
+  it.each([
+    [
+      'uk',
+      'Не вдалося зберегти «Відповідальний»: записи саме змінював хтось інший, спробуйте ще раз. Значення повернуто.',
+    ],
+    [
+      'ru',
+      'Не удалось сохранить «Владелец»: записи в это время менял кто-то ещё, попробуйте снова. Значение возвращено.',
+    ],
+  ] as const)(
+    'ответственный: сделку всё время меняет кто-то ещё (503 RECORDS_BUSY), %s — просьба повторить (тикет crm-build/27)',
+    async (language, message) => {
+      const { api } = setup()
+      api.failNext = new ListsApiError(503, 'RECORDS_BUSY')
+      await renderList(api, language)
+      const t = createI18n(language).getFixedT(language, 'lists')
+      const field = t('column.deals.owner')
+      const row = await screen.findByRole('row', { name: /Альфа/ })
+      fireEvent.click(await within(row).findByRole('button', { name: t('inline.edit', { field }) }))
+      const owner = within(row).getByRole('combobox', { name: field })
+      fireEvent.change(owner, { target: { value: LIST_COLLEAGUE.id } })
+      fireEvent.keyDown(owner, { key: 'Enter' })
+      expect((await screen.findByRole('alert')).textContent).toContain(message)
+    },
+  )
 
   it('заголовок — ссылка на сделку; карандаш у него — отдельная кнопка', async () => {
     const { api, deal } = setup()

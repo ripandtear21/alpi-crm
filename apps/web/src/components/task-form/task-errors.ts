@@ -13,6 +13,7 @@ const CODES = [
   'CONTACT_NOT_FOUND',
   'ORGANIZATION_NOT_FOUND',
   'INVALID_TASK',
+  'RECORDS_BUSY',
 ] as const
 
 type Code = (typeof CODES)[number]
