@@ -84,7 +84,7 @@ Code: `apps/api/src/jobs/jobs.ts:370-385` · key lines: 370, 377, 378
 
 ## 5. Массовые действия с задачами
 
-Code: `apps/api/src/tasks/bulk.ts:87-97` · key lines: 92, 94, 95
+Code: `apps/api/src/tasks/bulk.ts:89-99` · key lines: 94, 96, 97
 ```ts
 export async function bulkTasks(
   ctx: TaskContext,
@@ -189,4 +189,4 @@ Code: `apps/api/src/jobs/field-index.ts:73-80` · key lines: 79
    - Строки: `apps/api/src/bulk/runner.ts:292-297`
 3. Почему задачи повторяются внутри запроса, а сделки — очередью?
    - Ответ: действие с задачами идёт одним запросом без фоновой задачи, и повторить его больше некому.
-   - Строки: `apps/api/src/tasks/bulk.ts:87-97`
+   - Строки: `apps/api/src/tasks/bulk.ts:89-99`
