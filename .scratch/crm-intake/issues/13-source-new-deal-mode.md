@@ -1,7 +1,8 @@
 # Источник заявок: дополнять открытую сделку или всегда создавать новую
 
 Type: task
-Status: claimed 2026-12-23T18:30Z
+Status: done 2026-12-23T19:20Z
+PR: #459
 Branch: crm-intake-13-source-new-deal-mode
 Blocked by: none
 Source: решение владельца 2026-12-23: подбор сделки по продукту не нужен — «Нам нужна гибкая система, как конструктор, как PipeDrive, где мы ничем не ограничены и не скованы.» Сама настройка — умолчание управляющей сессии, владелец может изменить
@@ -27,9 +28,12 @@ Source: решение владельца 2026-12-23: подбор сделки 
 - [ ] Тесты: оба режима, повтор и одновременный повтор, две разные одновременные заявки нового контакта, источник до миграции.
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`: registrations, intake-sources, journal, webinar-views, replay-status, deal-title, intake-source-deal-mode, project-isolation, mirror-mode, intake-sources-page, audit-page — exit 0 · mac - · 5ffb02bbbde97d42a6c1dd20211fdf8e5a12f5c3
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` с миграцией 0068: journal («провести заново» в режиме «всегда новая»), registrations, intake-sources, intake-source-deal-mode, project-isolation — exit 0 · mac - · f64e11a30c1b47f257fab08ee77b1523e7c09f17
+  - evidence: review pass · PR #459 · - - · d6feb31b7ddba23ca17c8f90c9c4790932d5d771
 - [ ] Снимки настройки 390 и 1440 px, светлая и тёмная тема.
   - evidence: screenshot pass · `.scratch/crm-intake/evidence/13-*.png`, 12 снимков, 390 и 1440 px, светлая и тёмная тема, uk, подставной API · mac dev · 5ffb02bbbde97d42a6c1dd20211fdf8e5a12f5c3 · scrub: 2026-12-23
+  - evidence: review pass · PR #459 · - - · d6feb31b7ddba23ca17c8f90c9c4790932d5d771
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51410597451 · ci - · d6feb31b7ddba23ca17c8f90c9c4790932d5d771
 
 Проверка: линза правильности (`correctness`), по снимкам — вид.
 
