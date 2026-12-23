@@ -9,11 +9,19 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { type EntityResult, type LoadEntity, PLACE_STEP, type WritePlace } from './entities.ts'
-import { failedRecords, loadFailures, MAX_SAVED_FAILED, renderLoadReport, runLoad } from './load.ts'
+import {
+  failedRecords,
+  type LoadResult,
+  loadFailures,
+  MAX_SAVED_FAILED,
+  renderLoadReport,
+  runLoad,
+} from './load.ts'
 import { deal, LOAD_TOKEN, person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { setRoute } from './routes.ts'
+import { FAKE_LEAD_ID } from './sync-fake.ts'
 import { acceptancePipedrive } from './testing/acceptance-data.ts'
 import { dbContent } from './testing/db-content.ts'
 import type { FakePipedrive } from './testing/fake-pipedrive.ts'
@@ -301,7 +309,7 @@ async function openIssues(base: Base, entity: string) {
   return rows.map((r) => `${r.pipedrive_id} ${r.code}`)
 }
 
-async function isLinked(base: Base, entityType: string, id: number): Promise<boolean> {
+async function isLinked(base: Base, entityType: string, id: number | string): Promise<boolean> {
   const rows = await base.owner
     .selectFrom('external_link')
     .select('id')
@@ -511,7 +519,7 @@ const entityRow = (report: string | null, entity: string) =>
     .join(', ')
 
 /** Запись ссылки `entityType` № `externalId` отклоняется ограничением базы — ошибка записи. */
-async function rejectLink(base: Base, entityType: string, externalId: number) {
+async function rejectLink(base: Base, entityType: string, externalId: number | string) {
   await sql`
     alter table external_link add constraint ${sql.id(`test_${entityType}`)}
       check (entity_type <> ${sql.lit(entityType)} or external_id <> ${sql.lit(String(externalId))})
@@ -577,6 +585,34 @@ describe('итог прерванной загрузки называет все
     // Сделки контакта записались раньше него — их связало досвязывание.
     const pending = await openIssues(base, 'deal')
     expect(pending.filter((issue) => issue.endsWith('PENDING_LINK'))).toEqual(['1062 PENDING_LINK'])
+    // Из двух открытых сделок контакта пройденная записалась раньше непройденной, как в ровной
+    // загрузке: обе в CRM, ранняя — в архиве, её задачи и заметки не потеряны.
+    expect(await isLinked(base, 'deal', 1003)).toBe(true)
+    expect(await isLinked(base, 'deal', 1051)).toBe(true)
+    expect(await isLinked(base, 'task', 3003)).toBe(true)
+  })
+
+  it('ошибки пользователя и лида: итог говорит, что продолжение их не пробует; новая загрузка — чистая', async () => {
+    const base = await openBase('not_retried')
+    await sql`
+      alter table "user" add constraint test_user check (email <> 'tvorets@example.test')
+    `.execute(base.owner)
+    await rejectLink(base, 'lead', FAKE_LEAD_ID)
+    await stopAt(base, 'task', 3018)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    await sql`alter table "user" drop constraint test_user`.execute(base.owner)
+    await acceptLink(base, 'lead')
+    const { result } = await load(base)
+    if (!result) throw new Error('загрузка не закончилась')
+    const note = 'Ошибки до обрыва (user, lead)'
+    expect(loadFailures(result).join('\n')).toContain(note)
+    expect(renderLoadReport(result)).toContain(note)
+    expect(await isLinked(base, 'lead', FAKE_LEAD_ID)).toBe(false)
+    const next = await load(base)
+    expect(summary(next, 'user').failed).toEqual([])
+    expect(await isLinked(base, 'lead', FAKE_LEAD_ID)).toBe(true)
+    expect(renderLoadReport(next.result as LoadResult)).not.toContain('Ошибки до обрыва')
   })
 
   it('обрыв в досвязывании: дочитанные записи дописываются, их ошибки — в итоге', async () => {
@@ -674,5 +710,165 @@ describe('итог прерванной загрузки называет все
       'записано в прошлом запуске, итог не сохранился | неизвестно |',
     )
     expect(loadFailures(result).join('\n')).toContain('Ошибки записи прерванного запуска')
+  })
+})
+
+describe('обрыв, затем запуск с другим набором сущностей', () => {
+  const T5 = '2026-02-10T10:00:00Z'
+  /** Записей между местами: у коротких списков поддельной выгрузки место тоже есть. */
+  const step = { placeStep: 2 }
+  let base: Base
+
+  beforeAll(async () => {
+    base = await openBase('mixed')
+    expect((await load(base, step)).result).not.toBeNull()
+  })
+
+  /** В Pipedrive завели метку `id` и поставили её на сделку `dealId`. */
+  function addLabel({ fake }: Base, id: number, dealId: number) {
+    fake.extra.dealFields = fake.extra.dealFields.map((field) => {
+      const { field_code, options } = field as { field_code?: string; options?: Raw[] }
+      if (field_code !== 'label') return field
+      return {
+        ...(field as Raw),
+        options: [...(options ?? []), { id, label: `Нова ${id}`, color: 'red' }],
+      }
+    })
+    fake.change('deals', dealId, { label_ids: [id], update_time: T4 })
+  }
+  async function labelCount({ owner }: Base, dealId: number): Promise<number> {
+    const { rows } = await sql<{ n: number }>`
+      select count(*)::int as n from deal_label_link d
+      join external_link l on l.entity_type = 'deal' and l.entity_id = d.deal_id::text
+      where l.external_id = ${String(dealId)}
+    `.execute(owner)
+    return rows[0]?.n ?? 0
+  }
+
+  /** Последней в список сущности приходит новая запись — на ней загрузка и обрывается. */
+  const added: Record<string, [number, (state: FakePipedrive['state']) => void]> = {
+    organization: [
+      860,
+      ({ organizations }) => {
+        organizations.set(860, { ...organizations.get(803), id: 860, name: 'Нова' })
+      },
+    ],
+    contact: [
+      960,
+      ({ persons }) => {
+        persons.set(960, person(960, { org_id: null }) as Raw)
+      },
+    ],
+    deal: [
+      1081,
+      ({ deals }) => {
+        deals.set(1081, deal(81, { person_id: 901, status: 'won', won_time: T3 }))
+      },
+    ],
+    deal_product: [
+      7080,
+      ({ deals, dealProducts }) => {
+        const [line] = dealProducts.values()
+        deals.set(1081, { ...deals.get(1081), products_count: 1, update_time: T5 })
+        dealProducts.set(7080, { ...line, id: 7080, deal_id: 1081 })
+      },
+    ],
+    task: [
+      3200,
+      ({ activities }) => {
+        activities.set(3200, { ...activities.get(3001), id: 3200 })
+      },
+    ],
+    note: [
+      4300,
+      ({ notes }) => {
+        notes.set(4300, { ...notes.get(4001), id: 4300 })
+      },
+    ],
+  }
+
+  it.each(Object.keys(added).map((entity, i) => [entity, 1011 + 2 * i] as const))(
+    '--entities %s оборвалась, затем полная: сущность после переписанных справочников — с начала',
+    async (entity, dealId) => {
+      const [id, add] = added[entity] ?? [0, () => {}]
+      addLabel(base, 100 + dealId, dealId)
+      add(base.fake.state)
+      await stopAt(base, entity, id)
+      expect((await load(base, { ...step, entities: [entity as LoadEntity] })).result).toBeNull()
+      await goOn(base)
+      expect(await savedPlace(base)).toMatchObject({ entity })
+
+      const full = await load(base, step)
+      expect(await labelCount(base, dealId)).toBe(1)
+      expect(await openIssues(base, 'deal')).not.toContain(`${dealId} PENDING_LABEL`)
+      expect(continued(full.logs)).toEqual([])
+      expect(full.result?.entities.filter((e) => e.skipped)).toEqual([])
+      expect(await isLinked(base, entity, id)).toBe(true)
+    },
+  )
+
+  it('--entities deal,task оборвалась на задачах, затем полная: дописанные сделки тоже получают метку', async () => {
+    addLabel(base, 201, 1023)
+    base.fake.state.activities.set(3201, { ...base.fake.state.activities.get(3001), id: 3201 })
+    await stopAt(base, 'task', 3201)
+    expect((await load(base, { ...step, entities: ['deal', 'task'] })).result).toBeNull()
+    await goOn(base)
+    expect(await openIssues(base, 'deal')).toContain('1023 PENDING_LABEL')
+    expect((await load(base, step)).result).not.toBeNull()
+    expect(await labelCount(base, 1023)).toBe(1)
+    expect(await openIssues(base, 'deal')).not.toContain('1023 PENDING_LABEL')
+  })
+
+  it('та же --entities после обрыва продолжает с места: перед сущностью ничего не писалось', async () => {
+    base.fake.state.deals.set(1083, deal(83, { person_id: 901, status: 'won', won_time: T3 }))
+    await stopAt(base, 'deal', 1083)
+    expect((await load(base, { ...step, entities: ['deal'] })).result).toBeNull()
+    await goOn(base)
+    const resumed = await load(base, { ...step, entities: ['deal'] })
+    expect(continued(resumed.logs)).toHaveLength(1)
+    expect(resumed.result?.unfinished).toEqual([])
+  })
+
+  it('полная оборвалась на сделках, --entities note: код 1, состояние цело, полная дописывает с места', async () => {
+    base.fake.state.deals.set(1085, deal(85, { person_id: 901, status: 'won', won_time: T3 }))
+    await stopAt(base, 'deal', 1085)
+    expect((await load(base, step)).result).toBeNull()
+    await goOn(base)
+    const partial = await command(base, ['--entities', 'note'])
+    expect(partial.exit).toBe(1)
+    expect(partial.output).toContain(
+      'Прерванная загрузка не дописана (deal, lead, deal_product, task)',
+    )
+    expect(await savedPlace(base)).toMatchObject({ entity: 'deal' })
+
+    const full = await load(base, step)
+    expect(continued(full.logs)).toHaveLength(1)
+    expect(full.result?.unfinished).toEqual([])
+    // Заметки писались раньше своих сделок — теперь ещё раз, после них.
+    expect(full.result?.entities.filter((e) => !e.skipped).map((e) => e.name)).toEqual([
+      'deal',
+      'lead',
+      'deal_product',
+      'task',
+      'note',
+    ])
+    expect(await isLinked(base, 'deal', 1085)).toBe(true)
+    // Дописана: следующая загрузка — новая.
+    const next = await load(base, step)
+    expect(next.result?.resumed).toBe(false)
+  })
+
+  it('--entities deal, обрыв, --entities field: место сделок снято и тогда, когда их в этом запуске не просили', async () => {
+    addLabel(base, 202, 1025)
+    base.fake.state.deals.set(1087, deal(87, { person_id: 901, status: 'won', won_time: T3 }))
+    await stopAt(base, 'deal', 1087)
+    expect((await load(base, { ...step, entities: ['deal'] })).result).toBeNull()
+    await goOn(base)
+    const fields = await load(base, { ...step, entities: ['field'] })
+    expect(fields.result?.unfinished).toEqual(['deal'])
+    expect(renderLoadReport(fields.result as LoadResult)).toContain('не дописано: пройдено')
+    const deals = await load(base, { ...step, entities: ['deal'] })
+    expect(continued(deals.logs)).toEqual([])
+    expect(await labelCount(base, 1025)).toBe(1)
   })
 })

@@ -68,7 +68,9 @@ import { listRoutes } from './routes.ts'
 //   сущности не пишутся заново и их списки не читаются. Сущность, на которой запись оборвалась,
 //   продолжается с места, сохранённого после последних PLACE_STEP записей (entities.ts; тикет
 //   31), а не с начала списка; маршруты, проекты или файлы её списков с тех пор другие — с
-//   начала. Итоги записанных сущностей тоже в состоянии: итог загрузки после любых обрывов
+//   начала. С начала — и всё, что записано или начато раньше сущности, от которой зависит
+//   (`--entities deal`, обрыв, затем полная загрузка — restartAfter). Запуск с `--entities`, который
+//   прерванную загрузку не закончил, её состояния не сбрасывает. Итоги записанных сущностей тоже в состоянии: итог загрузки после любых обрывов
 //   называет все ошибки записи. Записи с ошибкой продолжение пробует ещё раз (retryFailed). После
 //   записи сущности — её курсор опроса (`last_update_time` — наибольший `update_time` архива,
 //   `last_full_at` — время запуска).
@@ -132,6 +134,8 @@ export interface LoadResult {
   resumed: boolean
   projects: LoadProject[]
   archived: { list: ArchiveList; count: number; fetched: boolean }[]
+  /** Сущности прерванной загрузки, которые этот запуск (`--entities`) не дописал. */
+  unfinished: LoadEntity[]
   entities: {
     name: LoadEntity
     records: number
@@ -371,6 +375,8 @@ interface LoadPlace extends WritePlace {
 
 interface LoadState {
   run: string
+  /** Сущности, которые просили запуски этой загрузки: пока записаны не все, она не закончена. */
+  requested: Set<LoadEntity>
   /** Записанные сущности. */
   written: Set<LoadEntity>
   /** Итоги записанных сущностей: итог загрузки после обрыва называет и их ошибки. */
@@ -383,6 +389,7 @@ interface LoadState {
 
 const emptyState = (run: string): LoadState => ({
   run,
+  requested: new Set(),
   written: new Set(),
   results: new Map(),
   places: new Map(),
@@ -419,6 +426,20 @@ function byEntity<T>(value: unknown, schema: z.ZodType<T>): Map<LoadEntity, T> {
   return found
 }
 
+/**
+ * Сущность `name` записана: всё, что идёт после неё, записано или начато без неё (`--entities`,
+ * обрыв, затем другой набор) — без новых меток, полей, контактов. Такие сущности пишутся с начала;
+ * их итоги остаются, пока их не заменит новая запись. У обычной прерванной загрузки после
+ * дописанной сущности ещё ничего нет.
+ */
+function restartAfter({ written, places }: LoadState, name: LoadEntity): void {
+  for (const later of LOAD_ENTITIES.slice(LOAD_ENTITIES.indexOf(name) + 1)) {
+    written.delete(later)
+    const place = places.get(later)
+    if (place) places.set(later, { ...place, scope: '' })
+  }
+}
+
 /** Итог для состояния: id не больше MAX_SAVED_FAILED ошибок, остальные — числом. */
 function savedResult(result: EntityResult): EntityResult {
   const over = result.failed.length - MAX_SAVED_FAILED
@@ -447,12 +468,12 @@ async function readState(db: Kysely<Database>): Promise<LoadState | null> {
     .executeTakeFirst()
   const state = row?.backfill_state as Partial<Record<keyof LoadState, unknown>> | null | undefined
   if (!state || typeof state.run !== 'string' || !isRunName(state.run)) return null
-  const written = Array.isArray(state.written)
-    ? state.written.filter((n): n is LoadEntity => LOAD_ENTITIES.includes(n as LoadEntity))
-    : []
+  const names = (value: unknown) =>
+    new Set(LOAD_ENTITIES.filter((name) => Array.isArray(value) && value.includes(name)))
   return {
     run: state.run,
-    written: new Set(written),
+    requested: names(state.requested),
+    written: names(state.written),
     results: byEntity(state.results, resultSchema),
     places: byEntity(state.places, placeSchema),
     fetched: byEntity(state.fetched, idsSchema),
@@ -465,6 +486,7 @@ async function saveState(db: Kysely<Database>, state: LoadState | null): Promise
       ? null
       : JSON.stringify({
           run: state.run,
+          requested: [...state.requested],
           written: [...state.written],
           results: Object.fromEntries([...state.results].map(([n, r]) => [n, savedResult(r)])),
           places: Object.fromEntries(
@@ -515,6 +537,21 @@ async function retryFailed(
   mergeResult(result, { ...saved, failed: saved.failed.filter((f) => !ids.has(Number(f.id))) })
   mergeResult(result, await def.write(ctx, ids))
   return result
+}
+
+/**
+ * Пройденные до обрыва записи, которые ждут связи (PENDING_LINK), — раньше непройденных: контакт
+ * мог записаться при повторе (retryFailed), и сделка после места заняла бы его первой, а более
+ * ранняя осталась бы незаписанной (OPEN_DEAL_CONFLICT). Исходы и ошибки посчитает досвязывание.
+ */
+async function relinkPassed(ctx: LoadContext, def: EntityDef, done: number): Promise<void> {
+  const list = idList(def)
+  if (def.issueEntity === null || list === null) return
+  const pending = (await openPendingLinks(ctx.db, ctx.projects)).get(def.issueEntity)
+  if (!pending) return
+  const passed = (await ctx.list(list)).slice(0, done).map((raw) => recordId(raw) ?? 0)
+  const waiting = new Set(passed.filter((id) => pending.has(id)))
+  if (waiting.size > 0) await def.write(ctx, waiting)
 }
 
 // ─── Досвязывание ────────────────────────────────────────────────────────────────────────────
@@ -770,6 +807,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // Состояние прошлого запуска — только его же архива; у новой загрузки оно пустое.
   const progress = resumed && state ? state : emptyState(run)
   const { written, results, places } = progress
+  for (const name of requested) progress.requested.add(name)
   const save = () => saveState(db, progress)
   await save()
   options.log(`${resumed ? 'Продолжение загрузки' : 'Загрузка'}: архив ${run}`)
@@ -835,6 +873,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       if (place && place.scope === scope && place.stamp === stamp) {
         options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${place.total}`)
         from = { ...place, result: await retryFailed(ctx, def, place.result) }
+        await relinkPassed(ctx, def, place.done)
       }
       const result = await def.write(ctx, undefined, {
         from,
@@ -849,6 +888,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       written.add(def.name)
       results.set(def.name, result)
       places.delete(def.name)
+      restartAfter(progress, def.name)
       await save()
       entities.push({ name: def.name, records, skipped: false, unknown: false, result })
     }
@@ -871,8 +911,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // Шаг 3 — досвязывание.
   const relinked = await relink(options, ctx, run, requested, progress.fetched, save)
 
-  // Сущности прерванной загрузки, которых в этом запуске не просили (`--entities`): состояние
-  // сейчас сбросится, и об их ошибках больше никто не скажет.
+  // Сущности прерванной загрузки, которых в этом запуске не просили (`--entities`): итог
+  // называет и их ошибки — если всё остальное дописано, состояние сейчас сбросится.
   for (const def of ENTITIES.filter((d) => !requested.has(d.name))) {
     const place = places.get(def.name)
     const result = results.get(def.name) ?? place?.result
@@ -883,8 +923,10 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     entities.push({ name: def.name, records, skipped: true, unknown: false, unfinished, result })
   }
 
+  const unfinished = LOAD_ENTITIES.filter((n) => progress.requested.has(n) && !written.has(n))
   const loaded: LoadResult = {
     run,
+    unfinished,
     dryRun: options.dryRun,
     resumed,
     projects: options.projects,
@@ -896,7 +938,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     pendingJobs,
   }
   // Последним: ошибка при подсчёте итога не теряет сохранённых ошибок записи.
-  await saveState(db, null)
+  await saveState(db, unfinished.length > 0 ? progress : null)
   return loaded
 }
 
@@ -928,6 +970,26 @@ function unlistedFailed(result: LoadResult): number {
   return result.entities.reduce((sum, e) => sum + (e.result.unlisted ?? 0), 0)
 }
 
+/** Что прерванная загрузка оставила другому запуску: ошибки, которые не пробовала, и недописанное. */
+function leftovers(result: LoadResult): string[] {
+  const lines: string[] = []
+  // Записи этих сущностей выборочно не пишутся (retryFailed).
+  const notRetried = result.entities
+    .filter((e) => e.skipped && failedOf(e) > 0 && entityDef(e.name).issueEntity === null)
+    .map((e) => e.name)
+  if (notRetried.length > 0) {
+    lines.push(
+      `Ошибки до обрыва (${notRetried.join(', ')}) продолжение не проверяло — пользователь мог уже записаться. Когда эта загрузка закончится, запустите load ещё раз: новая проверит все записи`,
+    )
+  }
+  if (result.unfinished.length > 0) {
+    lines.push(
+      `Прерванная загрузка не дописана (${result.unfinished.join(', ')}): запустите load без --entities — она продолжит с той же папки архива`,
+    )
+  }
+  return lines
+}
+
 /** Что записалось не полностью — строки для ошибки команды; пусто — записано всё (код выхода 0). */
 export function loadFailures(result: LoadResult): string[] {
   const lines: string[] = []
@@ -939,7 +1001,7 @@ export function loadFailures(result: LoadResult): string[] {
       `Ошибки записи прерванного запуска не сохранились (${unknown.join(', ')}): запустите load ещё раз — новая загрузка проверит все записи`,
     )
   }
-  return lines
+  return [...lines, ...leftovers(result)]
 }
 
 /** Что стало с записями сущности: исходы и, если запись шла не в этом запуске, — в каком. */
@@ -997,6 +1059,7 @@ export function renderLoadReport(result: LoadResult): string {
     lines.push(
       '',
       `Загрузка прерывалась. Записи, которые успели записаться перед самым обрывом (до ${PLACE_STEP} на обрыв, у коротких сущностей — все), пройдены ещё раз и посчитаны как \`unchanged\`, а не \`created\` или \`updated\`. Итог записи досвязывания — только этого запуска. Ошибки записи — всех запусков.`,
+      ...leftovers(result).flatMap((line) => ['', `${line}.`]),
     )
   }
   lines.push(
