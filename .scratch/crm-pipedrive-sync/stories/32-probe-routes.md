@@ -168,3 +168,25 @@ Code: `apps/api/src/pipedrive-sync/fields.ts:458-465` · key lines: 461, 462, 46
 3. Стенд не запущен, а владелец набрал `pnpm stand probe`. Что будет?
    - Ответ: Команда скажет об этом до вопроса о токене и проведёт прогон без базы; сам стенд она не поднимает и не создаёт.
    - Строки: `apps/api/src/cli/local-stand.ts:251-258`
+
+## 10. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Тикет crm-pipedrive-sync/32, проверена голова 97df142e. Три находки прошлого круга исправлены: `probe` и загрузка считают открытые сделки одной функцией, поле без значений не открывается в чужих воронках, несуществующий номер воронки назван в итоге.
+>
+> Act on: none
+> CI: прогон 51442329290 на 97df142e — зелёный.
+>
+> Could not verify: сценарии с живым стендом; настоящий Pipedrive; время запроса видимости на настоящих данных.
+> Consider: none
+> Noted: `apps/api/src/pipedrive-sync/fields.ts:453` [low] — значение сделки, слитой в CRM, тоже откроет поле; в режиме повтора Pipedrive слияние закрыто. Пункт 9 тикета (числа замера на 100 %) вносится отдельной правкой документов, когда замер закончится.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 99221
+
+Code: `apps/api/src/pipedrive-sync/fields.ts:453-453` · key lines: 453
+
+```ts
+      select distinct k.code from deal d cross join lateral jsonb_object_keys(d.custom) as k(code)
+```

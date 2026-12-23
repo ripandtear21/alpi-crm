@@ -1,7 +1,8 @@
 # Пробный прогон Pipedrive: id воронки и наличие маршрута рядом с числом открытых сделок
 
 Type: task
-Status: claimed 2026-12-23T20:55Z
+Status: done 2026-12-23T21:36Z
+PR: #463
 Branch: crm-pipedrive-sync-32-probe-routes
 Blocked by: 31
 Source: поручение управляющей сессии 2026-12-23. По отчёту пробного прогона владелец решит, какие воронки не переносить
@@ -36,10 +37,13 @@ Source: поручение управляющей сессии 2026-12-23. По 
 - [ ] Тесты: маршрут есть, маршрута нет, база не задана, база недоступна, воронка без сделок, контакт с парами в двух воронках.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/cli/pipedrive-sync.test.ts --maxWorkers 1` exit 0 · mac - · 40903a3c74503021eaf3779b3cd737d0f90875d6
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/cli/pipedrive-sync.test.ts --maxWorkers 1` exit 0 · mac - · 4819a2a32c1579b6f0099434a1e0d5c1521bea0a
+  - evidence: review pass · PR #463 · - - · 97df142e90d18d71918fb08d2a76b1e71626f757
 - [ ] Тесты: справочники, смена привязок, полная загрузка — видимость полей как у чистой загрузки; фильтр по отвязанной воронке не переносится пустым.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-changed.test.ts --maxWorkers 1` exit 0 · mac - · 40903a3c74503021eaf3779b3cd737d0f90875d6
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-changed.test.ts --maxWorkers 1` exit 0 · mac - · 4819a2a32c1579b6f0099434a1e0d5c1521bea0a
+  - evidence: review pass · PR #463 · - - · 97df142e90d18d71918fb08d2a76b1e71626f757
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51442329290 · ci - · 97df142e90d18d71918fb08d2a76b1e71626f757
 
 Проверка: линза правильности (`correctness`).
 
