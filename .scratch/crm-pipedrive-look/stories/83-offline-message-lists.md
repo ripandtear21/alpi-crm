@@ -36,7 +36,7 @@ export function isOffline(error: unknown): boolean {
 
 ## 3. Ячейка списка: поле, причина, прежнее значение
 
-Code: `apps/web/src/routes/deals/list/inline-cell.tsx:677-684` · key lines: 681, 682
+Code: `apps/web/src/routes/deals/list/inline-cell.tsx:678-685` · key lines: 682, 683
 ```tsx
 function useFailedText() {
   const { t } = useTranslation('lists')
