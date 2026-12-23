@@ -37,8 +37,9 @@ export type NotificationsErrorCode =
 export interface NotificationTask {
   id: string
   subject: string
-  startDate: string
-  /** HH:MM; null — задача на день. */
+  /** null — задача без даты. */
+  startDate: string | null
+  /** HH:MM; null — задача на день или без даты. */
   startTime: string | null
 }
 
@@ -143,7 +144,7 @@ function view(row: Row): NotificationView {
     kind: row.kind,
     count: row.count,
     task:
-      row.task_id !== null && row.task_subject !== null && row.task_start_date !== null
+      row.task_id !== null && row.task_subject !== null
         ? {
             id: row.task_id,
             subject: row.task_subject,

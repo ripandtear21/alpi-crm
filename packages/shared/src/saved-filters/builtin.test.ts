@@ -25,7 +25,7 @@ describe('стартовые фильтры', () => {
     const byKey = Object.fromEntries(BUILTIN_FILTERS.map((f) => [f.key, f.conditions]))
     const open = { field: 'status', op: 'eq', value: 'open' }
     expect(byKey).toEqual({
-      open_without_tasks: { and: [open, { field: 'nextTaskDate', op: 'empty' }] },
+      open_without_tasks: { and: [open, { field: 'nextTask', op: 'eq', value: 'none' }] },
       lost: { and: [{ field: 'status', op: 'eq', value: 'lost' }] },
       stale: { and: [open, { field: 'updatedAt', op: 'lt', value: { relative: 'rotting' } }] },
       older_than_3_months: {

@@ -104,7 +104,11 @@ export async function writeTasks(
           created_by: owner,
           ...(item.done
             ? {
-                created_at: new Date(Date.parse(`${item.startDate}T06:00:00Z`) - DAY),
+                created_at: new Date(
+                  (item.startDate === null
+                    ? item.done.at.getTime()
+                    : Date.parse(`${item.startDate}T06:00:00Z`)) - DAY,
+                ),
                 updated_at: item.done.at,
               }
             : {}),

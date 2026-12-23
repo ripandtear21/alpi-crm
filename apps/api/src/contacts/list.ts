@@ -170,9 +170,11 @@ export interface ContactListItem {
   openDeals?: number
   /**
    * Дата (YYYY-MM-DD) ближайшей невыполненной задачи контакта в охвате задач того, кто смотрит;
-   * null — таких задач нет. Только если колонка запрошена.
+   * null — задач с датой нет. Только если колонка запрошена.
    */
   nextTaskDate?: string | null
+  /** Невыполненные задачи есть, но все без даты (тикет crm-tasks/16): `nextTaskDate` — null. */
+  nextTaskUndated?: true
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
   createdAt: string
@@ -187,7 +189,9 @@ export const CONTACT_COUNTED_COLUMNS = ['closedDeals', 'openDeals', 'nextTaskDat
 export type ContactCountedColumn = (typeof CONTACT_COUNTED_COLUMNS)[number]
 
 /** Значения считаемых колонок одного контакта: только запрошенные. */
-export type ContactCounted = Partial<Pick<ContactListItem, ContactCountedColumn>>
+export type ContactCounted = Partial<
+  Pick<ContactListItem, ContactCountedColumn | 'nextTaskUndated'>
+>
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
 export type ContactListPage = Page<ContactListItem>
@@ -417,13 +421,16 @@ export async function loadCounted(
   const wantTask = columns.includes('nextTaskDate')
   const [deals, tasks] = await Promise.all([
     wantDeals ? countDeals(ctx, ids) : new Map<string, { open: number; closed: number }>(),
-    wantTask ? nextTaskDates(ctx, ids) : new Map<string, string>(),
+    wantTask ? nextTaskDates(ctx, ids) : new Map<string, string | null>(),
   ])
   for (const id of ids) {
     const counted: ContactCounted = {}
     if (columns.includes('closedDeals')) counted.closedDeals = deals.get(id)?.closed ?? 0
     if (columns.includes('openDeals')) counted.openDeals = deals.get(id)?.open ?? 0
-    if (wantTask) counted.nextTaskDate = tasks.get(id) ?? null
+    if (wantTask) {
+      counted.nextTaskDate = tasks.get(id) ?? null
+      if (tasks.get(id) === null) counted.nextTaskUndated = true
+    }
     result.set(id, counted)
   }
   return result
@@ -460,12 +467,13 @@ async function countDeals(
 /**
  * Дата ближайшей невыполненной задачи контактов `ids` (люди задачи, `task_contact`) одним
  * запросом с группировкой: задачи не в корзине, в охвате чтения задач (без права «задачі:
- * дивитись» — ни одной). Просроченная задача — тоже ближайшая, как в Pipedrive.
+ * дивитись» — ни одной). Просроченная задача — тоже ближайшая, как в Pipedrive. Задачи есть, но все
+ * без даты — null; задач нет — контакта в ответе нет.
  */
 async function nextTaskDates(
   ctx: ContactListContext,
   ids: readonly string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, string | null>> {
   const rows = await ctx.db
     .selectFrom('task_contact as tc')
     .innerJoin('task as t', (join) =>
@@ -473,7 +481,7 @@ async function nextTaskDates(
     )
     .select('tc.contact_id')
     // date — текстом: иначе драйвер сдвинет её часовым поясом.
-    .select(sql<string>`to_char(min(t.start_date), 'YYYY-MM-DD')`.as('start_date'))
+    .select(sql<string | null>`to_char(min(t.start_date), 'YYYY-MM-DD')`.as('start_date'))
     .where('tc.contact_id', 'in', ids)
     .where('t.done_at', 'is', null)
     .where('t.deleted_at', 'is', null)
@@ -594,13 +602,16 @@ function contactCell(
     case 'openDeals':
       return item.openDeals ?? null
     case 'nextTaskDate':
-      return item.nextTaskDate ?? null
+      return item.nextTaskDate ?? (item.nextTaskUndated ? WITHOUT_DATE[language] : null)
     case 'owner':
       return item.ownerName
     default:
       return null
   }
 }
+
+/** Ближайшая задача без даты в выгрузке — как в списке, а не пустая ячейка «задач нет». */
+const WITHOUT_DATE: Record<ExportLanguage, string> = { uk: 'Без дати', ru: 'Без даты' }
 
 /**
  * Заголовки колонок выгрузки контактов (тикет crm-pipedrive-look/19). Общий заголовок owner

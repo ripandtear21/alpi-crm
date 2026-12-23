@@ -90,6 +90,7 @@ const migrationNames = [
   '0068_intake_source_deal_mode',
   '0069_external_link_record_idx',
   '0070_pipedrive_pipeline_skip',
+  '0072_task_without_date',
 ]
 
 /**
@@ -457,7 +458,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0059–0024 (модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0072–0024 (задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -466,6 +467,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0072_task_without_date', 'Down', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Down', 'Success'],
           ['0069_external_link_record_idx', 'Down', 'Success'],
           ['0068_intake_source_deal_mode', 'Down', 'Success'],
@@ -572,6 +574,7 @@ describe('схема и изоляция проектов', () => {
           ['0068_intake_source_deal_mode', 'Success'],
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
+          ['0072_task_without_date', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -1372,6 +1375,30 @@ describe('схема и изоляция проектов', () => {
       expect(kept.subject).toBe('Подзвонити')
     })
 
+    it('задача без даты видна только в своём проекте: чужую не прочитать, не изменить и не создать', async () => {
+      const { id } = await insertTaskInB({ start_date: null, end_date: null })
+      const undated = (trx: Kysely<Database>) =>
+        trx.selectFrom('task').select('id').where('start_date', 'is', null).execute()
+      expect(await withProject(app, projectB, undated)).toEqual([{ id }])
+      expect(await withProject(app, projectA, undated)).toEqual([])
+      const dated = await withProject(app, projectA, (trx) =>
+        trx
+          .updateTable('task')
+          .set({ start_date: '2026-12-11', end_date: '2026-12-11' })
+          .where('id', '=', id)
+          .executeTakeFirst(),
+      )
+      expect(dated.numUpdatedRows).toBe(0n)
+      await expect(
+        withProject(app, projectA, (trx) =>
+          trx
+            .insertInto('task')
+            .values(taskOfB({ start_date: null, end_date: null }))
+            .execute(),
+        ),
+      ).rejects.toThrow(/row-level security/)
+    })
+
     it('проверки задачи: конец раньше начала, end_time без start_time, result у невыполненной, чужие значения — отказ базы', async () => {
       const refused: [string, Partial<Insertable<TaskTable>>, string][] = [
         [
@@ -1385,6 +1412,12 @@ describe('схема и изоляция проектов', () => {
           'task_end_after_start',
         ],
         ['end_time без start_time', { end_time: '10:00' }, 'task_end_time_needs_start_time'],
+        ['без начала, но с концом', { start_date: null }, 'task_dates_together'],
+        [
+          'время без даты',
+          { start_date: null, end_date: null, start_time: '10:00' },
+          'task_time_needs_date',
+        ],
         ['result у невыполненной', { result: 'connected' }, 'task_result_only_done'],
         ['done_by у невыполненной', { done_by: 'user-2' }, 'task_done_by_only_done'],
         ['неизвестный priority', { priority: 'urgent' }, 'task_priority_values'],
@@ -3410,6 +3443,7 @@ describe('схема и изоляция проектов', () => {
           ['0068_intake_source_deal_mode', 'Success'],
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
+          ['0072_task_without_date', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

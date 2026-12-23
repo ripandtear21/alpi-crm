@@ -28,7 +28,7 @@ interface Pipeline {
 
 interface SeedTask {
   /** Начало: YYYY-MM-DD в поясе проекта. */
-  date: string
+  date: string | null
   /** HH:MM; нет — задача на день. */
   time?: string
   type?: string
@@ -307,7 +307,7 @@ describe('условия по задачам и товарам сделки (crm
       ])
       const run = (condition: object) => matching(pipeline, condition, NOON)
 
-      // «Наступна задача — порожньо» = «без задач»: нет невыполненных не удалённых.
+      // «Наступна задача — порожньо»: нет невыполненных не удалённых задач с датой.
       expect(await run({ field: 'nextTaskDate', op: 'empty' })).toEqual(
         ids(none, onlyDone, onlyDeleted),
       )
@@ -374,6 +374,26 @@ describe('условия по задачам и товарам сделки (crm
         ids(future, overdue, mixed),
       )
       expect(await run({ field: 'openTaskCount', op: 'eq', value: 2 })).toEqual(ids(many))
+    })
+
+    it('задача без даты: «Наступна задача — порожньо», но не «немає задач»; ближайшая — с датой (crm-tasks/16)', async () => {
+      const pipeline = await createPipeline()
+      const [none, undated, both] = await seed(pipeline, [
+        {},
+        { tasks: [{ date: null }] },
+        { tasks: [{ date: null }, { date: '2026-12-10' }] },
+      ])
+      const run = (condition: object) => matching(pipeline, condition, NOON)
+      expect(await run({ field: 'nextTaskDate', op: 'empty' })).toEqual(ids(none, undated))
+      expect(await run({ field: 'nextTaskDate', op: 'not_empty' })).toEqual(ids(both))
+      const day = '2026-12-15T00:00:00+02:00'
+      expect(await run({ field: 'nextTaskDate', op: 'lt', value: day })).toEqual(ids(both))
+      expect(await run({ field: 'nextTaskDate', op: 'gt', value: day })).toEqual([])
+      expect(await run({ field: 'nextTask', op: 'eq', value: 'none' })).toEqual(ids(none))
+      expect(await run({ field: 'nextTask', op: 'eq', value: 'undated' })).toEqual(ids(undated))
+      expect(await run({ field: 'openTaskCount', op: 'eq', value: 0 })).toEqual(ids(none))
+      // Поля самой задачи сделки: «у сделки есть задача без даты».
+      expect(await run({ field: 'task.startDate', op: 'empty' })).toEqual(ids(undated, both))
     })
 
     it('«дата наступної задачі — сьогодні» у полуночи по Киеву: день — по поясу проекта, а не по UTC', async () => {

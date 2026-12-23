@@ -88,8 +88,9 @@ export interface TimelineTask {
   state: 'done' | 'deleted'
   subject: string
   type: { name: string; icon: TaskTypeIcon }
-  startDate: string
-  /** HH:MM; null — задача на день. */
+  /** null — задача без даты. */
+  startDate: string | null
+  /** HH:MM; null — задача на день или без даты. */
   startTime: string | null
   doneAt: string | null
   result: TaskResult | null
@@ -320,7 +321,7 @@ function item(row: TimelineRow): TimelineItem {
           state: row.task_deleted ? 'deleted' : 'done',
           subject: row.task_subject ?? '',
           type: { name: row.task_type_name ?? '', icon: row.task_type_icon ?? 'task' },
-          startDate: row.task_start_date ?? '',
+          startDate: row.task_start_date,
           startTime: row.task_start_time,
           doneAt: row.task_done_at === null ? null : new Date(row.task_done_at).toISOString(),
           result: row.task_result,

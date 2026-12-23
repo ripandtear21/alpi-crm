@@ -8,7 +8,11 @@ import { localParts, type PlannedTask, SEED_TIMEZONE } from './tasks-plan.ts'
 // сделок есть все четыре состояния метки «следующая задача», выполненные задачи — с
 // результатом в прошлом; у seed.manager02 — задача через 20 минут и неделя календаря.
 
-type Label = 'none' | 'future' | 'today' | 'overdue'
+type Label = 'none' | 'undated' | 'future' | 'today' | 'overdue'
+
+/** Задача с датой: у неё есть и начало, и конец. */
+type Dated = PlannedTask & { startDate: string; endDate: string }
+const isDated = (t: PlannedTask): t is Dated => t.startDate !== null && t.endDate !== null
 
 /**
  * Метка сделки по определению спецификации (.scratch/crm-tasks/spec.md, «Термины»): ближайшая по
@@ -18,8 +22,10 @@ type Label = 'none' | 'future' | 'today' | 'overdue'
 function label(tasks: PlannedTask[], now: Date): Label {
   const open = tasks.filter((t) => t.done === null)
   if (open.length === 0) return 'none'
-  const start = (t: PlannedTask) => `${t.startDate} ${t.startTime ?? '00:00'}`
-  const next = [...open].sort((a, b) => start(a).localeCompare(start(b)))[0] as PlannedTask
+  const dated = open.filter(isDated)
+  if (dated.length === 0) return 'undated'
+  const start = (t: Dated) => `${t.startDate} ${t.startTime ?? '00:00'}`
+  const next = [...dated].sort((a, b) => start(a).localeCompare(start(b)))[0] as Dated
   const local = localParts(SEED_TIMEZONE, now)
   const nowText = `${local.date} ${String(Math.floor(local.minutes / 60)).padStart(2, '0')}:${String(local.minutes % 60).padStart(2, '0')}`
   const endTime = next.endTime ?? next.startTime
@@ -37,14 +43,14 @@ describe('план задач seed', () => {
   if (!alpi) throw new Error('нет плана ALPI')
   const tasks = alpi.tasks.tasks
 
-  it('у открытых сделок все четыре метки; без невыполненных задач — около 30 %', () => {
+  it('у открытых сделок все пять меток; без невыполненных задач — около 30 %', () => {
     const byDeal = new Map<string, PlannedTask[]>()
     for (const t of tasks)
       if (t.dealKey) byDeal.set(t.dealKey, [...(byDeal.get(t.dealKey) ?? []), t])
     const open = alpi.deals.filter((d) => d.status === 'open' && !d.archived)
     const labels = open.map((d) => label(byDeal.get(d.key) ?? [], now))
     const count = (l: Label) => labels.filter((x) => x === l).length
-    for (const l of ['none', 'future', 'today', 'overdue'] as const)
+    for (const l of ['none', 'undated', 'future', 'today', 'overdue'] as const)
       expect(count(l)).toBeGreaterThan(0)
     const none = count('none') / open.length
     expect(none).toBeGreaterThan(0.2)
@@ -55,8 +61,22 @@ describe('план задач seed', () => {
     expect(today.some((t) => t.startTime !== null)).toBe(true)
     // Будущие на несколько дней.
     expect(
-      tasks.some((t) => t.done === null && t.endDate > t.startDate && t.startDate > '2026-12-02'),
+      tasks
+        .filter(isDated)
+        .some((t) => t.done === null && t.endDate > t.startDate && t.startDate > '2026-12-02'),
     ).toBe(true)
+  })
+
+  it('две задачи без даты: у сделки без других задач и у seed.manager02 без сделки', () => {
+    const undated = plan.projects.flatMap((p) => p.tasks.tasks).filter((t) => t.startDate === null)
+    expect(undated.map((t) => t.key)).toEqual(['task-undated-1', 'task-undated-2'])
+    for (const t of undated) {
+      expect(t).toMatchObject({ startTime: null, endDate: null, endTime: null, done: null })
+    }
+    const [onDeal, own] = undated
+    expect(tasks.filter((t) => t.dealKey === onDeal?.dealKey && t.done === null)).toEqual([onDeal])
+    expect(onDeal?.ownerKey).toBe(alpi.deals.find((d) => d.key === onDeal?.dealKey)?.ownerKey)
+    expect(own).toMatchObject({ ownerKey: 'manager-02', dealKey: null })
   })
 
   it('выполненные задачи — в прошлом и с результатом', () => {
@@ -65,7 +85,7 @@ describe('план задач seed', () => {
     for (const t of done) {
       expect(TASK_RESULTS).toContain(t.done?.result)
       expect(t.done?.at.getTime()).toBeLessThan(now.getTime())
-      expect(t.startDate <= '2026-12-02').toBe(true)
+      expect(t.startDate !== null && t.startDate <= '2026-12-02').toBe(true)
     }
   })
 
@@ -109,7 +129,7 @@ describe('план задач seed', () => {
     }
     for (const t of week) {
       expect(t.ownerKey).toBe('manager-02')
-      expect(t.done !== null).toBe(t.startDate < '2026-12-02')
+      expect(t.done !== null).toBe(t.startDate !== null && t.startDate < '2026-12-02')
     }
     expect(plan.users.find((u) => u.key === 'manager-02')?.email).toBe('seed.manager02@example.com')
   })

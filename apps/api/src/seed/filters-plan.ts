@@ -204,7 +204,7 @@ function alpiFilters(adminKey: string): PlannedFilter[] {
     }),
     project('filter-no-tasks-team-1', 'Без задач у Команді 1', {
       and: [
-        { field: 'nextTaskDate', op: 'empty' },
+        { field: 'nextTask', op: 'eq', value: 'none' },
         { field: 'owner', op: 'in_team', value: team('team-1') },
       ],
     }),
@@ -281,7 +281,7 @@ function alpiFilters(adminKey: string): PlannedFilter[] {
       ],
     }),
     personal('filter-m03-no-tasks', 'manager-03', 'Мої без задач', {
-      and: [me, { field: 'nextTaskDate', op: 'empty' }],
+      and: [me, { field: 'nextTask', op: 'eq', value: 'none' }],
     }),
     personal('filter-m03-booking', 'manager-03', 'Мої зі сплаченим бронюванням', {
       and: [me, { field: 'stage', op: 'eq', value: stage('alpi', 'Сплатив бронювання') }],
@@ -411,7 +411,7 @@ function franchFilters(adminKey: string): PlannedFilter[] {
       visibility: 'personal',
       owner: { userKey: 'manager-07' },
       teamKey: null,
-      conditions: { and: [me, { field: 'nextTaskDate', op: 'empty' }] },
+      conditions: { and: [me, { field: 'nextTask', op: 'eq', value: 'none' }] },
     },
     {
       key: 'filter-api-key-meetings',

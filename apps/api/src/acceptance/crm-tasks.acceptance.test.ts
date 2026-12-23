@@ -102,6 +102,14 @@ interface SeedDeals {
   overdueTask: TaskView
 }
 
+/** Задача с датой; у задачи без даты (тикет crm-tasks/16) пусты и начало, и конец. */
+type DatedTask = TaskView & { startDate: string; endDate: string }
+const isDated = (t: TaskView): t is DatedTask => t.startDate !== null && t.endDate !== null
+function dated(t: TaskView): DatedTask {
+  if (!isDated(t)) throw new Error(`у задачи ${t.id} нет даты`)
+  return t
+}
+
 describe('приёмка crm-tasks: задачи от карточки до колокольчика и ключа API', () => {
   let h: ApiHarness
   let jobs: Jobs
@@ -285,7 +293,7 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     if (!none[0] || !future[0] || !todayDeal) return null
     for (const deal of overdue) {
       const open = await tasks(admin, { deal: deal.id })
-      const near = open.filter((t) => t.startDate <= addDays(today, 2))
+      const near = open.filter(isDated).filter((t) => t.startDate <= addDays(today, 2))
       const only = near[0]
       if (near.length === 1 && only && only.ownerId === ownerId) {
         return {
@@ -562,12 +570,15 @@ describe('приёмка crm-tasks: задачи от карточки до ко
   })
 
   it('4. список сделок: сортировка и фильтр «Наступна задача»', async () => {
-    const order: NextTaskState[] = ['overdue', 'today', 'future', 'none']
+    const order: NextTaskState[] = ['overdue', 'today', 'future']
     const sorted = await deals(manager, { owner: 'me', sort: 'nextTask:asc' })
-    const ranks = sorted.map((d) => order.indexOf(d.nextTask?.state ?? 'none'))
+    // Без ближайшей даты («немає задач» и «є задача без дати») — в конце, между собой вперемешку.
+    const ranks = sorted.map((d) => {
+      const rank = order.indexOf(d.nextTask?.state ?? 'none')
+      return rank === -1 ? order.length : rank
+    })
     expect(ranks).toEqual([...ranks].sort((a, b) => a - b))
-    // Без задач — в конце.
-    expect(sorted.at(-1)?.nextTask?.state).toBe('none')
+    expect(['none', 'undated']).toContain(sorted.at(-1)?.nextTask?.state)
 
     const overdue = await deals(manager, { owner: 'me', filter: nextTaskIs('overdue') })
     expect(overdue.every((d) => d.nextTask?.state === 'overdue')).toBe(true)
@@ -638,15 +649,19 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     expect(todo.every((t) => t.doneAt === null && t.ownerId === manager.id)).toBe(true)
 
     const todays = await tasks(manager, { period: 'today' })
-    expect(todays.every((t) => t.startDate <= today && t.endDate >= today)).toBe(true)
+    expect(todays.map(dated).every((t) => t.startDate <= today && t.endDate >= today)).toBe(true)
     expect(todays.map((t) => t.id)).toEqual(
-      todo.filter((t) => t.startDate <= today && t.endDate >= today).map((t) => t.id),
+      todo
+        .filter(isDated)
+        .filter((t) => t.startDate <= today && t.endDate >= today)
+        .map((t) => t.id),
     )
     // «Прострочено» — открытая задача, чей конец прошёл (без времени — со следующего дня после
     // даты конца). Конец задачи может наступить между запросом и проверкой, поэтому ответ
     // сверяется с отбором из «Список справ» на моменты до и после запроса.
     const overdueAt = (at: Date) =>
       todo
+        .filter(isDated)
         .filter((t) => {
           const time = t.endTime ?? t.startTime
           return time === null
@@ -663,6 +678,7 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     const nextWeek = await tasks(manager, { period: 'next_week' })
     expect(nextWeek.map((t) => t.id)).toEqual(
       todo
+        .filter(isDated)
         .filter((t) => t.startDate <= addDays(nextMonday, 6) && t.endDate >= nextMonday)
         .map((t) => t.id),
     )
@@ -708,22 +724,26 @@ describe('приёмка crm-tasks: задачи от карточки до ко
   })
 
   it('7. календарь: перенос задачи на 15:00 — время изменилось, длительность та же', async () => {
-    const before = await json<TaskView>(await manager.api('GET', `/v1/tasks/${focusTask.id}`))
+    const before = dated(
+      await json<TaskView>(await manager.api('GET', `/v1/tasks/${focusTask.id}`)),
+    )
     const duration = minutesBetween(
       { date: before.startDate, time: before.startTime ?? '00:00' },
       { date: before.endDate, time: before.endTime ?? '00:00' },
     )
     expect(duration).toBe(30)
     // Клиент шлёт все четыре поля периода (components/task-calendar/task-move.ts).
-    const moved = await json<TaskView>(
-      await manager.api('PATCH', `/v1/tasks/${focusTask.id}`, {
-        body: {
-          startDate: before.startDate,
-          startTime: '15:00',
-          endDate: before.endDate,
-          endTime: '15:30',
-        },
-      }),
+    const moved = dated(
+      await json<TaskView>(
+        await manager.api('PATCH', `/v1/tasks/${focusTask.id}`, {
+          body: {
+            startDate: before.startDate,
+            startTime: '15:00',
+            endDate: before.endDate,
+            endTime: '15:30',
+          },
+        }),
+      ),
     )
     expect(moved).toMatchObject({
       startDate: before.startDate,
@@ -751,7 +771,7 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     ).toEqual({
       reminderMinutes: 15,
     })
-    const start = zonedInstant(focusTask.startDate, focusTask.startTime ?? '')
+    const start = zonedInstant(dated(focusTask).startDate, focusTask.startTime ?? '')
     const at = (minutes: number) => new Date(start.getTime() + minutes * MINUTE)
 
     // Задача task-reminders раз в минуту — здесь с подменённым временем.
@@ -877,9 +897,9 @@ describe('приёмка crm-tasks: задачи от карточки до ко
   it('10. менеджер с охватом «свои»: чужих задач нет в списке и календаре; прямой запрос — 404; массовое действие с чужой — 403', async () => {
     // Чужая задача — открытая задача другого менеджера команды, взятая глазами администратора
     // (не из шагов выше: шаг 10 проверяет охват сам по себе).
-    const foreignTask = (await tasks(admin, { owner: recipient.id })).find(
-      (t) => !transferredIds?.includes(t.id),
-    )
+    const foreignTask = (await tasks(admin, { owner: recipient.id }))
+      .filter(isDated)
+      .find((t) => !transferredIds?.includes(t.id))
     if (!foreignTask) throw new Error('у другого менеджера нет открытой задачи')
     const foreign = foreignTask.id
 
