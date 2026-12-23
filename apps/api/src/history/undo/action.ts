@@ -7,6 +7,7 @@ import {
   type BulkJobInfo,
   BulkRecordError,
 } from '../../bulk/registry.ts'
+import { lockReturningTasks } from '../../tasks/deal-transfer.ts'
 import type { OperationDescription } from '../operation.ts'
 import {
   executePlan,
@@ -126,8 +127,15 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       return (await touchedRecords(trx, await targetsOf(trx, undo.id))).map(recordKey)
     },
     // Записи вне прав не отдаются каркасу: они идут в отчёт отката (apply).
-    async inScope(trx, ids) {
+    async inScope(trx, ids, bulk) {
       await lockContacts(trx, ids)
+      // Со сделками вернутся их задачи (bulk-undo/deal-fields.ts): блокировки — до первой записи.
+      const deals = ids.map(parseRecordKey).filter((ref) => ref?.entityType === 'deal')
+      await lockReturningTasks(
+        trx,
+        undoIdOf(bulk.params),
+        deals.map((ref) => ref?.entityId ?? ''),
+      )
       return new Set(ids)
     },
     async apply(trx, key, bulk) {

@@ -34,7 +34,7 @@ import { currenciesAt, useDescribeChange, withMergedMark } from './deal-changes.
 import { DealHeader } from './deal-header.tsx'
 import { type DealRights, dealRights } from './deal-rights.ts'
 import { DealSidebar } from './deal-sidebar.tsx'
-import { dropDealCache, HandedOverNotice } from './handed-over.tsx'
+import { dropDealCache, dropMovedTasks, HandedOverNotice } from './handed-over.tsx'
 import { MergedDealNotice } from './merge/undo-deal-merge.tsx'
 import { registrationsQueryKey } from './registrations/registrations.tsx'
 import './deal-card.css'
@@ -351,6 +351,7 @@ export function DealCardScreen({
       }
       return changed
     })
+    if (failure === null) dropMovedTasks(queryClient, projectId)
     if (gone) dropDealCache(queryClient, projectId, dealId)
     // После правки: новую сделку в кэш кладёт она сама, это ещё не чтение.
     if (unread) setHanded({ to: name, gone: false, reads: dealReads() })

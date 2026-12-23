@@ -13,6 +13,7 @@ import {
   fakeProjectsApi,
   PROJECT_ALPI,
 } from '../../../components/project-switcher/fake-projects-api.ts'
+import { tasksQueryKey } from '../../../components/task-form/tasks-api-context.tsx'
 import { createFormat, DEFAULT_FORMAT_SETTINGS } from '../../../format/format.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
@@ -119,12 +120,12 @@ async function renderAt(
   history: FakeHistoryApi,
   language: Language = 'uk',
   customFields: FakeCustomFieldsApi = fakeCustomFieldsApi(),
+  queryClient = new QueryClient(),
 ) {
   history.members = [
     { id: 'user-1', name: 'Власник' },
     { id: 'user-2', name: 'Олена' },
   ]
-  const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: ['/settings/history'] }),
     auth: fakeAuthApi(),
@@ -265,6 +266,25 @@ describe('история операций', () => {
       expect(undone).toHaveLength(1)
       expect(all[0]?.textContent).toContain('Скасовує: Архівування угод')
     })
+  }, 15000)
+
+  it('после отмены «Задачі» не показывают прежнее из кэша (тикет crm-pipedrive-look/85)', async () => {
+    const cache = new QueryClient()
+    await renderAt(fakeHistoryApi(operations(), report()), 'uk', undefined, cache)
+    // Список «Задач», открытый раньше: экран закрыт, ответ лежит в кэше.
+    const tasks = tasksQueryKey(PROJECT_ALPI.id, 'list')
+    cache.setQueryData(tasks, ['до скасування'])
+    fireEvent.click(
+      within(rowWith(await rows(), 'Архівування угод')).getByRole('button', { name: /^Скасувати/ }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: /Архівування угод/ })
+    const confirm = await within(dialog).findByRole('button', { name: 'Скасувати операцію' })
+    expect(cache.getQueryData(tasks)).toEqual(['до скасування'])
+    fireEvent.click(confirm)
+    expect(
+      await within(dialog).findByText(/^Готово: повернули 2/, {}, { timeout: 5000 }),
+    ).toBeTruthy()
+    await waitFor(() => expect(cache.getQueryData(tasks)).toBeUndefined())
   }, 15000)
 
   it('отказ предпросмотра — текст причины, без кнопки подтверждения', async () => {

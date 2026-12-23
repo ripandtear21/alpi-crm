@@ -700,7 +700,7 @@ describe('ответственный передаёт свою сделку', ()
     })
   })
 
-  it('после передачи: новый ответственный видит контакт и заметки, задачи остаются у прежнего', async () => {
+  it('после передачи: новый ответственный видит контакт, заметки и открытые задачи, прежний — нет', async () => {
     const type = await h.owner
       .insertInto('task_type')
       .values({ project_id: project, name: 'Дзвінок (тест)', icon: 'call', sort: 100 })
@@ -722,27 +722,25 @@ describe('ответственный передаёт свою сделку', ()
     expect((await call(colleague, 'GET', contact)).status).toBe(404)
     await json(await give(manager, deal.id, colleague.id))
 
-    // Новый ответственный: контакт и заметки — вместе со сделкой; задача коллеги — вне охвата.
+    // Новый ответственный: контакт, заметки и открытая задача — вместе со сделкой (тикет 85).
     await json(await call(colleague, 'GET', contact))
     expect(JSON.stringify(await json(await call(colleague, 'GET', notes)))).toContain(
       'Домовились на п’ятницю',
     )
-    expect((await call(colleague, 'GET', `/v1/tasks/${task.id}`)).status).toBe(404)
-    // На сделке видно только то, что ближайшая задача есть.
+    expect(await json(await call(colleague, 'GET', `/v1/tasks/${task.id}`))).toMatchObject({
+      ownerId: colleague.id,
+      dealId: deal.id,
+    })
     const page = await json<{ data: { id: string; nextTask: unknown }[] }>(
       await call(colleague, 'GET', '/v1/deals?limit=200'),
     )
-    expect(page.data.find((row) => row.id === deal.id)?.nextTask).toEqual({
-      state: expect.any(String),
-      hidden: true,
+    expect(page.data.find((row) => row.id === deal.id)?.nextTask).toMatchObject({
+      taskId: task.id,
     })
 
-    // Прежний: сделки, заметок и контакта (создавал не он) нет, своя задача осталась.
+    // Прежний: ни сделки, ни заметок, ни контакта (создавал не он), ни задачи.
     expect((await call(manager, 'GET', contact)).status).toBe(404)
     expect((await call(manager, 'GET', notes)).status).toBe(404)
-    expect(await json(await call(manager, 'GET', `/v1/tasks/${task.id}`))).toMatchObject({
-      ownerId: manager.id,
-      dealId: deal.id,
-    })
+    expect((await call(manager, 'GET', `/v1/tasks/${task.id}`)).status).toBe(404)
   })
 })
