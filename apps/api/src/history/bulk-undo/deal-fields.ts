@@ -77,10 +77,7 @@ function archivedValue(value: unknown): Date | null {
   return date
 }
 
-/**
- * Архив. «Одна открытая сделка у контакта в воронке» при снятии архива держит индекс базы
- * deal_one_open_per_contact: его отказ на обновлении — OPEN_DEAL_EXISTS (revertDeal).
- */
+/** Архив: вернуть отметку или снять её. */
 function revertArchive(deal: DealRow, value: unknown): Step {
   const target = archivedValue(value)
   // Цель — «в архиве или нет»: уже в нужном состоянии — менять нечего.
@@ -184,9 +181,7 @@ async function revertDeal(
       .where('id', '=', id)
       .execute()
   } catch (error) {
-    const { constraint, code } = error as { constraint?: unknown; code?: unknown }
-    if (constraint === 'deal_one_open_per_contact') throw new UndoRefusal('OPEN_DEAL_EXISTS')
-    if (code === STAGE_DELETED) throw new UndoRefusal('STAGE_DELETED')
+    if ((error as { code?: unknown }).code === STAGE_DELETED) throw new UndoRefusal('STAGE_DELETED')
     throw error
   }
   // Автор истории и событий — тот, кто откатывает; operation_id отката ставит база.

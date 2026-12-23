@@ -1,8 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { isCalendarDay } from '@alpi/shared'
-import { type Expression, type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
+import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
-import { pipedriveIds } from '../contacts/contacts.ts'
 import { DEAL_CURRENCIES, type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
@@ -69,10 +68,9 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   блокирующая); следующий проход досвязывает.
 // - Правила CRM (spec.md, «Конфликты») — проблемы: запись не пишется и не меняется частично,
 //   прежняя версия в CRM остаётся. Валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY (В13). Сделка
-//   без контакта — контакт-заглушка или NO_CONTACT (В11, NO_CONTACT_MODE). Вторая открытая
-//   сделка контакта в воронке (индекс deal_one_open_per_contact) — OPEN_DEAL_CONFLICT (В12):
-//   в CRM открыта последняя изменённая, остальные — в архиве CRM с блокирующей проблемой.
-//   Проблема снимается, когда следующая запись сделки прошла.
+//   без контакта — контакт-заглушка или NO_CONTACT (В11, NO_CONTACT_MODE). Открытых сделок у
+//   контакта в воронке может быть сколько угодно, и все пишутся открытыми (тикет crm-deals/17,
+//   отменил В12).
 // - Воронка из списка «не переносить» (routes.ts) — сделка не пишется и проблемой не считается.
 // - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` сделки.
 //   Время (`created_at`, `updated_at`, `stage_changed_at`) — из Pipedrive (applySourceTimes);
@@ -89,8 +87,7 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 
 /**
  * Сделка Pipedrive без контакта (В11): `stub` — контакт-заглушка NO_CONTACT_STUB_NAME, своя у
- * каждой сделки (иначе открытые сделки без контакта в воронке столкнулись бы на
- * deal_one_open_per_contact); `issue` — блокирующая проблема NO_CONTACT, сделка не пишется.
+ * каждой сделки (сделки без контакта — разных людей, а не одного); `issue` — блокирующая проблема NO_CONTACT, сделка не пишется.
  */
 export type NoContactMode = 'stub' | 'issue'
 
@@ -104,7 +101,6 @@ export const NO_CONTACT_MODE: NoContactMode = 'stub'
 export const NO_CONTACT_STUB_NAME = 'з Pipedrive без контакту'
 
 /** Проблемы сделки (spec.md, «Модель данных»). */
-export const OPEN_DEAL_CONFLICT = 'OPEN_DEAL_CONFLICT'
 export const UNKNOWN_CURRENCY = 'UNKNOWN_CURRENCY'
 export const NO_ROUTE = 'NO_ROUTE'
 export const NO_CONTACT = 'NO_CONTACT'
@@ -115,7 +111,6 @@ export const NO_CONTACT = 'NO_CONTACT'
  * Отказ триггера (этап удалён, причина проигрыша в архиве — тикет 21) — тоже.
  */
 const DEAL_ISSUE_CODES = [
-  OPEN_DEAL_CONFLICT,
   UNKNOWN_CURRENCY,
   NO_CONTACT,
   PENDING_LINK,
@@ -515,39 +510,11 @@ export async function linkedParty(
   return row?.id ?? null
 }
 
-/** Есть ли открытая проблема `code` сделки в проекте транзакции. */
-async function hasOpenIssue(trx: Transaction<Database>, pipedriveId: number, code: string) {
-  const row = await trx
-    .selectFrom('pipedrive_issue')
-    .select('id')
-    .where('entity', '=', ENTITY)
-    .where('pipedrive_id', '=', String(pipedriveId))
-    .where('code', '=', code)
-    .where('resolved_at', 'is', null)
-    .executeTakeFirst()
-  return row !== undefined
-}
-
 /**
- * Сделку в архив CRM убрала синхронизация (OPEN_DEAL_CONFLICT: открыта более поздняя сделка
- * контакта в воронке), а в Pipedrive она открыта и не в архиве. Та же версия Pipedrive такую
- * сделку снова проверяет: соперница могла закрыться.
- */
-async function displacedByConflict(trx: Transaction<Database>, row: DealRow, pd: PdDeal) {
-  if (row.archived_at === null || row.deleted_at !== null) return false
-  if (pd.status !== 'open' || pd.archivedAt !== null || !sameTime(pd.updatedAt, row.updated_at)) {
-    return false
-  }
-  return hasOpenIssue(trx, pd.pipedriveId, OPEN_DEAL_CONFLICT)
-}
-
-/**
- * Живая сделка осталась на контакте в корзине: контакт объединили в Pipedrive, а
- * перенести сделку на контакт-победителя объединение не смогло — у победителя уже открытая
- * сделка в этой воронке (deal_one_open_per_contact, contacts.ts moveContactRefs). Та же версия
- * такую сделку пишет заново: контакт — по ссылке персоны (уже победитель); соперница победителя
- * не позже её — сделка вытесняется (в архив CRM с OPEN_DEAL_CONFLICT, displacedByConflict её
- * потом откроет), а не остаётся открытой на контакте в корзине (тикет 16, ревью круга 1).
+ * Живая сделка осталась на контакте в корзине: контакт объединили в Pipedrive до тикета
+ * crm-deals/17, когда объединение не переносило сделку, если у контакта-победителя уже была
+ * открытая в этой воронке. Та же версия такую сделку пишет заново: контакт — по ссылке персоны
+ * (уже победитель), а не остаётся открытой на контакте в корзине (тикет 16, ревью круга 1).
  */
 async function onTrashedContact(trx: Transaction<Database>, row: DealRow): Promise<boolean> {
   if (row.deleted_at !== null) return false
@@ -560,65 +527,6 @@ async function onTrashedContact(trx: Transaction<Database>, row: DealRow): Promi
   return contact !== undefined
 }
 
-/**
- * Сделка `alias` открыта, не в архиве и не в корзине — условие индекса deal_one_open_per_contact:
- * таких у контакта в воронке не больше одной.
- */
-export function openLiveDeal(alias: string): RawBuilder<boolean> {
-  return sql<boolean>`(${sql.ref(`${alias}.status`)} = 'open' and ${sql.ref(`${alias}.archived_at`)} is null and ${sql.ref(`${alias}.deleted_at`)} is null)`
-}
-
-/**
- * У контакта `contact` в воронке и проекте сделки `alias` есть другая открытая сделка
- * (openLiveDeal) — соперница по индексу deal_one_open_per_contact.
- */
-export function hasOpenRival(alias: string, contact: Expression<unknown>): RawBuilder<boolean> {
-  return sql<boolean>`exists (
-    select 1 from deal r
-    where r.project_id = ${sql.ref(`${alias}.project_id`)}
-      and r.pipeline_id = ${sql.ref(`${alias}.pipeline_id`)}
-      and r.primary_contact_id = ${contact} and r.id <> ${sql.ref(`${alias}.id`)}
-      and ${openLiveDeal('r')}
-  )`
-}
-
-/**
- * Другая открытая сделка того же контакта в воронке (openLiveDeal, индекс
- * deal_one_open_per_contact) и её основной id Pipedrive (undefined — сделка не из Pipedrive).
- */
-export async function openRival(
-  trx: Transaction<Database>,
-  pipelineId: string,
-  contactId: string,
-  selfId: string | null,
-) {
-  let query = trx
-    .selectFrom('deal')
-    .select(['id', 'updated_at'])
-    .where('pipeline_id', '=', pipelineId)
-    .where('primary_contact_id', '=', contactId)
-    .where(openLiveDeal('deal'))
-  if (selfId !== null) query = query.where('id', '<>', selfId)
-  const rival = await query.forUpdate().executeTakeFirst()
-  if (!rival) return null
-  const rivalPipedriveId = (await pipedriveIds(trx, 'deal', [rival.id])).get(rival.id)
-  return { ...rival, pipedriveId: rivalPipedriveId }
-}
-
-/**
- * Сделка `pd` изменена позже соперницы (В12: в CRM открыта последняя изменённая). Равное время
- * — больший id Pipedrive: порядок прохода итог не меняет. Сделку не из Pipedrive синхронизация
- * не вытесняет.
- */
-function laterThan(
-  pd: PdDeal,
-  rival: { updated_at: Date | string; pipedriveId: number | undefined },
-): boolean {
-  if (rival.pipedriveId === undefined) return false
-  if (sameTime(pd.updatedAt, rival.updated_at)) return pd.pipedriveId > rival.pipedriveId
-  return isNewer(pd.updatedAt, rival.updated_at)
-}
-
 /** Что запись знает о связях сделки в проекте после проверок. */
 interface Resolved {
   pipelineId: string
@@ -627,25 +535,19 @@ interface Resolved {
   /** id контакта; `stub` — заглушка, заводится при записи. */
   contact: string | 'stub'
   organizationId: string | null
-  rival: { id: string; pipedriveId: number } | null
-  /** Сделка вытеснена соперницей (`displace` в check): пишется в архив CRM. */
-  displaced: boolean
 }
 
 /**
  * Проверки сделки в проекте транзакции без изменений в базе: валюта, воронка и этап, причина
- * проигрыша, контакт, организация, вторая открытая сделка. Проблемы — в `issues` (поднимаются
- * не прошедшие, закрываются прошедшие). null — есть блокирующая проблема. `displace` — открытая
- * соперница не позже сделки её не блокирует, а вытесняет (`displaced`; onTrashedContact).
+ * проигрыша, контакт, организация. Проблемы — в `issues` (поднимаются не прошедшие, закрываются
+ * прошедшие). null — есть блокирующая проблема.
  */
 async function check(
   trx: Transaction<Database>,
   projectId: string,
   pd: PdDeal,
-  row: DealRow | null,
   noContact: NoContactMode,
   issues: PendingIssues,
-  displace: boolean,
 ): Promise<Resolved | null> {
   const key = (code: string) => dealKey(projectId, pd.pipedriveId, code)
   let blocked = false
@@ -710,26 +612,6 @@ async function check(
     issues.resolve.push(key(PENDING_LINK))
   }
 
-  // Вторая открытая сделка: только у открытой не архивной, когда воронка и контакт известны.
-  // У заглушки своя сделка — соперницы нет.
-  let rival: Resolved['rival'] = null
-  let displaced = false
-  if (pipelineId !== null && contact !== null) {
-    const live = pd.status === 'open' && pd.archivedAt === null
-    const other =
-      live && contact !== 'stub' ? await openRival(trx, pipelineId, contact, row?.id ?? null) : null
-    // OPEN_DEAL_CONFLICT закрывает только состоявшаяся запись (writeDeal): закрытая здесь, при
-    // блокировке позже вытесненная сделка осталась бы в архиве без проверки (displacedByConflict).
-    if (other && !laterThan(pd, other)) {
-      // Соперница не позже: сделка блокируется, а с `displace` — вытесняется в архив.
-      if (displace) issues.raise.push({ ...key(OPEN_DEAL_CONFLICT), blocking: true })
-      else verdict(OPEN_DEAL_CONFLICT, false)
-      displaced = displace
-    } else if (other?.pipedriveId !== undefined) {
-      rival = { id: other.id, pipedriveId: other.pipedriveId }
-    }
-  }
-
   if (blocked || pipelineId === null || stage === undefined || contact === null) return null
   return {
     pipelineId,
@@ -737,8 +619,6 @@ async function check(
     lostReasonId: reasonId,
     contact,
     organizationId,
-    rival,
-    displaced,
   }
 }
 
@@ -760,7 +640,6 @@ async function writeDeal(
   if (
     row &&
     !isNewer(pd.updatedAt, row.updated_at) &&
-    !(await displacedByConflict(trx, row, pd)) &&
     !(contactTrashed && sameTime(pd.updatedAt, row.updated_at))
   ) {
     const live = row.deleted_at === null
@@ -795,34 +674,10 @@ async function writeDeal(
   }
 
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
-  const resolved = await check(
-    trx,
-    projectId,
-    pd,
-    row,
-    ctx.noContact ?? NO_CONTACT_MODE,
-    issues,
-    contactTrashed,
-  )
+  const resolved = await check(trx, projectId, pd, ctx.noContact ?? NO_CONTACT_MODE, issues)
   if (resolved === null) return blocked
   const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
   if (owner.blocked) return blocked
-
-  // Сделка изменена позже соперницы: соперница — в архив CRM с блокирующей проблемой (В12).
-  if (resolved.rival) {
-    await trx
-      .updateTable('deal')
-      .set({ archived_at: sql`now()` })
-      .where('id', '=', resolved.rival.id)
-      .execute()
-    // Без версии: это проблема соперницы, и закрыть её должна любая её запись, а не версия не
-    // старее этой сделки.
-    issues.raise.push({
-      ...dealKey(projectId, resolved.rival.pipedriveId, OPEN_DEAL_CONFLICT),
-      blocking: true,
-      version: null,
-    })
-  }
 
   const contactId =
     resolved.contact === 'stub'
@@ -857,8 +712,7 @@ async function writeDeal(
       .set({
         ...values,
         stage_changed_at: pd.stageChangedAt,
-        // Вытесненная (контакт в корзине, у победителя открытая не позже её) — в архив CRM.
-        archived_at: resolved.displaced ? sql`now()` : pd.archivedAt,
+        archived_at: pd.archivedAt,
         lost_reason_text: null,
         lost_comment: null,
         deleted_at: null,
@@ -869,16 +723,11 @@ async function writeDeal(
     if (row.primary_contact_id !== contactId) await trashStubContact(trx, row.primary_contact_id)
   } else {
     // `archived_at` роль приложения при вставке не пишет (0010_deals, DEAL_INSERTABLE).
-    // Открытую архивную сделку сразу открытой не вставить: у контакта в воронке может быть
-    // живая открытая сделка (deal_one_open_per_contact не считает архивные). Поэтому она
-    // вставляется выигранной и в той же транзакции становится открытой архивной.
-    const viaWon = pd.status === 'open' && pd.archivedAt !== null
     const inserted = await trx
       .insertInto('deal')
       .values({
         project_id: projectId,
         ...values,
-        ...(viaWon ? { status: 'won', won_at: pd.archivedAt } : {}),
         created_by: pd.creatorPipedriveId
           ? (ctx.users.get(pd.creatorPipedriveId)?.userId ?? null)
           : null,
@@ -889,7 +738,7 @@ async function writeDeal(
     if (pd.archivedAt !== null) {
       await trx
         .updateTable('deal')
-        .set({ status: pd.status, won_at: pd.wonAt, archived_at: pd.archivedAt })
+        .set({ archived_at: pd.archivedAt })
         .where('id', '=', id)
         .execute()
     }
@@ -903,8 +752,6 @@ async function writeDeal(
     updated_at: pd.updatedAt,
     stage_changed_at: pd.stageChangedAt,
   })
-  if (!resolved.displaced)
-    issues.resolve.push(dealKey(projectId, pd.pipedriveId, OPEN_DEAL_CONFLICT))
   await resolveRejected(trx, projectId, ENTITY, pd.pipedriveId, pd.updatedAt)
   return { id, outcome: row ? 'updated' : 'created', current: true }
 }

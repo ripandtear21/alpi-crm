@@ -8,13 +8,14 @@ import type {
   PipelineSummary,
   ProjectAccess,
 } from '@alpi/shared'
-import { readPage } from '@alpi/shared'
+import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAYED_HEADER, readPage } from '@alpi/shared'
 import {
   createFilterMenuApi,
   type FilterMenuApi,
 } from '../../components/filter-menu/filter-menu-api.ts'
 import type { NextTaskLabel } from '../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
+import { type OpenDeals, openDealsPath } from './open-deals-hint.tsx'
 
 // Запросы канбана к API (apps/api/src/deals): `/api/v1/...` в контексте проекта. Отказ —
 // DealsApiError с кодом и подробностями ответа (список полей этапа, «клиент уже в работе у …»).
@@ -178,13 +179,21 @@ export class DealsApiError extends Error {
   readonly code: string
   /** Подробности отказа: `fields`, `dealId`, `managerName`, `path`… */
   readonly details: Record<string, unknown>
+  /** Сохранённый отказ прошлого запроса с тем же `Idempotency-Key` (create-attempt.tsx). */
+  readonly replayed: boolean
 
-  constructor(status: number, code: string, details: Record<string, unknown> = {}) {
+  constructor(
+    status: number,
+    code: string,
+    details: Record<string, unknown> = {},
+    replayed = false,
+  ) {
     super(`API ответил ${status} ${code}`)
     this.name = 'DealsApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.replayed = replayed
   }
 }
 
@@ -220,8 +229,11 @@ export interface DealsApi {
   win(projectId: string, dealId: string, custom?: Record<string, unknown>): Promise<void>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<void>
   take(projectId: string, dealId: string): Promise<void>
-  create(projectId: string, input: NewDealInput): Promise<{ id: string }>
+  /** `idempotencyKey` — один на попытку: повтор с ним второй сделки не создаёт (create-attempt.tsx). */
+  create(projectId: string, input: NewDealInput, idempotencyKey: string): Promise<{ id: string }>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>
+  /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
+  openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
   /** Организация по id: название организации выбранного контакта. */
   organization(projectId: string, organizationId: string): Promise<OrganizationOption>
   searchOrganizations(projectId: string, text: string): Promise<OrganizationOption[]>
@@ -236,8 +248,10 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     path: string,
     body?: unknown,
     base = '/api/v1',
+    idempotencyKey?: string,
   ): Promise<T> {
     const headers = projectHeaders(projectId)
+    if (idempotencyKey !== undefined) headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey)
     if (body !== undefined) headers.set('content-type', 'application/json')
     const res = await fetchImpl(`${base}${path}`, {
       method,
@@ -256,6 +270,7 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         typeof payload?.details === 'object' && payload.details !== null
           ? (payload.details as Record<string, unknown>)
           : {},
+        res.headers.get(IDEMPOTENT_REPLAYED_HEADER) === 'true',
       )
     }
     return (await res.json()) as T
@@ -310,9 +325,12 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     win: (projectId, dealId, custom) => action(projectId, dealId, 'win', custom ? { custom } : {}),
     lose: (projectId, dealId, input) => action(projectId, dealId, 'lose', input),
     take: (projectId, dealId) => action(projectId, dealId, 'take'),
-    create: (projectId, input) => send(projectId, 'POST', '/deals', input),
+    create: (projectId, input, idempotencyKey) =>
+      send(projectId, 'POST', '/deals', input, undefined, idempotencyKey),
     searchContacts: (projectId, text) =>
       send(projectId, 'GET', `/contacts?${query({ q: text, limit: '10' })}`),
+    openDeals: async (projectId, contactId, pipelineId) =>
+      readPage(await send<Page<BoardDeal>>(projectId, 'GET', openDealsPath(contactId, pipelineId))),
     organization: (projectId, id) =>
       send(projectId, 'GET', `/organizations/${encodeURIComponent(id)}`),
     searchOrganizations: (projectId, text) =>

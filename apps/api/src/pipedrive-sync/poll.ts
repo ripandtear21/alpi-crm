@@ -13,12 +13,7 @@ import type { ArchiveList } from './archive.ts'
 import { mergeLinked as mergeParty, trashLinked as trashParty } from './contacts.ts'
 import { trySyncLock } from './context.ts'
 import { fetchDealProducts } from './deal-products.ts'
-import {
-  hasOpenRival,
-  mergeLinked as mergeDeal,
-  OPEN_DEAL_CONFLICT,
-  trashLinked as trashDeal,
-} from './deals.ts'
+import { mergeLinked as mergeDeal, trashLinked as trashDeal } from './deals.ts'
 import { syncDictionaries } from './dictionaries.ts'
 import {
   createLoadContext,
@@ -38,7 +33,6 @@ import {
   updateTime,
 } from './entities.ts'
 import { queueDealHistory } from './history-state.ts'
-import { PIPEDRIVE_SOURCE } from './links.ts'
 import { fetchNotes, trashLinked as trashNote } from './notes.ts'
 import { fetchTasks, trashTask } from './tasks.ts'
 import { projectsWithLink } from './trash-links.ts'
@@ -63,11 +57,9 @@ import { projectsWithLink } from './trash-links.ts'
 //   опрос и каждое перечитывание, до очереди pipedrive_inbox — это 5 запросов; поэтому
 //   /v1/recents для типов задач не нужен. Описания полей — раз в час (FieldCache процесса): им
 //   запись полей, а между ними — те же описания для значений.
-// - Изменённые сделки дают ещё два прохода: вытесненные сделки (открытая OPEN_DEAL_CONFLICT),
-//   у которых в CRM больше нет открытой соперницы (её закрыли или убрали), — вытесненная снова
-//   открывается той же версией; и задачи и заметки сделок, у которых есть копия в другом проекте
-//   (перенос: их update_time в Pipedrive не меняется). Ночная сверка (reconcile.ts) догоняет
-//   остальное.
+// - Изменённые сделки дают ещё один проход: задачи и заметки сделок, у которых есть копия в другом
+//   проекте (перенос: их update_time в Pipedrive не меняется). Ночная сверка (reconcile.ts)
+//   догоняет остальное.
 // - Воронка из списка «не переносить» (routes.ts) — не проблема: её сделки, их задачи и заметки
 //   пропускаются (withSkippedDeals).
 // - Записи, которых нет (404, 410), — удаление: копии в корзину; запись с `merged_to_id` —
@@ -424,7 +416,7 @@ export interface PollResult {
   /** Обработано строк pipedrive_inbox. */
   inbox: number
   entities: { name: LoadEntity; records: number; result: EntityResult }[]
-  /** Записи, которые не прочитались по id (очередь, вытесненные сделки, контакты сделок). */
+  /** Записи, которые не прочитались по id (очередь, контакты сделок). */
   failed: RecordFailure[]
 }
 
@@ -494,21 +486,11 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
   if (polled.has('deal')) {
     const deals = await ctx.list('deals')
     const result = await entityDef('deal').write(ctx)
-    // Вытесненные сделки (OPEN_DEAL_CONFLICT): их версия не меняется, когда соперницу закрыли.
-    const extra = await displacedDeals(opts, ctx, deals, failed)
-    if (extra.length > 0) {
-      ctx.setList('deals', [...deals, ...extra])
-      mergeResult(
-        result,
-        await entityDef('deal').write(ctx, new Set(extra.map(recordId) as number[])),
-      )
-    }
-    const all = await ctx.list('deals')
-    ctx.setList('deal_products', await fetchDealProducts(opts.client, all))
+    ctx.setList('deal_products', await fetchDealProducts(opts.client, deals))
     const products = await entityDef('deal_product').write(ctx)
 
     // Задачи и заметки сделок, перенесённых в другой проект: их update_time не меняется.
-    const moved = await movedDeals(ctx, all)
+    const moved = await movedDeals(ctx, deals)
     for (const [name, fetchOf] of [
       ['task', (id: number) => fetchTasks(opts.client, { deal_id: id })],
       ['note', (id: number) => fetchNotes(opts.client, { deal_id: id })],
@@ -524,8 +506,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     }
     // Курсор сделок — после всех чтений, которые от них зависят (товары, задачи и заметки
     // перенесённых сделок): остановка расхода там (429, 403) оставляет его на месте, и
-    // следующий опрос перечитает эти сделки. Курсор — по изменённым: перечитанные вытесненные
-    // его не двигают.
+    // следующий опрос перечитает эти сделки.
     // История сделок (тикет 19): сделка не старше курсора, уже пройденная историей, — на повтор;
     // до сохранения курсора: падение между ними не теряет постановку (опрос перечитает сделки).
     const since = cursors.get('deal') ?? new Date(0)
@@ -617,52 +598,6 @@ async function writeDictionaries(ctx: LoadContext): Promise<EntityResult> {
     add('issues', r.issues.length)
   }
   return result
-}
-
-/**
- * Вытесненные сделки проектов зеркала (открытая OPEN_DEAL_CONFLICT, копия в CRM убрана в архив),
- * у которых в CRM больше нет открытой соперницы — открытой сделки того же контакта в той же
- * воронке, не в архиве и не в корзине: её закрыли или убрали. Только их перечитывают по id
- * (вытесненная снова открывается той же версией, deals.ts); пока соперница открыта, запроса нет
- * — иначе каждый опрос тратил бы на них лимит запросов (тикет 16, ревью круга 1). Изменённые
- * сделки пропускаются: они уже прочитаны. Нет в Pipedrive — пропуск: удаление найдёт сверка.
- */
-async function displacedDeals(
-  opts: SyncOptions,
-  ctx: LoadContext,
-  changed: unknown[],
-  failed: RecordFailure[],
-): Promise<unknown[]> {
-  const seen = new Set(changed.map((raw) => recordId(raw)))
-  const ids = new Set<number>()
-  for (const projectId of ctx.projects) {
-    const rows = await withProject(opts.db, projectId, (trx) =>
-      sql<{ pipedrive_id: string }>`
-        select distinct i.pipedrive_id
-        from pipedrive_issue i
-        join external_link l
-          on l.project_id = i.project_id and l.entity_type = 'deal'
-          and l.source = ${PIPEDRIVE_SOURCE} and l.external_id = i.pipedrive_id
-        join deal d on d.id = l.entity_id::uuid and d.project_id = l.project_id
-        where i.project_id = ${projectId}::uuid and i.entity = 'deal'
-          and i.code = ${OPEN_DEAL_CONFLICT} and i.resolved_at is null
-          and d.deleted_at is null
-          and not ${hasOpenRival('d', sql.ref('d.primary_contact_id'))}
-      `
-        .execute(trx)
-        .then((result) => result.rows),
-    )
-    for (const r of rows) {
-      const id = Number(r.pipedrive_id)
-      if (Number.isSafeInteger(id) && id > 0 && !seen.has(id)) ids.add(id)
-    }
-  }
-  const out: unknown[] = []
-  for (const id of ids) {
-    const raw = await oneRecord(failed, 'deal', id, () => fetchRecord(opts.client, 'deal', id))
-    if (raw !== null && recordId(raw) === id && idField(raw, 'merged_to_id') === null) out.push(raw)
-  }
-  return out
 }
 
 /**

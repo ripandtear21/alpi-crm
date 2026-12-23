@@ -1,7 +1,7 @@
 import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
-import { NO_CONTACT, NO_ROUTE, OPEN_DEAL_CONFLICT, UNKNOWN_CURRENCY } from './deals.ts'
+import { NO_CONTACT, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   type EntityResult,
   entityDef,
@@ -84,12 +84,6 @@ export const REASONS: Record<string, Reason> = {
     'review',
     'только вместе со связанной записью',
     'связанной записи нет в CRM: у неё своя причина в этом списке, или её нет в Pipedrive',
-  ),
-  [OPEN_DEAL_CONFLICT]: reason(
-    'loss',
-    'review',
-    NO,
-    'у контакта в воронке открыта сделка, изменённая позже: закройте лишнюю в Pipedrive',
   ),
   [UNKNOWN_CURRENCY]: reason('loss', 'review', NO, 'смените валюту в Pipedrive'),
   [NO_ROUTE]: reason(

@@ -24,7 +24,7 @@ import {
   type StageEntryValue,
 } from '@alpi/shared'
 import { expressionBuilder, type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { contactScopePredicate } from '../contacts/scope.ts'
+import { contactScopePredicate, dealShowsPrimaryContact } from '../contacts/scope.ts'
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import { dealInScope } from '../deals/scope.ts'
 import { todayIn } from '../rates/dates.ts'
@@ -99,6 +99,15 @@ type FieldSql =
 
 const ref = (column: string) => sql.ref(column)
 
+/**
+ * «Есть строка `rows`» (`from … where …`) — условие, которое база проверяет отдельно для каждой
+ * строки списка: поиском по индексу или по заранее собранному набору (crm-build/24). Без `is true`
+ * она превращает `exists` в соединение таблиц, а сколько строк найдёт «містить …» — не знает и
+ * занижает в сотни раз: «мітка І організація» перебирала все пары сделок и организаций и не
+ * отвечала за 10 секунд.
+ */
+const rowExists = (rows: RawBuilder<unknown>) => sql<SqlBool>`(exists (select 1 ${rows}) is true)`
+
 // ---- Задачи и товары сделки (тикет crm-filters/03) -------------------------------------------
 //
 // Поля `task.*` и `product.*` — условие по строкам связанной записи: верно, если ему отвечает
@@ -156,50 +165,55 @@ const EMPTY_WITHOUT_ROWS: ReadonlySet<Related> = new Set(['registration', 'organ
 // (и с правом смотреть сделки): условие по контакту не должно раскрывать чужую задачу или сделку
 // (ADR 0007, дополнение тикета 22). Удалённые задачи и сделки, слитые сделки не считаются.
 
-/** Строки товаров не удалённых и не слитых сделок `link` в охвате сделок того, кто смотрит. */
-function productRowsOf(link: RawBuilder<SqlBool>, viewer: FilterViewer): RawBuilder<unknown> {
-  return sql`from deal
+/**
+ * «Есть строка товара» не удалённых и не слитых сделок `link` в охвате сделок того, кто смотрит,
+ * для которой верно `own`.
+ */
+function productExists(
+  link: RawBuilder<SqlBool>,
+  own: RawBuilder<SqlBool>,
+  viewer: FilterViewer,
+): RawBuilder<SqlBool> {
+  return rowExists(sql`from deal
     join deal_product dp on dp.project_id = deal.project_id and dp.deal_id = deal.id
     join product pr on pr.project_id = dp.project_id and pr.id = dp.product_id
     where ${link} and deal.deleted_at is null and deal.merged_into_id is null
-      and ${dealScopeSql(viewer)}`
+      and ${dealScopeSql(viewer)} and ${own}`)
 }
 
-/** Строки задач и товаров строки списка контактов и организаций: `from … where …`. */
-const LIST_RELATED_ROWS: Record<
+/** «Есть задача или товар строки списка контактов и организаций, для которых верно `own`». */
+const LIST_RELATED_EXISTS: Record<
   'contacts' | 'organizations',
-  Partial<Record<Related, (viewer: FilterViewer) => RawBuilder<unknown>>>
+  Partial<Record<Related, (own: RawBuilder<SqlBool>, viewer: FilterViewer) => RawBuilder<SqlBool>>>
 > = {
   contacts: {
-    task: (viewer) => sql`from task_contact tc
-      join task t on t.project_id = tc.project_id and t.id = tc.task_id
-      where tc.project_id = contact.project_id and tc.contact_id = contact.id
-        and t.deleted_at is null and ${taskScopeSql(viewer)}`,
-    product: (viewer) =>
-      productRowsOf(
+    task: (own, viewer) =>
+      rowExists(sql`from task_contact tc
+        join task t on t.project_id = tc.project_id and t.id = tc.task_id
+        where tc.project_id = contact.project_id and tc.contact_id = contact.id
+          and t.deleted_at is null and ${taskScopeSql(viewer)} and ${own}`),
+    product: (own, viewer) =>
+      productExists(
         sql<SqlBool>`deal.project_id = contact.project_id and deal.primary_contact_id = contact.id`,
+        own,
         viewer,
       ),
   },
   organizations: {
-    task: (viewer) => sql`from task t
-      where t.project_id = organization.project_id and t.organization_id = organization.id
-        and t.deleted_at is null and ${taskScopeSql(viewer)}`,
-    product: (viewer) =>
-      productRowsOf(
+    // Организации подходящих задач собираются один раз: индекса по организации у задач нет, и
+    // поиск для каждой организации перебирал бы все задачи проекта (crm-build/24). `distinct` —
+    // набор мал, и база хранит его в памяти и там, где её обычные 8 МБ (выгрузка CSV).
+    task: (own, viewer) => sql<SqlBool>`((organization.project_id, organization.id) in (
+      select distinct t.project_id, t.organization_id from task t
+      where t.organization_id is not null and t.deleted_at is null
+        and ${taskScopeSql(viewer)} and ${own}) is true)`,
+    product: (own, viewer) =>
+      productExists(
         sql<SqlBool>`deal.project_id = organization.project_id and deal.organization_id = organization.id`,
+        own,
         viewer,
       ),
   },
-}
-
-/** Строки связанной записи `via` строки списка `entity`: `from … where …`. */
-function relatedRows(entity: ConditionEntity, via: Related, viewer: FilterViewer) {
-  if (entity === 'deals') return RELATED_ROWS[via]
-  const rows = entity === 'tasks' ? undefined : LIST_RELATED_ROWS[entity][via]
-  // FIELD_SQL описывает поля `via` только у сущностей, где эти строки есть.
-  if (!rows) throw new Error(`связанная запись ${via} у фильтра ${entity}`)
-  return rows(viewer)
 }
 
 /** «Есть строка связанной записи `via` строки `entity`, для которой верно `condition`». */
@@ -209,7 +223,11 @@ function relatedExists(
   condition: RawBuilder<SqlBool>,
   viewer: FilterViewer,
 ): RawBuilder<SqlBool> {
-  return sql<SqlBool>`exists (select 1 ${relatedRows(entity, via, viewer)} and ${condition})`
+  if (entity === 'deals') return rowExists(sql`${RELATED_ROWS[via]} and ${condition}`)
+  const exists = entity === 'tasks' ? undefined : LIST_RELATED_EXISTS[entity][via]
+  // FIELD_SQL описывает поля `via` только у сущностей, где эти строки есть.
+  if (!exists) throw new Error(`связанная запись ${via} у фильтра ${entity}`)
+  return exists(condition, viewer)
 }
 
 /**
@@ -293,8 +311,9 @@ function productCondition(
  */
 function taskContactCondition(condition: FilterCondition): RawBuilder<SqlBool> {
   const listed = Array.isArray(condition.value) ? condition.value : [condition.value]
-  const rows = (and: RawBuilder<SqlBool>) => sql<SqlBool>`exists (select 1 from task_contact tc
-    where tc.project_id = task.project_id and tc.task_id = task.id and ${and})`
+  const rows = (and: RawBuilder<SqlBool>) =>
+    rowExists(sql`from task_contact tc
+      where tc.project_id = task.project_id and tc.task_id = task.id and ${and}`)
   const anyOf = rows(sql<SqlBool>`tc.contact_id = any(${CAST_ARRAY.uuid(listed)})`)
   const anyRow = rows(sql<SqlBool>`true`)
   switch (condition.op) {
@@ -328,7 +347,7 @@ const stageEntries = (stages: RawBuilder<unknown>) => sql`from deal_stage_entry 
 /** Этап «був»: сделка стояла на одном из этапов `condition.value` (сейчас или раньше). */
 function stageWasCondition(condition: FilterCondition): RawBuilder<SqlBool> {
   const listed = Array.isArray(condition.value) ? condition.value : [condition.value]
-  return sql<SqlBool>`exists (select 1 ${stageEntries(CAST_ARRAY.uuid(listed))})`
+  return rowExists(stageEntries(CAST_ARRAY.uuid(listed)))
 }
 
 /**
@@ -343,7 +362,7 @@ function stageEnteredCondition(
   const { stage, at } = condition.value as StageEntryValue
   const entries = stageEntries(CAST_ARRAY.uuid([stage]))
   if (at === undefined) {
-    const entered = sql<SqlBool>`exists (select 1 ${entries})`
+    const entered = rowExists(entries)
     return condition.op === 'neq' ? sql<SqlBool>`(not ${entered})` : entered
   }
   // Последний вход — первая строка индекса deal_stage_entry_idx (… entered_at desc).
@@ -372,8 +391,7 @@ const DEAL_LABEL_ROWS = sql`from deal_label_link dl
 function labelsCondition(condition: FilterCondition): RawBuilder<SqlBool> {
   const listed = Array.isArray(condition.value) ? condition.value : []
   const labels = () => CAST_ARRAY.uuid(listed)
-  const rows = (and: RawBuilder<SqlBool>) =>
-    sql<SqlBool>`exists (select 1 ${DEAL_LABEL_ROWS} and ${and})`
+  const rows = (and: RawBuilder<SqlBool>) => rowExists(sql`${DEAL_LABEL_ROWS} and ${and}`)
   const anyLabel = rows(sql<SqlBool>`true`)
   const anyOf = () => rows(sql<SqlBool>`dl.label_id = any(${labels()})`)
   // «Є всі»: нет такой метки из списка, которой нет на сделке.
@@ -515,7 +533,7 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
   },
   // Поля `organization.*` и `deal.*` контакта, `contact.*` и `deal.*` организации — строки
   // FIELD_SQL их списков в подзапросе (relatedRecordCondition); задачи и товары — строки
-  // LIST_RELATED_ROWS (тикет crm-filters/22). Регистрации сделок `deal.registration.*` (тикет
+  // LIST_RELATED_EXISTS (тикет crm-filters/22). Регистрации сделок `deal.registration.*` (тикет
   // crm-filters/34) — тем же путём: строки `registration.*` фильтра сделок по сделкам в охвате
   // сделок, адрес страницы — ещё и только с контактом регистрации в охвате контактов и не в
   // корзине.
@@ -709,47 +727,103 @@ const RELATED_LIST: Record<FieldEntity, FilterEntity> = {
 }
 
 /**
- * Строки связанной записи `via` строки списка: `from … where …` (дальше — `and …`). Какие
+ * «Есть связанная запись `via` строки списка в охвате `scope`, для которой верно `own`». Какие
  * префиксы (`via.`) принимает фильтр сущности — CUSTOM_FIELD_VIAS.
  */
-const RECORD_ROWS: {
-  [E in ConditionEntity]: Partial<Record<FieldEntity, RawBuilder<unknown>>>
-} = {
-  deals: { contact: RELATED_ROWS.contact, organization: RELATED_ROWS.organization },
+type RecordExists = (
+  own: RawBuilder<SqlBool>,
+  scope: RawBuilder<SqlBool>,
+  viewer: FilterViewer,
+) => RawBuilder<SqlBool>
+
+/** Проверка каждой строки списка: `rows` — строки связанной записи (`from … where …`). */
+const foundIn =
+  (rows: RawBuilder<unknown>): RecordExists =>
+  (own, scope) =>
+    rowExists(sql`${rows} and ${scope} and ${own}`)
+
+/**
+ * Контакт сделки (crm-build/24): подходящие по имени и полям собираются в набор один раз. Проверка
+ * контакта у каждой сделки читала в 12–17 раз больше страниц: у крупного менеджера сделок десятки
+ * тысяч. Охват — вторым условием, и чаще всего его решает сама сделка (dealShowsPrimaryContact);
+ * иначе контакт проверяется отдельно. Проект не сравнивается: контакт сделки — из её проекта
+ * (внешний ключ deal_primary_contact_fkey), а без него набор занимает меньше памяти.
+ */
+const dealContactExists: RecordExists = (own, scope, viewer) => sql<SqlBool>`(
+  (deal.primary_contact_id in (
+    select contact.id from contact
+    where contact.deleted_at is null and contact.merged_into_id is null and ${own}) is true)
+  and (${dealShowsContactSql(viewer)} or ${rowExists(sql`${RELATED_ROWS.contact} and ${scope}`)}))`
+
+const RECORD_EXISTS: { [E in ConditionEntity]: Partial<Record<FieldEntity, RecordExists>> } = {
+  deals: {
+    contact: dealContactExists,
+    // Организация — тоже набором; из проекта сделки — по deal_organization_fkey.
+    organization: (own, scope) => sql<SqlBool>`(deal.organization_id in (
+      select organization.id from organization
+      where organization.deleted_at is null and ${scope} and ${own}) is true)`,
+  },
   // Контакт (тикет crm-filters/22): его организация не в корзине; сделки, где он основной
   // (участие в сделке не считается), не в корзине и не слитые.
   contacts: {
-    organization: sql`from organization
+    organization: foundIn(sql`from organization
       where organization.project_id = contact.project_id
-        and organization.id = contact.organization_id and organization.deleted_at is null`,
-    deal: sql`from deal
+        and organization.id = contact.organization_id and organization.deleted_at is null`),
+    deal: foundIn(sql`from deal
       where deal.project_id = contact.project_id and deal.primary_contact_id = contact.id
-        and deal.deleted_at is null and deal.merged_into_id is null`,
+        and deal.deleted_at is null and deal.merged_into_id is null`),
   },
   // Организация (тикет crm-filters/22): её люди не в корзине (слитые отсекает охват контактов),
   // её сделки не в корзине и не слитые.
   organizations: {
-    contact: sql`from contact
+    contact: foundIn(sql`from contact
       where contact.project_id = organization.project_id
-        and contact.organization_id = organization.id and contact.deleted_at is null`,
-    deal: sql`from deal
+        and contact.organization_id = organization.id and contact.deleted_at is null`),
+    deal: foundIn(sql`from deal
       where deal.project_id = organization.project_id and deal.organization_id = organization.id
-        and deal.deleted_at is null and deal.merged_into_id is null`,
+        and deal.deleted_at is null and deal.merged_into_id is null`),
   },
   tasks: {
     // Сделка задачи не в корзине и не слита — под именем своей таблицы.
-    deal: sql`from deal
+    deal: foundIn(sql`from deal
       where deal.project_id = task.project_id and deal.id = task.deal_id
-        and deal.deleted_at is null and deal.merged_into_id is null`,
-    // Люди задачи (task_contact) не в корзине — под именем таблицы контактов.
-    contact: sql`from task_contact tc
-      join contact on contact.project_id = tc.project_id and contact.id = tc.contact_id
-      where tc.project_id = task.project_id and tc.task_id = task.id
-        and contact.deleted_at is null`,
-    organization: sql`from organization
+        and deal.deleted_at is null and deal.merged_into_id is null`),
+    // Люди задачи (task_contact) не в корзине — под именем таблицы контактов. Задачи подходящих
+    // людей собираются один раз, а не ищутся для каждой задачи (crm-build/24); `offset 0` не даёт
+    // проверять охват раньше отбора людей. С общим `exists` база перебирала все пары «связь
+    // задачи — контакт» и не отвечала за 10 секунд.
+    contact: (own, scope) => sql<SqlBool>`((task.project_id, task.id) in (
+      select tc.project_id, tc.task_id
+      from (select * from contact where contact.deleted_at is null and ${own} offset 0) contact
+      join task_contact tc on tc.project_id = contact.project_id and tc.contact_id = contact.id
+      where ${scope}) is true)`,
+    organization: foundIn(sql`from organization
       where organization.project_id = task.project_id and organization.id = task.organization_id
-        and organization.deleted_at is null`,
+        and organization.deleted_at is null`),
   },
+}
+
+/**
+ * Условие по контакту сделки соединением таблиц: база сначала сортирует сделки, потом проверяет
+ * контакты по одному и останавливается на последней строке страницы. Годится, только когда такое
+ * условие в запросе одно и обязательно (firstRowsCondition): два соединения с «містить …», число
+ * строк которых база не знает, она может перебрать всеми парами.
+ */
+const joinedDealContact: RecordExists = (own, scope) =>
+  sql<SqlBool>`exists (select 1 ${RELATED_ROWS.contact} and ${scope} and ${own})`
+
+/** Условие по контакту сделки, без которого строки в выдаче нет: в корне или во вложенных «і». */
+function firstRowsCondition(node: FilterNode): FilterCondition | undefined {
+  if (!isFilterGroup(node)) {
+    return relatedRecordOf('deals', node.field) === 'contact' ? node : undefined
+  }
+  const { op, items } = groupParts(node)
+  if (op !== 'and') return undefined
+  for (const item of items) {
+    const found = firstRowsCondition(item)
+    if (found) return found
+  }
+  return undefined
 }
 
 /** Связанная запись поля `via.…` фильтра сущности `entity` (CUSTOM_FIELD_VIAS); иначе null. */
@@ -779,6 +853,13 @@ function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   return sql<SqlBool>`${scope}`
 }
 
+/** Сделка сама открывает свой контакт тому, кто смотрит; без права смотреть контакты — нет. */
+function dealShowsContactSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  const role = viewer.tasks
+  if (!role || !relatedRecordVisible(role.permissions, 'contact')) return sql<SqlBool>`false`
+  return dealShowsPrimaryContact(role.permissions.scopes.contacts.read, role.viewer)
+}
+
 /**
  * Контакт регистрации `r` — не в корзине, в охвате чтения контактов того, кто смотрит, и роль
  * может смотреть контакты (contactScopeSql): так /v1/registrations решает, отдавать ли адрес
@@ -786,9 +867,9 @@ function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
  * отсекает, поэтому условие — здесь. Регистрация без контакта — вне охвата.
  */
 function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
-  return sql<SqlBool>`exists (select 1 from contact
+  return rowExists(sql`from contact
     where contact.project_id = r.project_id and contact.id = r.contact_id
-      and contact.deleted_at is null and ${contactScopeSql(viewer)})`
+      and contact.deleted_at is null and ${contactScopeSql(viewer)}`)
 }
 
 /**
@@ -802,11 +883,11 @@ function relatedRecordCondition(
   via: FieldEntity,
   condition: FilterCondition,
   viewer: FilterViewer,
+  joined: boolean,
 ): RawBuilder<SqlBool> {
-  const rows = RECORD_ROWS[entity][via]
+  const exists = joined ? joinedDealContact : RECORD_EXISTS[entity][via]
   // relatedRecordOf отдаёт только префиксы, которые принимает фильтр сущности.
-  if (!rows) throw new Error(`связанная запись ${via} у фильтра ${entity}`)
-  const exists = (own: RawBuilder<SqlBool>) => sql<SqlBool>`exists (select 1 ${rows} and ${own})`
+  if (!exists) throw new Error(`связанная запись ${via} у фильтра ${entity}`)
   const inner = (op: FilterOperator) =>
     compileCondition(
       RELATED_LIST[via],
@@ -823,7 +904,7 @@ function relatedRecordCondition(
   // организации (тикет 22) такая запись — как будто её нет.
   if (via === 'contact' || via === 'deal') {
     const scope = via === 'contact' ? contactScopeSql(viewer) : dealScopeSql(viewer)
-    const inScope = (op: FilterOperator) => exists(sql<SqlBool>`(${scope} and ${inner(op)})`)
+    const inScope = (op: FilterOperator) => exists(inner(op), scope, viewer)
     if (condition.op === 'empty' && (entity === 'contacts' || entity === 'organizations')) {
       return sql<SqlBool>`(not ${inScope('not_empty')})`
     }
@@ -837,8 +918,8 @@ function relatedRecordCondition(
     role && relatedRecordVisible(role.permissions, via) ? sql<SqlBool>`true` : sql<SqlBool>`false`
   const own =
     condition.op === 'empty'
-      ? sql<SqlBool>`(not ${exists(inner('not_empty'))})`
-      : exists(inner(condition.op))
+      ? sql<SqlBool>`(not ${exists(inner('not_empty'), TRUE, viewer)})`
+      : exists(inner(condition.op), TRUE, viewer)
   return sql<SqlBool>`(${visible} and ${own})`
 }
 
@@ -846,9 +927,10 @@ function compileCondition(
   entity: ConditionEntity,
   condition: FilterCondition,
   viewer: FilterViewer,
+  joined = false,
 ): RawBuilder<SqlBool> {
   const via = relatedRecordOf(entity, condition.field)
-  if (via) return relatedRecordCondition(entity, via, condition, viewer)
+  if (via) return relatedRecordCondition(entity, via, condition, viewer, joined)
   const ref = parseCustomRef(condition.field)
   if (ref) {
     const custom = viewer.custom?.find((f) => f.id === ref.key && f.via === undefined)
@@ -977,13 +1059,14 @@ function compileNode(
   entity: ConditionEntity,
   node: FilterNode,
   viewer: FilterViewer,
+  joined?: FilterCondition,
 ): RawBuilder<SqlBool> {
-  if (!isFilterGroup(node)) return compileCondition(entity, node, viewer)
+  if (!isFilterGroup(node)) return compileCondition(entity, node, viewer, node === joined)
   const { op, items } = groupParts(node)
   // Пустая группа ничего не ограничивает — и в «И», и в «ИЛИ» (так её видит пользователь:
   // группа без условий).
   if (items.length === 0) return TRUE
-  const parts = items.map((item) => compileNode(entity, item, viewer))
+  const parts = items.map((item) => compileNode(entity, item, viewer, joined))
   return sql<SqlBool>`(${sql.join(parts, op === 'and' ? sql` and ` : sql` or `)})`
 }
 
@@ -1001,14 +1084,18 @@ export function compileFilter(
 
 /**
  * Фильтр сделок: архивные скрыты, пока в фильтре нет условия на архив — `archived` или дату
- * архива `archivedAt` (`hideArchived` — вызывающий ещё не решил вопрос архива сам).
+ * архива `archivedAt` (`hideArchived` — вызывающий ещё не решил вопрос архива сам). `firstRows` —
+ * нужна страница, а не вся выдача (счётчик, итог, массовое действие): ответ тот же, план другой
+ * (joinedDealContact).
  */
 export function compileDealFilter(
   filter: FilterGroup,
   viewer: FilterViewer,
   hideArchived: boolean,
+  { firstRows = false }: { firstRows?: boolean } = {},
 ): RawBuilder<SqlBool> {
-  const compiled = compileFilter('deals', filter, viewer)
+  const joined = firstRows ? firstRowsCondition(filter) : undefined
+  const compiled = compileNode('deals', filter, viewer, joined)
   if (!hideArchived || mentionsField(filter, 'archived') || mentionsField(filter, 'archivedAt')) {
     return compiled
   }

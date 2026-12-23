@@ -1276,11 +1276,10 @@ describe('форма «+ Угода»', () => {
     expect(api.calls[0]?.value).not.toHaveProperty('custom')
   })
 
-  it('существующий контакт из поиска; «одна открытая сделка» — подсказка со ссылкой', async () => {
-    const api = fakeDealsApi()
-    api.failNext = new DealsApiError(409, 'OPEN_DEAL_EXISTS', {
-      dealId: '00000000-0000-4000-9300-0000000000ff',
-    })
+  it('существующий контакт из поиска, у него уже есть открытая сделка: подсказка, сделка создаётся сразу', async () => {
+    const markoId = '00000000-0000-4000-9400-000000000002'
+    const existing = fakeDeal({ title: 'Марко — вебінар', primaryContactId: markoId })
+    const api = fakeDealsApi([existing])
     const form = await openForm(api)
     fireEvent.change(within(form).getByRole('combobox', { name: 'Контакт' }), {
       target: { value: 'Мар' },
@@ -1289,13 +1288,12 @@ describe('форма «+ Угода»', () => {
     expect((within(form).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement).value).toBe(
       'Марко Вигаданий — ',
     )
+    const link = await within(form).findByRole('link', { name: 'Марко — вебінар' })
+    expect(link.getAttribute('href')).toBe(`/p/alpi/deals/${existing.id}`)
     fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
-    const alert = await within(form).findByRole('alert')
-    expect(alert.textContent).toContain('У цього клієнта вже є відкрита угода в цій воронці.')
-    expect(within(alert).getByRole('link', { name: 'Відкрити угоду' }).getAttribute('href')).toBe(
-      '/p/alpi/deals/00000000-0000-4000-9300-0000000000ff',
-    )
-    expect(api.calls[0]?.value).toMatchObject({ contactId: '00000000-0000-4000-9400-000000000002' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ contactId: markoId })
+    expect(api.deals.filter((deal) => deal.primaryContactId === markoId)).toHaveLength(2)
   })
 
   it('«чужой клиент» — «клієнт уже в роботі у <менеджер>», без контакта — не отправляется', async () => {

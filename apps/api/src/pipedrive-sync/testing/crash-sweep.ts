@@ -26,8 +26,7 @@ import { recordSets } from './record-sets.ts'
 // своя папка архива. Маршрут, сменённый после обрыва (`moved`), сравнивается с загрузкой, которая
 // знала его с начала: живые записи, ошибки, проблемы и строки.
 //
-// Часть ошибок к продолжению уходит (HEALED): записи, которым они мешали, должны дописаться. Двух
-// открытых сделок одного контакта в выгрузке нет: правило «одна открытая» снимается отдельно.
+// Часть ошибок к продолжению уходит (HEALED): записи, которым они мешали, должны дописаться.
 
 const NOW = new Date('2026-12-14T09:00:00Z')
 const T1 = '2025-03-01T08:00:00Z'
@@ -42,7 +41,7 @@ const CHUNKS = 60
 const PARTS = 5
 
 type Raw = Record<string, unknown>
-/** Лиды: записывается; не записывается; третий ждёт контакт 905, как и его сделки. */
+/** Лиды: контакта 901 с двумя открытыми сделками; не записывается; третий ждёт контакт 905. */
 const LEADS = [1, 2, 3].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-00000000000${n}`)
 const won = { status: 'won', won_time: T3, close_time: T3 }
 
@@ -91,7 +90,9 @@ const FAILED = [
  * Выгрузка: ошибка в каждом списке; то, что записывается только после обрыва (HEALED): контакта
  * 905 ждут сделки 1005 (её метку база отклоняет), 1007 и 1013, лид и заметка;
  * сделки 1099 (с товаром и своей причиной проигрыша; её контакт и его организация записаны только в
- * другой проект), контакта 998 и организации 803 нет в списках, по id они есть; сделки 9999 и организации 899 нет нигде; воронку 9 не переносят.
+ * другой проект), контакта 998 и организации 803 нет в списках, по id они есть;
+ * сделки 9999 и организации 899 нет нигде; воронку 9 не переносят. У контакта 901 в воронке 1 две
+ * открытые сделки, 1001 и 1023, и лид — все с заметкой, сделки и с задачей.
  */
 function smallPipedrive(): FakePipedrive {
   const fake = fakePipedrive()
@@ -138,6 +139,7 @@ function smallPipedrive(): FakePipedrive {
     deal(9, { ...won, person_id: 998, org_id: 899, products_count: 0, label_ids: [1] }),
     deal(19, { ...won, person_id: 909, owner_id: 606, products_count: 0 }),
     deal(21, { person_id: 901, pipeline_id: 9, stage_id: 91, products_count: 0 }),
+    deal(23, { person_id: 901, products_count: 0 }),
   ])
   const late = { status: 'lost', lost_reason: 'Своя причина', lost_time: T3, close_time: T3 }
   const fetched = { ...late, pipeline_id: 2, stage_id: 21, person_id: 909, products_count: 1 }
@@ -150,7 +152,7 @@ function smallPipedrive(): FakePipedrive {
     { ...line, id: 7099, deal_id: 1099 },
   ])
   state.leads = new Map(
-    LEADS.map((id, i) => [id, lead(id, { person_id: [932, 908, 905][i], add_time: T1 })]),
+    LEADS.map((id, i) => [id, lead(id, { person_id: [901, 908, 905][i], add_time: T1 })]),
   )
   const [task] = state.activities.values()
   state.activities = map([
@@ -162,6 +164,7 @@ function smallPipedrive(): FakePipedrive {
     { ...task, id: 3017, deal_id: 1017 },
     { ...task, id: 3019, deal_id: 1001, owner_id: 606 },
     { ...task, id: 3021, deal_id: 1021 },
+    { ...task, id: 3023, deal_id: 1023 },
     { ...task, id: 3099, deal_id: 1099 },
   ])
   const note = [...state.notes.values()][1]
@@ -174,6 +177,7 @@ function smallPipedrive(): FakePipedrive {
     { ...note, id: 4015, deal_id: null, lead_id: LEADS[0] },
     { ...note, id: 4019, deal_id: 1001, user_id: 606 },
     { ...note, id: 4021, deal_id: 1021 },
+    { ...note, id: 4023, deal_id: 1023 },
   ])
   return fake
 }
@@ -311,7 +315,7 @@ export function crashSweep(url: string): void {
     if (!result) throw new Error('загрузка не закончилась')
     const content = await asOwner(base, (owner) => dbContent(owner, startedAt))
     // Закрытая проблема — след промежуточного состояния, у загрузки без обрыва его не было. Версия
-    // (`source_time`) у открытой — от того, кто поднял её последним: сама сделка или соперница.
+    // (`source_time`) у открытой — от того, кто поднял её последним.
     content.pipedrive_issue = (content.pipedrive_issue ?? [])
       .map((row) => JSON.parse(row))
       .filter((row) => row.resolved_at === null && !staleLink(row))
@@ -432,6 +436,11 @@ export function crashSweep(url: string): void {
     for (const line of ['deal 1013 | open', 'deal 1017 | open', 'deal 1099 | lost', 'task 3099']) {
       expect(records).toContain(line)
     }
+    for (const own of ['deal 1001', 'deal 1023', `lead ${LEADS[0]}`]) {
+      expect(records).toContain(`alpi | ${own} | open | контакт: contact 901`)
+      expect(records).toMatch(new RegExp(`note \\d+ \\| сделка: ${own}$`, 'm'))
+    }
+    for (const id of [1001, 1023]) expect(records).toMatch(new RegExp(`task .*сделка: deal ${id}`))
     for (const lost of ['deal 1021', 'task 3021', 'note 4021']) {
       expect(records).not.toContain(lost)
     }

@@ -11,6 +11,7 @@ import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-lo
 import { emitDealChanges } from '../events/deal-events.ts'
 import { anyMissing, missingRequired } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
+import { roomForSets } from '../http/query-limit.ts'
 import { lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealsWhere } from './board.ts'
@@ -76,6 +77,7 @@ async function selectByFilter(
     custom,
     timezone,
   } as const
+  await roomForSets(trx)
   const rows = await trx
     .selectFrom('deal')
     .select('deal.id')
@@ -210,43 +212,11 @@ export const unarchiveDeals: BulkAction = {
   async apply(trx, id, ctx) {
     const deal = await lockDeal(trx, id)
     if (deal.archived_at === null) return
-    // «Одна открытая сделка у человека в воронке»: открытая сделка из архива не возвращается,
-    // если у контакта уже есть другая открытая в этой воронке. Индекс базы
-    // (deal_one_open_per_contact) держит то же при одновременных запросах.
-    if (deal.status === 'open') {
-      const conflict = await trx
-        .selectFrom('deal')
-        .select('id')
-        .where('pipeline_id', '=', deal.pipeline_id)
-        .where('primary_contact_id', '=', deal.primary_contact_id)
-        .where('status', '=', 'open')
-        .where('archived_at', 'is', null)
-        .where('deleted_at', 'is', null)
-        .where('merged_into_id', 'is', null)
-        .where('id', '<>', id)
-        .executeTakeFirst()
-      if (conflict) {
-        throw new BulkRecordError(
-          'OPEN_DEAL_EXISTS',
-          `у контакта уже есть открытая сделка в этой воронке: ${conflict.id}`,
-        )
-      }
-    }
-    try {
-      await trx
-        .updateTable('deal')
-        .set({ archived_at: null, updated_at: sql`now()` })
-        .where('id', '=', id)
-        .execute()
-    } catch (error) {
-      if ((error as { constraint?: unknown }).constraint === 'deal_one_open_per_contact') {
-        throw new BulkRecordError(
-          'OPEN_DEAL_EXISTS',
-          'у контакта уже есть открытая сделка в этой воронке',
-        )
-      }
-      throw error
-    }
+    await trx
+      .updateTable('deal')
+      .set({ archived_at: null, updated_at: sql`now()` })
+      .where('id', '=', id)
+      .execute()
     await log(trx, deal.project_id, ctx, id, [
       { field: 'archivedAt', before: iso(deal.archived_at), after: null },
     ])

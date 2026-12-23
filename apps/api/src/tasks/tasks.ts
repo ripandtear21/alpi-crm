@@ -16,7 +16,7 @@ import { readTaskListFilter } from '../filters/tasks.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { BulkTasksBodySchema, bulkTasks } from './bulk.ts'
-import { listTasks, type TaskListQuery, taskOwners } from './list.ts'
+import { listTasks, type TaskListQuery, taskOwners, withLinkNames } from './list.ts'
 import {
   completeTaskRoute,
   createTaskRoute,
@@ -489,8 +489,12 @@ export function tasksRoutes() {
       const filter = await readTaskListFilter(c)
       if (!filter.ok) return typed(fail(c, filter))
       const query = c.req.valid('query') as TaskListQuery
+      const page = await listTasks(await taskContext(c), query, undefined, filter.value)
       return typed(
-        respond(c, await listTasks(await taskContext(c), query, undefined, filter.value)),
+        respond(
+          c,
+          page.ok && query.include === 'names' ? ok(await withLinkNames(c, page.value)) : page,
+        ),
       )
     },
     hook,

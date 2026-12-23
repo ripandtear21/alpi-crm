@@ -914,7 +914,7 @@ export function renderProbeReport(result: ProbeResult): string {
     const pairsTotal = [...d.openPairs.values()].reduce((s, v) => s + v.pairs, 0)
     const pairDeals = [...d.openPairs.values()].reduce((s, v) => s + v.deals, 0)
     lines.push(
-      `- Пары «контакт и воронка» с двумя и больше открытыми сделками: ${pairsTotal} (сделок в них ${pairDeals}) — вопрос В12.`,
+      `- Пары «контакт и воронка» с двумя и больше открытыми сделками: ${pairsTotal} (сделок в них ${pairDeals}) — переносятся все, открытыми.`,
     )
     for (const [pid, v] of sortedEntries(d.openPairs)) {
       lines.push(`  - ${pipelineName(pid)}: пар ${v.pairs}, сделок ${v.deals}`)

@@ -114,7 +114,6 @@
     "codes": {
       "NO_CONTACT": "Сделка без контакта",
       "NO_ROUTE": "Воронка без маршрута в проект",
-      "OPEN_DEAL_CONFLICT": "Вторая открытая сделка контакта в воронке",
       "UNKNOWN_CURRENCY": "Валюта вне EUR, UAH, USD",
       "PENDING_LINK": "Связанной записи ещё нет в проекте",
       "UNMAPPED_FIELD": "Поле без пары в CRM",

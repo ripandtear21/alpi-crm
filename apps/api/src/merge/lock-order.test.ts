@@ -202,7 +202,7 @@ describe('порядок блокировок слияния', () => {
   it('откат слияния, вернувший контакт в корзину, одновременно с восстановлением контакта — без 500 и без живой сделки у контакта в корзине', async () => {
     const survivor = await createContact('Залишиться')
     const merged = await createContact('У кошику')
-    // Открытые сделки в одной воронке объединятся вместе с контактами.
+    // Открытые сделки в одной воронке объединяют вместе с контактами.
     const kept = await createDeal(survivor.id, 'Залишиться')
     const { id: hidden } = await json<DealView>(
       await call('POST', '/v1/deals', {
@@ -213,7 +213,10 @@ describe('порядок блокировок слияния', () => {
       201,
     )
     const { merge: record } = await json<{ merge: { id: string } }>(
-      await call('POST', `/v1/contacts/${survivor.id}/merge`, { merge_contact_id: merged.id }),
+      await call('POST', `/v1/contacts/${survivor.id}/merge`, {
+        merge_contact_id: merged.id,
+        deal_pairs: [{ keep_deal_id: kept.id, merge_deal_id: hidden }],
+      }),
     )
     const setTrashed = (deletedAt: Date) =>
       h.owner

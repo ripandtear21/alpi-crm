@@ -1,17 +1,16 @@
+import { pairsSuffix } from '../contacts/merge/fake-merges-api.ts'
 import type { DealPairPreview } from '../contacts/merge/merges-api.tsx'
 import {
   type DuplicateCounts,
   type DuplicateGroup,
   type DuplicatesApi,
   DuplicatesApiError,
-  type DuplicateType,
   type MergePreview,
 } from './duplicates-api.ts'
 
 // Только для тестов: экран «Дублі» без сервера. Группы задаёт тест; «не дубль» убирает пару
 // (и группу, если пар не осталось), слияние убирает слитую запись из групп и записывает вызов.
-// Пары конфликтующих сделок задаёт тест (`dealPairs` по id сливаемого контакта): остаётся сделка
-// оставшегося контакта, если её пары нет в `keep_deal_ids`.
+// Пары открытых сделок задаёт тест (`dealPairs` по id сливаемого контакта).
 
 export interface FakeDuplicatesApi extends DuplicatesApi {
   calls: string[]
@@ -21,10 +20,8 @@ export interface FakeDuplicatesApi extends DuplicatesApi {
 
 export function createFakeDuplicatesApi(
   initial: DuplicateGroup[],
-  counts: DuplicateCounts = {
-    contact: initial.filter((g) => g.type === 'contact').length,
-    deal: initial.filter((g) => g.type === 'deal').length,
-  },
+  /** null — нет права на экран: счётчик отвечает 403. */
+  counts: DuplicateCounts | null = { contact: initial.length },
   dealPairs: Record<string, DealPairPreview[]> = {},
 ): FakeDuplicatesApi {
   let groups = structuredClone(initial)
@@ -36,25 +33,19 @@ export function createFakeDuplicatesApi(
     failure = null
     if (error) throw error
   }
-  const keepText = (keep: readonly string[]) => (keep.length > 0 ? ` keep ${keep.join(',')}` : '')
-  const of = (type: DuplicateType) => groups.filter((group) => group.type === type)
   return {
     calls,
     failNext(code, status = 409) {
       failure = new DuplicatesApiError(status, code)
     },
     async counts() {
-      if (counts.contact === null && counts.deal === null) return null
-      return {
-        contact: counts.contact === null ? null : of('contact').length,
-        deal: counts.deal === null ? null : of('deal').length,
-      }
+      return counts && { contact: groups.length }
     },
-    async groups(_projectId, type) {
-      return { data: structuredClone(of(type)), next_cursor: null }
+    async groups() {
+      return { data: structuredClone(groups), next_cursor: null }
     },
-    async notDuplicate(_projectId, type, aId, bId) {
-      calls.push(`not-duplicate ${type} ${aId} ${bId}`)
+    async notDuplicate(_projectId, aId, bId) {
+      calls.push(`not-duplicate ${aId} ${bId}`)
       groups = groups
         .map((group) => ({
           ...group,
@@ -65,39 +56,24 @@ export function createFakeDuplicatesApi(
         }))
         .filter((group) => group.pairs.length > 0)
     },
-    async preview(_projectId, type, survivorId, mergedId, keep = []): Promise<MergePreview> {
-      calls.push(`preview ${type} ${survivorId} ${mergedId}${keepText(keep)}`)
+    async preview(_projectId, survivorId, mergedId): Promise<MergePreview> {
+      calls.push(`preview ${survivorId} ${mergedId}`)
       takeFailure()
-      const pairs = (dealPairs[mergedId] ?? []).map((pair) => ({
-        ...pair,
-        keepDealId:
-          pair.mergedDeal && keep.includes(pair.mergedDeal.id)
-            ? pair.mergedDeal.id
-            : (pair.survivorDeal?.id ?? null),
-      }))
-      return type === 'contact'
-        ? {
-            phones: ['+380671234567'],
-            emails: [],
-            deals: 2,
-            notes: 1,
-            files: 0,
-            tasks: 4,
-            tasksHidden: false,
-            dealPairs: pairs,
-          }
-        : {
-            products: 1,
-            participants: 0,
-            notes: 3,
-            files: 0,
-            tasks: 0,
-            tasksHidden: true,
-            fields: [],
-          }
+      return {
+        fields: [],
+        phones: ['+380671234567'],
+        emails: [],
+        deals: 2,
+        participations: 0,
+        notes: 1,
+        files: 0,
+        tasks: 4,
+        tasksHidden: false,
+        dealPairs: dealPairs[mergedId] ?? [],
+      }
     },
-    async merge(_projectId, type, survivorId, mergedId, keep = []) {
-      calls.push(`merge ${type} ${survivorId} ${mergedId}${keepText(keep)}`)
+    async merge(_projectId, survivorId, mergedId, pairs = []) {
+      calls.push(`merge ${survivorId} ${mergedId}${pairsSuffix(pairs)}`)
       takeFailure()
       groups = groups
         .map((group) => ({

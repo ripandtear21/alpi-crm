@@ -419,8 +419,8 @@ function alpiPlan(
 
   for (let i = 0; i < mainCount; i++) {
     const contact = contactAt(i)
-    // Первая сделка контакта — любая; повторные (регистрация ещё раз) — только закрытые, иначе
-    // у человека было бы две открытые сделки в воронке.
+    // Первая сделка контакта — любая; повторные (регистрация ещё раз) — только закрытые: несколько
+    // открытых сделок в плане — у одного контакта (intake-plan.ts, dup-archived).
     const first = i < contacts.length
     const status: DealStatus = first
       ? ((['open', 'won', 'lost'] as const)[random.weighted([84, 6, 10])] ?? 'open')

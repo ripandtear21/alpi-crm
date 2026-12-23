@@ -219,28 +219,15 @@ async function dealFieldNames(project: string): Promise<string[]> {
   return rows.map((r) => r.name_uk)
 }
 
-async function openIssues(code: string) {
-  return owner
-    .selectFrom('pipedrive_issue')
-    .select(['pipedrive_id', 'project_id', 'blocking'])
-    .where('code', '=', code)
-    .where('resolved_at', 'is', null)
-    .orderBy('pipedrive_id')
-    .execute()
-}
-
 const iso = (value: unknown) => new Date(value as string).toISOString()
-
-/** Вторая открытая сделка персоны 903: блокирующая проблема (пункт 4) — код выхода 1. */
-const CONFLICT = expect.stringMatching(/^Не записано, deals: OPEN_DEAL_CONFLICT — 1 \(id 1003\)/)
 
 describe('приёмка: весь путь на поддельном Pipedrive', () => {
   it('пункт 1: load в пустые ALPI и «Франч» — справочники, поля, записи с исходными датами и авторами, отключённый пользователь', async () => {
     expect((await cli(['route', 'set', '1', 'alpi'])).exit).toBe(0)
     expect((await cli(['route', 'set', '2', 'franch'])).exit).toBe(0)
     const run = await load()
-    expect(run.errors).toEqual([CONFLICT])
-    expect(run.exit, run.output).toBe(1)
+    expect(run.errors).toEqual([])
+    expect(run.exit, run.output).toBe(0)
     const mirrors = await owner
       .selectFrom('project')
       .select(['code', 'pipedrive_mirror'])
@@ -342,10 +329,7 @@ describe('приёмка: весь путь на поддельном Pipedrive'
     expect(account.banned).toBe(true)
   })
 
-  it('пункт 4: вторая открытая сделка персоны в воронке — блокирующая проблема, в CRM открыта одна', async () => {
-    expect(await openIssues('OPEN_DEAL_CONFLICT')).toEqual([
-      { pipedrive_id: '1003', project_id: alpi, blocking: true },
-    ])
+  it('пункт 4 (отменён тикетом crm-deals/17): вторая открытая сделка персоны в воронке — открыты обе', async () => {
     const contact = await copyId('contact', alpi, 903)
     const open = await owner
       .selectFrom('deal')
@@ -355,14 +339,15 @@ describe('приёмка: весь путь на поддельном Pipedrive'
       .where('archived_at', 'is', null)
       .where('deleted_at', 'is', null)
       .execute()
-    expect(open.map((d) => d.id)).toEqual([await copyId('deal', alpi, SECOND_OPEN_DEAL)])
+    expect(open.map((d) => d.id).sort()).toEqual(
+      [await copyId('deal', alpi, 1003), await copyId('deal', alpi, SECOND_OPEN_DEAL)].sort(),
+    )
   })
 
   it('пункт 2: повторный load — числа строк во всех таблицах не меняются', async () => {
     const before = await rowCounts()
     const run = await load()
-    expect(run.errors).toEqual([CONFLICT])
-    expect(run.exit, run.output).toBe(1)
+    expect(run.exit, run.output).toBe(0)
     expect(await rowCounts()).toEqual(before)
   })
 

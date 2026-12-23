@@ -161,7 +161,7 @@ function deal(id: number, personId: number, extra: Record<string, unknown> = {})
 
 const L1 = '0b6e2f7a-1111-4c1d-9a00-000000000001'
 const L_ARCHIVED = '0b6e2f7a-2222-4c1d-9a00-000000000002'
-const L_CONFLICT = '0b6e2f7a-3333-4c1d-9a00-000000000003'
+const L_SECOND = '0b6e2f7a-3333-4c1d-9a00-000000000003'
 const L_CONVERTED = '0b6e2f7a-4444-4c1d-9a00-000000000004'
 const L_LATER_ARCHIVED = '0b6e2f7a-5555-4c1d-9a00-000000000005'
 
@@ -401,19 +401,15 @@ describe('лиды Pipedrive', () => {
     expect(labels).toHaveLength(1)
   })
 
-  it('контакт с открытой сделкой в той же воронке — OPEN_DEAL_CONFLICT, вторая открытая не создана', async () => {
+  it('контакт с открытой сделкой в той же воронке — лид пишется второй открытой (тикет crm-deals/17)', async () => {
     expect((await upsertDeal(ctx, deal(1905, 905)))[0]?.outcome).toBe('created')
-    expect(await upsertLead(ctx, lead(L_CONFLICT, { person_id: 905, update_time: T3 }))).toEqual([
-      { projectId: alpi, id: null, outcome: 'blocked' },
-    ])
-    expect(await linked('lead', L_CONFLICT)).toBeNull()
-    expect(await openDealsOf(905)).toEqual([
-      { id: await linked('deal', 1905), title: 'Угода 1905' },
-    ])
-    expect(await openIssues(L_CONFLICT)).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
-    ])
-    // Сделку Pipedrive лид не вытесняет.
+    const [write] = await upsertLead(ctx, lead(L_SECOND, { person_id: 905, update_time: T3 }))
+    expect(write?.outcome).toBe('created')
+    const open = await openDealsOf(905)
+    expect(open.map((row) => row.id).sort()).toEqual(
+      [await linked('deal', 1905), await linked('lead', L_SECOND)].sort(),
+    )
+    expect(await openIssues(L_SECOND)).toEqual([])
     expect(await openIssues(1905, 'deal')).toEqual([])
   })
 
@@ -423,20 +419,18 @@ describe('лиды Pipedrive', () => {
     )
     const leadCopy = await leadDeal(L_CONVERTED)
 
-    // Сделка из лида пришла раньше удаления лида: упирается в сделку-лид.
+    // Сделка из лида пришла раньше удаления лида: до сверки открыты обе.
     const converted = deal(1906, 906, { update_time: T3 })
-    expect((await upsertDeal(ctx, converted))[0]?.outcome).toBe('blocked')
-    expect(await openIssues(1906, 'deal')).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
-    ])
+    expect((await upsertDeal(ctx, converted))[0]?.outcome).toBe('created')
+    expect(await openDealsOf(906)).toHaveLength(2)
 
     // Лид удалён в Pipedrive (превращён): сделка-лид — в корзину, не стёрта.
     expect(await trashLinked(sync.appDb, L_CONVERTED, new Date(T3))).toEqual([alpi])
     const trashed = await leadDeal(L_CONVERTED)
     expect(trashed.deleted_at).not.toBeNull()
 
-    // Повтор сделки — сделка тикета 11.
-    expect((await upsertDeal(ctx, converted))[0]?.outcome).toBe('created')
+    // Осталась сделка тикета 11, повтор её не меняет.
+    expect((await upsertDeal(ctx, converted))[0]?.outcome).toBe('unchanged')
     expect(await openDealsOf(906)).toEqual([
       { id: await linked('deal', 1906), title: 'Угода 1906' },
     ])

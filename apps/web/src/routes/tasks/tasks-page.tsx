@@ -9,13 +9,7 @@ import {
   TASK_COLUMNS,
   type TaskColumn,
 } from '@alpi/shared'
-import {
-  keepPreviousData,
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -39,17 +33,14 @@ import { PageToolbar, ToolbarRow } from '../../components/page-toolbar/page-tool
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { TaskDialog } from '../../components/task-form/task-dialog.tsx'
 import { useTaskErrorText } from '../../components/task-form/task-errors.ts'
-import {
-  type Task,
-  type TaskLinkKind,
-  TasksApiError,
-} from '../../components/task-form/tasks-api.ts'
+import { type Task, TasksApiError } from '../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../../components/task-form/use-complete-task.ts'
 import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.tsx'
 import { useTaskTypeChoice } from '../../components/task-type-chips/task-type-choice.ts'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useReadFailureText } from '../../query-timeout.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
@@ -113,8 +104,8 @@ import './tasks-page.css'
 //   `overdue`): пояс проекта у клиента — только для показа дат (тикет crm-pipedrive-look/48).
 // - Экран загружает все задачи отбора (до MAX_SCREEN_TASKS) и сортирует их сам: по началу, теме
 //   или имени ответственного.
-// - Подписи сделок, людей и организаций — по одной записи, с кэшем (shortcut: пакетного запроса
-//   подписей в API нет; запись вне охвата — «Немає доступу», как в форме задачи).
+// - Подписи сделок, людей и организаций приходят вместе с задачами (`include=names`, тикет
+//   crm-build/24); запись вне охвата — «Немає доступу», как в форме задачи.
 // - «Виконано» одной задачи — только через useCompleteTask; массовые действия — одним запросом
 //   `POST /v1/tasks/bulk`: все или ничего, до MAX_BULK_TASKS задач.
 
@@ -198,49 +189,6 @@ function durationMinutes(task: Task): number | null {
   return end > start ? Math.round((end - start) / 60_000) : null
 }
 
-/** Подписи сделок, людей и организаций задач экрана — по одной записи, с кэшем. */
-function useLinkNames(projectId: string, tasks: Task[], kinds: readonly TaskLinkKind[]) {
-  const api = useTasksApi()
-  const wanted: { kind: TaskLinkKind; id: string }[] = []
-  const seen = new Set<string>()
-  const want = (kind: TaskLinkKind, id: string | null) => {
-    if (id === null || !kinds.includes(kind) || seen.has(`${kind}:${id}`)) return
-    seen.add(`${kind}:${id}`)
-    wanted.push({ kind, id })
-  }
-  for (const task of tasks) {
-    want('deal', task.dealId)
-    want('organization', task.organizationId)
-    for (const contactId of task.contactIds) want('contact', contactId)
-  }
-  const results = useQueries({
-    queries: wanted.map(({ kind, id }) => ({
-      queryKey: projectQueryKey(projectId, 'task-link-name', kind, id),
-      queryFn: async () => {
-        const links = await api.linkNames(projectId, {
-          dealId: kind === 'deal' ? id : null,
-          organizationId: kind === 'organization' ? id : null,
-          contactIds: kind === 'contact' ? [id] : [],
-        })
-        const ref =
-          kind === 'deal'
-            ? links.deal
-            : kind === 'organization'
-              ? links.organization
-              : links.contacts[0]
-        return ref?.name ?? null
-      },
-      staleTime: 5 * 60_000,
-    })),
-  })
-  const names = new Map<string, string | null>()
-  wanted.forEach(({ kind, id }, index) => {
-    const result = results[index]
-    if (result?.isSuccess) names.set(`${kind}:${id}`, result.data)
-  })
-  return names
-}
-
 export function TasksPage({
   api,
   projectId,
@@ -252,6 +200,7 @@ export function TasksPage({
   const { t } = useTranslation('tasks')
   const { t: tLists } = useTranslation('lists')
   const { t: tFilters } = useTranslation('filters')
+  const failureText = useReadFailureText()
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
   const errorText = useTaskErrorText()
@@ -439,7 +388,7 @@ export function TasksPage({
    * команду меню фильтр заменяет, и в предпросмотр они не идут — как у сделок (previewTree).
    * Выполненные — по галочке «Показати виконані»; условие по `done` — решает фильтр (тикет
    * crm-filters/39). Счётчика задач у API нет — число — длина ответа (до MAX_SCREEN_TASKS, дальше
-   * с «≈»), строки — первые PREVIEW_ROWS.
+   * «1 000+»), строки — первые PREVIEW_ROWS.
    */
   async function previewFilter(conditions: FilterGroup): Promise<FilterPreview> {
     const filter = previewTree(menu, conditions)
@@ -497,11 +446,6 @@ export function TasksPage({
   const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
   const typeNames = new Map((taskTypes.data ?? []).map((type) => [type.id, type.name] as const))
   const typeIcons = new Map((taskTypes.data ?? []).map((type) => [type.id, type.icon] as const))
-  const linkNames = useLinkNames(
-    projectId,
-    rows,
-    (['deal', 'contact', 'organization'] as const).filter((kind) => columns.includes(kind)),
-  )
 
   const collator = format.createCollator()
   const sorted = [...rows].sort((a, b) => {
@@ -546,10 +490,8 @@ export function TasksPage({
     },
   })
 
-  const linkName = (kind: TaskLinkKind, id: string) => {
-    const name = linkNames.get(`${kind}:${id}`)
-    return name === undefined ? '…' : (name ?? t('screen.hidden'))
-  }
+  /** Название связи; записи не видно — «Немає доступу». */
+  const linkName = (name: string | null) => name ?? t('screen.hidden')
 
   const durationText = (minutes: number) => {
     const h = Math.floor(minutes / 60)
@@ -620,9 +562,8 @@ export function TasksPage({
     type: (task) => clip(typeNames.get(task.typeId) ?? ''),
     // Пустая сделка — тоже блок 180 px: колонка не сужается, даже если сделки нет ни у одной задачи.
     deal: (task) =>
-      overdueClip(task, task.dealId ? linkName('deal', task.dealId) : '', 'tasks-clip--deal'),
-    contact: (task) =>
-      overdueClip(task, task.contactIds.map((id) => linkName('contact', id)).join(', ')),
+      overdueClip(task, task.dealId ? linkName(task.names.deal) : '', 'tasks-clip--deal'),
+    contact: (task) => overdueClip(task, task.names.contacts.map(linkName).join(', ')),
     contactEmail: (task) =>
       task.contactEmail
         ? clip(task.contactEmail, undefined, <EmailLink value={task.contactEmail} />)
@@ -631,8 +572,7 @@ export function TasksPage({
       task.contactPhone
         ? clip(formatPhone(task.contactPhone), undefined, <PhoneLink value={task.contactPhone} />)
         : '',
-    organization: (task) =>
-      clip(task.organizationId ? linkName('organization', task.organizationId) : ''),
+    organization: (task) => clip(task.organizationId ? linkName(task.names.organization) : ''),
     start: (task) => {
       // Дата — календарный день проекта, время — на часах: модуль формата не сдвигает их поясом
       // (тикет crm-pipedrive-look/39). Между ними — как в formatDateTime: «08.12.2026 15:13»,
@@ -870,7 +810,9 @@ export function TasksPage({
         <Notice kind="status">{t('screen.truncated', { count: rows.length })}</Notice>
       )}
 
-      {list.isError && <Notice kind="alert">{t('screen.loadFailed')}</Notice>}
+      {list.isError && (
+        <Notice kind="alert">{failureText(list.error, t('screen.loadFailed'))}</Notice>
+      )}
       <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>
         {/* Таблица шире экрана прокручивается вбок (тикет crm-pipedrive-look/60): область в порядке
             Tab, чтобы прокрутить её стрелками, и с именем таблицы (<section> с именем — region). */}

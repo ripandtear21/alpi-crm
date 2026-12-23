@@ -1,9 +1,12 @@
-import type {
-  LostReasonGroupSummary,
-  Page,
-  PipelineSummary,
-  ProductSummary,
-  ProjectAccess,
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENT_REPLAYED_HEADER,
+  type LostReasonGroupSummary,
+  type Page,
+  type PipelineSummary,
+  type ProductSummary,
+  type ProjectAccess,
+  readPage,
 } from '@alpi/shared'
 import type {
   MembersSource,
@@ -11,6 +14,7 @@ import type {
 } from '../../../components/custom-fields/project-members.ts'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
+import { type OpenDeals, openDealsPath } from '../open-deals-hint.tsx'
 
 // Запросы карточки сделки к API (тикет crm-deals/13): сделка и её действия
 // (apps/api/src/deals/deals.ts), воронки и причины проигрыша, контакты и организация сделки,
@@ -144,13 +148,28 @@ export class DealCardApiError extends Error {
   readonly status: number
   readonly code: string
   readonly details: Record<string, unknown> | null
+  /** Сохранённый отказ прошлого запроса с тем же `Idempotency-Key` (../create-attempt.tsx). */
+  readonly replayed: boolean
 
-  constructor(status: number, code: string, details: Record<string, unknown> | null = null) {
+  constructor(
+    status: number,
+    code: string,
+    details: Record<string, unknown> | null = null,
+    replayed = false,
+  ) {
     super(`API ответил ${status} ${code}`)
     this.status = status
     this.code = code
     this.details = details
+    this.replayed = replayed
   }
+}
+
+/** Допродажа; `custom` — обязательные поля первого этапа воронки (тикет crm-fields/04). */
+export interface UpsellInput {
+  pipelineId: string
+  title: string
+  custom?: Record<string, unknown>
 }
 
 export interface DealCardApi extends MembersSource {
@@ -187,9 +206,12 @@ export interface DealCardApi extends MembersSource {
   upsell(
     projectId: string,
     dealId: string,
-    /** `custom` — обязательные поля новой сделки на первом этапе воронки (тикет crm-fields/04). */
-    input: { pipelineId: string; title: string; custom?: Record<string, unknown> },
+    input: UpsellInput,
+    /** Один на попытку: повтор с ним второй сделки не создаёт (../create-attempt.tsx). */
+    idempotencyKey: string,
   ): Promise<DealCard>
+  /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
+  openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
   addParticipant(
     projectId: string,
     dealId: string,
@@ -235,8 +257,10 @@ export function createDealCardApi(
     method: string,
     path: string,
     body?: unknown,
+    idempotencyKey?: string,
   ): Promise<T> {
     const headers = projectHeaders(projectId)
+    if (idempotencyKey !== undefined) headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey)
     if (body !== undefined) headers.set('content-type', 'application/json')
     const res = await fetchImpl(`/api${path}`, {
       method,
@@ -257,6 +281,7 @@ export function createDealCardApi(
         res.status,
         typeof payload?.code === 'string' ? payload.code : '',
         details,
+        res.headers.get(IDEMPOTENT_REPLAYED_HEADER) === 'true',
       )
     }
     return (res.status === 204 ? undefined : await res.json()) as T
@@ -287,7 +312,16 @@ export function createDealCardApi(
     unarchive: (projectId, id) => action(projectId, id, 'unarchive'),
     take: (projectId, id) => action(projectId, id, 'take'),
     remove: (projectId, id) => send(projectId, 'DELETE', deal(id)),
-    upsell: (projectId, id, input) => action(projectId, id, 'upsell', input),
+    upsell: (projectId, id, input, idempotencyKey) =>
+      send(projectId, 'POST', `${deal(id)}/upsell`, input, idempotencyKey),
+    openDeals: async (projectId, contactId, pipelineId) =>
+      readPage(
+        await send<Page<{ id: string; title: string }>>(
+          projectId,
+          'GET',
+          `/v1${openDealsPath(contactId, pipelineId)}`,
+        ),
+      ),
     addParticipant: (projectId, id, contactId, role) =>
       send(projectId, 'POST', `${deal(id)}/participants`, { contactId, role }),
     updateParticipant: (projectId, id, contactId, role) =>

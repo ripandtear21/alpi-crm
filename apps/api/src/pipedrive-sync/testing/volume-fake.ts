@@ -18,7 +18,7 @@ export const VOLUME_TOKEN = 'vygadanyi-volume-token-0123456789abcdef'
  */
 const FULL = {
   deals: 206_000,
-  /** Открытые — первые по номеру; у каждой свой контакт. */
+  /** Открытые — первые по номеру; у каждой пятидесятой пары — один контакт и лид (personOf, leads). */
   openDeals: 90_000,
   archivedDeals: 14_000,
   dealsWithProducts: 10_000,
@@ -80,7 +80,13 @@ const v1Time = (iso: string) => iso.slice(0, 19).replace('T', ' ')
 /** Номер записи → запись Pipedrive; номера с 1. */
 function records(volume: Volume) {
   const deals = volume.deals + volume.archivedDeals
-  const personOf = (id: number) => ((id - 1) % volume.persons) + 1
+  /** У открытых сделок 1 и 2, 51 и 52… — один контакт в одной воронке. */
+  const personOf = (id: number) => {
+    const paired = id % 50 === 1 && id < volume.openDeals
+    return paired ? id + 1 : ((id - 1) % volume.persons) + 1
+  }
+  /** Лид — третья открытая сделка такого контакта, пока контакты с парой есть. */
+  const leadPerson = (n: number) => (((n - 1) * 50 + 1) % volume.persons) + 1
   const deal = (id: number) => {
     const alpi = id % 10 !== 0
     const status = id <= volume.openDeals ? 'open' : id % 8 === 0 ? 'won' : 'lost'
@@ -189,7 +195,7 @@ function records(volume: Volume) {
         pinned_to_deal_flag: false,
       }),
     },
-    leads: { count: volume.leads, make: (n: number) => lead(n, false, personOf(n)) },
+    leads: { count: volume.leads, make: (n: number) => lead(n, false, leadPerson(n)) },
     archivedLeads: {
       count: volume.archivedLeads,
       make: (n: number) => lead(volume.leads + n, true, personOf(n)),

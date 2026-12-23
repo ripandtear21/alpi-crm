@@ -89,6 +89,8 @@ export interface PlannedMerge {
   survivorKey: string
   mergedKey: string
   ageDays: number
+  /** Объединить в том же слиянии открытые сделки контактов: ключи сделок. */
+  dealPairs?: { keepKey: string; mergeKey: string }[]
 }
 
 export interface IntakePlan {
@@ -413,6 +415,7 @@ export function addIntake(project: ProjectPlan, random: Random, options: IntakeO
         survivorKey: 'merge-nested-1',
         mergedKey: 'merge-nested-2',
         ageDays: 0,
+        dealPairs: [{ keepKey: 'merge-nested-1/deal-1', mergeKey: 'merge-nested-2/deal-1' }],
       },
       { key: 'merge-old', survivorKey: 'merge-old-1', mergedKey: 'merge-old-2', ageDays: 40 },
     ],
@@ -423,8 +426,8 @@ export function addIntake(project: ProjectPlan, random: Random, options: IntakeO
 /**
  * Готовые дубли каждого правила тикета crm-intake/05 и пары для слияний: телефон в разной
  * записи, email в разном регистре, отметка «возможный дубль», одинаковые имя и фамилия с
- * совпадением последних 9 цифр, контакт с архивной и открытой сделкой в одной воронке, пара
- * контактов с открытыми сделками в одной воронке (тикет crm-intake/04), группа из трёх, пара
+ * совпадением последних 9 цифр, пара контактов с открытыми сделками в одной воронке, группа из
+ * трёх, пара
  * «не дубль»; для слияний — свежая пара, пара со сделками (вложенное слияние сделок) и старая.
  */
 function duplicateFixtures(
@@ -498,11 +501,12 @@ function duplicateFixtures(
   const twin = person(random)
   add('dup-name-1', { phone: phone(7) }, { name: twin })
   add('dup-name-2', { phone: `+48${phone(7).slice(-9)}` }, { name: twin })
-  // Архивная и открытая сделки контакта в одной воронке — пара сделок.
+  // Не дубль: архивная и две открытые сделки контакта в одной воронке (тикет crm-deals/17).
   add('dup-archived', { phone: phone(9) })
   deal('dup-archived', 1, true)
   deal('dup-archived', 2, false)
-  // Пара контактов с открытыми сделками в одной воронке (слияние с выбором сделки, тикет 04).
+  deal('dup-archived', 3, false)
+  // Пара контактов с открытыми сделками в одной воронке: слияние предлагает объединить и их.
   const shared = `${latin()}.deals@example.com`
   add('dup-deals-1', { phone: phone(10), email: shared })
   add('dup-deals-2', { phone: phone(11), email: shared })

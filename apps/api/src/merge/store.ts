@@ -26,8 +26,9 @@ import { visibleTaskSkips } from './tasks.ts'
 // Запись слияния и перешедшее (таблицы merge_record и merge_moved_item, migrations/0026_merge.ts)
 // — общие для контактов и сделок (тикет crm-intake/02). Строка слияния не удаляется: откат
 // ставит отметку undone_at. Запись слияния и отметка отката ставят поиск дублей обеих записей
-// той же транзакцией (тикет crm-intake/05, duplicates/queue.ts): слияние переносит телефоны,
-// email и сделки, слитая запись выходит из пар, откат возвращает её.
+// той же транзакцией (тикет crm-intake/05, duplicates/queue.ts): слияние переносит телефоны и
+// email, слитая запись выходит из пар, откат возвращает её. Дубли — только у контактов: слияние
+// сделок поиска не ставит.
 //
 // Здесь же — общие части маршрутов слияния контактов (merge/contacts.ts) и сделок
 // (merge/deals.ts, merge/deal-core.ts) с параметром вида записи (тикет crm-intake/12): контекст,
@@ -406,9 +407,10 @@ export function nestedMerges(
   return (lock ? query.forUpdate() : query).execute()
 }
 
-/** Поиск дублей обеих записей слияния — той же транзакцией. */
-function scanPair(actor: MergeActor, entity: MergeEntity, pair: MergePair) {
-  return enqueueDuplicateScan(actor.db, actor.projectId, [
+/** Поиск дублей обоих контактов слияния — той же транзакцией; у сделок дублей не бывает. */
+async function scanPair(actor: MergeActor, entity: MergeEntity, pair: MergePair): Promise<void> {
+  if (entity !== 'contact') return
+  await enqueueDuplicateScan(actor.db, actor.projectId, [
     { entity, id: pair.survivorId },
     { entity, id: pair.mergedId },
   ])

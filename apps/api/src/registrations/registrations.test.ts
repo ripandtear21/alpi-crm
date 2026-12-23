@@ -457,7 +457,7 @@ describe('регистрации в API', () => {
     it('новые сверху; курсор отдаёт все регистрации без повторов и пропусков', async () => {
       const contact = await createContact()
       const first = await createDeal({ contactId: contact.id })
-      // Вторая сделка того же контакта — в другой воронке (одна открытая сделка на воронку).
+      // Вторая сделка того же контакта — в другой воронке.
       const second = await createDeal({
         contactId: contact.id,
         pipelineId: await createPipeline(projectA),

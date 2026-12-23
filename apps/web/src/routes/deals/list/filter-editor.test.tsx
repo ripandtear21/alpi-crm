@@ -1032,6 +1032,17 @@ describe('редактор условий: столбцы фильтра и «П
     expect(within(panel()).queryByRole('region', { name: 'Попередній перегляд' })).toBeNull()
   })
 
+  it('«Попередній перегляд»: точного числа нет — «10 000+ угод», не «≈» (тикет crm-build/24)', async () => {
+    const preview = vi.fn(async () => ({ headers: [], rows: [], count: 10_000, approximate: true }))
+    renderEditor({ preview })
+    const row = addRow()
+    select(row, 'Поле', 'status')
+    select(row, 'Значення', 'won')
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Попередній перегляд' }))
+    const region = await within(panel()).findByRole('region', { name: 'Попередній перегляд' })
+    expect(await within(region).findByText(/^10\s000\+ угод$/)).toBeTruthy()
+  })
+
   it('«Попередній перегляд»: отказ сервера — текст под кнопкой; незаполненное условие — без запроса', async () => {
     const preview = vi.fn<(filter: FilterGroup) => Promise<FilterPreview>>(async () => {
       throw new Error('422')

@@ -28,7 +28,7 @@ import { MergesApiProvider } from '../contacts/merge/merges-api.tsx'
 import { fakeRegistrationsApi } from './$dealId/registrations/fake-registrations-api.ts'
 import { RegistrationsApiProvider } from './$dealId/registrations/registrations-api.tsx'
 import { DealsApiError } from './deals-api.ts'
-import { type FakeDealsApi, fakeDealsApi, ORGANIZATION_ID } from './fake-deals-api.ts'
+import { type FakeDealsApi, fakeDeal, fakeDealsApi, ORGANIZATION_ID } from './fake-deals-api.ts'
 
 // Окно «Нова угода» (тикет crm-pipedrive-look/22): организация (по умолчанию — организация
 // выбранного контакта, новая — из поиска), ожидаемая дата закрытия и метки уходят в
@@ -304,7 +304,181 @@ describe('окно «Нова угода»: организация, дата з�
   })
 })
 
+// Полное ревью тикета crm-deals/17: правило «одна открытая сделка» больше не останавливает второе
+// нажатие после потерянного ответа — его останавливает Idempotency-Key (create-attempt.tsx).
+describe('окно «Нова угода»: повтор после потерянного ответа', { timeout: 20_000 }, () => {
+  const setTitle = (form: HTMLElement, title: string) =>
+    fireEvent.change(within(form).getByRole('textbox', { name: 'Назва' }), {
+      target: { value: title },
+    })
+  /** Сервер записал сделку, ответ не дошёл: окно открыто, отказ показан. */
+  async function lostAnswer(api: FakeDealsApi) {
+    api.idempotency.loseNext = true
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    setTitle(form, 'Марко — курс')
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Не вдалося зберегти. Спробуйте ще раз.',
+    )
+    expect(api.deals).toHaveLength(1)
+    return form
+  }
+
+  it('нажали ещё раз — сделка одна, окно закрыто; открыли заново с теми же данными — вторая создаётся', async () => {
+    const api = fakeDealsApi([])
+    await lostAnswer(api)
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals).toHaveLength(1)
+    const [first, again] = api.idempotency.keys
+    expect(again).toBe(first)
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Угода' }))
+    const form = await screen.findByRole('form', { name: 'Нова угода' })
+    await chooseMarko(form)
+    setTitle(form, 'Марко — курс')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals.map((deal) => deal.title)).toEqual(['Марко — курс', 'Марко — курс'])
+  })
+
+  it.each(['uk', 'ru'] as const)(
+    '%s: поля изменили — молча второй нет, показана ссылка на созданную; следующее нажатие создаёт ещё одну',
+    async (language) => {
+      const api = fakeDealsApi([])
+      api.idempotency.loseNext = true
+      const { form } = await openDialog({ api, language })
+      await chooseMarko(form)
+      const title = within(form).getByRole('textbox', {
+        name: language === 'uk' ? 'Назва' : 'Заголовок',
+      })
+      const create = screen.getByRole('button', {
+        name: language === 'uk' ? 'Створити угоду' : 'Создать сделку',
+      })
+      fireEvent.change(title, { target: { value: 'Марко — курс' } })
+      fireEvent.click(create)
+      await within(form).findByRole('alert')
+      fireEvent.change(title, { target: { value: 'Марко — інший курс' } })
+      fireEvent.click(create)
+      const link = await within(await within(form).findByRole('alert')).findByRole('link', {
+        name: 'Марко — курс',
+      })
+      expect(link.getAttribute('href')).toBe(`/p/alpi/deals/${api.deals[0]?.id}`)
+      expect(within(form).getByRole('alert').textContent).toBe(
+        language === 'uk'
+          ? 'Угоду вже створила попередня спроба, відповідь на яку не дійшла: Марко — курс. Змін, внесених після неї, там немає. Щоб створити ще одну угоду, натисніть кнопку створення ще раз.'
+          : 'Сделку уже создала предыдущая попытка, ответ на которую не дошёл: Марко — курс. Изменений, внесённых после неё, там нет. Чтобы создать ещё одну сделку, нажмите кнопку создания ещё раз.',
+      )
+      expect(api.deals).toHaveLength(1)
+      fireEvent.click(create)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(api.deals.map((deal) => deal.title)).toEqual(['Марко — інший курс', 'Марко — курс'])
+    },
+  )
+
+  it('ответ 403 потерян, поля исправили — исправленные уходят, сделка создаётся', async () => {
+    const api = fakeDealsApi([])
+    api.idempotency.loseNext = true
+    api.idempotency.refuseNext = { status: 403, code: 'PERMISSION_DENIED' }
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    submit()
+    await within(form).findByRole('alert')
+    setTitle(form, 'Марко — курс')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals.map((deal) => deal.title)).toEqual(['Марко — курс'])
+  })
+
+  it('сервер отказал — тот же запрос уходит с новым ключом и проходит, когда причины больше нет', async () => {
+    const api = fakeDealsApi([])
+    api.failNext = new DealsApiError(409, 'CONTACT_OUT_OF_SCOPE', {})
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    submit()
+    await within(form).findByRole('alert')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals).toHaveLength(1)
+    expect(new Set(api.idempotency.keys).size).toBe(2)
+  })
+})
+
 // Телефон и email контакта в предложенное название не попадают (тикет crm-integrations-api/21).
+// Тикет crm-deals/17: у клиента может быть несколько открытых сделок в воронке — окно
+// предупреждает, но создать не мешает.
+describe('окно «Нова угода»: открытые сделки клиента', { timeout: 20_000 }, () => {
+  const MARKO_ID = '00000000-0000-4000-9400-000000000002'
+  const TITLE = {
+    uk: 'У клієнта вже є відкриті угоди в цій воронці:',
+    ru: 'У клиента уже есть открытые сделки в этой воронке:',
+  }
+  const openOf = (title: string, fields: Parameters<typeof fakeDeal>[0] = {}) =>
+    fakeDeal({ title, primaryContactId: MARKO_ID, ...fields })
+
+  it.each(['uk', 'ru'] as const)(
+    '%s: ссылки на открытые сделки, в новой вкладке',
+    async (language) => {
+      const first = openOf('Курс А')
+      const second = openOf('Курс Б')
+      const { form } = await openDialog({ api: fakeDealsApi([first, second]), language })
+      expect(within(form).queryByRole('status')).toBeNull()
+      await chooseMarko(form)
+      const hint = await within(form).findByRole('status')
+      expect(hint.textContent).toBe(`${TITLE[language]}Курс АКурс Б`)
+      const links = within(hint).getAllByRole('link')
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        `/p/alpi/deals/${first.id}`,
+        `/p/alpi/deals/${second.id}`,
+      ])
+      // Введённое в окне не пропадает.
+      expect(links.map((link) => link.getAttribute('target'))).toEqual(['_blank', '_blank'])
+      expect(await axeViolations(form)).toEqual([])
+    },
+  )
+
+  it('закрытые, чужого контакта и другой воронки не показаны; сделок нет — подсказки нет', async () => {
+    const api = fakeDealsApi([
+      openOf('Виграна', { status: 'won' }),
+      openOf('Інша воронка', { pipelineId: '00000000-0000-4000-9200-0000000000ff' }),
+      fakeDeal({ title: 'Інший клієнт' }),
+    ])
+    const asked: string[] = []
+    const read = api.openDeals
+    api.openDeals = (...args) => {
+      asked.push(args[1])
+      return read(...args)
+    }
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    await waitFor(() => expect(asked).toEqual([MARKO_ID]))
+    expect(within(form).queryByText(TITLE.uk)).toBeNull()
+  })
+
+  it('больше пяти — пять последних и строка, что есть и другие', async () => {
+    const api = fakeDealsApi([1, 2, 3, 4, 5, 6].map((n) => openOf(`Курс ${n}`)))
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    const hint = await within(form).findByRole('status')
+    expect(within(hint).getAllByRole('link')).toHaveLength(5)
+    expect(hint.textContent).toContain('Є й інші, тут — останні змінені.')
+  })
+
+  it.each([
+    ['ещё загружается', () => new Promise<never>(() => {})],
+    ['не загрузился', () => Promise.reject(new DealsApiError(500, 'UNKNOWN'))],
+  ])('список %s — подсказки нет, кнопка не ждёт, сделка создаётся', async (_name, openDeals) => {
+    const api = fakeDealsApi([openOf('Курс А')])
+    api.openDeals = openDeals
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals).toHaveLength(2)
+  })
+})
+
 describe('окно «Нова угода»: предложенное название', { timeout: 20_000 }, () => {
   const titleField = (form: HTMLElement) =>
     within(form).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement

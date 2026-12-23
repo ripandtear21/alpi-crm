@@ -1,4 +1,4 @@
-import { NEXT_TASK_STATES, PROBLEM_CONTENT_TYPE } from '@alpi/shared'
+import { NEXT_TASK_STATES } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -8,13 +8,7 @@ import {
   UnavailableConditionsSchema,
 } from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
-import {
-  ERROR_RESPONSES,
-  keyRoute,
-  PageQuerySchema,
-  ProblemSchema,
-  pageSchema,
-} from '../openapi/openapi.ts'
+import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
 import { MAX_LABELS_PER_DEAL } from './labels.ts'
 import {
@@ -444,63 +438,6 @@ const dealResponse = (description: string) => ({
   200: { description, content: json(DealSchema, DEAL_EXAMPLE) },
 })
 
-const OpenDealExistsSchema = ProblemSchema.extend({
-  code: z.literal('OPEN_DEAL_EXISTS'),
-  details: z
-    .union([
-      z.strictObject({
-        dealId: Id.openapi({ description: 'Мешающая открытая сделка: она видна ключу' }),
-      }),
-      z.strictObject({
-        managerName: z.string().openapi({
-          description:
-            'Имя ответственного мешающей сделки: она вне охвата чтения роли ключа, её id не отдаётся',
-        }),
-      }),
-    ])
-    .optional()
-    .openapi({
-      description:
-        'Ровно одно из `dealId` и `managerName`. Нет вовсе — мешающую сделку закрыли, пока выполнялся запрос: его можно повторить с новым `Idempotency-Key` (с прежним вернётся сохранённый ответ 409)',
-    }),
-}).openapi('OpenDealExistsProblem', {
-  description: 'У человека уже есть открытая сделка в этой воронке',
-})
-
-/** Ответ 409 действий, которые могли бы дать вторую открытую сделку (store.ts, openDealExists). */
-const OPEN_DEAL_CONFLICT = {
-  409: {
-    description: `${ERROR_RESPONSES[409].description}. OPEN_DEAL_EXISTS — у человека уже есть открытая сделка в этой воронке: \`details.dealId\`, если она видна ключу, иначе только \`details.managerName\``,
-    content: {
-      [PROBLEM_CONTENT_TYPE]: {
-        schema: z.union([OpenDealExistsSchema, ProblemSchema]),
-        examples: {
-          visible: {
-            summary: 'Мешающая сделка видна ключу',
-            value: {
-              type: 'about:blank',
-              title: 'Conflict',
-              status: 409,
-              code: 'OPEN_DEAL_EXISTS',
-              details: { dealId: EXAMPLE_IDS.deal },
-            },
-          },
-          outOfScope: {
-            summary: 'Мешающая сделка вне охвата ключа',
-            value: {
-              type: 'about:blank',
-              title: 'Conflict',
-              status: 409,
-              code: 'OPEN_DEAL_EXISTS',
-              details: { managerName: 'Тестовий Менеджер' },
-            },
-          },
-        },
-      },
-    },
-  },
-}
-
 /** Действие над сделкой: POST /deals/{id}/<name>; ответ — сделка после действия. */
 function action(
   name: string,
@@ -509,7 +446,6 @@ function action(
   schema: z.ZodType,
   example: unknown,
   required: boolean,
-  conflict: Partial<typeof OPEN_DEAL_CONFLICT> = {},
 ) {
   return keyRoute({
     method: 'post',
@@ -519,7 +455,7 @@ function action(
     description,
     middleware: [edit],
     request: { params: IdParams, ...body(schema, example, required) },
-    responses: { ...dealResponse('Сделка после действия'), ...conflict },
+    responses: dealResponse('Сделка после действия'),
   })
 }
 
@@ -529,7 +465,7 @@ export const listDealsRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Список сделок',
   description:
-    'Сделки в охвате чтения роли ключа: охват «свои» или «команда» у ключа — только сделки общей очереди. Курсорная выдача. Сохранённый фильтр — `filter_id` (как `GET /v1/deals?filter_id=` Pipedrive): невидимый ключу — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH.\n\nОткрытая сделка контакта в воронке: `GET /v1/contacts?phone=` (или `email=`) → `GET /v1/deals?primary_contact=<id контакта>&pipeline=<id воронки>&status=open` — не больше одной строки: открытая сделка у человека в воронке одна (архивные не считаются). Пустая страница — открытой сделки нет или она вне охвата чтения роли ключа; во втором случае `POST /v1/deals` ответит 409 OPEN_DEAL_EXISTS с `details.managerName`.',
+    'Сделки в охвате чтения роли ключа: охват «свои» или «команда» у ключа — только сделки общей очереди. Курсорная выдача. Сохранённый фильтр — `filter_id` (как `GET /v1/deals?filter_id=` Pipedrive): невидимый ключу — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH.\n\nОткрытые сделки контакта в воронке: `GET /v1/contacts?phone=` (или `email=`) → `GET /v1/deals?primary_contact=<id контакта>&pipeline=<id воронки>&status=open&sort=updatedAt:desc` — их бывает несколько (архивные не считаются), первая — последняя изменённая: в неё же кладёт заявку приём регистраций. Нужна сделка по другому признаку — выбирайте среди строк ответа (название, этап, поля). Без `sort` порядок другой: сначала те, что позже перешли на этап. Пустая страница — открытых сделок нет или они вне охвата чтения роли ключа; `POST /v1/deals` этого не различит и создаст ещё одну.',
   middleware: [view],
   request: { query: ListQuerySchema },
   responses: {
@@ -553,9 +489,12 @@ const CountQuerySchema = ListQuerySchema.omit({
 
 const ListCountSchema = z
   .object({
-    count: z.number().int().min(0).openapi({ description: 'Число сделок выдачи' }),
+    count: z.number().int().min(0).openapi({
+      description: 'Число сделок выдачи; с `approximate: true` — нижняя граница: сделок не меньше',
+    }),
     approximate: z.boolean().openapi({
-      description: 'true — число выше порога точного подсчёта: оценка базы',
+      description:
+        'true — сосчитать все сделки быстро не удалось: `count` равен 10 000, сделок не меньше. Обычно число точное (false) и выше 10 000',
     }),
     unavailableConditions: UnavailableConditionsSchema,
   })
@@ -567,7 +506,7 @@ export const countDealsRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Число сделок',
   description:
-    'Сколько сделок вернёт `GET /v1/deals` с теми же параметрами: тот же охват чтения роли ключа, те же `status`, `archived`, `filter`, `filter_id` и `pipedrive_id` (невидимый ключу фильтр — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH). До порога — точное число, выше — оценка (`approximate: true`).',
+    'Сколько сделок вернёт `GET /v1/deals` с теми же параметрами: тот же охват чтения роли ключа, те же `status`, `archived`, `filter`, `filter_id` и `pipedrive_id` (невидимый ключу фильтр — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH). Число точное; если сосчитать все сделки быстро не удалось, `count` — 10 000 и `approximate: true`: сделок не меньше.',
   middleware: [view],
   request: { query: CountQuerySchema },
   responses: {
@@ -596,7 +535,7 @@ export const createDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Создать сделку',
   description:
-    'Основной контакт — существующий (`contactId`) или новый (`contact`). У человека в воронке — одна открытая сделка: вторая — 409 OPEN_DEAL_EXISTS (`details.dealId`, если сделка видна ключу, иначе только `details.managerName`). Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса.',
+    'Основной контакт — существующий (`contactId`) или новый (`contact`). У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса.',
   middleware: [create],
   request: body(
     CreateBodySchema,
@@ -612,7 +551,6 @@ export const createDealRoute = keyRoute({
   ),
   responses: {
     201: { description: 'Сделка создана', content: json(DealSchema, DEAL_EXAMPLE) },
-    ...OPEN_DEAL_CONFLICT,
   },
 })
 
@@ -725,11 +663,10 @@ export const loseRoute = action(
 export const reopenRoute = action(
   'reopen',
   'Открыть заново',
-  'Статус open, причина (из справочника или свободная) и комментарий проигрыша снимаются; этап не меняется. Вторая открытая сделка человека в воронке — 409 OPEN_DEAL_EXISTS.',
+  'Статус open, причина (из справочника или свободная) и комментарий проигрыша снимаются; этап не меняется.',
   z.strictObject({}),
   {},
   false,
-  OPEN_DEAL_CONFLICT,
 )
 
 export const archiveRoute = action(
@@ -744,19 +681,17 @@ export const archiveRoute = action(
 export const unarchiveRoute = action(
   'unarchive',
   'Из архива',
-  'Снимает отметку архива. Вторая открытая сделка человека в воронке — 409 OPEN_DEAL_EXISTS.',
+  'Снимает отметку архива.',
   z.strictObject({}),
   {},
   false,
-  OPEN_DEAL_CONFLICT,
 )
 
 export const moveRoute = action(
   'move',
   'Перенести в другую воронку',
-  'Воронка своего проекта, её этап (по умолчанию первый). Обязательные поля этапа — 422 со списком в `errors`; вторая открытая сделка человека в новой воронке — 409 OPEN_DEAL_EXISTS.',
+  'Воронка своего проекта, её этап (по умолчанию первый). Обязательные поля этапа — 422 со списком в `errors`.',
   z.strictObject({ pipelineId: Id, stageId: Id.optional(), custom: Custom.optional() }),
   { pipelineId: EXAMPLE_IDS.otherPipeline },
   true,
-  OPEN_DEAL_CONFLICT,
 )

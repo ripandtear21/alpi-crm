@@ -1,6 +1,8 @@
 import type { Database } from '@alpi/db'
 import { EXACT_COUNT_LIMIT, hasNul, type ListCount, type SortDirection } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SelectQueryBuilder, type SqlBool, sql } from 'kysely'
+import { isQueryTimeout } from '../http/query-limit.ts'
+import { inSavepoint } from '../roles/roles.ts'
 
 // Постраничная выдача списков с сортировкой по колонке (тикет crm-deals/12): курсор — значение
 // колонки сортировки и id последней строки, следующая страница — строго после этой пары.
@@ -130,27 +132,58 @@ export function afterPosition(
   return direction === 'desc' ? sql<SqlBool>`${row} < ${at}` : sql<SqlBool>`${row} > ${at}`
 }
 
+/** Сколько может идти точный подсчёт всей выдачи, мс: цель экранов — до 1 с. */
+export const EXACT_COUNT_MS = 1_000
+
 /**
- * Счётчик выдачи `query` (уже с условиями WHERE): до EXACT_COUNT_LIMIT — точное число, выше —
- * оценка планировщика базы. Точный подсчёт больших выборок дорог, а «≈ 48 000» пользователю
- * достаточно.
+ * Выполняет чтение `fn` с пределом `ms` на команду; не успело — null, а транзакция запроса
+ * остаётся рабочей. Предел запроса (http/query-limit.ts) потом тот же, что был.
+ */
+async function withinTime<T>(
+  db: Kysely<Database>,
+  ms: number,
+  fn: () => Promise<T>,
+): Promise<T | null> {
+  const { rows } = await sql<{ ms: number }>`
+    select setting::int as ms from pg_settings where name = 'statement_timeout'
+  `.execute(db)
+  const before = rows[0]?.ms ?? 0
+  const limit = (value: number) =>
+    sql`select set_config('statement_timeout', ${String(value)}, true)`.execute(db)
+  try {
+    return await inSavepoint(db, async () => {
+      await limit(before === 0 ? ms : Math.min(before, ms))
+      const result = await fn()
+      await limit(before)
+      return result
+    })
+  } catch (error) {
+    if (isQueryTimeout(error)) return null
+    throw error
+  }
+}
+
+/**
+ * Счётчик выдачи `query` (уже с условиями WHERE): точное число, если база считает его за
+ * `exactMs`. Не успела — считает до EXACT_COUNT_LIMIT: меньше — число точное, набралось —
+ * «не меньше 10 000» (`approximate`). Оценка планировщика не годится: в охвате менеджера она
+ * расходилась с настоящим числом втрое (тикет crm-build/24).
  */
 export async function countRows(
   db: Kysely<Database>,
   // biome-ignore lint/suspicious/noExplicitAny: запрос любой таблицы списка
   query: SelectQueryBuilder<any, any, any>,
+  exactMs: number = EXACT_COUNT_MS,
 ): Promise<ListCount> {
   const rows = query.clearSelect().clearOrderBy().clearLimit().select(sql`1`.as('one'))
-  const capped = await sql<{ n: number }>`
-    select count(*)::int as n from (${rows.limit(EXACT_COUNT_LIMIT + 1)}) as capped
-  `.execute(db)
-  const exact = capped.rows[0]?.n ?? 0
-  if (exact <= EXACT_COUNT_LIMIT) return { count: exact, approximate: false }
-  const [plan] = await rows.explain('json')
-  const estimate = Number(
-    (plan as { 'QUERY PLAN'?: { Plan?: { 'Plan Rows'?: unknown } }[] } | undefined)?.[
-      'QUERY PLAN'
-    ]?.[0]?.Plan?.['Plan Rows'] ?? 0,
-  )
-  return { count: Math.max(EXACT_COUNT_LIMIT + 1, Math.round(estimate)), approximate: true }
+  const count = async (counted: typeof rows) => {
+    const result = await sql<{ n: number }>`
+      select count(*)::int as n from (${counted}) as counted
+    `.execute(db)
+    return result.rows[0]?.n ?? 0
+  }
+  const exact = await withinTime(db, exactMs, () => count(rows))
+  if (exact !== null) return { count: exact, approximate: false }
+  const capped = await count(rows.limit(EXACT_COUNT_LIMIT))
+  return { count: capped, approximate: capped === EXACT_COUNT_LIMIT }
 }

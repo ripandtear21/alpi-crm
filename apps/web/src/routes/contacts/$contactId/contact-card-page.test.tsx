@@ -772,81 +772,85 @@ describe('карточка контакта: слияние (тикет crm-inta
     expect(merges.calls).toContain(`merge ${OTHER_CONTACT_ID} ${CONTACT_ID}`)
   })
 
-  it('сделки в одной воронке (тикет crm-intake/04): блок пар, «Поміняти» — выбор уходит в предпросмотр и слияние', async () => {
-    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
-    const merges = fakeMergesApi({
-      contacts: () => api.contacts,
-      preview: {
-        dealPairs: [
-          {
-            pipeline: { id: 'p-1', name: 'Продажі' },
-            forbidden: false,
-            survivorDeal: { id: 'deal-s', title: 'Угода Ірини', amount: 1200, currency: 'EUR' },
-            mergedDeal: { id: 'deal-m', title: 'Угода Олега', amount: 300, currency: 'UAH' },
-            keepDealId: null,
-          },
-        ],
-      },
+  // Тикет crm-deals/17: по умолчанию обе сделки остаются открытыми.
+  describe('открытые сделки обоих в одной воронке', () => {
+    const dealOf = (id: string, title: string) => ({ id, title, amount: 1200, currency: 'EUR' })
+    const pairOf = (survivor: string, hidden: string) => ({
+      pipeline: { id: 'p-1', name: 'Продажі' },
+      survivorDeal: dealOf(survivor, `Угода ${survivor}`),
+      mergedDeal: dealOf(hidden, `Угода ${hidden}`),
     })
-    const { router } = await renderCard({ api, merges })
-    const dialog = await chooseOther()
-    // Блок перерисовывается с каждым предпросмотром: ищем его заново.
-    const pairsName = "Угоди, які теж буде об'єднано"
-    await within(dialog).findByRole('region', { name: pairsName })
-    const block = () => within(dialog).getByRole('region', { name: pairsName })
-    const sides = () =>
-      within(block())
-        .getAllByRole('term')
-        .map((term) => `${term.textContent}: ${term.nextElementSibling?.firstChild?.textContent}`)
-    expect(within(block()).getByText('Воронка «Продажі»')).toBeTruthy()
-    expect(sides()).toEqual(['Залишиться: Угода Ірини', 'Буде приховано: Угода Олега'])
 
-    fireEvent.click(
-      within(block()).getByRole('button', { name: 'Поміняти угоди у воронці «Продажі»' }),
-    )
-    await waitFor(() =>
-      expect(merges.calls).toContain(`preview ${CONTACT_ID} ${OTHER_CONTACT_ID} keep=deal-m`),
-    )
-    await waitFor(() =>
-      expect(sides()).toEqual(['Залишиться: Угода Олега', 'Буде приховано: Угода Ірини']),
-    )
-    const submit = within(dialog).getByRole('button', { name: "Об'єднати" }) as HTMLButtonElement
-    await waitFor(() => expect(submit.disabled).toBe(false))
-    fireEvent.click(submit)
-    await waitFor(() =>
-      expect(router.state.location.pathname).toBe(`/p/alpi/contacts/${CONTACT_ID}`),
-    )
-    expect(merges.calls).toContain(`merge ${CONTACT_ID} ${OTHER_CONTACT_ID} keep=deal-m`)
-  })
+    async function openPairs(pairs: ReturnType<typeof pairOf>[]) {
+      const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+      const merges = fakeMergesApi({ contacts: () => api.contacts, preview: { dealPairs: pairs } })
+      const { router } = await renderCard({ api, merges })
+      const dialog = await chooseOther()
+      const block = await within(dialog).findByRole('region', {
+        name: 'Відкриті угоди в одній воронці',
+      })
+      const sides = () =>
+        within(block)
+          .getAllByRole('term')
+          .map((term) => `${term.textContent}: ${term.nextElementSibling?.firstChild?.textContent}`)
+      const box = (a: string, b: string) =>
+        within(block).getByRole('checkbox', {
+          name: `Об'єднати ці угоди: «Угода ${a}» і «Угода ${b}»`,
+        }) as HTMLInputElement
+      const submit = async () => {
+        const button = within(dialog).getByRole('button', {
+          name: "Об'єднати",
+        }) as HTMLButtonElement
+        await waitFor(() => expect(button.disabled).toBe(false))
+        fireEvent.click(button)
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe(`/p/alpi/contacts/${CONTACT_ID}`),
+        )
+      }
+      const merged = () => merges.calls.filter((call) => call.startsWith('merge '))
+      return { block, sides, box, submit, merged }
+    }
 
-  it("пара без права на сделки — объяснение, «Об'єднати» недоступна", async () => {
-    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
-    const merges = fakeMergesApi({
-      contacts: () => api.contacts,
-      preview: {
-        dealPairs: [
-          {
-            pipeline: { id: 'p-1', name: 'Продажі' },
-            forbidden: true,
-            survivorDeal: null,
-            mergedDeal: null,
-            keepDealId: null,
-          },
-        ],
-      },
+    it('ничего не выбрано — обе остаются открытыми, слияние уходит без пар', async () => {
+      const { block, sides, box, submit, merged } = await openPairs([pairOf('s', 'm')])
+      expect(within(block).getByText('Воронка «Продажі»')).toBeTruthy()
+      expect(sides()).toEqual(['Залишиться відкритою: Угода s', 'Залишиться відкритою: Угода m'])
+      expect(box('s', 'm').checked).toBe(false)
+      expect(within(block).queryByRole('button')).toBeNull()
+      expect(await axeViolations(block)).toEqual([])
+      await submit()
+      await waitFor(() => expect(merged()).toEqual([`merge ${CONTACT_ID} ${OTHER_CONTACT_ID}`]))
     })
-    await renderCard({ api, merges })
-    const dialog = await chooseOther()
-    const block = await within(dialog).findByRole('region', {
-      name: "Угоди, які теж буде об'єднано",
+
+    it('пара выбрана — остаётся сделка оставшегося, «Поміняти» — другая; выбор уходит в слияние', async () => {
+      const { block, sides, box, submit, merged } = await openPairs([pairOf('s', 'm')])
+      fireEvent.click(box('s', 'm'))
+      expect(sides()).toEqual(['Залишиться: Угода s', 'Буде приховано: Угода m'])
+      fireEvent.click(
+        within(block).getByRole('button', {
+          name: 'Поміняти, яка угода залишиться: «Угода s» чи «Угода m»',
+        }),
+      )
+      expect(sides()).toEqual(['Залишиться: Угода m', 'Буде приховано: Угода s'])
+      await submit()
+      await waitFor(() =>
+        expect(merged()).toEqual([`merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=m<s`]),
+      )
     })
-    expect(within(block).getByRole('status').textContent).toBe(
-      "Немає права змінювати обидві угоди в цій воронці, тому об'єднати контакти не вийде. Зверніться до того, хто має доступ до цих угод.",
-    )
-    expect(within(block).queryByRole('button')).toBeNull()
-    const submit = within(dialog).getByRole('button', { name: "Об'єднати" }) as HTMLButtonElement
-    expect(submit.disabled).toBe(true)
-    expect(merges.calls.filter((call) => call.startsWith('merge '))).toEqual([])
+
+    it('сделка — только в одной паре: остальные её пары недоступны, пока выбор не снят', async () => {
+      const { block, box } = await openPairs([
+        pairOf('s1', 'm1'),
+        pairOf('s1', 'm2'),
+        pairOf('s2', 'm2'),
+      ])
+      fireEvent.click(box('s1', 'm1'))
+      expect(box('s1', 'm2').disabled).toBe(true)
+      expect(box('s2', 'm2').disabled).toBe(false)
+      expect(within(block).getByText('Одну з цих угод уже вибрано в іншій парі.')).toBeTruthy()
+      fireEvent.click(box('s1', 'm1'))
+      expect(box('s1', 'm2').disabled).toBe(false)
+    })
   })
 
   it('отказ слияния MERGE_DEAL_FORBIDDEN — понятный текст', async () => {
@@ -859,7 +863,7 @@ describe('карточка контакта: слияние (тикет crm-inta
     await waitFor(() => expect(submit.disabled).toBe(false))
     fireEvent.click(submit)
     expect((await within(dialog).findByRole('alert')).textContent).toBe(
-      "Немає права змінювати угоди, які теж треба об'єднати.",
+      "Немає права змінювати угоди, які було об'єднано разом із контактами.",
     )
   })
 

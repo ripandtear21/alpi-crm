@@ -46,7 +46,10 @@ export interface MergePreview {
   tasksHidden: boolean
   dealsOutOfScope: number
   duplicateMarkCleared: boolean
-  /** Пары конфликтующих сделок: объединятся в том же действии (тикет crm-intake/04). */
+  /**
+   * Открытые сделки обоих в одной воронке — все сочетания, которые пользователь вправе объединить
+   * в том же действии. Невыбранные остаются открытыми (тикет crm-deals/17).
+   */
   dealPairs: DealPairPreview[]
 }
 
@@ -58,18 +61,33 @@ export interface MergePairDeal {
   currency: string
 }
 
-/** Пара конфликтующих сделок (DealPairPreview в apps/api/src/merge/contacts.ts). */
+/** Пара открытых сделок в одной воронке (DealPairPreview в apps/api/src/merge/contacts.ts). */
 export interface DealPairPreview {
   pipeline: { id: string; name: string }
-  /** Нет права на обе сделки пары: данных сделок нет, слияние ответит 403 MERGE_DEAL_FORBIDDEN. */
-  forbidden: boolean
-  /** Сделка контакта, который остаётся; null — forbidden. */
-  survivorDeal: MergePairDeal | null
-  /** Сделка контакта, который будет скрыт; null — forbidden. */
-  mergedDeal: MergePairDeal | null
-  /** Какая из двух останется; null — forbidden. */
-  keepDealId: string | null
+  /** Сделка контакта, который остаётся. */
+  survivorDeal: MergePairDeal
+  /** Сделка контакта, который будет скрыт. */
+  mergedDeal: MergePairDeal
 }
+
+/** Пара, которую пользователь решил объединить: какая сделка остаётся, какая скрывается. */
+export interface DealPairChoice {
+  keepDealId: string
+  mergeDealId: string
+}
+
+/** Тело слияния контактов; без выбранных пар `deal_pairs` не отправляется. */
+export const contactMergeBody = (mergedId: string, dealPairs: readonly DealPairChoice[]) => ({
+  merge_contact_id: mergedId,
+  ...(dealPairs.length > 0
+    ? {
+        deal_pairs: dealPairs.map((pair) => ({
+          keep_deal_id: pair.keepDealId,
+          merge_deal_id: pair.mergeDealId,
+        })),
+      }
+    : {}),
+})
 
 export interface UndoResult {
   merge: MergeRecord
@@ -81,18 +99,13 @@ export interface UndoResult {
 }
 
 export interface MergesApi {
-  /** `keepDealIds` — сделки пар, которые остаются вместо сделки оставшегося контакта. */
-  preview(
-    projectId: string,
-    survivorId: string,
-    mergedId: string,
-    keepDealIds?: string[],
-  ): Promise<MergePreview>
+  preview(projectId: string, survivorId: string, mergedId: string): Promise<MergePreview>
+  /** `dealPairs` — сделки, которые объединить вместе с контактами; остальные остаются открытыми. */
   merge(
     projectId: string,
     survivorId: string,
     mergedId: string,
-    keepDealIds?: string[],
+    dealPairs?: DealPairChoice[],
   ): Promise<{ merge: MergeRecord; contact: ContactRecord }>
   /** Слияния в контакт, которые ещё можно откатить. */
   contactMerges(projectId: string, contactId: string): Promise<ContactMergeRecord[]>
@@ -101,20 +114,18 @@ export interface MergesApi {
 
 export function createMergesApi(fetchImpl: typeof fetch = (...args) => fetch(...args)): MergesApi {
   const send = mergeSend(fetchImpl)
-  const mergeBody = (mergedId: string, keepDealIds: string[] = []) => ({
-    merge_contact_id: mergedId,
-    ...(keepDealIds.length > 0 ? { keep_deal_ids: keepDealIds } : {}),
-  })
   return {
-    preview: (projectId, survivorId, mergedId, keepDealIds) =>
+    preview: (projectId, survivorId, mergedId) =>
+      send(projectId, 'POST', `/v1/contacts/${survivorId}/merge/preview`, {
+        merge_contact_id: mergedId,
+      }),
+    merge: (projectId, survivorId, mergedId, dealPairs = []) =>
       send(
         projectId,
         'POST',
-        `/v1/contacts/${survivorId}/merge/preview`,
-        mergeBody(mergedId, keepDealIds),
+        `/v1/contacts/${survivorId}/merge`,
+        contactMergeBody(mergedId, dealPairs),
       ),
-    merge: (projectId, survivorId, mergedId, keepDealIds) =>
-      send(projectId, 'POST', `/v1/contacts/${survivorId}/merge`, mergeBody(mergedId, keepDealIds)),
     contactMerges: (projectId, contactId) =>
       send(projectId, 'GET', `/v1/contacts/${contactId}/merges`),
     undo: (projectId, mergeId) => undoMerge(send, projectId, mergeId),

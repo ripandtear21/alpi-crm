@@ -8,7 +8,13 @@ import {
   takeFailure,
   undoneMerge,
 } from '../../../components/merge/fake-merge-api.ts'
-import type { ContactMergeRecord, MergePreview, MergesApi, UndoResult } from './merges-api.tsx'
+import type {
+  ContactMergeRecord,
+  DealPairChoice,
+  MergePreview,
+  MergesApi,
+  UndoResult,
+} from './merges-api.tsx'
 import { MergesApiError } from './merges-api.tsx'
 
 // Подставной клиент слияния для тестов экрана: слияния живут в памяти, контакты для ответов —
@@ -17,8 +23,11 @@ import { MergesApiError } from './merges-api.tsx'
 
 export interface FakeMergesApi extends MergesApi, FakeMergeState<ContactMergeRecord> {}
 
-/** Хвост записи вызова: выбранные сделки пар, если есть. */
-const keepSuffix = (ids: readonly string[]) => (ids.length > 0 ? ` keep=${ids.join(',')}` : '')
+/** Хвост записи вызова: выбранные пары сделок «остаётся<скрывается», если есть. */
+export const pairsSuffix = (pairs: readonly DealPairChoice[]) =>
+  pairs.length > 0
+    ? ` pairs=${pairs.map((pair) => `${pair.keepDealId}<${pair.mergeDealId}`).join(',')}`
+    : ''
 const fakeId = fakeMergeIds('9500')
 
 export function sampleMerge(overrides: Partial<ContactMergeRecord> = {}): ContactMergeRecord {
@@ -49,8 +58,8 @@ export function fakeMergesApi({
     skipped: [],
     fail: null,
     calls: [],
-    async preview(_projectId, survivorId, mergedId, keepDealIds = []) {
-      api.calls.push(`preview ${survivorId} ${mergedId}${keepSuffix(keepDealIds)}`)
+    async preview(_projectId, survivorId, mergedId) {
+      api.calls.push(`preview ${survivorId} ${mergedId}`)
       return {
         survivor: contact(survivorId),
         merged: contact(mergedId),
@@ -65,23 +74,12 @@ export function fakeMergesApi({
         tasksHidden: false,
         dealsOutOfScope: 0,
         duplicateMarkCleared: false,
+        dealPairs: [],
         ...preview,
-        // Какая сделка пары остаётся — как в API: из keepDealIds, иначе сделка оставшегося.
-        dealPairs: (preview.dealPairs ?? []).map((pair) =>
-          pair.forbidden
-            ? pair
-            : {
-                ...pair,
-                keepDealId:
-                  pair.mergedDeal && keepDealIds.includes(pair.mergedDeal.id)
-                    ? pair.mergedDeal.id
-                    : (pair.survivorDeal?.id ?? null),
-              },
-        ),
       }
     },
-    async merge(_projectId, survivorId, mergedId, keepDealIds = []) {
-      api.calls.push(`merge ${survivorId} ${mergedId}${keepSuffix(keepDealIds)}`)
+    async merge(_projectId, survivorId, mergedId, dealPairs = []) {
+      api.calls.push(`merge ${survivorId} ${mergedId}${pairsSuffix(dealPairs)}`)
       takeFailure(api)
       const merged = contact(mergedId)
       const record = sampleMerge({

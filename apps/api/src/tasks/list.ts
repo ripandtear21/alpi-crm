@@ -1,6 +1,6 @@
 import { can, type Page } from '@alpi/shared'
 import { type RawBuilder, sql } from 'kysely'
-import { ok, refuse } from '../contacts/http.ts'
+import { type Ctx, ok, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import {
   afterPosition,
@@ -10,7 +10,8 @@ import {
   type SortKey,
 } from '../filters/page.ts'
 import { type TaskListFilter, taskFilterWhere } from '../filters/tasks.ts'
-import type { DONE_FILTERS, OWNERS_MODES, TASK_PERIODS } from './openapi.ts'
+import { recordTitles, titleKey } from '../history/titles.ts'
+import type { DONE_FILTERS, OWNERS_MODES, TASK_INCLUDES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
 import {
   type Result,
@@ -47,6 +48,9 @@ import {
 //   в охвате чтения контактов роли (contacts/scope.ts; слитый контакт охват отсекает), человек
 //   не в корзине; иначе null. Скрытых групп у телефона и email нет: роль скрывает только группы
 //   пользовательских полей (fields/access.ts).
+// - Названия связей (тикет crm-build/24) — только с `include=names`: сделка, организация и люди
+//   задач страницы — тремя запросами на страницу, а не по карточке на запись. Правила — как у
+//   карточек (history/titles.ts): без доступа, в корзине или слита — null.
 
 /** Период как сдвиг в днях от «сегодня» (`today`, `tomorrow`) или от понедельника недели. */
 const PERIOD_DAYS: Record<(typeof TASK_PERIODS)[number], readonly [number, number]> = {
@@ -81,6 +85,7 @@ export interface TaskListQuery {
   filter?: string
   /** Сохранённый фильтр задач — читает readTaskListFilter. */
   filter_id?: string
+  include?: (typeof TASK_INCLUDES)[number]
 }
 
 /**
@@ -98,6 +103,16 @@ export interface TaskListItem extends TaskView {
   contactEmail: string | null
   /** Просрочена: открыта и её конец прошёл по времени проекта — как условие `overdue=true`. */
   overdue: boolean
+  /** Названия связей — только с `include=names`. */
+  names?: TaskLinkNames
+}
+
+/** Названия связей задачи; null — связи нет или запись не видна тому, кто спрашивает. */
+export interface TaskLinkNames {
+  deal: string | null
+  organization: string | null
+  /** По порядку `contactIds`. */
+  contacts: (string | null)[]
 }
 
 /** Страница списка задач; с `filter_id` — ещё число неприменённых условий фильтра. */
@@ -156,6 +171,34 @@ async function contactDetails(
   return new Map(rows.map((row) => [row.id, { phone: row.phone, email: row.email }]))
 }
 
+/** Дописывает строкам страницы названия их связей (`include=names`), как их видит автор запроса. */
+export async function withLinkNames(c: Ctx, page: TaskListPage): Promise<TaskListPage> {
+  const titles = await recordTitles(
+    c,
+    page.data.flatMap((task) => [
+      ...(task.dealId === null ? [] : [{ entityType: 'deal', entityId: task.dealId }]),
+      ...(task.organizationId === null
+        ? []
+        : [{ entityType: 'organization', entityId: task.organizationId }]),
+      ...task.contactIds.map((entityId) => ({ entityType: 'contact', entityId })),
+    ]),
+    { live: true },
+  )
+  const name = (type: string, id: string | null) =>
+    id === null ? null : (titles.get(titleKey(type, id)) ?? null)
+  return {
+    ...page,
+    data: page.data.map((task) => ({
+      ...task,
+      names: {
+        deal: name('deal', task.dealId),
+        organization: name('organization', task.organizationId),
+        contacts: task.contactIds.map((id) => name('contact', id)),
+      },
+    })),
+  }
+}
+
 export async function listTasks(
   ctx: TaskContext,
   query: TaskListQuery,
@@ -175,9 +218,11 @@ export async function listTasks(
   // «Сейчас» — по часам процесса (тесты подменяют Date), в часовом поясе проекта.
   const localNow = sql`(cast(${now.toISOString()} as timestamptz) at time zone
     (select p.timezone from project p where p.id = ${ctx.projectId}))`
-  let rows = selectTasks(ctx.db)
-    .select(START_KEY.text.as('sort_key'))
-    .select(overdueAt(localNow).as('overdue'))
+  // Сначала — только id страницы, потом её строки со всеми столбцами: иначе база переводила бы в
+  // текст даты каждой задачи отбора, а не двухсот на странице (тикет crm-build/24).
+  let rows = ctx.db
+    .selectFrom('task')
+    .select('task.id')
     .where('task.project_id', '=', ctx.projectId)
     .where('task.deleted_at', 'is', null)
     .where(taskReadPredicate(ctx))
@@ -228,10 +273,19 @@ export async function listTasks(
   // Фильтр не расширяет охват: условие охвата чтения выше стоит всегда.
   if (filter) rows = rows.where(taskFilterWhere(filter, ctx, now))
   if (cursor) rows = rows.where(afterPosition(START_KEY, 'asc', 'task.id', cursor))
-  const found = (await rows
+  const found = (await selectTasks(ctx.db)
+    .select(START_KEY.text.as('sort_key'))
+    .select(overdueAt(localNow).as('overdue'))
+    .where(
+      'task.id',
+      'in',
+      rows
+        .orderBy(START_KEY.order)
+        .orderBy('task.id')
+        .limit(query.limit + 1),
+    )
     .orderBy(START_KEY.order)
     .orderBy('task.id')
-    .limit(query.limit + 1)
     .execute()) as (TaskRow & { sort_key: string; overdue: boolean })[]
   const page = found.slice(0, query.limit)
   const last = page.at(-1)

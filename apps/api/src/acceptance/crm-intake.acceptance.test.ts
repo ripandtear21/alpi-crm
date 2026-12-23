@@ -731,7 +731,7 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
   )
 
   it(
-    '8. два контакта с открытыми сделками в одной воронке — окно предлагает объединить и сделки; после подтверждения у контакта одна открытая сделка; события deal.merged и contact.merged',
+    '8. два контакта с открытыми сделками в одной воронке — окно предлагает объединить и сделки; с выбранной парой у контакта одна открытая сделка; события deal.merged и contact.merged',
     async () => {
       const c = await registered(registrationOf(fakePerson('Христина Основна'), 'c1'))
       const d = await registered(registrationOf(fakePerson('Дарина Друга'), 'd1'))
@@ -750,16 +750,17 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
       expect(preview.dealPairs).toEqual([
         expect.objectContaining({
           pipeline: { id: pipelineId, name: 'ALPI' },
-          forbidden: false,
           survivorDeal: expect.objectContaining({ id: dealC }),
           mergedDeal: expect.objectContaining({ id: dealD }),
-          keepDealId: dealC,
         }),
       ])
 
       const result = await json<MergeResult>(
         await admin.api('POST', `/v1/contacts/${contactC}/merge`, {
-          body: { merge_contact_id: contactD },
+          body: {
+            merge_contact_id: contactD,
+            deal_pairs: [{ keep_deal_id: dealC, merge_deal_id: dealD }],
+          },
         }),
       )
       mergeCD = result.merge.id

@@ -46,7 +46,8 @@ function fail(
 }
 
 export function sqlState(error: unknown): unknown {
-  return (error as { code?: unknown }).code
+  // Бросить можно что угодно, и null тоже: разбор ошибки не должен падать сам.
+  return (error as { code?: unknown } | null | undefined)?.code
 }
 
 /**

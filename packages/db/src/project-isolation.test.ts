@@ -86,8 +86,9 @@ const migrationNames = [
   '0063_idempotency_author_access',
   '0064_sign_in_attempt',
   '0066_merged_tasks',
-  '0067_external_link_record_idx',
-  '0068_pipedrive_pipeline_skip',
+  '0067_several_open_deals',
+  '0068_external_link_record_idx',
+  '0069_pipedrive_pipeline_skip',
 ]
 
 /**
@@ -240,7 +241,7 @@ const tablesOfMigration = [
   // 0064_sign_in_attempt
   'sign_in_attempt',
   'known_device',
-  // 0068_pipedrive_pipeline_skip
+  // 0069_pipedrive_pipeline_skip
   'pipedrive_pipeline_skip',
 ]
 
@@ -464,8 +465,9 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-          ['0068_pipedrive_pipeline_skip', 'Down', 'Success'],
-          ['0067_external_link_record_idx', 'Down', 'Success'],
+          ['0069_pipedrive_pipeline_skip', 'Down', 'Success'],
+          ['0068_external_link_record_idx', 'Down', 'Success'],
+          ['0067_several_open_deals', 'Down', 'Success'],
           ['0066_merged_tasks', 'Down', 'Success'],
           ['0064_sign_in_attempt', 'Down', 'Success'],
           ['0063_idempotency_author_access', 'Down', 'Success'],
@@ -564,8 +566,9 @@ describe('схема и изоляция проектов', () => {
           ['0063_idempotency_author_access', 'Success'],
           ['0064_sign_in_attempt', 'Success'],
           ['0066_merged_tasks', 'Success'],
-          ['0067_external_link_record_idx', 'Success'],
-          ['0068_pipedrive_pipeline_skip', 'Success'],
+          ['0067_several_open_deals', 'Success'],
+          ['0068_external_link_record_idx', 'Success'],
+          ['0069_pipedrive_pipeline_skip', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3400,8 +3403,9 @@ describe('схема и изоляция проектов', () => {
           ['0063_idempotency_author_access', 'Success'],
           ['0064_sign_in_attempt', 'Success'],
           ['0066_merged_tasks', 'Success'],
-          ['0067_external_link_record_idx', 'Success'],
-          ['0068_pipedrive_pipeline_skip', 'Success'],
+          ['0067_several_open_deals', 'Success'],
+          ['0068_external_link_record_idx', 'Success'],
+          ['0069_pipedrive_pipeline_skip', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

@@ -13,7 +13,7 @@ import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { setViewportWidth } from '../../test/viewport.ts'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
-import type { DuplicateCounts, DuplicateGroup } from './duplicates-api.ts'
+import type { DuplicateGroup } from './duplicates-api.ts'
 import { createFakeDuplicatesApi, type FakeDuplicatesApi } from './fake-duplicates-api.ts'
 
 // Экран «Дублі» и счётчик в шапке (тикет crm-intake/05) в настоящем дереве маршрутов (вошедший
@@ -35,7 +35,6 @@ const contact = (n: number, firstName: string, createdAt: string, phones = ['+38
 /** Три контакта: 1–2 по телефону, 2–3 по отметке «можливий дубль». */
 const THREE: DuplicateGroup = {
   id: ID(1),
-  type: 'contact',
   recordIds: [ID(1), ID(2), ID(3)],
   reasons: ['mark', 'phone'],
   pairs: [
@@ -50,38 +49,16 @@ const THREE: DuplicateGroup = {
   ],
 }
 
-const DEALS: DuplicateGroup = {
+/** Два контакта по email. */
+const TWO: DuplicateGroup = {
   id: ID(7),
-  type: 'deal',
   recordIds: [ID(7), ID(8)],
-  reasons: ['open_deals'],
-  pairs: [{ aId: ID(7), bId: ID(8), reasons: ['open_deals'] }],
+  reasons: ['email'],
+  pairs: [{ aId: ID(7), bId: ID(8), reasons: ['email'] }],
   foundAt: '2026-11-21T10:00:00.000Z',
   records: [
-    {
-      id: ID(7),
-      title: 'Курс AI',
-      pipelineName: 'Продажі',
-      stageName: 'Новий лід',
-      archived: true,
-      amount: '0.00',
-      currency: 'UAH',
-      ownerName: null,
-      contactName: 'Олена Коваленко',
-      createdAt: '2026-01-01T00:00:00.000Z',
-    },
-    {
-      id: ID(8),
-      title: 'Курс AI повторно',
-      pipelineName: 'Продажі',
-      stageName: 'Новий лід',
-      archived: false,
-      amount: '100.00',
-      currency: 'UAH',
-      ownerName: 'Марія',
-      contactName: 'Олена Коваленко',
-      createdAt: '2026-02-01T00:00:00.000Z',
-    },
+    contact(7, 'Ігор', '2026-01-01T00:00:00.000Z'),
+    contact(8, 'Ігор М.', '2026-02-01T00:00:00.000Z', []),
   ],
 }
 
@@ -89,7 +66,7 @@ async function renderAt(
   path: string,
   {
     language = 'uk',
-    api = createFakeDuplicatesApi([THREE, DEALS]),
+    api = createFakeDuplicatesApi([THREE, TWO]),
     queryClient = new QueryClient(),
   }: { language?: Language; api?: FakeDuplicatesApi; queryClient?: QueryClient } = {},
 ) {
@@ -132,10 +109,8 @@ describe('экран «Дублі»', () => {
     expect(within(group).getAllByRole('link', { name: /Олена/ })).toHaveLength(3)
     expect(within(group).getAllByRole('button', { name: /^Не дубль/ })).toHaveLength(2)
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Угоди: 1' }))
-    const deals = await screen.findByRole('article', { name: 'Група схожих записів: 2' })
-    expect(within(deals).getAllByText('Кілька відкритих угод у воронці')).toHaveLength(2)
-    expect(within(deals).getByText('Архів')).toBeTruthy()
+    // Дубли бывают только у контактов: вкладок нет (тикет crm-deals/17).
+    expect(screen.queryByRole('tab')).toBeNull()
   })
 
   // Тикет crm-build/19: номер целиком на одной строке, перенос — между номерами и email.
@@ -174,19 +149,6 @@ describe('экран «Дублі»', () => {
     expect(kept[1]?.text).toMatch(/ · \+380671234567 · \+380501112233$/)
   })
 
-  it('контакт сделки вне охвата — без имени, как на доске', async () => {
-    const hidden: DuplicateGroup = {
-      ...DEALS,
-      records: DEALS.records.map((record) => ({ ...record, contactName: null })),
-    }
-    await renderAt('/duplicates', {
-      api: createFakeDuplicatesApi([hidden], { contact: null, deal: 1 }),
-    })
-    const group = await screen.findByRole('article', { name: 'Група схожих записів: 2' })
-    expect(within(group).getAllByText(/контакт поза вашим охопленням/)).toHaveLength(2)
-    expect(within(group).queryByText(/Олена Коваленко/)).toBeNull()
-  })
-
   it("«Об'єднати» группу из трёх: предпросмотр, два слияния в выбранную, откат каждого", async () => {
     const api = await renderAt('/duplicates')
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
@@ -197,14 +159,14 @@ describe('экран «Дублі»', () => {
     expect(keep.map((radio) => radio.checked)).toEqual([false, true, false])
     fireEvent.click(keep[0] as HTMLInputElement)
     await within(dialog).findAllByText('угоди: 2')
-    expect(api.calls).toContain(`preview contact ${ID(1)} ${ID(2)}`)
-    expect(api.calls).toContain(`preview contact ${ID(1)} ${ID(3)}`)
+    expect(api.calls).toContain(`preview ${ID(1)} ${ID(2)}`)
+    expect(api.calls).toContain(`preview ${ID(1)} ${ID(3)}`)
 
     fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
     await within(dialog).findByText("«Олена К. Коваленко» об'єднано в «Олена Коваленко».")
     expect(api.calls.filter((call) => call.startsWith('merge'))).toEqual([
-      `merge contact ${ID(1)} ${ID(2)}`,
-      `merge contact ${ID(1)} ${ID(3)}`,
+      `merge ${ID(1)} ${ID(2)}`,
+      `merge ${ID(1)} ${ID(3)}`,
     ])
     const undo = within(dialog).getAllByRole('button', { name: "Скасувати об'єднання" })
     expect(undo).toHaveLength(2)
@@ -290,67 +252,83 @@ describe('экран «Дублі»', () => {
     await waitFor(() => expect(previews()).toHaveLength(4))
   })
 
-  it('конфликтующие сделки: блок пар, «Поміняти» — keep_deal_ids в предпросмотре и слиянии', async () => {
-    const dealOf = (id: string, title: string) => ({ id, title, amount: 100, currency: 'UAH' })
-    // Остаётся контакт 2 (самый старый); у контактов 1 и 2 открытые сделки в одной воронке.
-    const api = createFakeDuplicatesApi([THREE], undefined, {
-      [ID(1)]: [
-        {
-          pipeline: { id: 'pipeline-1', name: 'Продажі' },
-          forbidden: false,
-          survivorDeal: dealOf('deal-of-2', 'Угода Олени'),
-          mergedDeal: dealOf('deal-of-1', 'Угода Олени (дубль)'),
-          keepDealId: 'deal-of-2',
-        },
-      ],
+  // Тикет crm-deals/17: по умолчанию открытые сделки в одной воронке остаются открытыми.
+  describe('открытые сделки контактов в одной воронке', () => {
+    const dealOf = (id: string) => ({ id, title: `Угода ${id}`, amount: 100, currency: 'UAH' })
+    const pairOf = (survivor: string, hidden: string) => ({
+      pipeline: { id: 'pipeline-1', name: 'Продажі' },
+      survivorDeal: dealOf(survivor),
+      mergedDeal: dealOf(hidden),
     })
-    await renderAt('/duplicates', { api })
-    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
-    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
-    const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
-    const pairs = await within(dialog).findByRole('region', {
-      name: "Угоди, які теж буде об'єднано",
-    })
-    expect(within(pairs).getByText('Воронка «Продажі»')).toBeTruthy()
-    fireEvent.click(
-      within(pairs).getByRole('button', { name: 'Поміняти угоди у воронці «Продажі»' }),
-    )
-    await waitFor(() =>
-      expect(api.calls).toContain(`preview contact ${ID(2)} ${ID(1)} keep deal-of-1`),
-    )
 
-    fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
-    await waitFor(() =>
-      expect(api.calls.filter((call) => call.startsWith('merge'))).toEqual([
-        `merge contact ${ID(2)} ${ID(1)} keep deal-of-1`,
-        `merge contact ${ID(2)} ${ID(3)}`,
-      ]),
-    )
-  })
+    /** Остаётся контакт 2 (самый старый); его сделка `k` — в паре со сделками контактов 1 и 3. */
+    async function openPairs() {
+      const api = createFakeDuplicatesApi([THREE], undefined, {
+        [ID(1)]: [pairOf('k', 'a')],
+        [ID(3)]: [pairOf('k', 'c')],
+      })
+      await renderAt('/duplicates', { api })
+      const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+      fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
+      const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
+      await waitFor(() =>
+        expect(
+          within(dialog).getAllByRole('region', { name: 'Відкриті угоди в одній воронці' }),
+        ).toHaveLength(2),
+      )
+      const box = (hidden: string) =>
+        within(dialog).getByRole('checkbox', {
+          name: `Об'єднати ці угоди: «Угода k» і «Угода ${hidden}»`,
+        }) as HTMLInputElement
+      const swap = (hidden: string) =>
+        fireEvent.click(
+          within(dialog).getByRole('button', {
+            name: `Поміняти, яка угода залишиться: «Угода k» чи «Угода ${hidden}»`,
+          }),
+        )
+      const confirm = async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
+        await waitFor(() =>
+          expect(api.calls.filter((call) => call.startsWith('merge'))).toHaveLength(2),
+        )
+        return api.calls.filter((call) => call.startsWith('merge'))
+      }
+      return { box, swap, confirm }
+    }
 
-  it("пара сделок без права на них — объяснение, «Об'єднати» недоступна", async () => {
-    const api = createFakeDuplicatesApi([THREE], undefined, {
-      [ID(3)]: [
-        {
-          pipeline: { id: 'pipeline-1', name: 'Продажі' },
-          forbidden: true,
-          survivorDeal: null,
-          mergedDeal: null,
-          keepDealId: null,
-        },
-      ],
+    it('пары не выбраны — слияния уходят без них', async () => {
+      const { confirm } = await openPairs()
+      expect(await confirm()).toEqual([`merge ${ID(2)} ${ID(1)}`, `merge ${ID(2)} ${ID(3)}`])
     })
-    await renderAt('/duplicates', { api })
-    const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
-    fireEvent.click(within(group).getByRole('button', { name: "Об'єднати всі (3)" }))
-    const dialog = await screen.findByRole('dialog', { name: "Об'єднати записи" })
-    expect(
-      await within(dialog).findByText(/Немає права змінювати обидві угоди в цій воронці/),
-    ).toBeTruthy()
-    const confirm = within(dialog).getByRole('button', {
-      name: "Об'єднати (2)",
-    }) as HTMLButtonElement
-    expect(confirm.disabled).toBe(true)
+
+    it('одна сделка остаётся в двух парах подряд — обе уходят', async () => {
+      const { box, confirm } = await openPairs()
+      fireEvent.click(box('a'))
+      fireEvent.click(box('c'))
+      expect(await confirm()).toEqual([
+        `merge ${ID(2)} ${ID(1)} pairs=k<a`,
+        `merge ${ID(2)} ${ID(3)} pairs=k<c`,
+      ])
+    })
+
+    it('сделку скрывает пара другой записи — её пары сняты и недоступны', async () => {
+      const { box, swap, confirm } = await openPairs()
+      fireEvent.click(box('c'))
+      fireEvent.click(box('a'))
+      swap('a')
+      expect(box('c').checked).toBe(false)
+      expect(box('c').disabled).toBe(true)
+      // В недоступной паре скрываемая сделка так и названа: открытой она не останется.
+      const pair = within(box('c').closest('li') as HTMLElement)
+      expect(pair.getAllByRole('term').map((term) => term.textContent)).toEqual([
+        'Буде приховано',
+        'Залишиться відкритою',
+      ])
+      expect(await confirm()).toEqual([
+        `merge ${ID(2)} ${ID(1)} pairs=a<k`,
+        `merge ${ID(2)} ${ID(3)}`,
+      ])
+    })
   })
 
   it('отказ сервера в предпросмотре и слиянии показывается как пришёл', async () => {
@@ -362,7 +340,7 @@ describe('экран «Дублі»', () => {
     const dialog = await screen.findByRole('dialog')
     expect(
       await within(dialog).findByText(
-        "Серед конфліктних угод є недоступні вам — об'єднати контакти не можна.",
+        "Немає права змінювати угоди, які було об'єднано разом із контактами.",
       ),
     ).toBeTruthy()
   })
@@ -376,7 +354,7 @@ describe('экран «Дублі»', () => {
       within(group).getByRole('button', { name: 'Не дубль: Олена Коваленко і Олена Коваленко' }),
     )
     await waitFor(() => expect(screen.queryByRole('article')).toBeNull())
-    expect(api.calls).toEqual([`not-duplicate contact ${ID(1)} ${ID(2)}`])
+    expect(api.calls).toEqual([`not-duplicate ${ID(1)} ${ID(2)}`])
     expect(await screen.findByText('Схожих контактів немає.')).toBeTruthy()
   })
 
@@ -409,15 +387,15 @@ describe('экран «Дублі»', () => {
 
   it("группа из двух записей: одна пара с «Не дубль» и «Об'єднати», кнопки группы нет", async () => {
     await renderAt('/duplicates', {
-      api: createFakeDuplicatesApi([DEALS], { contact: null, deal: 1 }),
+      api: createFakeDuplicatesApi([TWO]),
     })
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 2' })
     const pair = within(within(group).getByRole('list', { name: 'Пари' })).getByRole('listitem')
     expect(
-      within(pair).getByRole('button', { name: "Об'єднати: Курс AI і Курс AI повторно" }),
+      within(pair).getByRole('button', { name: "Об'єднати: Ігор Коваленко і Ігор М. Коваленко" }),
     ).toBeTruthy()
     expect(
-      within(pair).getByRole('button', { name: 'Не дубль: Курс AI і Курс AI повторно' }),
+      within(pair).getByRole('button', { name: 'Не дубль: Ігор Коваленко і Ігор М. Коваленко' }),
     ).toBeTruthy()
     expect(within(group).getAllByRole('button', { name: /^Об'єднати/ })).toHaveLength(1)
   })
@@ -438,7 +416,7 @@ describe('экран «Дублі»', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (1)" }))
     await waitFor(() =>
       expect(api.calls.filter((call) => call.startsWith('merge'))).toEqual([
-        `merge contact ${ID(2)} ${ID(3)}`,
+        `merge ${ID(2)} ${ID(3)}`,
       ]),
     )
   })
@@ -449,21 +427,11 @@ describe('экран «Дублі»', () => {
     expect(await axeViolations(group)).toEqual([])
   })
 
-  it('без права «изменять» ни на один раздел — нет счётчика, пункта меню и экрана', async () => {
-    const none: DuplicateCounts = { contact: null, deal: null }
-    await renderAt('/duplicates', { api: createFakeDuplicatesApi([THREE], none) })
+  it('без права «контакти: змінювати» — нет счётчика, пункта меню и экрана', async () => {
+    await renderAt('/duplicates', { api: createFakeDuplicatesApi([THREE], null) })
     expect(await screen.findByRole('heading', { name: 'Немає доступу' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: /Дублів/ })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Дублі' })).toBeNull()
-  })
-
-  it('только сделки: вкладки контактов нет, счётчик считает только сделки', async () => {
-    await renderAt('/duplicates', {
-      api: createFakeDuplicatesApi([THREE, DEALS], { contact: null, deal: 1 }),
-    })
-    expect(await screen.findByRole('link', { name: 'Дублів: 1' })).toBeTruthy()
-    expect(await screen.findByText('Курс AI повторно')).toBeTruthy()
-    expect(screen.queryByRole('tab')).toBeNull()
   })
 
   it('тексты на русском', async () => {
@@ -473,7 +441,6 @@ describe('экран «Дублі»', () => {
     const group = await screen.findByRole('article', { name: 'Группа похожих записей: 3' })
     expect(within(group).getByRole('button', { name: 'Объединить все (3)' })).toBeTruthy()
     expect(within(group).getAllByText('Одинаковый телефон')).toHaveLength(2)
-    expect(screen.getByRole('tab', { name: 'Сделки: 1' })).toBeTruthy()
   })
 
   it('на 375 px: счётчик в шапке, экран и окно объединения работают', async () => {

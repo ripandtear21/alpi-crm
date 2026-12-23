@@ -22,14 +22,15 @@ import { deal, LOAD_TOKEN, person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { setRoute } from './routes.ts'
-import { FAKE_LEAD_ID } from './sync-fake.ts'
+import { FAKE_LEAD_ID, lead } from './sync-fake.ts'
 import { acceptancePipedrive } from './testing/acceptance-data.ts'
 import { dbContent } from './testing/db-content.ts'
 import type { FakePipedrive } from './testing/fake-pipedrive.ts'
+import { recordSets } from './testing/record-sets.ts'
 
 // Ускорение загрузки не меняет того, что она пишет (тикет crm-pipedrive-sync/31). Одна и та же
 // поддельная выгрузка грузится в две базы: «ровная» — прежним путём (индекс external_link до
-// 0067, каждая сущность без остановки), «рваная» — новым (обрыв посреди каждой сущности и
+// 0068, каждая сущность без остановки), «рваная» — новым (обрыв посреди каждой сущности и
 // продолжение с сохранённого места). После каждого шага содержимое всех таблиц обеих баз
 // сравнивается целиком (testing/db-content.ts). Тесты идут по порядку и продолжают состояние баз.
 
@@ -53,6 +54,9 @@ interface Base {
 }
 
 type Raw = Record<string, unknown>
+
+/** Лид контакта 903, у которого в воронке ещё две открытые сделки — 1003 и 1051. */
+const THIRD_OPEN = '5f1d2c3b-0a1b-4c2d-8e3f-000000000903'
 
 /** Выгрузка: к данным приёмки — ошибки записей, дубли id, пропавшие связи, корзина, архив. */
 function dataset(): FakePipedrive {
@@ -101,6 +105,7 @@ function dataset(): FakePipedrive {
     [3105, { deal_id: null, person_id: 903, org_id: 801 }],
     [3106, { type: 'unknown_type' }],
     [3107, { deal_id: 1066 }],
+    [3108, { deal_id: 1051 }],
   ] as [number, Raw][]) {
     state.activities.set(id, { ...task, id, ...extra })
   }
@@ -112,9 +117,12 @@ function dataset(): FakePipedrive {
     [4204, { active_flag: false }],
     [4205, { user_id: 699 }],
     [4206, { deal_id: 1066 }],
+    [4207, { deal_id: 1051 }],
+    [4208, { deal_id: null, lead_id: THIRD_OPEN }],
   ] as [number, Raw][]) {
     state.notes.set(id, { ...note, id, ...extra })
   }
+  state.leads.set(THIRD_OPEN, lead(THIRD_OPEN, { person_id: 903 }))
   return fake
 }
 
@@ -187,7 +195,7 @@ beforeAll(async () => {
   testDb = await startTestDatabase()
   even = await openBase('even')
   torn = await openBase('torn')
-  // Индекс, с которым загрузка работала до миграции 0067.
+  // Индекс, с которым загрузка работала до миграции 0068.
   await sql`drop index external_link_record_idx`.execute(even.owner)
   await sql`
     create index external_link_entity_idx
@@ -414,6 +422,17 @@ describe('загрузка с обрывами пишет то же, что ро
     expect(await openIssues(torn, 'user')).toContain('699 UNKNOWN_USER')
   })
 
+  it('две открытые сделки контакта в одной воронке и его лид — открыты все, с задачами и заметками', async () => {
+    const records = await recordSets(torn.owner)
+    expect(records).toEqual(await recordSets(even.owner))
+    const text = records.join('\n')
+    for (const own of ['deal 1003', 'deal 1051', `lead ${THIRD_OPEN}`]) {
+      expect(text).toContain(`alpi | ${own} | open | контакт: contact 903`)
+      expect(text).toMatch(new RegExp(`note \\d+ \\| сделка: ${own}$`, 'm'))
+    }
+    for (const id of [1003, 1051]) expect(text).toMatch(new RegExp(`task .*сделка: deal ${id}`))
+  })
+
   it('повтор загрузки — ни одной новой строки, содержимое не меняется', async () => {
     const before = await expectSame()
     expect((await load(torn)).result).not.toBeNull()
@@ -557,11 +576,6 @@ const acceptLink = (base: Base, entityType: string) =>
 
 /** Убирает из выгрузки то, чего загрузка не пишет у открытых сделок (код 1). */
 function withoutLosses({ fake: { state } }: Base) {
-  // Первая из двух открытых сделок контакта 903 и её записи.
-  state.deals.delete(1003)
-  state.dealProducts.delete(7003)
-  state.activities.delete(3003)
-  state.notes.delete(4003)
   // Тип задачи и автор заметки, которых в CRM нет.
   state.activities.delete(3106)
   state.notes.delete(4205)
@@ -600,7 +614,7 @@ describe('итог прерванной загрузки называет все
     const next = await command(base)
     expect(next.output).not.toContain('Продолжение')
     expect(errorTable(next.report)?.trim()).toBe('Нет.')
-    // Осталась потеря: вторая открытая сделка, записи открытых сделок без типа и без автора.
+    // Осталась потеря: записи открытых сделок без типа и без автора.
     expect(next.exit).toBe(1)
     withoutLosses(base)
     // Всё, что должно быть записано, записано; закрытые сделки со своими причинами — для человека.

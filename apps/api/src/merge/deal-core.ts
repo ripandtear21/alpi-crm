@@ -13,7 +13,6 @@ import {
   reloadDeal,
 } from '../deals/store.ts'
 import { emitEvent } from '../events/emit.ts'
-import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { DEAL_MERGE_REGISTRY } from './deal-registry.ts'
 import { mergedRefusal } from './merged.ts'
 import { applyAll, type MergePair, planAll, restoreAll, type UndoSkip } from './registry.ts'
@@ -33,7 +32,7 @@ import {
 
 // Ядро слияния сделок и его отката (тикет crm-intake/02): проверки пары, слияние, откат. Общее
 // для маршрутов сделок (merge/deals.ts) и слияния контактов, которое в том же действии
-// объединяет их конфликтующие сделки (тикет crm-intake/04, merge/contacts.ts). Отдельный модуль:
+// объединяет выбранные пары их сделок (тикет crm-deals/17, merge/contacts.ts). Отдельный модуль:
 // merge/deals.ts импортирует merge/contacts.ts (общий откат), и обратный импорт дал бы цикл.
 //
 // Функции не открывают своей транзакции: работают в транзакции проекта запроса (`ctx.db`).
@@ -58,11 +57,6 @@ export type DealMergeErrorCode =
   | 'MERGE_UNDO_BLOCKED'
   /** Оставшаяся сделка в корзине: сначала восстановить её. */
   | 'MERGE_UNDO_SURVIVOR_TRASHED'
-  /**
-   * Вернувшаяся открытая сделка нарушит «одна открытая сделка у человека в воронке»:
-   * `details.dealId` — мешающая сделка (решено без владельца — подтвердить).
-   */
-  | 'MERGE_UNDO_DEAL_CONFLICT'
   /**
    * Основной контакт слитой сделки в корзине: сначала восстановить контакт. Откат слияния
    * контактов так не отказывает: там сделка уходит в корзину вслед за контактом.
@@ -240,27 +234,6 @@ export interface DealUndoResult {
   skipped: UndoSkip[]
 }
 
-const UNIQUE_VIOLATION = '23505'
-
-/** Открытая неархивная сделка того же контакта в той же воронке — помешает вернуть `merged`. */
-async function openDealConflict(ctx: DealMergeContext, merged: DealRow): Promise<string | null> {
-  if (merged.status !== 'open' || merged.archived_at !== null) return null
-  const row = await ctx.db
-    .selectFrom('deal')
-    .select('id')
-    .where('pipeline_id', '=', merged.pipeline_id)
-    .where('primary_contact_id', '=', merged.primary_contact_id)
-    .where('status', '=', 'open')
-    .where('archived_at', 'is', null)
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
-    .where('id', '<>', merged.id)
-    .orderBy('id')
-    .limit(1)
-    .executeTakeFirst()
-  return row?.id ?? null
-}
-
 /**
  * Откат слияния сделок `id`. `parentId` — слияние контактов, которое откатывается вместе с ним
  * (тикет crm-intake/04); у самостоятельного отката null, и вложенное слияние он не откатывает
@@ -316,30 +289,14 @@ export async function undoDealMerge(
       .executeTakeFirst()
     if (!stage) return refuse(409, 'STAGE_DELETED')
   }
-  const conflict = await openDealConflict(ctx, merged)
-  if (conflict !== null) return refuse(409, 'MERGE_UNDO_DEAL_CONFLICT', { dealId: conflict })
 
   const survivorBefore = await snapshot(ctx, pair.survivorId)
   const mergedBefore = await snapshot(ctx, pair.mergedId)
-  // Сначала сделка возвращается (единственный шаг, который может получить отказ базы: открытую
-  // сделку того же контакта в воронке создали одновременно), потом — перешедшее: отказ
-  // фиксирует транзакцию запроса, и половина отката не должна остаться.
-  try {
-    await inSavepoint(ctx.db, () =>
-      ctx.db
-        .updateTable('deal')
-        .set({ merged_into_id: null, merged_at: null, updated_at: sql`now()` })
-        .where('id', '=', pair.mergedId)
-        .execute(),
-    )
-  } catch (error) {
-    if (sqlState(error) === UNIQUE_VIOLATION) {
-      return refuse(409, 'MERGE_UNDO_DEAL_CONFLICT', {
-        dealId: await openDealConflict(ctx, merged),
-      })
-    }
-    throw error
-  }
+  await ctx.db
+    .updateTable('deal')
+    .set({ merged_into_id: null, merged_at: null, updated_at: sql`now()` })
+    .where('id', '=', pair.mergedId)
+    .execute()
   const skipped = await restoreAll(
     DEAL_MERGE_REGISTRY,
     ctx,

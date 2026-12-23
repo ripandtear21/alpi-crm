@@ -558,52 +558,81 @@ describe('запись', () => {
     expect(await copies(1003)).toHaveLength(1)
   })
 
-  it('две открытые сделки контакта в воронке — открыта последняя изменённая, OPEN_DEAL_CONFLICT; вторую закрыли — пишется, проблема снята', async () => {
-    // Сначала старшая (как загрузка по возрастанию update_time), потом младшая.
-    await upsert(deal(1010, { person_id: 910, update_time: T1 }))
-    const [later] = await upsert(deal(1011, { person_id: 910, update_time: T2 }))
-    expect(later?.outcome).toBe('created')
-    expect((await dealIn(1011)).archived_at).toBeNull()
-    expect((await dealIn(1010)).archived_at).not.toBeNull()
-    expect(await openIssues(1010)).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
-    ])
-    expect(await openIssues(1011)).toEqual([])
-    // Та же версия старшей, пока младшая открыта, — проблема остаётся, сделка в архиве CRM.
-    const [same] = await upsert(deal(1010, { person_id: 910, update_time: T1 }))
-    expect(same?.outcome).toBe('blocked')
-    expect((await dealIn(1010)).archived_at).not.toBeNull()
-
-    // Старшую закрыли в Pipedrive — пишется, проблема снята.
-    const [closed] = await upsert(
-      deal(1010, { person_id: 910, status: 'lost', lost_time: T3, update_time: T3 }),
+  it('открытые сделки контакта в воронке пишутся открытыми все, в любом порядке версий и рядом со сделкой CRM; проблем нет (тикет crm-deals/17)', async () => {
+    const { id: crmDeal } = await sync.owner
+      .insertInto('deal')
+      .values({
+        project_id: alpi,
+        title: 'Угода CRM',
+        pipeline_id: (await linked('pipeline', PIPELINE_ALPI, alpi)) ?? '',
+        stage_id: (await linked('stage', 11, alpi)) ?? '',
+        primary_contact_id: (await linked('contact', 910, alpi)) ?? '',
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    // Старше, младше и с тем же временем, что у уже записанной; одна — в архиве Pipedrive.
+    const versions: [number, string][] = [
+      [1011, T2],
+      [1010, T1],
+      [1013, T3],
+      [1012, T3],
+    ]
+    for (const [id, update_time] of versions) {
+      const [write] = await upsert(deal(id, { person_id: 910, update_time }))
+      expect(write?.outcome).toBe('created')
+    }
+    const [archived] = await upsert(
+      deal(1014, { person_id: 910, update_time: T3, is_archived: true, archive_time: T3 }),
     )
-    expect(closed?.outcome).toBe('updated')
-    const row = await dealIn(1010)
-    expect([row.status, row.archived_at]).toEqual(['lost', null])
-    expect(await openIssues(1010)).toEqual([])
+    expect(archived?.outcome).toBe('created')
 
-    // Обратный порядок: младшая уже открыта — старшая не пишется, проблема на ней.
-    await upsert(deal(1013, { person_id: 911, update_time: T2 }))
-    const [older] = await upsert(deal(1012, { person_id: 911, update_time: T1 }))
-    expect(older).toEqual({ projectId: alpi, id: null, outcome: 'blocked' })
-    expect(await copies(1012)).toEqual([])
-    expect(await openIssues(1012)).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
-    ])
-    expect((await dealIn(1013)).archived_at).toBeNull()
+    for (const [id, version] of versions) {
+      const row = await dealIn(id)
+      expect([row.status, row.archived_at, iso(row.updated_at)]).toEqual([
+        'open',
+        null,
+        at(version),
+      ])
+      expect(await openIssues(id)).toEqual([])
+    }
+    const old = await dealIn(1014)
+    expect([old.status, iso(old.archived_at), old.won_at]).toEqual(['open', at(T3), null])
+    const crm = await dealRow(crmDeal)
+    expect([crm.status, crm.archived_at]).toEqual(['open', null])
+
+    // Повтор той же версии ничего не меняет.
+    const [same] = await upsert(deal(1010, { person_id: 910, update_time: T1 }))
+    expect(same?.outcome).toBe('unchanged')
   })
 
-  it('вытесненная сделка: младшую закрыли — та же версия старшей снова открыта, проблема снята', async () => {
-    await upsert(deal(1014, { person_id: 912, update_time: T1 }))
-    await upsert(deal(1015, { person_id: 912, update_time: T2 }))
-    expect((await dealIn(1014)).archived_at).not.toBeNull()
-    await upsert(deal(1015, { person_id: 912, status: 'won', won_time: T3, update_time: T3 }))
-    const [again] = await upsert(deal(1014, { person_id: 912, update_time: T1 }))
+  it('открытая сделка осталась на контакте в корзине (объединение до тикета crm-deals/17) — та же версия ставит победителя и оставляет открытыми обе', async () => {
+    await upsert(deal(1015, { person_id: 911, update_time: T2 }))
+    await upsert(deal(1016, { person_id: 912, update_time: T1 }))
+    // Прежнее объединение персоны 912 в 911: ссылка — у победителя, контакт — в корзине.
+    const [winner, loser] = [
+      (await linked('contact', 911, alpi)) ?? '',
+      (await linked('contact', 912, alpi)) ?? '',
+    ]
+    await sync.owner
+      .updateTable('external_link')
+      .set({ entity_id: winner })
+      .where('project_id', '=', alpi)
+      .where('entity_type', '=', 'contact')
+      .where('external_id', '=', '912')
+      .execute()
+    await sync.owner
+      .updateTable('contact')
+      .set({ deleted_at: sql`now()` })
+      .where('id', '=', loser)
+      .execute()
+
+    const [again] = await upsert(deal(1016, { person_id: 911, update_time: T1 }))
     expect(again?.outcome).toBe('updated')
-    const row = await dealIn(1014)
-    expect([row.status, row.archived_at, iso(row.updated_at)]).toEqual(['open', null, at(T1)])
-    expect(await openIssues(1014)).toEqual([])
+    for (const id of [1015, 1016]) {
+      const row = await dealIn(id)
+      expect([row.primary_contact_id, row.status, row.archived_at]).toEqual([winner, 'open', null])
+      expect(await openIssues(id)).toEqual([])
+    }
   })
 
   it('без контакта (NO_CONTACT), валюта PLN, воронка без маршрута — проблемы, строк нет', async () => {
@@ -774,7 +803,7 @@ describe('запись', () => {
 
   it('удалена в Pipedrive — в корзину с update_time; старая живая версия не возвращает, новая возвращает; проблемы сняты', async () => {
     await upsert(deal(1060, { person_id: 917 }))
-    await upsert(deal(1061, { person_id: 917, update_time: T2 }))
+    await upsert(deal(1060, { person_id: 917, currency: 'PLN', update_time: T2 }))
     expect(await openIssues(1060)).toHaveLength(1)
     const id = (await dealIn(1060)).id
     const [deleted] = await upsert(
@@ -988,21 +1017,6 @@ describe('запись', () => {
     expect(await stubOf(1162)).toBe('trashed')
   })
 
-  it('вытесненная сделка: запись заблокирована по другой причине — OPEN_DEAL_CONFLICT не снимается', async () => {
-    await upsert(deal(1170, { person_id: 928, update_time: T1 }))
-    await upsert(deal(1171, { person_id: 928, update_time: T2 }))
-    await upsert(deal(1171, { person_id: 928, status: 'won', won_time: T3, update_time: T3 }))
-    const [blocked] = await upsert(deal(1170, { person_id: 928, owner_id: PD_NO_EMAIL }))
-    expect(blocked?.outcome).toBe('blocked')
-    expect(await openIssues(1170)).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
-    ])
-    const [written] = await upsert(deal(1170, { person_id: 928 }))
-    expect(written?.outcome).toBe('updated')
-    expect((await dealIn(1170)).archived_at).toBeNull()
-    expect(await openIssues(1170)).toEqual([])
-  })
-
   it('копия контакта в корзине — не связь: PENDING_LINK, сделки нет', async () => {
     await sync.owner
       .updateTable('contact')
@@ -1017,50 +1031,12 @@ describe('запись', () => {
     ])
   })
 
-  it('открытую сделку CRM без ссылки Pipedrive синхронизация не вытесняет', async () => {
-    const { id } = await sync.owner
-      .insertInto('deal')
-      .values({
-        project_id: alpi,
-        title: 'Угода CRM',
-        pipeline_id: (await linked('pipeline', PIPELINE_ALPI, alpi)) ?? '',
-        stage_id: (await linked('stage', 11, alpi)) ?? '',
-        primary_contact_id: (await linked('contact', 930, alpi)) ?? '',
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow()
-    // Сделка CRM изменена раньше сделки Pipedrive: по времени её вытеснили бы.
-    await sync.owner.updateTable('deal').set({ updated_at: T1 }).where('id', '=', id).execute()
-    const [write] = await upsert(deal(1190, { person_id: 930, update_time: T5 }))
-    expect(write).toEqual({ projectId: alpi, id: null, outcome: 'blocked' })
-    expect(await openIssues(1190)).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
-    ])
-    const crm = await dealRow(id)
-    expect([crm.status, crm.archived_at, crm.deleted_at]).toEqual(['open', null, null])
-  })
-
   it('удаление старше копии — копия жива', async () => {
     await upsert(deal(1191, { person_id: 926, status: 'won', won_time: T1, update_time: T3 }))
     const id = (await dealIn(1191)).id
     const writes = await upsert(deal(1191, { person_id: 926, status: 'deleted', update_time: T2 }))
     expect(writes).toEqual([{ projectId: alpi, id, outcome: 'unchanged' }])
     expect((await dealRow(id)).deleted_at).toBeNull()
-  })
-
-  it('ничья по update_time — открыта сделка с большим id Pipedrive, в любом порядке', async () => {
-    await upsert(deal(1201, { person_id: 931 }))
-    const [smaller] = await upsert(deal(1200, { person_id: 931 }))
-    expect(smaller?.outcome).toBe('blocked')
-    expect((await dealIn(1201)).archived_at).toBeNull()
-
-    await upsert(deal(1202, { person_id: 932 }))
-    const [bigger] = await upsert(deal(1203, { person_id: 932 }))
-    expect(bigger?.outcome).toBe('created')
-    expect((await dealIn(1202)).archived_at).not.toBeNull()
-    expect(await openIssues(1202)).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', project_id: alpi, blocking: true },
-    ])
   })
 
   it('строка pipedrive_unmapped сделки переживает очистку корзины (тикет 28): создание и перенос', async () => {

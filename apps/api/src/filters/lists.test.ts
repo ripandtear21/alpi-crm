@@ -355,8 +355,10 @@ describe('списки и фильтры', () => {
               .compile()
             if (VALUELESS_OPERATORS.includes(op) || spec.type === 'boolean') continue
             const flat = parameters.flatMap((p) => (Array.isArray(p) ? p : [p]))
+            // «ru» — язык контакта и буквы в «is true» самого условия (rowExists).
+            const written = text.replaceAll(' is true)', ')')
             for (const value of values) {
-              expect(text, label).not.toContain(String(value))
+              expect(written, label).not.toContain(String(value))
               expect(
                 flat.some((p) =>
                   typeof value === 'string' ? String(p).includes(value) : p === value,

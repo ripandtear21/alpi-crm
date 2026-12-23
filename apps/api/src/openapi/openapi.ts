@@ -13,6 +13,7 @@ import type { Hook } from '@hono/zod-openapi'
 import { createRoute, type OpenAPIHono, type RouteConfig, z } from '@hono/zod-openapi'
 import type { MiddlewareHandler } from 'hono'
 import { problem } from '../http/problem.ts'
+import { READ_QUERY_TIMEOUT_MS } from '../http/query-limit.ts'
 import { apiKeyRoute } from '../middleware/api-key.ts'
 import { eventWebhooks } from './events.ts'
 import { intakePaths } from './intake.ts'
@@ -109,6 +110,11 @@ export const ERROR_RESPONSES = {
     content: problemContent,
   },
   500: { description: 'Внутренняя ошибка (без подробностей)', content: problemContent },
+  503: {
+    description:
+      'База не успела за предел времени — QUERY_TIMEOUT, данные не изменились: у чтения (GET) сузьте фильтр или повторите позже, у отката изменений ключа возьмите период короче',
+    content: problemContent,
+  },
 } as const
 
 /** Параметры курсорной выдачи: `?limit=` и `?cursor=`. */
@@ -227,7 +233,7 @@ const DESCRIPTION = `API Alpi CRM для внешней автоматизаци
 
 - **Доступ** — ключ API проекта: \`Authorization: Bearer <секрет>\`. Ключ действует в своём проекте с правами своей роли. Ключу открыты только маршруты этого описания со схемой \`bearer\`; маршруты со схемой \`session\` (только сессия входа) и любые другие отвечают ключу 403 \`API_KEY_NOT_ALLOWED\` при любой роли. Например, \`POST /v1/notes\` ключу закрыт: заметку ключом создают у записи — \`POST /v1/deals/{id}/notes\` (так же у контактов и организаций).
 - **Формат** — JSON, \`application/json; charset=utf-8\`; время — ISO 8601 в UTC. В \`/api/v1\` изменения только добавляют поля и маршруты.
-- **Ошибки** — RFC 9457 (\`application/problem+json\`): \`type\`, \`title\`, \`status\`, \`code\` (машинный код), \`errors\` (ошибки полей: \`field\` — путь в теле, \`code\`, \`message\`). Символ с кодом 0 (\`\\u0000\` в JSON, \`%00\` в адресе) запрос \`/api/v1\` не принимает: 400 с путём в \`details.path\`, обычно \`INVALID_INPUT\`. Ответ 500 подробностей не раскрывает: \`code: INTERNAL\`.
+- **Ошибки** — RFC 9457 (\`application/problem+json\`): \`type\`, \`title\`, \`status\`, \`code\` (машинный код), \`errors\` (ошибки полей: \`field\` — путь в теле, \`code\`, \`message\`). Символ с кодом 0 (\`\\u0000\` в JSON, \`%00\` в адресе) запрос \`/api/v1\` не принимает: 400 с путём в \`details.path\`, обычно \`INVALID_INPUT\`. Ответ 500 подробностей не раскрывает: \`code: INTERNAL\`. Чтение (\`GET\`), которое база не успела выполнить за ${READ_QUERY_TIMEOUT_MS / 1000} с, — 503 \`QUERY_TIMEOUT\`: сузьте фильтр или повторите позже. Записи предела нет, кроме отката изменений ключа (только сессия администратора): ему тот же код советует период короче.
 - **Списки** — курсорные: \`?limit=\` (1–${PAGE_LIMIT_MAX}, по умолчанию ${PAGE_LIMIT_DEFAULT}) и \`?cursor=\`; ответ \`{ "data": [...], "next_cursor": "…" | null }\`. Курсор непрозрачный; неверный курсор — 400.
 - **Повтор без дублей** — заголовок \`${IDEMPOTENCY_KEY_HEADER}\` (1–${IDEMPOTENCY_KEY_MAX_LENGTH} символов) у \`POST\` и \`PATCH\`. Повтор с тем же значением и тем же запросом в течение ${IDEMPOTENCY_RETENTION_HOURS} часов возвращает сохранённый ответ с \`${IDEMPOTENT_REPLAYED_HEADER}: true\`; то же значение с другим запросом — 422 \`IDEMPOTENCY_KEY_REUSED\`; запрос ещё выполняется — 409 \`IDEMPOTENCY_IN_PROGRESS\`. Ответы 5xx не сохраняются. Сохранённый ответ 2xx отдаётся, только если у роли сейчас не меньше прав, чем при первом запросе; меньше — 403 \`PERMISSION_DENIED\` без \`${IDEMPOTENT_REPLAYED_HEADER}\` и без данных ответа, запрос заново не выполняется. Первый настоящий отказ тоже приходит без этого заголовка, поэтому на 403 \`PERMISSION_DENIED\` повторите запрос ещё раз с тем же значением. Снова 403 с \`${IDEMPOTENT_REPLAYED_HEADER}: true\` — сохранённый отказ, запрос не выполнялся: поправьте роль и возьмите новое значение. Снова 403 без заголовка — запрос уже выполнен: верните роли права и повторите с прежним значением, новое создаст запись второй раз.
 - **Лимит** — ${API_KEY_RATE_LIMIT} запросов в минуту на ключ; сверх — 429 \`RATE_LIMITED\` с \`Retry-After\`. В каждом ответе — \`RateLimit-Limit\`, \`RateLimit-Remaining\`, \`RateLimit-Reset\`.

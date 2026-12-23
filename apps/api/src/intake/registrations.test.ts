@@ -473,6 +473,178 @@ describe('приём регистраций', () => {
         expect(new Set(bodies.map((b) => b.contact_id)).size).toBe(1)
       }
     })
+
+    // Вторую открытую сделку база не запрещает (тикет crm-deals/17), поэтому здесь не случай, а
+    // точный порядок: первая заявка уже нашла или создала контакт и стоит перед вставкой сделки
+    // (служебная транзакция держит таблицу от записи), вторая — на своём соединении — ждёт её.
+    describe('вторая заявка приходит, пока первая не вставила сделку: сделка одна', () => {
+      type Keys = { phone?: string; email?: string }
+
+      async function together(first: Keys, second: Keys) {
+        let pending: Promise<Response>[] = []
+        await h.owner.transaction().execute(async (trx) => {
+          await sql`lock table deal in share mode`.execute(trx)
+          const one = register({ event_id: eventId(), ...first })
+          await waitForLockWait(1)
+          pending = [one, register({ event_id: eventId(), ...second })]
+          await waitForLockWait(2)
+        })
+        const [a, b] = await Promise.all((await Promise.all(pending)).map((res) => accepted(res)))
+        if (!a || !b) throw new Error('нет ответов')
+        const deals = await h.owner
+          .selectFrom('deal')
+          .select('id')
+          .where('primary_contact_id', 'in', [a.contact_id ?? '', b.contact_id ?? ''])
+          .execute()
+        return { a, b, deals: deals.map((deal) => deal.id) }
+      }
+
+      const expectOne = ({ a, b, deals }: Awaited<ReturnType<typeof together>>) => {
+        expect(b.contact_id).toBe(a.contact_id)
+        expect([a.deal_created, b.deal_created]).toEqual([true, false])
+        expect(b.deal_id).toBe(a.deal_id)
+        expect(deals).toEqual([a.deal_id])
+        expect(b.registration_id).not.toBe(a.registration_id)
+      }
+
+      it('новый контакт: общий телефон', async () => {
+        const phone = fakePhone()
+        expectOne(await together({ phone }, { phone, email: fakeEmail() }))
+        expect(await contactsWithPhone(phone)).toHaveLength(1)
+      })
+
+      it('новый контакт: общий только email', async () => {
+        const email = fakeEmail()
+        expectOne(await together({ phone: fakePhone(), email }, { email }))
+        expect(await contactsWithEmail(email)).toHaveLength(1)
+      })
+
+      it('существующий контакт: тот же телефон', async () => {
+        const phone = fakePhone()
+        const contact = await createContact({ phones: [phone] })
+        const done = await together({ phone }, { phone })
+        expectOne(done)
+        expect(done.a.contact_id).toBe(contact.id)
+      })
+
+      it('существующий контакт: одна заявка по телефону, другая по email — общего ключа нет', async () => {
+        const [phone, email] = [fakePhone(), fakeEmail()]
+        const contact = await createContact({ phones: [phone], emails: [email] })
+        const done = await together({ phone }, { email })
+        expectOne(done)
+        expect(done.a.contact_id).toBe(contact.id)
+      })
+
+      it('повтор той же заявки, пока первая не закончилась: 200 с теми же id, сделка одна', async () => {
+        const body = { event_id: eventId(), phone: fakePhone() }
+        let pending: Promise<Response>[] = []
+        await h.owner.transaction().execute(async (trx) => {
+          await sql`lock table deal in share mode`.execute(trx)
+          const one = register(body)
+          await waitForLockWait(1)
+          pending = [one, register(body)]
+          await waitForLockWait(2)
+        })
+        const [one, two] = await Promise.all(pending)
+        if (!one || !two) throw new Error('нет ответов')
+        const a = await accepted(one)
+        const b = await accepted(two, 200)
+        expect([b.registration_id, b.deal_id]).toEqual([a.registration_id, a.deal_id])
+        const deals = await h.owner
+          .selectFrom('deal')
+          .select('id')
+          .where('primary_contact_id', '=', a.contact_id ?? '')
+          .execute()
+        expect(deals.map((deal) => deal.id)).toEqual([a.deal_id])
+      })
+    })
+
+    // Телефон ушёл к другому контакту, пока заявка ждала строку прежнего: осталась бы у него —
+    // следующая заявка нашла бы нового, и сделок было бы две.
+    describe('телефон сменил контакт, пока заявка ждала: заявка — к новому, вторая — в ту же сделку', () => {
+      /** Вторая заявка с тем же телефоном — туда же, куда первая; сделок с телефоном одна. */
+      async function sameDeal(first: RegistrationAccepted, phone: string) {
+        const next = await accepted(await register({ event_id: eventId(), phone }))
+        expect([next.contact_id, next.deal_id, next.deal_created]).toEqual([
+          first.contact_id,
+          first.deal_id,
+          false,
+        ])
+      }
+
+      it('телефон убрали у одного контакта и записали другому', async () => {
+        const phone = fakePhone()
+        const before = await createContact({ phones: [phone] })
+        const after = await createContact({ phones: [fakePhone()] })
+        let pending: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          await sql`select id from contact where id = ${before.id} for update`.execute(trx)
+          pending = register({ event_id: eventId(), phone })
+          await waitForLockWait()
+          await trx
+            .updateTable('contact_phone')
+            .set({ contact_id: after.id, is_primary: false })
+            .where('phone', '=', phone)
+            .execute()
+        })
+        const answer = await accepted(await (pending as Promise<Response>))
+        expect(answer.contact_id).toBe(after.id)
+        await sameDeal(answer, phone)
+      })
+
+      it('телефон убрали совсем: заявка — новому контакту', async () => {
+        const phone = fakePhone()
+        const before = await createContact({ phones: [phone] })
+        let pending: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          await sql`select id from contact where id = ${before.id} for update`.execute(trx)
+          pending = register({ event_id: eventId(), phone })
+          await waitForLockWait()
+          await trx.deleteFrom('contact_phone').where('phone', '=', phone).execute()
+        })
+        const answer = await accepted(await (pending as Promise<Response>))
+        expect([answer.contact_created, answer.contact_id === before.id]).toEqual([true, false])
+        await sameDeal(answer, phone)
+      })
+
+      it('слияние контактов через API: заявка — в сделку оставшегося; откат слияния: заявка — снова к своему контакту', async () => {
+        const phone = fakePhone()
+        const merged = await createContact({ phones: [phone] })
+        const survivor = await createContact({ phones: [fakePhone()] })
+        const deal = await createDeal(survivor.id)
+
+        /** Запрос `path` встаёт на переносе телефона, уже держа контакты; заявка ждёт его. */
+        const during = async (path: string, body?: unknown) => {
+          let changing: Promise<Response> | undefined
+          let pending: Promise<Response> | undefined
+          await h.owner.transaction().execute(async (trx) => {
+            await sql`select id from contact_phone where phone = ${phone} for update`.execute(trx)
+            changing = admin.api('POST', path, {
+              project: projectA,
+              ...(body === undefined ? {} : { body }),
+            })
+            await waitForLockWait(1)
+            pending = register({ event_id: eventId(), phone })
+            await waitForLockWait(2)
+          })
+          const changed = (await changing) as Response
+          expect(changed.status).toBe(200)
+          return {
+            merge: ((await changed.json()) as { merge: { id: string } }).merge,
+            answer: await accepted(await (pending as Promise<Response>)),
+          }
+        }
+
+        const merging = await during(`/v1/contacts/${survivor.id}/merge`, {
+          merge_contact_id: merged.id,
+        })
+        expect([merging.answer.contact_id, merging.answer.deal_id]).toEqual([survivor.id, deal.id])
+
+        const undoing = await during(`/v1/merges/${merging.merge.id}/undo`)
+        expect([undoing.answer.contact_id, undoing.answer.deal_created]).toEqual([merged.id, true])
+        await sameDeal(undoing.answer, phone)
+      })
+    })
   })
 
   describe('поиск контакта', () => {
@@ -651,6 +823,83 @@ describe('приём регистраций', () => {
       expect((await dealRow(second.deal_id ?? '')).stage_id).toBe(pipeline.first)
     })
 
+    describe('открытых сделок несколько (тикет crm-deals/17)', () => {
+      /** Контакт с открытыми сделками, изменёнными в моменты `times`; сделки — в том же порядке. */
+      async function several(times: string[]) {
+        const phone = fakePhone()
+        const contact = await createContact({ phones: [phone] })
+        const deals: string[] = []
+        for (const time of times) {
+          const { id } = await createDeal(contact.id)
+          await h.owner
+            .updateTable('deal')
+            .set({ updated_at: new Date(time) })
+            .where('id', '=', id)
+            .execute()
+          deals.push(id)
+        }
+        return { phone, contact, deals }
+      }
+
+      it('заявка — в последнюю изменённую, как бы ни шёл порядок создания; повтор и следующая заявка — туда же', async () => {
+        const [old, middle, last] = [
+          '2026-12-01T10:00:00Z',
+          '2026-12-02T10:00:00Z',
+          '2026-12-03T10:00:00Z',
+        ]
+        for (const times of [
+          [last, middle, old],
+          [middle, last, old],
+          [old, middle, last],
+        ] as string[][]) {
+          const { phone, contact, deals } = await several(times)
+          const expected = deals[times.indexOf(last ?? '')]
+          const body = { event_id: eventId(), phone }
+          const answer = await accepted(await register(body))
+          expect([answer.deal_id, answer.deal_created]).toEqual([expected, false])
+          expect((await accepted(await register(body), 200)).deal_id).toBe(expected)
+          const next = await accepted(await register({ event_id: eventId(), phone }))
+          expect(next.deal_id).toBe(expected)
+          // Тот же порядок у списка сделок: сервис по рецепту находит ту же сделку первой.
+          const list = await admin.api(
+            'GET',
+            `/v1/deals?primary_contact=${contact.id}&pipeline=${pipeline.id}&status=open&sort=updatedAt:desc`,
+            { project: projectA },
+          )
+          const { data } = (await list.json()) as { data: { id: string }[] }
+          expect(data).toHaveLength(3)
+          expect(data[0]?.id).toBe(expected)
+        }
+      })
+
+      it('время равное — сделка с большим id', async () => {
+        const time = '2026-12-01T10:00:00Z'
+        const { phone, deals } = await several([time, time, time, time])
+        const answer = await accepted(await register({ event_id: eventId(), phone }))
+        expect(answer.deal_id).toBe([...deals].sort().at(-1))
+      })
+
+      it('последнюю изменённую закрыли, пока заявка её ждала, — следующая по времени, новой нет', async () => {
+        const { phone, deals } = await several([
+          '2026-12-01T10:00:00Z',
+          '2026-12-02T10:00:00Z',
+          '2026-12-03T10:00:00Z',
+        ])
+        let pending: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          await trx
+            .updateTable('deal')
+            .set({ status: 'won', won_at: sql`now()` } as never)
+            .where('id', '=', deals[2] ?? '')
+            .execute()
+          pending = register({ event_id: eventId(), phone })
+          await waitForLockWait()
+        })
+        const answer = await accepted(await (pending as Promise<Response>))
+        expect([answer.deal_id, answer.deal_created]).toEqual([deals[1], false])
+      })
+    })
+
     it('ответственный по owner_email — только в новую сделку; неизвестный и отключённый — без ответственного и OWNER_NOT_FOUND', async () => {
       const owned = await accepted(
         await register({
@@ -738,48 +987,6 @@ describe('приём регистраций', () => {
         const refused = (await disabling) as Response
         expect(refused.status).toBe(409)
         expect(await refused.json()).toEqual({ code: 'HAS_OPEN_DEALS', details: { count: 1 } })
-      })
-
-      it('сделку контакта в это время вернули из архива и держат: взаимной блокировки нет', async () => {
-        const receiver = await h.signIn()
-        await h.addMember(projectA, receiver.id, 'manager')
-        const phone = fakePhone()
-        const contact = await createContact({ phones: [phone] })
-        const deal = await createDeal(contact.id)
-        const archive = (at: Date | null) => ({ archived_at: at })
-        await h.owner
-          .updateTable('deal')
-          .set(archive(new Date()))
-          .where('id', '=', deal.id)
-          .execute()
-        let holding: Promise<unknown> | undefined
-        let pending: Promise<Response> | undefined
-        await h.owner.transaction().execute(async (first) => {
-          await first.updateTable('deal').set(archive(null)).where('id', '=', deal.id).execute()
-          // Следующая в очереди за сделкой транзакция блокирует её, а потом участника.
-          holding = h.owner.transaction().execute(async (trx) => {
-            await trx
-              .selectFrom('deal')
-              .select('id')
-              .where('id', '=', deal.id)
-              .forUpdate()
-              .execute()
-            await waitForLockWait(1)
-            await trx
-              .selectFrom('project_member')
-              .select('id')
-              .where('user_id', '=', receiver.id)
-              .forUpdate()
-              .execute()
-          })
-          await waitForLockWait(1)
-          // Вставка новой сделки ждёт первую транзакцию и получает отказ «одна открытая сделка».
-          pending = register({ event_id: eventId(), phone, owner_email: receiver.email })
-          await waitForLockWait(2)
-        })
-        await holding
-        const answer = await accepted(await (pending as Promise<Response>))
-        expect([answer.deal_id, answer.deal_created]).toEqual([deal.id, false])
       })
     })
 

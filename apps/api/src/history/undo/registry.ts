@@ -72,12 +72,12 @@ export type UndoPurpose = 'revert' | 'trash'
 
 /**
  * Отказ на одной записи: запись не меняется и идёт в отчёт с причиной REFUSED и кодом `code`
- * (OPEN_DEAL_EXISTS, STAGE_DELETED, CONTACT_IN_TRASH…); остальные записи откатываются. Код
+ * (STAGE_DELETED, CONTACT_IN_TRASH…); остальные записи откатываются. Код
  * PERMISSION_DENIED — пропуск NO_PERMISSION. Любая другая ошибка внутри обработчика — тоже
  * пропуск REFUSED (код FAILED): движок выполняет каждую запись в своей точке сохранения.
  */
 export class UndoRefusal extends Error {
-  /** Код вида OPEN_DEAL_EXISTS: заглавные латинские буквы, цифры и «_». */
+  /** Код вида STAGE_DELETED: заглавные латинские буквы, цифры и «_». */
   readonly code: string
 
   constructor(code: string, message?: string) {
