@@ -55,6 +55,16 @@ describe('ячейка списка', () => {
     expect(mouse?.[2]).toContain('min-width: 24px;')
   })
 
+  // Тикет crm-pipedrive-look/84: ширину таблицы контактов на 1440 px меряли в браузере.
+  it('.list-shrink сжимается с многоточием только в наборе по умолчанию и только на широком экране', () => {
+    const wide = /@media \(min-width: 1280px\) \{\s*([^{}]+)\{([^{}]*)\}/.exec(css)
+    expect(wide?.[1]?.trim()).toBe('.list-table--default .list-shrink')
+    expect(wide?.[2]).toContain('-webkit-line-clamp: 1;')
+    expect(wide?.[2]).toContain('white-space: normal;')
+    expect(wide?.[2]).toContain('word-break: break-all;')
+    expect(css.split('.list-shrink')).toHaveLength(2)
+  })
+
   it('кольцо фокуса ссылки — внутри: ячейка обрезает всё, что за её краем', () => {
     expect(body('.list-cell__value', inlineCell)).toContain('overflow: hidden;')
     expect(body('.list-table td a:focus-visible')).toContain(
