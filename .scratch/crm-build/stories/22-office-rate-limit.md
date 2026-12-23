@@ -9,38 +9,39 @@ Better Auth считал запросы по адресу и пути. У офи
 
 ## 2. Чьи неудачи складываются вместе
 
-Code: `apps/api/src/auth/attempt-limit.ts:103-122` · key lines: 108, 112, 113, 118, 119, 120
+Code: `apps/api/src/auth/attempt-limit.ts:124-144` · key lines: 129, 133, 134, 135, 140, 141, 142
 ```ts
   function rulesOf({ path, account, device }: Attempt): CountedRule[] {
     const byAddress = ADDRESS_RULES[path] ?? CODE_RATE_LIMIT
-    if (account === null) return [{ rule: byAddress, by: ['ip'] as const }]
+    if (account === null) return [{ rule: byAddress, by: ['ip'], from: 'new' }]
     // Вместе с неудачами известных браузеров: своя cookie не даёт к той же записи с того же адреса
     // больше попыток, чем было бы без неё.
-    const together = { rule: byAddress, by: ['ip', 'account'] as const, everyone: true }
+    const together: CountedRule = { rule: byAddress, by: ['ip', 'account'], from: 'any' }
     if (device !== null) {
       return [
         together,
-        { rule: byAddress, by: ['device'] as const },
-        { rule: SIGN_IN_DEVICE_LIMIT, by: ['device'] as const },
+        { rule: byAddress, by: ['device'], from: 'known' },
+        { rule: SIGN_IN_DEVICE_LIMIT, by: ['device'], from: 'known' },
+        { rule: SIGN_IN_DEVICES_LIMIT, by: ['account'], from: 'known' },
       ]
     }
     return [
       together,
-      { rule: byAddress, by: ['ip'] as const },
-      { rule: SIGN_IN_ACCOUNT_IP_LIMIT, by: ['ip', 'account'] as const },
-      { rule: SIGN_IN_ACCOUNT_LIMIT, by: ['account'] as const },
+      { rule: byAddress, by: ['ip'], from: 'new' },
+      { rule: SIGN_IN_ACCOUNT_IP_LIMIT, by: ['ip', 'account'], from: 'new' },
+      { rule: SIGN_IN_ACCOUNT_LIMIT, by: ['account'], from: 'new' },
     ]
   }
 ```
-- Что делает: задаёт, какие неудачные попытки считать и сколько их можно. Обычная попытка проверяется по адресу, по паре «запись и адрес» и по записи со всех адресов. Попытка из браузера, где эта запись уже входила с кодом 2FA, — по самому браузеру.
+- Что делает: задаёт, какие неудачные попытки считать и сколько их можно. Обычная попытка проверяется по адресу, по паре «запись и адрес» и по записи со всех адресов. Попытка из браузера, где эта запись уже входила с кодом 2FA, — по самому браузеру и по всем таким браузерам записи вместе.
 - Почему здесь: библиотека считает по «адрес|путь» и не видит ни email, ни ответа; это записано в шапке файла. Прямая блокировка записи по email позволила бы постороннему закрыть вход сотруднику, поэтому у известного браузера свой счётчик.
 - Без него: либо офис делит один предел, либо запись закрывает любой, кто знает email.
 - Требование: [Что сделать, п. 2](../issues/22-office-rate-limit.md#что-сделать)
-- Риски и пробелы test-ов: числа выбраны без владельца и ждут подтверждения. Подбор с пяти и больше адресов закрывает вход из нового браузера, пока он идёт. Каждый предел держит отдельный тест; мутанты без него падают.
+- Риски и пробелы test-ов: числа выбраны без владельца и ждут подтверждения. Подбор с пяти и больше адресов закрывает вход из нового браузера, пока он идёт, а коллега с того же адреса — почти на 15 минут; на это есть тест. Каждый предел держит отдельный тест; мутанты без него падают.
 
 ## 3. Место занимается до проверки пароля
 
-Code: `apps/api/src/auth/attempt-limit.ts:194-215` · key lines: 195, 201, 202, 208
+Code: `apps/api/src/auth/attempt-limit.ts:218-239` · key lines: 219, 225, 226, 232
 ```ts
     for (let step = 0; ; step++) {
       const taken = await take(attempt, Date.now())
@@ -71,32 +72,70 @@ Code: `apps/api/src/auth/attempt-limit.ts:194-215` · key lines: 195, 201, 202, 
 - Требование: [Что сделать, п. 2 и 3](../issues/22-office-rate-limit.md#что-сделать)
 - Риски и пробелы test-ов: ожидание — не больше пяти секунд. Процесс, упавший на проверке, оставляет место занятым до конца окна: это считается неудачей, тест есть.
 
-## 4. Удача возвращает место
+## 4. Удача возвращает место, любой другой выход его закрывает
 
-Code: `apps/api/src/auth/attempt-limit.ts:227-240` · key lines: 229, 230, 237, 239
+Code: `apps/api/src/auth/attempt-limit.ts:242-269` · key lines: 247, 248, 251, 263, 265, 267
 ```ts
-    const id = reserved.get(ctx.request)
-    if (!id) return
-    if (isAPIError(ctx.context.returned)) {
-      await db.updateTable('sign_in_attempt').set({ pending: false }).where('id', '=', id).execute()
-      await db
-        .deleteFrom('sign_in_attempt')
-        .where('at', '<', String(Date.now() - KEEP_SECONDS * 1000))
-        .execute()
-      return
-    }
+  async function after(ctx: HookContext): Promise<void> {
+    const failed = isAPIError(ctx.context.returned)
+    if (!failed) await forgetRevoked(ctx)
+    const id = ctx.request && reserved.get(ctx.request)
+    // Отказ закрывает `settle`: он видит и те выходы, после которых этот хук не вызывается.
+    if (!ctx.request || !id || failed) return
     await db.deleteFrom('sign_in_attempt').where('id', '=', id).execute()
-    const email = ctx.context.newSession?.user.email
-    if (email && ctx.path.startsWith('/two-factor/verify-')) await rememberDevice(ctx, email)
+    reserved.delete(ctx.request)
+    const user = ctx.context.newSession?.user
+    if (user && ctx.path.startsWith('/two-factor/verify-')) await rememberDevice(ctx, user)
+  }
+
+  /**
+   * Обработать запрос входа; чем бы он ни кончился, попытка закрыта. Без этого место после раннего
+   * отказа или исключения считалось бы занятым, и соседи по адресу ждали бы его исхода.
+   */
+  async function settle(
+    request: Request,
+    handle: (request: Request) => Promise<Response>,
+  ): Promise<Response> {
+    try {
+      return await handle(request)
+    } finally {
+      const id = reserved.get(request)
+      // База не ответила — ответ не подменяем: через PENDING_FRESH_MS попытка и так неудача.
+      if (id) await fail(id).catch(() => {})
+    }
   }
 ```
-- Что делает: при отказе оставляет попытку в таблице и удаляет старые строки. При удаче удаляет только свою строку, а после кода 2FA делает браузер известным.
-- Почему здесь: удача возвращает ровно одно место и не обнуляет счётчик. Иначе подбирающий чередовал бы чужие пароли со своим верным входом.
-- Без него: удачные входы расходовали бы предел офиса, как раньше.
+- Что делает: при удаче удаляет только свою строку, а после кода 2FA делает браузер известным. `settle` оборачивает весь обработчик входа: чем бы запрос ни кончился, оставшаяся попытка записана как неудача.
+- Почему здесь: удача возвращает ровно одно место и не обнуляет счётчик, иначе подбирающий чередовал бы чужие пароли со своим верным входом. А хук `after` библиотека не зовёт после раннего отказа и исключения, поэтому закрывать попытку только в нём нельзя.
+- Без него: удачные входы расходовали бы предел офиса, как раньше, а отказ «новый пароль совпадает с текущим» держал бы соседей в ожидании до пяти секунд.
 - Требование: [Что сделать, п. 2](../issues/22-office-rate-limit.md#что-сделать)
-- Риски и пробелы test-ов: cookie браузера украдена — к одной этой записи появляются отдельные 10 попыток за 15 минут с других адресов. С того же адреса за минуту по-прежнему пять на всех.
+- Риски и пробелы test-ов: тесты есть на ранний отказ, исключение и обрыв соединения. База не ответила при закрытии — попытка станет неудачей сама через 10 секунд.
 
-## 5. Чтение сессии и общий потолок
+## 5. Кого и когда забывают известные браузеры
+
+Code: `packages/db/migrations/0064_sign_in_attempt.ts:75-87` · key lines: 76, 80, 84, 85
+```ts
+  await sql`
+    create trigger forget_known_devices after insert or update of password on account
+      for each row execute function public.forget_known_devices()
+  `.execute(db)
+  await sql`
+    create trigger forget_known_devices after update of banned on "user"
+      for each row when (new.banned) execute function public.forget_known_devices()
+  `.execute(db)
+  await sql`
+    create trigger forget_known_devices after update of disabled_at on project_member
+      for each row when (old.disabled_at is null and new.disabled_at is not null)
+      execute function public.forget_known_devices()
+  `.execute(db)
+```
+- Что делает: удаляет номера браузеров человека, когда меняется или выдаётся пароль, когда учётную запись блокируют и когда участника отключают в проекте.
+- Почему здесь: пароль и блокировку меняют разные места: Better Auth, выдача временного пароля, синхронизация Pipedrive, команда создания владельца. Триггер действует на всех. Отзыв всех сессий по строкам таблицы не отличить от выхода, его обрабатывает `forgetRevoked` в ограничителе.
+- Без него: украденная cookie давала бы отдельные попытки и после смены пароля.
+- Требование: [Что сделать, п. 2](../issues/22-office-rate-limit.md#что-сделать)
+- Риски и пробелы test-ов: у каждого события свой тест. Браузер, из которого человек сменил пароль, тоже забыт и снова станет известным после входа с кодом. Номер выдаётся только за такой вход.
+
+## 6. Чтение сессии и общий потолок
 
 Code: `apps/api/src/auth/auth.ts:250-255` · key lines: 251, 254
 ```ts
@@ -113,7 +152,7 @@ Code: `apps/api/src/auth/auth.ts:250-255` · key lines: 251, 254
 - Требование: [Что сделать, п. 1](../issues/22-office-rate-limit.md#что-сделать)
 - Риски и пробелы test-ов: чтение сессии обращается к базе дважды, зато не пишет в `rate_limit`. Под нагрузкой не измерялось.
 
-## 6. Клиент: «не прочиталось» — не «вышел»
+## 7. Клиент: «не прочиталось» — не «вышел»
 
 Code: `apps/web/src/session-cache.ts:109-126` · key lines: 116, 118, 121, 123
 ```ts
@@ -140,9 +179,9 @@ Code: `apps/web/src/session-cache.ts:109-126` · key lines: 116, 118, 121, 123
 - Почему здесь: пока чтение не закончилось, маршрутизатор держит открытый экран, и введённое остаётся. Сессию читают все маршруты с входом, поэтому правило одно на всех.
 - Без него: обрыв сети ронял бы открытую страницу вместе с начатой правкой.
 - Требование: [Что сделать, п. 4](../issues/22-office-rate-limit.md#что-сделать)
-- Риски и пробелы test-ов: ответ «не вошёл» и вход другого человека идут прежним путём: тесты crm-pipedrive-look/77 не менялись. Полоса с сообщением снимками не проверена.
+- Риски и пробелы test-ов: ответ «не вошёл» и вход другого человека идут прежним путём: тесты crm-pipedrive-look/77 не менялись. Молчащий сервер — обрыв через 15 секунд (`auth-api.ts`), тест есть. Полоса с сообщением снимками не проверена.
 
-## 7. Один проверенный адрес клиента
+## 8. Один проверенный адрес клиента
 
 Code: `apps/web/Caddyfile:5-11` · key lines: 7, 8, 9
 ```caddyfile
@@ -158,22 +197,23 @@ Code: `apps/web/Caddyfile:5-11` · key lines: 7, 8, 9
 - Почему здесь: все пределы держатся на адресе. На Railway перед Caddy стоит прокси платформы: без настройки у всех клиентов был бы его адрес.
 - Без него: на Railway вся система делила бы один счётчик, а подделать адрес можно было бы заголовком.
 - Требование: [Что сделать, п. 6](../issues/22-office-rate-limit.md#что-сделать)
-- Риски и пробелы test-ов: поведение проверено настоящим Caddy на локальном адресе, но не на Railway: из каких адресов приходит его прокси, документация не говорит. Не настроено — API пишет предупреждение в журнал.
+- Риски и пробелы test-ов: поведение проверено настоящим Caddy на локальном адресе, но не на Railway: из каких адресов приходит его прокси, документация не говорит. Не настроено — API пишет предупреждение в журнал, но только про внутренний адрес; прокси с публичным адресом ловит ручная проверка из `.env.example`.
 
-## 8. Как проверено
+## 9. Как проверено
 
-- `pnpm vitest run apps/api/src/auth/ --maxWorkers 1` exit 0: офис, подборы, параллельные запросы, адрес.
+- `pnpm vitest run apps/api/src/auth/ --maxWorkers 1` exit 0: офис, подборы, параллельные запросы, известные браузеры, незакрытые попытки, адрес.
 - `pnpm vitest run apps/web/src/user-switch.test.tsx` и `apps/web/src/session-cache.test.tsx` exit 0: клиент.
-- Мутанты в копии дерева: 15 на сервере и 9 на клиенте, все пойманы.
+- `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0: миграция вперёд и назад.
+- Мутанты в копии дерева: первый круг — 15 на сервере и 9 на клиенте, доработка — ещё 7 на сервере; все пойманы.
 
 ## Проверить себя
 
 1. Почему неудачные пароли из известного браузера считаются отдельно, а не вместе с остальными попытками к этой записи?
    - Ответ: иначе посторонний, зная email, заполнил бы предел записи и закрыл вход сотруднику.
-   - Строки: `apps/api/src/auth/attempt-limit.ts:109-115`
+   - Строки: `apps/api/src/auth/attempt-limit.ts:130-137`
 2. Что сломается, если записывать неудачу после проверки пароля, а не занимать место до неё?
    - Ответ: параллельные запросы увидят одинаковый счётчик и все пройдут проверку сверх предела.
-   - Строки: `apps/api/src/auth/attempt-limit.ts:194-199`
+   - Строки: `apps/api/src/auth/attempt-limit.ts:218-223`
 3. Почему отозванная сессия не читается без ограничений, хотя её cookie подписана верно?
    - Ответ: предел снимает только действующая сессия, найденная в базе, а не наличие cookie.
    - Строки: `apps/api/src/auth/auth.ts:252-254`

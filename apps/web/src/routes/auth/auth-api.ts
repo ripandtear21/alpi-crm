@@ -35,6 +35,9 @@ export interface TwoFactorSetup {
   backupCodes: string[]
 }
 
+/** Сколько ждать ответа о сессии, мс: молчащий сервер — то же, что обрыв сети. */
+export const SESSION_TIMEOUT_MS = 15_000
+
 /** API не ответил на чтение сессии: вошёл человек или нет — неизвестно. */
 export class SessionReadError extends Error {
   readonly status: number
@@ -52,7 +55,7 @@ export class SessionReadError extends Error {
 }
 
 export interface AuthApi {
-  /** null — не вошёл. Отказ API — SessionReadError, нет сети — ошибка fetch. */
+  /** null — не вошёл. Отказ API — SessionReadError, нет сети или ответа — ошибка fetch. */
   getSession(): Promise<Session | null>
   /** `twoFactor: true` — пароль принят, нужен код 2FA. */
   signIn(email: string, password: string): Promise<AuthResult<{ twoFactor: boolean }>>
@@ -82,7 +85,10 @@ export function createAuthApi(fetchImpl: typeof fetch = (...args) => fetch(...ar
 
   return {
     async getSession() {
-      const res = await fetchImpl(`${AUTH_URL}/get-session`, { credentials: 'same-origin' })
+      const res = await fetchImpl(`${AUTH_URL}/get-session`, {
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
+      })
       if (!res.ok) throw new SessionReadError(res)
       return (await res.json()) as Session | null
     },

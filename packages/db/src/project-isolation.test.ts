@@ -236,6 +236,7 @@ const tablesOfMigration = [
   'pipedrive_unmapped',
   // 0064_sign_in_attempt
   'sign_in_attempt',
+  'known_device',
 ]
 
 describe('схема и изоляция проектов', () => {

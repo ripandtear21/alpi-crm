@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Database } from '@alpi/db'
 import { APIError, type createAuthMiddleware, getIP, isAPIError } from 'better-auth/api'
+import { parseCookies } from 'better-auth/cookies'
 import { type Kysely, sql } from 'kysely'
 
 // Пределы неудачных попыток входа (тикет crm-build/22).
@@ -15,11 +16,15 @@ import { type Kysely, sql } from 'kysely'
 // - у библиотеки на этих путях остаётся общий потолок запросов с адреса (auth.ts).
 //
 // Попытка занимает место до проверки пароля или кода: параллельные запросы не проходят сверх
-// предела. Удача место возвращает, отказ оставляет занятым.
+// предела. Удача место возвращает, отказ оставляет занятым; любой другой выход (ранний отказ,
+// исключение) — тоже отказ (`settle`).
 //
 // Пароль считается по учётной записи, но простая блокировка записи позволила бы любому, кто знает
 // email, закрыть вход сотруднику. Поэтому браузер, в котором эта запись уже вошла с кодом 2FA,
-// узнаётся по подписанной cookie и считается отдельно: чужие неудачи его не касаются.
+// узнаётся по подписанной cookie и считается отдельно: чужие неудачи снаружи его не касаются.
+// Номер браузера живёт в таблице known_device и выдаётся только за вход с кодом. Его забывают
+// смена или выдача пароля, блокировка, отключение участника (триггеры миграции 0064) и отзыв всех
+// сессий (`after`). У всех известных браузеров записи вместе — свой общий предел.
 //
 // Ответ не говорит, есть ли такая учётная запись: счётчик ведётся по хешу присланного email, есть
 // он в системе или нет.
@@ -38,6 +43,8 @@ export const SIGN_IN_ACCOUNT_IP_LIMIT = { window: 900, max: 10 } as const satisf
 export const SIGN_IN_ACCOUNT_LIMIT = { window: 900, max: 50 } as const satisfies AttemptRule
 /** Неверные пароли из браузера, где эта запись уже входила; плюс SIGN_IN_RATE_LIMIT. */
 export const SIGN_IN_DEVICE_LIMIT = { window: 900, max: 10 } as const satisfies AttemptRule
+/** Неверные пароли к одной учётной записи из всех её известных браузеров вместе. */
+export const SIGN_IN_DEVICES_LIMIT = { window: 900, max: 50 } as const satisfies AttemptRule
 /** Неверные коды 2FA и неверный пароль в сессии — с одного адреса, на каждый путь отдельно. */
 export const CODE_RATE_LIMIT = { window: 10, max: 3 } as const satisfies AttemptRule
 
@@ -54,12 +61,27 @@ export const ATTEMPT_LIMITED_PATHS = Object.keys(ADDRESS_RULES)
 
 /** Дольше самого длинного окна строки не нужны. */
 const KEEP_SECONDS = Math.max(
-  ...[SIGN_IN_ACCOUNT_IP_LIMIT, SIGN_IN_ACCOUNT_LIMIT, SIGN_IN_DEVICE_LIMIT].map((r) => r.window),
+  ...[
+    SIGN_IN_ACCOUNT_IP_LIMIT,
+    SIGN_IN_ACCOUNT_LIMIT,
+    SIGN_IN_DEVICE_LIMIT,
+    SIGN_IN_DEVICES_LIMIT,
+  ].map((rule) => rule.window),
 )
 
-/** Имя cookie известного браузера (Better Auth добавит свою приставку) и её срок, секунды. */
-const DEVICE_COOKIE = 'known_device'
+/**
+ * Cookie известного браузера — своя у каждой учётной записи: на общем компьютере люди не стирают
+ * признак друг друга. Better Auth добавит к имени свою приставку. Срок — в секундах, от последнего
+ * входа с кодом. Больше DEVICE_COOKIES в одном браузере не храним: заголовок запроса не бесконечен.
+ */
+const deviceCookie = (account: string) => `known_device_${account.slice(0, 16)}`
 const DEVICE_MAX_AGE = 180 * 24 * 60 * 60
+export const DEVICE_COOKIES = 10
+
+/** Человек закрывает все свои сессии (или все остальные). */
+const REVOKE_OWN_PATHS = new Set(['/revoke-sessions', '/revoke-other-sessions'])
+/** Владелец системы закрывает все сессии другого человека. */
+const REVOKE_USER_PATH = '/admin/revoke-user-sessions'
 
 /** Место занято попыткой, исход которой неизвестен: столько ждём, прежде чем отказать. */
 const WAIT_STEP_MS = 100
@@ -76,18 +98,17 @@ interface Attempt {
   device: string | null
 }
 
-/** Ответ /get-session; ошибка эндпоинта приходит без `session`. */
-interface CurrentSession {
-  session?: { twoFactorVerified?: boolean | null }
-  user: { email: string }
+interface User {
+  id: string
+  email: string
 }
 
 interface CountedRule {
   rule: AttemptRule
   /** Чьи строки считать: с тем же адресом, той же записью, тем же браузером. */
   by: readonly ('ip' | 'account' | 'device')[]
-  /** Считать и неудачи известных браузеров; обычно они — только у них самих. */
-  everyone?: boolean
+  /** Чьи неудачи: новых браузеров, известных или любых. */
+  from: 'new' | 'known' | 'any'
 }
 
 type Blocked = { retryAt: number; mayFree: boolean }
@@ -102,22 +123,23 @@ export function attemptLimit(db: Kysely<Database>) {
   /** Условия, которым попытка должна удовлетворять: чьи строки считать и сколько их можно. */
   function rulesOf({ path, account, device }: Attempt): CountedRule[] {
     const byAddress = ADDRESS_RULES[path] ?? CODE_RATE_LIMIT
-    if (account === null) return [{ rule: byAddress, by: ['ip'] as const }]
+    if (account === null) return [{ rule: byAddress, by: ['ip'], from: 'new' }]
     // Вместе с неудачами известных браузеров: своя cookie не даёт к той же записи с того же адреса
     // больше попыток, чем было бы без неё.
-    const together = { rule: byAddress, by: ['ip', 'account'] as const, everyone: true }
+    const together: CountedRule = { rule: byAddress, by: ['ip', 'account'], from: 'any' }
     if (device !== null) {
       return [
         together,
-        { rule: byAddress, by: ['device'] as const },
-        { rule: SIGN_IN_DEVICE_LIMIT, by: ['device'] as const },
+        { rule: byAddress, by: ['device'], from: 'known' },
+        { rule: SIGN_IN_DEVICE_LIMIT, by: ['device'], from: 'known' },
+        { rule: SIGN_IN_DEVICES_LIMIT, by: ['account'], from: 'known' },
       ]
     }
     return [
       together,
-      { rule: byAddress, by: ['ip'] as const },
-      { rule: SIGN_IN_ACCOUNT_IP_LIMIT, by: ['ip', 'account'] as const },
-      { rule: SIGN_IN_ACCOUNT_LIMIT, by: ['account'] as const },
+      { rule: byAddress, by: ['ip'], from: 'new' },
+      { rule: SIGN_IN_ACCOUNT_IP_LIMIT, by: ['ip', 'account'], from: 'new' },
+      { rule: SIGN_IN_ACCOUNT_LIMIT, by: ['account'], from: 'new' },
     ]
   }
 
@@ -127,11 +149,7 @@ export function attemptLimit(db: Kysely<Database>) {
       // Два запроса с общим счётчиком считают и пишут по очереди. Порядок замков один у всех.
       const { account, device } = attempt
       const locks = [
-        ...(device !== null
-          ? [`device:${device}`]
-          : account !== null
-            ? [`account:${account}`]
-            : []),
+        ...(account === null ? [] : [`${device === null ? 'account' : 'devices'}:${account}`]),
         `ip:${attempt.path}:${attempt.ip}`,
       ]
       for (const key of locks) {
@@ -140,7 +158,7 @@ export function attemptLimit(db: Kysely<Database>) {
         )
       }
       let blocked = null as Blocked | null
-      for (const { rule, by, everyone } of rulesOf(attempt)) {
+      for (const { rule, by, from } of rulesOf(attempt)) {
         let query = trx
           .selectFrom('sign_in_attempt')
           .select(['at', 'pending'])
@@ -149,7 +167,7 @@ export function attemptLimit(db: Kysely<Database>) {
           .orderBy('at', 'desc')
           .limit(rule.max)
         for (const column of by) query = query.where(column, '=', attempt[column])
-        if (device === null && !everyone) query = query.where('device', 'is', null)
+        if (from !== 'any') query = query.where('device', from === 'new' ? 'is' : 'is not', null)
         const rows = await query.execute()
         const oldest = rows.at(-1)
         if (rows.length < rule.max || oldest === undefined) continue
@@ -170,12 +188,19 @@ export function attemptLimit(db: Kysely<Database>) {
     })
   }
 
-  /** Cookie известного браузера: чья учётная запись и номер браузера; подделка — null. */
-  async function readDevice(ctx: HookContext) {
-    const cookie = ctx.context.createAuthCookie(DEVICE_COOKIE)
-    const value = await ctx.getSignedCookie(cookie.name, ctx.context.secret)
-    const [account, device] = value ? value.split('.') : []
-    return account && device ? { account, device } : null
+  /** Номер браузера, известного этой учётной записи; чужой, забытый, поддельный — null. */
+  async function readDevice(ctx: HookContext, account: string): Promise<string | null> {
+    const cookie = ctx.context.createAuthCookie(deviceCookie(account))
+    const id = await ctx.getSignedCookie(cookie.name, ctx.context.secret)
+    if (!id) return null
+    const known = await db
+      .selectFrom('known_device')
+      .select('id')
+      .where('id', '=', id)
+      .where('account', '=', account)
+      .where('seen_at', '>', String(Date.now() - DEVICE_MAX_AGE * 1000))
+      .executeTakeFirst()
+    return known?.id ?? null
   }
 
   /** До проверки пароля или кода: занять место или ответить 429. */
@@ -184,12 +209,11 @@ export function attemptLimit(db: Kysely<Database>) {
     if (!ctx.request || !Object.hasOwn(ADDRESS_RULES, ctx.path)) return
     const email = ctx.path === SIGN_IN_PATH ? ctx.body?.email : undefined
     const account = typeof email === 'string' ? accountHash(email) : null
-    const known = account === null ? null : await readDevice(ctx)
     const attempt: Attempt = {
       path: ctx.path,
       ip: getIP(ctx.request, ctx.context.options) ?? 'unknown',
       account,
-      device: known?.account === account ? (known?.device ?? null) : null,
+      device: account === null ? null : await readDevice(ctx, account),
     }
     for (let step = 0; ; step++) {
       const taken = await take(attempt, Date.now())
@@ -216,42 +240,78 @@ export function attemptLimit(db: Kysely<Database>) {
 
   /** После ответа: удача возвращает место, вход с кодом 2FA делает браузер известным. */
   async function after(ctx: HookContext): Promise<void> {
-    if (!ctx.request) return
-    // Кто вошёл раньше, чем появилась эта cookie, или дольше её срока не выходил, получает её при
-    // чтении сессии.
-    if (ctx.path === '/get-session') {
-      const current = ctx.context.returned as CurrentSession | null | undefined
-      if (current?.session?.twoFactorVerified) await rememberDevice(ctx, current.user.email)
-      return
-    }
-    const id = reserved.get(ctx.request)
-    if (!id) return
-    if (isAPIError(ctx.context.returned)) {
-      await db.updateTable('sign_in_attempt').set({ pending: false }).where('id', '=', id).execute()
-      await db
-        .deleteFrom('sign_in_attempt')
-        .where('at', '<', String(Date.now() - KEEP_SECONDS * 1000))
-        .execute()
-      return
-    }
+    const failed = isAPIError(ctx.context.returned)
+    if (!failed) await forgetRevoked(ctx)
+    const id = ctx.request && reserved.get(ctx.request)
+    // Отказ закрывает `settle`: он видит и те выходы, после которых этот хук не вызывается.
+    if (!ctx.request || !id || failed) return
     await db.deleteFrom('sign_in_attempt').where('id', '=', id).execute()
-    const email = ctx.context.newSession?.user.email
-    if (email && ctx.path.startsWith('/two-factor/verify-')) await rememberDevice(ctx, email)
+    reserved.delete(ctx.request)
+    const user = ctx.context.newSession?.user
+    if (user && ctx.path.startsWith('/two-factor/verify-')) await rememberDevice(ctx, user)
+  }
+
+  /**
+   * Обработать запрос входа; чем бы он ни кончился, попытка закрыта. Без этого место после раннего
+   * отказа или исключения считалось бы занятым, и соседи по адресу ждали бы его исхода.
+   */
+  async function settle(
+    request: Request,
+    handle: (request: Request) => Promise<Response>,
+  ): Promise<Response> {
+    try {
+      return await handle(request)
+    } finally {
+      const id = reserved.get(request)
+      // База не ответила — ответ не подменяем: через PENDING_FRESH_MS попытка и так неудача.
+      if (id) await fail(id).catch(() => {})
+    }
+  }
+
+  async function fail(id: string): Promise<void> {
+    await db.updateTable('sign_in_attempt').set({ pending: false }).where('id', '=', id).execute()
+    await db
+      .deleteFrom('sign_in_attempt')
+      .where('at', '<', String(Date.now() - KEEP_SECONDS * 1000))
+      .execute()
+  }
+
+  /** Все сессии человека закрыты — его известные браузеры забыты, этот тоже. */
+  async function forgetRevoked(ctx: HookContext): Promise<void> {
+    const userId = REVOKE_OWN_PATHS.has(ctx.path)
+      ? ctx.context.session?.user.id
+      : ctx.path === REVOKE_USER_PATH
+        ? String(ctx.body.userId)
+        : undefined
+    if (userId) await db.deleteFrom('known_device').where('user_id', '=', userId).execute()
   }
 
   /** Сделать браузер известным: он вошёл этой учётной записью с кодом 2FA. */
-  async function rememberDevice(ctx: HookContext, email: string): Promise<void> {
-    const account = accountHash(email)
-    const known = await readDevice(ctx)
-    if (known?.account === account) return
-    const cookie = ctx.context.createAuthCookie(DEVICE_COOKIE, { maxAge: DEVICE_MAX_AGE })
-    await ctx.setSignedCookie(
-      cookie.name,
-      `${account}.${randomUUID()}`,
-      ctx.context.secret,
-      cookie.attributes,
+  async function rememberDevice(ctx: HookContext, user: User): Promise<void> {
+    const account = accountHash(user.email)
+    const id = (await readDevice(ctx, account)) ?? randomUUID()
+    const now = Date.now()
+    await db
+      .deleteFrom('known_device')
+      .where('user_id', '=', user.id)
+      .where('seen_at', '<', String(now - DEVICE_MAX_AGE * 1000))
+      .execute()
+    await db
+      .insertInto('known_device')
+      .values({ id, user_id: user.id, account, seen_at: now })
+      .onConflict((conflict) => conflict.column('id').doUpdateSet({ seen_at: now }))
+      .execute()
+    const cookie = ctx.context.createAuthCookie(deviceCookie(account), { maxAge: DEVICE_MAX_AGE })
+    // Браузер присылает cookie от старых к новым: лишние — первые.
+    const prefix = ctx.context.createAuthCookie(deviceCookie('')).name
+    const others = [...parseCookies(ctx.headers?.get('cookie') ?? '').keys()].filter(
+      (name) => name.startsWith(prefix) && name !== cookie.name,
     )
+    for (const name of others.slice(0, Math.max(0, others.length + 1 - DEVICE_COOKIES))) {
+      ctx.setCookie(name, '', { ...cookie.attributes, maxAge: 0 })
+    }
+    await ctx.setSignedCookie(cookie.name, id, ctx.context.secret, cookie.attributes)
   }
 
-  return { before, after }
+  return { before, after, settle }
 }

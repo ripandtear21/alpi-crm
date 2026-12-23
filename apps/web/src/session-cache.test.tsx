@@ -17,7 +17,12 @@ import { TasksApiProvider } from './components/task-form/tasks-api-context.tsx'
 import { fakeTimelineApi } from './components/timeline/fake-timeline-api.ts'
 import { createI18n } from './i18n/index.ts'
 import { createAppRouter } from './router.tsx'
-import { type AuthApi, createAuthApi, type Session } from './routes/auth/auth-api.ts'
+import {
+  type AuthApi,
+  createAuthApi,
+  SESSION_TIMEOUT_MS,
+  type Session,
+} from './routes/auth/auth-api.ts'
 import { fakeAuthApi } from './routes/auth/fake-auth-api.ts'
 import { accessOf } from './routes/deals/$dealId/fake-deal-card-api.ts'
 import { fakeDealsApi } from './routes/deals/fake-deals-api.ts'
@@ -444,6 +449,37 @@ describe('сессия не читается (createSessionCache)', () => {
     void long.cache.open()
     await vi.advanceTimersByTimeAsync(60_100)
     expect(long.getSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('сервер молчит — через 15 с запрос прерван, показано сообщение, чтение повторяется', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms)
+      return controller.signal
+    })
+    const aborted = vi.fn()
+    const silent = createAuthApi(
+      (_, init) =>
+        new Promise((_, reject) => {
+          const { signal } = init ?? {}
+          signal?.addEventListener('abort', () => {
+            aborted()
+            reject(signal.reason)
+          })
+        }),
+    ).getSession
+    const { getSession, cache } = cacheOf(silent, async () => FIRST)
+    const open = cache.open()
+    await vi.advanceTimersByTimeAsync(SESSION_TIMEOUT_MS - 1)
+    expect(cache.trouble()).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(aborted).toHaveBeenCalledTimes(1)
+    expect(cache.trouble()).toBe('offline')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await open).session).toBe(FIRST)
+    expect(getSession).toHaveBeenCalledTimes(2)
+    expect(cache.trouble()).toBeNull()
+    timeout.mockRestore()
   })
 
   it('новый переход во время паузы спрашивает сам, прежний получает его ответ и не повторяет', async () => {

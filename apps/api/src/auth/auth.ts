@@ -286,7 +286,9 @@ export function createAuth(config: AuthConfig) {
       }),
     ],
   })
-  return auth
+  const { handler } = auth
+  // Попытка входа закрывается на любом выходе, и там, где Better Auth не зовёт хук after.
+  return { ...auth, handler: (request: Request) => attempts.settle(request, handler) }
 }
 
 export type Auth = ReturnType<typeof createAuth>

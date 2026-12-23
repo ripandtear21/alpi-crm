@@ -1,15 +1,27 @@
 import { execFileSync } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { serve } from '@hono/node-server'
 import { getIP } from 'better-auth/api'
+import { sql } from 'kysely'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
-import { type ApiHarness, ORIGIN, startApiHarness } from '../testing/api-harness.ts'
+import {
+  type ApiHarness,
+  ORIGIN,
+  type SignedInUser,
+  startApiHarness,
+} from '../testing/api-harness.ts'
 import { totp } from '../testing/totp.ts'
 import {
   CODE_RATE_LIMIT,
+  DEVICE_COOKIES,
   SIGN_IN_ACCOUNT_IP_LIMIT,
   SIGN_IN_ACCOUNT_LIMIT,
   SIGN_IN_DEVICE_LIMIT,
+  SIGN_IN_DEVICES_LIMIT,
   SIGN_IN_RATE_LIMIT,
 } from './attempt-limit.ts'
 import { ADDRESS_REQUEST_LIMIT, createAuth } from './auth.ts'
@@ -33,6 +45,10 @@ const people: Person[] = []
 
 /** Перевести часы API вперёд. */
 const pass = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000)
+
+/** Имя cookie известного браузера без приставки Better Auth. */
+const deviceName = (email: string) =>
+  `${DEVICE_COOKIE}_${createHash('sha256').update(email).digest('hex').slice(0, 16)}`
 
 const randomIp = () => `10.${[...randomBytes(3)].join('.')}`
 
@@ -66,8 +82,8 @@ function browser(ip = randomIp()) {
     me: () => request('GET', '/me'),
     signIn: (email: string, password: string) => post('/sign-in/email', { email, password }),
     code: (code: string) => post('/two-factor/verify-totp', { code }),
-    /** Cookie известного браузера: [имя, значение]. */
-    device: () => [...jar].find(([name]) => name.includes(DEVICE_COOKIE)),
+    /** Cookie известного браузера этой записи: [имя, значение]. */
+    device: (email: string) => [...jar].find(([name]) => name.endsWith(deviceName(email))),
   }
 }
 
@@ -126,6 +142,19 @@ function personAt(index: number): Person {
   const person = people[index]
   if (!person) throw new Error(`Нет сотрудника ${index}`)
   return person
+}
+
+/** Считает ли API браузер известным этой записи: с адреса, исчерпавшего предел, пройдёт только он. */
+async function isKnown(b: ReturnType<typeof browser>, person: Person | undefined) {
+  if (!person) throw new Error('Нет сотрудника')
+  const ip = randomIp()
+  for (let i = 0; i < SIGN_IN_RATE_LIMIT.max; i++) {
+    expect((await browser(ip).signIn(`${randomUUID()}@example.test`, 'x')).status).toBe(401)
+  }
+  b.state.ip = ip
+  const { status } = await b.signIn(person.email, 'x')
+  expect([401, 429]).toContain(status)
+  return status === 401
 }
 
 describe('офис: один адрес, 30 человек', () => {
@@ -294,7 +323,7 @@ describe('подбор пароля', () => {
     const own = browser()
     expect(await signInFully(own, person)).toEqual([200, 200])
     await own.post('/sign-out')
-    expect(own.device()).toBeDefined()
+    expect(own.device(person.email)).toBeDefined()
 
     const missing = `${randomUUID()}@example.test`
     const attack = async (email: string) => {
@@ -337,6 +366,25 @@ describe('подбор пароля', () => {
     expect((await browser().signIn(person.email, person.password)).status).toBe(200)
   })
 
+  it('коллега с того же адреса закрывает записи новый браузер почти на 15 минут, известный — нет', async () => {
+    const person = personAt(16)
+    const own = browser()
+    expect(await signInFully(own, person)).toEqual([200, 200])
+    const office = own.state.ip
+    for (let i = 0; i < SIGN_IN_ACCOUNT_IP_LIMIT.max; i++) {
+      if (i === SIGN_IN_RATE_LIMIT.max) pass(SIGN_IN_RATE_LIMIT.window + 1)
+      expect((await browser(office).signIn(person.email, 'x')).status).toBe(401)
+    }
+    // Минуту ждёт и известный браузер, дальше — только новый и только с этого адреса.
+    expect((await own.signIn(person.email, person.password)).status).toBe(429)
+    pass(SIGN_IN_RATE_LIMIT.window + 1)
+    const fresh = await browser(office).signIn(person.email, person.password)
+    expect(fresh.status).toBe(429)
+    expect(Number(fresh.headers.get('retry-after'))).toBeGreaterThan(12 * 60)
+    expect(await signInFully(own, person)).toEqual([200, 200])
+    expect((await browser().signIn(person.email, person.password)).status).toBe(200)
+  })
+
   it('свой браузер ограничен сам: 5 в минуту, 10 за 15 минут, и офис этим не задет', async () => {
     const person = personAt(15)
     const own = browser()
@@ -348,32 +396,70 @@ describe('подбор пароля', () => {
       expect(count(answers, 401)).toBeLessThanOrEqual(SIGN_IN_RATE_LIMIT.max)
       failed += count(answers, 401)
       const neighbour = browser(own.state.ip)
-      expect((await neighbour.signIn(personAt(16).email, 'x')).status).toBe(401)
+      expect((await neighbour.signIn(personAt(9).email, 'x')).status).toBe(401)
       pass(61)
     }
     expect(failed).toBe(SIGN_IN_DEVICE_LIMIT.max)
   })
 
-  it('вошедший до появления этой cookie получает её при чтении сессии; без кода 2FA — нет', async () => {
+  it('номер известного браузера — только за вход с кодом: ни чтение сессии, ни один пароль его не дают', async () => {
     const person = personAt(24)
     const b = browser()
     expect(await signInFully(b, person)).toEqual([200, 200])
-    const [name = '', value] = b.device() ?? []
+    const [name = ''] = b.device(person.email) ?? []
+    expect(name).not.toBe('')
     b.jar.delete(name)
-    expect((await b.session()).status).toBe(200)
-    const issued = b.device()?.[1]
-    expect(issued).toBeDefined()
-    expect(issued).not.toBe(value)
-    // Уже есть — не выдаётся заново.
-    expect((await b.session()).headers.getSetCookie().join()).not.toContain(DEVICE_COOKIE)
-
-    const email = `${randomUUID()}@example.test`
-    const password = randomBytes(18).toString('base64url')
-    await h.auth.api.createUser({ body: { email, password, name: 'Без коду' } })
+    for (let i = 0; i < 3; i++) expect((await b.session()).status).toBe(200)
+    expect(b.device(person.email)).toBeUndefined()
     const passwordOnly = browser()
-    expect((await passwordOnly.signIn(email, password)).status).toBe(200)
-    expect((await passwordOnly.session()).status).toBe(200)
-    expect(passwordOnly.device()).toBeUndefined()
+    expect((await passwordOnly.signIn(person.email, person.password)).status).toBe(200)
+    expect(passwordOnly.device(person.email)).toBeUndefined()
+  })
+
+  it('12 известных браузеров одной записи: общий предел, подряд и параллельно; новый браузер им не задет', async () => {
+    const person = personAt(27)
+    const known = Array.from({ length: 12 }, () => browser())
+    for (const b of known) expect(await signInFully(b, person)).toEqual([200, 200])
+    const wrong = async (b?: ReturnType<typeof browser>) =>
+      (await b?.signIn(person.email, 'x'))?.status ?? 0
+    // Подряд: до предела остаётся одна попытка.
+    for (let i = 0; i < SIGN_IN_DEVICES_LIMIT.max - 1; i++) {
+      expect(await wrong(known[Math.floor(i / SIGN_IN_RATE_LIMIT.max)])).toBe(401)
+    }
+    pass(SIGN_IN_RATE_LIMIT.window + 1)
+    // Параллельно из всех двенадцати, каждый со своего адреса: проходит ровно одна. Запись в таблицу
+    // придержана, чтобы попытки точно встретились между подсчётом и записью.
+    const parallel = await h.owner.transaction().execute(async (trx) => {
+      await sql`lock table sign_in_attempt in share mode`.execute(trx)
+      const started = known.map(wrong)
+      await sleep(500)
+      return { started }
+    })
+    const answers = await Promise.all(parallel.started)
+    expect([count(answers, 401), count(answers, 429)]).toEqual([1, 11])
+    // И через минуту, и с другого адреса — тот же предел.
+    pass(SIGN_IN_RATE_LIMIT.window + 1)
+    for (const b of known) {
+      b.state.ip = randomIp()
+      expect(await wrong(b)).toBe(429)
+    }
+    expect((await browser().signIn(person.email, person.password)).status).toBe(200)
+    pass(SIGN_IN_DEVICES_LIMIT.window)
+    expect((await known[0]?.signIn(person.email, person.password))?.status).toBe(200)
+  })
+
+  it('общий компьютер: у каждого свой признак; лишние — самые старые — стираются', async () => {
+    const shared = browser()
+    const users = people.slice(0, DEVICE_COOKIES + 1)
+    for (const person of users) {
+      expect(await signInFully(shared, person)).toEqual([200, 200])
+      pass(5)
+    }
+    expect(users.map((person) => shared.device(person.email) !== undefined)).toEqual(
+      users.map((_, i) => i > 0),
+    )
+    expect(await isKnown(shared, users[1])).toBe(true)
+    expect(await isKnown(shared, users.at(-1))).toBe(true)
   })
 
   it('своя cookie не даёт к той же записи с того же адреса больше попыток в минуту, чем без неё', async () => {
@@ -392,24 +478,193 @@ describe('подбор пароля', () => {
 
   it('cookie браузера не помогает с чужой записью, а поддельная — ни с какой', async () => {
     const own = browser()
-    expect(await signInFully(own, personAt(17))).toEqual([200, 200])
-    const [name = '', value = ''] = own.device() ?? []
+    const [person, victim] = [personAt(17), personAt(18)]
+    expect(await signInFully(own, person)).toEqual([200, 200])
+    const [name = '', value = ''] = own.device(person.email) ?? []
+    const [sessionName] = [...own.jar.keys()].filter((key) => key.endsWith('session_token'))
     expect(value).not.toBe('')
+    const withCookie = async (cookie: string, target: Person) => {
+      const b = browser()
+      b.jar.set(name.replace(deviceName(person.email), deviceName(target.email)), cookie)
+      return isKnown(b, target)
+    }
+    expect(await withCookie(value, person)).toBe(true)
+    expect(await withCookie(value, victim)).toBe(false)
     const forged = value.replace(/\.[^.]+$/, `.${'A'.repeat(43)}%3D`)
     expect(forged).not.toBe(value)
-    // Адрес израсходовал свой предел на другие записи: пройти может только известный браузер.
+    expect(await withCookie(forged, person)).toBe(false)
+    // Подпись верна, но это другая cookie — токен сессии.
+    expect(await withCookie(own.jar.get(sessionName ?? '') ?? '', person)).toBe(false)
+  })
+})
+
+describe('известный браузер забыт', () => {
+  let owner: SignedInUser
+  let projectId: string
+  beforeAll(async () => {
+    owner = await h.signIn('owner')
+    projectId = (await h.createProject(owner)).id
+  })
+
+  const asAdmin = async (path: string, body: unknown) =>
+    expect((await owner.api('POST', path, { project: projectId, body })).status).toBe(200)
+  type Event = (person: Person, userId: string, b: ReturnType<typeof browser>) => Promise<unknown>
+  const own =
+    (path: string, body?: (person: Person) => unknown): Event =>
+    async (person, _, b) =>
+      expect((await b.post(path, body?.(person))).status).toBe(200)
+
+  it.each<[string, Event]>([
+    [
+      'человек сменил пароль',
+      own('/change-password', (person) => ({
+        currentPassword: person.password,
+        newPassword: `${person.password}2`,
+      })),
+    ],
+    [
+      'пароль сброшен в базе ролью приложения',
+      (_, userId) =>
+        h.appDb
+          .updateTable('account')
+          .set({ password: 'x' })
+          .where('user_id', '=', userId)
+          .execute(),
+    ],
+    [
+      'выдан временный пароль',
+      async (_, userId) => {
+        await h.owner.deleteFrom('account').where('user_id', '=', userId).execute()
+        await h.addMember(projectId, userId)
+        await asAdmin(`/members/${userId}/temporary-password`, {})
+      },
+    ],
+    ['закрыл все свои сессии', own('/revoke-sessions')],
+    ['закрыл остальные свои сессии', own('/revoke-other-sessions')],
+    [
+      'владелец системы закрыл все его сессии',
+      (_, userId) => asAdmin('/auth/admin/revoke-user-sessions', { userId }),
+    ],
+    [
+      'владелец системы заблокировал его',
+      (_, userId) => asAdmin('/auth/admin/ban-user', { userId }),
+    ],
+    [
+      'администратор отключил его в проекте',
+      async (_, userId) => {
+        await h.addMember(projectId, userId)
+        await asAdmin(`/members/${userId}/disable`, {})
+      },
+    ],
+  ])('%s', async (_, event) => {
+    const [person, neighbour] = [await newPerson(), await newPerson()]
+    const b = browser()
+    expect(await signInFully(b, neighbour)).toEqual([200, 200])
+    expect(await signInFully(b, person)).toEqual([200, 200])
+    const { id } = await h.owner
+      .selectFrom('user')
+      .select('id')
+      .where('email', '=', person.email)
+      .executeTakeFirstOrThrow()
+    expect(await isKnown(b, person)).toBe(true)
+    await event(person, id, b)
+    expect(await isKnown(b, person)).toBe(false)
+    // Других людей того же браузера это не касается.
+    expect(await isKnown(b, neighbour)).toBe(true)
+  })
+
+  it('выход в одном браузере и отказ в отзыве сессий ничего не забывают', async () => {
+    const person = personAt(28)
+    const b = browser()
+    expect(await signInFully(b, person)).toEqual([200, 200])
+    const { id } = await h.owner
+      .selectFrom('user')
+      .select('id')
+      .where('email', '=', person.email)
+      .executeTakeFirstOrThrow()
+    const stranger = browser()
+    expect(await signInFully(stranger, personAt(29))).toEqual([200, 200])
+    expect((await stranger.post('/admin/revoke-user-sessions', { userId: id })).status).toBe(403)
+    expect((await b.post('/sign-out')).status).toBe(200)
+    expect(await isKnown(b, person)).toBe(true)
+  })
+})
+
+describe('попытка закрыта на любом выходе', () => {
+  const pendingAt = async (ip: string) =>
+    h.owner
+      .selectFrom('sign_in_attempt')
+      .select('pending')
+      .where('ip', '=', ip)
+      .execute()
+      .then((rows) => rows.map((row) => row.pending))
+
+  it('новый пароль совпал с текущим: отказ сразу закрывает попытку, соседи его не ждут', async () => {
+    const [person, neighbour] = [await newPerson(), await newPerson()]
+    const b = browser()
+    const next = browser(b.state.ip)
+    expect(await signInFully(b, person)).toEqual([200, 200])
+    expect(await signInFully(next, neighbour)).toEqual([200, 200])
+    const same = { currentPassword: person.password, newPassword: person.password }
+    for (let i = 0; i < CODE_RATE_LIMIT.max; i++) {
+      const refused = await b.post('/change-password', same)
+      expect([refused.status, await refused.json()]).toEqual([
+        400,
+        expect.objectContaining({ code: 'PASSWORD_UNCHANGED' }),
+      ])
+    }
+    expect(await pendingAt(b.state.ip)).toEqual([false, false, false])
+    const started = performance.now()
+    const limited = await next.post('/change-password', {
+      currentPassword: neighbour.password,
+      newPassword: `${neighbour.password}2`,
+    })
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('retry-after')).toBe(String(CODE_RATE_LIMIT.window))
+    expect(performance.now() - started).toBeLessThan(2000)
+  })
+
+  it('исключение посреди проверки пароля: 500, а попытка — неудача', async () => {
+    const { password } = await h.auth.$context
+    const verify = vi.spyOn(password, 'verify').mockRejectedValueOnce(new Error('сбой проверки'))
+    const b = browser()
+    expect((await b.signIn(personAt(0).email, 'x')).status).toBe(500)
+    expect(verify).toHaveBeenCalledTimes(1)
+    verify.mockRestore()
+    expect(await pendingAt(b.state.ip)).toEqual([false])
+  })
+
+  it('клиент оборвал соединение посреди проверки: сервер её доводит, место не висит', async () => {
+    const { password } = await h.auth.$context
+    let release = () => {}
+    const started = new Promise<void>((resolve) => {
+      vi.spyOn(password, 'verify').mockImplementationOnce(async () => {
+        resolve()
+        await new Promise<void>((done) => {
+          release = done
+        })
+        return false
+      })
+    })
+    const server = serve({ fetch: createApp({ auth: h.auth, db: h.appDb }).fetch, port: 0 })
+    if (!server.listening) await once(server, 'listening')
+    const { port } = server.address() as AddressInfo
     const ip = randomIp()
-    for (let i = 0; i < SIGN_IN_RATE_LIMIT.max; i++) {
-      expect((await browser(ip).signIn(`${randomUUID()}@example.test`, 'x')).status).toBe(401)
-    }
-    const withCookie = async (cookie: string, victim: Person) => {
-      const b = browser(ip)
-      b.jar.set(name, cookie)
-      return (await b.signIn(victim.email, 'x')).status
-    }
-    expect(await withCookie(value, personAt(18))).toBe(429)
-    expect(await withCookie(forged, personAt(17))).toBe(429)
-    expect(await withCookie(value, personAt(17))).toBe(401)
+    const abort = new AbortController()
+    const request = fetch(`http://localhost:${port}/auth/sign-in/email`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json', 'x-forwarded-for': ip },
+      body: JSON.stringify({ email: personAt(0).email, password: 'x' }),
+      signal: abort.signal,
+    }).catch((error: Error) => error.name)
+    await started
+    expect(await pendingAt(ip)).toEqual([true])
+    abort.abort()
+    expect(await request).toBe('AbortError')
+    release()
+    await vi.waitFor(async () => expect(await pendingAt(ip)).toEqual([false]), { timeout: 5000 })
+    vi.restoreAllMocks()
+    server.close()
   })
 })
 
