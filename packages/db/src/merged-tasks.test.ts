@@ -380,6 +380,39 @@ describe('задачи прежних слияний (0066_merged_tasks)', () =>
     expect(rows[0]?.n).toBe(0)
   })
 
+  it('задачи слитых записей находит по индексам: таблицу задач целиком не читает', async () => {
+    const rollback = new Error('откат')
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await sql`
+          insert into task (project_id, type_id, subject, start_date, end_date, owner_id, created_by)
+            select ${main.project}, ${main.type}, 'Задача ' || n, '2026-10-05', '2026-10-05',
+                'author', 'author'
+              from generate_series(1, 20000) n
+        `.execute(trx)
+        // Снова как до миграции: живая задача и задача в корзине — на скрытой сделке.
+        await sql`
+          update task set deal_id = ${deal.again} where id in (${task.ofAgain}, ${task.trashed})
+        `.execute(trx)
+        await sql`analyze task, task_contact, deal, contact`.execute(trx)
+        const scans = async () =>
+          (
+            await sql<{ n: number }>`
+              select seq_scan::int as n from pg_stat_xact_user_tables where relname = 'task'
+            `.execute(trx)
+          ).rows[0]?.n
+        const before = await scans()
+        await up(trx as unknown as Kysely<unknown>)
+        expect(await scans()).toBe(before)
+        const { rows } = await sql<{ deal_id: string }>`
+          select deal_id from task where id in (${task.ofAgain}, ${task.trashed})
+        `.execute(trx)
+        expect(rows.map((row) => row.deal_id)).toEqual([deal.kept, deal.kept])
+        throw rollback
+      }),
+    ).rejects.toBe(rollback)
+  })
+
   it('повтор ничего не меняет', async () => {
     const before = await total()
     await up(db as Kysely<unknown>)

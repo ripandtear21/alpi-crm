@@ -16,6 +16,9 @@ import { type Kysely, sql } from 'kysely'
 // - Только данные, без DDL: таблицы сделок и задач не блокируются. Скрытых записей мало, их
 //   находят чтением без блокировок; под блокировкой строк — только записи этих слияний и их
 //   задачи. Порядок — как у слияния: контакты, сделки, задачи, внутри — по id.
+// - Задачи сделки ищутся отдельно живые и в корзине: индекс по сделке держит только живые
+//   (0041_task_deal_idx), корзину — task_trash_idx (0036_tasks). Одно условие без deleted_at
+//   читало бы все задачи на каждое слияние.
 // - Мигратор — владелец таблиц, политики row-level security на него не действуют: проект — явное
 //   условие каждого запроса.
 
@@ -30,18 +33,27 @@ interface Merge {
 
 /** Записи с оставшимися задачами и все, в кого они слиты, — под блокировкой строк, по id. */
 async function lockChain(db: Kysely<unknown>, entity: Entity): Promise<string[]> {
-  const links =
+  // limit 1, а не exists: exists Postgres вправе свернуть в чтение всей таблицы задач.
+  const linked =
     entity === 'deal'
-      ? sql`select project_id, deal_id as id from task where deal_id is not null`
-      : sql`select project_id, contact_id as id from task_contact`
+      ? sql`(
+          select from task t
+            where t.project_id = e.project_id and t.deal_id = e.id and t.deleted_at is null
+            limit 1
+        ) union all (
+          select from task t
+            where t.project_id = e.project_id and t.deal_id = e.id and t.deleted_at is not null
+            limit 1
+        )`
+      : sql`select from task_contact tc
+          where tc.project_id = e.project_id and tc.contact_id = e.id
+          limit 1`
   const { rows } = await sql<{ id: string }>`
     with recursive chain (project_id, id, next) as (
       select e.project_id, e.id, e.merged_into_id
         from ${sql.table(entity)} e
+        cross join lateral (${linked}) linked
         where e.merged_into_id is not null
-          and exists (
-            select from (${links}) l where l.project_id = e.project_id and l.id = e.id
-          )
       union
       select e.project_id, e.id, e.merged_into_id
         from chain c
@@ -77,7 +89,15 @@ async function moveDealTasks(db: Kysely<unknown>, merge: Merge): Promise<void> {
   await sql`
     with moved as (
       update task set deal_id = ${merge.survivor_id}
-        where project_id = ${merge.project_id} and deal_id = ${merge.merged_id}
+        where id in (
+          select id from task
+            where project_id = ${merge.project_id} and deal_id = ${merge.merged_id}
+              and deleted_at is null
+          union all
+          select id from task
+            where project_id = ${merge.project_id} and deal_id = ${merge.merged_id}
+              and deleted_at is not null
+        )
         returning id
     ), item as (
       insert into merge_moved_item (project_id, merge_id, kind, item_id)
@@ -136,15 +156,22 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   const deals = await lockChain(db, 'deal')
   if (contacts.length + deals.length === 0) return
   // Задачи — одним списком и до первого изменения: дальше блокировок никто не ждёт.
+  const { rows: tasks } = await sql<{ id: string }>`
+    select t.id from deal d
+      join task t on t.project_id = d.project_id and t.deal_id = d.id and t.deleted_at is null
+      where d.id = any (${deals}::uuid[])
+    union
+    select t.id from deal d
+      join task t on t.project_id = d.project_id and t.deal_id = d.id and t.deleted_at is not null
+      where d.id = any (${deals}::uuid[])
+    union
+    select tc.task_id from contact c
+      join task_contact tc on tc.project_id = c.project_id and tc.contact_id = c.id
+      where c.id = any (${contacts}::uuid[])
+  `.execute(db)
+  const ids = tasks.map((row) => row.id)
   await sql`
-    select t.id from task t
-      where t.deal_id = any (${deals}::uuid[])
-        or exists (
-          select from task_contact tc
-            where tc.task_id = t.id and tc.contact_id = any (${contacts}::uuid[])
-        )
-      order by t.id
-      for update
+    select id from task where id = any (${ids}::uuid[]) order by id for update
   `.execute(db)
   for (const merge of await mergesOf(db, 'deal', deals)) await moveDealTasks(db, merge)
   for (const merge of await mergesOf(db, 'contact', contacts)) await moveContactLinks(db, merge)

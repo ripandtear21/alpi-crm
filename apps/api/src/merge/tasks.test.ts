@@ -525,23 +525,23 @@ describe('задачи при слиянии', () => {
 
   // ---- Одновременно --------------------------------------------------------------------------
 
+  async function lockWaiters(): Promise<number> {
+    const { rows } = await sql<{ n: string }>`
+      select count(*) as n from pg_stat_activity
+      where datname = current_database() and wait_event_type = 'Lock'
+    `.execute(h.owner)
+    return Number(rows[0]?.n ?? 0)
+  }
+
+  async function waitForWaiters(n: number, what: string) {
+    for (let i = 0; i < 500; i++) {
+      if ((await lockWaiters()) >= n) return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error(`не дождались ${n} ожидающих блокировку: ${what}`)
+  }
+
   describe('одновременно', () => {
-    async function lockWaiters(): Promise<number> {
-      const { rows } = await sql<{ n: string }>`
-        select count(*) as n from pg_stat_activity
-        where datname = current_database() and wait_event_type = 'Lock'
-      `.execute(h.owner)
-      return Number(rows[0]?.n ?? 0)
-    }
-
-    async function waitForWaiters(n: number, what: string) {
-      for (let i = 0; i < 500; i++) {
-        if ((await lockWaiters()) >= n) return
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
-      throw new Error(`не дождались ${n} ожидающих блокировку: ${what}`)
-    }
-
     /** Пара записей с задачей второй и сама вторая: что держит и чего ждёт перенос из Pipedrive. */
     async function pairWithTask(entity: Entity) {
       if (entity === 'deal') {
@@ -643,6 +643,115 @@ describe('задачи при слиянии', () => {
       expect([200, 404]).toContain(((await linking) as Response).status)
       expect(await peopleOf(task)).toEqual([survivor])
       expect(await peopleOf(other)).not.toContain(merged)
+    })
+  })
+
+  // Правка встала на строке задачи, а слияние её уже перенесло: после ожидания у задачи другие
+  // люди и сделка, и правка обязана исходить из них, а не из прочитанного до слияния.
+  describe('правка ждала задачу, пока шло слияние контактов', () => {
+    async function duringMerge(edit: (merged: string, task: string) => Promise<Response>) {
+      const [survivor, merged] = [await contactOf(), await contactOf()]
+      const task = await taskOf({ contactIds: [merged] })
+      const { id: note } = await h.owner
+        .insertInto('note')
+        .values({ project_id: project, contact_id: merged, text: 'Нотатка', author_id: admin.id })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      let merging: Promise<Response> | undefined
+      let editing: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Задачи слияние переносит раньше заметок: оно встаёт на заметке, уже держа задачу.
+        await sql`select id from note where id = ${note} for update`.execute(trx)
+        merging = send('contact', survivor, merged)
+        await waitForWaiters(1, 'слияние ждёт заметку')
+        editing = edit(merged, task)
+        await waitForWaiters(2, 'правка ждёт задачу')
+      })
+      const { merge: record } = await json<{ merge: { id: string } }>((await merging) as Response)
+      return { survivor, merged, task, mergeId: record.id, res: (await editing) as Response }
+    }
+
+    const peopleHistory = async (task: string) =>
+      (await historyOf(task)).filter((row) => row.field === 'contactIds')
+
+    it('список людей со слитым контактом: 404, связь с оставшимся цела, отмена её возвращает', async () => {
+      const extra = await contactOf()
+      const { survivor, merged, task, mergeId, res } = await duringMerge((second, id) =>
+        call('PATCH', `/v1/tasks/${id}`, { contactIds: [second, extra] }),
+      )
+      expect(res.status).toBe(404)
+      expect(await problemOf(res)).toMatchObject({
+        code: 'CONTACT_NOT_FOUND',
+        details: { contactId: merged },
+      })
+      expect(await peopleOf(task)).toEqual([survivor])
+      expect(await peopleHistory(task)).toHaveLength(1)
+      expect(await undo(mergeId)).toEqual([])
+      expect(await peopleOf(task)).toEqual([merged])
+    })
+
+    it.each([
+      ['тема', (id: string) => call('PATCH', `/v1/tasks/${id}`, { subject: 'Нова тема' })],
+      [
+        'массовое «виконано»',
+        (id: string) => call('POST', '/v1/tasks/bulk', { action: 'complete', ids: [id] }),
+      ],
+      [
+        'массовая передача',
+        (id: string) =>
+          call('POST', '/v1/tasks/bulk', { action: 'assign', ids: [id], ownerId: own.id }),
+      ],
+    ])('%s: проходит, люди — от слияния, лишней записи о людях нет', async (_name, edit) => {
+      const { survivor, merged, task, res } = await duringMerge((_second, id) => edit(id))
+      await json(res)
+      expect(await peopleOf(task)).toEqual([survivor])
+      expect(await peopleHistory(task)).toEqual([
+        { field: 'contactIds', before: [merged], after: [survivor], actor_id: admin.id },
+      ])
+      expect(await historyOf(task)).not.toHaveLength(1)
+    })
+
+    it('сделка и организация: правка темы видит новую сделку и прежнюю организацию', async () => {
+      const [survivor, merged] = [await contactOf(), await contactOf()]
+      const [kept, hidden] = [await dealOf(survivor), await dealOf(merged)]
+      const { id: organization } = await h.owner
+        .insertInto('organization')
+        .values({ project_id: project, name: `ТОВ Вигадане ${++counter}` })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const task = await taskOf({ dealId: hidden, contactIds: [merged] })
+      await h.owner
+        .updateTable('task')
+        .set({ organization_id: organization })
+        .where('id', '=', task)
+        .execute()
+      const { id: note } = await h.owner
+        .insertInto('note')
+        .values({ project_id: project, contact_id: merged, text: 'Нотатка', author_id: admin.id })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      let merging: Promise<Response> | undefined
+      let renaming: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`select id from note where id = ${note} for update`.execute(trx)
+        merging = send('contact', survivor, merged)
+        await waitForWaiters(1, 'слияние ждёт заметку')
+        renaming = call('PATCH', `/v1/tasks/${task}`, { subject: 'Нова тема' })
+        await waitForWaiters(2, 'правка ждёт задачу')
+      })
+      await json((await merging) as Response)
+      expect(await json((await renaming) as Response)).toMatchObject({
+        subject: 'Нова тема',
+        dealId: kept,
+        organizationId: organization,
+        contactIds: [survivor],
+      })
+      expect(await dealOfTask(task)).toBe(kept)
+      expect((await historyOf(task)).map((row) => row.field).sort()).toEqual([
+        'contactIds',
+        'dealId',
+        'subject',
+      ])
     })
   })
 

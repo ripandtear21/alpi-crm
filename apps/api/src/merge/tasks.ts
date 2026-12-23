@@ -3,6 +3,7 @@ import { sql } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
+import { taskPeople } from '../tasks/store.ts'
 import {
   type MergeActor,
   type MergeRegistryRow,
@@ -137,20 +138,6 @@ export const DEAL_TASKS: MergeRegistryRow = {
 
 // ---- Контакты --------------------------------------------------------------------------------
 
-/** Люди задач `ids` по id контакта — как их пишет история (tasks/store.ts, contact_ids). */
-async function peopleOf(actor: MergeActor, ids: readonly string[]): Promise<Map<string, string[]>> {
-  const rows = await actor.db
-    .selectFrom('task_contact')
-    .select(['task_id', 'contact_id'])
-    .where('task_id', 'in', [...ids])
-    .where('project_id', '=', actor.projectId)
-    .orderBy('contact_id')
-    .execute()
-  const people = new Map<string, string[]>(ids.map((id) => [id, []]))
-  for (const row of rows) people.get(row.task_id)?.push(row.contact_id)
-  return people
-}
-
 /**
  * Люди задачи `task` (заблокирована): `remove` снимается, `add` ставится — запись, история,
  * событие.
@@ -212,7 +199,7 @@ export const CONTACT_TASKS: MergeRegistryRow = {
   async apply(actor, pair, items) {
     if (items.length === 0) return
     const tasks = new Map((await lockTasks(actor, taskIds(items))).map((task) => [task.id, task]))
-    const people = await peopleOf(actor, taskIds(items))
+    const people = await taskPeople(actor, taskIds(items))
     for (const item of items) {
       const task = tasks.get(item.itemId ?? '')
       const now = people.get(item.itemId ?? '') ?? []
@@ -230,7 +217,7 @@ export const CONTACT_TASKS: MergeRegistryRow = {
   async restore(actor, pair, items) {
     if (items.length === 0) return []
     const tasks = new Map((await lockTasks(actor, taskIds(items))).map((task) => [task.id, task]))
-    const people = await peopleOf(actor, taskIds(items))
+    const people = await taskPeople(actor, taskIds(items))
     const skips: UndoSkip[] = []
     for (const item of items) {
       const task = tasks.get(item.itemId ?? '')
