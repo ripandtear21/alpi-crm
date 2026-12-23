@@ -3,11 +3,14 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ok, refuse } from '../contacts/http.ts'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
-import { BUSY_ATTEMPTS, BUSY_RETRY_FOR_MS, retryBusy } from './busy-retry.ts'
+import { BUSY_ATTEMPTS, retryBusy } from './busy-retry.ts'
 
 // Повтор изменения, которому помешала одновременная транзакция (тикет crm-build/27), на настоящем
 // PostgreSQL. Помеху изображает ошибка базы с тем же SQLSTATE: транзакция после неё — как после
 // настоящей. Две сцепившиеся транзакции — в tasks/bulk.test.ts и deals/transfer-tasks.test.ts.
+
+/** Предел, до которого попытки не доходят: их число не зависит от скорости компьютера. */
+const UNHURRIED_MS = 60_000
 
 describe('retryBusy', () => {
   let h: ApiHarness
@@ -53,11 +56,15 @@ describe('retryBusy', () => {
     async (state) => {
       let attempts = 0
       const outcome = await withProject(h.appDb, project, (trx) =>
-        retryBusy(trx, async () => {
-          await write(trx, ++attempts)
-          if (attempts < BUSY_ATTEMPTS) await fail(trx, state)
-          return ok(attempts)
-        }),
+        retryBusy(
+          trx,
+          async () => {
+            await write(trx, ++attempts)
+            if (attempts < BUSY_ATTEMPTS) await fail(trx, state)
+            return ok(attempts)
+          },
+          UNHURRIED_MS,
+        ),
       )
       expect(outcome).toEqual({ ok: true, value: BUSY_ATTEMPTS })
       expect(await written()).toEqual([`Спроба ${BUSY_ATTEMPTS}`])
@@ -69,11 +76,15 @@ describe('retryBusy', () => {
     try {
       let attempts = 0
       const outcome = await withProject(h.appDb, project, async (trx) => {
-        const refused = await retryBusy(trx, async () => {
-          await write(trx, ++attempts)
-          await fail(trx, '40P01')
-          return ok(null)
-        })
+        const refused = await retryBusy(
+          trx,
+          async () => {
+            await write(trx, ++attempts)
+            await fail(trx, '40P01')
+            return ok(null)
+          },
+          UNHURRIED_MS,
+        )
         expect(await trx.selectFrom('task_type').select('id').limit(1).execute()).toHaveLength(1)
         return refused
       })
@@ -86,27 +97,25 @@ describe('retryBusy', () => {
     }
   })
 
-  // Настоящую взаимную блокировку база замечает через секунду: попыток меньше, чем BUSY_ATTEMPTS.
-  it('каждая попытка идёт секунду: новые не начинаются позже предела, отказ — около 3 с', async () => {
+  // Часы подставные: каждая попытка «идёт» секунду, как у настоящей взаимной блокировки.
+  it('рабочий предел: новые попытки не начинаются позже 2 с после первой помехи — всего три', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let clock = 0
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock)
     try {
-      const starts: number[] = []
+      let attempts = 0
       const outcome = await withProject(h.appDb, project, (trx) =>
         retryBusy(trx, async () => {
-          starts.push(performance.now())
-          await sql`select pg_sleep(1)`.execute(trx)
+          attempts++
+          clock += 1000
           await fail(trx, '40P01')
           return ok(null)
         }),
       )
       expect(outcome).toMatchObject({ code: 'RECORDS_BUSY' })
-      expect(starts.length).toBeGreaterThan(1)
-      expect(starts.length).toBeLessThan(BUSY_ATTEMPTS)
-      // Первая помеха — не раньше чем через секунду после начала первой попытки.
-      const firstFailure = (starts[0] ?? 0) + 1000
-      // Запас в секунду — на загруженный компьютер: время здесь настоящее.
-      expect((starts.at(-1) ?? 0) - firstFailure).toBeLessThan(BUSY_RETRY_FOR_MS + 1000)
+      expect(attempts).toBe(3)
     } finally {
+      now.mockRestore()
       warn.mockRestore()
     }
   })

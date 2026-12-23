@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import { fullPermissions, ROLE_TEMPLATES, type RolePermissions } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp } from '../app.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { deadlockOnEvents } from '../testing/deadlock.ts'
@@ -417,10 +418,12 @@ describe('POST /v1/tasks/bulk', () => {
           await sql`set local deadlock_timeout = '30s'`.execute(trx)
           await lock(trx, ids[i + 1])
         }
-        const changing = bulk(admin, {
-          ids,
-          action,
-          ...(action === 'assign' ? { ownerId: other.id } : {}),
+        // Две блокировки база замечает за две секунды — почти весь рабочий предел повторов: на
+        // медленном компьютере третьей попытки не было бы.
+        const app = createApp({ auth: h.auth, db: h.appDb, busyRetryForMs: 60_000 })
+        const changing = admin.call(app, 'POST', '/v1/tasks/bulk', {
+          project: projectA,
+          body: { ids, action, ...(action === 'assign' ? { ownerId: other.id } : {}) },
         })
         for (const trx of holders) {
           const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(trx)

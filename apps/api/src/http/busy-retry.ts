@@ -17,7 +17,7 @@ export const BUSY_ATTEMPTS = 5
  * через секунду ожидания (deadlock_timeout), поэтому попытка, начатая последней, кончается отказом
  * примерно через 3 с после первой помехи.
  */
-export const BUSY_RETRY_FOR_MS = 2000
+const BUSY_RETRY_FOR_MS = 2000
 
 /** Наименьшая пауза перед второй попыткой, мс; перед каждой следующей она длиннее. */
 const BUSY_PAUSE_MS = 50
@@ -37,10 +37,13 @@ const pauseMs = (attempt: number) => attempt * BUSY_PAUSE_MS * (1 + Math.random(
  *
  * У точки сохранения своё имя: внутри `change` бывает inSavepoint (roles/roles.ts), её точка после
  * ошибки остаётся, и откат к одноимённой не отпустил бы записи, взятые до неё.
+ *
+ * `retryForMs` — предел начала новых попыток; другой — только в тестах.
  */
 export async function retryBusy<T, Code extends string>(
   db: Kysely<Database>,
   change: () => Promise<Outcome<T, Code>>,
+  retryForMs = BUSY_RETRY_FOR_MS,
 ): Promise<Outcome<T, Code | 'RECORDS_BUSY'>> {
   await sql`savepoint busy_retry`.execute(db)
   let retryUntil: number | undefined
@@ -52,7 +55,7 @@ export async function retryBusy<T, Code extends string>(
     } catch (error) {
       if (!isConcurrencyFailure(error)) throw error
       await sql`rollback to savepoint busy_retry`.execute(db)
-      retryUntil ??= performance.now() + BUSY_RETRY_FOR_MS
+      retryUntil ??= performance.now() + retryForMs
       const pause = pauseMs(attempt)
       if (attempt === BUSY_ATTEMPTS || performance.now() + pause > retryUntil) {
         console.warn(`API: записи заняты, попыток: ${attempt}`, error)

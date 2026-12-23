@@ -955,6 +955,45 @@ describe('открытые задачи идут за сделкой', () => {
       expect(await notificationsOf(to.id)).toEqual([assigned(1, from.id, task)])
     })
 
+    // Новый основной контакт блокируется раньше сделки: откат обязан отпустить и его.
+    it('сцепились на новом основном контакте: повтор отпускает контакт, передача проходит (тикет crm-build/27)', async () => {
+      const deal = await dealOf(from.id)
+      const task = await taskOf(deal, from.id)
+      // Контакт другой своей сделки: менеджер вправе его привязать.
+      const { id: contactId } = await h.owner
+        .selectFrom('deal')
+        .select('primary_contact_id as id')
+        .where('id', '=', await dealOf(from.id))
+        .executeTakeFirstOrThrow()
+      let giving: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку замечает передача, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await trx.updateTable('deal').set({ title: 'З Pipedrive' }).where('id', '=', deal).execute()
+        giving = call(from, 'PUT', `/v1/deals/${deal}`, {
+          ownerId: to.id,
+          primaryContactId: contactId,
+        })
+        await lockWaiters(1)
+        await trx
+          .updateTable('contact')
+          .set({ last_name: 'З Pipedrive' })
+          .where('id', '=', contactId)
+          .execute()
+      })
+      await json((await giving) as Response)
+      expect(
+        await h.owner
+          .selectFrom('deal')
+          .select(['owner_id', 'primary_contact_id'])
+          .where('id', '=', deal)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ owner_id: to.id, primary_contact_id: contactId })
+      expect(await owners(task)).toEqual([to.id])
+      expect(await historyOf(task)).toEqual([moved(from.id)])
+      expect(await notificationsOf(to.id)).toEqual([assigned(1, from.id, task)])
+    })
+
     it.each(PATHS)(
       '%s /v1/deals/:id%s сцепляется на каждой попытке: 503 RECORDS_BUSY, не записано ничего; тот же запрос потом проходит (тикет crm-build/27)',
       async (method, action) => {

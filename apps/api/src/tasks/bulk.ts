@@ -84,12 +84,16 @@ async function writableTasks(
   return withCurrentPeople(ctx, rows)
 }
 
-/** Выполняет массовое действие транзакцией запроса `ctx.db`; после взаимной блокировки — снова. */
+/**
+ * Выполняет массовое действие транзакцией запроса `ctx.db`; после взаимной блокировки — снова.
+ * `retryForMs` — предел повторов (http/busy-retry.ts).
+ */
 export function bulkTasks(
   ctx: TaskContext,
   input: BulkTasksInput,
+  retryForMs?: number,
 ): Promise<Result<BulkTasksResponse>> {
-  return retryBusy(ctx.db, () => changeTasks(ctx, input))
+  return retryBusy(ctx.db, () => changeTasks(ctx, input), retryForMs)
 }
 
 async function changeTasks(

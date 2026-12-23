@@ -446,18 +446,14 @@ async function changeDeal(
 }
 
 /**
- * Смена ответственного: changeDeal с повтором после взаимной блокировки (http/busy-retry.ts).
- * Свои пути держат порядок «сделка, потом задача» (tasks/deal-transfer.ts), а перенос из Pipedrive
- * меняет задачу раньше её сделки. Откат отпускает сделку: тот, с кем сцепились, заканчивает, и
- * следующая попытка видит его запись.
+ * Смена ответственного `attempt` с повтором после взаимной блокировки (http/busy-retry.ts). Свои
+ * пути держат порядок «сделка, потом задача» (tasks/deal-transfer.ts), а перенос из Pipedrive
+ * меняет задачу раньше её сделки. Откат отпускает всё, что взяла попытка: тот, с кем сцепились,
+ * заканчивает, и следующая попытка видит его запись. Поэтому все блокировки, и до сделки тоже, —
+ * внутри `attempt`.
  */
-function changeOwner(
-  ctx: DealContext,
-  id: string,
-  change: (row: DealRow) => Promise<Result<DealSet | null>>,
-): Promise<Result<DealView>> {
-  return retryBusy(ctx.db, () => changeDeal(ctx, id, change))
-}
+const changeOwner = (ctx: DealContext, attempt: () => Promise<Result<DealView>>) =>
+  retryBusy(ctx.db, attempt)
 
 // ---- Создание -------------------------------------------------------------------------------
 
@@ -760,9 +756,6 @@ async function updateDeal(
   const customInput = readCustomInput(body.custom)
   if (customInput === null) return invalid('custom')
   if (Object.keys(input).length === 0 && customInput === undefined) return invalid('')
-  // Новый основной контакт — до строки сделки (порядок «контакт, потом сделка», тикет
-  // crm-intake/12): слияние контактов держит контакт и потом пишет в его сделки.
-  if (input.primaryContactId !== undefined) await shareContacts(ctx.db, [input.primaryContactId])
   let custom: CustomWrite | undefined
   const change = async (row: DealRow): Promise<Result<DealSet | null>> => {
     const set: DealSet = {}
@@ -808,9 +801,13 @@ async function updateDeal(
     // Менять нечего (например, только `custom` с теми же значениями) — сделка не трогается.
     return ok(Object.keys(set).length === 0 ? null : set)
   }
-  const changed = await (input.ownerId === undefined
-    ? changeDeal(ctx, id, change)
-    : changeOwner(ctx, id, change))
+  const attempt = async () => {
+    // Новый основной контакт — до строки сделки (порядок «контакт, потом сделка», тикет
+    // crm-intake/12): слияние контактов держит контакт и потом пишет в его сделки.
+    if (input.primaryContactId !== undefined) await shareContacts(ctx.db, [input.primaryContactId])
+    return changeDeal(ctx, id, change)
+  }
+  const changed = await (input.ownerId === undefined ? attempt() : changeOwner(ctx, attempt))
   if (changed.ok && custom) {
     await finishCustom(ctx, { type: 'deal', id: changed.value.id }, custom, { history: true })
   }
@@ -1038,12 +1035,14 @@ async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result
   const fields = readFields({ ownerId: body.ownerId })
   if (!fields.ok) return fields
   const requested = fields.value.ownerId ?? null
-  return changeOwner(ctx, id, async (row) => {
-    if (requested === row.owner_id) return ok(null)
-    const owner = await resolveOwner(ctx, requested, row.owner_id)
-    if (!owner.ok) return owner
-    return ok({ owner_id: owner.value })
-  })
+  return changeOwner(ctx, () =>
+    changeDeal(ctx, id, async (row) => {
+      if (requested === row.owner_id) return ok(null)
+      const owner = await resolveOwner(ctx, requested, row.owner_id)
+      if (!owner.ok) return owner
+      return ok({ owner_id: owner.value })
+    }),
+  )
 }
 
 /**
