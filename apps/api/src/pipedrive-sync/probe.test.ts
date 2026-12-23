@@ -2,74 +2,17 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyImageUrl,
   imageSources,
+  matchSum,
   type ProbeRoutes,
   pickChangelogDeals,
-  probePipedrive,
-  probeSummary,
-  renderProbeReport,
   withoutIds,
 } from './probe.ts'
-import { FAKE_PERSONAL, FAKE_TOKEN, FIELD_KEYS, fakePipedrive } from './probe-fake.ts'
+import { FAKE_PERSONAL, FAKE_TOKEN, FIELD_KEYS } from './probe-fake.ts'
+import { loadsTaskField } from './tasks.ts'
+import { editData, NO_ROUTES, probe, probeWith, v1List } from './testing/probe-run.ts'
 
 // Пробный прогон (тикет crm-pipedrive-sync/05) на поддельном Pipedrive: сеть не ходит, данные
-// выдуманы, токен выдуман.
-
-const NOW = new Date('2026-12-13T09:00:00Z')
-const noSleep = async () => {}
-const NO_ROUTES: ProbeRoutes = { list: [], skipped: [] }
-
-async function probe(maxTokens = 100_000) {
-  const fake = fakePipedrive()
-  const result = await probePipedrive({
-    token: FAKE_TOKEN,
-    maxTokens,
-    now: NOW,
-    routes: NO_ROUTES,
-    fetch: fake.fetch,
-    sleep: noSleep,
-  })
-  const report = renderProbeReport(result)
-  return { fake, result, report, summary: probeSummary(result) }
-}
-
-/** Ответ подделки по пути — свой: `handler` получает путь и ответ подделки, `undefined` — как есть. */
-type Override = (path: string, real: () => Promise<Response>) => Promise<Response | undefined>
-
-async function probeWith(override: Override, routes: ProbeRoutes = NO_ROUTES) {
-  const fake = fakePipedrive()
-  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const real = () => fake.fetch(input, init)
-    return (await override(new URL(String(input)).pathname, real)) ?? real()
-  }) as typeof globalThis.fetch
-  const result = await probePipedrive({
-    token: FAKE_TOKEN,
-    maxTokens: 100_000,
-    now: NOW,
-    routes,
-    fetch,
-    sleep: noSleep,
-  })
-  return { fake, result, report: renderProbeReport(result), summary: probeSummary(result) }
-}
-
-/** Ответ подделки с изменённым `data`. */
-async function editData(res: Response, edit: (data: Array<Record<string, unknown>>) => unknown) {
-  const body = (await res.json()) as { data: Array<Record<string, unknown>> }
-  return new Response(JSON.stringify({ ...body, data: edit(body.data) }), {
-    status: res.status,
-    headers: res.headers,
-  })
-}
-
-const v1List = (data: unknown[]) =>
-  new Response(
-    JSON.stringify({
-      success: true,
-      data,
-      additional_data: { pagination: { more_items_in_collection: false } },
-    }),
-    { status: 200, headers: { 'content-type': 'application/json' } },
-  )
+// выдуманы, токен выдуман. Сбои и неполный отчёт — probe-incomplete.test.ts.
 
 describe('пробный прогон', () => {
   it('считает сделки по воронкам и статусам, с архивными и удалёнными', async () => {
@@ -120,13 +63,13 @@ describe('пробный прогон', () => {
     const { result, report } = await probe()
     expect(result.persons).toMatchObject({ total: 3, deleted: 1 })
     expect(result.organizations).toMatchObject({ total: 1 })
-    expect(result.activities).toEqual({ done: 2, undone: 1, deleted: 0 })
+    expect(result.activities).toEqual({ done: 3, undone: 1, deleted: 1 })
     expect(result.leads).toEqual({ active: 2, archived: 1 })
     expect(result.files).toEqual({ total: 2, totalBytes: 3048, withNote: 1, inline: 1 })
     expect(result.notes?.total).toBe(4)
     expect(result.users).toEqual({ active: 1, disabled: 1 })
     expect(result.deals).toMatchObject({
-      withProducts: 2,
+      withProducts: 5,
       participantsAbove0: 8,
       participantsAbove1: 1,
       followersAbove0: 8,
@@ -172,6 +115,7 @@ describe('пробный прогон', () => {
       dealsWithValue: 2,
       dealsWithValueAndProducts: 2,
       dealsWithMatchingProduct: 1,
+      dealsWithoutLines: 0,
       variantsWithoutProduct: ['VIP'],
     })
     expect(result.packages?.find((p) => p.name === 'Пакет послуг')).toMatchObject({
@@ -260,30 +204,19 @@ describe('пробный прогон', () => {
   })
 
   it('останавливается на пределе токенов, отчёт помечен неполным', async () => {
-    const { result, report, fake } = await probe(50)
+    const { result, report, summary, fake } = await probe(50)
     expect(result.stopped).toMatch(/--max-tokens 50/)
     expect(result.budget?.spent).toBeLessThanOrEqual(50)
     expect(fake.requests.length).toBeLessThanOrEqual(5)
     expect(report).toContain('## Не посчитано')
-    expect(probeSummary(result)[0]).toMatch(/^Прогон остановлен: .*--max-tokens 50/)
+    expect(summary[0]).toMatch(/^Не посчитано: «поля» и все шаги после\. Отчёт неполный/)
+    expect(summary[1]).toMatch(/^Прогон остановлен: .*--max-tokens 50/)
   })
 
   it('ошибка одного шага не останавливает прогон: шаг помечен «не посчитано»', async () => {
-    const fake = fakePipedrive()
-    const failing = (async (input: string | URL | Request, init?: RequestInit) => {
-      if (new URL(String(input)).pathname === '/v1/leads/archived') {
-        return new Response('{}', { status: 404 })
-      }
-      return fake.fetch(input, init)
-    }) as typeof fetch
-    const result = await probePipedrive({
-      token: FAKE_TOKEN,
-      maxTokens: 100_000,
-      now: NOW,
-      routes: NO_ROUTES,
-      fetch: failing,
-      sleep: noSleep,
-    })
+    const { result } = await probeWith(async (path) =>
+      path === '/v1/leads/archived' ? new Response('{}', { status: 404 }) : undefined,
+    )
     expect(result.stopped).toBeNull()
     expect(result.leads).toEqual({ active: 2, archived: null })
     expect(result.skipped).toEqual([
@@ -410,13 +343,13 @@ describe('пробный прогон', () => {
       return editData(await real(), (deals) => deals.map(({ followers_count: _, ...rest }) => rest))
     })
     expect(result.deals).toMatchObject({
-      withProducts: 2,
+      withProducts: 5,
       participantsAbove0: null,
       participantsAbove1: null,
       followersAbove0: null,
       followersAbove1: null,
     })
-    expect(report).toContain('- Сделки с товарами (`products_count > 0`): 2')
+    expect(report).toContain('- Сделки с товарами (`products_count > 0`): 5')
     expect(report).toContain(
       '- Сделки с участниками: `participants_count > 0` — не посчитано, `> 1` (кроме основного контакта) — не посчитано',
     )
@@ -424,7 +357,7 @@ describe('пробный прогон', () => {
       '- Сделки с подписчиками: `followers_count > 0` — не посчитано, `> 1` (кроме ответственного) — не посчитано',
     )
     expect(summary.join('\n')).toContain(
-      'С товарами: 2; с участниками сверх основного: не посчитано; с подписчиками сверх одного: не посчитано',
+      'С товарами: 5; с участниками сверх основного: не посчитано; с подписчиками сверх одного: не посчитано',
     )
   })
 
@@ -483,6 +416,343 @@ describe('пробный прогон', () => {
       },
     ])
     expect(`${report}\n${summary.join('\n')}`).not.toContain('1001')
+  })
+})
+
+describe('что CRM переносит с изменениями', () => {
+  /** Строки товаров сделки 1003 — свои; у остальных сделок — по обычной строке без скидки. */
+  const probeLines = (lines: Array<Record<string, unknown>>) =>
+    probeWith(async (path, real) => {
+      if (path !== '/api/v2/deals/products') return undefined
+      return editData(await real(), (items) =>
+        [...new Set(items.map((item) => item.deal_id))].flatMap((dealId) =>
+          (dealId === 1003 ? lines : [{ item_price: 100, quantity: 1, sum: 100 }]).map(
+            (line, i) => ({ id: i + 1, product_id: 501, deal_id: dealId, ...line }),
+          ),
+        ),
+      )
+    })
+
+  it('скидка суммой и отрицательная цена: строки и сделки, без процента и удалённых сделок', async () => {
+    const { result, report, summary } = await probe()
+    expect(result.lines).toMatchObject({ dealsWanted: 4, dealsRead: 4, unreadable: 0 })
+    expect(result.lines?.sums).toEqual({ line: 2, unit: 1, both: 1, none: 1, missing: 1 })
+    for (const line of [
+      'Строки товаров со скидкой суммой: строк 6, сделок 4',
+      'Строки товаров с отрицательной ценой: строк 1, сделок 1',
+    ]) {
+      expect(summary).toContain(line)
+      expect(report).toContain(`- ${line}`)
+    }
+    expect(summary).toContain(
+      'Сумма строки со скидкой суммой сошлась: скидка на всю строку — 2, на единицу — 1, с обоими — 1, ни с одним — 1; нет поля sum — 1',
+    )
+    expect(report).toContain('| цена × количество − скидка: скидка на всю строку | 2 |')
+    expect(report).toContain('| (цена − скидка) × количество: скидка на единицу | 1 |')
+    expect(report).toContain('| ни с одним | 1 |')
+    expect(report).toContain('| поля `sum` в ответе нет | 1 |')
+    expect(report).toContain(
+      'если прибавить налог сверх цены, — 1; строк с налогом среди «ни с одним» — 1.',
+    )
+    expect(report).toContain('Формулы `sum` в документации API Pipedrive нет')
+    expect(report).not.toContain('неполные')
+  })
+
+  it('ни скидок, ни отрицательных цен — нули', async () => {
+    const { summary } = await probeLines([
+      { item_price: 100, quantity: 2, discount: 0, discount_type: 'amount', sum: 200 },
+      { item_price: 100, quantity: 2, discount: 10, discount_type: 'percentage', sum: 180 },
+      // Загрузка округляет цену до копейки: это 0, а не отрицательная цена.
+      { item_price: -0.001, quantity: 1, sum: 0 },
+    ])
+    expect(summary).toContain('Строки товаров со скидкой суммой: строк 0, сделок 0')
+    expect(summary).toContain('Строки товаров с отрицательной ценой: строк 0, сделок 0')
+    expect(summary).toContain(
+      'Сумма строки со скидкой суммой сошлась: скидка на всю строку — 0, на единицу — 0, с обоими — 0, ни с одним — 0; нет поля sum — 0',
+    )
+  })
+
+  it('строка не той формы прогон не роняет и названа отдельно', async () => {
+    const { result, summary } = await probeLines([
+      { item_price: 'сто', discount: 10, discount_type: 'amount' },
+      { item_price: 10, discount: 1, discount_type: 'amount', sum: 9 },
+    ])
+    expect(result.stopped).toBeNull()
+    expect(summary).toContain('Строки товаров со скидкой суммой: строк 1, сделок 1')
+    expect(summary).toContain('Строки товаров не той формы, загрузка их не примет: 1')
+  })
+
+  it('товары каждой сделки спрашиваются один раз, пачками по 100', async () => {
+    const extra = Array.from({ length: 150 }, (_, i) => 5001 + i)
+    const { fake, result } = await probeWith(async (path, real, url) => {
+      if (path === '/api/v2/deals/products') {
+        const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
+        return editData(await real(), () =>
+          ids.map((id) => ({ id, deal_id: id, product_id: 501, item_price: 100, quantity: 1 })),
+        )
+      }
+      if (path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) => [
+        ...deals,
+        ...extra.map((id) => ({ ...deals[0], id, products_count: 1 })),
+      ])
+    })
+    const asked = fake.requests
+      .filter((r) => r.url.pathname === '/api/v2/deals/products')
+      .map((r) => (r.url.searchParams.get('deal_ids') ?? '').split(',').map(Number))
+    expect(asked.map((ids) => ids.length)).toEqual([2, 100, 52])
+    expect(asked.flat().sort((a, b) => a - b)).toEqual([1001, 1002, 1003, 1005, ...extra])
+    expect(result.lines).toMatchObject({ dealsWanted: 154, dealsRead: 154 })
+  })
+
+  it('нет products_count — товары спрашиваются у всех неудалённых сделок, как у загрузки', async () => {
+    const { result } = await probeWith(async (path, real) =>
+      path === '/api/v2/deals'
+        ? editData(await real(), (deals) => deals.map(({ products_count: _, ...d }) => d))
+        : undefined,
+    )
+    expect(result.lines).toMatchObject({ dealsWanted: 5, dealsRead: 5 })
+    expect(result.lines?.amountDiscount.lines).toBe(6)
+  })
+
+  it('больше 20 меток: 21 — да, 20 — нет, повтор и удалённая сделка не в счёт', async () => {
+    const { result, report, summary } = await probe()
+    expect(result.deals?.labels).toEqual({ over: 1, max: 21 })
+    const line = 'Сделки, у которых больше 20 меток: 1; самое большее меток у одной сделки — 21'
+    expect(summary).toContain(line)
+    expect(report).toContain(`- ${line}`)
+  })
+
+  it('меток не больше 20 — ноль; label_ids прислан не у всех — «не посчитано»', async () => {
+    const withLabels = (edit: (d: Record<string, unknown>) => Record<string, unknown>) =>
+      probeWith(async (path, real) =>
+        path === '/api/v2/deals'
+          ? editData(await real(), (deals) => deals.map((d) => (d.id === 1001 ? edit(d) : d)))
+          : undefined,
+      )
+    const none = await withLabels((d) => ({ ...d, label_ids: null }))
+    expect(none.summary).toContain(
+      'Сделки, у которых больше 20 меток: 0; самое большее меток у одной сделки — 20',
+    )
+    const unknown = await withLabels(({ label_ids: _, ...d }) => d)
+    expect(unknown.summary).toContain('Сделки, у которых больше 20 меток: не посчитано')
+  })
+
+  it('результат, важность и язык задач — по вариантам справочника; чужое — id или «вне справочника»', async () => {
+    const { report, summary } = await probe()
+    for (const line of [
+      'Задачи с результатом, которого CRM не знает: 2 (Відповів — 1; id 999, вне справочника — 1)',
+      // «High» загрузка понимает, задача 4 удалена: обе не в счёт.
+      'Задачи с важностью, которую CRM не знает: 2 (Високий — 1; вне справочника — 1)',
+      'Задачи с языком, которого CRM не знает, поле «Мова розмови»: 2 (Українська — 1; вне справочника — 1)',
+    ]) {
+      expect(summary).toContain(line)
+      expect(report).toContain(`- ${line}`)
+    }
+    // «Знает» решает загрузка: начнёт читать эти поля — правило в прогоне надо пересмотреть.
+    expect(['outcome', 'custom_fields'].map(loadsTaskField)).toEqual([false, false])
+    expect(loadsTaskField('subject')).toBe(true)
+  })
+
+  it('результатов и чужой важности нет — ноль; поля языка нет — так и написано', async () => {
+    const { summary } = await probeWith(async (path, real) => {
+      if (path === '/api/v2/activityFields') {
+        return editData(await real(), (fields) => fields.slice(0, 2))
+      }
+      if (path !== '/api/v2/activities') return undefined
+      return editData(await real(), (tasks) =>
+        tasks.map((t, i) => ({
+          ...t,
+          outcome: null,
+          priority: ['low', ' Medium ', 'HIGH', null][i],
+        })),
+      )
+    })
+    expect(summary).toContain('Задачи с результатом, которого CRM не знает: 0')
+    expect(summary).toContain('Задачи с важностью, которую CRM не знает: 0')
+    expect(summary).toContain(
+      'Задачи с языком, которого CRM не знает: поле с такими словами в названии не найдено (язык, мова, language)',
+    )
+  })
+
+  it.each([
+    ['Языки', true],
+    ['Languages', true],
+    ['Язык/страна', true],
+    ['Мовчання клієнта', false],
+    ['Языковая школа', false],
+  ])('поле задачи «%s» — поле языка: %s', async (name, found) => {
+    const { result } = await probeWith(async (path, real) =>
+      path === '/api/v2/activityFields'
+        ? editData(await real(), (fields) =>
+            fields.map((f) =>
+              f.field_code === FIELD_KEYS.taskLanguage ? { ...f, field_name: name } : f,
+            ),
+          )
+        : undefined,
+    )
+    expect(result.taskVariants?.languages?.map((l) => l.name)).toEqual(found ? [name] : [])
+  })
+
+  it('custom_fields пришли не у всех задач — язык неизвестен; пришли без ключа — значения нет', async () => {
+    const languages = async (custom: Record<string, unknown>) => {
+      const { summary } = await probeWith(async (path, real) =>
+        path === '/api/v2/activities'
+          ? editData(await real(), (tasks) =>
+              tasks.map(({ custom_fields: _, ...t }) => ({ ...t, ...custom })),
+            )
+          : undefined,
+      )
+      return summary.filter((line) => /язык/.test(line))
+    }
+    expect(await languages({})).toEqual([
+      'Задачи с языком, которого CRM не знает, поле «Мова розмови»: неизвестно',
+      'Число языков неполное: Pipedrive не прислал поле у 3 задач',
+    ])
+    expect(await languages({ custom_fields: {} })).toEqual([
+      'Задачи с языком, которого CRM не знает, поле «Мова розмови»: 0',
+    ])
+  })
+
+  it('справочник полей задач не прочитан — результаты и важность по id, язык «не посчитано»', async () => {
+    const { result, summary } = await probeWith(async (path) =>
+      path === '/api/v2/activityFields' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(result.skipped.map((s) => s.stage)).toEqual(['поля задач'])
+    expect(summary).toContain(
+      'Задачи с результатом, которого CRM не знает: 2 (id 101, справочник не прочитан — 1; id 999, справочник не прочитан — 1)',
+    )
+    expect(summary).toContain(
+      'Задачи с важностью, которую CRM не знает: 2 (id 263, справочник не прочитан — 1; справочник не прочитан — 1)',
+    )
+    expect(summary).toContain('Задачи с языком, которого CRM не знает: не посчитано')
+  })
+
+  it('Pipedrive не прислал outcome и priority — числа неполные, а не 0', async () => {
+    const { summary } = await probeWith(async (path, real) =>
+      path === '/api/v2/activities'
+        ? editData(await real(), (tasks) =>
+            tasks.map(({ outcome: _, priority, ...t }) => (t.id === 1 ? { ...t, priority } : t)),
+          )
+        : undefined,
+    )
+    expect(summary).toContain('Задачи с результатом, которого CRM не знает: неизвестно')
+    expect(summary).toContain('Число результатов неполное: Pipedrive не прислал поле у 3 задач')
+    expect(summary).toContain('Задачи с важностью, которую CRM не знает: не меньше 1 (Високий — 1)')
+    expect(summary).toContain('Число важностей неполное: Pipedrive не прислал поле у 2 задач')
+  })
+
+  it('список v1 длиннее 1000 страниц дочитывается: ограничивают только токены', async () => {
+    let page = 0
+    const { result } = await probeWith(async (path) => {
+      if (path !== '/v1/notes') return undefined
+      page++
+      return v1List([{ id: page, content: '' }], page < 1001 ? page : undefined)
+    })
+    expect(result.skipped).toEqual([])
+    expect(result.notes?.total).toBe(1001)
+  })
+
+  // Цена всего прогона на поддельных данных — 510 токенов; товары остальных сделок — с 470 до 490.
+  it('расход — по ценам документации; товары, архив и поля дороже общего веса', async () => {
+    const { result, fake } = await probe(510)
+    expect(result.stopped).toBeNull()
+    expect(result.budget?.spent).toBe(510)
+    const count = (path: string) => fake.requests.filter((r) => r.url.pathname === path).length
+    expect(count('/api/v2/activityFields')).toBe(1)
+    expect(count('/api/v2/deals/products')).toBe(2)
+  })
+
+  it('предел кончился на товарах — «не меньше» и «неизвестно», сделки посчитаны', async () => {
+    const { result, report, summary } = await probe(480)
+    expect(result.stopped).toMatch(/--max-tokens 480/)
+    expect(result.budget?.spent).toBeLessThanOrEqual(480)
+    for (const line of [
+      'Строки товаров со скидкой суммой: строк не меньше 2, сделок не меньше 2',
+      'Строки товаров с отрицательной ценой: строк неизвестно, сделок неизвестно',
+      'Числа о строках товаров неполные: товары прочитаны у 2 сделок из 4',
+    ]) {
+      expect(summary).toContain(line)
+      expect(report).toContain(`- ${line}`)
+    }
+    expect(report).toContain('| ни с одним | неизвестно |')
+    expect(summary.join('\n')).toContain('больше 20 меток: 1;')
+  })
+
+  it('предел кончился на второй странице задач — числа о задачах неполные', async () => {
+    const { result, summary } = await probeWith(
+      async (path, real) => {
+        if (path !== '/api/v2/activities') return undefined
+        const body = (await (await real()).json()) as { data: unknown[] }
+        return new Response(
+          JSON.stringify({ ...body, additional_data: { next_cursor: 'page-2' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      },
+      NO_ROUTES,
+      415,
+    )
+    expect(result.stopped).toMatch(/activities/)
+    expect(result.activities).toBeUndefined()
+    expect(summary).toContain(
+      'Задачи с результатом, которого CRM не знает: не меньше 2 (Відповів — 1; id 999, вне справочника — 1)',
+    )
+    expect(summary).toContain(
+      'Задачи с важностью, которую CRM не знает: не меньше 2 (Високий — 1; вне справочника — 1)',
+    )
+    expect(summary).toContain('Числа о задачах неполные: прочитано задач 3, список не дочитан')
+  })
+
+  it('до сделок и задач не дошли — «не посчитано», а не ноль', async () => {
+    const { summary, report } = await probe(50)
+    for (const line of [
+      'Строки товаров со скидкой суммой и с отрицательной ценой: не посчитано',
+      'Сделки, у которых больше 20 меток: не посчитано',
+      'Задачи с результатом, важностью и языком, которых CRM не знает: не посчитано',
+    ]) {
+      expect(summary).toContain(line)
+      expect(report).toContain(`- ${line}`)
+    }
+  })
+})
+
+describe('сумма строки со скидкой суммой', () => {
+  const line = { item_price: 19.99, quantity: 3, discount: 1.5, tax: 0, tax_method: 'none' }
+  const match = (fields: Record<string, unknown>) => matchSum({ ...line, ...fields })
+
+  it('скидка на строку, на единицу, с обоими, ни с одним, нет sum', () => {
+    expect(match({ sum: 58.47 }).match).toBe('line')
+    expect(match({ sum: 55.47 }).match).toBe('unit')
+    expect(match({ quantity: 1, sum: 18.49 }).match).toBe('both')
+    expect(match({ sum: 59.97 }).match).toBe('none')
+    expect(match({}).match).toBe('missing')
+    expect(match({ sum: null }).match).toBe('missing')
+  })
+
+  it('разница в копейку — округление, в две — уже нет', () => {
+    expect(match({ sum: 58.48 }).match).toBe('line')
+    expect(match({ sum: 58.49 }).match).toBe('none')
+  })
+
+  it('дробное количество: 1,5 — варианты различимы, 0,5 — тоже', () => {
+    // 1,5 × 19,99 − 1,5 = 28,485; 1,5 × (19,99 − 1,5) = 27,735.
+    expect(match({ quantity: 1.5, sum: 28.49 }).match).toBe('line')
+    expect(match({ quantity: 1.5, sum: 27.74 }).match).toBe('unit')
+    // 0,5 × 19,99 − 1,5 = 8,495; 0,5 × (19,99 − 1,5) = 9,245.
+    expect(match({ quantity: 0.5, sum: 8.5 }).match).toBe('line')
+    expect(match({ quantity: 0.5, sum: 9.24 }).match).toBe('unit')
+    // Загрузка округляет количество вверх — сверка берёт то, что прислал Pipedrive.
+    expect(match({ quantity: 1.5, sum: 38.48 }).match).toBe('none')
+  })
+
+  it('налог сверх цены: sum без него и с ним; налог внутри цены sum не меняет', () => {
+    const taxed = { tax: 20, tax_method: 'exclusive' }
+    expect(match({ ...taxed, sum: 55.47 })).toEqual({ match: 'unit', withTax: false })
+    expect(match({ ...taxed, sum: 66.56 })).toEqual({ match: 'unit', withTax: true })
+    expect(match({ ...taxed, tax_method: 'inclusive', sum: 66.56 })).toEqual({
+      match: 'none',
+      withTax: false,
+    })
   })
 })
 

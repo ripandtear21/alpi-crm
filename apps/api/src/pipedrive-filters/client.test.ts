@@ -151,6 +151,59 @@ describe('createPipedriveClient', () => {
     expect(daily.calls).toHaveLength(1)
   })
 
+  it('retryFailures: 5xx, сеть и не JSON повторяются с растущей паузой и входят в расход; без него — ошибка сразу', async () => {
+    const failures: Array<() => Response> = [
+      () => json({}, 503),
+      () => new Response('<html>', { status: 200 }),
+      () => {
+        throw new TypeError('fetch failed')
+      },
+    ]
+    const answer = (_url: URL, n: number) =>
+      failures[n - 1]?.() ?? json({ success: true, data: [{ id: 1 }] })
+
+    const clock = fakeClock()
+    const patient = fakeFetch(answer)
+    const client = createPipedriveClient({
+      token: TOKEN,
+      fetch: patient.fetch,
+      ...clock,
+      retryFailures: 3,
+    })
+    expect(await client.getAll('/notes')).toEqual([{ id: 1 }])
+    expect(patient.calls).toHaveLength(4)
+    expect(clock.waits.filter((ms) => ms >= 1000)).toEqual([2000, 4000, 8000])
+    expect(client.budget().spent).toBe(80)
+
+    // Загрузка, опрос и история работают без retryFailures: один запрос, прежняя ошибка.
+    for (const fail of failures) {
+      const once = fakeFetch(fail)
+      const plain = createPipedriveClient({ token: TOKEN, fetch: once.fetch, ...fakeClock() })
+      const error = await plain.getAll('/notes').catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(PipedriveError)
+      expect((error as Error).name).toMatch(/^Pipedrive(Error|Unavailable)$/)
+      expect(once.calls).toHaveLength(1)
+    }
+  })
+
+  it('retryFailures: 4xx и success: false не повторяются; повторы кончились — последняя ошибка', async () => {
+    for (const [answer, calls] of [
+      [() => json({}, 404), 1],
+      [() => json({ success: false }), 1],
+      [() => json({}, 500), 3],
+    ] as Array<[() => Response, number]>) {
+      const fake = fakeFetch(answer)
+      const client = createPipedriveClient({
+        token: TOKEN,
+        fetch: fake.fetch,
+        ...fakeClock(),
+        retryFailures: 2,
+      })
+      await expect(client.get('/users')).rejects.toBeInstanceOf(PipedriveError)
+      expect(fake.calls).toHaveLength(calls)
+    }
+  })
+
   it('между запросами — пауза не меньше минимального промежутка', async () => {
     const clock = fakeClock()
     const { fetch } = fakeFetch(() => json({ success: true, data: [] }))

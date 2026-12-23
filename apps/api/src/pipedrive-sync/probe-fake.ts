@@ -43,6 +43,7 @@ export const FIELD_KEYS = {
   city: key('0'),
   personPhone: key('1'),
   orgType: key('2'),
+  taskLanguage: key('3'),
 } as const
 
 const USERS = [
@@ -134,6 +135,40 @@ const ORG_FIELDS = [
   },
 ]
 
+const TASK_FIELDS = [
+  { field_code: 'subject', field_name: 'Тема розмови', field_type: 'varchar', options: null },
+  {
+    field_code: 'outcome',
+    field_name: 'Результат',
+    field_type: 'enum',
+    is_custom_field: false,
+    options: [
+      { id: 101, label: 'Відповів' },
+      { id: 102, label: 'Не відповів' },
+    ],
+  },
+  {
+    field_code: 'priority',
+    field_name: 'Пріоритет',
+    field_type: 'enum',
+    is_custom_field: false,
+    options: [
+      { id: 262, label: 'Середній' },
+      { id: 263, label: 'Високий' },
+    ],
+  },
+  {
+    field_code: FIELD_KEYS.taskLanguage,
+    field_name: 'Мова розмови',
+    field_type: 'enum',
+    is_custom_field: true,
+    options: [
+      { id: 501, label: 'Українська' },
+      { id: 502, label: 'Польська' },
+    ],
+  },
+]
+
 const PRODUCTS = [
   { id: 501, name: 'Базовий' },
   { id: 502, name: 'Преміум' },
@@ -149,9 +184,13 @@ const deal = (fields: Record<string, unknown>) => ({
   products_count: 0,
   participants_count: 1,
   followers_count: 1,
+  label_ids: [],
   custom_fields: {},
   ...fields,
 })
+
+/** Метки 1…`count` и ещё раз первая: повтор — не метка. */
+const labels = (count: number) => [...Array.from({ length: count }, (_, i) => i + 1), 1]
 
 /** Первая страница списка сделок (дальше — курсор `page-2`). */
 const DEALS_PAGE_1 = [
@@ -168,6 +207,7 @@ const DEALS_PAGE_1 = [
     products_count: 1,
     participants_count: 2,
     followers_count: 2,
+    label_ids: labels(21),
     custom_fields: {
       [FIELD_KEYS.package]: 101,
       [FIELD_KEYS.bookingDate]: '2026-11-01',
@@ -184,6 +224,7 @@ const DEALS_PAGE_1 = [
     currency: 'EUR',
     add_time: '2021-06-01T10:00:00Z',
     products_count: 1,
+    label_ids: labels(20),
     custom_fields: { [FIELD_KEYS.package]: 102, [FIELD_KEYS.city]: '' },
   }),
   deal({
@@ -195,6 +236,7 @@ const DEALS_PAGE_1 = [
     status: 'open',
     currency: 'USD',
     owner_id: 777,
+    products_count: 5,
     add_time: '2023-01-15T10:00:00Z',
   }),
 ]
@@ -221,6 +263,7 @@ const DEALS_PAGE_2 = [
     stage_id: 21,
     status: 'won',
     currency: 'UAH',
+    products_count: 1,
     add_time: '2025-05-01T10:00:00Z',
     custom_fields: { [FIELD_KEYS.wfp]: 'WFP-1' },
   }),
@@ -233,6 +276,8 @@ const DEALS_PAGE_2 = [
     status: 'deleted',
     is_deleted: true,
     currency: 'EUR',
+    products_count: 1,
+    label_ids: labels(30),
     add_time: '2026-01-01T10:00:00Z',
   }),
 ]
@@ -264,9 +309,40 @@ const ARCHIVED_DEALS = [
   }),
 ]
 
+const line = (id: number, dealId: number, fields: Record<string, unknown>) => ({
+  id,
+  deal_id: dealId,
+  product_id: 501,
+  name: 'Базовий',
+  quantity: 1,
+  tax: 0,
+  tax_method: 'none',
+  discount: 0,
+  discount_type: 'amount',
+  ...fields,
+})
+
 const DEAL_PRODUCTS = [
-  { id: 1, deal_id: 1001, product_id: 501, name: 'Базовий' },
-  { id: 2, deal_id: 1002, product_id: 501, name: 'Базовий' },
+  // Скидка на всю строку и на единицу: 3 × 100 и скидка 10.
+  line(1, 1001, { quantity: 3, item_price: 100, discount: 10, sum: 290 }),
+  line(2, 1002, { quantity: 3, item_price: 100, discount: 10, sum: 270 }),
+  // Количество 1 — сходится с обоими; ни с одним; без `sum`; процентом; отрицательная цена.
+  line(3, 1003, { item_price: 50, discount: 5, sum: 45 }),
+  line(4, 1003, { quantity: 2, item_price: 50, discount: 5, sum: 77, tax: 20 }),
+  line(5, 1003, { quantity: 2, item_price: 50, discount: 5 }),
+  line(6, 1003, { item_price: 50, discount: 10, discount_type: 'percentage', sum: 45 }),
+  line(7, 1003, { item_price: -20, sum: -20 }),
+  // Налог 20 % сверх цены вошёл в `sum`: (2 × 100 − 10) × 1,2.
+  line(8, 1005, {
+    quantity: 2,
+    item_price: 100,
+    discount: 10,
+    sum: 228,
+    tax: 20,
+    tax_method: 'exclusive',
+  }),
+  // Товар удалённой сделки: загрузка её не переносит.
+  line(9, 1006, { quantity: 2, item_price: -100, discount: 10, sum: 190 }),
 ]
 
 const PERSONS = [
@@ -298,10 +374,28 @@ const ORGANIZATIONS = [
   },
 ]
 
+const activity = (
+  id: number,
+  done: boolean,
+  outcome: unknown,
+  priority: unknown,
+  language: unknown,
+) => ({
+  id,
+  subject: 'Дзвінок Тарасу',
+  done,
+  outcome,
+  priority,
+  custom_fields: { [FIELD_KEYS.taskLanguage]: language },
+})
+
 const ACTIVITIES = [
-  { id: 1, subject: 'Дзвінок Тарасу', done: true },
-  { id: 2, subject: 'Дзвінок Тарасу', done: true },
-  { id: 3, subject: 'Дзвінок Тарасу', done: false },
+  activity(1, true, 101, 263, 501),
+  // Варианта 999 в справочнике нет, а вместо важности и языка — свободный текст с именем.
+  activity(2, true, 999, 'Тарас Шевчук', 'Тарас Шевчук'),
+  // Важность словом загрузка понимает.
+  activity(3, false, null, 'High', null),
+  { ...activity(4, true, 102, 262, 502), is_deleted: true },
 ]
 
 const LEADS = [
@@ -387,6 +481,7 @@ export function fakePipedrive() {
       '/api/v2/dealFields': DEAL_FIELDS,
       '/api/v2/personFields': PERSON_FIELDS,
       '/api/v2/organizationFields': ORG_FIELDS,
+      '/api/v2/activityFields': TASK_FIELDS,
       '/api/v2/products': PRODUCTS,
       '/api/v2/deals/archived': ARCHIVED_DEALS,
       '/api/v2/persons': PERSONS,

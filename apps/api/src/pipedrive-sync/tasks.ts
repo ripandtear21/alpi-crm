@@ -91,6 +91,12 @@ const activitySchema = z.object({
   update_time: timeSchema,
 })
 
+/**
+ * Читает ли загрузка поле задачи Pipedrive `code`. Поля не из схемы (`outcome`, пользовательские) она
+ * отбрасывает: ни одного их варианта CRM не знает (пробный прогон считает такие задачи).
+ */
+export const loadsTaskField = (code: string): boolean => Object.hasOwn(activitySchema.shape, code)
+
 const activityTypeKeySchema = z.object({ id: pipedriveIdSchema, key_string: z.string().nullish() })
 
 /** Задача Pipedrive в виде CRM (без проекта: дата и время считаются при записи). */
@@ -157,6 +163,15 @@ function fit(value: string, max: number): { value: string | null; overflow: bool
   return { value: trimmed.slice(0, max).trimEnd(), overflow: true }
 }
 
+/**
+ * Важность задачи Pipedrive в виде CRM. Варианты Pipedrive — id из описания полей задач; с
+ * вариантами CRM совпадает только текст low/medium/high, остальное — null (в pipedrive_unmapped).
+ */
+export function toTaskPriority(value: unknown): TaskPriority | null {
+  const word = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return (TASK_PRIORITIES as readonly string[]).includes(word) ? (word as TaskPriority) : null
+}
+
 /** Задача Pipedrive v2 в вид CRM. */
 export function toTask(raw: unknown): PdTask {
   const pd = parse(activitySchema, ENTITY, raw)
@@ -173,12 +188,7 @@ export function toTask(raw: unknown): PdTask {
   const durationMinutes = pd.duration ? minutesOf(pd.duration) : null
   if (pd.duration && durationMinutes === null) unmapped.duration = pd.duration
 
-  // Варианты важности Pipedrive — id из описания полей задач; с вариантами CRM совпадает только
-  // текст low/medium/high, остальное — в pipedrive_unmapped.
-  const priorityText = typeof pd.priority === 'string' ? pd.priority.trim().toLowerCase() : ''
-  const priority = (TASK_PRIORITIES as readonly string[]).includes(priorityText)
-    ? (priorityText as TaskPriority)
-    : null
+  const priority = toTaskPriority(pd.priority)
   if (pd.priority !== null && pd.priority !== undefined && priority === null) {
     unmapped.priority = pd.priority
   }
@@ -613,7 +623,8 @@ async function writeTask(
     deal_id: dealId,
     organization_id: parties.organizationId,
     done_at: pd.doneAt,
-    // Кто отметил выполненной, Pipedrive не отдаёт; «Результата» у задачи Pipedrive в API нет.
+    // Кто отметил выполненной, Pipedrive не отдаёт. «Результат» в API v2 есть (`outcome`), но загрузка
+    // его не читает: сколько таких задач, считает пробный прогон (probe.ts).
     done_by: null,
     result: null,
   }

@@ -12,10 +12,19 @@
 // Маршруты воронок (тикет 32) прогон получает готовыми: базу читает команда (cli/pipedrive-sync.ts).
 // Не прочитала — «не проверено», а не «маршрута нет».
 //
+// Что CRM переносит с изменениями (тикет 33) — скидка суммой, отрицательная цена, лишние метки,
+// результат, важность и язык задачи — считается правилами самой загрузки (deal-products.ts, labels.ts,
+// tasks.ts). Прогон остановился посередине — числа названы неполными, а не нулём.
+//
+// Владелец запускает прогон один раз, поэтому неполный отчёт должен быть виден сразу: чего нет —
+// первой строкой (probeGaps), и код выхода команды не 0. Длинные списки читаются по странице, в
+// памяти — только счётчики и id. Перед каждым шагом команда получает посчитанное (`save`).
+//
 // Клиент — общий клиент Pipedrive (pipedrive-filters/client.ts): только GET, токен в заголовке,
 // предел расхода `maxTokens`. Заголовки лимита снимает обёртка над fetch — клиент хранит только
 // четыре известных.
 
+import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
 import {
   createPipedriveClient,
   PipedriveBlocked,
@@ -23,10 +32,20 @@ import {
   PipedriveBudgetExceeded,
   PipedriveDailyLimit,
   PipedriveError,
+  PipedriveRateLimited,
   type PipedriveSyncClient,
+  requestWeight,
 } from '../pipedrive-filters/client.ts'
+import {
+  asksDealProducts,
+  DEAL_PRODUCTS_BATCH,
+  DEAL_PRODUCTS_PATH,
+  toDealProduct,
+} from './deal-products.ts'
 import { isOpenDeal } from './deals.ts'
+import { pdLabelIds } from './labels.ts'
 import type { PipedriveRoute } from './routes.ts'
+import { loadsTaskField, TASKS_PATH, toTaskPriority } from './tasks.ts'
 
 /** Предел расхода прогона по умолчанию, токенов (п. 7 тикета). */
 export const DEFAULT_PROBE_MAX_TOKENS = 100_000
@@ -46,8 +65,23 @@ export const PAYMENT_FIELD_NAMES = [
 const CHANGELOG_DEALS = 10
 /** Сколько страниц changelog одной сделки читать самое большее. */
 const CHANGELOG_MAX_PAGES = 5
-/** Сколько сделок в одном запросе товаров сделок (`deal_ids`, максимум Pipedrive — 100). */
-const DEAL_PRODUCTS_BATCH = 100
+const TASK_FIELDS_PATH = '/api/v2/activityFields'
+/**
+ * Цена запроса по `x-token-cost` описания API Pipedrive (openapi-v2.yaml, 2026-12-23) там, где общий
+ * `requestWeight` её занижает: с ним прогон потратил бы больше своего предела.
+ */
+const REQUEST_COST: Readonly<Record<string, number>> = {
+  '/api/v2/deals/archived': 50,
+  [DEAL_PRODUCTS_PATH]: 20,
+  '/api/v2/dealFields': 20,
+  '/api/v2/personFields': 20,
+  '/api/v2/organizationFields': 20,
+  [TASK_FIELDS_PATH]: 20,
+}
+/** Повторов запроса после сбоя (5xx, таймаут, обрыв): паузы 2, 4, 8 и 16 с. */
+const FAILURE_RETRIES = 4
+/** Слово в названии поля задачи, по которому это поле языка: у Pipedrive своего поля языка нет. */
+const LANGUAGE_WORD = /^(язык(|а|у|и|ов|ом|ам|ами|ах)|мов(|а|и|і|у|ою|ам|ами|ах)|languages?)$/
 const DEAL_INCLUDE_FIELDS = 'products_count,participants_count,followers_count'
 
 type Rec = Record<string, unknown>
@@ -89,6 +123,8 @@ export interface PackageStat {
   dealsWithValueAndProducts: number | null
   /** Сделок, где среди товаров есть товар с названием варианта поля; `null` — не посчитано. */
   dealsWithMatchingProduct: number | null
+  /** Сделок с пакетом и товарами, строк которых Pipedrive не прислал: есть — число выше неполное. */
+  dealsWithoutLines: number
   /** `null` — не посчитано: шаг «товары каталога» не прошёл. */
   variantsWithoutProduct: string[] | null
 }
@@ -106,6 +142,51 @@ export interface ChangelogSample {
   earliest: string | null
   fields: string[]
   truncated: boolean
+}
+
+/**
+ * С чем сошлось поле `sum` строки со скидкой суммой: `line` — скидка на всю строку, `unit` — на
+ * единицу, `both` — с обоими (так при количестве 1), `none` — ни с одним; `missing` — `sum` нет.
+ */
+export type SumMatch = 'line' | 'unit' | 'both' | 'none' | 'missing'
+
+/** Строки товаров, которые загрузка меняет. Прочитаны не у всех сделок — числа неполные. */
+export interface DealLineStat {
+  /** Сделок, у которых загрузка спросит товары, и у скольких из них товары прочитаны. */
+  dealsWanted: number
+  dealsRead: number
+  /** Сделок с `products_count > 0`, на которые Pipedrive не прислал ни одной строки: не прочитаны. */
+  dealsSilent: number
+  amountDiscount: { lines: number; deals: Set<number> }
+  negativePrice: { lines: number; deals: Set<number> }
+  sums: Record<SumMatch, number>
+  /** Сумма сошлась, только если прибавить налог сверх цены. */
+  withTax: number
+  /** Строк с налогом среди `none`. */
+  noneTaxed: number
+  /** Строк не той формы (и без `deal_id`): загрузка их не примет, в остальные числа они не вошли. */
+  unreadable: number
+}
+
+/** Задачи со значением поля, которого загрузка не знает; `variants` — задач по вариантам. */
+export interface TaskFieldStat {
+  name: string
+  tasks: number
+  variants: Map<string, number>
+  /** Задач, у которых Pipedrive этого поля не прислал: хоть одна — число неполное. */
+  missing: number
+}
+
+export interface TaskVariantStat {
+  /** Все страницы задач прочитаны. */
+  complete: boolean
+  /** Прочитано задач (без удалённых). */
+  read: number
+  outcome: TaskFieldStat
+  /** Важность, которую загрузка не поймёт (toTaskPriority). */
+  priority: TaskFieldStat
+  /** Поля языка; `null` — справочник полей задач не прочитан, пусто — по названию не нашлось. */
+  languages: TaskFieldStat[] | null
 }
 
 export interface LimitHeader {
@@ -128,6 +209,8 @@ export interface ProbeResult {
   routes: ProbeRoutes
   /** Почему прогон остановлен раньше конца; `null` — дошёл до конца. */
   stopped: string | null
+  /** Шаг, который идёт или на котором прогон остановлен; `null` — все шаги позади. */
+  step: string | null
   /** Шаги, которые не удались (ответ Pipedrive не тот), — прогон шёл дальше. */
   skipped: Array<{ stage: string; reason: string }>
   users?: { active: number; disabled: number }
@@ -155,7 +238,16 @@ export interface ProbeResult {
     followersAbove0: number | null
     followersAbove1: number | null
     customKeysSeen: number
+    /**
+     * Метки (без удалённых сделок): сделок, у которых их больше MAX_LABELS_PER_DEAL, и самое большее
+     * у одной; `null` — не посчитано: Pipedrive прислал `label_ids` не у каждой сделки.
+     */
+    labels: { over: number; max: number } | null
   }
+  /** Нет — шаг «сделки» не прошёл. */
+  lines?: DealLineStat
+  /** Нет — до задач прогон не дошёл. */
+  taskVariants?: TaskVariantStat
   dealFields?: FieldStat[]
   personFields?: FieldStat[]
   organizationFields?: FieldStat[]
@@ -190,6 +282,8 @@ export interface ProbeOptions {
   sleep?: (ms: number) => Promise<void>
   /** Ход прогона: какой шаг идёт (без данных). */
   log?: (message: string) => void
+  /** Посчитанное до начала очередного шага: останется, если процесс оборвётся (память, Ctrl+C). */
+  save?: (partial: ProbeResult) => Promise<void>
 }
 
 /** Заголовки лимита: `x-ratelimit-*`, дневной остаток, `retry-after` и подобные. */
@@ -226,6 +320,12 @@ export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult
   const client = createPipedriveClient({
     token: options.token,
     maxTokens: options.maxTokens,
+    // Страницы v1 бывают по 100 записей: при пределе страниц по умолчанию (1000) список заметок
+    // оборвался бы на 100 тыс. От бесконечного обхода защищает предел токенов.
+    maxPages: Number.POSITIVE_INFINITY,
+    weight: (path, kind) => REQUEST_COST[path] ?? requestWeight(path, kind),
+    // Прогон не продолжается с места остановки: короткий сбой Pipedrive или сети он пережидает сам.
+    retryFailures: FAILURE_RETRIES,
     fetch: recorder.fetch,
     ...(options.sleep ? { sleep: options.sleep } : {}),
   })
@@ -234,37 +334,55 @@ export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult
     maxTokens: options.maxTokens,
     routes: options.routes,
     stopped: null,
+    step: null,
     skipped: [],
     limits: [],
     budget: null,
   }
-  try {
-    await collect(client, result, options.log ?? (() => {}))
-  } catch (error) {
-    if (!(error instanceof PipedriveError)) throw error
-    // Текст ошибок клиента — метод, путь и код ответа, без тела и без токена.
-    const message = withoutIds(error.message)
-    result.stopped =
-      error instanceof PipedriveBudgetExceeded
-        ? `${message}. Предел прогона — --max-tokens ${options.maxTokens}; отчёт неполный`
-        : message
+  const log = options.log ?? (() => {})
+  const measure = () => ({ limits: recorder.headers(), budget: client.budget() })
+  /** Начало шага: ход прогона и посчитанное до него. */
+  const begin = async (step: string) => {
+    log(`Шаг: ${step}`)
+    result.step = step
+    const stopped = 'прогон оборвался или ещё идёт'
+    await options.save?.({ ...result, ...measure(), stopped })
   }
-  result.limits = recorder.headers()
-  result.budget = client.budget()
-  return result
+  try {
+    await collect(client, result, begin, log)
+    result.step = null
+  } catch (error) {
+    if (error instanceof PipedriveError) {
+      // Текст ошибок клиента — метод, путь и код ответа, без тела и без токена.
+      const message = withoutIds(error.message)
+      result.stopped =
+        error instanceof PipedriveBudgetExceeded
+          ? `${message}. Предел прогона — --max-tokens ${options.maxTokens}; отчёт неполный`
+          : message
+    } else {
+      // Ошибка самого прогона не уносит уже посчитанного. В отчёт — только её вид: в тексте может
+      // оказаться значение записи.
+      const kind = error instanceof Error ? error.name : typeof error
+      log(`Внутренняя ошибка прогона: ${error instanceof Error ? error.message : String(error)}`)
+      result.stopped = `внутренняя ошибка прогона (${kind})`
+    }
+  }
+  return Object.assign(result, measure())
 }
 
 async function collect(
   client: PipedriveSyncClient,
   result: ProbeResult,
+  begin: (step: string) => Promise<void>,
   log: (message: string) => void,
 ): Promise<void> {
   /**
-   * Шаг: ошибка ответа Pipedrive записывается, и прогон идёт дальше; бюджет, блокировка и дневной
-   * лимит — стоп (следующие запросы тоже не пройдут). `true` — шаг прошёл целиком.
+   * Шаг: ошибка ответа Pipedrive записывается, и прогон идёт дальше; бюджет, блокировка, дневной
+   * лимит и 429 подряд — стоп (следующие запросы тоже не пройдут, а запросы после 429 ведут к
+   * блокировке). `true` — шаг прошёл целиком.
    */
   async function stage(name: string, fn: () => Promise<void>): Promise<boolean> {
-    log(`Шаг: ${name}`)
+    await begin(name)
     try {
       await fn()
       return true
@@ -272,7 +390,8 @@ async function collect(
       if (
         error instanceof PipedriveBudgetExceeded ||
         error instanceof PipedriveBlocked ||
-        error instanceof PipedriveDailyLimit
+        error instanceof PipedriveDailyLimit ||
+        error instanceof PipedriveRateLimited
       ) {
         throw error
       }
@@ -283,7 +402,7 @@ async function collect(
   }
 
   // Пользователи — без обёртки: не прочитались (например, 401 — токен не принят) — дальше незачем.
-  log('Шаг: пользователи')
+  await begin('пользователи')
   const users = list(await client.getAll('/v1/users'))
   const userIds = new Set(users.map((u) => id(u.id)).filter((v) => v !== null))
   result.users = {
@@ -334,9 +453,16 @@ async function collect(
   const dealIdsByYear = new Map<string, number[]>()
   const pairs = new Map<string, number>()
   const unknownOwners = new Set<number>()
-  /** Сделок без `products_count`, `participants_count`, `followers_count`: хоть одна — число неизвестно, а не 0. */
-  const missing = { products: 0, participants: 0, followers: 0 }
+  /** Сделок без `products_count`, `participants_count`, `followers_count`, `label_ids`: хоть одна — число неизвестно, а не 0. */
+  const missing = { products: 0, participants: 0, followers: 0, labels: 0 }
   const above = { products0: 0, participants0: 0, participants1: 0, followers0: 0, followers1: 0 }
+  const labels = { over: 0, max: 0 }
+  const lines = newLineStat()
+  /**
+   * Сделки, у которых загрузка спросит товары, а прогон ещё не спрашивал. Значение — товары есть
+   * наверняка (`products_count > 0`), а не «счётчика нет».
+   */
+  const unreadLines = new Map<number, boolean>()
 
   /** Сделку убрали в архив между чтением двух списков — она в обоих: считается один раз, как загрузкой. */
   const seen = new Set<number>()
@@ -395,6 +521,18 @@ async function collect(
       if (followers > 1) above.followers1++
     }
 
+    // Удалённая сделка в CRM не попадёт: ни её метки, ни её товары не меняются.
+    const deleted = d.is_deleted === true || status === 'deleted'
+    if (!deleted) {
+      if (d.label_ids === undefined) missing.labels++
+      const count = pdLabelIds(d.label_ids).length
+      if (count > MAX_LABELS_PER_DEAL) labels.over++
+      labels.max = Math.max(labels.max, count)
+    }
+    if (dealId !== null && asksDealProducts({ deleted, productsCount: products })) {
+      unreadLines.set(dealId, (products ?? 0) > 0)
+    }
+
     const custom = rec(d.custom_fields)
     dealCounter.add(custom, pipeline)
     for (const field of packageFields) {
@@ -446,11 +584,47 @@ async function collect(
   deals.participantsAbove1 = known('participants', above.participants1)
   deals.followersAbove0 = known('followers', above.followers0)
   deals.followersAbove1 = known('followers', above.followers1)
+  deals.labels = missing.labels === 0 ? labels : null
+  lines.dealsWanted = unreadLines.size
   // Шаг «сделки» или «поля» не прошёл целиком — числа неполные: в отчёт они не идут (шаг уже в
   // разделе «Не посчитано»), а не выдаются за настоящие нули.
   const dealNumbersKnown = dealsRead && fieldsRead
-  if (dealsRead) result.deals = deals
+  if (dealsRead) {
+    result.deals = deals
+    result.lines = lines
+  }
   if (dealNumbersKnown) result.dealFields = dealCounter.stats()
+
+  /**
+   * Товары сделок `ids` пачками; каждая сделка спрашивается один раз. Товары у сделки есть, а строк
+   * не пришло — она не прочитана: иначе пустой ответ Pipedrive стал бы нулём.
+   */
+  async function readLines(
+    ids: number[],
+    each: (dealId: number, item: Rec) => void = () => {},
+  ): Promise<void> {
+    for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {
+      const batch = ids.slice(i, i + DEAL_PRODUCTS_BATCH)
+      const items = await readCursor(client, DEAL_PRODUCTS_PATH, { deal_ids: batch.join(',') })
+      const answered = new Set<number>()
+      for (const item of items) {
+        const dealId = id(item.deal_id)
+        if (dealId === null) {
+          lines.unreadable++
+          continue
+        }
+        answered.add(dealId)
+        if (unreadLines.has(dealId)) countLine(lines, dealId, item)
+        each(dealId, item)
+      }
+      for (const dealId of batch) {
+        const hasProducts = unreadLines.get(dealId)
+        if (!unreadLines.delete(dealId)) continue
+        if (hasProducts && !answered.has(dealId)) lines.dealsSilent++
+        else lines.dealsRead++
+      }
+    }
+  }
 
   if (dealNumbersKnown)
     result.keyFields = [
@@ -476,21 +650,13 @@ async function collect(
       for (const stat of packageDeals.values())
         for (const dealId of stat.candidates.keys()) candidates.add(dealId)
       const productNames = new Map<number, Set<string>>()
-      const ids = [...candidates]
-      for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {
-        const batch = ids.slice(i, i + DEAL_PRODUCTS_BATCH)
-        for (const item of await readCursor(client, '/api/v2/deals/products', {
-          deal_ids: batch.join(','),
-        })) {
-          const dealId = id(item.deal_id)
-          if (dealId === null) continue
-          const productId = id(item.product_id)
-          const name = (productId !== null ? catalog.get(productId) : undefined) ?? text(item.name)
-          const names = productNames.get(dealId) ?? new Set<string>()
-          names.add(normalize(name))
-          productNames.set(dealId, names)
-        }
-      }
+      await readLines([...candidates], (dealId, item) => {
+        const productId = id(item.product_id)
+        const name = (productId !== null ? catalog.get(productId) : undefined) ?? text(item.name)
+        const names = productNames.get(dealId) ?? new Set<string>()
+        names.add(normalize(name))
+        productNames.set(dealId, names)
+      })
       const catalogNames = new Set([...catalog.values()].map(normalize))
       result.packages = packageFields.map((field) => {
         const stat = packageDeals.get(field.code) ?? {
@@ -498,9 +664,11 @@ async function collect(
           candidates: new Map<number, string[]>(),
         }
         let matching = 0
+        let dealsWithoutLines = 0
         for (const [dealId, labels] of stat.candidates) {
           const names = productNames.get(dealId)
-          if (names && labels.some((label) => names.has(normalize(label)))) matching++
+          if (!names) dealsWithoutLines++
+          else if (labels.some((label) => names.has(normalize(label)))) matching++
         }
         return {
           name: field.name,
@@ -508,6 +676,7 @@ async function collect(
           dealsWithValue: stat.withValue,
           dealsWithValueAndProducts: deals.withProducts !== null ? stat.candidates.size : null,
           dealsWithMatchingProduct: deals.withProducts !== null ? matching : null,
+          dealsWithoutLines,
           variantsWithoutProduct: catalogRead
             ? [...field.options.values()].filter((label) => !catalogNames.has(normalize(label)))
             : null,
@@ -568,60 +737,103 @@ async function collect(
     )
   })
 
+  let taskFields: Rec[] = []
+  const taskFieldsRead = await stage('поля задач', async () => {
+    taskFields = await readCursor(client, TASK_FIELDS_PATH)
+  })
   await stage('задачи', async () => {
     const stat = { done: 0, undone: 0, deleted: 0 }
-    for await (const page of client.getAllCursor('/api/v2/activities')) {
+    const optionsOf = (code: string) =>
+      taskFieldsRead ? optionNames(taskFields.find((f) => f.field_code === code)) : null
+    const outcomeOptions = optionsOf('outcome')
+    const priorityOptions = optionsOf('priority')
+    const languages = taskFields.filter(isLanguageField).map((field) => ({
+      code: text(field.field_code),
+      custom: field.is_custom_field === true,
+      options: optionNames(field),
+      stat: newTaskFieldStat(text(field.field_name)),
+    }))
+    const variants: TaskVariantStat = {
+      complete: false,
+      read: 0,
+      outcome: newTaskFieldStat('Результат'),
+      priority: newTaskFieldStat('Важность'),
+      languages: taskFieldsRead ? languages.map((l) => l.stat) : null,
+    }
+    result.taskVariants = variants
+    for await (const page of client.getAllCursor(TASKS_PATH)) {
       for (const a of list(page)) {
-        if (a.is_deleted === true) stat.deleted++
         if (a.done === true) stat.done++
         else stat.undone++
+        if (a.is_deleted === true) {
+          stat.deleted++
+          continue
+        }
+        variants.read++
+        if (!loadsTaskField('outcome')) countVariant(variants.outcome, a.outcome, outcomeOptions)
+        if (toTaskPriority(a.priority) === null) {
+          countVariant(variants.priority, a.priority, priorityOptions)
+        }
+        for (const { code, custom, options, stat: language } of languages) {
+          if (loadsTaskField(custom ? 'custom_fields' : code)) continue
+          // `custom_fields` без этого ключа — значения нет; `custom_fields` нет — неизвестно.
+          const noAnswer = (custom ? a.custom_fields : a[code]) === undefined
+          const value = custom ? rec(a.custom_fields)[code] : a[code]
+          countVariant(language, noAnswer ? undefined : (value ?? null), options)
+        }
       }
     }
+    variants.complete = true
     result.activities = stat
   })
 
   result.leads = { active: null, archived: null }
   const leads = result.leads
   await stage('лиды', async () => {
-    leads.active = (await client.getAll('/v1/leads')).length
+    leads.active = await countAll(client, '/v1/leads')
   })
   await stage('архивные лиды', async () => {
-    leads.archived = (await client.getAll('/v1/leads/archived')).length
+    leads.archived = await countAll(client, '/v1/leads/archived')
   })
 
   const fileIds = new Set<number>()
   const notesWithFile = new Set<number>()
   const filesRead = await stage('файлы', async () => {
     const stat = { total: 0, totalBytes: 0, withNote: 0, inline: 0 }
-    for (const f of list(await client.getAll('/v1/files'))) {
-      stat.total++
-      stat.totalBytes += numberOrNull(f.file_size) ?? 0
-      const fid = id(f.id)
-      if (fid !== null) fileIds.add(fid)
-      const note = id(f.note_id)
-      if (note !== null) {
-        stat.withNote++
-        notesWithFile.add(note)
+    for await (const page of client.getAllPages('/v1/files')) {
+      for (const f of list(page)) {
+        stat.total++
+        stat.totalBytes += numberOrNull(f.file_size) ?? 0
+        const fid = id(f.id)
+        if (fid !== null) fileIds.add(fid)
+        const note = id(f.note_id)
+        if (note !== null) {
+          stat.withNote++
+          notesWithFile.add(note)
+        }
+        if (f.inline_flag === true) stat.inline++
       }
-      if (f.inline_flag === true) stat.inline++
     }
     result.files = stat
   })
 
+  // До заметок: их список — самый дорогой, и предел расхода чаще кончается на нём.
+  if (dealsRead) await stage('товары остальных сделок', () => readLines([...unreadLines.keys()]))
+
   await stage('заметки', async () => {
-    // shortcut: getAll держит весь список заметок в памяти (с текстом), пока считает; при
-    // заметках больше ~500 тыс. или нехватке памяти — читать по странице (тикет 14).
-    const notes = list(await client.getAll('/v1/notes'))
-    const patterns = new Map<string, ImagePattern & { noteIds: Set<number> }>()
+    const patterns = new Map<string, ImagePattern>()
+    let total = 0
     let withImg = 0
     let withImgAndNoteFile = 0
     let imagesMatchingFileId = 0
-    for (const note of notes) {
+    const addNote = (note: Rec) => {
+      total++
       const sources = imageSources(text(note.content))
-      if (sources.length === 0) continue
+      if (sources.length === 0) return
       withImg++
       const noteId = id(note.id)
       if (noteId !== null && notesWithFile.has(noteId)) withImgAndNoteFile++
+      const inNote = new Set<ImagePattern>()
       for (const src of sources) {
         const image = classifyImageUrl(src)
         if (image.fileId !== null && fileIds.has(image.fileId)) imagesMatchingFileId++
@@ -631,24 +843,30 @@ async function collect(
           pattern: image.pattern,
           images: 0,
           notes: 0,
-          noteIds: new Set<number>(),
         }
         stat.images++
-        if (noteId !== null) stat.noteIds.add(noteId)
-        stat.notes = stat.noteIds.size
+        inNote.add(stat)
         patterns.set(key, stat)
       }
+      for (const stat of inNote) stat.notes++
     }
+    // Тексты заметок — самое тяжёлое в прогоне: в памяти одна страница, а не весь список.
+    for await (const page of client.getAllPages('/v1/notes')) for (const n of list(page)) addNote(n)
     result.notes = {
-      total: notes.length,
+      total,
       withImg,
-      images: [...patterns.values()]
-        .map(({ kind, pattern, images, notes }) => ({ kind, pattern, images, notes }))
-        .sort((a, b) => b.images - a.images),
+      images: [...patterns.values()].sort((a, b) => b.images - a.images),
       withImgAndNoteFile: filesRead ? withImgAndNoteFile : null,
       imagesMatchingFileId: filesRead ? imagesMatchingFileId : null,
     }
   })
+}
+
+/** Число записей списка v1: читается по странице. */
+async function countAll(client: PipedriveSyncClient, path: string): Promise<number> {
+  let total = 0
+  for await (const page of client.getAllPages(path)) total += page.length
+  return total
 }
 
 /** Контакты или организации: число, удалённые, неизвестные ответственные, заполненность полей. */
@@ -725,7 +943,109 @@ function newDealStats(): NonNullable<ProbeResult['deals']> {
     followersAbove0: null,
     followersAbove1: null,
     customKeysSeen: 0,
+    labels: null,
   }
+}
+
+function newLineStat(): DealLineStat {
+  return {
+    dealsWanted: 0,
+    dealsRead: 0,
+    dealsSilent: 0,
+    amountDiscount: { lines: 0, deals: new Set() },
+    negativePrice: { lines: 0, deals: new Set() },
+    sums: { line: 0, unit: 0, both: 0, none: 0, missing: 0 },
+    withTax: 0,
+    noneTaxed: 0,
+    unreadable: 0,
+  }
+}
+
+/** Строка товара — тем же разбором, что у загрузки: что она отложила в `unmapped`, то и меняет. */
+function countLine(stat: DealLineStat, dealId: number, item: Rec): void {
+  let unmapped: Rec
+  try {
+    unmapped = toDealProduct(item).unmapped
+  } catch {
+    stat.unreadable++
+    return
+  }
+  const price = numberOrNull(unmapped.item_price)
+  if (price !== null && price < 0) {
+    stat.negativePrice.lines++
+    stat.negativePrice.deals.add(dealId)
+  }
+  if (unmapped.discount === undefined || unmapped.discount_type !== 'amount') return
+  stat.amountDiscount.lines++
+  stat.amountDiscount.deals.add(dealId)
+  const { match, withTax } = matchSum(item)
+  stat.sums[match]++
+  if (withTax) stat.withTax++
+  if (match === 'none' && unmapped.tax !== undefined) stat.noneTaxed++
+}
+
+/**
+ * Поле `sum` строки против двух вариантов скидки суммой. Разница до копейки — округление. Входит ли
+ * в `sum` налог сверх цены (`tax_method: exclusive`, `tax` — процент), в документации не сказано:
+ * сначала сверка без налога, не сошлась — с ним. Налог внутри цены сумму не меняет.
+ */
+export function matchSum(item: Record<string, unknown>): { match: SumMatch; withTax: boolean } {
+  const sum = numberOrNull(item.sum)
+  if (sum === null) return { match: 'missing', withTax: false }
+  const price = numberOrNull(item.item_price) ?? 0
+  const quantity = numberOrNull(item.quantity) ?? 1
+  const discount = numberOrNull(item.discount) ?? 0
+  const compare = (factor: number): SumMatch => {
+    const same = (value: number) =>
+      Math.abs(Math.round(sum * 100) - Math.round(value * factor * 100)) <= 1
+    const line = same(price * quantity - discount)
+    const unit = same((price - discount) * quantity)
+    return line ? (unit ? 'both' : 'line') : unit ? 'unit' : 'none'
+  }
+  const match = compare(1)
+  const tax = item.tax_method === 'exclusive' ? (numberOrNull(item.tax) ?? 0) : 0
+  if (match !== 'none' || tax <= 0) return { match, withTax: false }
+  const taxed = compare(1 + tax / 100)
+  return { match: taxed, withTax: taxed !== 'none' }
+}
+
+/** Варианты поля задачи: id → название. У встроенных полей id бывает и строкой. */
+function optionNames(field: Rec | undefined): Map<string, string> {
+  return new Map(list(field?.options).map((option) => [text(option.id), text(option.label)]))
+}
+
+function isLanguageField(field: Rec): boolean {
+  return normalize(text(field.field_name))
+    .split(/[^\p{L}]+/u)
+    .some((word) => LANGUAGE_WORD.test(word))
+}
+
+function newTaskFieldStat(name: string): TaskFieldStat {
+  return { name, tasks: 0, variants: new Map(), missing: 0 }
+}
+
+/**
+ * Значение поля задачи — в счёт по вариантам; `undefined` — Pipedrive поля не прислал. `options`
+ * null — справочник не прочитан.
+ */
+function countVariant(
+  stat: TaskFieldStat,
+  value: unknown,
+  options: Map<string, string> | null,
+): void {
+  if (value === undefined) stat.missing++
+  if (isEmptyValue(value)) return
+  stat.tasks++
+  const values = (Array.isArray(value) ? value : [value]).filter((v) => !isEmptyValue(v))
+  for (const name of new Set(values.map((v) => variantName(v, options)))) inc(stat.variants, name)
+}
+
+/** Название из справочника; иначе id. Текст, которого в справочнике нет, не показывается. */
+function variantName(value: unknown, options: Map<string, string> | null): string {
+  const label = options?.get(text(value))
+  if (label) return label
+  const outside = options ? 'вне справочника' : 'справочник не прочитан'
+  return typeof value === 'number' ? `id ${value}, ${outside}` : outside
 }
 
 function emptyRow(): DealRow {
@@ -991,12 +1311,170 @@ function openPairsLine(result: ProbeResult, d: NonNullable<ProbeResult['deals']>
   return `${title} (${each.join(', ')}${twice})`
 }
 
+/** Число по не всем записям — «не меньше»; ноль среди прочитанных — «неизвестно», а не 0. */
+function atLeast(n: number, complete: boolean): string {
+  if (complete) return String(n)
+  return n > 0 ? `не меньше ${n}` : 'неизвестно'
+}
+
+/**
+ * Чего в отчёте нет: непрошедшие шаги, шаг остановки и всё после него, сделки без строк товаров.
+ * Пусто — посчитано всё, что прогон спросил. Полей, которых Pipedrive не прислал у записей
+ * (`products_count`, `outcome`), здесь нет: повтор их не вернёт, и числа о них сами пишут
+ * «не посчитано» или «неизвестно».
+ */
+export function probeGaps(result: ProbeResult): string[] {
+  const gaps = result.skipped.map((s) => s.stage)
+  if (result.lines?.dealsSilent) gaps.push(`строки товаров (сделок: ${result.lines.dealsSilent})`)
+  if (result.stopped) gaps.push(result.step ? `«${result.step}» и все шаги после` : 'всё')
+  return gaps
+}
+
+/** Первая строка вывода и отчёта, если посчитано не всё. */
+function gapsLine(result: ProbeResult): string[] {
+  const gaps = probeGaps(result)
+  if (gaps.length === 0) return []
+  return [
+    `Не посчитано: ${gaps.join(', ')}. Отчёт неполный, причины — в его разделе «Не посчитано»`,
+  ]
+}
+
+/** Сделок, чьи товары прогон не прочитал, нет: числа о строках товаров полные. */
+const linesComplete = (stat: DealLineStat) => stat.dealsRead === stat.dealsWanted
+
+function lineCounts(stat: DealLineStat, kind: 'amountDiscount' | 'negativePrice'): string {
+  const complete = linesComplete(stat)
+  const { lines, deals } = stat[kind]
+  return `строк ${atLeast(lines, complete)}, сделок ${atLeast(deals.size, complete)}`
+}
+
+function variantCounts(stat: TaskFieldStat, allTasksRead: boolean): string {
+  const each = [...stat.variants.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, n]) => `${cell(name)} — ${n}`)
+  const complete = allTasksRead && stat.missing === 0
+  return `${atLeast(stat.tasks, complete)}${each.length ? ` (${each.join('; ')})` : ''}`
+}
+
+/** «Число … неполное», если Pipedrive прислал поле не у каждой задачи. */
+function missingLine(what: string, stat: TaskFieldStat): string[] {
+  if (stat.missing === 0) return []
+  return [`Число ${what} неполное: Pipedrive не прислал поле у ${stat.missing} задач`]
+}
+
+/** Сделок, где товар пакета уже есть; строки пришли не у всех — «не меньше» или «неизвестно». */
+function matchingDeals(p: PackageStat): string {
+  if (p.dealsWithMatchingProduct === null) return 'не посчитано'
+  return atLeast(p.dealsWithMatchingProduct, p.dealsWithoutLines === 0)
+}
+
+/** Сверка суммы строки одной строкой итога; в отчёте она стоит таблицей. */
+function sumLine(stat: DealLineStat): string {
+  const n = (match: SumMatch) => atLeast(stat.sums[match], linesComplete(stat))
+  return `Сумма строки со скидкой суммой сошлась: скидка на всю строку — ${n('line')}, на единицу — ${n('unit')}, с обоими — ${n('both')}, ни с одним — ${n('none')}; нет поля sum — ${n('missing')}`
+}
+
+/** Что CRM переносит с изменениями — числами; эти же строки стоят в итоге и в разделе отчёта. */
+function changedCounts(result: ProbeResult): string[] {
+  const { lines, taskVariants: tasks } = result
+  const labels = result.deals?.labels
+  const out: string[] = []
+  if (lines) {
+    out.push(
+      `Строки товаров со скидкой суммой: ${lineCounts(lines, 'amountDiscount')}`,
+      `Строки товаров с отрицательной ценой: ${lineCounts(lines, 'negativePrice')}`,
+    )
+    if (!linesComplete(lines)) {
+      out.push(
+        `Числа о строках товаров неполные: товары прочитаны у ${lines.dealsRead} сделок из ${lines.dealsWanted}`,
+      )
+    }
+    if (lines.dealsSilent > 0) {
+      out.push(`Сделки, у которых товары есть, а строк Pipedrive не прислал: ${lines.dealsSilent}`)
+    }
+    if (lines.unreadable > 0) {
+      out.push(`Строки товаров не той формы, загрузка их не примет: ${lines.unreadable}`)
+    }
+  } else {
+    out.push('Строки товаров со скидкой суммой и с отрицательной ценой: не посчитано')
+  }
+  out.push(
+    labels
+      ? `Сделки, у которых больше ${MAX_LABELS_PER_DEAL} меток: ${labels.over}; самое большее меток у одной сделки — ${labels.max}`
+      : `Сделки, у которых больше ${MAX_LABELS_PER_DEAL} меток: не посчитано`,
+  )
+  if (!tasks) {
+    out.push('Задачи с результатом, важностью и языком, которых CRM не знает: не посчитано')
+    return out
+  }
+  out.push(
+    `Задачи с результатом, которого CRM не знает: ${variantCounts(tasks.outcome, tasks.complete)}`,
+    ...missingLine('результатов', tasks.outcome),
+    `Задачи с важностью, которую CRM не знает: ${variantCounts(tasks.priority, tasks.complete)}`,
+    ...missingLine('важностей', tasks.priority),
+  )
+  if (tasks.languages === null) {
+    out.push('Задачи с языком, которого CRM не знает: не посчитано')
+  } else if (tasks.languages.length === 0) {
+    out.push(
+      'Задачи с языком, которого CRM не знает: поле с такими словами в названии не найдено (язык, мова, language)',
+    )
+  }
+  for (const field of tasks.languages ?? []) {
+    out.push(
+      `Задачи с языком, которого CRM не знает, поле «${cell(field.name)}»: ${variantCounts(field, tasks.complete)}`,
+      ...missingLine('языков', field),
+    )
+  }
+  if (!tasks.complete) {
+    out.push(`Числа о задачах неполные: прочитано задач ${tasks.read}, список не дочитан`)
+  }
+  return out
+}
+
+/** Раздел «Что CRM переносит с изменениями». */
+function changedSection(result: ProbeResult): string[] {
+  const out = [
+    '## Что CRM переносит с изменениями',
+    '',
+    'Загрузка (`load`) эти записи переносит, но не один к одному. Удалённые в Pipedrive сделки и задачи',
+    'не считаются. Воронки без маршрута считаются тоже.',
+    '',
+    ...changedCounts(result).map((line) => `- ${line}`),
+    '',
+    `Что будет в CRM: у строки со скидкой — цена до скидки; у строки с отрицательной ценой — цена 0; у сделки — первые ${MAX_LABELS_PER_DEAL} меток по порядку справочника; результат и язык задачи загрузка не читает, поэтому CRM не знает ни одного их варианта; важность, которую CRM не знает, у задачи останется пустой — загрузка об этом не сообщает.`,
+    '',
+  ]
+  const stat = result.lines
+  if (!stat) return out
+  const complete = linesComplete(stat)
+  const row = (title: string, match: SumMatch) =>
+    `| ${title} | ${atLeast(stat.sums[match], complete)} |`
+  out.push(
+    '### Скидка суммой: на строку или на единицу',
+    '',
+    '| С чем сошлось поле `sum` строки | Строк |',
+    '|---|---|',
+    row('цена × количество − скидка: скидка на всю строку', 'line'),
+    row('(цена − скидка) × количество: скидка на единицу', 'unit'),
+    row('с обоими: так при количестве 1, строка ничего не доказывает', 'both'),
+    row('ни с одним', 'none'),
+    row('поля `sum` в ответе нет', 'missing'),
+    '',
+    `Разница до копейки — округление. Налог: сошлось, только если прибавить налог сверх цены, — ${atLeast(stat.withTax, complete)}; строк с налогом среди «ни с одним» — ${atLeast(stat.noneTaxed, complete)}.`,
+    'Формулы `sum` в документации API Pipedrive нет, и входит ли в неё налог, там не сказано.',
+    '',
+  )
+  return out
+}
+
 /** Markdown-отчёт `probe-<дата>.md`: только числа и названия воронок, этапов, полей, товаров. */
 export function renderProbeReport(result: ProbeResult): string {
   const lines: string[] = []
   lines.push(`# Пробный прогон Pipedrive — ${result.date}`, '')
+  lines.push(...gapsLine(result).flatMap((line) => [`**${line}.**`, '']))
   lines.push(
-    'Только числа, коды и названия воронок, этапов, полей и товаров: без имён, телефонов, email,',
+    'Только числа, коды и названия воронок, этапов, полей, их вариантов и товаров: без имён, телефонов, email,',
     'названий сделок и организаций (тикет crm-pipedrive-sync/05).',
     '',
   )
@@ -1091,6 +1569,8 @@ export function renderProbeReport(result: ProbeResult): string {
     )
   }
 
+  lines.push(...changedSection(result))
+
   if (result.dealFields) {
     const pipelines = result.pipelines ?? []
     lines.push('## Поля сделок: непустые значения по воронкам', '')
@@ -1161,9 +1641,7 @@ export function renderProbeReport(result: ProbeResult): string {
       lines.push(
         `- из них с товарами: ${p.dealsWithValueAndProducts ?? 'не посчитано (Pipedrive не прислал `products_count`)'}`,
       )
-      lines.push(
-        `- из них уже с товаром этого пакета: ${p.dealsWithMatchingProduct ?? 'не посчитано'}`,
-      )
+      lines.push(`- из них уже с товаром этого пакета: ${matchingDeals(p)}`)
       lines.push(
         `- варианты, которых нет среди товаров каталога: ${names(p.variantsWithoutProduct, 'нет')}`,
         '',
@@ -1273,9 +1751,14 @@ export function renderProbeReport(result: ProbeResult): string {
   }
   lines.push('')
 
-  if (result.skipped.length || result.stopped) {
+  if (probeGaps(result).length) {
     lines.push('## Не посчитано', '')
     for (const s of result.skipped) lines.push(`- ${s.stage}: ${s.reason}`)
+    if (result.lines?.dealsSilent) {
+      lines.push(
+        `- строки товаров: у ${result.lines.dealsSilent} сделок \`products_count\` больше 0, а на запрос товаров Pipedrive не прислал ни одной строки`,
+      )
+    }
     if (result.stopped) lines.push(`- остановлено: ${result.stopped}`)
     lines.push('')
   }
@@ -1284,7 +1767,7 @@ export function renderProbeReport(result: ProbeResult): string {
 
 /** Итог отчёта — его печатает команда и его владелец прикладывает к тикету. */
 export function probeSummary(result: ProbeResult): string[] {
-  const lines: string[] = []
+  const lines = gapsLine(result)
   if (result.stopped) lines.push(`Прогон остановлен: ${result.stopped}`)
   const d = result.deals
   if (d) {
@@ -1307,6 +1790,8 @@ export function probeSummary(result: ProbeResult): string[] {
       `С товарами: ${counted(d.withProducts)}; с участниками сверх основного: ${counted(d.participantsAbove1)}; с подписчиками сверх одного: ${counted(d.followersAbove1)}`,
     )
   }
+  lines.push(...changedCounts(result))
+  if (result.lines) lines.push(sumLine(result.lines))
   const records: string[] = []
   if (result.persons) records.push(`контакты ${result.persons.total}`)
   if (result.organizations) records.push(`организации ${result.organizations.total}`)
@@ -1339,7 +1824,7 @@ export function probeSummary(result: ProbeResult): string[] {
   }
   for (const p of result.packages ?? []) {
     lines.push(
-      `«${p.name}»: сделок ${p.dealsWithValue}, с товарами ${p.dealsWithValueAndProducts ?? 'не посчитано'}, уже с товаром пакета ${p.dealsWithMatchingProduct ?? 'не посчитано'}; вариантов без товара ${counted(p.variantsWithoutProduct?.length ?? null)}`,
+      `«${p.name}»: сделок ${p.dealsWithValue}, с товарами ${p.dealsWithValueAndProducts ?? 'не посчитано'}, уже с товаром пакета ${matchingDeals(p)}; вариантов без товара ${counted(p.variantsWithoutProduct?.length ?? null)}`,
     )
   }
   if (result.changelog?.length) {
@@ -1359,11 +1844,6 @@ export function probeSummary(result: ProbeResult): string[] {
     const daily = result.limits.find((h) => h.name === 'x-daily-requests-left')
     lines.push(
       `Расход прогона: ${result.budget.spent} токенов (оценка клиента)${limit ? `; x-ratelimit-limit ${limit.last}` : ''}${daily ? `; x-daily-requests-left ${daily.first} → ${daily.last}` : ''}`,
-    )
-  }
-  if (result.skipped.length) {
-    lines.push(
-      `Не посчитано: ${result.skipped.map((s) => s.stage).join(', ')} (причины — в отчёте)`,
     )
   }
   return lines
