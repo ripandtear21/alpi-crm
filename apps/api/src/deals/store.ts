@@ -93,6 +93,11 @@ export type DealsErrorCode =
    * названия видимых роли полей и число скрытых. Сделка остаётся на месте.
    */
   | 'STAGE_REQUIREMENTS_MISSING'
+  /**
+   * Записи всё время меняет кто-то ещё: попытки кончились, не изменилось ничего, запрос можно
+   * повторить (http/busy-retry.ts).
+   */
+  | 'RECORDS_BUSY'
   /** Метки нет в справочнике проекта (тикет crm-pipedrive-look/42): чужая, удалённая, не uuid. */
   | 'LABEL_NOT_FOUND'
   /** У сделки уже MAX_LABELS_PER_DEAL меток (deals/labels.ts): новая не ставится. */

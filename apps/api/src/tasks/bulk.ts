@@ -1,11 +1,10 @@
 import { z } from '@hono/zod-openapi'
 import { sql } from 'kysely'
-import { isConcurrencyFailure } from '../bulk/registry.ts'
 import { diffFields, recordChanges } from '../change-log/record.ts'
 import { ok, refuse, UUID } from '../contacts/http.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
+import { retryBusy } from '../http/busy-retry.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
-import { inSavepoint } from '../roles/roles.ts'
 import { taskWritePredicate } from './scope.ts'
 import {
   checkTaskOwner,
@@ -37,8 +36,8 @@ import {
 //   (checkTaskOwner, тикет crm-tasks/14: 422 OWNER_NOT_MEMBER); охват записи решает только, какие
 //   выбранные задачи можно передать (список отказа выше); ему — одно уведомление «вам
 //   передали N задач» (notifyTaskAssignment), где N — число реально переданных; себе — ничего.
-// - Взаимная блокировка с чужой транзакцией — ещё одна попытка целиком, а не 500 (тикет
-//   crm-build/25), как у смены ответственного сделки (deals/deals.ts, retryDeadlock).
+// - Взаимная блокировка с чужой транзакцией — ещё попытка целиком, а не 500; попытки кончились —
+//   503 RECORDS_BUSY (http/busy-retry.ts; тикеты crm-build/25, 27).
 
 /** Наибольшее число задач в одном массовом действии. */
 export const MAX_BULK_TASKS = 500
@@ -85,17 +84,12 @@ async function writableTasks(
   return withCurrentPeople(ctx, rows)
 }
 
-/** Выполняет массовое действие транзакцией запроса `ctx.db`; после взаимной блокировки — ещё раз. */
-export async function bulkTasks(
+/** Выполняет массовое действие транзакцией запроса `ctx.db`; после взаимной блокировки — снова. */
+export function bulkTasks(
   ctx: TaskContext,
   input: BulkTasksInput,
 ): Promise<Result<BulkTasksResponse>> {
-  try {
-    return await inSavepoint(ctx.db, () => changeTasks(ctx, input))
-  } catch (error) {
-    if (!isConcurrencyFailure(error)) throw error
-    return changeTasks(ctx, input)
-  }
+  return retryBusy(ctx.db, () => changeTasks(ctx, input))
 }
 
 async function changeTasks(

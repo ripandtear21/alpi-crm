@@ -1,8 +1,10 @@
+import type { Database } from '@alpi/db'
 import { fullPermissions, ROLE_TEMPLATES, type RolePermissions } from '@alpi/shared'
-import { sql } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
+import { deadlockOnEvents } from '../testing/deadlock.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import { MAX_BULK_TASKS } from './bulk.ts'
 
@@ -387,6 +389,90 @@ describe('POST /v1/tasks/bulk', () => {
         expect(await historyOf(id)).toEqual([{ field, actor_id: admin.id }])
         expect(await eventsOf(id)).toEqual([event])
       }
+    },
+  )
+
+  // Двое ждут запрос по очереди, каждый держит свою задачу: сцепляется и первая попытка, и повтор.
+  it.each([
+    ['complete', 'doneAt', 'task.completed'],
+    ['assign', 'ownerId', 'task.updated'],
+  ] as const)(
+    'повтор «%s» сцепился с другой транзакцией: третья попытка, всё записано один раз (тикет crm-build/27)',
+    async (action, field, event) => {
+      const ids = [
+        await insertTask(admin.id),
+        await insertTask(admin.id),
+        await insertTask(admin.id),
+      ].sort()
+      const before = await notificationsOf(other.id)
+      const holders = [
+        await h.owner.startTransaction().execute(),
+        await h.owner.startTransaction().execute(),
+      ]
+      try {
+        const lock = (trx: Kysely<Database>, id = '') =>
+          trx.selectFrom('task').select('id').where('id', '=', id).forUpdate().execute()
+        for (const [i, trx] of holders.entries()) {
+          // Взаимную блокировку замечает запрос, а не эта транзакция.
+          await sql`set local deadlock_timeout = '30s'`.execute(trx)
+          await lock(trx, ids[i + 1])
+        }
+        const changing = bulk(admin, {
+          ids,
+          action,
+          ...(action === 'assign' ? { ownerId: other.id } : {}),
+        })
+        for (const trx of holders) {
+          const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(trx)
+          // Запрос держит первую задачу и ждёт задачу именно этой транзакции.
+          await vi.waitFor(
+            async () => {
+              const waiting = await sql`
+                select pid from pg_stat_activity where ${rows[0]?.pid} = any(pg_blocking_pids(pid))
+              `.execute(h.owner)
+              expect(waiting.rows).toHaveLength(1)
+            },
+            { timeout: 10_000, interval: 10 },
+          )
+          await lock(trx, ids[0])
+          await trx.commit().execute()
+        }
+        const result = await json<BulkResult>(await changing)
+        expect([...result.changed].sort()).toEqual(ids)
+      } finally {
+        for (const trx of holders) if (!trx.isCommitted) await trx.rollback().execute()
+      }
+      for (const id of ids) {
+        expect(await historyOf(id)).toEqual([{ field, actor_id: admin.id }])
+        expect(await eventsOf(id)).toEqual([event])
+      }
+      expect((await notificationsOf(other.id)).slice(before.length)).toEqual(
+        action === 'assign'
+          ? [{ kind: 'task_assigned', task_id: null, count: 3, actor_user_id: admin.id }]
+          : [],
+      )
+    },
+  )
+
+  it.each(['complete', 'assign'] as const)(
+    '«%s» сцепляется на каждой попытке: 503 RECORDS_BUSY, не записано ничего (тикет crm-build/27)',
+    async (action) => {
+      const ids = [await insertTask(admin.id), await insertTask(admin.id)]
+      const before = await notificationsOf(other.id)
+      // Событие пишется после задач и истории: отказ на нём застаёт их уже записанными.
+      const res = await deadlockOnEvents(h.owner, () =>
+        bulk(admin, { ids, action, ...(action === 'assign' ? { ownerId: other.id } : {}) }),
+      )
+      expect(res.status).toBe(503)
+      expect(await problemOf(res)).toEqual({ code: 'RECORDS_BUSY' })
+      for (const row of await taskRows(ids)) {
+        expect(row).toMatchObject({ owner_id: admin.id, done_at: null, done_by: null })
+      }
+      for (const id of ids) {
+        expect(await historyOf(id)).toEqual([])
+        expect(await eventsOf(id)).toEqual([])
+      }
+      expect(await notificationsOf(other.id)).toEqual(before)
     },
   )
 

@@ -400,6 +400,10 @@ export function useDealInlineEdit({
     if (error instanceof ListsApiError && error.status === 403) {
       return t('inline.denied', { field: label })
     }
+    // Попытки сервера кончились (apps/api/src/http/busy-retry.ts): правку стоит повторить.
+    if (error instanceof ListsApiError && error.code === 'RECORDS_BUSY') {
+      return t('inline.failedWith', { field: label, problem: t('inline.busy') })
+    }
     return failedText(label, error)
   }
 

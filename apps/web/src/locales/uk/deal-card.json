@@ -240,6 +240,7 @@
     "CONTACT_IN_TRASH": "Контакт у кошику.",
     "ORGANIZATION_NOT_FOUND": "Організацію не знайдено.",
     "OWNER_NOT_MEMBER": "Цей користувач не працює в проєкті.",
+    "RECORDS_BUSY": "Записи саме змінював хтось інший. Спробуйте ще раз.",
     "LOST_REASON_REQUIRED": "Оберіть причину програшу.",
     "LOST_REASON_NOT_FOUND": "Причину не знайдено.",
     "LOST_REASON_ARCHIVED": "Причина в архіві — оберіть іншу.",

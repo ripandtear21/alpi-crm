@@ -185,6 +185,27 @@ describe('ответственный сделки без права «корис
     expect(await ownerButton('Олена Коваль')).toBeTruthy()
   })
 
+  it.each([
+    ['uk', 'Записи саме змінював хтось інший. Спробуйте ще раз.'],
+    ['ru', 'Записи в это время менял кто-то ещё. Попробуйте снова.'],
+  ] as const)(
+    'сделку всё время меняет кто-то ещё (503 RECORDS_BUSY), %s: просьба повторить (тикет crm-build/27)',
+    async (language, message) => {
+      const api = teamlead(OTHER_USER_ID)
+      api.update = async () => {
+        throw new DealCardApiError(503, 'RECORDS_BUSY')
+      }
+      await renderCard(api, { language })
+      const name = createI18n(language).getFixedT(language, 'deal-card')('owner.change', {
+        name: 'Олена Коваль',
+      })
+      fireEvent.click(await screen.findByRole('button', { name }))
+      const menu = await screen.findByRole('menu', { name })
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Богдана Вигадана' }))
+      expect((await screen.findByRole('alert')).textContent).toBe(message)
+    },
+  )
+
   it('список людей недоступен — остаются сам пользователь и общая очередь', async () => {
     const api = teamlead(OTHER_USER_ID)
     api.ownerList = null

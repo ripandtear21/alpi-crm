@@ -12,7 +12,7 @@ export type Ctx = Context<PermissionsEnv>
 /** Отказ: статус ответа, код и, если нужно, подробности (поле, ссылка на запись). */
 export interface Refusal<Code extends string> {
   ok: false
-  status: 400 | 403 | 404 | 409 | 422
+  status: 400 | 403 | 404 | 409 | 422 | 503
   code: Code
   details?: Record<string, unknown>
 }

@@ -50,6 +50,7 @@ import {
   prepareCustom,
   readCustomInput,
 } from '../fields/values.ts'
+import { retryBusy } from '../http/busy-retry.ts'
 import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
@@ -444,22 +445,18 @@ async function changeDeal(
   return applyChange(ctx, found.value, set.value)
 }
 
-/** SQLSTATE взаимной блокировки: база откатила одну из сцепившихся транзакций. */
-const DEADLOCK_DETECTED = '40P01'
-
 /**
- * Смена ответственного `change` (changeDeal) в точке сохранения: взаимная блокировка — ещё одна
- * попытка, а не 500. Свои пути держат порядок «сделка, потом задача» (tasks/deal-transfer.ts), а
- * перенос из Pipedrive меняет задачу раньше её сделки. Откат к точке отпускает сделку: тот, с кем
- * сцепились, заканчивает, и вторая попытка видит его запись.
+ * Смена ответственного: changeDeal с повтором после взаимной блокировки (http/busy-retry.ts).
+ * Свои пути держат порядок «сделка, потом задача» (tasks/deal-transfer.ts), а перенос из Pipedrive
+ * меняет задачу раньше её сделки. Откат отпускает сделку: тот, с кем сцепились, заканчивает, и
+ * следующая попытка видит его запись.
  */
-async function retryDeadlock<T>(ctx: DealContext, change: () => Promise<T>): Promise<T> {
-  try {
-    return await inSavepoint(ctx.db, change)
-  } catch (error) {
-    if (sqlState(error) !== DEADLOCK_DETECTED) throw error
-    return change()
-  }
+function changeOwner(
+  ctx: DealContext,
+  id: string,
+  change: (row: DealRow) => Promise<Result<DealSet | null>>,
+): Promise<Result<DealView>> {
+  return retryBusy(ctx.db, () => changeDeal(ctx, id, change))
 }
 
 // ---- Создание -------------------------------------------------------------------------------
@@ -813,7 +810,7 @@ async function updateDeal(
   }
   const changed = await (input.ownerId === undefined
     ? changeDeal(ctx, id, change)
-    : retryDeadlock(ctx, () => changeDeal(ctx, id, change)))
+    : changeOwner(ctx, id, change))
   if (changed.ok && custom) {
     await finishCustom(ctx, { type: 'deal', id: changed.value.id }, custom, { history: true })
   }
@@ -1041,14 +1038,12 @@ async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result
   const fields = readFields({ ownerId: body.ownerId })
   if (!fields.ok) return fields
   const requested = fields.value.ownerId ?? null
-  return retryDeadlock(ctx, () =>
-    changeDeal(ctx, id, async (row) => {
-      if (requested === row.owner_id) return ok(null)
-      const owner = await resolveOwner(ctx, requested, row.owner_id)
-      if (!owner.ok) return owner
-      return ok({ owner_id: owner.value })
-    }),
-  )
+  return changeOwner(ctx, id, async (row) => {
+    if (requested === row.owner_id) return ok(null)
+    const owner = await resolveOwner(ctx, requested, row.owner_id)
+    if (!owner.ok) return owner
+    return ok({ owner_id: owner.value })
+  })
 }
 
 /**
