@@ -21,6 +21,7 @@ import {
   MergesApiError,
   useMergesApi,
 } from './merges-api.tsx'
+import { isRepeatClick, useDealPairs, useFootMessage } from './use-deal-pairs.tsx'
 import '../../../components/merge/merge.css'
 
 // «Об'єднати з…» в карточке контакта (тикет crm-intake/01; ADR 0005): найти второй контакт,
@@ -72,9 +73,7 @@ export function MergeContactDialog({
   const [search, setSearch] = useState('')
   const [chosen, setChosen] = useState<ContactRecord | null>(null)
   const [swapped, setSwapped] = useState(false)
-  /** Сделки, которые объединить вместе с контактами. */
-  const [dealPairs, setDealPairs] = useState<DealPairChoice[]>([])
-  const [error, setError] = useState<string | null>(null)
+  const message = useFootMessage()
   const [sending, setSending] = useState(false)
   const text = search.trim()
 
@@ -94,26 +93,35 @@ export function MergeContactDialog({
   })
   const errorText = useMergeErrorText('contact-card')
   const previewError = preview.isError ? errorText(preview.error) : null
+  const mergedId = merged?.id ?? ''
+  /** Сделки, которые объединить вместе с контактами. */
+  const pairs = useDealPairs({ [mergedId]: preview.data?.mergeableDeals })
+  /** Другой контакт или направление: прежний выбор сделок и сообщение о нём не подходят. */
+  const startOver = () => {
+    pairs.reset()
+    message.clear()
+  }
 
   async function confirm() {
     if (!merged || !preview.isSuccess) return
-    setError(null)
+    if (pairs.takeDropped()) {
+      message.show(t('merge.errors.MERGE_DEAL_PAIR_INVALID'))
+      return
+    }
+    message.clear()
     setSending(true)
     try {
-      await merges.merge(
-        projectId,
-        survivor.id,
-        merged.id,
-        currentPairs(preview.data.mergeableDeals, dealPairs),
-      )
+      await merges.merge(projectId, survivor.id, merged.id, pairs.of(merged.id))
       dropMovedTasks(queryClient, projectId)
       onMerged(survivor.id)
     } catch (failure) {
-      setError(errorText(failure))
+      message.show(errorText(failure))
       // Сделки изменились: список в окне — заново. При обрыве сети не перечитываем: отказ
       // предпросмотра закрыл бы кнопку, и повторить слияние было бы нечем.
       if (failure instanceof MergesApiError && failure.code === 'MERGE_DEAL_PAIR_INVALID') {
-        void preview.refetch()
+        void preview.refetch().then(({ data, isSuccess }) => {
+          if (isSuccess) pairs.settle({ [merged.id]: data.mergeableDeals })
+        })
       }
     } finally {
       setSending(false)
@@ -128,6 +136,7 @@ export function MergeContactDialog({
       className="merge-dialog"
       footer={
         <>
+          {message.node}
           <Button variant="secondary" onClick={onClose}>
             {t('cancel')}
           </Button>
@@ -135,7 +144,9 @@ export function MergeContactDialog({
             variant="primary"
             busy={sending}
             disabled={!merged || !preview.isSuccess}
-            onClick={() => void confirm()}
+            onClick={(event) => {
+              if (!isRepeatClick(event)) void confirm()
+            }}
           >
             {t('merge.submit')}
           </Button>
@@ -158,7 +169,7 @@ export function MergeContactDialog({
           onSelect={(option) => {
             setChosen(suggestions.data?.find((c) => c.id === option.id) ?? null)
             setSwapped(false)
-            setDealPairs([])
+            startOver()
           }}
           {...(suggestions.isSuccess ? { emptyText: t('merge.nothingFound') } : {})}
         />
@@ -179,7 +190,7 @@ export function MergeContactDialog({
               size="sm"
               onClick={() => {
                 setSwapped((value) => !value)
-                setDealPairs([])
+                startOver()
               }}
             >
               {t('merge.swap')}
@@ -190,7 +201,7 @@ export function MergeContactDialog({
               onClick={() => {
                 setChosen(null)
                 setSwapped(false)
-                setDealPairs([])
+                startOver()
               }}
             >
               {t('merge.another')}
@@ -198,27 +209,25 @@ export function MergeContactDialog({
           </div>
           {preview.isPending && <p role="status">{t('merge.previewLoading')}</p>}
           {previewError && (
-            <p className="ui-notice" role="alert">
+            <div className="ui-notice" role="alert">
               {previewError}
-            </p>
+              <Button size="sm" busy={preview.isFetching} onClick={() => void preview.refetch()}>
+                {t('merge.previewRetry')}
+              </Button>
+            </div>
           )}
           {preview.isSuccess && (
             <>
               <PreviewDetails projectId={projectId} preview={preview.data} />
               <DealPairs
                 deals={preview.data.mergeableDeals}
-                chosen={dealPairs}
-                onChange={setDealPairs}
+                chosen={pairs.of(mergedId)}
+                onChange={(next) => pairs.choose(mergedId, next)}
               />
             </>
           )}
           <p className="record-card__muted">{t('merge.undoHint')}</p>
         </>
-      )}
-      {error && (
-        <p className="ui-notice" role="alert">
-          {error}
-        </p>
       )}
     </Dialog>
   )
@@ -282,34 +291,18 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: Me
 }
 
 /**
- * Выбранные пары, обе сделки которых есть в предпросмотре `deals`. Список перечитывается, пока окно
- * открыто: пару с закрытой или переданной сделкой не показать и не отправить.
- */
-export function currentPairs(deals: MergeableDeals[], chosen: DealPairChoice[]): DealPairChoice[] {
-  const has = (list: MergePairDeal[], id: string) => list.some((deal) => deal.id === id)
-  return chosen.filter(({ keepDealId, mergeDealId }) =>
-    deals.some(
-      ({ survivorDeals, mergedDeals }) =>
-        (has(survivorDeals, keepDealId) && has(mergedDeals, mergeDealId)) ||
-        (has(survivorDeals, mergeDealId) && has(mergedDeals, keepDealId)),
-    ),
-  )
-}
-
-/**
  * Открытые сделки обоих в одной воронке: у каждой сделки скрываемого контакта — выбор «лишити
  * окремою» (сначала) или с какой сделкой оставшегося объединить. Сделка — не больше чем в одной
  * паре: занятая в списках остальных недоступна, и там сказано почему. `taken` — сделки, которые
- * уже скрывает другое слияние того же окна. Список полный, предела нет. Выбранной сделки в
- * перечитанном списке нет — пара снята (currentPairs), и блок об этом говорит, пока выбор не
- * изменят. Общий с экраном «Дублі» (тикет crm-intake/05).
+ * уже скрывает другое слияние того же окна. Список полный, предела нет. `chosen` — только пары,
+ * сделки которых в списке есть (use-deal-pairs.tsx). Общий с экраном «Дублі» (тикет crm-intake/05).
  *
  * shortcut: каждый выбор держит все сделки оставшегося в воронке; переделать на поле с поиском,
  * если у обоих контактов станет обычным больше сотни открытых сделок в одной воронке.
  */
 export function DealPairs({
   deals,
-  chosen: selected,
+  chosen,
   taken = [],
   onChange,
 }: {
@@ -320,13 +313,7 @@ export function DealPairs({
 }) {
   const { t } = useTranslation('contact-card')
   const format = useFormat()
-  const chosen = currentPairs(deals, selected)
-  const dropped = chosen.length < selected.length && (
-    <p className="ui-notice" role="status">
-      {t('merge.dealPairs.dropped')}
-    </p>
-  )
-  if (deals.length === 0) return dropped || null
+  if (deals.length === 0) return null
   /** Сумма и день создания: названия у сделок одного человека часто одинаковые. */
   const meta = (deal: MergePairDeal) =>
     t('merge.dealPairs.meta', {
@@ -346,7 +333,6 @@ export function DealPairs({
     <section className="merge-pairs" aria-label={t('merge.dealPairs.title')}>
       <h3 className="merge-preview__title">{t('merge.dealPairs.title')}</h3>
       <p>{t('merge.dealPairs.hint')}</p>
-      {dropped}
       {deals.map(({ pipeline, survivorDeals, mergedDeals }) => {
         const name = t('merge.dealPairs.pipeline', { name: pipeline.name })
         return (

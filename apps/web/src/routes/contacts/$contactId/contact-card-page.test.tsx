@@ -829,11 +829,21 @@ describe('карточка контакта: слияние (тикет crm-inta
         )
       }
       const merged = () => merges.calls.filter((call) => call.startsWith('merge '))
+      const click = () => fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати" }))
+      /** Сообщения рядом с кнопками окна: подвал виден при любой прокрутке списка. */
+      const messages = () =>
+        [...dialog.querySelectorAll('.ui-dialog__foot [role="alert"]')].map((n) => n.textContent)
       return {
-        ...{ dialog, block, merges, preview },
-        ...{ sides, choice, choose, options, swap, submit, merged },
+        ...{ dialog, block, merges, preview, messages },
+        ...{ sides, choice, choose, options, swap, submit, merged, click },
       }
     }
+
+    const DROPPED =
+      "Список угод змінився, і пари з угодами, яких у ньому вже немає, не об'єднуються. Перевірте вибір і об'єднайте ще раз."
+    const MERGE = `merge ${CONTACT_ID} ${OTHER_CONTACT_ID}`
+    /** Человек вернулся на вкладку: список в окне перечитывается сам. */
+    const comeBack = () => fireEvent(window, new Event('visibilitychange'))
 
     it('ничего не выбрано — у сделки «лишити окремою», слияние уходит без пар', async () => {
       const { block, sides, choice, options, submit, merged } = await openDeals([
@@ -890,25 +900,126 @@ describe('карточка контакта: слияние (тикет crm-inta
       )
     })
 
-    it('сделку пары закрыли, сервер отказал — список перечитан, пара снята, повтор уходит без неё', async () => {
-      const { dialog, block, merges, preview, choice, choose, submit, merged } = await openDeals([
+    it('сделку пары закрыли, сервер отказал — сообщение у кнопок до повтора, повтор уходит без пары', async () => {
+      const { dialog, merges, preview, choice, choose, click, messages, merged } = await openDeals([
         inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
       ])
       choose('m1', 's1')
       choose('m2', 's2')
       preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1', 'm2'])]
       merges.fail = new MergesApiError(422, 'MERGE_DEAL_PAIR_INVALID')
-      fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати" }))
-      expect(await within(block).findByText(/^Список угод змінився: пари/)).toBeTruthy()
-      expect(choice('m1').value).toBe('')
+      click()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
       expect(choice('m2').value).toBe('s2')
-      await submit()
+      expect(messages()).toEqual([DROPPED])
+      expect(within(dialog).getAllByText(/^Список угод змінився/)).toHaveLength(1)
+      click()
       await waitFor(() =>
-        expect(merged()).toEqual([
-          `merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=s1<m1,s2<m2`,
-          `merge ${CONTACT_ID} ${OTHER_CONTACT_ID} pairs=s2<m2`,
-        ]),
+        expect(merged()).toEqual([`${MERGE} pairs=s1<m1,s2<m2`, `${MERGE} pairs=s2<m2`]),
       )
+    })
+
+    it('список обновился сам: первое нажатие не сливает, а говорит о снятой паре, второе уходит без неё', async () => {
+      const { dialog, preview, choice, choose, click, messages, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      choose('m2', 's2')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1', 'm2'])]
+      comeBack()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
+      click()
+      expect(merged()).toEqual([])
+      expect(messages()).toEqual([DROPPED])
+      expect(choice('m2').value).toBe('s2')
+      expect(await axeViolations(dialog)).toEqual([])
+      click()
+      await waitFor(() => expect(merged()).toEqual([`${MERGE} pairs=s2<m2`]))
+    })
+
+    it('снятая пара не забыта, если до нажатия изменили другую строку; её сделка снова свободна', async () => {
+      const { block, preview, choice, choose, click, messages, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      expect(choice('m2').options[1]?.disabled).toBe(true)
+      preview.mergeableDeals = [inPipeline('Продажі', ['s1', 's2'], ['m2'])]
+      comeBack()
+      await waitFor(() => expect(within(block).getAllByRole('combobox')).toHaveLength(1))
+      expect(choice('m2').options[1]?.disabled).toBe(false)
+      choose('m2', 's1')
+      click()
+      expect(merged()).toEqual([])
+      expect(messages()).toEqual([DROPPED])
+      click()
+      await waitFor(() => expect(merged()).toEqual([`${MERGE} pairs=s1<m2`]))
+    })
+
+    it('после сообщения снялась ещё одна пара — нажатие снова ничего не шлёт, сообщение объявлено заново', async () => {
+      const { dialog, preview, choice, choose, click, merged } = await openDeals([
+        inPipeline('Продажі', ['s1', 's2'], ['m1', 'm2']),
+      ])
+      choose('m1', 's1')
+      choose('m2', 's2')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1', 'm2'])]
+      comeBack()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
+      click()
+      const first = within(dialog).getByRole('alert')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s3'], ['m1', 'm2'])]
+      comeBack()
+      await waitFor(() => expect(choice('m2').value).toBe(''))
+      click()
+      expect(merged()).toEqual([])
+      const second = within(dialog).getByRole('alert')
+      expect(second.textContent).toBe(DROPPED)
+      // Тот же элемент с тем же текстом программа чтения с экрана второй раз не прочтёт.
+      expect(second).not.toBe(first)
+      click()
+      await waitFor(() => expect(merged()).toEqual([MERGE]))
+    })
+
+    it('двойной щелчок не сливает вслепую: второй щелчок подряд не считается', async () => {
+      const { dialog, preview, choice, choose, click, merged } = await openDeals([
+        inPipeline('Продажі', ['s1'], ['m1']),
+      ])
+      choose('m1', 's1')
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1'])]
+      comeBack()
+      await waitFor(() => expect(choice('m1').value).toBe(''))
+      const button = within(dialog).getByRole('button', { name: "Об'єднати" })
+      fireEvent.click(button, { detail: 1 })
+      fireEvent.click(button, { detail: 2 })
+      expect(merged()).toEqual([])
+      click()
+      await waitFor(() => expect(merged()).toEqual([MERGE]))
+    })
+
+    it('после отказа список не перечитался — «Спробувати ще раз» читает его снова', async () => {
+      const { dialog, merges, preview, choose, click, messages, merged } = await openDeals([
+        inPipeline('Продажі', ['s1'], ['m1']),
+      ])
+      choose('m1', 's1')
+      const read = merges.preview
+      merges.preview = async () => {
+        merges.preview = read
+        throw new MergesApiError(500, 'INTERNAL')
+      }
+      preview.mergeableDeals = [inPipeline('Продажі', ['s2'], ['m1'])]
+      merges.fail = new MergesApiError(422, 'MERGE_DEAL_PAIR_INVALID')
+      click()
+      const retry = await within(dialog).findByRole('button', { name: 'Спробувати ще раз' })
+      expect(messages()).toEqual([DROPPED])
+      fireEvent.click(retry)
+      await within(dialog).findByRole('region', { name: 'Відкриті угоди в одній воронці' })
+      const again = within(dialog).getByRole('combobox', { name: /«Угода m1»/ })
+      expect((again as HTMLSelectElement).value).toBe('')
+      expect(within(dialog).queryByRole('button', { name: 'Спробувати ще раз' })).toBeNull()
+      // Пара снялась уже после отказа: о ней сказано ещё раз, до отправки.
+      click()
+      expect(merged()).toHaveLength(1)
+      click()
+      await waitFor(() => expect(merged()).toEqual([`${MERGE} pairs=s1<m1`, MERGE]))
     })
 
     it('по десять сделок в воронке и вторая воронка: строка на сделку, а не на сочетание', async () => {

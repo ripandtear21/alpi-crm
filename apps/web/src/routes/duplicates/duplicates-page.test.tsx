@@ -269,7 +269,9 @@ describe('экран «Дублі»', () => {
     })
 
     const DROPPED =
-      "Список угод змінився: пари, яких у ньому вже немає, знято. Перевірте вибір перед об'єднанням."
+      "Список угод змінився, і пари з угодами, яких у ньому вже немає, не об'єднуються. Перевірте вибір і об'єднайте ще раз."
+    /** Человек вернулся на вкладку: предпросмотры в окне перечитываются сами. */
+    const comeBack = () => fireEvent(window, new Event('visibilitychange'))
 
     /** Остаётся контакт 2 (самый старый) со сделкой `k`; у контакта 1 — сделка `a`, у 3 — `c`. */
     async function openPairs() {
@@ -301,14 +303,18 @@ describe('экран «Дублі»', () => {
             ),
           }),
         )
-      const confirm = async () => {
+      const click = () =>
         fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
-        await waitFor(() =>
-          expect(api.calls.filter((call) => call.startsWith('merge'))).toHaveLength(2),
-        )
-        return api.calls.filter((call) => call.startsWith('merge'))
+      const merged = () => api.calls.filter((call) => call.startsWith('merge'))
+      const confirm = async () => {
+        click()
+        await waitFor(() => expect(merged()).toHaveLength(2))
+        return merged()
       }
-      return { api, deals, dialog, choice, pair, swap, confirm }
+      /** Сообщения рядом с кнопками окна: подвал виден при любой прокрутке списка. */
+      const messages = () =>
+        [...dialog.querySelectorAll('.ui-dialog__foot [role="alert"]')].map((n) => n.textContent)
+      return { api, deals, dialog, choice, pair, swap, confirm, click, merged, messages }
     }
 
     it('пары не выбраны — слияния уходят без них', async () => {
@@ -341,29 +347,78 @@ describe('экран «Дублі»', () => {
       ])
     })
 
-    it('сделку пары закрыли, сервер отказал — пара снята, об этом сказано, сделка снова свободна, повтор уходит без пары', async () => {
-      const { api, deals, dialog, choice, pair, swap } = await openPairs()
+    it('сделку пары закрыли, сервер отказал — сообщение у кнопок до повтора, сделка снова свободна, повтор уходит без пары', async () => {
+      const { api, deals, dialog, choice, pair, swap, click, merged, messages } = await openPairs()
       pair('a')
       swap('a')
       expect(choice('c').options[1]?.disabled).toBe(true)
       // Сделку `a` закрыли; у контакта 1 осталась другая.
       deals[ID(1)] = [dealsOf('k', 'b')]
       api.failNext('MERGE_DEAL_PAIR_INVALID', 422)
-      const submit = () =>
-        fireEvent.click(within(dialog).getByRole('button', { name: "Об'єднати (2)" }))
-      submit()
-      expect(await within(dialog).findByText(DROPPED)).toBeTruthy()
-      expect(choice('b').value).toBe('')
+      click()
+      await waitFor(() => expect(choice('b').value).toBe(''))
       expect(choice('c').options[1]?.disabled).toBe(false)
       expect(choice('c').options[1]?.textContent).toMatch(/^Об'єднати з «Угода k»/)
+      expect(messages()).toEqual([DROPPED])
+      expect(within(dialog).getAllByText(/^Список угод змінився/)).toHaveLength(1)
 
-      submit()
+      click()
       await waitFor(() =>
-        expect(api.calls.filter((call) => call.startsWith('merge'))).toEqual([
+        expect(merged()).toEqual([
           `merge ${ID(2)} ${ID(1)} pairs=a<k`,
           `merge ${ID(2)} ${ID(1)}`,
           `merge ${ID(2)} ${ID(3)}`,
         ]),
+      )
+    })
+
+    it('список обновился сам: первое нажатие не сливает, а говорит о снятой паре, второе уходит без неё', async () => {
+      const { deals, choice, pair, click, merged, messages } = await openPairs()
+      pair('a')
+      pair('c')
+      deals[ID(1)] = [dealsOf('k', 'b')]
+      comeBack()
+      await waitFor(() => expect(choice('b').value).toBe(''))
+      click()
+      expect(merged()).toEqual([])
+      expect(messages()).toEqual([DROPPED])
+      expect(choice('c').value).toBe('k')
+      click()
+      await waitFor(() =>
+        expect(merged()).toEqual([`merge ${ID(2)} ${ID(1)}`, `merge ${ID(2)} ${ID(3)} pairs=k<c`]),
+      )
+    })
+
+    it('отказ по другой причине, а пара снялась — следующее нажатие сначала говорит о ней', async () => {
+      const { api, deals, choice, pair, click, merged, messages } = await openPairs()
+      pair('a')
+      deals[ID(1)] = [dealsOf('k', 'b')]
+      api.failNext('MERGE_RETRY')
+      click()
+      await waitFor(() => expect(choice('b').value).toBe(''))
+      expect(messages()).not.toEqual([DROPPED])
+      click()
+      expect(merged()).toHaveLength(1)
+      expect(messages()).toEqual([DROPPED])
+      click()
+      await waitFor(() =>
+        expect(merged().slice(1)).toEqual([`merge ${ID(2)} ${ID(1)}`, `merge ${ID(2)} ${ID(3)}`]),
+      )
+    })
+
+    it('снятая пара не забыта, если до нажатия изменили сделку другой записи', async () => {
+      const { deals, choice, pair, click, merged, messages } = await openPairs()
+      pair('a')
+      deals[ID(1)] = [dealsOf('k', 'b')]
+      comeBack()
+      await waitFor(() => expect(choice('b').value).toBe(''))
+      pair('c')
+      click()
+      expect(merged()).toEqual([])
+      expect(messages()).toEqual([DROPPED])
+      click()
+      await waitFor(() =>
+        expect(merged()).toEqual([`merge ${ID(2)} ${ID(1)}`, `merge ${ID(2)} ${ID(3)} pairs=k<c`]),
       )
     })
   })

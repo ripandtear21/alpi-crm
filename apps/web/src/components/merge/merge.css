@@ -63,6 +63,12 @@
   margin-top: var(--s-3);
 }
 
+/* Сообщение у кнопок окна: своей строкой подвала над ними. */
+.merge-message {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
 .merge-list {
   list-style: none;
   margin: 0;
@@ -92,10 +98,6 @@
 
 /* Открытые сделки скрываемого контакта по воронкам: у каждой — выбор, с какой объединить (тикеты
    crm-deals/17, crm-intake/14). Список прокручивается вместе с телом окна, подвал с кнопками виден. */
-.merge-pairs > .ui-notice {
-  margin-top: var(--s-2);
-}
-
 .merge-pairs__pipeline {
   margin: var(--s-3) 0 0;
   font-size: var(--fs-ui);
