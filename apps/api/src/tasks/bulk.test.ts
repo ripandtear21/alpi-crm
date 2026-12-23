@@ -1,5 +1,6 @@
 import { fullPermissions, ROLE_TEMPLATES, type RolePermissions } from '@alpi/shared'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { sql } from 'kysely'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
@@ -348,6 +349,46 @@ describe('POST /v1/tasks/bulk', () => {
     const [row] = await taskRows([own])
     expect(row?.done_at).toBeNull()
   })
+
+  it.each([
+    ['complete', 'doneAt', 'task.completed'],
+    ['assign', 'ownerId', 'task.updated'],
+  ] as const)(
+    'взаимная блокировка на «%s»: вторая попытка, все задачи изменены один раз (тикет crm-build/25)',
+    async (action, field, event) => {
+      const ids = [await insertTask(admin.id), await insertTask(admin.id)].sort()
+      let changing: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку замечает запрос, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        const lock = (id = '') =>
+          trx.selectFrom('task').select('id').where('id', '=', id).forUpdate().execute()
+        await lock(ids[1])
+        changing = bulk(admin, {
+          ids,
+          action,
+          ...(action === 'assign' ? { ownerId: other.id } : {}),
+        })
+        await vi.waitFor(
+          async () => {
+            const { rows } = await sql<{ waiting: number }>`
+              select count(*)::int as waiting from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'
+            `.execute(h.owner)
+            expect(rows[0]?.waiting).toBe(1)
+          },
+          { timeout: 10_000, interval: 10 },
+        )
+        await lock(ids[0])
+      })
+      const result = await json<BulkResult>((await changing) as Response)
+      expect([...result.changed].sort()).toEqual(ids)
+      for (const id of ids) {
+        expect(await historyOf(id)).toEqual([{ field, actor_id: admin.id }])
+        expect(await eventsOf(id)).toEqual([event])
+      }
+    },
+  )
 
   it('ключ API — 403 API_KEY_NOT_ALLOWED: массовые действия только сессией', async () => {
     const own = await insertTask(admin.id)

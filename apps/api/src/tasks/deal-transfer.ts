@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import { lockDeals } from '../deals/store.ts'
 import { emitTaskEvent, type TaskEventState } from '../events/task-events.ts'
 import { lockActiveMember } from '../members/active-member.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
@@ -149,7 +150,8 @@ const dealAtMove = sql<string | null>`(
 /**
  * Перед порцией отмены `undoId`: сделки `dealIds`, их прежние ответственные и потом задачи,
  * перешедшие с ними, — в том же порядке, что у самой передачи (lockDealsWithTasks). Задачи с
- * операциями не переходили — ничего.
+ * операциями не переходили — только сделки (тикет crm-build/25). Основные контакты сделок — до
+ * них (deals/store.ts, lockDeals): возврат сделки из корзины блокирует и контакт.
  */
 export async function lockReturningTasks(
   trx: Transaction<Database>,
@@ -157,12 +159,12 @@ export async function lockReturningTasks(
   dealIds: readonly string[],
 ): Promise<void> {
   if (dealIds.length === 0) return
+  await lockDeals(trx, dealIds)
   const { rows } = await sql<{ id: string }>`
     select distinct t.id from ${movedByUndone(undoId)}
     where c.entity_type = 'task' and c.field = 'ownerId' and ${dealAtMove} = any(${[...dealIds]})
   `.execute(trx)
   if (rows.length === 0) return
-  await lockRows(trx, 'deal', dealIds)
   // Кому вернутся сделки — «было» ответственного в отменяемых операциях; не участник — отказ
   // записи (history/bulk-undo/deal-fields.ts).
   const previous = await sql<{ id: string }>`

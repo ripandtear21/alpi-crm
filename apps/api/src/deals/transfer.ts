@@ -94,11 +94,14 @@ export const transferDeals: BulkAction = {
     const scope = ctx.access.permissions.scopes.deals.write
     // Получатель — тоже в охвате изменения: тимлид передаёт только внутри своей команды.
     if (!ownerAllowed(toUserId, scope, ctx.viewer)) return new Set()
+    // Сделки порции — под блокировкой по порядку id до первой записи, как в deals/bulk.ts.
     const rows = await trx
       .selectFrom('deal')
       .select('id')
       .where('id', 'in', [...ids])
       .where(dealInScope(sql.ref('deal.owner_id'), scope, ctx.viewer))
+      .orderBy('id')
+      .forUpdate()
       .execute()
     const allowed = rows.map((r) => r.id)
     // В общую очередь задачи не переходят: держать их незачем.

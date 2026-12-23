@@ -96,11 +96,26 @@ const malformed: BulkAction = {
 /** То же действие, но вместо «массовых операций» — своё отдельное право (как передача сделок). */
 const standalone: BulkAction = { ...increment, standalone: 'transfer_deals' }
 
+/** Блокировка, из-за которой порция сцепляется с другой транзакцией внутри записи. */
+const CONFLICT = 25
+/** Первая запись изменена, на второй порция ждёт чужую блокировку. */
+const contended: BulkAction = {
+  ...increment,
+  async apply(trx, id, ctx) {
+    await increment.apply(trx, id, ctx)
+    const { rows } = await sql<{ changed: number }>`
+      select count(*)::int as changed from bulk_probe where value = 1 and owner_user_id = 'contended'
+    `.execute(trx)
+    if (rows[0]?.changed === 2) await sql`select pg_advisory_xact_lock(${CONFLICT})`.execute(trx)
+  },
+}
+
 const ACTIONS = new Map([
   ['probe.increment', increment],
   ['probe.standalone', standalone],
   ['probe.crash', crash],
   ['probe.malformed', malformed],
+  ['probe.contended', contended],
 ])
 
 describe('массовые операции', () => {
@@ -442,6 +457,80 @@ describe('массовые операции', () => {
     expect(job.finishedAt).not.toBeNull()
     expect(new Set((await values(ids)).values())).toEqual(new Set([0]))
   })
+
+  it('взаимная блокировка на каждой попытке: повторы кончились — операция остановлена с RECORDS_BUSY, записи не изменены', async () => {
+    const ids = await insertProbe(projectA, 2, 'contended')
+    let started = ''
+    await h.owner.transaction().execute(async (trx) => {
+      // Взаимную блокировку замечает порция, а не эта транзакция.
+      await sql`set local deadlock_timeout = '30s'`.execute(trx)
+      await sql`select pg_advisory_xact_lock(${CONFLICT})`.execute(trx)
+      const res = await start(admin, projectA, { action: 'probe.contended', selection: { ids } })
+      expect(res.status).toBe(202)
+      started = ((await res.json()) as BulkJobSummary).id
+      await vi.waitFor(
+        async () => {
+          const { rows } = await sql<{ waiting: number }>`
+            select count(*)::int as waiting from pg_stat_activity
+            where datname = current_database() and wait_event = 'advisory'
+          `.execute(h.owner)
+          expect(rows[0]?.waiting).toBe(1)
+        },
+        { timeout: 20_000, interval: 20 },
+      )
+      await sql`select 1 from bulk_probe where id = ${ids[0]} for update`.execute(trx)
+    })
+    const job = await waitFinished(admin, projectA, started)
+    expect(job).toMatchObject({
+      status: 'failed',
+      failure: 'RECORDS_BUSY',
+      processed: 0,
+      failed: 0,
+      errors: [],
+    })
+    expect(job.finishedAt).not.toBeNull()
+    expect(new Set((await values(ids)).values())).toEqual(new Set([0]))
+  })
+
+  it.each(['40P01', '40001'])(
+    'ошибка %s на записи: порция откатывается, повтор обрабатывает каждую запись один раз',
+    async (code) => {
+      const ids = await insertProbe(projectA, 3, admin.id)
+      let raised = false
+      const flaky: BulkAction = {
+        ...increment,
+        async apply(trx, id, ctx) {
+          await increment.apply(trx, id, ctx)
+          if (id !== ids[1] || raised) return
+          raised = true
+          await sql`do ${sql.lit(`begin raise exception 'конфликт' using errcode = '${code}'; end`)}`.execute(
+            trx,
+          )
+        },
+      }
+      const flakyActions = new Map([['probe.flaky', flaky]])
+      const { id } = await withProject(h.appDb, projectA, (trx) =>
+        trx
+          .insertInto('bulk_job')
+          .values({
+            project_id: projectA,
+            initiator_id: admin.id,
+            action: 'probe.flaky',
+            selection: JSON.stringify({ ids }),
+            params: JSON.stringify({}),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow(),
+      )
+      const message = { projectId: projectA, bulkJobId: id }
+      await expect(runBulkJob(h.appDb, flakyActions, message)).rejects.toMatchObject({ code })
+      expect(new Set((await values(ids)).values())).toEqual(new Set([0]))
+      await runBulkJob(h.appDb, flakyActions, message)
+      expect([...(await values(ids)).values()]).toEqual([1, 1, 1])
+      const res = await admin.call(app, 'GET', `/v1/bulk-jobs/${id}`, { project: projectA })
+      expect(await res.json()).toMatchObject({ status: 'done', processed: 3, failed: 0 })
+    },
+  )
 
   it('неподходящий код ошибки и длинный id записи не ломают журнал ошибок', async () => {
     const res = await start(admin, projectA, {
