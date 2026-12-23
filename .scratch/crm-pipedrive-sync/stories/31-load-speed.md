@@ -1,0 +1,151 @@
+# Code story — crm-pipedrive-sync 31: Ускорить запись `pipedrive-sync load`
+
+Kind: pr · Epic: crm-pipedrive-sync · Ticket: 31 · PR: - · Language: ru
+
+## 1. Что было не так
+
+Полная загрузка по первому расчёту шла бы 14–24 часа. Профиль показал: на свободном компьютере она в несколько раз быстрее, но две вещи дорожали с каждой новой записью — поиск ссылки по id Pipedrive, пока у PostgreSQL нет статистики, и поиск закреплённых заметок. А обрыв посреди сделок заставлял пройти их все с начала.
+- Требование: [Что сделать](../issues/31-load-speed.md#что-сделать)
+
+## 2. Поиск ссылки не зависит от статистики
+
+Code: `packages/db/migrations/0065_external_link_record_idx.ts:15-21` · key lines: 18, 20
+```ts
+export async function up(db: Kysely<unknown>): Promise<void> {
+  await sql`
+    create index external_link_record_idx
+      on external_link (project_id, entity_id, entity_type, source)
+  `.execute(db)
+  await sql`drop index external_link_entity_idx`.execute(db)
+}
+```
+
+- Что делает: заменяет индекс `external_link` на такой, который начинается с id записи CRM. Для поиска по id Pipedrive остаётся один подходящий — уникальный ключ таблицы.
+- Почему здесь: прежний индекс и уникальный ключ начинались одинаково, и без статистики PostgreSQL выбирал не тот; причина записана в комментарии миграции. Применённая миграция 0059 не переписывалась.
+- Без него: в `load --dry-run` и в первые минуты `load` каждая запись перебирала бы все ссылки своего типа.
+- Требование: [Что сделать, п. 1](../issues/31-load-speed.md#что-сделать)
+- Риски и пробелы test-ов: план без статистики проверяет `project-isolation.test.ts`. Один запрос стал медленнее — очистка корзины на 20 тыс. записей, 21 → 42 мс.
+
+## 3. Заметка не читает все ссылки проекта
+
+Code: `apps/api/src/pipedrive-sync/notes.ts:358-368` · key lines: 360, 363, 364, 365
+```ts
+      from note n
+      left join external_link l on l.project_id = n.project_id and l.entity_type = ${ENTITY}
+        and l.source = ${PIPEDRIVE_SOURCE} and l.entity_id = n.id::text
+        -- Повтор условия готовыми значениями: приведение uuid к text под row-level security не
+        -- уходит в индекс, и без этой строки читались бы все ссылки на заметки проекта.
+        and l.entity_id = any(array(
+          select own.id::text from note own
+          where own.project_id = ${projectId} and ${sql.ref(`own.${record.column}`)} = ${record.id}
+        ))
+      where n.project_id = ${projectId} and ${sql.ref(`n.${record.column}`)} = ${record.id}
+        and n.deleted_at is null
+```
+
+- Что делает: ссылки заметок записи отбираются готовым списком id, а прежнее условие соединения остаётся рядом. Строки в ответе те же.
+- Почему здесь: под row-level security приведение `uuid` к `text` нельзя применить раньше правила доступа, поэтому соединение по `n.id::text` в индекс не уходило. Сравнение с готовыми значениями — можно.
+- Без него: при 25 % объёма заметка писалась 9,2 мс вместо 4,9, и время росло вместе с числом заметок.
+- Требование: [Что сделать, п. 1](../issues/31-load-speed.md#что-сделать)
+- Риски и пробелы test-ов: отбор и закрепление держит `notes.test.ts`; сам план запроса тест не проверяет, есть только замер. Пока нет свежей статистики о заметках, лишнее чтение остаётся.
+
+## 4. Место внутри сущности
+
+Code: `apps/api/src/pipedrive-sync/entities.ts:157-172` · key lines: 163, 164, 166, 168
+```ts
+async function writeInSteps(
+  records: readonly unknown[],
+  progress: WriteProgress | undefined,
+  write: (part: unknown[], result: EntityResult) => Promise<void>,
+): Promise<EntityResult> {
+  const result = emptyResult()
+  const from = progress?.from(records.length)
+  if (from) mergeResult(result, from.result)
+  for (let done = from?.done ?? 0; done < records.length; ) {
+    const part = records.slice(done, done + (progress?.step ?? PLACE_STEP))
+    await write(part, result)
+    done += part.length
+    await progress?.save({ done, total: records.length, result })
+  }
+  return result
+}
+```
+
+- Что делает: пишет записи частями по 500 и после каждой части сохраняет, сколько пройдено и с каким итогом. С сохранённого места начинает со следующей части, а прежний итог добавляет к новому.
+- Почему здесь: одна функция для шести длинных сущностей; опрос и ночная сверка `progress` не передают и идут прежним путём.
+- Без него: обрыв на последней тысяче задач означал бы пройти все 600 тысяч ещё раз.
+- Требование: [Что сделать, п. 3](../issues/31-load-speed.md#что-сделать)
+- Риски и пробелы test-ов: место сохраняется после записей, поэтому повторяется до 500 уже записанных; дублей нет, их версия та же. Ошибки пройденных записей повтор не пробует ещё раз.
+
+## 5. Когда сохранённому месту верить нельзя
+
+Code: `apps/api/src/pipedrive-sync/load.ts:726-739` · key lines: 729, 730, 735, 736
+```ts
+    const result = await def.write(ctx, undefined, {
+      from(total) {
+        // Список другой длины — выгружен заново: место относится не к нему.
+        if (place?.entity !== def.name || place.scope !== scope || place.total !== total)
+          return null
+        options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${total}`)
+        return place
+      },
+      step: options.placeStep ?? PLACE_STEP,
+      save: (reached) => {
+        place = { entity: def.name, scope, ...reached }
+        return save()
+      },
+    })
+```
+
+- Что делает: берёт место, только если сущность, проекты загрузки, маршруты воронок и длина списка те же; иначе начинает сущность с начала.
+- Почему здесь: состояние загрузки уже хранит `load.ts` в `pipedrive_cursor`; место лежит в той же строке.
+- Без него: владелец завёл недостающий маршрут после обрыва, а сделки этой воронки из пройденной части остались бы незаписанными.
+- Требование: [Что сделать, пп. 3 и 4](../issues/31-load-speed.md#что-сделать)
+- Риски и пробелы test-ов: другой маршрут и список другой длины проверяет `load-resume.test.ts`. Список той же длины с другим порядком записей не распознаётся; архив одного запуска для этого надо подменить руками.
+
+## 6. Содержимое базы то же
+
+Code: `apps/api/src/pipedrive-sync/load-resume.test.ts:250-259` · key lines: 252, 253, 254, 256
+```ts
+/** Содержимое обеих баз совпало во всех таблицах; возвращает его. */
+async function expectSame() {
+  const expected = await dbContent(even.owner, startedAt)
+  const actual = await dbContent(torn.owner, startedAt)
+  expect(Object.keys(actual)).toEqual(Object.keys(expected))
+  for (const [table, rows] of Object.entries(expected)) {
+    expect(actual[table], table).toEqual(rows)
+  }
+  return actual
+}
+```
+
+- Что делает: сравнивает все таблицы двух баз: одна записана без остановок и с прежним индексом, другая — с обрывом посреди пяти сущностей.
+- Почему здесь: тикет требует повторяемого сравнения. Случайные id заменяет `testing/db-content.ts`, время «сейчас» прощается только в названных столбцах.
+- Без него: ускорение, которое теряет дату или автора, прошло бы незамеченным.
+- Требование: [Done when](../issues/31-load-speed.md#done-when)
+- Риски и пробелы test-ов: обе базы пишет нынешний код; против базы, написанной прежним кодом, сравнение сделано один раз.
+
+## 7. Что сознательно не меняли
+
+Каждая запись по-прежнему своя транзакция; триггеры, row-level security, роль приложения и `change_log` не тронуты. Чтение ссылок пачкой по 500 и другие отложенные правки — предложениями с оценкой в [«Результате»](../issues/31-load-speed.md#результат): расчёт уже около двух часов.
+- Требование: [Что сделать, п. 4](../issues/31-load-speed.md#что-сделать)
+
+## 8. Как проверено
+
+- `gate fast` (lint и typecheck) — exit 0.
+- `load-resume.test.ts` (7 тестов) и `project-isolation.test.ts` (79) — exit 0, по пять прогонов. Остальные 28 файлов тестов `pipedrive-sync` и `cli/pipedrive-sync.test.ts` — exit 0.
+- 10 мутантов в копии дерева (место, маршруты, длина списка, итог, порядок сохранения, ошибка записи, ссылки заметок, прежний индекс) — все красные.
+- Загрузка 25 % объёма на поддельном Pipedrive: контакт 3,5 мс, сделка 5,5, задача 4,1, заметка 4,9, код выхода 0. Полный объём — расчёт. Настоящий Pipedrive не запрашивался.
+- Требование: [Done when](../issues/31-load-speed.md#done-when)
+
+## Проверить себя
+
+1. Почему свежая статистика (`ANALYZE`) не заменила бы новый индекс?
+   - Ответ: В `--dry-run` вся запись — одна незакрытая транзакция, и статистики её строк нет. Новый индекс убирает сам неверный выбор: поиску по id Pipedrive подходит только уникальный ключ.
+   - Строки: `packages/db/migrations/0065_external_link_record_idx.ts:6-13`
+2. Процесс убили между записью части и сохранением места. Что случится при повторе?
+   - Ответ: До 500 уже записанных записей пройдут ещё раз без дублей: место сохраняется после записи и обогнать её не может.
+   - Строки: `apps/api/src/pipedrive-sync/entities.ts:165-169`
+3. Зачем рядом с местом хранить маршруты и проекты?
+   - Ответ: От них зависит, куда пишется запись. Сменились — пройденные записи могли бы попасть в другой проект, и сущность надо пройти с начала.
+   - Строки: `apps/api/src/pipedrive-sync/load.ts:375-382`
