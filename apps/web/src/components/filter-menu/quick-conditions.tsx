@@ -19,6 +19,7 @@ import {
   conditionOf,
   type FilterOptions,
   firstCondition,
+  hasBadDate,
 } from './condition-row.tsx'
 import type { FilterMenuApi } from './filter-menu-api.ts'
 import { filterMenuKeys, savedFiltersQuery } from './filter-menu-queries.ts'
@@ -55,6 +56,8 @@ export interface QuickConditionsProps {
 
 interface Draft extends ConditionDraft {
   key: number
+  /** Последнее годное условие строки: действует, пока дату в ней переписывают. */
+  applied?: FilterCondition | undefined
 }
 
 let keys = 0
@@ -79,25 +82,35 @@ export function QuickConditions({
   const { t } = useTranslation('filters')
   const queryClient = useQueryClient()
   const [drafts, setDrafts] = useState<Draft[]>(() =>
-    value.quick.map((condition) => ({ key: nextKey(), value: undefined, ...condition })),
+    value.quick.map((condition) => ({
+      key: nextKey(),
+      value: undefined,
+      ...condition,
+      applied: condition,
+    })),
   )
   const [saving, setSaving] = useState(false)
   const [savedName, setSavedName] = useState<string | null>(null)
   useAutoHide(savedName, setSavedName)
 
-  /** Заполненные условия черновиков — в том виде, в каком их примет сервер. */
-  function complete(list: readonly Draft[]): FilterCondition[] {
-    return list.flatMap((draft) => {
-      const parsed = parseFilter(entity, { and: [conditionOf(draft)] }, customFields)
-      const [condition] = parsed.ok ? groupParts(parsed.filter).items : []
-      return condition && !isFilterGroup(condition) ? [condition] : []
-    })
+  /** Заполненное условие черновика — в том виде, в каком его примет сервер. */
+  function complete(draft: Draft): FilterCondition | undefined {
+    const parsed = parseFilter(entity, { and: [conditionOf(draft)] }, customFields)
+    const [condition] = parsed.ok ? groupParts(parsed.filter).items : []
+    return condition && !isFilterGroup(condition) ? condition : undefined
   }
 
-  function update(next: Draft[]) {
+  // Недописанная дата условие не снимает: список не должен вдруг показать все записи.
+  const isBad = (draft: Draft) => hasBadDate(draft.value) && !complete(draft)
+
+  function update(edited: Draft[]) {
+    const next = edited.map((draft) => ({
+      ...draft,
+      applied: isBad(draft) ? draft.applied : complete(draft),
+    }))
     setDrafts(next)
     setSavedName(null)
-    const quick = complete(next)
+    const quick = next.flatMap(({ applied }) => applied ?? [])
     if (JSON.stringify(quick) !== JSON.stringify(value.quick)) onChange(quick)
   }
 
@@ -136,7 +149,7 @@ export function QuickConditions({
         >
           {t('quick.add')}
         </Button>
-        {value.quick.length > 0 && !saving && (
+        {value.quick.length > 0 && !saving && !drafts.some(isBad) && (
           <Button size="sm" variant="quiet" onClick={() => setSaving(true)}>
             {t('quick.saveAsFilter')}
           </Button>

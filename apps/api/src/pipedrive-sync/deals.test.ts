@@ -1361,6 +1361,37 @@ describe('запись', () => {
       .where('id', '=', (await dealIn(1290)).id)
       .executeTakeFirstOrThrow()
     expect(row.expected_close_date).toBeNull()
+    expect(await openIssues('expected_close_date', 'deal_field')).toEqual([
+      { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+    ])
+  })
+
+  it('ожидаемая дата с годом вне границ — сделка без даты, проблема с исходным значением одна на повторы', async () => {
+    const won = { person_id: 905, status: 'won', won_time: T1 }
+    for (const day of ['0026-05-10', '20265-05-10']) {
+      const id = `expected_close_date:${day}`
+      expect(await openIssues(id, 'deal_field')).toEqual([])
+      const pdId = day === '0026-05-10' ? 1292 : 1293
+      const [write] = await upsert(deal(pdId, { ...won, expected_close_date: day }))
+      expect(write?.outcome).toBe('created')
+      await upsert(deal(pdId, { ...won, expected_close_date: day, update_time: T2 }))
+      expect(await openIssues(id, 'deal_field')).toEqual([
+        { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+      ])
+      const kept = await sync.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('data')
+        .where('entity_type', '=', 'deal')
+        .where('entity_id', '=', String(pdId))
+        .executeTakeFirstOrThrow()
+      expect(kept.data).toMatchObject({ standard_fields: { expected_close_date: day } })
+      const row = await sync.owner
+        .selectFrom('deal')
+        .select('expected_close_date')
+        .where('id', '=', (await dealIn(pdId)).id)
+        .executeTakeFirstOrThrow()
+      expect(row.expected_close_date).toBeNull()
+    }
   })
 
   it('изоляция: сделка проекта A не видна из B', async () => {

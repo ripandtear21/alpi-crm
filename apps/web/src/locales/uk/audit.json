@@ -171,6 +171,13 @@
     "iconChanged": "значок {{before}} → {{after}}",
     "colorChanged": "колір {{before}} → {{after}}",
     "labelDeleted": "{{name}}, знято з угод: {{count}}",
+    "bulkOther": "інша масова операція",
+    "list": {
+      "deals": "угоди",
+      "contacts": "контакти",
+      "organizations": "організації",
+      "other": "інший список"
+    },
     "noteOfDeal": "нотатка угоди {{id}}",
     "noteOfContact": "нотатка контакту {{id}}",
     "noteOfOrganization": "нотатка організації {{id}}",

@@ -5,7 +5,7 @@ import {
   TASK_RESULTS,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -13,6 +13,7 @@ import { Checkbox } from '../../ui/checkbox.tsx'
 import { DialogActions } from '../../ui/dialog.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
+import { DateInput, finishedOnly, UNFINISHED, useDateProblem } from '../date-input/date-input.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { DayColumn, type DayColumnTask } from '../task-calendar/day-column.tsx'
 import { TaskTypeChips } from '../task-type-chips/task-type-chips.tsx'
@@ -78,6 +79,10 @@ export interface TaskFormProps {
   /** Подпись кнопки отмены вместо «Скасувати» («Пропустити» окна следующей задачи). */
   cancelLabel?: string
 }
+
+/** Дата и время задачи: порядок проверки перед сохранением. */
+const DATE_FIELDS = ['startDate', 'startTime', 'endTime', 'endDate'] as const
+type DateField = (typeof DATE_FIELDS)[number]
 
 const NO_LINKS: TaskLinks = { deal: null, contacts: [], organization: null }
 
@@ -161,6 +166,10 @@ function TaskFormBody({
         }),
   )
   const [invalid, setInvalid] = useState<string | null>(null)
+  const [badDate, setBadDate] = useState<DateField | null>(null)
+  const dateProblem = useDateProblem()
+  // Последние дописанные дата и время начала: от них считается конец, пока начало переписывают.
+  const wholeStart = useRef({ startDate: draft.startDate, startTime: draft.startTime })
   // Уже сохранённая задача: повтор после отказа «виконано» не создаёт вторую такую же.
   const [stored, setStored] = useState<Task | undefined>(task)
 
@@ -201,15 +210,34 @@ function TaskFormBody({
 
   const update = (next: TaskDraft) => {
     setInvalid(null)
+    setBadDate(null)
     setDraft(next)
   }
   const set = <K extends keyof TaskDraft>(key: K, value: TaskDraft[K]) =>
     update({ ...draft, [key]: value })
+  // Недописанное начало конец задачи не трогает: допишут — длительность останется прежней.
+  const setStart = (key: 'startDate' | 'startTime', value: string) => {
+    if (value === UNFINISHED) return set(key, value)
+    const moved = (key === 'startDate' ? withStartDate : withStartTime)(
+      { ...draft, ...wholeStart.current },
+      value,
+    )
+    wholeStart.current = { ...wholeStart.current, [key]: value }
+    update({ ...moved, startDate: draft.startDate, startTime: draft.startTime, [key]: value })
+  }
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (draft.typeId === '') return setInvalid(t('errors.typeRequired'))
     if (draft.startDate === '') return setInvalid(t('errors.dateRequired'))
+    for (const field of DATE_FIELDS) {
+      const type = field === 'startDate' || field === 'endDate' ? 'date' : 'time'
+      const problem = dateProblem(type, draft[field], task?.[field])
+      if (problem !== null) {
+        setBadDate(field)
+        return setInvalid(t('errors.dateField', { field: t(`form.${field}`), problem }))
+      }
+    }
     if (endsBeforeStart(draft)) return setInvalid(t('errors.endBeforeStart'))
     save.mutate(draft)
   }
@@ -262,37 +290,41 @@ function TaskFormBody({
           <legend className="task-form__label">{t('form.time')}</legend>
           <div className="task-form__time">
             <div className="task-form__time-pair">
-              <Input
+              <DateInput
                 type="date"
                 aria-label={t('form.startDate')}
+                aria-invalid={badDate === 'startDate' || undefined}
                 required
                 value={draft.startDate}
-                onChange={(event) => update(withStartDate(draft, event.target.value))}
+                onValue={(value) => setStart('startDate', value)}
               />
-              <Input
+              <DateInput
                 type="time"
                 aria-label={t('form.startTime')}
+                aria-invalid={badDate === 'startTime' || undefined}
                 value={draft.startTime}
-                onChange={(event) => update(withStartTime(draft, event.target.value))}
+                onValue={(value) => setStart('startTime', value)}
               />
             </div>
             <span className="task-form__time-dash" aria-hidden="true">
               –
             </span>
             <div className="task-form__time-pair task-form__time-pair--end">
-              <Input
+              <DateInput
                 type="time"
                 aria-label={t('form.endTime')}
+                aria-invalid={badDate === 'endTime' || undefined}
                 disabled={draft.startTime === ''}
                 value={draft.endTime}
-                onChange={(event) => set('endTime', event.target.value)}
+                onValue={(value) => set('endTime', value)}
               />
-              <Input
+              <DateInput
                 type="date"
                 aria-label={t('form.endDate')}
-                min={draft.startDate}
+                aria-invalid={badDate === 'endDate' || undefined}
+                min={finishedOnly(draft.startDate)}
                 value={draft.endDate}
-                onChange={(event) => set('endDate', event.target.value)}
+                onValue={(value) => set('endDate', value)}
               />
             </div>
           </div>
@@ -441,7 +473,13 @@ function TaskFormBody({
       </form>
       <OwnerDay
         projectId={projectId}
-        draft={draft}
+        draft={{
+          ...draft,
+          startDate: finishedOnly(draft.startDate),
+          startTime: finishedOnly(draft.startTime),
+          endDate: finishedOnly(draft.endDate),
+          endTime: finishedOnly(draft.endTime),
+        }}
         draftId={task?.id ?? 'draft'}
         subject={draft.subject.trim() || typeName || t('day.untitled')}
         ownerName={ownerOptions.find((owner) => owner.id === draft.ownerId)?.name ?? ''}

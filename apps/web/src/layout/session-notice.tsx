@@ -1,7 +1,7 @@
 import { type ReactNode, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import type { SessionCache } from '../session-cache.ts'
+import type { SessionCache, SessionTrouble } from '../session-cache.ts'
 import { Button } from '../ui/button.tsx'
 import { ModalLayerProvider, useModalRegion } from '../ui/modal-region.ts'
 import './session-notice.css'
@@ -32,19 +32,23 @@ export function SessionNoticeProvider({
   )
 }
 
-function SessionNotice({
-  sessionCache,
-  region,
-}: {
+interface NoticeProps {
   sessionCache: SessionCache
   region: HTMLElement
-}) {
+}
+
+function SessionNotice(props: NoticeProps) {
+  const { subscribe, trouble: read } = props.sessionCache
+  const trouble = useSyncExternalStore(subscribe, read)
+  return trouble && <Notice {...props} trouble={trouble} />
+}
+
+function Notice({ sessionCache, region, trouble }: NoticeProps & { trouble: SessionTrouble }) {
   const { t } = useTranslation()
-  const trouble = useSyncExternalStore(sessionCache.subscribe, sessionCache.trouble)
+  useFocusReturn(region)
 
   // Уведомления внизу страницы встают над полосой (session-notice.css): им нужна её высота.
   useLayoutEffect(() => {
-    if (!trouble) return
     const { style } = document.documentElement
     const measure = () =>
       style.setProperty('--session-notice-room', `calc(${region.offsetHeight}px + var(--s-2))`)
@@ -55,17 +59,46 @@ function SessionNotice({
       observer.disconnect()
       style.removeProperty('--session-notice-room')
     }
-  }, [trouble, region])
+  }, [region])
 
-  if (!trouble) return null
   return (
     <div className="ui-notice">
       {t(`session.${trouble}`)}
-      <Button size="sm" onClick={sessionCache.retry}>
+      {/* Щелчок не уводит фокус из поля: Safari кнопке его не даёт, и он пропал бы сразу. */}
+      <Button
+        size="sm"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={sessionCache.retry}
+      >
         {t('session.retry')}
       </Button>
     </div>
   )
+}
+
+const FIELD = 'input, select, textarea, [contenteditable]'
+
+/**
+ * Полоса исчезает вместе с кнопкой. Был фокус на ней — он возвращается в поле, где человек был до
+ * этого, а если полей не было — туда, откуда он пришёл на кнопку. Поля уже нет на странице — никуда.
+ */
+function useFocusReturn(region: HTMLElement) {
+  useLayoutEffect(() => {
+    let previous: HTMLElement | null = null
+    const remember = (node: EventTarget | null) => {
+      if (!(node instanceof HTMLElement) || node === document.body || region.contains(node)) return
+      const kept = previous?.isConnected && previous.matches(FIELD)
+      if (node.matches(FIELD) || !kept) previous = node
+    }
+    const onFocusIn = (event: FocusEvent) => remember(event.target)
+    remember(document.activeElement)
+    document.addEventListener('focusin', onFocusIn)
+    return () => {
+      document.removeEventListener('focusin', onFocusIn)
+      // Очистка идёт до удаления узла: кнопка ещё на странице.
+      if (region.contains(document.activeElement)) previous?.focus()
+    }
+  }, [region])
 }
 
 /**

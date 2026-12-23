@@ -260,27 +260,32 @@ describe('курсор с годом 0000 в маршрутах', () => {
     expect(res.status).toBe(200)
   })
 
-  it('год 0000 в фильтре и периоде списка — 400, год 0001 — 200', async () => {
+  // Год условия фильтра — в границах 1800–2999 (тикет crm-pipedrive-look/87), у периода их нет.
+  it('год 0000 в фильтре и периоде списка — 400; 1800 в фильтре и 0001 в периоде — 200', async () => {
     const status = async (path: string) => (await admin.api('GET', path, { project })).status
-    const filter = (value: string) =>
-      encodeURIComponent(JSON.stringify({ and: [{ field: 'createdAt', op: 'gt', value }] }))
-    for (const [year, expected] of [
-      ['0000', 400],
-      ['0001', 200],
+    const filter = (year: string) =>
+      encodeURIComponent(
+        JSON.stringify({
+          and: [{ field: 'createdAt', op: 'gt', value: `${year}-01-01T00:00:00Z` }],
+        }),
+      )
+    const filtered = (year: string) => [
+      `/v1/deals?filter=${filter(year)}`,
+      `/v1/deals/count?filter=${filter(year)}`,
+      `/v1/contacts/list?filter=${filter(year)}`,
+      `/v1/organizations/list?filter=${filter(year)}`,
+      `/v1/tasks?filter=${filter(year)}`,
+    ]
+    const period = (year: string) => [
+      `/v1/tasks?from=${year}-01-01`,
+      `/v1/tasks?to=${year}-01-01`,
+      `/v1/registrations?from=${year}-01-01T00:00:00Z`,
+    ]
+    for (const [paths, expected] of [
+      [[...filtered('0000'), ...filtered('0001'), ...period('0000')], 400],
+      [[...filtered('1800'), ...period('0001')], 200],
     ] as const) {
-      const time = `${year}-01-01T00:00:00Z`
-      for (const path of [
-        `/v1/deals?filter=${filter(time)}`,
-        `/v1/deals/count?filter=${filter(time)}`,
-        `/v1/contacts/list?filter=${filter(time)}`,
-        `/v1/organizations/list?filter=${filter(time)}`,
-        `/v1/tasks?filter=${filter(time)}`,
-        `/v1/tasks?from=${year}-01-01`,
-        `/v1/tasks?to=${year}-01-01`,
-        `/v1/registrations?from=${time}`,
-      ]) {
-        expect(await status(path), path).toBe(expected)
-      }
+      for (const path of paths) expect(await status(path), path).toBe(expected)
     }
   })
 })

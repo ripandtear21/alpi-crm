@@ -151,7 +151,7 @@ const Amount = z.number().min(0).max(MAX_AMOUNT).openapi({
 })
 const CloseDate = z.string().regex(DATE).nullable().openapi({
   format: 'date',
-  description: 'Ожидаемая дата закрытия (YYYY-MM-DD); null — снять',
+  description: 'Ожидаемая дата закрытия (YYYY-MM-DD, год от 1800 до 2999); null — снять',
 })
 const OwnerId = z.string().min(1).max(100).nullable().openapi({
   description: 'Ответственный — id действующего участника проекта; null — общая очередь',

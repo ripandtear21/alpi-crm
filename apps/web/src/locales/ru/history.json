@@ -94,8 +94,11 @@
       "organization": "Организация",
       "note": "Заметка",
       "file": "Файл",
-      "deal_product": "Товар сделки"
+      "deal_product": "Товар сделки",
+      "task": "Задача",
+      "other": "Запись"
     },
+    "unknownField": "другое поле",
     "fields": {
       "stageId": "этап",
       "ownerId": "ответственный",

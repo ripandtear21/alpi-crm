@@ -12,6 +12,7 @@ const PROBLEMS: readonly FieldValueProblem[] = [
   'type',
   'too_long',
   'format',
+  'year',
   'scheme',
   'range',
   'precision',
