@@ -6,6 +6,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { type MembersApi, MembersApiError } from './members-api.ts'
 import { type RolesApi, RolesApiError } from './roles-api.ts'
 import { useRoleName } from './roles-page.tsx'
@@ -28,7 +29,10 @@ import { Button } from '../../ui/button.tsx'
 /** Текст ошибки API: сначала коды участников, затем коды ролей. */
 export function useApiErrorText() {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     const count = error instanceof MembersApiError ? error.details?.count : undefined
     if (code === 'HAS_OPEN_DEALS' && typeof count === 'number') {

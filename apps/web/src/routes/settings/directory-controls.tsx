@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useOfflineText } from '../../offline.ts'
 import { RolesApiError } from './roles-api.ts'
 import './directory.css'
 import './settings.css'
@@ -26,7 +27,10 @@ export function NoticeLine({ notice }: { notice: Notice }) {
 /** Текст отказа API по коду: свои коды справочников, иначе — общие тексты настроек. */
 export function useDirectoryErrorText() {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     return t(`directory.errors.${code}`, { defaultValue: t('roles.errors.unknown') })
   }

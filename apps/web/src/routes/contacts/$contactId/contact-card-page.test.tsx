@@ -561,8 +561,8 @@ describe('карточка контакта: смена организации �
       expect(row()).toBe('Організація: — → інша організація')
       reject(new ContactsApiError(403, 'PERMISSION_DENIED'))
       await waitFor(() => expect(cache.getQueryState(key)?.status).toBe('error'))
-      // Старый ответ в кэше остался — на экран он не попадает.
-      expect(cache.getQueryData<OrganizationRecord>(key)?.name).toBe(STALE)
+      // Старого ответа нет и в кэше (denied-data.ts): отказ убирает его для всех экранов.
+      expect(cache.getQueryData<OrganizationRecord>(key)).toBeUndefined()
       await waitFor(() => expect(cache.isFetching({ queryKey: key })).toBe(0))
       expect(row()).toBe('Організація: — → інша організація')
     })

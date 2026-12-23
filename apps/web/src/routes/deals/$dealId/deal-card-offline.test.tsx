@@ -1,8 +1,8 @@
-import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { fakeContactsApi } from '../../../components/contact-form/fake-contacts-api.ts'
 import { CustomFieldsApiProvider } from '../../../components/custom-fields/custom-fields-api.tsx'
 import { fakeCustomFieldsApi } from '../../../components/custom-fields/fake-custom-fields-api.ts'
@@ -13,6 +13,14 @@ import { TasksApiProvider } from '../../../components/task-form/tasks-api-contex
 import { fakeTimelineApi } from '../../../components/timeline/fake-timeline-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
+import {
+  goOffline,
+  goOnline,
+  mockNetwork,
+  network,
+  overNetwork,
+  report,
+} from '../../../test/network.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeDealsApi } from '../fake-deals-api.ts'
 import type { DealCard, DealChange } from './deal-card-api.ts'
@@ -20,8 +28,6 @@ import { DEAL_ID, fakeDealCardApi, ORGANIZATION_ID } from './fake-deal-card-api.
 
 // Правки карточки сделки без сети (тикет crm-pipedrive-look/77): сразу отказ, форма открыта,
 // отмена работает, после появления сети сама правка не уходит. Настоящее дерево маршрутов.
-// Сеть — как в браузере: без связи каждый запрос отклоняется сразу, а признак navigator.onLine и
-// события online/offline приходят отдельно и могут опоздать или ошибаться.
 
 const NEW_ID = '00000000-0000-4000-9200-0000000000d2'
 const NEW_NAME = 'Вигадана школа'
@@ -29,50 +35,7 @@ const OLD_NAME = 'Студія Мельник'
 const OFFLINE = 'Немає мережі. Повторіть, коли зв’язок з’явиться.'
 const UNKNOWN = 'Не вдалося виконати дію. Спробуйте ще раз.'
 
-/** `connected` — запросы доходят до сервера; `reported` — что о сети говорит браузер. */
-const network = { connected: true, reported: true }
-
-const report = (online: boolean) => {
-  network.reported = online
-  window.dispatchEvent(new Event(online ? 'online' : 'offline'))
-}
-const goOffline = () =>
-  act(async () => {
-    network.connected = false
-    report(false)
-  })
-/** Сеть появилась; отложенной правке хватило бы времени уйти. */
-const goOnline = () =>
-  act(async () => {
-    network.connected = true
-    report(true)
-    await new Promise((done) => setTimeout(done, 20))
-  })
-
-/** Клиент API, запросы которого без связи отклоняются, как fetch браузера. */
-function overNetwork<T extends object>(api: T): T {
-  return new Proxy(api, {
-    get(target, name) {
-      const value = Reflect.get(target, name) as unknown
-      if (typeof value !== 'function') return value
-      return (...args: unknown[]) =>
-        network.connected
-          ? (value.apply(target, args) as unknown)
-          : Promise.reject(new TypeError('Failed to fetch'))
-    },
-  })
-}
-
-beforeEach(() => {
-  network.connected = true
-  network.reported = true
-  vi.spyOn(window.navigator, 'onLine', 'get').mockImplementation(() => network.reported)
-})
-
-afterEach(() => {
-  vi.restoreAllMocks()
-  onlineManager.setOnline(true)
-})
+mockNetwork()
 
 async function renderCard() {
   const api = fakeDealCardApi()
@@ -235,7 +198,7 @@ describe('правки карточки сделки без сети (тикет
     const input = await screen.findByLabelText('Файл', { selector: 'input' })
     await goOffline()
     fireEvent.change(input, { target: { files: [new File(['x'], 'приклад.txt')] } })
-    expect(await screen.findByText(UNKNOWN)).toBeTruthy()
+    expect(await screen.findByText(OFFLINE)).toBeTruthy()
     expect((input as HTMLInputElement).disabled).toBe(false)
     await goOnline()
     expect(card.timeline.uploads).toEqual([])
