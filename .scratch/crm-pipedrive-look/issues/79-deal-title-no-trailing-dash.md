@@ -1,7 +1,8 @@
 # Новая сделка: название без тире в конце, если его не дописали
 
 Type: task
-Status: claimed 2026-12-22T18:01Z
+Status: done 2026-12-23T11:08Z
+PR: #417
 Branch: crm-pipedrive-look-79-deal-title-no-dash
 Blocked by: —
 Source: поручение управляющей сессии worfy master от 2026-12-22 по рекомендациям агента, не решение владельца: владелец может изменить
@@ -23,7 +24,9 @@ Source: поручение управляющей сессии worfy master от
 
 - [ ] Тесты: не дописано; дописано; стёрто и введено своё; «Без імені»; имя с тире внутри; сделка из карточки контакта и из окна «+».
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` и `pnpm vitest run apps/web/src/layout/quick-add.test.tsx` exit 0, пять прогонов · mac - · af9bd274fb7d16f4914f448d99915fd49aa915f7
+  - evidence: review pass · PR #417 · - - · 5bd7e71261155c9f4f77eed383613bf3f01a9104
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51315430396 · ci - · 5bd7e71261155c9f4f77eed383613bf3f01a9104
 
 Проверка: линза правильности (`correctness`).
 
