@@ -211,6 +211,61 @@
 
 /* Телефон: одна колонка на всю ширину, этапы — вкладками над ней. */
 @media (max-width: 768px) {
+  /*
+   * Панель — три строки (тикет crm-pipedrive-look/74): виды и «+ Угода»; счётчик, воронка и меню
+   * «Фільтр»; закреплённые фильтры и «Ще». Незбережений фильтр — своей строкой.
+   */
+  .kanban-toolbar .page-toolbar__end:has(> .kanban-toolbar__pipeline) {
+    flex: 1 1 100%;
+  }
+
+  .kanban-toolbar .kanban-toolbar__pipeline {
+    flex: 1 1 7rem;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .kanban-toolbar .filter-menu__trigger {
+    max-width: 9.5rem;
+  }
+
+  .kanban-toolbar .page-toolbar__row:has(> .page-toolbar__start > .pinned-filters-bar) {
+    flex-wrap: nowrap;
+  }
+
+  /* Сжимаются только закреплённые: иначе «Ще» сжимается вместе с ними и ложится поверх чипа. */
+  .kanban-toolbar .page-toolbar__start:has(> .pinned-filters-bar) + .page-toolbar__end {
+    flex: none;
+  }
+
+  .kanban-toolbar .page-toolbar__start > .pinned-filters-bar {
+    flex: 1 1 0;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  /* Поле 4 px вокруг чипов — их рамке и контуру фокуса: прокрутка обрезает всё за своим краем. */
+  .kanban-toolbar .pinned-filters {
+    flex-wrap: nowrap;
+    margin: -4px;
+    padding: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .kanban-toolbar .pinned-filters__item {
+    flex: none;
+  }
+
+  .kanban-more {
+    display: grid;
+    gap: var(--s-2);
+  }
+
+  .kanban-more[hidden] {
+    display: none;
+  }
+
   .kanban .kanban-col {
     width: auto;
   }

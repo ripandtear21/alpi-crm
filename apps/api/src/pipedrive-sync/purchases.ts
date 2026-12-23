@@ -1,9 +1,9 @@
 import type { Database } from '@alpi/db'
-import { isCalendarDay } from '@alpi/shared'
+import { calendarDayProblem } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { FIELD_LINE, type FieldLines, type LineCounts } from './deal-products.ts'
-import { isPurchaseField, type PdField } from './fields.ts'
+import { BOOKING_DATE_FIELD, isPurchaseField, type PdField, pdDay } from './fields.ts'
 import { PIPEDRIVE_SOURCE, relink } from './links.ts'
 import { parse, pdTimes, pipedriveIdSchema, sameTime, timeSchema } from './pd-schema.ts'
 
@@ -18,7 +18,9 @@ import { parse, pdTimes, pipedriveIdSchema, sameTime, timeSchema } from './pd-sc
 //   без цены, со ссылкой `product` = `field_option:<ключ>:<id варианта>`. «Дата брони» или
 //   «Після броні» = «Так» — одна строка товара «Бронь» (ссылка `product` = `booking`).
 // - Строка: количество 1, цена — цена товара в валюте сделки (нет — 0). `created_at` строки
-//   «Бронь» — полночь «Дати брони» в часовом поясе проекта, без даты — `update_time` сделки;
+//   «Бронь» — полночь «Дати брони» в часовом поясе проекта, без даты — `update_time` сделки.
+//   Год «Дати брони» вне границ (описка: 0026, 20265) — бронь есть, даты нет: новая строка — с
+//   `update_time`, прежняя остаётся как была; проблему с исходным значением поднимает fields.ts;
 //   `created_at` роль приложения вставляет сама (0059: его нет в белом списке
 //   pipedrive_apply_source_times). Сумма сделки не меняется (ADR 0003).
 // - Ссылка строки — FIELD_LINE, `<id сделки>:<ключ поля>:<id варианта или booking>`: повтор
@@ -39,7 +41,6 @@ export const BOOKING_PRODUCT = 'Бронь'
 export const BOOKING = 'booking'
 
 const PACKAGE_FIELDS: readonly string[] = ['Пакет', 'Пакет послуг']
-const BOOKING_DATE_FIELD = 'Дата брони'
 const AFTER_BOOKING_FIELD = 'Після броні'
 /** Вариант «Після броні», который значит «бронь есть». */
 const YES = 'так'
@@ -101,14 +102,6 @@ function optionIds(value: unknown): number[] {
 /** Строка значения (`{ value }` v2 — его значение). */
 const textOf = (value: unknown): unknown => (isObject(value) ? textOf(value.value) : value)
 
-/** День «ГГГГ-ММ-ДД» значения даты; не дата — null. */
-function dayOf(value: unknown): string | null {
-  const text = textOf(value)
-  if (typeof text !== 'string') return null
-  const day = /^(\d{4}-\d{2}-\d{2})/.exec(text.trim())?.[1]
-  return isCalendarDay(day) ? day : null
-}
-
 /** Значение «Після броні» — «Так» (вариант с этим названием, текст или да/нет). */
 function isYes(value: unknown, field: PdField): boolean {
   const text = textOf(value)
@@ -146,8 +139,10 @@ export function toPurchases(raw: unknown, fields: ReadonlyMap<string, PdField>):
         })
       }
     } else if (name === BOOKING_DATE_FIELD) {
-      bookedOn = dayOf(value)
-      if (bookedOn !== null) bookingKey = key
+      const day = pdDay(value)
+      const problem = calendarDayProblem(day)
+      if (problem === null) bookedOn = day
+      if (problem !== 'format') bookingKey = key
     } else if (name === AFTER_BOOKING_FIELD && isYes(value, field)) {
       yesKey = key
     }

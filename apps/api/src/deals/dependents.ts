@@ -45,8 +45,11 @@ function writable(actor: DependentsActor, ownerId: string | null): boolean {
   return ownerAllowed(ownerId, read, actor.viewer) && ownerAllowed(ownerId, write, actor.viewer)
 }
 
-/** Пользователь сам удалил бы каждую из сделок: право «сделки: удалять» и охват изменения. */
-function deletable(actor: DependentsActor, deals: readonly { owner_id: string | null }[]) {
+/**
+ * Пользователь сам удалил бы каждую из сделок: право «сделки: удалять» и охват изменения. Общее для
+ * удаления контакта и отката слияния, который кладёт сделки контакта в корзину (merge/contacts.ts).
+ */
+export function deletable(actor: DependentsActor, deals: readonly { owner_id: string | null }[]) {
   return (
     can(actor.permissions, 'deals', 'delete') && deals.every((d) => writable(actor, d.owner_id))
   )

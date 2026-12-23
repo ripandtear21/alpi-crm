@@ -91,8 +91,8 @@ export function UndoDialog<Result extends UndoOutcome>({
   ns,
   projectId,
   undo,
-  mergedName,
-  doneName,
+  confirmText,
+  doneText,
   fieldName,
   onClose,
   onUndone,
@@ -101,10 +101,10 @@ export function UndoDialog<Result extends UndoOutcome>({
   projectId: string
   /** Откат на сервере. */
   undo: () => Promise<Result>
-  /** Имя слитой записи для текста подтверждения; null — неизвестно (журнал). */
-  mergedName: string | null
-  /** Имя вернувшейся записи в итоге. */
-  doneName: (result: Result) => string
+  /** Текст подтверждения: что станет с записями. */
+  confirmText: string
+  /** Что стало со слитой записью — текст итога. */
+  doneText: (result: Result) => string
   /** Название заполнявшегося поля записи (не пользовательского). */
   fieldName: (field: string) => string
   onClose: () => void
@@ -143,7 +143,7 @@ export function UndoDialog<Result extends UndoOutcome>({
           </Button>
         }
       >
-        <p role="status">{t('merge.undo.done', named(doneName(result)))}</p>
+        <p role="status">{doneText(result)}</p>
         {result.skipped.length > 0 && (
           <>
             <p>{t('merge.undo.skippedTitle')}</p>
@@ -175,11 +175,7 @@ export function UndoDialog<Result extends UndoOutcome>({
         </>
       }
     >
-      <p>
-        {mergedName === null
-          ? t('merge.undo.textUnknown')
-          : t('merge.undo.text', named(mergedName))}
-      </p>
+      <p>{confirmText}</p>
       {error && (
         <p className="ui-notice" role="alert">
           {error}

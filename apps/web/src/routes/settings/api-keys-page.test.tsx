@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
@@ -121,6 +122,67 @@ describe('экран ключей API', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
     expect(within(dialog).getAllByText('Обов’язкове поле.').length).toBe(2)
     expect(api.calls).toEqual([])
+  })
+
+  // Тикет crm-pipedrive-look/87: часть даты создавала бессрочный ключ, год 20265 — молчащую кнопку.
+  it('«Діє до»: недописанная дата и год вне границ — ошибка у поля, ключа нет; дописали — срок на месте', async () => {
+    const api = fakeApiKeysApi({ history: fakeHistoryApi() })
+    const create = vi.spyOn(api, 'create')
+    await renderAt('/settings/api-keys', { api })
+    fireEvent.click(await screen.findByRole('button', { name: 'Створити ключ' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий ключ API' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
+      target: { value: 'Make' },
+    })
+    const role = within(dialog).getByRole('combobox', { name: /Роль/ })
+    await waitFor(() => expect(within(role).getAllByRole('option').length).toBeGreaterThan(1))
+    const manager = within(role).getByRole('option', { name: 'Керівник' }).getAttribute('value')
+    fireEvent.change(role, { target: { value: manager } })
+    const expires = within(dialog).getByLabelText(/^Діє до/)
+    const submit = () => fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+
+    typePart(expires)
+    expect(within(dialog).queryByRole('alert')).toBeNull()
+    submit()
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(
+      'Введіть дату повністю або очистьте поле.',
+    )
+    for (const day of ['20265-12-23', '0026-12-23']) {
+      typeWhole(expires, day)
+      submit()
+      expect(within(dialog).getByRole('alert').textContent).toBe('Рік має бути від 1800 до 2999.')
+    }
+    expect(expires.getAttribute('aria-invalid')).toBe('true')
+    expect(create).not.toHaveBeenCalled()
+
+    typeWhole(expires, '2027-12-23')
+    expect(within(dialog).queryByRole('alert')).toBeNull()
+    submit()
+    await screen.findByRole('dialog', { name: 'Секрет ключа «Make»' })
+    expect(create.mock.calls.map((call) => call[1])).toMatchObject([
+      { name: 'Make', expiresAt: new Date('2027-12-23T23:59:59').toISOString() },
+    ])
+  })
+
+  it('«Діє до» очистили целиком — ключ бессрочный', async () => {
+    const api = fakeApiKeysApi({ history: fakeHistoryApi() })
+    const create = vi.spyOn(api, 'create')
+    await renderAt('/settings/api-keys', { api })
+    fireEvent.click(await screen.findByRole('button', { name: 'Створити ключ' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий ключ API' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
+      target: { value: 'Make' },
+    })
+    const role = within(dialog).getByRole('combobox', { name: /Роль/ })
+    await waitFor(() => expect(within(role).getAllByRole('option').length).toBeGreaterThan(1))
+    const manager = within(role).getByRole('option', { name: 'Керівник' }).getAttribute('value')
+    fireEvent.change(role, { target: { value: manager } })
+    const expires = within(dialog).getByLabelText(/^Діє до/)
+    typePart(expires)
+    typeWhole(expires, '')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await screen.findByRole('dialog', { name: 'Секрет ключа «Make»' })
+    expect(create.mock.calls.map((call) => call[1])).toMatchObject([{ expiresAt: null }])
   })
 
   it('отзыв — только после подтверждения; отмена ничего не делает', async () => {
@@ -365,6 +427,35 @@ describe('откат изменений ключа за период (тикет
     )
     expect(api.calls).toEqual([])
   })
+
+  // Тикет crm-pipedrive-look/87.
+  it.each(['З', 'По'])(
+    '«%s»: недописано, пусто, год вне границ — ошибка у поля, запроса нет',
+    async (label) => {
+      const api = await renderAt('/settings/api-keys')
+      const period = await openPeriod()
+      const input = within(period).getByLabelText(label)
+      const whole = (input as HTMLInputElement).value
+      const refused = async (text: string) => {
+        fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+        await waitFor(() => expect(within(period).getByRole('alert').textContent).toBe(text))
+        expect(input.getAttribute('aria-invalid')).toBe('true')
+      }
+      typePart(input)
+      await refused('Введіть дату й час повністю.')
+      typeWhole(input, '')
+      await refused('Вкажіть дату й час.')
+      typeWhole(input, `20265${whole.slice(4)}`)
+      await refused('Рік має бути від 1800 до 2999.')
+      typeWhole(input, `0026${whole.slice(4)}`)
+      await refused('Рік має бути від 1800 до 2999.')
+      expect(api.calls).toEqual([])
+
+      typeWhole(input, whole)
+      fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+      await waitFor(() => expect(api.calls.map((call) => call.method)).toEqual(['undoPreview']))
+    },
+  )
 
   it('отказ предпросмотра — текстом в окне периода, период можно поправить; тексты на русском', async () => {
     const api = fakeApiKeysApi({ history: fakeHistoryApi() })

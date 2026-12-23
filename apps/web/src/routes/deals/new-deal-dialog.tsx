@@ -16,6 +16,7 @@ import {
   RequiredFieldInputs,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
+import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
@@ -148,6 +149,7 @@ export function NewDealDialog({
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
   const missingText = useMissingFieldsText()
+  const dateProblem = useDateProblem()
   // Тот же ключ, что у описаний полей канбана (kanban-page.tsx, boardKey): один запрос.
   const fields = useQuery({
     queryKey: projectQueryKey(projectId, 'deals', 'board', 'fields'),
@@ -249,7 +251,13 @@ export function NewDealDialog({
       : ''
   // Пока пользователь сам не правил название, оно следует за контактом; телефон и email из имени
   // в него не попадают (тикет crm-integrations-api/21).
-  const titleValue = title ?? (name ? `${hasPhoneOrEmail(name) ? NAMELESS : name} — ` : '')
+  const suggestedName = hasPhoneOrEmail(name) ? NAMELESS : name
+  const suggestion = suggestedName ? `${suggestedName} — ` : ''
+  const titleValue = title ?? suggestion
+  // Подсказку не дописали — сохраняется имя без её тире (тикет crm-pipedrive-look/79). Сравнение
+  // с самой подсказкой: тире внутри имени и в своём названии остаются. Пробелы по краям не в счёт.
+  const typedTitle = titleValue.trim()
+  const savedTitle = typedTitle === suggestion.trim() ? suggestedName.trim() : typedTitle
   const ownerOptions = owners.some((o) => o.id === userId)
     ? owners
     : [{ id: userId, name: '' }, ...owners]
@@ -318,13 +326,18 @@ export function NewDealDialog({
       setError({ text: t('newDeal.contactRequired') })
       return
     }
-    if (titleValue.trim() === '') {
+    if (savedTitle === '') {
       setError({ text: t('newDeal.titleRequired') })
       return
     }
     const sum = amount.trim() === '' ? '0' : amount.trim()
     if (!AMOUNT.test(sum)) {
       setError({ text: t('newDeal.amountInvalid') })
+      return
+    }
+    const badDate = dateProblem('date', expectedCloseDate)
+    if (badDate !== null) {
+      setError({ text: badDate, field: 'expectedCloseDate' })
       return
     }
     if (!pipeline) return
@@ -344,7 +357,7 @@ export function NewDealDialog({
       ? labelsOf(labelIds, dealLabels.data).map((label) => label.id)
       : labelIds
     const input: NewDealInput = {
-      title: titleValue.trim(),
+      title: savedTitle,
       pipelineId: pipeline.id,
       stageId,
       amount: Number(sum.replace(',', '.')),
@@ -494,6 +507,7 @@ export function NewDealDialog({
         id={formId}
         className="kanban-form new-deal"
         aria-label={t('newDeal.title')}
+        noValidate
         onSubmit={(e) => void submit(e)}
       >
         {contactBlock}
@@ -614,10 +628,13 @@ export function NewDealDialog({
           )}
         </div>
         <Field label={t('newDeal.expectedCloseDate')} error={fieldError('expectedCloseDate')}>
-          <Input
+          <DateInput
             type="date"
             value={expectedCloseDate}
-            onChange={(e) => setExpectedCloseDate(e.target.value)}
+            onValue={(value) => {
+              setExpectedCloseDate(value)
+              if (error?.field === 'expectedCloseDate') setError(null)
+            }}
           />
         </Field>
         <Field label={t('newDeal.owner')}>

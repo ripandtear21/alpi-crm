@@ -427,6 +427,10 @@ export function ListView<E extends FilterEntity>({
     }
   }
   const shownColumns = visible.filter((key) => allColumns[key])
+  // Набор по умолчанию (или его часть) помещается на 1440 px: .list-shrink в lists.css. Набор со
+  // своими колонками показан как есть и прокручивается вбок (тикет crm-pipedrive-look/84).
+  const defaultColumns: readonly string[] = DEFAULT_LIST_COLUMNS[entity]
+  const defaultSet = shownColumns.every((key) => defaultColumns.includes(key))
   // Колонки контакта и организации на экране — в запрос выдачи: без них сервер их не отдаёт.
   const requestedColumns = shownColumns.filter((key) => allColumns[key]?.record)
   const page = useInfiniteQuery({
@@ -474,6 +478,12 @@ export function ListView<E extends FilterEntity>({
       : (allColumns[key]?.label ?? t(`column.${entity}.${key}` as 'column.deals.title'))
   }
   const [sortColumn, sortDirection] = sort.split(':')
+  // Отказ правки в ячейке: ответ снимает своё сообщение и не трогает показанное после него.
+  const showFailure = (text: string) => {
+    const failure = { kind: 'alert' as const, text }
+    setNotice(failure)
+    return () => setNotice((shown) => (shown === failure ? null : shown))
+  }
   // Правка в ячейке (тикет crm-pipedrive-look/17): только список сделок; отказ — в live-область.
   const inline = useDealInlineEdit({
     enabled: entity === 'deals',
@@ -485,7 +495,7 @@ export function ListView<E extends FilterEntity>({
     pipelines: pipelines ?? [],
     owners: people.data ?? [],
     columnLabel,
-    onFailed: (text) => setNotice({ kind: 'alert', text }),
+    onFailed: showFailure,
     onTransferred: (text) => setNotice({ kind: 'status', text, autoHide: true }),
   })
   // Правка в ячейке списков контактов и организаций (тикет crm-pipedrive-look/18).
@@ -497,7 +507,7 @@ export function ListView<E extends FilterEntity>({
     fields: customFields,
     owners: people.data ?? [],
     columnLabel,
-    onFailed: (text) => setNotice({ kind: 'alert', text }),
+    onFailed: showFailure,
   })
 
   function changeMenu(next: ListMenuState) {
@@ -820,7 +830,7 @@ export function ListView<E extends FilterEntity>({
       ) : (
         <ColumnTableFrame onOpen={() => setColumnsOpen(true)}>
           <div className="ui-table-wrap">
-            <table className="ui-table list-table">
+            <table className={cx('ui-table list-table', defaultSet && 'list-table--default')}>
               <caption className="visually-hidden">
                 {t(`${entity}.caption` as 'deals.caption')}
               </caption>

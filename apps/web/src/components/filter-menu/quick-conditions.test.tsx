@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
+import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { fakeFilter, fakeFilterMenuApi, MENU_TEAM } from './fake-filter-menu-api.ts'
 import type { FilterMenuApi } from './filter-menu-api.ts'
 import { QuickConditions } from './quick-conditions.tsx'
@@ -98,6 +99,40 @@ describe('строка «Додати умову»', () => {
     // Незаполненное условие наружу не уходит.
     fireEvent.click(within(bar()).getByRole('button', { name: 'Додати умову' }))
     expect(values.at(-1)?.quick).toEqual([AMOUNT])
+  })
+
+  // Тикет crm-pipedrive-look/87.
+  it('дату переписывают: прежнее условие действует, ошибка у поля; дописанная — новое, пустая — снято', () => {
+    const { values } = setup({ kind: 'all' })
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Додати умову' }))
+    const row = bar().querySelector('fieldset.filter-condition') as HTMLElement
+    fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: 'createdAt' } })
+    fireEvent.change(within(row).getByLabelText('Умова'), { target: { value: 'gt' } })
+    const date = within(row).getByLabelText('Значення')
+    const at = (day: string) => new Date(`${day}T00:00:00`).toISOString()
+    const quick = (day: string) => [{ field: 'createdAt', op: 'gt', value: at(day) }]
+    typeWhole(date, '2026-03-10')
+    expect(values.at(-1)?.quick).toEqual(quick('2026-03-10'))
+    const before = values.length
+
+    typePart(date)
+    // Пока печатают — без ошибки; ушли из поля — ошибка.
+    expect(within(row).queryByText('Введіть дату повністю або очистьте поле.')).toBeNull()
+    fireEvent.blur(date)
+    expect(within(row).getByText('Введіть дату повністю або очистьте поле.')).toBeTruthy()
+    expect(values).toHaveLength(before)
+    expect(within(bar()).queryByRole('button', { name: 'Зберегти як фільтр' })).toBeNull()
+
+    typeWhole(date, '0026-03-11')
+    fireEvent.blur(date)
+    expect(within(row).getByText('Рік має бути від 1800 до 2999.')).toBeTruthy()
+    expect(values).toHaveLength(before)
+
+    typeWhole(date, '2026-03-11')
+    expect(values.at(-1)?.quick).toEqual(quick('2026-03-11'))
+    expect(within(bar()).getByRole('button', { name: 'Зберегти як фільтр' })).toBeTruthy()
+    typeWhole(date, '')
+    expect(values.at(-1)?.quick).toEqual([])
   })
 
   it('«Зберегти як фільтр» отправляет одно дерево: фильтр и быстрое условие', async () => {

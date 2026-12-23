@@ -1,4 +1,5 @@
 import {
+  type FieldEntity,
   UNDO_SKIP_REASONS,
   type UndoCounts,
   type UndoLaterEdit,
@@ -9,6 +10,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useCustomFieldName } from '../../../components/merge/custom-field-name.ts'
 import {
   projectQueryKey,
   useProjectCode,
@@ -340,7 +342,13 @@ function Report({ projectId, items }: { projectId: string; items: UndoReportRow[
           <h3 className="undo-dialog__subtitle">{t('dialog.skippedListTitle')}</h3>
           <ul className="undo-dialog__report">
             {skipped.map((item) => (
-              <ReportRow key={rowKey(item)} item={item} name={name} when={when} />
+              <ReportRow
+                key={rowKey(item)}
+                projectId={projectId}
+                item={item}
+                name={name}
+                when={when}
+              />
             ))}
           </ul>
         </section>
@@ -350,7 +358,13 @@ function Report({ projectId, items }: { projectId: string; items: UndoReportRow[
           <h3 className="undo-dialog__subtitle">{t('dialog.revertedTitle')}</h3>
           <ul className="undo-dialog__report">
             {reverted.map((item) => (
-              <ReportRow key={rowKey(item)} item={item} name={name} when={when} />
+              <ReportRow
+                key={rowKey(item)}
+                projectId={projectId}
+                item={item}
+                name={name}
+                when={when}
+              />
             ))}
           </ul>
         </section>
@@ -361,18 +375,71 @@ function Report({ projectId, items }: { projectId: string; items: UndoReportRow[
 
 const rowKey = (item: UndoReportItem) => `${item.entityType}:${item.entityId}:${item.field ?? ''}`
 
+const CUSTOM = 'custom.'
+
+/**
+ * Поле строки отчёта — как на экране записи: у сделки — подписи её карточки, у контакта и
+ * организации — подписи их ленты, у пользовательского — название из настроек полей (тикет
+ * crm-pipedrive-look/87). Имени нет (поле удалено или скрыто) — «інше поле», а не код.
+ */
+function FieldName({
+  projectId,
+  entityType,
+  field,
+}: {
+  projectId: string
+  entityType: string
+  field: string
+}) {
+  const { t } = useTranslation(['history', 'deal-card', 'timeline'])
+  const unknown = t('dialog.unknownField')
+  if (field.startsWith(CUSTOM)) {
+    return (
+      <CustomName
+        projectId={projectId}
+        entity={entityType as FieldEntity}
+        code={field.slice(CUSTOM.length)}
+        unknown={unknown}
+      />
+    )
+  }
+  if (entityType === 'contact' || entityType === 'organization') {
+    return t(`timeline:fields.${field}` as 'timeline:fields.name', { defaultValue: unknown })
+  }
+  return t(
+    [`dialog.fields.${field}`, `deal-card:fields.${field}`] as unknown as 'dialog.fields.stageId',
+    { defaultValue: unknown },
+  )
+}
+
+function CustomName({
+  projectId,
+  entity,
+  code,
+  unknown,
+}: {
+  projectId: string
+  entity: FieldEntity
+  code: string
+  unknown: string
+}) {
+  return useCustomFieldName(projectId, entity)(code) ?? unknown
+}
+
 function ReportRow({
+  projectId,
   item,
   name,
   when,
 }: {
+  projectId: string
   item: UndoReportRow
   name: (id: string | null) => string | null
   when: (iso: string) => string
 }) {
   const { t } = useTranslation('history')
   const entity = t(`dialog.entity.${item.entityType}` as 'dialog.entity.deal', {
-    defaultValue: item.entityType,
+    defaultValue: t('dialog.entity.other'),
   })
   // Название — только то, что API отдал смотрящему (тикет crm-build/16); нет названия (удалена
   // окончательно, вне доступа, заметка или файл) — начало id, как раньше.
@@ -380,6 +447,11 @@ function ReportRow({
     item.title !== null
       ? t('dialog.titled', { entity, title: item.title })
       : `${entity} ${item.entityId.slice(0, 8)}`
+  // Причина отказа без своего текста не показывается: «Відмова» понятнее, чем код.
+  const refused =
+    item.reason === 'REFUSED' && item.detail !== null
+      ? t(`dialog.refused.${item.detail}` as 'dialog.refused.STAGE_DELETED', { defaultValue: '' })
+      : ''
   return (
     <li>
       <EntityLink type={item.entityType} id={item.entityId}>
@@ -388,20 +460,16 @@ function ReportRow({
       {item.field !== null && (
         <span className="undo-dialog__field">
           {' · '}
-          {t(`dialog.fields.${item.field}` as 'dialog.fields.stageId', {
-            defaultValue: item.field,
-          })}
+          <span className="undo-dialog__field-name">
+            <FieldName projectId={projectId} entityType={item.entityType} field={item.field} />
+          </span>
         </span>
       )}
       {item.reason !== null && (
         <span className="undo-dialog__reason">
           {' — '}
           {t(`dialog.skipReasons.${item.reason}`)}
-          {item.reason === 'REFUSED' &&
-            item.detail !== null &&
-            `: ${t(`dialog.refused.${item.detail}` as 'dialog.refused.STAGE_DELETED', {
-              defaultValue: item.detail,
-            })}`}
+          {refused !== '' && `: ${refused}`}
           {item.laterEdit !== null &&
             ` (${t('dialog.laterEdit', {
               who: laterWho(item.laterEdit, name, t),

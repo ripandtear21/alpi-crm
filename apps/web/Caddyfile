@@ -1,10 +1,25 @@
+# Адрес клиента (тикет crm-build/22): по нему API считает пределы входа и пишет журнал. Без прокси
+# перед Caddy это адрес соединения, а X-Forwarded-For от клиента отбрасывается. Есть прокси (Railway,
+# балансировщик, CDN) — его адреса и подсети в CADDY_TRUSTED_PROXIES через пробел: тогда адрес
+# берётся из заголовка CADDY_CLIENT_IP_HEADER, справа налево до первого недоверенного.
+{
+	servers {
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES:127.0.0.1/32}
+		trusted_proxies_strict
+		client_ip_headers {$CADDY_CLIENT_IP_HEADER:X-Forwarded-For}
+	}
+}
+
 # SITE_ADDRESS — домен сервера (тогда Caddy сам выпустит сертификат TLS) или :80 для проверки без TLS.
 {$SITE_ADDRESS::80} {
 	encode zstd gzip
 
 	# API без префикса /api: так же устроен прокси Vite в разработке.
 	handle_path /api/* {
-		reverse_proxy api:3000
+		reverse_proxy api:3000 {
+			# Всегда ровно один адрес, уже проверенный: в API TRUSTED_PROXIES остаётся пустым.
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	# SPA: неизвестные пути отдают index.html, маршрутизацией занимается клиент.

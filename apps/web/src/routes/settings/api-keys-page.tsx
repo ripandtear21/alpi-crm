@@ -11,6 +11,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -316,10 +317,12 @@ function CreateDialog({
   const [expires, setExpires] = useState('')
   const [missing, setMissing] = useState(false)
   const role = roles.data?.find((r) => r.id === roleId)
+  // Недописанный срок — ошибка, а не «безстроково».
+  const expiresProblem = useDateProblem()('date', expires)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (name.trim() === '' || !role) {
+    if (name.trim() === '' || !role || expiresProblem) {
       setMissing(true)
       return
     }
@@ -380,8 +383,11 @@ function CreateDialog({
             {t('apiKeys.narrowScope')}
           </p>
         )}
-        <Field label={t('apiKeys.expiresOptional')}>
-          <Input type="date" value={expires} onChange={(event) => setExpires(event.target.value)} />
+        <Field
+          label={t('apiKeys.expiresOptional')}
+          error={(missing && expiresProblem) || undefined}
+        >
+          <DateInput type="date" value={expires} onValue={setExpires} />
         </Field>
       </form>
     </Dialog>
@@ -534,13 +540,16 @@ function PeriodDialog({
   const [to, setTo] = useState(() => localInput(Math.ceil(opened / MINUTE_MS) * MINUTE_MS))
   const [error, setError] = useState<PeriodError | null>(null)
   const [pending, setPending] = useState(false)
+  const dateProblem = useDateProblem()
 
   /** Период по полям или ошибка. Срок 30 дней считается на момент нажатия, а не открытия. */
   function period(): KeyUndoPeriod | PeriodError {
-    const start = from === '' ? Number.NaN : new Date(from).getTime()
-    const end = to === '' ? Number.NaN : new Date(to).getTime()
-    if (Number.isNaN(start)) return { field: 'from', text: t('apiKeys.undo.required') }
-    if (Number.isNaN(end)) return { field: 'to', text: t('apiKeys.undo.required') }
+    for (const [field, value] of Object.entries({ from, to }) as ['from' | 'to', string][]) {
+      const text = value === '' ? t('apiKeys.undo.required') : dateProblem('datetime-local', value)
+      if (text) return { field, text }
+    }
+    const start = new Date(from).getTime()
+    const end = new Date(to).getTime()
     if (start < earliestStart(Date.now())) {
       return { field: 'from', text: t('apiKeys.undo.tooEarly', { days: UNDO_WINDOW_DAYS }) }
     }
@@ -602,22 +611,18 @@ function PeriodDialog({
             label={t('apiKeys.undo.from')}
             error={error?.field === 'from' ? error.text : undefined}
           >
-            <Input
+            <DateInput
               type="datetime-local"
               value={from}
               min={localInput(earliestStart(opened))}
-              onChange={(event) => setFrom(event.target.value)}
+              onValue={setFrom}
             />
           </Field>
           <Field
             label={t('apiKeys.undo.to')}
             error={error?.field === 'to' ? error.text : undefined}
           >
-            <Input
-              type="datetime-local"
-              value={to}
-              onChange={(event) => setTo(event.target.value)}
-            />
+            <DateInput type="datetime-local" value={to} onValue={setTo} />
           </Field>
         </div>
         {error?.field === null && (

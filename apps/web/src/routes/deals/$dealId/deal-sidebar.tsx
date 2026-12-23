@@ -42,6 +42,7 @@ import {
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
 import { useSaveErrorText } from '../../../components/custom-fields/save-error.ts'
+import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { DealProducts } from '../../../components/deal-products/deal-products.tsx'
 import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { Participants } from '../../../components/participants/participants.tsx'
@@ -661,6 +662,8 @@ export interface ValueEditor {
   label: string
   initial: string
   input: (value: string, set: (value: string) => void) => ReactNode
+  /** Текст ошибки ввода: форма остаётся открытой с введённым. Без проверки — решает onSave. */
+  check?: ((value: string) => string | null) | undefined
   /** true — сохранено (форма закрывается); false — ввод не годится или отказ уже показан. */
   onSave: (value: string) => Promise<boolean>
 }
@@ -674,12 +677,14 @@ export type DealValueField = 'title' | 'amount' | 'currency' | 'expectedCloseDat
 /**
  * Редакторы стандартных полей сделки: поле ввода и проверка ввода. Сохранение — `save`: карточка
  * сделки (useDealEditors) показывает отказ у блока, список сделок — в своей live-области.
- * Пустое и неизменённое название ничего не сохраняет.
+ * Пустое и неизменённое название ничего не сохраняет. `checkDate` — текст ошибки введённой даты
+ * закрытия (useDateProblem); списку сделок он не нужен: такой колонки там нет.
  */
 export function dealValueEditors(
   deal: Pick<DealCard, 'title' | 'amount' | 'expectedCloseDate'> & { currency: string },
   label: (field: DealValueField) => string,
   save: (change: DealChange) => Promise<boolean>,
+  checkDate?: (value: string) => string | null,
 ): Record<DealValueField, ValueEditor> {
   const title: ValueEditor = {
     label: label('title'),
@@ -747,14 +752,15 @@ export function dealValueEditors(
     label: label('expectedCloseDate'),
     initial: deal.expectedCloseDate ?? '',
     input: (value, set) => (
-      <Input
+      <DateInput
         size="sm"
         type="date"
         aria-label={label('expectedCloseDate')}
         value={value}
-        onChange={(event) => set(event.target.value)}
+        onValue={set}
       />
     ),
+    check: checkDate,
     onSave: (value) => save({ expectedCloseDate: value === '' ? null : value }),
   }
   return { title, amount, currency, expectedCloseDate }
@@ -767,6 +773,7 @@ export function dealValueEditors(
 function useDealEditors(card: DealCardModel) {
   const { t } = useTranslation('deal-card')
   const { deal } = card
+  const dateProblem = useDateProblem()
   const [error, setError] = useState<unknown>(null)
   const save = async (change: DealChange) => {
     setError(null)
@@ -774,7 +781,9 @@ function useDealEditors(card: DealCardModel) {
     setError(failure)
     return failure === null
   }
-  return { ...dealValueEditors(deal, (field) => t(`fields.${field}`), save), error }
+  const label = (field: DealValueField) => t(`fields.${field}`)
+  const checkDate = (value: string) => dateProblem('date', value, deal.expectedCloseDate)
+  return { ...dealValueEditors(deal, label, save, checkDate), error }
 }
 
 /** «Деталі»: поля сделки, каждое правится на месте. */
@@ -891,13 +900,28 @@ function EditableValue({
 function ValueForm({ editor, onClose }: { editor: ValueEditor; onClose: () => void }) {
   const { t } = useTranslation('deal-card')
   const [draft, setDraft] = useState(editor.initial)
+  const [problem, setProblem] = useState<string | null>(null)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    const found = editor.check?.(draft) ?? null
+    setProblem(found)
+    if (found !== null) return
     if (draft === editor.initial || (await editor.onSave(draft))) onClose()
   }
   return (
-    <form className="deal-card__value-form" aria-label={editor.label} onSubmit={submit}>
+    // Со своей проверкой браузерная не нужна: она бы не дала отправить недописанную дату молча.
+    <form
+      className="deal-card__value-form"
+      aria-label={editor.label}
+      noValidate={editor.check !== undefined}
+      onSubmit={submit}
+    >
       {editor.input(draft, setDraft)}
+      {problem !== null && (
+        <p className="ui-notice custom-field__error" role="alert">
+          {problem}
+        </p>
+      )}
       <Button type="submit" size="sm" variant="primary">
         {t('save')}
       </Button>

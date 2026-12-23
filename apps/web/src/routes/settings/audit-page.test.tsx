@@ -1,3 +1,4 @@
+import type { AuditEntry, ProjectAuditAction } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -189,6 +190,108 @@ describe('экран журнала', () => {
         'Робот n8n (ключ API) | Закреплена заметка | заметка сделки d-1',
         'Петро | Откреплена заметка | заметка контакта c-1',
       ])
+    })
+  })
+
+  // Тикет crm-pipedrive-look/87: вместо `deals.trash` и id — слова и имена.
+  describe('без технических кодов', () => {
+    const A = '00000000-0000-4000-8000-0000000000c1'
+    const B = '00000000-0000-4000-8000-0000000000c2'
+    let counter = 0
+    const entry = <T extends Partial<AuditEntry<ProjectAuditAction>>>(rest: T) => {
+      counter += 1
+      return {
+        id: `00000000-0000-4000-8000-${String(counter).padStart(12, '0')}`,
+        occurredAt: '2026-12-23T10:00:00.000Z',
+        actor: { id: 'u-1', name: 'Олена', email: 'olena@example.test' },
+        apiKey: null,
+        ip: null,
+        entityType: null,
+        entityId: null,
+        entityName: null,
+        details: {},
+        ...rest,
+      }
+    }
+    const bulk = (action: string) =>
+      entry({ action: 'bulk.started' as const, details: { action, selection: 'ids', count: 2 } })
+    const exported = (list: string) =>
+      entry({ action: 'export.downloaded' as const, details: { list } })
+    const entries = [
+      bulk('deals.trash'),
+      bulk('deals.stage'),
+      bulk('deals.archive'),
+      bulk('deals.unarchive'),
+      bulk('deals.assign'),
+      bulk('deals.transfer'),
+      bulk('history.undo'),
+      bulk('deals.some_new_action'),
+      exported('deals'),
+      exported('contacts'),
+      exported('organizations'),
+      entry({
+        action: 'contact.merged' as const,
+        entityId: A,
+        details: { mergedContactId: B },
+        titles: { [A]: 'Ірина', [B]: 'Олег' },
+      }),
+      entry({
+        action: 'deal.unmerged' as const,
+        entityId: A,
+        details: { mergedDealId: B },
+        titles: { [A]: 'Курс', [B]: 'Консультація' },
+      }),
+      entry({
+        action: 'note.pinned' as const,
+        details: { recordType: 'deal', recordId: A },
+        titles: { [A]: 'Курс' },
+      }),
+    ]
+
+    it.each([
+      [
+        'uk',
+        [
+          'Видалення угод у кошик',
+          'Зміна етапу',
+          'Архівування угод',
+          'Повернення угод з архіву',
+          'Зміна відповідального',
+          'Передача угод',
+          'Скасування операції',
+          'інша масова операція',
+          'угоди',
+          'контакти',
+          'організації',
+          "Контакт «Олег» об'єднано з «Ірина»",
+          'Угода «Консультація» знову окремо від «Курс»',
+          'нотатка угоди «Курс»',
+        ],
+      ],
+      [
+        'ru',
+        [
+          'Удаление сделок в корзину',
+          'Смена этапа',
+          'Архивирование сделок',
+          'Возврат сделок из архива',
+          'Смена ответственного',
+          'Передача сделок',
+          'Отмена операции',
+          'другая массовая операция',
+          'сделки',
+          'контакты',
+          'организации',
+          'Контакт «Олег» объединён с «Ірина»',
+          'Сделка «Консультація» снова отдельно от «Курс»',
+          'заметка сделки «Курс»',
+        ],
+      ],
+    ] as const)('%s: операции, выгрузки и слияния', async (language, expected) => {
+      await renderAudit(language, fakeAuditApi({ first: entries }))
+      const shown = (await rows()).slice(0, entries.length).map((row) => row.split(' | ')[2])
+      expect(shown).toEqual(expected)
+      for (const text of shown) expect(text).not.toMatch(/[a-z]+\.[a-z]+|0000-/)
     })
   })
 

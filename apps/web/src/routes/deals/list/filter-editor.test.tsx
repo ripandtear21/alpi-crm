@@ -18,6 +18,7 @@ import {
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { objectOf } from '../../../components/filter-menu/condition-row.tsx'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
@@ -854,6 +855,33 @@ describe('редактор условий: сохранение', () => {
     fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
     expect(await within(panel()).findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
     expect(onSave).not.toHaveBeenCalled()
+  })
+
+  // Тикет crm-pipedrive-look/87.
+  it('недописанная дата, год 0026 и 20265 не сохраняются: ошибка у поля', async () => {
+    const onSave = vi.fn(async () => {})
+    renderEditor({ onSave })
+    addRow()
+    const row = rows()[0] as HTMLElement
+    select(row, 'Поле', 'createdAt')
+    select(row, 'Умова', 'gt')
+    fireEvent.change(within(panel()).getByLabelText('Назва фільтра'), { target: { value: 'Дати' } })
+    const date = within(row).getByLabelText('Значення')
+    const press = () => fireEvent.click(within(panel()).getByRole('button', { name: 'Зберегти' }))
+    typePart(date)
+    fireEvent.blur(date)
+    press()
+    expect(within(row).getByText('Введіть дату повністю або очистьте поле.')).toBeTruthy()
+    for (const day of ['0026-12-31', '20265-12-31']) {
+      typeWhole(date, day)
+      fireEvent.blur(date)
+      press()
+      expect(within(row).getByText('Рік має бути від 1800 до 2999.')).toBeTruthy()
+    }
+    expect(onSave).not.toHaveBeenCalled()
+    typeWhole(date, '2026-12-31')
+    press()
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
   })
 
   it('отказ сервера при сохранении — сообщение, окно открыто', async () => {

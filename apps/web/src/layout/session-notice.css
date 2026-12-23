@@ -1,0 +1,49 @@
+/* Полоса «сессия не читается». На странице — внизу по центру, страница под ней остаётся рабочей. */
+.session-notice {
+  position: fixed;
+  inset: auto 0 var(--gutter);
+  z-index: var(--z-toast);
+  width: fit-content;
+  max-width: calc(100vw - 2 * var(--gutter));
+  margin: 0 auto;
+  border-radius: var(--r-chip);
+  /* Фон сообщения полупрозрачный: под ним — непрозрачный, чтобы страница не просвечивала. */
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+}
+/* Пустая — без размера и без тени, но не display: none: читалка следит только за областью, которая
+ * была в дереве доступности до появления текста. */
+.session-notice:empty {
+  box-shadow: none;
+}
+
+/* В окне — строка между заголовком и телом: ни кнопок подвала, ни полей не закрывает. */
+.ui-dialog > .session-notice {
+  position: static;
+  flex: none;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.ui-dialog > .session-notice .ui-notice {
+  padding-inline: var(--s-5);
+  border-radius: 0;
+}
+
+/* Уведомления не ложатся на полосу: на странице они над ней, в окне внизу экрана телефона —
+ * сверху, над окном. У боковой панели полоса вверху, а уведомления и так внизу. */
+.ui-toasts {
+  margin-bottom: var(--session-notice-room, 0);
+}
+.ui-dialog .ui-toasts {
+  margin-bottom: 0;
+}
+@media (max-width: 640px) {
+  .ui-dialog:not(.ui-dialog--side) > .session-notice:not(:empty) ~ .ui-toasts {
+    inset: var(--gutter) auto auto var(--gutter);
+  }
+}

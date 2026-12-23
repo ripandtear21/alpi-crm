@@ -2,10 +2,11 @@ import { INBOUND_RETENTION_DAYS, type InboundReplayRun } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
-import { Field, Input } from '../../../ui/field.tsx'
+import { Field } from '../../../ui/field.tsx'
 import { type Notice, NoticeLine } from '../directory-controls.tsx'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
 import { useDateFormat, useErrorText } from './intake-sources-format.ts'
@@ -45,6 +46,7 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
   const { t } = useTranslation('intake-sources')
   const errorText = useErrorText()
   const date = useDateFormat()
+  const dateProblem = useDateProblem()
   const queryClient = useQueryClient()
   const statusKey = projectQueryKey(projectId, 'inbound-replay')
   const status = useQuery({
@@ -84,8 +86,9 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
   const submit = (event: FormEvent) => {
     event.preventDefault()
     setNotice(null)
-    const time = since === '' ? Number.NaN : new Date(since).getTime()
-    if (Number.isNaN(time)) return setFieldError(t('replay.required'))
+    const problem = since === '' ? t('replay.required') : dateProblem('datetime-local', since)
+    if (problem) return setFieldError(problem)
+    const time = new Date(since).getTime()
     if (time < earliest()) return setFieldError(t('replay.tooOld'))
     if (time > Date.now()) return setFieldError(t('replay.inFuture'))
     setFieldError(null)
@@ -109,13 +112,13 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
       <p className="directory__hint">{t('replay.hint')}</p>
       <form className="intake-sources__filters" onSubmit={submit} noValidate>
         <Field label={t('replay.since')} error={fieldError ?? undefined}>
-          <Input
+          <DateInput
             type="datetime-local"
             min={localMinute(earliest())}
             max={localMinute(Date.now())}
             value={since}
-            onChange={(event) => {
-              setSince(event.target.value)
+            onValue={(value) => {
+              setSince(value)
               setFieldError(null)
             }}
           />

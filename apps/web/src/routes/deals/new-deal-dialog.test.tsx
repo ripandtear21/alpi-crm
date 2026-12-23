@@ -5,6 +5,10 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
+import { CONTACT_ID, fakeContactsApi } from '../../components/contact-form/fake-contacts-api.ts'
+import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
+import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
 import {
   dealLabel,
@@ -15,9 +19,14 @@ import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
+import { fakeTimelineApi } from '../../components/timeline/fake-timeline-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
+import { fakeMergesApi } from '../contacts/merge/fake-merges-api.ts'
+import { MergesApiProvider } from '../contacts/merge/merges-api.tsx'
+import { fakeRegistrationsApi } from './$dealId/registrations/fake-registrations-api.ts'
+import { RegistrationsApiProvider } from './$dealId/registrations/registrations-api.tsx'
 import { DealsApiError } from './deals-api.ts'
 import { type FakeDealsApi, fakeDealsApi, ORGANIZATION_ID } from './fake-deals-api.ts'
 
@@ -133,7 +142,7 @@ describe('окно «Нова угода»: организация, дата з�
     // Карточка канбана созданной сделки — с организацией и полоской меток.
     const card = await within(
       await screen.findByRole('region', { name: 'Етап Новий лід' }),
-    ).findByRole('article', { name: 'Марко Вигаданий —' })
+    ).findByRole('article', { name: 'Марко Вигаданий' })
     expect(within(card).getByText('ТОВ «Вигадана школа»')).toBeTruthy()
     expect(await within(card).findByRole('img', { name: 'Гарячий клієнт, VIP' })).toBeTruthy()
   })
@@ -221,6 +230,28 @@ describe('окно «Нова угода»: организация, дата з�
     expect(note?.textContent).toBe('Перевірте поле «очікувана дата закриття».')
   })
 
+  // Тикет crm-pipedrive-look/87.
+  it('недописанная дата, год 0026 и 20265 — ошибка у поля, сделка не создаётся; пустая — создаётся', async () => {
+    const { api, form } = await openDialog()
+    await chooseMarko(form)
+    const date = within(form).getByLabelText('Очікувана дата закриття')
+    const note = () => document.getElementById(date.getAttribute('aria-describedby') ?? '')
+    typePart(date)
+    submit()
+    expect(note()?.textContent).toBe('Введіть дату повністю або очистьте поле.')
+    for (const day of ['0026-12-31', '20265-12-31']) {
+      typeWhole(date, day)
+      expect(note()).toBeNull()
+      submit()
+      expect(note()?.textContent).toBe('Рік має бути від 1800 до 2999.')
+    }
+    expect(api.calls).toEqual([])
+    typeWhole(date, '')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).not.toHaveProperty('expectedCloseDate')
+  })
+
   it('организации больше нет (404) — у поля «Організація»', async () => {
     const { api, form } = await openDialog()
     await chooseMarko(form)
@@ -301,13 +332,13 @@ describe('окно «Нова угода»: предложенное назва�
   }
 
   it.each(['+380 67 765 4321', 'olena@example.com', 'Олена 067 765 43 21'])(
-    'у контакта вместо имени «%s» — «Без імені — », так сделка и создаётся',
+    'у контакта вместо имени «%s» — «Без імені — », сделка создаётся как «Без імені»',
     async (firstName) => {
       const { api, form } = await chooseNamed(firstName)
       expect(titleField(form).value).toBe('Без імені — ')
       submit()
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-      expect(api.calls[0]?.value).toMatchObject({ title: 'Без імені —' })
+      expect(api.calls[0]?.value).toMatchObject({ title: 'Без імені' })
     },
   )
 
@@ -338,6 +369,89 @@ describe('окно «Нова угода»: предложенное назва�
     submit()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(api.calls[0]?.value).toMatchObject({ title: 'Дзвінок 067 765 43 21' })
+  })
+
+  // Тикет crm-pipedrive-look/79: недописанная подсказка сохраняется без тире и пробелов в конце.
+  it.each([
+    ['Анна — Марія', 'Вигадана-Тестова'],
+    ['Анна', 'Вигадана —'],
+  ])('подсказку не дописали: тире в самом имени «%s %s» остаётся', async (firstName, lastName) => {
+    const { api, form } = await chooseNamed(firstName, lastName)
+    expect(titleField(form).value).toBe(`${firstName} ${lastName} — `)
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ title: `${firstName} ${lastName}` })
+  })
+
+  it.each([
+    ['дописано', 'Марко Вигаданий — вебінар', 'Марко Вигаданий — вебінар'],
+    ['стёрто, введено своё', '  Вебінар – весна ', 'Вебінар – весна'],
+    ['своё с тире в конце — как введено', 'Вебінар — ', 'Вебінар —'],
+    ['стёрт только пробел подсказки', 'Марко Вигаданий —', 'Марко Вигаданий'],
+    ['стёрто тире подсказки', 'Марко Вигаданий ', 'Марко Вигаданий'],
+  ])('%s: «%s» сохраняется как «%s»', async (_case, typed, saved) => {
+    const { api, form } = await openDialog()
+    await chooseMarko(form)
+    fireEvent.change(titleField(form), { target: { value: typed } })
+    expect(titleField(form).value).toBe(typed)
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ title: saved })
+  })
+
+  it('дописали и стёрли до подсказки — как недописанная', async () => {
+    const { api, form } = await openDialog()
+    await chooseMarko(form)
+    fireEvent.change(titleField(form), { target: { value: 'Марко Вигаданий — вебінар' } })
+    fireEvent.change(titleField(form), { target: { value: 'Марко Вигаданий — ' } })
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ title: 'Марко Вигаданий' })
+  })
+
+  it('стёрто всё — без названия сделка не создаётся', async () => {
+    const { api, form } = await openDialog()
+    await chooseMarko(form)
+    fireEvent.change(titleField(form), { target: { value: ' ' } })
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe('Введіть назву угоди.')
+    expect(api.calls).toEqual([])
+  })
+
+  it('окно из карточки контакта: подсказку не дописали — имя без тире', async () => {
+    const api = fakeDealsApi()
+    const contacts = fakeContactsApi()
+    const queryClient = new QueryClient()
+    const router = createAppRouter({
+      history: createMemoryHistory({ initialEntries: [`/p/alpi/contacts/${CONTACT_ID}`] }),
+      auth: fakeAuthApi(),
+      projects: fakeProjectsApi(),
+      deals: api,
+      contacts,
+      timeline: fakeTimelineApi(),
+      queryClient,
+    })
+    render(
+      <I18nextProvider i18n={createI18n('uk')}>
+        <QueryClientProvider client={queryClient}>
+          <CustomFieldsApiProvider api={fakeCustomFieldsApi()}>
+            <MergesApiProvider api={fakeMergesApi({ contacts: () => contacts.contacts })}>
+              <RegistrationsApiProvider api={fakeRegistrationsApi()}>
+                <TasksApiProvider api={fakeTasksApi()}>
+                  <RouterProvider router={router} />
+                </TasksApiProvider>
+              </RegistrationsApiProvider>
+            </MergesApiProvider>
+          </CustomFieldsApiProvider>
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '+ Угода' }, { timeout: 5000 }))
+    const form = await screen.findByRole('form', { name: 'Нова угода' })
+    expect(titleField(form).value).toBe('Ірина Мельник — ')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ contactId: CONTACT_ID, title: 'Ірина Мельник' })
   })
 })
 

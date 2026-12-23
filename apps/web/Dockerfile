@@ -16,4 +16,6 @@ RUN pnpm --filter @alpi/web build
 
 FROM caddy:2
 COPY apps/web/Caddyfile /etc/caddy/Caddyfile
+# Ошибка в Caddyfile останавливает сборку образа, а не запуск сайта.
+RUN caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 COPY --from=build /repo/apps/web/dist /srv

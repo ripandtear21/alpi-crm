@@ -15,15 +15,18 @@ const BAD = [
   '2026-04-31T10:00:00+02:00',
   '2026-11-01T00:00:00+23:00',
   '2026-11-01T00:00:00-16:00',
+  // Год вне границ (тикет crm-pipedrive-look/87).
+  '0026-04-15T00:00:00Z',
+  '9999-12-31T23:59:59Z',
 ]
-/** Крайние значения, которые база принимает. */
+/** Крайние значения, которые фильтр принимает. */
 const GOOD = [
   '2028-02-29T00:00:00Z',
   '2026-11-01T00:00:00+15:59',
   '2026-11-01T00:00:00-15:59',
   '2026-10-31T24:00:00Z',
-  '0001-01-01T00:00:00+14:00',
-  '9999-12-31T23:59:59.999999-12:00',
+  '1800-01-01T00:00:00+14:00',
+  '2999-12-31T23:59:59.999999-12:00',
 ]
 
 describe('неверные даты', () => {
@@ -110,7 +113,8 @@ describe('неверные даты', () => {
       }
       expect(await status('0000-01-01'), field).toBe(400)
       expect(await status('2026-02-30'), field).toBe(400)
-      expect(await status('0001-01-01'), field).toBe(200)
+      expect(await status('0026-04-15'), field).toBe(400)
+      expect(await status('1800-01-01'), field).toBe(200)
     }
   })
 
@@ -218,14 +222,14 @@ describe('неверные даты', () => {
     })
   })
 
-  it('ожидаемая дата закрытия: год 0000 и 30 февраля — 400, год 0001 и null — приняты', async () => {
+  it('ожидаемая дата закрытия: год 0000 и 30 февраля — 400, год 1800 и null — приняты', async () => {
     for (const method of ['PUT', 'PATCH'] as const) {
       const statuses: number[] = []
       for (const expectedCloseDate of [
         '0000-01-01',
         '0000-02-29',
         '2026-02-30',
-        '0001-01-01',
+        '1800-01-01',
         null,
       ]) {
         statuses.push((await send(method, `/v1/deals/${deal}`, { expectedCloseDate })).status)
@@ -234,7 +238,7 @@ describe('неверные даты', () => {
     }
   })
 
-  it('свои поля «дата» и «период»: год 0000 — 422 format, год 0001 — принят', async () => {
+  it('свои поля «дата» и «период»: год 0000 — 422 format, год 1800 — принят', async () => {
     const save = (custom: object) => send('PATCH', `/v1/deals/${deal}`, { custom })
     for (const custom of [
       { due: '0000-01-01' },
@@ -249,7 +253,7 @@ describe('неверные даты', () => {
         details: { reason: 'format' },
       })
     }
-    const good = { due: '0001-01-01', period: { from: '0001-01-01', to: '2028-02-29' } }
+    const good = { due: '1800-01-01', period: { from: '1800-01-01', to: '2028-02-29' } }
     const res = await save(good)
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ custom: good })

@@ -84,6 +84,7 @@ const migrationNames = [
   '0061_pipedrive_deal_history',
   '0062_registration_created_idx',
   '0063_idempotency_author_access',
+  '0064_sign_in_attempt',
 ]
 
 /**
@@ -233,6 +234,9 @@ const tablesOfMigration = [
   'pipedrive_inbox',
   'pipedrive_issue',
   'pipedrive_unmapped',
+  // 0064_sign_in_attempt
+  'sign_in_attempt',
+  'known_device',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -455,6 +459,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0064_sign_in_attempt', 'Down', 'Success'],
           ['0063_idempotency_author_access', 'Down', 'Success'],
           ['0062_registration_created_idx', 'Down', 'Success'],
           ['0061_pipedrive_deal_history', 'Down', 'Success'],
@@ -549,6 +554,7 @@ describe('схема и изоляция проектов', () => {
           ['0061_pipedrive_deal_history', 'Success'],
           ['0062_registration_created_idx', 'Success'],
           ['0063_idempotency_author_access', 'Success'],
+          ['0064_sign_in_attempt', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3358,6 +3364,7 @@ describe('схема и изоляция проектов', () => {
           ['0061_pipedrive_deal_history', 'Success'],
           ['0062_registration_created_idx', 'Success'],
           ['0063_idempotency_author_access', 'Success'],
+          ['0064_sign_in_attempt', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

@@ -11,21 +11,14 @@
 // гасит API, сервер клиента и PostgreSQL и удаляет временные папки. Журнал — в stderr.
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
-import {
-  createServer,
-  type IncomingMessage,
-  request,
-  type Server,
-  type ServerResponse,
-} from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createAuth } from '../../apps/api/src/auth/auth.ts'
 import { runSeed } from '../../apps/api/src/cli/seed.ts'
+import { freePort, listen, serveWeb, waitForHealth } from '../../apps/api/src/cli/stand-web.ts'
 import {
   assertRestrictedRole,
   createDb,
@@ -152,6 +145,7 @@ async function start(): Promise<StackInfo> {
       ...process.env,
       NODE_ENV: 'development',
       PORT: String(apiPort),
+      API_HOST: '127.0.0.1',
       DATABASE_URL: appUrl,
       BETTER_AUTH_SECRET: authSecret,
       BETTER_AUTH_URL: baseURL,
@@ -172,8 +166,8 @@ async function start(): Promise<StackInfo> {
       void stop(1)
     }
   })
-  await waitForHealth(`http://127.0.0.1:${apiPort}/health`)
-  web.on('request', (req, res) => serveWeb(req, res, apiPort))
+  await waitForHealth(`http://127.0.0.1:${apiPort}/health`, () => stopping !== undefined)
+  web.on('request', (req, res) => serveWeb(req, res, { apiPort, webDist: WEB_DIST }))
   log(`клиент: ${baseURL}, API: ${apiPort}`)
   return { baseURL, credentialsFile }
 }
@@ -186,89 +180,6 @@ function withUser(connectionString: string, user: string, password: string): str
   return url.toString()
 }
 
-function listen(server: Server, port = 0): Promise<number> {
-  return new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
-  })
-}
-
-// shortcut: порт освобождается до запуска API, и его может занять другой процесс; переделать
-// на повтор с новым портом, если запуски начнут падать с «address already in use».
-async function freePort(): Promise<number> {
-  const probe = createServer()
-  const port = await listen(probe)
-  await new Promise((resolve) => probe.close(resolve))
-  return port
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function waitForHealth(url: string): Promise<void> {
-  const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
-    if (stopping) throw new Error('API завершился, не ответив на /health')
-    const ok = await fetch(url)
-      .then((res) => res.ok)
-      .catch(() => false)
-    if (ok) return
-    await delay(250)
-  }
-  throw new Error(`API не ответил на ${url} за 60 с`)
-}
-
-const CONTENT_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.webmanifest': 'application/manifest+json',
-  '.woff2': 'font/woff2',
-}
-
-/** Как Caddy (apps/web/Caddyfile): /api/* — на API без префикса, остальное — сборка клиента. */
-function serveWeb(req: IncomingMessage, res: ServerResponse, apiPort: number) {
-  const url = req.url ?? '/'
-  if (url === '/api' || url.startsWith('/api/')) {
-    const upstream = request(
-      {
-        host: '127.0.0.1',
-        port: apiPort,
-        method: req.method,
-        path: url.slice('/api'.length) || '/',
-        headers: { ...req.headers, 'x-forwarded-for': req.socket.remoteAddress ?? '127.0.0.1' },
-      },
-      (upstreamRes) => {
-        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers)
-        upstreamRes.pipe(res)
-      },
-    )
-    upstream.on('error', () => {
-      if (!res.headersSent) res.writeHead(502)
-      res.end()
-    })
-    req.pipe(upstream)
-    return
-  }
-  void sendStatic(url, res)
-}
-
-async function sendStatic(url: string, res: ServerResponse) {
-  const pathname = decodeURIComponent(new URL(url, 'http://localhost').pathname)
-  let file = path.join(WEB_DIST, path.normalize(pathname))
-  if (!file.startsWith(WEB_DIST)) file = path.join(WEB_DIST, 'index.html')
-  const isFile = await stat(file)
-    .then((s) => s.isFile())
-    .catch(() => false)
-  // Адреса экранов (/p/alpi/deals) — одностраничное приложение: отдаём index.html.
-  if (!isFile) file = path.join(WEB_DIST, 'index.html')
-  res.writeHead(200, {
-    'content-type': CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream',
-  })
-  createReadStream(file).pipe(res)
 }

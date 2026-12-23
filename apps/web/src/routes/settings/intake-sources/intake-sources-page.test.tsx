@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { resources } from '../../../i18n/resources.ts'
@@ -376,6 +377,33 @@ describe('экран источников: провести заново', () =>
     ).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.calls.some((c) => c.method === 'replay')).toBe(false)
+  })
+
+  // Тикет crm-pipedrive-look/87.
+  it('недописанный момент и год вне границ — свой текст у поля, подтверждения нет; дописали — есть', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const section = await region()
+    const input = within(section).getByLabelText('З моменту')
+    const submit = () =>
+      fireEvent.click(
+        within(section).getByRole('button', { name: 'Провести заново вхідні з моменту…' }),
+      )
+    typePart(input)
+    submit()
+    expect(await within(section).findByText('Введіть дату й час повністю.')).toBeTruthy()
+    const moment = localMinute(Date.now() - DAY)
+    for (const year of ['20265', '0026']) {
+      typeWhole(input, `${year}${moment.slice(4)}`)
+      expect(within(section).queryByRole('alert')).toBeNull()
+      submit()
+      expect(await within(section).findByText('Рік має бути від 1800 до 2999.')).toBeTruthy()
+    }
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.calls.some((c) => c.method === 'replay')).toBe(false)
+
+    typeWhole(input, moment)
+    submit()
+    expect(await screen.findByRole('dialog', { name: /^Провести заново вхідні з / })).toBeTruthy()
   })
 
   it('подтверждение с пояснением, ход, затем итог', async () => {

@@ -1,6 +1,6 @@
 import { can } from '@alpi/shared'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type CSSProperties, useState } from 'react'
+import { type CSSProperties, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageToolbar, ToolbarRow } from '../../../components/page-toolbar/page-toolbar.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
@@ -29,6 +29,7 @@ import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
 import { useTaskTypeChoice } from '../../../components/task-type-chips/task-type-choice.ts'
 import { useFormat } from '../../../format/format-provider.tsx'
+import { MOBILE_MEDIA_QUERY, useMediaQuery } from '../../../layout/use-media-query.ts'
 import { Button } from '../../../ui/button.tsx'
 import { cx } from '../../../ui/cx.ts'
 import { Notice } from '../../../ui/feedback.tsx'
@@ -83,6 +84,22 @@ const ALL_DAY_LIMIT = 3
  */
 function scrollToWorkday(element: HTMLDivElement | null) {
   if (element) element.scrollTop = HOUR_PX * FIRST_VISIBLE_HOUR
+}
+
+/**
+ * Неделя на телефоне прокручивается целиком (tasks-calendar-page.css): к началу рабочего дня и так,
+ * чтобы день `date` стоял первым после колонки часов.
+ */
+function scrollToDay(week: HTMLDivElement | null, date: string) {
+  const day = week?.querySelector(`[data-date="${date}"]`)
+  const hours = week?.querySelector('.tasks-calendar__all-day-label')
+  if (!week || !day || !hours) return
+  week.scrollTop = HOUR_PX * FIRST_VISIBLE_HOUR
+  week.scrollLeft +=
+    day.getBoundingClientRect().left -
+    week.getBoundingClientRect().left -
+    week.clientLeft -
+    hours.getBoundingClientRect().width
 }
 
 /** Первая буква — заглавная: модуль формата пишет месяц и день недели со строчной («грудень»). */
@@ -147,7 +164,10 @@ export function TasksCalendarPage({
   const queryClient = useQueryClient()
   const errorText = useTaskErrorText()
 
-  const [view, setView] = useState<CalendarView>('week')
+  // Телефон открывает календарь днём: семь дней на его ширине не прочитать (тикет
+  // crm-pipedrive-look/74). Неделя остаётся кнопкой — дни шире и листаются вбок.
+  const phone = useMediaQuery(MOBILE_MEDIA_QUERY)
+  const [view, setView] = useState<CalendarView>(phone ? 'day' : 'week')
   const [anchor, setAnchor] = useState(today)
   const [owners, setOwners] = useState<string[]>([userId])
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
@@ -164,6 +184,12 @@ export function TasksCalendarPage({
   const { types, choose: chooseTypes } = useTaskTypeChoice(userId, projectId, taskTypes.data)
 
   const { from, to } = periodOf(view, anchor)
+  /** Неделя на телефоне: дни листаются вбок. */
+  const sideways = phone && view === 'week'
+  const weekRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (sideways) scrollToDay(weekRef.current, anchor)
+  }, [sideways, anchor])
   const query: TasksScreenQuery = { from, to, owners, types, withDone: true }
   const list = useQuery({
     queryKey: tasksQueryKey(projectId, 'calendar', query),
@@ -323,7 +349,14 @@ export function TasksCalendarPage({
               </fieldset>
               <fieldset className="tasks-quick">
                 <legend className="visually-hidden">{t('nav.label')}</legend>
-                <Button size="sm" onClick={() => setAnchor(today)}>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setAnchor(today)
+                    // Неделя та же, но её пролистали вбок: «Сьогодні» возвращает к сегодня.
+                    if (sideways) scrollToDay(weekRef.current, today)
+                  }}
+                >
                   {t('nav.today')}
                 </Button>
                 <Button
@@ -376,7 +409,9 @@ export function TasksCalendarPage({
           className={cx(
             'tasks-calendar__week',
             format.settings.timeFormat === '12h' && 'tasks-calendar__week--12h',
+            sideways && 'tasks-calendar__week--sideways',
           )}
+          ref={weekRef}
           style={{ '--days': days.length } as CSSProperties}
         >
           {/*
@@ -406,6 +441,7 @@ export function TasksCalendarPage({
                 <section
                   key={date}
                   className="tasks-calendar__day"
+                  data-date={date}
                   aria-label={label}
                   aria-busy={loading}
                 >
@@ -430,7 +466,12 @@ export function TasksCalendarPage({
               )
             })}
           </div>
-          <div className="tasks-calendar__scroll" key={`${view}:${from}`} ref={scrollToWorkday}>
+          {/* Телефон повернули: прокрутка переходит от недели к часам — открыть её с 8:00 заново. */}
+          <div
+            className="tasks-calendar__scroll"
+            key={`${view}:${from}:${sideways}`}
+            ref={scrollToWorkday}
+          >
             {days.map((date, index) => (
               <section
                 key={date}

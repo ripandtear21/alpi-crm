@@ -11,7 +11,7 @@ import {
   useRouter,
   useRouterState,
 } from '@tanstack/react-router'
-import { useEffect, useSyncExternalStore } from 'react'
+import { type ReactNode, useEffect, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { type ContactsApi, createContactsApi } from './components/contact-form/contacts-api.ts'
@@ -30,7 +30,9 @@ import { FormatProvider } from './format/format-provider.tsx'
 import type { PreferencesApi } from './format/preferences-api.ts'
 import { AppLayout } from './layout/app-layout.tsx'
 import { DelayedNoAccess, NoAccess } from './layout/no-access.tsx'
+import { RouteError } from './layout/route-error.tsx'
 import { SectionPlaceholder } from './layout/section-placeholder.tsx'
+import { SessionNoticeProvider } from './layout/session-notice.tsx'
 import type { WebhookAlertsApi } from './layout/webhook-alerts-api.ts'
 import { type AuthApi, createAuthApi } from './routes/auth/auth-api.ts'
 import { ChangePasswordPage } from './routes/auth/change-password-page.tsx'
@@ -173,7 +175,7 @@ const changePasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/change-password',
   beforeLoad: async ({ context }) => {
-    const session = await context.auth.getSession()
+    const session = await context.sessionCache.read()
     if (!session) throw redirect({ to: '/sign-in' })
     if (!session.user.mustChangePassword) throw redirect({ to: '/' })
   },
@@ -184,7 +186,7 @@ const twoFactorSetupRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/two-factor-setup',
   beforeLoad: async ({ context }) => {
-    const session = await context.auth.getSession()
+    const session = await context.sessionCache.read()
     if (!session) throw redirect({ to: '/sign-in' })
     if (session.user.mustChangePassword) throw redirect({ to: '/change-password' })
     // Уже включена — на главную; сессию без второго фактора оттуда отправят на вход.
@@ -325,6 +327,12 @@ const legacyRoute = createRoute({
   beforeLoad: toProjectAddress,
   component: NoProjectsPage,
 })
+
+/** Полоса «сессия не читается» — вне экранов: до первого из них сессия тоже может не читаться. */
+function WithSessionNotice({ children }: { children: ReactNode }) {
+  const { sessionCache } = useRouter().options.context
+  return <SessionNoticeProvider sessionCache={sessionCache}>{children}</SessionNoticeProvider>
+}
 
 /** Сюда приводит адрес без проекта, когда проектов нет, или `/p/…` без экрана. */
 function NoProjectsPage() {
@@ -959,6 +967,7 @@ export function createAppRouter({
   taskCalendar = createTaskCalendarApi(),
   queryClient = new QueryClient(),
 }: AppRouterOptions = {}) {
+  const sessionCache = createSessionCache(auth, queryClient)
   const context: RouterContext = {
     auth,
     projects,
@@ -985,9 +994,16 @@ export function createAppRouter({
     preferences,
     tasksScreen,
     taskCalendar,
-    sessionCache: createSessionCache(auth, queryClient),
+    sessionCache,
   }
-  const options = { routeTree, context, parseSearch, stringifySearch }
+  const options = {
+    routeTree,
+    context,
+    parseSearch,
+    stringifySearch,
+    defaultErrorComponent: RouteError,
+    InnerWrap: WithSessionNotice,
+  }
   return createRouter(history ? { ...options, history } : options)
 }
 

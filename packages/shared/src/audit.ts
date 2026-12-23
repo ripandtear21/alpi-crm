@@ -208,6 +208,11 @@ export interface AuditEntry<A extends AuditAction = AuditAction> {
   /** Имя пользователя, если сущность — пользователь (entityType 'user'). */
   entityName: string | null
   details: Record<string, unknown>
+  /**
+   * Имена записей из подробностей (id → имя) — у слияний и закреплений заметок, и только тех, что
+   * читающий видит сам (тикет crm-pipedrive-look/87). Имени нет — на экране id.
+   */
+  titles?: Record<string, string>
 }
 
 /** Страница журнала: новые сверху; `nextCursor` — для следующей страницы, null — конец. */

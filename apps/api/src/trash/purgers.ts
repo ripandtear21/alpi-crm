@@ -108,11 +108,21 @@ export const CONTACT_PURGER: TrashPurger = {
       )
       .orderBy('contact.id')
       .execute()
-    const ids = rows.map((row) => row.id)
-    if (ids.length === 0) return 0
+    const found = rows.map((row) => row.id)
+    if (found.length === 0) return 0
     // Контакты — до их скрытых сделок (порядок выше). Без условия «в корзине»: контакт,
     // восстановленный, пока ждали, не стирает purge_from_trash (CL001), как и раньше.
-    await lockContacts(trx, ids)
+    await lockContacts(trx, found)
+    // Пока ждали, откат слияния мог обновить отметку контакта (merge/contacts.ts; тикет
+    // crm-pipedrive-look/82): его 30 дней начались заново, как и у его сделок.
+    const renewed = await trx
+      .selectFrom('contact')
+      .select('id')
+      .where('id', 'in', found)
+      .where('deleted_at', '>=', cutoff)
+      .execute()
+    const ids = found.filter((id) => !renewed.some((row) => row.id === id))
+    if (ids.length === 0) return 0
     // Скрытые сделки блокируются по id, как в deals/dependents.ts; каждая уносит и слитые в
     // неё, так что сделку, которую уже унесла другая, второй раз не стирать (purgeDealsLeft).
     const hidden = await trx

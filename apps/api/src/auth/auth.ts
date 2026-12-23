@@ -4,6 +4,10 @@ import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/a
 import { admin, twoFactor } from 'better-auth/plugins'
 import type { Kysely } from 'kysely'
 import { authAuditHooks } from '../audit/auth-events.ts'
+import { ATTEMPT_LIMITED_PATHS, attemptLimit } from './attempt-limit.ts'
+import { pendingSignIns } from './pending-sign-in.ts'
+
+export { SIGN_IN_RATE_LIMIT } from './attempt-limit.ts'
 
 // Вход: Better Auth (email и пароль, плагины twoFactor и admin). Таблицы — глобальные, вне
 // проектов (docs/adr/0001-izolyatsiya-proektov.md), создаёт их наша миграция
@@ -12,8 +16,12 @@ import { authAuditHooks } from '../audit/auth-events.ts'
 /** Путь Better Auth внутри API. Снаружи — /api/auth: префикс /api срезают Caddy и прокси Vite. */
 export const AUTH_BASE_PATH = '/auth'
 
-/** Сколько попыток входа по паролю подряд пропускает ограничитель с одного адреса. */
-export const SIGN_IN_RATE_LIMIT = { window: 60, max: 5 } as const
+/**
+ * Потолок всех запросов с одного адреса на путь, где неудачи считает attempt-limit.ts: общее
+ * умолчание Better Auth вместо его чисел для входа и 2FA, которые считают и удачные входы. У
+ * сотрудников одного офиса адрес общий.
+ */
+export const ADDRESS_REQUEST_LIMIT = { window: 10, max: 100 } as const
 
 /** Минимальная длина пароля. */
 export const MIN_PASSWORD_LENGTH = 12
@@ -79,7 +87,16 @@ export const DISABLED_AUTH_PATHS = [
 export function createAuth(config: AuthConfig) {
   // Журнал входов и 2FA (тикет crm-foundation/07).
   const auditHooks = authAuditHooks(config.db)
-  return betterAuth({
+  // Пределы неудачных попыток (тикет crm-build/22).
+  const attempts = attemptLimit(config.db)
+  // Начатые входы, которые отменяет смена пароля (тикет crm-build/23).
+  const pending = pendingSignIns(config.db)
+  /** Есть ли у запроса действующая сессия: проверка по базе, срок сессии не продлевает. */
+  async function hasSession(request: Request): Promise<boolean> {
+    const { headers } = request
+    return (await auth.api.getSession({ headers, query: { disableRefresh: true } })) !== null
+  }
+  const auth = betterAuth({
     appName: 'Alpi CRM',
     secret: config.secret,
     baseURL: config.baseURL,
@@ -161,15 +178,21 @@ export function createAuth(config: AuthConfig) {
           },
         },
       },
+      verification: { create: { after: pending.started } },
     },
     // «Запомнить устройство» (вход без кода с этого браузера) не поддерживаем: такой вход
     // создаёт сессию без второго фактора.
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        // Раньше всего: попытка сверх предела не проверяет пароль и не пишется в журнал.
+        await attempts.before(ctx)
         // Журнал: выход пишется до удаления сессии (audit/auth-events.ts).
         await auditHooks.before(ctx)
-        if (SECOND_FACTOR_PATHS.has(ctx.path) && ctx.body?.trustDevice !== undefined) {
-          return { context: { body: { ...ctx.body, trustDevice: false } } }
+        if (SECOND_FACTOR_PATHS.has(ctx.path)) {
+          await pending.before(ctx)
+          if (ctx.body?.trustDevice !== undefined) {
+            return { context: { body: { ...ctx.body, trustDevice: false } } }
+          }
         }
         if (ctx.path === '/change-password') {
           // Новый пароль, совпадающий с текущим, — не смена: иначе флаг временного пароля
@@ -193,13 +216,21 @@ export function createAuth(config: AuthConfig) {
           }
         }
       }),
-      // Журнал (audit/auth-events.ts), затем снятие флага временного пароля: пароль сменён —
-      // временного пароля больше нет. Отказ смены (неверный текущий пароль, короткий новый)
-      // приходит сюда ошибкой и флаг не снимает.
+      // Сначала отменённый вход: журнал и счётчик должны увидеть отказ, а не удачу.
+      // Журнал (audit/auth-events.ts), затем счётчик попыток: вход и отзыв сессий уже состоялись, и
+      // отказ счётчика не должен оставить их без записи. А отказ журнала — удачу без возврата места
+      // и закрытые сессии с известным браузером, поэтому finally. Затем снятие флага временного
+      // пароля: пароль сменён — временного пароля больше нет. Отказ смены (неверный текущий пароль,
+      // короткий новый) приходит сюда ошибкой и флаг не снимает.
       after: createAuthMiddleware(async (ctx) => {
-        // Хук журнала ничего не возвращает (только пишет или бросает ошибку); его ответ не
-        // передаём дальше — он подменил бы ответ эндпоинта.
-        await auditHooks.after(ctx)
+        if (SECOND_FACTOR_PATHS.has(ctx.path)) await pending.after(ctx)
+        try {
+          // Хук журнала ничего не возвращает (только пишет или бросает ошибку); его ответ не
+          // передаём дальше — он подменил бы ответ эндпоинта.
+          await auditHooks.after(ctx)
+        } finally {
+          await attempts.after(ctx)
+        }
         if (ctx.path === '/change-password' && !(ctx.context.returned instanceof APIError)) {
           const userId = (ctx.context.session as SessionOfRequest | null | undefined)?.user.id
           if (userId) {
@@ -223,21 +254,28 @@ export function createAuth(config: AuthConfig) {
       ),
     },
     verification: { fields: snakeFields('expiresAt', 'createdAt', 'updatedAt') },
-    // Счётчики в базе: переживают перезапуск API и общие для всех его процессов.
+    // Счётчики в базе: переживают перезапуск API и общие для всех его процессов. Считаются все
+    // запросы с адреса; неудачные попытки входа — отдельно и строже (attempt-limit.ts).
     rateLimit: {
       enabled: true,
       storage: 'database',
       modelName: 'rate_limit',
       fields: snakeFields('lastRequest'),
-      customRules: { '/sign-in/email': SIGN_IN_RATE_LIMIT },
+      customRules: {
+        ...Object.fromEntries(ATTEMPT_LIMITED_PATHS.map((path) => [path, ADDRESS_REQUEST_LIMIT])),
+        // Клиент читает сессию на каждом переходе. С действующей сессией предела нет, как и у
+        // остального API; без неё — общее умолчание на адрес.
+        '/get-session': async (request, rule) => ((await hasSession(request)) ? false : rule),
+      },
     },
     advanced: {
       useSecureCookies: config.secureCookies,
       defaultCookieAttributes: { httpOnly: true, sameSite: 'lax', secure: config.secureCookies },
-      // Адрес клиента для ограничителя — из X-Forwarded-For, который выставляет Caddy. Если перед
-      // Caddy есть ещё прокси, их адреса — в trustedProxies: цепочка разбирается справа налево
-      // до первого недоверенного адреса. Без этого при нескольких адресах в заголовке клиент
-      // не определяется, и у всех один общий счётчик попыток.
+      // Адрес клиента для пределов — из X-Forwarded-For. Наш Caddy ставит в него ровно один, уже
+      // проверенный адрес, даже за чужим прокси (apps/web/Caddyfile). Без Caddy адреса прокси — в
+      // trustedProxies: цепочка разбирается справа налево до первого недоверенного. Несколько
+      // адресов без этого списка — клиент не определён, счётчик общий, в журнале предупреждение
+      // (client-address.ts).
       ipAddress: {
         ipAddressHeaders: ['x-forwarded-for'],
         ...(config.trustedProxies?.length ? { trustedProxies: config.trustedProxies } : {}),
@@ -262,6 +300,9 @@ export function createAuth(config: AuthConfig) {
       }),
     ],
   })
+  const { handler } = auth
+  // Попытка входа закрывается на любом выходе, и там, где Better Auth не зовёт хук after.
+  return { ...auth, handler: (request: Request) => attempts.settle(request, handler) }
 }
 
 export type Auth = ReturnType<typeof createAuth>
