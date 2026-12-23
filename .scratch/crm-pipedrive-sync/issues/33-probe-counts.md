@@ -52,6 +52,9 @@ Source: поручение управляющей сессии 2026-12-23. Вл�
 - [ ] Тесты: каждое число ненулевое и нулевое, оба варианта скидки, нет `sum`, налог, 20 и 21 метка, предел расхода исчерпан посередине, в отчёте нет персональных данных.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · fbdb02650f5d8a38f0e14f4df3e862f9fb3c5639
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · b261f91178748f39ff60ab8cf9c9cf9fc9e9b9ae
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-sync/probe-incomplete.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 6943b01b750060975f4b5022f0b601cb119cb1e3
+- [ ] Тесты: товары у сделки есть, а строк не пришло; `5xx`, обрыв и `429` подряд; «Не посчитано» первой строкой и код выхода `1`; промежуточный отчёт; заметки по странице.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe-incomplete.test.ts apps/api/src/pipedrive-filters/client.test.ts apps/api/src/cli/pipedrive-sync.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 6943b01b750060975f4b5022f0b601cb119cb1e3
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`).
