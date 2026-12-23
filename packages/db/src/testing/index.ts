@@ -3,8 +3,10 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import EmbeddedPostgres from 'embedded-postgres'
+import { INITDB_FLAGS, LOOPBACK_FLAGS, withTimeout } from './server.ts'
 
 export { migrationsAfter } from './migrations.ts'
+export { type PersistentDatabase, startPersistentDatabase } from './persistent.ts'
 
 export interface TestDatabase {
   /** Строка подключения суперпользователя к базе `postgres`. */
@@ -88,16 +90,8 @@ async function launch(root: string, port: number, log: string[]): Promise<TestDa
     user,
     password,
     authMethod: 'scram-sha-256',
-    // Кодировка, сравнение строк и lower()/upper() — одни при любом LANG. Без флагов initdb берёт
-    // их из локали: без LANG база получалась SQL_ASCII, где нет правила сравнения pg_unicode_fast
-    // (deals/board.ts), а lower() не меняет кириллицу. Поставщик builtin — сам PostgreSQL, поэтому
-    // его C.UTF-8 есть и там, где такой локали нет у системы (Windows).
-    // datcollate и datctype флаги не задают: они по-прежнему из LANG и LC_*. По datctype pg_trgm
-    // решает, что буква, а что нет: без LANG (datctype = C) у кириллицы нет ни одной триграммы.
-    initdbFlags: ['--encoding=UTF8', '--locale-provider=builtin', '--builtin-locale=C.UTF-8'],
-    // Только адрес из строки подключения. При localhost серверу хватало одного из адресов: если
-    // порт заняли на 127.0.0.1, он запускался на ::1, а тесты подключались к чужому процессу.
-    postgresFlags: ['-c', 'listen_addresses=127.0.0.1'],
+    initdbFlags: INITDB_FLAGS,
+    postgresFlags: LOOPBACK_FLAGS,
     // Папку удаляет наш removeDir с повторами: при persistent: false её удаляет сама
     // библиотека внутри pg.stop() без повторов, и на Windows тесты падали на EBUSY.
     persistent: true,
@@ -153,19 +147,6 @@ export function findFreePort(): Promise<number> {
 
 /** Сколько ждать остановки сервера после неудачного запуска. */
 const STOP_AFTER_FAILED_START_MS = 5_000
-
-/** Отклоняется, если `promise` не завершился за `ms`; таймер снимается сразу после исхода. */
-async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Не завершилось за ${ms} мс`)), ms)
-  })
-  try {
-    return await Promise.race([promise, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
-}
 
 // На Windows файлы базы могут быть заняты ещё несколько мгновений после остановки сервера.
 function removeDir(dir: string): Promise<void> {

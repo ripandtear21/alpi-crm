@@ -4,9 +4,11 @@
 // Пароль нигде не печатается. Нужны те же переменные, что и API: DATABASE_URL,
 // BETTER_AUTH_SECRET, BETTER_AUTH_URL.
 import { createDb } from '@alpi/db'
+import { APIError } from 'better-auth/api'
 import { createAuth, MIN_PASSWORD_LENGTH } from '../auth/auth.ts'
 import { createOwner } from '../auth/owner.ts'
 import { readApiEnv } from '../config.ts'
+import { readHidden } from './hidden-input.ts'
 
 const [email, nameArg] = process.argv.slice(2)
 if (!email?.includes('@')) {
@@ -15,7 +17,7 @@ if (!email?.includes('@')) {
 }
 
 const env = readApiEnv()
-const password = process.env.OWNER_PASSWORD || (await readPassword())
+const password = process.env.OWNER_PASSWORD || (await readHidden('Пароль владельца: '))
 if (password.length < MIN_PASSWORD_LENGTH) {
   console.error(`Пароль короче ${MIN_PASSWORD_LENGTH} символов`)
   process.exit(2)
@@ -35,42 +37,15 @@ try {
     password,
   })
   console.log(`Владелец создан: ${email} (id ${id}). При первом входе он настроит 2FA.`)
+} catch (error) {
+  if (
+    !(error instanceof APIError) ||
+    error.body?.code !== 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL'
+  ) {
+    throw error
+  }
+  console.error(`Пользователь ${email} уже есть: второй раз он не создан, пароль прежний.`)
+  process.exitCode = 1
 } finally {
   await db.destroy()
-}
-
-/** Первая строка стандартного ввода; в терминале вводимые символы не показываются. */
-async function readPassword(): Promise<string> {
-  const { stdin, stderr } = process
-  if (!stdin.isTTY) {
-    let input = ''
-    for await (const chunk of stdin) input += String(chunk)
-    return input.split(/\r?\n/)[0] ?? ''
-  }
-  stderr.write('Пароль владельца: ')
-  stdin.setRawMode(true)
-  stdin.setEncoding('utf8')
-  return new Promise((resolve) => {
-    let value = ''
-    const onData = (chunk: string) => {
-      for (const char of chunk) {
-        if (char === '\r' || char === '\n') {
-          stdin.setRawMode(false)
-          stdin.pause()
-          stdin.off('data', onData)
-          stderr.write('\n')
-          resolve(value)
-          return
-        }
-        if (char === '\u0003') {
-          // Ctrl+C
-          stdin.setRawMode(false)
-          process.exit(130)
-        }
-        value = char === '\u007f' || char === '\b' ? value.slice(0, -1) : value + char
-      }
-    }
-    stdin.on('data', onData)
-    stdin.resume()
-  })
 }

@@ -16,6 +16,9 @@ import { trashPurgers } from './trash/purgers.ts'
 
 const env = readApiEnv()
 const port = Number(process.env.PORT ?? 3000)
+// Адрес, на котором слушает API; пусто — все (в контейнере до API добирается только Caddy).
+// Локальный стенд (cli/local-stand.ts) и стенд e2e задают 127.0.0.1.
+const hostname = process.env.API_HOST?.trim()
 
 const db = createDb(env.databaseUrl)
 // Под суперпользователем, ролью с BYPASSRLS или владельцем таблиц изоляция проектов
@@ -98,7 +101,7 @@ const app = createApp({
   inbound: { enqueueReplay: jobs.enqueueInboundReplay },
 })
 
-const server = serve({ fetch: app.fetch, port }, (info) => {
+const server = serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {}) }, (info) => {
   console.log(`API слушает порт ${info.port}`)
 })
 
