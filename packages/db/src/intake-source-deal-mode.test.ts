@@ -6,14 +6,14 @@ import { createMigrator } from './migrate.ts'
 import { createProject } from './project.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
-// Куда источник кладёт заявку (тикет crm-intake/13, миграция 0070_intake_source_deal_mode):
+// Куда источник кладёт заявку (тикет crm-intake/13, миграция 0068_intake_source_deal_mode):
 // источник, созданный до миграции, работает как раньше; роль приложения меняет только выбор, но не
 // название и воронку; откат возвращает прежнюю таблицу. Имена — выдуманные.
 
 const BEFORE = '0067_several_open_deals'
-const MIGRATION = '0070_intake_source_deal_mode'
+const MIGRATION = '0068_intake_source_deal_mode'
 
-describe('куда источник кладёт заявку (0070_intake_source_deal_mode)', () => {
+describe('куда источник кладёт заявку (0068_intake_source_deal_mode)', () => {
   let testDb: TestDatabase
   let db: Kysely<Database>
   let appDb: Kysely<Database>

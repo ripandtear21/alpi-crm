@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto'
 import type {
   InboundReplayQueued,
   InboundRequestView,
+  IntakeDealMode,
   IntakeSourceWithKey,
   Page,
   RegistrationAccepted,
@@ -73,10 +74,10 @@ describe('журнал входящих', () => {
       .orderBy('id')
       .execute()
 
-  async function createSource(): Promise<IntakeSourceWithKey> {
+  async function createSource(dealMode?: IntakeDealMode): Promise<IntakeSourceWithKey> {
     const res = await admin.api('POST', '/v1/intake-sources', {
       project: projectA,
-      body: { name: `Форма ${++counter}`, pipelineId },
+      body: { name: `Форма ${++counter}`, pipelineId, ...(dealMode ? { dealMode } : {}) },
     })
     expect(res.status).toBe(201)
     return (await res.json()) as IntakeSourceWithKey
@@ -340,6 +341,18 @@ describe('журнал входящих', () => {
   })
 
   describe('провести заново', () => {
+    /**
+     * Момент T: всё, что пришло раньше, проведение заново не касается. API принимает T с точностью
+     * до миллисекунды — округляем вверх и ждём, пока часы базы его пройдут.
+     */
+    async function moment(): Promise<string> {
+      const { rows } = await sql<{ t: Date }>`
+        select date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond' as t,
+          pg_sleep(0.002)
+      `.execute(h.owner)
+      return new Date(rows[0]?.t ?? '').toISOString()
+    }
+
     const replay = (user: SignedInUser, body: unknown) =>
       user.call(app, 'POST', '/v1/inbound/replay', { project: projectA, body })
 
@@ -347,13 +360,8 @@ describe('журнал входящих', () => {
       const own = await createSource()
       const earlier = { event_id: eventId(), phone: fakePhone() }
       await accepted(await register(earlier, own.key))
-      // T — после первой регистрации: её проведение заново не касается. API принимает T с
-      // точностью до миллисекунды — округляем вверх и ждём, пока часы базы его пройдут.
-      const { rows } = await sql<{ t: Date }>`
-        select date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond' as t,
-          pg_sleep(0.002)
-      `.execute(h.owner)
-      const since = new Date(rows[0]?.t ?? '').toISOString()
+      // T — после первой регистрации: её проведение заново не касается.
+      const since = await moment()
       const kept = { event_id: eventId(), phone: fakePhone(), name: 'Лишилась' }
       const lost = { event_id: eventId(), phone: fakePhone(), name: 'Зникла', form: 'Ф' }
       await accepted(await register(kept, own.key))
@@ -440,6 +448,56 @@ describe('журнал входящих', () => {
         .where('event_id', '=', body.event_id)
         .execute()
       expect(back).toEqual([{ contact_id: first.contact_id }])
+    })
+
+    it('источник «всегда новая сделка» (тикет crm-intake/13): непрошедшая заявка — одна сделка, принятая — ни одной новой; второй запуск ничего не создаёт', async () => {
+      const own = await createSource('new_deal')
+      const since = await moment()
+      // Один человек, поэтому его открытая сделка есть уже к проведению заново.
+      const phone = fakePhone()
+      const kept = await accepted(await register({ event_id: eventId(), phone }, own.key))
+      const failed = { event_id: eventId(), phone }
+      const archive = (archived_at: Date | null) =>
+        h.owner.updateTable('pipeline').set({ archived_at }).where('id', '=', pipelineId).execute()
+      await archive(new Date())
+      try {
+        const refused = await register(failed, own.key)
+        expect(refused.status).toBe(422)
+        expect(await problemOf(refused)).toEqual({ code: 'PIPELINE_ARCHIVED' })
+      } finally {
+        await archive(null)
+      }
+
+      const run = async () => {
+        expect((await replay(admin, { since })).status).toBe(202)
+        return replayInbound(h.appDb, queued.at(-1) as InboundReplayMessage)
+      }
+      const deals = async () =>
+        (
+          await h.owner
+            .selectFrom('deal')
+            .select('id')
+            .where('primary_contact_id', '=', kept.contact_id ?? '')
+            .orderBy('id')
+            .execute()
+        ).map((deal) => deal.id)
+      expect(await deals()).toEqual([kept.deal_id])
+
+      expect(await run()).toEqual({ accepted: 1, repeat: 1, error: 0, unmatched: 0 })
+      const registrations = await h.owner
+        .selectFrom('registration')
+        .select(['event_id', 'contact_id', 'deal_id'])
+        .where('intake_source_id', '=', own.source.id)
+        .execute()
+      expect(registrations).toHaveLength(2)
+      const back = registrations.find((row) => row.event_id === failed.event_id)
+      expect(back?.contact_id).toBe(kept.contact_id)
+      expect(back?.deal_id).not.toBe(kept.deal_id)
+      const after = await deals()
+      expect(after).toEqual([kept.deal_id, back?.deal_id].sort())
+
+      expect(await run()).toEqual({ accepted: 0, repeat: 2, error: 0, unmatched: 0 })
+      expect(await deals()).toEqual(after)
     })
 
     it('T старше 30 дней — 422; неверное тело — 400; не администратор — 403; ключ API — 403', async () => {
