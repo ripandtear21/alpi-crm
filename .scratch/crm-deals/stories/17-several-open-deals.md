@@ -310,3 +310,25 @@ Code: `apps/web/src/routes/deals/create-attempt.tsx:69-85` · key lines: 75, 79,
 3. Почему миграция сама открывает сделки из архива, а не оставляет это сверке?
    - Ответ: в Pipedrive такая сделка не менялась. Опрос и сверка сравнивают версии, увидели бы ту же и пропустили её.
    - Строки: `packages/db/migrations/0067_several_open_deals.ts:25-68`
+
+## 13. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Тикет crm-deals/17, проверена голова 7993410c. Находка прошлого круга закрыта: воспроизведение на настоящем API проходит, сохранённый отказ не запирает окно, вторая сделка из-за повтора не появляется.
+>
+> Act on: none
+> CI: прогон 51404720675 на 7993410c — зелёный.
+>
+> Could not verify: миграция на копии настоящих данных; обрыв второй отправки проверен только по коду.
+> Consider: none
+> Noted: `apps/web/src/routes/deals/create-attempt.tsx:63` — от двух одновременных отправок окно защищает только блокировка кнопки; `fake-idempotency.ts:53` — подставной сервер не изображает ожидание первого запроса; `0067_several_open_deals.ts:36` и повтор через 24 часа — ограничения записаны в тикете.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 200269
+
+Code: `apps/web/src/routes/deals/create-attempt.tsx:63-63` · key lines: 63
+
+```tsx
+      if (isReplayed(error)) return this.send(input, post)
+```
