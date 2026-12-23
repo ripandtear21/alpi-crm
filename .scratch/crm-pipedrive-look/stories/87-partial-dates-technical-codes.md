@@ -263,3 +263,30 @@ function dateIssueId(key: string, raw: unknown): string {
 3. Менеджер видит журнал, но не видит одну из слитых сделок. Что он прочтёт?
    - Ответ: id вместо имени: сервер добавляет только имена записей, которые вернул отбор по правам и охвату.
    - Строки: `apps/api/src/audit/routes.ts:158-175`
+
+## 14. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-pipedrive-look/87, второй круг, проверена голова 2edbb976 (линза правильности).
+> - Сообщение ячейки снимается после удачного сохранения, чужое остаётся.
+> - Недописанный срок больше не создаёт бессрочный ключ API; поля периода в настройках проверяются так же.
+> - «Бронь» из Pipedrive с неверной датой создаётся и не удаляется, проблема синхронизации поднимается; то же у дат сделок, лидов и задач.
+> - PATCH задачи с датой 2026-13-01 — 400.
+>
+> Проверено: inline-cell, api-keys-page, date-years, purchases, pipedrive-sync/fields, webhooks-page, intake-sources-page, reconcile — 0; story-check — 0.
+>
+> CI: прогон 51262099722 на 2edbb976 — зелёный.
+>
+> Could not verify: живой браузер на новых полях настроек, Safari и Firefox.
+> Consider: none
+> Noted: `docs/setup/integrations-api.md:544` [low] — у ранее перенесённой «Брони» прежний createdAt сохраняется, в документации этого нет. Решено без владельца, подтвердить: границы года 1800–2999; проблема о дате одна на поле и день, конкретную сделку не называет.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 352548 (второй круг)
+
+Code: `docs/setup/integrations-api.md:544-544` · key lines: 544
+
+```md
+  брони из Pipedrive; даты нет или её год вне 1800–2999 — время изменения сделки.
+```
