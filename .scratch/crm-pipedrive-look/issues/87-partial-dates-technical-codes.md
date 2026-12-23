@@ -1,7 +1,8 @@
 # Недописанная дата не стирает прежнюю, год «26» не превращается в 0026, в журнале нет технических кодов
 
 Type: task
-Status: claimed 2026-12-23T04:57Z
+Status: done 2026-12-23T10:46Z
+PR: #443
 Branch: crm-pipedrive-look-87-partial-dates-technical-codes
 Blocked by: —
 Source: находки допроверки готовности (crm-build/17), 2026-12-23; поручение управляющей сессии, не решение владельца: владелец может изменить
@@ -26,11 +27,15 @@ Source: находки допроверки готовности (crm-build/17),
 - [ ] Тесты: недописанная дата в карточке, ячейке списка, форме и фильтре; пустое поле очищается; год 0026 и 20265 — отказ в форме и по ключу API.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу, пять прогонов: values, filters/index, date-years, bad-dates, cursor-year, date-input, custom-fields, inline-cell, new-deal-dialog, task-form, task-draft, condition-row, quick-conditions, filter-editor, format, deal-card-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
   - evidence: test-run pass · правки по проверке, `pnpm vitest run` по одному файлу, пять прогонов: date-years, pipedrive-sync/{purchases,fields,deals,tasks,leads}, date-input, inline-cell, contacts-list-page, organizations-list-page, api-keys-page, intake-sources-page, webhooks-page, --maxWorkers 1 --testTimeout 60000, exit 0; 18 мутантов красные · mac - · ddc90521ba4582527e22c4ac3354483c0aaedfc1
+  - evidence: review pass · PR #443 · - - · 2edbb9769045f9a5c1dd4e2726993c73c823ebe2
 - [ ] Тесты: журнал и отчёт отмены без технических кодов, uk и ru.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу, пять прогонов: audit/titles, audit-page, history-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
+  - evidence: review pass · PR #443 · - - · 2edbb9769045f9a5c1dd4e2726993c73c823ebe2
 - [ ] Снимки сообщения о дате и журнала, 1440 px.
   - evidence: screenshot pass · Playwright, стенд e2e, 1440 px, light: сообщение о дате в карточке, ячейке, новой сделке, задаче и фильтре; журнал uk и ru; отчёт отмены (в отчёте исполнителя) · mac dev · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
+  - evidence: review pass · PR #443 · - - · 2edbb9769045f9a5c1dd4e2726993c73c823ebe2
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51262099722 · ci - · 2edbb9769045f9a5c1dd4e2726993c73c823ebe2
 
 Проверка: линза правильности (`correctness`).
 

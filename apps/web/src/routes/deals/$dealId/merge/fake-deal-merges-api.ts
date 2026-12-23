@@ -81,6 +81,8 @@ export function fakeDealMergesApi({
         primaryContactId: null,
         notes: 0,
         files: 0,
+        tasks: 0,
+        tasksHidden: false,
         ...preview,
       }
     },

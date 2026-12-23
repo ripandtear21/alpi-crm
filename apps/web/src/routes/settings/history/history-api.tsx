@@ -3,6 +3,7 @@ import {
   readPage,
   type UndoCounts,
   type UndoErrorCode,
+  type UndoPreview,
   type UndoReportRow,
 } from '@alpi/shared'
 import { createContext, type ReactNode, useContext, useState } from 'react'
@@ -99,7 +100,7 @@ export interface HistoryApi {
   ): Promise<{ items: HistoryOperation[]; nextCursor: string | null }>
   /** Операция массовой операции `bulkJobId` из того же списка; null — её там нет. */
   operationOfJob(projectId: string, bulkJobId: string): Promise<HistoryOperation | null>
-  preview(projectId: string, operationId: string): Promise<UndoCounts>
+  preview(projectId: string, operationId: string): Promise<UndoPreview>
   start(projectId: string, operationId: string): Promise<UndoStarted>
   /** Прогресс и страница отчёта отката. */
   undo(projectId: string, undoId: string, cursor?: string | null): Promise<UndoProgress>

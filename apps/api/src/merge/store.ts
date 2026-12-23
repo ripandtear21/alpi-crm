@@ -1,3 +1,4 @@
+import { setTimeout } from 'node:timers/promises'
 import type { Database } from '@alpi/db'
 import { MERGE_UNDO_DAYS, type ResourceScope } from '@alpi/shared'
 import { type Kysely, type Selectable, sql } from 'kysely'
@@ -14,11 +15,13 @@ import {
   type MergeActor,
   type MergeEntity,
   type MergePair,
+  MergeRetry,
   type MovedItem,
   moved,
   skipped,
   type UndoSkip,
 } from './registry.ts'
+import { visibleTaskSkips } from './tasks.ts'
 
 // Запись слияния и перешедшее (таблицы merge_record и merge_moved_item, migrations/0026_merge.ts)
 // — общие для контактов и сделок (тикет crm-intake/02). Строка слияния не удаляется: откат
@@ -105,8 +108,8 @@ export async function previewFields(
  * Невернувшееся для ответа отката (тикет crm-integrations-api/29): пользовательские поля, на
  * группу которых у роли нет права, — одной строкой `hidden_field` без кода, значения и числа
  * полей. Правило — как у истории записи (fields/access.ts, visibleHistoryFields): поле в архиве
- * остаётся с кодом, а у удалённого группу не узнать, и оно закрыто. Журнал проекта пишет `skips`
- * целиком.
+ * остаётся с кодом, а у удалённого группу не узнать, и оно закрыто. Задачи вне охвата роли — тоже
+ * одной строкой, `hidden_task` (merge/tasks.ts). Журнал проекта пишет `skips` целиком.
  */
 export async function visibleSkips(
   ctx: MergeContext,
@@ -115,9 +118,12 @@ export async function visibleSkips(
 ): Promise<UndoSkip[]> {
   const allowed = new Set<string | null>(await visibleHistoryFields(ctx, entity))
   const visible = skips.filter((skip) => !isCustom(skip) || allowed.has(skip.field))
-  return visible.length === skips.length
-    ? visible
-    : [...visible, skipped(moved('hidden_field', {}), 'changed')]
+  return visibleTaskSkips(
+    ctx,
+    visible.length === skips.length
+      ? visible
+      : [...visible, skipped(moved('hidden_field', {}), 'changed')],
+  )
 }
 
 /** Состояние записи для истории: ответ API и все пользовательские поля (без фильтра роли). */
@@ -253,26 +259,41 @@ export async function undoRefusal(
 /** SQLSTATE взаимоблокировки: база откатила одну из сцепившихся транзакций. */
 const DEADLOCK_DETECTED = '40P01'
 
+/** SQLSTATE: строка занята, а запрос её не ждёт (NOWAIT, merge/tasks.ts). */
+const LOCK_NOT_AVAILABLE = '55P03'
+
+/** Сколько раз и через сколько повторяется попытка, которой помешала занятая задача: до 2 с. */
+const BUSY_ATTEMPTS = 20
+const BUSY_PAUSE_MS = 100
+
 /**
  * Слияние, предпросмотр или откат `fn` в своей точке сохранения: взаимоблокировка с другим
  * изменением тех же записей откатывает только его — ответ 409 MERGE_RETRY (повторить запрос), а
  * не 500. Пути, которые держат контакт и сделку вместе, блокируют их в одном порядке — «контакт,
  * потом сделка и заметка» (тикет crm-intake/12); это — на случай, который порядок не покрыл
  * (deals/store.ts, lockDeals: основной контакт сменился, пока ждали блокировку).
+ *
+ * Занятую задачу слияние не ждёт (merge/tasks.ts): попытка откатывается, отпускает контакты и
+ * сделки — тот, кто держит задачу, может ждать как раз их, — и через BUSY_PAUSE_MS повторяется.
+ * Задача занята все BUSY_ATTEMPTS попыток — тот же 409 MERGE_RETRY.
  */
 export async function deadlockRefusal<T, Code extends string>(
   db: Kysely<Database>,
   fn: () => Promise<Outcome<T, Code>>,
 ): Promise<Outcome<T, Code | 'MERGE_RETRY'>> {
   await sql`savepoint merge_attempt`.execute(db)
-  try {
-    const outcome = await fn()
-    await sql`release savepoint merge_attempt`.execute(db)
-    return outcome
-  } catch (error) {
-    if (sqlState(error) !== DEADLOCK_DETECTED) throw error
-    await sql`rollback to savepoint merge_attempt`.execute(db)
-    return refuse(409, 'MERGE_RETRY')
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const outcome = await fn()
+      await sql`release savepoint merge_attempt`.execute(db)
+      return outcome
+    } catch (error) {
+      const busy = error instanceof MergeRetry || sqlState(error) === LOCK_NOT_AVAILABLE
+      if (!busy && sqlState(error) !== DEADLOCK_DETECTED) throw error
+      await sql`rollback to savepoint merge_attempt`.execute(db)
+      if (!busy || attempt === BUSY_ATTEMPTS) return refuse(409, 'MERGE_RETRY')
+      await setTimeout(BUSY_PAUSE_MS)
+    }
   }
 }
 

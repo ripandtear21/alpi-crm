@@ -1,3 +1,4 @@
+import type { ProjectAccess } from '@alpi/shared'
 import {
   type QueryClient,
   QueryClientProvider,
@@ -97,7 +98,8 @@ function OrganizationsListBody({
   const rights = access.data ? recordRights(access.data) : null
   const contactsApi = useContactsApi()
   const queryClient = useQueryClient()
-  const [creating, setCreating] = useState(false)
+  // Окно «+ Організація» открыто; права — какими были при открытии: отказ в доступе его не меняет.
+  const [creating, setCreating] = useState<ProjectAccess | null>(null)
   const [created, setCreated] = useState<OrganizationRecord | null>(null)
 
   const columns: Record<string, ListColumnDef<OrganizationRow>> = {
@@ -130,7 +132,7 @@ function OrganizationsListBody({
           create={
             <CreateToolbar
               label={rights?.organizationCreate ? t('organizations.new') : null}
-              onCreate={() => setCreating(true)}
+              onCreate={() => setCreating(access.data ?? null)}
               created={
                 created && (
                   <>
@@ -159,10 +161,10 @@ function OrganizationsListBody({
         <OrganizationDialog
           api={contactsApi}
           projectId={projectId}
-          permissions={access.data?.permissions ?? null}
-          onClose={() => setCreating(false)}
+          permissions={creating.permissions}
+          onClose={() => setCreating(null)}
           onSaved={(organization) => {
-            setCreating(false)
+            setCreating(null)
             setCreated(organization)
             void queryClient.invalidateQueries({
               queryKey: projectQueryKey(projectId, 'lists', 'organizations'),

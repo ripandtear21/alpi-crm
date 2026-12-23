@@ -1,5 +1,6 @@
 import type { FieldType, FieldValueProblem } from '@alpi/shared'
 import { useTranslation } from 'react-i18next'
+import { useOfflineText } from '../../offline.ts'
 import { CustomFieldsApiError } from './custom-fields-api.tsx'
 import { problemKey } from './field-values.ts'
 
@@ -33,8 +34,9 @@ const KNOWN_CODES = [
 
 export function useSaveErrorText(): (error: unknown, type: FieldType) => string {
   const { t } = useTranslation('custom-fields')
+  const offlineText = useOfflineText()
   return (error, type) => {
-    if (!(error instanceof CustomFieldsApiError)) return t('errors.unknown')
+    if (!(error instanceof CustomFieldsApiError)) return offlineText(error) ?? t('errors.unknown')
     if (error.code === 'CUSTOM_FIELD_INVALID') {
       const problem = PROBLEMS.find((item) => item === error.details?.reason)
       return problem ? t(`problems.${problemKey(type, problem)}`) : t('problems.type')

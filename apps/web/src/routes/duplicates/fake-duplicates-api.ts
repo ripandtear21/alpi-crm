@@ -76,8 +76,25 @@ export function createFakeDuplicatesApi(
             : (pair.survivorDeal?.id ?? null),
       }))
       return type === 'contact'
-        ? { phones: ['+380671234567'], emails: [], deals: 2, notes: 1, files: 0, dealPairs: pairs }
-        : { products: 1, participants: 0, notes: 3, files: 0, fields: [] }
+        ? {
+            phones: ['+380671234567'],
+            emails: [],
+            deals: 2,
+            notes: 1,
+            files: 0,
+            tasks: 4,
+            tasksHidden: false,
+            dealPairs: pairs,
+          }
+        : {
+            products: 1,
+            participants: 0,
+            notes: 3,
+            files: 0,
+            tasks: 0,
+            tasksHidden: true,
+            fields: [],
+          }
     },
     async merge(_projectId, type, survivorId, mergedId, keep = []) {
       calls.push(`merge ${type} ${survivorId} ${mergedId}${keepText(keep)}`)

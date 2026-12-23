@@ -27,6 +27,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { type RoleInput, type RolesApi, RolesApiError } from './roles-api.ts'
 import { RightsFailed, useSectionRights } from './section-rights.tsx'
 import './roles.css'
@@ -284,7 +285,9 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
   // Пока ничего не выбрано — первая роль списка (администратор).
   const shown = draft ?? (firstRole ? draftOf(firstRole) : null)
 
+  const offlineText = useOfflineText()
   const errorText = (error: unknown) =>
+    offlineText(error) ??
     t(`roles.errors.${error instanceof RolesApiError ? error.code : ''}`, {
       defaultValue: t('roles.errors.unknown'),
     })

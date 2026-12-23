@@ -14,6 +14,11 @@ import type { Kysely } from 'kysely'
 /** Строка отчёта до записи: ещё id строки истории более поздней правки (в ответ API не идёт). */
 export interface PlannedItem extends UndoReportItem {
   laterChangeId: string | null
+  /**
+   * Только у сверяемых полей (registry.ts, `inspected`) — для предпросмотра: что сейчас и что
+   * станет; null — поле не вернётся или скрыто. В отчёт в базе и в журнал не пишется.
+   */
+  change?: { from: unknown; to: unknown } | null
 }
 
 /**

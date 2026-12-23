@@ -85,7 +85,8 @@ const migrationNames = [
   '0062_registration_created_idx',
   '0063_idempotency_author_access',
   '0064_sign_in_attempt',
-  '0065_external_link_record_idx',
+  '0066_merged_tasks',
+  '0067_external_link_record_idx',
 ]
 
 /**
@@ -460,7 +461,8 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-          ['0065_external_link_record_idx', 'Down', 'Success'],
+          ['0067_external_link_record_idx', 'Down', 'Success'],
+          ['0066_merged_tasks', 'Down', 'Success'],
           ['0064_sign_in_attempt', 'Down', 'Success'],
           ['0063_idempotency_author_access', 'Down', 'Success'],
           ['0062_registration_created_idx', 'Down', 'Success'],
@@ -557,7 +559,8 @@ describe('схема и изоляция проектов', () => {
           ['0062_registration_created_idx', 'Success'],
           ['0063_idempotency_author_access', 'Success'],
           ['0064_sign_in_attempt', 'Success'],
-          ['0065_external_link_record_idx', 'Success'],
+          ['0066_merged_tasks', 'Success'],
+          ['0067_external_link_record_idx', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3390,7 +3393,8 @@ describe('схема и изоляция проектов', () => {
           ['0062_registration_created_idx', 'Success'],
           ['0063_idempotency_author_access', 'Success'],
           ['0064_sign_in_attempt', 'Success'],
-          ['0065_external_link_record_idx', 'Success'],
+          ['0066_merged_tasks', 'Success'],
+          ['0067_external_link_record_idx', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

@@ -7,6 +7,7 @@ import {
   projectHref,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
@@ -69,6 +70,7 @@ export function BulkDialog({
 }) {
   const { t } = useTranslation('lists')
   const { t: tHistory } = useTranslation('history')
+  const offlineText = useOfflineText()
   const history = useHistoryApi()
   const code = useProjectCode()
   const [action, setAction] = useState<BulkActionCode>(actions[0] ?? 'deals.archive')
@@ -117,7 +119,7 @@ export function BulkDialog({
       setError(
         caught instanceof ListsApiError && caught.status === 403
           ? t('bulk.noAccess')
-          : t('bulk.startFailed'),
+          : (offlineText(caught) ?? t('bulk.startFailed')),
       )
     } finally {
       setBusy(false)
@@ -239,7 +241,14 @@ export function BulkDialog({
             </Notice>
           )}
           {current?.status === 'failed' && (
-            <Notice kind="alert">{t('bulk.failedWhole', { reason: current.failure ?? '' })}</Notice>
+            <Notice kind="alert">
+              {t('bulk.failedWhole', {
+                reason: tHistory(
+                  `dialog.failures.${current.failure}` as 'dialog.failures.RECORDS_BUSY',
+                  { defaultValue: current.failure ?? '' },
+                ),
+              })}
+            </Notice>
           )}
           {finished && (current?.errors?.length ?? 0) > 0 && (
             <section aria-label={t('bulk.errorsTitle')}>

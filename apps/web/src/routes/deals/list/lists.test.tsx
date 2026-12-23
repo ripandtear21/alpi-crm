@@ -7,7 +7,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
-import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
+import { tasksQueryKey } from '../../../components/task-form/tasks-api-context.tsx'
 import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
@@ -578,6 +582,7 @@ describe('список сделок', () => {
     })
     api.pageSize = 2
     api.bulkStep = 2
+    const forgotten = vi.spyOn(QueryClient.prototype, 'removeQueries')
     await renderAt('/deals/list', api)
     await waitFor(async () => expect(await titles()).toHaveLength(2))
 
@@ -599,6 +604,12 @@ describe('список сделок', () => {
       selection: { filter: { and: [{ field: 'status', op: 'eq', value: 'open' }] } },
     })
     expect(api.rows.deals.every((d) => d.archivedAt !== null)).toBe(true)
+    // Массовая передача уносит задачи: прежний список задач не показывается (crm-pipedrive-look/85).
+    expect(forgotten).toHaveBeenCalledWith({
+      queryKey: tasksQueryKey(PROJECT_ALPI.id),
+      type: 'inactive',
+    })
+    forgotten.mockRestore()
     fireEvent.click(
       within(dialog).getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement,
     )
@@ -673,6 +684,26 @@ describe('список сделок', () => {
     expect(within(undo).queryByRole('button', { name: 'Скасувати операцію' })).toBeNull()
     expect(history.calls.some((c) => c.method === 'preview')).toBe(false)
   }, 15000)
+
+  it.each([
+    ['RECORDS_BUSY', 'Дію зупинено: записи саме змінював хтось інший, спробуйте ще раз'],
+    ['PROCESSING_FAILED', 'Дію зупинено: PROCESSING_FAILED'],
+  ])(
+    'операция остановлена с %s — причина видна в окне (тикет crm-build/25)',
+    async (failure, text) => {
+      const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Угода 0' })] })
+      const poll = api.bulkJob
+      api.bulkJob = async (...args) => ({ ...(await poll(...args)), status: 'failed', failure })
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await titles()).toHaveLength(1))
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+      expect(await within(dialog).findByText(text, {}, { timeout: 5000 })).toBeTruthy()
+    },
+    15000,
+  )
 
   it('«Передати» в массовом действии только с правом «передача угод»', async () => {
     await renderAt(

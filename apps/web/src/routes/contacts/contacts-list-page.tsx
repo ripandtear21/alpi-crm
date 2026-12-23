@@ -1,3 +1,4 @@
+import type { ProjectAccess } from '@alpi/shared'
 import {
   type QueryClient,
   QueryClientProvider,
@@ -111,7 +112,8 @@ function ContactsListBody({
   const rights = access.data ? recordRights(access.data) : null
   const contactsApi = useContactsApi()
   const queryClient = useQueryClient()
-  const [creating, setCreating] = useState(false)
+  // Окно «+ Людина» открыто; права — какими были при открытии: отказ в доступе его не меняет.
+  const [creating, setCreating] = useState<ProjectAccess | null>(null)
   const [created, setCreated] = useState<ContactRecord | null>(null)
   const name = (row: ContactRow) => [row.firstName, row.lastName].filter(Boolean).join(' ')
   const count = (value: number | undefined) =>
@@ -190,7 +192,7 @@ function ContactsListBody({
           create={
             <CreateToolbar
               label={rights?.contactCreate ? t('contacts.new') : null}
-              onCreate={() => setCreating(true)}
+              onCreate={() => setCreating(access.data ?? null)}
               created={
                 created && (
                   <>
@@ -220,11 +222,11 @@ function ContactsListBody({
           api={contactsApi}
           projectId={projectId}
           contact={null}
-          permissions={access.data?.permissions ?? null}
-          canCreateOrganization={rights?.organizationCreate ?? false}
-          onClose={() => setCreating(false)}
+          permissions={creating.permissions}
+          canCreateOrganization={recordRights(creating).organizationCreate}
+          onClose={() => setCreating(null)}
           onSaved={(contact) => {
-            setCreating(false)
+            setCreating(null)
             setCreated(contact)
             void queryClient.invalidateQueries({
               queryKey: projectQueryKey(projectId, 'lists', 'contacts'),

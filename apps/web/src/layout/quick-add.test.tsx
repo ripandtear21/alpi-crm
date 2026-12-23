@@ -95,7 +95,7 @@ async function renderApp(permissions: RolePermissions = fullPermissions()) {
   const plus = await within(screen.getByRole('banner')).findByRole('button', {
     name: 'Швидке додавання',
   })
-  return { plus }
+  return { plus, deals }
 }
 
 const ITEMS = ['Угода', 'Задача', 'Контакт', 'Організація', 'Нотатка']
@@ -176,6 +176,28 @@ describe('меню «+» в шапке', () => {
       expect(screen.queryByRole('dialog', { name: dialog })).toBeNull()
     },
   )
+})
+
+// Тикет crm-pipedrive-look/79: подсказка названия «Ім'я Прізвище — » не дописана.
+describe('сделка из «+»: название без тире в конце', () => {
+  it('сохраняется имя контакта, сообщение показывает то же название', async () => {
+    const user = userEvent.setup()
+    const { deals } = await renderApp()
+    await user.keyboard('d')
+    const form = await screen.findByRole('form', { name: 'Нова угода' })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Контакт' }), {
+      target: { value: 'Мар' },
+    })
+    fireEvent.mouseDown(await within(form).findByRole('option', { name: /Марко Вигаданий/ }))
+    expect((within(form).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement).value).toBe(
+      'Марко Вигаданий — ',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
+    expect(await screen.findByText('Угоду «Марко Вигаданий» створено.')).toBeTruthy()
+    expect(deals.calls.find((call) => call.action === 'create')?.value).toMatchObject({
+      title: 'Марко Вигаданий',
+    })
+  })
 })
 
 describe('клавиши быстрого добавления', () => {

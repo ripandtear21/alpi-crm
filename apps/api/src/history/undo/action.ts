@@ -6,7 +6,9 @@ import {
   type BulkContext,
   type BulkJobInfo,
   BulkRecordError,
+  isConcurrencyFailure,
 } from '../../bulk/registry.ts'
+import { lockReturningTasks } from '../../tasks/deal-transfer.ts'
 import type { OperationDescription } from '../operation.ts'
 import {
   executePlan,
@@ -126,7 +128,10 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       return (await touchedRecords(trx, await targetsOf(trx, undo.id))).map(recordKey)
     },
     // Записи вне прав не отдаются каркасу: они идут в отчёт отката (apply).
-    async inScope(_trx, ids) {
+    async inScope(trx, ids, bulk) {
+      await lockContacts(trx, ids)
+      // Со сделками вернутся их задачи (bulk-undo/deal-fields.ts): блокировки — до первой записи.
+      await lockReturningTasks(trx, undoIdOf(bulk.params), await portionDeals(trx, ids))
       return new Set(ids)
     },
     async apply(trx, key, bulk) {
@@ -142,14 +147,16 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
         await writeItems(trx, ctx.projectId, ctx.undoId, [wholeSkip(ref, 'NO_PERMISSION')])
         return
       }
-      // Ошибка базы вне точки сохранения executePlan (взаимная блокировка на FOR UPDATE в
-      // planRecords, отказ чтения) — тоже отказ записи в отчёте, а не FAILED в журнале операции.
+      // Ошибка базы вне точки сохранения executePlan (отказ чтения в planRecords) — тоже отказ
+      // записи в отчёте, а не FAILED в журнале операции. Взаимная блокировка — не отказ: каркас
+      // откатывает порцию, и очередь её повторяет (тикет crm-build/25).
       await sql`savepoint undo_apply`.execute(trx)
       try {
         const [plan] = await planRecords(trx, registry, ctx, operationIds, [ref], { lock: true })
         if (plan) await executePlan(trx, registry, ctx, plan)
         await sql`release savepoint undo_apply`.execute(trx)
       } catch (error) {
+        if (isConcurrencyFailure(error)) throw error
         await sql`rollback to savepoint undo_apply`.execute(trx)
         await sql`release savepoint undo_apply`.execute(trx)
         console.error(`откат ${ctx.undoId}: ${key}`, error)
@@ -198,6 +205,43 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       await emitOperationUndone(trx, job, undoId, counts)
     },
   }
+}
+
+/**
+ * Контакты порции — до её сделок и в порядке id (тикет crm-history/15): откат идёт от сделок к
+ * контактам, а слияние, корзина контакта и правка сделки блокируют контакт раньше сделки
+ * (deals/store.ts, lockDeals) — порция, в которой есть и сделки, и контакты, сцепилась бы с ними
+ * (40P01).
+ */
+async function lockContacts(trx: Transaction<Database>, keys: readonly string[]): Promise<void> {
+  const ids = keys.flatMap((key) => {
+    const ref = parseRecordKey(key)
+    return ref?.entityType === 'contact' ? [ref.entityId] : []
+  })
+  if (ids.length === 0) return
+  await trx
+    .selectFrom('contact')
+    .select('id')
+    .where('id', 'in', ids)
+    .orderBy('id')
+    .forUpdate()
+    .execute()
+}
+
+/**
+ * Все сделки порции (тикет crm-build/25): её записи и сделки её строк товаров, заметок и файлов.
+ * Вложения идут в порядке своих id, и `apply` брал бы их сделки вразнобой.
+ */
+async function portionDeals(trx: Transaction<Database>, keys: readonly string[]) {
+  const refs = keys.map(parseRecordKey).filter((ref) => ref !== null)
+  const idsOf = (type: string) =>
+    refs.filter((ref) => ref.entityType === type).map((ref) => ref.entityId)
+  const { rows } = await sql<{ id: string }>`
+    select deal_id as id from deal_product where id = any(${idsOf('deal_product')}::uuid[])
+    union select deal_id from note where id = any(${idsOf('note')}::uuid[]) and deal_id is not null
+    union select deal_id from file where id = any(${idsOf('file')}::uuid[]) and deal_id is not null
+  `.execute(trx)
+  return [...new Set([...idsOf('deal'), ...rows.map((row) => row.id)])]
 }
 
 /** Пропуск записи целиком: вне прав (NO_PERMISSION) или отказ (REFUSED с кодом). */

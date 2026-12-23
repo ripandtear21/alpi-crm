@@ -12,6 +12,7 @@ import { emitDealChanges } from '../events/deal-events.ts'
 import { anyMissing, missingRequired } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
 import { lockActiveMember } from '../members/active-member.ts'
+import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealsWhere } from './board.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
 
@@ -23,7 +24,9 @@ import { dealInScope, ownerAllowed } from './scope.ts'
 // (deals/board.ts, dealsWhere), с охватом чтения инициатора. Менять можно только сделки в
 // охвате изменения: остальные каркас пишет в журнал операции (OUT_OF_SCOPE) и не трогает.
 // Каждое изменение пишется в историю сделки «было → стало» и даёт события (events/deal-events.ts)
-// с автором — инициатором операции. Запускает только человек (ADR 0003).
+// с автором — инициатором операции. Запускает только человек (ADR 0003). С передачей переходят и
+// открытые задачи прежнего ответственного (tasks/deal-transfer.ts); новому — одно уведомление в
+// конце операции (bulk/runner.ts).
 
 export const DEAL_BULK_ACTIONS = {
   archive: 'deals.archive',
@@ -82,7 +85,12 @@ async function selectByFilter(
   return rows.map((row) => row.id)
 }
 
-/** Сделки из `ids`, которые инициатор может менять: охват изменения, не в корзине, не слиты. */
+/**
+ * Сделки из `ids`, которые инициатор может менять: охват изменения, не в корзине, не слиты. Все они
+ * заблокированы по порядку id до первой записи порции (тикет crm-build/25): сама порция идёт в
+ * порядке выбора (список — новые первыми), и по одной сделке сцеплялась бы с тем, кто идёт по id
+ * (задача field-index, jobs/field-index.ts). Дождавшись чужой записи, база проверяет условия заново.
+ */
 async function writable(
   trx: Transaction<Database>,
   ids: readonly string[],
@@ -98,6 +106,8 @@ async function writable(
     .where(
       dealInScope(sql.ref('deal.owner_id'), ctx.access.permissions.scopes.deals.write, ctx.viewer),
     )
+    .orderBy('id')
+    .forUpdate()
     .execute()
   return new Set(rows.map((row) => row.id))
 }
@@ -272,7 +282,10 @@ export const assignDeals: BulkAction = {
     if (!ownerAllowed(owner, ctx.access.permissions.scopes.deals.write, ctx.viewer)) {
       return new Set()
     }
-    return writable(trx, ids, ctx)
+    const allowed = await writable(trx, ids, ctx)
+    // В общую очередь задачи не переходят: держать их незачем.
+    if (owner !== null) await lockDealsWithTasks(trx, [...allowed], owner)
+    return allowed
   },
   async apply(trx, id, ctx) {
     const owner = readOwner(ctx.params)
@@ -290,7 +303,9 @@ export const assignDeals: BulkAction = {
     await log(trx, deal.project_id, ctx, id, [
       { field: 'ownerId', before: deal.owner_id, after: owner },
     ])
-    await emitDealChanges(initiator(trx, deal.project_id, ctx), deal, { ...deal, owner_id: owner })
+    const author = initiator(trx, deal.project_id, ctx)
+    await emitDealChanges(author, deal, { ...deal, owner_id: owner })
+    await moveDealTasks(author, id, deal.owner_id, owner)
   },
 }
 

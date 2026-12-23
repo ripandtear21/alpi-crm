@@ -40,7 +40,10 @@ import {
   fakeTask,
   fakeTasksApi,
 } from '../../../components/task-form/fake-tasks-api.ts'
-import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
+import {
+  TasksApiProvider,
+  tasksQueryKey,
+} from '../../../components/task-form/tasks-api-context.tsx'
 import {
   type FakeTimelineApi,
   fakeTimelineApi,
@@ -561,8 +564,8 @@ describe('карточка контакта: смена организации �
       expect(row()).toBe('Організація: — → інша організація')
       reject(new ContactsApiError(403, 'PERMISSION_DENIED'))
       await waitFor(() => expect(cache.getQueryState(key)?.status).toBe('error'))
-      // Старый ответ в кэше остался — на экран он не попадает.
-      expect(cache.getQueryData<OrganizationRecord>(key)?.name).toBe(STALE)
+      // Старого ответа нет и в кэше (denied-data.ts): отказ убирает его для всех экранов.
+      expect(cache.getQueryData<OrganizationRecord>(key)).toBeUndefined()
       await waitFor(() => expect(cache.isFetching({ queryKey: key })).toBe(0))
       expect(row()).toBe('Організація: — → інша організація')
     })
@@ -598,8 +601,14 @@ describe('карточка контакта: слияние (тикет crm-inta
   it.each([
     [
       'все ненулевые — на месте',
-      { deals: 1, participations: 2, notes: 5, files: 3 },
-      ['Угоди, де контакт основний: 1', 'Участь в угодах: 2', 'Нотатки: 5', 'Файли: 3'],
+      { deals: 1, participations: 2, notes: 5, files: 3, tasks: 4 },
+      [
+        'Угоди, де контакт основний: 1',
+        'Участь в угодах: 2',
+        'Нотатки: 5',
+        'Файли: 3',
+        'Задачі: 4',
+      ],
     ],
     ['нули пропущены', { notes: 1 }, ['Нотатки: 1']],
     ['только телефон', { phones: ['+380671234567'] }, ['Телефон +380 67 123 4567 (не основний)']],
@@ -638,6 +647,60 @@ describe('карточка контакта: слияние (тикет crm-inta
     expect(within(dialog).queryByRole('heading', { name: /Що перейде/ })).toBeNull()
     expect(within(dialog).queryByRole('region', { name: /Що перейде/ })).toBeNull()
     expect(within(dialog).queryByText(/нічого/i)).toBeNull()
+  })
+
+  // Тикет crm-pipedrive-look/88: о задачах, закрытых от пользователя, — без числа.
+  it.each([{ tasks: 2, tasksHidden: true }, { tasksHidden: true }])(
+    'закрытые задачи в предпросмотре названы: %o',
+    async (preview) => {
+      const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+      await renderCard({ api, merges: fakeMergesApi({ contacts: () => api.contacts, preview }) })
+      const dialog = await chooseOther()
+      await within(dialog).findByText('Є задачі поза вашим доступом. Вони теж перейдуть.')
+    },
+  )
+
+  it('после слияния и отмены прежний список задач из кэша забыт; пропуски задач — с числом', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const merges = fakeMergesApi({ contacts: () => api.contacts })
+    merges.skipped = [
+      ...['t-1', 't-2'].map((itemId) => ({
+        kind: 'task_contact',
+        itemId,
+        field: null,
+        value: { shared: false },
+        reason: 'changed' as const,
+      })),
+      { kind: 'task', itemId: 't-3', field: null, value: null, reason: 'gone' },
+      { kind: 'hidden_task', itemId: null, field: null, value: null, reason: 'changed' },
+    ]
+    const queryClient = new QueryClient()
+    const list = [...tasksQueryKey(PROJECT_ALPI.id), 'list', 'прежний экран']
+    queryClient.setQueryData(list, ['задача'])
+    await renderCard({ api, merges, queryClient })
+    const dialog = await chooseOther()
+    const submit = within(dialog).getByRole('button', { name: "Об'єднати" }) as HTMLButtonElement
+    await waitFor(() => expect(submit.disabled).toBe(false))
+    expect(queryClient.getQueryData(list)).toEqual(['задача'])
+    fireEvent.click(submit)
+    const block = await screen.findByRole('region', { name: "Об'єднання" })
+    expect(queryClient.getQueryData(list)).toBeUndefined()
+
+    queryClient.setQueryData(list, ['задача'])
+    fireEvent.click(within(block).getByRole('button', { name: "Скасувати об'єднання" }))
+    const confirm = await screen.findByRole('dialog', { name: "Скасувати об'єднання?" })
+    fireEvent.click(within(confirm).getByRole('button', { name: "Скасувати об'єднання" }))
+    const done = await screen.findByRole('dialog', { name: "Об'єднання скасовано" })
+    expect(
+      within(within(done).getByRole('list', { name: 'Не повернуто:' }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual([
+      "Зв'язок із задачею: змінено після об'єднання (2)",
+      'Задача: видалено остаточно',
+      "Задачі поза вашим доступом: змінено після об'єднання",
+    ])
+    expect(queryClient.getQueryData(list)).toBeUndefined()
   })
 
   // Тикет crm-pipedrive-look/70: вместо названия поля стоял его код.

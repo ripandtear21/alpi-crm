@@ -6,7 +6,9 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
+import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import {
   ArchiveButton,
@@ -50,7 +52,10 @@ export function TaskTypesPage({ api }: { api: TaskTypesApi }) {
 /** Текст отказа API: свои коды типов задач, затем общие коды справочников. */
 function useErrorText() {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     return t(`taskTypes.errors.${code}`, {
       defaultValue: t(`directory.errors.${code}`, { defaultValue: t('roles.errors.unknown') }),
@@ -76,7 +81,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
   })
 
   if (types.isPending || (rights.pending && !types.isError)) return <p>{t('taskTypes.loading')}</p>
-  if (types.isError) {
+  if (loadFailed(types)) {
     const denied = types.error instanceof RolesApiError && types.error.status === 403
     return (
       <section>
@@ -105,6 +110,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
       <p className="directory__hint">{t('taskTypes.hint')}</p>
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
       {types.data.length === 0 && <p>{t('taskTypes.empty')}</p>}
       {types.data.length > 0 && (
         <div className="ui-table-wrap">

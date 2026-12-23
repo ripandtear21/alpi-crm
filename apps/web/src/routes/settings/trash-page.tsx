@@ -15,6 +15,7 @@ import {
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Notice, Skeleton } from '../../ui/feedback.tsx'
@@ -138,6 +139,7 @@ function TrashTab({
   canPurge: boolean
 }) {
   const { t } = useTranslation('lists')
+  const offlineText = useOfflineText()
   const format = useFormat()
   const queryClient = useQueryClient()
   const [notice, setNotice] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
@@ -154,7 +156,7 @@ function TrashTab({
   const attached = type === 'note' || type === 'file'
 
   function failure(error: unknown): string {
-    if (!(error instanceof ListsApiError)) return t('trash.errors.unknown')
+    if (!(error instanceof ListsApiError)) return offlineText(error) ?? t('trash.errors.unknown')
     if (error.status === 403) return t('trash.errors.PERMISSION_DENIED')
     return t(`trash.errors.${error.code}` as 'trash.errors.unknown', {
       defaultValue: t('trash.errors.unknown'),

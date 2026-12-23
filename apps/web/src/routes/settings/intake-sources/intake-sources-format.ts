@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../../format/format-provider.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { RolesApiError } from '../roles-api.ts'
 
 // Общее для частей экрана «Джерела» (тикет crm-intake/07): дата и время по личным настройкам
@@ -13,7 +14,10 @@ export function useDateFormat(timeStyle: 'short' | 'medium' = 'short') {
 
 export function useErrorText() {
   const { t } = useTranslation('intake-sources')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     return code ? t(`errors.${code}`, { defaultValue: t('errors.unknown') }) : t('errors.unknown')
   }

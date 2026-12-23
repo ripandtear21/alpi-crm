@@ -25,6 +25,7 @@ import {
 } from '@tanstack/react-query'
 import { type DragEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CreateWindowHost, useCreateWindow } from '../../components/create-window/create-window.tsx'
 import type { CustomValues } from '../../components/custom-fields/custom-fields-api.tsx'
 import { readRequiredFieldsMissing } from '../../components/custom-fields/required-fields.ts'
 import {
@@ -57,10 +58,13 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import type { TimelineApi } from '../../components/timeline/timeline-api.ts'
 import { ViewSwitcher } from '../../components/view-switcher/view-switcher.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useHeld } from '../../held-data.ts'
 import { useMediaQuery } from '../../layout/use-media-query.ts'
+import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -102,7 +106,7 @@ import {
 } from './list/list-selection.ts'
 import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
-import { NewDealDialog } from './new-deal-dialog.tsx'
+import { NewDealWindow } from './new-deal-dialog.tsx'
 import {
   type KanbanSelection,
   useViewSettingsApi,
@@ -382,17 +386,18 @@ function Kanban({
     )
   }
   return (
-    <Board
-      key={current.id}
-      api={api}
-      projectId={current.id}
-      projectCode={current.code}
-      userId={userId}
-      search={search}
-      onSearchChange={onSearchChange}
-      panel={panel}
-      onOpenDeal={onOpenDeal}
-    />
+    <CreateWindowHost key={current.id}>
+      <Board
+        api={api}
+        projectId={current.id}
+        projectCode={current.code}
+        userId={userId}
+        search={search}
+        onSearchChange={onSearchChange}
+        panel={panel}
+        onOpenDeal={onOpenDeal}
+      />
+    </CreateWindowHost>
   )
 }
 
@@ -449,7 +454,8 @@ const settingsKey = (projectId: string) => projectQueryKey(projectId, 'view-sett
  * Канбан открывается после ответа сервера о настройках вида (тикеты crm-filters/24,
  * crm-pipedrive-look/13): сортировка, воронка и выбор пользователя нужны до первых запросов
  * колонок, иначе порядок и воронка мигнут. Сервер не ответил — канбан открывается по памяти
- * браузера.
+ * браузера. Открытый канбан остаётся: после отказа в доступе настройки читаются заново, а в окне
+ * «+ Новий фільтр» уже может быть введённое.
  */
 function Board(props: BoardProps) {
   const { t } = useTranslation('deals')
@@ -459,7 +465,8 @@ function Board(props: BoardProps) {
     queryFn: () => viewSettings.get(props.projectId),
     retry: false,
   })
-  if (settings.isPending) {
+  const opened = useHeld(settings.isPending ? undefined : true)
+  if (!opened) {
     return (
       <section>
         <h1 className="visually-hidden">{t('kanban.title')}</h1>
@@ -503,6 +510,7 @@ function BoardView({
   settings: ViewSettings | null
 }) {
   const { t, i18n } = useTranslation('deals')
+  const offlineText = useOfflineText()
   const format = useFormat()
   const { t: tl } = useTranslation('lists')
   const { t: tFilters } = useTranslation('filters')
@@ -529,7 +537,7 @@ function BoardView({
   const { menu, closed } = view
   const [notice, setNotice] = useState<Notice>(null)
   useAutoHide(notice?.autoHide ? notice : null, setNotice)
-  const [creating, setCreating] = useState(false)
+  const { show: showWindow } = useCreateWindow()
   const [losing, setLosing] = useState<BoardDeal | null>(null)
   const [dragged, setDragged] = useState<BoardDeal | null>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
@@ -829,7 +837,28 @@ function BoardView({
               )}
               <h1 className="visually-hidden">{t('kanban.title')}</h1>
               {pipeline && (
-                <CreateButton onClick={() => setCreating(true)}>{t('kanban.newDeal')}</CreateButton>
+                <CreateButton
+                  onClick={() =>
+                    showWindow(
+                      <NewDealWindow
+                        api={api}
+                        projectId={projectId}
+                        pipelines={active}
+                        pipelineId={pipeline.id}
+                        ownersKey={boardKey(projectId, 'owners')}
+                        userId={userId}
+                        onClose={() => showWindow(null)}
+                        onCreated={() => {
+                          showWindow(null)
+                          setNotice({ kind: 'status', text: t('kanban.created') })
+                          void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
+                        }}
+                      />,
+                    )
+                  }
+                >
+                  {t('kanban.newDeal')}
+                </CreateButton>
               )}
             </>
           }
@@ -1077,7 +1106,7 @@ function BoardView({
       </section>
     )
   }
-  if (pipelines.isError) {
+  if (loadFailed(pipelines)) {
     const denied = pipelines.error instanceof DealsApiError && pipelines.error.status === 403
     return (
       <section>
@@ -1102,7 +1131,7 @@ function BoardView({
     aggregates.data?.stages.find((s) => s.stageId === stageId)
 
   function errorText(error: unknown): string {
-    if (!(error instanceof DealsApiError)) return t('errors.unknown')
+    if (!(error instanceof DealsApiError)) return offlineText(error) ?? t('errors.unknown')
     const missing = readRequiredFieldsMissing(error.code, error.details)
     if (missing) {
       return error.code === 'STAGE_REQUIREMENTS_MISSING'
@@ -1148,7 +1177,9 @@ function BoardView({
       await change()
       setNotice({ kind: 'status', text: done })
     } catch (error) {
-      for (const [key, data] of snapshot) queryClient.setQueryData(key, data)
+      // Данных в кэше уже нет — за это время сервер отказал в доступе: снимок их не возвращает.
+      for (const [key, data] of snapshot)
+        queryClient.setQueryData(key, (now: typeof data) => now && data)
       const missing =
         error instanceof DealsApiError ? readRequiredFieldsMissing(error.code, error.details) : null
       if (missing && onMissing) onMissing(missing)
@@ -1274,6 +1305,7 @@ function BoardView({
           {notice.text}
         </p>
       )}
+      <StaleNotice queryKey={boardKey(projectId)} />
       {stages.length === 0 ? (
         <p>{t('kanban.noStages')}</p>
       ) : phone ? (
@@ -1335,22 +1367,6 @@ function BoardView({
         />
       )}
       {sidePanel}
-      {creating && (
-        <NewDealDialog
-          api={api}
-          projectId={projectId}
-          pipelines={active}
-          pipelineId={pipeline.id}
-          owners={owners.data ?? []}
-          userId={userId}
-          onClose={() => setCreating(false)}
-          onCreated={() => {
-            setCreating(false)
-            setNotice({ kind: 'status', text: t('kanban.created') })
-            void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
-          }}
-        />
-      )}
     </section>
   )
 }
@@ -1513,18 +1529,30 @@ function StageColumn({
   const labels = useDealLabels(projectId).data ?? NO_LABELS
   // Дата на карточке — «Час оновлення», когда канбан им и отсортирован, иначе «Створено».
   const date = sort?.column === 'updatedAt' ? 'updatedAt' : 'createdAt'
+  // Не пришла следующая страница: загруженные карточки остаются, сообщение — под ними. Пока колонка
+  // перечитывается целиком, её ошибка — ещё та же, о странице: карточки ждут нового ответа.
+  const pageError = useRef<Error | null>(null)
+  useEffect(() => {
+    if (deals.isFetchNextPageError) pageError.current = deals.error
+  }, [deals.isFetchNextPageError, deals.error])
+  const rereading =
+    deals.fetchStatus !== 'idle' && deals.error !== null && deals.error === pageError.current
+  const moreFailed = deals.data !== undefined && (deals.isFetchNextPageError || rereading)
+  const failed = !moreFailed && loadFailed(deals)
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
   const count = aggregate?.count ?? 0
   const canLoadMore = deals.hasNextPage && items.length < COLUMN_LIMIT
   const rest = count - items.length
 
   // Подгрузка при прокрутке: метка в конце колонки показалась — следующая страница. Метка видна
-  // и при прокрутке самой колонки, и при прокрутке страницы (телефон).
+  // и при прокрутке самой колонки, и при прокрутке страницы (телефон). После отказа метки нет:
+  // она всё ещё на виду и просила бы страницу без остановки. Повторяет человек — кнопкой.
+  const autoLoad = canLoadMore && !deals.isError
   const sentinel = useRef<HTMLDivElement>(null)
   const { fetchNextPage, isFetchingNextPage } = deals
   useEffect(() => {
     const node = sentinel.current
-    if (!node || !canLoadMore || isFetchingNextPage) return
+    if (!node || !autoLoad || isFetchingNextPage) return
     if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
       (entries) => {
@@ -1534,7 +1562,7 @@ function StageColumn({
     )
     observer.observe(node)
     return () => observer.disconnect()
-  }, [canLoadMore, isFetchingNextPage, fetchNextPage])
+  }, [autoLoad, isFetchingNextPage, fetchNextPage])
 
   const dropProps =
     phone || !dragged
@@ -1578,7 +1606,7 @@ function StageColumn({
       <div className="kanban-col__cards">
         {deals.isPending ? (
           <Skeleton lines={2} />
-        ) : deals.isError ? (
+        ) : failed ? (
           <p className="ui-notice" role="alert">
             {t('kanban.loadFailed')}
           </p>
@@ -1625,8 +1653,13 @@ function StageColumn({
             )
           })
         )}
+        {moreFailed && (
+          <p className="ui-notice" role="alert">
+            {t('kanban.loadMoreFailed')}
+          </p>
+        )}
         {canLoadMore && (
-          <div ref={sentinel} className="kanban-col__more">
+          <div ref={autoLoad ? sentinel : null} className="kanban-col__more">
             <Button
               variant="quiet"
               size="sm"

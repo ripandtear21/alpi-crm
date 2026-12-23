@@ -5,7 +5,7 @@ import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
-import { taskInScope, taskOwnerAllowed } from './scope.ts'
+import { taskInScope, taskOwnerAllowed, taskWritePredicate } from './scope.ts'
 
 // Задачи в базе (тикет crm-tasks/04): контекст запроса, чтение строки в охвате, ответ API.
 // Маршруты и правила действий — tasks.ts, список и ответственные — list.ts.
@@ -178,6 +178,41 @@ export function taskView(row: TaskRow): TaskView {
   }
 }
 
+/** Люди задач `ids` по id контакта — в том же порядке, что `contact_ids` и история. */
+export async function taskPeople(
+  ctx: Pick<TaskContext, 'db' | 'projectId'>,
+  ids: readonly string[],
+): Promise<Map<string, string[]>> {
+  const people = new Map<string, string[]>(ids.map((id) => [id, []]))
+  if (ids.length === 0) return people
+  const rows = await ctx.db
+    .selectFrom('task_contact')
+    .select(['task_id', 'contact_id'])
+    .where('task_id', 'in', [...ids])
+    .where('project_id', '=', ctx.projectId)
+    .orderBy('contact_id')
+    .execute()
+  for (const row of rows) people.get(row.task_id)?.push(row.contact_id)
+  return people
+}
+
+/**
+ * Задачи `rows`, только что прочитанные с FOR UPDATE, — с нынешними людьми. Запрос, который ждал
+ * строку задачи, её столбцы (сделка, организация) перечитывает, а людей — нет: они из снимка до
+ * ожидания. Слияние контактов за это время их сменило, и правка вернула бы задачу скрытому контакту
+ * (тикет crm-pipedrive-look/88). Людей меняют, только держа задачу, поэтому второго чтения хватает.
+ */
+export async function withCurrentPeople(
+  ctx: TaskContext,
+  rows: readonly TaskRow[],
+): Promise<TaskRow[]> {
+  const people = await taskPeople(
+    ctx,
+    rows.map((row) => row.id),
+  )
+  return rows.map((row) => ({ ...row, contact_ids: people.get(row.id) ?? [] }))
+}
+
 /** Задача проекта по id (в корзине или нет); `lock` — FOR UPDATE до конца транзакции. */
 export async function findTask(
   ctx: TaskContext,
@@ -189,7 +224,9 @@ export async function findTask(
   const query = selectTasks(ctx.db)
     .where('task.id', '=', id)
     .where('task.project_id', '=', ctx.projectId)
-  return (await (lock ? query.forUpdate() : query).executeTakeFirst()) as TaskRow | undefined
+  if (!lock) return (await query.executeTakeFirst()) as TaskRow | undefined
+  const rows = (await query.forUpdate().execute()) as TaskRow[]
+  return (await withCurrentPeople(ctx, rows))[0]
 }
 
 /** Задача для чтения: в охвате чтения и не в корзине, иначе 404 — как несуществующая. */
@@ -217,6 +254,33 @@ export async function writableTask(
   }
   if (!taskInScope(ctx, row, 'write')) return refuse(403, 'PERMISSION_DENIED')
   return ok(row)
+}
+
+/**
+ * Сделки задач `ids`, которые вызывающий может менять, — под блокировкой до строк самих задач:
+ * «виконано» сдвигает «час оновлення» сделки (триггер deal_touch, migrations/0040), а порядок
+ * общий — сделка, потом задача (deal-transfer.ts). Режим — тот же, что у триггера.
+ * shortcut: задачу привязали к другой сделке, пока ждали прежнюю, — новая блокируется уже после
+ * задачи; переделать, если в журнале появятся взаимные блокировки «виконано» (40P01).
+ */
+export async function lockDealsOfTasks(ctx: TaskContext, ids: readonly string[]): Promise<void> {
+  await ctx.db
+    .selectFrom('deal')
+    .select('id')
+    .where('id', 'in', (eb) =>
+      eb
+        .selectFrom('task')
+        .select('task.deal_id')
+        .where('task.id', 'in', [...ids])
+        .where('task.project_id', '=', ctx.projectId)
+        .where('task.done_at', 'is', null)
+        .where('task.deleted_at', 'is', null)
+        .where(taskWritePredicate(ctx))
+        .$narrowType<{ deal_id: string }>(),
+    )
+    .orderBy('id')
+    .forNoKeyUpdate()
+    .execute()
 }
 
 /** Поля задачи, изменения которых пишутся в историю, — по порядку (tasks.ts, bulk.ts). */

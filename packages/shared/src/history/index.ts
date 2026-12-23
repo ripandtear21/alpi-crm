@@ -115,6 +115,26 @@ export interface UndoReportRow extends UndoReportItem {
   title: string | null
 }
 
+/**
+ * Поле в предпросмотре отката (тикет crm-history/15): строка отчёта и «было — станет». Значения —
+ * как в ответах API (`from` — сейчас, `to` — после отката). `change` null — поле не вернётся или
+ * значения смотрящему не показаны: поле скрыто его ролью или запись вне его охвата чтения.
+ */
+export interface UndoPreviewField extends UndoReportRow {
+  change: { from: unknown; to: unknown } | null
+}
+
+/** Наибольшее число полей в ответе предпросмотра; сколько их всего — `changes.total`. */
+export const UNDO_PREVIEW_FIELDS = 200
+
+/**
+ * Ответ предпросмотра отката: числа и поля, у которых есть «было — станет» (название, сумма и
+ * валюта сделки, имя и фамилия контакта). Нет таких полей — нет и `changes`.
+ */
+export interface UndoPreview extends UndoCounts {
+  changes?: { total: number; rows: UndoPreviewField[] }
+}
+
 /** Нулевые числа: основа для подсчёта. */
 export function emptyUndoCounts(): UndoCounts {
   return {

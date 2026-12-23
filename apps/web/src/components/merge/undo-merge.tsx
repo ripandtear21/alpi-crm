@@ -1,6 +1,9 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useOfflineText } from '../../offline.ts'
+import { dropMovedTasks } from '../../routes/deals/$dealId/handed-over.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { useCustomFieldName } from './custom-field-name.ts'
@@ -25,10 +28,11 @@ export type MergeTexts = 'contact-card' | 'deal-card'
  */
 export function useMergeErrorText(ns: MergeTexts) {
   const { t } = useTranslation(ns)
+  const offlineText = useOfflineText()
   return (failure: unknown): string => {
     const code = mergeErrorCode(failure)
     return code === ''
-      ? t('errors.unknown')
+      ? (offlineText(failure) ?? t('errors.unknown'))
       : t(`merge.errors.${code}`, { defaultValue: t('errors.unknown') })
   }
 }
@@ -38,6 +42,7 @@ const CUSTOM = 'custom.'
 /**
  * Что откат не вернул. Своё поле — названием из настроек проекта, код — только если поля больше
  * нет (тикет crm-pipedrive-look/75); описания полей запрашиваются, только если такой пропуск есть.
+ * Одинаковые строки («Задача — змінено…») — одной, с числом (тикет crm-pipedrive-look/88).
  */
 function SkippedList({
   ns,
@@ -67,12 +72,12 @@ function SkippedList({
       ? t('merge.undo.gone', { what })
       : t('merge.undo.changed', { what })
   }
+  const lines = new Map<string, number>()
+  for (const line of skipped.map(text)) lines.set(line, (lines.get(line) ?? 0) + 1)
   return (
     <ul className="merge-preview__list" aria-label={t('merge.undo.skippedTitle')}>
-      {skipped.map((skip, index) => (
-        // Пропуски не имеют своего id: порядок итога не меняется.
-        // biome-ignore lint/suspicious/noArrayIndexKey: список не переставляется
-        <li key={index}>{text(skip)}</li>
+      {[...lines].map(([line, count]) => (
+        <li key={line}>{count > 1 ? `${line} (${count})` : line}</li>
       ))}
     </ul>
   )
@@ -113,6 +118,7 @@ export function UndoDialog<Result extends UndoOutcome>({
 }) {
   const { t } = useTranslation(ns)
   const errorText = useMergeErrorText(ns)
+  const queryClient = useQueryClient()
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<Result | null>(null)
@@ -122,6 +128,7 @@ export function UndoDialog<Result extends UndoOutcome>({
     setSending(true)
     try {
       const done = await undo()
+      dropMovedTasks(queryClient, projectId)
       setResult(done)
       onUndone(done)
     } catch (failure) {

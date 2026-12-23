@@ -1,18 +1,22 @@
 import { z } from '@hono/zod-openapi'
 import { sql } from 'kysely'
+import { isConcurrencyFailure } from '../bulk/registry.ts'
 import { diffFields, recordChanges } from '../change-log/record.ts'
 import { ok, refuse, UUID } from '../contacts/http.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import { inSavepoint } from '../roles/roles.ts'
 import { taskWritePredicate } from './scope.ts'
 import {
   checkTaskOwner,
+  lockDealsOfTasks,
   type Result,
   selectTasks,
   TASK_LOGGED_FIELDS,
   type TaskContext,
   type TaskRow,
   taskView,
+  withCurrentPeople,
 } from './store.ts'
 
 // Массовые «виконано» и «передати» экрана «Задачі» (тикет crm-tasks/09; .scratch/crm-tasks/spec.md,
@@ -33,6 +37,8 @@ import {
 //   (checkTaskOwner, тикет crm-tasks/14: 422 OWNER_NOT_MEMBER); охват записи решает только, какие
 //   выбранные задачи можно передать (список отказа выше); ему — одно уведомление «вам
 //   передали N задач» (notifyTaskAssignment), где N — число реально переданных; себе — ничего.
+// - Взаимная блокировка с чужой транзакцией — ещё одна попытка целиком, а не 500 (тикет
+//   crm-build/25), как у смены ответственного сделки (deals/deals.ts, retryDeadlock).
 
 /** Наибольшее число задач в одном массовом действии. */
 export const MAX_BULK_TASKS = 500
@@ -58,12 +64,17 @@ export interface BulkTasksResponse {
 /**
  * Выбранные задачи, которые можно менять, — заблокированные до конца транзакции (по порядку id:
  * два встречных массовых действия не ждут друг друга по кругу). Чужие строки не читаются и не
- * блокируются: охват — в самом запросе.
+ * блокируются: охват — в самом запросе. `completing` — «виконано»: сначала сделки этих задач.
  */
-async function writableTasks(ctx: TaskContext, ids: readonly string[]): Promise<TaskRow[]> {
+async function writableTasks(
+  ctx: TaskContext,
+  ids: readonly string[],
+  completing: boolean,
+): Promise<TaskRow[]> {
   const valid = ids.filter((id) => UUID.test(id))
   if (valid.length === 0) return []
-  return (await selectTasks(ctx.db)
+  if (completing) await lockDealsOfTasks(ctx, valid)
+  const rows = (await selectTasks(ctx.db)
     .where('task.id', 'in', valid)
     .where('task.project_id', '=', ctx.projectId)
     .where('task.deleted_at', 'is', null)
@@ -71,16 +82,29 @@ async function writableTasks(ctx: TaskContext, ids: readonly string[]): Promise<
     .orderBy('task.id')
     .forUpdate()
     .execute()) as TaskRow[]
+  return withCurrentPeople(ctx, rows)
 }
 
-/** Выполняет массовое действие транзакцией запроса `ctx.db`. */
+/** Выполняет массовое действие транзакцией запроса `ctx.db`; после взаимной блокировки — ещё раз. */
 export async function bulkTasks(
+  ctx: TaskContext,
+  input: BulkTasksInput,
+): Promise<Result<BulkTasksResponse>> {
+  try {
+    return await inSavepoint(ctx.db, () => changeTasks(ctx, input))
+  } catch (error) {
+    if (!isConcurrencyFailure(error)) throw error
+    return changeTasks(ctx, input)
+  }
+}
+
+async function changeTasks(
   ctx: TaskContext,
   input: BulkTasksInput,
 ): Promise<Result<BulkTasksResponse>> {
   // id — строчными, как их отдаёт база; повторы — одна задача.
   const ids = [...new Set(input.ids.map((id) => id.toLowerCase()))]
-  const rows = await writableTasks(ctx, ids)
+  const rows = await writableTasks(ctx, ids, input.action === 'complete')
   const found = new Set(rows.map((row) => row.id))
   const denied = ids.filter((id) => !found.has(id))
   if (denied.length > 0) return refuse(403, 'PERMISSION_DENIED', { ids: denied })

@@ -1,7 +1,7 @@
 import { type Database, purgeExpiredFailedSignIns, withProject } from '@alpi/db'
 import type { Kysely, Transaction } from 'kysely'
 import { fromKysely, PgBoss } from 'pg-boss'
-import type { BulkActionRegistry } from '../bulk/registry.ts'
+import { type BulkActionRegistry, isConcurrencyFailure } from '../bulk/registry.ts'
 import { BULK_BATCH_SIZE, type BulkJobMessage, failBulkJob, runBulkJob } from '../bulk/runner.ts'
 import { DEFAULT_PIPEDRIVE_BACKGROUND_SHARE, pollCron } from '../config.ts'
 import { scanAllDuplicates, scanDuplicates } from '../duplicates/finder.ts'
@@ -187,7 +187,11 @@ const WEBHOOK_DELIVER_CONCURRENCY = 5
 /** Повторов «провести заново» после сбоя: повтор проводит строки снова, безопасно по event_id. */
 const INBOUND_REPLAY_RETRY_LIMIT = 3
 
-/** Повторов массовой операции после сбоя: каждая продолжает с первой необработанной записи. */
+/**
+ * Повторов массовой операции после сбоя: каждая продолжает с первой необработанной записи.
+ * shortcut: предел — на всю операцию, а не на порцию; пересмотреть, если операция на много порций
+ * остановится с RECORDS_BUSY, хотя порции проходили со второго раза.
+ */
 const BULK_RETRY_LIMIT = 5
 /** Пауза перед первым повтором, с; дальше растёт (retryBackoff). */
 const BULK_RETRY_DELAY = 30
@@ -363,13 +367,22 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
       })
     }
   })
-  await boss.work<BulkJobMessage>(QUEUES.bulkDead, polling, async (batch) => {
-    for (const job of batch) {
-      await withProject(options.db, job.data.projectId, (trx) =>
-        failBulkJob(trx, job.data.bulkJobId, 'PROCESSING_FAILED'),
-      )
-    }
-  })
+  const bulkDeadWork = { ...polling, includeMetadata: true as const }
+  await boss.work<BulkJobMessage, void, typeof bulkDeadWork>(
+    QUEUES.bulkDead,
+    bulkDeadWork,
+    async (batch) => {
+      for (const job of batch) {
+        // Ошибка последней попытки — в копии задачи: помешала ли одновременная транзакция.
+        const failure = isConcurrencyFailure(job.sourceOutput)
+          ? 'RECORDS_BUSY'
+          : 'PROCESSING_FAILED'
+        await withProject(options.db, job.data.projectId, (trx) =>
+          failBulkJob(trx, job.data.bulkJobId, failure),
+        )
+      }
+    },
+  )
   await boss.work(QUEUES.trashPurge, polling, async () => {
     await purgeTrash(options.db, options.trashPurgers)
   })

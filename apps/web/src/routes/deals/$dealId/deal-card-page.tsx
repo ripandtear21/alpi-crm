@@ -7,6 +7,7 @@ import {
 import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CreateWindowHost } from '../../../components/create-window/create-window.tsx'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import type { FieldMember } from '../../../components/custom-fields/field-editor.tsx'
 import {
@@ -34,7 +35,7 @@ import { currenciesAt, useDescribeChange, withMergedMark } from './deal-changes.
 import { DealHeader } from './deal-header.tsx'
 import { type DealRights, dealRights } from './deal-rights.ts'
 import { DealSidebar } from './deal-sidebar.tsx'
-import { dropDealCache, HandedOverNotice } from './handed-over.tsx'
+import { dropDealCache, dropMovedTasks, HandedOverNotice } from './handed-over.tsx'
 import { MergedDealNotice } from './merge/undo-deal-merge.tsx'
 import { registrationsQueryKey } from './registrations/registrations.tsx'
 import './deal-card.css'
@@ -114,14 +115,15 @@ export function DealCardPage({
   const { current } = useCurrentProject()
   if (!current) return <NoAccess />
   return (
-    <DealCardScreen
-      key={`${current.id}|${dealId}`}
-      api={api}
-      timeline={timeline}
-      projectId={current.id}
-      dealId={dealId}
-      user={user}
-    />
+    <CreateWindowHost key={`${current.id}|${dealId}`}>
+      <DealCardScreen
+        api={api}
+        timeline={timeline}
+        projectId={current.id}
+        dealId={dealId}
+        user={user}
+      />
+    </CreateWindowHost>
   )
 }
 
@@ -226,17 +228,7 @@ export function DealCardScreen({
   })
 
   const action = useMutation({
-    // Запрос уходит всегда: признак браузера «сети нет» бывает неверным. Он только объясняет отказ,
-    // когда сервер не ответил (тикет crm-pipedrive-look/77). Ждать сеть правке не даёт networkMode
-    // каркаса (session-cache.ts).
-    mutationFn: async (run: () => Promise<DealCard | undefined>) => {
-      try {
-        return await run()
-      } catch (error) {
-        if (error instanceof DealCardApiError || window.navigator.onLine) throw error
-        throw new DealCardApiError(0, 'OFFLINE')
-      }
-    },
+    mutationFn: (run: () => Promise<DealCard | undefined>) => run(),
     // Правка закончена, когда карточка показывает новую сделку: иначе закрытая форма на миг
     // показала бы прежнее значение. Ответ без сделки (снят участник, строка товара) — новая сделка
     // перечитывается; о новых данных кэш сообщает карточке не сразу, а через notifyManager.
@@ -351,6 +343,7 @@ export function DealCardScreen({
       }
       return changed
     })
+    if (failure === null) dropMovedTasks(queryClient, projectId)
     if (gone) dropDealCache(queryClient, projectId, dealId)
     // После правки: новую сделку в кэш кладёт она сама, это ещё не чтение.
     if (unread) setHanded({ to: name, gone: false, reads: dealReads() })

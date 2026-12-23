@@ -3,12 +3,14 @@ import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Skeleton } from '../../ui/feedback.tsx'
+import { useCreateWindow } from '../create-window/create-window.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { TaskDialog } from '../task-form/task-dialog.tsx'
 import { tasksQueryKey, useTasksApi } from '../task-form/tasks-api-context.tsx'
@@ -67,7 +69,7 @@ export function NextTaskBadge({ nextTask, projectId, currentUserId, deal }: Next
   const { t } = useTranslation('deals')
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const [planning, setPlanning] = useState(false)
+  const planning = useCreateWindow()
   if (!nextTask) return null
   const label = t('nextTask.badge', { state: t(`nextTask.state.${nextTask.state}`) })
   return (
@@ -100,21 +102,21 @@ export function NextTaskBadge({ nextTask, projectId, currentUserId, deal }: Next
             onDone={() => setOpen(false)}
             onPlan={() => {
               setOpen(false)
-              setPlanning(true)
+              planning.show(
+                <TaskDialog
+                  open
+                  onClose={() => planning.show(null)}
+                  projectId={projectId}
+                  currentUserId={currentUserId}
+                  anchor={{ entity: 'deals', id: deal.id }}
+                  onSaved={() => void invalidateDealLabels(queryClient, projectId)}
+                />,
+              )
             }}
           />
         </Dialog>
       )}
-      {planning && (
-        <TaskDialog
-          open
-          onClose={() => setPlanning(false)}
-          projectId={projectId}
-          currentUserId={currentUserId}
-          anchor={{ entity: 'deals', id: deal.id }}
-          onSaved={() => void invalidateDealLabels(queryClient, projectId)}
-        />
-      )}
+      {planning.own}
     </>
   )
 }
@@ -181,6 +183,7 @@ function NearestTask({
   const format = useFormat()
   const api = useTasksApi()
   const queryClient = useQueryClient()
+  const offlineText = useOfflineText()
   const complete = useCompleteTask(projectId)
   // Тот же ключ, что у окна задачи (TaskDialog): задача грузится один раз.
   const task = useQuery({
@@ -225,7 +228,7 @@ function NearestTask({
       />
       {complete.isError && (
         <p className="next-task-dialog__note" role="alert">
-          {t('nextTask.completeFailed')}
+          {offlineText(complete.error) ?? t('nextTask.completeFailed')}
         </p>
       )}
     </div>
