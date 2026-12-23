@@ -1,7 +1,8 @@
 # Телефон: листание недели, полоса «Весь день», начатое условие и мелкие кнопки
 
 Type: task
-Status: open
+Status: done 2026-12-23T16:55Z
+PR: #455
 Blocked by: 74, 82, 83, 84
 Source: проверка crm-pipedrive-look/74 (PR #432) и список автора, 2026-12-23; решение агента-оркестратора в рамках поручения управляющей сессии, не решение владельца: владелец может изменить
 
@@ -40,9 +41,12 @@ Source: проверка crm-pipedrive-look/74 (PR #432) и список авт�
 
 - [ ] Тесты на пункты 1, 3, 6–9 и 12.
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, затронутые файлы по одному, exit 0 · mac - · 58eb98fc68e32aa800dfff5f77c28f956e988350
+  - evidence: review pass · PR #455 · - - · 2b699ea190b880339bafa65f242178061f367c5e
 - [ ] Снимки 390 и 1440 px, до и после.
   - evidence: screenshot pass · снимки 390 и 1440 px до и после, светлая тема, вне репозитория · mac dev · 58eb98fc68e32aa800dfff5f77c28f956e988350
+  - evidence: review pass · PR #455 · - - · 2b699ea190b880339bafa65f242178061f367c5e
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51385456585 · ci - · 2b699ea190b880339bafa65f242178061f367c5e
 
 Проверка: линза правильности (`correctness`), по снимкам — вид.
 

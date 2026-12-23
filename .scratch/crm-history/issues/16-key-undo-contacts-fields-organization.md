@@ -1,7 +1,8 @@
 # Отмена изменений ключа возвращает телефоны, email, свои поля, дату закрытия и организацию
 
 Type: task
-Status: claimed 2026-12-23T12:51Z
+Status: done 2026-12-23T16:55Z
+PR: #454
 Blocked by: 15
 Source: рекомендация управляющей сессии 2026-12-23; отдельного ответа владельца по этим полям нет, принята его общим разрешением («Так сделай все, используя мой ПК. … Я тебе все разрешаю.»), передано управляющей сессией. Подтвердить в итоговом списке
 
@@ -35,26 +36,34 @@ Source: рекомендация управляющей сессии 2026-12-23;
 - [ ] Тесты на каждое поле: возврат, поздняя правка человеком и другим ключом, несколько изменений за период, повторный запуск, запись в корзине, нет прав, зеркало Pipedrive (проект только для чтения).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · dbce96afb5702be3964f0282730448d05b65a0f5
+  - evidence: review pass · PR #454 · - - · e32dc8b007f98994cdb302300675837da6e62215
 - [ ] Тесты телефонов и email: дубль, смена главного, номер добавлен человеком позже, формат номера.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · dbce96afb5702be3964f0282730448d05b65a0f5
+  - evidence: review pass · PR #454 · - - · e32dc8b007f98994cdb302300675837da6e62215
 - [ ] Тесты удалённого поля, удалённой и невидимой организации, даты закрытия у открытой и закрытой сделки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · dbce96afb5702be3964f0282730448d05b65a0f5
+  - evidence: review pass · PR #454 · - - · e32dc8b007f98994cdb302300675837da6e62215
 - [ ] Тест на пункт 10 для этапа, ответственного, архива и текста заметки: ключ, человек, ключ — правка человека цела.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · dbce96afb5702be3964f0282730448d05b65a0f5
+  - evidence: review pass · PR #454 · - - · e32dc8b007f98994cdb302300675837da6e62215
 - [ ] Тест предпросмотра: «было — станет», скрытое не раскрыто.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx` exit 0 · mac - · dbce96afb5702be3964f0282730448d05b65a0f5
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · dbce96afb5702be3964f0282730448d05b65a0f5
+  - evidence: review pass · PR #454 · - - · e32dc8b007f98994cdb302300675837da6e62215
 - [ ] Массовые операции отменяются как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · dbce96afb5702be3964f0282730448d05b65a0f5
+  - evidence: review pass · PR #454 · - - · e32dc8b007f98994cdb302300675837da6e62215
 - [ ] Снимки предпросмотра и отчёта, 1440 px, uk и ru.
   - evidence: screenshot pass · .scratch/crm-history/evidence/16-key-undo-{preview,report}-1440-{uk,ru}.png · mac dev · dbce96afb5702be3964f0282730448d05b65a0f5
+  - evidence: review pass · PR #454 · - - · e32dc8b007f98994cdb302300675837da6e62215
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51376133131 · ci - · e32dc8b007f98994cdb302300675837da6e62215
 
 Проверка: линза правильности (`correctness`) с вниманием к потере данных и правам.
 
