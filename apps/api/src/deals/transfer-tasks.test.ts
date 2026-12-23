@@ -792,6 +792,96 @@ describe('открытые задачи идут за сделкой', () => {
     }
     const disable = (userId: string) => call(admin, 'POST', `/members/${userId}/disable`)
 
+    /** Записи операции: сколько обработано и сколько отказов. */
+    const progressOf = (bulkJobId: string) =>
+      h.owner
+        .selectFrom('bulk_job')
+        .select(['status', 'processed', 'failed'])
+        .where('id', '=', bulkJobId)
+        .executeTakeFirstOrThrow()
+
+    // Другая транзакция меняет участие нового ответственного и потом пишет задачу. Порция берёт
+    // участника раньше задач, поэтому просто ждёт её конца.
+    it.each([
+      'массовая смена ответственного',
+      'передача всех сделок участника',
+      'отмена передачи',
+    ] as const)(
+      'другой держит участника и пишет задачу другой сделки, порция — %s: перешли 2 из 2',
+      async (kind) => {
+        const [holder, receiver] = [await newManager(), await newManager()]
+        const deals = [await dealOf(holder.id), await dealOf(holder.id)]
+        const tasks: string[] = []
+        for (const deal of deals) tasks.push(await taskOf(deal, holder.id))
+        let job =
+          kind === 'передача всех сделок участника'
+            ? await startTransferAll(head, holder.id, receiver.id)
+            : await startAssign(head, deals, receiver.id)
+        let next = receiver
+        if (kind === 'отмена передачи') {
+          await run(job)
+          const started = await json<UndoStartedResponse>(
+            await call(admin, 'POST', `/v1/history/operations/${await operationOf(job)}/undo`),
+            202,
+          )
+          job = started.bulkJobId
+          next = holder
+        }
+        let running: Promise<void> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          // Взаимную блокировку, если она есть, замечает порция, а не эта транзакция.
+          await sql`set local deadlock_timeout = '30s'`.execute(trx)
+          await trx
+            .updateTable('project_member')
+            .set({ updated_at: sql`now()` })
+            .where('project_id', '=', project)
+            .where('user_id', '=', next.id)
+            .execute()
+          running = run(job)
+          await lockWaiters(1)
+          await trx
+            .updateTable('task')
+            .set({ note: 'x' })
+            .where('id', '=', tasks[1] ?? '')
+            .execute()
+        })
+        await running
+        expect(await progressOf(job)).toEqual({ status: 'done', processed: 2, failed: 0 })
+        for (const deal of deals) expect(await dealOwner(deal)).toBe(next.id)
+        expect(await owners(...tasks)).toEqual([next.id, next.id])
+      },
+    )
+
+    it('другой держит задачу и ждёт сделку порции: порция откатывается целиком, повтор передаёт все', async () => {
+      const receiver = await newManager()
+      const deals = [await dealOf(from.id), await dealOf(from.id)]
+      const tasks: string[] = []
+      for (const deal of deals) tasks.push(await taskOf(deal, from.id))
+      const job = await startAssign(head, deals, receiver.id)
+      let failed: Promise<unknown> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await trx
+          .updateTable('task')
+          .set({ note: 'x' })
+          .where('id', '=', tasks[0] ?? '')
+          .execute()
+        failed = run(job).catch((error: unknown) => error)
+        await lockWaiters(1)
+        await trx
+          .updateTable('deal')
+          .set({ title: 'З Pipedrive' })
+          .where('id', '=', deals[0] ?? '')
+          .execute()
+      })
+      expect(await failed).toMatchObject({ code: '40P01' })
+      expect(await progressOf(job)).toEqual({ status: 'running', processed: 0, failed: 0 })
+      // Так порцию повторяет очередь фоновых задач.
+      await run(job)
+      expect(await progressOf(job)).toEqual({ status: 'done', processed: 2, failed: 0 })
+      expect(await owners(...tasks)).toEqual([receiver.id, receiver.id])
+    })
+
     it('нового ответственного отключают раньше: 422, сделка и задачи на месте', async () => {
       const receiver = await newManager()
       const deal = await dealOf(from.id)

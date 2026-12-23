@@ -277,7 +277,7 @@ export const assignDeals: BulkAction = {
     }
     const allowed = await writable(trx, ids, ctx)
     // В общую очередь задачи не переходят: держать их незачем.
-    if (owner !== null) await lockDealsWithTasks(trx, [...allowed])
+    if (owner !== null) await lockDealsWithTasks(trx, [...allowed], owner)
     return allowed
   },
   async apply(trx, id, ctx) {

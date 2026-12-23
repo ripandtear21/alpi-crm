@@ -102,7 +102,7 @@ export const transferDeals: BulkAction = {
       .execute()
     const allowed = rows.map((r) => r.id)
     // В общую очередь задачи не переходят: держать их незачем.
-    if (toUserId !== null) await lockDealsWithTasks(trx, allowed)
+    if (toUserId !== null) await lockDealsWithTasks(trx, allowed, toUserId)
     return new Set(allowed)
   },
 

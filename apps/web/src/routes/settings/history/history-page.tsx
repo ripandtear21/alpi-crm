@@ -8,6 +8,7 @@ import {
 import { Badge, type BadgeTone } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { EmptyState, Notice, Skeleton } from '../../../ui/feedback.tsx'
+import { dropMovedTasks } from '../../deals/$dealId/handed-over.tsx'
 import { type BulkJobStatus, type HistoryOperation, useHistoryApi } from './history-api.tsx'
 import { operationUndo, UndoDialog, useFormatWhen, usePersonName } from './undo-dialog.tsx'
 import '../settings.css'
@@ -157,7 +158,11 @@ export function HistoryPage({ user }: { user: { id: string; name: string } }) {
         <UndoDialog
           projectId={projectId}
           onClose={() => setOpen(null)}
-          onFinished={() => void queryClient.invalidateQueries({ queryKey: listKey })}
+          onFinished={() => {
+            // Отмена передачи сделок возвращает и их задачи.
+            dropMovedTasks(queryClient, projectId)
+            void queryClient.invalidateQueries({ queryKey: listKey })
+          }}
           {...('operation' in open
             ? {
                 title: undoLabel(open.operation),

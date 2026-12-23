@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-look · Ticket: 85 · PR: - · Language: ru
 
 ## 2. Правило: какие задачи идут за сделкой
 
-Code: `apps/api/src/tasks/deal-transfer.ts:51-70` · key lines: 57, 63, 64, 67
+Code: `apps/api/src/tasks/deal-transfer.ts:52-71` · key lines: 58, 64, 65, 68
 ```ts
 export async function moveDealTasks(
   author: ChangeAuthor,
@@ -40,7 +40,7 @@ export async function moveDealTasks(
 
 ## 3. Передача одной сделки: одно уведомление
 
-Code: `apps/api/src/deals/deals.ts:411-419` · key lines: 411, 415
+Code: `apps/api/src/deals/deals.ts:427-435` · key lines: 427, 431
 ```ts
   if (updated.owner_id !== null && updated.owner_id !== row.owner_id) {
     await notifyTaskAssignment(ctx.db, {
@@ -90,7 +90,7 @@ export async function lockDealsOfTasks(ctx: TaskContext, ids: readonly string[])
 
 ## 5. Один повтор вместо 500
 
-Code: `apps/api/src/deals/deals.ts:447-454` · key lines: 449, 451, 452
+Code: `apps/api/src/deals/deals.ts:463-470` · key lines: 465, 467, 468
 ```ts
 async function retryDeadlock<T>(ctx: DealContext, change: () => Promise<T>): Promise<T> {
   try {
@@ -109,14 +109,16 @@ async function retryDeadlock<T>(ctx: DealContext, change: () => Promise<T>): Pro
 
 ## 6. Порция массовой передачи блокирует всё заранее
 
-Code: `apps/api/src/tasks/deal-transfer.ts:77-91` · key lines: 82, 89
+Code: `apps/api/src/tasks/deal-transfer.ts:79-95` · key lines: 85, 86, 93
 ```ts
 export async function lockDealsWithTasks(
   trx: Transaction<Database>,
   dealIds: readonly string[],
+  ownerId: string,
 ): Promise<void> {
   if (dealIds.length === 0) return
   await lockRows(trx, 'deal', dealIds)
+  await lockActiveMember(trx, ownerId)
   await trx
     .selectFrom('task')
     .select('id')
@@ -127,15 +129,15 @@ export async function lockDealsWithTasks(
     .execute()
 }
 ```
-- Что делает: берёт все сделки порции, потом все их задачи, по порядку id.
-- Почему здесь: порция меняет сделки одну за другой. К этой функции обращаются массовая смена ответственного и передача всех сделок участника; у отмены — такая же, `lockReturningTasks`.
-- Без него: порция держала бы задачу первой сделки и ждала вторую, а массовое «передати» на экране «Задачі» — наоборот.
+- Что делает: берёт все сделки порции, потом нового ответственного, потом все задачи сделок, по порядку id. Новый ответственный не участник — отказ даёт каждая сделка отдельно, а не эта функция.
+- Почему здесь: порция меняет сделки одну за другой. К этой функции обращаются массовая смена ответственного и передача всех сделок участника; у отмены — такая же, `lockReturningTasks`, она берёт прежних ответственных.
+- Без него: порция держала бы задачу первой сделки и ждала вторую, а массовое «передати» на экране «Задачі» — наоборот. Участника раньше брали после задач: транзакция, которая держит участника и пишет задачу, оставляла обе сделки порции с кодом `FAILED`.
 - Требование: [Что сделать, п. 7](../issues/85-transfer-moves-tasks.md#что-сделать)
-- Риски и пробелы test-ов: проверены все три вида порции против массового «передати» и привязка задачи к другой сделке порции.
+- Риски и пробелы test-ов: проверены все три вида порции против массового «передати» и против транзакции, которая держит участника; привязка задачи к другой сделке порции; повтор порции, которую база прервала на блокировках. Перенос из Pipedrive держит задачу и ждёт участника, поэтому может прервать порцию: тогда её повторяет очередь.
 
 ## 7. Отмена возвращает ровно то, что перешло
 
-Code: `apps/api/src/tasks/deal-transfer.ts:163-184` · key lines: 171, 174, 176
+Code: `apps/api/src/tasks/deal-transfer.ts:180-201` · key lines: 188, 191, 193
 ```ts
 export async function returnDealTasks(
   author: ChangeAuthor,
@@ -168,7 +170,7 @@ export async function returnDealTasks(
 
 ## 8. Одно уведомление на операцию
 
-Code: `apps/api/src/tasks/deal-transfer.ts:191-214` · key lines: 202, 203, 206
+Code: `apps/api/src/tasks/deal-transfer.ts:208-231` · key lines: 219, 220, 223
 ```ts
 export async function notifyMovedTasks(db: Kysely<Database>, bulkJobId: string): Promise<void> {
   const { rows } = await sql<{
@@ -216,7 +218,7 @@ export function dropMovedTasks(queryClient: QueryClient, projectId: string) {
   void queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId) })
 }
 ```
-- Что делает: убирает из кэша закрытые списки задач, ленты с «Фокусом» и подписи сделок. Открытый список перечитывается.
+- Что делает: убирает из кэша закрытые списки задач, ленты с «Фокусом» и подписи сделок. Открытый список перечитывается. Вызывают её передача из карточки, списка и массовой операции, «Передати угоди» на экране участников и окна отмены.
 - Почему здесь: файл назван в тикете, рядом с ним очистка кэша переданной сделки.
 - Без него: «Задачі» на миг показали бы ушедшую задачу, а подпись её сделки спросила бы сервер и получила 404.
 - Требование: [Что сделать, п. 8](../issues/85-transfer-moves-tasks.md#что-сделать)
@@ -230,9 +232,10 @@ export function dropMovedTasks(queryClient: QueryClient, projectId: string) {
 
 ## 11. Как проверено
 
-- До кода красные 22 теста из 27, после — все. Сейчас их 30, пять прогонов подряд: exit 0.
+- До кода красные 22 теста из 27, после — все. Сейчас их 34, пять прогонов подряд: exit 0.
 - Мутанты в копии дерева: 19. Три сначала выжили: оба «виконано» — сбой скрывал повтор передачи — и отмена без проверки сделки. Тест усилен, ещё один добавлен, теперь красные все.
 - Прежние тесты сделок, задач, истории, уведомлений и участников: exit 0. Ожидание изменено в одном, `own-transfer.test.ts`: он проверял, что задача остаётся у прежнего.
+- Доработка после первой проверки: три новых теста с участником красные до правки порядка блокировок; тесты двух экранов настроек красные без очистки кэша.
 - `gate fast`: exit 0.
 
 ## Проверить себя
@@ -242,7 +245,7 @@ export function dropMovedTasks(queryClient: QueryClient, projectId: string) {
    - Строки: `apps/api/src/tasks/store.ts:229-247`
 2. Почему отмена ищет задачи по истории операции, а не по паре «прежний — новый ответственный»?
    - Ответ: у нового могли быть свои задачи по этой сделке, а перешедшую могли потом отдать другому. История называет ровно перешедшие и поздние изменения.
-   - Строки: `apps/api/src/tasks/deal-transfer.ts:163-184`
+   - Строки: `apps/api/src/tasks/deal-transfer.ts:180-201`
 3. Что будет с уведомлением, если порцию массовой передачи выполнят повторно?
    - Ответ: оно останется одним: его пишут в конце операции по её истории, а не в порции.
-   - Строки: `apps/api/src/tasks/deal-transfer.ts:191-214`
+   - Строки: `apps/api/src/tasks/deal-transfer.ts:208-231`

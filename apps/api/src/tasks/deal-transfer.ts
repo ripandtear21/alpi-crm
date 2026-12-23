@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { emitTaskEvent, type TaskEventState } from '../events/task-events.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 
 // Открытые задачи идут за сделкой (тикет crm-pipedrive-look/85): ответственный сделки сменился —
@@ -16,9 +17,9 @@ import { notifyTaskAssignment } from '../notifications/notifications.ts'
 //   ничего о них не отвечает — только меняет.
 // - Перенос из Pipedrive сюда не заходит: там ответственный задачи приходит из Pipedrive.
 //
-// Порядок блокировок — сделка, потом задача (несколько — по id), участник — после сделки. Его же
-// держат действия с задачами, которым нужна и сделка: «виконано» и привязка (tasks/tasks.ts,
-// tasks/bulk.ts), поэтому передача с ними не сцепляется.
+// Порядок блокировок — сделки, участник, задачи (несколько строк — по id). Его же держат действия
+// с задачами, которым нужна и сделка: «виконано» и привязка (tasks/tasks.ts, tasks/bulk.ts),
+// поэтому передача с ними не сцепляется.
 
 /** Задачи `tasks` (заблокированы вызывающим) — ответственному `ownerId`: запись, история, событие. */
 async function reassign(
@@ -70,16 +71,19 @@ export async function moveDealTasks(
 }
 
 /**
- * Блокирует сделки порции `dealIds` и потом их задачи — и то и другое по id, до первой записи:
- * порция меняет сделки одну за другой, и без этого, держа задачу первой сделки, ждала бы вторую,
- * а правка задач — наоборот.
+ * Блокирует до первой записи сделки порции `dealIds`, их нового ответственного `ownerId` и потом
+ * задачи сделок (строки — по id): порция меняет сделки одну за другой, и без этого, держа задачу
+ * первой сделки, ждала бы вторую или участника, а другой — наоборот. Новый ответственный не
+ * участник — здесь не отказ: его даёт `apply` на каждой записи.
  */
 export async function lockDealsWithTasks(
   trx: Transaction<Database>,
   dealIds: readonly string[],
+  ownerId: string,
 ): Promise<void> {
   if (dealIds.length === 0) return
   await lockRows(trx, 'deal', dealIds)
+  await lockActiveMember(trx, ownerId)
   await trx
     .selectFrom('task')
     .select('id')
@@ -133,8 +137,9 @@ const dealAtMove = sql<string | null>`coalesce(
   t.deal_id::text)`
 
 /**
- * Перед порцией отмены `undoId`: сделки `dealIds` и потом задачи, перешедшие с ними, — в том же
- * порядке, что у самой передачи (lockDealsWithTasks). Задачи с операциями не переходили — ничего.
+ * Перед порцией отмены `undoId`: сделки `dealIds`, их прежние ответственные и потом задачи,
+ * перешедшие с ними, — в том же порядке, что у самой передачи (lockDealsWithTasks). Задачи с
+ * операциями не переходили — ничего.
  */
 export async function lockReturningTasks(
   trx: Transaction<Database>,
@@ -148,6 +153,18 @@ export async function lockReturningTasks(
   `.execute(trx)
   if (rows.length === 0) return
   await lockRows(trx, 'deal', dealIds)
+  // Кому вернутся сделки — «было» ответственного в отменяемых операциях; не участник — отказ
+  // записи (history/bulk-undo/deal-fields.ts).
+  const previous = await sql<{ id: string }>`
+    select distinct c.before #>> '{}' as id
+    from change_log c
+    join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
+      and o.undone_by = ${undoId} and o.kind = 'bulk'
+    where c.entity_type = 'deal' and c.field = 'ownerId' and c.entity_id = any(${[...dealIds]})
+      and c.before #>> '{}' is not null
+    order by id
+  `.execute(trx)
+  for (const { id } of previous.rows) await lockActiveMember(trx, id)
   await lockRows(
     trx,
     'task',
