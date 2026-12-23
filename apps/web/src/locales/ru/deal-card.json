@@ -304,6 +304,11 @@
     "files_few": "{{count}} файла",
     "files_many": "{{count}} файлов",
     "files_other": "{{count}} файла",
+    "tasks_one": "{{count}} задача",
+    "tasks_few": "{{count}} задачи",
+    "tasks_many": "{{count}} задач",
+    "tasks_other": "{{count}} задачи",
+    "tasksHidden": "Есть задачи вне вашего доступа. Они тоже перейдут.",
     "primaryContact": "Контакт второй сделки станет участником",
     "converted_one": "{{count}} строка товаров получит цену товара в {{currency}}.",
     "converted_few": "{{count}} строки товаров получат цену товара в {{currency}}.",
@@ -354,6 +359,8 @@
         "deal_label": "Метка",
         "note": "Заметка",
         "file": "Файл",
+        "task": "Задача",
+        "hidden_task": "Задачи вне вашего доступа",
         "registration": "Регистрация",
         "hidden_field": "Недоступное поле"
       }

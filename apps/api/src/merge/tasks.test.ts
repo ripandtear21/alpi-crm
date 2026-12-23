@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { fullPermissions } from '@alpi/shared'
-import { sql } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { up as moveLeftTasks } from '../../../../packages/db/migrations/0066_merged_tasks.ts'
 import {
   type ApiHarness,
   type Method,
@@ -643,6 +644,31 @@ describe('задачи при слиянии', () => {
       expect(await peopleOf(task)).toEqual([survivor])
       expect(await peopleOf(other)).not.toContain(merged)
     })
+  })
+
+  // Миграция 0066_merged_tasks (packages/db/src/merged-tasks.test.ts) — на прежнем слиянии.
+  describe('прежнее слияние после миграции', () => {
+    it.each(['deal', 'contact'] as const)(
+      '%s: задачи у оставшейся записи, отмена возвращает их второй',
+      async (entity) => {
+        const [survivor, merged] =
+          entity === 'deal'
+            ? [await dealOf(), await dealOf()]
+            : [await contactOf(), await contactOf()]
+        const mergeId = await merge(entity, survivor, merged)
+        // Прежний код задач не переносил: они остались у скрытой записи.
+        const task = await taskOf(
+          entity === 'deal' ? { dealId: merged } : { contactIds: [merged, survivor].sort() },
+        )
+        const holds = async () =>
+          entity === 'deal' ? [await dealOfTask(task)] : await peopleOf(task)
+
+        await moveLeftTasks(h.owner as Kysely<unknown>)
+        expect(await holds()).toEqual([survivor])
+        expect(await undo(mergeId)).toEqual([])
+        expect(await holds()).toEqual(entity === 'deal' ? [merged] : sorted(merged, survivor))
+      },
+    )
   })
 
   it('чужой проект: слияние не видит и не двигает его задач', async () => {
