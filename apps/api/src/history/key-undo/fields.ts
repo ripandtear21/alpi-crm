@@ -1,8 +1,11 @@
 import type { Database } from '@alpi/db'
-import { sql, type Transaction } from 'kysely'
+import { can, isCalendarDay } from '@alpi/shared'
+import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
+import { checkOwner } from '../../contacts/owner.ts'
 import { DEAL_CURRENCIES, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../../deals/store.ts'
 import { enqueueDuplicateScan } from '../../duplicates/queue.ts'
+import { lockActiveMember } from '../../members/active-member.ts'
 import {
   type UndoContext,
   type UndoFieldState,
@@ -11,11 +14,14 @@ import {
   type UndoInspectRecord,
   UndoRefusal,
 } from '../undo/registry.ts'
+import { CONTACT_KEYS_UNDO_PART } from './contact-keys.ts'
+import { CUSTOM_FIELDS_UNDO_PARTS } from './custom.ts'
 import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 
-// Поля сделки и контакта, которые возвращает отмена изменений ключа API (тикет crm-history/15,
-// ответ владельца от 2026-12-23): название, сумма и валюта сделки, имя и фамилия контакта. Массовые
-// операции этих полей не меняют.
+// Поля записей, которые возвращает отмена изменений ключа API: название, сумма и валюта сделки, имя
+// и фамилия контакта (тикет crm-history/15, ответ владельца от 2026-12-23), дата закрытия и
+// организация сделки, поля организации (тикет 16) — здесь; телефоны и email контакта —
+// contact-keys.ts, свои поля — custom.ts. Массовые операции этих полей не меняют.
 //
 // - К какому значению вернуть, где конфликт и что пропустить, решает движок (undo/engine.ts); все
 //   поля здесь — сверяемые (`inspect`): чужая правка после первого изменения ключа и значение,
@@ -25,16 +31,25 @@ import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 // - Сумма и валюта — одна пара (`linked`): вместе возвращаются или вместе пропускаются. У сделки
 //   есть строки товаров — DEAL_HAS_PRODUCTS: их цены — в валюте сделки, и сумму подставляют по ним
 //   («підставити», deals/lines.ts). Строки, которые убрал сам откат, не мешают.
+// - «Дата закрытия» — поле `expectedCloseDate`: она есть и у открытой, и у закрытой сделки. Итог
+//   сделки (`status`), дату выигрыша и проигрыша откат не возвращает: они меняются только вместе
+//   (deals/deals.ts, win, lose, reopen; проверки deal_won_at и deal_lost_at в migrations/0010), и
+//   закрытая ключом сделка остаётся закрытой с её датой.
+// - Организация сделки возвращается, если она есть, не в корзине и у откатывающего есть право
+//   «организации: смотреть»; иначе один отказ на все случаи — ORGANIZATION_NOT_FOUND: ответ не
+//   говорит, есть ли она. Строку организации держит блокировка порции (undo/locks.ts).
 // - Производное (поиск, порядок списков, суммы колонок) считается по столбцам записи; возможные
 //   дубли пересчитывает та же задача, что после правки контакта. Названия сделок от имени контакта
 //   после создания не зависят: возврат имени их не трогает. Событий у этих полей нет и при обычной
 //   правке (events/deal-events.ts, contacts/contacts.ts).
 //
-// Новое поле-столбец — строка в `fields`; поле другого вида (телефоны, свои поля) — своя часть.
+// Новое поле-столбец — строка в `fields`; поле другого вида — своя часть.
 
 /** Поле, которое лежит в одном столбце записи. */
 interface ColumnField {
   column: string
+  /** Чем читать столбец; по умолчанию — сам столбец. */
+  select?: RawBuilder<unknown>
   /** Значение столбца — в том виде, что в истории и ответах API; по умолчанию — как есть. */
   read?: (raw: unknown) => unknown
   /** Годится ли прежнее значение из истории: иначе — INVALID_VALUE, поле не трогается. */
@@ -42,7 +57,7 @@ interface ColumnField {
 }
 
 interface ColumnFields {
-  entityType: 'deal' | 'contact'
+  entityType: 'deal' | 'contact' | 'organization'
   /** Имя поля в API и в истории → столбец. */
   fields: Record<string, ColumnField>
   linked?: readonly (readonly string[])[]
@@ -54,6 +69,8 @@ interface ColumnFields {
     operationIds: readonly string[],
     options: { lock: boolean },
   ) => Promise<ReadonlyMap<string, ReadonlyMap<string, string>>>
+  /** Поля, значений которых откатывающий не видит. */
+  hidden?: (ctx: UndoContext) => readonly string[]
   /** После записи: то же, что делает обычная правка сверх самой записи. */
   written?: (trx: Transaction<Database>, id: string, ctx: UndoContext) => Promise<void>
 }
@@ -66,7 +83,7 @@ async function currentValues(
 ): Promise<Map<string, Map<string, unknown>>> {
   const columns = sql.join(
     Object.entries(fields).map(
-      ([field, { column }]) => sql`${sql.ref(column)} as ${sql.ref(field)}`,
+      ([field, { column, select }]) => sql`${select ?? sql.ref(column)} as ${sql.ref(field)}`,
     ),
   )
   const { rows } = await sql<{ id: string } & Record<string, unknown>>`
@@ -87,7 +104,7 @@ async function currentValues(
 
 /** Часть обработчика для полей, которые лежат в столбцах записи. */
 function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
-  const { entityType, fields, linked, refusals, written } = config
+  const { entityType, fields, linked, refusals, hidden, written } = config
   return {
     entityType,
     fields: new Set(Object.keys(fields)),
@@ -99,6 +116,7 @@ function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
         records.map((r) => r.id),
       )
       const refused = await refusals?.(trx, records, ctx, operationIds, options)
+      const unseen = hidden?.(ctx) ?? []
       return new Map(
         records.map(({ id, values }) => [
           id,
@@ -112,6 +130,7 @@ function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
                 {
                   current: current.get(id)?.get(field),
                   ...(refusal === undefined ? {} : { refusal }),
+                  ...(unseen.includes(field) ? { hidden: true } : {}),
                 },
               ]
             }),
@@ -151,8 +170,27 @@ function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
 const isText = (value: unknown, max: number) =>
   typeof value === 'string' && value.trim() !== '' && [...value].length <= max
 
-/** Наибольшая длина имени и фамилии — проверка столбцов в migrations/0009_contacts.ts. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Пределы столбцов contact и organization — migrations/0009_contacts.ts. */
 const MAX_NAME_LENGTH = 100
+const MAX_ORGANIZATION_NAME_LENGTH = 200
+const MAX_ORGANIZATION_TEXT_LENGTH = 500
+
+/** Отказы по полям: id записи → поле → код. */
+type Refusals = Map<string, Map<string, string>>
+
+function refuseField(refusals: Refusals, id: string, field: string, code: string): void {
+  refusals.set(id, (refusals.get(id) ?? new Map<string, string>()).set(field, code))
+}
+
+/** Непустые значения поля `field` записей: id записи → значение. */
+const wantedValues = (records: readonly UndoInspectRecord[], field: string) =>
+  records.flatMap(({ id, values }) =>
+    values.flatMap((v) =>
+      v.field === field && typeof v.value === 'string' ? [{ id, value: v.value }] : [],
+    ),
+  )
 
 /**
  * У каких сделок останутся строки товаров. При откате (`lock`) — у всех, где строка есть сейчас:
@@ -193,7 +231,59 @@ async function dealsKeepingLines(
 
 const MONEY_FIELDS = ['amount', 'currency'] as const
 
-/** Название, сумма и валюта сделки. */
+/** У каких сделок сумму и валюту не вернуть: остались строки товаров. */
+async function moneyRefusals(
+  trx: Transaction<Database>,
+  records: readonly UndoInspectRecord[],
+  operationIds: readonly string[],
+  options: { lock: boolean },
+  refusals: Refusals,
+): Promise<void> {
+  const money = records.filter(({ values }) =>
+    values.some(({ field }) => MONEY_FIELDS.some((f) => f === field)),
+  )
+  if (money.length === 0) return
+  const kept = await dealsKeepingLines(
+    trx,
+    money.map((r) => r.id),
+    operationIds,
+    options,
+  )
+  for (const id of kept) {
+    for (const field of MONEY_FIELDS) refuseField(refusals, id, field, 'DEAL_HAS_PRODUCTS')
+  }
+}
+
+const seesOrganizations = (ctx: UndoContext) => can(ctx.access.permissions, 'organizations', 'view')
+
+/** Каким сделкам прежнюю организацию не вернуть: удалена, в корзине или не видна. */
+async function organizationRefusals(
+  trx: Transaction<Database>,
+  records: readonly UndoInspectRecord[],
+  ctx: UndoContext,
+  refusals: Refusals,
+): Promise<void> {
+  const wanted = wantedValues(records, 'organizationId').filter(({ value }) => UUID.test(value))
+  if (wanted.length === 0) return
+  const live = seesOrganizations(ctx)
+    ? await trx
+        .selectFrom('organization')
+        .select('id')
+        .where(
+          'id',
+          'in',
+          wanted.map(({ value }) => value),
+        )
+        .where('deleted_at', 'is', null)
+        .execute()
+    : []
+  const found = new Set(live.map((row) => row.id))
+  for (const { id, value } of wanted) {
+    if (!found.has(value)) refuseField(refusals, id, 'organizationId', 'ORGANIZATION_NOT_FOUND')
+  }
+}
+
+/** Название, сумма, валюта, дата закрытия и организация сделки. */
 export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'deal',
   fields: {
@@ -208,23 +298,25 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
       column: 'currency',
       valid: (value) => DEAL_CURRENCIES.some((currency) => currency === value),
     },
+    expectedCloseDate: {
+      column: 'expected_close_date',
+      // Текстом, как в deals/store.ts: драйвер сдвинул бы дату часовым поясом.
+      select: sql`to_char(expected_close_date, 'YYYY-MM-DD')`,
+      valid: (value) => value === null || isCalendarDay(value),
+    },
+    organizationId: {
+      column: 'organization_id',
+      valid: (value) => value === null || (typeof value === 'string' && UUID.test(value)),
+    },
   },
   linked: [MONEY_FIELDS],
-  async refusals(trx, records, _ctx, operationIds, options) {
-    const money = records.filter(({ values }) =>
-      values.some(({ field }) => MONEY_FIELDS.some((f) => f === field)),
-    )
-    if (money.length === 0) return new Map()
-    const kept = await dealsKeepingLines(
-      trx,
-      money.map((r) => r.id),
-      operationIds,
-      options,
-    )
-    return new Map(
-      [...kept].map((id) => [id, new Map(MONEY_FIELDS.map((f) => [f, 'DEAL_HAS_PRODUCTS']))]),
-    )
+  async refusals(trx, records, ctx, operationIds, options) {
+    const refusals: Refusals = new Map()
+    await moneyRefusals(trx, records, operationIds, options, refusals)
+    await organizationRefusals(trx, records, ctx, refusals)
+    return refusals
   },
+  hidden: (ctx) => (seesOrganizations(ctx) ? [] : ['organizationId']),
 })
 
 /** Имя и фамилия контакта. */
@@ -241,8 +333,39 @@ export const CONTACT_FIELDS_UNDO_PART = columnFieldsPart({
   written: (trx, id, ctx) => enqueueDuplicateScan(trx, ctx.projectId, [{ entity: 'contact', id }]),
 })
 
+const isOptionalText = (value: unknown) =>
+  value === null || isText(value, MAX_ORGANIZATION_TEXT_LENGTH)
+
+/** Название, адрес, сайт и владелец организации. */
+export const ORGANIZATION_FIELDS_UNDO_PART = columnFieldsPart({
+  entityType: 'organization',
+  fields: {
+    name: { column: 'name', valid: (value) => isText(value, MAX_ORGANIZATION_NAME_LENGTH) },
+    address: { column: 'address', valid: isOptionalText },
+    website: { column: 'website', valid: isOptionalText },
+    ownerId: {
+      column: 'owner_id',
+      valid: (value) => value === null || typeof value === 'string',
+    },
+  },
+  // Владелец — действующий участник проекта, как при правке (contacts/owner.ts).
+  async refusals(trx, records, _ctx, _operationIds, { lock }) {
+    const refusals: Refusals = new Map()
+    for (const { id, value } of wantedValues(records, 'ownerId')) {
+      const member = lock
+        ? await lockActiveMember(trx, value)
+        : (await checkOwner(trx, value, undefined)).ok
+      if (!member) refuseField(refusals, id, 'ownerId', 'OWNER_NOT_MEMBER')
+    }
+    return refusals
+  },
+})
+
 /** Поля отмены изменений ключа: в общий реестр приложения (bulk-undo/registry.ts). */
 export const KEY_FIELD_UNDO_PARTS: readonly UndoHandlerPart[] = [
   DEAL_FIELDS_UNDO_PART,
   CONTACT_FIELDS_UNDO_PART,
+  CONTACT_KEYS_UNDO_PART,
+  ORGANIZATION_FIELDS_UNDO_PART,
+  ...CUSTOM_FIELDS_UNDO_PARTS,
 ]

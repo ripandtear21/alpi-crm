@@ -1,0 +1,149 @@
+import { type FieldEntity, formatPhone, type UndoPreviewField } from '@alpi/shared'
+import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { fieldsQueryKey } from '../../../components/custom-fields/custom-field-groups.tsx'
+import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fields-api.tsx'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { rawValue } from '../../../components/timeline/raw-value.ts'
+import { useFormat } from '../../../format/format-provider.tsx'
+import { formatCustomValue } from '../../deals/list/custom-values.ts'
+import { useHistoryApi } from './history-api.tsx'
+
+// «Було — стане» в предпросмотре отмены изменений ключа API (тикеты crm-history/15, 16). Значения
+// приходят как в ответах API; показываются так же, как на экранах записи: телефоны, даты и числа — в
+// формате проекта, id организации, ответственного, варианта списка — названием. Название, которого
+// смотрящему не дали, — нейтральный текст, а не id.
+
+export const CUSTOM = 'custom.'
+
+interface ChangeProps {
+  projectId: string
+  item: Pick<UndoPreviewField, 'entityType' | 'change'> & { field: string | null }
+  /** Имя участника по id. */
+  name: (id: string | null) => string | null
+}
+
+interface Values {
+  from: unknown
+  to: unknown
+}
+
+const isEmpty = (value: unknown) =>
+  value === null || value === undefined || value === '' || (Array.isArray(value) && !value.length)
+
+/** Пробелы номера — неразрывные: номер не переносится посередине (как ui/phone-number.tsx). */
+const phone = (value: unknown) => formatPhone(String(value)).replaceAll(' ', ' ')
+
+/** «було — стане»; `change` null — значений смотрящему не показывают. */
+export function ChangeText({ projectId, item, name }: ChangeProps) {
+  const { t } = useTranslation('history')
+  const format = useFormat()
+  const { change } = item
+  const field = item.field ?? ''
+  if (change === null) return t('dialog.changeHidden')
+  if (field.startsWith(CUSTOM)) {
+    return (
+      <CustomChange
+        projectId={projectId}
+        entity={item.entityType as FieldEntity}
+        code={field.slice(CUSTOM.length)}
+        change={change}
+        name={name}
+      />
+    )
+  }
+  if (field === 'organizationId')
+    return <OrganizationChange projectId={projectId} change={change} />
+  const text = (value: unknown): string => {
+    if (Array.isArray(value)) {
+      return value.map((key) => (field === 'phones' ? phone(key) : String(key))).join(', ')
+    }
+    if (typeof value === 'number') return format.formatNumber(value, { maximumFractionDigits: 2 })
+    if (field === 'expectedCloseDate') return format.formatDate(String(value))
+    if (field === 'ownerId') return name(String(value)) ?? t('dialog.laterWho.unknown')
+    return `«${String(value)}»`
+  }
+  return <Change change={change} text={text} />
+}
+
+function Change({ change, text }: { change: Values; text: (value: unknown) => string }) {
+  const { t } = useTranslation('history')
+  const shown = (value: unknown) => (isEmpty(value) ? t('dialog.emptyValue') : text(value))
+  return t('dialog.change', { from: shown(change.from), to: shown(change.to) })
+}
+
+/** Организации сделки — названиями; закрытая, удалённая или в корзине — «інша організація». */
+function OrganizationChange({ projectId, change }: { projectId: string; change: Values }) {
+  const { t } = useTranslation('timeline')
+  const names = {
+    from: useOrganizationName(projectId, change.from),
+    to: useOrganizationName(projectId, change.to),
+  }
+  return (
+    <Change
+      change={change}
+      text={(id) => {
+        const { pending, name } = id === change.from ? names.from : names.to
+        if (pending) return '…'
+        return name === null ? t('values.organization') : `«${name}»`
+      }}
+    />
+  )
+}
+
+function useOrganizationName(projectId: string, id: unknown) {
+  const api = useHistoryApi()
+  const known = typeof id === 'string'
+  const organization = useQuery({
+    queryKey: projectQueryKey(projectId, 'undo-organization', id),
+    queryFn: () => api.organization(projectId, String(id)),
+    enabled: known,
+    retry: false,
+  })
+  return {
+    pending: known && organization.isPending,
+    name: organization.isSuccess ? organization.data.name : null,
+  }
+}
+
+/** Своё поле — по его описанию из настроек (тот же запрос, что у названия поля в строке). */
+function CustomChange({
+  projectId,
+  entity,
+  code,
+  change,
+  name,
+}: {
+  projectId: string
+  entity: FieldEntity
+  code: string
+  change: Values
+  name: (id: string | null) => string | null
+}) {
+  const { t, i18n } = useTranslation(['history', 'timeline', 'deal-card'])
+  const api = useCustomFieldsApi()
+  const formatter = useFormat()
+  const fields = useQuery({
+    queryKey: fieldsQueryKey(projectId, entity),
+    queryFn: () => api.fields(projectId, entity),
+    retry: false,
+  })
+  const field = fields.data?.find((item) => item.code === code)
+  const text = (value: unknown): string => {
+    if (fields.isPending) return '…'
+    if (!field) return rawValue(value)
+    const users = new Map(
+      typeof value === 'string' ? [[value, name(value) ?? t('dialog.laterWho.unknown')]] : [],
+    )
+    const shown = formatCustomValue(field, value, {
+      language: i18n.language,
+      formatter,
+      users,
+      yes: t('timeline:values.yes'),
+      no: t('timeline:values.no'),
+    })
+    if (shown === '') return t('deal-card:changes.unknown')
+    return shown === value ? `«${shown}»` : shown
+  }
+  return <Change change={change} text={text} />
+}

@@ -721,6 +721,59 @@ describe('движок отката операций', () => {
       expect(run.counts).toEqual(counts.value)
     })
 
+    // Тикет crm-history/16, пункт 10: конфликт — только другое состояние, а не другое время.
+    it('ключ удалял сделку дважды, человек между этим её вернул: откат возвращает; была в корзине и человек её вернул — остаётся в корзине, CHANGED_AFTER на сделку целиком', async () => {
+      const key = await createApiKey(h, admin, projectA, fullRoleA)
+      const [live, binned, again] = (await seedDeals(3)).map((d) => d.id) as [
+        string,
+        string,
+        string,
+      ]
+      const byAdmin = (method: 'DELETE' | 'POST', id: string) =>
+        admin.api(method, `/v1/deals/${id}${method === 'POST' ? '/restore' : ''}`, {
+          project: projectA,
+        })
+      for (const id of [binned, again]) await noContent(await byAdmin('DELETE', id))
+      const from = new Date()
+      const byKey = (id: string, trashed: boolean) =>
+        keyRequest(key.id, (trx, author) => setTrash(trx, author, id, trashed))
+      const restore = async (id: string) => expect((await byAdmin('POST', id)).ok).toBe(true)
+
+      await byKey(live, true)
+      await restore(live)
+      await byKey(live, true)
+      await byKey(binned, false)
+      await noContent(await byAdmin('DELETE', binned))
+      await restore(binned)
+      await byKey(binned, true)
+      // Человек снова удалил то, что ключ достал из корзины: время удаления другое, итог тот же.
+      await byKey(again, false)
+      await noContent(await byAdmin('DELETE', again))
+      await byKey(again, false)
+
+      const target = { apiKeyId: key.id, from, to: new Date(Date.now() + 60_000) }
+      const counts = await preview(projectA, admin.id, target)
+      if (!counts.ok) throw new Error(`предпросмотр: ${counts.code}`)
+      const run = await undo(admin.id, target)
+
+      expect((await deal(live))?.deleted_at).toBeNull()
+      expect((await deal(binned))?.deleted_at).not.toBeNull()
+      expect((await deal(again))?.deleted_at).not.toBeNull()
+      for (const id of [live, again]) {
+        expect(itemsOf(run.items, id)).toEqual([
+          expect.objectContaining({ field: 'deletedAt', outcome: 'reverted' }),
+        ])
+      }
+      expect(itemsOf(run.items, binned)).toEqual([
+        expect.objectContaining({
+          field: null,
+          reason: 'CHANGED_AFTER',
+          laterEdit: expect.objectContaining({ actorId: admin.id }),
+        }),
+      ])
+      expect(run.counts).toEqual(counts.value)
+    })
+
     it('поле, которое операции поменяли и вернули к прежнему значению, — вернувшееся без вызова обработчика (строки истории отката нет)', async () => {
       const [target] = (await seedDeals(1)).map((d) => d ?? { id: '', title: '' })
       const id = target?.id ?? ''
