@@ -136,6 +136,8 @@ export interface AppDeps {
    * KEY_UNDO_MAX_OPERATIONS (history/key-undo/key-undo.ts). Меньше — только в тестах.
    */
   keyUndoMaxOperations?: number
+  /** Проверка адреса клиента (auth/client-address.ts); без неё — никакой: тестам она не нужна. */
+  watchAddress?: ((ip: string | null) => void) | undefined
 }
 
 /** Код ошибки ответа на HTTPException (её бросают промежуточные слои Hono и @hono/zod-openapi). */
@@ -269,12 +271,13 @@ export function createApp({
   inbound = NO_INBOUND,
   undo = UNDO_REGISTRY,
   keyUndoMaxOperations,
+  watchAddress,
 }: AppDeps) {
   const jsonBodyLimit = bodyLimit({
     maxSize: MAX_BODY_BYTES,
     onError: (c) => problem(c, 413, 'PAYLOAD_TOO_LARGE'),
   })
-  const sessionGuard = accessGuard(auth)
+  const sessionGuard = accessGuard(auth, watchAddress)
   const v1 = v1Routes({
     stageDeals,
     contactDependents,

@@ -244,6 +244,33 @@ export interface RateLimitTable {
   last_request: ColumnType<string, number | string, number | string>
 }
 
+/** Попытка входа, занявшая место в пределе неудач (migrations/0064_sign_in_attempt.ts). */
+export interface SignInAttemptTable {
+  id: Generated<string>
+  /** Путь Better Auth: /sign-in/email, /two-factor/verify-totp… */
+  path: string
+  ip: string
+  /** SHA-256 от email в нижнем регистре. */
+  account: string | null
+  /** Браузер, в котором эта учётная запись уже входила с кодом 2FA. */
+  device: string | null
+  /** Миллисекунды Unix; bigint `pg` читает строкой. */
+  at: ColumnType<string, number | string, number | string>
+  /** Пароль или код ещё проверяется. */
+  pending: Generated<boolean>
+}
+
+/** Браузер, где учётная запись вошла с кодом 2FA (migrations/0064_sign_in_attempt.ts). */
+export interface KnownDeviceTable {
+  /** Номер из подписанной cookie. */
+  id: string
+  user_id: string
+  /** SHA-256 от email в нижнем регистре. */
+  account: string
+  /** Последний вход с кодом, миллисекунды Unix; bigint `pg` читает строкой. */
+  seen_at: ColumnType<string, number | string, number | string>
+}
+
 /**
  * Запись журнала (migrations/0005_audit.ts). Только добавление: роль приложения не может ни
  * изменить, ни удалить строку.
@@ -1504,6 +1531,8 @@ export interface Database {
   verification: VerificationTable
   two_factor: TwoFactorTable
   rate_limit: RateLimitTable
+  sign_in_attempt: SignInAttemptTable
+  known_device: KnownDeviceTable
   audit_log: AuditLogTable
   system_audit_log: SystemAuditLogTable
   bulk_job: BulkJobTable

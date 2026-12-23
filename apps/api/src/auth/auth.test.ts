@@ -408,13 +408,18 @@ describe('вход и обязательная 2FA', () => {
       const limited = await b.signIn(user)
       expect(limited.status).toBe(429)
 
-      // Счётчик в базе, а не в памяти процесса.
+      // Счётчик неудач в базе, а не в памяти процесса; попытка сверх предела не добавляется.
       const rows = await owner
-        .selectFrom('rate_limit')
-        .select(['key', 'count'])
-        .where('key', '=', `${b.state.ip}|/sign-in/email`)
+        .selectFrom('sign_in_attempt')
+        .select(['path', 'pending'])
+        .where('ip', '=', b.state.ip)
         .execute()
-      expect(rows).toEqual([{ key: `${b.state.ip}|/sign-in/email`, count: SIGN_IN_RATE_LIMIT.max }])
+      expect(rows).toEqual(
+        Array.from({ length: SIGN_IN_RATE_LIMIT.max }, () => ({
+          path: '/sign-in/email',
+          pending: false,
+        })),
+      )
 
       // С другого адреса тот же пользователь входит.
       expect((await browser().signIn(user)).status).toBe(200)

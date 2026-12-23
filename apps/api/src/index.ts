@@ -2,6 +2,7 @@ import { assertRestrictedRole, createDb } from '@alpi/db'
 import { serve } from '@hono/node-server'
 import { createApp } from './app.ts'
 import { createAuth } from './auth/auth.ts'
+import { createAddressWatch } from './auth/client-address.ts'
 import type { BulkActionRegistry } from './bulk/registry.ts'
 import { readApiEnv } from './config.ts'
 import { DEAL_BULK_REGISTRY } from './deals/bulk.ts'
@@ -81,6 +82,8 @@ const jobs = await startJobs({
 const app = createApp({
   auth,
   db,
+  // Прокси настроен неверно — предупреждение в журнале процесса, а не общий счётчик молча.
+  watchAddress: createAddressWatch(),
   bulk: { actions: bulkActions, enqueue: jobs.enqueueBulk },
   // Тот же реестр обработчиков, что у действия history.undo выше.
   undo: undoHandlers,
