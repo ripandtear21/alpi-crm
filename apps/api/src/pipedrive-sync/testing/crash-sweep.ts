@@ -23,7 +23,8 @@ import { recordSets } from './record-sets.ts'
 // продолжается; после продолжения должно быть то же, что у загрузки без обрыва: какие сделки, задачи
 // и заметки есть в CRM и с чем связаны — по номерам Pipedrive (record-sets.ts), содержимое всех
 // таблиц, ошибки в итоге, строки команды об ошибках и о случаях для человека. Точка — своя база и
-// своя папка архива.
+// своя папка архива. Маршрут, сменённый после обрыва (`moved`), сравнивается с загрузкой, которая
+// знала его с начала: живые записи, ошибки, проблемы и строки.
 //
 // Часть ошибок к продолжению уходит (HEALED): записи, которым они мешали, должны дописаться. Двух
 // открытых сделок одного контакта в выгрузке нет: правило «одна открытая» снимается отдельно.
@@ -89,8 +90,8 @@ const FAILED = [
 /**
  * Выгрузка: ошибка в каждом списке; то, что записывается только после обрыва (HEALED): контакта
  * 905 ждут сделки 1005 (её метку база отклоняет), 1007 и 1013, лид и заметка;
- * сделки 1099 (с товаром и своей причиной проигрыша), контакта 998 и организации 803 нет в
- * списках, по id они есть; сделки 9999 и организации 899 нет нигде; воронку 9 не переносят.
+ * сделки 1099 (с товаром и своей причиной проигрыша; её контакт и его организация записаны только в
+ * другой проект), контакта 998 и организации 803 нет в списках, по id они есть; сделки 9999 и организации 899 нет нигде; воронку 9 не переносят.
  */
 function smallPipedrive(): FakePipedrive {
   const fake = fakePipedrive()
@@ -139,7 +140,8 @@ function smallPipedrive(): FakePipedrive {
     deal(21, { person_id: 901, pipeline_id: 9, stage_id: 91, products_count: 0 }),
   ])
   const late = { status: 'lost', lost_reason: 'Своя причина', lost_time: T3, close_time: T3 }
-  state.byId.set('deals/1099', deal(99, { ...late, person_id: 901, products_count: 1 }) as Raw)
+  const fetched = { ...late, pipeline_id: 2, stage_id: 21, person_id: 909, products_count: 1 }
+  state.byId.set('deals/1099', deal(99, fetched) as Raw)
   state.dealProducts = map([
     { ...line, id: 7001, deal_id: 1001 },
     { ...line, id: 7002, deal_id: 1002 },
@@ -185,8 +187,8 @@ interface Outcome {
 
 /** Какой запуск обрывается: первая загрузка или её продолжение после обрыва на сделках. */
 const STAGES = ['first', 'resumed'] as const
-/** Что после обрыва: те же сущности; другой набор, а за ним полная загрузка. */
-const CONTINUATIONS = ['same', 'other'] as const
+/** Что после обрыва: те же сущности; другой набор, а за ним полная загрузка; другой маршрут. */
+const CONTINUATIONS = ['same', 'other', 'moved'] as const
 
 /** Файлы перебора: вместе — все точки обрыва каждого запуска с каждым продолжением. */
 export const SWEEP_FILES = STAGES.flatMap((stage) =>
@@ -330,6 +332,9 @@ export function crashSweep(url: string): void {
   }
 
   /** Причины ошибок HEALED ушли, пока загрузка стояла. */
+  /** Воронку 2 ведут теперь в ALPI. */
+  const move = (base: Base) =>
+    asOwner(base, (owner) => setRoute(owner, { pipedrivePipelineId: 2, projectCode: 'alpi' }))
   const heal = (base: Base) =>
     asOwner(base, async (owner) => {
       for (const table of ['external_link', 'user']) {
@@ -390,6 +395,7 @@ export function crashSweep(url: string): void {
     })
 
     const whole = await copy(clean, 'whole')
+    if (continuation === 'moved') await move(whole)
     expected = await outcome(whole, await load(whole, new Crash()))
 
     start = await copy(clean, 'start')
@@ -456,6 +462,7 @@ export function crashSweep(url: string): void {
       // Лиды без сделок не загружаются.
       const other: LoadEntity[] = name === 'lead' ? ['deal', name] : [name]
       if (continuation === 'other') await load(base, new Crash(), other)
+      if (continuation === 'moved') await move(base)
       const actual = await outcome(base, await load(base, new Crash()))
       const problems: string[] = []
       const differ = (what: string, a: unknown, b: unknown) => {
@@ -463,10 +470,17 @@ export function crashSweep(url: string): void {
         const by = continuation === 'other' ? ` (--entities ${other})` : ''
         problems.push(`${where}${by}: ${what}: ${JSON.stringify(a)} вместо ${JSON.stringify(b)}`)
       }
-      differ('записи CRM', actual.records, expected.records)
+      const moved = continuation === 'moved'
+      // После смены маршрута в прежнем проекте — копии в корзине.
+      const records = moved
+        ? actual.records.filter((line) => !line.includes('в корзине'))
+        : actual.records
+      differ('записи CRM', records, expected.records)
       differ('ошибки', actual.failed, expected.failed)
       differ('строки команды', actual.lines, expected.lines)
-      for (const [table, rows] of Object.entries(expected.content)) {
+      const tables = moved ? ['pipedrive_issue'] : Object.keys(expected.content)
+      for (const table of tables) {
+        const rows = expected.content[table] ?? []
         const own = actual.content[table] ?? []
         differ(
           table,

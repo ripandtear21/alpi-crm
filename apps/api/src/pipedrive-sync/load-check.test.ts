@@ -106,6 +106,68 @@ describe('воронка, которую решено не переносить'
 })
 
 describe('причины сверки', () => {
+  it('задача удалённой пользователем персоны и живой организации — не «удалил пользователь»', async () => {
+    const task = { deal_id: null, lead_id: null, participants: [] }
+    const base = await openBase('half_deleted', (state) => {
+      const [first] = state.activities.values()
+      state.activities.set(3070, { ...first, ...task, id: 3070, person_id: 911, org_id: 801 })
+      state.activities.set(3071, { ...first, ...task, id: 3071, person_id: 911, org_id: null })
+    })
+    await loaded(base)
+    await sql`
+      update contact set deleted_at = now(), deleted_by = (select id from "user" limit 1)
+      where id in (select entity_id::uuid from external_link
+        where entity_type = 'contact' and external_id = '911')
+    `.execute(base.owner)
+    await sql`
+      update task set deleted_at = now()
+      where id in (select entity_id::uuid from external_link
+        where entity_type = 'task' and external_id in ('3070', '3071'))
+    `.execute(base.owner)
+    const result = await loaded(base)
+    expect(loadFailures(result).join('\n')).toMatch(
+      /activities: в корзине CRM, а в Pipedrive жива — 1 \(id 3070\)/,
+    )
+    expect(loadSummary(result).join('\n')).toMatch(
+      /activities: её запись удалил пользователь CRM — \d+ \(id .*3071/,
+    )
+  })
+
+  it('сделка с проблемой ушла в воронку «не переносить» — её проблемы закрыты', async () => {
+    const base = await openBase('skipped_issue', (state) => {
+      const extra = { status: 'open', person_id: 901, currency: 'XXX', products_count: 1 }
+      state.deals.set(1060, deal(60, extra))
+      state.dealProducts.set(7060, { ...state.dealProducts.get(7001), id: 7060, deal_id: 1060 })
+      state.activities.set(3060, { ...state.activities.get(3001), id: 3060, deal_id: 1060 })
+    })
+    expect(loadFailures(await loaded(base)).join('\n')).toContain('UNKNOWN_CURRENCY — 1 (id 1060)')
+    await skipPipeline(base.app, 9)
+    base.fake.change('deals', 1060, { pipeline_id: 9, stage_id: 91, update_time: T4 })
+    const result = await loaded(base)
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
+    expect(await issuesText(base)).not.toMatch(/ (1060|3060) /)
+  })
+
+  it('ответственного дочитанной сделки нет в выгруженных пользователях — поможет новая загрузка', async () => {
+    const franch = { status: 'open', pipeline_id: 2, stage_id: 21 }
+    const base = await openBase('unlisted_owner', (state) => {
+      state.byId.set('deals/1099', deal(99, { ...franch, person_id: 901, owner_id: 699 }))
+      state.activities.set(3099, { ...state.activities.get(3001), id: 3099, deal_id: 1099 })
+    })
+    const failures = loadFailures(await loaded(base))
+    expect(failures.join('\n')).toMatch(
+      /deals: ответственного нет в списке пользователей — 1 \(id 1099\).*новая загрузка: да/,
+    )
+    base.fake.state.users.push({
+      id: 699,
+      name: 'Новий',
+      email: 'novyi@example.test',
+      active_flag: true,
+    })
+    const again = await loaded(base)
+    expect([loadFailures(again), loadReviews(again)]).toEqual([[], []])
+  })
+
   it('список закрыт: у каждой причины есть уровень, у показанной — что сделать; неизвестная — потеря', () => {
     for (const [name, { open, other, retry, fix }] of Object.entries(REASONS)) {
       expect(open === null, name).toBe(other === null)

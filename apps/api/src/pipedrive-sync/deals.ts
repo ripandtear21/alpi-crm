@@ -937,6 +937,11 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
       !(await hasLiveCopy(ctx, pd.pipedriveId))
     ) {
       await resolveIssue(ctx.db, dealKey(null, pd.pipedriveId, NO_ROUTE))
+      for (const projectId of await projectIds(ctx.db, ctx.projects)) {
+        await withSyncProject(ctx.db, projectId, (trx) =>
+          resolveDealIssues(trx, pd.pipedriveId, pd.updatedAt),
+        )
+      }
       return [{ projectId: null, id: null, outcome: 'skipped' }]
     }
     await raiseIssue(ctx.db, {

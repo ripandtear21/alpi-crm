@@ -466,7 +466,7 @@ describe('загрузка с обрывами пишет то же, что ро
     )
   })
 
-  it('маршрут завели между обрывом и повтором — сущность пишется с начала списка', async () => {
+  it('маршрут завели между обрывом и повтором — запись начинается со справочников', async () => {
     torn.fake.state.deals.set(1073, deal(73, { person_id: 950, status: 'won', won_time: T3 }))
     await stopAt(torn, 'deal', 1073)
     expect((await load(torn)).result).toBeNull()
@@ -477,10 +477,10 @@ describe('загрузка с обрывами пишет то же, что ро
     const resumed = await load(torn)
     expect(resumed.result).not.toBeNull()
     expect(continued(resumed.logs)).toEqual([])
+    expect(resumed.logs).toContain('Запись: dictionary')
     expect(startedOver(resumed.logs)).toEqual([
-      expect.stringMatching(
-        /^Запись deal — с начала, .*: изменились проекты или маршруты воронок$/,
-      ),
+      expect.stringContaining('Изменились проекты загрузки, маршруты воронок'),
+      expect.stringMatching(/^Запись deal — с начала, .* заново записано то, что идёт раньше неё$/),
     ])
     expect(await openIssues(torn, 'deal')).not.toContain('1060 NO_ROUTE')
   })
@@ -889,22 +889,19 @@ describe('итог прерванной загрузки называет все
     expect(summary(other, 'contact').failed.map((f) => f.id)).toEqual([934, 936])
   })
 
-  it('состояние прежней версии команды без итогов: итог честно неполный, код выхода 1', async () => {
+  it('состояние прежней версии команды без настроек и итогов: запись — с начала, итог полный', async () => {
     const base = await openBase('old_state')
     await stopAt(base, 'task', 3018)
     expect((await load(base)).result).toBeNull()
     await goOn(base)
     await sql`
-      update pipedrive_cursor set backfill_state = backfill_state - 'results' - 'places' - 'fetched'
+      update pipedrive_cursor set backfill_state = backfill_state - 'results' - 'places' - 'fetched' - 'scope'
       where entity = 'load'
     `.execute(base.owner)
-    const { result } = await load(base)
-    if (!result) throw new Error('загрузка не закончилась')
-    expect(renderLoadReport(result)).toMatch(/\| contact \| \d+ \| записано/)
-    expect(renderLoadReport(result)).toContain(
-      'записано в прошлом запуске, итог не сохранился | неизвестно |',
-    )
-    expect(loadFailures(result).join('\n')).toContain('Ошибки записи прерванного запуска')
+    const again = await load(base)
+    expect(again.logs.join('\n')).toContain('от прежней версии команды: запись — с начала')
+    expect(summary(again, 'contact').failed.map((f) => f.id)).toEqual([934, 936])
+    expect(again.result?.entities.filter((e) => e.skipped)).toEqual([])
   })
 })
 

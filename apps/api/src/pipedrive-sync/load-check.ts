@@ -60,6 +60,8 @@ export const PARENT_DELETED = 'её запись удалил пользоват
 export const SYNC_TRASHED = 'в корзине CRM, а в Pipedrive жива'
 export const PIPELINE_SKIPPED = 'воронку решено не переносить'
 export const NO_PRODUCT_LINES = 'товаров сделки нет в архиве'
+const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
+const OWNER_UNLISTED = 'ответственного нет в списке пользователей'
 const PIPELINE_MISSING = 'воронка не записана'
 
 const YES = 'да'
@@ -97,6 +99,18 @@ export const REASONS: Record<string, Reason> = {
     'задайте маршрут воронки (route set) или решите её не переносить (route skip)',
   ),
   UNKNOWN_USER: reason('loss', 'review', NO, 'у ответственного в Pipedrive нет email'),
+  [OWNER_UNLISTED]: reason(
+    'loss',
+    'review',
+    YES,
+    'он появился в Pipedrive после выгрузки списка: новая загрузка выгрузит список заново; не помогло — смените ответственного в Pipedrive',
+  ),
+  [SKIPPED_LIVE]: reason(
+    'loss',
+    'review',
+    NO,
+    'верните воронке маршрут (route unskip, route set) или удалите сделку в CRM, когда зеркало снимут',
+  ),
   [NO_OWNER]: reason('loss', 'review', NO, 'назначьте ответственного в Pipedrive'),
   [NO_CONTACT]: reason('loss', 'review', NO, 'добавьте контакт в Pipedrive'),
   [NOTE_TEXT_INVALID]: reason('loss', 'review', NO, 'исправьте текст заметки в Pipedrive'),
@@ -358,12 +372,22 @@ async function openIssues(ctx: LoadContext): Promise<Map<string, Codes>> {
   return found
 }
 
-/** Записи, на которых держится задача или заметка: сделка, а без неё — лид, персона, организация. */
+/**
+ * Записи, на которых держится задача или заметка: сделка, а без неё — лид, а без него — любая из
+ * персон (у задачи и участники) и организация.
+ */
 function parentsOf(raw: Raw): [RecordLink, string | number][] {
   const ref = (link: RecordLink, key: string): [RecordLink, string | number][] =>
     raw[key] ? [[link, idKey(String(raw[key]))]] : []
   const own = [ref('deal', 'deal_id'), ref('lead', 'lead_id')].find((r) => r.length > 0)
-  return own ?? [...ref('contact', 'person_id'), ...ref('organization', 'org_id')]
+  if (own) return own
+  const participants = Array.isArray(raw.participants) ? raw.participants : []
+  const persons = participants.flatMap((p) => idField(p, 'person_id') ?? [])
+  return [
+    ...ref('contact', 'person_id'),
+    ...persons.map((id): [RecordLink, number] => ['contact', id]),
+    ...ref('organization', 'org_id'),
+  ]
 }
 
 /**
@@ -380,6 +404,7 @@ export async function checkLists(
   const issues = await openIssues(ctx)
   const routes = await ctx.routes()
   const skippedPipelines = await ctx.skippedPipelines()
+  const listedUsers = new Set((await ctx.list('users')).map(recordId))
   /** Блокирующий код проблемы; их несколько — первый по алфавиту. */
   const blockingCode = (key: string) =>
     [...(issues.get(key) ?? [])]
@@ -450,8 +475,18 @@ export async function checkLists(
           parents.set(type, await copies(type))
         }
       }
-      const parentDeleted = (raw: Raw) =>
-        dependent && parentsOf(raw).some(([type, id]) => parents.get(type)?.get(id) === 'user')
+      const parentDeleted = (raw: Raw) => {
+        if (!dependent) return false
+        const found = parentsOf(raw).map(([type, id]) => parents.get(type)?.get(id))
+        return found.includes('user') && !found.includes('live')
+      }
+      const named = (code: string, raw: Raw) => {
+        if (code === 'UNKNOWN_USER' && !listedUsers.has(ownerOf(entity, raw) ?? 0)) {
+          return OWNER_UNLISTED
+        }
+        const skipped = list === 'deals' && skippedDeals.has(recordId(raw) ?? 0)
+        return code === NO_ROUTE && skipped ? SKIPPED_LIVE : code
+      }
       return (raw, id) => {
         const key = `${issue}:${id}`
         const copy = own.get(idKey(id))
@@ -460,7 +495,7 @@ export async function checkLists(
         // Копия задачи или заметки могла остаться живой: новую версию держит та же корзина.
         const waits = code === PENDING_LINK || (code === undefined && !alive)
         if (waits && parentDeleted(raw)) return { skipped: PARENT_DELETED }
-        if (code !== undefined) return { skipped: code }
+        if (code !== undefined) return { skipped: named(code, raw) }
         if (alive) return 'written'
         const why = ownReason(list, raw)
         if (why !== null) return { skipped: why }
@@ -470,7 +505,7 @@ export async function checkLists(
         // Без сопоставленного ответственного запись не пишется, а проблема — у пользователя.
         const owner = ownerOf(entity, raw)
         const unknown = owner === null ? undefined : blockingCode(`user:${owner}`)
-        return unknown === undefined ? 'missing' : { skipped: unknown }
+        return unknown === undefined ? 'missing' : { skipped: named(unknown, raw) }
       }
     }
     if (list === 'deal_products') {

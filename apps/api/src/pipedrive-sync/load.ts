@@ -80,9 +80,15 @@ import { listRoutes, listSkippedPipelines } from './routes.ts'
 //   следующего запуска: списки, которые уже в архиве, не перечитываются из Pipedrive, записанные
 //   сущности не пишутся заново и их списки не читаются. Сущность, на которой запись оборвалась,
 //   продолжается с места, сохранённого после последних PLACE_STEP записей (entities.ts; тикет
-//   31), а не с начала списка; маршруты, список «не переносить», проекты или файлы её списков с тех пор другие — с
-//   начала. С начала — и всё, что записано или начато раньше сущности, от которой зависит
-//   (`--entities deal`, обрыв, затем полная загрузка — restartAfter). Запуск с `--entities`, который
+//   31), а не с начала списка; файлы её списков с тех пор другие — с начала. С начала — и всё, что
+//   записано или начато раньше сущности, от которой зависит (`--entities deal`, обрыв, затем
+//   полная загрузка — restartAfter).
+// - Куда пишется запись, решают проекты загрузки, маршруты и список «не переносить» (loadScope):
+//   они в состоянии. Стали другими к продолжению — пишется заново всё, со справочников: сделки,
+//   задачи и заметки переходят в новый проект, прежние копии — в корзину (копии контактов и
+//   организаций в прежнем проекте остаются, как и у опроса). Стали другими посреди
+//   загрузки — она не заканчивается удачно, и следующий запуск пишет всё заново.
+// - Запуск с `--entities`, который
 //   прерванную загрузку не закончил, её состояния не сбрасывает; сбрасывается оно последним —
 //   после файла итога (LoadOptions.report). После записи сущности — её курсор опроса (`last_update_time` —
 //   наибольший `update_time` архива, `last_full_at` — время запуска).
@@ -168,8 +174,6 @@ export interface LoadResult {
     records: number
     /** Записана в прерванном запуске; в этом — только повтор её записей с ошибкой. */
     skipped: boolean
-    /** Итога прерванного запуска нет в состоянии (его писала прежняя версия команды). */
-    unknown: boolean
     /** Не дописана: в прерванном запуске пройдена не до конца, в этом не выбрана. */
     unfinished?: { done: number; total: number } | undefined
     result: EntityResult
@@ -415,8 +419,8 @@ const WRITE_ORDER: readonly EntityDef[] = [
 
 /** Место внутри сущности, на которой запись остановилась. */
 interface LoadPlace extends WritePlace {
-  /** Проекты загрузки и маршруты, с которыми эти записи пройдены (placeScope). */
-  scope: string
+  /** Пройденное писать заново: переписано то, что идёт раньше сущности (restartAfter). */
+  stale?: true | undefined
   /** Отпечаток списков сущности (listsStamp): место относится только к этим файлам. */
   stamp: string
 }
@@ -430,14 +434,14 @@ function putId(sets: IdSets, name: LoadEntity, id: number): void {
 
 interface LoadState {
   run: string
+  /** Настройки, с которыми пишет загрузка (loadScope); null — записи ещё не было. */
+  scope: string | null
   /** Сущности, которые просили запуски этой загрузки: пока записаны не все, она не закончена. */
   requested: Set<LoadEntity>
   /** Записанные сущности. */
   written: Set<LoadEntity>
   /** Итоги записанных сущностей и ошибки пользователей (putUserErrors). */
   results: Map<LoadEntity, EntityResult>
-  /** Записаны, но их итог не сохранился: их писала прежняя версия команды. */
-  unknown: Set<LoadEntity>
   /** Места недописанных сущностей. */
   places: Map<LoadEntity, LoadPlace>
   /** Записи, дочитанные досвязыванием в архив (relink), — для итога. */
@@ -450,10 +454,10 @@ interface LoadState {
 
 const emptyState = (run: string): LoadState => ({
   run,
+  scope: null,
   requested: new Set(),
   written: new Set(),
   results: new Map(),
-  unknown: new Set(),
   places: new Map(),
   fetched: new Map(),
   redo: new Map(),
@@ -472,7 +476,7 @@ const resultSchema = z.object({
   unlisted: z.number().int().positive().optional(),
 })
 const placeSchema = z.object({
-  scope: z.string(),
+  stale: z.literal(true).optional(),
   stamp: z.string(),
   done: z.number().int().positive(),
   total: z.number().int().positive(),
@@ -501,7 +505,7 @@ function restartAfter({ written, places }: LoadState, name: LoadEntity): void {
   for (const { name: later } of WRITE_ORDER.slice(at + 1)) {
     written.delete(later)
     const place = places.get(later)
-    if (place) places.set(later, { ...place, scope: '' })
+    if (place) places.set(later, { ...place, stale: true })
   }
 }
 
@@ -539,24 +543,32 @@ function retried(
 }
 
 /**
- * От чего зависит, куда пишется запись: проекты загрузки, маршруты воронок и список «не
- * переносить». Сменились между обрывом и повтором (владелец завёл недостающий маршрут) —
- * пройденное надо пройти заново.
+ * От чего зависит, куда пишется запись: проекты загрузки, маршруты воронок с их кодами и список «не
+ * переносить» — сейчас, из базы.
  */
-async function placeScope(ctx: LoadContext): Promise<string> {
-  const routes = [...(await ctx.routes())].sort(([a], [b]) => a - b)
-  const skipped = [...(await ctx.skippedPipelines())].sort((a, b) => a - b)
-  return [
-    [...ctx.projects].sort().join(','),
-    ...routes.map((r) => r.join('=')),
-    ...skipped.map((id) => `${id}=—`),
-  ].join(';')
+async function loadScope(db: Kysely<Database>, projects: readonly string[]): Promise<string> {
+  return JSON.stringify([
+    [...projects].sort(),
+    (await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId, r.pipelineCode]),
+    await listSkippedPipelines(db),
+  ])
+}
+
+/**
+ * Настройки стали другими (или с какими писали, неизвестно — состояние прежней версии команды):
+ * записанное — больше не записано, места — не места. Итоги остаются, пока их не заменит новая
+ * запись. Возвращает, было ли что писать заново.
+ */
+function restartAll({ written, places }: LoadState): boolean {
+  if (written.size + places.size === 0) return false
+  written.clear()
+  for (const [name, place] of places) places.set(name, { ...place, stale: true })
+  return true
 }
 
 /** Почему сущность нельзя продолжить с места `place`; null — можно. */
-function staleReason(place: LoadPlace, scope: string, stamp: string): string | null {
-  if (place.scope === '') return 'заново записано то, что идёт раньше неё'
-  if (place.scope !== scope) return 'изменились проекты или маршруты воронок'
+function staleReason(place: LoadPlace, stamp: string): string | null {
+  if (place.stale) return 'заново записано то, что идёт раньше неё'
   if (place.stamp !== stamp) {
     return 'изменились файлы её списков в архиве (так бывает после полного --dry-run)'
   }
@@ -575,14 +587,14 @@ async function readState(db: Kysely<Database>): Promise<LoadState | null> {
     new Set(LOAD_ENTITIES.filter((name) => Array.isArray(value) && value.includes(name)))
   const written = names(state.written)
   const results = byEntity(state.results, resultSchema)
-  const unknown = names(state.unknown)
-  for (const name of written) if (!results.has(name)) unknown.add(name)
+  // Записано, а итога нет — так писала прежняя версия команды: её состоянию не верим целиком.
+  const known = typeof state.scope === 'string' && [...written].every((name) => results.has(name))
   return {
     run: state.run,
+    scope: known ? (state.scope as string) : null,
     requested: names(state.requested),
     written,
     results,
-    unknown,
     places: byEntity(state.places, placeSchema),
     fetched: byEntity(state.fetched, idsSchema),
     redo: byEntity(state.redo, idsSchema),
@@ -603,10 +615,10 @@ async function saveState(
       ? null
       : JSON.stringify({
           run: state.run,
+          scope: state.scope,
           requested: [...state.requested],
           written: [...state.written],
           results: byName(state.results, (r) => savedResult(r, limit)),
-          unknown: [...state.unknown],
           places: byName(state.places, (p) => ({ ...p, result: savedResult(p.result, limit) })),
           fetched: byName(state.fetched, (ids) => [...ids]),
           redo: byName(state.redo, (ids) => [...ids]),
@@ -866,6 +878,26 @@ const hasId = (sets: IdSets, name: LoadEntity, id: number) => sets.get(name)?.ha
 const sumSizes = (sets: IdSets) => [...sets.values()].reduce((sum, ids) => sum + ids.size, 0)
 
 /**
+ * Контакты и организации дочитанных сделок и организации дочитанных контактов (`redo`): их копии
+ * нужны в проекте сделки, а при своей записи они о ней не знали.
+ */
+async function partiesOf(ctx: LoadContext, redo: IdSets): Promise<IdSets> {
+  const parties: IdSets = new Map()
+  for (const def of [entityDef('deal'), entityDef('contact')]) {
+    const ids = new Set([...(redo.get(def.name) ?? []), ...(parties.get(def.name) ?? [])])
+    const list = idList(def)
+    if (ids.size === 0 || list === null) continue
+    for await (const raw of ctx.items(list)) {
+      if (!ids.has(recordId(raw) ?? 0)) continue
+      for (const [name, refs] of Object.entries(def.references(raw))) {
+        for (const id of refs) putId(parties, name as LoadEntity, id)
+      }
+    }
+  }
+  return parties
+}
+
+/**
  * Что писать в досвязывании: `work` — записи с открытой PENDING_LINK (`pending`), `missing` — на
  * кого они ссылаются и кого нет ни в архиве, ни в Pipedrive не искали (`notFound`). Архив
  * читается по записи, в памяти — id и ссылки ждущих.
@@ -924,7 +956,8 @@ async function waitingRecords(
  *
  * С дочитанной сделкой дочитываются её строки товаров, если их список уже выгружен (записаны они
  * или ещё нет): второй раз его не выгружают. Справочники и поля после дочитывания пишутся ещё раз, до самих записей: причина
- * проигрыша, каталог товаров и поля заводятся по данным сделок, персон и организаций.
+ * проигрыша, каталог товаров и поля заводятся по данным сделок, персон и организаций. Контакт и
+ * организация дочитанной сделки — тоже ещё раз и раньше неё: в её проекте их копий могло не быть.
  *
  * Досвязываются все записанные сущности загрузки, а не только выбранные в этом запуске: прерванное
  * досвязывание прошлого запуска — их. Дочитанная запись сначала в `redo` состояния, потом в
@@ -1001,6 +1034,8 @@ async function relink(
       for (const name of ['dictionary', 'field'] as const) {
         if (entities.has(name)) await entityDef(name).write(ctx)
       }
+      for (const [name, ids] of await partiesOf(ctx, redo))
+        for (const id of ids) putId(work, name, id)
     }
 
     for (const def of ENTITIES) {
@@ -1132,7 +1167,17 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
 
   // Шаг 2 — запись по порядку зависимостей; записанное в прошлом запуске не повторяется и его
   // списки не читаются — кроме того, что тогда не записалось, а теперь может (catchUp).
-  const scope = await placeScope(ctx)
+  const scope = await loadScope(db, ids)
+  if (progress.scope !== scope) {
+    const old = progress.scope === null
+    if (restartAll(progress)) {
+      options.log(
+        `${old ? 'Состояние прерванной загрузки — от прежней версии команды' : 'Изменились проекты загрузки, маршруты воронок или список «не переносить»'}: запись — с начала, со справочников. Списки в архиве остаются; сделки, задачи и заметки, записанные в прежний проект, перейдут в новый, их прежние копии уйдут в корзину; копии контактов и организаций в прежнем проекте остаются`,
+      )
+    }
+    progress.scope = scope
+    await save()
+  }
   /** Записанные этим запуском — только для слов итога. */
   const writtenNow = new Set<LoadEntity>()
   /** Пользователи с ошибкой в прошлом запуске, которые записались теперь. */
@@ -1155,7 +1200,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     writtenNow.add(def.name)
     results.set(def.name, result)
     places.delete(def.name)
-    for (const old of [progress.unknown, progress.redo, progress.relinked]) old.delete(def.name)
+    for (const old of [progress.redo, progress.relinked]) old.delete(def.name)
     restartAfter(progress, def.name)
     await save()
   }
@@ -1168,7 +1213,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       const stamp = await listsStamp(root, run, def.needs)
       const place = places.get(def.name)
       let from: WritePlace | null = null
-      const stale = place ? staleReason(place, scope, stamp) : null
+      const stale = place ? staleReason(place, stamp) : null
       if (place && !stale) {
         options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${place.total}`)
         from = { ...place, result: await catchUp(ctx, def, progress, healed, place, save) }
@@ -1185,7 +1230,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
         from,
         step: options.placeStep ?? PLACE_STEP,
         save: (reached) => {
-          places.set(def.name, { scope, stamp, ...reached })
+          places.set(def.name, { stamp, ...reached })
           return save()
         },
       })
@@ -1193,17 +1238,17 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     }
   }
 
-  // Шаг 2а — владельцы организаций (тикет 23, пункт 18 приёмки): организация пишется раньше
-  // персон и сделок, а участие её ответственному в проекте, куда она попала только через
-  // персон, заводят они. Повтор той же версии ставит владельца копии без него, если
+  // Шаг 3 — досвязывание.
+  const { passes, notFound } = await relink(options, ctx, archive, progress, save)
+
+  // Шаг 3а — владельцы организаций (тикет 23, пункт 18 приёмки): организация пишется раньше
+  // персон и сделок, и дочитанных тоже, а участие её ответственному в проекте, куда она попала
+  // только через персон, заводят они. Повтор той же версии ставит владельца копии без него, если
   // ответственный теперь участник проекта (fillMissingOwner, contacts.ts).
   if (written.has('organization')) {
     const ownerless = await organizationsWithoutOwner(db, ids)
     await writeAgain(ctx, entityDef('organization'), progress, ownerless, false, save)
   }
-
-  // Шаг 3 — досвязывание.
-  const { passes, notFound } = await relink(options, ctx, archive, progress, save)
 
   // Шаг 4 — лиды: когда записаны все сделки архива, и дочитанные тоже.
   const lead = entityDef('lead')
@@ -1258,7 +1303,6 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       name: def.name,
       records,
       skipped: !writtenNow.has(def.name) && (saved.written.has(def.name) || place !== undefined),
-      unknown: saved.unknown.has(def.name),
       unfinished: place ? { done: place.done, total: place.total } : undefined,
       result,
     })
@@ -1283,6 +1327,12 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     pipelines: await pipelineRows(ctx),
     issues: await openIssues(db, options.projects),
     pendingJobs,
+  }
+  // Часть записей могла пойти по прежним настройкам, часть — по новым: scope состояния — прежний.
+  if ((await loadScope(db, ids)) !== scope) {
+    throw new LoadError(
+      'Проекты загрузки, маршруты воронок или список «не переносить» изменились, пока загрузка шла: запустите load ещё раз — запись начнётся с начала, из того же архива',
+    )
   }
   await options.report?.(loaded)
   // Последним: ошибка при подсчёте или записи итога не теряет сохранённых ошибок записи.
@@ -1352,12 +1402,6 @@ export function loadFailures(result: LoadResult): string[] {
   const lines: string[] = []
   const failed = failedRecords(result).length + unlistedFailed(result)
   if (failed > 0) lines.push(`Не записано записей: ${failed} — id и коды в итоге`)
-  const unknown = result.entities.filter((e) => e.unknown).map((e) => e.name)
-  if (unknown.length > 0) {
-    lines.push(
-      `Ошибки записи прерванного запуска не сохранились (${unknown.join(', ')}): запустите load ещё раз — новая загрузка проверит все записи`,
-    )
-  }
   for (const c of result.checks) {
     if (c.missing === 0) continue
     lines.push(
@@ -1378,7 +1422,6 @@ export function loadReviews(result: LoadResult): string[] {
 
 /** Что стало с записями сущности: исходы и, если запись шла не в этом запуске, — в каком. */
 function entityOutcome(e: LoadResult['entities'][number]): string {
-  if (e.unknown) return 'записано в прошлом запуске, итог не сохранился'
   if (e.unfinished) {
     return `не дописано: пройдено ${e.unfinished.done} из ${e.unfinished.total}, в этом запуске не выбрано: ${outcomes(e.result.outcomes)}`
   }
@@ -1478,8 +1521,7 @@ export function renderLoadReport(result: LoadResult): string {
     '|---|---:|---|---:|',
   )
   for (const e of result.entities) {
-    const errors = e.unknown ? 'неизвестно' : failedOf(e)
-    lines.push(`| ${e.name} | ${e.records} | ${entityOutcome(e)} | ${errors} |`)
+    lines.push(`| ${e.name} | ${e.records} | ${entityOutcome(e)} | ${failedOf(e)} |`)
   }
   if (result.resumed) {
     lines.push(
