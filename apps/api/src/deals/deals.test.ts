@@ -24,9 +24,9 @@ import {
 } from '../testing/api-harness.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import type { DealHistoryEntry } from './deals.ts'
-import type { DealView } from './store.ts'
+import { type DealContext, type DealView, guardedWrite } from './store.ts'
 
-// Сделки (тикет crm-deals/05): изоляция проектов, права и охват, общая очередь, «одна открытая
+// Сделки (тикет crm-deals/05): изоляция проектов, права и охват, общая очередь, «несколько открытых
 // сделка» на каждом пути и при одновременных запросах, статусы, история, удаление контакта со
 // сделками — на настоящем PostgreSQL, API ходит ролью приложения. Имена и телефоны — вымышленные.
 
@@ -69,7 +69,7 @@ describe('сделки', () => {
   /** Контакты — все и корзина; сделки — только свои, без изменения. */
   let trashKeeper: SignedInUser
 
-  /** Каждая проверка — в своей воронке: правила «одной открытой сделки» не мешают соседям. */
+  /** Каждая проверка — в своей воронке: сделки соседей в неё не попадают. */
   let pipelineCounter = 0
 
   async function createPipeline(
@@ -656,80 +656,61 @@ describe('сделки', () => {
     })
   })
 
-  describe('«одна открытая сделка у человека в воронке»', () => {
-    async function conflictOf(res: Response) {
-      expect(res.status, JSON.stringify(await res.clone().json())).toBe(409)
-      return problemOf(res)
+  describe('несколько открытых сделок у человека в воронке (тикет crm-deals/17)', () => {
+    /** Открытые неархивные сделки контакта в воронке `pipelineId`. */
+    async function openDeals(contactId: string, pipelineId = dirA.main.id) {
+      const { data } = await json<{ data: { id: string }[] }>(
+        await call(
+          admin,
+          'GET',
+          `/v1/deals?primary_contact=${contactId}&pipeline=${pipelineId}&status=open`,
+        ),
+      )
+      return data.map((deal) => deal.id).sort()
     }
 
-    it('создание: вторая открытая — 409 с id первой; в другой воронке — можно; архивная не мешает', async () => {
-      const contact = await createContact(admin, 'Один')
-      const first = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
-      expect(
-        await conflictOf(
-          await call(admin, 'POST', '/v1/deals', {
-            title: 'Друга',
-            pipelineId: dirA.main.id,
-            contactId: contact.id,
-          }),
-        ),
-      ).toEqual({ code: 'OPEN_DEAL_EXISTS', details: { dealId: first.id } })
-      await createDeal(admin, { pipelineId: dirA.other.id, contactId: contact.id })
+    it('создание, повторное открытие, возврат из архива и корзины, перенос, смена контакта, допродажа — каждое даёт ещё одну открытую', async () => {
+      const contact = await createContact(admin, 'Кілька')
+      const place = { pipelineId: dirA.main.id, contactId: contact.id }
+      const open = await createDeal(admin, place)
+      const expected = [open.id]
+      const added = async (id: string, res: Response) => {
+        await expectStatus(res, 200)
+        expected.push(id)
+        expect(await openDeals(contact.id)).toEqual([...expected].sort())
+      }
 
-      await expectStatus(await act(admin, first.id, 'archive'), 200)
-      const fresh = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
-      expect(fresh.status).toBe('open')
+      const second = await createDeal(admin, place)
+      expected.push(second.id)
+      expect(await openDeals(contact.id)).toEqual([...expected].sort())
 
-      // Возврат из архива — второй открытой стала бы первая.
-      expect(await conflictOf(await act(admin, first.id, 'unarchive'))).toEqual({
-        code: 'OPEN_DEAL_EXISTS',
-        details: { dealId: fresh.id },
-      })
-    })
-
-    it('повторное открытие, перенос в воронку, смена основного контакта — 409', async () => {
-      const contact = await createContact(admin, 'Шляхи')
-      const lost = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
+      const lost = await createDeal(admin, place)
       await expectStatus(await act(admin, lost.id, 'lose', { lostReasonId: dirA.reason }), 200)
-      const open = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
-      expect((await conflictOf(await act(admin, lost.id, 'reopen'))).details).toEqual({
-        dealId: open.id,
-      })
+      await added(lost.id, await act(admin, lost.id, 'reopen'))
+
+      const archived = await createDeal(admin, place)
+      await expectStatus(await act(admin, archived.id, 'archive'), 200)
+      await added(archived.id, await act(admin, archived.id, 'unarchive'))
+
+      const trashed = await createDeal(admin, place)
+      await expectStatus(await call(admin, 'DELETE', `/v1/deals/${trashed.id}`), 204)
+      await added(trashed.id, await act(admin, trashed.id, 'restore'))
 
       const elsewhere = await createDeal(admin, {
         pipelineId: dirA.other.id,
         contactId: contact.id,
       })
-      expect(
-        (await conflictOf(await act(admin, elsewhere.id, 'move', { pipelineId: dirA.main.id })))
-          .details,
-      ).toEqual({ dealId: open.id })
+      await added(
+        elsewhere.id,
+        await act(admin, elsewhere.id, 'move', { pipelineId: dirA.main.id }),
+      )
 
-      const someoneElse = await createContact(admin, 'Інший')
-      const theirs = await createDeal(admin, {
-        pipelineId: dirA.main.id,
-        contactId: someoneElse.id,
-      })
-      expect(
-        (
-          await conflictOf(
-            await call(admin, 'PUT', `/v1/deals/${theirs.id}`, { primaryContactId: contact.id }),
-          )
-        ).details,
-      ).toEqual({ dealId: open.id })
-      // Ничего не поменялось.
-      const unchanged = await json<DealView>(await call(admin, 'GET', `/v1/deals/${theirs.id}`))
-      expect(unchanged.primaryContactId).toBe(someoneElse.id)
-    })
-
-    it('восстановление из корзины и допродажа — 409', async () => {
-      const contact = await createContact(admin, 'Кошик')
-      const trashed = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
-      await expectStatus(await call(admin, 'DELETE', `/v1/deals/${trashed.id}`), 204)
-      const open = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
-      expect((await conflictOf(await act(admin, trashed.id, 'restore'))).details).toEqual({
-        dealId: open.id,
-      })
+      const other = await createContact(admin, 'Інший')
+      const theirs = await createDeal(admin, { pipelineId: dirA.main.id, contactId: other.id })
+      await added(
+        theirs.id,
+        await call(admin, 'PUT', `/v1/deals/${theirs.id}`, { primaryContactId: contact.id }),
+      )
 
       const inUpsell = await createDeal(admin, {
         pipelineId: dirA.upsell.id,
@@ -737,41 +718,48 @@ describe('сделки', () => {
       })
       const won = await createDeal(admin, { pipelineId: dirA.other.id, contactId: contact.id })
       await expectStatus(await act(admin, won.id, 'win'), 200)
-      expect((await conflictOf(await act(admin, won.id, 'upsell'))).details).toEqual({
-        dealId: inUpsell.id,
-      })
+      const upsellRes = await act(admin, won.id, 'upsell')
+      await expectStatus(upsellRes, 201)
+      const upsell = await json<DealView>(upsellRes)
+      expect(await openDeals(contact.id, dirA.upsell.id)).toEqual([inUpsell.id, upsell.id].sort())
     })
 
-    it('мешающая сделка не видна — без её id, только имя менеджера', async () => {
+    it('об открытой сделке, которой пользователь не видит, ответ не говорит', async () => {
       // Контакт создал менеджер A2 (он видит его), сделка — у менеджера A1.
       const contact = await createContact(managerA2, 'Чужий клієнт')
-      await createDeal(admin, {
+      const hidden = await createDeal(admin, {
         pipelineId: dirA.main.id,
         contactId: contact.id,
         ownerId: managerA1.id,
       })
-      expect(
-        await conflictOf(
-          await call(managerA2, 'POST', '/v1/deals', {
-            title: 'Моя',
-            pipelineId: dirA.main.id,
-            contactId: contact.id,
-          }),
-        ),
-      ).toEqual({ code: 'OPEN_DEAL_EXISTS', details: { managerName: 'Ганна Вигадана' } })
+      const res = await call(managerA2, 'POST', '/v1/deals', {
+        title: 'Моя',
+        pipelineId: dirA.main.id,
+        contactId: contact.id,
+      })
+      const text = await res.text()
+      expect(res.status, text).toBe(201)
+      expect(text).not.toContain(hidden.id)
+      expect(text).not.toContain('Ганна Вигадана')
+      const list = await json<{ data: { id: string }[] }>(
+        await call(managerA2, 'GET', `/v1/deals?primary_contact=${contact.id}`),
+      )
+      expect(list.data.map((deal) => deal.id)).toEqual([(JSON.parse(text) as DealView).id])
     })
 
-    it('база держит правило и без API: вторая открытая строка — нарушение уникальности', async () => {
+    it('прочее нарушение уникальности запись сделки не проглатывает', async () => {
       const contact = await createContact(admin, 'База')
+      const participant = await createContact(admin, 'Учасник бази')
       const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
       await expect(
         inProject(projectA, (trx) =>
-          sql`insert into deal (project_id, title, pipeline_id, stage_id, primary_contact_id)
-              values (${projectA}, 'Т', ${deal.pipelineId}, ${deal.stageId}, ${contact.id})`.execute(
-            trx,
+          guardedWrite({ db: trx } as unknown as DealContext, () =>
+            sql`insert into deal_participant (project_id, deal_id, contact_id)
+                values (${projectA}, ${deal.id}, ${participant.id}),
+                  (${projectA}, ${deal.id}, ${participant.id})`.execute(trx),
           ),
         ),
-      ).rejects.toMatchObject({ code: '23505', constraint: 'deal_one_open_per_contact' })
+      ).rejects.toMatchObject({ code: '23505' })
     })
   })
 
@@ -918,7 +906,7 @@ describe('сделки', () => {
       expect(left).toEqual([])
     })
 
-    it('10 параллельных созданий открытой сделки одного контакта в воронке — ровно одна', async () => {
+    it('10 параллельных созданий открытой сделки одного контакта в воронке — все проходят', async () => {
       const contact = await createContact(admin, 'Гонка')
       const pipeline = await createPipeline(projectA, ['g1'])
       const results = await Promise.all(
@@ -930,14 +918,13 @@ describe('сделки', () => {
           }),
         ),
       )
-      const statuses = results.map((r) => r.status).sort()
-      expect(statuses).toEqual([201, ...Array(9).fill(409)])
+      expect(results.map((r) => r.status)).toEqual(Array(10).fill(201))
       const rows = await h.owner
         .selectFrom('deal')
         .select('id')
         .where('pipeline_id', '=', pipeline.id)
         .execute()
-      expect(rows).toHaveLength(1)
+      expect(rows).toHaveLength(10)
     })
 
     it('2 параллельных «взять в работу» — один ответственный, второму 409', async () => {

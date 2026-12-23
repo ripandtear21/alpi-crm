@@ -522,7 +522,7 @@ describe('опрос Pipedrive', () => {
     expect(await cursor('contact')).toBe(T6.replace('Z', '.000Z'))
   })
 
-  it('вытесненная сделка (OPEN_DEAL_CONFLICT) открывается, когда соперницу закрыли', async () => {
+  it('вторую сделку контакта в воронке снова открыли — открыты обе, лишних запросов по id нет (тикет crm-deals/17)', async () => {
     // Сделки 1003 и 1033 — у персоны 903 в воронке ALPI; 1033 снова открыли.
     setDeal(33, {
       status: 'open',
@@ -531,24 +531,15 @@ describe('опрос Pipedrive', () => {
       update_time: T8,
       add_time: T8,
     })
-    await runPoll(options())
-    const conflicts = await openIssues('OPEN_DEAL_CONFLICT')
-    expect(conflicts).toEqual([{ pipedrive_id: '1003', project_id: alpi }])
-    expect((await copy('deal', alpi, 1003))?.archived_at).not.toBeNull()
-
-    // Пока соперница открыта, опрос вытесненную не перечитывает: запрос по id тратил бы лимит
-    // на каждую такую сделку каждый опрос (тикет 16, ревью круга 1).
     fake.mark()
     await runPoll(options())
     expect(fake.paths()).not.toContain('/api/v2/deals/1003')
-
-    // 1033 снова выиграна — 1003 не менялась в Pipedrive, но опрос её перечитывает.
+    for (const id of [1003, 1033]) {
+      expect(await copy('deal', alpi, id)).toMatchObject({ status: 'open', archived_at: null })
+    }
     setDeal(33, { update_time: T9 })
-    fake.mark()
     await runPoll(options())
-    expect(fake.paths()).toContain('/api/v2/deals/1003')
-    expect(await openIssues('OPEN_DEAL_CONFLICT')).toEqual([])
-    expect((await copy('deal', alpi, 1003))?.archived_at).toBeNull()
+    expect(await copy('deal', alpi, 1033)).toMatchObject({ status: 'won' })
   })
 
   it('запись удалена, стёрта очисткой корзины и восстановлена в Pipedrive — создаётся заново', async () => {

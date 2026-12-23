@@ -320,7 +320,12 @@ async function writeMerge(
       .where('merged_id', '=', mergedId)
       .where('undone_at', 'is', null)
       .executeTakeFirst()
-    return { survivorId, mergedId, earlierId: earlier?.id ?? null }
+    const deals = await seededIds(trx, pid, 'deal')
+    const dealPairs = (merge.dealPairs ?? []).flatMap(({ keepKey, mergeKey }) => {
+      const [keep, hide] = [deals.get(keepKey), deals.get(mergeKey)]
+      return keep && hide ? [{ survivorId: keep, mergedId: hide }] : []
+    })
+    return { survivorId, mergedId, dealPairs, earlierId: earlier?.id ?? null }
   })
   if (!found) return false
   let mergeId = found.earlierId
@@ -328,7 +333,7 @@ async function writeMerge(
     const result = await withProject(appDb, pid, async (trx) =>
       mergeContacts(await adminMergeContext(trx, pid, adminId), found.survivorId, {
         mergedId: found.mergedId,
-        keepDealIds: [],
+        dealPairs: found.dealPairs,
       }),
     )
     if (!result.ok) throw new Error(`слияние ${merge.key}: отказ ${result.code}`)

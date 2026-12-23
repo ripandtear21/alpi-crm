@@ -25,8 +25,7 @@ export interface SyncDatabase {
   /** Новый контакт проекта — служебной ролью. */
   createContact(project: SyncProject): Promise<string>
   /**
-   * Новая сделка на первом этапе проекта со своим контактом (у контакта одна открытая сделка,
-   * deal_one_open_per_contact) — служебной ролью.
+   * Новая сделка на первом этапе проекта со своим контактом — служебной ролью.
    */
   createDeal(project: SyncProject, title?: string): Promise<string>
   stop(): Promise<void>

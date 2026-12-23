@@ -6,8 +6,7 @@ import { pathError, problemOf } from '../testing/problem.ts'
 
 // Открытая сделка контакта в воронке (тикет crm-integrations-api/05) на настоящем PostgreSQL, API
 // ходит ролью приложения: параметр `primary_contact` у выдачи и счётчика (ключом и сессией), охват
-// роли ключа, изоляция проектов, ответ 409 OPEN_DEAL_EXISTS и его описание OpenAPI. Имена —
-// выдуманные.
+// роли ключа, изоляция проектов, несколько открытых сделок и описание OpenAPI. Имена — выдуманные.
 
 interface Pipeline {
   id: string
@@ -213,39 +212,42 @@ describe('открытая сделка контакта', () => {
     })
   })
 
-  describe('вторая открытая сделка — 409 OPEN_DEAL_EXISTS', () => {
+  describe('несколько открытых сделок в воронке (тикет crm-deals/17)', () => {
     const create = (key: KeyClient, contactId: string) =>
       key.api('POST', '/v1/deals', {
         body: { title: 'Повторна заявка', pipelineId: pipelineA.id, contactId },
       })
+    const touch = (id: string, at: string) =>
+      h.owner.updateTable('deal').set({ updated_at: at }).where('id', '=', id).execute()
 
-    it('охват «все»: details.dealId — та же сделка, что находит рецепт; её можно изменить', async () => {
+    it('вторая заявка — вторая открытая сделка; рецепт отдаёт обе, первая — последняя изменённая', async () => {
       const person = await createContact()
-      const open = await seedDeal({ contact: person, owner: manager.id })
-      const res = await create(full, person)
-      expect([res.status, await problemOf(res)]).toEqual([
-        409,
-        { code: 'OPEN_DEAL_EXISTS', details: { dealId: open } },
-      ])
-      expect(
-        await found(byKey(full), `primary_contact=${person}&pipeline=${pipelineA.id}&status=open`),
-      ).toEqual([open])
-      const patched = await json<{ id: string; title: string }>(
-        await full.api('PATCH', `/v1/deals/${open}`, { body: { title: 'Оновлена заявка' } }),
-      )
-      expect(patched).toMatchObject({ id: open, title: 'Оновлена заявка' })
+      const first = await seedDeal({ contact: person, owner: manager.id })
+      const second = await json<{ id: string }>(await create(full, person), 201)
+      const recipe = async () => {
+        const query = `primary_contact=${person}&pipeline=${pipelineA.id}&status=open&sort=updatedAt:desc`
+        const page = await json<{ data: { id: string }[] }>(
+          await full.api('GET', `/v1/deals?${query}`),
+        )
+        return page.data.map((deal) => deal.id)
+      }
+      await touch(first, '2026-12-01T10:00:00Z')
+      await touch(second.id, '2026-12-02T10:00:00Z')
+      expect(await recipe()).toEqual([second.id, first])
+      await touch(first, '2026-12-03T10:00:00Z')
+      expect(await recipe()).toEqual([first, second.id])
+      // Время равное — порядок всё равно один: по id.
+      await touch(second.id, '2026-12-03T10:00:00Z')
+      expect(await recipe()).toEqual([first, second.id].sort().reverse())
     })
 
-    it('охват «свои», сделка у менеджера: только details.managerName, без id сделки', async () => {
+    it('охват «свои»: открытая сделка у менеджера — создание проходит и о ней не говорит', async () => {
       const person = await createContact()
-      const open = await seedDeal({ contact: person, owner: manager.id })
+      const hidden = await seedDeal({ contact: person, owner: manager.id })
       const res = await create(own, person)
-      const body = await problemOf(res)
-      expect([res.status, body]).toEqual([
-        409,
-        { code: 'OPEN_DEAL_EXISTS', details: { managerName: 'Користувач' } },
-      ])
-      expect(JSON.stringify(body)).not.toContain(open)
+      const text = await res.text()
+      expect(res.status, text).toBe(201)
+      expect(text).not.toContain(hidden)
     })
   })
 
@@ -283,38 +285,13 @@ describe('открытая сделка контакта', () => {
       expect(recipe).toMatch(/GET \/v1\/deals\?primary_contact=[^`]*&pipeline=[^`]*&status=open/)
     })
 
-    it('details ответа 409 OPEN_DEAL_EXISTS — у создания, повторного открытия, возврата из архива и переноса', async () => {
+    it('описание говорит, что открытых сделок бывает несколько, и в каком они порядке', async () => {
       const doc = await document()
-      for (const path of [
-        '/deals',
-        '/deals/{id}/reopen',
-        '/deals/{id}/unarchive',
-        '/deals/{id}/move',
-      ]) {
-        const conflict = doc.paths[path]?.post?.responses['409']
-        expect([path, conflict?.description]).toEqual([
-          path,
-          expect.stringContaining('OPEN_DEAL_EXISTS'),
-        ])
-        // Остальные 409 (например, IDEMPOTENCY_IN_PROGRESS) — общий формат ошибки.
-        expect([path, conflict?.content?.['application/problem+json']?.schema]).toEqual([
-          path,
-          {
-            anyOf: [
-              { $ref: '#/components/schemas/OpenDealExistsProblem' },
-              { $ref: '#/components/schemas/Problem' },
-            ],
-          },
-        ])
-      }
-      const schema = JSON.stringify(doc.components.schemas.OpenDealExistsProblem)
-      expect(schema).toContain('"OPEN_DEAL_EXISTS"')
-      expect(schema).toContain('"dealId"')
-      expect(schema).toContain('"managerName"')
-      // Действие, которое вторую открытую сделку не создаёт, этот ответ не обещает.
-      expect(doc.paths['/deals/{id}/win']?.post?.responses['409']?.description).not.toContain(
-        'OPEN_DEAL_EXISTS',
+      expect(doc.paths['/deals']?.get?.description).toMatch(
+        /status=open&sort=updatedAt:desc` — их бывает несколько/,
       )
+      expect(doc.paths['/deals']?.post?.description).toContain('несколько открытых сделок')
+      expect(JSON.stringify(doc)).not.toMatch(/OPEN_DEAL|OpenDeal/)
     })
   })
 })

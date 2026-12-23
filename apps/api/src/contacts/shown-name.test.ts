@@ -2,14 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { NAMELESS } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { DuplicateDealRecord, DuplicateGroupView } from '../duplicates/routes.ts'
 import type { UndoProgress } from '../history/routes.ts'
 import type { ContactMergeView, MergeResult, UndoResult } from '../merge/contacts.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 
-// Имя контакта из корзины вне списка сделок (тикет crm-integrations-api/29): «Дублі», отчёт
+// Имя контакта из корзины вне списка сделок (тикет crm-integrations-api/29): отчёт
 // отката и слияния контакта закрывают телефон и email в имени тем же правилом, что список сделок
 // (deals/trashed-contact-name.test.ts). Маршруты — только сессия: ключу API — 403. Сделка с
 // контактом в корзине остаётся живой после переноса из Pipedrive, поэтому корзина здесь —
@@ -39,8 +38,6 @@ describe('имя контакта из корзины вне списка сде
   let admin: SignedInUser
   let key: KeyClient
   let project: string
-  let pipeline: string
-  let stage: string
 
   async function read(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown) {
     const res = await admin.api(method, path, { project, ...(body === undefined ? {} : { body }) })
@@ -100,68 +97,10 @@ describe('имя контакта из корзины вне списка сде
       scopes: { contacts: { read: 'all', write: 'all' }, deals: { read: 'all', write: 'all' } },
     }
     key = await createApiKey(h, admin, project, await createRole(h, project, permissions as never))
-    pipeline = (
-      await h.owner
-        .insertInto('pipeline')
-        .values({ project_id: project, code: 'imena', name: 'Воронка', position: 100 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
-    ).id
-    stage = (
-      await h.owner
-        .insertInto('stage')
-        .values({ project_id: project, pipeline_id: pipeline, name: 'Етап', position: 1 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
-    ).id
   }, 180_000)
 
   afterAll(async () => {
     await h?.stop()
-  })
-
-  it('«Дублі»: подпись сделки', async () => {
-    const contacts = await insertSeeds()
-    // Две открытые сделки контакта в одной воронке, одна в архиве, — пара дублей.
-    for (const contact of contacts) {
-      const rows = await h.owner
-        .insertInto('deal')
-        .values(
-          [null, new Date()].map((archived_at) => ({
-            project_id: project,
-            title: 'Угода',
-            pipeline_id: pipeline,
-            stage_id: stage,
-            primary_contact_id: contact,
-            owner_id: null,
-            archived_at,
-          })),
-        )
-        .returning('id')
-        .execute()
-      const [a_id = '', b_id = ''] = rows.map((row) => row.id).sort()
-      await h.owner
-        .insertInto('duplicate_pair')
-        .values({ project_id: project, entity_type: 'deal', a_id, b_id, reason: 'open_deals' })
-        .execute()
-    }
-    const names = async () => {
-      const text = await read('/v1/duplicates?type=deal')
-      const { data } = JSON.parse(text) as { data: DuplicateGroupView[] }
-      const records = data.flatMap((group) => group.records as DuplicateDealRecord[])
-      return { text, names: records.map((record) => record.contactName).sort() }
-    }
-    const twice = (list: readonly string[]) => [...list, ...list].sort()
-
-    const page = await names()
-    expect(page.names).toEqual(twice(SEEDS.map((seed) => seed.shown)))
-    noneClosed(page.text)
-
-    // После восстановления имя снова видно.
-    for (const contact of contacts) await setTrashed(contact, false)
-    const real = SEEDS.map((seed) => [seed.first, seed.last].filter(Boolean).join(' '))
-    expect((await names()).names).toEqual(twice(real))
-    await keyRefused('/v1/duplicates?type=deal')
   })
 
   it('отчёт отката: название строки контакта', async () => {

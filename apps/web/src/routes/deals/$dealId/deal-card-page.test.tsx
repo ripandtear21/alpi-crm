@@ -603,7 +603,7 @@ describe('карточка сделки: права', () => {
 })
 
 describe('карточка сделки: допродажа', () => {
-  it('у контакта уже есть открытая сделка в воронке допродаж — подсказка со ссылкой, сделка не создаётся', async () => {
+  it('у контакта уже есть открытая сделка в воронке допродаж — подсказка со ссылкой, допродажа создаётся', async () => {
     const existing = sampleDeal({
       id: '00000000-0000-4000-9200-000000000002',
       title: 'Ірина Мельник — допродаж',
@@ -624,18 +624,18 @@ describe('карточка сделки: допродажа', () => {
         (within(dialog).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement).value,
       ).toBe('Ірина Мельник — допродаж'),
     )
+    const link = await within(dialog).findByRole('link', { name: existing.title })
+    expect(link.getAttribute('href')).toBe(`/p/alpi/deals/${existing.id}`)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
-
-    const alert = await within(dialog).findByRole('alert')
-    expect(alert.textContent).toContain('У клієнта вже є відкрита угода в цій воронці.')
-    expect(
-      within(alert).getByRole('link', { name: 'Відкрити ту угоду' }).getAttribute('href'),
-    ).toBe(`/p/alpi/deals/${existing.id}`)
-    expect(api.deals).toHaveLength(2)
-    expect(api.calls).not.toContain('upsell')
+    await waitFor(() => expect(api.deals).toHaveLength(3))
+    expect(api.deals[2]).toMatchObject({
+      status: 'open',
+      pipelineId: UPSELL_PIPELINE_ID,
+      primaryContactId: CONTACT_ID,
+    })
   })
 
-  it('допродажа без конфликта создаётся и открывается', async () => {
+  it('у контакта нет открытых сделок — без подсказки; допродажа создаётся и открывается', async () => {
     const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
     const { router } = await renderCard({ api })
     fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
@@ -648,6 +648,70 @@ describe('карточка сделки: допродажа', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Ірина Мельник — допродаж' }),
     ).toBeTruthy()
+  })
+
+  it('ответ на допродажу потерялся, нажали ещё раз — допродажа одна; окно заново — вторая создаётся', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+    api.idempotency.loseNext = true
+    const { router } = await renderCard({ api })
+    const open = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Створити допродаж' }))
+      return screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    }
+    const dialog = await open()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await within(dialog).findByText('Не вдалося виконати дію. Спробуйте ще раз.')
+    expect(api.deals).toHaveLength(2)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/p/alpi/deals/${api.deals[1]?.id}`),
+    )
+    expect(api.deals).toHaveLength(2)
+
+    await router.navigate({
+      to: '/p/$code/deals/$dealId',
+      params: { code: 'alpi', dealId: DEAL_ID },
+    })
+    const second = await open()
+    fireEvent.click(within(second).getByRole('button', { name: 'Створити' }))
+    await waitFor(() => expect(api.deals).toHaveLength(3))
+  })
+
+  it('ответ 403 на допродажу потерян, название изменили — уходит новое, допродажа создаётся', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+    api.idempotency.loseNext = true
+    api.idempotency.refuseNext = { status: 403, code: 'PERMISSION_DENIED' }
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await within(dialog).findByText('Не вдалося виконати дію. Спробуйте ще раз.')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
+      target: { value: 'Інший курс' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await waitFor(() => expect(api.deals).toHaveLength(2))
+    expect(api.deals[1]?.title).toBe('Інший курс')
+  })
+
+  it('ответ на допродажу потерялся, название изменили — ссылка на созданную, второй молча нет', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+    api.idempotency.loseNext = true
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    const create = within(dialog).getByRole('button', { name: 'Створити' })
+    fireEvent.click(create)
+    await within(dialog).findByText('Не вдалося виконати дію. Спробуйте ще раз.')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
+      target: { value: 'Інший курс' },
+    })
+    fireEvent.click(create)
+    const alert = await within(dialog).findByText(/^Угоду вже створила попередня спроба/)
+    expect(within(alert).getByRole('link').getAttribute('href')).toBe(
+      `/p/alpi/deals/${api.deals[1]?.id}`,
+    )
+    expect(api.deals).toHaveLength(2)
   })
 
   // Телефон и email в предложенное название не попадают (тикет crm-integrations-api/21).

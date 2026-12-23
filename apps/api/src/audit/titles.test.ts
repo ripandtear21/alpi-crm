@@ -104,7 +104,6 @@ describe('журнал: имена слитых записей', () => {
   })
 
   it('слияние сделок: названия — в охвате читающего, без права на сделки — только id', async () => {
-    // Открытая сделка у контакта одна — у каждой свой.
     const survivor = await deal('Курс', (await contact('Марко')).id)
     const merged = await deal('Консультація', (await contact('Дарина')).id)
     await call(admin, 'POST', `/v1/deals/${survivor.id}/merge`, { merge_deal_id: merged.id })

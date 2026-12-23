@@ -597,7 +597,7 @@ export interface ExchangeRateTable {
 /**
  * Сделка (migrations/0010_deals.ts). Видна только в контексте своего проекта. `owner_id`
  * null — сделка в общей очереди; `archived_at` — отметка архива (не статус); `deleted_at` — в
- * корзине. Не больше одной открытой неархивной сделки у основного контакта в воронке.
+ * корзине. Открытых сделок у основного контакта в воронке может быть несколько (0067).
  */
 export interface DealTable {
   id: Generated<string>
@@ -1240,11 +1240,11 @@ export interface InboundRequestTable {
  */
 export interface DuplicatePairTable {
   project_id: string
-  /** 'contact' | 'deal'. */
+  /** Только 'contact': пары сделок убрала migrations/0067. */
   entity_type: string
   a_id: string
   b_id: string
-  /** 'phone' | 'email' | 'mark' | 'name_phone' | 'open_deals'. */
+  /** 'phone' | 'email' | 'mark' | 'name_phone'. */
   reason: string
   found_at: ColumnType<Date, Date | string | undefined, never>
 }
@@ -1252,7 +1252,7 @@ export interface DuplicatePairTable {
 /** Пара с отметкой «не дубль» (migrations/0029): a_id < b_id; строка не меняется. */
 export interface NotDuplicateTable {
   project_id: string
-  /** 'contact' | 'deal'. */
+  /** 'contact' | 'deal' ('deal' — отметки до migrations/0067). */
   entity_type: string
   a_id: string
   b_id: string

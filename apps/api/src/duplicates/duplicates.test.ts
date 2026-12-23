@@ -18,7 +18,7 @@ import { problemOf } from '../testing/problem.ts'
 import { NO_TRASH_PURGERS } from '../trash/purge.ts'
 import { scanAllDuplicates, scanDuplicates, syncDuplicatePairs } from './finder.ts'
 import { DUPLICATE_SCAN_QUEUE, type DuplicateScanMessage, enqueueDuplicateScan } from './queue.ts'
-import type { DuplicateDealRecord, DuplicateGroupView } from './routes.ts'
+import type { DuplicateGroupView } from './routes.ts'
 
 // Надсмотрщик за дублями и запросы экрана «Дублі» (тикет crm-intake/05) на настоящем PostgreSQL:
 // API и надсмотрщик ходят ролью приложения, данные готовятся и проверяются служебным
@@ -47,8 +47,6 @@ describe('надсмотрщик за дублями', () => {
   let dealsOnly: SignedInUser
   /** Контакты: читать все, изменять свои (созданные им). */
   let writeOwn: SignedInUser
-  /** Сделки: изменять все; контакты: только свои (созданные им). */
-  let dealsContactsOwn: SignedInUser
   let pipelineCounter = 0
 
   beforeAll(async () => {
@@ -58,7 +56,6 @@ describe('надсмотрщик за дублями', () => {
     projectB = (await h.createProject(admin, 'Дублі Б')).id
     dealsOnly = await h.signIn()
     writeOwn = await h.signIn()
-    dealsContactsOwn = await h.signIn()
     const member = async (user: SignedInUser, permissions: unknown) => {
       const role = await createRole(h, projectA, permissions as never)
       await h.owner
@@ -73,10 +70,6 @@ describe('надсмотрщик за дублями', () => {
     await member(writeOwn, {
       actions: { contacts: ['view', 'create', 'edit'], deals: ['view'] },
       scopes: { contacts: { read: 'all', write: 'own' } },
-    })
-    await member(dealsContactsOwn, {
-      actions: { contacts: ['view'], deals: ['view', 'create', 'edit'] },
-      scopes: { contacts: { read: 'own', write: 'own' }, deals: { read: 'all', write: 'all' } },
     })
   })
 
@@ -224,7 +217,7 @@ describe('надсмотрщик за дублями', () => {
     return { entity_type: entity, a_id: a, b_id: b, reason }
   }
 
-  const groupsOf = async (user: SignedInUser, type: 'contact' | 'deal', query = '') =>
+  const groupsOf = async (user: SignedInUser, type: 'contact', query = '') =>
     ok<{ data: DuplicateGroupView[]; next_cursor: string | null }>(
       await call(user, 'GET', `/v1/duplicates?type=${type}${query}`),
     )
@@ -300,28 +293,20 @@ describe('надсмотрщик за дублями', () => {
       expect(await pairsOf(otherName)).toEqual([])
     })
 
-    it('две открытые сделки контакта в воронке (одна архивная) — пара; закрытая — нет', async () => {
+    it('несколько открытых сделок контакта в воронке — не дубль (тикет crm-deals/17)', async () => {
       const contact = await insertContact({ phones: [fakePhone()] })
       const p = await pipeline()
-      const won = await createDeal(contact, p)
-      await h.owner
-        .updateTable('deal')
-        .set({ status: 'won', won_at: sql`now()` })
-        .where('id', '=', won)
-        .execute()
       const archived = await createDeal(contact, p)
       await h.owner
         .updateTable('deal')
         .set({ archived_at: sql`now()` })
         .where('id', '=', archived)
         .execute()
-      const open = await createDeal(contact, p)
-      // В другой воронке — не пара.
-      await createDeal(contact, await pipeline())
+      await createDeal(contact, p)
+      await createDeal(contact, p)
       await scanContact(contact)
-      expect((await pairs()).filter((row) => row.entity_type === 'deal')).toEqual([
-        pair('deal', archived, open, 'open_deals'),
-      ])
+      await scanAllDuplicates(h.appDb)
+      expect(await pairs()).toEqual([])
     })
 
     it('записи в корзине и слитые не считаются', async () => {
@@ -436,7 +421,9 @@ describe('надсмотрщик за дублями', () => {
     })
     const before = await snapshot()
     await scanContact(first)
-    await scanDuplicates(h.appDb, { projectId: projectA, entity: 'deal', id: deal })
+    // Задача сделки, поставленная до тикета crm-deals/17 и дождавшаяся нового кода.
+    const old = { projectId: projectA, entity: 'deal', id: deal } as unknown as DuplicateScanMessage
+    expect(await scanDuplicates(h.appDb, old)).toEqual({ added: 0, removed: 0 })
     await scanAllDuplicates(h.appDb)
     expect((await pairsOf(first)).map((row) => row.reason)).toEqual(['mark', 'phone'])
     expect(await snapshot()).toEqual(before)
@@ -520,7 +507,7 @@ describe('надсмотрщик за дублями', () => {
       expect((await scanJobs()).map((job) => job.data.id)).toEqual([contact.id])
     })
 
-    it('регистрация ставит задачу контакта; вторая открытая сделка в воронке — пара сделок', async () => {
+    it('регистрация ставит задачу контакта и тогда, когда контакт не изменился', async () => {
       const p = await pipeline()
       const source = await ok<IntakeSourceWithKey>(
         await call(admin, 'POST', '/v1/intake-sources', {
@@ -542,18 +529,9 @@ describe('надсмотрщик за дублями', () => {
         })
       const first = await ok<{ contact_id: string; deal_id: string }>(await register(), 201)
       expect((await drain()).map((job) => job.id)).toEqual([first.contact_id])
-      await h.owner
-        .updateTable('deal')
-        .set({ archived_at: sql`now()` })
-        .where('id', '=', first.deal_id)
-        .execute()
       const second = await ok<{ contact_id: string; deal_id: string }>(await register(), 201)
-      expect(second.contact_id).toBe(first.contact_id)
-      expect(second.deal_id).not.toBe(first.deal_id)
+      expect(second).toMatchObject({ contact_id: first.contact_id, deal_id: first.deal_id })
       expect((await drain()).map((job) => job.id)).toEqual([first.contact_id])
-      expect((await pairs()).filter((row) => row.entity_type === 'deal')).toEqual([
-        pair('deal', first.deal_id, second.deal_id, 'open_deals'),
-      ])
     })
 
     it('после слияния пара исчезает при следующем проходе; откат слияния её возвращает', async () => {
@@ -666,13 +644,8 @@ describe('надсмотрщик за дублями', () => {
         [[x, y, z].sort()[0], [u, v].sort()[0]].sort(),
       )
       expect(
-        await ok<{ contact: number; deal: number }>(
-          await call(admin, 'GET', '/v1/duplicates/count'),
-        ),
-      ).toEqual({
-        contact: 2,
-        deal: 0,
-      })
+        await ok<{ contact: number }>(await call(admin, 'GET', '/v1/duplicates/count')),
+      ).toEqual({ contact: 2 })
       const bad = await call(admin, 'GET', '/v1/duplicates?type=lead')
       expect(bad.status).toBe(400)
       expect((await problemOf(bad)).code).toBe('INVALID_DUPLICATES')
@@ -689,34 +662,21 @@ describe('надсмотрщик за дублями', () => {
       const mixedPhone = fakePhone()
       await insertContact({ phones: [mixedPhone], createdBy: writeOwn.id })
       await insertContact({ phones: [mixedPhone] })
-      const contact = await insertContact({ phones: [fakePhone()] })
-      const p = await pipeline()
-      const archived = await createDeal(contact, p)
-      await h.owner
-        .updateTable('deal')
-        .set({ archived_at: sql`now()` })
-        .where('id', '=', archived)
-        .execute()
-      await createDeal(contact, p)
       await scanProject()
 
       expect((await groupsOf(admin, 'contact')).data).toHaveLength(3)
       const denied = await call(dealsOnly, 'GET', '/v1/duplicates?type=contact')
       expect(denied.status).toBe(403)
       expect((await problemOf(denied)).code).toBe('PERMISSION_DENIED')
-      expect((await groupsOf(dealsOnly, 'deal')).data).toHaveLength(1)
-      expect(await ok(await call(dealsOnly, 'GET', '/v1/duplicates/count'))).toEqual({
-        contact: null,
-        deal: 1,
-      })
+      expect((await call(dealsOnly, 'GET', '/v1/duplicates/count')).status).toBe(403)
 
       const own = await groupsOf(writeOwn, 'contact')
       expect(own.data.map((group) => group.recordIds)).toEqual([[own1, own2].sort()])
       expect(await ok(await call(writeOwn, 'GET', '/v1/duplicates/count'))).toEqual({
         contact: 1,
-        deal: null,
       })
-      expect((await call(writeOwn, 'GET', '/v1/duplicates?type=deal')).status).toBe(403)
+      // Дублей сделок больше нет: такой тип — неверный запрос.
+      expect((await call(admin, 'GET', '/v1/duplicates?type=deal')).status).toBe(400)
 
       const notDuplicate = await call(dealsOnly, 'POST', '/v1/duplicates/not-duplicate', {
         type: 'contact',
@@ -725,64 +685,6 @@ describe('надсмотрщик за дублями', () => {
       })
       expect(notDuplicate.status).toBe(403)
       expect((await problemOf(notDuplicate)).code).toBe('PERMISSION_DENIED')
-    })
-
-    /** Архивная и открытая сделки контакта в одной воронке — пара сделок. */
-    async function dealPair(contact: string, p: { id: string; stageId: string }) {
-      const archived = await createDeal(contact, p)
-      await h.owner
-        .updateTable('deal')
-        .set({ archived_at: sql`now()` })
-        .where('id', '=', archived)
-        .execute()
-      return { archived, open: await createDeal(contact, p) }
-    }
-
-    it('сделки: имя контакта вне охвата чтения контактов не отдаётся (как на доске)', async () => {
-      const hidden = await insertContact({ firstName: 'Чужий', phones: [fakePhone()] })
-      const own = await insertContact({
-        firstName: 'Свій',
-        lastName: 'Контакт',
-        phones: [fakePhone()],
-        createdBy: dealsContactsOwn.id,
-      })
-      const hiddenDeals = await dealPair(hidden, await pipeline())
-      const ownDeals = await dealPair(own, await pipeline())
-      await scanProject()
-
-      const names = async (user: SignedInUser) =>
-        new Map(
-          (await groupsOf(user, 'deal')).data
-            .flatMap((group) => group.records as DuplicateDealRecord[])
-            .map((record) => [record.id, record.contactName]),
-        )
-      const limited = await names(dealsContactsOwn)
-      expect(limited.get(hiddenDeals.open)).toBeNull()
-      expect(limited.get(hiddenDeals.archived)).toBeNull()
-      expect(limited.get(ownDeals.open)).toBe('Свій Контакт')
-      expect((await names(admin)).get(hiddenDeals.open)).toBe('Чужий')
-    })
-
-    it('пара сделок с другой воронкой или другим основным контактом не показывается сразу', async () => {
-      const contact = await insertContact({ phones: [fakePhone()] })
-      const other = await insertContact({ phones: [fakePhone()] })
-      const p = await pipeline()
-      const { archived } = await dealPair(contact, p)
-      await scanContact(contact)
-      expect((await groupsOf(admin, 'deal')).data).toHaveLength(1)
-
-      // Изменения мимо задачи поиска: строка пары остаётся до ночного прохода, экран её не показывает.
-      const moved = await pipeline()
-      const move = (values: Record<string, string>) =>
-        h.owner.updateTable('deal').set(values).where('id', '=', archived).execute()
-      await move({ pipeline_id: moved.id, stage_id: moved.stageId })
-      expect((await groupsOf(admin, 'deal')).data).toEqual([])
-      expect(await ok(await call(admin, 'GET', '/v1/duplicates/count'))).toMatchObject({ deal: 0 })
-      await move({ pipeline_id: p.id, stage_id: p.stageId })
-      expect((await groupsOf(admin, 'deal')).data).toHaveLength(1)
-      await move({ primary_contact_id: other })
-      expect((await groupsOf(admin, 'deal')).data).toEqual([])
-      expect((await pairs()).filter((row) => row.entity_type === 'deal')).toHaveLength(1)
     })
 
     it('ключ API — 403 API_KEY_NOT_ALLOWED', async () => {

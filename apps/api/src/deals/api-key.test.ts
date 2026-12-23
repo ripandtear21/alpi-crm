@@ -20,7 +20,7 @@ import type { DealView } from './store.ts'
 
 // Запросы сделок по ключу API (тикет crm-api/03) на настоящем PostgreSQL, API ходит ролью
 // приложения: изоляция проекта, права и охват роли ключа, «передача сделок», ADR 0003,
-// обязательные поля, «одна открытая сделка», скрытые поля, автор-ключ в истории, журнале и
+// обязательные поля, несколько открытых сделок, скрытые поля, автор-ключ в истории, журнале и
 // событиях, закрытые для ключа маршруты, описание OpenAPI. Названия и имена — выдуманные.
 
 /** Полные права, кроме того, что меняет `change`. */
@@ -926,48 +926,37 @@ describe('запросы сделок по ключу API', () => {
     })
   })
 
-  describe('одна открытая сделка у человека в воронке', () => {
-    it('создание, повторное открытие, перенос и возврат из архива второй открытой сделки — 409', async () => {
-      const contact = await createContact()
-      const open = await seedDeal({ contact, owner: admin.id })
-      const lost = await seedDeal({ contact, status: 'lost' })
-      const archived = await seedDeal({ contact, archived: true })
-      const elsewhere = await seedDeal({ contact, pipeline: other })
+  it('создание, повторное открытие, перенос и возврат из архива при открытой сделке в воронке проходят', async () => {
+    const contact = await createContact()
+    await seedDeal({ contact, owner: admin.id })
+    const lost = await seedDeal({ contact, status: 'lost' })
+    const archived = await seedDeal({ contact, archived: true })
+    const elsewhere = await seedDeal({ contact, pipeline: other })
 
-      const attempts: [string, Response][] = [
-        [
-          'create',
-          await full.api('POST', '/v1/deals', {
-            body: { title: 'Друга', pipelineId: main.id, contactId: contact },
-          }),
-        ],
-        ['reopen', await full.api('POST', `/v1/deals/${lost}/reopen`, { body: {} })],
-        [
-          'move',
-          await full.api('POST', `/v1/deals/${elsewhere}/move`, { body: { pipelineId: main.id } }),
-        ],
-        ['unarchive', await full.api('POST', `/v1/deals/${archived}/unarchive`, { body: {} })],
-      ]
-      for (const [action, res] of attempts) {
-        expect([action, res.status, await problemOf(res)]).toEqual([
-          action,
-          409,
-          { code: 'OPEN_DEAL_EXISTS', details: { dealId: open } },
-        ])
-      }
-    })
-
-    it('мешающая сделка вне охвата ключа — «чужой клиент» без её данных', async () => {
-      const contact = await createContact()
-      const foreign = await seedDeal({ contact, owner: manager.id })
-      const res = await own.api('POST', '/v1/deals', {
-        body: { title: 'Чужий клієнт', pipelineId: main.id, contactId: contact },
+    const attempts: [string, Response, number][] = [
+      [
+        'create',
+        await full.api('POST', '/v1/deals', {
+          body: { title: 'Друга', pipelineId: main.id, contactId: contact },
+        }),
+        201,
+      ],
+      ['reopen', await full.api('POST', `/v1/deals/${lost}/reopen`, { body: {} }), 200],
+      [
+        'move',
+        await full.api('POST', `/v1/deals/${elsewhere}/move`, { body: { pipelineId: main.id } }),
+        200,
+      ],
+      ['unarchive', await full.api('POST', `/v1/deals/${archived}/unarchive`, { body: {} }), 200],
+    ]
+    for (const [action, res, status] of attempts) {
+      expect([action, res.status]).toEqual([action, status])
+      expect(await res.json()).toMatchObject({
+        status: 'open',
+        pipelineId: main.id,
+        archivedAt: null,
       })
-      expect(res.status).toBe(409)
-      const body = await problemOf(res)
-      expect(body).toEqual({ code: 'OPEN_DEAL_EXISTS', details: { managerName: 'Користувач' } })
-      expect(JSON.stringify(body)).not.toContain(foreign)
-    })
+    }
   })
 
   describe('пользовательские поля по ключу', () => {

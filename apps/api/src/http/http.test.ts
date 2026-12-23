@@ -172,18 +172,11 @@ describe('общие правила /api/v1', () => {
       expect((await problemOf(missing)).code).toBe('DEAL_NOT_FOUND')
 
       const contact = { firstName: 'Повтор', phones: [fakePhone()] }
-      const first = await admin.api('POST', '/v1/deals', {
-        project: projectA,
-        body: { title: 'Перша', pipelineId: pipelineA, contact },
-      })
+      const first = await admin.api('POST', '/v1/contacts', { project: projectA, body: contact })
       expect(first.status).toBe(201)
-      const { primaryContactId } = (await first.json()) as DealView
-      const second = await admin.api('POST', '/v1/deals', {
-        project: projectA,
-        body: { title: 'Друга', pipelineId: pipelineA, contactId: primaryContactId },
-      })
+      const second = await admin.api('POST', '/v1/contacts', { project: projectA, body: contact })
       expect(second.status).toBe(409)
-      expect((await problemOf(second)).code).toBe('OPEN_DEAL_EXISTS')
+      expect((await problemOf(second)).code).toBe('CONTACT_EXISTS')
 
       const invalid = await admin.api('POST', '/v1/contacts', {
         project: projectA,

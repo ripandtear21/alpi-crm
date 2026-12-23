@@ -580,17 +580,21 @@ describe('pnpm seed', () => {
     )
   })
 
-  it('ни у одного контакта нет двух открытых неархивных сделок в воронке; email только example.com, телефоны тестовые', async () => {
-    const { rows: doubles } = await sql<{ n: number }>`
-      select count(*)::int as n from (
-        select 1 from deal
-        where status = 'open' and archived_at is null and deleted_at is null
-          and merged_into_id is null
-        group by project_id, pipeline_id, primary_contact_id
-        having count(*) > 1
-      ) t
+  it('две открытые сделки в воронке — только у контакта, заведённого для этого (тикет crm-deals/17); email только example.com, телефоны тестовые', async () => {
+    const { rows: doubles } = await sql<{ key: string; n: number }>`
+      select l.external_id as key, count(*)::int as n from deal d
+        left join external_link l on l.project_id = d.project_id and l.source = ${SEED_SOURCE}
+          and l.entity_type = 'contact' and l.entity_id = d.primary_contact_id::text
+      where d.status = 'open' and d.archived_at is null and d.deleted_at is null
+        and d.merged_into_id is null
+      group by d.project_id, d.pipeline_id, d.primary_contact_id, l.external_id
+      having count(*) > 1
     `.execute(h.owner)
-    expect(doubles).toEqual([{ n: 0 }])
+    // По одному такому контакту в каждом из двух проектов.
+    expect(doubles).toEqual([
+      { key: 'dup-archived', n: 2 },
+      { key: 'dup-archived', n: 2 },
+    ])
 
     const emails = await h.owner.selectFrom('contact_email').select('email').execute()
     expect(emails.length).toBeGreaterThan(0)
@@ -1363,7 +1367,7 @@ describe('pnpm seed', () => {
       if (!alpi) throw new Error('нет проекта')
       const { browser } = await signInSeed('admin')
       type Group = { reasons: string[]; recordIds: string[] }
-      const groups = async (type: 'contact' | 'deal') => {
+      const groups = async (type: 'contact') => {
         const all: Group[] = []
         let cursor: string | null = null
         do {
@@ -1384,9 +1388,6 @@ describe('pnpm seed', () => {
         expect([...reasons]).toContain(reason)
       }
       expect(contactGroups.some((g) => g.recordIds.length === 3)).toBe(true)
-      const dealGroups = await groups('deal')
-      expect(dealGroups.length).toBeGreaterThan(0)
-      expect(dealGroups.every((g) => g.reasons.includes('open_deals'))).toBe(true)
       // Пара с отметкой «не дубль» на экране не предлагается.
       const marked = await h.owner
         .selectFrom('not_duplicate')
@@ -1735,8 +1736,8 @@ describe('pnpm seed', () => {
       // Пользователи seed — участники оставленного проекта ALPI: остаются, как и их пароли.
       expect(await readCredentials(credentialsFile)).toHaveLength(11)
 
-      // Ручная открытая сделка у контакта C1 в воронке ALPI: при повторном запуске сделка плана
-      // для C1 в этой воронке пропускается, и вывод это называет.
+      // Ручная открытая сделка у контакта C1 в воронке ALPI: повторный запуск всё равно создаёт
+      // сделку плана для C1 в этой воронке — открытых сделок может быть несколько.
       const alpiStage = await h.owner
         .selectFrom('stage as s')
         .innerJoin('pipeline as p', 'p.id', 's.pipeline_id')
@@ -1757,13 +1758,13 @@ describe('pnpm seed', () => {
         .execute()
       log.length = 0
       expect(await runSeed({ ...deps, out: loud }, SCALE)).toBe(0)
-      expect(log.join('\n')).toMatch(/«ALPI»[^\n]*пропущено сделок 1/)
+      expect(log.join('\n')).not.toContain('пропущено сделок')
       const { rows: seededNow } = await sql<{ n: number }>`
         select count(*)::int as n from external_link
         where project_id = ${alpi} and source = 'seed' and entity_type = 'deal'
           and external_id like 'deal-%'
       `.execute(h.owner)
-      expect(seededNow).toEqual([{ n: 499 }])
+      expect(seededNow).toEqual([{ n: 500 }])
     },
     SLOW,
   )
@@ -1846,8 +1847,7 @@ describe('pnpm seed', () => {
         .values({ project_id: alpi, name: 'Ручна мітка', color: 'gray', position: 99 })
         .returning('id')
         .executeTakeFirstOrThrow()
-      // Ручная сделка (выигранная: правило «одна открытая сделка» не мешает) с меткой seed и
-      // ручной меткой.
+      // Ручная сделка (выигранная) с меткой seed и ручной меткой.
       const stage = await h.owner
         .selectFrom('stage')
         .select(['id', 'pipeline_id'])

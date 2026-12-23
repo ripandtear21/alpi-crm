@@ -5,14 +5,7 @@ import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from 
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { defaultProjectId } from './contacts.ts'
 import { withSyncProject } from './context.ts'
-import {
-  calendarDate,
-  linkedParty,
-  NO_CONTACT,
-  OPEN_DEAL_CONFLICT,
-  openRival,
-  UNKNOWN_CURRENCY,
-} from './deals.ts'
+import { calendarDate, linkedParty, NO_CONTACT, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   mapCustomValues,
   type PdField,
@@ -40,10 +33,9 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   лида, — обычная сделка deals.ts.
 // - Правила как у сделок (тикет 11): валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY; нет живой
 //   копии контакта — PENDING_LINK (блокирующая), организации — PENDING_LINK (не блокирующая);
-//   лид без персоны — NO_CONTACT (заглушки, как у сделки, у лида нет). Вторая открытая сделка
-//   контакта в воронке — OPEN_DEAL_CONFLICT у лида: лид не вытесняет сделку, он ждёт, пока
-//   соперница закроется. deals.ts сделку-лид тоже не вытесняет (у неё нет ссылки `deal`): у
-//   сделки Pipedrive тогда OPEN_DEAL_CONFLICT. Проблемы — без названий, ключ — id лида.
+//   лид без персоны — NO_CONTACT (заглушки, как у сделки, у лида нет). Другие открытые сделки
+//   контакта в воронке лиду не мешают (тикет crm-deals/17). Проблемы — без названий, ключ — id
+//   лида.
 // - Версия — `update_time` лида в `deal.updated_at` (UPDATE в транзакции синхронизации: триггер
 //   deal_touch её не сдвигает). pipedrive_apply_source_times (0059) принимает только записи со
 //   ссылкой `deal`, поэтому `created_at` сделки-лида — время записи, а `add_time` лида — в
@@ -59,7 +51,7 @@ const LEAD_LABEL_COLOR = 'blue'
 const ENTITY = 'lead'
 
 /** Проблемы лида в проекте: закрываются, когда лид записан или ушёл в корзину. */
-const LEAD_ISSUE_CODES = [OPEN_DEAL_CONFLICT, UNKNOWN_CURRENCY, NO_CONTACT, PENDING_LINK] as const
+const LEAD_ISSUE_CODES = [UNKNOWN_CURRENCY, NO_CONTACT, PENDING_LINK] as const
 
 /** id лида Pipedrive — uuid. */
 const leadIdSchema = z.string().regex(/^[0-9A-Za-z-]{1,100}$/)
@@ -416,16 +408,6 @@ async function writeLead(
     issues.resolve.push(key(PENDING_LINK))
   }
 
-  // Другая открытая сделка контакта в воронке (deal_one_open_per_contact): лид её не вытесняет.
-  // OPEN_DEAL_CONFLICT закрывает только состоявшаяся запись.
-  if (target !== null && contactId !== null) {
-    const rival = await openRival(trx, target.pipelineId, contactId, row?.id ?? null)
-    if (rival) {
-      issues.raise.push({ ...key(OPEN_DEAL_CONFLICT), blocking: true })
-      blocked = true
-    }
-  }
-
   if (blocked || target === null || contactId === null) {
     return { id: row?.id ?? null, outcome: 'blocked' }
   }
@@ -493,7 +475,6 @@ async function writeLead(
   }
   await attachLeadLabel(trx, projectId, id, owner.ownerId)
   await writeUnmappedSection(trx, ENTITY, pd.pipedriveId, STANDARD_FIELDS_KEY, pd.unmapped)
-  issues.resolve.push(key(OPEN_DEAL_CONFLICT))
   return { id, outcome: row ? 'updated' : 'created' }
 }
 
@@ -553,9 +534,8 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
  * когда лида нет ни в `/v1/leads`, ни в `/v1/leads/archived`): копии во всех проектах — в
  * корзину, ссылка остаётся (вернувшийся лид восстановит ту же сделку), проблемы лида
  * закрываются. Не стирает: сделку сотрёт очистка корзины. `updatedAt` — время удаления в
- * Pipedrive: копия новее его не трогается. Сделку, в которую превратили лид, пишет deals.ts;
- * если её запись раньше упёрлась в сделку-лид (OPEN_DEAL_CONFLICT), её повтор после этой функции
- * проходит. Возвращает проекты, где копия ушла в корзину. `projects` — только эти проекты
+ * Pipedrive: копия новее его не трогается. Сделку, в которую превратили лид, пишет deals.ts.
+ * Возвращает проекты, где копия ушла в корзину. `projects` — только эти проекты
  * (сверка — проекты зеркала).
  */
 export async function trashLinked(

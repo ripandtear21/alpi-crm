@@ -3,7 +3,6 @@ import { normalizeEmail, normalizePhone } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { applySourceTimes, withSyncProject } from './context.ts'
-import { hasOpenRival, openLiveDeal } from './deals.ts'
 import {
   mapCustomValues,
   type PdField,
@@ -834,16 +833,10 @@ async function moveContactRefs(
   loser: { id: string },
   winner: { id: string },
 ): Promise<void> {
-  // Открытая сделка, у победителя которой уже открытая сделка в той же воронке, не переносится
-  // (deal_one_open_per_contact): её пишет заново ночная сверка — соперницу решает
-  // OPEN_DEAL_CONFLICT (deals.ts, onTrashedContact).
   await trx
-    .updateTable('deal as d')
+    .updateTable('deal')
     .set({ primary_contact_id: winner.id })
-    .where('d.primary_contact_id', '=', loser.id)
-    .where(
-      sql<boolean>`not (${openLiveDeal('d')} and ${hasOpenRival('d', sql`${winner.id}::uuid`)})`,
-    )
+    .where('primary_contact_id', '=', loser.id)
     .execute()
   await trx
     .insertInto('task_contact')

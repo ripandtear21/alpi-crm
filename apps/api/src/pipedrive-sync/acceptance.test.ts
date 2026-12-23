@@ -219,16 +219,6 @@ async function dealFieldNames(project: string): Promise<string[]> {
   return rows.map((r) => r.name_uk)
 }
 
-async function openIssues(code: string) {
-  return owner
-    .selectFrom('pipedrive_issue')
-    .select(['pipedrive_id', 'project_id', 'blocking'])
-    .where('code', '=', code)
-    .where('resolved_at', 'is', null)
-    .orderBy('pipedrive_id')
-    .execute()
-}
-
 const iso = (value: unknown) => new Date(value as string).toISOString()
 
 describe('приёмка: весь путь на поддельном Pipedrive', () => {
@@ -339,10 +329,7 @@ describe('приёмка: весь путь на поддельном Pipedrive'
     expect(account.banned).toBe(true)
   })
 
-  it('пункт 4: вторая открытая сделка персоны в воронке — блокирующая проблема, в CRM открыта одна', async () => {
-    expect(await openIssues('OPEN_DEAL_CONFLICT')).toEqual([
-      { pipedrive_id: '1003', project_id: alpi, blocking: true },
-    ])
+  it('пункт 4 (отменён тикетом crm-deals/17): вторая открытая сделка персоны в воронке — открыты обе', async () => {
     const contact = await copyId('contact', alpi, 903)
     const open = await owner
       .selectFrom('deal')
@@ -352,7 +339,9 @@ describe('приёмка: весь путь на поддельном Pipedrive'
       .where('archived_at', 'is', null)
       .where('deleted_at', 'is', null)
       .execute()
-    expect(open.map((d) => d.id)).toEqual([await copyId('deal', alpi, SECOND_OPEN_DEAL)])
+    expect(open.map((d) => d.id).sort()).toEqual(
+      [await copyId('deal', alpi, 1003), await copyId('deal', alpi, SECOND_OPEN_DEAL)].sort(),
+    )
   })
 
   it('пункт 2: повторный load — числа строк во всех таблицах не меняются', async () => {

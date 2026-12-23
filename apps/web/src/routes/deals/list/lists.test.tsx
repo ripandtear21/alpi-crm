@@ -1695,8 +1695,8 @@ describe('«+ Угода» на панели списка (тикет crm-pipedr
   function dealsFeedingList(lists: FakeListsApi) {
     const deals = fakeDealsApi()
     const create = deals.create
-    deals.create = async (projectId, input) => {
-      const created = await create(projectId, input)
+    deals.create = async (projectId, input, key) => {
+      const created = await create(projectId, input, key)
       lists.rows.deals.unshift(
         fakeDealRow({
           id: created.id,
@@ -2138,13 +2138,13 @@ describe('корзина', () => {
     record: { type: 'contact', id: contactId },
   }
 
-  it('восстановление с конфликтом открытой сделки: понятная подсказка, запись на месте', async () => {
+  it('восстановление сделки, чей контакт в корзине: понятная подсказка, запись на месте', async () => {
     const api = fakeListsApi()
     api.trashItems = [trashed]
-    api.failNext = new ListsApiError(409, 'OPEN_DEAL_EXISTS', { dealId: 'x' })
+    api.failNext = new ListsApiError(409, 'CONTACT_IN_TRASH')
     await renderAt('/settings/trash', api)
     fireEvent.click(await screen.findByRole('button', { name: 'Відновити' }))
-    expect(await screen.findByText(/у контакта вже є відкрита угода в цій воронці/)).toBeTruthy()
+    expect(await screen.findByText(/основний контакт угоди в кошику/)).toBeTruthy()
     expect(screen.getByText('Ірина — вебінар')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Відновити' }))

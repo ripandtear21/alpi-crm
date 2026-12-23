@@ -13,6 +13,7 @@ interface Sent {
   url: string
   method: string
   project: string | null
+  key: string | null
   body: unknown
 }
 
@@ -24,6 +25,7 @@ function stub(respond: (sent: Sent) => Response) {
       url: String(input),
       method: init?.method ?? 'GET',
       project: headers.get('x-project-id'),
+      key: headers.get('idempotency-key'),
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
     }
     sent.push(entry)
@@ -33,7 +35,7 @@ function stub(respond: (sent: Sent) => Response) {
 }
 
 describe('клиент «Нова угода»', () => {
-  it('create отправляет organizationId, expectedCloseDate и labelIds в POST /v1/deals', async () => {
+  it('create отправляет organizationId, expectedCloseDate, labelIds и Idempotency-Key в POST /v1/deals', async () => {
     const { sent, api } = stub(() => Response.json({ id: 'deal-1' }, { status: 201 }))
     const input = {
       title: 'Марко — курс',
@@ -47,9 +49,9 @@ describe('клиент «Нова угода»', () => {
       expectedCloseDate: '2026-12-31',
       labelIds: [LABEL_ID],
     }
-    expect(await api.create(PROJECT_ID, input)).toEqual({ id: 'deal-1' })
+    expect(await api.create(PROJECT_ID, input, 'key-1')).toEqual({ id: 'deal-1' })
     expect(sent).toEqual([
-      { url: '/api/v1/deals', method: 'POST', project: PROJECT_ID, body: input },
+      { url: '/api/v1/deals', method: 'POST', project: PROJECT_ID, key: 'key-1', body: input },
     ])
   })
 
@@ -67,6 +69,21 @@ describe('клиент «Нова угода»', () => {
       ['POST', '/api/v1/organizations', { name: 'Школа' }],
     ])
     expect(new Set(sent.map((entry) => entry.project))).toEqual(new Set([PROJECT_ID]))
+    expect(new Set(sent.map((entry) => entry.key))).toEqual(new Set([null]))
+  })
+
+  it.each([
+    ['true', true],
+    [null, false],
+  ])('Idempotent-Replayed: %s — replayed отказа %s', async (header, replayed) => {
+    const { api } = stub(() =>
+      Response.json(
+        { code: 'PERMISSION_DENIED' },
+        { status: 403, headers: header === null ? {} : { 'Idempotent-Replayed': header } },
+      ),
+    )
+    const failure = await api.pipelines(PROJECT_ID).catch((error: unknown) => error)
+    expect(failure).toMatchObject({ status: 403, code: 'PERMISSION_DENIED', replayed })
   })
 
   it('отказ 422 — DealsApiError с кодом и подробностями', async () => {
@@ -74,16 +91,20 @@ describe('клиент «Нова угода»', () => {
       Response.json({ code: 'DEAL_LABEL_LIMIT_REACHED', details: { limit: 20 } }, { status: 422 }),
     )
     const failure = await api
-      .create(PROJECT_ID, {
-        title: 'Угода',
-        pipelineId: 'p',
-        stageId: 's',
-        amount: 0,
-        currency: 'EUR',
-        ownerId: 'user-1',
-        contactId: 'c',
-        labelIds: [LABEL_ID],
-      })
+      .create(
+        PROJECT_ID,
+        {
+          title: 'Угода',
+          pipelineId: 'p',
+          stageId: 's',
+          amount: 0,
+          currency: 'EUR',
+          ownerId: 'user-1',
+          contactId: 'c',
+          labelIds: [LABEL_ID],
+        },
+        'key-1',
+      )
       .catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(DealsApiError)
     expect(failure).toMatchObject({

@@ -150,7 +150,7 @@ describe('состояние синхронизации с Pipedrive', () => {
     await issue('deal', 502, projectA, 'LOST_REASON_ARCHIVED', true)
     // Учётная запись с временным паролем — участие ждёт решения администратора (тикет 16).
     await issue('user', 77, projectA, 'MEMBER_NEEDS_REVIEW', false)
-    await issue('deal', 900, projectB, 'OPEN_DEAL_CONFLICT', true)
+    await issue('deal', 900, projectB, 'UNKNOWN_CURRENCY', true)
     // Отключён в Pipedrive, а доступ в CRM сохраняет (пароль, администратор системы) — аккаунт.
     await issue('user', 78, null, 'USER_KEEPS_ACCESS', false)
     await issue('deal', 902, null, 'NO_ROUTE', true)
@@ -199,10 +199,10 @@ describe('состояние синхронизации с Pipedrive', () => {
     expect(fromA.data.map((i) => i.pipedriveId)).not.toContain('900')
     const fromB = await issues(owner, '', projectB)
     expect(fromB.data.filter((i) => !i.account).map((i) => [i.pipedriveId, i.code])).toEqual([
-      ['900', 'OPEN_DEAL_CONFLICT'],
+      ['900', 'UNKNOWN_CURRENCY'],
     ])
     expect((await status(owner, projectB)).issues.codes).toEqual([
-      { code: 'OPEN_DEAL_CONFLICT', open: 1, blocking: 1 },
+      { code: 'UNKNOWN_CURRENCY', open: 1, blocking: 1 },
     ])
     // В B администратор проекта A — менеджер.
     const res = await admin.api('GET', '/v1/pipedrive-sync/issues', { project: projectB })
@@ -219,7 +219,7 @@ describe('состояние синхронизации с Pipedrive', () => {
     })
     expect(page.data.map((i) => i.pipedriveId)).not.toContain('900')
     const state = await readSyncStatus(h.owner, projectA, { systemOwner: false, now: new Date() })
-    expect(state.issues.codes.map((c) => c.code)).not.toContain('OPEN_DEAL_CONFLICT')
+    expect(state.issues.codes.map((c) => c.code)).not.toContain('UNKNOWN_CURRENCY')
   })
 
   it('администратору системы — и проблемы аккаунта без проекта, неудачные записи сверки и воронки без маршрута', async () => {

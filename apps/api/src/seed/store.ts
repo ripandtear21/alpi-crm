@@ -11,8 +11,8 @@ import type { PlannedFieldValue, ProjectPlan } from './plan.ts'
 
 // Запись тестовых данных служебной ролью (владелец таблиц) — напрямую в таблицы, а не через
 // API: 5 000 сделок запросами по одной шли бы минуты, а функции API принимают контекст запроса
-// Hono. Правила, которые держит база (одна открытая сделка у человека в воронке, этап своей
-// воронки, действующая причина проигрыша), проверяются при вставке; правила охвата — тест
+// Hono. Правила, которые держит база (этап своей воронки, действующая
+// причина проигрыша), проверяются при вставке; правила охвата — тест
 // apps/api/src/cli/seed.test.ts читает созданное через API под менеджером.
 //
 // Каждая созданная запись помечена внешней ссылкой external_link с системой `seed` и ключом из
@@ -200,8 +200,6 @@ export interface ProjectCounts {
   organizations: number
   contacts: number
   deals: number
-  /** Сделки плана, которые база не приняла: у человека уже есть открытая сделка в воронке. */
-  skippedDeals: number
   /** Заметки сделок (notes-store.ts). */
   notes: NotesCounts
 }
@@ -432,7 +430,7 @@ export async function writeProject(
     const createdDeals = new Set<string>()
     const deals = await ensure(db, pid, 'deal', plan.deals, async (rows) => {
       const custom = new Map(rows.map(({ id, item }) => [id, customOf(item.custom)]))
-      const inserted = await db
+      await db
         .insertInto('deal')
         .values(
           rows.map(({ id, item }) => {
@@ -469,17 +467,11 @@ export async function writeProject(
             }
           }),
         )
-        // «Одна открытая сделка у человека в воронке» (индекс deal_one_open_per_contact): если
-        // у контакта уже есть открытая сделка, созданная руками, сделка плана не создаётся.
-        .onConflict((oc) => oc.doNothing())
-        .returning('id')
         .execute()
-      const done = new Set(inserted.map((r) => r.id))
-      const kept = rows.filter((r) => done.has(r.id))
-      for (const { item } of kept) createdDeals.add(item.key)
+      for (const { item } of rows) createdDeals.add(item.key)
       // Первое значение поля ставит ему first_value_at, как запись значений через API
       // (apps/api/src/fields/values.ts, finishCustom): после него код поля не меняется.
-      const filled = [...new Set(kept.flatMap((r) => custom.get(r.id)?.fieldIds ?? []))]
+      const filled = [...new Set(rows.flatMap((r) => custom.get(r.id)?.fieldIds ?? []))]
       if (filled.length > 0) {
         await db
           .updateTable('field_definition')
@@ -489,7 +481,7 @@ export async function writeProject(
           .execute()
       }
       // Участники и строки товаров тоже помечены: --reset отличает их от добавленных руками.
-      const participants = kept.flatMap(({ id, item }) =>
+      const participants = rows.flatMap(({ id, item }) =>
         item.participants.map((p, n) => ({
           key: `${item.key}/participant-${n + 1}`,
           values: {
@@ -514,7 +506,7 @@ export async function writeProject(
           participants.map((p) => ({ id: p.values.id, key: p.key })),
         )
       }
-      const lines = kept.flatMap(({ id, item }) =>
+      const lines = rows.flatMap(({ id, item }) =>
         item.lines.map((line, n) => {
           const productId = products.ids.get(line.productKey)
           if (!productId) throw new Error(`нет товара ${line.productKey}`)
@@ -544,7 +536,7 @@ export async function writeProject(
           lines.map((l) => ({ id: l.values.id, key: l.key })),
         )
       }
-      return [...done]
+      return rows.map((r) => r.id)
     })
 
     // Метки сделок (тикет crm-pipedrive-look/43) — после сделок: ставятся сделкам плана.
@@ -557,7 +549,6 @@ export async function writeProject(
       organizations: organizations.created,
       contacts: contacts.created,
       deals: deals.created,
-      skippedDeals: plan.deals.length - deals.ids.size,
       notes,
     }
   })

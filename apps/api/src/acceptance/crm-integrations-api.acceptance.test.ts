@@ -538,24 +538,26 @@ describe('приёмка crm-integrations-api: сервис работает с 
     }
   })
 
-  it('5. телефон → контакт → его открытая сделка в воронке; вторая сделка — 409 OPEN_DEAL_EXISTS с её id', async () => {
+  it('5. телефон → контакт → его открытые сделки в воронке, последняя изменённая первой; вторая открытая создаётся (тикет crm-deals/17)', async () => {
     const { key, pipeline } = alpi
     // «+» в адресе без кодирования сервер получает пробелом — как в curl из сценария.
     for (const phone of [OLENA.phone, encodeURIComponent(OLENA.phone)]) {
       const found = await page<{ id: string }>(key, `/v1/contacts?phone=${phone}`)
       expect([phone, ids(found.data)]).toEqual([phone, [olena.contact]])
     }
-    const recipe = `/v1/deals?primary_contact=${olena.contact}&pipeline=${pipeline}&status=open`
+    const recipe = `/v1/deals?primary_contact=${olena.contact}&pipeline=${pipeline}&status=open&sort=updatedAt:desc`
     expect(ids((await page<BoardDeal>(key, recipe)).data)).toEqual([olena.deal])
 
-    const second = await key.api('POST', '/v1/deals', {
+    const create = {
       body: { title: 'Повторна заявка', pipelineId: pipeline, contactId: olena.contact },
       headers: { 'Idempotency-Key': randomUUID() },
-    })
-    expect(await refusal(second)).toEqual({
-      status: 409,
-      body: { code: 'OPEN_DEAL_EXISTS', details: { dealId: olena.deal } },
-    })
+    }
+    const second = await json<{ id: string }>(await key.api('POST', '/v1/deals', create), 201)
+    // Повтор с тем же ключом третьей сделки не создаёт.
+    expect(await json(await key.api('POST', '/v1/deals', create), 201)).toEqual(second)
+    expect(ids((await page<BoardDeal>(key, recipe)).data)).toEqual([second.id, olena.deal])
+    // Дальше в сценарии у контакта снова одна сделка.
+    expect((await session(alpi, admin).api('DELETE', `/v1/deals/${second.id}`)).status).toBe(204)
     const all = await page<BoardDeal>(key, `/v1/deals?primary_contact=${olena.contact}`)
     expect(ids(all.data)).toEqual([olena.deal])
   })
