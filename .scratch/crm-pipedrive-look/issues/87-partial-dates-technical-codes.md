@@ -25,6 +25,7 @@ Source: находки допроверки готовности (crm-build/17),
 
 - [ ] Тесты: недописанная дата в карточке, ячейке списка, форме и фильтре; пустое поле очищается; год 0026 и 20265 — отказ в форме и по ключу API.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу, пять прогонов: values, filters/index, date-years, bad-dates, cursor-year, date-input, custom-fields, inline-cell, new-deal-dialog, task-form, task-draft, condition-row, quick-conditions, filter-editor, format, deal-card-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
+  - evidence: test-run pass · правки по проверке, `pnpm vitest run` по одному файлу, пять прогонов: date-years, pipedrive-sync/{purchases,fields,deals,tasks,leads}, date-input, inline-cell, contacts-list-page, organizations-list-page, api-keys-page, intake-sources-page, webhooks-page, --maxWorkers 1 --testTimeout 60000, exit 0; 18 мутантов красные · mac - · ddc90521ba4582527e22c4ac3354483c0aaedfc1
 - [ ] Тесты: журнал и отчёт отмены без технических кодов, uk и ru.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу, пять прогонов: audit/titles, audit-page, history-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac - · d5f8124194ebf9e65ba8e58aeba6d13e12624caa
 - [ ] Снимки сообщения о дате и журнала, 1440 px.
