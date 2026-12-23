@@ -219,7 +219,10 @@ export async function columnValues(page: Page, header: string): Promise<string[]
 
 /** Список загрузился: есть строка «Знайдено: …». */
 export async function listCount(page: Page): Promise<number> {
-  const text = await page.locator('.list-count').textContent({ timeout: 15_000 })
+  // «Рахуємо…» на месте числа — ещё не число (тикет crm-build/24).
+  const text = await page
+    .locator('.list-count:not(.list-count--none)')
+    .textContent({ timeout: 15_000 })
   const digits = text?.replace(/[^\d]/g, '')
   if (!digits) throw new Error(`нет числа найденных: ${text}`)
   return Number(digits)

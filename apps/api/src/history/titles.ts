@@ -15,6 +15,8 @@ import { requestViewer } from '../roles/scope.ts'
 // (contacts/shown-name.ts, тикет crm-integrations-api/29). Удалённая окончательно, вне охвата и
 // другие виды записей (заметка, файл, товар сделки) — без названия: клиент показывает начало id,
 // и отчёт чужого отката (его видит администратор) не выдаёт больше, чем карточки.
+// Те же названия — у связей задач (`GET /v1/tasks?include=names`, тикет crm-build/24), но только
+// живых записей (`live`): карточка записи из корзины отвечает 404, и имени у неё нет ни у кого.
 
 /** Ключ записи в карте названий. */
 export const titleKey = (entityType: string, entityId: string) => `${entityType}:${entityId}`
@@ -86,7 +88,7 @@ export async function recordsInTrash(
 export async function recordTitles(
   c: Ctx,
   refs: readonly { entityType: string; entityId: string }[],
-  { includeMerged = false }: { includeMerged?: boolean } = {},
+  { includeMerged = false, live = false }: { includeMerged?: boolean; live?: boolean } = {},
 ): Promise<Map<string, string>> {
   const titles = new Map<string, string>()
   const idsOf = (type: string) => [
@@ -112,6 +114,7 @@ export async function recordTitles(
           .where('id', 'in', deals)
           .$if(!includeMerged, (qb) => qb.where('merged_into_id', 'is', null))
           .where(dealInScope(sql.ref('deal.owner_id'), permissions.scopes.deals.read, viewer))
+          .$if(live, (qb) => qb.where('deleted_at', 'is', null))
           .execute()
       ).map((row) => ({ id: titleKey('deal', row.id), title: row.title })),
     )
@@ -128,6 +131,7 @@ export async function recordTitles(
               includeMerged,
             }),
           )
+          .$if(live, (qb) => qb.where('deleted_at', 'is', null))
           .execute()
       ).map((row) => ({ id: titleKey('contact', row.id), title: shownName(row) })),
     )
@@ -139,6 +143,7 @@ export async function recordTitles(
           .selectFrom('organization')
           .select(['id', 'name'])
           .where('id', 'in', organizations)
+          .$if(live, (qb) => qb.where('deleted_at', 'is', null))
           .execute()
       ).map((row) => ({ id: titleKey('organization', row.id), title: row.name })),
     )

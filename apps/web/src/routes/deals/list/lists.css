@@ -33,10 +33,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Место счётчика — постоянной ширины: «Рахуємо…» сменяется числом, и панель не сдвигается (тикет
+   crm-build/24). */
 .list-count {
+  min-width: 17ch;
   color: var(--ink-2);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .list-selection {

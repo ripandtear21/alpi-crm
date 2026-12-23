@@ -3,8 +3,11 @@
   "count_few": "{{count}} угоди",
   "count_many": "{{count}} угод",
   "count_other": "{{count}} угоди",
+  "countAtLeast": "{{total}} угод",
   "totals": {
     "label": "Підсумок за фільтром",
+    "pending": "Рахуємо підсумок…",
+    "failed": "Підсумок порахувати не вдалося",
     "uah": "≈ {{amount}}",
     "rate": "курс НБУ на {{date}}",
     "noRate": "курс НБУ недоступний"

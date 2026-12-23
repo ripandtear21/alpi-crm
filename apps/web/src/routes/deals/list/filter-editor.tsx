@@ -22,6 +22,7 @@ import {
 } from '../../../components/filter-menu/condition-row.tsx'
 import { InfoIcon, LockIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { visibilityChoices } from '../../../components/filter-menu/save-filter-form.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -71,7 +72,7 @@ export interface FilterPreview {
   /** Первые записи (до 10): ячейки — в порядке `headers`. */
   rows: { id: string; cells: ReactNode[] }[]
   count: number
-  /** Число — оценка базы (выше EXACT_COUNT_LIMIT): показывается с «≈». */
+  /** Число — нижняя граница: записей не меньше, показывается как «10 000+». */
   approximate: boolean
 }
 
@@ -590,10 +591,14 @@ function TreeView({
 /** Первые записи «Попередній перегляд» и их число по условиям редактора. */
 function PreviewTable({ entity, preview }: { entity: ConditionEntity; preview: FilterPreview }) {
   const { t } = useTranslation('filters')
-  const count = t(`preview.count.${entity}`, { count: preview.count })
+  const { formatNumber } = useFormat()
   return (
     <section className="filter-preview" aria-label={t('editor.preview')}>
-      <p>{preview.approximate ? `≈ ${count}` : count}</p>
+      <p>
+        {preview.approximate
+          ? t(`preview.atLeast.${entity}`, { total: `${formatNumber(preview.count)}+` })
+          : t(`preview.count.${entity}`, { count: preview.count })}
+      </p>
       {preview.rows.length > 0 && (
         <div className="ui-table-wrap">
           <table className="ui-table">

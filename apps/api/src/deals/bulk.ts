@@ -11,6 +11,7 @@ import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-lo
 import { emitDealChanges } from '../events/deal-events.ts'
 import { anyMissing, missingRequired } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
+import { roomForSets } from '../http/query-limit.ts'
 import { lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealsWhere } from './board.ts'
@@ -76,6 +77,7 @@ async function selectByFilter(
     custom,
     timezone,
   } as const
+  await roomForSets(trx)
   const rows = await trx
     .selectFrom('deal')
     .select('deal.id')

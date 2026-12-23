@@ -5,6 +5,7 @@ import { type Ctx, fail, refuse } from '../contacts/http.ts'
 import { type BoardDeal, decodeCursor, listDealsPage, readDealsQuery } from '../deals/board.ts'
 import { dealContext } from '../deals/store.ts'
 import type { CatalogField } from '../filters/custom.ts'
+import { roomForSets } from '../http/query-limit.ts'
 import {
   type CsvValue,
   csvHeader,
@@ -165,6 +166,7 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
     let cursor = start
     while (true) {
       const { page, customNames } = await withProject(rootDb, projectId, async (trx) => {
+        await roomForSets(trx)
         const page = await listDealsPage({ ...ctx, db: trx }, filters, {
           limit: EXPORT_BATCH,
           sort,

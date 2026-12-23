@@ -12,6 +12,7 @@ import { useFormat } from '../../format/format-provider.tsx'
 import { duplicatesQueryKey, useDuplicateCounts } from '../../layout/duplicates-counter.tsx'
 import { NoAccess } from '../../layout/no-access.tsx'
 import { useOfflineText } from '../../offline.ts'
+import { useReadFailureText } from '../../query-timeout.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -54,12 +55,13 @@ const recordName = (record: GroupRecord) =>
 
 function useErrorText() {
   const { t } = useTranslation('duplicates')
+  const failureText = useReadFailureText()
   const offlineText = useOfflineText()
   return (error: unknown) => {
     const offline = offlineText(error)
     if (offline) return offline
     const code = error instanceof DuplicatesApiError ? error.code : ''
-    return t(`errors.${code}`, { defaultValue: t('errors.unknown', { code }) })
+    return failureText(error, t(`errors.${code}`, { defaultValue: t('errors.unknown', { code }) }))
   }
 }
 

@@ -3,8 +3,11 @@
   "count_few": "{{count}} сделки",
   "count_many": "{{count}} сделок",
   "count_other": "{{count}} сделки",
+  "countAtLeast": "{{total}} сделок",
   "totals": {
     "label": "Итог по фильтру",
+    "pending": "Считаем итог…",
+    "failed": "Итог посчитать не удалось",
     "uah": "≈ {{amount}}",
     "rate": "курс НБУ на {{date}}",
     "noRate": "курс НБУ недоступен"

@@ -411,13 +411,14 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
 /**
  * Условие WHERE выдачи: охват, не в корзине, не слита с другой (тикет crm-intake/02), фильтры и
  * дополнительное условие `extra`. Одно на канбан, список, агрегаты, счётчик, выгрузку и выбор
- * массовой операции по фильтру.
+ * массовой операции по фильтру. `firstRows` — запрос берёт только страницу (compileDealFilter).
  */
 export function dealsWhere(
   eb: ExpressionBuilder<Database, 'deal'>,
   ctx: DealViewer,
   filters: DealFilters,
   extra: DealCondition | undefined,
+  options: { firstRows?: boolean } = {},
 ): Expression<SqlBool> {
   const conditions: Expression<SqlBool>[] = [
     eb('deal.deleted_at', 'is', null),
@@ -471,6 +472,7 @@ export function dealsWhere(
           tasks: { permissions: ctx.permissions, viewer: ctx.viewer },
         },
         filters.archived === 'any',
+        options,
       ),
     )
   }
@@ -858,7 +860,7 @@ export async function listDealsPage(
     // То же выражение, что у фильтра «час неактивності» (filters/custom.ts).
     .select(dealRottenSinceSql(now, filters.timezone).as('rotten_since'))
     .select(key.text.as('sort_value'))
-    .where((eb) => dealsWhere(eb, ctx, filters, extra))
+    .where((eb) => dealsWhere(eb, ctx, filters, extra, { firstRows: true }))
     // Пустые — в конце при обоих направлениях. У непустых колонок — без NULLS LAST: порядок
     // канбана (stage_changed_at desc, id desc) идёт по индексу.
     .orderBy(
@@ -1137,7 +1139,7 @@ export async function listDeals(
   return ok(withUnavailable(await listDealsPage(ctx, filters, { ...page, customCodes }), filters))
 }
 
-/** `GET /v1/deals/count`: число сделок выдачи (до порога точно, выше — оценка). */
+/** `GET /v1/deals/count`: число сделок выдачи (countRows: точно, а если долго — «не меньше 10 000»). */
 export async function countDeals(
   c: Ctx,
   ctx: DealContext,

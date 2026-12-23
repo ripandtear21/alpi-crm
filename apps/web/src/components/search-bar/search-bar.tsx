@@ -4,6 +4,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MOBILE_MEDIA_QUERY, useMediaQuery } from '../../layout/use-media-query.ts'
+import { useReadFailureText } from '../../query-timeout.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -154,6 +155,7 @@ function SearchBox({
   onDone?: () => void
 }) {
   const { t } = useTranslation('layout')
+  const failureText = useReadFailureText()
   const navigate = useNavigate()
   const baseId = useId()
   const listId = `${baseId}-list`
@@ -249,7 +251,7 @@ function SearchBox({
       status =
         results.error instanceof SearchApiError && results.error.status === 403
           ? t('search.forbidden')
-          : t('search.failed')
+          : failureText(results.error, t('search.failed'))
     } else if (hits.length === 0) status = t('search.empty')
   }
   const hasMore =

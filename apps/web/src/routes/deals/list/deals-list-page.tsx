@@ -588,7 +588,9 @@ function DealsListBody({
         selectable
         ownersTab
         pipelines={pipelines.data ?? []}
-        countLabel={(count) => tDeals('count', { count })}
+        countLabel={({ count, approximate }, total) =>
+          approximate ? tDeals('countAtLeast', { total }) : tDeals('count', { count })
+        }
         footer={(scope) => <DealTotalsRow api={api} projectId={projectId} scope={scope} />}
         renderSelection={(selection, access) => (
           <DealBulk
@@ -647,7 +649,11 @@ function DealTotalsRow({
     queryFn: () => api.dealTotals(projectId, scope),
     retry: false,
   })
-  if (!totals.data) return null
+  // Итог приходит после строк (тикет crm-build/24): его место занято сразу, таблица не прыгает.
+  // Не обновился — так и сказано: прежний итог не стоит молча как свежий.
+  if (!totals.data || totals.isError) {
+    return <p className="list-totals">{t(totals.isError ? 'totals.failed' : 'totals.pending')}</p>
+  }
   const { count, sums, totalUah, rateDate } = totals.data
   return (
     <p className="list-totals" role="status" aria-label={t('totals.label')}>
@@ -695,7 +701,7 @@ function DealBulk({
               ? { filter: visibleBulkFilter(selection.selection.filter, closed) }
               : selection.selection
           }
-          total={selection.count}
+          total={selection.total}
           actions={actions}
           pipelines={pipelines.filter((p) => p.archivedAt === null)}
           owners={owners}

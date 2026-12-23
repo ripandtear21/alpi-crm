@@ -29,6 +29,10 @@ import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
 //   подтвердить; результат тикета crm-deals/08).
 // - Текст — подстрока (ILIKE) или похожие слова (оператор <% pg_trgm): находит часть фамилии
 //   с опечаткой. Выше — более похожие (word_similarity).
+// - Похожих на частый запрос — десятки тысяч, а показать надо десять первых (тикет crm-build/24).
+//   Поэтому сначала ищутся только сильно похожие (STRONG_SIMILARITIES): порядок выдачи — по
+//   похожести, и если их набралось на группу, остальные всё равно стояли бы ниже. Не набралось —
+//   полный поиск. Выдача и «есть ещё» от ступеней не зависят (search.test.ts).
 // - Кандидатов выбирают представления *_search (packages/db/migrations/0015_search.ts): только
 //   через них триграммный индекс работает под row-level security. Подзапрос с OFFSET 0 —
 //   граница для планировщика: иначе он сливает представление с той же таблицей запроса
@@ -51,6 +55,11 @@ const GROUP_SIZE = 10
  * «Вигаданенко» — 0.3), а выше в выдаче всё равно стоят более похожие.
  */
 const WORD_SIMILARITY_THRESHOLD = 0.4
+/**
+ * Ступени сильной похожести до полного поиска: 1 — запрос стоит в тексте целыми словами; 0.66 —
+ * начало слова от двух букв (у него похожесть от 2/3).
+ */
+const STRONG_SIMILARITIES = [1, 0.66] as const
 
 const PHONE_LIKE = /^\+?[\d\s().-]+$/
 
@@ -126,18 +135,56 @@ function candidates(view: string, match: RawBuilder<unknown>) {
   return sql<string>`(select id from ${sql.table(view)} where ${match} offset 0)`
 }
 
-/** Текст похож на запрос `q`: подстрока `pattern` или похожие слова (индекс gin_trgm_ops). */
-function textMatch(q: string, pattern: string) {
-  return sql`(text ilike ${pattern} or ${q} <% text)`
+/** Какие совпадения текста ищутся: все или только похожие не меньше порога pg_trgm. */
+export type TextMatches = 'all' | 'similar'
+
+/**
+ * Текст похож на запрос `q`: подстрока `pattern` или похожие слова (индекс gin_trgm_ops);
+ * `similar` — только похожие слова: подстрока бывает похожа меньше порога.
+ */
+function textMatch(q: string, pattern: string, matches: TextMatches) {
+  return matches === 'similar' ? sql`${q} <% text` : sql`(text ilike ${pattern} or ${q} <% text)`
+}
+
+/** Порог оператора <% — до следующего вызова, не дольше транзакции (третий аргумент true). */
+export async function setSimilarityThreshold(db: Kysely<Database>, threshold: number) {
+  await sql`select set_config('pg_trgm.word_similarity_threshold', ${String(threshold)}, true)`.execute(
+    db,
+  )
+}
+
+/**
+ * Первые строки поиска по тексту: ступенями, от сильно похожих ко всем. `build` строит запрос
+ * группы — он упорядочен по похожести, до GROUP_SIZE + 1 строк. Полная группа на ступени — ответ.
+ */
+export async function rankedRows<T>(
+  db: Kysely<Database>,
+  build: (matches: TextMatches) => { execute(): Promise<T[]> },
+): Promise<T[]> {
+  for (const threshold of STRONG_SIMILARITIES) {
+    await setSimilarityThreshold(db, threshold)
+    const rows = await build('similar').execute()
+    if (rows.length > GROUP_SIZE) return rows
+  }
+  await setSimilarityThreshold(db, WORD_SIMILARITY_THRESHOLD)
+  return build('all').execute()
 }
 
 const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
 
-export function dealsQuery(db: Kysely<Database>, query: SearchQuery, scope: Scope, viewer: Viewer) {
+/** Ищутся ли сделки: по тексту и по номеру Pipedrive; у email и телефона — нет. */
+const searchesDeals = (query: SearchQuery) => query.kind === 'text' || query.pipedriveId !== null
+
+export function dealsQuery(
+  db: Kysely<Database>,
+  query: SearchQuery,
+  scope: Scope,
+  viewer: Viewer,
+  matches: TextMatches = 'all',
+) {
   // Номер Pipedrive из одних цифр — запрос вида «телефон»: название ищется теми же цифрами.
-  if (query.kind !== 'text' && query.pipedriveId === null) return null
   const pattern = query.kind === 'text' ? query.pattern : likePattern(query.q)
-  const titled = candidates('deal_search', textMatch(query.q, pattern))
+  const titled = candidates('deal_search', textMatch(query.q, pattern, matches))
   const linked = query.pipedriveId === null ? null : pipedriveLinked('deal', query.pipedriveId)
   // Кандидаты по названию и по номеру — одним подзапросом (UNION): условие на id то же, что без
   // номера.
@@ -163,10 +210,11 @@ export function contactsQuery(
   query: SearchQuery,
   scope: Scope,
   viewer: Viewer,
+  matches: TextMatches = 'all',
 ) {
   const ids =
     query.kind === 'text'
-      ? candidates('contact_search', textMatch(query.q, query.pattern))
+      ? candidates('contact_search', textMatch(query.q, query.pattern, matches))
       : query.kind === 'email'
         ? candidates('contact_email_search', sql`text like ${query.pattern}`)
         : query.kind === 'phone-digits'
@@ -191,12 +239,19 @@ export function contactsQuery(
     .limit(GROUP_SIZE + 1)
 }
 
-export function organizationsQuery(db: Kysely<Database>, query: SearchQuery) {
-  if (query.kind !== 'text') return null
+export function organizationsQuery(
+  db: Kysely<Database>,
+  query: SearchQuery & { kind: 'text' },
+  matches: TextMatches = 'all',
+) {
   return db
     .selectFrom('organization')
     .select(['id', 'name'])
-    .where('id', 'in', candidates('organization_search', textMatch(query.q, query.pattern)))
+    .where(
+      'id',
+      'in',
+      candidates('organization_search', textMatch(query.q, query.pattern, matches)),
+    )
     .where('deleted_at', 'is', null)
     .orderBy(sql`word_similarity(${query.q}, name)`, 'desc')
     .orderBy('name')
@@ -213,25 +268,23 @@ async function search(c: Ctx, query: SearchQuery): Promise<SearchResponse | null
   if (!access) return null
   const { permissions } = access
   const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
-  // Только до конца транзакции запроса (третий аргумент true).
-  await sql`select set_config('pg_trgm.word_similarity_threshold', ${String(WORD_SIMILARITY_THRESHOLD)}, true)`.execute(
-    db,
-  )
-
-  const deals = can(permissions, 'deals', 'view')
-    ? dealsQuery(db, query, permissions.scopes.deals.read, viewer)
-    : null
-  const contacts = can(permissions, 'contacts', 'view')
-    ? contactsQuery(db, query, permissions.scopes.contacts.read, viewer)
-    : null
-  const organizations = can(permissions, 'organizations', 'view')
-    ? organizationsQuery(db, query)
-    : null
+  const { deals, contacts } = permissions.scopes
 
   // Запросы идут по очереди: у транзакции проекта одно соединение.
-  const dealRows = deals ? await deals.execute() : []
-  const contactRows = contacts ? await contacts.execute() : []
-  const organizationRows = organizations ? await organizations.execute() : []
+  const dealRows =
+    can(permissions, 'deals', 'view') && searchesDeals(query)
+      ? await rankedRows(db, (matches) => dealsQuery(db, query, deals.read, viewer, matches))
+      : []
+  // Телефон и email — без ступеней: похожесть имени в их порядке не участвует.
+  const contactRows = !can(permissions, 'contacts', 'view')
+    ? []
+    : query.kind === 'text'
+      ? await rankedRows(db, (matches) => contactsQuery(db, query, contacts.read, viewer, matches))
+      : await contactsQuery(db, query, contacts.read, viewer).execute()
+  const organizationRows =
+    can(permissions, 'organizations', 'view') && query.kind === 'text'
+      ? await rankedRows(db, (matches) => organizationsQuery(db, query, matches))
+      : []
   return {
     deals: group(
       dealRows.map((row) => ({
