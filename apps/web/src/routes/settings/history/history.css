@@ -122,3 +122,12 @@
 .undo-dialog__reason {
   color: var(--ink-2);
 }
+
+/* Названия полей — с большой буквы, как в карточке: «Етап», «Сума». */
+.undo-dialog__field-name {
+  display: inline-block;
+}
+
+.undo-dialog__field-name::first-letter {
+  text-transform: uppercase;
+}

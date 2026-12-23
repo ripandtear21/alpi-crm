@@ -12,6 +12,7 @@ import {
   sampleContact,
 } from '../../components/contact-form/fake-contacts-api.ts'
 import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../components/filter-menu/fake-filter-menu-api.ts'
 import { ContactsApiProvider } from '../../components/organization-form/contacts-api-context.tsx'
@@ -377,6 +378,13 @@ describe('правка в ячейке списка контактов', () => {
     code: 'hobby',
     nameUk: 'Хобі',
   })
+  const born = fieldDef({
+    entity: 'contact',
+    groupId: hobby.groupId,
+    code: 'born',
+    type: 'date',
+    nameUk: 'День народження',
+  })
   const locked = fieldDef({
     entity: 'contact',
     groupId: READ_ONLY_GROUP,
@@ -407,7 +415,7 @@ describe('правка в ячейке списка контактов', () => {
       },
       permissions,
     )
-    lists.customFields = [hobby, locked, secret]
+    lists.customFields = [hobby, born, locked, secret]
     lists.permissions.fieldGroups = {
       ...lists.permissions.fieldGroups,
       [READ_ONLY_GROUP]: 'read',
@@ -420,6 +428,7 @@ describe('правка в ячейке списка контактов', () => {
       'organization',
       'language',
       `custom.${hobby.id}`,
+      `custom.${born.id}`,
       `custom.${locked.id}`,
       `custom.${secret.id}`,
     ]
@@ -588,6 +597,33 @@ describe('правка в ячейке списка контактов', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/неправильне значення/)
     expect(await within(await table()).findByRole('link', { name: 'Ірина Мельник' })).toBeTruthy()
     expect(contacts.calls).toEqual([])
+  })
+
+  // Тикет crm-pipedrive-look/87: сообщение ячейки снимает сама ячейка.
+  it('недописанная дата: сообщение, запроса нет; дописали и сохранили — сообщения нет', async () => {
+    const { lists } = await renderEditable()
+    fireEvent.click(await pencil('День народження'))
+    const input = within(await row()).getByLabelText('День народження', { selector: 'input' })
+    typePart(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toContain('Введіть дату повністю')
+    const sentCustom = () => lists.calls.filter((call) => call.method === 'updateRelated')
+    expect(sentCustom()).toEqual([])
+
+    typeWhole(input, '1931-07-04')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('04.07.1931'))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(sentCustom()).toHaveLength(1)
+
+    fireEvent.click(await pencil('День народження'))
+    const again = within(await row()).getByLabelText('День народження', { selector: 'input' })
+    typePart(again)
+    fireEvent.blur(again)
+    await screen.findByRole('alert')
+    fireEvent.keyDown(again, { key: 'Escape' })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(sentCustom()).toHaveLength(1)
   })
 
   it('организация контакта: поиск записи в ячейке, выбор, Enter — организация в строке', async () => {

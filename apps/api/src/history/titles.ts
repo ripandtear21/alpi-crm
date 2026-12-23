@@ -19,10 +19,14 @@ import { requestViewer } from '../roles/scope.ts'
 /** Ключ записи в карте названий. */
 export const titleKey = (entityType: string, entityId: string) => `${entityType}:${entityId}`
 
-/** Названия записей `refs`, видимых автору запроса: ключ titleKey → название. */
+/**
+ * Названия записей `refs`, видимых автору запроса: ключ titleKey → название. `includeMerged` — и
+ * слитых в том же охвате: их называет журнал слияний (audit/routes.ts, тикет crm-pipedrive-look/87).
+ */
 export async function recordTitles(
   c: Ctx,
   refs: readonly { entityType: string; entityId: string }[],
+  { includeMerged = false }: { includeMerged?: boolean } = {},
 ): Promise<Map<string, string>> {
   const titles = new Map<string, string>()
   const idsOf = (type: string) => [
@@ -46,7 +50,7 @@ export async function recordTitles(
           .selectFrom('deal')
           .select(['id', 'title'])
           .where('id', 'in', deals)
-          .where('merged_into_id', 'is', null)
+          .$if(!includeMerged, (qb) => qb.where('merged_into_id', 'is', null))
           .where(dealInScope(sql.ref('deal.owner_id'), permissions.scopes.deals.read, viewer))
           .execute()
       ).map((row) => ({ id: titleKey('deal', row.id), title: row.title })),
@@ -59,7 +63,11 @@ export async function recordTitles(
           .selectFrom('contact')
           .select(['id', 'first_name', 'last_name', 'deleted_at'])
           .where('id', 'in', contacts)
-          .where((eb) => contactScopePredicate(eb, permissions.scopes.contacts.read, viewer))
+          .where((eb) =>
+            contactScopePredicate(eb, permissions.scopes.contacts.read, viewer, undefined, {
+              includeMerged,
+            }),
+          )
           .execute()
       ).map((row) => ({ id: titleKey('contact', row.id), title: shownName(row) })),
     )

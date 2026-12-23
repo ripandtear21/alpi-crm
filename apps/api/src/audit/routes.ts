@@ -11,7 +11,9 @@ import {
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import type { AccessEnv } from '../auth/access-guard.ts'
+import type { Ctx } from '../contacts/http.ts'
 import { validCursorValue } from '../filters/page.ts'
+import { recordTitles, titleKey } from '../history/titles.ts'
 import { type PermissionsEnv, requireStandalone } from '../middleware/permissions.ts'
 
 // Просмотр журнала (тикет crm-foundation/07).
@@ -125,6 +127,53 @@ function toPage<A extends string>(rows: Row[], limit: number): AuditPage<A & Aud
   }
 }
 
+/** Записи, которые запись журнала называет по id: стороны слияния и запись закреплённой заметки. */
+function namedRecords(row: Row): { entityType: string; entityId: string }[] {
+  const { details } = row
+  const refs =
+    row.action === 'contact.merged' || row.action === 'contact.unmerged'
+      ? [
+          ['contact', row.entity_id],
+          ['contact', details.mergedContactId],
+        ]
+      : row.action === 'deal.merged' || row.action === 'deal.unmerged'
+        ? [
+            ['deal', row.entity_id],
+            ['deal', details.mergedDealId],
+          ]
+        : row.action === 'note.pinned' || row.action === 'note.unpinned'
+          ? [[details.recordType, details.recordId]]
+          : []
+  return refs.flatMap(([entityType, entityId]) =>
+    typeof entityType === 'string' && typeof entityId === 'string' && UUID.test(entityId)
+      ? [{ entityType, entityId }]
+      : [],
+  )
+}
+
+/**
+ * Имена записей страницы журнала — по правам и охвату читающего (history/titles.ts): право на
+ * журнал само по себе карточек не открывает.
+ */
+async function withTitles<A extends AuditEntry['action']>(
+  c: Ctx,
+  rows: Row[],
+  page: AuditPage<A>,
+): Promise<AuditPage<A>> {
+  const refs = new Map(rows.map((row) => [row.id, namedRecords(row)]))
+  const titles = await recordTitles(c, [...refs.values()].flat(), { includeMerged: true })
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      const named = (refs.get(item.id) ?? []).flatMap(({ entityType, entityId }) => {
+        const title = titles.get(titleKey(entityType, entityId))
+        return title === undefined ? [] : [[entityId, title] as const]
+      })
+      return named.length === 0 ? item : { ...item, titles: Object.fromEntries(named) }
+    }),
+  }
+}
+
 const CURSOR_AT_SQL = `to_char(l.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
 
 /** Журнал текущего проекта: `/audit`. */
@@ -172,7 +221,8 @@ export function auditRoutes() {
       if (action) builder = builder.where('l.action', '=', action)
       if (actor) builder = builder.where('l.actor_id', '=', actor)
       const rows = await builder.execute()
-      return c.json<AuditPage<ProjectAuditAction>>(toPage(rows, query.limit))
+      const page: AuditPage<ProjectAuditAction> = toPage(rows, query.limit)
+      return c.json(await withTitles(c, rows, page))
     })
     .get('/actors', requireStandalone('project_settings'), async (c) => {
       // Для фильтра «пользователь»: все, кто есть в журнале проекта, — и уже не участники.

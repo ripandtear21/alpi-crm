@@ -808,6 +808,30 @@ describe('запись', () => {
       ...(await upsertTask(ctx, activity(5091, { person_id: 903 }))),
     ]
     expect(writes.map((w) => w.outcome)).toEqual(['created', 'created'])
+    expect(await openIssues('due_date', 'activity_field')).toEqual([
+      { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+    ])
+  })
+
+  it('срок с годом вне границ — задача на день создания, проблема с исходным значением', async () => {
+    for (const [id, due_date] of [
+      [5092, '0026-03-10'],
+      [5093, '20265-03-10'],
+    ] as const) {
+      const [write] = await upsertTask(ctx, activity(id, { person_id: 903, due_date }))
+      expect(write?.outcome).toBe('created')
+      expect((await taskIn(id, alpi)).start).toBe(T1.slice(0, 10))
+      expect(await openIssues(`due_date:${due_date}`, 'activity_field')).toEqual([
+        { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
+      ])
+      const kept = await sync.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('data')
+        .where('entity_type', '=', 'task')
+        .where('entity_id', '=', String(id))
+        .executeTakeFirstOrThrow()
+      expect(kept.data).toMatchObject({ standard_fields: { due_date } })
+    }
   })
 
   it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {
