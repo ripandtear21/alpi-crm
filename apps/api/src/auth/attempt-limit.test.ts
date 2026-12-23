@@ -396,21 +396,20 @@ describe('подбор пароля', () => {
     const [name = '', value = ''] = own.device() ?? []
     expect(value).not.toBe('')
     const forged = value.replace(/\.[^.]+$/, `.${'A'.repeat(43)}%3D`)
-    for (const [cookie, victim] of [
-      [value, personAt(18)],
-      [forged, personAt(17)],
-    ] as const) {
-      const ip = randomIp()
-      const answers: number[] = []
-      for (let i = 0; i < SIGN_IN_RATE_LIMIT.max + 1; i++) {
-        const b = browser(ip)
-        b.jar.set(name, cookie)
-        // Половина попыток — без cookie: счётчик у них общий.
-        if (i % 2) b.jar.clear()
-        answers.push((await b.signIn(victim.email, 'x')).status)
-      }
-      expect(count(answers, 401)).toBe(SIGN_IN_RATE_LIMIT.max)
+    expect(forged).not.toBe(value)
+    // Адрес израсходовал свой предел на другие записи: пройти может только известный браузер.
+    const ip = randomIp()
+    for (let i = 0; i < SIGN_IN_RATE_LIMIT.max; i++) {
+      expect((await browser(ip).signIn(`${randomUUID()}@example.test`, 'x')).status).toBe(401)
     }
+    const withCookie = async (cookie: string, victim: Person) => {
+      const b = browser(ip)
+      b.jar.set(name, cookie)
+      return (await b.signIn(victim.email, 'x')).status
+    }
+    expect(await withCookie(value, personAt(18))).toBe(429)
+    expect(await withCookie(forged, personAt(17))).toBe(429)
+    expect(await withCookie(value, personAt(17))).toBe(401)
   })
 })
 
