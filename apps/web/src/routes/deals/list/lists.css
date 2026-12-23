@@ -66,6 +66,15 @@
   margin: 0;
 }
 
+/* Пальцем: нажимается поле 44 px вокруг флажка 16 px. Отступ гасится полем с минусом, поэтому
+   колонки и строки не меняются (тикет crm-pipedrive-look/74); «Виконано» — в tasks-page.css. */
+@media (pointer: coarse) {
+  .list-table__check .ui-check {
+    margin: -14px;
+    padding: 14px;
+  }
+}
+
 /* Строка списка — в одну линию, как в Pipedrive: на узком экране таблица прокручивается вбок
    (.ui-table-wrap), а не переносит значения и не растёт выше 36 px (тикет crm-pipedrive-look/59). */
 .list-table td,

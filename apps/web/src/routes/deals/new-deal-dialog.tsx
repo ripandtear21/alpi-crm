@@ -468,7 +468,7 @@ export function NewDealDialog({
             setSearch(option.label)
           }}
           placeholder={t('newDeal.contactPlaceholder')}
-          emptyText={t('newDeal.noContacts')}
+          {...(suggestions.isSuccess ? { emptyText: t('newDeal.noContacts') } : {})}
         />
       </div>
     )
@@ -524,7 +524,9 @@ export function NewDealDialog({
               options={organizationOptions}
               onSelect={(option) => void chooseOrganization(option)}
               placeholder={t('newDeal.organizationPlaceholder')}
-              emptyText={t('newDeal.noOrganizations')}
+              {...(organizationSuggestions.isSuccess
+                ? { emptyText: t('newDeal.noOrganizations') }
+                : {})}
             />
           )}
           {fieldError('organization') && (

@@ -226,6 +226,14 @@
   margin: 0;
 }
 
+/* Пальцем — поле 44 px вокруг флажка, как у «Вибрати» (lists.css). */
+@media (pointer: coarse) {
+  .tasks-page .list-table td > .ui-check {
+    margin: -14px;
+    padding: 14px;
+  }
+}
+
 /* Ячейка с текстом: не шире 240 px — длинное название, список людей или email; короткое — по
    содержимому. */
 .tasks-clip {

@@ -218,6 +218,23 @@ describe('Форма задачи: подстановка и типы', () => {
     expect(screen.queryByRole('button', { name: 'Дожим' })).toBeNull()
   })
 
+  // Тикет crm-pipedrive-look/81.
+  it('привязка: «Нічого не знайдено» — только после ответа сервера', async () => {
+    const api = fakeTasksApi()
+    let answer = () => {}
+    api.search = () =>
+      new Promise((resolve) => {
+        answer = () => resolve([])
+      })
+    renderForm(api)
+    await form()
+    await userEvent.type(screen.getByLabelText('Знайти людину'), 'Щось')
+    await new Promise((done) => setTimeout(done, 400))
+    expect(screen.queryByText('Нічого не знайдено')).toBeNull()
+    answer()
+    expect(await screen.findByText('Нічого не знайдено')).toBeTruthy()
+  })
+
   it('убранного человека нет в запросе; найденного — добавляет', async () => {
     const api = fakeTasksApi()
     renderForm(api)

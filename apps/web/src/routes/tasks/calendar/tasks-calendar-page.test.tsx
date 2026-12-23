@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -17,6 +17,7 @@ import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
+import { setViewportWidth } from '../../../test/viewport.ts'
 import { expectedToolbarRows, toolbarShape } from '../tasks-toolbar-shape.ts'
 import { type FakeTaskCalendarApi, fakeTaskCalendarApi } from './fake-calendar-api.ts'
 import { TasksCalendarPage } from './tasks-calendar-page.tsx'
@@ -240,6 +241,43 @@ describe('календарь «Задачі»: виды', () => {
     const dayScroller = hoursOf(today).parentElement as HTMLElement
     expect(dayScroller.contains(allDayOf(today))).toBe(false)
     expect(dayScroller.scrollTop).toBe(8 * 40)
+  })
+
+  // Тикет crm-pipedrive-look/74: на 390 px неделя была нечитаема.
+  it('телефон: календарь открывается днём; неделя — по кнопке, дни листаются вбок', async () => {
+    setViewportWidth(390)
+    renderPage()
+    await day('четвер, 10 грудня 2026')
+    expect(viewButton('День').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByRole('region', { name: 'вівторок, 8 грудня 2026' })).toBeNull()
+    expect(document.querySelector('.tasks-calendar__week--sideways')).toBeNull()
+
+    await userEvent.click(viewButton('Тиждень'))
+    await day('понеділок, 7 грудня 2026')
+    await day('неділя, 13 грудня 2026')
+    const week = document.querySelector('.tasks-calendar__week--sideways') as HTMLElement
+    expect(week.scrollTop).toBe(8 * 40)
+    // «Сьогодні» в той же неделе возвращает прокрутку к сегодня.
+    week.scrollTop = 0
+    await userEvent.click(screen.getByRole('button', { name: 'Сьогодні' }))
+    expect(week.scrollTop).toBe(8 * 40)
+  })
+
+  it('телефон повернули: неделя листается вбок только на узком экране, часы снова с 8:00', async () => {
+    // Начинаем с широкого окна: happy-dom не шлёт первое событие change, если запрос уже совпадал
+    // при подписке (так же — в layout/app-layout.test.tsx).
+    renderPage()
+    await day('понеділок, 7 грудня 2026')
+    const sideways = () => document.querySelector('.tasks-calendar__week--sideways')
+    const hours = () => document.querySelector('.tasks-calendar__scroll') as HTMLElement
+    act(() => setViewportWidth(390))
+    expect(sideways()?.scrollTop).toBe(8 * 40)
+    expect(viewButton('Тиждень').getAttribute('aria-pressed')).toBe('true')
+    // В узкой неделе часы сами не прокручиваются: браузер держит их scrollTop на нуле.
+    hours().scrollTop = 0
+    act(() => setViewportWidth(844))
+    expect(sideways()).toBeNull()
+    expect(hours().scrollTop).toBe(8 * 40)
   })
 
   it('стрелки листают неделю, «Сьогодні» возвращает; «День» — один день', async () => {
