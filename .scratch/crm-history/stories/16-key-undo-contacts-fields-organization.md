@@ -7,108 +7,131 @@ Kind: pr · Epic: crm-history · Ticket: 16 · PR: - · Language: ru
 После тикета 15 отмена изменений ключа API возвращала название, сумму и имена. Телефоны, email, свои поля, дата закрытия, организация сделки и поля организации оставались такими, какими их записал ключ. У этапа, ответственного, архива и текста заметки отмена затирала правку человека, сделанную между двумя изменениями ключа.
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
 
-## 2. Движок: чужая правка — конфликт у всех полей
+## 2. Движок: конфликт — только другое значение
 
-Code: `apps/api/src/history/undo/engine.ts:598-601` · key lines: 599, 600
+Code: `apps/api/src/history/undo/engine.ts:613-630` · key lines: 616, 624, 626, 627
 ```ts
-  const conflicts = new Map<string, ConflictRow>()
-  for (const row of later.rows) conflicts.set(`${row.entity_id}/${row.field}`, row)
-  const conflictOf = (id: string, field: string): ConflictRow | undefined =>
-    conflicts.get(`${id}/${groupOf(field)}`)
-```
-- Что делает: отвечает, есть ли у поля чужая правка после первого изменения ключа в периоде. Раньше у этапа, ответственного, архива и текста заметки считалась только правка после последнего изменения.
-- Почему здесь: пункт 10 тикета требует одного правила для всех полей. Решено без владельца, подтвердить.
-- Без него: ключ сменил этап, человек исправил, ключ сменил ещё раз — отмена вернула бы самый первый этап, и правка человека пропала бы.
-- Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
-- Риски и пробелы test-ов: правка человека в тесте заметки записана строкой истории: чужую заметку по сессии не правят.
-
-## 3. Телефоны: у кого номер останется
-
-Code: `apps/api/src/history/key-undo/contact-keys.ts:111-144` · key lines: 120, 136, 138
-```ts
-async function keepPhones(
-  trx: Transaction<Database>,
-  wanted: readonly { contactId: string; phone: string }[],
-  operationIds: readonly string[],
-): Promise<Set<string>> {
-  const holdersOf = new Map<string, Holder[]>()
-  let next = wanted
-  const asked = new Set(next.map((w) => w.contactId))
-  while (next.length > 0) {
-    const holders = await phoneHolders(trx, next, operationIds)
-    const ids = new Set<string>()
-    for (const holder of holders) {
-      holdersOf.set(holder.contactId, [...(holdersOf.get(holder.contactId) ?? []), holder])
-      if (holder.released && !holder.removed && !asked.has(holder.holderId)) {
-        ids.add(holder.holderId)
-        asked.add(holder.holderId)
-      }
-    }
-    next = ids.size === 0 ? [] : await wantedPhones(trx, [...ids], operationIds)
-  }
-  const kept = new Map<string, boolean>()
-  const keeps = (id: string): boolean => {
-    const known = kept.get(id)
-    if (known !== undefined) return known
-    // Пока ответа нет, контакт мешает сам себе: так круг и находится.
-    kept.set(id, true)
-    const result = (holdersOf.get(id) ?? []).some(
-      (h) => !h.removed && (!h.released || keeps(h.holderId)),
+  const later = await sql<ConflictRow>`
+    with ${touched}, foreign_last as (
+      select distinct on (entity_id, field) *
+      from line where not own
+      order by entity_id, field, recorded desc, id desc
     )
-    kept.set(id, result)
-    return result
-  }
-  return new Set(wanted.map((w) => w.contactId).filter(keeps))
-}
+    select distinct on (l.entity_id, l.name) l.id, l.entity_id, l.name as field,
+      l.recorded as occurred_at, l.actor_id, l.actor_api_key_id, l.actor_intake_source_id,
+      l.after_last
+    from foreign_last l
+    join base b on b.entity_id = l.entity_id and b.field = l.field
+    where l.after_last or b.before is null or case
+      when l.field = any(${[...STATE_FIELDS]}::text[])
+        then (l.after = 'null'::jsonb) is distinct from (b.before = 'null'::jsonb)
+      else l.after is distinct from b.before
+    end
+    order by l.entity_id, l.name, l.recorded desc, l.id desc
+  `.execute(trx)
 ```
-- Что делает: для предпросмотра решает, каким контактам номера не вернуть. Номер у другого контакта мешает, если отмена не уберёт этот контакт и не вернёт ему прежний список. Круг (номера поменяли местами) мешает всем в круге.
-- Почему здесь: тикет требует не терять номера и не плодить дубли, а предпросмотр обещает то же, что сделает отмена. В самой отмене эта функция не нужна: там освободивший номер контакт уже обработан.
-- Без него: предпросмотр обещал бы вернуть номер, который отмена вернуть не сможет, или отказывал бы там, где номер освободится.
+- Что делает: ищет правку, которую отмена затёрла бы. Это последняя чужая строка истории после последнего изменения ключа или между его изменениями, но с другим значением, чем было до ключа. У корзины и архива сравнивается состояние, а не время.
+- Почему здесь: пункт 10 тикета требует одного правила для всех полей. После проверки PR правило уточнено: человек вернул прежнее значение — это не конфликт.
+- Без него: ключ удалил заметку, человек вернул, ключ удалил снова — заметка осталась бы в корзине и через 30 дней стёрлась. А другое значение человека отмена затёрла бы.
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
-- Риски и пробелы test-ов: номера, которые ключ поменял местами, не возвращаются; их правят вручную. Отказ базы на контакте, который держит номер, предпросмотр не предсказывает.
+- Риски и пробелы test-ов: запись, которая была в корзине ещё до ключа, отмена по-прежнему не трогает целиком. Правка человека в тесте заметки записана строкой истории: чужую заметку по сессии не правят.
 
-## 4. Телефоны: сначала тот, у кого номер сейчас
+## 3. Телефоны и email: номер не забирают, если прежний его не получит
 
-Code: `apps/api/src/history/key-undo/contact-keys.ts:190-219` · key lines: 191, 210, 213
+Code: `apps/api/src/history/key-undo/contact-keys.ts:311-339` · key lines: 314, 325, 329, 336
 ```ts
-  async order(trx, ids, operationIds) {
-    const holders = await phoneHolders(
-      trx,
-      await wantedPhones(trx, ids, operationIds),
-      operationIds,
-    )
-    const holdersOf = new Map<string, string[]>()
-    for (const { contactId, holderId } of holders) {
-      holdersOf.set(contactId, [...(holdersOf.get(contactId) ?? []), holderId])
-    }
-    // Обход в глубину: у кого номер сейчас — раньше того, кому он вернётся. Номера по кругу не
-    // разорвать: первому в круге номер занят, поэтому и остальные останутся как есть.
-    const own = new Set(ids)
-    const ordered = new Set<string>()
-    const entered = new Set<string>()
-    for (const start of ids) {
-      const stack = [start]
-      while (stack.length > 0) {
-        const id = stack.at(-1) as string
-        entered.add(id)
-        const next = holdersOf.get(id)?.find((holder) => own.has(holder) && !entered.has(holder))
-        if (next !== undefined) stack.push(next)
-        else {
-          ordered.add(id)
-          stack.pop()
+    for (;;) {
+      const blocked: [id: string, field: KeyField | null, detail: string][] = []
+      for (const [id, { plan, back }] of drafts) {
+        const phoneTaken = [...(back.get('phones') ?? [])].some((key) => {
+          const slot = slotOf('phones', key)
+          // Один номер вернулся бы двоим (дубль был до ключа) — получает первый по id.
+          return (
+            others(id, holders, slot).length > 0 ||
+            others(id, wanted, slot).some((other) => other < id)
+          )
+        })
+        if (phoneTaken) blocked.push([id, 'phones', 'PHONE_TAKEN'])
+        const leaves = plan.action.kind === 'trash' ? KEY_FIELDS : [...back.keys()]
+        for (const field of leaves) {
+          const lost = (received.get(id) ?? []).filter(
+            (slot) =>
+              slot.startsWith(`${field}:`) &&
+              !keeps(id, slot) &&
+              others(id, holders, slot).length + others(id, wanted, slot).length === 0,
+          )
+          if (lost.length === 0) continue
+          for (const slot of lost) for (const giver of taken.get(slot) ?? []) notReturned.add(giver)
+          blocked.push([
+            id,
+            plan.action.kind === 'trash' ? null : field,
+            'CONTACT_KEY_NOT_RETURNED',
+          ])
         }
       }
-    }
-    return [...ordered]
-  },
 ```
-- Что делает: ставит контакт, который отдаёт номер, раньше того, кому номер вернётся.
-- Почему здесь: ключ мог перенести номер с одного контакта на другой. Двух живых контактов с одним телефоном обычная правка не создаёт, и отмена пишет через неё же.
-- Без него: первый контакт получил бы отказ «номер занят», потом второй вернулся бы к списку без этого номера — и номер пропал бы у обоих.
+- Что делает: по кругу проверяет планы контактов. Телефон занят тем, кто его не отдаст, — отказ прежнему контакту. Номер, который ключ перенёс, после отмены не остался бы ни у кого — отказ новому: номер остаётся у него. Круги идут, пока отказы появляются.
+- Почему здесь: проверка PR показала, что номер мог пропасть у обоих контактов. Предпросмотр и отмена зовут одну функцию, поэтому причина у обоих контактов видна и там, и там.
+- Без него: ключ перенёс номер, человек потом правил прежний контакт — отмена забрала бы номер у нового и никому не вернула.
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
-- Риски и пробелы test-ов: проверены обе стороны порядка по id, цепочка из трёх контактов и контакт, созданный ключом.
+- Риски и пробелы test-ов: у окончательно удалённого контакта нет истории, и номер, забранный у него, считается добавленным ключом. Телефоны, которые ключ поменял местами, правят вручную. «Нет прав» только у одного контакта пары не проверено: отменяет администратор.
 
-## 5. Свои поля: причина на каждое поле
+## 4. Группа контактов — в одной точке сохранения
+
+Code: `apps/api/src/history/undo/units.ts:96-119` · key lines: 107, 108, 115, 117
+```ts
+export async function executeUnit(
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  ctx: UndoContext,
+  operationIds: readonly string[],
+  refs: readonly RecordRef[],
+): Promise<void> {
+  let plans = await planRecords(trx, registry, ctx, operationIds, refs, { lock: true })
+  // Каждый проход, кроме последнего, добавляет одну запись с отказом: цикл конечен.
+  for (;;) {
+    const settled = await settlePlans(trx, registry, operationIds, plans)
+    await sql`savepoint undo_unit`.execute(trx)
+    const failed = await runPlans(trx, registry, ctx, settled)
+    if (failed === null) {
+      await sql`release savepoint undo_unit`.execute(trx)
+      const items = settled.flatMap((plan) => plan.items)
+      await writeItems(trx, ctx.projectId, ctx.undoId, items)
+      return
+    }
+    await sql`rollback to savepoint undo_unit`.execute(trx)
+    await sql`release savepoint undo_unit`.execute(trx)
+    plans = plans.map((plan) => (recordKey(plan.ref) === recordKey(failed.ref) ? failed : plan))
+  }
+}
+```
+- Что делает: считает и выполняет связанные контакты вместе. Один получил отказ, в том числе от базы, — сделанное в группе отменяется, и группа считается заново уже с этим отказом.
+- Почему здесь: отказ базы заранее не виден, а порция могла кончиться между двумя контактами. Причина отдельного файла не записана.
+- Без него: номер уже забрали у нового контакта, прежний получил отказ базы — номера нет ни у кого.
+- Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
+- Риски и пробелы test-ов: отказ базы в тесте даёт триггер, порция — по одной записи. Предпросмотр отказ базы не предсказывает. Обрыв процесса посреди порции не проверялся.
+
+## 5. Email: уходящий адрес — не дубль
+
+Code: `apps/api/src/history/key-undo/contact-keys.ts:380-388` · key lines: 382, 385, 386
+```ts
+function leavingEmails(emails: readonly string[], pending: readonly RecordPlan[]): LeavingEmail[] {
+  return pending.flatMap((plan) => {
+    const back = draftOf(plan).back.get('emails')
+    if (back === undefined && plan.action.kind !== 'trash') return []
+    return emails
+      .filter((email) => !back?.has(email))
+      .map((email) => ({ contactId: plan.ref.entityId, email }))
+  })
+}
+```
+- Что делает: называет email, которые эта же отмена сейчас уберёт у других контактов группы. Правка контакта не считает их «возможным дублем».
+- Почему здесь: порядок по email не помог бы. Ключ мог перенести телефон и email навстречу друг другу или поменять email местами, а порядок в группе уже занят телефонами.
+- Без него: у прежнего контакта осталась бы ложная отметка «возможный дубль» и ушло бы событие contact.possible_duplicate.
+- Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
+- Риски и пробелы test-ов: проверены оба порядка id — перенос, обмен и телефон навстречу email.
+
+## 6. Свои поля: причина на каждое поле
 
 Code: `apps/api/src/history/key-undo/custom.ts:79-109` · key lines: 85, 90, 106
 ```ts
@@ -150,7 +173,7 @@ Code: `apps/api/src/history/key-undo/custom.ts:79-109` · key lines: 85, 90, 106
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
 - Риски и пробелы test-ов: смена типа смоделирована отметкой в описании поля, настоящая задача в тесте не идёт. Отказ «роль только читает» отдельного теста не имеет: отменяет администратор.
 
-## 6. Организация сделки: один отказ на все случаи
+## 7. Организация сделки: один отказ на все случаи
 
 Code: `apps/api/src/history/key-undo/fields.ts:260-284` · key lines: 268, 277, 282
 ```ts
@@ -186,9 +209,9 @@ async function organizationRefusals(
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
 - Риски и пробелы test-ов: объединения организаций в CRM нет, поэтому объединённая не проверялась.
 
-## 7. Блокировки порции
+## 8. Блокировки порции
 
-Code: `apps/api/src/history/undo/locks.ts:62-100` · key lines: 74, 87, 96, 99
+Code: `apps/api/src/history/undo/locks.ts:63-101` · key lines: 75, 88, 97, 100
 ```ts
 export async function lockPortion(
   trx: Transaction<Database>,
@@ -236,7 +259,7 @@ export async function lockPortion(
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
 - Риски и пробелы test-ов: параллельная транзакция в тестах берёт те же блокировки запросами; настоящее окончательное удаление организации не запускается.
 
-## 8. Скрытое своё поле не названо
+## 9. Скрытое своё поле не названо
 
 Code: `apps/api/src/history/hidden-fields.ts:15-40` · key lines: 25, 31, 37
 ```ts
@@ -273,7 +296,7 @@ export async function withoutHiddenFields<T extends UndoReportItem>(
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
 - Риски и пробелы test-ов: массовые операции своих полей не меняют, поэтому операция в тесте собрана вручную; группа полей и роль — настоящие.
 
-## 9. Окно отмены: значения названиями
+## 10. Окно отмены: значения названиями
 
 Code: `apps/web/src/routes/settings/history/change-text.tsx:38-67` · key lines: 43, 46, 56, 59
 ```tsx
@@ -312,24 +335,46 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
 - Почему здесь: тикет называет окно отмены. Печать значений вынесена в отдельный файл, причина не записана.
 - Без него: администратор видел бы id организации и вариантов списка вместо названий.
 - Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
-- Риски и пробелы test-ов: проверено в jsdom на двух языках; снимков 1440 px нет.
+- Риски и пробелы test-ов: проверено в jsdom на двух языках и на снимках 1440 px (uk и ru); тёмная тема и телефон не снимались.
 
-## 10. Что сознательно не меняли
+## 11. Отчёт говорит, что запись осталась в корзине
+
+Code: `apps/api/src/history/titles.ts:71-79` · key lines: 71, 76, 77
+```ts
+  const parentTitles = await recordTitles(
+    c,
+    attached.map(({ parent }) => parent),
+  )
+  for (const { key, parent } of attached) {
+    const title = parentTitles.get(titleKey(parent.entityType, parent.entityId))
+    if (title !== undefined) found.set(key, { parent: { ...parent, title } })
+  }
+  return found
+```
+- Что делает: для заметки и файла в корзине находит название их сделки, контакта или организации. Окно пишет «залишається в кошику, за потреби відновіть вручну» и даёт ссылку.
+- Почему здесь: проверка PR показала, что заметка оставалась в корзине молча. Название берётся той же функцией, что названия строк отчёта, — только видимое читающему.
+- Без него: администратор не узнал бы, что запись через 30 дней сотрётся.
+- Требование: [Что сделать](../issues/16-key-undo-contacts-fields-organization.md#что-сделать)
+- Риски и пробелы test-ов: у сделки, контакта и организации — без ссылки на родителя, их название уже в строке.
+
+## 12. Что сознательно не меняли
 
 Итог сделки, дата выигрыша и проигрыша и причина остаются «Не скасовується»: в CRM они меняются только вместе. Не возвращаются и язык, организация, владелец контакта, основной контакт и участники сделки: тикет их не называет. Номера до ключа и номер, добавленный человеком, отмена не складывает: остаётся весь список человека. Массовые операции не менялись.
 
-## 11. Как проверено
+## 13. Как проверено
 
-По одному файлу, `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, exit 0: новый `record-fields.test.ts` (53 теста), `fields.test.ts`, `key-undo.test.ts`, `bulk-undo.test.ts`, `undo.test.ts`, `registry.test.ts`, `undo-events.test.ts`, `history/routes.test.ts`, `history.test.ts`, `crm-history.acceptance.test.ts`, `fields/values.test.ts`, `fields/requirements.test.ts`, `contacts.test.ts`, `transfer-tasks.test.ts`, `lines-touch.test.ts`, `bulk-locks.test.ts`, `api-keys-page.test.tsx`, `history-page.test.tsx`. `gate fast` — exit 0. Четырнадцать мутантов в копии дерева красные; один сначала выжил (организация, которую роль не видит, при возврате к пустому полю), для него добавлен тест. Серий прогонов не было: Mac загружен. Снимков нет. Полный набор и e2e проверяет CI.
+По одному файлу, `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, exit 0: `record-fields.test.ts` (80 тестов), `fields.test.ts`, `key-undo.test.ts`, `bulk-undo.test.ts`, `undo.test.ts`, `registry.test.ts`, `undo-events.test.ts`, `history/routes.test.ts`, `history.test.ts`, `crm-history.acceptance.test.ts`, `contacts.test.ts`, `contacts/keys.test.ts`, `merge.test.ts`, `intake/registrations.test.ts`, `transfer-tasks.test.ts`, `bulk-locks.test.ts`, `api-keys-page.test.tsx`, `history-page.test.tsx`, `lists.test.tsx`. `fields/values.test.ts`, `fields/requirements.test.ts` и `lines-touch.test.ts` — зелёные до доработки, их код с тех пор не менялся. `gate fast` — exit 0.
+
+Мутанты: 14 до доработки и 9 на правилах доработки — все красные. Один из девяти сначала выжил (один телефон у двух контактов ещё до ключа), для него добавлен тест. Снимки 1440 px: `.scratch/crm-history/evidence/16-key-undo-*.png`. Полный набор и e2e проверяет CI.
 
 ## Проверить себя
 
-1. Ключ убрал номер у одного контакта и записал другому. Почему отмена начинает со второго?
-   - Ответ: пока номер у второго, первому его не вернуть — будет отказ. Если начать с первого, второй потом вернётся к списку без номера, и номер пропадёт у обоих.
-   - Строки: `apps/api/src/history/key-undo/contact-keys.ts:190-219`
-2. Человек добавил контакту номер после ключа. Что останется и почему?
-   - Ответ: весь нынешний список, вместе с его номером. Список телефонов — одно поле истории, и чужая правка после первого изменения ключа — конфликт этого поля.
-   - Строки: `apps/api/src/history/undo/engine.ts:598-601`
+1. Ключ перенёс номер с одного контакта на другой, потом человек поправил телефоны первого. Где останется номер и почему?
+   - Ответ: у второго. Первому его не вернуть, и если забрать номер у второго, его не будет ни у кого. Поэтому второй получает отказ CONTACT_KEY_NOT_RETURNED.
+   - Строки: `apps/api/src/history/key-undo/contact-keys.ts:323-338`
+2. Ключ сменил этап, человек вернул прежний, ключ сменил снова. Вернёт ли отмена этап?
+   - Ответ: да. Последнее значение человека совпало с тем, что было до ключа, поэтому конфликта нет. Поставь человек третий этап, поле осталось бы как есть.
+   - Строки: `apps/api/src/history/undo/engine.ts:613-630`
 3. Почему у удалённого, архивного и скрытого своего поля один код отказа?
    - Ответ: по разному коду тот, кому поле закрыто, узнал бы, что оно есть. Поэтому причина общая и ставится раньше сверки значения.
    - Строки: `apps/api/src/history/key-undo/custom.ts:79-109`
