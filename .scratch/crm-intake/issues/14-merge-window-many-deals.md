@@ -1,7 +1,8 @@
 # Слияние контактов: выбор сделок, когда их много
 
 Type: task
-Status: claimed 2026-12-23T19:02Z
+Status: done 2026-12-23T20:31Z
+PR: #460
 Branch: crm-intake-14-merge-window-many-deals
 Blocked by: 13
 Source: ревью crm-deals/17 (PR #457), 2026-12-23; решение агента-оркестратора, владелец может изменить
@@ -25,10 +26,13 @@ Source: ревью crm-deals/17 (PR #457), 2026-12-23; решение агент
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`: apps/api/src/merge, crm-intake.acceptance, open-deal, http; contact-card-page, duplicates-page, merges-api, intake-sources-page — exit 0 · mac dev · 9d92980bf147183b4d50cca8a4e6870877193f31
   - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000` после проверки PR: contact-card-page, duplicates-page, merges-api, app-layout — exit 0 · mac dev · e5ed7f05369908409e69c5383e5fe987a644442d
   - evidence: test-run pass · pnpm vitest run (--maxWorkers 1 --testTimeout 60000) после второй проверки PR: contacts, duplicates, app-layout — 140 тестов, exit 0 · mac dev · 3782de8d53d4127e4d1441631a4b73addb5f3213
+  - evidence: review pass · PR #460 · - - · 399b623a51928b232e8afa11820509c7f9ff7a6b
 - [ ] Снимки 390 и 1440 px: две сделки и двадцать.
   - evidence: screenshot pass · `.scratch/crm-intake/evidence/14-*.png`, 12 снимков, 390 и 1440 px, светлая и тёмная тема, uk и ru, подставной API · mac dev · 9d92980bf147183b4d50cca8a4e6870877193f31 · scrub: 2026-12-23
   - evidence: screenshot pass · .scratch/crm-intake/evidence/14-dropped-*.png, 4 снимка: двадцать сделок, сообщение о снятой паре у кнопок, 390 и 1440 px, обе темы, uk и ru, подставной API · mac dev · 3782de8d53d4127e4d1441631a4b73addb5f3213 · scrub: 2026-12-23
+  - evidence: review pass · PR #460 · - - · 399b623a51928b232e8afa11820509c7f9ff7a6b
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51418585173 · ci - · 399b623a51928b232e8afa11820509c7f9ff7a6b
 
 Проверка: линза правильности (`correctness`), по снимкам — вид.
 

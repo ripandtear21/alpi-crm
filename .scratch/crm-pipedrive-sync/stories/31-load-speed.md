@@ -328,3 +328,37 @@ async function loadedElsewhere(
 4. Сделка записалась при продолжении, а её метку база отклонила, и загрузка оборвалась снова. Откуда третий запуск узнает об ошибке?
    - Ответ: Id сделки сохранён в состоянии до повторной записи и уходит оттуда только вместе с её итогом. Третий запуск напишет её ещё раз и получит ту же ошибку.
    - Строки: `apps/api/src/pipedrive-sync/load.ts:719-743`
+
+## 15. Что нашёл review и что осталось
+
+> NARROW: VERIFIED
+>
+> Тикет crm-pipedrive-sync/31, проверена голова 44c811f8. Лид больше не попадает в пустую копию отвязанной воронки; проект загруженной воронки изменить нельзя, совет в отказе выполним.
+>
+> Act on: none
+> CI: прогон 51429758035 на 44c811f8 — зелёный.
+>
+> Could not verify: настоящий Pipedrive; память и время на 100 % объёма (замер прежней головы идёт, на 10 и 25 % — до 378 МБ).
+> Consider: none
+> Noted: `apps/api/src/pipedrive-sync/fields.ts:311` — если привязки сменили между справочниками и первой сделкой, видимость поля остаётся за пустой копией воронки, загрузка молчит; `apps/api/src/pipedrive-filters/map.ts:388` — в том же случае перенесённый фильтр укажет на неё; оба пункта уходят в тикет crm-pipedrive-sync/32. `apps/api/src/pipedrive-sync/poll.ts:417` [low] — «исправляется командой загрузки» неточно; `load-check.ts:546` [low] — задача, правленная в обход зеркала, после переноса сделки в Pipedrive остаётся на копии в корзине.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 270233
+
+Code: `apps/api/src/pipedrive-sync/fields.ts:311-311` · key lines: 311
+
+```ts
+          : pd.pipelines.flatMap((id) => pipelineLinks.get(String(id)) ?? [])
+```
+
+Code: `apps/api/src/pipedrive-filters/map.ts:388-388` · key lines: 388
+
+```ts
+  private pipelineOf(pdPipelineId: number) {
+```
+
+Code: `apps/api/src/pipedrive-sync/poll.ts:417-417` · key lines: 417
+
+```ts
+  const text = `${wrong.reason}. Исправляется командой загрузки, см. инструкцию docs/setup/pipedrive-sync.md`
+```
