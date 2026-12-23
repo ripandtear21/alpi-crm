@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
+import { deal, LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { FAKE_PERSONAL, FAKE_TOKEN, fakePipedrive } from '../pipedrive-sync/probe-fake.ts'
 import { runRouteCommand } from '../pipedrive-sync/routes.ts'
 import { dbContent } from '../pipedrive-sync/testing/db-content.ts'
-import { loadBench, openBase } from '../pipedrive-sync/testing/load-bench.ts'
+import { load, loadBench, openBase } from '../pipedrive-sync/testing/load-bench.ts'
 import { archiveDir, DEFAULT_ARCHIVE_DIR, runPipedriveSyncCli } from './pipedrive-sync.ts'
 
 // `pnpm pipedrive-sync probe` (тикет crm-pipedrive-sync/05): только GET, отчёт в папку архива,
@@ -42,7 +43,7 @@ describe('pipedrive-sync probe', () => {
     expect(report).toContain('# Пробный прогон Pipedrive — 2026-12-13')
     expect(lines).toContain(`Отчёт: ${file}`)
     expect(output).toContain(
-      'Сделки: 8 (открытые 3, выигранные 1, проигранные 1, удалённые 1, архивные 2)',
+      'Сделки: 8 (открытые 4, из них в архиве Pipedrive 1; выигранные 1, проигранные 1, удалённые 1, остальные архивные 1)',
     )
     expect(output).toContain('пары «контакт и воронка» с ≥ 2 открытыми: 1 (сделок 2)')
     expect(output).toContain('Без контакта: 1')
@@ -177,16 +178,57 @@ describe('pipedrive-sync probe: маршруты из базы', () => {
     const some = await probe(base.appUrl)
     expect(some.exit).toBe(0)
     expect(some.report).toContain('| ALPI продажі | 1 | alpi, воронка pd-1 | 2 |')
-    expect(some.report).toContain('| Франч воронка | 2 | нет | 1 |')
+    expect(some.report).toContain('| Франч воронка | 2 | нет | 2 | 1 |')
     expect(some.output).toContain(
-      'Воронки без маршрута, их сделки в CRM не попадут: 1, открытых сделок в них: 1 («Франч воронка» (id 2) — 1)',
+      'Воронки без маршрута, их сделки в CRM не попадут: 1, открытых сделок в них: 2, из них в архиве Pipedrive: 1 («Франч воронка» (id 2) — 2)',
     )
     expect(some.fake.requests.every((r) => r.method === 'GET')).toBe(true)
     expect(await dbContent(base.owner, startedAt)).toEqual(before)
 
     await runRouteCommand(base.app, ['skip', '2'])
-    expect((await probe(base.appUrl)).report).toContain('| Франч воронка | 2 | не переносить | 1 |')
+    expect((await probe(base.appUrl)).report).toContain('| Франч воронка | 2 | не переносить | 2 |')
   })
+
+  it.each([
+    ['без маршрута', 'unset', 'нет'],
+    ['«не переносить»', 'skip', 'не переносить'],
+  ])(
+    'воронка %s: открытых сделок в прогоне столько же, сколько назовёт загрузка, и архивные — тоже',
+    async (_, action, cellText) => {
+      const base = await openBase(`probe_as_load_${action}`, (state) => {
+        // Из 15 открытых сделок воронки 2 пять — в архиве Pipedrive, ещё одна открытая удалена.
+        for (const n of [2, 4, 6, 8, 10]) state.deals.set(1000 + n, deal(n, { is_archived: true }))
+        state.deals.set(1012, deal(12, { is_deleted: true }))
+        // Выигранная из архива — не открытая.
+        state.deals.set(1032, deal(32, { is_archived: true }))
+      })
+      await runRouteCommand(base.app, ['unset', '2'])
+      if (action === 'skip') await runRouteCommand(base.app, ['skip', '2'])
+      const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+      const lines: string[] = []
+      await runPipedriveSyncCli(['probe'], {
+        env: {
+          PIPEDRIVE_API_TOKEN: LOAD_TOKEN,
+          PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
+          DATABASE_URL: base.appUrl,
+        },
+        cwd: archive,
+        out: { log: (m) => lines.push(m), error: () => {} },
+        fetch: base.fake.fetch,
+        now: () => NOW,
+        sleep: async () => {},
+      })
+      const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+
+      const loaded = await load(base)
+      expect(loaded?.unrouted).toEqual([{ id: 2, open: 14, skipped: action === 'skip' }])
+      expect(report).toContain(`| Франч | 2 | ${cellText} | 14 | 5 |`)
+      expect(lines.join('\n')).toContain(
+        'открытых сделок в них: 14, из них в архиве Pipedrive: 5 («Франч» (id 2) — 14)',
+      )
+    },
+    60_000,
+  )
 
   it('DATABASE_URL не задан — прогон как раньше, и сказано, что задать', async () => {
     expectUnchecked(await probe(undefined), 'База CRM не задана. Задайте DATABASE_URL')

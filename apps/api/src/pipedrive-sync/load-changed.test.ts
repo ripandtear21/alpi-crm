@@ -16,6 +16,7 @@ import {
   load,
   loadBench,
   loadUntil,
+  NOW,
   openBase,
   type Raw,
   type Settings,
@@ -87,11 +88,20 @@ const edit = (base: Base, table: string, id: number) =>
       where entity_type = ${table} and external_id = ${String(id)})
   `.execute(base.owner)
 const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000001'
-/** Поля, которые Pipedrive показывает только в одной воронке; заполнены в сделках обеих. */
-const ONLY_IN = [
-  { pipeline: 1, name: 'Лише воронка 1', key: `a${'1'.padStart(39, '0')}` },
-  { pipeline: 2, name: 'Лише воронка 2', key: `a${'2'.padStart(39, '0')}` },
-]
+/** Поля сделок: в каких воронках Pipedrive их показывает и в сделках каких воронок они заполнены. */
+const FIELDS: { name: string; key: string; shown: number[] | null; filledIn: number[] }[] = [
+  { name: 'Лише воронка 1', shown: [1], filledIn: [1, 2] },
+  { name: 'Лише воронка 2', shown: [2], filledIn: [1, 2] },
+  { name: 'Лише 2, порожнє в 1', shown: [2], filledIn: [2] },
+  { name: 'Лише 1, порожнє в 2', shown: [1], filledIn: [1] },
+  { name: 'Обидві, порожнє в 1', shown: [1, 2], filledIn: [2] },
+  { name: 'Усюди, порожнє в 1', shown: null, filledIn: [2] },
+].map((field, i) => ({ ...field, key: `a${String(i + 1).padStart(39, '0')}` }))
+/** Значения полей FIELDS сделки воронки `pipeline`. */
+const filledIn = (pipeline: number) =>
+  Object.fromEntries(
+    FIELDS.filter((field) => field.filledIn.includes(pipeline)).map(({ key }) => [key, 'є']),
+  )
 
 /**
  * Сверх выгрузки поддельного Pipedrive: метки, сделка без контакта, лид, задачи без сделки и поля
@@ -99,9 +109,8 @@ const ONLY_IN = [
  */
 async function open(name: string): Promise<Base> {
   const base = await openBase(name, (state) => {
-    const filled = Object.fromEntries(ONLY_IN.map(({ key }) => [key, 'є']))
-    state.deals.set(1001, deal(1, { custom_fields: { [CITY_KEY]: 'Київ-Тест', ...filled } }))
-    state.deals.set(1002, deal(2, { custom_fields: filled }))
+    state.deals.set(1001, deal(1, { custom_fields: { [CITY_KEY]: 'Київ-Тест', ...filledIn(1) } }))
+    state.deals.set(1002, deal(2, { custom_fields: filledIn(2) }))
     state.deals.set(1004, deal(4, { label_ids: [1, 3] }))
     state.deals.set(1052, deal(52, { person_id: null, label_ids: [2], products_count: 0 }))
     const [task] = state.activities.values()
@@ -120,17 +129,39 @@ async function open(name: string): Promise<Base> {
     options: LABEL_OPTIONS,
     is_custom_field: false,
   })
-  for (const { pipeline, name, key } of ONLY_IN) {
+  for (const { shown, name, key } of FIELDS) {
     base.fake.extra.dealFields.push({
       field_name: name,
       field_code: key,
       field_type: 'varchar',
       options: null,
       is_custom_field: true,
-      ui_visibility: { show_in_pipelines: { show_in_all: false, pipeline_ids: [pipeline] } },
+      ui_visibility: {
+        show_in_pipelines: { show_in_all: shown === null, pipeline_ids: shown ?? [] },
+      },
     })
   }
   return base
+}
+
+/**
+ * Поля сделок, которые кто-то видит: без тех, что показаны только в воронках без маршрута и без
+ * сделок. Что поле ведёт себя как у чистой загрузки, сверяется по этому списку в обе стороны.
+ */
+async function visibleFields(base: Base): Promise<Record<string, string>> {
+  const { rows } = await sql<{ pipeline: string }>`
+    select p.code || ' | ' || w.code as pipeline from pipeline w join project p on p.id = w.project_id
+    where not exists (select from deal d where d.pipeline_id = w.id)
+      and not exists (select from pipedrive_route r
+        where r.project_id = w.project_id and r.pipeline_code = w.code)
+  `.execute(base.owner)
+  const empty = new Set(rows.map((row) => row.pipeline))
+  const fields = Object.entries(await fieldPipelines(base)).flatMap(([field, seen]) => {
+    const [project] = field.split(' | ')
+    const left = seen.split(', ').filter((code) => !empty.has(`${project} | ${code}`))
+    return left.length > 0 ? [[field, left.join(', ')]] : []
+  })
+  return Object.fromEntries(fields)
 }
 
 /** Поля сделок: «проект | поле» → коды воронок, где поле видно; `all` — во всех. */
@@ -489,15 +520,53 @@ describe('настройки сменили между законченными 
       await setSettings(base, after)
       expect(await outcome(base, await load(base))).toEqual(cleanOf(to).expected)
 
-      const clean = await fieldPipelines(cleanOf(to).base)
-      const actual = await fieldPipelines(base)
-      // Поле, которое осталось в прежнем проекте пустым, в чистой базе не заведено.
-      const same = Object.keys(clean).map((field) => [field, actual[field]])
-      expect(Object.fromEntries(same)).toEqual(clean)
+      const clean = await visibleFields(cleanOf(to).base)
+      expect(await visibleFields(base)).toEqual(clean)
       expect(await filterReasons(base)).toEqual(await filterReasons(cleanOf(to).base))
+
+      // Опрос с правкой одной сделки, у которой этих полей нет, и сверка видимость не меняют.
+      const settled = await fieldPipelines(base)
+      for (const [i, run] of [runPoll, runReconcile, runPoll, runReconcile].entries()) {
+        base.fake.change('deals', 1003, {
+          custom_fields: {},
+          update_time: new Date(NOW.getTime() + i * 1000).toISOString(),
+        })
+        expect((await run(syncOptions(base))).status).toBe('done')
+        expect(await fieldPipelines(base), `проход ${i + 1}`).toEqual(settled)
+      }
+      await load(base)
+      expect(await fieldPipelines(base)).toEqual(settled)
     },
     60_000,
   )
+
+  it('значение поля пришло в прежний проект позже — поле открывается и остаётся открытым', async () => {
+    const base = await open('early_filled_later')
+    await setSettings(base, MOVED)
+    await load(base, { entities: ['user', 'dictionary', 'field'] })
+    await runRouteCommand(base.app, ['set', '2', 'franch'])
+    await load(base)
+    const seen = async () => (await fieldPipelines(base))['alpi | Лише 2, порожнє в 1']
+    expect(await seen()).toBe('pd-2')
+
+    const change = (id: number, filled: Record<string, unknown>, second: number) =>
+      base.fake.change('deals', id, {
+        custom_fields: filled,
+        update_time: new Date(NOW.getTime() + second * 1000).toISOString(),
+      })
+    change(1003, filledIn(2), 1)
+    await runPoll(syncOptions(base))
+    change(1005, {}, 2)
+    for (const run of [runPoll, runReconcile, runPoll]) {
+      await run(syncOptions(base))
+      expect(await seen()).toBe('all')
+    }
+    // Единственную сделку со значением удалили: в корзине значение не считается.
+    base.fake.remove('deals', 1003)
+    await runReconcile(syncOptions(base))
+    await runPoll(syncOptions(base))
+    expect(await seen()).toBe('pd-2')
+  }, 60_000)
 
   it('пустая копия воронки: фильтр по ней — другого проекта, а не пустой', async () => {
     const base = await open('early_filters')
@@ -516,6 +585,10 @@ describe('настройки сменили между законченными 
     expect(await fieldPipelines(base)).toMatchObject({
       'alpi | Лише воронка 1': 'pd-1',
       'alpi | Лише воронка 2': 'all',
+      // Значений в ALPI нет: поле осталось при пустой копии, в воронке 1 его не видно.
+      'alpi | Лише 2, порожнє в 1': 'pd-2',
+      'alpi | Обидві, порожнє в 1': 'pd-2',
+      'alpi | Усюди, порожнє в 1': 'pd-2',
       'franch | Лише воронка 1': 'all',
       'franch | Лише воронка 2': 'pd-2',
     })

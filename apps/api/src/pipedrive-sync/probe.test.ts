@@ -79,21 +79,23 @@ describe('пробный прогон', () => {
     expect(result.deals?.total).toBe(8)
     expect(result.deals?.byPipeline.get('1')).toEqual({
       open: 2,
+      openArchived: 0,
       won: 0,
       lost: 1,
       deleted: 1,
       archived: 0,
     })
     expect(result.deals?.byPipeline.get('2')).toEqual({
-      open: 1,
+      open: 2,
+      openArchived: 1,
       won: 1,
       lost: 0,
       deleted: 0,
-      archived: 2,
+      archived: 1,
     })
-    expect(report).toContain('| ALPI продажі | 1 | нет | 2 | 0 | 1 | 1 | 0 | 4 |')
-    expect(report).toContain('| Франч воронка | 2 | нет | 1 | 1 | 0 | 0 | 2 | 4 |')
-    expect(report).toContain('| **Всего** | | | 3 | 1 | 1 | 1 | 2 | 8 |')
+    expect(report).toContain('| ALPI продажі | 1 | нет | 2 | 0 | 0 | 1 | 1 | 0 | 4 |')
+    expect(report).toContain('| Франч воронка | 2 | нет | 2 | 1 | 1 | 0 | 0 | 1 | 4 |')
+    expect(report).toContain('| **Всего** | | | 4 | 1 | 1 | 1 | 1 | 1 | 8 |')
     expect(report).toContain('| ALPI продажі | 1 | 2 | Новий, Оплата |')
   })
 
@@ -366,19 +368,35 @@ describe('пробный прогон', () => {
     expect(result.notes?.total).toBe(4)
   })
 
-  it('архивные сделки со статусом open — не открытые: не в парах и не в «открытых без контакта»', async () => {
-    const { result } = await probeWith(async (path, real) => {
+  it('открытая сделка из архива Pipedrive — открытая, как у загрузки: в парах и в «открытых без контакта»', async () => {
+    const { result, summary } = await probeWith(async (path, real) => {
       if (path !== '/api/v2/deals/archived') return undefined
       return editData(await real(), (deals) => {
         const base = deals.find((d) => d.id === 1008) ?? {}
-        // Вторая архивная открытая сделка того же контакта в той же воронке и одна без контакта.
-        return [...deals, { ...base, id: 1009 }, { ...base, id: 1010, person_id: null }]
+        return [
+          ...deals,
+          // Вторая такая же сделка того же контакта, одна без контакта и удалённая.
+          { ...base, id: 1009 },
+          { ...base, id: 1010, person_id: null },
+          { ...base, id: 1011, is_deleted: true },
+          // Сделку убрали в архив между чтением двух списков: она уже посчитана.
+          { ...base, id: 1001, pipeline_id: 1 },
+        ]
       })
     })
-    expect(result.deals?.total).toBe(10)
-    expect(result.deals?.openPairs.has('2')).toBe(false)
+    expect(result.deals?.total).toBe(11)
+    expect(result.deals?.byPipeline.get('1')).toMatchObject({ open: 2, openArchived: 0 })
+    expect(result.deals?.byPipeline.get('2')).toMatchObject({
+      open: 4,
+      openArchived: 3,
+      archived: 2,
+    })
+    expect(result.deals?.openPairs.get('2')).toEqual({ pairs: 1, deals: 2 })
     expect(result.deals?.withoutContact).toBe(2)
-    expect(result.deals?.withoutContactOpen).toBe(1)
+    expect(result.deals?.withoutContactOpen).toBe(2)
+    expect(summary.join('\n')).toContain(
+      'Сделки: 11 (открытые 6, из них в архиве Pipedrive 3; выигранные 1, проигранные 1, удалённые 1, остальные архивные 2)',
+    )
   })
 
   it('нет participants_count и followers_count у части сделок — каждое пишет «не посчитано», а не 0', async () => {
@@ -515,17 +533,17 @@ describe('маршруты воронок', () => {
     })
     expect(report).toContain('| Воронка | id | Маршрут в CRM | Открытые |')
     expect(report).toContain('| ALPI продажі | 1 | alpi, воронка pd-1 | 2 |')
-    expect(report).toContain('| Франч воронка | 2 | franch, воронка main | 5 |')
-    expect(report).toContain('| Архів \\| старий | 3 | нет | 0 | 0 | 0 | 0 | 0 | 0 |')
-    expect(report).toContain('| Тестова | 4 | не переносить | 2 | 0 | 0 | 0 | 0 | 2 |')
+    expect(report).toContain('| Франч воронка | 2 | franch, воронка main | 6 | 1 |')
+    expect(report).toContain('| Архів \\| старий | 3 | нет | 0 | 0 | 0 | 0 | 0 | 0 | 0 |')
+    expect(report).toContain('| Тестова | 4 | не переносить | 2 | 0 | 0 | 0 | 0 | 0 | 2 |')
     expect(report).toContain('«нет» — маршрут не задан')
     expect(report).toContain('«не переносить» — так решено')
     expect(report).not.toContain('не проверено')
     expect(summary).toContain(
-      'Воронки без маршрута, их сделки в CRM не попадут: 2, открытых сделок в них: 0 («Архів | старий» (id 3) — 0, «Порожня» (id 5) — 0)',
+      'Воронки без маршрута, их сделки в CRM не попадут: 2, открытых сделок в них: 0, из них в архиве Pipedrive: 0 («Архів | старий» (id 3) — 0, «Порожня» (id 5) — 0)',
     )
     expect(summary).toContain(
-      'Воронки из списка «не переносить»: 1, открытых сделок в них: 2 («Тестова» (id 4) — 2)',
+      'Воронки из списка «не переносить»: 1, открытых сделок в них: 2, из них в архиве Pipedrive: 0 («Тестова» (id 4) — 2)',
     )
     for (const line of summary) expect(report).toContain(`- ${line}`)
   })
@@ -533,7 +551,7 @@ describe('маршруты воронок', () => {
   it('без маршрута — открытые сделки таких воронок в итоге; все с маршрутом — 0 и без пояснений', async () => {
     const some = await run({ list: [route(1, 'alpi')], skipped: [] })
     expect(some.summary).toContain(
-      'Воронки без маршрута, их сделки в CRM не попадут: 4, открытых сделок в них: 7 («Франч воронка» (id 2) — 5, «Архів | старий» (id 3) — 0, «Тестова» (id 4) — 2, «Порожня» (id 5) — 0)',
+      'Воронки без маршрута, их сделки в CRM не попадут: 4, открытых сделок в них: 8, из них в архиве Pipedrive: 1 («Франч воронка» (id 2) — 6, «Архів | старий» (id 3) — 0, «Тестова» (id 4) — 2, «Порожня» (id 5) — 0)',
     )
     const all = await run({ list: [1, 2, 3, 4, 5].map((id) => route(id, 'alpi')), skipped: [] })
     expect(all.summary).toContain('Воронки без маршрута, их сделки в CRM не попадут: 0')
@@ -566,7 +584,34 @@ describe('маршруты воронок', () => {
       'Контакты с двумя и больше открытыми сделками в одной воронке: 2 («ALPI продажі» (id 1) — 1, «Франч воронка» (id 2) — 2; в общем числе контакт из нескольких воронок — один раз)'
     expect(summary).toContain(line)
     expect(report).toContain(`- ${line}`)
-    expect(summary.join('\n')).toContain('пары «контакт и воронка» с ≥ 2 открытыми: 3 (сделок 6)')
+    expect(summary.join('\n')).toContain('пары «контакт и воронка» с ≥ 2 открытыми: 3 (сделок 7)')
+  })
+
+  it('настройка на воронку, которой в Pipedrive нет, названа; удалённая воронка помечена', async () => {
+    const routes = { list: [route(1, 'alpi'), route(99, 'franch')], skipped: [2, 98] }
+    const { report, summary } = await probeWith(
+      async (path, real) =>
+        path === '/api/v2/pipelines'
+          ? editData(await real(), (list) => list.map((p) => ({ ...p, is_deleted: p.id === 2 })))
+          : undefined,
+      routes,
+    )
+    const line =
+      'Настроены, а в Pipedrive таких воронок нет, проверьте номер: id 99 — маршрут franch, воронка pd-99; id 98 — не переносить'
+    expect(summary).toContain(line)
+    expect(report).toContain(`- ${line}`)
+    expect(report).toContain('| Франч воронка (удалена в Pipedrive) | 2 | не переносить | 2 |')
+    expect(report).toContain('| ALPI продажі | 1 | alpi, воронка pd-1 | 2 |')
+
+    const known = await run({ list: [route(1, 'alpi')], skipped: [2] })
+    expect(known.summary.join('\n')).not.toContain('Настроены, а')
+    // Списка воронок нет — судить не по чему.
+    const noList = await probeWith(
+      async (path) =>
+        path === '/api/v2/pipelines' ? new Response('{}', { status: 404 }) : undefined,
+      routes,
+    )
+    expect(noList.summary.join('\n')).not.toContain('Настроены, а')
   })
 
   it('шаг «сделки» не прошёл — воронки без маршрута названы, открытые сделки «не посчитано»', async () => {

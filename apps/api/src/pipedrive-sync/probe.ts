@@ -25,6 +25,7 @@ import {
   PipedriveError,
   type PipedriveSyncClient,
 } from '../pipedrive-filters/client.ts'
+import { isOpenDeal } from './deals.ts'
 import type { PipedriveRoute } from './routes.ts'
 
 /** Предел расхода прогона по умолчанию, токенов (п. 7 тикета). */
@@ -50,8 +51,13 @@ const DEAL_PRODUCTS_BATCH = 100
 const DEAL_INCLUDE_FIELDS = 'products_count,participants_count,followers_count'
 
 type Rec = Record<string, unknown>
+/** Куда отнесена сделка — ровно одно; `archived` — остальные архивные: открытая из архива — `open`. */
 type DealColumn = 'open' | 'won' | 'lost' | 'deleted' | 'archived'
 const DEAL_COLUMNS: DealColumn[] = ['open', 'won', 'lost', 'deleted', 'archived']
+/** `openArchived` — сколько из `open` лежит в архиве Pipedrive. */
+type DealRow = Record<DealColumn | 'openArchived', number>
+/** Столбцы таблицы по порядку. */
+const TABLE_COLUMNS = ['open', 'openArchived', 'won', 'lost', 'deleted', 'archived'] as const
 
 interface FieldDef {
   code: string
@@ -125,10 +131,10 @@ export interface ProbeResult {
   /** Шаги, которые не удались (ответ Pipedrive не тот), — прогон шёл дальше. */
   skipped: Array<{ stage: string; reason: string }>
   users?: { active: number; disabled: number }
-  pipelines?: Array<{ id: number; name: string; stages: string[] }>
+  pipelines?: Array<{ id: number; name: string; deleted: boolean; stages: string[] }>
   deals?: {
     total: number
-    byPipeline: Map<string, Record<DealColumn, number>>
+    byPipeline: Map<string, DealRow>
     withoutContact: number
     withoutContactOpen: number
     /** Пары «контакт и воронка» с двумя и больше открытыми сделками: по воронке — пар и сделок. */
@@ -295,6 +301,7 @@ async function collect(
       return {
         id: pid,
         name: text(p.name),
+        deleted: p.is_deleted === true,
         stages: stages.filter((s) => id(s.pipeline_id) === pid).map((s) => text(s.name)),
       }
     })
@@ -331,25 +338,32 @@ async function collect(
   const missing = { products: 0, participants: 0, followers: 0 }
   const above = { products0: 0, participants0: 0, participants1: 0, followers0: 0, followers1: 0 }
 
+  /** Сделку убрали в архив между чтением двух списков — она в обоих: считается один раз, как загрузкой. */
+  const seen = new Set<number>()
+
   const addDeal = (d: Rec, archived: boolean) => {
     const dealId = id(d.id)
+    if (dealId !== null) {
+      if (seen.has(dealId)) return
+      seen.add(dealId)
+    }
     const pipeline = String(id(d.pipeline_id) ?? '')
-    const deleted = d.is_deleted === true || d.status === 'deleted'
     const status = text(d.status)
-    const column: DealColumn = archived
-      ? 'archived'
-      : deleted
-        ? 'deleted'
-        : status === 'won' || status === 'lost'
+    // Открытая — по правилу загрузки: архив Pipedrive её открытой быть не мешает.
+    const open = isOpenDeal(d)
+    const column: DealColumn = open
+      ? 'open'
+      : archived
+        ? 'archived'
+        : d.is_deleted !== true && (status === 'won' || status === 'lost')
           ? status
-          : 'open'
+          : 'deleted'
     deals.total++
     const row = deals.byPipeline.get(pipeline) ?? emptyRow()
     row[column]++
+    if (open && archived) row.openArchived++
     deals.byPipeline.set(pipeline, row)
 
-    // Архивная сделка — не открытая, даже со статусом open: в CRM она не в работе.
-    const open = status === 'open' && !deleted && !archived
     const person = id(d.person_id)
     if (person === null) {
       deals.withoutContact++
@@ -714,8 +728,8 @@ function newDealStats(): NonNullable<ProbeResult['deals']> {
   }
 }
 
-function emptyRow(): Record<DealColumn, number> {
-  return { open: 0, won: 0, lost: 0, deleted: 0, archived: 0 }
+function emptyRow(): DealRow {
+  return { open: 0, openArchived: 0, won: 0, lost: 0, deleted: 0, archived: 0 }
 }
 
 /** Описания полей v2 (`field_code`, `field_name`, `field_type`); v1 (`key`, `name`) — тоже. */
@@ -885,7 +899,8 @@ export function classifyImageUrl(src: string): {
 function pipelineName(result: ProbeResult, pid: string): string {
   if (pid === '') return '(без воронки)'
   const p = result.pipelines?.find((x) => String(x.id) === pid)
-  return p ? p.name.replace(/\s+/g, ' ') : `воронка ${pid} (нет в списке воронок)`
+  if (!p) return `воронка ${pid} (нет в списке воронок)`
+  return `${p.name.replace(/\s+/g, ' ')}${p.deleted ? ' (удалена в Pipedrive)' : ''}`
 }
 
 /** Название с id: воронок с одинаковым названием бывает две. */
@@ -898,7 +913,6 @@ const SKIPPED_CELL = 'не переносить'
 const UNCHECKED_CELL = 'не проверено'
 
 function routeCell(routes: ProbeRoutes, pid: string): string {
-  if (pid === '') return '—'
   if ('unchecked' in routes) return UNCHECKED_CELL
   const route = routes.list.find((r) => String(r.pipedrivePipelineId) === pid)
   const skipped = routes.skipped.some((id) => String(id) === pid)
@@ -929,9 +943,12 @@ function routeSummary(result: ProbeResult): string[] {
   const line = (title: string, route: string) => {
     const found = rows.filter((r) => r.route === route)
     if (found.length === 0) return `${title}: 0`
-    const open = d ? found.reduce((sum, r) => sum + r.row.open, 0) : null
+    const sum = (column: keyof DealRow) => found.reduce((n, r) => n + r.row[column], 0)
+    const open = d
+      ? `${sum('open')}, из них в архиве Pipedrive: ${sum('openArchived')}`
+      : counted(null)
     const each = found.map((r) => `${pipelineWithId(result, r.pid)}${d ? ` — ${r.row.open}` : ''}`)
-    return `${title}: ${found.length}, открытых сделок в них: ${counted(open)} (${each.join(', ')})`
+    return `${title}: ${found.length}, открытых сделок в них: ${open} (${each.join(', ')})`
   }
   const partial = result.pipelines
     ? ''
@@ -939,7 +956,26 @@ function routeSummary(result: ProbeResult): string[] {
   return [
     line('Воронки без маршрута, их сделки в CRM не попадут', NO_ROUTE_CELL) + partial,
     line('Воронки из списка «не переносить»', SKIPPED_CELL),
+    ...unknownPipelines(result.routes, result.pipelines),
   ]
+}
+
+/** Настройка на id, которого в списке воронок Pipedrive нет: опечатка или воронку удалили. */
+function unknownPipelines(
+  { list, skipped }: Extract<ProbeRoutes, { list: unknown }>,
+  pipelines: ProbeResult['pipelines'],
+): string[] {
+  if (!pipelines) return []
+  const settings = [
+    ...list.map((r) => ({
+      id: r.pipedrivePipelineId,
+      what: `маршрут ${r.projectCode}, воронка ${r.pipelineCode}`,
+    })),
+    ...skipped.map((id) => ({ id, what: SKIPPED_CELL })),
+  ].filter(({ id }) => !pipelines.some((p) => p.id === id))
+  if (settings.length === 0) return []
+  const each = settings.map(({ id, what }) => `id ${id} — ${what}`)
+  return [`Настроены, а в Pipedrive таких воронок нет, проверьте номер: ${each.join('; ')}`]
 }
 
 /** «Контакты с двумя и больше …»: общее число — разные контакты, дальше — по воронкам. */
@@ -975,7 +1011,7 @@ export function renderProbeReport(result: ProbeResult): string {
     lines.push('## Воронки и этапы', '', '| Воронка | id | Этапов | Этапы |', '|---|---|---|---|')
     for (const p of result.pipelines) {
       lines.push(
-        `| ${cell(p.name)} | ${p.id} | ${p.stages.length} | ${p.stages.map(cell).join(', ')} |`,
+        `| ${cell(pipelineName(result, String(p.id)))} | ${p.id} | ${p.stages.length} | ${p.stages.map(cell).join(', ')} |`,
       )
     }
     lines.push('')
@@ -985,19 +1021,21 @@ export function renderProbeReport(result: ProbeResult): string {
   if (d) {
     lines.push('## Сделки по воронкам и статусам', '')
     lines.push(
-      '| Воронка | id | Маршрут в CRM | Открытые | Выигранные | Проигранные | Удалённые (30 дней) | Архивные | Всего |',
-      '|---|---|---|---|---|---|---|---|---|',
+      '| Воронка | id | Маршрут в CRM | Открытые | из них в архиве Pipedrive | Выигранные | Проигранные | Удалённые (30 дней) | Остальные архивные | Всего |',
+      '|---|---|---|---|---|---|---|---|---|---|',
     )
     const totals = emptyRow()
     const rows = pipelineRows(result)
     for (const { pid, row, route } of rows) {
-      for (const c of DEAL_COLUMNS) totals[c] += row[c]
+      for (const c of TABLE_COLUMNS) totals[c] += row[c]
       lines.push(
-        `| ${cell(pipelineName(result, pid))} | ${pid || '—'} | ${route} | ${DEAL_COLUMNS.map((c) => row[c]).join(' | ')} | ${sumRow(row)} |`,
+        `| ${cell(pipelineName(result, pid))} | ${pid || '—'} | ${route} | ${TABLE_COLUMNS.map((c) => row[c]).join(' | ')} | ${sumRow(row)} |`,
       )
     }
     lines.push(
-      `| **Всего** | | | ${DEAL_COLUMNS.map((c) => totals[c]).join(' | ')} | ${d.total} |`,
+      `| **Всего** | | | ${TABLE_COLUMNS.map((c) => totals[c]).join(' | ')} | ${d.total} |`,
+      '',
+      'Открытая сделка из архива Pipedrive — тоже открытая: так её считает и загрузка.',
       '',
     )
     if ('unchecked' in result.routes) {
@@ -1251,9 +1289,9 @@ export function probeSummary(result: ProbeResult): string[] {
   const d = result.deals
   if (d) {
     const t = emptyRow()
-    for (const row of d.byPipeline.values()) for (const c of DEAL_COLUMNS) t[c] += row[c]
+    for (const row of d.byPipeline.values()) for (const c of TABLE_COLUMNS) t[c] += row[c]
     lines.push(
-      `Сделки: ${d.total} (открытые ${t.open}, выигранные ${t.won}, проигранные ${t.lost}, удалённые ${t.deleted}, архивные ${t.archived}); воронок ${result.pipelines?.length ?? '?'}`,
+      `Сделки: ${d.total} (открытые ${t.open}, из них в архиве Pipedrive ${t.openArchived}; выигранные ${t.won}, проигранные ${t.lost}, удалённые ${t.deleted}, остальные архивные ${t.archived}); воронок ${result.pipelines?.length ?? '?'}`,
     )
   }
   lines.push(...routeSummary(result))
