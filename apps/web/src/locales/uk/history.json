@@ -90,6 +90,7 @@
       "NOT_UNDOABLE": "Не скасовується"
     },
     "refused": {
+      "OPEN_DEAL_EXISTS": "у контакту вже є відкрита угода в цій воронці",
       "STAGE_DELETED": "етап видалено",
       "STAGE_NOT_IN_PIPELINE": "етапу немає у воронці угоди",
       "OWNER_NOT_MEMBER": "відповідальний уже не в проєкті",

@@ -90,6 +90,7 @@
       "NOT_UNDOABLE": "Не отменяется"
     },
     "refused": {
+      "OPEN_DEAL_EXISTS": "у контакта уже есть открытая сделка в этой воронке",
       "STAGE_DELETED": "этап удалён",
       "STAGE_NOT_IN_PIPELINE": "этапа нет в воронке сделки",
       "OWNER_NOT_MEMBER": "ответственный уже не в проекте",

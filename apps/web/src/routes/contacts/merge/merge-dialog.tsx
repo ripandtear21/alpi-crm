@@ -269,12 +269,6 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: Me
   )
 }
 
-/** Выбор, который касается хотя бы одной сделки пары. */
-const touches = (choice: DealPairChoice, pair: DealPairPreview) =>
-  [pair.survivorDeal.id, pair.mergedDeal.id].some(
-    (id) => id === choice.keepDealId || id === choice.mergeDealId,
-  )
-
 /**
  * Открытые сделки обоих в одной воронке: каждую пару можно объединить вместе с контактами, без
  * этого обе остаются открытыми. Сделка — не больше чем в одной паре: остальные её пары
@@ -313,18 +307,12 @@ export function DealPairs({
       <ul className="merge-pairs__list">
         {pairs.map((pair) => {
           const { survivorDeal, mergedDeal } = pair
-          const others = chosen.filter((choice) => !touches(choice, pair))
-          const touching = chosen.filter((choice) => touches(choice, pair))
-          const own = touching.find(
-            (choice) =>
-              [choice.keepDealId, choice.mergeDealId].includes(survivorDeal.id) &&
-              [choice.keepDealId, choice.mergeDealId].includes(mergedDeal.id),
+          const ofPair = (id: string) => id === survivorDeal.id || id === mergedDeal.id
+          const own = chosen.find(
+            (choice) => ofPair(choice.keepDealId) && ofPair(choice.mergeDealId),
           )
-          const busy =
-            !own &&
-            (touching.length > 0 ||
-              taken.includes(survivorDeal.id) ||
-              taken.includes(mergedDeal.id))
+          const others = chosen.filter((choice) => choice !== own)
+          const busy = !own && [...taken, ...chosen.flatMap(Object.values)].some(ofPair)
           const [first, second] =
             own?.keepDealId === mergedDeal.id
               ? [mergedDeal, survivorDeal]

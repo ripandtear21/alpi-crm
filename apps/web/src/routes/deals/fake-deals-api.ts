@@ -25,6 +25,7 @@ import {
   type PipelineAggregates,
   type ViewSettings,
 } from './deals-api.ts'
+import { type FakeIdempotency, fakeIdempotency } from './fake-idempotency.ts'
 import { type FakeRates, fakeUahTotal, matchesFilter } from './list/fake-lists-api.ts'
 
 // Подставной клиент канбана для тестов: данные в памяти, как их отдаёт API (новые на этапе
@@ -73,6 +74,8 @@ export interface FakeDealsApi extends DealsApi {
   cardFieldIds: Record<string, string[]>
   calls: FakeDealsCall[]
   failNext: DealsApiError | null
+  /** `Idempotency-Key` создания: повторы и потерянный ответ. */
+  idempotency: FakeIdempotency
   pageSize: number
   contacts: ContactOption[]
   /** Организации проекта: поиск и создание из окна «Нова угода». */
@@ -245,6 +248,10 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     cardFieldIds: {},
     calls: [],
     failNext: null,
+    idempotency: fakeIdempotency(
+      (status, code) => new DealsApiError(status, code),
+      (error) => (error instanceof DealsApiError ? error.status : null),
+    ),
     pageSize: 50,
     rates: null,
     contacts: [
@@ -355,27 +362,28 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
       deal.ownerId = FAKE_ME.id
       deal.ownerName = FAKE_ME.name
     },
-    async create(_projectId, input: NewDealInput) {
-      api.calls.push({ action: 'create', value: input })
-      failIfAsked()
-      const contact = input.contact
-      const deal = fakeDeal({
-        title: input.title,
-        pipelineId: input.pipelineId,
-        stageId: input.stageId,
-        amount: input.amount,
-        currency: input.currency,
-        ownerId: input.ownerId,
-        ownerName: input.ownerId === FAKE_ME.id ? FAKE_ME.name : FAKE_COLLEAGUE.name,
-        ...(input.contactId === undefined ? {} : { primaryContactId: input.contactId }),
-        contactName: contact ? `${contact.firstName} ${contact.lastName ?? ''}`.trim() : null,
-        organizationName:
-          api.organizations.find((org) => org.id === input.organizationId)?.name ?? null,
-        labelIds: input.labelIds ?? [],
-      })
-      api.deals = [deal, ...api.deals]
-      return { id: deal.id }
-    },
+    create: (_projectId, input: NewDealInput, key) =>
+      api.idempotency.run(key, input, async () => {
+        api.calls.push({ action: 'create', value: input })
+        failIfAsked()
+        const contact = input.contact
+        const deal = fakeDeal({
+          title: input.title,
+          pipelineId: input.pipelineId,
+          stageId: input.stageId,
+          amount: input.amount,
+          currency: input.currency,
+          ownerId: input.ownerId,
+          ownerName: input.ownerId === FAKE_ME.id ? FAKE_ME.name : FAKE_COLLEAGUE.name,
+          ...(input.contactId === undefined ? {} : { primaryContactId: input.contactId }),
+          contactName: contact ? `${contact.firstName} ${contact.lastName ?? ''}`.trim() : null,
+          organizationName:
+            api.organizations.find((org) => org.id === input.organizationId)?.name ?? null,
+          labelIds: input.labelIds ?? [],
+        })
+        api.deals = [deal, ...api.deals]
+        return { id: deal.id }
+      }),
     async searchContacts(_projectId, text) {
       const needle = text.trim().toLowerCase()
       return api.contacts.filter((c) =>

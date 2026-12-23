@@ -1695,8 +1695,8 @@ describe('«+ Угода» на панели списка (тикет crm-pipedr
   function dealsFeedingList(lists: FakeListsApi) {
     const deals = fakeDealsApi()
     const create = deals.create
-    deals.create = async (projectId, input) => {
-      const created = await create(projectId, input)
+    deals.create = async (projectId, input, key) => {
+      const created = await create(projectId, input, key)
       lists.rows.deals.unshift(
         fakeDealRow({
           id: created.id,

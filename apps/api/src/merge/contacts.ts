@@ -302,11 +302,14 @@ function dealsAllowed(ctx: MergeContext, ownerIds: readonly (string | null)[]): 
   )
 }
 
-/** Пары слияния из `chosen`: каждая — одна из `allowed`, сделка — не больше чем в одной паре. */
-function chosenPairs(
+/**
+ * Отказ выбранным парам `chosen`: каждая — одна из `allowed`, сделка — не больше чем в одной паре.
+ * null — пары годятся.
+ */
+function pairsRefusal(
   allowed: readonly DealPair[],
   chosen: readonly MergePair[],
-): Result<MergePair[]> {
+): Refusal<MergeErrorCode> | null {
   const used = new Set<string>()
   for (const { survivorId, mergedId } of chosen) {
     const found = allowed.some(
@@ -319,7 +322,7 @@ function chosenPairs(
     }
     used.add(survivorId).add(mergedId)
   }
-  return ok([...chosen])
+  return null
 }
 
 const iso = (value: Date | string) => new Date(value).toISOString()
@@ -545,9 +548,9 @@ export async function mergeContacts(
   const checked = await checkedPair(ctx, survivorId, request.mergedId)
   if (!checked.ok) return checked
   const { pair, deals } = checked.value
-  const chosen = chosenPairs(deals, request.dealPairs)
-  if (!chosen.ok) return chosen
-  const dealPairs = chosen.value
+  const { dealPairs } = request
+  const refused = pairsRefusal(deals, dealPairs)
+  if (refused) return refused
   // Сделки всех пар — одним списком по id (lockDeals): одновременные слияния не сцепятся. С ними —
   // все сделки, которые перейдут: слияние пар уже держит задачи, а «виконано» держит сделку и ждёт
   // свою задачу (merge/tasks.ts, порядок «сделки, потом задачи»).
@@ -562,6 +565,11 @@ export async function mergeContacts(
       ...moving.map((deal) => deal.id),
     ]),
   ])
+  // Пока ждали блокировку, сделку могли закрыть, архивировать, передать или перенести.
+  if (dealPairs.length > 0) {
+    const changed = pairsRefusal(await mergeableDeals(ctx, pair), dealPairs)
+    if (changed) return changed
+  }
   return atomically(ctx.db, () => mergeLocked(ctx, pair, dealPairs))
 }
 

@@ -18,9 +18,15 @@ import { useProjectCode } from '../../../components/project-switcher/current-pro
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
+import {
+  DealAlreadyCreated,
+  DealAlreadyCreatedError,
+  useCreateAttempt,
+} from '../create-attempt.tsx'
 import type { LoseInput } from '../deals-api.ts'
 import { LostDialog } from '../lost-dialog.tsx'
 import { OpenDealsHint } from '../open-deals-hint.tsx'
+import type { DealCard, UpsellInput } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
 import { contactName } from './deal-sidebar.tsx'
@@ -58,7 +64,8 @@ export function LoseDialog({ card, onClose }: { card: DealCardModel; onClose: ()
 /**
  * Допродажа: воронка допродаж предвыбрана, название предзаполнено. Новая сделка встаёт на первый
  * этап выбранной воронки: его обязательные поля и поля «всегда» (тикет crm-fields/04) — в форме,
- * без них запрос не уходит; поля групп «только чтение» — строкой, без правки.
+ * без них запрос не уходит; поля групп «только чтение» — строкой, без правки. Повтор после
+ * потерянного ответа второй допродажи не создаёт (../create-attempt.tsx).
  */
 export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: () => void }) {
   const { t } = useTranslation('deal-card')
@@ -97,6 +104,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
       MAX_TITLE_LENGTH,
     )
   const [error, setError] = useState<unknown>(null)
+  const attempt = useCreateAttempt<UpsellInput, DealCard>()
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -108,12 +116,15 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
     setError(null)
     // Допродажа — новая сделка, текущая не меняется: в кэш её не кладём.
     const created: { id?: string } = {}
+    const input: UpsellInput = {
+      pipelineId,
+      title: title.trim(),
+      ...(Object.keys(collected.custom).length > 0 ? { custom: collected.custom } : {}),
+    }
     const failure = await card.act(async () => {
-      const upsell = await card.api.upsell(card.projectId, card.deal.id, {
-        pipelineId,
-        title: title.trim(),
-        ...(Object.keys(collected.custom).length > 0 ? { custom: collected.custom } : {}),
-      })
+      const upsell = await attempt.create(input, (sent, key) =>
+        card.api.upsell(card.projectId, card.deal.id, sent, key),
+      )
       created.id = upsell.id
       return undefined
     })
@@ -182,7 +193,11 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             />
           </fieldset>
         )}
-        <ActionError error={error} />
+        {error instanceof DealAlreadyCreatedError ? (
+          <DealAlreadyCreated deal={error.deal} />
+        ) : (
+          <ActionError error={error} />
+        )}
       </form>
     </Dialog>
   )

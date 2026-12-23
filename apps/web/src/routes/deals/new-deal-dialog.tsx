@@ -27,6 +27,7 @@ import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
+import { DealAlreadyCreated, DealAlreadyCreatedError, useCreateAttempt } from './create-attempt.tsx'
 import {
   type ContactOption,
   DEAL_CURRENCIES,
@@ -44,7 +45,8 @@ import './new-deal-dialog.css'
 // и этап, название (предзаполнено «Ім'я Прізвище — »), сумма и валюта, ответственный (по
 // умолчанию я). «Чужой клиент» показывается текстом «клієнт уже в роботі у <менеджер>» без
 // его данных. У выбранного контакта уже есть открытые сделки в воронке — подсказка со ссылками
-// (open-deals-hint.tsx), создать можно сразу (тикет crm-deals/17).
+// (open-deals-hint.tsx), создать можно сразу (тикет crm-deals/17). Ответ на создание потерялся —
+// повтор второй сделки не создаёт (create-attempt.tsx).
 // Обязательные пользовательские поля (тикет crm-fields/04): поля сделки «всегда» и обязательные
 // на выбранном этапе выбранной воронки, а у нового контакта — его поля «всегда»; сразу в форме,
 // без них запрос не уходит. Поля групп «только чтение» — строкой, без правки и без отправки.
@@ -83,6 +85,8 @@ type ErrorField = 'organization' | 'labels' | 'expectedCloseDate'
 interface FormError {
   text: string
   field?: ErrorField
+  /** Сделку создала прошлая попытка (create-attempt.tsx). */
+  created?: { id: string; title: string }
 }
 
 /** Поле окна по пути ошибки API (`organizationId`, `expectedCloseDate`, `labelIds.N`). */
@@ -162,6 +166,7 @@ export function NewDealDialog({
   const dealLabels = useDealLabels(projectId)
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
+  const attempt = useCreateAttempt<NewDealInput, { id: string }>()
   const missingText = useMissingFieldsText()
   const dateProblem = useDateProblem()
   // Тот же ключ, что у описаний полей канбана (kanban-page.tsx, boardKey): один запрос.
@@ -287,6 +292,7 @@ export function NewDealDialog({
   }))
 
   function errorFor(failure: unknown): FormError {
+    if (failure instanceof DealAlreadyCreatedError) return { text: '', created: failure.deal }
     if (!(failure instanceof DealsApiError)) {
       return { text: offlineText(failure) ?? t('errors.unknown') }
     }
@@ -395,11 +401,15 @@ export function NewDealDialog({
     }
     setSending(true)
     try {
-      const created = await api.create(projectId, input)
+      const created = await attempt.create(input, (sent, key) => api.create(projectId, sent, key))
       onCreated({ id: created.id, title: input.title })
     } catch (failure) {
       const next = errorFor(failure)
       setError(next)
+      // Экран под окном ещё не знает о сделке прошлой попытки.
+      if (next.created) {
+        void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'deals') })
+      }
       // Метку удалили, пока окно было открыто: справочник перечитывается, выбор — без неё.
       if (failure instanceof DealsApiError && failure.code === 'LABEL_NOT_FOUND') {
         void queryClient.invalidateQueries({ queryKey: dealLabelsQueryKey(projectId) })
@@ -671,7 +681,8 @@ export function NewDealDialog({
             ))}
           </Select>
         </Field>
-        {error && !error.field && (
+        {error?.created && <DealAlreadyCreated deal={error.created} />}
+        {error && !error.field && !error.created && (
           <p className="ui-notice" role="alert">
             {error.text}
           </p>

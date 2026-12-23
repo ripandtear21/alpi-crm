@@ -32,6 +32,7 @@ describe('несколько открытых сделок (0067_several_open_de
       .values({ id: 'author', name: 'Вигаданий Автор', email: 'author@example.com' })
       .execute()
     project = (await createProject(db, { code: 'main', name: 'Проєкт' })).id
+    await db.updateTable('project').set({ pipedrive_mirror: true }).execute()
     const place = await db
       .insertInto('pipeline')
       .values({ project_id: project, code: 'main', name: 'Продажі', position: 1 })
@@ -75,6 +76,38 @@ describe('несколько открытых сделок (0067_several_open_de
       .returning('id')
       .executeTakeFirstOrThrow()
     return id
+  }
+
+  /** Сделка проекта, который в зеркале Pipedrive не участвует. */
+  async function strangerDeal(): Promise<{ project: string; deal: string }> {
+    const { id: other } = await createProject(db, { code: 'left', name: 'Проєкт поза дзеркалом' })
+    const { id: place } = await db
+      .insertInto('pipeline')
+      .values({ project_id: other, code: 'main', name: 'Продажі', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id: start } = await db
+      .insertInto('stage')
+      .values({ project_id: other, pipeline_id: place, name: 'Новий', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id: contact } = await db
+      .insertInto('contact')
+      .values({ project_id: other, first_name: 'Клієнт' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id: deal } = await db
+      .insertInto('deal')
+      .values({
+        project_id: other,
+        title: 'Угода',
+        pipeline_id: place,
+        stage_id: start,
+        primary_contact_id: contact,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return { project: other, deal }
   }
 
   /** Пара дублей или отметка «не дубль» в порядке id. */
@@ -131,15 +164,26 @@ describe('несколько открытых сделок (0067_several_open_de
       .where('id', 'in', [displaced, archived])
       .execute()
     const version = await updatedAt(displaced)
+    // Вытеснена, но её держит в архиве и другая блокирующая проблема.
+    const blocked = await dealOf(await contactOf())
+    // Проект вышел из зеркала: в архив сделку мог убрать человек.
+    const unmirrored = await strangerDeal()
+    await db
+      .updateTable('deal')
+      .set({ archived_at: sql`now()` })
+      .where('id', 'in', [blocked, unmirrored.deal])
+      .execute()
     await db
       .insertInto('external_link')
       .values(
         [
           { external_id: '501', entity_id: displaced },
           { external_id: '502', entity_id: archived },
+          { external_id: '503', entity_id: blocked },
+          { external_id: '504', entity_id: unmirrored.deal, project_id: unmirrored.project },
         ].map((link) => ({
-          ...link,
           project_id: project,
+          ...link,
           source: 'pipedrive',
           entity_type: 'deal',
         })),
@@ -151,6 +195,27 @@ describe('несколько открытых сделок (0067_several_open_de
         { project_id: project, entity: 'deal', pipedrive_id: '501', code: 'OPEN_DEAL_CONFLICT' },
         { project_id: project, entity: 'lead', pipedrive_id: '502', code: 'OPEN_DEAL_CONFLICT' },
         { project_id: project, entity: 'deal', pipedrive_id: '502', code: 'PENDING_LINK' },
+        { project_id: project, entity: 'deal', pipedrive_id: '503', code: 'OPEN_DEAL_CONFLICT' },
+        {
+          project_id: unmirrored.project,
+          entity: 'deal',
+          pipedrive_id: '504',
+          code: 'OPEN_DEAL_CONFLICT',
+        },
+      ])
+      .execute()
+    await db
+      .insertInto('pipedrive_issue')
+      .values([
+        // Неблокирующая проблема возврату не мешает.
+        { project_id: project, entity: 'deal', pipedrive_id: '501', code: 'PENDING_LINK' },
+        {
+          project_id: project,
+          entity: 'deal',
+          pipedrive_id: '503',
+          code: 'UNKNOWN_CURRENCY',
+          blocking: true,
+        },
       ])
       .execute()
 
@@ -162,15 +227,20 @@ describe('несколько открытых сделок (0067_several_open_de
       .select('id')
       .where('archived_at', 'is not', null)
       .execute()
-    expect(archive.map((row) => row.id)).toEqual([archived])
+    expect(archive.map((row) => row.id).sort()).toEqual([archived, blocked, unmirrored.deal].sort())
     // Версия Pipedrive та же: опрос не примет открытую сделку за изменённую в CRM.
     expect(await updatedAt(displaced)).toEqual(version)
     const issues = await db
       .selectFrom('pipedrive_issue')
       .select('code')
       .where('resolved_at', 'is', null)
+      .orderBy('code')
       .execute()
-    expect(issues).toEqual([{ code: 'PENDING_LINK' }])
+    expect(issues.map((issue) => issue.code)).toEqual([
+      'PENDING_LINK',
+      'PENDING_LINK',
+      'UNKNOWN_CURRENCY',
+    ])
 
     await dealOf(person)
     await dealOf(person)

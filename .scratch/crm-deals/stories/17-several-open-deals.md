@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-deals · Ticket: 17 · PR: - · Language: ru
 
 ## 2. База: индекс обычный, последствия правила сняты
 
-Code: `packages/db/migrations/0067_several_open_deals.ts:24-59` · key lines: 25, 28, 35, 39, 48
+Code: `packages/db/migrations/0067_several_open_deals.ts:25-68` · key lines: 26, 29, 36, 40, 57
 ```ts
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`drop index deal_one_open_per_contact`.execute(db)
@@ -30,9 +30,17 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       from ended i
         join external_link l on l.project_id = i.project_id and l.source = 'pipedrive'
           and l.entity_type = 'deal' and l.external_id = i.pipedrive_id
+        join project p on p.id = i.project_id and p.pipedrive_mirror
       where i.entity = 'deal' and d.project_id = l.project_id and d.id::text = l.entity_id
         and d.status = 'open' and d.archived_at is not null and d.deleted_at is null
         and d.merged_into_id is null
+        and not exists (
+          select 1 from pipedrive_issue other
+            where other.entity = 'deal' and other.pipedrive_id = i.pipedrive_id
+              and (other.project_id = i.project_id or other.project_id is null)
+              and other.code <> 'OPEN_DEAL_CONFLICT' and other.blocking
+              and other.resolved_at is null
+        )
   `.execute(db)
 
   await sql`delete from duplicate_pair where entity_type = 'deal'`.execute(db)
@@ -48,7 +56,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   `.execute(db)
 }
 ```
-- Что делает: снимает уникальный индекс и ставит обычный с теми же столбцами и условием. Закрывает проблемы OPEN_DEAL_CONFLICT и возвращает из архива сделки, которые туда положила синхронизация. Удаляет пары дублей-сделок.
+- Что делает: снимает уникальный индекс и ставит обычный с теми же столбцами и условием. Закрывает проблемы OPEN_DEAL_CONFLICT и возвращает из архива сделки, которые туда положила синхронизация, кроме сделок проекта вне зеркала и сделок с другой открытой блокирующей проблемой. Удаляет пары дублей-сделок.
 - Почему здесь: пункты 1, 6 и 7 тикета. Возврат из архива тикет не называет: версия такой сделки в Pipedrive не меняется, и опрос её не перечитал бы.
 - Без него: вторую открытую сделку отклоняла бы база, а убранные в архив сделки остались бы там, хотя в Pipedrive они открыты.
 - Требование: [Что сделать](../issues/17-several-open-deals.md#что-сделать)
@@ -56,7 +64,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 ## 3. Откат миграции: отказ вместо потери
 
-Code: `packages/db/migrations/0067_several_open_deals.ts:62-75` · key lines: 63, 67, 71
+Code: `packages/db/migrations/0067_several_open_deals.ts:71-84` · key lines: 72, 76, 80
 ```ts
   // Без записи в сделки до конца миграции: иначе пара могла бы появиться после проверки.
   await sql`lock table deal in share row exclusive mode`.execute(db)
@@ -182,12 +190,12 @@ async function mergeableDeals(ctx: MergeContext, pair: MergePair): Promise<DealP
 
 ## 7. Слияние контактов: только выбранные пары
 
-Code: `apps/api/src/merge/contacts.ts:306-323` · key lines: 312, 317, 318
+Code: `apps/api/src/merge/contacts.ts:309-326` · key lines: 315, 320, 321
 ```ts
-function chosenPairs(
+function pairsRefusal(
   allowed: readonly DealPair[],
   chosen: readonly MergePair[],
-): Result<MergePair[]> {
+): Refusal<MergeErrorCode> | null {
   const used = new Set<string>()
   for (const { survivorId, mergedId } of chosen) {
     const found = allowed.some(
@@ -200,14 +208,14 @@ function chosenPairs(
     }
     used.add(survivorId).add(mergedId)
   }
-  return ok([...chosen])
+  return null
 }
 ```
-- Что делает: пропускает пару из запроса, если она среди разрешённых и ни одна её сделка не занята другой парой. Направление выбирает пользователь.
+- Что делает: пропускает пару из запроса, если она среди разрешённых и ни одна её сделка не занята другой парой. Направление выбирает пользователь. Проверка идёт дважды: до блокировки сделок и после неё.
 - Почему здесь: пункт 5 тикета: по умолчанию обе сделки остаются открытыми, объединить можно по желанию.
 - Без него: можно было бы объединить чужую сделку или одну сделку дважды.
 - Требование: [Что сделать](../issues/17-several-open-deals.md#что-сделать)
-- Риски и пробелы test-ов: на чужую и на несуществующую сделку ответ один, это проверено тестом.
+- Риски и пробелы test-ов: на чужую и на несуществующую сделку ответ один. Тест на вторую проверку: сделку закрыли, архивировали, перенесли или отдали другому контакту, пока слияние ждало.
 
 ## 8. Pipedrive: при слиянии персон сделка переносится всегда
 
@@ -251,15 +259,43 @@ export function openDealsPath(contactId: string, pipelineId: string): string {
 - Требование: [Что сделать](../issues/17-several-open-deals.md#что-сделать)
 - Риски и пробелы test-ов: о скрытых сделках окно не говорит ничего, раньше отказ называл менеджера.
 
-## 10. Что сознательно не меняли
+## 10. Повтор создания после потерянного ответа
 
-Порядок загрузки Pipedrive, досвязывание, состояние и сверка архива не тронуты: их правит PR #437. Прежние миграции, закрытые тикеты и истории не переписаны. Слияния, сделанные раньше, отменяет тот же код: запись слияния осталась прежней. Лид, превращённый в сделку, до ночной сверки открыт вместе с этой сделкой.
+Code: `apps/web/src/routes/deals/create-attempt.tsx:61-77` · key lines: 67, 71, 74
+```tsx
+  /** Ключ занят прошлой попыткой с другими полями: узнать её исход повтором как был. */
+  private async afterReused(input: I, post: Post<I, R>, reused: unknown): Promise<R> {
+    for (const earlier of this.sent.filter((item) => item !== input)) {
+      const key = this.key
+      let created: R
+      try {
+        created = await this.send(earlier, post)
+      } catch (error) {
+        if (isReused(error)) continue
+        // Ключ сменился — прошлая попытка точно отклонена: уходят новые поля.
+        if (this.key !== key) return this.send(input, post)
+        throw error
+      }
+      throw new DealAlreadyCreatedError({ id: created.id, title: earlier.title })
+    }
+    throw reused
+  }
+```
+- Что делает: окно шлёт Idempotency-Key, один на попытку. Поля после потерянного ответа изменили, и сервер ответил, что ключ занят, — окно повторяет прошлый запрос как был и узнаёт исход. Отклонён — уходят новые поля, создана — ссылка на неё.
+- Почему здесь: находка полного ревью PR #457, записана в «Результате» тикета.
+- Без него: второе нажатие после обрыва молча создало бы вторую сделку: раньше его останавливало снятое правило.
+- Требование: [Что сделать](../issues/17-several-open-deals.md#что-сделать)
+- Риски и пробелы test-ов: новое открытие окна — новый ключ, вторая сделка создаётся без вопросов, как решил владелец. Сервер в тестах окна подставной; сам ключ на сервере проверяют прежние тесты API.
 
-## 11. Как проверено
+## 11. Что сознательно не меняли
+
+Порядок загрузки Pipedrive, досвязывание, состояние и сверка архива не тронуты: их правит PR #437. Прежние миграции, закрытые тикеты и истории не переписаны. Слияния, сделанные раньше, отменяет тот же код: запись слияния осталась прежней. Лид, превращённый в сделку, до второй ночной сверки открыт вместе с этой сделкой.
+
+## 12. Как проверено
 
 - `pnpm lint`, `pnpm typecheck` и быстрая проверка Harness (gate fast) — код выхода 0.
 - Тесты затронутых модулей запускались по одному файлу, все с кодом 0. Одновременность в приёме настоящая: заявки идут по разным соединениям к настоящей базе, для нового и существующего контакта и для повтора.
-- Девять правок по очереди убраны из кода, и каждый раз тесты краснели: блокировка ключей, повторный поиск контакта, порядок выбора сделки, права на пару, одна сделка в двух парах, отмена слияния контактов, отмена слияния сделок, отказ отката миграции, возврат сделок из архива.
+- Пятнадцать правок по очереди убраны из кода, и каждый раз тесты краснели: блокировка ключей, повторный поиск контакта, порядок выбора сделки, права на пару, одна сделка в двух парах, отмена слияния контактов, отмена слияния сделок, отказ отката миграции, возврат сделок из архива и оба исключения из него, повторная проверка пар после блокировки, прежний ключ при повторе создания, показ уже созданной сделки, новый ключ после отказа.
 - Снимки окон создания и слияния, 390 и 1440 px, украинский и русский: интерфейс настоящий, ответы API поддельные, тема только тёмная. Горизонтальной прокрутки нет.
 - Не проверено здесь: полный набор тестов и e2e — их запускает CI; копия настоящих данных — не бралась.
 
@@ -270,7 +306,7 @@ export function openDealsPath(contactId: string, pipelineId: string): string {
    - Строки: `apps/api/src/intake/process.ts:130-149`
 2. Менеджер указал в запросе слияния чужую сделку. Что он узнает из ответа?
    - Ответ: ничего. Пары без права на обе сделки в список разрешённых не попадают, поэтому отказ тот же, что у сделки, которой нет.
-   - Строки: `apps/api/src/merge/contacts.ts:306-323`
+   - Строки: `apps/api/src/merge/contacts.ts:309-326`
 3. Почему миграция сама открывает сделки из архива, а не оставляет это сверке?
    - Ответ: в Pipedrive такая сделка не менялась. Опрос и сверка сравнивают версии, увидели бы ту же и пропустили её.
-   - Строки: `packages/db/migrations/0067_several_open_deals.ts:24-59`
+   - Строки: `packages/db/migrations/0067_several_open_deals.ts:25-68`

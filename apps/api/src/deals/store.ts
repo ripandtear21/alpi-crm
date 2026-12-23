@@ -368,11 +368,6 @@ export async function reloadDeal(ctx: Pick<DealContext, 'db'>, id: string): Prom
   return selectDeals(ctx.db).where('id', '=', id).executeTakeFirstOrThrow()
 }
 
-/** Сделка видна пользователю: ответственный в охвате чтения или сделка в общей очереди. */
-export function visibleTo(ctx: DealContext, ownerId: string | null): boolean {
-  return ownerAllowed(ownerId, ctx.scope.read, ctx.viewer)
-}
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**

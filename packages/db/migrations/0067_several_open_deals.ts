@@ -9,10 +9,11 @@ import { type Kysely, sql } from 'kysely'
 // - Причина дубля `open_deals` убирается: две открытые сделки контакта — больше не дубль. У сделок
 //   других причин не было, поэтому пары сделок уходят все, а duplicate_pair держит только
 //   контакты. Отметки «не дубль» (not_duplicate) остаются, в том числе у сделок.
-// - Проблемы синхронизации OPEN_DEAL_CONFLICT (0056) закрываются, а сделки, которые из-за них
-//   лежат в архиве CRM (в Pipedrive они открыты), снова открыты: их версия в Pipedrive не
-//   меняется, и опрос со сверкой их не перечитали бы. Не записанные из-за правила сделки и лиды
-//   допишет ночная сверка.
+// - Проблемы синхронизации OPEN_DEAL_CONFLICT (таблица pipedrive_issue, 0059) закрываются, а
+//   сделки, которые из-за них лежат в архиве CRM (в Pipedrive они открыты), снова открыты: их
+//   версия в Pipedrive не меняется, и опрос со сверкой их не перечитали бы. Кроме двух случаев:
+//   проект вышел из зеркала (в архив сделку мог убрать и человек) и у сделки есть другая открытая
+//   блокирующая проблема. Сделки и лиды, которых правило не пустило в CRM, допишет ночная сверка.
 //
 // Откат возвращает правило, только пока его никто не нарушил: есть хоть одна пара открытых сделок
 // контакта в воронке — отказ с их числом, данные не меняются. Убранные пары open_deals после
@@ -40,9 +41,17 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       from ended i
         join external_link l on l.project_id = i.project_id and l.source = 'pipedrive'
           and l.entity_type = 'deal' and l.external_id = i.pipedrive_id
+        join project p on p.id = i.project_id and p.pipedrive_mirror
       where i.entity = 'deal' and d.project_id = l.project_id and d.id::text = l.entity_id
         and d.status = 'open' and d.archived_at is not null and d.deleted_at is null
         and d.merged_into_id is null
+        and not exists (
+          select 1 from pipedrive_issue other
+            where other.entity = 'deal' and other.pipedrive_id = i.pipedrive_id
+              and (other.project_id = i.project_id or other.project_id is null)
+              and other.code <> 'OPEN_DEAL_CONFLICT' and other.blocking
+              and other.resolved_at is null
+        )
   `.execute(db)
 
   await sql`delete from duplicate_pair where entity_type = 'deal'`.execute(db)

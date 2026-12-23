@@ -8,6 +8,7 @@ import {
   type RoleTemplateKey,
 } from '@alpi/shared'
 import type { ProjectOwner } from '../../../components/custom-fields/project-members.ts'
+import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
 import {
   type ContactCard,
   type DealCard,
@@ -61,6 +62,8 @@ export interface FakeDealCardApi extends DealCardApi {
   ownerNames: Record<string, string>
   me: ProjectAccess
   calls: string[]
+  /** `Idempotency-Key` допродажи: повторы и потерянный ответ. */
+  idempotency: FakeIdempotency
   /**
    * Обязательные поля (тикет crm-fields/04): id этапа или 'win' → коды полей, без которых
    * смена этапа или выигрыш отвечают 422 STAGE_REQUIREMENTS_MISSING, как API.
@@ -185,6 +188,10 @@ export function fakeDealCardApi({
   const api: FakeDealCardApi = {
     deals: structuredClone(deals),
     mergedInto: {},
+    idempotency: fakeIdempotency(
+      (status, code) => new DealCardApiError(status, code),
+      (error) => (error instanceof DealCardApiError ? error.status : null),
+    ),
     contacts: [
       {
         id: CONTACT_ID,
@@ -358,38 +365,39 @@ export function fakeDealCardApi({
         found.deletedAt = new Date().toISOString()
       })
     },
-    async upsell(_projectId, id, input) {
-      const source = deal(id)
-      if (source.status !== 'won') throw new DealCardApiError(409, 'DEAL_NOT_WON')
-      api.calls.push('upsell')
-      const pipeline = api.pipelineList.find((item) => item.id === input.pipelineId)
-      // Обязательные поля первого этапа новой сделки — как у API (тикет crm-fields/04).
-      if (input.custom) api.sentCustom.push(input.custom)
-      const missing = (api.required[pipeline?.stages[0]?.id ?? ''] ?? []).filter(
-        (code) => input.custom?.[code] === undefined,
-      )
-      if (missing.length > 0) {
-        throw new DealCardApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
-          fields: missing,
-          names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
-          hiddenCount: 0,
+    upsell: (_projectId, id, input, key) =>
+      api.idempotency.run(key, input, async () => {
+        const source = deal(id)
+        if (source.status !== 'won') throw new DealCardApiError(409, 'DEAL_NOT_WON')
+        api.calls.push('upsell')
+        const pipeline = api.pipelineList.find((item) => item.id === input.pipelineId)
+        // Обязательные поля первого этапа новой сделки — как у API (тикет crm-fields/04).
+        if (input.custom) api.sentCustom.push(input.custom)
+        const missing = (api.required[pipeline?.stages[0]?.id ?? ''] ?? []).filter(
+          (code) => input.custom?.[code] === undefined,
+        )
+        if (missing.length > 0) {
+          throw new DealCardApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
+            fields: missing,
+            names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
+            hiddenCount: 0,
+          })
+        }
+        const created = sampleDeal({
+          id: fakeId(),
+          title: input.title,
+          pipelineId: input.pipelineId,
+          stageId: pipeline?.stages[0]?.id ?? '',
+          primaryContactId: source.primaryContactId,
+          amount: 0,
+          participants: [],
+          products: [],
+          productsTotal: 0,
+          custom: input.custom ?? {},
         })
-      }
-      const created = sampleDeal({
-        id: fakeId(),
-        title: input.title,
-        pipelineId: input.pipelineId,
-        stageId: pipeline?.stages[0]?.id ?? '',
-        primaryContactId: source.primaryContactId,
-        amount: 0,
-        participants: [],
-        products: [],
-        productsTotal: 0,
-        custom: input.custom ?? {},
-      })
-      api.deals.push(created)
-      return structuredClone(created)
-    },
+        api.deals.push(created)
+        return structuredClone(created)
+      }),
     async addParticipant(_projectId, id, contactId, participantRole) {
       return change(id, 'addParticipant', (found) => {
         found.participants.push({ contactId, role: participantRole })

@@ -1,4 +1,5 @@
 import {
+  IDEMPOTENCY_KEY_HEADER,
   type LostReasonGroupSummary,
   type Page,
   type PipelineSummary,
@@ -155,6 +156,13 @@ export class DealCardApiError extends Error {
   }
 }
 
+/** Допродажа; `custom` — обязательные поля первого этапа воронки (тикет crm-fields/04). */
+export interface UpsellInput {
+  pipelineId: string
+  title: string
+  custom?: Record<string, unknown>
+}
+
 export interface DealCardApi extends MembersSource {
   /**
    * Кому ответственный может передать свою сделку: все действующие участники
@@ -189,8 +197,9 @@ export interface DealCardApi extends MembersSource {
   upsell(
     projectId: string,
     dealId: string,
-    /** `custom` — обязательные поля новой сделки на первом этапе воронки (тикет crm-fields/04). */
-    input: { pipelineId: string; title: string; custom?: Record<string, unknown> },
+    input: UpsellInput,
+    /** Один на попытку: повтор с ним второй сделки не создаёт (../create-attempt.tsx). */
+    idempotencyKey: string,
   ): Promise<DealCard>
   /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
   openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
@@ -239,8 +248,10 @@ export function createDealCardApi(
     method: string,
     path: string,
     body?: unknown,
+    idempotencyKey?: string,
   ): Promise<T> {
     const headers = projectHeaders(projectId)
+    if (idempotencyKey !== undefined) headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey)
     if (body !== undefined) headers.set('content-type', 'application/json')
     const res = await fetchImpl(`/api${path}`, {
       method,
@@ -291,7 +302,8 @@ export function createDealCardApi(
     unarchive: (projectId, id) => action(projectId, id, 'unarchive'),
     take: (projectId, id) => action(projectId, id, 'take'),
     remove: (projectId, id) => send(projectId, 'DELETE', deal(id)),
-    upsell: (projectId, id, input) => action(projectId, id, 'upsell', input),
+    upsell: (projectId, id, input, idempotencyKey) =>
+      send(projectId, 'POST', `${deal(id)}/upsell`, input, idempotencyKey),
     openDeals: async (projectId, contactId, pipelineId) =>
       readPage(
         await send<Page<{ id: string; title: string }>>(

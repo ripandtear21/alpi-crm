@@ -60,9 +60,11 @@ export function createFakeDuplicatesApi(
       calls.push(`preview ${survivorId} ${mergedId}`)
       takeFailure()
       return {
+        fields: [],
         phones: ['+380671234567'],
         emails: [],
         deals: 2,
+        participations: 0,
         notes: 1,
         files: 0,
         tasks: 4,

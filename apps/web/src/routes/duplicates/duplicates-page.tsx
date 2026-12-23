@@ -19,7 +19,7 @@ import { Dialog } from '../../ui/dialog.tsx'
 import { EmptyState, Notice, Skeleton } from '../../ui/feedback.tsx'
 import { PhoneNumber } from '../../ui/phone-number.tsx'
 import { DealPairs } from '../contacts/merge/merge-dialog.tsx'
-import type { DealPairChoice, DealPairPreview } from '../contacts/merge/merges-api.tsx'
+import type { DealPairChoice } from '../contacts/merge/merges-api.tsx'
 import { dropMovedTasks } from '../deals/$dealId/handed-over.tsx'
 import {
   type DuplicateContact,
@@ -310,15 +310,9 @@ const PREVIEW_ITEMS = [
   'tasks',
 ] as const
 
-function previewCount(preview: MergePreview, key: string): number {
+function previewCount(preview: MergePreview, key: (typeof PREVIEW_ITEMS)[number]): number {
   const value = preview[key]
-  if (Array.isArray(value)) return value.length
-  return typeof value === 'number' ? value : 0
-}
-
-/** Открытые сделки обоих контактов в одной воронке — из предпросмотра слияния. */
-function dealPairsOf(preview: MergePreview | undefined): DealPairPreview[] {
-  return Array.isArray(preview?.dealPairs) ? (preview.dealPairs as DealPairPreview[]) : []
+  return typeof value === 'number' ? value : value.length
 }
 
 function PreviewOf({
@@ -346,7 +340,7 @@ function PreviewOf({
       {preview.data && (
         <>
           <DealPairs
-            pairs={dealPairsOf(preview.data)}
+            pairs={preview.data.dealPairs}
             chosen={chosen}
             taken={taken}
             onChange={onChange}
@@ -355,8 +349,8 @@ function PreviewOf({
             {PREVIEW_ITEMS.filter((key) => previewCount(preview.data, key) > 0).map((key) => (
               <li key={key}>{t(`preview.${key}`, { count: previewCount(preview.data, key) })}</li>
             ))}
-            {preview.data.tasksHidden === true && <li>{t('preview.tasksHidden')}</li>}
-            {preview.data.tasksHidden !== true &&
+            {preview.data.tasksHidden && <li>{t('preview.tasksHidden')}</li>}
+            {!preview.data.tasksHidden &&
               PREVIEW_ITEMS.every((key) => previewCount(preview.data, key) === 0) && (
                 <li>{t('preview.nothing')}</li>
               )}

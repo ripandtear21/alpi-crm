@@ -1,5 +1,9 @@
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
-import { contactMergeBody, type DealPairChoice } from '../contacts/merge/merges-api.tsx'
+import {
+  type MergePreview as ContactMergePreview,
+  contactMergeBody,
+  type DealPairChoice,
+} from '../contacts/merge/merges-api.tsx'
 
 // Запросы экрана «Дублі» (тикет crm-intake/05) к API: группы похожих контактов и «не дубль»
 // (apps/api/src/duplicates/routes.ts), счётчик в шапке, а объединение — существующими
@@ -44,11 +48,11 @@ export interface DuplicateCounts {
   contact: number
 }
 
-/**
- * Что перейдёт при слиянии — ответ `…/merge/preview` как есть (MergePreview контактов): экран
- * показывает числа и списки, которые в нём есть.
- */
-export type MergePreview = Record<string, unknown>
+/** Что перейдёт при слиянии: из ответа `…/merge/preview` — то, что показывает экран. */
+export type MergePreview = Omit<
+  ContactMergePreview,
+  'survivor' | 'merged' | 'dealsOutOfScope' | 'duplicateMarkCleared'
+>
 
 export interface DuplicatesApi {
   /** null — нет права «контакти: змінювати» (API ответил 403). */

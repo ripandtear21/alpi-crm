@@ -1121,6 +1121,63 @@ describe('слияние контактов с откатом', () => {
       })
     })
 
+    // Сделку меняет транзакция теста, пока слияние ждёт её строку: выбранная пара проверяется
+    // ещё раз после блокировки.
+    it.each([
+      ['закрыли', () => ({ status: 'won' as const, won_at: new Date() })],
+      ['архивировали', () => ({ archived_at: new Date() })],
+      [
+        'перенесли в другую воронку',
+        (other: { id: string; stageId: string }) => ({
+          pipeline_id: other.id,
+          stage_id: other.stageId,
+        }),
+      ],
+      [
+        'отдали другому контакту',
+        (_other: unknown, stranger: string) => ({ primary_contact_id: stranger }),
+      ],
+    ] as const)(
+      'пока слияние ждало, сделку пары %s — 422, ничего не изменилось',
+      async (_what, change) => {
+        const survivor = await createContact({})
+        const second = await createContact({})
+        const stranger = await createContact({})
+        const shared = await pipeline()
+        const other = await pipeline()
+        const s = await openDeal(survivor.id, shared)
+        const m = await openDeal(second.id, shared)
+        let pending: Promise<Response> | undefined
+        await h.owner.transaction().execute(async (trx) => {
+          await trx
+            .updateTable('deal')
+            .set(change(other, stranger.id))
+            .where('id', '=', m)
+            .execute()
+          pending = mergeWith(admin, survivor.id, second.id, [[s, m]])
+          const deadline = Date.now() + 10_000
+          for (;;) {
+            const { rows } = await sql<{ n: number }>`
+            select count(*)::int as n from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+          `.execute(h.owner)
+            if ((rows[0]?.n ?? 0) > 0) break
+            if (Date.now() > deadline) throw new Error('слияние не встало в ожидание блокировки')
+            await new Promise((resolve) => setTimeout(resolve, 20))
+          }
+        })
+        const res = await pending
+        expect(res?.status).toBe(422)
+        expect(await problemOf(res as Response)).toMatchObject({
+          code: 'MERGE_DEAL_PAIR_INVALID',
+          details: { dealId: s },
+        })
+        expect((await contactRow(second.id))?.merged_into_id).toBeNull()
+        expect((await dealRow(m))?.merged_into_id).toBeNull()
+        expect(await records(s)).toEqual([])
+      },
+    )
+
     it('права: пару без права на обе сделки не предложить и не объединить; о чужой сделке ответ не говорит', async () => {
       const survivor = await createContact({})
       const second = await createContact({})

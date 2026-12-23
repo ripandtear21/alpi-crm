@@ -8,7 +8,7 @@ import type {
   PipelineSummary,
   ProjectAccess,
 } from '@alpi/shared'
-import { readPage } from '@alpi/shared'
+import { IDEMPOTENCY_KEY_HEADER, readPage } from '@alpi/shared'
 import {
   createFilterMenuApi,
   type FilterMenuApi,
@@ -221,7 +221,8 @@ export interface DealsApi {
   win(projectId: string, dealId: string, custom?: Record<string, unknown>): Promise<void>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<void>
   take(projectId: string, dealId: string): Promise<void>
-  create(projectId: string, input: NewDealInput): Promise<{ id: string }>
+  /** `idempotencyKey` — один на попытку: повтор с ним второй сделки не создаёт (create-attempt.tsx). */
+  create(projectId: string, input: NewDealInput, idempotencyKey: string): Promise<{ id: string }>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>
   /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
   openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
@@ -239,8 +240,10 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     path: string,
     body?: unknown,
     base = '/api/v1',
+    idempotencyKey?: string,
   ): Promise<T> {
     const headers = projectHeaders(projectId)
+    if (idempotencyKey !== undefined) headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey)
     if (body !== undefined) headers.set('content-type', 'application/json')
     const res = await fetchImpl(`${base}${path}`, {
       method,
@@ -313,7 +316,8 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     win: (projectId, dealId, custom) => action(projectId, dealId, 'win', custom ? { custom } : {}),
     lose: (projectId, dealId, input) => action(projectId, dealId, 'lose', input),
     take: (projectId, dealId) => action(projectId, dealId, 'take'),
-    create: (projectId, input) => send(projectId, 'POST', '/deals', input),
+    create: (projectId, input, idempotencyKey) =>
+      send(projectId, 'POST', '/deals', input, undefined, idempotencyKey),
     searchContacts: (projectId, text) =>
       send(projectId, 'GET', `/contacts?${query({ q: text, limit: '10' })}`),
     openDeals: async (projectId, contactId, pipelineId) =>
