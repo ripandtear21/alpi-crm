@@ -1,0 +1,17 @@
+/* Полоса «сессия не читается» внизу по центру: страница под ней остаётся рабочей. */
+.session-notice {
+  position: fixed;
+  inset: auto 0 var(--gutter);
+  z-index: var(--z-toast);
+  width: fit-content;
+  max-width: calc(100vw - 2 * var(--gutter));
+  height: auto;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-chip);
+  /* Фон сообщения полупрозрачный: под ним — непрозрачный, чтобы страница не просвечивала. */
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+}

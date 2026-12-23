@@ -11,7 +11,7 @@ import { TasksApiProvider } from './components/task-form/tasks-api-context.tsx'
 import { fakeTimelineApi } from './components/timeline/fake-timeline-api.ts'
 import { createI18n } from './i18n/index.ts'
 import { createAppRouter } from './router.tsx'
-import type { Session } from './routes/auth/auth-api.ts'
+import { type Session, SessionReadError } from './routes/auth/auth-api.ts'
 import { fakeAuthApi } from './routes/auth/fake-auth-api.ts'
 import { fakeDealCardApi, sampleDeal } from './routes/deals/$dealId/fake-deal-card-api.ts'
 import { fakeDeal, fakeDealsApi } from './routes/deals/fake-deals-api.ts'
@@ -34,6 +34,12 @@ const never = <T,>() => new Promise<T>(() => {})
 const refused = async (): Promise<never> => {
   throw new TypeError('Failed to fetch')
 }
+/** Ограничитель просит подождать: пауза длиннее теста, повтор — кнопкой. */
+const tooMany = async (): Promise<never> => {
+  throw new SessionReadError(new Response(null, { status: 429, headers: { 'Retry-After': '30' } }))
+}
+const BUSY = /Сервер просить трохи зачекати/
+const OFFLINE = /Немає зв’язку із сервером/
 const settle = () =>
   act(async () => {
     await new Promise((done) => setTimeout(done, 30))
@@ -279,4 +285,141 @@ describe('тот же человек', () => {
     expect(app.input.isConnected).toBe(true)
     expect(app.input.value).toBe(DRAFT)
   })
+})
+
+// Сессия не прочиталась (тикет crm-build/22) — не то же, что «вышел»: экран с введённым ждёт.
+describe('сессия не читается', () => {
+  const FAILURES: [string, () => Promise<never>, RegExp][] = [
+    ['429', tooMany, BUSY],
+    ['обрыв сети', refused, OFFLINE],
+  ]
+  const retry = () => fireEvent.click(screen.getByRole('button', { name: 'Спробувати ще раз' }))
+  const goToContacts = (app: App) =>
+    act(async () => {
+      void app.router.navigate({ to: '/p/$code/contacts', params: { code: 'alpi' } })
+    })
+  const expectScreenKept = (app: App) => {
+    expect(app.input.isConnected).toBe(true)
+    expect(app.input.value).toBe(DRAFT)
+    expect(visible()).not.toContain('Something went wrong')
+    expect(screen.queryByRole('heading', { name: 'Вхід' })).toBeNull()
+  }
+
+  it.each(FAILURES)(
+    '%s на открытой странице: введённое на месте, есть сообщение, повтор проходит',
+    async (_name, failure, text) => {
+      const app = await renderApp()
+      app.auth.getSession = failure
+      await act(async () => void app.router.invalidate())
+      expect(await screen.findByText(text)).toBeTruthy()
+      await settle()
+      expectScreenKept(app)
+
+      app.auth.getSession = async () => FIRST
+      retry()
+      await waitFor(() => expect(screen.queryByText(text)).toBeNull())
+      await settle()
+      expectScreenKept(app)
+    },
+  )
+
+  it.each(FAILURES)(
+    '%s при переходе: прежний экран стоит, после ответа переход завершается',
+    async (_name, failure, text) => {
+      const app = await renderApp()
+      app.auth.getSession = failure
+      await goToContacts(app)
+      expect(await screen.findByText(text)).toBeTruthy()
+      expectScreenKept(app)
+
+      app.auth.getSession = async () => FIRST
+      retry()
+      await waitFor(() => expect(app.input.isConnected).toBe(false))
+      expect(app.router.state.location.pathname).toBe('/p/alpi/contacts')
+      expect(screen.queryByText(text)).toBeNull()
+    },
+  )
+
+  it('после 429 выяснилось, что сессия отозвана: экран входа, данных прежнего нет', async () => {
+    const app = await renderApp()
+    app.auth.getSession = tooMany
+    await act(async () => void app.router.invalidate())
+    await screen.findByText(BUSY)
+    app.auth.getSession = async () => null
+    retry()
+    expect(await screen.findByRole('heading', { name: 'Вхід' })).toBeTruthy()
+    expectNothingOfFirst()
+    expect(screen.queryByText(BUSY)).toBeNull()
+  })
+
+  it.each(FAILURES)(
+    'вошёл другой человек, ответ о сессии — %s: экран прежнего не возвращается',
+    async (_name, failure, text) => {
+      const app = await renderApp()
+      app.auth.getSession = failure
+      await otherTabStores(SECOND.user.id)
+      expect(await screen.findByText(text)).toBeTruthy()
+      expectNothingOfFirst()
+      app.auth.getSession = async () => SECOND
+      retry()
+      await waitFor(() => expect(visible()).toContain(DEAL))
+      expect(visible()).not.toContain(DRAFT)
+      expect(visible()).not.toContain(FIRST.user.name)
+    },
+  )
+
+  it.each(['/p/alpi/deals', '/change-password', '/two-factor-setup'])(
+    'первая загрузка %s: сообщение вместо пустого экрана и вместо экрана входа',
+    async (path) => {
+      const router = createAppRouter({
+        history: createMemoryHistory({ initialEntries: [path] }),
+        auth: fakeAuthApi({ getSession: tooMany }),
+      })
+      render(
+        <I18nextProvider i18n={createI18n('ru')}>
+          <RouterProvider router={router} />
+        </I18nextProvider>,
+      )
+      expect(await screen.findByText(/Сервер просит немного подождать/)).toBeTruthy()
+      await settle()
+      expect(screen.queryByRole('heading', { name: 'Вход' })).toBeNull()
+      expect(router.state.location.pathname).toBe(path)
+    },
+  )
+})
+
+describe('экран не открылся', () => {
+  it.each([
+    ['uk', 'Сторінку не вдалося відкрити', 'Спробувати ще раз'],
+    ['ru', 'Страницу не удалось открыть', 'Попробовать ещё раз'],
+  ] as const)(
+    '%s: понятный текст и повтор вместо «Something went wrong!»',
+    async (language, title, button) => {
+      const projects = fakeProjectsApi()
+      const list = projects.list
+      projects.list = refused
+      const board = fakeDealsApi([fakeDeal({ title: DEAL })])
+      const router = createAppRouter({
+        history: createMemoryHistory({ initialEntries: ['/p/alpi/deals'] }),
+        auth: fakeAuthApi({ getSession: async () => FIRST }),
+        projects,
+        deals: board,
+      })
+      render(
+        <I18nextProvider i18n={createI18n(language)}>
+          <CustomFieldsApiProvider api={fakeCustomFieldsApi()}>
+            <TasksApiProvider api={fakeTasksApi()}>
+              <RouterProvider router={router} />
+            </TasksApiProvider>
+          </CustomFieldsApiProvider>
+        </I18nextProvider>,
+      )
+      expect((await screen.findByRole('alert')).textContent).toContain(title)
+      expect(visible()).not.toContain('Something went wrong')
+      projects.list = list
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      expect(await screen.findByRole('link', { name: DEAL })).toBeTruthy()
+      expect(screen.queryByText(title)).toBeNull()
+    },
+  )
 })

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CONTACT_ID,
   fakeContactsApi,
@@ -17,7 +17,7 @@ import { TasksApiProvider } from './components/task-form/tasks-api-context.tsx'
 import { fakeTimelineApi } from './components/timeline/fake-timeline-api.ts'
 import { createI18n } from './i18n/index.ts'
 import { createAppRouter } from './router.tsx'
-import type { Session } from './routes/auth/auth-api.ts'
+import { type AuthApi, createAuthApi, type Session } from './routes/auth/auth-api.ts'
 import { fakeAuthApi } from './routes/auth/fake-auth-api.ts'
 import { accessOf } from './routes/deals/$dealId/fake-deal-card-api.ts'
 import { fakeDealsApi } from './routes/deals/fake-deals-api.ts'
@@ -399,6 +399,75 @@ describe('createSessionCache', () => {
     await older
     expect(window.localStorage.getItem('alpi.session.user')).toBe(SECOND.user.id)
     expect((await cache.open()).queryClient).toBe(current.queryClient)
+  })
+})
+
+describe('сессия не читается (createSessionCache)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const refusal = (status: number, headers: Record<string, string> = {}) =>
+    createAuthApi(async () => new Response(null, { status, headers })).getSession
+
+  /** Ответы по очереди, последний повторяется. */
+  function cacheOf(...answers: AuthApi['getSession'][]) {
+    const getSession = vi.fn<AuthApi['getSession']>(() =>
+      ((answers.length > 1 ? answers.shift() : answers[0]) ?? (async () => null))(),
+    )
+    return { getSession, cache: createSessionCache(fakeAuthApi({ getSession }), new QueryClient()) }
+  }
+
+  it.each(['Retry-After', 'X-Retry-After'])('пауза — из ответа сервера (%s)', async (header) => {
+    const { getSession, cache } = cacheOf(refusal(429, { [header]: '7' }), async () => FIRST)
+    const open = cache.open()
+    await vi.advanceTimersByTimeAsync(6900)
+    expect(getSession).toHaveBeenCalledTimes(1)
+    expect(cache.trouble()).toBe('busy')
+    await vi.advanceTimersByTimeAsync(200)
+    expect((await open).session).toBe(FIRST)
+    expect(cache.trouble()).toBeNull()
+  })
+
+  it('сервер паузу не назвал — паузы растут; названная слишком долгая — не дольше минуты', async () => {
+    const { getSession, cache } = cacheOf(refusal(502))
+    void cache.open()
+    await vi.advanceTimersByTimeAsync(1000 + 2000 + 4000)
+    expect(getSession).toHaveBeenCalledTimes(4)
+    expect(cache.trouble()).toBe('offline')
+    await vi.advanceTimersByTimeAsync(7900)
+    expect(getSession).toHaveBeenCalledTimes(4)
+
+    const long = cacheOf(refusal(429, { 'Retry-After': '3600' }), async () => FIRST)
+    void long.cache.open()
+    await vi.advanceTimersByTimeAsync(60_100)
+    expect(long.getSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('новый переход во время паузы спрашивает сам, прежний получает его ответ и не повторяет', async () => {
+    const { getSession, cache } = cacheOf(refusal(429, { 'Retry-After': '30' }), async () => FIRST)
+    const older = cache.open()
+    await vi.advanceTimersByTimeAsync(10)
+    expect((await cache.open()).session).toBe(FIRST)
+    expect((await older).session).toBe(FIRST)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(getSession).toHaveBeenCalledTimes(2)
+    expect(cache.trouble()).toBeNull()
+  })
+
+  it('отказ более раннего запроса, когда новый уже ответил, сообщения не показывает', async () => {
+    const first = deferred<Session | null>()
+    const { cache } = cacheOf(
+      () => first.promise,
+      async () => FIRST,
+    )
+    const older = cache.open()
+    await cache.open()
+    first.reject(new TypeError('Failed to fetch'))
+    expect((await older).session).toBe(FIRST)
+    expect(cache.trouble()).toBeNull()
   })
 })
 

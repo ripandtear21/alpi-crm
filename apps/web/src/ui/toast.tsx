@@ -109,7 +109,8 @@ function createRegion(): HTMLDivElement {
   return region
 }
 
-function showInTopLayer(element: HTMLDivElement) {
+/** Показать popover="manual" поверх страницы и открытых окон. */
+export function showInTopLayer(element: HTMLDivElement) {
   if (typeof element.showPopover !== 'function') return
   try {
     if (!element.matches(':popover-open')) element.showPopover()
