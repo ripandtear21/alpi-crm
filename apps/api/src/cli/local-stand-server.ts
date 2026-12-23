@@ -109,6 +109,9 @@ async function start(): Promise<void> {
   await writeFile(stand.log, '', { mode: 0o600 })
   const log = createWriteStream(stand.log, { flags: 'a' })
 
+  // Временные файлы базы и API (первый — пароль для initdb) — в закрытой папке стенда.
+  process.env.TMPDIR = stand.tmp
+
   say('Поднимаю базу…')
   database = startPersistentDatabase({
     dataDir: stand.data,
@@ -118,6 +121,12 @@ async function start(): Promise<void> {
     onLog: (message) => log.write(message),
   })
   const db = await database
+  void db.exited.then(() => {
+    if (stopping) return
+    say(`База данных завершилась сама. Журнал: ${stand.log}`)
+    say('Данные на месте. Поднимите стенд ещё раз: pnpm stand up')
+    void stop(1)
+  })
   const urls = databaseUrls(secrets, db.port)
   const serviceDb = createDb(urls.service)
   try {

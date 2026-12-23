@@ -1,39 +1,96 @@
 // Ввод секрета в команде (пароль владельца — create-owner.ts, токен Pipedrive — local-stand.ts):
 // значение не показывается на экране и не попадает ни в аргументы, ни в историю терминала.
+import { constants } from 'node:os'
 
-/** Первая строка стандартного ввода; в терминале вводимые символы не показываются. */
-export async function readHidden(prompt: string): Promise<string> {
+export interface HiddenInput {
+  /** Задаёт вопрос и ждёт строку; введённое раньше вопроса — её начало. Потом эхо возвращается. */
+  read(prompt: string): Promise<string>
+  /** Возвращает эхо, если его ещё не вернули. */
+  close(): void
+}
+
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+
+/**
+ * Выключает эхо терминала сразу, а вопрос задаёт потом `read`: пока команда готовится, вставленное
+ * не показывается, но принимается. Эхо возвращают `read`, `close` и любое завершение процесса —
+ * ошибка, Ctrl+C, SIGTERM, закрытое окно. Ввод не из терминала читается целиком, берётся первая
+ * строка.
+ */
+export function hideInput(): HiddenInput {
   const { stdin, stderr } = process
-  if (!stdin.isTTY) {
-    let input = ''
-    for await (const chunk of stdin) input += String(chunk)
-    return input.split(/\r?\n/)[0] ?? ''
+  if (!stdin.isTTY) return { read: firstLine, close: () => {} }
+
+  let value = ''
+  let complete = false
+  let onLine: (() => void) | undefined
+  let hidden = true
+
+  const close = () => {
+    if (!hidden) return
+    hidden = false
+    stdin.off('data', onData)
+    stdin.setRawMode(false)
+    stdin.pause()
+    process.off('exit', close)
+    for (const signal of SIGNALS) process.off(signal, onSignal)
   }
-  // Сначала выключить эхо, потом спросить: вставленное сразу после вопроса не появится.
-  stdin.setRawMode(true)
-  stdin.setEncoding('utf8')
-  stderr.write(prompt)
-  return new Promise((resolve) => {
-    let value = ''
-    const onData = (chunk: string) => {
-      for (const char of chunk) {
-        if (char === '\r' || char === '\n') {
-          stdin.setRawMode(false)
-          stdin.pause()
-          stdin.off('data', onData)
-          stderr.write('\n')
-          resolve(value)
-          return
-        }
-        if (char === '\u0003') {
-          // Ctrl+C
-          stdin.setRawMode(false)
-          process.exit(130)
-        }
+  const onSignal = (signal: NodeJS.Signals) => {
+    close()
+    process.exit(128 + constants.signals[signal])
+  }
+  const onData = (chunk: string) => {
+    for (const char of chunk) {
+      // Ctrl+C: без эха терминал не превращает его в сигнал.
+      if (char === '\u0003') return onSignal('SIGINT')
+      if (complete) return
+      if (char === '\r' || char === '\n') {
+        // Пустая строка до вопроса — случайный Enter, а не ответ.
+        if (value === '' && !onLine) continue
+        complete = true
+        onLine?.()
+      } else {
         value = char === '\u007f' || char === '\b' ? value.slice(0, -1) : value + char
       }
     }
-    stdin.on('data', onData)
-    stdin.resume()
-  })
+  }
+
+  process.on('exit', close)
+  for (const signal of SIGNALS) process.on(signal, onSignal)
+  stdin.setRawMode(true)
+  stdin.setEncoding('utf8')
+  stdin.on('data', onData)
+  stdin.resume()
+
+  return {
+    async read(prompt) {
+      stderr.write(prompt)
+      if (!complete) {
+        if (value !== '') stderr.write('уже введённое принято, нажмите Enter ')
+        await new Promise<void>((resolve) => {
+          onLine = resolve
+        })
+      }
+      close()
+      stderr.write('\n')
+      return value
+    },
+    close,
+  }
+}
+
+/** Вопрос и скрытый ответ, когда до вопроса ждать нечего. */
+export async function readHidden(prompt: string): Promise<string> {
+  const input = hideInput()
+  try {
+    return await input.read(prompt)
+  } finally {
+    input.close()
+  }
+}
+
+async function firstLine(): Promise<string> {
+  let input = ''
+  for await (const chunk of process.stdin) input += String(chunk)
+  return input.split(/\r?\n/)[0] ?? ''
 }

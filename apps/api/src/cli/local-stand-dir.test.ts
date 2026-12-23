@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   chmodSync,
   existsSync,
@@ -6,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -15,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  checkDeletable,
   checkLocation,
   DEFAULT_STAND_DIR,
   deleteStand,
@@ -24,6 +28,7 @@ import {
   requestedDir,
   StandError,
   standSecrets,
+  stopLeftovers,
   unlockStand,
 } from './local-stand-dir.ts'
 
@@ -89,10 +94,36 @@ onPosix('место папки стенда', () => {
   })
 
   it('папки, которые копирует облако, — отказ', async () => {
-    for (const cloud of ['Desktop', 'Documents', 'Dropbox', 'Library/Mobile Documents/x']) {
+    for (const cloud of [
+      'Desktop',
+      'Documents',
+      'Library/Mobile Documents/x',
+      'Library/CloudStorage/x',
+      'Dropbox (Personal)',
+      'OneDrive - Company',
+      'Nextcloud',
+      'iCloud Drive (Archive)',
+      'Google Drive',
+      'disk/dropbox/x',
+    ]) {
       mkdirSync(join(base, cloud), { recursive: true })
       await expect(checkLocation(join(base, cloud, 'stand'), base), cloud).rejects.toThrow(/облако/)
     }
+  })
+
+  it('папка облака — ссылка на другое место: стенд в том месте — отказ', async () => {
+    const home = join(base, 'home')
+    mkdirSync(join(home, 'Library'), { recursive: true })
+    for (const [link, target] of [
+      ['OneDrive', 'disk-1'],
+      ['Documents', 'disk-2'],
+      ['Library/CloudStorage', 'disk-3'],
+    ] as const) {
+      mkdirSync(join(base, target))
+      symlinkSync(join(base, target), join(home, link))
+      await expect(checkLocation(join(base, target, 'stand'), home), link).rejects.toThrow(/облако/)
+    }
+    await expect(checkLocation(join(home, 'stand'), home)).resolves.toBe(join(home, 'stand'))
   })
 
   it('ссылка вместо папки — отказ', async () => {
@@ -107,7 +138,9 @@ onPosix('место папки стенда', () => {
 onPosix('права и секреты', () => {
   it('папки — 0700, секреты — 0600, случайные и те же при повторном открытии', async () => {
     const paths = await ensureStand(dir)
-    for (const sub of [paths.root, paths.files, paths.archive]) expect(mode(sub)).toBe(0o700)
+    for (const sub of [paths.root, paths.files, paths.archive, paths.tmp]) {
+      expect(mode(sub)).toBe(0o700)
+    }
     const secrets = await standSecrets(paths, true)
     expect(mode(join(dir, 'secrets.json'))).toBe(0o600)
     expect(new Set(Object.values(secrets)).size).toBe(3)
@@ -168,6 +201,45 @@ onPosix('замок', () => {
     expect(run.stand.pid).toBe(process.pid)
     expect(run.stand.started).not.toBe('Thu Jan  1 00:00:00 2026')
   })
+
+  it('ps не ответил — это не «стенд не работает»: отказ, файлы процессов на месте', async () => {
+    const paths = await ensureStand(dir)
+    await lockStand(paths)
+    mkdirSync(paths.data, { mode: 0o700 })
+    writeFileSync(join(paths.data, 'postmaster.pid'), `${process.pid}\n`)
+    const bin = join(base, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'ps'), '#!/bin/sh\necho "нет памяти" >&2\nexit 1\n', { mode: 0o755 })
+    vi.stubEnv('PATH', bin)
+    await expect(lockStand(paths)).rejects.toThrow(/ps не ответила/)
+    await expect(stopLeftovers(paths)).rejects.toThrow(/ps не ответила/)
+    await expect(deleteStand(dir)).rejects.toThrow(/ps не ответила/)
+    expect(existsSync(join(dir, 'run.json'))).toBe(true)
+    expect(existsSync(join(paths.data, 'postmaster.pid'))).toBe(true)
+  })
+
+  it('run.json испорчен — отказ с советом, файл на месте', async () => {
+    const paths = await ensureStand(dir)
+    writeFileSync(join(dir, 'run.json'), '{')
+    await expect(lockStand(paths)).rejects.toThrow(/не читается.*удалите этот файл/)
+    await expect(deleteStand(dir)).rejects.toThrow(/не читается/)
+    expect(readFileSync(join(dir, 'run.json'), 'utf8')).toBe('{')
+  })
+
+  it('номер базы стенда занят чужим PostgreSQL — его не трогает и говорит, что делать', async () => {
+    const paths = await ensureStand(dir)
+    mkdirSync(paths.data, { mode: 0o700 })
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'postgres'])
+    try {
+      await once(other, 'spawn')
+      writeFileSync(join(paths.data, 'postmaster.pid'), `${other.pid}\n`)
+      await expect(stopLeftovers(paths)).rejects.toThrow(/перезагрузите компьютер/)
+      expect(other.exitCode).toBeNull()
+      expect(existsSync(join(paths.data, 'postmaster.pid'))).toBe(true)
+    } finally {
+      other.kill('SIGKILL')
+    }
+  })
 })
 
 onPosix('удаление', () => {
@@ -182,6 +254,40 @@ onPosix('удаление', () => {
     await deleteStand(dir)
     expect(existsSync(dir)).toBe(false)
     expect(readdirSync(outside)).toEqual(['keep.txt'])
+  })
+
+  it('папку подменили, пока закрывалась база прошлого запуска, — другая папка и прежняя целы', async () => {
+    const paths = await ensureStand(dir)
+    mkdirSync(paths.data, { mode: 0o700 })
+    const moved = join(base, 'moved')
+    // «База»: на остановку уносит папку стенда и кладёт на её место другой стенд — с данными.
+    const swap = `
+      const fs = require('node:fs')
+      const [dir, moved] = process.argv.slice(-2)
+      process.on('SIGINT', () => {
+        fs.renameSync(dir, moved)
+        fs.mkdirSync(dir + '/data', { recursive: true, mode: 0o700 })
+        fs.copyFileSync(moved + '/stand.json', dir + '/stand.json')
+        fs.writeFileSync(dir + '/data/vazhnoe.txt', 'x')
+        process.exit(0)
+      })
+      setInterval(() => {}, 1000)
+      console.log('ready')`
+    const fakeDb = spawn(process.execPath, ['-e', swap, 'postgres', '-D', paths.data, dir, moved])
+    await once(fakeDb.stdout, 'data')
+    writeFileSync(join(paths.data, 'postmaster.pid'), `${fakeDb.pid}\n`)
+    await expect(deleteStand(dir)).rejects.toThrow(/подменили/)
+    expect(readdirSync(join(dir, 'data'))).toEqual(['vazhnoe.txt'])
+    expect(existsSync(join(moved, 'data', 'postmaster.pid'))).toBe(true)
+  })
+
+  it('папку подменили, пока человек отвечал на вопрос, — отказ', async () => {
+    await ensureStand(dir)
+    const shown = await checkDeletable(dir)
+    renameSync(dir, join(base, 'moved'))
+    await ensureStand(dir)
+    await expect(deleteStand(dir, shown)).rejects.toThrow(/подменили/)
+    expect(existsSync(join(dir, 'stand.json'))).toBe(true)
   })
 
   it('не удаляет: чужую папку, ссылку на стенд, домашнюю папку, работающий стенд, папку с чужим файлом', async () => {
@@ -201,7 +307,13 @@ onPosix('удаление', () => {
 
     writeFileSync(join(dir, 'moi-zametki.txt'), 'x')
     await expect(deleteStand(dir)).rejects.toThrow(/создал не стенд/)
-    expect(readdirSync(dir).sort()).toEqual(['archive', 'files', 'moi-zametki.txt', 'stand.json'])
+    expect(readdirSync(dir).sort()).toEqual([
+      'archive',
+      'files',
+      'moi-zametki.txt',
+      'stand.json',
+      'tmp',
+    ])
 
     // Домашняя папка подставлена и даже помечена как стенд: место проверяется первым.
     const home = join(base, 'home')

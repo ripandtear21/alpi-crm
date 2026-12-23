@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 30 · PR: - · Language: ru
 
 ## 2. База, которая переживает остановку
 
-Code: `packages/db/src/testing/persistent.ts:54-66` · key lines: 57, 58, 60, 62
+Code: `packages/db/src/testing/persistent.ts:58-73` · key lines: 61, 62, 64, 66
 ```ts
   if (!(await exists(dataDir))) {
     const fresh = `${path.resolve(dataDir)}.new`
@@ -24,6 +24,9 @@ Code: `packages/db/src/testing/persistent.ts:54-66` · key lines: 57, 58, 60, 62
     // Сервер завершился сам, не приняв соединений: причина — в его выводе.
     throw new Error('PostgreSQL не запустился', { cause: error })
   }
+  // Процесс сервера библиотека наружу не отдаёт, а её stop() после его выхода ждал бы вечно.
+  const { process: child } = pg as unknown as { process: ChildProcess }
+  const gone = () => child.exitCode !== null || child.signalCode !== null
 ```
 
 - Что делает: новая база создаётся в соседней папке `data.new` и получает своё имя одним переименованием; дальше сервер всегда запускается на готовой папке. Повторный запуск идёт сразу к `server(dataDir)` — на тех же данных.
@@ -34,7 +37,7 @@ Code: `packages/db/src/testing/persistent.ts:54-66` · key lines: 57, 58, 60, 62
 
 ## 3. Где стенд можно держать
 
-Code: `apps/api/src/cli/local-stand-dir.ts:157-163` · key lines: 158, 159, 160
+Code: `apps/api/src/cli/local-stand-dir.ts:154-160` · key lines: 155, 156, 157
 ```ts
   for (const above of selfAndParents(real)) {
     if (await lstatOrNull(path.join(above, '.git'))) {
@@ -53,7 +56,7 @@ Code: `apps/api/src/cli/local-stand-dir.ts:157-163` · key lines: 158, 159, 160
 
 ## 4. Стенд гасит себя сам, что бы ни случилось с окном
 
-Code: `apps/api/src/cli/local-stand.ts:130-138` · key lines: 130, 133, 134, 137, 138
+Code: `apps/api/src/cli/local-stand.ts:131-139` · key lines: 131, 134, 135, 138, 139
 ```ts
   const server = spawn(process.execPath, [SERVER_ENTRY], {
     cwd: REPO_ROOT,
@@ -74,7 +77,7 @@ Code: `apps/api/src/cli/local-stand.ts:130-138` · key lines: 130, 133, 134, 137
 
 ## 5. В стенд не попадает ничего из терминала
 
-Code: `apps/api/src/cli/local-stand.ts:99-107` · key lines: 103, 104
+Code: `apps/api/src/cli/local-stand.ts:100-108` · key lines: 104, 105
 ```ts
 export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {
@@ -95,7 +98,7 @@ export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 ## 6. API слушает только 127.0.0.1
 
-Code: `apps/api/src/cli/local-stand-server.ts:152-168` · key lines: 160, 161, 162, 163, 164
+Code: `apps/api/src/cli/local-stand-server.ts:161-177` · key lines: 169, 170, 171, 172, 173
 ```ts
   api = spawn(process.execPath, [API_ENTRY], {
     cwd: path.dirname(API_ENTRY),
@@ -124,7 +127,7 @@ Code: `apps/api/src/cli/local-stand-server.ts:152-168` · key lines: 160, 161, 1
 
 ## 7. Открытая вкладка не виснет, пока стенд поднимается
 
-Code: `apps/api/src/cli/local-stand-server.ts:141-143` · key lines: 143
+Code: `apps/api/src/cli/local-stand-server.ts:150-152` · key lines: 152
 ```ts
   const apiPort = await freePort()
   // Отвечает сразу: открытая вкладка CRM не должна повиснуть, пока поднимается API (он — 502).
@@ -137,11 +140,34 @@ Code: `apps/api/src/cli/local-stand-server.ts:141-143` · key lines: 143
 - Требование: [Done when: повторный подъём с теми же данными](../issues/30-local-stand.md#done-when)
 - Риски и пробелы test-ов: тест повторного запуска шлёт запрос раньше API и ждёт ответа; без правки он красный.
 
-## 8. Токен живёт только в памяти команды load
+## 8. Эхо выключено до всего остального
 
-Code: `apps/api/src/cli/local-stand.ts:219-230` · key lines: 219, 221, 222, 223, 224
+Code: `apps/api/src/cli/stand.ts:9-19` · key lines: 10, 12, 17, 18
 ```ts
-  return runPipedriveSyncCli([command, ...projects, ...args], {
+const args = process.argv.slice(2)
+const hidden = args[0] === 'load' || args[0] === 'owner' ? hideInput() : undefined
+try {
+  const { runLocalStand } = await import('./local-stand.ts')
+  process.exitCode = await runLocalStand(args, {
+    env: { HOME: homedir(), ...process.env },
+    ...(hidden ? { hidden } : {}),
+  })
+} finally {
+  hidden?.close()
+}
+```
+
+- Что делает: первым делом выключает эхо терминала, а остальные модули загружает уже потом. Введённое до вопроса принимается (`hideInput` в `hidden-input.ts`), но не показывается; эхо возвращают ответ, ошибка, Ctrl+C и SIGTERM. Владельцу пароль передаётся в `create-owner` через stdin, не через аргументы.
+- Почему здесь: проверка утечек нашла, что секрет, вставленный сразу после запуска, виден: эхо выключалось только перед вопросом, после подключения к базе.
+- Без него: токен администратора Pipedrive остался бы в прокрутке окна терминала.
+- Требование: [Что сделать, п. 4](../issues/30-local-stand.md#что-сделать)
+- Риски и пробелы test-ов: `stand.test.ts` вставляет секрет в псевдотерминале до вопроса. Первые 0,4–0,5 с работают ещё pnpm и запуск Node: вставленное тогда видно, об этом предупреждает инструкция.
+
+## 9. База, архив и проекты подставлены
+
+Code: `apps/api/src/cli/local-stand.ts:240-251` · key lines: 240, 242, 243, 244, 245
+```ts
+  return runPipedriveSyncCli([command, ...args], {
     env: {
       DATABASE_URL: urls.app,
       MIGRATION_DATABASE_URL: urls.service,
@@ -155,44 +181,54 @@ Code: `apps/api/src/cli/local-stand.ts:219-230` · key lines: 219, 221, 222, 223
 }
 ```
 
-- Что делает: `route` и `load` — та же команда `pipedrive-sync` в этом же процессе: строки подключения, папка архива и id проектов подставлены, токен введён скрыто и передан значением, а не через окружение процесса.
+- Что делает: `route` и `load` — та же команда `pipedrive-sync` в этом же процессе: строки подключения и папка архива подставлены, id проектов добавляет `load`; токен передан значением, а не через окружение процесса.
 - Почему здесь: загрузчик не менялся; стенд только собирает для него окружение.
 - Без него: токен пришлось бы класть в переменную терминала, а id проектов искать в базе.
 - Требование: [Что сделать, п. 4](../issues/30-local-stand.md#что-сделать)
-- Риски и пробелы test-ов: скрытый ввод проверен на псевдотерминале вручную; в тесте токен подставлен функцией.
+- Риски и пробелы test-ов: в тесте самой загрузки токен подставлен функцией; скрытый ввод проверяется отдельно.
 
-## 9. Удаляется только то, что создал стенд
+## 10. Удаляется только то, что создал стенд
 
-Code: `apps/api/src/cli/local-stand-dir.ts:428-436` · key lines: 429, 432, 433, 435
+Code: `apps/api/src/cli/local-stand-dir.ts:480-498` · key lines: 488, 490, 491, 495, 496
 ```ts
-export async function deleteStand(dir: string): Promise<void> {
-  const paths = await checkDeletable(dir)
-  await stopLeftovers(paths)
+export async function deleteStand(dir: string, confirmed?: DeletableStand): Promise<void> {
+  const { id } = confirmed ?? (await checkDeletable(dir))
+  const sameFolder = (now: string | null) => {
+    if (now !== id) {
+      throw new StandError(`Папку ${dir} за это время подменили: удаление остановлено`)
+    }
+  }
+  const before = await checkDeletable(dir)
+  sameFolder(before.id)
+  await stopLeftovers(before.paths)
+  const { paths, id: now } = await checkDeletable(dir)
+  sameFolder(now)
   // Признак стенда — последним: прерванное удаление можно повторить.
   for (const name of OWN_ENTRIES) {
+    sameFolder(await folderId(paths.root))
     await rm(path.join(paths.root, name), { recursive: true, force: true })
   }
   await rmdir(paths.root)
 }
 ```
 
-- Что делает: проверка места, прав, признака стенда, остановки и чужих файлов, затем удаление по списку своих имён; признак `stand.json` — последним, поэтому прерванное удаление можно повторить. Папку целиком команда не удаляет: `rmdir` откажет, если в ней что-то осталось.
+- Что делает: проверяет место, права, признак стенда, остановку и чужие файлы, гасит оставшуюся базу, проверяет всё ещё раз и сверяет номер папки с той, которую показали человеку; потом удаляет по списку своих имён, перед каждым снова сверяя номер. Признак `stand.json` — последним, поэтому прерванное удаление можно повторить. Папку целиком команда не удаляет: `rmdir` откажет, если в ней что-то осталось.
 - Почему здесь: список `OWN_ENTRIES` лежит рядом с кодом, который эти файлы создаёт.
-- Без него: ошибка в `ALPI_STAND_DIR` стоила бы человеку чужой папки.
+- Без него: ошибка в `ALPI_STAND_DIR` или папка, подменённая, пока закрывалась база, стоила бы человеку чужих данных.
 - Требование: [Что сделать, п. 7](../issues/30-local-stand.md#что-сделать)
-- Риски и пробелы test-ов: чужая папка, ссылка, домашняя папка, работающий стенд и чужой файл внутри — отказ, есть в `local-stand-dir.test.ts`.
+- Риски и пробелы test-ов: чужая папка, ссылка, домашняя папка, работающий стенд, чужой файл внутри и подмена папки — отказ, есть в `local-stand-dir.test.ts`. Между сверкой номера и удалением файла остаётся мгновение.
 
-## 10. Что сознательно не меняли
+## 11. Что сознательно не меняли
 
-Загрузчик `pipedrive-sync` не тронут. Замер на поддельном Pipedrive нашёл в нём два ограничения, они описаны в [«Результате»](../issues/30-local-stand.md#результат): `--dry-run` замедляется с объёмом, а списки сделок и контактов держатся в памяти целиком. Стенд e2e ведёт себя как раньше: его сервер страниц переехал в `stand-web.ts`, а API слушает 127.0.0.1.
+Загрузчик `pipedrive-sync` не тронут. Замер на поддельном Pipedrive нашёл в нём два ограничения, они описаны в [«Результате»](../issues/30-local-stand.md#результат): `--dry-run` замедляется с объёмом, а списки сделок и контактов держатся в памяти целиком. Стенд e2e ведёт себя как раньше: его сервер страниц переехал в `stand-web.ts` и отвечает только по своему адресу, а API слушает 127.0.0.1.
 - Требование: [Что сделать, п. 6](../issues/30-local-stand.md#что-сделать)
 
-## 11. Как проверено
+## 12. Как проверено
 
 - `gate fast` (lint и typecheck) — exit 0.
-- `pnpm vitest run apps/api/src/cli/local-stand.test.ts` — exit 0, 16 тестов, пять прогонов; `local-stand-dir.test.ts` — exit 0, 13 тестов, пять прогонов.
+- `pnpm vitest run apps/api/src/cli/local-stand.test.ts` — exit 0, 18 тестов; `local-stand-dir.test.ts` — exit 0, 19 тестов; `stand.test.ts` — exit 0, 6 тестов; каждый — пять прогонов.
 - `start-failure.test.ts` и `test-database.test.ts` (packages/db), `pipedrive-sync.test.ts` — exit 0: общий код вынесен без смены поведения.
-- 16 мутантов в копии дерева (права, git, ссылка, домашняя папка, облако, признак стенда, замок, чужие файлы, окружение, адрес API и другие) — все красные.
+- 27 мутантов в копии дерева (права, git, ссылка, домашняя папка, облако, признак стенда, замок, чужие файлы, окружение, адрес API, эхо, подмена папки, сбой `ps`, чужой Host и другие) — все красные.
 - Прогон от пустой папки в `/tmp` на поддельном Pipedrive (у стенда внешняя сеть закрыта): `up`, `owner`, `route`, короткая проверка, `load`, вход с 2FA, 110 сделок в двух проектах, Ctrl+C, снова `up` с теми же данными, `delete` — код выхода 0. Полная `--dry-run` — отдельно, на 0,25 % и 1 % объёма. Пароль и токен введены на псевдотерминале, на экране их не было.
 - Стенд e2e один раз поднят и отвечает; сценарии Playwright — в CI.
 - Настоящий Pipedrive не запрашивался.
@@ -202,10 +238,10 @@ export async function deleteStand(dir: string): Promise<void> {
 
 1. Почему процессы стенда получают список разрешённых переменных, а не окружение терминала без токена?
    - Ответ: Новая переменная, которая включает отправку наружу, в стенд сама не попадёт; список запрещённого пришлось бы дополнять при каждой новой.
-   - Строки: `apps/api/src/cli/local-stand.ts:99-107`
+   - Строки: `apps/api/src/cli/local-stand.ts:100-108`
 2. Что остановит PostgreSQL, если внешний процесс `pnpm stand up` убить через `kill -9`?
    - Ответ: ОС закроет канал stdin внутреннего процесса, он увидит конец ввода и погасит API и базу по порядку.
    - Строки: `apps/api/src/cli/local-stand-server.ts:83-85`
 3. Удаление прервали на половине. Почему его можно повторить?
    - Ответ: Признак стенда удаляется последним из списка, поэтому оставшаяся папка всё ещё узнаётся как папка стенда.
-   - Строки: `apps/api/src/cli/local-stand-dir.ts:51-63`
+   - Строки: `apps/api/src/cli/local-stand-dir.ts:52-65`

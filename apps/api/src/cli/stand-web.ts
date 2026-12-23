@@ -65,6 +65,14 @@ export interface WebTarget {
 
 /** /api/* — на API без префикса, остальное — сборка клиента. */
 export function serveWeb(req: IncomingMessage, res: ServerResponse, target: WebTarget) {
+  // Чужой сайт, чьё имя указывает на 127.0.0.1 (DNS rebinding), открыл бы стенд в браузере как
+  // свой. localhost тоже чужой: вход в CRM работает только с адреса BETTER_AUTH_URL.
+  const own = `127.0.0.1:${req.socket.localPort}`
+  if (req.headers.host !== own) {
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+    res.end(`Откройте http://${own}`)
+    return
+  }
   const url = req.url ?? '/'
   if (url === '/api' || url.startsWith('/api/')) {
     const upstream = request(

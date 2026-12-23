@@ -6,6 +6,7 @@
 //   run.json      — работающий стенд: процессы и порты; пишет local-stand-server.ts
 //   stand.log     — журнал PostgreSQL и API последнего запуска
 //   data/ files/ archive/ — база, файлы CRM, архив выгрузки Pipedrive
+//   tmp/          — временные файлы базы и API
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
@@ -56,28 +57,24 @@ const OWN_ENTRIES = [
   'data',
   'files',
   'archive',
+  'tmp',
   SECRETS,
   `${SECRETS}.tmp`,
   '.DS_Store',
   MARKER,
 ]
 
-/** Папки в домашней, которые macOS или приложения держат в облаке. */
-const CLOUD_DIRS = [
-  'Library/Mobile Documents',
-  'Library/CloudStorage',
-  'Desktop',
-  'Documents',
-  'Dropbox',
-  'Google Drive',
-  'OneDrive',
-]
+/** Папки в домашней, которые macOS держит (или может держать) в облаке. */
+const CLOUD_DIRS = ['Library/Mobile Documents', 'Library/CloudStorage', 'Desktop', 'Documents']
+/** Начала имён папок облачных приложений: «OneDrive — Компания», «Dropbox (Personal)». */
+const CLOUD_NAMES = ['onedrive', 'dropbox', 'nextcloud', 'icloud', 'google drive', 'googledrive']
 
 export interface StandPaths {
   root: string
   data: string
   files: string
   archive: string
+  tmp: string
   log: string
 }
 
@@ -161,16 +158,34 @@ export async function checkLocation(dir: string, home = homedir()): Promise<stri
       )
     }
   }
-  const lower = (text: string) => text.toLowerCase()
-  const cloud = CLOUD_DIRS.map((name) => path.join(realHome, name)).find((root) =>
-    selfAndParents(real).some((above) => lower(above) === lower(root)),
-  )
+  const cloud = await cloudAbove(real, realHome)
   if (cloud) {
     throw new StandError(
       `Папка стенда ${real} лежит в ${cloud}: её может скопировать облако. Выберите другое место`,
     )
   }
   return real
+}
+
+const isCloudName = (name: string) =>
+  CLOUD_NAMES.some((start) => name.toLowerCase().startsWith(start))
+
+/** Облачная папка, в которой лежит `real`; нет такой — undefined. */
+async function cloudAbove(real: string, realHome: string): Promise<string | undefined> {
+  const above = selfAndParents(real)
+  const named = above.find((dir) => isCloudName(path.basename(dir)))
+  if (named) return named
+  // Папка облака бывает ссылкой на другой диск: сравнивается и то место, куда она ведёт.
+  const roots = [...CLOUD_DIRS, ...(await readdir(realHome)).filter(isCloudName)]
+  for (const root of roots.map((name) => path.join(realHome, name))) {
+    const target = await realpath(root).catch((error) => {
+      if (errorCode(error) === 'ENOENT') return root
+      throw error
+    })
+    const places = [root, target].map((place) => place.toLowerCase())
+    if (above.some((dir) => places.includes(dir.toLowerCase()))) return root
+  }
+  return undefined
 }
 
 function selfAndParents(dir: string): string[] {
@@ -203,6 +218,7 @@ function pathsOf(root: string): StandPaths {
     data: path.join(root, 'data'),
     files: path.join(root, 'files'),
     archive: path.join(root, 'archive'),
+    tmp: path.join(root, 'tmp'),
     log: path.join(root, 'stand.log'),
   }
 }
@@ -227,7 +243,7 @@ export async function openStand(dir: string): Promise<StandPaths> {
     throw new StandError(`Папку ${root} создал не стенд: с ней ничего не делаю`)
   }
   const paths = pathsOf(root)
-  for (const sub of [paths.data, paths.files, paths.archive]) {
+  for (const sub of [paths.data, paths.files, paths.archive, paths.tmp]) {
     if (await lstatOrNull(sub)) await checkPrivate(sub, 'dir')
   }
   return paths
@@ -246,7 +262,7 @@ export async function ensureStand(dir: string): Promise<StandPaths> {
     })
   }
   const paths = await openStand(root)
-  for (const sub of [paths.files, paths.archive]) {
+  for (const sub of [paths.files, paths.archive, paths.tmp]) {
     await mkdir(sub, { recursive: true, mode: 0o700 })
     await checkPrivate(sub, 'dir')
   }
@@ -293,7 +309,7 @@ export function databaseUrls(secrets: StandSecrets, port: number) {
 
 // ─── Работает ли стенд ───────────────────────────────────────────────────────────────────────
 
-/** Поле процесса из `ps`; процесса нет — пусто. */
+/** Поле процесса из `ps`; процесса нет — пусто. Узнать не удалось — ошибка, а не «нет». */
 async function ps(pid: number, field: 'lstart' | 'command'): Promise<string> {
   try {
     const { stdout } = await promisify(execFile)(
@@ -302,8 +318,13 @@ async function ps(pid: number, field: 'lstart' | 'command'): Promise<string> {
       { env: { PATH: process.env.PATH, LC_ALL: 'C', TZ: 'UTC' } },
     )
     return stdout.trim()
-  } catch {
-    return ''
+  } catch (error) {
+    // Нет процесса — код 1 и ничего в выводе; остальное (ps не запустился, убит) — не ответ.
+    const failed = error as { code?: unknown; stdout?: string; stderr?: string }
+    if (failed.code === 1 && !failed.stdout?.trim() && !failed.stderr?.trim()) return ''
+    throw new StandError(
+      'Не удалось узнать, работает ли стенд: команда ps не ответила. Повторите через минуту',
+    )
   }
 }
 
@@ -316,11 +337,16 @@ async function isAlive(proc: StandProcess): Promise<boolean> {
 }
 
 async function readRun(paths: StandPaths): Promise<StandRun | null> {
+  const file = path.join(paths.root, RUN)
   try {
-    return JSON.parse(await readFile(path.join(paths.root, RUN), 'utf8')) as StandRun
-  } catch {
-    return null
+    const run = JSON.parse(await readFile(file, 'utf8')) as StandRun
+    if (Number.isSafeInteger(run.stand.pid) && typeof run.stand.started === 'string') return run
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return null
   }
+  throw new StandError(
+    `Файл ${file} не читается, и непонятно, работает ли стенд. Закройте окна терминала со стендом, удалите этот файл и повторите`,
+  )
 }
 
 /** Работающий стенд или null. */
@@ -380,7 +406,11 @@ export async function stopLeftovers(paths: StandPaths): Promise<void> {
     if (!(await gone(run.api, 20_000))) process.kill(run.api.pid, 'SIGKILL')
   }
   const pidFile = path.join(paths.data, POSTMASTER_PID)
-  const pid = Number((await readFile(pidFile, 'utf8').catch(() => '')).split('\n')[0])
+  const text = await readFile(pidFile, 'utf8').catch((error) => {
+    if (errorCode(error) === 'ENOENT') return ''
+    throw error
+  })
+  const pid = Number(text.split('\n')[0])
   if (!Number.isSafeInteger(pid) || pid <= 1) return
   const command = await ps(pid, 'command')
   if (command.includes(` -D ${paths.data} `)) {
@@ -389,10 +419,15 @@ export async function stopLeftovers(paths: StandPaths): Promise<void> {
     process.kill(pid, 'SIGINT')
     if (!(await gone(proc, 120_000))) {
       throw new StandError(
-        `База прошлого запуска ещё закрывается (процесс ${pid}). Повторите через минуту`,
+        `База прошлого запуска ещё закрывается (процесс ${pid}). Повторите через минуту; не помогло — перезагрузите компьютер и повторите`,
       )
     }
-  } else if (!command.includes('postgres')) {
+  } else if (command.includes('postgres')) {
+    // Чужой PostgreSQL с номером нашего: гасить его нельзя, а наш рядом с ним не запустится.
+    throw new StandError(
+      `Номер процесса базы стенда (${pid}) занят другим PostgreSQL на этом компьютере. Остановите его или перезагрузите компьютер и повторите`,
+    )
+  } else {
     // Номер процесса после перезагрузки достался другой программе: PostgreSQL принял бы её за
     // работающую базу и не запустился.
     await rm(pidFile, { force: true })
@@ -410,8 +445,19 @@ async function gone(proc: StandProcess, ms: number): Promise<boolean> {
 
 // ─── Удаление ────────────────────────────────────────────────────────────────────────────────
 
+export interface DeletableStand {
+  paths: StandPaths
+  /** Диск и номер папки: по тому же пути может оказаться уже другая. */
+  id: string
+}
+
+async function folderId(dir: string): Promise<string | null> {
+  const info = await lstatOrNull(dir)
+  return info && `${info.dev}:${info.ino}`
+}
+
 /** Проверяет, что папку можно удалить: её создал стенд, он остановлен, чужих файлов в ней нет. */
-export async function checkDeletable(dir: string): Promise<StandPaths> {
+export async function checkDeletable(dir: string): Promise<DeletableStand> {
   const paths = await openStand(dir)
   const run = await runningStand(paths)
   if (run) throw alreadyRunning(run)
@@ -421,15 +467,31 @@ export async function checkDeletable(dir: string): Promise<StandPaths> {
       `В папке ${paths.root} есть файлы, которые создал не стенд (${foreign.length}). Переложите их и повторите: стенд удаляет только своё`,
     )
   }
-  return paths
+  const id = await folderId(paths.root)
+  if (id === null) throw new StandError(`Папки ${paths.root} уже нет`)
+  return { paths, id }
 }
 
-/** Удаляет стенд: только свои файлы по именам, потом пустую папку. */
-export async function deleteStand(dir: string): Promise<void> {
-  const paths = await checkDeletable(dir)
-  await stopLeftovers(paths)
+/**
+ * Удаляет стенд: только свои файлы по именам, потом пустую папку. `confirmed` — папка, которую
+ * показали человеку. Пока он отвечал, а база закрывалась, по этому пути могла оказаться другая
+ * папка: проверки повторяются прямо перед удалением, номер папки — перед каждым файлом.
+ */
+export async function deleteStand(dir: string, confirmed?: DeletableStand): Promise<void> {
+  const { id } = confirmed ?? (await checkDeletable(dir))
+  const sameFolder = (now: string | null) => {
+    if (now !== id) {
+      throw new StandError(`Папку ${dir} за это время подменили: удаление остановлено`)
+    }
+  }
+  const before = await checkDeletable(dir)
+  sameFolder(before.id)
+  await stopLeftovers(before.paths)
+  const { paths, id: now } = await checkDeletable(dir)
+  sameFolder(now)
   // Признак стенда — последним: прерванное удаление можно повторить.
   for (const name of OWN_ENTRIES) {
+    sameFolder(await folderId(paths.root))
     await rm(path.join(paths.root, name), { recursive: true, force: true })
   }
   await rmdir(paths.root)

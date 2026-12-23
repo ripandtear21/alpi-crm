@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process'
 import { rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import EmbeddedPostgres from 'embedded-postgres'
@@ -8,6 +9,8 @@ import { INITDB_FLAGS, LOOPBACK_FLAGS, withTimeout } from './server.ts'
 
 export interface PersistentDatabase {
   port: number
+  /** Сервер завершился — сам или после `stop`. */
+  exited: Promise<void>
   /** Гасит PostgreSQL (fast shutdown: данные дописаны на диск). Папка остаётся. */
   stop(): Promise<void>
 }
@@ -30,7 +33,8 @@ const STOP_TIMEOUT_MS = 120_000
 /**
  * Поднимает базу в `dataDir`. Новая база создаётся в соседней папке `<dataDir>.new` и
  * переименовывается целой: оборванный initdb не оставляет папку, похожую на базу. Временный файл
- * пароля для initdb пишет библиотека — вызывающий процесс ставит umask 077.
+ * пароля для initdb библиотека пишет в `os.tmpdir()` — вызывающий процесс задаёт закрытый TMPDIR и
+ * umask 077.
  */
 export async function startPersistentDatabase(
   options: PersistentDatabaseOptions,
@@ -64,9 +68,18 @@ export async function startPersistentDatabase(
     // Сервер завершился сам, не приняв соединений: причина — в его выводе.
     throw new Error('PostgreSQL не запустился', { cause: error })
   }
+  // Процесс сервера библиотека наружу не отдаёт, а её stop() после его выхода ждал бы вечно.
+  const { process: child } = pg as unknown as { process: ChildProcess }
+  const gone = () => child.exitCode !== null || child.signalCode !== null
   return {
     port,
-    stop: () => withTimeout(pg.stop(), STOP_TIMEOUT_MS),
+    exited: new Promise((resolve) => {
+      if (gone()) resolve()
+      else child.once('exit', () => resolve())
+    }),
+    stop: async () => {
+      if (!gone()) await withTimeout(pg.stop(), STOP_TIMEOUT_MS)
+    },
   }
 }
 

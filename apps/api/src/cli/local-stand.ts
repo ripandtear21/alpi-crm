@@ -7,15 +7,13 @@
 //   pnpm stand load [--dry-run] […]       — pipedrive-sync load (токен спросит скрыто)
 //   pnpm stand delete                     — удалить стенд вместе с данными
 //
-// Папка — ALPI_STAND_DIR или ~/alpi-crm-stand (local-stand-dir.ts). Секреты стенда — только в
+// Запускает их stand.ts. Папка — ALPI_STAND_DIR или ~/alpi-crm-stand (local-stand-dir.ts). Секреты стенда — только в
 // его файле 0600 и в окружении его процессов; токен Pipedrive — только в памяти процесса load.
 import { spawn } from 'node:child_process'
-import { realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { createDb } from '@alpi/db'
-import { readHidden } from './hidden-input.ts'
+import { type HiddenInput, hideInput } from './hidden-input.ts'
 import {
   alreadyRunning,
   checkDeletable,
@@ -52,7 +50,9 @@ const DELETE_WORD = 'удалить'
 export interface LocalStandDeps {
   env: NodeJS.ProcessEnv
   out?: { log(message: string): void; error(message: string): void }
-  /** Скрытый ввод токена; тесты подставляют свой. */
+  /** Ввод, у которого эхо уже выключено (stand.ts); нет — выключается в начале команды. */
+  hidden?: HiddenInput
+  /** Токен без вопроса — для тестов и замеров. */
   readToken?: () => Promise<string>
   /** Ответ на вопрос об удалении. */
   ask?: (question: string) => Promise<string>
@@ -76,8 +76,9 @@ export async function runLocalStand(args: string[], deps: LocalStandDeps): Promi
         if (rest.length === 0 || rest.length > 2 || !rest[0]?.includes('@')) break
         return await owner(deps, rest)
       case 'route':
-      case 'load':
         return await sync(deps, command, rest, out)
+      case 'load':
+        return await load(deps, rest, out)
       case 'delete':
         if (rest.length > 0) break
         return await remove(deps, out)
@@ -163,22 +164,32 @@ async function connect(env: NodeJS.ProcessEnv) {
   return { paths, webUrl: run.webUrl, secrets, urls: databaseUrls(secrets, run.dbPort) }
 }
 
-/** Владелец — обычной командой create-owner (пароль спрашивает она), затем доступ к проектам. */
+/** Владелец — обычной командой create-owner (пароль — ей на stdin), затем доступ к проектам. */
 async function owner(deps: LocalStandDeps, args: string[]): Promise<number> {
-  const { paths, webUrl, secrets, urls } = await connect(deps.env)
-  const code = await exitCode(
-    spawn(process.execPath, [CREATE_OWNER_ENTRY, ...args], {
-      env: {
-        ...cleanEnv(deps.env),
-        NODE_ENV: 'development',
-        DATABASE_URL: urls.app,
-        BETTER_AUTH_SECRET: secrets.authSecret,
-        BETTER_AUTH_URL: webUrl,
-        STORAGE_DIR: paths.files,
-      },
-      stdio: 'inherit',
-    }),
-  )
+  const hidden = deps.hidden ?? hideInput()
+  let password: string
+  let stand: Awaited<ReturnType<typeof connect>>
+  try {
+    stand = await connect(deps.env)
+    password = await hidden.read('Придумайте пароль владельца (на экране его не видно): ')
+  } finally {
+    hidden.close()
+  }
+  const { paths, webUrl, secrets, urls } = stand
+  const child = spawn(process.execPath, [CREATE_OWNER_ENTRY, ...args], {
+    env: {
+      ...cleanEnv(deps.env),
+      NODE_ENV: 'development',
+      DATABASE_URL: urls.app,
+      BETTER_AUTH_SECRET: secrets.authSecret,
+      BETTER_AUTH_URL: webUrl,
+      STORAGE_DIR: paths.files,
+    },
+    stdio: ['pipe', 'inherit', 'inherit'],
+  })
+  child.stdin?.on('error', () => {})
+  child.stdin?.end(`${password}\n`)
+  const code = await exitCode(child)
   if (code !== 0) return code
   const db = createDb(urls.service)
   try {
@@ -189,17 +200,13 @@ async function owner(deps: LocalStandDeps, args: string[]): Promise<number> {
   return 0
 }
 
-/** `route` и `load` команды pipedrive-sync с базой, архивом и проектами стенда. */
-async function sync(
-  deps: LocalStandDeps,
-  command: 'route' | 'load',
-  args: string[],
-  out: Out,
-): Promise<number> {
-  const { paths, urls } = await connect(deps.env)
+/** Загрузка: проекты стенда и токен, который введён скрыто. */
+async function load(deps: LocalStandDeps, args: string[], out: Out): Promise<number> {
+  const hidden = deps.readToken ? undefined : (deps.hidden ?? hideInput())
   const projects: string[] = []
-  let token = ''
-  if (command === 'load') {
+  let token: string
+  try {
+    const { urls } = await connect(deps.env)
     const db = createDb(urls.app)
     try {
       // Загрузка завела бы учётную запись владельца без пароля, и create-owner её не создал бы.
@@ -210,13 +217,27 @@ async function sync(
     } finally {
       await db.destroy()
     }
-    const read =
-      deps.readToken ??
-      (() => readHidden('Вставьте токен API Pipedrive и нажмите Enter (на экране его не видно): '))
-    token = (await read()).trim()
-    if (!token) throw new StandError('Токен не введён: загрузка не начата')
+    const answer = hidden
+      ? await hidden.read('Вставьте токен API Pipedrive и нажмите Enter (на экране его не видно): ')
+      : ((await deps.readToken?.()) ?? '')
+    token = answer.trim()
+  } finally {
+    hidden?.close()
   }
-  return runPipedriveSyncCli([command, ...projects, ...args], {
+  if (!token) throw new StandError('Токен не введён: загрузка не начата')
+  return sync(deps, 'load', [...projects, ...args], out, token)
+}
+
+/** `route` и `load` команды pipedrive-sync с базой и архивом стенда. */
+async function sync(
+  deps: LocalStandDeps,
+  command: 'route' | 'load',
+  args: string[],
+  out: Out,
+  token = '',
+): Promise<number> {
+  const { paths, urls } = await connect(deps.env)
+  return runPipedriveSyncCli([command, ...args], {
     env: {
       DATABASE_URL: urls.app,
       MIGRATION_DATABASE_URL: urls.service,
@@ -231,15 +252,15 @@ async function sync(
 
 async function remove(deps: LocalStandDeps, out: Out): Promise<number> {
   const dir = requestedDir(deps.env)
-  const { root } = await checkDeletable(dir)
-  out.log(`Папка стенда: ${root}`)
+  const target = await checkDeletable(dir)
+  out.log(`Папка стенда: ${target.paths.root}`)
   out.log('Удалятся база CRM, файлы и архив выгрузки Pipedrive. Вернуть их будет нельзя.')
   const answer = await (deps.ask ?? askLine)(`Чтобы удалить, напишите «${DELETE_WORD}» и Enter: `)
   if (answer.trim().toLowerCase() !== DELETE_WORD) {
     out.log('Ничего не удалено.')
     return 1
   }
-  await deleteStand(dir)
+  await deleteStand(dir, target)
   out.log('Стенд удалён.')
   return 0
 }
@@ -253,20 +274,4 @@ async function askLine(question: string): Promise<string> {
   } finally {
     lines.close()
   }
-}
-
-function isMain(): boolean {
-  const entry = process.argv[1]
-  if (!entry) return false
-  try {
-    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))
-  } catch {
-    return false
-  }
-}
-
-if (isMain()) {
-  process.exitCode = await runLocalStand(process.argv.slice(2), {
-    env: { HOME: homedir(), ...process.env },
-  })
 }

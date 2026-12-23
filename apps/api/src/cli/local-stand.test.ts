@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { request } from 'node:http'
 import { connect } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,7 @@ import { DEALS, fakeLoadPipedrive, LOAD_TOKEN } from '../pipedrive-sync/load-fak
 import { totp } from '../testing/totp.ts'
 import { cleanEnv, runLocalStand } from './local-stand.ts'
 import { databaseUrls, type StandRun, type StandSecrets } from './local-stand-dir.ts'
+import { runInTerminal, slowPs } from './testing/terminal.ts'
 
 // Локальный стенд (тикет crm-pipedrive-sync/30) целиком: настоящие процессы `pnpm stand up`
 // (база, API, клиент) во временной папке, команды стенда и поддельный Pipedrive. Тесты идут по
@@ -19,7 +21,7 @@ import { databaseUrls, type StandRun, type StandSecrets } from './local-stand-di
 
 // На Windows стенд отказывается работать (local-stand.ts): прав 0700 и ps там нет.
 const onPosix = describe.skipIf(process.platform === 'win32')
-const CLI = fileURLToPath(new URL('./local-stand.ts', import.meta.url))
+const CLI = fileURLToPath(new URL('./stand.ts', import.meta.url))
 const TOKEN_IN_ENV = 'vygadanyi-token-iz-okruzheniya-0123'
 const PASSWORD = 'Vygadanyi-Parol-stenda-1'
 
@@ -28,6 +30,8 @@ const dir = join(realpathSync(mkdtempSync(join(tmpdir(), 'stand-'))), 'stand')
 const env = {
   ...process.env,
   ALPI_STAND_DIR: dir,
+  // Временная папка терминала не нужна стенду: файл пароля для initdb — в папке стенда.
+  TMPDIR: join(dir, '..', 'net-takoi-papki'),
   PIPEDRIVE_API_TOKEN: TOKEN_IN_ENV,
   WEBHOOK_SECRET_KEY: Buffer.alloc(32, 1).toString('base64'),
   DATABASE_URL: 'postgres://nobody:nothing@127.0.0.1:1/none',
@@ -83,6 +87,21 @@ async function until(what: string, ready: () => boolean) {
     if (Date.now() > deadline) throw new Error(`не дождались: ${what}`)
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
+}
+
+/** Команды процессов этого стенда — `pnpm stand up` и всех его потомков. */
+function ownProcesses(): string {
+  const table = execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,command='], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  const rows = [...table.matchAll(/^ *(\d+) +(\d+) (.*)$/gm)]
+  const own = new Set([stand?.pid])
+  for (let size = 0; size !== own.size; ) {
+    size = own.size
+    for (const [, pid, parent] of rows) if (own.has(Number(parent))) own.add(Number(pid))
+  }
+  return rows.flatMap(([, pid, , command]) => (own.has(Number(pid)) ? [command] : [])).join('\n')
 }
 
 /** Команда стенда в этом процессе: Pipedrive — поддельный. */
@@ -206,6 +225,23 @@ onPosix('поднятый стенд', () => {
     expect((await fetch(`${webUrl}/api/health`)).status).toBe(200)
   })
 
+  it('страницы и API — только по своему адресу: чужое имя, указывающее на 127.0.0.1, — 403', async () => {
+    const { port } = new URL(webUrl)
+    const status = (host: string, path: string) =>
+      new Promise((resolve, reject) => {
+        request(`${webUrl}${path}`, { headers: { host } }, (res) => {
+          res.resume()
+          resolve(res.statusCode)
+        })
+          .on('error', reject)
+          .end()
+      })
+    expect(await status(`127.0.0.1:${port}`, '/api/health')).toBe(200)
+    for (const host of [`chuzhoi.example.com:${port}`, `localhost:${port}`, '127.0.0.1']) {
+      for (const path of ['/', '/api/health']) expect(await status(host, path), host).toBe(403)
+    }
+  })
+
   it('у PostgreSQL нет сокета в общей папке /tmp', async () => {
     const rows = await inDb((db) =>
       sql<{ dirs: string }>`select current_setting('unix_socket_directories') as dirs`.execute(db),
@@ -270,14 +306,15 @@ onPosix('владелец и загрузка', () => {
   })
 
   it('owner создаёт владельца и делает его администратором обоих проектов', async () => {
-    const child = spawn(process.execPath, [CLI, 'owner', 'vlasnyk@example.com'], {
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    child.stdout.on('data', (chunk) => (output += chunk))
-    child.stderr.on('data', (chunk) => (output += chunk))
-    child.stdin.end(`${PASSWORD}\n`)
-    expect(await exited(child)).toBe(0)
+    // Пароль вставлен, пока команда ещё проверяет стенд: на экране его нет, но он принят.
+    const PATH = `${slowPs(join(dir, '..', 'bin'))}:${process.env.PATH}`
+    const owner = await runInTerminal(
+      [process.execPath, CLI, 'owner', 'vlasnyk@example.com'],
+      { ...env, PATH },
+      [{ on: /PS \d+\./, act: (type) => type(`${PASSWORD}\r`) }],
+    )
+    output += owner.screen
+    expect(owner, owner.screen).toMatchObject({ code: 0, echoRestored: true })
     const access = await inDb((db) =>
       db
         .selectFrom('project_member as m')
@@ -323,11 +360,10 @@ onPosix('владелец и загрузка', () => {
   })
 
   it('секретов, пароля и токенов нет ни в выводе, ни в журнале, ни в аргументах процессов', () => {
-    const processes = execFileSync('ps', ['-axww', '-o', 'command='], {
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    })
+    const processes = ownProcesses()
     // Процессы стенда в списке есть — проверка не пустая.
+    expect(processes).toContain('local-stand-server.ts')
+    expect(processes).toContain('src/index.ts')
     expect(processes).toContain(` -D ${join(dir, 'data')} `)
     const values = [...Object.values(secrets()), PASSWORD, LOAD_TOKEN, TOKEN_IN_ENV]
     for (const [where, text] of Object.entries({ output, processes, log: standLog() })) {
@@ -380,6 +416,17 @@ onPosix('остановка, повторный запуск и удаление
     await up()
     expect(left.filter(alive)).toEqual([])
     expect(await countDeals()).toBe(DEALS.length)
+  }, 120_000)
+
+  it('база завершилась сама — стенд говорит об этом и останавливается', async () => {
+    const api = run().api.pid
+    const before = output.length
+    process.kill(postgresPid(), 'SIGINT')
+    expect(stand && (await exited(stand))).toBe(1)
+    expect(output.slice(before)).toContain('База данных завершилась сама')
+    expect(alive(api)).toBe(false)
+    expect(existsSync(join(dir, 'run.json'))).toBe(false)
+    await up()
   }, 120_000)
 
   it('delete: работающий стенд — отказ, без подтверждения — ничего, с подтверждением — папки нет', async () => {
