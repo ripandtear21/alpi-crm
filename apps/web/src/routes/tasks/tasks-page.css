@@ -96,6 +96,15 @@
   min-height: 30px;
 }
 
+/* Пальцем — 44 px (тикет crm-pipedrive-look/86). */
+@media (pointer: coarse) {
+  .tasks-toolbar :is(.task-type-chips, .tasks-period, .tasks-filters) .ui-button:not(.ui-popup *),
+  .tasks-toolbar .tasks-period .ui-input:not(.ui-popup *) {
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
 /* «З» и «По» периода — подпись слева от поля, в строку с чипами. */
 .tasks-date {
   display: flex;

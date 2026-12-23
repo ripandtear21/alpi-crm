@@ -399,6 +399,38 @@ describe('боковая панель сделки на канбане (тике
     expect(screen.getByRole('region', { name: 'Етап Новий лід' })).toBeTruthy()
   })
 
+  // Тикет crm-pipedrive-look/86: окно стояло рядом с канбаном и переживало закрытую панель.
+  it('«назад» закрывает панель вместе с окном задачи, открытым из неё; снова открытая — без окна', async () => {
+    const { router } = await renderBoard()
+    const panel = await openPanel('Друга')
+    await panelTitle(panel, 'Друга')
+    fireEvent.click(await within(panel).findByRole('button', { name: '+ Заплануй задачу' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова задача' })
+    // Перерисовка канбана окно не закрывает: сделка панели та же.
+    fireEvent.change(await within(dialog).findByLabelText('Тема'), {
+      target: { value: 'Чернетка' },
+    })
+    expect(dialog.isConnected).toBe(true)
+
+    act(() => router.history.back())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Панель угоди' })).toBeNull())
+    expect(screen.queryByRole('dialog', { name: 'Нова задача' })).toBeNull()
+
+    await panelTitle(await openPanel('Друга'), 'Друга')
+    expect(screen.queryByRole('dialog', { name: 'Нова задача' })).toBeNull()
+  })
+
+  it('«назад» не трогает окно, открытое с самого канбана', async () => {
+    const { router } = await renderBoard()
+    await panelTitle(await openPanel('Друга'), 'Друга')
+    const add = screen.getAllByRole('button', { name: '+ Угода' })[0] as HTMLElement
+    fireEvent.click(add)
+    await screen.findByRole('dialog', { name: 'Нова угода' })
+    act(() => router.history.back())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Панель угоди' })).toBeNull())
+    expect(screen.getByRole('dialog', { name: 'Нова угода' })).toBeTruthy()
+  })
+
   // Классы `.deal-card` и `.deal-card__title` есть и у карточки канбана, и у экрана сделки:
   // правила карточки канбана не должны ложиться на экран сделки в панели (раунд 1 тикета).
   it('стили карточки канбана не ложатся на экран сделки в панели', async () => {

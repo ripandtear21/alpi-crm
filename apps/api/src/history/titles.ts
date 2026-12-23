@@ -1,4 +1,4 @@
-import { can } from '@alpi/shared'
+import { can, type UndoRowTrash } from '@alpi/shared'
 import { sql } from 'kysely'
 import type { Ctx } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
@@ -18,6 +18,66 @@ import { requestViewer } from '../roles/scope.ts'
 
 /** Ключ записи в карте названий. */
 export const titleKey = (entityType: string, entityId: string) => `${entityType}:${entityId}`
+
+/**
+ * Какие из записей `refs` сейчас в корзине (тикет crm-history/16): только те, что автор запроса видит, —
+ * у них есть название в `titles`; заметку и файл — если видит запись, к которой они прикреплены.
+ */
+export async function recordsInTrash(
+  c: Ctx,
+  refs: readonly { entityType: string; entityId: string }[],
+  titles: ReadonlyMap<string, string>,
+): Promise<Map<string, UndoRowTrash>> {
+  const found = new Map<string, UndoRowTrash>()
+  const idsOf = (type: string) =>
+    refs.flatMap((ref) => (ref.entityType === type ? [ref.entityId] : []))
+  for (const type of ['deal', 'contact', 'organization'] as const) {
+    const ids = idsOf(type).filter((id) => titles.has(titleKey(type, id)))
+    if (ids.length === 0) continue
+    const rows = await c
+      .get('db')
+      .selectFrom(type)
+      .select('id')
+      .where('id', 'in', ids)
+      .where('deleted_at', 'is not', null)
+      .execute()
+    for (const row of rows) found.set(titleKey(type, row.id), { parent: null })
+  }
+  const attached: { key: string; parent: { entityType: string; entityId: string } }[] = []
+  for (const type of ['note', 'file'] as const) {
+    const ids = idsOf(type)
+    if (ids.length === 0) continue
+    // Столбцы у note и file одинаковые: тип запроса — по note.
+    const rows = await c
+      .get('db')
+      .selectFrom(type as 'note')
+      .select(['id', 'deal_id', 'contact_id', 'organization_id'])
+      .where('id', 'in', ids)
+      .where('deleted_at', 'is not', null)
+      .execute()
+    for (const row of rows) {
+      const parents = {
+        deal: row.deal_id,
+        contact: row.contact_id,
+        organization: row.organization_id,
+      }
+      for (const [entityType, entityId] of Object.entries(parents)) {
+        if (entityId !== null) {
+          attached.push({ key: titleKey(type, row.id), parent: { entityType, entityId } })
+        }
+      }
+    }
+  }
+  const parentTitles = await recordTitles(
+    c,
+    attached.map(({ parent }) => parent),
+  )
+  for (const { key, parent } of attached) {
+    const title = parentTitles.get(titleKey(parent.entityType, parent.entityId))
+    if (title !== undefined) found.set(key, { parent: { ...parent, title } })
+  }
+  return found
+}
 
 /**
  * Названия записей `refs`, видимых автору запроса: ключ titleKey → название. `includeMerged` — и

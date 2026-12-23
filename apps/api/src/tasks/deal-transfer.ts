@@ -10,7 +10,8 @@ import { notifyTaskAssignment } from '../notifications/notifications.ts'
 // её невыполненные задачи прежнего ответственного переходят новому, той же транзакцией. Правило
 // одно для всех путей: карточка, список, канбан и ключ API (deals/deals.ts), массовая смена
 // ответственного (deals/bulk.ts), передача всех сделок участника (deals/transfer.ts); отмена
-// массовой передачи возвращает перешедшие с ней (history/bulk-undo/deal-fields.ts).
+// массовой передачи возвращает перешедшие с ней тем, у кого они были
+// (history/bulk-undo/deal-fields.ts).
 //
 // - Не переходят задачи других людей, выполненные и лежащие в корзине. Сделка ушла в общую
 //   очередь или взята из неё — задачи остаются у своих ответственных.
@@ -148,10 +149,10 @@ const dealAtMove = sql<string | null>`(
   select id::text from moved_with where next is null)`
 
 /**
- * Перед порцией отмены `undoId`: сделки `dealIds`, их прежние ответственные и потом задачи,
- * перешедшие с ними, — в том же порядке, что у самой передачи (lockDealsWithTasks). Задачи с
- * операциями не переходили — только сделки (тикет crm-build/25). Основные контакты сделок — до
- * них (deals/store.ts, lockDeals): возврат сделки из корзины блокирует и контакт.
+ * Перед порцией отмены `undoId`: сделки `dealIds`, прежние ответственные — их и задач, перешедших
+ * с ними, — и потом сами эти задачи, в том же порядке, что у самой передачи (lockDealsWithTasks).
+ * Задачи с операциями не переходили — только сделки (тикет crm-build/25). Основные контакты сделок
+ * — до них (deals/store.ts, lockDeals): возврат сделки из корзины блокирует и контакт.
  */
 export async function lockReturningTasks(
   trx: Transaction<Database>,
@@ -160,46 +161,48 @@ export async function lockReturningTasks(
 ): Promise<void> {
   if (dealIds.length === 0) return
   await lockDeals(trx, dealIds)
-  const { rows } = await sql<{ id: string }>`
-    select distinct t.id from ${movedByUndone(undoId)}
+  const { rows } = await sql<{ id: string; previous: string }>`
+    select distinct t.id, c.before #>> '{}' as previous from ${movedByUndone(undoId)}
     where c.entity_type = 'task' and c.field = 'ownerId' and ${dealAtMove} = any(${[...dealIds]})
   `.execute(trx)
   if (rows.length === 0) return
-  // Кому вернутся сделки — «было» ответственного в отменяемых операциях; не участник — отказ
-  // записи (history/bulk-undo/deal-fields.ts).
-  const previous = await sql<{ id: string }>`
+  // Кому вернутся сделки и задачи — «было» ответственного в отменяемых операциях (у сделок,
+  // которые потом слили, люди могли быть разные); не участник — отказ записи
+  // (history/bulk-undo/deal-fields.ts).
+  const ofDeals = await sql<{ id: string }>`
     select distinct c.before #>> '{}' as id
     from change_log c
     join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
       and o.undone_by = ${undoId} and o.kind = 'bulk'
     where c.entity_type = 'deal' and c.field = 'ownerId' and c.entity_id = any(${[...dealIds]})
       and c.before #>> '{}' is not null
-    order by id
   `.execute(trx)
-  for (const { id } of previous.rows) await lockActiveMember(trx, id)
-  await lockRows(
-    trx,
-    'task',
-    rows.map((row) => row.id),
-  )
+  const previous = new Set([
+    ...ofDeals.rows.map((row) => row.id),
+    ...rows.map((row) => row.previous),
+  ])
+  for (const id of [...previous].sort()) await lockActiveMember(trx, id)
+  await lockRows(trx, 'task', [...new Set(rows.map((row) => row.id))])
 }
 
 /**
- * Отмена `undoId` вернула сделку `dealId` прежнему ответственному `to`: к нему возвращаются
- * задачи, которые перешли с ней той же операцией. Поздние изменения человека остаются: выполненная,
- * убранная в корзину и переданная потом кому-либо (даже если её вернули) задача не трогается.
+ * Отмена `undoId` вернула сделку `dealId` прежнему ответственному: задачи, которые перешли с ней
+ * той же операцией, возвращаются каждая к тому, у кого была, — по истории операции. В сделку могли
+ * потом слить другую сделку операции, и у задач той прежний ответственный свой (тикет
+ * crm-pipedrive-look/86). Кому вернуть нельзя (`mayReturn`), задачи того остаются у нового. Поздние
+ * изменения человека остаются: выполненная, убранная в корзину и переданная потом кому-либо (даже
+ * если её вернули) задача не трогается.
  */
 export async function returnDealTasks(
   author: ChangeAuthor,
   undoId: string,
   dealId: string,
-  to: string | null,
+  mayReturn: (ownerId: string) => Promise<boolean>,
 ): Promise<void> {
-  if (to === null) return
-  const { rows } = await sql<TaskEventState>`
-    select t.id, t.deal_id, t.owner_id from ${movedByUndone(undoId)}
+  const { rows } = await sql<TaskEventState & { previous: string }>`
+    select t.id, t.deal_id, t.owner_id, c.before #>> '{}' as previous from ${movedByUndone(undoId)}
     where c.entity_type = 'task' and c.field = 'ownerId'
-      and c.before #>> '{}' = ${to} and c.after #>> '{}' = t.owner_id
+      and c.after #>> '{}' = t.owner_id
       and t.done_at is null and t.deleted_at is null
       and ${dealAtMove} = ${dealId}
       and not exists (
@@ -209,7 +212,11 @@ export async function returnDealTasks(
       )
     order by t.id for update of t
   `.execute(author.db)
-  await reassign(author, rows, to)
+  for (const previous of new Set(rows.map((row) => row.previous))) {
+    if (!(await mayReturn(previous))) continue
+    const tasks = rows.filter((row) => row.previous === previous)
+    await reassign(author, tasks, previous)
+  }
 }
 
 /**

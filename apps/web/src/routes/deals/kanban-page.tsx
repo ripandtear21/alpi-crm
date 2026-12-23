@@ -25,7 +25,11 @@ import {
 } from '@tanstack/react-query'
 import { type DragEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CreateWindowHost, useCreateWindow } from '../../components/create-window/create-window.tsx'
+import {
+  CreateWindowHost,
+  CreateWindowPart,
+  useCreateWindow,
+} from '../../components/create-window/create-window.tsx'
 import type { CustomValues } from '../../components/custom-fields/custom-fields-api.tsx'
 import { readRequiredFieldsMissing } from '../../components/custom-fields/required-fields.ts'
 import {
@@ -386,7 +390,7 @@ function Kanban({
     )
   }
   return (
-    <CreateWindowHost key={current.id}>
+    <CreateWindowHost key={current.id} part={panel ? search.deal : undefined}>
       <Board
         api={api}
         projectId={current.id}
@@ -922,16 +926,18 @@ function BoardView({
             )
           }
         />
-        {pipeline &&
-          (phone ? (
-            <>
-              {/*
-               * Телефон (тикет crm-pipedrive-look/74): быстрые фильтры — одной строкой.
-               * Закреплённые листаются вбок; сортировка, условия и закрытые сделки — за «Ще».
-               */}
-              <ToolbarRow
-                start={pinned}
-                end={
+        {pipeline && (
+          <>
+            {/*
+             * Телефон (тикет crm-pipedrive-look/74): быстрые фильтры — одной строкой.
+             * Закреплённые листаются вбок; сортировка, условия и закрытые сделки — за «Ще».
+             * Условия на своём месте при любой ширине: поворот телефона не создаёт строку «Додати
+             * умову» заново, и начатое условие без значения остаётся (тикет 86).
+             */}
+            <ToolbarRow
+              start={pinned}
+              end={
+                phone ? (
                   <Button
                     size="sm"
                     aria-expanded={moreOpen}
@@ -947,19 +953,17 @@ function BoardView({
                     {moreActive > 0 && <Badge>{moreActive}</Badge>}
                     <span aria-hidden="true">{moreOpen ? '▴' : '▾'}</span>
                   </Button>
-                }
-              />
-              <div id={moreId} className="kanban-more" hidden={!moreOpen}>
-                <ToolbarRow start={sortChoice} />
-                {conditions}
-              </div>
-            </>
-          ) : (
-            <>
-              <ToolbarRow start={pinned} end={sortChoice} />
+                ) : (
+                  sortChoice
+                )
+              }
+            />
+            <div id={moreId} className="kanban-more" hidden={phone && !moreOpen}>
+              {phone && <ToolbarRow start={sortChoice} />}
               {conditions}
-            </>
-          ))}
+            </div>
+          </>
+        )}
       </PageToolbar>
       {editor && (
         <FilterEditor
@@ -1083,19 +1087,21 @@ function BoardView({
       : null
 
   const sidePanel = panel && openDealId !== undefined && (
-    <DealPanel
-      dealId={openDealId}
-      projectId={projectId}
-      projectCode={projectCode}
-      api={panel.api}
-      timeline={panel.timeline}
-      user={panel.user}
-      onPrevious={onPrevious}
-      onNext={onNext}
-      onClose={closePanel}
-      onChange={() => void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })}
-      focusTitle={focusTitle}
-    />
+    <CreateWindowPart part={openDealId}>
+      <DealPanel
+        dealId={openDealId}
+        projectId={projectId}
+        projectCode={projectCode}
+        api={panel.api}
+        timeline={panel.timeline}
+        user={panel.user}
+        onPrevious={onPrevious}
+        onNext={onNext}
+        onClose={closePanel}
+        onChange={() => void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })}
+        focusTitle={focusTitle}
+      />
+    </CreateWindowPart>
   )
 
   if (pipelines.isPending) {

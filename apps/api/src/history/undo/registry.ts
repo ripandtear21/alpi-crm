@@ -3,6 +3,7 @@ import type { UndoLaterEdit } from '@alpi/shared'
 import type { Transaction } from 'kysely'
 import type { MemberAccess } from '../../roles/access.ts'
 import type { Viewer } from '../../roles/scope.ts'
+import type { RecordPlan } from './engine.ts'
 
 // Реестр обработчиков отката (тикет crm-history/03): вид записи (`change_log.entity_type`,
 // `history_operation_created.entity_type`) → обработчик. Движок (engine.ts) сам решает, что
@@ -56,6 +57,11 @@ export interface UndoFieldState {
   refusal?: string
   /** Поле скрыто от того, кто откатывает: предпросмотр не показывает его значений. */
   hidden?: boolean
+  /**
+   * Поля больше нет или оно недоступно (свое поле удалено, в архиве, скрыто ролью): причина —
+   * `refusal`, а не расхождение значений, которого у такого поля не избежать.
+   */
+  unavailable?: boolean
 }
 
 /** id записи → поле → состояние. */
@@ -90,10 +96,8 @@ export interface UndoEntityHandler {
    */
   readonly fields: ReadonlySet<string>
   /**
-   * Сверяемые поля — поля частей с `inspect` (тикет crm-history/15). Для них движок строже: чужая
-   * правка после первой строки откатываемых операций — уже конфликт (у остальных — после
-   * последней), значение, которое разошлось с историей, не затирается, а предпросмотр показывает
-   * «было — станет».
+   * Сверяемые поля — поля частей с `inspect` (тикет crm-history/15): значение, которое разошлось с
+   * историей, не затирается, а предпросмотр показывает «было — станет».
    */
   readonly inspected: ReadonlySet<string>
   /**
@@ -113,6 +117,26 @@ export interface UndoEntityHandler {
     operationIds: readonly string[],
     options: { lock: boolean },
   ): Promise<UndoInspection>
+  /**
+   * Группы записей, которые откатываются только вместе, одной транзакцией: одна отдаёт значение,
+   * другая его получает (телефон контакта). Каждая из `ids` — ровно в одной группе; в группе бывают
+   * и другие записи тех же операций. Нет метода — каждая запись сама по себе, по id.
+   */
+  units?(
+    trx: Transaction<Database>,
+    ids: readonly string[],
+    operationIds: readonly string[],
+  ): Promise<string[][]>
+  /**
+   * Согласовать планы записей между собой: то, чего не вернуть из-за других записей, — пропуск с
+   * причиной. Ответ — все планы в порядке выполнения. Группа `units` приходит целиком: в
+   * предпросмотре — вместе с остальными записями вида, при откате — одна.
+   */
+  settle?(
+    trx: Transaction<Database>,
+    plans: readonly RecordPlan[],
+    operationIds: readonly string[],
+  ): Promise<RecordPlan[]>
   /** Состояние записей `ids`; `lock` — заблокировать строки до конца порции (откат, не предпросмотр). */
   states(
     trx: Transaction<Database>,
@@ -128,13 +152,15 @@ export interface UndoEntityHandler {
   ): Promise<ReadonlySet<string>>
   /**
    * Вернуть поля записи `id` (только из `fields`), с историей от имени откатывающего и событиями.
-   * Нет метода — поля этого вида не откатываются (NOT_UNDOABLE). Отказ — UndoRefusal.
+   * Нет метода — поля этого вида не откатываются (NOT_UNDOABLE). Отказ — UndoRefusal. `pending` —
+   * планы той же группы (`units`), которые выполнятся после этого.
    */
   revert?(
     trx: Transaction<Database>,
     id: string,
     values: readonly UndoFieldValue[],
     ctx: UndoContext,
+    pending?: readonly RecordPlan[],
   ): Promise<void>
   /**
    * Убрать созданную откатываемой операцией запись `id`: в корзину (сделки, контакты,
@@ -161,19 +187,24 @@ export type UndoRegistry = ReadonlyMap<string, UndoEntityHandler>
 
 /**
  * Часть обработчика вида `entityType`. Ровно одна часть вида даёт `states` и `inScope` (основа
- * записи); `trash` — не больше одной; поле — не больше одной части (вместе с её `revert`);
- * `editAfter` — любые части (берётся самая поздняя правка). Новое поле отката ключа — новая
- * запись в таблице столбцов (key-undo/fields.ts) или своя часть с `fields`, `inspect` и `revert`.
+ * записи); `trash`, `units` и `settle` — не больше одной; поле — не больше одной части (вместе с её
+ * `revert`); `editAfter` — любые части (берётся самая поздняя правка). Новое поле отката ключа —
+ * новая запись в таблице столбцов (key-undo/fields.ts) или своя часть с `fields`, `inspect` и
+ * `revert`.
  */
 export interface UndoHandlerPart {
   entityType: string
   fields?: ReadonlySet<string>
+  /** Начало имён полей, которых заранее не перечислить: `custom.` — свои поля проекта. */
+  prefix?: string
   /** Группы полей этой части, которые возвращаются только вместе. */
   linked?: readonly (readonly string[])[]
   /** Сверка полей этой части; часть с `inspect` получает только свои значения. */
   inspect?: UndoEntityHandler['inspect']
   states?: UndoEntityHandler['states']
   inScope?: UndoEntityHandler['inScope']
+  units?: UndoEntityHandler['units']
+  settle?: UndoEntityHandler['settle']
   revert?: UndoEntityHandler['revert']
   trash?: UndoEntityHandler['trash']
   editAfter?: UndoEntityHandler['editAfter']
@@ -201,7 +232,21 @@ export function buildUndoRegistry(parts: readonly UndoHandlerPart[]): UndoRegist
   return registry
 }
 
-function only<K extends 'states' | 'inScope' | 'trash'>(
+/** Имена полей и ещё все, что начинаются с одного из `prefixes`. */
+class FieldNames extends Set<string> {
+  readonly #prefixes: readonly string[]
+
+  constructor(names: Iterable<string>, parts: readonly UndoHandlerPart[]) {
+    super(names)
+    this.#prefixes = parts.flatMap((p) => (p.prefix === undefined ? [] : [p.prefix]))
+  }
+
+  override has(field: string): boolean {
+    return super.has(field) || this.#prefixes.some((prefix) => field.startsWith(prefix))
+  }
+}
+
+function only<K extends 'states' | 'inScope' | 'trash' | 'units' | 'settle'>(
   type: string,
   parts: readonly UndoHandlerPart[],
   key: K,
@@ -215,13 +260,15 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
   const states = only(type, parts, 'states')
   const inScope = only(type, parts, 'inScope')
   const trash = only(type, parts, 'trash')
+  const units = only(type, parts, 'units')
+  const settle = only(type, parts, 'settle')
   if (!states || !inScope) {
     throw new UndoRegistryError(`откат «${type}»: нет основы записи (states и inScope)`)
   }
   /** Поле → часть, которая его возвращает. */
   const owners = new Map<string, UndoHandlerPart>()
   for (const part of parts) {
-    if ((part.fields?.size ?? 0) > 0 && !part.revert) {
+    if (((part.fields?.size ?? 0) > 0 || part.prefix !== undefined) && !part.revert) {
       throw new UndoRegistryError(`откат «${type}»: поля без revert`)
     }
     for (const field of part.fields ?? []) {
@@ -230,6 +277,9 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
       owners.set(field, part)
     }
   }
+  const ownerOf = (field: string) =>
+    owners.get(field) ??
+    parts.find((part) => part.prefix !== undefined && field.startsWith(part.prefix))
   const linked = new Map<string, string>()
   for (const part of parts) {
     for (const group of part.linked ?? []) {
@@ -244,19 +294,24 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
   const editors = parts.flatMap((p) => (p.editAfter ? [p.editAfter] : []))
   const inspectors = parts.filter((p) => p.inspect !== undefined)
   const handler: UndoEntityHandler = {
-    fields: new Set(owners.keys()),
-    inspected: new Set(inspectors.flatMap((p) => [...(p.fields ?? [])])),
+    fields: new FieldNames(owners.keys(), parts),
+    inspected: new FieldNames(
+      inspectors.flatMap((p) => [...(p.fields ?? [])]),
+      inspectors,
+    ),
     linked,
     states,
     inScope,
     ...(trash ? { trash } : {}),
+    ...(units ? { units } : {}),
+    ...(settle ? { settle } : {}),
   }
   if (inspectors.length > 0) {
     handler.inspect = async (trx, records, ctx, operationIds, options) => {
       const merged = new Map<string, Map<string, UndoFieldState>>()
       for (const part of inspectors) {
         const own = records.flatMap(({ id, values }) => {
-          const mine = values.filter((v) => owners.get(v.field) === part)
+          const mine = values.filter((v) => ownerOf(v.field) === part)
           return mine.length > 0 ? [{ id, values: mine }] : []
         })
         if (own.length === 0) continue
@@ -268,13 +323,13 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
       return merged
     }
   }
-  if (owners.size > 0) {
-    handler.revert = async (trx, id, values, ctx) => {
-      const unknown = values.find((v) => !owners.has(v.field))
+  if (parts.some((part) => part.revert)) {
+    handler.revert = async (trx, id, values, ctx, pending) => {
+      const unknown = values.find((v) => !ownerOf(v.field))
       if (unknown) throw new Error(`откат «${type}»: поле ${unknown.field} без обработчика`)
       for (const part of parts) {
-        const own = values.filter((v) => owners.get(v.field) === part)
-        if (own.length > 0) await part.revert?.(trx, id, own, ctx)
+        const own = values.filter((v) => ownerOf(v.field) === part)
+        if (own.length > 0) await part.revert?.(trx, id, own, ctx, pending)
       }
     }
   }

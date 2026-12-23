@@ -1,7 +1,8 @@
 # Массовая операция над сделками теряет записи при взаимной блокировке
 
 Type: bug
-Status: claimed 2026-12-23T12:36Z
+Status: done 2026-12-23T16:55Z
+PR: #451
 Branch: crm-build-25-bulk-deals-deadlock
 Blocked by: —
 Source: упавшая сквозная проверка CI 2026-12-23, запуск 51330709662 (PR #439, сервер в нём не менялся), задание e2e 1/3, `e2e/crm-history-acceptance.spec.ts:197`
@@ -25,12 +26,17 @@ Source: упавшая сквозная проверка CI 2026-12-23, запу
 - [ ] Тест воспроизводит найденную пару транзакций: до правки красный, после — обработано всё, ошибок 0.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-locks.test.ts --maxWorkers 1` exit 0 · mac - · 30e9b7daa357fa1e29661969f19f2c594782253e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-locks.test.ts --maxWorkers 1` exit 0, 17 тестов · mac - · dc5e35a194c1f8fde77853bfb9f7117a1d041c41
+  - evidence: review pass · PR #451 · - - · 32cce473af04790eb7efaf80ed31a36e20b935f5
 - [ ] Тест: `40P01` на записи — порция повторена, каждая запись обработана один раз.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-locks.test.ts --maxWorkers 1` exit 0 · mac - · 30e9b7daa357fa1e29661969f19f2c594782253e
+  - evidence: review pass · PR #451 · - - · 32cce473af04790eb7efaf80ed31a36e20b935f5
 - [ ] Тест: повторы кончились — операция завершена с понятной причиной, а не висит.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/bulk/bulk.test.ts --maxWorkers 1` exit 0 · mac - · 30e9b7daa357fa1e29661969f19f2c594782253e
+  - evidence: review pass · PR #451 · - - · 32cce473af04790eb7efaf80ed31a36e20b935f5
 - [ ] Сквозная проверка `crm-history-acceptance` зелёная.
+  - evidence: review pass · PR #451 · - - · 32cce473af04790eb7efaf80ed31a36e20b935f5
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51351149828 · ci - · 32cce473af04790eb7efaf80ed31a36e20b935f5
 
 Проверка: линза правильности (`correctness`) с вниманием к блокировкам и повторам.
 

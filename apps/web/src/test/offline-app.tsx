@@ -21,7 +21,7 @@ import { fakeTaskTypesApi } from '../routes/settings/fake-task-types-api.ts'
 import { fakeFieldsApi } from '../routes/settings/fields/fake-fields-api.ts'
 import { fakeIntakeSourcesApi } from '../routes/settings/intake-sources/fake-intake-sources-api.ts'
 import { fakeWebhooksApi } from '../routes/settings/webhooks/fake-webhooks-api.ts'
-import { overNetwork } from './network.ts'
+import { overNetwork, settled } from './network.ts'
 
 // Настоящее дерево маршрутов на подставных API, запросы которых идут через сеть теста
 // (test/network.ts): для тестов об обрыве связи (тикет crm-pipedrive-look/83).
@@ -76,9 +76,10 @@ export async function renderAt(path: string, apis: Apis, language: Language = 'u
   await screen.findByRole('heading', { level: 1 })
 }
 
-/** Человек вернулся во вкладку: TanStack Query перечитывает запросы экрана. */
-export const focusTab = () =>
-  act(async () => {
+/** Человек вернулся во вкладку: TanStack Query перечитывает запросы экрана; ждёт их ответов. */
+export async function focusTab(): Promise<void> {
+  act(() => {
     window.dispatchEvent(new Event('visibilitychange'))
-    await new Promise((done) => setTimeout(done, 60))
   })
+  await settled()
+}

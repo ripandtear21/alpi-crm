@@ -1588,7 +1588,11 @@ describe('панель над канбаном: три строки как в Pi
     await cardIn('Новий лід', 'Мала')
     await screen.findByRole('toolbar', { name: 'Закріплені фільтри' })
     await waitFor(() => expect(counter()).toBe('1 угода'))
-    return [...document.querySelectorAll('.page-toolbar > .page-toolbar__row')].map((row) => ({
+    // Обёртка условий на широком экране раскладки не имеет (display: contents), на телефоне это
+    // блок за «Ще»: свёрнутый строк не показывает.
+    const visible =
+      '.page-toolbar > .page-toolbar__row, .page-toolbar > .kanban-more:not([hidden]) > .page-toolbar__row'
+    return [...document.querySelectorAll(visible)].map((row) => ({
       start: controls(row.querySelector(':scope > .page-toolbar__start')),
       end: controls(row.querySelector(':scope > .page-toolbar__end')),
     }))
@@ -1643,6 +1647,28 @@ describe('панель над канбаном: три строки как в Pi
     fireEvent.click(more)
     expect(screen.queryByRole('button', { name: 'Сховати закриті угоди' })).toBeNull()
     expect(more.getAttribute('aria-label')).toMatch(/увімкнено — 1$/)
+  })
+
+  // Тикет crm-pipedrive-look/86: строка «Додати умову» создавалась заново, и начатое пропадало.
+  it('поворот телефона не стирает начатое условие без значения', async () => {
+    await renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Додати умову' }))
+    const row = document.querySelector('.quick-conditions .filter-condition') as HTMLElement
+    const field = within(row).getByLabelText('Поле') as HTMLSelectElement
+    fireEvent.change(field, { target: { value: 'amount' } })
+
+    const started = () => {
+      expect(row.isConnected).toBe(true)
+      expect(field.value).toBe('amount')
+      expect((within(row).getByLabelText('Значення') as HTMLInputElement).value).toBe('')
+    }
+    act(() => setViewportWidth(390))
+    fireEvent.click(screen.getByRole('button', { name: 'Ще: сортування, умови, закриті угоди' }))
+    started()
+    act(() => setViewportWidth(844))
+    started()
+    expect(screen.queryByRole('button', { name: /^Ще:/ })).toBeNull()
+    expect(screen.getAllByRole('button', { name: /^Сортувати за:/ })).toHaveLength(1)
   })
 
   it('у выбора воронки нет видимой подписи, доступное имя — «Воронка»', async () => {

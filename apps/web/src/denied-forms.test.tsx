@@ -124,6 +124,18 @@ const planFromBadge = async () => {
   await pressButton('+ Заплануй задачу')
 }
 
+/** «+ Заплануй задачу» «Фокуса» в боковой панели сделки. */
+const planFromPanel = async () => {
+  const panel = await screen.findByRole('dialog', { name: 'Панель угоди' })
+  fireEvent.click(await within(panel).findByRole('button', { name: '+ Заплануй задачу' }))
+}
+
+/** «Запланувати» подсказки после выигрыша сделки. */
+const planAfterWin = async () => {
+  await pressButton('Виграно')
+  await pressButton('Запланувати')
+}
+
 const newFilter = async () => {
   await pressButton(/^Фільтр/)
   await pressButton('+ Новий фільтр')
@@ -267,6 +279,20 @@ const WINDOWS: Window[] = [
     name: 'карточка сделки «+ Заплануй задачу»',
     path: `/p/alpi/deals/${DEAL_ID}`,
     open: () => pressButton('+ Заплануй задачу'),
+    closed: 'Мельник',
+    ...TASK,
+  },
+  {
+    name: 'карточка сделки «Запланувати» после выигрыша',
+    path: `/p/alpi/deals/${DEAL_ID}`,
+    open: planAfterWin,
+    closed: 'Мельник',
+    ...TASK,
+  },
+  {
+    name: 'панель сделки на канбане «+ Заплануй задачу»',
+    path: `/p/alpi/deals?deal=${DEAL_ID}`,
+    open: planFromPanel,
     closed: 'Мельник',
     ...TASK,
   },

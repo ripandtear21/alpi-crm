@@ -193,6 +193,18 @@
   background: var(--surface);
 }
 
+/* Развёрнутая полоса не закрывает часы: у неё предел высоты и своя прокрутка (тикет
+   crm-pipedrive-look/86). Свёрнутая — до трёх строк — помещается целиком. */
+.tasks-calendar__week--sideways .tasks-calendar__all-day {
+  max-height: min(30dvh, 220px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.tasks-calendar__week--sideways .tasks-calendar__all-day > * {
+  flex: none;
+}
+
 /* Угол над «Весь день»: без него названия дней видны слева от своей колонки. */
 .tasks-calendar__week--sideways .tasks-calendar__all-day-label::before {
   content: "";
