@@ -6,6 +6,7 @@ import { recordChanges } from '../../change-log/record.ts'
 import { ownerAllowed } from '../../deals/scope.ts'
 import { emitDealChanges } from '../../events/deal-events.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
+import { returnDealTasks } from '../../tasks/deal-transfer.ts'
 import {
   type UndoContext,
   type UndoFieldValue,
@@ -29,6 +30,10 @@ import {
 // историю «было → стало» и события сделки (events/deal-events.ts) от имени того, кто откатывает.
 // Право «сделки: изменять» и охват по текущему ответственному проверены основой (inScope);
 // отказ на записи — UndoRefusal: запись пропускается с причиной, остальные откатываются.
+//
+// С прежним ответственным возвращаются задачи, которые перешли с этой операцией (тикет
+// crm-pipedrive-look/85, tasks/deal-transfer.ts), — той же записью: сделка не вернулась — задачи
+// остаются где были. Отдельных строк в отчёте у них нет.
 //
 // Решено без владельца — подтвердить:
 // - архив ставится обратно с прежним временем архивации (значение «было» из истории);
@@ -182,6 +187,7 @@ async function revertDeal(
   const author: ChangeAuthor = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
   await recordChanges(author, { type: 'deal', id }, changes)
   await emitDealChanges(author, before, deal)
+  if (fields.has('ownerId')) await returnDealTasks(author, ctx.undoId, id, deal.owner_id)
 }
 
 /** Часть обработчика сделки: поля массовых действий. */

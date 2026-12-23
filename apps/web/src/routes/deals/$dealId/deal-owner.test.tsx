@@ -62,6 +62,7 @@ async function renderCard(
   const queryClient = new QueryClient()
   const timeline = fakeTimelineApi(items)
   const timelineItems = vi.spyOn(timeline, 'page')
+  const focus = vi.spyOn(timeline, 'openTasks')
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [`/p/alpi/deals/${DEAL_ID}`] }),
     auth: fakeAuthApi(),
@@ -81,7 +82,7 @@ async function renderCard(
     </I18nextProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
-  return { router, members, fieldMembers, ownerName, queryClient, items: timelineItems }
+  return { router, members, fieldMembers, ownerName, queryClient, items: timelineItems, focus }
 }
 
 function teamlead(ownerId: string | null, role: 'teamlead' | 'admin' | 'manager' = 'teamlead') {
@@ -236,6 +237,18 @@ describe('ответственный передаёт свою сделку (т�
     return api
   }
 
+  /**
+   * Задачи, открытые раньше: список со счётчиком, календарь, сама задача, подпись её сделки и
+   * «Фокус» организации. Открытые задачи сделки ушли с ней (тикет crm-pipedrive-look/85).
+   */
+  const TASK_CACHE = [
+    projectQueryKey(PROJECT_ALPI.id, 'tasks', 'screen', {}),
+    projectQueryKey(PROJECT_ALPI.id, 'tasks', 'calendar', {}),
+    projectQueryKey(PROJECT_ALPI.id, 'tasks', 'task', 'task-1'),
+    projectQueryKey(PROJECT_ALPI.id, 'task-link-name', 'deal', DEAL_ID),
+    projectQueryKey(PROJECT_ALPI.id, 'timeline', 'organizations', 'organization-1', 'focus'),
+  ]
+
   /** Контакты, чьи данные есть в кэше. */
   const cachedContacts = (queryClient: QueryClient) =>
     queryClient
@@ -319,6 +332,7 @@ describe('ответственный передаёт свою сделку (т�
         projectQueryKey(PROJECT_ALPI.id, 'contact-deals', 'contact-1'),
         projectQueryKey(PROJECT_ALPI.id, 'organization-deals', 'organization-1'),
         projectQueryKey(PROJECT_ALPI.id, 'timeline', 'contacts', 'contact-1', 'all'),
+        ...TASK_CACHE,
       ]
       for (const queryKey of seen) queryClient.setQueryData(queryKey, 'прежние данные')
       fireEvent.click(await screen.findByRole('button', { name: /^Власник — / }))
@@ -447,14 +461,24 @@ describe('ответственный передаёт свою сделку (т�
     expect(items).not.toHaveBeenCalled()
   })
 
-  it('сделка осталась в охвате — карточка с новым ответственным', async () => {
-    await renderCard(manager())
+  it('сделка осталась в охвате — карточка с новым ответственным, прежних задач в кэше нет', async () => {
+    const { queryClient, focus } = await renderCard(manager())
+    for (const queryKey of TASK_CACHE) queryClient.setQueryData(queryKey, 'прежние данные')
+    await waitFor(() => expect(focus).toHaveBeenCalled())
+    focus.mockClear()
     fireEvent.click(await ownerButton('Власник'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Олена Коваль' }))
     await waitFor(() =>
       expect(document.querySelector('.deal-card__owner-name')?.textContent).toBe('Інший менеджер'),
     )
     expect(screen.queryByText('Угоду передано')).toBeNull()
+    await waitFor(() =>
+      expect(
+        TASK_CACHE.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined),
+      ).toEqual([]),
+    )
+    // «Фокус» открытой карточки перечитан: задачи в нём — уже нового ответственного.
+    expect(focus).toHaveBeenCalled()
   })
 
   it('сделку уже передали другому: отказ — под шапкой, сообщения о передаче нет', async () => {

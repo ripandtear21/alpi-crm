@@ -261,7 +261,11 @@ function anyOf(column: string, ids: readonly string[]) {
   return sql<boolean>`${sql.ref(column)} = any(${[...ids]}::uuid[])`
 }
 
-/** Записи, которые трогали операции `operationIds`, в порядке отката. */
+/**
+ * Записи, которые трогали операции `operationIds`, в порядке отката. Задачи массовой операции
+ * перешли вместе со сделками и возвращаются вместе с ними (bulk-undo/deal-fields.ts): своих записей
+ * у них нет. Задачи, которые менял ключ API, остаются — в отчёте NOT_UNDOABLE.
+ */
 export async function touchedRecords(
   trx: Kysely<Database>,
   operationIds: readonly string[],
@@ -272,6 +276,14 @@ export async function touchedRecords(
     .select(['entity_type', 'entity_id'])
     .distinct()
     .where(anyOf('operation_id', operationIds))
+    .where((eb) =>
+      eb.or([
+        eb('entity_type', '<>', 'task'),
+        eb('operation_id', 'not in', (sub) =>
+          sub.selectFrom('history_operation').select('id').where('kind', '=', 'bulk'),
+        ),
+      ]),
+    )
     .execute()
   const rank = (type: string) => {
     const index = ENTITY_ORDER.indexOf(type)
