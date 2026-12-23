@@ -1,7 +1,8 @@
 # Слияние сделок и контактов переносит задачи
 
 Type: task
-Status: claimed 2026-12-23T11:52Z
+Status: done 2026-12-23T13:58Z
+PR: #452
 Blocked by: 85
 Source: проверка PR #429 (тикет 85) 2026-12-23; правило — ADR 0005, раздел Consequences
 
@@ -30,11 +31,15 @@ Source: проверка PR #429 (тикет 85) 2026-12-23; правило — 
   - evidence: test-run pass · `pnpm vitest run packages/db/src/merged-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · c61ae8f55813ed20340ab263041351e724cc6553
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0, 27 тестов · mac - · 597175a9
   - evidence: test-run pass · `pnpm vitest run packages/db/src/merged-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0, 8 тестов · mac - · 597175a9
+  - evidence: review pass · PR #452 · - - · c7e54600eb79b2ac721ea8480e6448a12313c10d
 - [ ] Права: слияние не показывает задачу тому, кто не видел её раньше сверх обычных правил сделки.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · c61ae8f55813ed20340ab263041351e724cc6553
+  - evidence: review pass · PR #452 · - - · c7e54600eb79b2ac721ea8480e6448a12313c10d
 - [ ] Снимки окна слияния и отчёта, uk и ru.
   - evidence: screenshot pass · окно слияния и итог отмены, сделка и контакт, uk и ru, 1440 px; снимки вне репозитория; фраза о закрытых задачах — с подставленным ответом предпросмотра · mac dev · 597175a9
+  - evidence: review pass · PR #452 · - - · c7e54600eb79b2ac721ea8480e6448a12313c10d
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51348401471 · ci - · c7e54600eb79b2ac721ea8480e6448a12313c10d
 
 Проверка: линза правильности (`correctness`) с вниманием к потере данных.
 
