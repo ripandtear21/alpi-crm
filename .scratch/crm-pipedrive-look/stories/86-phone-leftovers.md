@@ -181,3 +181,31 @@ export async function settled(): Promise<void> {
 3. Почему отказ 401 не закрывает окно задачи, а «назад» закрывает?
    - Ответ: часть экрана — это сделка из адреса страницы. Отказ убирает панель с экрана, но адрес прежний; «назад» меняет адрес.
    - Строки: `apps/web/src/components/create-window/create-window.tsx:31-36`
+
+## 13. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-pipedrive-look/86, проверена голова 2b699ea1, все 12 пунктов.
+>
+> Act on: none
+> CI: прогон 51385456585 на 2b699ea1 — зелёный.
+>
+> Could not verify: тёмная тема, альбомная раскладка, живой телефон; цепочка из нескольких слияний и повтор отмены после слияния проверены только по коду.
+> Consider: none
+> Noted: `apps/web/src/offline-reread.test.tsx:308` — `findByText` ждёт не дольше 1 с, под большой нагрузкой тест ещё может упасть; `apps/api/src/deals/bulk.ts:294` — если оставшаяся после слияния сделка уже была у нового ответственного, задачи второй сделки после отмены остаются у него.
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 233745
+
+Code: `apps/web/src/offline-reread.test.tsx:308-308` · key lines: 308
+
+```tsx
+    expect(await screen.findByText('Не вдалося завантажити ще угоди.')).toBeTruthy()
+```
+
+Code: `apps/api/src/deals/bulk.ts:294-294` · key lines: 294
+
+```ts
+    if (deal.owner_id === owner) return
+```
