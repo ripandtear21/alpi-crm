@@ -93,6 +93,24 @@
   padding-left: 10px;
 }
 
+/* Имя, организация, email и владелец сжимаются с многоточием, когда таблице не хватает ширины:
+   контакты с колонками по умолчанию помещаются на 1440 px при любых данных (тикет
+   crm-pipedrive-look/84). Обрезка — line-clamp, а не text-overflow: строка, которой можно
+   переноситься, не распирает колонку, и пока места хватает, текст виден целиком. overflow — clip:
+   фокус на ссылке не прокручивает скрытую часть. Уже 1280 px таблица, как и раньше,
+   прокручивается вбок. */
+@media (min-width: 1280px) {
+  .list-table--default .list-shrink {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    min-width: 88px;
+    overflow: clip;
+    white-space: normal;
+    word-break: break-all;
+  }
+}
+
 /* Кольцо фокуса ссылки — внутрь: значение ячейки обрезается по своему краю (.list-cell__value,
    .tasks-clip), и внешнее кольцо видно не целиком (тикет crm-pipedrive-look/73). */
 .list-table td a:focus-visible {

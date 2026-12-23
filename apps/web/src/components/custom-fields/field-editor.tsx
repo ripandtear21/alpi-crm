@@ -12,7 +12,6 @@ import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Input, Select, Textarea } from '../../ui/field.tsx'
-import { PhoneNumber } from '../../ui/phone-number.tsx'
 import {
   type FieldDraft,
   isEmptyFieldValue,
@@ -20,6 +19,7 @@ import {
   type RangeDraft,
   safeHttpUrl,
 } from './field-values.ts'
+import { phoneEmailLink } from './phone-email-link.tsx'
 
 // Общие редакторы и показ значений пользовательских полей по 15 типам (тикет crm-fields/06):
 // карточки сделки, контакта и организации, форма заполнения обязательных полей (тикет 04).
@@ -112,7 +112,10 @@ export function useFormatFieldValue(): (
   }
 }
 
-/** Значение поля в карточке: телефон — `tel:`, email — `mailto:`, ссылка — новая вкладка. */
+/**
+ * Значение поля в карточке: телефон — `tel:`, email — `mailto:`, ссылка — новая вкладка. Телефон
+ * и email, которые не похожи на номер и адрес, — текстом, как хранятся (phone-email-link.tsx).
+ */
 export function FieldValueView({
   field,
   value,
@@ -131,13 +134,8 @@ export function FieldValueView({
   const text = format(field, value, members)
   switch (field.type) {
     case 'phone':
-      return (
-        <a href={`tel:${String(value)}`}>
-          <PhoneNumber value={String(value)} />
-        </a>
-      )
     case 'email':
-      return <a href={`mailto:${String(value)}`}>{text}</a>
+      return phoneEmailLink(field.type, String(value)) ?? <span>{String(value)}</span>
     case 'url': {
       const href = safeHttpUrl(value)
       return href ? (
