@@ -302,6 +302,12 @@ function useSummary() {
       case 'intake_source.disabled':
       case 'intake_source.enabled':
         return text(entry.details.name)
+      // Тикет crm-intake/13: куда теперь идёт регистрация источника.
+      case 'intake_source.updated':
+        return t(`summary.sourceDeal.${text(after.dealMode)}`, {
+          name: text(after.name),
+          defaultValue: text(after.name),
+        })
       // Тикет crm-api/09: «догнать события с даты» — адрес, дата и сколько событий поставлено.
       case 'webhook_endpoint.caught_up':
         return t('summary.caughtUp', {

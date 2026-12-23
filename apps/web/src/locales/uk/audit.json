@@ -141,6 +141,7 @@
     "intake_source": {
       "created": "Створено джерело реєстрацій",
       "key_reissued": "Змінено ключ джерела реєстрацій",
+      "updated": "Змінено джерело реєстрацій",
       "disabled": "Вимкнено джерело реєстрацій",
       "enabled": "Увімкнено джерело реєстрацій"
     },
@@ -187,6 +188,10 @@
     "restored": "повернуто з архіву",
     "reordered": "новий порядок",
     "presetApplied": "налаштування {{preset}}",
+    "sourceDeal": {
+      "open_deal": "{{name}}: у відкриту угоду клієнта",
+      "new_deal": "{{name}}: завжди нова угода"
+    },
     "caughtUp": "{{url}}: події з {{since}}, у черзі: {{n}}",
     "replayStarted": "вхідні з {{since}}",
     "replayFinished": "вхідні з {{since}}: прийнято {{accepted}}, повторів {{repeats}}, помилок {{errors}}, без реєстрації {{unmatched}}",

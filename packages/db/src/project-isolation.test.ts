@@ -87,6 +87,7 @@ const migrationNames = [
   '0064_sign_in_attempt',
   '0066_merged_tasks',
   '0067_several_open_deals',
+  '0068_intake_source_deal_mode',
 ]
 
 /**
@@ -461,6 +462,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0068_intake_source_deal_mode', 'Down', 'Success'],
           ['0067_several_open_deals', 'Down', 'Success'],
           ['0066_merged_tasks', 'Down', 'Success'],
           ['0064_sign_in_attempt', 'Down', 'Success'],
@@ -561,6 +563,7 @@ describe('схема и изоляция проектов', () => {
           ['0064_sign_in_attempt', 'Success'],
           ['0066_merged_tasks', 'Success'],
           ['0067_several_open_deals', 'Success'],
+          ['0068_intake_source_deal_mode', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3373,6 +3376,7 @@ describe('схема и изоляция проектов', () => {
           ['0064_sign_in_attempt', 'Success'],
           ['0066_merged_tasks', 'Success'],
           ['0067_several_open_deals', 'Success'],
+          ['0068_intake_source_deal_mode', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

@@ -46,6 +46,9 @@ import type { IntakeSource } from './auth.ts'
 //    сделке ничего не меняется (ADR 0003). Вторую открытую сделку база не запрещает (тикет
 //    crm-deals/17): две одновременные регистрации одного человека не создают две сделки только
 //    потому, что вторая ждёт первую на ключах контакта или на его строке.
+//    У источника с выбором «всегда новая сделка» (deal_mode, тикет crm-intake/13) сделка всегда
+//    новая: открытые не ищутся и не сравниваются. От второй сделки по той же заявке защищает
+//    только event_id (шаг 1).
 // 5. Регистрация, события, история.
 // 6. Поиск дублей контакта (тикет crm-intake/05) — после каждой регистрации, той же транзакцией:
 //    регистрация могла поставить контакту имя.
@@ -307,6 +310,25 @@ async function dealTitle(
 }
 
 /**
+ * Открытая сделка контакта для регистрации; null — нужна новая: открытой нет или источник всегда
+ * создаёт новую. Выбор читается здесь, а не вместе с ключом: «провести заново» (replay.ts) ключа
+ * не проверяет.
+ */
+async function openDeal(
+  trx: Kysely<Database>,
+  source: IntakeSource,
+  contactId: string,
+): Promise<{ id: string } | null> {
+  const { deal_mode } = await trx
+    .selectFrom('intake_source')
+    .select('deal_mode')
+    .where('id', '=', source.id)
+    .executeTakeFirstOrThrow()
+  if (deal_mode === 'new_deal') return null
+  return (await lockOpenDeal(trx, contactId, source.pipelineId)) ?? null
+}
+
+/**
  * Сделка регистрации (шаг 4 тикета): открытая сделка контакта в воронке источника или новая на
  * первом этапе. Ответственный — участник с `owner_email`, только у новой сделки (пункт 5).
  */
@@ -318,7 +340,7 @@ async function resolveDeal(
   warnings: RegistrationWarning[],
 ): Promise<{ ok: true; id: string; created: boolean } | Extract<ProcessResult, { ok: false }>> {
   const trx = author.db
-  const open = await lockOpenDeal(trx, contact.id, source.pipelineId)
+  const open = await openDeal(trx, source, contact.id)
   if (open) return { ok: true, id: open.id, created: false }
   const place = await placement(author, source.pipelineId, undefined)
   if (!place.ok) {

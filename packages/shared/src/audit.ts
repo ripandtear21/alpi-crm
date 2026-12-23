@@ -125,11 +125,13 @@ export const PROJECT_AUDIT_ACTIONS = [
   // mergeId, mergedContactId; у отката ещё — что пропущено).
   'contact.merged',
   'contact.unmerged',
-  // Тикет crm-intake/03: источники регистраций (entity — intake_source; details — название и
-  // воронка, без ключа).
+  // Тикет crm-intake/03: источники регистраций (entity — intake_source; details — название,
+  // воронка и куда идёт регистрация, без ключа).
   'intake_source.created',
   /** Новый ключ источника вместо старого; старый перестал работать сразу. */
   'intake_source.key_reissued',
+  /** Куда идёт регистрация (тикет crm-intake/13); details — before и after. */
+  'intake_source.updated',
   'intake_source.disabled',
   'intake_source.enabled',
   // Тикет crm-intake/02: слияние сделок с откатом (entity — оставшаяся сделка; details —

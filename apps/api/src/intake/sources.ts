@@ -3,6 +3,7 @@ import {
   type IntakeSourceSummary,
   type IntakeSourcesErrorCode,
   type IntakeSourceWithKey,
+  isIntakeDealMode,
   MAX_INTAKE_SOURCE_NAME_LENGTH,
 } from '@alpi/shared'
 import { Hono } from 'hono'
@@ -30,13 +31,15 @@ import { issueIntakeKey } from './key.ts'
 // apiKeyRoute, ключ API получает 403 API_KEY_NOT_ALLOWED.
 //
 // - Список — право «интеграции: смотреть»; создать — «интеграции: создавать»; сменить ключ,
-//   отключить и включить снова — «интеграции: изменять».
+//   выбрать, куда идёт регистрация, отключить и включить снова — «интеграции: изменять».
 // - Ключ — только в ответе на создание и смену ключа; в базе — отпечаток и первые 12 символов.
 //   В журнал (intake_source.*) и в повтор по Idempotency-Key ключ не попадает.
 // - Смена ключа — новый ключ, старый перестаёт работать сразу; у отключённого источника тоже
 //   (источник остаётся отключённым). Название и воронка после создания не меняются. Отключённый
 //   источник можно включить снова (решено без владельца — подтвердить). Строка не удаляется:
 //   регистрации и журналы ссылаются на неё.
+// - Куда идёт регистрация (dealMode, тикет crm-intake/13) меняется в любой момент и действует на
+//   следующие регистрации; тот же выбор ещё раз — 200 без записи в журнал.
 
 type Result<T> = Outcome<T, IntakeSourcesErrorCode>
 
@@ -59,6 +62,7 @@ function selectSources(db: Kysely<Database>) {
       's.pipeline_id',
       'p.name as pipeline_name',
       's.key_prefix',
+      's.deal_mode',
       's.created_at',
       's.created_by',
       'u.name as created_by_name',
@@ -78,6 +82,7 @@ function sourceSummary(row: SourceRow): IntakeSourceSummary {
     id: row.id,
     name: row.name,
     pipeline: { id: row.pipeline_id, name: row.pipeline_name },
+    dealMode: row.deal_mode,
     keyPrefix: row.key_prefix,
     createdAt: new Date(row.created_at).toISOString(),
     createdBy: { id: row.created_by, name: row.created_by_name },
@@ -92,9 +97,9 @@ async function sourceById(db: Kysely<Database>, id: string): Promise<IntakeSourc
   return sourceSummary(await selectSources(db).where('s.id', '=', id).executeTakeFirstOrThrow())
 }
 
-/** Подробности записи журнала: название и воронка, без ключа. */
+/** Подробности записи журнала: название, воронка и куда идёт регистрация, без ключа. */
 function auditDetails(source: IntakeSourceSummary) {
-  return { name: source.name, pipeline: source.pipeline }
+  return { name: source.name, pipeline: source.pipeline, dealMode: source.dealMode }
 }
 
 /** Пользователь запроса: источниками управляют только по сессии. */
@@ -107,13 +112,15 @@ function sessionUser(c: Ctx): string {
 async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   const body = await readBody(c)
   if (!body) return invalid('')
-  const extra = Object.keys(body).find((key) => !['name', 'pipelineId'].includes(key))
+  const extra = Object.keys(body).find((key) => !['name', 'pipelineId', 'dealMode'].includes(key))
   if (extra !== undefined) return invalid(extra)
   const name = requiredText(body.name, MAX_INTAKE_SOURCE_NAME_LENGTH)
   if (name === undefined) return invalid('name')
   if (typeof body.pipelineId !== 'string' || !UUID.test(body.pipelineId)) {
     return invalid('pipelineId')
   }
+  const dealMode = body.dealMode === undefined ? 'open_deal' : body.dealMode
+  if (!isIntakeDealMode(dealMode)) return invalid('dealMode')
 
   const db = c.get('db')
   // Воронка — своего проекта (row-level security) и не в архиве: в архивную воронку новые
@@ -137,6 +144,7 @@ async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
           project_id: c.get('projectId'),
           name,
           pipeline_id: pipeline.id,
+          deal_mode: dealMode,
           key_hash: issued.hash,
           key_prefix: issued.shownPrefix,
           created_by: userId,
@@ -189,6 +197,31 @@ async function reissueKey(c: Ctx, id: string): Promise<Result<IntakeSourceWithKe
   return ok({ source, key: issued.key })
 }
 
+async function updateSource(c: Ctx, id: string): Promise<Result<IntakeSourceSummary>> {
+  const body = await readBody(c)
+  if (!body) return invalid('')
+  const extra = Object.keys(body).find((key) => key !== 'dealMode')
+  if (extra !== undefined) return invalid(extra)
+  if (!isIntakeDealMode(body.dealMode)) return invalid('dealMode')
+  const locked = await lockSource(c, id)
+  if (!locked.ok) return locked
+  const db = c.get('db')
+  const before = await sourceById(db, id)
+  if (before.dealMode === body.dealMode) return ok(before)
+  await db
+    .updateTable('intake_source')
+    .set({ deal_mode: body.dealMode })
+    .where('id', '=', id)
+    .execute()
+  const source = await sourceById(db, id)
+  await recordInRequest(c, {
+    action: 'intake_source.updated',
+    entity: { type: 'intake_source', id },
+    details: { before: auditDetails(before), after: auditDetails(source) },
+  })
+  return ok(source)
+}
+
 async function setDisabled(
   c: Ctx,
   id: string,
@@ -239,6 +272,9 @@ export function intakeSourcesRoutes() {
         c.header('cache-control', 'no-store')
         return respond(c, await createSource(c), 201)
       })
+      .patch('/:id', requirePermission('integrations', 'edit'), async (c) =>
+        respond(c, await updateSource(c, c.req.param('id'))),
+      )
       .post('/:id/reissue-key', requirePermission('integrations', 'edit'), async (c) => {
         omitFromIdempotentReplay(c, ['key'])
         c.header('cache-control', 'no-store')

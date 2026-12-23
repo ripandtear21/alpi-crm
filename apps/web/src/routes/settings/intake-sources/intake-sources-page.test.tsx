@@ -11,6 +11,7 @@ import { resources } from '../../../i18n/resources.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
+import { RolesApiError } from '../roles-api.ts'
 import { type FakeIntakeSourcesApi, fakeIntakeSourcesApi } from './fake-intake-sources-api.ts'
 
 // Экран «Налаштування → Джерела» (тикет crm-intake/07) в настоящем дереве маршрутов (вошедший
@@ -123,7 +124,9 @@ describe('экран источников: права', () => {
     await renderAt('/settings/intake-sources', { permissions: integrations('view') })
     const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
     expect(screen.queryByRole('button', { name: 'Створити джерело' })).toBeNull()
-    for (const name of ['Змінити ключ', 'Вимкнути']) {
+    // Куда идёт регистрация — видно всем, кто видит источник; меняет только «змінювати».
+    expect(card.textContent).toContain('У відкриту угоду клієнта')
+    for (const name of ['Змінити угоду для реєстрації', 'Змінити ключ', 'Вимкнути']) {
       expect(within(card).queryByRole('button', { name })).toBeNull()
     }
     expect(within(card).getByRole('button', { name: 'Журнал вхідних' })).toBeTruthy()
@@ -234,6 +237,88 @@ describe('экран источников: ключ', () => {
     expect(key.slice(0, 12)).not.toBe(before)
     expect(document.body.innerHTML).not.toContain(key)
     await waitFor(() => expect(cachedMutationsWith(key)).toBe(0))
+  })
+})
+
+describe('экран источников: куда идёт регистрация (тикет crm-intake/13)', () => {
+  const OPEN = 'Змінити угоду для реєстрації'
+
+  it('выбор меняется в окне источника: карточка показывает новый, API получает его один раз', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    fireEvent.click(within(card).getByRole('button', { name: OPEN }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Угода для реєстрації — «Лендинг вебінару»',
+    })
+    const select = within(dialog).getByRole('combobox', { name: 'Угода для реєстрації' })
+    expect((select as HTMLSelectElement).value).toBe('open_deal')
+    expect(dialog.textContent).toContain('якщо їх кілька — до останньої зміненої')
+    fireEvent.change(select, { target: { value: 'new_deal' } })
+    expect(dialog.textContent).toContain('навіть якщо в клієнта вже є відкрита')
+    expect(api.calls.some((c) => c.method === 'update')).toBe(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+
+    expect(
+      await screen.findByText('Збережено, куди йдуть реєстрації джерела «Лендинг вебінару».'),
+    ).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(card.textContent).toContain('Завжди нова угода'))
+    expect(api.calls.filter((c) => c.method === 'update')).toEqual([
+      { method: 'update', sourceId: api.sources[0]?.id, input: { dealMode: 'new_deal' } },
+    ])
+  })
+
+  it('отказ API — причина в окне, выбор не потерян', async () => {
+    const api = fakeIntakeSourcesApi()
+    api.update = async () => {
+      throw new RolesApiError(403, 'PERMISSION_DENIED')
+    }
+    await renderAt('/settings/intake-sources', { api })
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    fireEvent.click(within(card).getByRole('button', { name: OPEN }))
+    const dialog = await screen.findByRole('dialog')
+    const select = within(dialog).getByRole('combobox') as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'new_deal' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    expect(await within(dialog).findByText('Немає права на цю дію.')).toBeTruthy()
+    expect(select.value).toBe('new_deal')
+    expect(card.textContent).toContain('У відкриту угоду клієнта')
+  })
+
+  it('новый источник: по умолчанию — в открытую сделку, можно выбрать «всегда новая»', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    fireEvent.click(await screen.findByRole('button', { name: 'Створити джерело' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нове джерело' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Назва/ }), {
+      target: { value: 'Консультації' },
+    })
+    const pipelines = within(dialog).getByRole('combobox', { name: 'Воронка' })
+    const option = (await within(pipelines).findByRole('option', {
+      name: 'Продажі',
+    })) as HTMLOptionElement
+    fireEvent.change(pipelines, { target: { value: option.value } })
+    const select = within(dialog).getByRole('combobox', { name: 'Угода для реєстрації' })
+    expect((select as HTMLSelectElement).value).toBe('open_deal')
+    fireEvent.change(select, { target: { value: 'new_deal' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await screen.findByRole('dialog', { name: 'Ключ джерела «Консультації»' })
+    expect(api.calls.filter((c) => c.method === 'create')).toEqual([
+      {
+        method: 'create',
+        input: { name: 'Консультації', pipelineId: option.value, dealMode: 'new_deal' },
+      },
+    ])
+    const card = await screen.findByRole('article', { name: 'Консультації', hidden: true })
+    expect(card.textContent).toContain('Завжди нова угода')
+  })
+
+  it('тексты на русском', async () => {
+    await renderAt('/settings/intake-sources', { language: 'ru' })
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    expect(card.textContent).toContain('Сделка для регистрацииВ открытую сделку клиента')
+    fireEvent.click(within(card).getByRole('button', { name: 'Изменить сделку для регистрации' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('option', { name: 'Всегда новая сделка' })).toBeTruthy()
   })
 })
 
