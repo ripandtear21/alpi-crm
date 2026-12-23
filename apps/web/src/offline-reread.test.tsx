@@ -315,4 +315,34 @@ describe('канбан: следующая страница колонки не 
     expect(screen.queryByText('Не вдалося завантажити ще угоди.')).toBeNull()
     expect(asked).toBe(2)
   })
+
+  it('после ответа 500 обычное перечитывание карточек не прячет, а его отказ прячет', async () => {
+    vi.stubGlobal('IntersectionObserver', AlwaysVisible)
+    const apis = setup()
+    apis.deals.pageSize = 1
+    apis.deals.deals.push(fakeDeal({ title: 'Бета' }))
+    let broken = false
+    const page = apis.deals.stagePage
+    apis.deals.stagePage = async (projectId, query) => {
+      await new Promise((done) => setTimeout(done, 10))
+      if (broken || query.cursor !== undefined) throw new DealsApiError(500, 'INTERNAL')
+      return page(projectId, query)
+    }
+    await renderAt('/p/alpi/deals', apis)
+    expect(await screen.findByText('Не вдалося завантажити ще угоди.')).toBeTruthy()
+
+    let least = cards()
+    const watch = new MutationObserver(() => {
+      least = Math.min(least, cards())
+    })
+    watch.observe(document.body, { childList: true, subtree: true })
+    await focusTab()
+    watch.disconnect()
+    expect(least).toBe(1)
+    expect(await screen.findByText('Не вдалося завантажити ще угоди.')).toBeTruthy()
+
+    broken = true
+    await focusTab()
+    expect(cards()).toBe(0)
+  })
 })

@@ -13,6 +13,10 @@ import {
 import { RecordDealsList } from '../../../components/contact-form/record-deals.tsx'
 import { recordRights } from '../../../components/contact-form/record-rights.ts'
 import { CopyLinkButton } from '../../../components/copy-link/copy-link-button.tsx'
+import {
+  CreateWindowHost,
+  useCreateWindow,
+} from '../../../components/create-window/create-window.tsx'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import {
   FilledOnlyToggle,
@@ -39,7 +43,7 @@ import {
   registrationsQueryKey,
 } from '../../deals/$dealId/registrations/registrations.tsx'
 import type { DealsApi } from '../../deals/deals-api.ts'
-import { NewDealDialog } from '../../deals/new-deal-dialog.tsx'
+import { NewDealWindow } from '../../deals/new-deal-dialog.tsx'
 import { MergeContactDialog } from '../merge/merge-dialog.tsx'
 import { ContactMerges, MergedContactNotice } from '../merge/undo-merge.tsx'
 import { useDescribeOrganizationChange } from './contact-changes.tsx'
@@ -86,19 +90,20 @@ export function ContactCardPage({
   const { current } = useCurrentProject()
   if (!current) return <NoAccess />
   return (
-    <ContactCardScreen
-      key={`${current.id}|${contactId}`}
-      api={api}
-      deals={deals}
-      timeline={timeline}
-      projectId={current.id}
-      contactId={contactId}
-      user={user}
-    />
+    <CreateWindowHost key={`${current.id}|${contactId}`}>
+      <ContactCardScreen
+        api={api}
+        deals={deals}
+        timeline={timeline}
+        projectId={current.id}
+        contactId={contactId}
+        user={user}
+      />
+    </CreateWindowHost>
   )
 }
 
-type OpenDialog = 'remove' | 'deal' | 'merge' | null
+type OpenDialog = 'remove' | 'merge' | null
 
 function ContactCardScreen({
   api,
@@ -121,6 +126,7 @@ function ContactCardScreen({
   const navigate = useNavigate()
   const code = useProjectCode()
   const [dialog, setDialog] = useState<OpenDialog>(null)
+  const { show: showWindow } = useCreateWindow()
   // «Тільки заповнені» своих полей — в заголовке раздела, как в блоках сделки (тикет
   // crm-pipedrive-look/54).
   const [filledOnly, setFilledOnly] = useFilledOnly()
@@ -145,12 +151,6 @@ function ContactCardScreen({
     queryKey: dealsKey,
     queryFn: () => api.contactDeals(projectId, contactId),
     enabled: contact.isSuccess,
-    retry: false,
-  })
-  const owners = useQuery({
-    queryKey: projectQueryKey(projectId, 'deals', 'owners'),
-    queryFn: () => deals.owners(projectId),
-    enabled: dialog === 'deal',
     retry: false,
   })
   const describeCustom = useDescribeCustomChange(projectId, 'contact', access.data?.permissions)
@@ -213,6 +213,28 @@ function ContactCardScreen({
   const primaryDeals: DependentDeal[] = (contactDeals.data?.items ?? [])
     .filter((deal) => deal.primaryContactId === record.id)
     .map(({ id, title }) => ({ id, title }))
+  const [firstPipeline] = activePipelines
+  const newDeal = firstPipeline && (
+    <NewDealWindow
+      api={deals}
+      projectId={projectId}
+      pipelines={activePipelines}
+      pipelineId={firstPipeline.id}
+      ownersKey={projectQueryKey(projectId, 'deals', 'owners')}
+      userId={user.id}
+      contact={{
+        id: record.id,
+        firstName: record.firstName,
+        lastName: record.lastName,
+        phones: record.phones,
+      }}
+      onClose={() => showWindow(null)}
+      onCreated={() => {
+        showWindow(null)
+        void queryClient.invalidateQueries({ queryKey: dealsKey })
+      }}
+    />
+  )
   const refreshTimeline = () =>
     queryClient.invalidateQueries({ queryKey: timelineQueryKey(projectId, 'contacts', contactId) })
   // «Об'єднати» и «Видалити» — в меню «⋯», как в Pipedrive (тикет crm-pipedrive-look/56).
@@ -256,8 +278,8 @@ function ContactCardScreen({
               void refreshTimeline()
             }}
           />
-          {rights.dealCreate && activePipelines.length > 0 && (
-            <Button variant="primary" size="sm" onClick={() => setDialog('deal')}>
+          {rights.dealCreate && newDeal && (
+            <Button variant="primary" size="sm" onClick={() => showWindow(newDeal)}>
               {t('actions.newDeal')}
             </Button>
           )}
@@ -378,27 +400,6 @@ function ContactCardScreen({
                 params: { code, contactId: survivorId },
               })
             }
-          }}
-        />
-      )}
-      {dialog === 'deal' && activePipelines[0] && (
-        <NewDealDialog
-          api={deals}
-          projectId={projectId}
-          pipelines={activePipelines}
-          pipelineId={activePipelines[0].id}
-          owners={owners.data ?? []}
-          userId={user.id}
-          contact={{
-            id: record.id,
-            firstName: record.firstName,
-            lastName: record.lastName,
-            phones: record.phones,
-          }}
-          onClose={() => setDialog(null)}
-          onCreated={() => {
-            setDialog(null)
-            void queryClient.invalidateQueries({ queryKey: dealsKey })
           }}
         />
       )}

@@ -15,6 +15,7 @@ import {
 import type { SearchApi } from '../components/search-bar/search-api.ts'
 import { TaskDialog } from '../components/task-form/task-dialog.tsx'
 import type { TimelineApi, TimelineEntity } from '../components/timeline/timeline-api.ts'
+import { useHeld } from '../held-data.ts'
 import type { DealsApi } from '../routes/deals/deals-api.ts'
 import { NewDealDialog } from '../routes/deals/new-deal-dialog.tsx'
 import { Menu, type MenuItem } from '../ui/menu.tsx'
@@ -168,13 +169,16 @@ function QuickAddMenu({
   })
   const permissions = access.data?.permissions
   const rights = useMemo(() => (permissions ? quickAddRights(permissions) : null), [permissions])
-  // Один массив на права: поиск окна заметки не перезапускается от каждого рендера.
-  const noteTargets = useMemo(() => (permissions ? noteEntities(permissions) : []), [permissions])
   const [menuOpen, setMenuOpen] = useState(false)
-  const [dialog, setDialog] = useState<QuickAddKind | null>(null)
+  // Открытое окно и права, какими они были при открытии: отказ в доступе (401, 403) убирает
+  // кнопку «+», а окно с введённым остаётся до закрытия (тикет crm-pipedrive-look/83).
+  const [dialog, setDialog] = useState<{
+    kind: QuickAddKind
+    permissions: RolePermissions
+  } | null>(null)
 
   useEffect(() => {
-    if (!rights) return
+    if (!rights || !permissions) return
     const onKeyDown = (event: KeyboardEvent) => {
       const action = quickAddShortcut(event, document)
       if (action === null) return
@@ -186,15 +190,14 @@ function QuickAddMenu({
       if (!rights[action]) return
       event.preventDefault()
       setMenuOpen(false)
-      setDialog(action)
+      setDialog({ kind: action, permissions })
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [rights])
+  }, [rights, permissions])
 
-  if (!rights || !permissions) return null
-  const kinds = QUICK_ADD_KINDS.filter((kind) => rights[kind])
-  if (kinds.length === 0) return null
+  const kinds = rights && permissions ? QUICK_ADD_KINDS.filter((kind) => rights[kind]) : []
+  if (kinds.length === 0 && !dialog) return null
 
   const items: MenuItem[] = kinds.map((kind) => ({
     id: kind,
@@ -208,29 +211,30 @@ function QuickAddMenu({
       </>
     ),
     keyshortcuts: QUICK_ADD_KEYS[kind],
-    onSelect: () => setDialog(kind),
+    onSelect: () => permissions && setDialog({ kind, permissions }),
   }))
 
   return (
     <div className="quick-add">
-      <Menu
-        label={t('quickAdd.label')}
-        title={t('quickAdd.hint')}
-        keyshortcuts="+"
-        icon={<PlusIcon />}
-        buttonClassName={createButtonClass('ui-button--icon')}
-        items={items}
-        open={menuOpen}
-        onOpenChange={setMenuOpen}
-      />
+      {items.length > 0 && (
+        <Menu
+          label={t('quickAdd.label')}
+          title={t('quickAdd.hint')}
+          keyshortcuts="+"
+          icon={<PlusIcon />}
+          buttonClassName={createButtonClass('ui-button--icon')}
+          items={items}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+        />
+      )}
       {dialog && (
         <QuickAddDialog
-          kind={dialog}
+          kind={dialog.kind}
           projectId={projectId}
           userId={userId}
           apis={apis}
-          permissions={permissions}
-          noteTargets={noteTargets}
+          permissions={dialog.permissions}
           onClose={() => setDialog(null)}
         />
       )}
@@ -245,18 +249,19 @@ function QuickAddDialog({
   userId,
   apis,
   permissions,
-  noteTargets,
   onClose,
 }: {
   kind: QuickAddKind
   projectId: string
   userId: string
   apis: { deals: DealsApi; timeline: TimelineApi; search: SearchApi }
+  /** Права, с которыми окно открыли. */
   permissions: RolePermissions
-  noteTargets: readonly TimelineEntity[]
   onClose: () => void
 }) {
   const { t } = useTranslation('layout')
+  // Один массив на права: поиск окна заметки не перезапускается от каждого рендера.
+  const noteTargets = useMemo(() => noteEntities(permissions), [permissions])
   const toast = useToast()
   const queryClient = useQueryClient()
   const contactsApi = useContactsApi()
@@ -366,7 +371,10 @@ function QuickDealDialog({
     queryFn: () => deals.owners(projectId),
     retry: false,
   })
-  const active = (pipelines.data ?? []).filter((pipeline) => pipeline.archivedAt === null)
+  // Окно открыто — воронки и ответственные остаются с ним и после отказа в доступе (held-data.ts).
+  const pipelineList = useHeld(pipelines.data)
+  const ownersSettled = useHeld(owners.isPending ? undefined : true)
+  const active = (pipelineList ?? []).filter((pipeline) => pipeline.archivedAt === null)
   const noPipeline = pipelines.isSuccess && active.length === 0
 
   useEffect(() => {
@@ -376,14 +384,14 @@ function QuickDealDialog({
   }, [noPipeline, toast, t, onClose])
 
   const first = active[0]
-  if (!first || owners.isPending) return null
+  if (!first || !ownersSettled) return null
   return (
     <NewDealDialog
       api={deals}
       projectId={projectId}
       pipelines={active}
       pipelineId={first.id}
-      owners={owners.data ?? []}
+      owners={owners.data}
       userId={userId}
       onClose={onClose}
       onCreated={onCreated}

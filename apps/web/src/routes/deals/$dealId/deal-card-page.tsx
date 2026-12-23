@@ -7,6 +7,7 @@ import {
 import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CreateWindowHost } from '../../../components/create-window/create-window.tsx'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import type { FieldMember } from '../../../components/custom-fields/field-editor.tsx'
 import {
@@ -114,14 +115,15 @@ export function DealCardPage({
   const { current } = useCurrentProject()
   if (!current) return <NoAccess />
   return (
-    <DealCardScreen
-      key={`${current.id}|${dealId}`}
-      api={api}
-      timeline={timeline}
-      projectId={current.id}
-      dealId={dealId}
-      user={user}
-    />
+    <CreateWindowHost key={`${current.id}|${dealId}`}>
+      <DealCardScreen
+        api={api}
+        timeline={timeline}
+        projectId={current.id}
+        dealId={dealId}
+        user={user}
+      />
+    </CreateWindowHost>
   )
 }
 

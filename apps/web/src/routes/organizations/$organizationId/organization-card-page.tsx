@@ -17,6 +17,10 @@ import {
 import { RecordDealsList } from '../../../components/contact-form/record-deals.tsx'
 import { type RecordRights, recordRights } from '../../../components/contact-form/record-rights.ts'
 import { CopyLinkButton } from '../../../components/copy-link/copy-link-button.tsx'
+import {
+  CreateWindowHost,
+  useCreateWindow,
+} from '../../../components/create-window/create-window.tsx'
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import { CustomFieldGroups } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { customOf } from '../../../components/custom-fields/custom-fields-api.tsx'
@@ -71,14 +75,15 @@ export function OrganizationCardPage({
   const { current } = useCurrentProject()
   if (!current) return <NoAccess />
   return (
-    <OrganizationCardScreen
-      key={`${current.id}|${organizationId}`}
-      api={api}
-      timeline={timeline}
-      projectId={current.id}
-      organizationId={organizationId}
-      user={user}
-    />
+    <CreateWindowHost key={`${current.id}|${organizationId}`}>
+      <OrganizationCardScreen
+        api={api}
+        timeline={timeline}
+        projectId={current.id}
+        organizationId={organizationId}
+        user={user}
+      />
+    </CreateWindowHost>
   )
 }
 
@@ -102,7 +107,8 @@ function OrganizationCardScreen({
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const code = useProjectCode()
-  const [dialog, setDialog] = useState<'remove' | 'contact' | null>(null)
+  const [removing, setRemoving] = useState(false)
+  const { show: showWindow } = useCreateWindow()
   const organizationKey = projectQueryKey(projectId, 'organization', organizationId)
   const contactsKey = projectQueryKey(projectId, 'organization-contacts', organizationId)
   const organization = useQuery({
@@ -165,6 +171,22 @@ function OrganizationCardScreen({
     queryClient.invalidateQueries({
       queryKey: timelineQueryKey(projectId, 'organizations', organizationId),
     })
+  const createContact = () =>
+    showWindow(
+      <ContactFormDialog
+        api={api}
+        projectId={projectId}
+        contact={null}
+        organization={record}
+        permissions={access.data.permissions}
+        canCreateOrganization={rights.organizationCreate}
+        onClose={() => showWindow(null)}
+        onSaved={() => {
+          showWindow(null)
+          void queryClient.invalidateQueries({ queryKey: contactsKey })
+        }}
+      />,
+    )
   // «Видалити» — в меню «⋯», как в Pipedrive (тикет crm-pipedrive-look/56). Предупреждение окна
   // считает контакты и сделки организации: до их загрузки пункт недоступен.
   const more: MenuItem[] = rights.organizationDelete
@@ -174,7 +196,7 @@ function OrganizationCardScreen({
           label: t('actions.remove'),
           danger: true,
           disabled: contacts.isPending || deals.isPending,
-          onSelect: () => setDialog('remove'),
+          onSelect: () => setRemoving(true),
         },
       ]
     : []
@@ -248,7 +270,7 @@ function OrganizationCardScreen({
             <h2 id="organization-contacts" className="record-card__block-head">
               {t('contacts.title')}
               {rights.contactCreate && (
-                <Button size="sm" variant="quiet" onClick={() => setDialog('contact')}>
+                <Button size="sm" variant="quiet" onClick={createContact}>
                   {t('contacts.create')}
                 </Button>
               )}
@@ -299,29 +321,14 @@ function OrganizationCardScreen({
           />
         </div>
       </div>
-      {dialog === 'contact' && (
-        <ContactFormDialog
-          api={api}
-          projectId={projectId}
-          contact={null}
-          organization={record}
-          permissions={access.data.permissions}
-          canCreateOrganization={rights.organizationCreate}
-          onClose={() => setDialog(null)}
-          onSaved={() => {
-            setDialog(null)
-            void queryClient.invalidateQueries({ queryKey: contactsKey })
-          }}
-        />
-      )}
-      {dialog === 'remove' && (
+      {removing && (
         <RemoveOrganizationDialog
           api={api}
           projectId={projectId}
           organization={record}
           contacts={countText(contactCount, contactCount >= RECORD_LIST_LIMIT)}
           deals={countText(deals.data?.items.length ?? 0, deals.data?.more ?? false)}
-          onClose={() => setDialog(null)}
+          onClose={() => setRemoving(false)}
           onRemoved={() => {
             queryClient.removeQueries({ queryKey: organizationKey })
             void navigate({ to: '/p/$code/contacts', params: { code } })

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
@@ -191,13 +192,15 @@ export function ContactFormDialog({
     enabled: contact === null,
     retry: false,
   })
-  const required = contact === null ? requiredAlways(fieldDefinitions.data ?? []) : []
-  const { members } = useProjectMembers(
+  const definitions = useHeld(fieldDefinitions.data)
+  const required = contact === null ? requiredAlways(definitions ?? []) : []
+  const project = useProjectMembers(
     fieldsApi,
     projectId,
     permissions,
     required.some((field) => field.type === 'user'),
   )
+  const members = useHeld(project.members ?? undefined)
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
