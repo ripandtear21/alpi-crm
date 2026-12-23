@@ -34,6 +34,7 @@ Source: поручение управляющей сессии 2026-12-22 для
 - [ ] Тесты: права папок и файла секретов, отказ внутри рабочего дерева и при запущенном стенде, секретов нет в выводе и в аргументах процессов, адрес только 127.0.0.1, API без токена опрос не начинает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/local-stand-dir.test.ts` exit 0 (13 тестов, 5 прогонов); секреты, аргументы процессов, адрес и опрос — в local-stand.test.ts; 16 мутантов роняют эти файлы · mac - · 5849fdf3090807ea24e6a91051858a88f2db6907
   - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/stand.test.ts` exit 0 (доработка: 6 тестов на псевдотерминале, 5 прогонов); local-stand-dir.test.ts — 19 тестов; 11 новых мутантов красные · mac - · b382def1f85b5f96e17e2125de296033b992e2c8
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/cli/stand.test.ts` exit 0 с переменными CI (12 тестов, 5 прогонов); local-stand.test.ts — 19 тестов, 5 прогонов; 5 новых мутантов красные · mac - · 55ac746a595fc3f92d112eb5c5f3bed1339011a0
 - [ ] Числа памяти и времени записаны в «Результат» и инструкцию.
   - evidence: commit pass · crm-pipedrive-sync/30: локальный стенд с постоянной базой для пробной загрузки · - - · 5849fdf3090807ea24e6a91051858a88f2db6907
 - [ ] `pnpm verify` зелёный (CI).
