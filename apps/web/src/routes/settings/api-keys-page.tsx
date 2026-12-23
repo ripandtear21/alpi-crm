@@ -16,6 +16,7 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
+import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
@@ -55,7 +56,10 @@ export function ApiKeysPage({ api }: { api: ApiKeysApi }) {
 
 function useApiKeyErrorText() {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     return t(`apiKeys.errors.${code}`, {
       defaultValue: t(`roles.errors.${code}`, { defaultValue: t('roles.errors.unknown') }),
@@ -112,7 +116,7 @@ function ApiKeysEditor({ api, projectId }: { api: ApiKeysApi; projectId: string 
   }
 
   if (keys.isPending || (rights.pending && !keys.isError)) return <p>{t('apiKeys.loading')}</p>
-  if (keys.isError) {
+  if (loadFailed(keys)) {
     const denied = keys.error instanceof RolesApiError && keys.error.status === 403
     return (
       <section>
@@ -529,6 +533,7 @@ function PeriodDialog({
   onPreview: (ready: KeyUndoReady) => void
 }) {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   const [opened] = useState(() => Date.now())
   const [from, setFrom] = useState(() => localInput(opened - HOUR_MS))
   const [to, setTo] = useState(() => localInput(Math.ceil(opened / MINUTE_MS) * MINUTE_MS))
@@ -563,10 +568,12 @@ function PeriodDialog({
       const code = failure instanceof HistoryApiError ? failure.code : ''
       setError({
         field: null,
-        text: t(`apiKeys.undo.errors.${code}`, {
-          days: UNDO_WINDOW_DAYS,
-          defaultValue: t('apiKeys.undo.errors.unknown'),
-        }),
+        text:
+          offlineText(failure) ??
+          t(`apiKeys.undo.errors.${code}`, {
+            days: UNDO_WINDOW_DAYS,
+            defaultValue: t('apiKeys.undo.errors.unknown'),
+          }),
       })
       setPending(false)
     }
@@ -670,6 +677,7 @@ function KeyMerge({
   item: UndoReportItem
 }) {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   const [state, setState] = useState<'idle' | 'confirm' | 'sending' | 'done'>('idle')
   const [error, setError] = useState<string | null>(null)
 
@@ -682,9 +690,10 @@ function KeyMerge({
     } catch (failure) {
       const code = failure instanceof RolesApiError ? failure.code : ''
       setError(
-        t(`apiKeys.undo.merges.errors.${code}`, {
-          defaultValue: t('apiKeys.undo.merges.errors.unknown'),
-        }),
+        offlineText(failure) ??
+          t(`apiKeys.undo.merges.errors.${code}`, {
+            defaultValue: t('apiKeys.undo.merges.errors.unknown'),
+          }),
       )
       setState('idle')
     }

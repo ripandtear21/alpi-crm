@@ -24,12 +24,7 @@ import {
   usePinnedNotes,
   useTimelineCanWrite,
 } from './timeline.tsx'
-import {
-  type Note,
-  type TimelineApi,
-  TimelineApiError,
-  type TimelineEntity,
-} from './timeline-api.ts'
+import type { Note, TimelineApi, TimelineEntity } from './timeline-api.ts'
 
 // Блок «Фокус» карточки сделки, контакта и организации (тикет crm-tasks/06): над историей ленты —
 // невыполненные задачи записи в охвате чтения задач, по времени начала (так их отдаёт API). У
@@ -352,6 +347,7 @@ function FocusItem({
 }) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
+  const errorText = useErrorText()
   const taskErrorText = useTaskErrorText()
   const complete = useCompleteTask(projectId)
   const remove = useMutation({
@@ -363,10 +359,7 @@ function FocusItem({
   const error = complete.isError
     ? taskErrorText(complete.error)
     : remove.isError
-      ? t(
-          `errors.${remove.error instanceof TimelineApiError ? remove.error.code : ''}` as 'errors.unknown',
-          { defaultValue: t('errors.unknown') },
-        )
+      ? errorText(remove.error)
       : null
 
   return (

@@ -7,6 +7,7 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
+import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import {
   ArchiveButton,
@@ -50,7 +51,10 @@ export function TaskTypesPage({ api }: { api: TaskTypesApi }) {
 /** Текст отказа API: свои коды типов задач, затем общие коды справочников. */
 function useErrorText() {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     return t(`taskTypes.errors.${code}`, {
       defaultValue: t(`directory.errors.${code}`, { defaultValue: t('roles.errors.unknown') }),
@@ -76,7 +80,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
   })
 
   if (types.isPending || (rights.pending && !types.isError)) return <p>{t('taskTypes.loading')}</p>
-  if (types.isError) {
+  if (loadFailed(types)) {
     const denied = types.error instanceof RolesApiError && types.error.status === 403
     return (
       <section>

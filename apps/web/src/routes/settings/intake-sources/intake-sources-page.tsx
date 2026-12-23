@@ -13,6 +13,7 @@ import {
   useCurrentProject,
 } from '../../../components/project-switcher/current-project.tsx'
 import { NoAccess } from '../../../layout/no-access.tsx'
+import { loadFailed } from '../../../offline.ts'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -120,7 +121,7 @@ function IntakeSourcesEditor({
       </section>
     )
   }
-  if (list.isError) {
+  if (loadFailed(list)) {
     return (
       <section>
         <h1>{t('title')}</h1>

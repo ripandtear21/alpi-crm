@@ -1,7 +1,8 @@
 # Без сети список, канбан и остальные правки говорят «Немає мережі»
 
 Type: task
-Status: open
+Status: claimed 2026-12-23T03:07Z
+Branch: crm-pipedrive-look-83-offline-message-lists
 Blocked by: 77
 Source: находка повторного прогона готовности (crm-build/17), 2026-12-22; поручение управляющей сессии, не решение владельца: владелец может изменить
 

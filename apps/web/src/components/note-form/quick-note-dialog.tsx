@@ -2,6 +2,7 @@ import { isNoteEmpty, noteImageSrc } from '@alpi/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -72,6 +73,7 @@ export function QuickNoteDialog({
   onSaved,
 }: QuickNoteDialogProps) {
   const { t } = useTranslation(['layout', 'timeline'])
+  const offlineText = useOfflineText()
   const queryClient = useQueryClient()
   const formId = useId()
   const [query, setQuery] = useState('')
@@ -152,7 +154,7 @@ export function QuickNoteDialog({
     save.error instanceof TimelineApiError
       ? t(`timeline:errors.${save.error.code}`, { defaultValue: t('timeline:errors.unknown') })
       : save.isError
-        ? t('timeline:errors.unknown')
+        ? (offlineText(save.error) ?? t('timeline:errors.unknown'))
         : null
 
   return (

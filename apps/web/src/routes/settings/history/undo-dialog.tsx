@@ -14,6 +14,7 @@ import {
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
@@ -116,12 +117,13 @@ export function useFormatWhen(): (iso: string) => string {
 /** Текст отказа API отката. */
 function useErrorText(): (error: unknown) => string {
   const { t } = useTranslation('history')
+  const offlineText = useOfflineText()
   return (error) =>
     error instanceof HistoryApiError && error.code !== ''
       ? t(`dialog.errors.${error.code}` as 'dialog.errors.unknown', {
           defaultValue: t('dialog.errors.unknown'),
         })
-      : t('dialog.errors.unknown')
+      : (offlineText(error) ?? t('dialog.errors.unknown'))
 }
 
 const finished = (progress: UndoProgress | undefined) =>

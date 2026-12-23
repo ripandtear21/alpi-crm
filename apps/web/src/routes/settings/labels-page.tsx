@@ -24,6 +24,7 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { NoAccess } from '../../layout/no-access.tsx'
+import { loadFailed } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Skeleton } from '../../ui/feedback.tsx'
@@ -166,7 +167,7 @@ function LabelsEditor({
       </section>
     )
   }
-  if (labels.isError) {
+  if (loadFailed(labels)) {
     return (
       <section>
         <h1>{t('labels.title')}</h1>

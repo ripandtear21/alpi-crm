@@ -30,6 +30,7 @@ import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -360,6 +361,7 @@ function OrganizationForm({
   onSaved: (organization: OrganizationRecord) => void
 }) {
   const { t } = useTranslation('organization-card')
+  const offlineText = useOfflineText()
   const [name, setName] = useState(organization.name)
   const [address, setAddress] = useState(organization.address ?? '')
   const [website, setWebsite] = useState(organization.website ?? '')
@@ -386,7 +388,7 @@ function OrganizationForm({
       )
     } catch (failure) {
       const code = failure instanceof ContactsApiError ? failure.code : ''
-      setError(t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
+      setError(offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
     } finally {
       setSending(false)
     }
@@ -442,6 +444,7 @@ function OrganizationContacts({
 }) {
   const { t } = useTranslation('organization-card')
   const { t: tc } = useTranslation('contact-card')
+  const offlineText = useOfflineText()
   const code = useProjectCode()
   const [search, setSearch] = useState('')
   const [error, setError] = useState<{ text: string; contactId?: string } | null>(null)
@@ -460,7 +463,9 @@ function OrganizationContacts({
       onChanged()
     } catch (failure) {
       const code = failure instanceof ContactsApiError ? failure.code : ''
-      setError({ text: tc(`errors.${code}`, { defaultValue: tc('errors.unknown') }) })
+      setError({
+        text: offlineText(failure) ?? tc(`errors.${code}`, { defaultValue: tc('errors.unknown') }),
+      })
     }
   }
 
@@ -542,6 +547,7 @@ function RemoveOrganizationDialog({
   onRemoved: () => void
 }) {
   const { t } = useTranslation('organization-card')
+  const offlineText = useOfflineText()
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
 
@@ -553,7 +559,7 @@ function RemoveOrganizationDialog({
       onRemoved()
     } catch (failure) {
       const code = failure instanceof ContactsApiError ? failure.code : ''
-      setError(t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
+      setError(offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
     } finally {
       setSending(false)
     }

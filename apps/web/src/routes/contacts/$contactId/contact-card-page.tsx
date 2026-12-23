@@ -28,6 +28,7 @@ import { Focus } from '../../../components/timeline/focus.tsx'
 import { Timeline, timelineQueryKey } from '../../../components/timeline/timeline.tsx'
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
+import { useOfflineText } from '../../../offline.ts'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -426,6 +427,7 @@ function RemoveContactDialog({
   onRemoved: () => void
 }) {
   const { t } = useTranslation('contact-card')
+  const offlineText = useOfflineText()
   const [dependents, setDependents] = useState(primaryDeals)
   const [changed, setChanged] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -453,7 +455,7 @@ function RemoveContactDialog({
         setChanged(true)
       } else {
         const code = failure instanceof ContactsApiError ? failure.code : ''
-        setError(t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
+        setError(offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
       }
     } finally {
       setSending(false)

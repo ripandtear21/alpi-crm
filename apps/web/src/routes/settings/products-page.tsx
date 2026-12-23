@@ -13,6 +13,7 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
+import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { ArchiveButton, type Notice, NoticeLine } from './directory-controls.tsx'
 import type { ProductChange, ProductInput, ProductsApi } from './products-api.ts'
@@ -40,7 +41,10 @@ export function ProductsPage({ api }: { api: ProductsApi }) {
 
 function useProductErrorText() {
   const { t } = useTranslation('settings')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     return t(`products.errors.${code}`, { defaultValue: t('roles.errors.unknown') })
   }
@@ -69,7 +73,7 @@ function ProductsEditor({ api, projectId }: { api: ProductsApi; projectId: strin
 
   if (products.isPending || (rights.pending && !products.isError))
     return <p>{t('products.loading')}</p>
-  if (products.isError) {
+  if (loadFailed(products)) {
     const denied = products.error instanceof RolesApiError && products.error.status === 403
     return (
       <section>

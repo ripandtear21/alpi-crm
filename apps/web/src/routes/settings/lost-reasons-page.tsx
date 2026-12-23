@@ -6,6 +6,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { loadFailed } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import {
   AddForm,
@@ -63,7 +64,7 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
 
   if (groups.isPending || (rights.pending && !groups.isError))
     return <p>{t('lostReasons.loading')}</p>
-  if (groups.isError) {
+  if (loadFailed(groups)) {
     const denied = groups.error instanceof RolesApiError && groups.error.status === 403
     return (
       <section>

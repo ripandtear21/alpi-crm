@@ -226,17 +226,7 @@ export function DealCardScreen({
   })
 
   const action = useMutation({
-    // Запрос уходит всегда: признак браузера «сети нет» бывает неверным. Он только объясняет отказ,
-    // когда сервер не ответил (тикет crm-pipedrive-look/77). Ждать сеть правке не даёт networkMode
-    // каркаса (session-cache.ts).
-    mutationFn: async (run: () => Promise<DealCard | undefined>) => {
-      try {
-        return await run()
-      } catch (error) {
-        if (error instanceof DealCardApiError || window.navigator.onLine) throw error
-        throw new DealCardApiError(0, 'OFFLINE')
-      }
-    },
+    mutationFn: (run: () => Promise<DealCard | undefined>) => run(),
     // Правка закончена, когда карточка показывает новую сделку: иначе закрытая форма на миг
     // показала бы прежнее значение. Ответ без сделки (снят участник, строка товара) — новая сделка
     // перечитывается; о новых данных кэш сообщает карточке не сразу, а через notifyManager.

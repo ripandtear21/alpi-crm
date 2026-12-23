@@ -61,6 +61,7 @@ import type { TimelineApi } from '../../components/timeline/timeline-api.ts'
 import { ViewSwitcher } from '../../components/view-switcher/view-switcher.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { useMediaQuery } from '../../layout/use-media-query.ts'
+import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -503,6 +504,7 @@ function BoardView({
   settings: ViewSettings | null
 }) {
   const { t, i18n } = useTranslation('deals')
+  const offlineText = useOfflineText()
   const format = useFormat()
   const { t: tl } = useTranslation('lists')
   const { t: tFilters } = useTranslation('filters')
@@ -1077,7 +1079,7 @@ function BoardView({
       </section>
     )
   }
-  if (pipelines.isError) {
+  if (loadFailed(pipelines)) {
     const denied = pipelines.error instanceof DealsApiError && pipelines.error.status === 403
     return (
       <section>
@@ -1102,7 +1104,7 @@ function BoardView({
     aggregates.data?.stages.find((s) => s.stageId === stageId)
 
   function errorText(error: unknown): string {
-    if (!(error instanceof DealsApiError)) return t('errors.unknown')
+    if (!(error instanceof DealsApiError)) return offlineText(error) ?? t('errors.unknown')
     const missing = readRequiredFieldsMissing(error.code, error.details)
     if (missing) {
       return error.code === 'STAGE_REQUIREMENTS_MISSING'
@@ -1513,6 +1515,9 @@ function StageColumn({
   const labels = useDealLabels(projectId).data ?? NO_LABELS
   // Дата на карточке — «Час оновлення», когда канбан им и отсортирован, иначе «Створено».
   const date = sort?.column === 'updatedAt' ? 'updatedAt' : 'createdAt'
+  // Не пришла следующая страница — ошибка и без ответа сервера: иначе метка прокрутки просила бы
+  // страницу снова и снова.
+  const failed = loadFailed(deals) || deals.isFetchNextPageError
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
   const count = aggregate?.count ?? 0
   const canLoadMore = deals.hasNextPage && items.length < COLUMN_LIMIT
@@ -1578,7 +1583,7 @@ function StageColumn({
       <div className="kanban-col__cards">
         {deals.isPending ? (
           <Skeleton lines={2} />
-        ) : deals.isError ? (
+        ) : failed ? (
           <p className="ui-notice" role="alert">
             {t('kanban.loadFailed')}
           </p>

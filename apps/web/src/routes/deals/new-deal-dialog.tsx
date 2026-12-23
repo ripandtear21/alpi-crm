@@ -24,6 +24,7 @@ import {
   projectQueryKey,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -120,6 +121,7 @@ export function NewDealDialog({
   onCreated: (deal: { id: string; title: string }) => void
 }) {
   const { t } = useTranslation('deals')
+  const offlineText = useOfflineText()
   const code = useProjectCode()
   const queryClient = useQueryClient()
   const formId = useId()
@@ -261,7 +263,9 @@ export function NewDealDialog({
   }))
 
   function errorFor(failure: unknown): FormError {
-    if (!(failure instanceof DealsApiError)) return { text: t('errors.unknown') }
+    if (!(failure instanceof DealsApiError)) {
+      return { text: offlineText(failure) ?? t('errors.unknown') }
+    }
     const manager =
       typeof failure.details.managerName === 'string' ? failure.details.managerName : null
     const missing = readRequiredFieldsMissing(failure.code, failure.details)
