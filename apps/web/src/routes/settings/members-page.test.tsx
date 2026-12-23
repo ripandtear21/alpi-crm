@@ -3,7 +3,11 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../components/project-switcher/fake-projects-api.ts'
+import { tasksQueryKey } from '../../components/task-form/tasks-api-context.tsx'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
@@ -25,8 +29,8 @@ async function renderAt(
   language: Language = 'uk',
   members: FakeMembersApi = fakeMembersApi(),
   history: FakeHistoryApi = fakeHistoryApi(),
+  queryClient = new QueryClient(),
 ) {
-  const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
     auth: fakeAuthApi(),
@@ -246,6 +250,46 @@ describe('экран пользователей', () => {
       'job-1',
     ])
   })
+
+  it('после передачи и после её отмены «Задачі» не показывают прежнее из кэша (тикет crm-pipedrive-look/85)', async () => {
+    const api = fakeMembersApi()
+    api.openDeals['user-2'] = 3
+    const history = fakeHistoryApi()
+    history.report = [
+      {
+        entityType: 'deal',
+        entityId: 'a1000000-0000-4000-9100-000000000001',
+        field: 'ownerId',
+        outcome: 'reverted',
+        reason: null,
+        detail: null,
+        laterEdit: null,
+        mergedIntoId: null,
+      },
+    ]
+    const cache = new QueryClient()
+    await renderAt('/settings/users', 'uk', api, history, cache)
+    // Список «Задач», открытый раньше: экран закрыт, ответ лежит в кэше.
+    const tasks = tasksQueryKey(PROJECT_ALPI.id, 'list')
+    cache.setQueryData(tasks, ['до передачі'])
+    fireEvent.click(await screen.findByRole('button', { name: 'Передати угоди Олена' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Передати угоди: Олена' })
+    expect(cache.getQueryData(tasks)).toEqual(['до передачі'])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Передати' }))
+    expect(await within(dialog).findByText('Готово: передано 3 з 3.')).toBeTruthy()
+    await waitFor(() => expect(cache.getQueryData(tasks)).toBeUndefined())
+
+    cache.setQueryData(tasks, ['до скасування'])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    const undo = await screen.findByRole('dialog', { name: /Передача угод/ })
+    const confirm = await within(undo).findByRole('button', { name: 'Скасувати операцію' })
+    expect(cache.getQueryData(tasks)).toEqual(['до скасування'])
+    fireEvent.click(confirm)
+    expect(
+      await within(undo).findByText(/^Готово: повернули 1/, {}, { timeout: 5000 }),
+    ).toBeTruthy()
+    await waitFor(() => expect(cache.getQueryData(tasks)).toBeUndefined())
+  }, 15000)
 
   it('диалог передачи модальный; Escape (событие close) закрывает его', async () => {
     const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')

@@ -5,6 +5,7 @@ import { BulkRecordError } from '../bulk/registry.ts'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
 import { lockActiveMember } from '../members/active-member.ts'
+import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
 
 // Передача открытых сделок участника одному менеджеру или в общую очередь (тикет crm-deals/09;
@@ -14,7 +15,8 @@ import { dealInScope, ownerAllowed } from './scope.ts'
 // (members/transfer.ts). Каждая переданная сделка получает запись «ответственный: было →
 // стало» в истории и событие deal.owner_changed (events/deal-events.ts) с автором — инициатором
 // операции. Сделки передаются только по команде человека (ADR 0003): ни автоматики, ни раздачи
-// по команде.
+// по команде. Открытые задачи участника по этим сделкам идут за ними (tasks/deal-transfer.ts);
+// менеджеру — одно уведомление о них в конце операции (bulk/runner.ts).
 
 /** Код действия в реестре массовых операций. */
 export const TRANSFER_DEALS_ACTION = 'deals.transfer'
@@ -98,7 +100,10 @@ export const transferDeals: BulkAction = {
       .where('id', 'in', [...ids])
       .where(dealInScope(sql.ref('deal.owner_id'), scope, ctx.viewer))
       .execute()
-    return new Set(rows.map((r) => r.id))
+    const allowed = rows.map((r) => r.id)
+    // В общую очередь задачи не переходят: держать их незачем.
+    if (toUserId !== null) await lockDealsWithTasks(trx, allowed, toUserId)
+    return new Set(allowed)
   },
 
   async apply(trx, id, ctx) {
@@ -142,5 +147,6 @@ export const transferDeals: BulkAction = {
       { field: 'ownerId', before: fromUserId, after: toUserId },
     ])
     await emitDealChanges(author, { ...deal, id }, { ...deal, id, owner_id: toUserId })
+    await moveDealTasks(author, id, fromUserId, toUserId)
   },
 }

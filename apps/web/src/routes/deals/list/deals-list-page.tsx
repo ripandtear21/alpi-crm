@@ -31,6 +31,7 @@ import {
 import { ViewSwitcher } from '../../../components/view-switcher/view-switcher.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
+import { dropMovedTasks } from '../$dealId/handed-over.tsx'
 import type { DealsApi } from '../deals-api.ts'
 import { NewDealDialog } from '../new-deal-dialog.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
@@ -700,6 +701,8 @@ function DealBulk({
           owners={owners}
           onFinished={() => {
             setFinished(true)
+            // Массовая передача уносит и открытые задачи сделок.
+            dropMovedTasks(queryClient, projectId)
             void queryClient.invalidateQueries({
               queryKey: projectQueryKey(projectId, 'lists', 'deals'),
             })
