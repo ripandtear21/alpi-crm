@@ -38,9 +38,13 @@ Source: решение владельца 2026-12-23: «Нет, смотри, н
 ## Done when
 
 - [ ] Тесты на пункты 1–7; для пункта 4 — настоящая одновременность: два соединения, новый и существующий контакт, повтор заявки.
+  - evidence: test-run pass · `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`: several-open-deals, registrations, merge, deal-merge, open-deal, duplicates, new-deal-dialog, pipedrive-sync deals и leads — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
 - [ ] Поиск по репозиторию `OPEN_DEAL_EXISTS`, `OPEN_DEAL_CONFLICT`, `MERGE_UNDO_DEAL_CONFLICT`, `deal_one_open_per_contact` находит только историю, прежние миграции и записи об отмене.
+  - evidence: test-run pass · `grep -rnE` по четырём именам в apps, packages, e2e, docs: только миграции, тест миграции 0067 и отметка об отмене — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
 - [ ] Видимость не изменилась: подсказка и слияние не раскрывают чужих сделок.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/merge.test.ts` и `apps/api/src/deals/open-deal.test.ts` — exit 0 · mac - · 52acfa60b49879937480e6079d66f107bcdd53d3
 - [ ] Снимки 390 и 1440 px, uk и ru: окно создания с подсказкой, окно слияния.
+  - evidence: screenshot pass · `.scratch/crm-deals/evidence/17-*.png`, 12 снимков, тёмная тема, поддельные ответы API · mac dev · 169b93fe20b0e0e75de902176666c6435456527d · scrub: 2026-12-23
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (`Risk: high`).
