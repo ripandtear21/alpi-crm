@@ -40,6 +40,7 @@ Source: замер в crm-pipedrive-sync/30 (PR #430), 2026-12-22; решени�
 - [ ] Тесты: обрыв посреди сущности, повтор без дублей, ошибка одной записи не роняет соседние.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-resume.test.ts` exit 0 (обрыв посреди пяти сущностей, повтор без дублей, ошибка одной записи); 10 мутантов красные · mac - · 2d0f3ea51dd4f4d353e5295815e8e7836888ee5a
   - evidence: test-run pass · pnpm vitest run apps/api/src/pipedrive-sync/load-resume.test.ts exit 0 (доработка: 14 тестов, ошибки до одного и двух обрывов подряд, досвязывание, предел ошибок, отпечаток списков; 16 мутантов красные) · mac - · d6fb62401dc8ccd3a730fc81670dc79f0d78c476
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-resume.test.ts` exit 0 (третий круг: 25 тестов, обрыв --entities на шести сущностях и полная загрузка после него; 5 мутантов красные) · mac - · c0054214bd25db2e966fd251c35fd92d3bd70aa1
 - [ ] Замеры до и после, числа в инструкции обновлены.
   - evidence: commit pass · crm-pipedrive-sync/31: закреплённые заметки не читают все ссылки проекта, замеры и инструкция · - - · 2d0f3ea51dd4f4d353e5295815e8e7836888ee5a
   - evidence: commit pass · cb64636dc60754d424021ff8ffe5363aeb927aef · - - · d6fb62401dc8ccd3a730fc81670dc79f0d78c476
