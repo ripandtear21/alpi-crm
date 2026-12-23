@@ -199,6 +199,16 @@ describe('кнопки на левом краю боковой панели сд
   })
 })
 
+// Тикет crm-pipedrive-look/86: на телефоне колонка всегда первая, и правило первой колонки было
+// сильнее — справа у шапки оставалась стрелка.
+it('телефон: прямоугольная шапка сильнее стрелки первой колонки', () => {
+  const phone = '.kanban .kanban-col .kanban-col__head'
+  expect(body(phone)).toContain('clip-path: none;')
+  const first = '.kanban-col:first-child .kanban-col__head'
+  expect(heavier(specificity(first), specificity(phone))).toBe(false)
+  expect(css.indexOf(phone)).toBeGreaterThan(css.indexOf(first))
+})
+
 describe('фон шапки колонки', () => {
   const background = body('.kanban-col__head').match(/background:\s*var\(--([\w-]+)\);/)?.[1]
 

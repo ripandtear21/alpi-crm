@@ -58,6 +58,11 @@
   overflow-wrap: anywhere;
 }
 
+/* Плашка («Є задачі поза вашим доступом…») и абзац под ней: у обоих нет своих отступов. */
+.merge-dialog .ui-notice + :is(p, .ui-notice) {
+  margin-top: var(--s-3);
+}
+
 .merge-list {
   list-style: none;
   margin: 0;

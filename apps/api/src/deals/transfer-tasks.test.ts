@@ -545,6 +545,113 @@ describe('открытые задачи идут за сделкой', () => {
         expect(await owners(own, joined, others)).toEqual([from.id, from.id, to.id])
       })
 
+      // Прежний ответственный у каждой сделки свой: задача возвращается к тому, у кого была, а не
+      // к ответственному оставшейся сделки (тикет crm-pipedrive-look/86).
+      it('сделки двух ответственных потом слили: задачи возвращаются каждая к своему', async () => {
+        const [kept, merged] = [await dealOf(from.id), await dealOf(third.id)]
+        const [own, foreign] = [await taskOf(kept, from.id), await taskOf(kept, third.id)]
+        const [joined, edited, completed, regiven, back] = [
+          await taskOf(merged, third.id),
+          await taskOf(merged, third.id),
+          await taskOf(merged, third.id),
+          await taskOf(merged, third.id),
+          await taskOf(merged, third.id),
+        ]
+        const others = await taskOf(merged, to.id)
+        const bulkJobId = await startAssign(head, [kept, merged], to.id)
+        await run(bulkJobId)
+        expect(await owners(own, joined, foreign)).toEqual([to.id, to.id, third.id])
+        await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+        // Поздние правки человека: тема, «виконано», передача другому и передача туда и обратно.
+        await json(await call(to, 'PATCH', `/v1/tasks/${edited}`, { subject: 'Уточнити адресу' }))
+        await json(await call(to, 'POST', `/v1/tasks/${completed}/complete`))
+        await json(await call(to, 'PATCH', `/v1/tasks/${regiven}`, { ownerId: head.id }))
+        await json(await call(to, 'PATCH', `/v1/tasks/${back}`, { ownerId: head.id }))
+        await json(await call(head, 'PATCH', `/v1/tasks/${back}`, { ownerId: to.id }))
+        await h.owner.deleteFrom('notification').where('project_id', '=', project).execute()
+
+        await undo(head, bulkJobId)
+        expect(await dealOwner(kept)).toBe(from.id)
+        expect(await owners(own, joined, edited)).toEqual([from.id, third.id, third.id])
+        expect(await owners(foreign, others)).toEqual([third.id, to.id])
+        expect(await owners(completed, regiven, back)).toEqual([to.id, head.id, to.id])
+        expect((await historyOf(joined)).at(-1)).toEqual(moved(head.id, to.id, third.id))
+        expect(await notificationsOf(from.id)).toEqual([assigned(1, head.id, own)])
+        expect(await notificationsOf(third.id)).toEqual([assigned(2, head.id)])
+      })
+
+      it('оставшаяся возвращается в общую очередь: задачи второй — к своему ответственному', async () => {
+        const [kept, merged] = [await dealOf(null), await dealOf(third.id)]
+        const joined = await taskOf(merged, third.id)
+        const bulkJobId = await startAssign(head, [kept, merged], to.id)
+        await run(bulkJobId)
+        await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+
+        await undo(head, bulkJobId)
+        expect(await dealOwner(kept)).toBeNull()
+        expect(await owners(joined)).toEqual([third.id])
+      })
+
+      it('прежний ответственный второй сделки отключён: её задачи остаются у нового', async () => {
+        const user = await h.signIn()
+        await h.addMember(project, user.id, 'manager')
+        const [kept, merged] = [await dealOf(from.id), await dealOf(user.id)]
+        const [own, joined] = [await taskOf(kept, from.id), await taskOf(merged, user.id)]
+        const bulkJobId = await startAssign(head, [kept, merged], to.id)
+        await run(bulkJobId)
+        await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+        await json(await call(admin, 'POST', `/members/${user.id}/disable`))
+
+        await undo(head, bulkJobId)
+        expect(await dealOwner(kept)).toBe(from.id)
+        expect(await owners(own, joined)).toEqual([from.id, to.id])
+      })
+
+      it('прежний ответственный второй сделки вне охвата откатывающего: её задачи остаются', async () => {
+        const users: SignedInUser[] = []
+        for (const role of ['head', 'manager', 'manager']) {
+          const user = await h.signIn()
+          await h.addMember(project, user.id, role)
+          users.push(user)
+        }
+        const [lead, seller, taker] = users as [SignedInUser, SignedInUser, SignedInUser]
+        const [kept, merged] = [await dealOf(seller.id), await dealOf(third.id)]
+        const [own, joined] = [await taskOf(kept, seller.id), await taskOf(merged, third.id)]
+        const bulkJobId = await startAssign(lead, [kept, merged], taker.id)
+        await run(bulkJobId)
+        await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+
+        // Роль сузили до команды: третьего в ней нет, и его сделку откат тоже не вернул бы.
+        const permissions = structuredClone(
+          ROLE_TEMPLATES.find((t) => t.key === 'head')?.permissions,
+        )
+        if (!permissions) throw new Error('нет шаблона «керівник»')
+        permissions.scopes.deals = { read: 'team', write: 'team' }
+        await h.owner.transaction().execute(async (trx) => {
+          const team = await trx
+            .insertInto('team')
+            .values({ project_id: project, name: 'Команда (тест)', lead_user_id: lead.id })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+          await trx
+            .updateTable('project_member')
+            .set({ team_id: team.id })
+            .where('project_id', '=', project)
+            .where('user_id', 'in', [lead.id, seller.id, taker.id])
+            .execute()
+        })
+        await h.owner
+          .updateTable('project_member')
+          .set({ role_id: await createRole(h, project, permissions) })
+          .where('project_id', '=', project)
+          .where('user_id', '=', lead.id)
+          .execute()
+
+        await undo(lead, bulkJobId)
+        expect(await dealOwner(kept)).toBe(seller.id)
+        expect(await owners(own, joined)).toEqual([seller.id, taker.id])
+      })
+
       it('сделку операции слили в чужую: задачи остаются у нового ответственного', async () => {
         const [kept, merged] = [await dealOf(third.id), await dealOf(from.id)]
         const joined = await taskOf(merged, from.id)
@@ -879,6 +986,43 @@ describe('открытые задачи идут за сделкой', () => {
         expect(await owners(...tasks)).toEqual([next.id, next.id])
       },
     )
+
+    // У задач слитой сделки прежний ответственный свой (тикет crm-pipedrive-look/86): отмена берёт и
+    // его раньше задач.
+    it('отмена после слияния: другой держит ответственного второй сделки и пишет её задачу', async () => {
+      const [holder, second, receiver] = [
+        await newManager(),
+        await newManager(),
+        await newManager(),
+      ]
+      const [kept, merged] = [await dealOf(holder.id), await dealOf(second.id)]
+      const [own, joined] = [await taskOf(kept, holder.id), await taskOf(merged, second.id)]
+      const assigning = await startAssign(head, [kept, merged], receiver.id)
+      await run(assigning)
+      await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+      const { bulkJobId } = await json<UndoStartedResponse>(
+        await call(admin, 'POST', `/v1/history/operations/${await operationOf(assigning)}/undo`),
+        202,
+      )
+      let running: Promise<void> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку, если она есть, замечает порция, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await trx
+          .updateTable('project_member')
+          .set({ updated_at: sql`now()` })
+          .where('project_id', '=', project)
+          .where('user_id', '=', second.id)
+          .execute()
+        // Сделки — в разных порциях: ответственного второй порция оставшейся знает только от задачи.
+        running = runBulkJob(h.appDb, actions, messageOf(bulkJobId), { batchSize: 1 })
+        await lockWaiters(1)
+        await trx.updateTable('task').set({ note: 'x' }).where('id', '=', joined).execute()
+      })
+      await running
+      expect(await dealOwner(kept)).toBe(holder.id)
+      expect(await owners(own, joined)).toEqual([holder.id, second.id])
+    })
 
     it('другой держит задачу и ждёт сделку порции: порция откатывается целиком, повтор передаёт все', async () => {
       const receiver = await newManager()

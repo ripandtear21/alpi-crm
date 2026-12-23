@@ -273,6 +273,12 @@
   width: 100%;
 }
 
+/* Поиск организации и ошибка поиска над ним; отступ — как у поля и его ошибки (.ui-field). */
+.record-form__search {
+  display: grid;
+  gap: 6px;
+}
+
 @media (max-width: 900px) {
   .record-card__head {
     padding: var(--s-3) var(--s-4);

@@ -31,9 +31,11 @@ import {
 // Право «сделки: изменять» и охват по текущему ответственному проверены основой (inScope);
 // отказ на записи — UndoRefusal: запись пропускается с причиной, остальные откатываются.
 //
-// С прежним ответственным возвращаются задачи, которые перешли с этой операцией (тикет
-// crm-pipedrive-look/85, tasks/deal-transfer.ts), — той же записью: сделка не вернулась — задачи
-// остаются где были. Отдельных строк в отчёте у них нет.
+// Со сделкой возвращаются задачи, которые перешли с этой операцией (тикет crm-pipedrive-look/85,
+// tasks/deal-transfer.ts), — той же записью: сделка не вернулась — задачи остаются где были.
+// Задача возвращается к тому, у кого была: у задач слитой сделки это может быть не ответственный
+// оставшейся (тикет 86), и условия для него те же — участник и в охвате откатывающего. Отдельных
+// строк в отчёте у задач нет.
 //
 // Решено без владельца — подтвердить:
 // - архив ставится обратно с прежним временем архивации (значение «было» из истории);
@@ -106,6 +108,10 @@ async function revertStage(trx: Transaction<Database>, deal: DealRow, value: unk
   } satisfies Step
 }
 
+/** Может ли откатывающий вернуть сделку или её задачу человеку `ownerId`: его охват изменения. */
+const inWriteScope = (ownerId: string | null, { access, viewer }: UndoContext) =>
+  ownerAllowed(ownerId, access.permissions.scopes.deals.write, viewer)
+
 async function revertOwner(
   trx: Transaction<Database>,
   deal: DealRow,
@@ -118,7 +124,7 @@ async function revertOwner(
   // Смена ответственного — как у массовой передачи (deals/bulk.ts, assignDeals): право
   // «передача сделок», и новый (здесь — прежний) ответственный в охвате изменения.
   if (!hasStandalone(permissions, 'transfer_deals')) throw new UndoRefusal('PERMISSION_DENIED')
-  if (!ownerAllowed(value, permissions.scopes.deals.write, ctx.viewer)) {
+  if (!inWriteScope(value, ctx)) {
     throw new UndoRefusal('PERMISSION_DENIED')
   }
   if (value !== null && !(await lockActiveMember(trx, value))) {
@@ -187,7 +193,14 @@ async function revertDeal(
   const author: ChangeAuthor = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
   await recordChanges(author, { type: 'deal', id }, changes)
   await emitDealChanges(author, before, deal)
-  if (fields.has('ownerId')) await returnDealTasks(author, ctx.undoId, id, deal.owner_id)
+  if (fields.has('ownerId')) {
+    await returnDealTasks(
+      author,
+      ctx.undoId,
+      id,
+      async (ownerId) => inWriteScope(ownerId, ctx) && (await lockActiveMember(trx, ownerId)),
+    )
+  }
 }
 
 /** Часть обработчика сделки: поля массовых действий. */

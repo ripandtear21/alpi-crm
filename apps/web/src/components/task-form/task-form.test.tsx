@@ -306,6 +306,27 @@ describe('Форма задачи: подстановка и типы', () => {
     expect(await screen.findByText('Нічого не знайдено')).toBeTruthy()
   })
 
+  // Тикет crm-pipedrive-look/86: прежний пустой ответ относился к прежнему тексту.
+  it('привязка: после пустого ответа новый поиск не говорит «Нічого не знайдено» до своего', async () => {
+    const api = fakeTasksApi()
+    const answers: (() => void)[] = []
+    api.search = () => new Promise((resolve) => answers.push(() => resolve([])))
+    renderForm(api)
+    await form()
+    const field = screen.getByLabelText('Знайти людину')
+    fireEvent.change(field, { target: { value: 'Щось' } })
+    await waitFor(() => expect(answers).toHaveLength(1))
+    answers[0]?.()
+    expect(await screen.findByText('Нічого не знайдено')).toBeTruthy()
+
+    fireEvent.change(field, { target: { value: 'Щось інше' } })
+    expect(screen.queryByText('Нічого не знайдено')).toBeNull()
+    await waitFor(() => expect(answers).toHaveLength(2))
+    expect(screen.queryByText('Нічого не знайдено')).toBeNull()
+    answers[1]?.()
+    expect(await screen.findByText('Нічого не знайдено')).toBeTruthy()
+  })
+
   it('убранного человека нет в запросе; найденного — добавляет', async () => {
     const api = fakeTasksApi()
     renderForm(api)

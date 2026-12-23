@@ -1,6 +1,6 @@
 import { type FieldDefinitionSummary, fieldName, type RolePermissions } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
@@ -82,6 +82,11 @@ export function OrganizationDialog({
   const offlineText = useOfflineText()
   const locale = useFieldLocale()
   const formId = useId()
+  // Фокус на названии — эффектом, а не autoFocus: тот сработал бы раньше, чем Dialog запомнит
+  // кнопку, из которой окно открыли, и после закрытия фокус терялся бы (тикет
+  // crm-pipedrive-look/86). Эффект Dialog идёт первым.
+  const nameInput = useRef<HTMLInputElement>(null)
+  useEffect(() => nameInput.current?.focus(), [])
   const [name, setName] = useState('')
   const [address, setAddress] = useState('')
   const [website, setWebsite] = useState('')
@@ -197,11 +202,11 @@ export function OrganizationDialog({
       >
         <Field label={t('organizationForm.name')}>
           <Input
+            ref={nameInput}
             value={name}
             onChange={(e) => setName(e.target.value)}
             maxLength={200}
             required
-            autoFocus
           />
         </Field>
         <Field label={t('organizationForm.address')}>
