@@ -340,6 +340,26 @@ describe('сессия не читается', () => {
     },
   )
 
+  it('в модальном окне: сообщение внутри него, повтор проходит, окно и введённое на месте', async () => {
+    const app = await renderApp()
+    await goToContacts(app)
+    await waitFor(() => expect(app.input.isConnected).toBe(false))
+    fireEvent.keyDown(document.body, { key: 'p', code: 'KeyP' })
+    const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+    const name = within(dialog).getByLabelText<HTMLInputElement>("Ім'я")
+    fireEvent.change(name, { target: { value: DRAFT } })
+
+    app.auth.getSession = refused
+    await act(async () => void app.router.invalidate())
+    expect(await within(dialog).findByText(OFFLINE)).toBeTruthy()
+    app.auth.getSession = async () => FIRST
+    retry()
+    await waitFor(() => expect(screen.queryByText(OFFLINE)).toBeNull())
+    await settle()
+    expect(dialog.isConnected).toBe(true)
+    expect(name.value).toBe(DRAFT)
+  })
+
   it('после 429 выяснилось, что сессия отозвана: экран входа, данных прежнего нет', async () => {
     const app = await renderApp()
     app.auth.getSession = tooMany

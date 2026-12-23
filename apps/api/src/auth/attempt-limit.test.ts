@@ -590,6 +590,70 @@ describe('известный браузер забыт', () => {
   })
 })
 
+describe('счётчик и журнал не роняют друг друга', () => {
+  /** Пока идёт `run`, API не может удалять строки таблицы. */
+  async function withoutDelete(table: string, run: () => Promise<unknown>) {
+    await sql`revoke delete on ${sql.table(table)} from alpi_app`.execute(h.owner)
+    try {
+      await run()
+    } finally {
+      await sql`grant delete on ${sql.table(table)} to alpi_app`.execute(h.owner)
+    }
+  }
+  const events = async (userId: string) =>
+    (
+      await h.owner
+        .selectFrom('system_audit_log')
+        .select('action')
+        .where('entity_id', '=', userId)
+        .execute()
+    ).map((row) => row.action)
+  const idOf = (person: Person) =>
+    h.owner
+      .selectFrom('user')
+      .select('id')
+      .where('email', '=', person.email)
+      .executeTakeFirstOrThrow()
+
+  it('счётчик отказал после удачного входа и после отзыва сессий — записи в журнале есть', async () => {
+    const person = await newPerson()
+    const { id } = await idOf(person)
+    const owner = await h.signIn('owner')
+    const b = browser()
+    expect((await b.signIn(person.email, person.password)).status).toBe(200)
+    const before = await events(id)
+    await withoutDelete('sign_in_attempt', async () => {
+      expect((await b.code(totp(person.secret))).status).toBe(500)
+    })
+    const signedIn = await events(id)
+    expect(signedIn.length).toBe(before.length + 1)
+    await withoutDelete('known_device', async () => {
+      const body = { userId: id }
+      const revoked = await owner.api('POST', '/auth/admin/revoke-user-sessions', { body })
+      expect(revoked.status).toBe(500)
+    })
+    expect(await events(id)).toContain('admin.sessions_revoked')
+  })
+
+  it('журнал отказал — место удачной попытки возвращено', async () => {
+    const person = await newPerson()
+    const b = browser()
+    expect((await b.signIn(person.email, person.password)).status).toBe(200)
+    await sql`revoke insert on system_audit_log from alpi_app`.execute(h.owner)
+    try {
+      expect((await b.code(totp(person.secret))).status).toBe(500)
+    } finally {
+      await sql`grant insert on system_audit_log to alpi_app`.execute(h.owner)
+    }
+    const left = await h.owner
+      .selectFrom('sign_in_attempt')
+      .select('id')
+      .where('ip', '=', b.state.ip)
+      .execute()
+    expect(left).toEqual([])
+  })
+})
+
 describe('попытка закрыта на любом выходе', () => {
   const pendingAt = async (ip: string) =>
     h.owner

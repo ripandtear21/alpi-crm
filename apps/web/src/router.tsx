@@ -32,7 +32,7 @@ import { AppLayout } from './layout/app-layout.tsx'
 import { DelayedNoAccess, NoAccess } from './layout/no-access.tsx'
 import { RouteError } from './layout/route-error.tsx'
 import { SectionPlaceholder } from './layout/section-placeholder.tsx'
-import { SessionNotice } from './layout/session-notice.tsx'
+import { SessionNoticeProvider } from './layout/session-notice.tsx'
 import type { WebhookAlertsApi } from './layout/webhook-alerts-api.ts'
 import { type AuthApi, createAuthApi } from './routes/auth/auth-api.ts'
 import { ChangePasswordPage } from './routes/auth/change-password-page.tsx'
@@ -331,12 +331,7 @@ const legacyRoute = createRoute({
 /** Полоса «сессия не читается» — вне экранов: до первого из них сессия тоже может не читаться. */
 function WithSessionNotice({ children }: { children: ReactNode }) {
   const { sessionCache } = useRouter().options.context
-  return (
-    <>
-      {children}
-      <SessionNotice sessionCache={sessionCache} />
-    </>
-  )
+  return <SessionNoticeProvider sessionCache={sessionCache}>{children}</SessionNoticeProvider>
 }
 
 /** Сюда приводит адрес без проекта, когда проектов нет, или `/p/…` без экрана. */

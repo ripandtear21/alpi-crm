@@ -15,7 +15,7 @@ export function addressProblem(ip: string | null): string | null {
     return 'адрес клиента не определён: нет X-Forwarded-For или в нём несколько адресов, а TRUSTED_PROXIES пуст'
   }
   if (isForbiddenAddress(ip, true)) {
-    return `адрес клиента внутренний (${ip}): похоже, перед Caddy есть ещё прокси, а CADDY_TRUSTED_PROXIES не задан`
+    return `адрес клиента внутренний (${ip}): либо клиент в той же локальной сети, что и сервер, и всё в порядке, либо перед Caddy есть ещё прокси, а CADDY_TRUSTED_PROXIES не задан`
   }
   return null
 }
@@ -29,6 +29,6 @@ export function createAddressWatch(warn: (text: string) => void = console.warn) 
     const problem = addressProblem(ip)
     if (problem === null) return
     quietUntil = now + ADDRESS_WARNING_EVERY_MS
-    warn(`Пределы входа считают всех клиентов вместе — ${problem}. См. .env.example`)
+    warn(`Пределы входа, возможно, считают всех клиентов вместе: ${problem}. См. .env.example`)
   }
 }

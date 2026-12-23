@@ -13,7 +13,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Button } from './button.tsx'
 import { cx } from './cx.ts'
-import { useToastLayer } from './toast.tsx'
+import { useModalLayer } from './modal-region.ts'
 
 type DialogProps = {
   open: boolean
@@ -95,28 +95,28 @@ function DialogFrame({
   const titleId = useId()
   // Нажатие началось на затемнении: только тогда щелчок закрывает.
   const pressedOnBackdrop = useRef(false)
-  const addToastLayer = useToastLayer()
-  const releaseToasts = useRef<(() => void) | undefined>(undefined)
+  const addLayer = useModalLayer()
+  const releaseLayer = useRef<(() => void) | undefined>(undefined)
   const [foot, setFoot] = useState<HTMLDivElement | null>(null)
 
   // Закрывая диалог, React убирает <dialog> со страницы раньше, чем запускает очистку useEffect,
-  // и область уведомлений ушла бы вместе с ним. Очистка ref-колбэка идёт до удаления узла —
-  // здесь область и отпускаем, чтобы она осталась на странице тем же узлом.
+  // и области уведомлений и полосы (modal-region.ts) ушли бы вместе с ним. Очистка ref-колбэка идёт до удаления узла —
+  // здесь их и отпускаем, чтобы они остались на странице теми же узлами.
   //
   // Под <StrictMode> (main.tsx) React 19 у только что вставленного <dialog> отсоединяет ref и
-  // присоединяет снова, а эффект ниже повторно не запускает: диалог открыт, а область уже
-  // отпущена. Поэтому ref, присоединённый к уже открытому диалогу, забирает её обратно.
+  // присоединяет снова, а эффект ниже повторно не запускает: диалог открыт, а области уже
+  // отпущены. Поэтому ref, присоединённый к уже открытому диалогу, забирает их обратно.
   const attach = useCallback(
     (node: HTMLDialogElement | null) => {
       ref.current = node
-      if (node?.open) releaseToasts.current = addToastLayer?.(node)
+      if (node?.open) releaseLayer.current = addLayer?.(node)
       return () => {
-        releaseToasts.current?.()
-        releaseToasts.current = undefined
+        releaseLayer.current?.()
+        releaseLayer.current = undefined
         ref.current = null
       }
     },
-    [addToastLayer],
+    [addLayer],
   )
 
   useEffect(() => {
@@ -131,12 +131,12 @@ function DialogFrame({
       )
       ;(first ?? dialog).focus()
     }
-    // Остальная страница под модальным диалогом недоступна — уведомления переезжают в него.
-    // После showModal: так область встаёт в верхнем слое над диалогом, а не под ним.
-    releaseToasts.current = addToastLayer?.(dialog)
+    // Остальная страница под модальным диалогом недоступна — уведомления и полоса переезжают в него.
+    // После showModal: так уведомления встают в верхнем слое над диалогом, а не под ним.
+    releaseLayer.current = addLayer?.(dialog)
     return () => {
-      releaseToasts.current?.()
-      releaseToasts.current = undefined
+      releaseLayer.current?.()
+      releaseLayer.current = undefined
       // Своё закрытие (под StrictMode после него диалог тут же открывается снова) — не повод
       // звать onClose: его событие close обработчик ниже пропускает.
       if (dialog.open) {
@@ -145,7 +145,7 @@ function DialogFrame({
       }
       opener?.focus()
     }
-  }, [open, addToastLayer])
+  }, [open, addLayer])
 
   if (!open) return null
 

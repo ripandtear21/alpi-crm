@@ -50,13 +50,15 @@ export const CODE_RATE_LIMIT = { window: 10, max: 3 } as const satisfies Attempt
 
 const SIGN_IN_PATH = '/sign-in/email'
 /** Пути, где адрес ограничен по неудачам, и сам предел. */
-const ADDRESS_RULES: Record<string, AttemptRule> = {
+const ADDRESS_RULES = {
   [SIGN_IN_PATH]: SIGN_IN_RATE_LIMIT,
   '/two-factor/verify-totp': CODE_RATE_LIMIT,
   '/two-factor/verify-backup-code': CODE_RATE_LIMIT,
   '/two-factor/enable': CODE_RATE_LIMIT,
   '/change-password': CODE_RATE_LIMIT,
-}
+} as const satisfies Record<string, AttemptRule>
+type LimitedPath = keyof typeof ADDRESS_RULES
+const isLimited = (path: string): path is LimitedPath => Object.hasOwn(ADDRESS_RULES, path)
 export const ATTEMPT_LIMITED_PATHS = Object.keys(ADDRESS_RULES)
 
 /** Дольше самого длинного окна строки не нужны. */
@@ -92,7 +94,7 @@ const PENDING_FRESH_MS = 10_000
 type HookContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0]
 
 interface Attempt {
-  path: string
+  path: LimitedPath
   ip: string
   account: string | null
   device: string | null
@@ -122,7 +124,7 @@ export function attemptLimit(db: Kysely<Database>) {
 
   /** Условия, которым попытка должна удовлетворять: чьи строки считать и сколько их можно. */
   function rulesOf({ path, account, device }: Attempt): CountedRule[] {
-    const byAddress = ADDRESS_RULES[path] ?? CODE_RATE_LIMIT
+    const byAddress = ADDRESS_RULES[path]
     if (account === null) return [{ rule: byAddress, by: ['ip'], from: 'new' }]
     // Вместе с неудачами известных браузеров: своя cookie не даёт к той же записи с того же адреса
     // больше попыток, чем было бы без неё.
@@ -206,11 +208,12 @@ export function attemptLimit(db: Kysely<Database>) {
   /** До проверки пароля или кода: занять место или ответить 429. */
   async function before(ctx: HookContext): Promise<void> {
     // Вызов с сервера (auth.api без запроса) — не попытка из сети.
-    if (!ctx.request || !Object.hasOwn(ADDRESS_RULES, ctx.path)) return
-    const email = ctx.path === SIGN_IN_PATH ? ctx.body?.email : undefined
+    const { path } = ctx
+    if (!ctx.request || !isLimited(path)) return
+    const email = path === SIGN_IN_PATH ? ctx.body?.email : undefined
     const account = typeof email === 'string' ? accountHash(email) : null
     const attempt: Attempt = {
-      path: ctx.path,
+      path,
       ip: getIP(ctx.request, ctx.context.options) ?? 'unknown',
       account,
       device: account === null ? null : await readDevice(ctx, account),
@@ -232,8 +235,7 @@ export function attemptLimit(db: Kysely<Database>) {
       throw new APIError(
         'TOO_MANY_REQUESTS',
         { code: 'TOO_MANY_ATTEMPTS', message: 'Too many attempts. Please try again later.' },
-        // X-Retry-After — как у ограничителя Better Auth.
-        { 'Retry-After': String(seconds), 'X-Retry-After': String(seconds) },
+        { 'Retry-After': String(seconds) },
       )
     }
   }
