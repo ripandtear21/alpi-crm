@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-history · Ticket: 15 · PR: - · Language: ru
 
 ## 2. Поля сделки: таблица столбцов
 
-Code: `apps/api/src/history/key-undo/fields.ts:193-223` · key lines: 196, 200, 208, 220
+Code: `apps/api/src/history/key-undo/fields.ts:197-228` · key lines: 200, 204, 212, 225
 ```ts
 export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'deal',
@@ -27,7 +27,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
     },
   },
   linked: [MONEY_FIELDS],
-  async refusals(trx, records, _ctx, operationIds) {
+  async refusals(trx, records, _ctx, operationIds, options) {
     const money = records.filter(({ values }) =>
       values.some(({ field }) => MONEY_FIELDS.some((f) => f === field)),
     )
@@ -36,6 +36,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
       trx,
       money.map((r) => r.id),
       operationIds,
+      options,
     )
     return new Map(
       [...kept].map((id) => [id, new Map(MONEY_FIELDS.map((f) => [f, 'DEAL_HAS_PRODUCTS']))]),
@@ -51,12 +52,13 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
 
 ## 3. Какие строки товаров мешают вернуть сумму
 
-Code: `apps/api/src/history/key-undo/fields.ts:174-187` · key lines: 178, 179, 185
+Code: `apps/api/src/history/key-undo/fields.ts:177-191` · key lines: 181, 182, 189
 ```ts
   const kept = new Set<string>()
   for (const line of rows) {
     if (kept.has(line.deal_id)) continue
     const removed =
+      !lock &&
       line.created_at !== null &&
       !(await DEAL_PRODUCT_UNDO_BASE.editAfter?.(
         trx,
@@ -68,15 +70,15 @@ Code: `apps/api/src/history/key-undo/fields.ts:174-187` · key lines: 178, 179, 
   }
   return kept
 ```
-- Что делает: находит сделки, у которых после отмены останутся строки товаров. Строка, созданная откатываемыми операциями и никем потом не изменённая, не считается: отмена удалит её раньше, чем дойдёт до сделки.
+- Что делает: находит сделки, у которых останутся строки товаров. Сама отмена (`lock`) смотрит на строки, которые есть сейчас: свои она уже убрала, и оставшаяся — та, чьё удаление получило отказ. В предпросмотре строки ещё на месте, поэтому не считается созданная ключом и никем потом не изменённая.
 - Почему здесь: тикет требует показать причину и пропустить сумму, которую считают строки товаров. Проверка правки строки — та же `editAfter`, по которой движок решает, удалять ли строку.
-- Без него: отмена меняла бы сумму сделки, у которой есть товары, или отказывала бы там, где строки добавил сам ключ.
+- Без него: отмена меняла бы сумму сделки, у которой есть товары, или отказывала бы там, где строки добавил сам ключ. Без `!lock` она вернула бы сумму и валюту, хотя строка ключа осталась, и цена строки читалась бы в другой валюте.
 - Требование: [Что сделать](../issues/15-key-undo-title-amount-names.md#что-сделать)
-- Риски и пробелы test-ов: на каждую строку, созданную ключом, — отдельный запрос. Для тысяч строк за период скорость не измерялась.
+- Риски и пробелы test-ов: отказ удаления смоделирован триггером базы с кодом взаимной блокировки, предпросмотр его не предсказывает. После такого отказа повторный запуск за тот же период — `409`: операции уже помечены отменёнными, сумму правят вручную. В предпросмотре на каждую строку, созданную ключом, — отдельный запрос; для тысяч строк скорость не измерялась.
 
 ## 4. Движок: чужая правка после первого изменения ключа
 
-Code: `apps/api/src/history/undo/engine.ts:523-528` · key lines: 526, 527
+Code: `apps/api/src/history/undo/engine.ts:568-573` · key lines: 571, 572
 ```ts
   const conflicts = new Map<string, ConflictRow>()
   for (const row of later.rows) conflicts.set(`${row.entity_id}/${row.field}`, row)
@@ -93,7 +95,7 @@ Code: `apps/api/src/history/undo/engine.ts:523-528` · key lines: 526, 527
 
 ## 5. Движок: сверка значения с историей
 
-Code: `apps/api/src/history/undo/engine.ts:381-389` · key lines: 382, 384, 385
+Code: `apps/api/src/history/undo/engine.ts:394-402` · key lines: 395, 397, 398
 ```ts
 function fieldProblem(target: TargetField, state: UndoFieldState | undefined): FieldProblem | null {
   if (target.unknown || !state) return { reason: 'NOT_UNDOABLE' }
@@ -111,9 +113,28 @@ function fieldProblem(target: TargetField, state: UndoFieldState | undefined): F
 - Требование: [Что сделать](../issues/15-key-undo-title-amount-names.md#что-сделать)
 - Риски и пробелы test-ов: автор такой правки неизвестен, в отчёте его нет. Проверено прямой записью в базу, а не настоящей синхронизацией.
 
-## 6. Контакты порции блокируются раньше сделок
+## 6. Движок: второе поле пары, которого ключ не менял
 
-Code: `apps/api/src/history/undo/action.ts:210-223` · key lines: 213, 220, 221
+Code: `apps/api/src/history/undo/engine.ts:683-690` · key lines: 683, 686, 687
+```ts
+    for (const [field, value] of partners.get(id) ?? []) {
+      // Записали мимо истории — тоже поздняя правка пары.
+      if (
+        !problems.has(groupOf(field)) &&
+        !isDeepStrictEqual(inspected?.get(field)?.current, value)
+      )
+        problems.set(groupOf(field), { reason: 'CHANGED_AFTER' })
+    }
+```
+- Что делает: если ключ менял только сумму, сверяет и валюту (и наоборот): нынешнее значение — с последней строкой её истории в CRM. Разошлись — кто-то записал мимо истории, и пара не трогается.
+- Почему здесь: тикет требует не смешивать в паре старое с новым. Правку второго поля, записанную в историю, ловит шаг 4; эта сверка — для записанной мимо неё.
+- Без него: сумма вернулась бы к значению в прежней валюте, а валюта осталась бы новой.
+- Требование: [Что сделать](../issues/15-key-undo-title-amount-names.md#что-сделать)
+- Риски и пробелы test-ов: строк истории у второго поля может не быть, если его не меняли с создания сделки. Тогда сверять не с чем, и первое поле вернётся; ограничение записано в `spec.md`.
+
+## 7. Контакты порции блокируются раньше сделок
+
+Code: `apps/api/src/history/undo/action.ts:218-231` · key lines: 221, 228, 229
 ```ts
 async function lockContacts(trx: Transaction<Database>, keys: readonly string[]): Promise<void> {
   const ids = keys.flatMap((key) => {
@@ -136,7 +157,7 @@ async function lockContacts(trx: Transaction<Database>, keys: readonly string[])
 - Требование: [Что сделать](../issues/15-key-undo-title-amount-names.md#что-сделать)
 - Риски и пробелы test-ов: тест держит контакт и ждёт сделку в одной параллельной транзакции. Настоящее слияние в нём не запускается.
 
-## 7. Предпросмотр: значения только тому, кто видит запись
+## 8. Предпросмотр: значения только тому, кто видит запись
 
 Code: `apps/api/src/history/preview.ts:16-23` · key lines: 17, 20, 21
 ```ts
@@ -155,9 +176,9 @@ Code: `apps/api/src/history/preview.ts:16-23` · key lines: 17, 20, 21
 - Требование: [Что сделать](../issues/15-key-undo-title-amount-names.md#что-сделать)
 - Риски и пробелы test-ов: встроенные поля по ролям сейчас не скрываются. Скрытое поле проверено подставным обработчиком; настоящие скрытые поля придут с тикетом 16.
 
-## 8. Окно отмены: «було — стане»
+## 9. Окно отмены: «було — стане»
 
-Code: `apps/web/src/routes/settings/history/undo-dialog.tsx:527-538` · key lines: 530, 532, 537
+Code: `apps/web/src/routes/settings/history/undo-dialog.tsx:538-549` · key lines: 541, 543, 548
 ```tsx
 function ChangeText({ change }: { change: UndoPreviewField['change'] }) {
   const { t } = useTranslation('history')
@@ -172,28 +193,28 @@ function ChangeText({ change }: { change: UndoPreviewField['change'] }) {
   return t('dialog.change', { from: text(change.from), to: text(change.to) })
 }
 ```
-- Что делает: печатает прежнее и будущее значение поля. Числа — по настройкам формата, пустое — словом, закрытые значения — фразой без самих значений.
+- Что делает: печатает прежнее и будущее значение поля. Числа — по настройкам формата, пустое — словом, закрытые значения — фразой без самих значений. Под списком окно говорит, сколько полей (этап, ответственный и другие прежние) учтены только в числах.
 - Почему здесь: тикет называет `undo-dialog.tsx`. Строки предпросмотра и отчёта рисует один и тот же список.
 - Без него: администратор подтверждал бы отмену, не видя, какие названия и суммы вернутся.
 - Требование: [Что сделать](../issues/15-key-undo-title-amount-names.md#что-сделать)
 - Риски и пробелы test-ов: на 375 px окно не снималось, снимки только 1440 px.
 
-## 9. Что сознательно не меняли
+## 10. Что сознательно не меняли
 
 Телефоны, email, свои поля, дата закрытия и организация остаются «Не скасовується» — это тикет 16. Правило конфликта прежних полей не менялось. Событий у названия, суммы и имён нет и при обычной правке, поэтому отмена их не добавляет. `titles.ts` не менялся: его правит PR #444.
 
-## 10. Как проверено
+## 11. Как проверено
 
-`pnpm vitest run apps/api/src/history/key-undo/fields.test.ts --maxWorkers 1 --testTimeout 60000` — exit 0, 28 тестов, пять прогонов подряд. По одному файлу, exit 0: `key-undo.test.ts`, `undo.test.ts`, `registry.test.ts`, `undo-events.test.ts`, `history/routes.test.ts`, `history.test.ts`, `bulk-undo.test.ts`, `crm-history.acceptance.test.ts`, `api-keys-page.test.tsx`, `history-page.test.tsx`. `gate fast` — exit 0. 14 мутантов в копии дерева красные: среди них «без блокировки строк», «контакты порции не блокируются заранее», «правка между изменениями ключа — не конфликт», «сумма и валюта не связаны», «значения записи вне охвата раскрыты». Полный набор и e2e проверяет CI.
+`pnpm vitest run apps/api/src/history/key-undo/fields.test.ts --maxWorkers 1 --testTimeout 60000` — exit 0, 32 теста, пять прогонов подряд. По одному файлу, exit 0: `key-undo.test.ts`, `undo.test.ts`, `registry.test.ts`, `undo-events.test.ts`, `history/routes.test.ts`, `history.test.ts`, `bulk-undo.test.ts`, `crm-history.acceptance.test.ts`, `api-keys-page.test.tsx`, `history-page.test.tsx`. `gate fast` — exit 0. Мутанты в копии дерева красные, 14 в первом круге и 5 после проверки: среди них «при отмене строка ключа считается убранной», «второе поле пары не сверяется», «без блокировки строк», «контакты порции не блокируются заранее», «правка между изменениями ключа — не конфликт», «сумма и валюта не связаны», «значения записи вне охвата раскрыты». Полный набор и e2e проверяет CI.
 
 ## Проверить себя
 
 1. Ключ сменил только сумму сделки, потом человек сменил валюту. Что сделает отмена и почему?
    - Ответ: сумму не вернёт и покажет «змінено після операції» с этим человеком. Старая сумма в новой валюте — другие деньги, поэтому правка валюты — конфликт и для суммы.
-   - Строки: `apps/api/src/history/undo/engine.ts:525-528`, `apps/api/src/history/key-undo/fields.ts:208`
+   - Строки: `apps/api/src/history/undo/engine.ts:570-573`, `apps/api/src/history/key-undo/fields.ts:212`
 2. Ключ добавил в сделку товар и сменил сумму. Вернётся ли сумма?
-   - Ответ: да, если строку товара никто потом не менял: отмена удаляет её раньше, чем доходит до сделки. Если строку правил человек, она остаётся, и сумма пропускается с причиной.
-   - Строки: `apps/api/src/history/key-undo/fields.ts:174-187`
+   - Ответ: да, если отмена убрала строку: она удаляет её раньше, чем доходит до сделки. Если строку правил человек или её удаление получило отказ, строка остаётся, и сумма пропускается с причиной.
+   - Строки: `apps/api/src/history/key-undo/fields.ts:177-191`
 3. Человек сменил название после предпросмотра, но до запуска отмены. Почему его правка не пропадёт?
    - Ответ: отмена не пользуется предпросмотром, а считает план заново. Строка сделки к этому времени заблокирована, поэтому между проверкой и записью её никто не изменит.
-   - Строки: `apps/api/src/history/undo/engine.ts:530-542`, `apps/api/src/history/undo/engine.ts:436`
+   - Строки: `apps/api/src/history/undo/engine.ts:579-592`, `apps/api/src/history/undo/engine.ts:481`
