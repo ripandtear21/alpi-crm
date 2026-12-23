@@ -18,6 +18,7 @@ import {
   link,
   PIPEDRIVE_SOURCE,
   type PipedriveIssue,
+  type PipedriveIssueKey,
   raiseIssue,
   resolveIssue,
 } from './links.ts'
@@ -78,8 +79,7 @@ export interface SyncedUser {
 
 /**
  * Итог ensureMember. `userId` null — пользователя нельзя поставить в запись (проблема блокирующая);
- * `issue` — проблема, которую вызывающий открывает `raiseIssue` своей транзакцией (не транзакцией
- * записи: проблема должна остаться, даже если запись откатится).
+ * `issue` — проблема, которую открывает вызывающий.
  */
 export interface EnsuredMember {
   userId: string | null
@@ -178,7 +178,7 @@ export interface UpsertUserOptions {
  * доступ решает администратор); пользователь снова активен — она закрывается.
  */
 /** Исход транзакции upsertUser без смены доступа: участия не переключались. */
-const SAME = { keepsAccess: false, kept: [] as readonly string[] }
+const SAME = { keepsAccess: false }
 
 export async function upsertUser(
   db: Kysely<Database>,
@@ -212,6 +212,8 @@ export async function upsertUser(
         .returning('id')
         .executeTakeFirst()
       if (inserted) {
+        // В транзакции создания: при повторе после обрыва учётная запись уже не новая.
+        if (!banned) await raiseIssue(trx, { ...key, code: 'NEW_USER', blocking: false })
         return { synced: { pipedriveId: pdUser.id, userId: inserted.id, created: true }, ...SAME }
       }
       // Учётную запись с этим email успели создать между поиском и вставкой.
@@ -233,24 +235,16 @@ export async function upsertUser(
       .set({ banned: ban, ban_reason: ban ? SYNC_BAN_REASON : null, updated_at: sql`now()` })
       .where('id', '=', existing.id)
       .execute()
-    const kept =
-      options.memberships && links === 'linked'
-        ? await switchMemberships(trx, existing.id, ban)
-        : []
-    return { synced, keepsAccess: false, kept }
+    if (options.memberships && links === 'linked')
+      await switchMemberships(trx, existing.id, ban, key)
+    return { synced, ...SAME }
   })
   const synced: SyncedUser = { ...outcome.synced, active: pdUser.active }
   await resolveIssue(db, { ...key, code: 'UNKNOWN_USER' })
-  if (synced.created && synced.active) {
-    await raiseIssue(db, { ...key, code: 'NEW_USER', blocking: false })
-  }
   if (options.memberships && outcome.keepsAccess) {
     const issue = { ...key, code: 'USER_KEEPS_ACCESS' }
     if (synced.active) await resolveIssue(db, issue)
     else await raiseIssue(db, { ...issue, blocking: false })
-  }
-  for (const projectId of outcome.kept) {
-    await raiseIssue(db, { ...key, projectId, code: 'MEMBER_NOT_DISABLED', blocking: false })
   }
   return synced
 }
@@ -262,7 +256,7 @@ export async function upsertUser(
  *
  * - Отключён (`disable`): включённые участия во всех проектах зеркала отключаются
  *   (`disabled_by` null — отключила синхронизация). Отключить не дала база (тимлид, последний
- *   администратор) — участие остаётся, id проекта возвращается для `MEMBER_NOT_DISABLED`.
+ *   администратор) — участие остаётся, в проекте поднимается `MEMBER_NOT_DISABLED`.
  *   Включённых участий не осталось ни в одном проекте — сессии учётной записи удаляются.
  * - Снова активен: участия проектов зеркала, отключённые синхронизацией (`disabled_by` null; у
  *   отключённого администратором проекта там его id), включаются обратно. У такой учётной
@@ -273,13 +267,13 @@ async function switchMemberships(
   trx: Transaction<Database>,
   userId: string,
   disable: boolean,
-): Promise<string[]> {
+  key: Pick<PipedriveIssueKey, 'entity' | 'pipedriveId'>,
+): Promise<void> {
   const projects = await trx
     .selectFrom('project')
     .select(['id', 'pipedrive_mirror'])
     .orderBy('id')
     .execute()
-  const kept: string[] = []
   let enabledLeft = false
   for (const project of projects) {
     await setTransactionProject(trx, project.id)
@@ -309,7 +303,12 @@ async function switchMemberships(
       } catch (error) {
         const state = sqlState(error)
         if (state !== MEMBER_IS_TEAM_LEAD && state !== LAST_ADMIN) throw error
-        kept.push(project.id)
+        await raiseIssue(trx, {
+          ...key,
+          projectId: project.id,
+          code: 'MEMBER_NOT_DISABLED',
+          blocking: false,
+        })
       }
     }
     const enabled = await trx
@@ -324,7 +323,6 @@ async function switchMemberships(
   await setTransactionProject(trx, '')
   if (disable && !enabledLeft)
     await trx.deleteFrom('session').where('user_id', '=', userId).execute()
-  return kept
 }
 
 /** Учётную запись пользователя заблокировала синхронизация (`SYNC_BAN_REASON`). */
@@ -452,7 +450,7 @@ export async function ensureMember(
  * копия без владельца. Пользователя нельзя сопоставить — UNKNOWN_USER (блокирующая), `blocked`:
  * копия не пишется, прежняя версия с прежним владельцем остаётся. Сопоставлен — его проектные
  * UNKNOWN_USER и MEMBER_NOT_DISABLED закрываются. Проблемы — в `issues`, их открывает и
- * закрывает вызывающий после транзакции (issues.ts).
+ * закрывает вызывающий в той же транзакции (withIssues, issues.ts).
  */
 export async function ensureOwner(
   trx: Transaction<Database>,

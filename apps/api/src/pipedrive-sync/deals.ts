@@ -7,6 +7,7 @@ import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { lostReasonId } from './dictionaries.ts'
 import {
+  fillCustomValues,
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
@@ -17,13 +18,13 @@ import {
   DEAL_LABEL_LIMIT,
   DEAL_PRODUCT_ENTITY,
   DEAL_REJECTED_ISSUES,
-  flushIssues,
   newIssues,
   PENDING_LABEL,
   PENDING_LINK,
   type PendingIssues,
   PRODUCT_ARCHIVED,
   resolveRejected,
+  withIssues,
   withRejectedIssue,
 } from './issues.ts'
 import {
@@ -70,6 +71,7 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   без контакта — контакт-заглушка или NO_CONTACT (В11, NO_CONTACT_MODE). Открытых сделок у
 //   контакта в воронке может быть сколько угодно, и все пишутся открытыми (тикет crm-deals/17,
 //   отменил В12).
+// - Воронка из списка «не переносить» (routes.ts) — сделка не пишется и проблемой не считается.
 // - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` сделки.
 //   Время (`created_at`, `updated_at`, `stage_changed_at`) — из Pipedrive (applySourceTimes);
 //   вход в этап (deal_stage_entry) получает время Pipedrive: при вставке его ставит
@@ -80,7 +82,7 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 // - Запись идёт мимо HTTP и сервиса сделок: без событий CRM (`webhook_event`), без журнала
 //   (`change_log`, историю переносит тикет 19), без требований этапа (stage-requirements.ts) и
 //   guardedWrite.
-// - Проблемы поднимаются после транзакции записи, своими транзакциями (links.ts): без названий и
+// - Проблемы поднимаются в транзакции записи сделки (withIssues, issues.ts): без названий и
 //   имён — только id и код.
 
 /**
@@ -242,14 +244,22 @@ export function toDeal(raw: unknown): PdDeal {
  * Сделки Pipedrive: `/api/v2/deals` и архивные `/api/v2/deals/archived` по курсору. `query` —
  * отбор обоих списков (например, `updated_since` опроса, тикет 16).
  */
+export async function* dealPages(
+  client: Pick<PipedriveSyncClient, 'getAllCursor'>,
+  query?: Query,
+): AsyncGenerator<unknown[]> {
+  for (const path of ['/api/v2/deals', '/api/v2/deals/archived']) {
+    yield* client.getAllCursor(path, query)
+  }
+}
+
+/** Сделки Pipedrive (dealPages) одним списком. */
 export async function fetchDeals(
   client: Pick<PipedriveSyncClient, 'getAllCursor'>,
   query?: Query,
 ): Promise<unknown[]> {
   const items: unknown[] = []
-  for (const path of ['/api/v2/deals', '/api/v2/deals/archived']) {
-    for await (const page of client.getAllCursor(path, query)) items.push(...page)
-  }
+  for await (const page of dealPages(client, query)) items.push(...page)
   return items
 }
 
@@ -262,6 +272,8 @@ export interface DealSyncContext {
   fields: ReadonlyMap<string, PdField>
   /** Сделка без контакта (В11); не задано — NO_CONTACT_MODE. */
   noContact?: NoContactMode
+  /** Воронки, которые владелец решил не переносить (routes.ts). */
+  skippedPipelines?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
 }
@@ -269,7 +281,7 @@ export interface DealSyncContext {
 /**
  * Что стало со сделкой в проекте: `created`, `updated`; `unchanged` — версия не новее;
  * `trashed` — в корзине (удалена в Pipedrive или перенесена в воронку другого проекта);
- * `skipped` — удалена в Pipedrive, копии нет; `unlinked` — удалён перенесённый в копию id
+ * `skipped` — удалена в Pipedrive, копии нет, или воронку не переносят; `unlinked` — удалён перенесённый в копию id
  * (объединение), снята только его ссылка; `blocked` — проблема, сделка не тронута.
  */
 export type DealOutcome =
@@ -649,6 +661,15 @@ async function writeDeal(
         issues.resolve.push(dealKey(projectId, pd.pipedriveId, PENDING_LINK))
       }
     }
+    if (live && sameTime(pd.updatedAt, row.updated_at)) {
+      await fillCustomValues(
+        trx,
+        { projectId, id: row.id, entity: 'deal' },
+        raw,
+        ctx.fields,
+        issues,
+      )
+    }
     return { id: row.id, outcome: 'unchanged', current: live }
   }
 
@@ -735,10 +756,19 @@ async function writeDeal(
   return { id, outcome: row ? 'updated' : 'created', current: true }
 }
 
+/** Есть ли живая копия сделки в проектах записи. */
+async function hasLiveCopy(ctx: DealSyncContext, pipedriveId: number): Promise<boolean> {
+  for (const projectId of await projectIds(ctx.db, ctx.projects)) {
+    const row = await withProject(ctx.db, projectId, (trx) => dealRow(trx, pipedriveId))
+    if (row !== null && row.deleted_at === null) return true
+  }
+  return false
+}
+
 /**
  * Пишет сделку Pipedrive `raw` (запись `/api/v2/deals` или `/api/v2/deals/archived`) в проект
- * маршрута её воронки — своя транзакция `withSyncProject`, затем проблемы. Удалённая в Pipedrive
- * — в корзину во всех проектах с копией. Перенесённая в воронку другого проекта — в новом
+ * маршрута её воронки — своя транзакция `withSyncProject` вместе с проблемами. Удалённая в
+ * Pipedrive — в корзину во всех проектах с копией. Перенесённая в воронку другого проекта — в новом
  * проекте пишется, в остальных, когда в новом живая копия этой версии, — в корзину, и проблемы
  * сделки там закрываются. Контакты и организации пишутся раньше сделок (spec.md, порядок
  * зависимостей). Проекты — `ctx.projects` (зеркала; не задано — все).
@@ -748,6 +778,19 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   if (pd.deleted) return deleteDeal(ctx.db, pd, ctx.projects)
   const route = await findRoute(ctx.db, pd.pipelinePipedriveId)
   if (!route) {
+    // Копия в CRM есть (сделку перенесли в такую воронку позже) — о ней решает администратор.
+    if (
+      ctx.skippedPipelines?.has(pd.pipelinePipedriveId) &&
+      !(await hasLiveCopy(ctx, pd.pipedriveId))
+    ) {
+      await resolveIssue(ctx.db, dealKey(null, pd.pipedriveId, NO_ROUTE))
+      for (const projectId of await projectIds(ctx.db, ctx.projects)) {
+        await withSyncProject(ctx.db, projectId, (trx) =>
+          resolveDealIssues(trx, pd.pipedriveId, pd.updatedAt),
+        )
+      }
+      return [{ projectId: null, id: null, outcome: 'skipped' }]
+    }
     await raiseIssue(ctx.db, {
       ...dealKey(null, pd.pipedriveId, NO_ROUTE),
       blocking: true,
@@ -790,9 +833,10 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
     version: pd.updatedAt,
   }
   const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
-    withSyncProject(ctx.db, projectId, (trx) => writeDeal(trx, ctx, projectId, pd, raw, issues)),
+    withSyncProject(ctx.db, projectId, (trx) =>
+      withIssues(trx, issues, () => writeDeal(trx, ctx, projectId, pd, raw, issues)),
+    ),
   )
-  await flushIssues(ctx.db, issues)
   const writes: DealWrite[] = [{ projectId, ...write }]
   if (!current) return writes
 

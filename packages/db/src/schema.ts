@@ -1458,6 +1458,15 @@ export interface PipedriveRouteTable {
   updated_at: Timestamp
 }
 
+/**
+ * Воронка Pipedrive, которую владелец решил не переносить (0070_pipedrive_pipeline_skip). Таблица
+ * аккаунта, без RLS.
+ */
+export interface PipedrivePipelineSkipTable {
+  pipedrive_pipeline_id: number
+  created_at: Timestamp
+}
+
 /** Состояние синхронизации по сущности Pipedrive. Таблица аккаунта, без RLS. */
 export interface PipedriveCursorTable {
   entity: string
@@ -1594,6 +1603,7 @@ export interface Database {
   view_setting: ViewSettingTable
   user_preference: UserPreferenceTable
   pipedrive_route: PipedriveRouteTable
+  pipedrive_pipeline_skip: PipedrivePipelineSkipTable
   pipedrive_cursor: PipedriveCursorTable
   pipedrive_inbox: PipedriveInboxTable
   pipedrive_issue: PipedriveIssueTable

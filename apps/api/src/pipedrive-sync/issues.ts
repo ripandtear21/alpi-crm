@@ -10,9 +10,11 @@ import {
 } from './links.ts'
 
 // Проблемы прохода записи копии (тикет crm-pipedrive-sync/29): запись копии в транзакции
-// проекта собирает, какие проблемы открыть и какие закрыть, а открываются и закрываются они уже
-// после транзакции, своими транзакциями (links.ts): проблема остаётся, даже если запись
-// откатилась. Общее у всех сущностей записи (организации и контакты — тикет 09, сделки — 11).
+// проекта собирает, какие проблемы открыть и какие закрыть, и они открываются и закрываются в
+// конце той же транзакции (withIssues; тикет 31): процесс, прерванный между записью и проблемой,
+// оставил бы запись без следа о том, чего ей не хватает, — повтор той же версии её уже не пишет.
+// Отказ, который откатил запись, поднимает проблему своей транзакцией (withRejectedIssue). Общее у
+// всех сущностей записи (организации и контакты — тикет 09, сделки — 11).
 
 /** Проблема: связанной записи (организации контакта; контакта, этапа… сделки) ещё нет в проекте. */
 export const PENDING_LINK = 'PENDING_LINK'
@@ -26,7 +28,7 @@ export const DEAL_LABEL_LIMIT = 'DEAL_LABEL_LIMIT'
 export const PENDING_LABEL = 'PENDING_LABEL'
 
 /**
- * Проблемы прохода записи: открыть и закрыть после транзакции. Проблемы о несопоставленных
+ * Проблемы прохода записи: открыть и закрыть вместе с ней. Проблемы о несопоставленных
  * полях (UNMAPPED_FIELD) вызывающий кладёт в `raise` сам (`unmappedFieldIssues`, fields.ts).
  */
 export interface PendingIssues {
@@ -45,11 +47,22 @@ export const newIssues = (version: Date | null = null): PendingIssues => ({
   version,
 })
 
-/** Проблемы прохода записи — после транзакции записи: сначала закрываются, потом открываются. */
+/** Проблемы прохода: сначала закрываются, потом открываются. `db` — и транзакция (raiseIssue). */
 export async function flushIssues(db: Kysely<Database>, issues: PendingIssues): Promise<void> {
   const version = issues.version ?? null
   for (const key of issues.resolve) await resolveIssue(db, { version, ...key })
   for (const issue of issues.raise) await raiseIssue(db, { version, ...issue })
+}
+
+/** Запись копии `fn` и её проблемы `issues` — одной транзакцией `trx`. */
+export async function withIssues<T>(
+  trx: Transaction<Database>,
+  issues: PendingIssues,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const result = await fn()
+  await flushIssues(trx, issues)
+  return result
 }
 
 /**

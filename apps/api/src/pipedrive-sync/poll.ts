@@ -34,6 +34,7 @@ import {
 } from './entities.ts'
 import { queueDealHistory } from './history-state.ts'
 import { fetchNotes, trashLinked as trashNote } from './notes.ts'
+import { wrongRoutes } from './routes.ts'
 import { fetchTasks, trashTask } from './tasks.ts'
 import { projectsWithLink } from './trash-links.ts'
 
@@ -60,6 +61,8 @@ import { projectsWithLink } from './trash-links.ts'
 // - Изменённые сделки дают ещё один проход: задачи и заметки сделок, у которых есть копия в другом
 //   проекте (перенос: их update_time в Pipedrive не меняется). Ночная сверка (reconcile.ts)
 //   догоняет остальное.
+// - Воронка из списка «не переносить» (routes.ts) — не проблема: её сделки, их задачи и заметки
+//   пропускаются (withSkippedDeals).
 // - Записи, которых нет (404, 410), — удаление: копии в корзину; запись с `merged_to_id` —
 //   объединение (mergeLinked). Удалённое синхронизация не стирает (В4). Корзина и объединение —
 //   только в проектах зеркала.
@@ -258,6 +261,31 @@ async function mergeRecord(
   }
 }
 
+/**
+ * Контекст для записи задач и заметок `raws`, когда есть воронки, которые решено не переносить
+ * (тикет 31): список `deals` здесь — только изменённые сделки, и сделку, которой нет ни в нём, ни в
+ * CRM, спрашивает `read`. Сделка такой воронки — задача или заметка пропускается, а не ждёт её
+ * (PENDING_LINK) вечно.
+ */
+async function withSkippedDeals(
+  ctx: LoadContext,
+  raws: readonly unknown[],
+  read: (id: number) => Promise<unknown>,
+): Promise<LoadContext> {
+  const pipelines = await ctx.skippedPipelines()
+  if (pipelines.size === 0) return ctx
+  const known = new Set((await ctx.list('deals')).map(recordId))
+  const skippedDeals = new Set(await ctx.skippedDeals())
+  for (const raw of raws) {
+    const id = idField(raw, 'deal_id')
+    if (id === null || known.has(id)) continue
+    known.add(id)
+    if ((await projectsWithLink(ctx.db, 'deal', id)).length > 0) continue
+    if (pipelines.has(idField(await read(id), 'pipeline_id') ?? 0)) skippedDeals.add(id)
+  }
+  return { ...ctx, skippedDeals: async () => skippedDeals }
+}
+
 /** Пишет записи `raws` сущности `entity` обычным путём (сделка — и её товары). */
 export async function writeRecords(
   opts: Pick<SyncOptions, 'client'>,
@@ -267,7 +295,11 @@ export async function writeRecords(
 ): Promise<EntityResult> {
   const ids = new Set(raws.map((raw) => recordId(raw) ?? 0))
   ctx.setList(LIST_OF[entity], raws)
-  const result = await entityDef(entity).write(ctx, ids)
+  const own =
+    entity === 'task' || entity === 'note'
+      ? await withSkippedDeals(ctx, raws, (id) => fetchRecord(opts.client, 'deal', id))
+      : ctx
+  const result = await entityDef(entity).write(own, ids)
   if (entity === 'deal') {
     ctx.setList('deal_products', await fetchDealProducts(opts.client, raws))
     mergeResult(result, await entityDef('deal_product').write(ctx, ids))
@@ -374,6 +406,19 @@ async function saveCursor(
     .execute()
 }
 
+/**
+ * Проект загруженной воронки изменили мимо `route set` (routes.ts) — опрос, сверка и перечитывание
+ * останавливаются до первого запроса и записи. Причина — и в журнале: ошибку задачи pg-boss держит
+ * только в своей таблице.
+ */
+export async function stopOnWrongRoutes({ db, log }: SyncOptions): Promise<void> {
+  const wrong = await wrongRoutes(db)
+  if (wrong === null) return
+  const text = `${wrong.reason}. Исправляется командой загрузки, см. инструкцию docs/setup/pipedrive-sync.md`
+  log(`Синхронизация Pipedrive остановлена: ${text}`)
+  throw new Error(text)
+}
+
 // ─── Опрос ───────────────────────────────────────────────────────────────────────────────────
 
 export interface PollResult {
@@ -415,6 +460,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     opts.log('Опрос Pipedrive пропущен: первичной загрузки не было (pipedrive-sync load)')
     return skipped('no-load')
   }
+  await stopOnWrongRoutes(opts)
   const { ctx, fieldsFetched } = await prepareContext(opts, projects)
   const failed: RecordFailure[] = []
   const inbox = await processInbox(opts, ctx, failed)
@@ -501,7 +547,10 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
 
   for (const name of ['task', 'note'] as const) {
     if (!polled.has(name)) continue
-    const result = await entityDef(name).write(ctx)
+    const own = await withSkippedDeals(ctx, await ctx.list(LIST_OF[name]), (id) =>
+      oneRecord(failed, 'deal', id, () => fetchRecord(opts.client, 'deal', id)),
+    )
+    const result = await entityDef(name).write(own)
     await done(name, changed.get(LIST_OF[name]) ?? [], result)
   }
 
@@ -715,6 +764,7 @@ export async function runRefresh(
   const projects = await mirrorProjects(opts.db)
   if (projects.size === 0) return 'no-mirror'
   const run = await trySyncLock(opts.db, async () => {
+    await stopOnWrongRoutes(opts)
     const { ctx } = await prepareContext(opts, projects)
     return refreshRecord(opts, ctx, entity, pipedriveId)
   })

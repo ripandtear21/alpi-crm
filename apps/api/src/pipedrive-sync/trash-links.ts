@@ -57,6 +57,36 @@ export async function projectsWithLink(
   return projects
 }
 
+/** Что нужно знать о копии записи в проекте, чтобы решить, где ей быть. */
+interface CopyState {
+  updated_at: Date | string
+  deleted_at: Date | string | null
+  deleted_by: string | null
+  deleted_by_api_key_id: string | null
+}
+
+/**
+ * Эту же версию задачи или заметки (или более новую) пользователь CRM удалил, и живой копии этой
+ * версии нет ни в проекте, куда она идёт (`own`), ни в других. Переезд сделки в другой проект такую
+ * запись не возвращает: ни из корзины, ни новой копией. Вернёт её только более новая версия из
+ * Pipedrive; с этого момента она жива, хотя прежняя копия и осталась в корзине пользователя с той же
+ * версией (retireIn). Корзину синхронизации выдаёт пустой `deleted_by` (trashRow).
+ */
+export function deletedByUser(
+  own: CopyState | null,
+  others: readonly (CopyState | null)[],
+  version: Date,
+): boolean {
+  if (own?.deleted_at === null) return false
+  const same = [own, ...others].filter(
+    (copy) => copy !== null && new Date(copy.updated_at).getTime() >= version.getTime(),
+  )
+  return (
+    !same.some((copy) => copy?.deleted_at === null) &&
+    same.some((copy) => (copy?.deleted_by ?? copy?.deleted_by_api_key_id ?? null) !== null)
+  )
+}
+
 /** Ссылки Pipedrive копии `id`, кроме ссылки `pipedriveId`: отбор `external_link`. */
 function otherLinks(entity: CopyEntity, id: string, pipedriveId: number) {
   return (eb: ExpressionBuilder<Database, 'external_link'>) =>

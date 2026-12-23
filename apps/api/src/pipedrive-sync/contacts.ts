@@ -4,13 +4,14 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import {
+  fillCustomValues,
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
   unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, relink } from './links.ts'
 import {
   isNewer,
@@ -18,6 +19,7 @@ import {
   parse,
   pdTimes,
   pipedriveIdSchema,
+  sameTime,
   timeSchema,
 } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
@@ -57,7 +59,7 @@ import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 // - Чему нет места в CRM (телефон или email, который не разбирается; имя или адрес длиннее
 //   предела), — в `pipedrive_unmapped` записи под ключом STANDARD_FIELDS_KEY; значения
 //   пользовательских полей — там же под `custom_fields` (mapCustomValues, fields.ts).
-// - Проблемы поднимаются после транзакции записи, своими транзакциями (issues.ts): без имён,
+// - Проблемы поднимаются в транзакции записи копии (withIssues, issues.ts): без имён,
 //   телефонов и email — только id и код.
 
 /** Код проекта по умолчанию: сюда идут записи без сделок (решение владельца по В8). */
@@ -241,9 +243,9 @@ export function toPerson(raw: unknown): PdPerson {
 /** Воронки сделок записей Pipedrive (из архива первичной загрузки, тикет 15). */
 export interface DealIndex {
   /** id персоны → id воронок её сделок. */
-  persons: Map<number, Set<number>>
+  persons: Map<number, ReadonlySet<number>>
   /** id организации → id воронок её сделок. */
-  organizations: Map<number, Set<number>>
+  organizations: Map<number, ReadonlySet<number>>
   /** id организации → id её персон. */
   organizationPersons: Map<number, Set<number>>
   /**
@@ -253,34 +255,49 @@ export interface DealIndex {
   complete?: boolean
 }
 
-function add(map: Map<number, Set<number>>, key: number, value: number) {
-  const set = map.get(key) ?? new Set<number>()
-  set.add(value)
-  map.set(key, set)
-}
-
-/**
- * Указатель воронок по сделкам `deals` (нужны `pipeline_id`, `person_id`, `org_id`; удалённые —
- * не в счёт) и персонам `persons` (нужны `id`, `org_id`).
- */
-export function indexDeals(deals: Iterable<unknown>, persons: Iterable<unknown> = []): DealIndex {
+/** Собирает указатель запись за записью: сами сделки и персоны в памяти не остаются. */
+export function dealIndexer() {
   const index: DealIndex = {
     persons: new Map(),
     organizations: new Map(),
     organizationPersons: new Map(),
   }
-  for (const raw of deals) {
-    const deal = parse(dealSchema, 'deal', raw)
-    if (deal.is_deleted) continue
-    if (deal.person_id) add(index.persons, deal.person_id, deal.pipeline_id)
-    if (deal.org_id) add(index.organizations, deal.org_id, deal.pipeline_id)
+  // Разных наборов воронок — единицы, а персон — 150 тысяч: набор хранится один на всех.
+  const shared = new Map<string, ReadonlySet<number>>()
+  const add = (map: Map<number, ReadonlySet<number>>, key: number, pipeline: number) => {
+    const known = map.get(key)
+    if (known?.has(pipeline)) return
+    const ids = [...(known ?? []), pipeline]
+    const name = ids.join(',')
+    const set = shared.get(name) ?? new Set(ids)
+    shared.set(name, set)
+    map.set(key, set)
   }
-  for (const raw of persons) {
-    const person = parse(personOrgSchema, 'person', raw)
-    if (person.org_id && !person.is_deleted) {
-      add(index.organizationPersons, person.org_id, person.id)
-    }
+  return {
+    index,
+    /** Нужны `pipeline_id`, `person_id`, `org_id`; удалённая — не в счёт. */
+    addDeal(raw: unknown): void {
+      const deal = parse(dealSchema, 'deal', raw)
+      if (deal.is_deleted) return
+      if (deal.person_id) add(index.persons, deal.person_id, deal.pipeline_id)
+      if (deal.org_id) add(index.organizations, deal.org_id, deal.pipeline_id)
+    },
+    /** Нужны `id`, `org_id`. */
+    addPerson(raw: unknown): void {
+      const person = parse(personOrgSchema, 'person', raw)
+      if (!person.org_id || person.is_deleted) return
+      const persons = index.organizationPersons.get(person.org_id)
+      if (persons) persons.add(person.id)
+      else index.organizationPersons.set(person.org_id, new Set([person.id]))
+    },
   }
+}
+
+/** Указатель воронок по сделкам `deals` и персонам `persons`. */
+export function indexDeals(deals: Iterable<unknown>, persons: Iterable<unknown> = []): DealIndex {
+  const { index, addDeal, addPerson } = dealIndexer()
+  for (const raw of deals) addDeal(raw)
+  for (const raw of persons) addPerson(raw)
   return index
 }
 
@@ -304,6 +321,75 @@ export async function defaultProjectId(db: Kysely<Database>): Promise<string> {
 export interface ProjectTarget {
   projectId: string
   addOwnerMember: boolean
+}
+
+/** Проекты сделок записи по указателю (сделок её персон — тоже) → право завести участие владельцу. */
+async function dealProjects(
+  db: Kysely<Database>,
+  entity: PartyEntity,
+  pipedriveId: number,
+  index: DealIndex,
+): Promise<Map<string, boolean>> {
+  const targets = new Map<string, boolean>()
+  const routes = new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
+  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
+    const found = new Set<string>()
+    for (const pipeline of pipelines ?? []) {
+      const project = routes.get(pipeline)
+      if (project) found.add(project)
+    }
+    return found
+  }
+  const own = viaDeals(
+    entity === 'contact' ? index.persons.get(pipedriveId) : index.organizations.get(pipedriveId),
+  )
+  for (const projectId of own) targets.set(projectId, true)
+  if (entity === 'contact') return targets
+  for (const person of index.organizationPersons.get(pipedriveId) ?? []) {
+    const viaPerson = viaDeals(index.persons.get(person))
+    // Персона без сделок — в проекте по умолчанию, и её организация — там же. По неполному
+    // указателю опроса (тикет 16) «без сделок» не знаем: сделки персоны могли не попасть в
+    // выборку изменённых — копия организации в проекте по умолчанию не заводится.
+    if (viaPerson.size === 0 && index.complete === false) continue
+    for (const projectId of viaPerson.size > 0 ? viaPerson : [await defaultProjectId(db)]) {
+      targets.set(projectId, targets.get(projectId) === true)
+    }
+  }
+  return targets
+}
+
+/**
+ * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копия
+ * в другом проекте остаётся с тех пор, как у записи не было там своих сделок (воронке ещё не задали
+ * маршрут): задачу и заметку контакта она к себе не уводит.
+ */
+export type PartyHomes = (
+  entity: PartyEntity,
+  pipedriveId: number,
+) => Promise<ReadonlySet<string> | null>
+
+/** PartyHomes по полному указателю `index`. */
+export async function homeProjects(
+  db: Kysely<Database>,
+  entity: PartyEntity,
+  pipedriveId: number,
+  index: DealIndex,
+): Promise<ReadonlySet<string>> {
+  const targets = await dealProjects(db, entity, pipedriveId, index)
+  return targets.size > 0 ? new Set(targets.keys()) : new Set([await defaultProjectId(db)])
+}
+
+/** Проекты `copies` с живой копией записи — только её собственные; ни одного такого нет — все. */
+export async function atHome(
+  copies: string[],
+  homes: PartyHomes | undefined,
+  entity: PartyEntity,
+  pipedriveId: number,
+): Promise<string[]> {
+  if (copies.length < 2 || !homes) return copies
+  const known = await homes(entity, pipedriveId)
+  const own = copies.filter((projectId) => known?.has(projectId))
+  return own.length > 0 ? own : copies
 }
 
 /**
@@ -336,31 +422,7 @@ export async function projectTargets(
     return fallback
   }
   if (index) {
-    const routes = new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
-    const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
-      const found = new Set<string>()
-      for (const pipeline of pipelines ?? []) {
-        const project = routes.get(pipeline)
-        if (project) found.add(project)
-      }
-      return found
-    }
-    const own = viaDeals(
-      entity === 'contact' ? index.persons.get(pipedriveId) : index.organizations.get(pipedriveId),
-    )
-    for (const projectId of own) put(projectId, true)
-    if (entity === 'organization') {
-      for (const person of index.organizationPersons.get(pipedriveId) ?? []) {
-        const viaPerson = viaDeals(index.persons.get(person))
-        // Персона без сделок — в проекте по умолчанию, и её организация — там же. По неполному
-        // указателю опроса (тикет 16) «без сделок» не знаем: сделки персоны могли не попасть в
-        // выборку изменённых — копия организации в проекте по умолчанию не заводится.
-        if (viaPerson.size === 0 && index.complete === false) continue
-        for (const projectId of viaPerson.size > 0 ? viaPerson : [await defaultProject()]) {
-          put(projectId, false)
-        }
-      }
-    }
+    for (const target of await dealProjects(db, entity, pipedriveId, index)) put(...target)
   }
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
@@ -548,7 +610,7 @@ async function fillMissingOwner(
 /**
  * Пишет организацию Pipedrive `raw` (запись `/api/v2/organizations`) в проекты `targets`
  * (`projectTargets`: проект и право завести участие владельцу): в каждом проекте — своя
- * транзакция `withSyncProject`, затем проблемы.
+ * транзакция `withSyncProject` вместе с проблемами.
  */
 export async function upsertOrganization(
   ctx: PartySyncContext,
@@ -560,13 +622,17 @@ export async function upsertOrganization(
   for (const target of targets) {
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
-    const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
+    const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'organization', pd.pipedriveId)
       if (pd.deleted) {
         return deletedInPipedrive(trx, 'organization', projectId, pd, row, issues)
       }
       if (row && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'organization', target, row, pd, ctx.users, issues)
+        if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
+          const own = { projectId, id: row.id, entity: 'organization' } as const
+          await fillCustomValues(trx, own, raw, ctx.fields, issues)
+        }
         return { id: row.id, outcome: 'unchanged' }
       }
       const owner = await ownerIn(trx, target, pd.ownerPipedriveId, ctx.users, issues)
@@ -609,8 +675,10 @@ export async function upsertOrganization(
         updated_at: pd.updatedAt,
       })
       return { id, outcome: row ? 'updated' : 'created' }
-    })
-    await flushIssues(ctx.db, issues)
+    }
+    const write = await withSyncProject(ctx.db, projectId, (trx) =>
+      withIssues(trx, issues, () => copy(trx)),
+    )
     writes.push({ projectId, ...write })
   }
   return writes
@@ -682,7 +750,7 @@ async function contactOrganization(
 /**
  * Пишет персону Pipedrive `raw` (запись `/api/v2/persons`) в проекты `targets`
  * (`projectTargets`: проект и право завести участие владельцу): в каждом проекте — своя
- * транзакция `withSyncProject`, затем проблемы. Организации пишутся раньше контактов
+ * транзакция `withSyncProject` вместе с проблемами. Организации пишутся раньше контактов
  * (spec.md, порядок зависимостей).
  */
 export async function upsertContact(
@@ -695,11 +763,15 @@ export async function upsertContact(
   for (const target of targets) {
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
-    const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
+    const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
       if (row && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'contact', target, row, pd, ctx.users, issues)
+        if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
+          const own = { projectId, id: row.id, entity: 'contact' } as const
+          await fillCustomValues(trx, own, raw, ctx.fields, issues)
+        }
         // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать.
         if (row.organization_id === null && pd.organizationPipedriveId !== null) {
           const organizationId = await contactOrganization(trx, projectId, pd, issues)
@@ -756,8 +828,10 @@ export async function upsertContact(
         updated_at: pd.updatedAt,
       })
       return { id, outcome: row ? 'updated' : 'created' }
-    })
-    await flushIssues(ctx.db, issues)
+    }
+    const write = await withSyncProject(ctx.db, projectId, (trx) =>
+      withIssues(trx, issues, () => copy(trx)),
+    )
     writes.push({ projectId, ...write })
   }
   return writes

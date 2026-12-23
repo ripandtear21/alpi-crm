@@ -177,10 +177,19 @@ export interface PipedriveIssue extends PipedriveIssueKey {
   blocking: boolean
 }
 
+/** `fn` в проекте `projectId`: `db` — уже его транзакция записи — в ней, иначе — своей. */
+function inProject<T>(
+  db: Kysely<Database>,
+  projectId: string,
+  fn: (trx: Transaction<Database>) => Promise<T>,
+): Promise<T> {
+  return db.isTransaction ? fn(db as Transaction<Database>) : withProject(db, projectId, fn)
+}
+
 /**
  * Открывает проблему или, если такая уже открыта, обновляет её `last_seen_at` и `blocking`.
- * Своя транзакция (`db` — не транзакция записи): проблема остаётся, даже если запись сущности
- * откатилась.
+ * `db` — не транзакция: своя транзакция, проблема остаётся, даже если запись сущности откатилась.
+ * `db` — транзакция записи того же проекта (flushIssues, issues.ts): проблема — вместе с записью.
  */
 export async function raiseIssue(db: Kysely<Database>, issue: PipedriveIssue): Promise<void> {
   const pipedriveId = String(issue.pipedriveId)
@@ -193,7 +202,7 @@ export async function raiseIssue(db: Kysely<Database>, issue: PipedriveIssue): P
     `.execute(db)
     return
   }
-  await withProject(db, projectId, (trx) =>
+  await inProject(db, projectId, (trx) =>
     trx
       .insertInto('pipedrive_issue')
       .values({
@@ -221,7 +230,7 @@ export async function raiseIssue(db: Kysely<Database>, issue: PipedriveIssue): P
 
 /**
  * Закрывает открытую проблему (`resolved_at`); с версией `key.version` — только проблему без
- * версии или не новее её. Возвращает число закрытых строк (0 или 1).
+ * версии или не новее её. Возвращает число закрытых строк (0 или 1). `db` — как у raiseIssue.
  */
 export async function resolveIssue(db: Kysely<Database>, key: PipedriveIssueKey): Promise<number> {
   const pipedriveId = String(key.pipedriveId)
@@ -234,7 +243,7 @@ export async function resolveIssue(db: Kysely<Database>, key: PipedriveIssueKey)
     `.execute(db)
     return rows[0]?.resolved ?? 0
   }
-  const result = await withProject(db, projectId, (trx) =>
+  const result = await inProject(db, projectId, (trx) =>
     trx
       .updateTable('pipedrive_issue')
       .set({ resolved_at: sql`now()` })

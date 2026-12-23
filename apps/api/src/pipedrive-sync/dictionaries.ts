@@ -609,7 +609,7 @@ export interface DictionariesInput extends DictionariesSource {
    * причин проигрыша и пустые воронки. Не заданы — причин только «Без причини», архив воронок
    * по пустоте не трогается (опрос, тикет 16).
    */
-  deals?: Iterable<unknown>
+  deals?: Iterable<unknown> | AsyncIterable<unknown>
   /**
    * `deals` — не все сделки, а только изменённые (опрос, тикет 16): из них — только тексты причин
    * проигрыша, архив воронок по пустоте не трогается. По умолчанию — все.
@@ -643,7 +643,7 @@ export async function syncDictionaries(
   const stages = parseAll(stageSchema, 'stage', input.stages)
   const activityTypes = parseAll(activityTypeSchema, 'activityType', input.activityTypes)
   const products = parseAll(productSchema, 'product', input.products)
-  const deals = input.deals === undefined ? undefined : parseAll(dealSchema, 'deal', input.deals)
+  const deals = input.deals === undefined ? undefined : await distinctDeals(input.deals)
 
   const routes = await listRoutes(db)
   const projectIds = [...new Set(routes.map((r) => r.projectId))]
@@ -688,6 +688,21 @@ export async function syncDictionaries(
     })
   }
   return reports
+}
+
+/** Разные пары «воронка, текст причины» сделок, по первому появлению: больше справочникам не нужно. */
+async function distinctDeals(
+  items: Iterable<unknown> | AsyncIterable<unknown>,
+): Promise<PdDealSummary[]> {
+  const found = new Map<string, PdDealSummary>()
+  let index = 0
+  for await (const item of items) {
+    const { pipeline_id, lost_reason } = parse(dealSchema, `deal №${index}`, item)
+    index += 1
+    const key = `${pipeline_id} ${lost_reason ?? ''}`
+    if (!found.has(key)) found.set(key, { pipeline_id, lost_reason })
+  }
+  return [...found.values()]
 }
 
 /** Поднимает проблемы прохода и закрывает открытые проблемы своих кодов, которых в проходе нет. */

@@ -1,7 +1,6 @@
-import { createReadStream, createWriteStream } from 'node:fs'
-import { chmod, lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { constants, createReadStream, createWriteStream } from 'node:fs'
+import { chmod, copyFile, lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
@@ -15,6 +14,8 @@ import { pipeline } from 'node:stream/promises'
 // - Файл списка появляется только целым: сначала пишется скрытый `.<список>.jsonl.tmp`, потом
 //   переименовывается. Есть файл — список выгружен; оборванная выгрузка оставляет только .tmp,
 //   и следующий запуск выгружает список заново.
+// - Списки пишутся и читаются записью за записью (тикет 31): сделок со всеми полями — около 2 ГБ, в
+//   памяти загрузки им не место. Целиком (readList) читаются только короткие.
 // - Папка запуска называется по дате (`2026-12-14`, второй запуск того же дня — `2026-12-14-2`)
 //   и задаётся только именем этого вида: путь из аргументов не выходит из папки архива.
 // - Папка архива и папка запуска — каталоги (не символические ссылки) текущего пользователя без
@@ -172,80 +173,248 @@ export async function hasList(root: string, run: string, list: ArchiveList): Pro
 }
 
 /**
- * Пишет список целиком: строки JSON во временный файл 0600, затем переименование. Строка с
- * `secret` (токен API) пишется с `***` вместо него. Временный файл прошлого запуска удаляется,
- * новый создаётся только новым (`wx`): по символической ссылке запись не идёт.
+ * Отпечаток списков запуска — размер и время файлов, без чтения: список выгрузили заново или
+ * подменили — отпечаток другой, даже если записей столько же.
  */
-export async function writeList(
+export async function listsStamp(
+  root: string,
+  run: string,
+  lists: readonly ArchiveList[],
+): Promise<string> {
+  const parts: string[] = []
+  for (const list of lists) {
+    const info = await lstatOrNull(listFile(root, run, list))
+    parts.push(`${list} ${info ? `${info.size} ${info.mtimeMs}` : '—'}`)
+  }
+  return parts.join('; ')
+}
+
+/** Строк в одном куске записи файла, знаков: по строке на обращение к диску — долго. */
+const WRITE_CHUNK = 64 * 1024
+
+/**
+ * Дописывает `items` в новый временный файл списка и ставит его на место списка. До
+ * переименования списка с этими записями нет: источник или диск отказал посередине — остаётся
+ * прежний файл (или никакого). `flush` — данные на диске раньше имени: после сбоя питания короткий
+ * файл не примут за целый. Возвращает число записей.
+ */
+async function replaceList(
   root: string,
   run: string,
   list: ArchiveList,
-  items: Iterable<unknown>,
+  items: Iterable<unknown> | AsyncIterable<unknown>,
   secret: string,
-): Promise<void> {
-  const file = listFile(root, run, list)
+  prepare: (tmp: string) => Promise<string>,
+): Promise<number> {
   const tmp = join(runDir(root, run), `.${list}.jsonl.tmp`)
-  function* lines() {
-    for (const item of items) {
-      const line = JSON.stringify(item ?? null)
-      yield `${secret && line.includes(secret) ? line.replaceAll(secret, '***') : line}\n`
-    }
-  }
+  // Временный файл прошлого запуска удаляется, новый создаётся только новым (`wx`, COPYFILE_EXCL):
+  // по символической ссылке запись не идёт.
   await rm(tmp, { force: true })
+  const flags = await prepare(tmp)
+  let count = 0
+  async function* chunks() {
+    let chunk = ''
+    for await (const item of items) {
+      const line = JSON.stringify(item ?? null)
+      chunk += `${secret && line.includes(secret) ? line.replaceAll(secret, '***') : line}\n`
+      count += 1
+      if (chunk.length < WRITE_CHUNK) continue
+      yield chunk
+      chunk = ''
+    }
+    if (chunk !== '') yield chunk
+  }
   await pipeline(
-    Readable.from(lines()),
-    createWriteStream(tmp, { flags: 'wx', mode: ARCHIVE_FILE_MODE }),
+    Readable.from(chunks()),
+    createWriteStream(tmp, { flags, mode: ARCHIVE_FILE_MODE, flush: true }),
   )
   // mode у createWriteStream урезается umask.
   await chmod(tmp, ARCHIVE_FILE_MODE)
-  await rename(tmp, file)
+  await rename(tmp, listFile(root, run, list))
+  return count
 }
 
-/** Строки файла списка с номерами, пустые пропущены; файла нет — null. */
-async function listLines(
+/**
+ * Пишет список целиком, запись за записью по мере чтения источника: строки JSON во временный файл
+ * 0600, затем переименование. Строка с `secret` (токен API) пишется с `***` вместо него.
+ */
+export function writeList(
   root: string,
   run: string,
   list: ArchiveList,
-): Promise<AsyncIterable<[number, string]> | null> {
-  const file = listFile(root, run, list)
-  if (!(await hasList(root, run, list))) return null
-  const lines = createInterface({
-    input: createReadStream(file),
-    crlfDelay: Number.POSITIVE_INFINITY,
-  })
-  return (async function* () {
-    let n = 0
-    for await (const line of lines) {
-      n += 1
-      if (line.trim() !== '') yield [n, line] as [number, string]
-    }
-  })()
+  items: Iterable<unknown> | AsyncIterable<unknown>,
+  secret: string,
+): Promise<number> {
+  return replaceList(root, run, list, items, secret, async () => 'wx')
 }
 
-/** Список из архива; файла нет — null. Строка не JSON — ошибка с номером строки, без текста. */
+/**
+ * Дописывает записи в конец выгруженного списка: копия файла, записи, переименование — список и
+ * здесь меняется целиком. Возвращает число дописанных записей.
+ */
+export function appendList(
+  root: string,
+  run: string,
+  list: ArchiveList,
+  items: Iterable<unknown> | AsyncIterable<unknown>,
+  secret: string,
+): Promise<number> {
+  return replaceList(root, run, list, items, secret, async (tmp) => {
+    // FICLONE: на APFS и подобных копия мгновенна и места не занимает.
+    await copyFile(
+      listFile(root, run, list),
+      tmp,
+      constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
+    )
+    await endLine(tmp)
+    return 'a'
+  })
+}
+
+/** Последняя строка файла закончена: дописанное начнётся с новой. */
+async function endLine(path: string): Promise<void> {
+  const file = await open(path, 'r+')
+  try {
+    const { size } = await file.stat()
+    if (size === 0) return
+    const last = Buffer.alloc(1)
+    await file.read(last, 0, 1, size - 1)
+    if (last[0] !== NEW_LINE) await file.write('\n', size)
+  } finally {
+    await file.close()
+  }
+}
+
+const NEW_LINE = 10
+
+/** Строка файла списка: номер с 1, текст, место в файле в байтах. */
+interface Line {
+  n: number
+  text: string
+  start: number
+  size: number
+}
+
+/**
+ * Строки файла списка, пустые пропущены; файла нет — ни одной. Файл читается по мере обхода и
+ * закрывается, когда обход брошен. Строку заканчивает только `\n`: `readline` рвал бы её и на
+ * U+2028, который JSON в тексте не экранирует.
+ */
+async function* listLines(root: string, run: string, list: ArchiveList): AsyncGenerator<Line> {
+  if (!(await hasList(root, run, list))) return
+  let n = 0
+  /** Начало строки, конец которой ещё не прочитан, и её место в файле. */
+  let rest: Buffer[] = []
+  let start = 0
+  const line = (bytes: Buffer): Line => {
+    n += 1
+    return { n, text: bytes.toString('utf8'), start, size: bytes.length }
+  }
+  for await (const chunk of createReadStream(listFile(root, run, list)) as AsyncIterable<Buffer>) {
+    let from = 0
+    for (let end = chunk.indexOf(NEW_LINE); end !== -1; end = chunk.indexOf(NEW_LINE, from)) {
+      const tail = chunk.subarray(from, end)
+      const found = line(rest.length > 0 ? Buffer.concat([...rest, tail]) : tail)
+      rest = []
+      from = end + 1
+      start += found.size + 1
+      if (found.text.trim() !== '') yield found
+    }
+    if (from < chunk.length) rest.push(chunk.subarray(from))
+  }
+  if (rest.length === 0) return
+  const last = line(Buffer.concat(rest))
+  if (last.text.trim() !== '') yield last
+}
+
+function parseLine(run: string, list: ArchiveList, { n, text }: Line): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new ArchiveError(`Архив ${run}/${list}.jsonl: строка ${n} — не JSON`)
+  }
+}
+
+/**
+ * Записи списка по одной, без первых `skip`; файла нет — ни одной. Строка не JSON — ошибка с её
+ * номером, без текста.
+ */
+export async function* listItems(
+  root: string,
+  run: string,
+  list: ArchiveList,
+  skip = 0,
+): AsyncGenerator<unknown> {
+  let passed = 0
+  for await (const line of listLines(root, run, list)) {
+    passed += 1
+    if (passed > skip) yield parseLine(run, list, line)
+  }
+}
+
+/** Записи списка по ключу: читает их из файла, в памяти — только места строк. */
+export type ListLookup = (keys: ReadonlySet<number>) => Promise<unknown[]>
+
+/**
+ * Указатель списка по ключу записи (`keyOf`; null — запись не ищут). Записи отдаются в порядке
+ * файла. Список заменили — указатель строится заново.
+ */
+export async function lookupList(
+  root: string,
+  run: string,
+  list: ArchiveList,
+  keyOf: (item: unknown) => number | null,
+): Promise<ListLookup> {
+  /** Ключ → номер строки, её начало и длина, подряд. */
+  const places = new Map<number, number[]>()
+  for await (const line of listLines(root, run, list)) {
+    const key = keyOf(parseLine(run, list, line))
+    if (key === null) continue
+    const known = places.get(key)
+    if (known) known.push(line.n, line.start, line.size)
+    else places.set(key, [line.n, line.start, line.size])
+  }
+  return async (keys) => {
+    const found: Omit<Line, 'text'>[] = []
+    for (const key of keys) {
+      const place = places.get(key) ?? []
+      for (let i = 0; i < place.length; i += 3) {
+        found.push({ n: place[i] ?? 0, start: place[i + 1] ?? 0, size: place[i + 2] ?? 0 })
+      }
+    }
+    if (found.length === 0) return []
+    found.sort((a, b) => a.start - b.start)
+    const file = await open(listFile(root, run, list), 'r')
+    try {
+      const items: unknown[] = []
+      for (const { n, start, size } of found) {
+        const bytes = Buffer.alloc(size)
+        await file.read(bytes, 0, size, start)
+        items.push(parseLine(run, list, { n, start, size, text: bytes.toString('utf8') }))
+      }
+      return items
+    } finally {
+      await file.close()
+    }
+  }
+}
+
+/** Список из архива; файла нет — null. */
 export async function readList(
   root: string,
   run: string,
   list: ArchiveList,
 ): Promise<unknown[] | null> {
-  const lines = await listLines(root, run, list)
-  if (lines === null) return null
+  if (!(await hasList(root, run, list))) return null
   const items: unknown[] = []
-  for await (const [n, line] of lines) {
-    try {
-      items.push(JSON.parse(line))
-    } catch {
-      throw new ArchiveError(`Архив ${run}/${list}.jsonl: строка ${n} — не JSON`)
-    }
-  }
+  for await (const item of listItems(root, run, list)) items.push(item)
   return items
 }
 
 /** Число записей списка — без чтения его в память; файла нет — 0. */
 export async function countList(root: string, run: string, list: ArchiveList): Promise<number> {
-  const lines = await listLines(root, run, list)
   let count = 0
-  if (lines !== null) for await (const _ of lines) count += 1
+  for await (const _ of listLines(root, run, list)) count += 1
   return count
 }
 

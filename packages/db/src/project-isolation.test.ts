@@ -88,6 +88,8 @@ const migrationNames = [
   '0066_merged_tasks',
   '0067_several_open_deals',
   '0068_intake_source_deal_mode',
+  '0069_external_link_record_idx',
+  '0070_pipedrive_pipeline_skip',
 ]
 
 /**
@@ -240,6 +242,8 @@ const tablesOfMigration = [
   // 0064_sign_in_attempt
   'sign_in_attempt',
   'known_device',
+  // 0070_pipedrive_pipeline_skip
+  'pipedrive_pipeline_skip',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -462,6 +466,8 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0070_pipedrive_pipeline_skip', 'Down', 'Success'],
+          ['0069_external_link_record_idx', 'Down', 'Success'],
           ['0068_intake_source_deal_mode', 'Down', 'Success'],
           ['0067_several_open_deals', 'Down', 'Success'],
           ['0066_merged_tasks', 'Down', 'Success'],
@@ -564,6 +570,8 @@ describe('схема и изоляция проектов', () => {
           ['0066_merged_tasks', 'Success'],
           ['0067_several_open_deals', 'Success'],
           ['0068_intake_source_deal_mode', 'Success'],
+          ['0069_external_link_record_idx', 'Success'],
+          ['0070_pipedrive_pipeline_skip', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3218,7 +3226,7 @@ describe('схема и изоляция проектов', () => {
       const { rows } = await sql<{ table: string; privileges: string[] }>`
         select t.name as "table", array_agg(p.privilege order by p.privilege) as privileges
         from unnest(array['pipedrive_route', 'pipedrive_cursor', 'pipedrive_inbox',
-          'pipedrive_issue', 'pipedrive_unmapped']) as t(name)
+          'pipedrive_issue', 'pipedrive_unmapped', 'pipedrive_pipeline_skip']) as t(name)
         cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
           'REFERENCES', 'TRIGGER']) as p(privilege)
         where has_table_privilege(${APP_USER}, t.name, p.privilege)
@@ -3230,19 +3238,42 @@ describe('схема и изоляция проектов', () => {
         { table: 'pipedrive_cursor', privileges: full },
         { table: 'pipedrive_inbox', privileges: full },
         { table: 'pipedrive_issue', privileges: ['INSERT', 'SELECT', 'UPDATE'] },
+        { table: 'pipedrive_pipeline_skip', privileges: ['DELETE', 'INSERT', 'SELECT'] },
         { table: 'pipedrive_route', privileges: full },
         { table: 'pipedrive_unmapped', privileges: full },
       ])
     })
 
-    it('индекс external_link_entity_idx: номер Pipedrive ищется по записи CRM', async () => {
-      const { rows } = await sql<{ definition: string }>`
-        select indexdef as definition from pg_indexes
+    it('индекс external_link_record_idx: номер Pipedrive ищется по записи CRM', async () => {
+      const { rows } = await sql<{ name: string; definition: string }>`
+        select indexname as name, indexdef as definition from pg_indexes
         where schemaname = 'public' and tablename = 'external_link'
-          and indexname = 'external_link_entity_idx'
+          and indexname in ('external_link_record_idx', 'external_link_entity_idx')
       `.execute(owner)
-      expect(rows).toHaveLength(1)
-      expect(rows[0]?.definition).toMatch(/\(project_id, entity_type, source, entity_id\)$/)
+      expect(rows.map((r) => r.name)).toEqual(['external_link_record_idx'])
+      expect(rows[0]?.definition).toMatch(/\(project_id, entity_id, entity_type, source\)$/)
+    })
+
+    it('поиск ссылки по id внешней системы идёт по уникальному ключу и без статистики таблицы', async () => {
+      const trx = await owner.startTransaction().execute()
+      try {
+        // Как посреди первичной загрузки: строк много, а статистики о них ещё нет.
+        await sql`
+          insert into external_link (project_id, entity_type, entity_id, source, external_id)
+          select ${projectA}::uuid, 'contact', gen_random_uuid()::text, 'pipedrive', n::text
+          from generate_series(1, 5000) n
+        `.execute(trx)
+        const { rows } = await sql<{ 'QUERY PLAN': string }>`
+          explain select entity_id from external_link
+          where project_id = ${sql.lit(projectA)}::uuid and entity_type = 'contact'
+            and source = 'pipedrive' and external_id = '4321'
+        `.execute(trx)
+        expect(rows.map((r) => r['QUERY PLAN']).join('\n')).toContain(
+          'external_link_project_id_entity_type_source_external_id_key',
+        )
+      } finally {
+        await trx.rollback().execute()
+      }
     })
 
     it('функции 0059 — security definer с фиксированным search_path, EXECUTE только у alpi_app', async () => {
@@ -3377,6 +3408,8 @@ describe('схема и изоляция проектов', () => {
           ['0066_merged_tasks', 'Success'],
           ['0067_several_open_deals', 'Success'],
           ['0068_intake_source_deal_mode', 'Success'],
+          ['0069_external_link_record_idx', 'Success'],
+          ['0070_pipedrive_pipeline_skip', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

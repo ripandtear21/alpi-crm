@@ -361,7 +361,7 @@ describe('pipedrive-sync load', () => {
     expect(resumed.exit).toBe(0)
     expect(resumed.output).toContain('Продолжение загрузки')
     const paths = resumed.fake.requests.map((r) => r.path)
-    expect(paths[0]).toBe('/api/v2/activities')
+    expect(paths.slice(0, 2)).toEqual(['/v1/users/me', '/api/v2/activities'])
     expect(paths).not.toContain('/api/v2/deals')
     expect(paths).not.toContain('/api/v2/persons')
     expect(paths).not.toContain('/v1/users')
@@ -389,11 +389,24 @@ describe('pipedrive-sync load', () => {
       { entity: 'deal', pipedrive_id: '1051', project_id: alpi },
     ])
 
+    // Маршрут добавили посреди загрузки: команда не продолжает и не обещает продолжить так же.
+    expect((await cli(['route', 'set', '3', 'alpi'])).exit).toBe(0)
+    const refused = await load([], fakeLoadPipedrive(late))
+    expect(refused.exit).toBe(1)
+    expect(refused.errors).toEqual([
+      expect.stringContaining('воронка 3: было «без маршрута», стало «alpi, код pd-3»'),
+    ])
+    expect(refused.fake.requests).toEqual([])
+    expect((await cli(['route', 'unset', '3'])).exit).toBe(0)
+
     // Следующий запуск: всё уже в архиве и записано — только досвязывание.
     const resumed = await load([], fakeLoadPipedrive(late))
     expect(resumed.errors).toEqual([])
     expect(resumed.exit).toBe(0)
-    expect(resumed.fake.requests.map((r) => r.path)).toEqual(['/api/v2/persons/999'])
+    expect(resumed.fake.requests.map((r) => r.path)).toEqual([
+      '/v1/users/me',
+      '/api/v2/persons/999',
+    ])
     expect(resumed.output).toContain('deal: в архиве 51; записано в прошлом запуске')
     expect(resumed.output).toContain('Досвязывание: проходов 1, дочитано 1, не найдено 0')
     expect(await openIssues('PENDING_LINK')).toEqual([])
@@ -456,8 +469,11 @@ describe('pipedrive-sync load', () => {
       ],
     }
     const run = await load([], fakeLoadPipedrive(gone))
-    expect(run.errors).toEqual([])
-    expect(run.exit).toBe(0)
+    // Открытая сделка без контакта не записана — данные неполные, код 1.
+    expect(run.errors).toEqual([
+      expect.stringMatching(/^Не записано, deals: PENDING_LINK — 1 \(id 1052\)\. /),
+    ])
+    expect(run.exit).toBe(1)
     const byId = run.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
     expect(byId.map((r) => r.path)).toEqual(['/api/v2/persons/998'])
     expect(run.output).toContain('Досвязывание: проходов 1, дочитано 0, не найдено 1')
@@ -483,8 +499,8 @@ describe('pipedrive-sync load', () => {
         extraActivities: [{ ...ACTIVITIES[0], id: 3998, deal_id: 1054 }],
       }),
     )
-    expect(twoPasses.errors).toEqual([])
-    expect(twoPasses.exit).toBe(0)
+    expect(twoPasses.errors).toHaveLength(1)
+    expect(twoPasses.exit).toBe(1)
     const again = twoPasses.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
     expect(again.map((r) => r.path).sort()).toEqual(['/api/v2/persons/995', '/api/v2/persons/998'])
     expect(twoPasses.output).toContain('Досвязывание: проходов 3, дочитано 2, не найдено 1')

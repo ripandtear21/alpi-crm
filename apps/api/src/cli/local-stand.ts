@@ -39,6 +39,8 @@ const USAGE = `Локальный стенд CRM. Команды:
   pnpm stand up                          поднять стенд (Ctrl+C — остановить)
   pnpm stand owner <email> [имя]         создать владельца CRM
   pnpm stand route set <id воронки Pipedrive> <alpi|franch>
+  pnpm stand route unset <id воронки Pipedrive>        снять маршрут
+  pnpm stand route skip <id воронки Pipedrive>         не переносить (unskip — вернуть)
   pnpm stand route list                  какие воронки куда идут
   pnpm stand load --dry-run              проверка загрузки: в базе ничего не остаётся
   pnpm stand load                        загрузка из Pipedrive

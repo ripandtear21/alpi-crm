@@ -12,10 +12,10 @@ import type { DealWrite } from './deals.ts'
 import { unmappedFieldIssues } from './fields.ts'
 import {
   DEAL_LABEL_LIMIT,
-  flushIssues,
   newIssues,
   PENDING_LABEL,
   type PendingIssues,
+  withIssues,
 } from './issues.ts'
 import { firstAdmin, LEAD_LABEL_NAME } from './leads.ts'
 import {
@@ -576,7 +576,7 @@ async function setDealLabels(
  * где копия записана или не изменилась, — состав меток как в Pipedrive. Где копия ушла (корзина,
  * перенос, объединение), проблемы меток закрывает сама сделка: их коды — среди её кодов
  * (DEAL_ISSUE_CODES, deals.ts), и так же на путях без записи сделки (trashLinked, mergeLinked).
- * Своя транзакция на проект, проблемы — после неё. Возвращает исход `labels`, если связи менялись.
+ * Своя транзакция на проект, проблемы — в ней. Возвращает исход `labels`, если связи менялись.
  */
 export async function writeDealLabels(
   db: Kysely<Database>,
@@ -591,9 +591,8 @@ export async function writeDealLabels(
     if (projectId === null || id === null || !WRITTEN.has(write.outcome)) continue
     const issues = newIssues(pd.updatedAt)
     const changed = await withSyncProject(db, projectId, (trx) =>
-      setDealLabels(trx, projectId, id, pd, issues),
+      withIssues(trx, issues, () => setDealLabels(trx, projectId, id, pd, issues)),
     )
-    await flushIssues(db, issues)
     if (changed) outcomes.push('labels')
   }
   return outcomes

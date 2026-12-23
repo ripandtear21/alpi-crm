@@ -14,6 +14,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
+import type { PendingIssues } from './issues.ts'
 import {
   currentProject,
   findLinked,
@@ -719,6 +720,73 @@ export async function mapCustomValues(
     unmapped,
   )
   return { custom, unmappedFields }
+}
+
+/** Копия записи Pipedrive в CRM, чьи пользовательские поля пишутся: `unmappedAs` — mapCustomValues. */
+export interface CustomCopy {
+  projectId: string
+  id: string
+  entity: FieldEntity
+  unmappedAs?: { entityType: PipedriveEntityType; id: string }
+}
+
+/**
+ * Та же версия записи `raw`, а поле для её значения завели после записи (UNMAPPED_FIELD;
+ * `load --entities contact`, затем полная загрузка): значения из `pipedrive_unmapped`
+ * дописываются в `custom` копии (spec.md, «Новое поле или вариант в Pipedrive»). Значений,
+ * которым теперь есть поле, нет — один запрос и ничего больше.
+ */
+export async function fillCustomValues(
+  trx: Transaction<Database>,
+  copy: CustomCopy,
+  raw: unknown,
+  fields: ReadonlyMap<string, PdField>,
+  issues: PendingIssues,
+): Promise<void> {
+  const { entity, unmappedAs } = copy
+  const pdId = unmappedAs?.id ?? (isObject(raw) ? String(raw.id) : '')
+  const { rows } = await sql<{ ready: boolean }>`
+    select exists (
+      select 1 from pipedrive_unmapped u
+      cross join lateral jsonb_object_keys(u.data -> ${CUSTOM_FIELDS_KEY}::text) as k(key)
+      join external_link l on l.project_id = u.project_id and l.source = 'pipedrive'
+        and l.entity_type = 'field' and l.external_id = k.key
+      where u.project_id = ${currentProject}
+        and u.entity_type = ${unmappedAs?.entityType ?? entity} and u.entity_id = ${pdId}
+    ) as ready
+  `.execute(trx)
+  if (!rows[0]?.ready) return
+  const mapped = await mapCustomValues(trx, entity, raw, fields, unmappedAs)
+  issues.raise.push(...unmappedFieldIssues(copy.projectId, entity, mapped.unmappedFields))
+  await sql`
+    update ${sql.table(entity)} set custom = custom || ${JSON.stringify(mapped.custom)}::jsonb
+    where id = ${copy.id} and not custom @> ${JSON.stringify(mapped.custom)}::jsonb
+  `.execute(trx)
+}
+
+/**
+ * Закрывает в проекте UNMAPPED_FIELD полей, которые уже заведены и чьих значений в
+ * `pipedrive_unmapped` не осталось (fillCustomValues). Просматривает все строки
+ * `pipedrive_unmapped` проекта — раз за загрузку.
+ */
+export async function closeFilledFields(db: Kysely<Database>, projectId: string): Promise<void> {
+  await withSyncProject(db, projectId, (trx) =>
+    sql`
+      update pipedrive_issue i set resolved_at = now()
+      where i.project_id = ${currentProject} and i.code = ${UNMAPPED_FIELD}
+        and i.resolved_at is null
+        and exists (
+          select 1 from external_link l
+          where l.project_id = i.project_id and l.source = 'pipedrive'
+            and l.entity_type = 'field' and l.external_id = i.pipedrive_id
+        )
+        and not exists (
+          select 1 from pipedrive_unmapped u
+          where u.project_id = i.project_id
+            and u.data -> ${CUSTOM_FIELDS_KEY}::text ? i.pipedrive_id
+        )
+    `.execute(trx),
+  )
 }
 
 /** Значение поля CRM типа `type` из значения Pipedrive; не ложится — null. */

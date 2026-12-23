@@ -11,10 +11,10 @@ import { z } from 'zod'
 import { findNoteImages } from '../notes/images.ts'
 import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES } from '../notes/openapi.ts'
 import type { PipedriveClient, Query } from '../pipedrive-filters/client.ts'
-import { defaultProjectId } from './contacts.ts'
+import { atHome, defaultProjectId, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
 import {
   isNewer,
@@ -26,7 +26,7 @@ import {
   timeSchema,
 } from './pd-schema.ts'
 import { classifyImageUrl } from './probe.ts'
-import { projectIds, trashRow } from './trash-links.ts'
+import { deletedByUser, projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Заметки из Pipedrive (тикет crm-pipedrive-sync/14; spec.md, «Запись»; ADR 0001, 0008).
@@ -67,7 +67,7 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   тикет 16, trashLinked): копии в корзину, `updated_at` — время удаления, более старая живая
 //   версия копию не вернёт. Заметки в Pipedrive не объединяются — шагов объединения нет.
 // - Запись — withSyncProject: триггер deal_touch не сдвигает «Час оновлення» сделки; без событий
-//   CRM, без журнала. Проблемы — после транзакции записи (issues.ts), без текста заметки: только
+//   CRM, без журнала. Проблемы — в транзакции записи (issues.ts), без текста заметки: только
 //   id и код.
 // - Закрепление (тикет 25; столбец note.pinned_at, `crm-pipedrive-look/02`): заметка закреплена,
 //   если в Pipedrive стоит флаг закрепления той записи, к которой она привязана в CRM
@@ -173,12 +173,14 @@ export function toNote(raw: unknown): PdNote {
   }
 }
 
+export const NOTES_PATH = '/v1/notes'
+
 /** Заметки Pipedrive: `GET /v1/notes` по страницам; `query` — например `updated_since` опроса. */
 export async function fetchNotes(
   client: Pick<PipedriveClient, 'getAll'>,
   query?: Query,
 ): Promise<unknown[]> {
-  return client.getAll('/v1/notes', query)
+  return client.getAll(NOTES_PATH, query)
 }
 
 /** Пользователи, которые нужны записи заметок. */
@@ -186,14 +188,19 @@ export interface NoteSyncContext {
   db: Kysely<Database>
   /** Пользователи Pipedrive после `upsertUser` (users.ts): id Pipedrive → учётная запись. */
   users: ReadonlyMap<number, SyncedUser>
+  /** Сделки воронок, которые не переносят (LoadContext.skippedDeals): их заметки — тоже. */
+  skippedDeals?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
+  /** Проекты контакта и организации по их сделкам (PartyHomes); не задано — по живым копиям. */
+  homes?: PartyHomes | undefined
 }
 
 /**
  * Что стало с заметкой в проекте: `created`, `updated`; `unchanged` — версия не новее;
  * `trashed` — в корзине (удалена в Pipedrive или ушла в другой проект); `skipped` — удалена в
- * Pipedrive и копии нет, или заметка ни к чему не привязана; `blocked` — проблема, заметка не
+ * Pipedrive и копии нет, заметка ни к чему не привязана или воронку её сделки не переносят;
+ * `blocked` — проблема, заметка не
  * тронута.
  */
 export type NoteOutcome = 'created' | 'updated' | 'unchanged' | 'trashed' | 'skipped' | 'blocked'
@@ -242,6 +249,8 @@ export async function noteRow(trx: Transaction<Database>, pipedriveId: number, l
       'id',
       'updated_at',
       'deleted_at',
+      'deleted_by',
+      'deleted_by_api_key_id',
       'deal_id',
       'contact_id',
       'organization_id',
@@ -358,6 +367,12 @@ async function balancePins(
       from note n
       left join external_link l on l.project_id = n.project_id and l.entity_type = ${ENTITY}
         and l.source = ${PIPEDRIVE_SOURCE} and l.entity_id = n.id::text
+        -- Повтор условия готовыми значениями: приведение uuid к text под row-level security не
+        -- уходит в индекс, и без этой строки читались бы все ссылки на заметки проекта.
+        and l.entity_id = any(array(
+          select own.id::text from note own
+          where own.project_id = ${projectId} and ${sql.ref(`own.${record.column}`)} = ${record.id}
+        ))
       where n.project_id = ${projectId} and ${sql.ref(`n.${record.column}`)} = ${record.id}
         and n.deleted_at is null
     ) candidate
@@ -780,7 +795,7 @@ const attached = (pd: PdNote) =>
 
 /**
  * Пишет заметку Pipedrive `raw` (запись `GET /v1/notes`) в проект её записи — своя транзакция
- * `withSyncProject`, затем проблемы. Удалённая (`active_flag = false`) — в корзину во всех
+ * `withSyncProject` вместе с проблемами. Удалённая (`active_flag = false`) — в корзину во всех
  * проектах с копией. Ушла в другой проект — там пишется, в остальных, когда в новом живая копия
  * этой версии, — в корзину. Проекты — `ctx.projects` (зеркала; не задано — все): копия вне
  * зеркала не трогается. Сделки, контакты и организации пишутся раньше заметок (spec.md,
@@ -796,6 +811,7 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     projectId: string
     row: NoteRow | null
     records: Record<TargetKind, string | null>
+    contactLinked: boolean
     issues: boolean
   }[] = []
   for (const projectId of await projectIds(ctx.db, ctx.projects)) {
@@ -807,6 +823,9 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
         contact: await recordIn(trx, pd, 'contact'),
         organization: await recordIn(trx, pd, 'organization'),
       },
+      contactLinked:
+        pd.personPipedriveId !== null &&
+        (await findLinked(trx, 'contact', pd.personPipedriveId)) !== null,
       issues: await hasNoteIssues(trx, pd.pipedriveId),
     }))
     seen.push(state)
@@ -815,50 +834,70 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     pd,
     seen.some((s) => s.records.contact !== null),
   )
+  const copies = seen.filter((s) => s.records[kind] !== null).map((s) => s.projectId)
+  const party = kind === 'contact' ? pd.personPipedriveId : pd.organizationPipedriveId
   const projectId = await chooseProject(
     ctx.db,
-    seen.filter((s) => s.records[kind] !== null).map((s) => s.projectId),
+    kind === 'deal' ? copies : await atHome(copies, ctx.homes, kind, party ?? 0),
   )
+  const pendingKey = noteKey(null, pd.pipedriveId, PENDING_LINK)
   if (projectId === null) {
-    await flushIssues(ctx.db, {
-      raise: [{ ...noteKey(null, pd.pipedriveId, PENDING_LINK), blocking: true }],
-      resolve: [],
-    })
+    if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {
+      await flushIssues(ctx.db, { raise: [], resolve: [pendingKey] })
+      return [{ projectId: null, id: null, outcome: 'skipped' }]
+    }
+    await flushIssues(ctx.db, { raise: [{ ...pendingKey, blocking: true }], resolve: [] })
     return [{ projectId: null, id: null, outcome: 'blocked' }]
   }
   const others = seen.filter((s) => s.projectId !== projectId)
   // Копия в другом проекте новее этой версии — версия устаревшая: не пишется, иначе живых копий
   // было бы две.
+  const own = seen.find((s) => s.projectId === projectId)?.row ?? null
   if (others.some((s) => s.row !== null && isNewer(s.row.updated_at, pd.updatedAt))) {
-    const own = seen.find((s) => s.projectId === projectId)?.row ?? null
     return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
+  }
+  const retireOthers = async () => {
+    const retired: NoteWrite[] = []
+    for (const other of others) {
+      if (other.row === null && !other.issues) continue
+      const done = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt)
+      if (done.id !== null) retired.push({ projectId: other.projectId, ...done })
+    }
+    return retired
+  }
+  if (
+    deletedByUser(
+      own,
+      others.map((s) => s.row),
+      pd.updatedAt,
+    )
+  ) {
+    return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers())]
   }
   // Живая копия этой же версии в другом проекте: заметку туда увёл перенос, а не удаление.
   const comeBack = others.some(
     (s) => s.row !== null && s.row.deleted_at === null && sameTime(s.row.updated_at, pd.updatedAt),
   )
 
-  // Запись заметки нашлась — связь есть (writeNote поднимет проблему снова, если она пропала).
+  // Запись заметки нашлась — связь есть (writeNote поднимет проблему снова, если она пропала). На
+  // организации вместо контакта, которого в CRM ещё не было, заметка ждёт его: досвязывание
+  // перенесёт её. Контакт в корзине — удалён, ждать нечего.
   const issues = newIssues(pd.updatedAt)
-  issues.resolve.push(noteKey(null, pd.pipedriveId, PENDING_LINK))
+  const waitsContact =
+    kind === 'organization' && pd.personPipedriveId !== null && !seen.some((s) => s.contactLinked)
+  if (waitsContact) issues.raise.push({ ...pendingKey, blocking: false })
+  else issues.resolve.push(pendingKey)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
-    writeNote(trx, ctx, projectId, pd, kind, comeBack, issues),
+    withIssues(trx, issues, () => writeNote(trx, ctx, projectId, pd, kind, comeBack, issues)),
   )
-  await flushIssues(ctx.db, issues)
-  const writes: NoteWrite[] = [{ projectId, ...write }]
-  if (!current) return writes
+  if (!current) return [{ projectId, ...write }]
 
   // В проекте заметки живая копия этой версии — копии в других проектах в корзину, и при повторе
   // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает и повтор
   // без записи, но только не новее этой версии (тикет 16): сбой закрытия после коммита (долг
   // тикета 14) доделывает следующий проход той же версии — ночная сверка, — а проблему более
   // новой версии повтор не закрывает.
-  for (const other of others) {
-    if (other.row === null && !other.issues) continue
-    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt)
-    if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
-  }
-  return writes
+  return [{ projectId, ...write }, ...(await retireOthers())]
 }
 
 /**

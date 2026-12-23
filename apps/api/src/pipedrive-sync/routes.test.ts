@@ -5,6 +5,7 @@ import {
   defaultPipelineCode,
   findRoute,
   listRoutes,
+  listSkippedPipelines,
   parsePipedrivePipelineId,
   RouteError,
   runRouteCommand,
@@ -51,6 +52,37 @@ describe('routes', () => {
       pipelineCode: 'main',
     })
     expect(await findRoute(sync.appDb, 999)).toBeNull()
+  })
+
+  it('route skip ставит воронку в список «не переносить», unskip убирает; маршрут и список исключают друг друга', async () => {
+    expect(await runRouteCommand(sync.appDb, ['skip', '91'])).toBe('91\tне переносить')
+    // Повтор ничего не меняет.
+    await runRouteCommand(sync.appDb, ['skip', '91'])
+    expect(await listSkippedPipelines(sync.appDb)).toEqual([91])
+    expect((await runRouteCommand(sync.appDb, ['list'])).split('\n').at(-1)).toBe(
+      '91\tне переносить',
+    )
+    await expect(runRouteCommand(sync.appDb, ['set', '91', 'sync-a'])).rejects.toThrow(
+      /в списке «не переносить»: сначала route unskip 91/,
+    )
+    await expect(runRouteCommand(sync.appDb, ['skip', '11'])).rejects.toThrow(
+      /есть маршрут в проект «sync-b»/,
+    )
+    await expect(runRouteCommand(sync.appDb, ['skip', 'abc'])).rejects.toThrow(RouteError)
+    await runRouteCommand(sync.appDb, ['unskip', '91'])
+    expect(await listSkippedPipelines(sync.appDb)).toEqual([])
+    await expect(runRouteCommand(sync.appDb, ['unskip', '91'])).rejects.toThrow(/нет в списке/)
+  })
+
+  it('route unset снимает маршрут: после него воронку можно внести в «не переносить»', async () => {
+    await runRouteCommand(sync.appDb, ['set', '92', 'sync-a'])
+    await expect(runRouteCommand(sync.appDb, ['skip', '92'])).rejects.toThrow(/route unset 92/)
+    expect(await runRouteCommand(sync.appDb, ['unset', '92'])).toBe('92\tмаршрут снят')
+    expect(await findRoute(sync.appDb, 92)).toBeNull()
+    await runRouteCommand(sync.appDb, ['skip', '92'])
+    await runRouteCommand(sync.appDb, ['unskip', '92'])
+    await expect(runRouteCommand(sync.appDb, ['unset', '92'])).rejects.toThrow(/маршрута нет/)
+    await expect(runRouteCommand(sync.appDb, ['unset', 'abc'])).rejects.toThrow(RouteError)
   })
 
   it('несуществующий проект, неверный код воронки и неверный id — отказ, маршрут не пишется', async () => {

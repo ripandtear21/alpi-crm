@@ -18,7 +18,7 @@ export const VOLUME_TOKEN = 'vygadanyi-volume-token-0123456789abcdef'
  */
 const FULL = {
   deals: 206_000,
-  /** Открытые — первые по номеру; у каждой свой контакт. */
+  /** Открытые — первые по номеру; у каждой пятидесятой пары — один контакт и лид (personOf, leads). */
   openDeals: 90_000,
   archivedDeals: 14_000,
   dealsWithProducts: 10_000,
@@ -80,7 +80,13 @@ const v1Time = (iso: string) => iso.slice(0, 19).replace('T', ' ')
 /** Номер записи → запись Pipedrive; номера с 1. */
 function records(volume: Volume) {
   const deals = volume.deals + volume.archivedDeals
-  const personOf = (id: number) => ((id - 1) % volume.persons) + 1
+  /** У открытых сделок 1 и 2, 51 и 52… — один контакт в одной воронке. */
+  const personOf = (id: number) => {
+    const paired = id % 50 === 1 && id < volume.openDeals
+    return paired ? id + 1 : ((id - 1) % volume.persons) + 1
+  }
+  /** Лид — третья открытая сделка такого контакта, пока контакты с парой есть. */
+  const leadPerson = (n: number) => (((n - 1) * 50 + 1) % volume.persons) + 1
   const deal = (id: number) => {
     const alpi = id % 10 !== 0
     const status = id <= volume.openDeals ? 'open' : id % 8 === 0 ? 'won' : 'lost'
@@ -189,7 +195,7 @@ function records(volume: Volume) {
         pinned_to_deal_flag: false,
       }),
     },
-    leads: { count: volume.leads, make: (n: number) => lead(n, false, personOf(n)) },
+    leads: { count: volume.leads, make: (n: number) => lead(n, false, leadPerson(n)) },
     archivedLeads: {
       count: volume.archivedLeads,
       make: (n: number) => lead(volume.leads + n, true, personOf(n)),
@@ -233,10 +239,53 @@ const dealProduct = (deal: number) => ({
   update_time: updated(deal),
 })
 
-/** `fetch` поддельного Pipedrive: v2 — курсор (номер записи), v1 — `start`/`limit`. */
-export function volumeFake(volume: Volume): typeof globalThis.fetch {
-  const all = records(volume)
+/** Запись, которой в Pipedrive нет ни в списке, ни по id. */
+const NOWHERE = 900_000_000
+
+/**
+ * Выгрузка с изъянами: у каждой `every`-й записи списка — связь, которой нет в списках (по id есть
+ * или нет нигде), или данные, которых база не примет.
+ */
+function flawed(all: ReturnType<typeof records>, volume: Volume, every: number) {
+  type Source<T> = { count: number; make: (n: number) => T }
+  const total = volume.deals + volume.archivedDeals
+  const change = <T extends object>(
+    source: Source<T>,
+    nth: number,
+    extra: (id: number) => object,
+  ) =>
+    ({
+      count: source.count,
+      make: (n: number) =>
+        n % every === nth ? { ...source.make(n), ...extra(n) } : source.make(n),
+    }) as Source<T>
+  const loose = (id: number) => ({ deal_id: total + id })
+  const deals = change(all.deals, 1, (id) => ({ person_id: volume.persons + id }))
+  const activities = change(all.activities, 1, loose)
+  return {
+    ...all,
+    deals: change(deals, 2, () => ({ currency: 'XXX' })),
+    persons: change(all.persons, 3, (id) => ({ first_name: `Особа\u0000${id}` })),
+    activities: change(activities, 2, (id) => ({ deal_id: NOWHERE + id })),
+    notes: change(all.notes, 3, loose),
+  }
+}
+
+/**
+ * `fetch` поддельного Pipedrive: v2 — курсор (номер записи), v1 — `start`/`limit`. `every` —
+ * изъян у каждой `every`-й записи (flawed), `page` — записей в ответе самое большее.
+ */
+export function volumeFake(
+  volume: Volume,
+  { every = 0, page = 500 }: { every?: number; page?: number } = {},
+): typeof globalThis.fetch {
+  const whole = records(volume)
+  const all = every > 0 ? flawed(whole, volume, every) : whole
   type Source = { count: number; make: (n: number) => unknown }
+  const byId: Record<string, (id: number) => unknown> = {
+    deals: (id) => ({ ...whole.deals.make(id), is_archived: false, archive_time: null }),
+    persons: whole.persons.make,
+  }
   const paged: Record<string, Source> = {
     '/api/v2/deals': all.deals,
     '/api/v2/deals/archived': all.archivedDeals,
@@ -268,7 +317,7 @@ export function volumeFake(volume: Volume): typeof globalThis.fetch {
     const source = paged[url.pathname]
     if (source) {
       const start = Number(url.searchParams.get('cursor') ?? url.searchParams.get('start') ?? 0)
-      const limit = Number(url.searchParams.get('limit') ?? 500)
+      const limit = Math.min(page, Number(url.searchParams.get('limit') ?? 500))
       const size = Math.max(0, Math.min(limit, source.count - start))
       const next = start + size < source.count ? start + size : null
       return json(
@@ -283,6 +332,9 @@ export function volumeFake(volume: Volume): typeof globalThis.fetch {
       const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
       return json(ids.filter((id) => id <= volume.dealsWithProducts).map(dealProduct))
     }
+    const [, name = '', id = ''] = /^\/api\/v2\/(deals|persons)\/(\d+)$/.exec(url.pathname) ?? []
+    const one = byId[name]
+    if (one && Number(id) < NOWHERE) return json(one(Number(id)))
     const list = short[url.pathname]
     return list ? json(list) : new Response('{}', { status: 404 })
   }) as typeof globalThis.fetch

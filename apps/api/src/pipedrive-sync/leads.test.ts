@@ -550,6 +550,20 @@ describe('лиды Pipedrive', () => {
     ])
   })
 
+  it('поле завели после записи лида — та же версия дописывает значение', async () => {
+    const key = `u${'6'.padStart(39, '0')}`
+    const [sample] = ctx.fields.values()
+    if (!sample) throw new Error('нет описаний полей')
+    const late: PdField = { ...sample, key, name: 'Пізнє поле', type: 'varchar', options: [] }
+    const fields = new Map([...ctx.fields, [key, late]])
+    const raw = lead(L1, { [key]: 'x', update_time: T4 })
+    await upsertLead({ ...ctx, fields }, raw)
+    expect(Object.values((await leadDeal(L1)).custom as Record<string, unknown>)).not.toContain('x')
+    await syncProjectFields(sync.appDb, alpi, 'deal', [...fields.values()], new Set([key]))
+    expect(await upsertLead({ ...ctx, fields }, raw)).toMatchObject([{ outcome: 'unchanged' }])
+    expect(Object.values((await leadDeal(L1)).custom as Record<string, unknown>)).toContain('x')
+  })
+
   it('основная воронка: архивная или допродажная пропускается, удалённый первый этап — следующий живой', async () => {
     const mainPipeline = (await linked('pipeline', PIPELINE_MAIN)) ?? ''
     const firstStage = (await linked('stage', 41)) ?? ''

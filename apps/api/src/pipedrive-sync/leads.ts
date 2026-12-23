@@ -7,15 +7,17 @@ import { defaultProjectId } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, linkedParty, NO_CONTACT, UNKNOWN_CURRENCY } from './deals.ts'
 import {
+  fillCustomValues,
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
   unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, linkedIds, relink } from './links.ts'
 import { isNewer, optionalIdSchema, parse, pdTime, sameTime, timeSchema } from './pd-schema.ts'
+import { listRoutes } from './routes.ts'
 import { projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
@@ -186,14 +188,13 @@ export function leadCustomFields(
   return out
 }
 
+export const LEADS_PATH = '/v1/leads'
+/** Архивные лиды, без `updated_since`: только в архив JSON. */
+export const ARCHIVED_LEADS_PATH = '/v1/leads/archived'
+
 /** Активные лиды (`/v1/leads`); `query` — отбор (например, `updated_since` опроса, тикет 16). */
 export function fetchLeads(client: Pick<PipedriveSyncClient, 'getAll'>, query?: Query) {
-  return client.getAll('/v1/leads', query)
-}
-
-/** Архивные лиды (`/v1/leads/archived`, без `updated_since`): только в архив JSON. */
-export function fetchArchivedLeads(client: Pick<PipedriveSyncClient, 'getAll'>) {
-  return client.getAll('/v1/leads/archived')
+  return client.getAll(LEADS_PATH, query)
 }
 
 /** Пользователи и поля, которые нужны записи лидов. */
@@ -234,7 +235,7 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
   if (id === null) return null
   const row = await trx
     .selectFrom('deal')
-    .select(['id', 'updated_at', 'deleted_at', 'pipeline_id', 'organization_id'])
+    .select(['id', 'updated_at', 'deleted_at', 'deleted_by', 'pipeline_id', 'organization_id'])
     .where('id', '=', id)
     .forUpdate()
     .executeTakeFirst()
@@ -242,14 +243,20 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
 }
 
 /**
- * Первый этап основной воронки проекта транзакции: среди воронок из Pipedrive (ссылка
- * `pipeline`), не архивных и не допродажных — первая по порядку Pipedrive (`order_nr` →
- * `position`), в ней — первый живой этап. Нет — null (справочники ещё не записаны).
+ * Первый этап основной воронки проекта транзакции `projectId`: среди воронок из Pipedrive (ссылка
+ * `pipeline`), чей маршрут ведёт сюда, не архивных и не допродажных — первая по порядку Pipedrive
+ * (`order_nr` → `position`), в ней — первый живой этап. Нет — null (справочники ещё не записаны).
+ * Без отбора по маршруту лид лёг бы в пустую копию воронки, которую привязали к другому проекту
+ * после справочников, — и воронка стала бы загруженной не в свой проект (wrongRoutes, routes.ts).
  */
 export async function mainStage(
   trx: Transaction<Database>,
+  projectId: string,
 ): Promise<{ pipelineId: string; stageId: string } | null> {
-  const pipelines = [...(await linkedIds(trx, 'pipeline')).values()]
+  const linked = await linkedIds(trx, 'pipeline')
+  const pipelines = (await listRoutes(trx)).flatMap((route) =>
+    route.projectId === projectId ? (linked.get(String(route.pipedrivePipelineId)) ?? []) : [],
+  )
   if (pipelines.length === 0) return null
   const row = await trx
     .selectFrom('pipeline as p')
@@ -338,7 +345,7 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
  * версии возвращает копию из корзины (тикет 16, ревью круга 1): лид, которого есть в списке, не
  * остаётся в корзине — сверка кладёт лид в корзину по отсутствию в списках, без перечитывания по
  * id, и вернувшийся в список лид той же версии иначе остался бы там. Более старая версия копию
- * из корзины не возвращает.
+ * из корзины не возвращает, и той же версией не возвращается лид, который удалил пользователь CRM.
  */
 async function writeLead(
   trx: Transaction<Database>,
@@ -350,7 +357,8 @@ async function writeLead(
 ): Promise<Omit<LeadWrite, 'projectId'>> {
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
-  const comeBack = row?.deleted_at != null && sameTime(pd.updatedAt, row.updated_at)
+  const comeBack =
+    row?.deleted_at != null && row.deleted_by === null && sameTime(pd.updatedAt, row.updated_at)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !comeBack) {
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.
@@ -370,6 +378,20 @@ async function writeLead(
         issues.resolve.push(key(PENDING_LINK))
       }
     }
+    if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
+      await fillCustomValues(
+        trx,
+        {
+          projectId,
+          id: row.id,
+          entity: 'deal',
+          unmappedAs: { entityType: 'lead', id: pd.pipedriveId },
+        },
+        { custom_fields: leadCustomFields(raw, ctx.fields) },
+        ctx.fields,
+        issues,
+      )
+    }
     return { id: row.id, outcome: 'unchanged' }
   }
 
@@ -385,7 +407,9 @@ async function writeLead(
 
   // PENDING_LINK — одна на все связи: блокирующая без этапа или контакта, иначе (организация)
   // — нет. Воронку записанной сделки-лида синхронизация не меняет.
-  const target = row ? { pipelineId: row.pipeline_id, stageId: null } : await mainStage(trx)
+  const target = row
+    ? { pipelineId: row.pipeline_id, stageId: null }
+    : await mainStage(trx, projectId)
   let pendingBlocking = target === null
   let contactId: string | null = null
   if (pd.personPipedriveId === null) {
@@ -512,7 +536,7 @@ async function retireIn(
 
 /**
  * Пишет лид Pipedrive `raw` (запись `/v1/leads` или `/v1/leads/archived`) в проект лидов — своя
- * транзакция `withSyncProject`, затем проблемы. Архивный или удалённый — копия в корзину.
+ * транзакция `withSyncProject` вместе с проблемами. Архивный или удалённый — копия в корзину.
  * Контакты, организации и сделки пишутся раньше лидов (entities.ts, порядок зависимостей).
  */
 export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<LeadWrite[]> {
@@ -523,9 +547,8 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
   }
   const issues = newIssues()
   const write = await withSyncProject(ctx.db, projectId, (trx) =>
-    writeLead(trx, ctx, projectId, pd, raw, issues),
+    withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues)),
   )
-  await flushIssues(ctx.db, issues)
   return [{ projectId, ...write }]
 }
 
