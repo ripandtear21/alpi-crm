@@ -1,12 +1,21 @@
 import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { createLoadContext, LOAD_ENTITIES } from './entities.ts'
 import { loadFailures, loadReviews, loadSummary, renderLoadReport } from './load.ts'
-import { REASONS, reasonOf, USER_DELETED } from './load-check.ts'
+import { loadArchive } from './load-archive.ts'
+import {
+  checkLists,
+  REASONS,
+  reasonOf,
+  SEVERAL_COPIES,
+  USER_DELETED,
+  WRONG_PROJECT,
+} from './load-check.ts'
 import { deal, LOAD_TOKEN } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
-import { skipPipeline } from './routes.ts'
+import { setRoute, skipPipeline } from './routes.ts'
 import { readSyncStatus } from './status.ts'
 import { type Base, load, loadBench, NOW, openBase, type State } from './testing/load-bench.ts'
 import { openIssueLines, recordSets } from './testing/record-sets.ts'
@@ -211,7 +220,9 @@ describe('причины сверки', () => {
       'Не записано, activities: PENDING_LINK — 1 (id 3002)',
       'Не записано, notes: PENDING_LINK — 1 (id 4002)',
     ])
-    expect(loadReviews(result)).toEqual([])
+    expect(loadReviews(result)).toEqual([
+      expect.stringContaining('deal_products: PENDING_LINK — 1 (id 7002)'),
+    ])
     const summary = loadSummary(result).join('\n')
     expect(summary).toContain(`deals: ${USER_DELETED} — 1 (id 1001)`)
     expect(summary).toContain('notes: её запись удалил пользователь CRM — 1 (id 4001)')
@@ -219,6 +230,74 @@ describe('причины сверки', () => {
 
     await trash(1002, null, null)
     expect(loadFailures(await loaded(base))).toEqual([])
+  })
+})
+
+describe('живая копия не в своём проекте', () => {
+  /** Сверка базы `base`, как в конце загрузки `run`: причина каждого списка → число и номера. */
+  async function check(base: Base, run: string) {
+    const ctx = createLoadContext(
+      base.app,
+      new Set(base.projects.map((p) => p.id)),
+      loadArchive(base.archive, run, LOAD_TOKEN),
+    )
+    const { lists } = await checkLists(ctx, { written: new Set(LOAD_ENTITIES), results: new Map() })
+    return Object.fromEntries(
+      lists.flatMap(({ list, cases }) =>
+        cases.map((c) => [`${list}: ${c.reason}`, { ...c, ids: c.ids.slice(0, 3) }]),
+      ),
+    )
+  }
+  const move = (base: Base, projectCode: string) =>
+    setRoute(base.app, { pipedrivePipelineId: 2, projectCode })
+  /** Копия `type` № `id` в проекте `code` — живая или в корзине синхронизации. */
+  const setCopy = (base: Base, table: 'deal' | 'task', id: number, code: string, live: boolean) =>
+    sql`
+      update ${sql.table(table)} set deleted_at = ${live ? null : NOW}
+      where project_id = (select id from project where code = ${code}) and id in (
+        select entity_id::uuid from external_link
+        where entity_type = ${table} and external_id = ${String(id)})
+    `.execute(base.owner)
+
+  it('сделка — не в проекте маршрута, задача — не в проекте сделки, две живые копии: потери', async () => {
+    const base = await openBase('wrong_project', () => {})
+    const { run } = await loaded(base)
+    expect(await check(base, run)).toEqual({})
+
+    // Маршрут сменили, а сделки остались в прежнем проекте.
+    await move(base, 'alpi')
+    const wrong = await check(base, run)
+    expect(wrong[`deals: ${WRONG_PROJECT}`]).toMatchObject({
+      level: 'loss',
+      count: 25,
+      ids: ['1002', '1004', '1006'],
+    })
+    // Задачи и заметки там же, где их сделки.
+    expect(Object.keys(wrong)).toEqual([`deals: ${WRONG_PROJECT}`])
+
+    const second = await loaded(base)
+    expect([loadFailures(second), loadReviews(second)]).toEqual([[], []])
+    await setCopy(base, 'task', 3002, 'alpi', false)
+    await setCopy(base, 'task', 3002, 'franch', true)
+    await setCopy(base, 'deal', 1004, 'franch', true)
+    expect(await check(base, second.run)).toMatchObject({
+      [`deals: ${SEVERAL_COPIES}`]: { level: 'loss', count: 1, ids: ['1004'] },
+      [`activities: ${WRONG_PROJECT}`]: { level: 'loss', count: 1, ids: ['3002'] },
+    })
+    // Новая загрузка исправляет и то, и другое.
+    const third = await loaded(base)
+    expect([loadFailures(third), loadReviews(third)]).toEqual([[], []])
+  })
+
+  it('сделку перенёс опрос, а архив старше: она на месте', async () => {
+    const base = await openBase('newer_in_crm', () => {})
+    const { run } = await loaded(base)
+    base.fake.change('deals', 1002, { pipeline_id: 1, stage_id: 11, update_time: T4 })
+    expect((await runPoll(syncOptions(base))).status).toBe('done')
+    expect(await recordsText(base)).toContain('alpi | deal 1002')
+    expect(Object.keys(await check(base, run)).filter((name) => name.startsWith('deals'))).toEqual(
+      [],
+    )
   })
 })
 

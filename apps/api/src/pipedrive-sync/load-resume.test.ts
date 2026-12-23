@@ -485,25 +485,6 @@ describe('загрузка с обрывами пишет то же, что ро
     )
   })
 
-  it('маршрут завели между обрывом и повтором — запись начинается со справочников', async () => {
-    torn.fake.state.deals.set(1073, deal(73, { person_id: 950, status: 'won', won_time: T3 }))
-    await stopAt(torn, 'deal', 1073)
-    expect((await load(torn)).result).toBeNull()
-    await goOn(torn)
-    expect(await savedPlace(torn)).toMatchObject({ entity: 'deal' })
-    expect(await openIssues(torn, 'deal')).toContain('1060 NO_ROUTE')
-    await setRoute(torn.app, { pipedrivePipelineId: 9, projectCode: 'alpi' })
-    const resumed = await load(torn)
-    expect(resumed.result).not.toBeNull()
-    expect(continued(resumed.logs)).toEqual([])
-    expect(resumed.logs).toContain('Запись: dictionary')
-    expect(startedOver(resumed.logs)).toEqual([
-      expect.stringContaining('Изменились проекты загрузки, маршруты воронок'),
-      expect.stringMatching(/^Запись deal — с начала, .* заново записано то, что идёт раньше неё$/),
-    ])
-    expect(await openIssues(torn, 'deal')).not.toContain('1060 NO_ROUTE')
-  })
-
   it('список выгружен заново, записей столько же — сохранённое место к нему не относится', async () => {
     torn.fake.state.deals.set(1074, deal(74, { person_id: 950, status: 'won', won_time: T3 }))
     await stopAt(torn, 'deal', 1074)

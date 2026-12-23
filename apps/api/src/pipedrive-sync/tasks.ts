@@ -3,7 +3,7 @@ import { isCalendarDay, noteToPlainText, TASK_PRIORITIES, type TaskPriority } fr
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
-import { defaultProjectId } from './contacts.ts'
+import { atHome, defaultProjectId, type PartyEntity, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
 import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
@@ -18,7 +18,7 @@ import {
   sameTime,
   timeSchema,
 } from './pd-schema.ts'
-import { projectIds, trashRow } from './trash-links.ts'
+import { deletedByUser, projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Задачи из Pipedrive (activities; тикет crm-pipedrive-sync/13; spec.md, «Запись»; модель задачи
@@ -306,6 +306,8 @@ export interface TaskSyncContext {
   skippedDeals?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
+  /** Проекты контакта и организации по их сделкам (PartyHomes); не задано — по живым копиям. */
+  homes?: PartyHomes | undefined
 }
 
 /**
@@ -338,7 +340,14 @@ async function taskRow(trx: Transaction<Database>, pipedriveId: number) {
   if (id === null) return null
   const row = await trx
     .selectFrom('task')
-    .select(['id', 'updated_at', 'deleted_at', 'organization_id'])
+    .select([
+      'id',
+      'updated_at',
+      'deleted_at',
+      'deleted_by',
+      'deleted_by_api_key_id',
+      'organization_id',
+    ])
     .where('id', '=', id)
     .forUpdate()
     .executeTakeFirst()
@@ -401,7 +410,7 @@ async function projectsWithLiveCopy(
  * доделан) — проект более новой. Без сделки — проект живой копии основной персоны, её нет
  * (персону удалили в Pipedrive или она ещё не пришла) — организации.
  */
-async function targetProject(db: Kysely<Database>, pd: PdTask): Promise<string | null> {
+async function targetProject({ db, homes }: TaskSyncContext, pd: PdTask): Promise<string | null> {
   if (pd.dealPipedriveId !== null) {
     const copies = await projectsWithLiveCopy(db, 'deal', pd.dealPipedriveId)
     let best: (typeof copies)[number] | undefined
@@ -410,7 +419,7 @@ async function targetProject(db: Kysely<Database>, pd: PdTask): Promise<string |
     }
     return best?.projectId ?? null
   }
-  const parties: [LinkedEntity, number][] = []
+  const parties: [PartyEntity, number][] = []
   const person = pd.personPipedriveIds[0]
   if (person !== undefined) parties.push(['contact', person])
   if (pd.organizationPipedriveId !== null) {
@@ -419,7 +428,8 @@ async function targetProject(db: Kysely<Database>, pd: PdTask): Promise<string |
   const fallback = await defaultProjectId(db)
   if (parties.length === 0) return fallback
   for (const party of parties) {
-    const projects = (await projectsWithLiveCopy(db, ...party)).map((c) => c.projectId)
+    const copies = (await projectsWithLiveCopy(db, ...party)).map((c) => c.projectId)
+    const projects = await atHome(copies, homes, ...party)
     if (projects.length === 1) return projects[0] ?? null
     if (projects.length > 1) return projects.includes(fallback) ? fallback : (projects[0] ?? null)
   }
@@ -695,7 +705,7 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
     return [{ projectId: newer.projectId, id: newer.row?.id ?? null, outcome: 'unchanged' }]
 
   const accountKey = taskKey(null, pd.pipedriveId, PENDING_LINK)
-  const projectId = await targetProject(ctx.db, pd)
+  const projectId = await targetProject(ctx, pd)
   if (projectId === null) {
     if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {
       await resolveIssue(ctx.db, accountKey)
@@ -705,9 +715,22 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
     return [{ projectId: null, id: null, outcome: 'blocked' }]
   }
 
-  const liveElsewhere = seen.some(
-    (s) => s.projectId !== projectId && s.row !== null && s.row.deleted_at === null,
-  )
+  const own = seen.find((s) => s.projectId === projectId)?.row ?? null
+  const others = seen.filter((s) => s.projectId !== projectId)
+  const retireOthers = async (resolve: boolean) => {
+    const retired: TaskWrite[] = []
+    for (const other of others) {
+      if (other.row === null && !(resolve && other.issues)) continue
+      const done = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, resolve)
+      if (done.id !== null) retired.push({ projectId: other.projectId, ...done })
+    }
+    return retired
+  }
+  const elsewhere = others.map((s) => s.row)
+  if (deletedByUser(own, elsewhere, pd.updatedAt)) {
+    return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers(true))]
+  }
+  const liveElsewhere = elsewhere.some((row) => row !== null && row.deleted_at === null)
   const issues = newIssues(pd.updatedAt)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, async () => {
@@ -717,19 +740,12 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
     }),
   )
   const written = write.outcome === 'created' || write.outcome === 'updated'
-  const writes: TaskWrite[] = [{ projectId, ...write }]
-  if (!current) return writes
+  if (!current) return [{ projectId, ...write }]
 
   // В проекте задачи живая копия этой версии — копии в других проектах в корзину, и при повторе
   // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает только
   // состоявшаяся запись; проект без копии и без проблем задачи не трогается.
-  for (const other of seen) {
-    if (other.projectId === projectId) continue
-    if (other.row === null && !(written && other.issues)) continue
-    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, written)
-    if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
-  }
-  return writes
+  return [{ projectId, ...write }, ...(await retireOthers(written))]
 }
 
 /**

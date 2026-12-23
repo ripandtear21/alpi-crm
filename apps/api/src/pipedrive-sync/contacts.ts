@@ -1,4 +1,4 @@
-import type { Database } from '@alpi/db'
+import { type Database, withProject } from '@alpi/db'
 import { normalizeEmail, normalizePhone } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
@@ -24,6 +24,7 @@ import {
 } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
 import {
+  deletedByUser,
   mergeLinkedCopies,
   projectsWithLink,
   trashOrUnlink,
@@ -321,6 +322,76 @@ export async function defaultProjectId(db: Kysely<Database>): Promise<string> {
 export interface ProjectTarget {
   projectId: string
   addOwnerMember: boolean
+  /** Ссылки в этом проекте ещё нет, а в этих есть. */
+  linkedIn?: string[]
+}
+
+/** Проекты сделок записи по указателю (сделок её персон — тоже) → право завести участие владельцу. */
+async function dealProjects(
+  db: Kysely<Database>,
+  entity: PartyEntity,
+  pipedriveId: number,
+  index: DealIndex,
+): Promise<Map<string, boolean>> {
+  const targets = new Map<string, boolean>()
+  const routes = new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
+  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
+    const found = new Set<string>()
+    for (const pipeline of pipelines ?? []) {
+      const project = routes.get(pipeline)
+      if (project) found.add(project)
+    }
+    return found
+  }
+  const own = viaDeals(
+    entity === 'contact' ? index.persons.get(pipedriveId) : index.organizations.get(pipedriveId),
+  )
+  for (const projectId of own) targets.set(projectId, true)
+  if (entity === 'contact') return targets
+  for (const person of index.organizationPersons.get(pipedriveId) ?? []) {
+    const viaPerson = viaDeals(index.persons.get(person))
+    // Персона без сделок — в проекте по умолчанию, и её организация — там же. По неполному
+    // указателю опроса (тикет 16) «без сделок» не знаем: сделки персоны могли не попасть в
+    // выборку изменённых — копия организации в проекте по умолчанию не заводится.
+    if (viaPerson.size === 0 && index.complete === false) continue
+    for (const projectId of viaPerson.size > 0 ? viaPerson : [await defaultProjectId(db)]) {
+      targets.set(projectId, targets.get(projectId) === true)
+    }
+  }
+  return targets
+}
+
+/**
+ * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копии
+ * в других проектах остаются от прежних маршрутов: задачу и заметку контакта они к себе не уводят.
+ */
+export type PartyHomes = (
+  entity: PartyEntity,
+  pipedriveId: number,
+) => Promise<ReadonlySet<string> | null>
+
+/** PartyHomes по полному указателю `index`. */
+export async function homeProjects(
+  db: Kysely<Database>,
+  entity: PartyEntity,
+  pipedriveId: number,
+  index: DealIndex,
+): Promise<ReadonlySet<string>> {
+  const targets = await dealProjects(db, entity, pipedriveId, index)
+  return targets.size > 0 ? new Set(targets.keys()) : new Set([await defaultProjectId(db)])
+}
+
+/** Проекты `copies` с живой копией записи — только её собственные; ни одного такого нет — все. */
+export async function atHome(
+  copies: string[],
+  homes: PartyHomes | undefined,
+  entity: PartyEntity,
+  pipedriveId: number,
+): Promise<string[]> {
+  if (copies.length < 2 || !homes) return copies
+  const known = await homes(entity, pipedriveId)
+  const own = copies.filter((projectId) => known?.has(projectId))
+  return own.length > 0 ? own : copies
 }
 
 /**
@@ -352,32 +423,9 @@ export async function projectTargets(
     fallback ??= await defaultProjectId(db)
     return fallback
   }
+  const linked = new Set(targets.keys())
   if (index) {
-    const routes = new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
-    const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
-      const found = new Set<string>()
-      for (const pipeline of pipelines ?? []) {
-        const project = routes.get(pipeline)
-        if (project) found.add(project)
-      }
-      return found
-    }
-    const own = viaDeals(
-      entity === 'contact' ? index.persons.get(pipedriveId) : index.organizations.get(pipedriveId),
-    )
-    for (const projectId of own) put(projectId, true)
-    if (entity === 'organization') {
-      for (const person of index.organizationPersons.get(pipedriveId) ?? []) {
-        const viaPerson = viaDeals(index.persons.get(person))
-        // Персона без сделок — в проекте по умолчанию, и её организация — там же. По неполному
-        // указателю опроса (тикет 16) «без сделок» не знаем: сделки персоны могли не попасть в
-        // выборку изменённых — копия организации в проекте по умолчанию не заводится.
-        if (viaPerson.size === 0 && index.complete === false) continue
-        for (const projectId of viaPerson.size > 0 ? viaPerson : [await defaultProject()]) {
-          put(projectId, false)
-        }
-      }
-    }
+    for (const target of await dealProjects(db, entity, pipedriveId, index)) put(...target)
   }
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
@@ -396,7 +444,12 @@ export async function projectTargets(
     put(await defaultProject(), true)
   }
   return [...targets]
-    .map(([projectId, addOwnerMember]) => ({ projectId, addOwnerMember }))
+    .map(([projectId, addOwnerMember]) => ({
+      projectId,
+      addOwnerMember,
+      // Копия есть в других проектах, а здесь — впервые (сменили маршрут, появилась сделка).
+      ...(linked.size > 0 && !linked.has(projectId) ? { linkedIn: [...linked] } : {}),
+    }))
     .sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0))
 }
 
@@ -449,7 +502,7 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
     entity === 'contact'
       ? await trx
           .selectFrom('contact')
-          .select(['id', 'updated_at', 'deleted_at', 'owner_id', 'organization_id'])
+          .select(['id', 'updated_at', 'deleted_at', 'deleted_by', 'owner_id', 'organization_id'])
           .where('id', '=', linkedId)
           .forUpdate()
           .executeTakeFirst()
@@ -459,6 +512,7 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
             'id',
             'updated_at',
             'deleted_at',
+            'deleted_by',
             'owner_id',
             sql<null>`null`.as('organization_id'),
           ])
@@ -563,6 +617,28 @@ async function fillMissingOwner(
 }
 
 /**
+ * Новая копия в проекте `target` не нужна: запись этой версии пользователь CRM удалил во всех проектах,
+ * где она была (deletedByUser, trash-links.ts).
+ */
+async function notHere(
+  db: Kysely<Database>,
+  entity: PartyEntity,
+  target: ProjectTarget,
+  pd: PartyBase,
+): Promise<boolean> {
+  if (!target.linkedIn) return false
+  const copies = []
+  for (const projectId of target.linkedIn) {
+    const { row } = await withProject(db, projectId, (trx) =>
+      linkedRow(trx, entity, pd.pipedriveId),
+    )
+    copies.push(row)
+  }
+  const live = copies.some((copy) => copy !== null && copy.deleted_at === null)
+  return !live && deletedByUser(null, copies, pd.updatedAt)
+}
+
+/**
  * Пишет организацию Pipedrive `raw` (запись `/api/v2/organizations`) в проекты `targets`
  * (`projectTargets`: проект и право завести участие владельцу): в каждом проекте — своя
  * транзакция `withSyncProject` вместе с проблемами.
@@ -575,6 +651,7 @@ export async function upsertOrganization(
   const pd = toOrganization(raw)
   const writes: PartyWrite[] = []
   for (const target of targets) {
+    if (await notHere(ctx.db, 'organization', target, pd)) continue
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
     const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
@@ -716,6 +793,7 @@ export async function upsertContact(
   const pd = toPerson(raw)
   const writes: PartyWrite[] = []
   for (const target of targets) {
+    if (await notHere(ctx.db, 'contact', target, pd)) continue
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
     const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {

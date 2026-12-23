@@ -17,7 +17,7 @@
 //   pnpm --filter @alpi/api pipedrive-sync load --project alpi=<id> --project franch=<id>
 //     [--entities deal,task] [--dry-run] [--from-archive 2026-12-14]
 //   pnpm --filter @alpi/api pipedrive-sync route set <id воронки> <код проекта> [<код воронки>]
-//   pnpm --filter @alpi/api pipedrive-sync route skip|unskip <id воронки>
+//   pnpm --filter @alpi/api pipedrive-sync route unset|skip|unskip <id воронки>
 //   pnpm --filter @alpi/api pipedrive-sync route list
 //
 // load (тикет 15) — первичная загрузка (pipedrive-sync/load.ts): архив в
@@ -57,6 +57,7 @@ import {
   parseProjectArg,
   renderLoadReport,
   runLoad,
+  SettingsChanged,
   withDryRun,
   withLoadLock,
 } from '../pipedrive-sync/load.ts'
@@ -112,7 +113,7 @@ const COMMANDS: Record<string, Command> = {
   },
   route: {
     usage:
-      'pnpm --filter @alpi/api pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route skip <id воронки Pipedrive> | route unskip <id воронки Pipedrive> | route list — нужен DATABASE_URL',
+      'pnpm --filter @alpi/api pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route unset <id воронки Pipedrive> | route skip <id воронки Pipedrive> | route unskip <id воронки Pipedrive> | route list — нужен DATABASE_URL',
     run: runRoute,
   },
   'view-settings': {
@@ -378,6 +379,8 @@ async function runLoadCommand(
     return failures.length > 0 ? 1 : reviews.length > 0 ? LOAD_REVIEW : 0
   } catch (error) {
     out.error(`Загрузка остановлена: ${redact(describeError(error))}`)
+    // Что делать, сказано в самом отказе: с новыми настройками та же команда не продолжит.
+    if (error instanceof SettingsChanged) return 1
     out.error(
       dryRun
         ? 'Проверка --dry-run откатилась целиком. Та же команда ещё раз начнёт её заново; выгруженный архив остался.'
@@ -390,7 +393,7 @@ async function runLoadCommand(
   }
 }
 
-/** `route set|skip|unskip|list` (тикеты 07 и 31): ролью приложения. Код выхода: 0, 1 — нет базы, 2 — ввод. */
+/** `route set|unset|skip|unskip|list` (тикеты 07 и 31): ролью приложения. Код выхода: 0, 1 — нет базы, 2 — ввод. */
 async function runRoute(args: string[], deps: PipedriveSyncCliDeps, out: Output): Promise<number> {
   const url = envValue(deps, 'DATABASE_URL')
   if (!url) {

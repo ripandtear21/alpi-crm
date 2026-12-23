@@ -74,6 +74,17 @@ describe('routes', () => {
     await expect(runRouteCommand(sync.appDb, ['unskip', '91'])).rejects.toThrow(/нет в списке/)
   })
 
+  it('route unset снимает маршрут: после него воронку можно внести в «не переносить»', async () => {
+    await runRouteCommand(sync.appDb, ['set', '92', 'sync-a'])
+    await expect(runRouteCommand(sync.appDb, ['skip', '92'])).rejects.toThrow(/route unset 92/)
+    expect(await runRouteCommand(sync.appDb, ['unset', '92'])).toBe('92\tмаршрут снят')
+    expect(await findRoute(sync.appDb, 92)).toBeNull()
+    await runRouteCommand(sync.appDb, ['skip', '92'])
+    await runRouteCommand(sync.appDb, ['unskip', '92'])
+    await expect(runRouteCommand(sync.appDb, ['unset', '92'])).rejects.toThrow(/маршрута нет/)
+    await expect(runRouteCommand(sync.appDb, ['unset', 'abc'])).rejects.toThrow(RouteError)
+  })
+
   it('несуществующий проект, неверный код воронки и неверный id — отказ, маршрут не пишется', async () => {
     const before = await listRoutes(sync.appDb)
     await expect(runRouteCommand(sync.appDb, ['set', '21', 'nope'])).rejects.toThrow(

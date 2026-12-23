@@ -9,7 +9,8 @@ import { afterAll, beforeAll } from 'vitest'
 import { createPipedriveClient } from '../../pipedrive-filters/client.ts'
 import { type LoadResult, runLoad } from '../load.ts'
 import { LOAD_TOKEN } from '../load-fake.ts'
-import { setRoute } from '../routes.ts'
+import { setRoute, skipPipeline } from '../routes.ts'
+import { Crash, crashDb } from './crash.ts'
 import { type FakePipedrive, fakePipedrive } from './fake-pipedrive.ts'
 
 // Только для тестов первичной загрузки (тикет crm-pipedrive-sync/31): у каждого случая — своя база
@@ -23,6 +24,7 @@ export type State = FakePipedrive['state']
 export interface Base {
   owner: Kysely<Database>
   app: Kysely<Database>
+  appUrl: string
   archive: string
   projects: { code: string; id: string }[]
   fake: FakePipedrive
@@ -87,6 +89,7 @@ export async function openBase(name: string, change: (state: State) => void): Pr
   const base = {
     owner,
     app: createDb(baseUrl(name, true)),
+    appUrl: baseUrl(name, true),
     archive: mkdtempSync(join(tmpdir(), 'pipedrive-bench-')),
     projects: await owner.selectFrom('project').select(['id', 'code']).execute(),
     fake,
@@ -123,6 +126,36 @@ export async function load(
     if (!(error instanceof Error) || !error.message.includes('обрыв теста')) throw error
     return null
   }
+}
+
+/** Загрузка, которая обрывается на своей записи № `at` (crash.ts); null — оборвалась. */
+export async function loadUntil(base: Base, at: number): Promise<LoadResult | null> {
+  const db = crashDb(base.appUrl, new Crash(at))
+  try {
+    return await load(base, { db })
+  } finally {
+    await db.destroy()
+  }
+}
+
+/** Куда идут воронки: проект и код; `skipped` — «не переносить». */
+export interface Settings {
+  routes: Record<number, [project: string, code?: string]>
+  skipped?: number[]
+}
+
+/** Ставит настройки `settings` вместо прежних — ролью приложения, как команда `route`. */
+export async function setSettings({ app }: Base, settings: Settings): Promise<void> {
+  await app.deleteFrom('pipedrive_route').execute()
+  await app.deleteFrom('pipedrive_pipeline_skip').execute()
+  for (const [id, [projectCode, pipelineCode]] of Object.entries(settings.routes)) {
+    await setRoute(app, {
+      pipedrivePipelineId: Number(id),
+      projectCode,
+      ...(pipelineCode ? { pipelineCode } : {}),
+    })
+  }
+  for (const id of settings.skipped ?? []) await skipPipeline(app, id)
 }
 
 /** Загрузка обрывается перед ссылкой `type` № `id`; возвращает «дальше не обрывать». */

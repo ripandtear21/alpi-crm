@@ -361,7 +361,7 @@ describe('pipedrive-sync load', () => {
     expect(resumed.exit).toBe(0)
     expect(resumed.output).toContain('Продолжение загрузки')
     const paths = resumed.fake.requests.map((r) => r.path)
-    expect(paths[0]).toBe('/api/v2/activities')
+    expect(paths.slice(0, 2)).toEqual(['/v1/users/me', '/api/v2/activities'])
     expect(paths).not.toContain('/api/v2/deals')
     expect(paths).not.toContain('/api/v2/persons')
     expect(paths).not.toContain('/v1/users')
@@ -389,11 +389,24 @@ describe('pipedrive-sync load', () => {
       { entity: 'deal', pipedrive_id: '1051', project_id: alpi },
     ])
 
+    // Маршрут добавили посреди загрузки: команда не продолжает и не обещает продолжить так же.
+    expect((await cli(['route', 'set', '3', 'alpi'])).exit).toBe(0)
+    const refused = await load([], fakeLoadPipedrive(late))
+    expect(refused.exit).toBe(1)
+    expect(refused.errors).toEqual([
+      expect.stringContaining('воронка 3: было «без маршрута», стало «alpi, код pd-3»'),
+    ])
+    expect(refused.fake.requests).toEqual([])
+    expect((await cli(['route', 'unset', '3'])).exit).toBe(0)
+
     // Следующий запуск: всё уже в архиве и записано — только досвязывание.
     const resumed = await load([], fakeLoadPipedrive(late))
     expect(resumed.errors).toEqual([])
     expect(resumed.exit).toBe(0)
-    expect(resumed.fake.requests.map((r) => r.path)).toEqual(['/api/v2/persons/999'])
+    expect(resumed.fake.requests.map((r) => r.path)).toEqual([
+      '/v1/users/me',
+      '/api/v2/persons/999',
+    ])
     expect(resumed.output).toContain('deal: в архиве 51; записано в прошлом запуске')
     expect(resumed.output).toContain('Досвязывание: проходов 1, дочитано 1, не найдено 0')
     expect(await openIssues('PENDING_LINK')).toEqual([])

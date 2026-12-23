@@ -87,7 +87,7 @@ export async function skipPipeline(db: Kysely<Database>, id: number): Promise<vo
   const route = await findRoute(db, id)
   if (route) {
     throw new RouteError(
-      `у воронки Pipedrive ${id} есть маршрут в проект «${route.projectCode}»: воронка либо переносится, либо нет`,
+      `у воронки Pipedrive ${id} есть маршрут в проект «${route.projectCode}»: воронка либо переносится, либо нет — сначала route unset ${id}`,
     )
   }
   await db
@@ -105,6 +105,16 @@ export async function unskipPipeline(db: Kysely<Database>, id: number): Promise<
     .returning('pipedrive_pipeline_id')
     .executeTakeFirst()
   if (!removed) throw new RouteError(`воронки Pipedrive ${id} нет в списке «не переносить»`)
+}
+
+/** Снимает маршрут воронки; его нет — `RouteError`. */
+export async function removeRoute(db: Kysely<Database>, id: number): Promise<void> {
+  const removed = await db
+    .deleteFrom('pipedrive_route')
+    .where('pipedrive_pipeline_id', '=', id)
+    .returning('pipedrive_pipeline_id')
+    .executeTakeFirst()
+  if (!removed) throw new RouteError(`у воронки Pipedrive ${id} маршрута нет`)
 }
 
 /** Маршрут воронки Pipedrive или `null` — маршрута нет. */
@@ -199,7 +209,7 @@ export async function setRoute(db: Kysely<Database>, input: RouteInput): Promise
 }
 
 const USAGE =
-  'pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route skip <id воронки Pipedrive> | route unskip <id воронки Pipedrive> | route list'
+  'pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route unset <id воронки Pipedrive> | route skip <id воронки Pipedrive> | route unskip <id воронки Pipedrive> | route list'
 
 /** Строка маршрута для вывода: id воронки Pipedrive, код проекта, код воронки — через табуляцию. */
 function routeLine(route: PipedriveRoute): string {
@@ -230,6 +240,11 @@ export async function runRouteCommand(db: Kysely<Database>, args: string[]): Pro
     }
     await unskipPipeline(db, id)
     return `${id}\tубрана из списка «не переносить»`
+  }
+  if (action === 'unset' && rest.length === 1) {
+    const id = parsePipedrivePipelineId(rest[0] ?? '')
+    await removeRoute(db, id)
+    return `${id}\tмаршрут снят`
   }
   if (action === 'set' && (rest.length === 2 || rest.length === 3)) {
     const [id = '', projectCode = '', pipelineCode] = rest

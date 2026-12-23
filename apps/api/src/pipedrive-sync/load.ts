@@ -30,6 +30,7 @@ import {
   type EntityResult,
   emptyResult,
   entityDef,
+  idField,
   isNotFound,
   LOAD_ENTITIES,
   type LoadClient,
@@ -84,10 +85,11 @@ import { listRoutes, listSkippedPipelines } from './routes.ts'
 //   записано или начато раньше сущности, от которой зависит (`--entities deal`, обрыв, затем
 //   полная загрузка — restartAfter).
 // - Куда пишется запись, решают проекты загрузки, маршруты и список «не переносить» (loadScope):
-//   они в состоянии. Стали другими к продолжению — пишется заново всё, со справочников: сделки,
-//   задачи и заметки переходят в новый проект, прежние копии — в корзину (копии контактов и
-//   организаций в прежнем проекте остаются, как и у опроса). Стали другими посреди
-//   загрузки — она не заканчивается удачно, и следующий запуск пишет всё заново.
+//   с первой записи они в состоянии. Стали другими, пока загрузка не закончена (к продолжению или
+//   посреди неё), — отказ (SettingsChanged) с названными отличиями, место остаётся. Между
+//   законченными загрузками менять их можно: сделки, задачи и заметки переходят в новый проект,
+//   прежние копии — в корзину, а вернули настройку — обратно (копии контактов и организаций в
+//   прежнем проекте остаются, как и у опроса). Так же — чужой аккаунт Pipedrive (sameAccount).
 // - Запуск с `--entities`, который
 //   прерванную загрузку не закончил, её состояния не сбрасывает; сбрасывается оно последним —
 //   после файла итога (LoadOptions.report). После записи сущности — её курсор опроса (`last_update_time` —
@@ -127,6 +129,9 @@ export const DATA_QUEUES = [
 export class LoadError extends Error {
   override name = 'LoadError'
 }
+
+/** Прерванную загрузку просят продолжить с другими настройками: та же команда её не продолжит. */
+export class SettingsChanged extends LoadError {}
 
 export interface LoadProject {
   code: string
@@ -432,10 +437,20 @@ function putId(sets: IdSets, name: LoadEntity, id: number): void {
   sets.set(name, set)
 }
 
+const scopeSchema = z.object({
+  projects: z.array(z.string()),
+  /** id воронки Pipedrive, id проекта, код воронки в нём. */
+  routes: z.array(z.tuple([z.number(), z.string(), z.string()])),
+  skipped: z.array(z.number()),
+})
+type LoadScope = z.infer<typeof scopeSchema>
+
 interface LoadState {
   run: string
+  /** Аккаунт Pipedrive, из которого выгружен архив; null — Pipedrive его не назвал. */
+  account: number | null
   /** Настройки, с которыми пишет загрузка (loadScope); null — записи ещё не было. */
-  scope: string | null
+  scope: LoadScope | null
   /** Сущности, которые просили запуски этой загрузки: пока записаны не все, она не закончена. */
   requested: Set<LoadEntity>
   /** Записанные сущности. */
@@ -454,6 +469,7 @@ interface LoadState {
 
 const emptyState = (run: string): LoadState => ({
   run,
+  account: null,
   scope: null,
   requested: new Set(),
   written: new Set(),
@@ -546,24 +562,61 @@ function retried(
  * От чего зависит, куда пишется запись: проекты загрузки, маршруты воронок с их кодами и список «не
  * переносить» — сейчас, из базы.
  */
-async function loadScope(db: Kysely<Database>, projects: readonly string[]): Promise<string> {
-  return JSON.stringify([
-    [...projects].sort(),
-    (await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId, r.pipelineCode]),
-    await listSkippedPipelines(db),
-  ])
+async function loadScope(db: Kysely<Database>, projects: readonly string[]): Promise<LoadScope> {
+  return {
+    projects: [...projects].sort(),
+    routes: (await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId, r.pipelineCode]),
+    skipped: await listSkippedPipelines(db),
+  }
+}
+
+/** Чем настройки `now` отличаются от `was`: по строке на воронку и на набор проектов. */
+async function scopeChanges(
+  db: Kysely<Database>,
+  was: LoadScope,
+  now: LoadScope,
+): Promise<string[]> {
+  const projects = await db.selectFrom('project').select(['id', 'code']).execute()
+  const codeOf = (id: string) => projects.find((p) => p.id === id)?.code ?? id
+  const listed = (scope: LoadScope) => scope.projects.map(codeOf).sort().join(', ')
+  const pipeline = (scope: LoadScope, id: number) => {
+    if (scope.skipped.includes(id)) return 'не переносить'
+    const route = scope.routes.find(([own]) => own === id)
+    return route ? `${codeOf(route[1])}, код ${route[2]}` : 'без маршрута'
+  }
+  const ids = [was, now].flatMap((s) => [...s.routes.map(([id]) => id), ...s.skipped])
+  const pairs = [...new Set(ids)]
+    .sort((a, b) => a - b)
+    .map((id) => [`воронка ${id}`, pipeline(was, id), pipeline(now, id)] as const)
+  return [['проекты загрузки', listed(was), listed(now)] as const, ...pairs]
+    .filter(([, before, after]) => before !== after)
+    .map(([what, before, after]) => `${what}: было «${before}», стало «${after}»`)
 }
 
 /**
- * Настройки стали другими (или с какими писали, неизвестно — состояние прежней версии команды):
- * записанное — больше не записано, места — не места. Итоги остаются, пока их не заменит новая
- * запись. Возвращает, было ли что писать заново.
+ * Настройки те же, с какими загрузка начала писать, иначе — SettingsChanged. Продолжать с другими
+ * нельзя: часть записей осталась бы по прежним.
  */
-function restartAll({ written, places }: LoadState): boolean {
-  if (written.size + places.size === 0) return false
-  written.clear()
-  for (const [name, place] of places) places.set(name, { ...place, stale: true })
-  return true
+async function sameScope(
+  db: Kysely<Database>,
+  was: LoadScope,
+  projects: readonly string[],
+): Promise<void> {
+  const now = await loadScope(db, projects)
+  if (JSON.stringify(now) === JSON.stringify(was)) return
+  throw new SettingsChanged(
+    `загрузка не закончена, а её настройки изменились — ${(await scopeChanges(db, was, now)).join('; ')}. Место загрузки сохранено. Либо верните прежние настройки (route set, unset, skip, unskip, --project) и запустите ту же команду: она продолжит с этого места. Либо загрузите с новыми в чистую базу. Когда загрузка дойдёт до конца, хотя бы и с потерями, настройки можно менять`,
+  )
+}
+
+/** id компании Pipedrive, чей токен; не назван — null. */
+async function companyOf(client: LoadClient): Promise<number | null> {
+  try {
+    return idField(await client.get('/users/me'), 'company_id')
+  } catch (error) {
+    if (isNotFound(error)) return null
+    throw error
+  }
 }
 
 /** Почему сущность нельзя продолжить с места `place`; null — можно. */
@@ -575,7 +628,8 @@ function staleReason(place: LoadPlace, stamp: string): string | null {
   return null
 }
 
-async function readState(db: Kysely<Database>): Promise<LoadState | null> {
+/** Состояние прерванной загрузки; `old` — прежней версии команды, записанному в нём не верим. */
+async function readState(db: Kysely<Database>): Promise<{ state: LoadState; old: boolean } | null> {
   const row = await db
     .selectFrom('pipedrive_cursor')
     .select('backfill_state')
@@ -587,18 +641,28 @@ async function readState(db: Kysely<Database>): Promise<LoadState | null> {
     new Set(LOAD_ENTITIES.filter((name) => Array.isArray(value) && value.includes(name)))
   const written = names(state.written)
   const results = byEntity(state.results, resultSchema)
-  // Записано, а итога нет — так писала прежняя версия команды: её состоянию не верим целиком.
-  const known = typeof state.scope === 'string' && [...written].every((name) => results.has(name))
+  const places = byEntity(state.places, placeSchema)
+  const scope = scopeSchema.safeParse(state.scope).data ?? null
+  const requested = names(state.requested)
+  // Записано, а настроек или итога нет — так писала прежняя версия команды: всё пишется с начала.
+  const known = scope !== null && [...written].every((name) => results.has(name))
+  if (!known && written.size + places.size > 0) {
+    return { state: { ...emptyState(state.run), requested }, old: true }
+  }
   return {
-    run: state.run,
-    scope: known ? (state.scope as string) : null,
-    requested: names(state.requested),
-    written,
-    results,
-    places: byEntity(state.places, placeSchema),
-    fetched: byEntity(state.fetched, idsSchema),
-    redo: byEntity(state.redo, idsSchema),
-    relinked: byEntity(state.relinked, resultSchema),
+    state: {
+      run: state.run,
+      account: idField(state, 'account'),
+      scope,
+      requested,
+      written,
+      results,
+      places,
+      fetched: byEntity(state.fetched, idsSchema),
+      redo: byEntity(state.redo, idsSchema),
+      relinked: byEntity(state.relinked, resultSchema),
+    },
+    old: false,
   }
 }
 
@@ -615,6 +679,7 @@ async function saveState(
       ? null
       : JSON.stringify({
           run: state.run,
+          account: state.account,
           scope: state.scope,
           requested: [...state.requested],
           written: [...state.written],
@@ -970,6 +1035,7 @@ async function relink(
   archive: LoadArchive,
   progress: LoadState,
   save: () => Promise<void>,
+  sameAccount: () => Promise<void>,
 ): Promise<{ passes: number; notFound: number }> {
   const { run, written: entities, redo } = progress
   const step = options.placeStep ?? PLACE_STEP
@@ -988,6 +1054,7 @@ async function relink(
       const ids = missing.get(def.name)
       const list = idList(def)
       if (!ids || !def.fetchOne || list === null) continue
+      await sameAccount()
       // Частями: дочитанное до записи в архив — в памяти.
       const wanted = [...ids]
       for (let at = 0; at < wanted.length; at += step) {
@@ -1045,6 +1112,70 @@ async function relink(
     if (!fetched && !interrupted) break
   }
   return { passes, notFound: sumSizes(notFound) }
+}
+
+/**
+ * Id Pipedrive живых сделок не в проекте маршрута их воронки: после смены маршрута. Воронка без
+ * маршрута — не в счёт: о её сделках говорит сверка.
+ */
+async function misplacedDeals(ctx: LoadContext): Promise<Set<number>> {
+  const found = new Set<number>()
+  const routes = [...(await ctx.routes())]
+  for (const projectId of ctx.projects) {
+    const elsewhere = routes.flatMap(([id, project]) => (project === projectId ? [] : [String(id)]))
+    if (elsewhere.length === 0) continue
+    const { rows } = await withProject(ctx.db, projectId, (trx) =>
+      sql<{ external_id: string }>`
+        select l.external_id from external_link w
+        join deal d on d.pipeline_id = w.entity_id::uuid and d.deleted_at is null
+        join external_link l on l.entity_id = d.id::text and l.entity_type = 'deal'
+          and l.source = w.source
+        where w.source = 'pipedrive' and w.entity_type = 'pipeline'
+          and w.external_id in (${sql.join(elsewhere)})
+      `.execute(trx),
+    )
+    for (const row of rows) found.add(Number(row.external_id))
+  }
+  return found
+}
+
+/**
+ * Сделки, которые переносит смена маршрута, а в выгрузке их нет (прошлая загрузка дочитала их по id
+ * или их с тех пор удалили), — в архив по id, со строками товаров: иначе в прежнем проекте остались
+ * бы и они, и их задачи с заметками. Которых нет и в Pipedrive, те остаются: удалённое между
+ * загрузками убирает ночная сверка.
+ */
+async function fetchMisplaced(
+  client: LoadClient,
+  ctx: LoadContext,
+  archive: LoadArchive,
+  progress: LoadState,
+  sameAccount: () => Promise<void>,
+): Promise<void> {
+  const ids = await misplacedDeals(ctx)
+  if (ids.size === 0) return
+  for await (const raw of ctx.items('deals')) ids.delete(recordId(raw) ?? 0)
+  if (ids.size === 0) return
+  await sameAccount()
+  const def = entityDef('deal')
+  const added: unknown[] = []
+  for (const id of ids) {
+    try {
+      const raw = await def.fetchOne?.(client, id)
+      if (recordId(raw) === id) added.push(raw)
+    } catch (error) {
+      if (!isNotFound(error)) throw error
+    }
+  }
+  if (added.length === 0) return
+  // Строки — раньше сделок, как в relink: сделку в архиве второй раз не дочитают.
+  const lines = await fetchDealProducts(client, added)
+  for (const [to, items] of [['deal_products', lines] as const, ['deals', added] as const]) {
+    if (items.length === 0) continue
+    await archive.append(to, items)
+    ctx.changed(to)
+  }
+  for (const raw of added) putId(progress.fetched, 'deal', recordId(raw) ?? 0)
 }
 
 /** Id Pipedrive организаций, у живых копий которых в проектах загрузки нет владельца. */
@@ -1108,7 +1239,9 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   const ids = options.projects.map((p) => p.id)
 
   const root = options.archiveRoot
-  const state = await readState(db)
+  const { state, old } = (await readState(db)) ?? { state: null, old: false }
+  // До первой записи, и когда просят другой архив: незаконченная загрузка уже в базе.
+  if (state?.scope) await sameScope(db, state.scope, ids)
   let run: string
   let resumed = false
   if (options.fromArchive !== undefined) {
@@ -1127,9 +1260,35 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   const progress = resumed && state ? state : emptyState(run)
   const { written, results, places } = progress
   for (const name of requested) progress.requested.add(name)
-  const save = () => saveState(db, progress)
+  // Настройки могли сменить и посреди загрузки: записанное после этого местом не становится, и
+  // продолжение с прежними настройками запишет его ещё раз.
+  const save = async () => {
+    if (progress.scope) await sameScope(db, progress.scope, ids)
+    await saveState(db, progress)
+  }
   await save()
   options.log(`${resumed ? 'Продолжение загрузки' : 'Загрузка'}: архив ${run}`)
+  if (resumed && old) {
+    options.log(
+      'Состояние прерванной загрузки — от прежней версии команды: запись — с начала, со справочников. Списки в архиве остаются',
+    )
+  }
+  // Перед первым запросом за записями: в архиве — записи одного аккаунта.
+  let account: Promise<void> | undefined
+  const sameAccount = () => {
+    account ??= (async () => {
+      const id = await companyOf(options.client)
+      if (id === null || id === progress.account) return
+      if (progress.account !== null) {
+        throw new SettingsChanged(
+          `токен другого аккаунта Pipedrive (компания ${id}), а загрузка начата из компании ${progress.account}. Место загрузки сохранено. Либо верните прежний токен и запустите ту же команду, либо загрузите из этого аккаунта в чистую базу`,
+        )
+      }
+      progress.account = id
+      await save()
+    })()
+    return account
+  }
 
   const archive = loadArchive(root, run, options.secret)
   const ctx = createLoadContext(db, new Set(ids), archive)
@@ -1146,12 +1305,17 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     const missing: ArchiveList[] = []
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
     if (missing.length > 0) {
+      await sameAccount()
       options.log(`Выгрузка из Pipedrive: ${missing.join(', ')}`)
       for (const l of missing) await archive.fetch(l, def, options.client, ctx)
     }
     for (const l of lists) {
       archived.push({ list: l, count: await archive.count(l), fetched: missing.includes(l) })
     }
+  }
+
+  if (requested.has('deal') && !written.has('deal')) {
+    await fetchMisplaced(options.client, ctx, archive, progress, sameAccount)
   }
 
   // Зеркало — после выгрузки и до первой записи: ошибка выгрузки проекты не закрывает.
@@ -1167,17 +1331,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
 
   // Шаг 2 — запись по порядку зависимостей; записанное в прошлом запуске не повторяется и его
   // списки не читаются — кроме того, что тогда не записалось, а теперь может (catchUp).
-  const scope = await loadScope(db, ids)
-  if (progress.scope !== scope) {
-    const old = progress.scope === null
-    if (restartAll(progress)) {
-      options.log(
-        `${old ? 'Состояние прерванной загрузки — от прежней версии команды' : 'Изменились проекты загрузки, маршруты воронок или список «не переносить»'}: запись — с начала, со справочников. Списки в архиве остаются; сделки, задачи и заметки, записанные в прежний проект, перейдут в новый, их прежние копии уйдут в корзину; копии контактов и организаций в прежнем проекте остаются`,
-      )
-    }
-    progress.scope = scope
-    await save()
-  }
+  progress.scope ??= await loadScope(db, ids)
+  await save()
   /** Записанные этим запуском — только для слов итога. */
   const writtenNow = new Set<LoadEntity>()
   /** Пользователи с ошибкой в прошлом запуске, которые записались теперь. */
@@ -1239,7 +1394,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
 
   // Шаг 3 — досвязывание.
-  const { passes, notFound } = await relink(options, ctx, archive, progress, save)
+  const { passes, notFound } = await relink(options, ctx, archive, progress, save, sameAccount)
 
   // Шаг 3а — владельцы организаций (тикет 23, пункт 18 приёмки): организация пишется раньше
   // персон и сделок, и дочитанных тоже, а участие её ответственному в проекте, куда она попала
@@ -1288,7 +1443,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
 
   // Итог — только из сохранённого: состояние читается из базы, списки сверяются с базой.
   await saveState(db, progress, Number.POSITIVE_INFINITY)
-  const saved = await readState(db)
+  const saved = (await readState(db))?.state
   if (!saved) throw new Error('состояние загрузки пропало из pipedrive_cursor')
   options.log('Сверка архива с CRM')
   const check = await checkLists(ctx, saved)
@@ -1328,12 +1483,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     issues: await openIssues(db, options.projects),
     pendingJobs,
   }
-  // Часть записей могла пойти по прежним настройкам, часть — по новым: scope состояния — прежний.
-  if ((await loadScope(db, ids)) !== scope) {
-    throw new LoadError(
-      'Проекты загрузки, маршруты воронок или список «не переносить» изменились, пока загрузка шла: запустите load ещё раз — запись начнётся с начала, из того же архива',
-    )
-  }
+  await sameScope(db, progress.scope, ids)
   await options.report?.(loaded)
   // Последним: ошибка при подсчёте или записи итога не теряет сохранённых ошибок записи.
   await saveState(db, unfinished.length > 0 ? progress : null)

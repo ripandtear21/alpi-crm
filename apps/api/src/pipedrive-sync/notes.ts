@@ -11,7 +11,7 @@ import { z } from 'zod'
 import { findNoteImages } from '../notes/images.ts'
 import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES } from '../notes/openapi.ts'
 import type { PipedriveClient, Query } from '../pipedrive-filters/client.ts'
-import { defaultProjectId } from './contacts.ts'
+import { atHome, defaultProjectId, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
 import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
@@ -26,7 +26,7 @@ import {
   timeSchema,
 } from './pd-schema.ts'
 import { classifyImageUrl } from './probe.ts'
-import { projectIds, trashRow } from './trash-links.ts'
+import { deletedByUser, projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Заметки из Pipedrive (тикет crm-pipedrive-sync/14; spec.md, «Запись»; ADR 0001, 0008).
@@ -192,6 +192,8 @@ export interface NoteSyncContext {
   skippedDeals?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
+  /** Проекты контакта и организации по их сделкам (PartyHomes); не задано — по живым копиям. */
+  homes?: PartyHomes | undefined
 }
 
 /**
@@ -247,6 +249,8 @@ export async function noteRow(trx: Transaction<Database>, pipedriveId: number, l
       'id',
       'updated_at',
       'deleted_at',
+      'deleted_by',
+      'deleted_by_api_key_id',
       'deal_id',
       'contact_id',
       'organization_id',
@@ -830,9 +834,11 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     pd,
     seen.some((s) => s.records.contact !== null),
   )
+  const copies = seen.filter((s) => s.records[kind] !== null).map((s) => s.projectId)
+  const party = kind === 'contact' ? pd.personPipedriveId : pd.organizationPipedriveId
   const projectId = await chooseProject(
     ctx.db,
-    seen.filter((s) => s.records[kind] !== null).map((s) => s.projectId),
+    kind === 'deal' ? copies : await atHome(copies, ctx.homes, kind, party ?? 0),
   )
   const pendingKey = noteKey(null, pd.pipedriveId, PENDING_LINK)
   if (projectId === null) {
@@ -846,9 +852,27 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   const others = seen.filter((s) => s.projectId !== projectId)
   // Копия в другом проекте новее этой версии — версия устаревшая: не пишется, иначе живых копий
   // было бы две.
+  const own = seen.find((s) => s.projectId === projectId)?.row ?? null
   if (others.some((s) => s.row !== null && isNewer(s.row.updated_at, pd.updatedAt))) {
-    const own = seen.find((s) => s.projectId === projectId)?.row ?? null
     return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
+  }
+  const retireOthers = async () => {
+    const retired: NoteWrite[] = []
+    for (const other of others) {
+      if (other.row === null && !other.issues) continue
+      const done = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt)
+      if (done.id !== null) retired.push({ projectId: other.projectId, ...done })
+    }
+    return retired
+  }
+  if (
+    deletedByUser(
+      own,
+      others.map((s) => s.row),
+      pd.updatedAt,
+    )
+  ) {
+    return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers())]
   }
   // Живая копия этой же версии в другом проекте: заметку туда увёл перенос, а не удаление.
   const comeBack = others.some(
@@ -866,20 +890,14 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, () => writeNote(trx, ctx, projectId, pd, kind, comeBack, issues)),
   )
-  const writes: NoteWrite[] = [{ projectId, ...write }]
-  if (!current) return writes
+  if (!current) return [{ projectId, ...write }]
 
   // В проекте заметки живая копия этой версии — копии в других проектах в корзину, и при повторе
   // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает и повтор
   // без записи, но только не новее этой версии (тикет 16): сбой закрытия после коммита (долг
   // тикета 14) доделывает следующий проход той же версии — ночная сверка, — а проблему более
   // новой версии повтор не закрывает.
-  for (const other of others) {
-    if (other.row === null && !other.issues) continue
-    const retired = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt)
-    if (retired.id !== null) writes.push({ projectId: other.projectId, ...retired })
-  }
-  return writes
+  return [{ projectId, ...write }, ...(await retireOthers())]
 }
 
 /**

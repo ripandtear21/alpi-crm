@@ -17,6 +17,7 @@ import {
 import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, linkedIds, relink } from './links.ts'
 import { isNewer, optionalIdSchema, parse, pdTime, sameTime, timeSchema } from './pd-schema.ts'
+import { listRoutes } from './routes.ts'
 import { projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
@@ -26,7 +27,10 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 // - Активный лид (`/v1/leads`) — открытая сделка в проекте по умолчанию (ALPI,
 //   DEFAULT_PROJECT_CODE) на первом этапе основной воронки (mainStage), с меткой LEAD_LABEL_NAME.
 //   Ссылка — `lead` (id лида — uuid), не `deal`: повтор пишет ту же сделку, а номер сделки
-//   Pipedrive у неё не показывается. Воронку и этап после вставки синхронизация не меняет.
+//   Pipedrive у неё не показывается. Воронку и этап после вставки синхронизация меняет, только
+//   когда основной стала другая воронка (сменили маршруты, тикет 31): лид переходит на её первый
+//   этап, иначе он остался бы в воронке, которая из проекта ушла. Основной нет — PENDING_LINK, сделка
+//   остаётся где была.
 // - Архивный лид (`/v1/leads/archived`, `is_archived`) в CRM не пишется — остаётся в архиве JSON
 //   (archive.ts); копия, записанная раньше, уходит в корзину. Удалённый лид (в том числе
 //   превращённый в сделку: Pipedrive переносит в сделку заметки и задачи и удаляет лид) — в
@@ -234,7 +238,7 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
   if (id === null) return null
   const row = await trx
     .selectFrom('deal')
-    .select(['id', 'updated_at', 'deleted_at', 'pipeline_id', 'organization_id'])
+    .select(['id', 'updated_at', 'deleted_at', 'deleted_by', 'pipeline_id', 'organization_id'])
     .where('id', '=', id)
     .forUpdate()
     .executeTakeFirst()
@@ -242,14 +246,18 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
 }
 
 /**
- * Первый этап основной воронки проекта транзакции: среди воронок из Pipedrive (ссылка
- * `pipeline`), не архивных и не допродажных — первая по порядку Pipedrive (`order_nr` →
- * `position`), в ней — первый живой этап. Нет — null (справочники ещё не записаны).
+ * Первый этап основной воронки проекта транзакции `projectId`: среди воронок из Pipedrive (ссылка
+ * `pipeline`), чей маршрут ведёт сюда, не архивных и не допродажных — первая по порядку Pipedrive
+ * (`order_nr` → `position`), в ней — первый живой этап. Нет — null (справочники ещё не записаны).
  */
 export async function mainStage(
   trx: Transaction<Database>,
+  projectId: string,
 ): Promise<{ pipelineId: string; stageId: string } | null> {
-  const pipelines = [...(await linkedIds(trx, 'pipeline')).values()]
+  const linked = await linkedIds(trx, 'pipeline')
+  const pipelines = (await listRoutes(trx)).flatMap((route) =>
+    route.projectId === projectId ? (linked.get(String(route.pipedrivePipelineId)) ?? []) : [],
+  )
   if (pipelines.length === 0) return null
   const row = await trx
     .selectFrom('pipeline as p')
@@ -320,6 +328,19 @@ async function attachLeadLabel(
     .execute()
 }
 
+/** Есть ли у лида открытая блокирующая проблема в проекте транзакции. */
+async function isBlocked(trx: Transaction<Database>, pipedriveId: string): Promise<boolean> {
+  const row = await trx
+    .selectFrom('pipedrive_issue')
+    .select('id')
+    .where('entity', '=', ENTITY)
+    .where('pipedrive_id', '=', pipedriveId)
+    .where('blocking', '=', true)
+    .where('resolved_at', 'is', null)
+    .executeTakeFirst()
+  return row !== undefined
+}
+
 /** Закрывает открытые проблемы лида (LEAD_ISSUE_CODES) в проекте транзакции. */
 async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string) {
   await trx
@@ -338,7 +359,7 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
  * версии возвращает копию из корзины (тикет 16, ревью круга 1): лид, которого есть в списке, не
  * остаётся в корзине — сверка кладёт лид в корзину по отсутствию в списках, без перечитывания по
  * id, и вернувшийся в список лид той же версии иначе остался бы там. Более старая версия копию
- * из корзины не возвращает.
+ * из корзины не возвращает, и той же версией не возвращается лид, который удалил пользователь CRM.
  */
 async function writeLead(
   trx: Transaction<Database>,
@@ -350,8 +371,15 @@ async function writeLead(
 ): Promise<Omit<LeadWrite, 'projectId'>> {
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
-  const comeBack = row?.deleted_at != null && sameTime(pd.updatedAt, row.updated_at)
-  if (row && !isNewer(pd.updatedAt, row.updated_at) && !comeBack) {
+  const comeBack =
+    row?.deleted_at != null && row.deleted_by === null && sameTime(pd.updatedAt, row.updated_at)
+  const main = await mainStage(trx, projectId)
+  // Основная воронка стала другой — или её не было и лид ждал (открыта блокирующая проблема).
+  const moved =
+    row?.deleted_at === null &&
+    sameTime(pd.updatedAt, row.updated_at) &&
+    (row.pipeline_id !== main?.pipelineId || (await isBlocked(trx, pd.pipedriveId)))
+  if (row && !isNewer(pd.updatedAt, row.updated_at) && !comeBack && !moved) {
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.
     if (
@@ -398,9 +426,8 @@ async function writeLead(
   verdict(UNKNOWN_CURRENCY, (DEAL_CURRENCIES as readonly string[]).includes(pd.currency))
 
   // PENDING_LINK — одна на все связи: блокирующая без этапа или контакта, иначе (организация)
-  // — нет. Воронку записанной сделки-лида синхронизация не меняет.
-  const target = row ? { pipelineId: row.pipeline_id, stageId: null } : await mainStage(trx)
-  let pendingBlocking = target === null
+  // — нет.
+  let pendingBlocking = main === null
   let contactId: string | null = null
   if (pd.personPipedriveId === null) {
     verdict(NO_CONTACT, false)
@@ -422,7 +449,7 @@ async function writeLead(
     issues.resolve.push(key(PENDING_LINK))
   }
 
-  if (blocked || target === null || contactId === null) {
+  if (blocked || main === null || contactId === null) {
     return { id: row?.id ?? null, outcome: 'blocked' }
   }
   const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
@@ -452,6 +479,7 @@ async function writeLead(
     custom: JSON.stringify(mapped.custom),
   }
 
+  const place = { pipeline_id: main.pipelineId, stage_id: main.stageId }
   let id: string
   if (row) {
     id = row.id
@@ -459,6 +487,7 @@ async function writeLead(
       .updateTable('deal')
       .set({
         ...values,
+        ...(row.pipeline_id === main.pipelineId ? {} : { ...place, stage_changed_at: sql`now()` }),
         archived_at: null,
         deleted_at: null,
         deleted_by: null,
@@ -467,14 +496,11 @@ async function writeLead(
       .where('id', '=', id)
       .execute()
   } else {
-    // target без строки — из mainStage: этап есть.
-    const stageId = target.stageId as string
     const inserted = await trx
       .insertInto('deal')
       .values({
         project_id: projectId,
-        pipeline_id: target.pipelineId,
-        stage_id: stageId,
+        ...place,
         ...values,
         created_by: pd.creatorPipedriveId
           ? (ctx.users.get(pd.creatorPipedriveId)?.userId ?? null)

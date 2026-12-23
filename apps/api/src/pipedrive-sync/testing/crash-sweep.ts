@@ -23,8 +23,9 @@ import { recordSets } from './record-sets.ts'
 // продолжается; после продолжения должно быть то же, что у загрузки без обрыва: какие сделки, задачи
 // и заметки есть в CRM и с чем связаны — по номерам Pipedrive (record-sets.ts), содержимое всех
 // таблиц, ошибки в итоге, строки команды об ошибках и о случаях для человека. Точка — своя база и
-// своя папка архива. Маршрут, сменённый после обрыва (`moved`), сравнивается с загрузкой, которая
-// знала его с начала: живые записи, ошибки, проблемы и строки.
+// своя папка архива. Обрывается и загрузка, перед которой сменили маршрут (`moved`) или сменили и
+// вернули (`back`): прежние копии от законченных загрузок остались, поэтому она сравнивается с
+// загрузкой в чистую базу по живым записям, ошибкам, проблемам и строкам.
 //
 // Часть ошибок к продолжению уходит (HEALED): записи, которым они мешали, должны дописаться.
 
@@ -189,16 +190,23 @@ interface Outcome {
   lines: string[]
 }
 
-/** Какой запуск обрывается: первая загрузка или её продолжение после обрыва на сделках. */
-const STAGES = ['first', 'resumed'] as const
-/** Что после обрыва: те же сущности; другой набор, а за ним полная загрузка; другой маршрут. */
-const CONTINUATIONS = ['same', 'other', 'moved'] as const
+/**
+ * Какой запуск обрывается и что после обрыва. Запуск: первая загрузка; её продолжение после обрыва на
+ * сделках; загрузка с другим маршрутом после законченной; с прежним маршрутом после двух законченных —
+ * с ним и с другим. Продолжение: те же сущности; другой набор, а за ним полная загрузка.
+ */
+const SWEEPS = [
+  ['first', 'same'],
+  ['first', 'other'],
+  ['resumed', 'same'],
+  ['resumed', 'other'],
+  ['moved', 'same'],
+  ['back', 'same'],
+] as const
 
 /** Файлы перебора: вместе — все точки обрыва каждого запуска с каждым продолжением. */
-export const SWEEP_FILES = STAGES.flatMap((stage) =>
-  CONTINUATIONS.flatMap((continuation) =>
-    Array.from({ length: PARTS }, (_, i) => `load-crash-${stage}-${continuation}-${i + 1}.test.ts`),
-  ),
+export const SWEEP_FILES = SWEEPS.flatMap(([stage, continuation]) =>
+  Array.from({ length: PARTS }, (_, i) => `load-crash-${stage}-${continuation}-${i + 1}.test.ts`),
 )
 
 /** Тесты части `part` (с нуля): номера точек каждого, когда всего точек `total`. */
@@ -218,6 +226,8 @@ export function crashSweep(url: string): void {
   if (!SWEEP_FILES.includes(file)) throw new Error(`${file} — не файл перебора (SWEEP_FILES)`)
   const [stage, continuation, number] = file.replace(/^load-crash-|\.test\.ts$/g, '').split('-')
   const part = Number(number) - 1
+  /** Обрывается переход после смены маршрута. */
+  const changed = stage === 'moved' || stage === 'back'
   let testDb: TestDatabase
   let startedAt: Date
   let admin: Kysely<Database>
@@ -335,10 +345,16 @@ export function crashSweep(url: string): void {
     }
   }
 
+  /** Куда ведёт воронка 2; ролью приложения, как команда `route`. */
+  async function route(base: Base, projectCode: 'alpi' | 'franch') {
+    const db = createDb(base.appUrl)
+    try {
+      await setRoute(db, { pipedrivePipelineId: 2, projectCode })
+    } finally {
+      await db.destroy()
+    }
+  }
   /** Причины ошибок HEALED ушли, пока загрузка стояла. */
-  /** Воронку 2 ведут теперь в ALPI. */
-  const move = (base: Base) =>
-    asOwner(base, (owner) => setRoute(owner, { pipedrivePipelineId: 2, projectCode: 'alpi' }))
   const heal = (base: Base) =>
     asOwner(base, async (owner) => {
       for (const table of ['external_link', 'user']) {
@@ -399,7 +415,7 @@ export function crashSweep(url: string): void {
     })
 
     const whole = await copy(clean, 'whole')
-    if (continuation === 'moved') await move(whole)
+    if (stage === 'moved') await route(whole, 'alpi')
     expected = await outcome(whole, await load(whole, new Crash()))
 
     start = await copy(clean, 'start')
@@ -416,6 +432,15 @@ export function crashSweep(url: string): void {
       )
       expect(await load(start, new Crash(saves[3]))).toBeNull()
       await heal(start)
+    }
+    if (changed) {
+      expect(await load(start, new Crash())).not.toBeNull()
+      await heal(start)
+      await route(start, 'alpi')
+      if (stage === 'back') {
+        expect(await load(start, new Crash())).not.toBeNull()
+        await route(start, 'franch')
+      }
     }
     const counted = await copy(start, 'counted')
     const count = new Crash()
@@ -447,14 +472,17 @@ export function crashSweep(url: string): void {
     expect(records).toContain('note 4013 | контакт: contact 905')
     expect(records).toContain(`note 4015 | сделка: lead ${LEADS[0]}`)
     const phases = points.join('\n')
-    if (stage === 'first') {
+    if (stage !== 'resumed') {
       for (const name of LOAD_ENTITIES) expect(phases).toContain(`Запись: ${name} |`)
     } else {
       // Дождавшиеся сделки пишутся раньше непройденных (catchUp).
       expect(phases).toMatch(/Продолжение deal: .* \| .*insert into "deal"/)
     }
     expect(phases).toMatch(/Досвязывание, проход \d+ \| файл persons/)
-    expect(phases).toMatch(/Досвязывание, проход \d+ \| файл deal_products/)
+    // Сделку, которой нет в списках, переход дочитывает до записи: она ещё в прежнем проекте.
+    expect(phases).toMatch(
+      changed ? /\| файл deal_products/ : /Досвязывание, проход \d+ \| файл deal_products/,
+    )
     expect(phases).toMatch(/Досвязывание, проход 2/)
     expect(phases).toMatch(/Сверка архива с CRM \| файл итога\n.*pipedrive_cursor/)
     expect(points.length, `точек обрыва: ${points.length}`).toBeLessThanOrEqual(MAX_POINTS)
@@ -471,7 +499,6 @@ export function crashSweep(url: string): void {
       // Лиды без сделок не загружаются.
       const other: LoadEntity[] = name === 'lead' ? ['deal', name] : [name]
       if (continuation === 'other') await load(base, new Crash(), other)
-      if (continuation === 'moved') await move(base)
       const actual = await outcome(base, await load(base, new Crash()))
       const problems: string[] = []
       const differ = (what: string, a: unknown, b: unknown) => {
@@ -479,15 +506,14 @@ export function crashSweep(url: string): void {
         const by = continuation === 'other' ? ` (--entities ${other})` : ''
         problems.push(`${where}${by}: ${what}: ${JSON.stringify(a)} вместо ${JSON.stringify(b)}`)
       }
-      const moved = continuation === 'moved'
       // После смены маршрута в прежнем проекте — копии в корзине.
-      const records = moved
+      const records = changed
         ? actual.records.filter((line) => !line.includes('в корзине'))
         : actual.records
       differ('записи CRM', records, expected.records)
       differ('ошибки', actual.failed, expected.failed)
       differ('строки команды', actual.lines, expected.lines)
-      const tables = moved ? ['pipedrive_issue'] : Object.keys(expected.content)
+      const tables = changed ? ['pipedrive_issue'] : Object.keys(expected.content)
       for (const table of tables) {
         const rows = expected.content[table] ?? []
         const own = actual.content[table] ?? []

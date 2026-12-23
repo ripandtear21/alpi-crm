@@ -13,6 +13,8 @@ import {
   type DealIndex,
   dealIndexer,
   defaultProjectId,
+  homeProjects,
+  type PartyHomes,
   type PartySyncContext,
   projectTargets,
   upsertContact,
@@ -611,6 +613,19 @@ export interface EntityDef {
 
 const noRefs = (): References => ({})
 
+/**
+ * PartyHomes контекста `ctx`; указатель неполный (опрос) или в нём нет персон, по которым судится
+ * организация, — null: выбирают по живым копиям.
+ */
+const homesOf =
+  (ctx: LoadContext): PartyHomes =>
+  async (entity, id) => {
+    const index = await ctx.index()
+    if (index.complete !== true) return null
+    if (entity === 'organization' && (await ctx.count('persons')) === 0) return null
+    return homeProjects(ctx.db, entity, id, index)
+  }
+
 /** Цели копии организации или контакта — только проекты загрузки (долг тикета 15). */
 async function partyTargets(ctx: LoadContext, entity: 'organization' | 'contact', id: number) {
   const targets = await projectTargets(ctx.db, entity, id, await ctx.index())
@@ -1004,6 +1019,7 @@ export const ENTITIES: readonly EntityDef[] = [
         users: (await ctx.users()).map,
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
         projects: ctx.projects,
+        homes: homesOf(ctx),
         skippedDeals: await ctx.skippedDeals(),
       }
       return writeInSteps(ctx, 'activities', only, progress, async (part, result) => {
@@ -1040,6 +1056,7 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         projects: ctx.projects,
+        homes: homesOf(ctx),
         skippedDeals: await ctx.skippedDeals(),
       }
       return writeInSteps(ctx, 'notes', only, progress, async (part, result) => {

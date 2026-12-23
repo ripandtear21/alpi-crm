@@ -18,6 +18,7 @@ import { LABEL_FIELD_KEY } from './labels.ts'
 import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
 import { NOTE_TEXT_INVALID } from './notes.ts'
+import { isNewer, pdTime } from './pd-schema.ts'
 import { NO_OWNER } from './tasks.ts'
 
 // Последняя сверка первичной загрузки (тикет crm-pipedrive-sync/31): у каждой записи архива есть
@@ -25,8 +26,10 @@ import { NO_OWNER } from './tasks.ts'
 // архивный лид…) или ошибка записи. Счётчикам загрузки сверка не верит: читает архив и базу
 // заново. Запись без следа значит, что загрузка её потеряла.
 //
-// - «Записано» — живая копия хотя бы в одном проекте загрузки: копий у контакта и организации
-//   несколько, полноту каждого проекта сверка не проверяет. Ссылка на копию в корзине — не
+// - «Записано» — живая копия: у контакта и организации — хотя бы в одном проекте загрузки (копий
+//   несколько, полноту каждого проекта сверка не проверяет); у сделки — одна, в проекте маршрута её
+//   воронки, у лида — в проекте по умолчанию, у задачи и заметки — в проекте их сделки
+//   (WRONG_PROJECT, SEVERAL_COPIES — потери). Ссылка на копию в корзине — не
 //   запись: её убрал пользователь CRM (USER_DELETED — его решение, не потеря) или синхронизация,
 //   хотя в Pipedrive запись жива (SYNC_TRASHED — потеря).
 // - Что значит причина, решает закрытый список REASONS: потеря (код выхода 1), случай для
@@ -63,6 +66,8 @@ export const NO_PRODUCT_LINES = 'товаров сделки нет в архи�
 const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
 const OWNER_UNLISTED = 'ответственного нет в списке пользователей'
 const PIPELINE_MISSING = 'воронка не записана'
+export const WRONG_PROJECT = 'в CRM не в своём проекте'
+export const SEVERAL_COPIES = 'в CRM живые копии в нескольких проектах'
 
 const YES = 'да'
 const NO = 'нет'
@@ -118,6 +123,18 @@ export const REASONS: Record<string, Reason> = {
     'loss',
     YES,
     'Pipedrive насчитал у сделки товары, а строк не отдал: новая загрузка выгрузит их заново',
+  ),
+  [WRONG_PROJECT]: reason(
+    'loss',
+    'loss',
+    YES,
+    'место сделки — проект маршрута её воронки, задачи и заметки — проект их сделки: новая загрузка перенесёт; не помогло — сообщите разработчику',
+  ),
+  [SEVERAL_COPIES]: reason(
+    'loss',
+    'loss',
+    YES,
+    'должна быть одна: новая загрузка уберёт лишнюю; не помогло — сообщите разработчику',
   ),
   [SYNC_TRASHED]: reason('loss', 'loss', NO, 'верните запись из корзины CRM'),
   [USER_DELETED]: reason('note', 'note', NO, 'загрузка её не возвращает'),
@@ -204,8 +221,11 @@ const TABLES = {
   lead: { table: 'deal', keys: false },
   task: { table: 'task', keys: true },
   note: { table: 'note', keys: true },
+  // Своей корзины у строки товара нет: она там же, где её сделка.
+  deal_product: { table: 'deal', keys: false },
 } as const
-type RecordLink = keyof typeof TABLES
+type CopyLink = keyof typeof TABLES
+type RecordLink = Exclude<CopyLink, 'deal_product'>
 
 const FIELD_ISSUES = {
   deal_fields: ['deal', 'deal_field'],
@@ -274,25 +294,36 @@ async function linked(ctx: LoadContext, type: PipedriveEntityType): Promise<Set<
   return found
 }
 
-/** Что с копиями записи во всех проектах — по лучшей: первая из этого списка. */
-const COPY_STATES = ['live', 'user', 'sync'] as const
-type CopyState = (typeof COPY_STATES)[number]
+/**
+ * Что с копиями записи во всех проектах — по лучшей: живая одна — номер её проекта в projectsOf (от
+ * нуля), живых несколько, удалил пользователь CRM, в корзине синхронизации. Числом: задач 600 тысяч.
+ */
+type CopyState = number
+const SEVERAL = -1
+const BY_USER = -2
+const BY_SYNC = -3
+const isLive = (state: CopyState | undefined) => state !== undefined && state >= SEVERAL
+const projectsOf = (ctx: LoadContext) => [...ctx.projects].sort()
 
 /** Копии записей со ссылкой типа `link`: idKey → состояние; строки нет — нет и копии. */
 async function copyStates(
   ctx: LoadContext,
-  link: RecordLink,
+  link: CopyLink,
 ): Promise<Map<string | number, CopyState>> {
   const { table, keys } = TABLES[link]
+  const record =
+    link === 'deal_product'
+      ? sql`left join deal_product p on p.id = l.entity_id::uuid left join deal t on t.id = p.deal_id`
+      : sql`left join ${sql.table(table)} t on t.id = l.entity_id::uuid`
   const byUser = keys
     ? sql`t.deleted_by is not null or t.deleted_by_api_key_id is not null`
     : sql`t.deleted_by is not null`
   const found = new Map<string | number, CopyState>()
-  for (const projectId of ctx.projects) {
+  for (const [at, projectId] of projectsOf(ctx).entries()) {
     const rows = byPages((after) =>
       withProject(ctx.db, projectId, async (trx) => {
         // Страница ссылок — до соединения: иначе каждая перечитывала бы всю таблицу записей.
-        const page = await sql<{ id: string; state: CopyState | null }>`
+        const page = await sql<{ id: string; state: 'live' | 'user' | 'sync' | null }>`
           select l.external_id as id,
             case
               when t.id is null then null
@@ -307,7 +338,7 @@ async function copyStates(
             order by external_id
             limit ${PAGE_ROWS}
           ) l
-          left join ${sql.table(table)} t on t.id = l.entity_id::uuid
+          ${record}
           order by l.external_id
         `.execute(trx)
         return page.rows
@@ -317,12 +348,30 @@ async function copyStates(
       if (state === null) continue
       const key = idKey(id)
       const known = found.get(key)
-      if (known === undefined || COPY_STATES.indexOf(state) < COPY_STATES.indexOf(known)) {
-        found.set(key, state)
-      }
+      if (state === 'live') found.set(key, isLive(known) ? SEVERAL : at)
+      else found.set(key, Math.max(known ?? BY_SYNC, state === 'user' ? BY_USER : BY_SYNC))
     }
   }
   return found
+}
+
+/** Копия в проекте `projectId` новее версии `raw` из архива: её с тех пор переписал опрос. */
+async function newerThanArchive(
+  ctx: LoadContext,
+  projectId: string,
+  link: RecordLink,
+  raw: Raw,
+): Promise<boolean> {
+  const version = pdTime(typeof raw.update_time === 'string' ? raw.update_time : null)
+  const { rows } = await withProject(ctx.db, projectId, (trx) =>
+    sql<{ updated_at: Date }>`
+      select t.updated_at from external_link l
+      join ${sql.table(TABLES[link].table)} t on t.id = l.entity_id::uuid
+      where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type = ${link}
+        and l.external_id = ${String(raw.id)}
+    `.execute(trx),
+  )
+  return version !== null && rows[0] !== undefined && isNewer(rows[0].updated_at, version)
 }
 
 interface OpenIssue {
@@ -458,7 +507,9 @@ export async function checkLists(
       : (list === 'activities' || list === 'notes') && openDeals.has(idField(raw, 'deal_id') ?? 0)
 
   /** Как судить запись списка: её номер и след. Ссылки читаются один раз на список. */
-  async function judge(list: ArchiveList): Promise<(raw: Raw, id: string) => Verdict> {
+  async function judge(
+    list: ArchiveList,
+  ): Promise<(raw: Raw, id: string) => Verdict | Promise<Verdict>> {
     if (has(RECORDS, list)) {
       const { link, issue, entity } = RECORDS[list]
       const own = await copies(link)
@@ -472,7 +523,28 @@ export async function checkLists(
       const parentDeleted = (raw: Raw) => {
         if (!dependent) return false
         const found = parentsOf(raw).map(([type, id]) => parents.get(type)?.get(id))
-        return found.includes('user') && !found.includes('live')
+        return found.includes(BY_USER) && !found.some(isLive)
+      }
+      const projects = projectsOf(ctx)
+      const fallback = list === 'leads' ? await ctx.defaultProject() : ''
+      /** Номер проекта, где записи место; null — его ничто не задаёт. */
+      const placeOf = (raw: Raw): number | null => {
+        if (list === 'leads') return projects.indexOf(fallback)
+        if (list === 'deals') {
+          return projects.indexOf(routes.get(idField(raw, 'pipeline_id') ?? 0) ?? '')
+        }
+        const [parent] = dependent ? parentsOf(raw) : []
+        if (parent?.[0] !== 'deal' && parent?.[0] !== 'lead') return null
+        return parents.get(parent[0])?.get(parent[1]) ?? null
+      }
+      /** Живая запись: на месте ли она. */
+      const placed = async (raw: Raw, copy: CopyState): Promise<Verdict> => {
+        if (link === 'contact' || link === 'organization') return 'written'
+        if (copy === SEVERAL) return { skipped: SEVERAL_COPIES }
+        const place = placeOf(raw)
+        if (place === null || place < 0 || place === copy) return 'written'
+        const newer = await newerThanArchive(ctx, projects[copy] ?? '', link, raw)
+        return newer ? 'written' : { skipped: WRONG_PROJECT }
       }
       const named = (code: string, raw: Raw) => {
         if (code === 'UNKNOWN_USER' && !listedUsers.has(ownerOf(entity, raw) ?? 0)) {
@@ -485,15 +557,15 @@ export async function checkLists(
         const key = `${issue}:${id}`
         const copy = own.get(idKey(id))
         const code = blockingCode(key)
-        const alive = copy === 'live'
+        const alive = isLive(copy)
         // Копия задачи или заметки могла остаться живой: новую версию держит та же корзина.
         const waits = code === PENDING_LINK || (code === undefined && !alive)
         if (waits && parentDeleted(raw)) return { skipped: PARENT_DELETED }
         if (code !== undefined) return { skipped: named(code, raw) }
-        if (alive) return 'written'
+        if (copy !== undefined && alive) return placed(raw, copy)
         const why = ownReason(list, raw)
         if (why !== null) return { skipped: why }
-        if (copy !== undefined) return { skipped: copy === 'user' ? USER_DELETED : SYNC_TRASHED }
+        if (copy !== undefined) return { skipped: copy === BY_USER ? USER_DELETED : SYNC_TRASHED }
         const deal = list === 'deals' ? recordId(raw) : dependent ? idField(raw, 'deal_id') : null
         if (skippedDeals.has(deal ?? 0)) return { skipped: PIPELINE_SKIPPED }
         // Без сопоставленного ответственного запись не пишется, а проблема — у пользователя.
@@ -503,10 +575,12 @@ export async function checkLists(
       }
     }
     if (list === 'deal_products') {
-      const links = await linked(ctx, 'deal_product')
+      const lines = await copyStates(ctx, 'deal_product')
+      const deals = await copies('deal')
       return (raw, id) => {
-        if (links.has(idKey(id))) return 'written'
+        if (isLive(lines.get(idKey(id)))) return 'written'
         const deal = idField(raw, 'deal_id') ?? 0
+        if (deals.get(deal) === BY_USER) return { skipped: PARENT_DELETED }
         const code = blockingCode(`deal_product:${deal}`)
         if (code !== undefined) return { skipped: code }
         if (skippedDeals.has(deal)) return { skipped: PIPELINE_SKIPPED }
@@ -609,7 +683,7 @@ export async function checkLists(
       seen.add(key)
       // Ошибка строки товара — под номером её сделки.
       const failedId = list === 'deal_products' ? String(raw.deal_id) : id
-      const verdict = failed.has(failedId) ? 'failed' : verdictOf(raw, id)
+      const verdict = failed.has(failedId) ? 'failed' : await verdictOf(raw, id)
       if (typeof verdict === 'object') {
         out.skipped[verdict.skipped] = (out.skipped[verdict.skipped] ?? 0) + 1
         addCase(verdict.skipped, ofOpenDeal(list, raw), id)
