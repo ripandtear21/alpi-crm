@@ -1,0 +1,14 @@
+/* Подсказка об открытых сделках клиента (open-deals-hint.tsx, тикет crm-deals/17): заголовок и
+   список ссылок в одной плашке .ui-notice; длинное название переносится в любом месте. */
+.open-deals-hint {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-1);
+}
+
+.open-deals-hint ul {
+  margin: 0;
+  padding-left: 1.2em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

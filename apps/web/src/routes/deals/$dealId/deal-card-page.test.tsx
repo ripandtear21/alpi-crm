@@ -603,7 +603,7 @@ describe('карточка сделки: права', () => {
 })
 
 describe('карточка сделки: допродажа', () => {
-  it('у контакта уже есть открытая сделка в воронке допродаж — подсказка со ссылкой, сделка не создаётся', async () => {
+  it('у контакта уже есть открытая сделка в воронке допродаж — подсказка со ссылкой, допродажа создаётся', async () => {
     const existing = sampleDeal({
       id: '00000000-0000-4000-9200-000000000002',
       title: 'Ірина Мельник — допродаж',
@@ -624,18 +624,18 @@ describe('карточка сделки: допродажа', () => {
         (within(dialog).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement).value,
       ).toBe('Ірина Мельник — допродаж'),
     )
+    const link = await within(dialog).findByRole('link', { name: existing.title })
+    expect(link.getAttribute('href')).toBe(`/p/alpi/deals/${existing.id}`)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
-
-    const alert = await within(dialog).findByRole('alert')
-    expect(alert.textContent).toContain('У клієнта вже є відкрита угода в цій воронці.')
-    expect(
-      within(alert).getByRole('link', { name: 'Відкрити ту угоду' }).getAttribute('href'),
-    ).toBe(`/p/alpi/deals/${existing.id}`)
-    expect(api.deals).toHaveLength(2)
-    expect(api.calls).not.toContain('upsell')
+    await waitFor(() => expect(api.deals).toHaveLength(3))
+    expect(api.deals[2]).toMatchObject({
+      status: 'open',
+      pipelineId: UPSELL_PIPELINE_ID,
+      primaryContactId: CONTACT_ID,
+    })
   })
 
-  it('допродажа без конфликта создаётся и открывается', async () => {
+  it('у контакта нет открытых сделок — без подсказки; допродажа создаётся и открывается', async () => {
     const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
     const { router } = await renderCard({ api })
     fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))

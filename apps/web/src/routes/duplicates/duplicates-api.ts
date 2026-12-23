@@ -1,13 +1,13 @@
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
+import { contactMergeBody, type DealPairChoice } from '../contacts/merge/merges-api.tsx'
 
-// Запросы экрана «Дублі» (тикет crm-intake/05) к API: группы похожих записей и «не дубль»
+// Запросы экрана «Дублі» (тикет crm-intake/05) к API: группы похожих контактов и «не дубль»
 // (apps/api/src/duplicates/routes.ts), счётчик в шапке, а объединение — существующими
-// запросами слияния контактов и сделок с откатом (apps/api/src/merge). Всё — в контексте
-// текущего проекта, по сессии. Отказ — DuplicatesApiError с кодом ответа.
+// запросами слияния контактов с откатом (apps/api/src/merge). Всё — в контексте текущего
+// проекта, по сессии. Отказ — DuplicatesApiError с кодом ответа. Дублей у сделок не бывает:
+// несколько открытых сделок контакта — норма (тикет crm-deals/17).
 
-export type DuplicateType = 'contact' | 'deal'
-
-export type DuplicateReason = 'phone' | 'email' | 'mark' | 'name_phone' | 'open_deals'
+export type DuplicateReason = 'phone' | 'email' | 'mark' | 'name_phone'
 
 /** Контакт группы (DuplicateContactRecord в apps/api/src/duplicates/routes.ts). */
 export interface DuplicateContact {
@@ -19,21 +19,6 @@ export interface DuplicateContact {
   createdAt: string
 }
 
-/** Сделка группы (DuplicateDealRecord там же). */
-export interface DuplicateDeal {
-  id: string
-  title: string
-  pipelineName: string
-  stageName: string
-  archived: boolean
-  amount: string
-  currency: string
-  ownerName: string | null
-  /** null — основной контакт вне охвата чтения контактов пользователя. */
-  contactName: string | null
-  createdAt: string
-}
-
 export interface DuplicatePair {
   aId: string
   bId: string
@@ -42,12 +27,11 @@ export interface DuplicatePair {
 
 export interface DuplicateGroup {
   id: string
-  type: DuplicateType
   recordIds: string[]
   reasons: DuplicateReason[]
   pairs: DuplicatePair[]
   foundAt: string
-  records: (DuplicateContact | DuplicateDeal)[]
+  records: DuplicateContact[]
 }
 
 export interface DuplicateGroupsPage {
@@ -55,42 +39,32 @@ export interface DuplicateGroupsPage {
   next_cursor: string | null
 }
 
-/** Число групп по типам; null — нет права «изменять» этот раздел. */
-export type DuplicateCounts = Record<DuplicateType, number | null>
+/** Число групп, видимых пользователю. */
+export interface DuplicateCounts {
+  contact: number
+}
 
 /**
- * Что перейдёт при слиянии — ответ `…/merge/preview` как есть (MergePreview контактов или
- * DealMergePreview сделок): экран показывает числа и списки, которые в нём есть.
+ * Что перейдёт при слиянии — ответ `…/merge/preview` как есть (MergePreview контактов): экран
+ * показывает числа и списки, которые в нём есть.
  */
 export type MergePreview = Record<string, unknown>
 
 export interface DuplicatesApi {
-  /** null — ни на один тип нет права (API ответил 403). */
+  /** null — нет права «контакти: змінювати» (API ответил 403). */
   counts(projectId: string): Promise<DuplicateCounts | null>
-  groups(
-    projectId: string,
-    type: DuplicateType,
-    cursor?: string | null,
-  ): Promise<DuplicateGroupsPage>
-  notDuplicate(projectId: string, type: DuplicateType, aId: string, bId: string): Promise<void>
+  groups(projectId: string, cursor?: string | null): Promise<DuplicateGroupsPage>
+  notDuplicate(projectId: string, aId: string, bId: string): Promise<void>
+  preview(projectId: string, survivorId: string, mergedId: string): Promise<MergePreview>
   /**
-   * `keepDealIds` (только контакты) — сделки пар конфликтующих сделок, которые остаются вместо
-   * сделки оставшегося контакта (`keep_deal_ids`, тикет crm-intake/04).
+   * Слияние `mergedId` в `survivorId`; ответ — id слияния для отката. `dealPairs` — открытые
+   * сделки контактов, которые объединить в том же действии (тикет crm-deals/17).
    */
-  preview(
-    projectId: string,
-    type: DuplicateType,
-    survivorId: string,
-    mergedId: string,
-    keepDealIds?: string[],
-  ): Promise<MergePreview>
-  /** Слияние `mergedId` в `survivorId`; ответ — id слияния для отката. */
   merge(
     projectId: string,
-    type: DuplicateType,
     survivorId: string,
     mergedId: string,
-    keepDealIds?: string[],
+    dealPairs?: DealPairChoice[],
   ): Promise<{ mergeId: string }>
   undo(projectId: string, mergeId: string): Promise<void>
 }
@@ -104,20 +78,6 @@ export class DuplicatesApiError extends Error {
     this.name = 'DuplicatesApiError'
     this.status = status
     this.code = code
-  }
-}
-
-const SECTION: Record<DuplicateType, string> = { contact: 'contacts', deal: 'deals' }
-const MERGED_FIELD: Record<DuplicateType, string> = {
-  contact: 'merge_contact_id',
-  deal: 'merge_deal_id',
-}
-
-/** Тело слияния и предпросмотра; `keep_deal_ids` — только у контактов и только непустой. */
-function mergeBody(type: DuplicateType, mergedId: string, keepDealIds: readonly string[]) {
-  return {
-    [MERGED_FIELD[type]]: mergedId,
-    ...(type === 'contact' && keepDealIds.length > 0 ? { keep_deal_ids: keepDealIds } : {}),
   }
 }
 
@@ -151,28 +111,29 @@ export function createDuplicatesApi(
         throw error
       }
     },
-    groups(projectId, type, cursor) {
-      const query = new URLSearchParams({ type })
+    groups(projectId, cursor) {
+      const query = new URLSearchParams({ type: 'contact' })
       if (cursor) query.set('cursor', cursor)
       return send(projectId, 'GET', `/v1/duplicates?${query}`)
     },
-    async notDuplicate(projectId, type, aId, bId) {
-      await send(projectId, 'POST', '/v1/duplicates/not-duplicate', { type, a_id: aId, b_id: bId })
+    async notDuplicate(projectId, aId, bId) {
+      await send(projectId, 'POST', '/v1/duplicates/not-duplicate', {
+        type: 'contact',
+        a_id: aId,
+        b_id: bId,
+      })
     },
-    preview(projectId, type, survivorId, mergedId, keepDealIds = []) {
-      return send(
-        projectId,
-        'POST',
-        `/v1/${SECTION[type]}/${survivorId}/merge/preview`,
-        mergeBody(type, mergedId, keepDealIds),
-      )
+    preview(projectId, survivorId, mergedId) {
+      return send(projectId, 'POST', `/v1/contacts/${survivorId}/merge/preview`, {
+        merge_contact_id: mergedId,
+      })
     },
-    async merge(projectId, type, survivorId, mergedId, keepDealIds = []) {
+    async merge(projectId, survivorId, mergedId, dealPairs = []) {
       const result = await send<{ merge: { id: string } }>(
         projectId,
         'POST',
-        `/v1/${SECTION[type]}/${survivorId}/merge`,
-        mergeBody(type, mergedId, keepDealIds),
+        `/v1/contacts/${survivorId}/merge`,
+        contactMergeBody(mergedId, dealPairs),
       )
       return { mergeId: result.merge.id }
     },

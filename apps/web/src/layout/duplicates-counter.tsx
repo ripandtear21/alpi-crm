@@ -8,9 +8,8 @@ import {
 import type { DuplicatesApi } from '../routes/duplicates/duplicates-api.ts'
 
 // Счётчик «Дублів: N» в шапке и пункт меню «Дублі» (тикет crm-intake/05): число групп похожих
-// записей, видимых пользователю (`GET /api/v1/duplicates/count`). Только у того, у кого есть
-// «контакти: змінювати» или «угоди: змінювати»: без обоих прав API отвечает 403, и счётчика
-// и пункта меню нет. Счётчик ведёт на экран «Дублі».
+// контактов, видимых пользователю (`GET /api/v1/duplicates/count`). Только у того, у кого есть
+// «контакти: змінювати»: без этого права API отвечает 403, и счётчика и пункта меню нет. Счётчик ведёт на экран «Дублі».
 
 /** Как часто перечитывать число, мс: пары находит фоновая задача, без действия пользователя. */
 const REFRESH_MS = 5 * 60 * 1000
@@ -18,7 +17,7 @@ const REFRESH_MS = 5 * 60 * 1000
 /** Ключ кэша всего, что показывает экран «Дублі»: слияние и «не дубль» сбрасывают его целиком. */
 export const duplicatesQueryKey = (projectId: string) => projectQueryKey(projectId, 'duplicates')
 
-/** Число групп по типам текущего проекта; data null — нет права ни на один тип. */
+/** Число групп текущего проекта; data null — нет права. */
 export function useDuplicateCounts(api: DuplicatesApi | undefined) {
   const { current } = useCurrentProject()
   const projectId = current?.id ?? ''
@@ -32,25 +31,19 @@ export function useDuplicateCounts(api: DuplicatesApi | undefined) {
   })
 }
 
-/** Сумма видимых групп; null — счётчика нет (нет права или ещё не загрузилось). */
-export function duplicatesTotal(counts: ReturnType<typeof useDuplicateCounts>['data']) {
-  if (!counts) return null
-  return (counts.contact ?? 0) + (counts.deal ?? 0)
-}
-
 export function DuplicatesCounter({ api }: { api: DuplicatesApi }) {
   const { t } = useTranslation('layout')
   const { current } = useCurrentProject()
-  const total = duplicatesTotal(useDuplicateCounts(api).data)
-  if (total === null || !current) return null
+  const counts = useDuplicateCounts(api).data
+  if (!counts || !current) return null
   return (
     <Link
       to="/p/$code/duplicates"
       params={{ code: current.code }}
       className="app-header__duplicates"
-      data-empty={total === 0}
+      data-empty={counts.contact === 0}
     >
-      {t('duplicates.counter', { count: total })}
+      {t('duplicates.counter', { count: counts.contact })}
     </Link>
   )
 }

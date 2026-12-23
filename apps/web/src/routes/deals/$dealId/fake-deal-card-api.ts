@@ -18,8 +18,7 @@ import {
 } from './deal-card-api.ts'
 
 // Подставной клиент карточки сделки для тестов: данные в памяти и правила API, которые
-// проверяет экран — сделка вне охвата отвечает 404, проигрыш без причины или с двумя — 422, допродажа к
-// контакту с открытой сделкой в воронке — 409 OPEN_DEAL_EXISTS с id той сделки, «Підставити»
+// проверяет экран — сделка вне охвата отвечает 404, проигрыш без причины или с двумя — 422, «Підставити»
 // ставит сумму строк. `calls` — какие изменения ушли в API.
 
 /** Выигрыш и повторное открытие снимают причину и комментарий проигрыша, как API. */
@@ -180,18 +179,6 @@ export function fakeDealCardApi({
     found.updatedAt = new Date().toISOString()
     return structuredClone(found)
   }
-  function openConflict(contactId: string, pipelineId: string, excludeId?: string) {
-    const other = api.deals.find(
-      (item) =>
-        item.id !== excludeId &&
-        item.primaryContactId === contactId &&
-        item.pipelineId === pipelineId &&
-        item.status === 'open' &&
-        item.archivedAt === null &&
-        item.deletedAt === null,
-    )
-    if (other) throw new DealCardApiError(409, 'OPEN_DEAL_EXISTS', { dealId: other.id })
-  }
   const total = (found: DealCard) =>
     Math.round(found.products.reduce((sum, line) => sum + line.total, 0) * 100) / 100
 
@@ -344,8 +331,6 @@ export function fakeDealCardApi({
       })
     },
     async reopen(_projectId, id) {
-      const found = deal(id)
-      openConflict(found.primaryContactId, found.pipelineId, found.id)
       return change(id, 'reopen', (item) => {
         item.status = 'open'
         item.wonAt = null
@@ -376,7 +361,6 @@ export function fakeDealCardApi({
     async upsell(_projectId, id, input) {
       const source = deal(id)
       if (source.status !== 'won') throw new DealCardApiError(409, 'DEAL_NOT_WON')
-      openConflict(source.primaryContactId, input.pipelineId)
       api.calls.push('upsell')
       const pipeline = api.pipelineList.find((item) => item.id === input.pipelineId)
       // Обязательные поля первого этапа новой сделки — как у API (тикет crm-fields/04).
@@ -497,6 +481,17 @@ export function fakeDealCardApi({
     },
     async products() {
       return structuredClone(api.catalogue)
+    },
+    async openDeals(_projectId, contactId, pipelineId) {
+      const items = api.deals.filter(
+        (item) =>
+          item.primaryContactId === contactId &&
+          item.pipelineId === pipelineId &&
+          item.status === 'open' &&
+          item.archivedAt === null &&
+          item.deletedAt === null,
+      )
+      return { items: items.slice(0, 5), nextCursor: items.length > 5 ? 'more' : null }
     },
     async members() {
       if (api.memberList === null) throw new DealCardApiError(403, 'PERMISSION_DENIED')

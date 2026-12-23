@@ -1,9 +1,10 @@
-import type {
-  LostReasonGroupSummary,
-  Page,
-  PipelineSummary,
-  ProductSummary,
-  ProjectAccess,
+import {
+  type LostReasonGroupSummary,
+  type Page,
+  type PipelineSummary,
+  type ProductSummary,
+  type ProjectAccess,
+  readPage,
 } from '@alpi/shared'
 import type {
   MembersSource,
@@ -11,6 +12,7 @@ import type {
 } from '../../../components/custom-fields/project-members.ts'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
+import { type OpenDeals, openDealsPath } from '../open-deals-hint.tsx'
 
 // Запросы карточки сделки к API (тикет crm-deals/13): сделка и её действия
 // (apps/api/src/deals/deals.ts), воронки и причины проигрыша, контакты и организация сделки,
@@ -190,6 +192,8 @@ export interface DealCardApi extends MembersSource {
     /** `custom` — обязательные поля новой сделки на первом этапе воронки (тикет crm-fields/04). */
     input: { pipelineId: string; title: string; custom?: Record<string, unknown> },
   ): Promise<DealCard>
+  /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
+  openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
   addParticipant(
     projectId: string,
     dealId: string,
@@ -288,6 +292,14 @@ export function createDealCardApi(
     take: (projectId, id) => action(projectId, id, 'take'),
     remove: (projectId, id) => send(projectId, 'DELETE', deal(id)),
     upsell: (projectId, id, input) => action(projectId, id, 'upsell', input),
+    openDeals: async (projectId, contactId, pipelineId) =>
+      readPage(
+        await send<Page<{ id: string; title: string }>>(
+          projectId,
+          'GET',
+          `/v1${openDealsPath(contactId, pipelineId)}`,
+        ),
+      ),
     addParticipant: (projectId, id, contactId, role) =>
       send(projectId, 'POST', `${deal(id)}/participants`, { contactId, role }),
     updateParticipant: (projectId, id, contactId, role) =>

@@ -20,11 +20,7 @@ import { DateInput, useDateProblem } from '../../components/date-input/date-inpu
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
-import {
-  projectHref,
-  projectQueryKey,
-  useProjectCode,
-} from '../../components/project-switcher/current-project.tsx'
+import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
@@ -41,12 +37,14 @@ import {
   type NewDealInput,
   type OrganizationOption,
 } from './deals-api.ts'
+import { OpenDealsHint } from './open-deals-hint.tsx'
 import './new-deal-dialog.css'
 
 // Форма «+ Угода» (тикет crm-deals/11): контакт — найти существующий или ввести нового, воронка
 // и этап, название (предзаполнено «Ім'я Прізвище — »), сумма и валюта, ответственный (по
 // умолчанию я). «Чужой клиент» показывается текстом «клієнт уже в роботі у <менеджер>» без
-// его данных; «одна открытая сделка» — подсказкой со ссылкой на открытую сделку, если она видна.
+// его данных. У выбранного контакта уже есть открытые сделки в воронке — подсказка со ссылками
+// (open-deals-hint.tsx), создать можно сразу (тикет crm-deals/17).
 // Обязательные пользовательские поля (тикет crm-fields/04): поля сделки «всегда» и обязательные
 // на выбранном этапе выбранной воронки, а у нового контакта — его поля «всегда»; сразу в форме,
 // без них запрос не уходит. Поля групп «только чтение» — строкой, без правки и без отправки.
@@ -84,8 +82,6 @@ type ErrorField = 'organization' | 'labels' | 'expectedCloseDate'
 
 interface FormError {
   text: string
-  /** Ссылка на открытую сделку того же клиента. */
-  dealId?: string
   field?: ErrorField
 }
 
@@ -140,7 +136,6 @@ export function NewDealDialog({
 }) {
   const { t } = useTranslation('deals')
   const offlineText = useOfflineText()
-  const code = useProjectCode()
   const queryClient = useQueryClient()
   const formId = useId()
   const firstNameId = useId()
@@ -308,13 +303,6 @@ export function NewDealDialog({
       }
     }
     switch (failure.code) {
-      case 'OPEN_DEAL_EXISTS':
-        if (typeof failure.details.dealId === 'string') {
-          return { text: t('newDeal.openDealExists'), dealId: failure.details.dealId }
-        }
-        return {
-          text: manager ? t('newDeal.inWorkAt', { name: manager }) : t('newDeal.inWorkElsewhere'),
-        }
       case 'CONTACT_OUT_OF_SCOPE':
         return {
           text: manager ? t('newDeal.inWorkAt', { name: manager }) : t('newDeal.inWorkElsewhere'),
@@ -536,6 +524,14 @@ export function NewDealDialog({
         onSubmit={(e) => void submit(e)}
       >
         {contactBlock}
+        {!isNewContact && chosen && pipeline && (
+          <OpenDealsHint
+            api={api}
+            projectId={projectId}
+            contactId={chosen.id}
+            pipelineId={pipeline.id}
+          />
+        )}
         {/* Группа с подписью и ошибкой; legend — без своих отступов (new-deal-dialog.css), иначе
             подпись сдвинута на 2 px от подписей остальных полей. */}
         <fieldset className="ui-field new-deal__group">
@@ -678,12 +674,6 @@ export function NewDealDialog({
         {error && !error.field && (
           <p className="ui-notice" role="alert">
             {error.text}
-            {error.dealId && (
-              <>
-                {' '}
-                <a href={projectHref(code, `/deals/${error.dealId}`)}>{t('newDeal.openDeal')}</a>
-              </>
-            )}
           </p>
         )}
       </form>

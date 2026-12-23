@@ -20,6 +20,7 @@ import { Dialog } from '../../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
 import type { LoseInput } from '../deals-api.ts'
 import { LostDialog } from '../lost-dialog.tsx'
+import { OpenDealsHint } from '../open-deals-hint.tsx'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
 import { contactName } from './deal-sidebar.tsx'
@@ -150,6 +151,14 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             ))}
           </Select>
         </Field>
+        {pipelineId !== '' && (
+          <OpenDealsHint
+            api={card.api}
+            projectId={card.projectId}
+            contactId={card.deal.primaryContactId}
+            pipelineId={pipelineId}
+          />
+        )}
         <Field label={t('upsell.name')}>
           <Input
             required

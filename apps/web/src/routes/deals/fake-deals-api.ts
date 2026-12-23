@@ -381,6 +381,15 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         `${c.firstName} ${c.lastName ?? ''}`.toLowerCase().includes(needle),
       )
     },
+    async openDeals(_projectId, contactId, pipelineId) {
+      const items = api.deals.filter(
+        (deal) =>
+          deal.primaryContactId === contactId &&
+          deal.pipelineId === pipelineId &&
+          deal.status === 'open',
+      )
+      return { items: items.slice(0, 5), nextCursor: items.length > 5 ? 'more' : null }
+    },
     async organization(_projectId, organizationId) {
       const found = api.organizations.find((org) => org.id === organizationId)
       if (!found) throw new DealsApiError(404, 'ORGANIZATION_NOT_FOUND')

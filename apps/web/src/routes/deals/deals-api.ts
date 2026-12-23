@@ -15,6 +15,7 @@ import {
 } from '../../components/filter-menu/filter-menu-api.ts'
 import type { NextTaskLabel } from '../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
+import { type OpenDeals, openDealsPath } from './open-deals-hint.tsx'
 
 // Запросы канбана к API (apps/api/src/deals): `/api/v1/...` в контексте проекта. Отказ —
 // DealsApiError с кодом и подробностями ответа (список полей этапа, «клиент уже в работе у …»).
@@ -222,6 +223,8 @@ export interface DealsApi {
   take(projectId: string, dealId: string): Promise<void>
   create(projectId: string, input: NewDealInput): Promise<{ id: string }>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>
+  /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
+  openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
   /** Организация по id: название организации выбранного контакта. */
   organization(projectId: string, organizationId: string): Promise<OrganizationOption>
   searchOrganizations(projectId: string, text: string): Promise<OrganizationOption[]>
@@ -313,6 +316,8 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     create: (projectId, input) => send(projectId, 'POST', '/deals', input),
     searchContacts: (projectId, text) =>
       send(projectId, 'GET', `/contacts?${query({ q: text, limit: '10' })}`),
+    openDeals: async (projectId, contactId, pipelineId) =>
+      readPage(await send<Page<BoardDeal>>(projectId, 'GET', openDealsPath(contactId, pipelineId))),
     organization: (projectId, id) =>
       send(projectId, 'GET', `/organizations/${encodeURIComponent(id)}`),
     searchOrganizations: (projectId, text) =>

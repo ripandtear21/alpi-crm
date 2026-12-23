@@ -1,6 +1,6 @@
 /* Слияние контактов (тикет crm-intake/01) и сделок (тикет crm-intake/02) — одни стили (тикет
    crm-intake/12): направление в окне подтверждения, предпросмотр, список слияний в карточке и
-   страница слитой записи; пары конфликтующих сделок (тикет crm-intake/04); пометка «из слитой
+   страница слитой записи; пары открытых сделок (тикеты crm-intake/04, crm-deals/17); пометка «из слитой
    сделки» в истории сделки. На узком экране (375 px) — одна колонка, длинные имена и названия
    переносятся. */
 
@@ -90,7 +90,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Пары конфликтующих сделок (тикет crm-intake/04). */
+/* Пары открытых сделок обоих контактов в одной воронке (тикеты crm-intake/04, crm-deals/17). */
 .merge-pairs__list {
   list-style: none;
   margin: 0 0 var(--s-3);
@@ -122,6 +122,20 @@
 
 .merge-pair__deal {
   min-width: 0;
+}
+
+.merge-pair__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.merge-pair__busy {
+  margin: var(--s-1) 0 0;
+  font-size: var(--fs-small);
+  color: var(--ink-3);
 }
 
 .merge-pair__deal dt {

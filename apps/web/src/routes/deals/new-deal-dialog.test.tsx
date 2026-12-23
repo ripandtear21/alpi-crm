@@ -28,7 +28,7 @@ import { MergesApiProvider } from '../contacts/merge/merges-api.tsx'
 import { fakeRegistrationsApi } from './$dealId/registrations/fake-registrations-api.ts'
 import { RegistrationsApiProvider } from './$dealId/registrations/registrations-api.tsx'
 import { DealsApiError } from './deals-api.ts'
-import { type FakeDealsApi, fakeDealsApi, ORGANIZATION_ID } from './fake-deals-api.ts'
+import { type FakeDealsApi, fakeDeal, fakeDealsApi, ORGANIZATION_ID } from './fake-deals-api.ts'
 
 // Окно «Нова угода» (тикет crm-pipedrive-look/22): организация (по умолчанию — организация
 // выбранного контакта, новая — из поиска), ожидаемая дата закрытия и метки уходят в
@@ -305,6 +305,76 @@ describe('окно «Нова угода»: организация, дата з�
 })
 
 // Телефон и email контакта в предложенное название не попадают (тикет crm-integrations-api/21).
+// Тикет crm-deals/17: у клиента может быть несколько открытых сделок в воронке — окно
+// предупреждает, но создать не мешает.
+describe('окно «Нова угода»: открытые сделки клиента', { timeout: 20_000 }, () => {
+  const MARKO_ID = '00000000-0000-4000-9400-000000000002'
+  const TITLE = {
+    uk: 'У клієнта вже є відкриті угоди в цій воронці:',
+    ru: 'У клиента уже есть открытые сделки в этой воронке:',
+  }
+  const openOf = (title: string, fields: Parameters<typeof fakeDeal>[0] = {}) =>
+    fakeDeal({ title, primaryContactId: MARKO_ID, ...fields })
+
+  it.each(['uk', 'ru'] as const)(
+    '%s: ссылки на открытые сделки, в новой вкладке',
+    async (language) => {
+      const first = openOf('Курс А')
+      const second = openOf('Курс Б')
+      const { form } = await openDialog({ api: fakeDealsApi([first, second]), language })
+      expect(within(form).queryByRole('status')).toBeNull()
+      await chooseMarko(form)
+      const hint = await within(form).findByRole('status')
+      expect(hint.textContent).toBe(`${TITLE[language]}Курс АКурс Б`)
+      const links = within(hint).getAllByRole('link')
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        `/p/alpi/deals/${first.id}`,
+        `/p/alpi/deals/${second.id}`,
+      ])
+      // Введённое в окне не пропадает.
+      expect(links.map((link) => link.getAttribute('target'))).toEqual(['_blank', '_blank'])
+      expect(await axeViolations(form)).toEqual([])
+    },
+  )
+
+  it('закрытые, чужого контакта и другой воронки не показаны; сделок нет — подсказки нет', async () => {
+    const api = fakeDealsApi([
+      openOf('Виграна', { status: 'won' }),
+      openOf('Інша воронка', { pipelineId: '00000000-0000-4000-9200-0000000000ff' }),
+      fakeDeal({ title: 'Інший клієнт' }),
+    ])
+    const asked: string[] = []
+    const read = api.openDeals
+    api.openDeals = (...args) => {
+      asked.push(args[1])
+      return read(...args)
+    }
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    await waitFor(() => expect(asked).toEqual([MARKO_ID]))
+    expect(within(form).queryByText(TITLE.uk)).toBeNull()
+  })
+
+  it('больше пяти — пять последних и строка, что есть и другие', async () => {
+    const api = fakeDealsApi([1, 2, 3, 4, 5, 6].map((n) => openOf(`Курс ${n}`)))
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    const hint = await within(form).findByRole('status')
+    expect(within(hint).getAllByRole('link')).toHaveLength(5)
+    expect(hint.textContent).toContain('Є й інші, тут — останні змінені.')
+  })
+
+  it('список не загрузился — подсказки нет, сделка создаётся', async () => {
+    const api = fakeDealsApi([openOf('Курс А')])
+    api.openDeals = () => Promise.reject(new DealsApiError(500, 'UNKNOWN'))
+    const { form } = await openDialog({ api })
+    await chooseMarko(form)
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals).toHaveLength(2)
+  })
+})
+
 describe('окно «Нова угода»: предложенное название', { timeout: 20_000 }, () => {
   const titleField = (form: HTMLElement) =>
     within(form).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement

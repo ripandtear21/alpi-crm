@@ -8,11 +8,13 @@ import { useMergeErrorText } from '../../../components/merge/undo-merge.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
+import { Checkbox } from '../../../ui/checkbox.tsx'
 import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { PhoneNumber } from '../../../ui/phone-number.tsx'
 import { dropMovedTasks } from '../../deals/$dealId/handed-over.tsx'
 import {
+  type DealPairChoice,
   type DealPairPreview,
   type MergePairDeal,
   type MergePreview,
@@ -25,10 +27,10 @@ import '../../../components/merge/merge.css'
 // которого начали; «Поміняти місцями» меняет), предпросмотр того, что перейдёт, и число сделок
 // вне доступа пользователя (они тоже перейдут). Слияние откатывается 30 дней.
 //
-// Тикет crm-intake/04: открытые сделки обоих в одной воронке объединяются в том же действии —
-// блок «Угоди, які теж буде об'єднано»: воронка, две сделки, какая остаётся (по умолчанию —
-// сделка контакта, который остаётся), «Поміняти». На пару без права на сделки — объяснение, и
-// «Об'єднати» недоступна: API ответил бы 403 MERGE_DEAL_FORBIDDEN.
+// Тикет crm-deals/17: открытые сделки обоих в одной воронке остаются открытыми. Блок «Відкриті
+// угоди в одній воронці» предлагает объединить пару в том же действии: флажок, какая сделка
+// остаётся (сначала — сделка контакта, который остаётся), «Поміняти». Пар, на которые у
+// пользователя нет прав, API не присылает.
 
 /** Подпись поля, которое заполнит слияние; своё поле — названием из настроек проекта. */
 function useFieldLabel(projectId: string) {
@@ -68,8 +70,8 @@ export function MergeContactDialog({
   const [search, setSearch] = useState('')
   const [chosen, setChosen] = useState<ContactRecord | null>(null)
   const [swapped, setSwapped] = useState(false)
-  /** Сделки пар, которые остаются вместо сделки контакта, который остаётся. */
-  const [keep, setKeep] = useState<string[]>([])
+  /** Сделки, которые объединить вместе с контактами. */
+  const [dealPairs, setDealPairs] = useState<DealPairChoice[]>([])
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const text = search.trim()
@@ -83,8 +85,8 @@ export function MergeContactDialog({
   const survivor = chosen && swapped ? chosen : contact
   const merged = chosen && swapped ? contact : chosen
   const preview = useQuery({
-    queryKey: projectQueryKey(projectId, 'merge', 'preview', survivor.id, merged?.id ?? '', keep),
-    queryFn: () => merges.preview(projectId, survivor.id, merged?.id ?? '', keep),
+    queryKey: projectQueryKey(projectId, 'merge', 'preview', survivor.id, merged?.id ?? ''),
+    queryFn: () => merges.preview(projectId, survivor.id, merged?.id ?? ''),
     enabled: merged !== null,
     retry: false,
   })
@@ -96,7 +98,7 @@ export function MergeContactDialog({
     setError(null)
     setSending(true)
     try {
-      await merges.merge(projectId, survivor.id, merged.id, keep)
+      await merges.merge(projectId, survivor.id, merged.id, dealPairs)
       dropMovedTasks(queryClient, projectId)
       onMerged(survivor.id)
     } catch (failure) {
@@ -120,9 +122,7 @@ export function MergeContactDialog({
           <Button
             variant="primary"
             busy={sending}
-            disabled={
-              !merged || !preview.isSuccess || preview.data.dealPairs.some((p) => p.forbidden)
-            }
+            disabled={!merged || !preview.isSuccess}
             onClick={() => void confirm()}
           >
             {t('merge.submit')}
@@ -146,7 +146,7 @@ export function MergeContactDialog({
           onSelect={(option) => {
             setChosen(suggestions.data?.find((c) => c.id === option.id) ?? null)
             setSwapped(false)
-            setKeep([])
+            setDealPairs([])
           }}
           {...(suggestions.isSuccess ? { emptyText: t('merge.nothingFound') } : {})}
         />
@@ -167,7 +167,7 @@ export function MergeContactDialog({
               size="sm"
               onClick={() => {
                 setSwapped((value) => !value)
-                setKeep([])
+                setDealPairs([])
               }}
             >
               {t('merge.swap')}
@@ -178,7 +178,7 @@ export function MergeContactDialog({
               onClick={() => {
                 setChosen(null)
                 setSwapped(false)
-                setKeep([])
+                setDealPairs([])
               }}
             >
               {t('merge.another')}
@@ -194,7 +194,8 @@ export function MergeContactDialog({
             <>
               <DealPairs
                 pairs={preview.data.dealPairs}
-                onSwap={(pair) => setKeep((value) => swapDealPair(value, pair))}
+                chosen={dealPairs}
+                onChange={setDealPairs}
               />
               <PreviewDetails projectId={projectId} preview={preview.data} />
             </>
@@ -268,73 +269,104 @@ function PreviewDetails({ projectId, preview }: { projectId: string; preview: Me
   )
 }
 
-/**
- * `keep_deal_ids` после «Поміняти» на паре `pair`: остаётся другая сделка пары. Общий с экраном
- * «Дублі» (тикет crm-intake/05).
- */
-export function swapDealPair(keep: readonly string[], pair: DealPairPreview): string[] {
-  const ids = [pair.survivorDeal?.id, pair.mergedDeal?.id]
-  const other = pair.keepDealId === pair.survivorDeal?.id ? pair.mergedDeal : null
-  return [...keep.filter((id) => !ids.includes(id)), ...(other ? [other.id] : [])]
-}
+/** Выбор, который касается хотя бы одной сделки пары. */
+const touches = (choice: DealPairChoice, pair: DealPairPreview) =>
+  [pair.survivorDeal.id, pair.mergedDeal.id].some(
+    (id) => id === choice.keepDealId || id === choice.mergeDealId,
+  )
 
 /**
- * Открытые сделки обоих в одной воронке: объединятся вместе с контактами. Общий с экраном
- * «Дублі» (тикет crm-intake/05).
+ * Открытые сделки обоих в одной воронке: каждую пару можно объединить вместе с контактами, без
+ * этого обе остаются открытыми. Сделка — не больше чем в одной паре: остальные её пары
+ * недоступны. `taken` — сделки, которые уже скрывает другое слияние того же окна. Общий с
+ * экраном «Дублі» (тикет crm-intake/05).
  */
 export function DealPairs({
   pairs,
-  onSwap,
+  chosen,
+  taken = [],
+  onChange,
 }: {
   pairs: DealPairPreview[]
-  onSwap: (pair: DealPairPreview) => void
+  chosen: DealPairChoice[]
+  taken?: string[]
+  onChange: (chosen: DealPairChoice[]) => void
 }) {
   const { t } = useTranslation('contact-card')
   const format = useFormat()
   if (pairs.length === 0) return null
-  const deal = (item: MergePairDeal | null, kept: boolean) =>
-    item && (
-      <div className="merge-pair__deal">
-        <dt>{t(kept ? 'merge.dealPairs.keeps' : 'merge.dealPairs.hides')}</dt>
-        <dd>
-          {item.title}
-          <span className="merge-pair__amount">
-            {format.formatMoney(item.amount, item.currency)}
-          </span>
-        </dd>
-      </div>
-    )
+  const deal = (item: MergePairDeal, term: 'stays' | 'keeps' | 'hides') => (
+    <div className="merge-pair__deal">
+      <dt>{t(`merge.dealPairs.${term}`)}</dt>
+      <dd>
+        {item.title}
+        <span className="merge-pair__amount">{format.formatMoney(item.amount, item.currency)}</span>
+      </dd>
+    </div>
+  )
   return (
     <section className="merge-pairs" aria-label={t('merge.dealPairs.title')}>
       <h3 className="merge-preview__title">{t('merge.dealPairs.title')}</h3>
       <p>{t('merge.dealPairs.hint')}</p>
       <ul className="merge-pairs__list">
         {pairs.map((pair) => {
-          const survivorKept = pair.keepDealId === pair.survivorDeal?.id
+          const { survivorDeal, mergedDeal } = pair
+          const others = chosen.filter((choice) => !touches(choice, pair))
+          const touching = chosen.filter((choice) => touches(choice, pair))
+          const own = touching.find(
+            (choice) =>
+              [choice.keepDealId, choice.mergeDealId].includes(survivorDeal.id) &&
+              [choice.keepDealId, choice.mergeDealId].includes(mergedDeal.id),
+          )
+          const busy =
+            !own &&
+            (touching.length > 0 ||
+              taken.includes(survivorDeal.id) ||
+              taken.includes(mergedDeal.id))
+          const [first, second] =
+            own?.keepDealId === mergedDeal.id
+              ? [mergedDeal, survivorDeal]
+              : [survivorDeal, mergedDeal]
+          const names = { a: survivorDeal.title, b: mergedDeal.title }
           return (
-            <li key={pair.pipeline.id} className="merge-pair">
+            <li key={`${survivorDeal.id}:${mergedDeal.id}`} className="merge-pair">
               <p className="merge-pair__pipeline">
                 {t('merge.dealPairs.pipeline', { name: pair.pipeline.name })}
               </p>
-              {pair.forbidden ? (
-                <p className="ui-notice" role="status">
-                  {t('merge.dealPairs.forbidden')}
-                </p>
-              ) : (
-                <>
-                  <dl className="merge-pair__deals">
-                    {deal(survivorKept ? pair.survivorDeal : pair.mergedDeal, true)}
-                    {deal(survivorKept ? pair.mergedDeal : pair.survivorDeal, false)}
-                  </dl>
+              <dl className="merge-pair__deals">
+                {deal(first, own ? 'keeps' : 'stays')}
+                {deal(second, own ? 'hides' : 'stays')}
+              </dl>
+              <div className="merge-pair__actions">
+                <Checkbox
+                  label={t('merge.dealPairs.merge')}
+                  aria-label={t('merge.dealPairs.mergeLabel', names)}
+                  checked={own !== undefined}
+                  disabled={busy}
+                  onChange={(event) =>
+                    onChange(
+                      event.target.checked
+                        ? [...chosen, { keepDealId: survivorDeal.id, mergeDealId: mergedDeal.id }]
+                        : others,
+                    )
+                  }
+                />
+                {own && (
                   <Button
                     size="sm"
-                    aria-label={t('merge.dealPairs.swapLabel', { name: pair.pipeline.name })}
-                    onClick={() => onSwap(pair)}
+                    aria-label={t('merge.dealPairs.swapLabel', names)}
+                    onClick={() =>
+                      onChange([
+                        ...others,
+                        { keepDealId: own.mergeDealId, mergeDealId: own.keepDealId },
+                      ])
+                    }
                   >
                     {t('merge.dealPairs.swap')}
                   </Button>
-                </>
-              )}
+                )}
+              </div>
+              {busy && <p className="merge-pair__busy">{t('merge.dealPairs.busy')}</p>}
             </li>
           )
         })}

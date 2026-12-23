@@ -118,7 +118,7 @@ describe('каркас интерфейса', () => {
 
   it('«Дублі» — последним пунктом и только с правом', async () => {
     setViewportWidth(1280)
-    await renderApp('uk', { duplicates: createFakeDuplicatesApi([], { contact: 1, deal: 0 }) })
+    await renderApp('uk', { duplicates: createFakeDuplicatesApi([]) })
 
     const nav = screen.getByRole('navigation', { name: 'Головне меню' })
     await within(nav).findByRole('link', { name: 'Дублі' })
@@ -128,7 +128,7 @@ describe('каркас интерфейса', () => {
   it('без права на дубли пункта «Дублі» нет', async () => {
     setViewportWidth(1280)
     await renderApp('uk', {
-      duplicates: createFakeDuplicatesApi([], { contact: null, deal: null }),
+      duplicates: createFakeDuplicatesApi([], null),
     })
 
     const nav = screen.getByRole('navigation', { name: 'Головне меню' })
