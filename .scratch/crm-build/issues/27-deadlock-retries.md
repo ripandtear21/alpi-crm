@@ -28,10 +28,15 @@ PR #465 менял только документы, а тест «взаимна
 ## Done when
 
 - [ ] Тест: сцепилась и первая попытка, и повтор — запрос успешен, история, событие и уведомление записаны один раз.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
 - [ ] Тест: сцепляется каждая попытка — 503 `RECORDS_BUSY`, не записано ничего; тот же запрос с прежним `Idempotency-Key` потом проходит.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
 - [ ] Тест: новые попытки не начинаются позже предела времени.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/http/busy-retry.test.ts --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
 - [ ] Прежний тест `bulk.test.ts`, «вторая попытка», проходит подряд не меньше 20 раз.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts --maxWorkers 1` exit 0, оба действия по 30 раз подряд (временно repeats 29) · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
 - [ ] Тест экранов: отказ показан просьбой повторить на украинском и русском — в списке задач, карточке сделки и списке сделок.
+  - evidence: test-run pass · `pnpm vitest run tasks-page.test.tsx deal-owner.test.tsx inline-cell.test.tsx --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза правильности (`correctness`) с вниманием к блокировкам и повторам.
