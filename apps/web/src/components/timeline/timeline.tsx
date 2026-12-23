@@ -21,6 +21,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { Format } from '../../format/format.ts'
 import { useFormat } from '../../format/format-provider.tsx'
+import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -218,7 +219,10 @@ export function useNoteImages({ api, projectId, entity, id }: TimelineRecord): N
 /** Текст отказа API по его коду; незнакомый — «Не вдалося виконати дію». */
 export function useErrorText() {
   const { t } = useTranslation('timeline')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof TimelineApiError ? error.code : ''
     return t(`errors.${code}`, { defaultValue: t('errors.unknown') })
   }

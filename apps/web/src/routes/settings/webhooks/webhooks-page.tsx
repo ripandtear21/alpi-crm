@@ -22,8 +22,10 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../../components/stale-notice/stale-notice.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { NoAccess } from '../../../layout/no-access.tsx'
+import { loadFailed, useOfflineText } from '../../../offline.ts'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
@@ -106,7 +108,10 @@ function useDateFormat(timeStyle: 'short' | 'medium' = 'short') {
 
 function useErrorText() {
   const { t } = useTranslation('webhooks')
+  const offlineText = useOfflineText()
   return (error: unknown) => {
+    const offline = offlineText(error)
+    if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
     return code ? t(`errors.${code}`, { defaultValue: t('errors.unknown') }) : t('errors.unknown')
   }
@@ -208,7 +213,7 @@ function WebhooksEditor({
       </section>
     )
   }
-  if (list.isError) {
+  if (loadFailed(list)) {
     return (
       <section>
         <h1>{t('title')}</h1>
@@ -247,6 +252,7 @@ function WebhooksEditor({
       <p className="directory__hint">{t('hint')}</p>
       <SignatureHelp />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={listKey} />
       {allowed.create && (
         <div className="directory__row">
           <Button variant="primary" onClick={() => setEditing({ endpoint: null })}>

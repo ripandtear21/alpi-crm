@@ -7,6 +7,7 @@ import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Menu } from '../../ui/menu.tsx'
+import { useCreateWindow } from '../create-window/create-window.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
 import { TaskDialog } from '../task-form/task-dialog.tsx'
 import { todayIso } from '../task-form/task-draft.ts'
@@ -24,12 +25,7 @@ import {
   usePinnedNotes,
   useTimelineCanWrite,
 } from './timeline.tsx'
-import {
-  type Note,
-  type TimelineApi,
-  TimelineApiError,
-  type TimelineEntity,
-} from './timeline-api.ts'
+import type { Note, TimelineApi, TimelineEntity } from './timeline-api.ts'
 
 // Блок «Фокус» карточки сделки, контакта и организации (тикет crm-tasks/06): над историей ленты —
 // невыполненные задачи записи в охвате чтения задач, по времени начала (так их отдаёт API). У
@@ -265,7 +261,8 @@ function FocusTasks({ api, projectId, entity, id, currentUserId, permissions }: 
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
   const root = timelineQueryKey(projectId, entity, id)
-  const [dialog, setDialog] = useState<{ taskId?: string } | null>(null)
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null)
+  const planning = useCreateWindow()
 
   const open = useQuery({
     queryKey: [...root, 'focus'],
@@ -305,7 +302,7 @@ function FocusTasks({ api, projectId, entity, id, currentUserId, permissions }: 
               projectId={projectId}
               canEdit={taskRight(permissions, 'edit', task, currentUserId)}
               canDelete={taskRight(permissions, 'delete', task, currentUserId)}
-              onOpen={() => setDialog({ taskId: task.id })}
+              onOpen={() => setOpenTaskId(task.id)}
               onDeleted={() => queryClient.invalidateQueries({ queryKey: root })}
             />
           ))}
@@ -313,18 +310,35 @@ function FocusTasks({ api, projectId, entity, id, currentUserId, permissions }: 
       )}
       {can(permissions, 'tasks', 'create') && (
         <div className="timeline__actions">
-          <Button size="sm" variant="quiet" onClick={() => setDialog({})}>
+          <Button
+            size="sm"
+            variant="quiet"
+            onClick={() =>
+              planning.show(
+                <TaskDialog
+                  open
+                  onClose={() => planning.show(null)}
+                  projectId={projectId}
+                  currentUserId={currentUserId}
+                  anchor={{ entity, id }}
+                />,
+              )
+            }
+          >
             {t('focus.add')}
           </Button>
         </div>
       )}
-      <TaskDialog
-        open={dialog !== null}
-        onClose={() => setDialog(null)}
-        projectId={projectId}
-        currentUserId={currentUserId}
-        {...(dialog?.taskId ? { taskId: dialog.taskId } : { anchor: { entity, id } })}
-      />
+      {planning.own}
+      {openTaskId !== null && (
+        <TaskDialog
+          open
+          onClose={() => setOpenTaskId(null)}
+          projectId={projectId}
+          currentUserId={currentUserId}
+          taskId={openTaskId}
+        />
+      )}
     </>
   )
 }
@@ -352,6 +366,7 @@ function FocusItem({
 }) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
+  const errorText = useErrorText()
   const taskErrorText = useTaskErrorText()
   const complete = useCompleteTask(projectId)
   const remove = useMutation({
@@ -363,10 +378,7 @@ function FocusItem({
   const error = complete.isError
     ? taskErrorText(complete.error)
     : remove.isError
-      ? t(
-          `errors.${remove.error instanceof TimelineApiError ? remove.error.code : ''}` as 'errors.unknown',
-          { defaultValue: t('errors.unknown') },
-        )
+      ? errorText(remove.error)
       : null
 
   return (

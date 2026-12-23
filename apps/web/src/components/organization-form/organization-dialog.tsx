@@ -2,6 +2,8 @@ import { type FieldDefinitionSummary, fieldName, type RolePermissions } from '@a
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useHeld } from '../../held-data.ts'
+import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input } from '../../ui/field.tsx'
@@ -77,6 +79,7 @@ export function OrganizationDialog({
 }) {
   const { t } = useTranslation('lists')
   const { t: tf } = useTranslation('custom-fields')
+  const offlineText = useOfflineText()
   const locale = useFieldLocale()
   const formId = useId()
   const [name, setName] = useState('')
@@ -87,19 +90,21 @@ export function OrganizationDialog({
   const missingText = useMissingFieldsText()
 
   const fieldsApi = useCustomFieldsApi()
-  const definitions = useQuery({
+  const fieldDefinitions = useQuery({
     queryKey: fieldsQueryKey(projectId, 'organization'),
     queryFn: () => fieldsApi.fields(projectId, 'organization'),
     retry: false,
   })
-  const required = requiredAlways(definitions.data ?? [])
-  const important = importantFields(definitions.data ?? [], required, permissions)
-  const { members } = useProjectMembers(
+  const definitions = useHeld(fieldDefinitions.data) ?? []
+  const required = requiredAlways(definitions)
+  const important = importantFields(definitions, required, permissions)
+  const project = useProjectMembers(
     fieldsApi,
     projectId,
     permissions,
     [...required, ...important].some((field) => field.type === 'user'),
   )
+  const members = useHeld(project.members ?? undefined)
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts([...required, ...important]), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
@@ -149,7 +154,9 @@ export function OrganizationDialog({
   }
 
   function organizationError(failure: unknown): string {
-    if (!(failure instanceof ContactsApiError)) return t('organizationForm.errors.unknown')
+    if (!(failure instanceof ContactsApiError)) {
+      return offlineText(failure) ?? t('organizationForm.errors.unknown')
+    }
     const missing = readRequiredFieldsMissing(failure.code, failure.details)
     if (missing) {
       return t('organizationForm.errors.REQUIRED_FIELDS_MISSING', { fields: missingText(missing) })

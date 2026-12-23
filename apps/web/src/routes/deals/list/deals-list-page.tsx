@@ -16,6 +16,7 @@ import {
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CreateWindowHost } from '../../../components/create-window/create-window.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import { LabelChip } from '../../../components/deal-labels/label-chip.tsx'
 import { labelsOf } from '../../../components/deal-labels/label-stripe.tsx'
@@ -264,15 +265,16 @@ function DealsList({
     )
   }
   return (
-    <DealsListBody
-      key={current.id}
-      api={api}
-      dealsApi={dealsApi}
-      projectId={current.id}
-      userId={userId}
-      search={search}
-      onSearchChange={onSearchChange}
-    />
+    <CreateWindowHost key={current.id}>
+      <DealsListBody
+        api={api}
+        dealsApi={dealsApi}
+        projectId={current.id}
+        userId={userId}
+        search={search}
+        onSearchChange={onSearchChange}
+      />
+    </CreateWindowHost>
   )
 }
 
@@ -399,7 +401,12 @@ function DealsListBody({
     queryFn: () => api.access(projectId),
     retry: false,
   })
-  const [creating, setCreating] = useState(false)
+  // Окно «+ Угода» открыто: воронки — какими были при открытии. После отказа в доступе (401, 403)
+  // списка воронок нет, а окно с введённым остаётся (тикет crm-pipedrive-look/83).
+  const [creating, setCreating] = useState<{
+    pipelines: PipelineSummary[]
+    pipelineId: string
+  } | null>(null)
   const [created, setCreated] = useState<{ id: string; title: string } | null>(null)
   // «+ Угода» (тикет crm-pipedrive-look/12): окно открывается с воронкой списка, если выбрана одна
   // действующая, иначе с воронкой по умолчанию — первой действующей, как у «+ Угода» в карточке
@@ -546,7 +553,11 @@ function DealsListBody({
         create={
           <CreateToolbar
             label={canCreate && newDealPipeline ? t('deals.new') : null}
-            onCreate={() => setCreating(true)}
+            onCreate={() =>
+              setCreating(
+                newDealPipeline ? { pipelines: active, pipelineId: newDealPipeline.id } : null,
+              )
+            }
             created={
               created && (
                 <>
@@ -591,17 +602,17 @@ function DealsListBody({
           />
         )}
       />
-      {creating && newDealPipeline && (
+      {creating && (
         <NewDealDialog
           api={dealsApi}
           projectId={projectId}
-          pipelines={active}
-          pipelineId={newDealPipeline.id}
-          owners={owners.data ?? []}
+          pipelines={creating.pipelines}
+          pipelineId={creating.pipelineId}
+          owners={owners.data}
           userId={userId}
-          onClose={() => setCreating(false)}
+          onClose={() => setCreating(null)}
           onCreated={(deal) => {
-            setCreating(false)
+            setCreating(null)
             setCreated(deal)
             // Список, его итог и канбан перечитываются: новая сделка видна сразу.
             void queryClient.invalidateQueries({
