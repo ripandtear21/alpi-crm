@@ -1,7 +1,8 @@
 # При передаче сделки её открытые задачи переходят новому ответственному
 
 Type: task
-Status: claimed 2026-12-22T22:14Z
+Status: done 2026-12-23T11:46Z
+PR: #429
 Branch: crm-pipedrive-look-85-transfer-moves-tasks
 Blocked by: 78, 80
 Source: ответ владельца 2026-12-22 («да все» на вопрос, переходят ли открытые задачи новому ответственному), передан управляющей сессией; детали ниже задала управляющая сессия по умолчанию, это не слова владельца: владелец может изменить
@@ -34,12 +35,16 @@ Source: ответ владельца 2026-12-22 («да все» на вопр�
 - [ ] Тесты на каждый путь пункта 2, очередь, чужие и выполненные задачи, отмену массовой передачи, число уведомлений.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · d8830c857c949e0e5b62cd7ef942c077d206617a
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 0a0ca442a3c8baeaa60c99d531c6371ed4916e60
+  - evidence: review pass · PR #429 · - - · 2ae11036871d5c6bd08c74d2bea2a4127937074b
 - [ ] Тест с параллельными запросами: передача и правка задачи, передача и отключение участника.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · d8830c857c949e0e5b62cd7ef942c077d206617a
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 0a0ca442a3c8baeaa60c99d531c6371ed4916e60
+  - evidence: review pass · PR #429 · - - · 2ae11036871d5c6bd08c74d2bea2a4127937074b
 - [ ] Обновлены места спецификаций и тикета 78, где сказано, что задачи остаются у прежнего ответственного.
   - evidence: commit pass · crm-pipedrive-look/85: тест «виконано» без повтора, спецификации и «Результат» · - - · d8830c857c949e0e5b62cd7ef942c077d206617a
+  - evidence: review pass · PR #429 · - - · 2ae11036871d5c6bd08c74d2bea2a4127937074b
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51323179655 · ci - · 2ae11036871d5c6bd08c74d2bea2a4127937074b
 
 Проверка: линза правильности (`correctness`).
 
