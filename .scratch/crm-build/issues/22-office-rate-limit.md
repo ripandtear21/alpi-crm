@@ -37,13 +37,20 @@ Better Auth считает запросы по IP-адресу и пути, бе
 ## Done when
 
 - [ ] Тесты на пункты 1–3: офис с одним адресом, подбор пароля и кода одной записи, перебор разных записей с одного адреса.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 6ee7cff897e3422e86ef7d60cacc306cc707f3c4
 - [ ] Тест клиента: 429 и обрыв при чтении сессии на открытой странице.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/user-switch.test.tsx apps/web/src/session-cache.test.tsx --maxWorkers 1` exit 0 · mac - · 6ee7cff897e3422e86ef7d60cacc306cc707f3c4
 - [ ] Тест разбора адреса: подделанный заголовок, нет заголовка, IPv6.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 6ee7cff897e3422e86ef7d60cacc306cc707f3c4
 - [ ] `pnpm verify` зелёный (CI).
 - [ ] 30 человек с одного адреса входят с 2FA за несколько минут и дальше активно переходят между страницами: ни одного 429 у обычной работы. Тест: один адрес, разные сессии.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 6ee7cff897e3422e86ef7d60cacc306cc707f3c4
 - [ ] Подбор пароля и кода 2FA одной учётной записи ограничен не слабее прежнего, в том числе с разных адресов. Перебор многих учётных записей с одного адреса ограничен.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 6ee7cff897e3422e86ef7d60cacc306cc707f3c4
 - [ ] Посторонний, который знает только email, не может надолго закрыть вход сотруднику: способ, его предел и что остаётся возможным — в «Результате».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/auth/attempt-limit.test.ts --maxWorkers 1` exit 0 · mac - · 6ee7cff897e3422e86ef7d60cacc306cc707f3c4
 - [ ] При 429 работающий человек видит понятное сообщение, экран не падает в «Something went wrong!», введённое не теряется.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/user-switch.test.tsx apps/web/src/session-cache.test.tsx --maxWorkers 1` exit 0 · mac - · 6ee7cff897e3422e86ef7d60cacc306cc707f3c4
 
 Проверка: линза правильности (`correctness`) с вниманием к защите входа, затем полное ревью ветки (`Risk: high`).
 
