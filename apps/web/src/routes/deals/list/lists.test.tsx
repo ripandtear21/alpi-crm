@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { type FieldDefinitionSummary, fullPermissions, type RolePermissions } from '@alpi/shared'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
@@ -176,6 +176,98 @@ describe('счётчик и предел времени (тикет crm-build/24
     // Подставные счётчик и итог берут строки той же функцией — с сортировкой по id, это не выдача.
     const asked = page.mock.calls as unknown as [string, string, { sort: string }][]
     expect(asked.filter(([, , query]) => query.sort !== 'id:asc')).toHaveLength(1)
+  })
+
+  /** Окно снова в фокусе: запросы экрана перечитываются. */
+  async function refetchOnFocus() {
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+  }
+  afterEach(() => focusManager.setFocused(undefined))
+
+  it('счётчик не обновился — прежнее число не стоит как свежее, итог тоже; строки на месте', async () => {
+    const api = deals()
+    await renderAt('/deals/list', api)
+    expect(await screen.findByText('1 угода', { selector: '.list-count' })).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText('Рахуємо підсумок…')).toBeNull())
+
+    const timeout = () => Promise.reject(new ListsApiError(503, 'QUERY_TIMEOUT'))
+    api.count = timeout as FakeListsApi['count']
+    api.dealTotals = timeout
+    await refetchOnFocus()
+    expect(await screen.findByText('Кількість невідома', { selector: '.list-count' })).toBeTruthy()
+    expect(await screen.findByText('Підсумок порахувати не вдалося')).toBeTruthy()
+    expect(screen.queryByText('1 угода')).toBeNull()
+    expect(await titles()).toEqual(['Перша'])
+  })
+
+  it('403 на список — ни счётчика, ни строки итога, и после обновления, когда числа уже были', async () => {
+    const api = deals()
+    const denied = () => Promise.reject(new ListsApiError(403, 'FORBIDDEN'))
+    await renderAt('/deals/list', api)
+    expect(await screen.findByText('1 угода', { selector: '.list-count' })).toBeTruthy()
+    api.page = denied as FakeListsApi['page']
+    await refetchOnFocus()
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(document.querySelector('.list-count')).toBeNull()
+    expect(document.querySelector('.list-totals')).toBeNull()
+
+    cleanup()
+    const closed = deals()
+    closed.page = denied as FakeListsApi['page']
+    closed.count = denied as FakeListsApi['count']
+    closed.dealTotals = denied
+    await renderAt('/deals/list', closed)
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(document.querySelector('.list-count')).toBeNull()
+    expect(document.querySelector('.list-totals')).toBeNull()
+  })
+
+  it('сервер не принял отбор (422) — строки итога под отказом нет', async () => {
+    const api = deals()
+    api.page = (() =>
+      Promise.reject(new ListsApiError(422, 'CUSTOM_FIELD_UNKNOWN'))) as FakeListsApi['page']
+    api.dealTotals = () => Promise.reject(new ListsApiError(422, 'CUSTOM_FIELD_UNKNOWN'))
+    await renderAt('/deals/list', api)
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(document.querySelector('.list-totals')).toBeNull()
+  })
+
+  it('точное число не посчитано — «10 000+» в счётчике, выборе и массовом действии; действие получает фильтр', async () => {
+    const api = deals()
+    api.count = (async () => ({ count: 10_000, approximate: true })) as FakeListsApi['count']
+    await renderAt('/deals/list', api)
+    const shown = await screen.findByText(/^10\s000\+ угод$/, { selector: '.list-count' })
+    expect(shown.textContent).not.toContain('≈')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /^Вибрати всі 10\s000\+ за фільтром$/ }),
+    )
+    expect(screen.getByText(/^Вибрано всі за фільтром: 10\s000\+$/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    expect(within(dialog).getByText(/^Усі записи за фільтром: 10\s000\+$/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    await waitFor(() =>
+      expect(api.calls.find((c) => c.method === 'startBulk')?.value).toMatchObject({
+        selection: { filter: { and: [{ field: 'status', op: 'eq', value: 'open' }] } },
+      }),
+    )
+  }, 15_000)
+
+  it('контакты: «Знайдено: 10 000+»; точное число выше 10 000 — как есть', async () => {
+    const api = fakeListsApi({ contacts: [fakeContactRow()] })
+    api.count = (async () => ({ count: 10_000, approximate: true })) as FakeListsApi['count']
+    await renderAt('/contacts', api)
+    expect(
+      await screen.findByText(/^Знайдено: 10\s000\+$/, { selector: '.list-count' }),
+    ).toBeTruthy()
+    cleanup()
+    api.count = (async () => ({ count: 37_268, approximate: false })) as FakeListsApi['count']
+    await renderAt('/contacts', api)
+    expect(await screen.findByText(/^Знайдено: 37\s268$/, { selector: '.list-count' })).toBeTruthy()
   })
 
   it('место счётчика — постоянной ширины', () => {

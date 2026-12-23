@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
 import {
   type FieldDefinitionSummary,
@@ -1029,7 +1030,7 @@ describe('условия по контакту, организации и рег
       )
     })
 
-    it('условия по регистрациям читают их по индексу registration_deal_idx', async () => {
+    it('условия по регистрациям одной сделки читают их по индексу registration_deal_idx', async () => {
       const custom = await fullCatalog()
       for (const condition of [
         { field: 'registration.utmSource', op: 'eq', value: 'google' },
@@ -1044,12 +1045,19 @@ describe('условия по контакту, организации и рег
           custom,
           timezone: KYIV,
         })
-        // Без запрета последовательного чтения план на малых таблицах теста всегда был бы им.
+        // Сделка одна: для многих база вправе собрать подходящие регистрации один раз (rowExists).
+        // Регистраций — тысячи, до отката к точке: горстку строк дешевле прочесть целиком.
         const plan = await h.owner.transaction().execute(async (trx) => {
-          await sql`set local enable_seqscan = off`.execute(trx)
+          await sql`set local session_replication_role = replica`.execute(trx)
+          await sql`savepoint few_registrations`.execute(trx)
+          await sql`
+            insert into registration (project_id, intake_source_id, event_id, contact_id, deal_id)
+            select gen_random_uuid(), gen_random_uuid(), n::text, gen_random_uuid(), gen_random_uuid()
+            from generate_series(1, 5000) n`.execute(trx)
           const rows = await sql<{ 'QUERY PLAN': string }>`
-            explain select deal.id from deal where ${where}
+            explain select deal.id from deal where deal.id = ${randomUUID()} and ${where}
           `.execute(trx)
+          await sql`rollback to savepoint few_registrations`.execute(trx)
           return rows.rows.map((row) => row['QUERY PLAN']).join('\n')
         })
         expect(plan, JSON.stringify(condition)).toContain('registration_deal_idx')

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createTaskCalendarApi } from './calendar/calendar-api.ts'
 import { createTasksScreenApi, screenQueryParams } from './tasks-screen-api.ts'
 
 // Строка запроса экрана «Задачі»: как «Показати виконані» складывается с сохранённым фильтром
@@ -77,5 +78,17 @@ describe('список экрана: названия связей вместе 
     expect(page.tasks[0]?.names.deal).toBe('Угода')
     expect(asked.map((url) => url.pathname)).toEqual(Array(3).fill('/api/v1/tasks'))
     expect(asked.map((url) => url.searchParams.get('include'))).toEqual(Array(3).fill('names'))
+  })
+
+  it('календарь названий не просит: ни на первой странице, ни на следующих', async () => {
+    const asked: URL[] = []
+    const api = createTaskCalendarApi(async (input) => {
+      asked.push(new URL(String(input), 'http://localhost'))
+      return Response.json({ data: [{ id: 'task' }], next_cursor: asked.length < 2 ? 'c1' : null })
+    })
+    const query = { types: [], withDone: false, from: '2026-12-01', to: '2026-12-31' }
+    expect((await api.list('project-1', query)).tasks).toHaveLength(2)
+    expect(asked.map((url) => url.searchParams.get('from'))).toEqual(['2026-12-01', '2026-12-01'])
+    expect(asked.map((url) => url.searchParams.get('include'))).toEqual([null, null])
   })
 })

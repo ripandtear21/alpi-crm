@@ -3,6 +3,7 @@
   "count_few": "{{count}} сделки",
   "count_many": "{{count}} сделок",
   "count_other": "{{count}} сделки",
+  "countAtLeast": "{{total}} сделок",
   "totals": {
     "label": "Итог по фильтру",
     "pending": "Считаем итог…",

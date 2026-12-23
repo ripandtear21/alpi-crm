@@ -553,9 +553,12 @@ const CountQuerySchema = ListQuerySchema.omit({
 
 const ListCountSchema = z
   .object({
-    count: z.number().int().min(0).openapi({ description: 'Число сделок выдачи' }),
+    count: z.number().int().min(0).openapi({
+      description: 'Число сделок выдачи; с `approximate: true` — нижняя граница: сделок не меньше',
+    }),
     approximate: z.boolean().openapi({
-      description: 'true — число выше порога точного подсчёта: оценка базы',
+      description:
+        'true — сосчитать все сделки быстро не удалось: `count` равен 10 000, сделок не меньше. Обычно число точное (false) и выше 10 000',
     }),
     unavailableConditions: UnavailableConditionsSchema,
   })
@@ -567,7 +570,7 @@ export const countDealsRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Число сделок',
   description:
-    'Сколько сделок вернёт `GET /v1/deals` с теми же параметрами: тот же охват чтения роли ключа, те же `status`, `archived`, `filter`, `filter_id` и `pipedrive_id` (невидимый ключу фильтр — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH). До порога — точное число, выше — оценка (`approximate: true`).',
+    'Сколько сделок вернёт `GET /v1/deals` с теми же параметрами: тот же охват чтения роли ключа, те же `status`, `archived`, `filter`, `filter_id` и `pipedrive_id` (невидимый ключу фильтр — 404 FILTER_NOT_FOUND, другой сущности — 422 FILTER_TYPE_MISMATCH). Число точное; если сосчитать все сделки быстро не удалось, `count` — 10 000 и `approximate: true`: сделок не меньше.',
   middleware: [view],
   request: { query: CountQuerySchema },
   responses: {

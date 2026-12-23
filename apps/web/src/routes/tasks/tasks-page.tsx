@@ -388,7 +388,7 @@ export function TasksPage({
    * команду меню фильтр заменяет, и в предпросмотр они не идут — как у сделок (previewTree).
    * Выполненные — по галочке «Показати виконані»; условие по `done` — решает фильтр (тикет
    * crm-filters/39). Счётчика задач у API нет — число — длина ответа (до MAX_SCREEN_TASKS, дальше
-   * с «≈»), строки — первые PREVIEW_ROWS.
+   * «1 000+»), строки — первые PREVIEW_ROWS.
    */
   async function previewFilter(conditions: FilterGroup): Promise<FilterPreview> {
     const filter = previewTree(menu, conditions)

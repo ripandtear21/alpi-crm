@@ -76,8 +76,11 @@ export interface TaskListRow extends Task {
   }
 }
 
-export interface TasksScreenPage {
-  tasks: TaskListRow[]
+/** Строка без названий связей: календарю они не нужны, и сервер их для него не читает. */
+export type CalendarTaskRow = Omit<TaskListRow, 'names'>
+
+export interface TasksScreenPage<Row = TaskListRow> {
+  tasks: Row[]
   /** Задач больше MAX_SCREEN_TASKS: показаны первые по началу. */
   truncated: boolean
 }
@@ -123,6 +126,14 @@ export interface TasksScreenApi {
   saveColumns(projectId: string, columns: readonly string[] | null): Promise<string[] | null>
 }
 
+/** Задачи календаря: тот же отбор, что у `list`, но без названий связей. */
+export interface CalendarTasksApi {
+  listForCalendar(
+    projectId: string,
+    query: TasksScreenQuery,
+  ): Promise<TasksScreenPage<CalendarTaskRow>>
+}
+
 /** Ответ `/v1/view-settings/columns/tasks` (apps/api/src/view-settings/routes.ts). */
 interface ColumnsSetting {
   columns: string[] | null
@@ -157,7 +168,7 @@ interface ProblemBody {
 
 export function createTasksScreenApi(
   fetchImpl: typeof fetch = (...args) => fetch(...args),
-): TasksScreenApi {
+): TasksScreenApi & CalendarTasksApi {
   async function send<T>(
     projectId: string,
     method: string,
@@ -188,28 +199,36 @@ export function createTasksScreenApi(
     return (await res.json()) as T
   }
 
+  /** Все страницы отбора, до MAX_SCREEN_TASKS задач; `include` — что API добавит к строке. */
+  async function load<Row>(
+    projectId: string,
+    query: TasksScreenQuery,
+    include?: 'names',
+  ): Promise<TasksScreenPage<Row>> {
+    const tasks: Row[] = []
+    let cursor: string | null = null
+    do {
+      const params = screenQueryParams(query)
+      params.set('limit', String(PAGE_LIMIT))
+      if (include) params.set('include', include)
+      if (cursor) params.set('cursor', cursor)
+      const page: { data: Row[]; next_cursor: string | null } = await send(
+        projectId,
+        'GET',
+        `/tasks?${params}`,
+      )
+      tasks.push(...page.data)
+      cursor = page.next_cursor
+    } while (cursor && tasks.length < MAX_SCREEN_TASKS)
+    return {
+      tasks: tasks.slice(0, MAX_SCREEN_TASKS),
+      truncated: tasks.length > MAX_SCREEN_TASKS || cursor !== null,
+    }
+  }
+
   return {
-    async list(projectId, query) {
-      const tasks: TaskListRow[] = []
-      let cursor: string | null = null
-      do {
-        const params = screenQueryParams(query)
-        params.set('limit', String(PAGE_LIMIT))
-        params.set('include', 'names')
-        if (cursor) params.set('cursor', cursor)
-        const page: { data: TaskListRow[]; next_cursor: string | null } = await send(
-          projectId,
-          'GET',
-          `/tasks?${params}`,
-        )
-        tasks.push(...page.data)
-        cursor = page.next_cursor
-      } while (cursor && tasks.length < MAX_SCREEN_TASKS)
-      return {
-        tasks: tasks.slice(0, MAX_SCREEN_TASKS),
-        truncated: tasks.length > MAX_SCREEN_TASKS || cursor !== null,
-      }
-    },
+    list: (projectId, query) => load(projectId, query, 'names'),
+    listForCalendar: (projectId, query) => load(projectId, query),
     filterOwners: (projectId) => send(projectId, 'GET', '/tasks/owners?for=filter'),
     bulk: (projectId, request) => send(projectId, 'POST', '/tasks/bulk', request),
     pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),

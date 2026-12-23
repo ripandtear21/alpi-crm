@@ -83,7 +83,7 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
         c.set('projectId', projectId)
         c.set('actor', { type: 'user', userId: session.user.id })
         c.set('db', trx)
-        await limitReadQueries(trx, c.req.method, readTimeoutMs)
+        if (SAFE_METHODS.has(c.req.method)) await limitReadQueries(trx, readTimeoutMs)
         await next()
         // Hono перехватывает ошибку обработчика сам (ответ 500 уже готов) и не пробрасывает её
         // сюда: без этой строки транзакция с частью изменений зафиксировалась бы.
@@ -102,8 +102,11 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
 /** Как часто обновляется отметка последнего запроса ключа: не пишем в базу на каждый запрос. */
 const LAST_USED_PRECISION = '1 minute'
 
-/** Методы, которые не меняют данных: такой запрос ключа в журнал проекта не пишется. */
-const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+/**
+ * Методы, которые не меняют данных: такой запрос ключа в журнал проекта не пишется, а его команды
+ * SQL — под пределом времени (http/query-limit.ts).
+ */
+export const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 /**
  * Контекст проекта для запроса по ключу API (тикет crm-api/01): проект — проект ключа, а не
@@ -153,7 +156,7 @@ async function apiKeyProjectContext(
         )
         .execute()
       // После отметки ключа: её ждут за другим запросом того же ключа, это не медленное чтение.
-      await limitReadQueries(trx, c.req.method, readTimeoutMs)
+      if (SAFE_METHODS.has(c.req.method)) await limitReadQueries(trx, readTimeoutMs)
       await next()
       if (c.error) throw c.error
       if (operationId) await closeOperation(trx, { id: operationId })

@@ -398,6 +398,12 @@
       "tasks_few": "{{count}} задачи",
       "tasks_many": "{{count}} задач",
       "tasks_other": "{{count}} задачи"
+    },
+    "atLeast": {
+      "deals": "{{total}} сделок",
+      "contacts": "{{total}} человек",
+      "organizations": "{{total}} организаций",
+      "tasks": "{{total}} задач"
     }
   }
 }

@@ -9,6 +9,7 @@ import {
   type FilterGroup,
   hasStandalone,
   LIST_COLUMNS,
+  type ListCount,
   type PipelineSummary,
   type ProjectAccess,
   parseDealRelatedColumn,
@@ -112,7 +113,11 @@ export interface ListColumnDef<Row> {
 /** Что показать над таблицей при выборе строк (массовые действия сделок). */
 export interface SelectionActions {
   selection: { ids: string[] } | { filter: FilterGroup }
-  count: number
+  /**
+   * Сколько записей выбрано — текст: у выбора по фильтру это счётчик списка, и он бывает нижней
+   * границей («10 000+») или ещё не известен («—»). Действие получает сам фильтр, не число.
+   */
+  total: string
   clear: () => void
 }
 
@@ -261,8 +266,8 @@ export function ListView<E extends FilterEntity>({
   ownersTab?: boolean
   /** Выбор воронки рядом с меню: «Усі воронки» или одна (только сделки). */
   pipelines?: readonly PipelineSummary[]
-  /** Подпись счётчика; нет — «Знайдено: N». */
-  countLabel?: (count: number) => string
+  /** Подпись счётчика (`total` — число текстом, «10 000+»); нет — «Знайдено: N». */
+  countLabel?: (count: ListCount, total: string) => string
   /**
    * Сделки: выигранные и проигранные вместе с открытыми (тикет crm-pipedrive-look/37) — в
    * выдаче, счётчике, итоге и выгрузке (ListScope.closed).
@@ -652,16 +657,22 @@ export function ListView<E extends FilterEntity>({
 
   const loadedIds = rows.map((row) => (row as { id: string }).id)
   const allLoadedSelected = loadedIds.length > 0 && loadedIds.every((id) => selected.has(id))
-  const total = count.data?.count ?? 0
+  // Счётчик не обновился — прежнее число не показывается: оно могло устареть (тикет crm-build/24).
+  const known = count.isError ? undefined : count.data
+  const total = known
+    ? known.approximate
+      ? `${formatter.formatNumber(known.count)}+`
+      : String(known.count)
+    : '—'
   // «Все по фильтру» — весь выбор одним деревом: API массовых операций не принимает filter_id.
   const byFilter = bulkFilter(menu, saved.data ?? [])
   const selection: SelectionActions | null =
     allByFilter && byFilter
-      ? { selection: { filter: byFilter }, count: total, clear: () => setAllByFilter(false) }
+      ? { selection: { filter: byFilter }, total, clear: () => setAllByFilter(false) }
       : selected.size > 0
         ? {
             selection: { ids: [...selected] },
-            count: selected.size,
+            total: String(selected.size),
             clear: () => setSelected(new Set()),
           }
         : null
@@ -693,19 +704,21 @@ export function ListView<E extends FilterEntity>({
           }
           end={
             <>
-              {/* Счётчик — своим запросом, строки его не ждут; пока его нет — «Рахуємо…» на том же
-                  месте (тикет crm-build/24). Списка роль не видит — нет и строки о числе. */}
-              {!count.data && !denied && (
+              {/* Счётчик — своим запросом, строки его не ждут: на его месте «Рахуємо…», а если
+                  посчитать не вышло — «Кількість невідома» (тикет crm-build/24). Сервер отказал в
+                  списке — о числе не говорится ничего. Стиля у list-count--none нет: по нему
+                  браузерные проверки (e2e/support/app.ts) ждут настоящего числа. */}
+              {!denied && !known && (
                 <span className="list-count list-count--none">
                   {t(count.isError ? 'countFailed' : 'countPending')}
                 </span>
               )}
-              {count.data && (
+              {!denied && known && (
                 <span className="list-count" aria-live="polite">
                   {countLabel
-                    ? `${count.data.approximate ? '≈ ' : ''}${countLabel(count.data.count)}`
-                    : t(count.data.approximate ? 'countApprox' : 'count', {
-                        total: formatter.formatNumber(count.data.count),
+                    ? countLabel(known, total)
+                    : t('count', {
+                        total: known.approximate ? total : formatter.formatNumber(known.count),
                       })}
                 </span>
               )}
@@ -811,12 +824,12 @@ export function ListView<E extends FilterEntity>({
         <section className="list-selection" aria-label={t('select.actions')}>
           <span>
             {allByFilter
-              ? t('select.allByFilterChosen', { count: total })
+              ? t('select.allByFilterChosen', { total })
               : t('select.selected', { count: selected.size })}
           </span>
-          {!allByFilter && byFilter && total > selected.size && (
+          {!allByFilter && byFilter && known && known.count > selected.size && (
             <Button size="sm" variant="quiet" onClick={() => setAllByFilter(true)}>
-              {t('select.allByFilter', { count: total })}
+              {t('select.allByFilter', { total })}
             </Button>
           )}
           <Button
@@ -959,7 +972,8 @@ export function ListView<E extends FilterEntity>({
           </div>
         </ColumnTableFrame>
       )}
-      {footer?.(scope)}
+      {/* Сервер отказал в списке или не принял отбор — итога под отказом нет. */}
+      {!denied && !rejected && footer?.(scope)}
       {page.hasNextPage && (
         <Button
           size="sm"

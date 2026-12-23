@@ -1,10 +1,13 @@
-import { fullPermissions } from '@alpi/shared'
+import { withProject } from '@alpi/db'
+import { EXACT_COUNT_LIMIT, fullPermissions, type ListCount } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
+import { countRows } from '../filters/page.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
+import { isQueryTimeout } from './query-limit.ts'
 
 // Предел времени чтения (тикет crm-build/24) на настоящем PostgreSQL. «Медленный запрос» — чтение
 // сделок, пока другая транзакция держит таблицу: оно ждёт дольше предела, как ждало бы долгого
@@ -108,6 +111,110 @@ describe('предел времени чтения', () => {
       ),
     )
     expect(settings.map((r) => r.rows[0]?.value)).toEqual(Array(10).fill('0'))
+  })
+
+  it('откат изменений ключа остановлен базой — 503 про период, а не про фильтр', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const path = `/v1/api-keys/${key.id}/undo/preview`
+      const body = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' }
+      const res = await h.owner.transaction().execute(async (trx) => {
+        await sql`lock table history_operation in access exclusive mode`.execute(trx)
+        const waiting = admin.call(app, 'POST', path, { project: projectId, body })
+        // Своего предела отката (30 с) не ждём: ту же ошибку даёт отмена команды.
+        await vi.waitFor(async () => {
+          const { rows } = await sql`
+            select pg_cancel_backend(pid) from pg_stat_activity
+            where usename = 'alpi_test_query_limit' and wait_event_type = 'Lock'
+          `.execute(h.owner)
+          expect(rows).toHaveLength(1)
+        })
+        return { res: await waiting }
+      })
+      expect(res.res.status).toBe(503)
+      expect(await problemOf(res.res)).toEqual({
+        code: 'QUERY_TIMEOUT',
+        detail:
+          'The operation took too long; nothing was changed. Choose a shorter period and try again.',
+      })
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('разбор ошибки не падает сам, что бы ни бросили', () => {
+    expect([null, undefined, 'текст', {}, { code: '23505' }].map(isQueryTimeout)).toEqual(
+      Array(5).fill(false),
+    )
+    expect(isQueryTimeout({ code: '57014' })).toBe(true)
+  })
+
+  describe('счётчик списка: точное число, а если долго — «не меньше 10 000»', () => {
+    /** Счётчик `rows` строк; после первых `fast` каждая строка — ещё 20 мс. */
+    const counted = (rows: number, fast: number, exactMs: number) =>
+      withProject(h.appDb, projectId, async (trx) => {
+        await sql`set local statement_timeout = 7000`.execute(trx)
+        const numbers = trx
+          .selectFrom(sql<{ n: number }>`generate_series(1, ${rows}::int)`.as<'s'>(sql`s(n)`))
+          .select('s.n')
+          .where(
+            sql<boolean>`(case when s.n > ${fast}::int then pg_sleep(0.02) is not null else true end)`,
+          )
+        const count = await countRows(trx, numbers, exactMs)
+        // Транзакция после остановленного подсчёта рабочая, предел запроса — прежний.
+        const after = await sql<{ value: string }>`
+          select current_setting('statement_timeout') as value`.execute(trx)
+        return { ...count, after: after.rows[0]?.value }
+      })
+
+    it('успели — точное число и выше 10 000', async () => {
+      expect(await counted(25_000, 25_000, 5_000)).toEqual({
+        count: 25_000,
+        approximate: false,
+        after: '7s',
+      })
+    })
+
+    it('не успели — нижняя граница, а не оценка планировщика', async () => {
+      // Весь подсчёт — около секунды: без своего предела он успел бы и был бы точным.
+      expect(await counted(EXACT_COUNT_LIMIT + 50, EXACT_COUNT_LIMIT, 200)).toEqual({
+        count: EXACT_COUNT_LIMIT,
+        approximate: true,
+        after: '7s',
+      })
+    })
+
+    it('не успели, но записей меньше 10 000 — число точное', async () => {
+      expect(await counted(320, 300, 200)).toEqual({ count: 320, approximate: false, after: '7s' })
+    })
+
+    it('другая ошибка базы не превращается в «не успели»', async () => {
+      // Деление на ноль — в строке 10 500: подсчёт до 10 000 её не видит и скрыл бы ошибку.
+      await expect(
+        withProject(h.appDb, projectId, (trx) =>
+          countRows(
+            trx,
+            trx
+              .selectFrom(sql<{ n: number }>`generate_series(1, 11000)`.as<'s'>(sql`s(n)`))
+              .select('s.n')
+              .where(sql<boolean>`1 / (10500 - s.n) is not null`),
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '22012' })
+    })
+
+    it('API: контактов больше 10 000 — точное число', async () => {
+      const big = (await h.createProject(admin, 'Много контактов')).id
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`set local session_replication_role = replica`.execute(trx)
+        await sql`
+          insert into contact (project_id, first_name)
+          select ${big}, 'Клієнт ' || n from generate_series(1, 10250) n`.execute(trx)
+      })
+      const res = await admin.call(app, 'GET', '/v1/contacts/count', { project: big })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ count: 10_250, approximate: false } satisfies ListCount)
+    })
   })
 
   it('запись и выгрузка CSV не обрываются: ждут дольше предела и доходят до конца', async () => {

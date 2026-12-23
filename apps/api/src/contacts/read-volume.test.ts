@@ -22,8 +22,11 @@ const CONTACTS = 3_000
 const DEALS = 4_000
 const PARTICIPANTS = 1_000
 const TASKS = 3_000
+const ORGANIZATIONS = 600
 /** Предел прочитанных строк одного запроса: четыре прохода по всем записям проекта. */
 const MAX_ROWS = 4 * (CONTACTS + DEALS + PARTICIPANTS + TASKS)
+/** Предел запроса с двумя условиями по связанным записям: каждое — ещё один такой проход. */
+const MAX_PAIR_ROWS = 2 * MAX_ROWS
 
 interface PlanNode {
   'Actual Rows': number
@@ -46,6 +49,8 @@ const rowsRead = (node: PlanNode): number =>
 describe('запросы менеджера не растут как «контакты × сделки»', () => {
   let h: ApiHarness
   let manager: SignedInUser
+  /** Тимлид: в его команде — менеджер. */
+  let lead: SignedInUser
   let projectId: string
   let pipelineId: string
   let stageId: string
@@ -62,6 +67,21 @@ describe('запросы менеджера не растут как «конт�
     projectId = (await h.createProject(admin, 'Обсяг')).id
     await h.addMember(projectId, manager.id, 'manager')
     await h.addMember(projectId, other.id, 'manager')
+    lead = await h.signIn()
+    await h.addMember(projectId, lead.id, 'teamlead')
+    await h.owner.transaction().execute(async (trx) => {
+      const team = await trx
+        .insertInto('team')
+        .values({ project_id: projectId, name: 'Команда', lead_user_id: lead.id })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await trx
+        .updateTable('project_member')
+        .set({ team_id: team.id })
+        .where('project_id', '=', projectId)
+        .where('user_id', 'in', [lead.id, manager.id])
+        .execute()
+    })
     const insert = async (query: ReturnType<typeof sql<{ id: string }>>) =>
       (await query.execute(h.owner)).rows[0]?.id as string
     pipelineId = await insert(sql`
@@ -138,6 +158,36 @@ describe('запросы менеджера не растут как «конт�
         select ${projectId}, added.id, deals.primary_contact_id
         from added join deals on deals.id = added.deal_id
       `.execute(trx)
+      // Организации — у людей, сделок и задач; метка — у каждой третьей сделки.
+      await sql`
+        insert into organization (project_id, name)
+        select ${projectId}, (array['ТОВ', 'ФОП'])[1 + n % 2] || ' ' || n
+        from generate_series(1, ${ORGANIZATIONS}::int) n`.execute(trx)
+      for (const table of ['contact', 'deal', 'task']) {
+        await sql`
+          with rows as (
+            select id, row_number() over (order by id) as n from ${sql.table(table)}
+            where project_id = ${projectId}
+          ), companies as (
+            select id, row_number() over (order by id) as n from organization
+            where project_id = ${projectId}
+          )
+          update ${sql.table(table)} as t set organization_id = companies.id
+          from rows join companies on companies.n = 1 + rows.n % ${ORGANIZATIONS}::int
+          where t.id = rows.id and rows.n % 4 > 0
+        `.execute(trx)
+      }
+      await sql`
+        with label as (
+          insert into deal_label (project_id, name, color) values (${projectId}, 'VIP', 'red')
+          returning id
+        )
+        insert into deal_label_link (project_id, deal_id, label_id, created_by)
+        select ${projectId}, deal.id, label.id, ${manager.id}
+        from label, (select id, row_number() over (order by id) as n from deal
+          where project_id = ${projectId}) deal
+        where n % 3 = 0
+      `.execute(trx)
     })
     // Статистика, как у живой базы: без неё план выбирается наугад.
     await sql`vacuum analyze`.execute(h.owner)
@@ -166,10 +216,13 @@ describe('запросы менеджера не растут как «конт�
     await h?.stop()
   })
 
-  /** Запрос менеджера к API и строки, прочитанные самой тяжёлой его командой. */
-  async function heaviest(path: string): Promise<{ rows: number; text: string; body: unknown }> {
+  /** Запрос человека к API и строки, прочитанные самой тяжёлой его командой. */
+  async function heaviest(
+    path: string,
+    person = manager,
+  ): Promise<{ rows: number; text: string; body: unknown }> {
     commands = []
-    const res = await manager.call(app, 'GET', path, { project: projectId })
+    const res = await person.call(app, 'GET', path, { project: projectId })
     const body: unknown = await res.json()
     expect(res.status, JSON.stringify(body)).toBe(200)
     const asked = commands.filter(({ sql: text }) => /^\s*(select|with)\b.*\bfrom\b/is.test(text))
@@ -222,6 +275,79 @@ describe('запросы менеджера не растут как «конт�
       const { rows, text } = await heaviest(path())
       expect(rows, text).toBeLessThan(MAX_ROWS)
     })
+  }
+
+  // Условия по связанным записям парами: по одному они быстры, а план пары база выбирает заново.
+  // Три условия «имя человека» АБО другое не отвечали за 10 секунд: сколько людей найдёт
+  // «містить …», база не знает и перебирала все пары «связь задачи — человек».
+  const PERSON = [
+    { field: 'contact.name', op: 'contains', value: 'Ковал' },
+    { field: 'contact.createdAt', op: 'gte', value: '2020-01-01T00:00:00.000Z' },
+  ]
+  const DEAL = [
+    { field: 'deal.title', op: 'contains', value: 'Угода 1' },
+    { field: 'deal.labels', op: 'not_empty' },
+    { field: 'deal.status', op: 'eq', value: 'won' },
+  ]
+  const COMPANY = { field: 'organization.name', op: 'contains', value: 'ТОВ' }
+  const TASK = [
+    { field: 'task.subject', op: 'contains', value: 'Задача 1' },
+    { field: 'task.done', op: 'eq', value: false },
+  ]
+  /** Те же условия по полям самой строки списка: без префикса связанной записи. */
+  const ownFields = (conditions: { field: string }[]) =>
+    conditions.map((c) => ({ ...c, field: c.field.replace(/^\w+\./, '') }))
+  const FILTERED: Record<string, { paths: string[]; conditions: { field: string }[] }> = {
+    задачи: {
+      paths: ['/v1/tasks?done=all&limit=200', '/v1/tasks?done=false&limit=200'],
+      conditions: [
+        { field: 'subject', op: 'contains', value: 'Задача 1' } as { field: string },
+        ...PERSON,
+        ...DEAL,
+        COMPANY,
+      ],
+    },
+    сделки: {
+      paths: [
+        `${deals}`,
+        '/v1/deals/count?status=any&archived=any',
+        '/v1/deals/totals?status=any&archived=any',
+      ],
+      conditions: [...ownFields(DEAL), ...PERSON, COMPANY, ...TASK],
+    },
+    контакты: {
+      paths: ['/v1/contacts/list?sort=createdAt:desc', '/v1/contacts/count?'],
+      conditions: [...ownFields(PERSON), ...DEAL, COMPANY, ...TASK],
+    },
+    организации: {
+      paths: ['/v1/organizations/list?limit=200'],
+      conditions: [{ ...COMPANY, field: 'name' }, ...PERSON, ...DEAL, ...TASK],
+    },
+  }
+
+  for (const [list, { paths, conditions }] of Object.entries(FILTERED)) {
+    for (const who of ['менеджер', 'тимлид'] as const) {
+      it(`${list}, ${who}: любая пара условий по связанным записям, АБО и І`, async () => {
+        const slow: string[] = []
+        for (const path of paths) {
+          for (const [i, first] of conditions.entries()) {
+            for (const second of conditions.slice(i + 1)) {
+              for (const op of ['or', 'and']) {
+                const pair = encodeURIComponent(JSON.stringify({ [op]: [first, second] }))
+                const { rows } = await heaviest(
+                  `${path}&filter=${pair}`,
+                  who === 'тимлид' ? lead : manager,
+                )
+                if (rows > MAX_PAIR_ROWS) {
+                  slow.push(`${path}: ${first.field} ${op} ${second.field} — ${rows} строк`)
+                }
+              }
+            }
+          }
+        }
+        expect(slow).toEqual([])
+      }, 180_000)
+    }
   }
 
   it('проверка не пустая: менеджер видит часть контактов, а не все и не ноль', async () => {

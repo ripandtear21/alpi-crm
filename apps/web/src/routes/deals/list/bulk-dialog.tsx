@@ -59,8 +59,8 @@ export function BulkDialog({
   api: ListsApi
   projectId: string
   selection: { ids: string[] } | { filter: FilterGroup }
-  /** Скільки записів вибрано (за фільтром — лічильник). */
-  total: number
+  /** Скільки записів вибрано, текстом: за фільтром — лічильник списку («10 000+»). */
+  total: string
   actions: BulkActionCode[]
   pipelines: PipelineSummary[]
   owners: ListOwner[]
@@ -177,7 +177,7 @@ export function BulkDialog({
           <p>
             {'ids' in selection
               ? t('bulk.scopeIds', { count: total })
-              : t('bulk.scopeFilter', { count: total })}
+              : t('bulk.scopeFilter', { total })}
           </p>
           <Field label={t('bulk.action')}>
             <Select

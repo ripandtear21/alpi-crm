@@ -46,7 +46,7 @@ import { dealMergeRoutes, mergesRoutes } from './merge/deals.ts'
 import { apiKeyAuth } from './middleware/api-key.ts'
 import { mirrorMode } from './middleware/mirror-mode.ts'
 import type { PermissionsEnv } from './middleware/permissions.ts'
-import { projectContext } from './middleware/project-context.ts'
+import { projectContext, SAFE_METHODS } from './middleware/project-context.ts'
 import { notificationsRoutes } from './notifications/routes.ts'
 import { DOCS_CSP, DOCS_HTML, v1Document, validationHook } from './openapi/openapi.ts'
 import { organizationListRoutes } from './organizations/list.ts'
@@ -366,8 +366,12 @@ export function createApp({
         // Запрос дольше предела (http/query-limit.ts): без текста SQL — ни в ответ, ни в журнал.
         if (isQueryTimeout(error)) {
           console.warn(`API: запрос дольше предела времени: ${c.req.method} ${c.req.path}`)
+          // У записи предел есть только у отката изменений ключа (history/key-undo): фильтра там
+          // нет, короче нужен период.
           return problem(c, 503, 'QUERY_TIMEOUT', {
-            detail: 'The query took too long. Narrow the filter and try again.',
+            detail: SAFE_METHODS.has(c.req.method)
+              ? 'The query took too long. Narrow the filter and try again.'
+              : 'The operation took too long; nothing was changed. Choose a shorter period and try again.',
           })
         }
         console.error('API: необработанная ошибка', error)

@@ -1137,7 +1137,7 @@ export async function listDeals(
   return ok(withUnavailable(await listDealsPage(ctx, filters, { ...page, customCodes }), filters))
 }
 
-/** `GET /v1/deals/count`: число сделок выдачи (до порога точно, выше — оценка). */
+/** `GET /v1/deals/count`: число сделок выдачи (countRows: точно, а если долго — «не меньше 10 000»). */
 export async function countDeals(
   c: Ctx,
   ctx: DealContext,
