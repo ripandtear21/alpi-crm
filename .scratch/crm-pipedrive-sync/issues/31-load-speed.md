@@ -1,7 +1,8 @@
 # Ускорить запись `pipedrive-sync load`
 
 Type: task
-Status: open
+Status: claimed 2026-12-23T01:05Z
+Branch: crm-pipedrive-sync-31-load-speed
 Risk: high
 Blocked by: 30
 Source: замер в crm-pipedrive-sync/30 (PR #430), 2026-12-22; решение управляющей сессии, не решение владельца: владелец может изменить

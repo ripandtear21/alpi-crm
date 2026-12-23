@@ -10,6 +10,7 @@ import {
   PostgresQueryCompiler,
   sql,
 } from 'kysely'
+import { z } from 'zod'
 import { QUEUES } from '../jobs/jobs.ts'
 import {
   type ArchiveList,
@@ -37,7 +38,9 @@ import {
   type LoadEntity,
   maxUpdateTime,
   mergeResult,
+  PLACE_STEP,
   recordId,
+  type WritePlace,
 } from './entities.ts'
 import { PENDING_LINK } from './issues.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
@@ -61,8 +64,11 @@ import { listRoutes } from './routes.ts'
 // - Состояние запуска — строка `pipedrive_cursor` с entity = 'load': папка архива и записанные
 //   сущности. Оборванная загрузка (ошибка Pipedrive, базы, процесс убит) продолжается со
 //   следующего запуска: списки, которые уже в архиве, не перечитываются из Pipedrive, записанные
-//   сущности не пишутся заново и их списки не читаются. После записи сущности — её курсор опроса
-//   (`last_update_time` — наибольший `update_time` архива, `last_full_at` — время запуска).
+//   сущности не пишутся заново и их списки не читаются. Сущность, на которой запись оборвалась,
+//   продолжается с места, сохранённого после последних PLACE_STEP записей (entities.ts; тикет
+//   31), а не с начала списка; маршруты или проекты с тех пор другие — с начала. После записи
+//   сущности — её курсор опроса (`last_update_time` — наибольший `update_time` архива,
+//   `last_full_at` — время запуска).
 // - Список архива держится в памяти, пока он нужен сущностям впереди (EntityDef.needs).
 // - `--dry-run` — та же запись одной транзакцией роли приложения, которая в конце откатывается
 //   (createDryRunDb): в базе не остаётся ничего, зеркало не включается (флаг ставит служебная
@@ -112,6 +118,8 @@ export interface LoadOptions {
   secret: string
   now: () => Date
   log(message: string): void
+  /** Записей между сохранениями места внутри сущности; не задано — PLACE_STEP (меняют тесты). */
+  placeStep?: number
 }
 
 export interface LoadResult {
@@ -340,9 +348,37 @@ async function countPendingJobs(serviceDb: Kysely<Database>, ids: string[]): Pro
 
 // ─── Состояние и курсоры ─────────────────────────────────────────────────────────────────────
 
+/** Место внутри сущности, на которой запись остановилась. */
+interface LoadPlace extends WritePlace {
+  entity: LoadEntity
+  /** Проекты загрузки и маршруты, с которыми эти записи пройдены (placeScope). */
+  scope: string
+}
+
 interface LoadState {
   run: string
   written: LoadEntity[]
+  place?: LoadPlace | undefined
+}
+
+const placeSchema = z.object({
+  entity: z.enum(LOAD_ENTITIES),
+  scope: z.string(),
+  done: z.number().int().positive(),
+  total: z.number().int().positive(),
+  result: z.object({
+    outcomes: z.record(z.string(), z.number()),
+    failed: z.array(z.object({ id: z.union([z.number(), z.string()]), code: z.string() })),
+  }),
+})
+
+/**
+ * От чего зависит, куда пишется запись: проекты загрузки и маршруты воронок. Сменились между
+ * обрывом и повтором (владелец завёл недостающий маршрут) — пройденное надо пройти заново.
+ */
+async function placeScope(ctx: LoadContext): Promise<string> {
+  const routes = [...(await ctx.routes())].sort(([a], [b]) => a - b)
+  return [[...ctx.projects].sort().join(','), ...routes.map((r) => r.join('='))].join(';')
 }
 
 async function readState(db: Kysely<Database>): Promise<LoadState | null> {
@@ -351,12 +387,16 @@ async function readState(db: Kysely<Database>): Promise<LoadState | null> {
     .select('backfill_state')
     .where('entity', '=', LOAD_STATE_ENTITY)
     .executeTakeFirst()
-  const state = row?.backfill_state as { run?: unknown; written?: unknown } | null | undefined
+  const state = row?.backfill_state as
+    | { run?: unknown; written?: unknown; place?: unknown }
+    | null
+    | undefined
   if (!state || typeof state.run !== 'string' || !isRunName(state.run)) return null
   const written = Array.isArray(state.written)
     ? state.written.filter((n): n is LoadEntity => LOAD_ENTITIES.includes(n as LoadEntity))
     : []
-  return { run: state.run, written }
+  // Места нет или оно не той формы — сущность пишется с начала.
+  return { run: state.run, written, place: placeSchema.safeParse(state.place).data }
 }
 
 async function saveState(db: Kysely<Database>, state: LoadState | null): Promise<void> {
@@ -624,7 +664,10 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     run = await createRun(root, startedAt)
   }
   const written = new Set<LoadEntity>(resumed && state ? state.written : [])
-  const save = () => saveState(db, { run, written: [...written] })
+  // Место прошлого запуска остаётся в состоянии, пока его сущность не дописана: ошибка до записи
+  // (очередь pg-boss, выгрузка) его не теряет.
+  let place = resumed ? state?.place : undefined
+  const save = () => saveState(db, { run, written: [...written], place })
   await save()
   options.log(`${resumed ? 'Продолжение загрузки' : 'Загрузка'}: архив ${run}`)
 
@@ -672,6 +715,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // списки не читаются.
   const entities: LoadResult['entities'] = []
   const order = ENTITIES.filter((def) => requested.has(def.name))
+  const scope = await placeScope(ctx)
   for (const [i, def] of order.entries()) {
     const records = def.lists.reduce((sum, l) => sum + (counts.get(l) ?? 0), 0)
     if (written.has(def.name)) {
@@ -679,10 +723,23 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       continue
     }
     options.log(`Запись: ${def.name}`)
-    const result = await def.write(ctx)
+    const result = await def.write(ctx, undefined, {
+      from(total) {
+        // Список другой длины — выгружен заново: место относится не к нему.
+        if (place?.entity !== def.name || place.scope !== scope || place.total !== total) return null
+        options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${total}`)
+        return place
+      },
+      step: options.placeStep ?? PLACE_STEP,
+      save: (reached) => {
+        place = { entity: def.name, scope, ...reached }
+        return save()
+      },
+    })
     const last = def.cursorList ? maxUpdateTime(await ctx.list(def.cursorList)) : null
     await saveCursor(db, def.name, last, startedAt)
     written.add(def.name)
+    place = undefined
     await save()
     entities.push({ name: def.name, records, skipped: false, result })
     ctx.releaseExcept(new Set(order.slice(i + 1).flatMap((later) => later.needs)))

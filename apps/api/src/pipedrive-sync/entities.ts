@@ -59,7 +59,8 @@ import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './u
 // - Ошибка записи одной записи (данные не той формы, отказ ограничения базы — SQLSTATE 22, 23,
 //   отказ триггера о данных записи — RECORD_TRIGGER_CODES) не останавливает загрузку: запись — в
 //   `failed` (id и код, без данных). Любая другая ошибка (соединение, Pipedrive, права)
-//   останавливает: следующий запуск продолжит с этой сущности.
+//   останавливает: следующий запуск продолжит эту сущность с последнего сохранённого места
+//   (WriteProgress; тикет 31).
 
 /** Сущности первичной загрузки в порядке зависимостей. */
 export const LOAD_ENTITIES = [
@@ -126,6 +127,48 @@ function add(result: EntityResult, outcome: string, n = 1): void {
 export function mergeResult(target: EntityResult, source: EntityResult): void {
   for (const [outcome, n] of Object.entries(source.outcomes)) add(target, outcome, n)
   target.failed.push(...source.failed)
+}
+
+/** Записей между сохранениями места внутри сущности (WriteProgress). */
+export const PLACE_STEP = 500
+
+/** Место внутри сущности: первые `done` записей списка из `total` пройдены с итогом `result`. */
+export interface WritePlace {
+  done: number
+  total: number
+  result: EntityResult
+}
+
+/**
+ * Место внутри сущности — только у первичной загрузки (load.ts): оборванная запись продолжает с
+ * сохранённого места, а не с начала списка. Каждая запись — своя транзакция, место сохраняется после них,
+ * поэтому обогнать записанное оно не может: после обрыва повторяется не больше `step` записей
+ * (та же версия — `unchanged`).
+ */
+export interface WriteProgress {
+  /** Место прошлого запуска в списке из `total` записей; null — писать с начала. */
+  from(total: number): WritePlace | null
+  /** Записей между сохранениями места (PLACE_STEP). */
+  step: number
+  save(place: WritePlace): Promise<void>
+}
+
+/** Пишет `records` частями; с `progress` — с сохранённого места, отмечая новое после каждой. */
+async function writeInSteps(
+  records: readonly unknown[],
+  progress: WriteProgress | undefined,
+  write: (part: unknown[], result: EntityResult) => Promise<void>,
+): Promise<EntityResult> {
+  const result = emptyResult()
+  const from = progress?.from(records.length)
+  if (from) mergeResult(result, from.result)
+  for (let done = from?.done ?? 0; done < records.length; ) {
+    const part = records.slice(done, done + (progress?.step ?? PLACE_STEP))
+    await write(part, result)
+    done += part.length
+    await progress?.save({ done, total: records.length, result })
+  }
+  return result
 }
 
 /** Вход записи: проекты загрузки, списки архива и общее, посчитанное один раз на запуск. */
@@ -404,8 +447,15 @@ export interface EntityDef {
   fetchOne: ((client: LoadClient, id: number) => Promise<unknown>) | null
   /** Ссылки записи на другие записи (досвязывание). */
   references(raw: unknown): References
-  /** Пишет записи из архива; `only` — только эти id Pipedrive (досвязывание). */
-  write(ctx: LoadContext, only?: ReadonlySet<number>): Promise<EntityResult>
+  /**
+   * Пишет записи из архива; `only` — только эти id Pipedrive (досвязывание). `progress` — место
+   * внутри сущности (первичная загрузка); короткие сущности его не ведут и пишутся с начала.
+   */
+  write(
+    ctx: LoadContext,
+    only?: ReadonlySet<number>,
+    progress?: WriteProgress,
+  ): Promise<EntityResult>
 }
 
 const noRefs = (): References => ({})
@@ -438,22 +488,22 @@ function partyEntity(
       const org = entity === 'contact' ? idField(raw, 'org_id') : null
       return org ? { organization: [org] } : {}
     },
-    async write(ctx, only) {
-      const result = emptyResult()
+    async write(ctx, only, progress) {
       const partyCtx: PartySyncContext = {
         db: ctx.db,
         users: (await ctx.users()).map,
         fields: await ctx.fields(entity),
       }
-      for (const raw of pick(await ctx.list(list), only)) {
-        const id = recordId(raw) ?? 0
-        await recordWrite(result, id, async () => {
-          const targets = await partyTargets(ctx, entity, id)
-          if (targets.length === 0) return ['outside']
-          return (await upsert(partyCtx, raw, targets)).map((w) => w.outcome)
-        })
-      }
-      return result
+      return writeInSteps(pick(await ctx.list(list), only), progress, async (part, result) => {
+        for (const raw of part) {
+          const id = recordId(raw) ?? 0
+          await recordWrite(result, id, async () => {
+            const targets = await partyTargets(ctx, entity, id)
+            if (targets.length === 0) return ['outside']
+            return (await upsert(partyCtx, raw, targets)).map((w) => w.outcome)
+          })
+        }
+      })
     },
   }
 }
@@ -625,8 +675,7 @@ export const ENTITIES: readonly EntityDef[] = [
       if (org) refs.organization = [org]
       return refs
     },
-    async write(ctx, only) {
-      const result = emptyResult()
+    async write(ctx, only, progress) {
       const routes = await ctx.routes()
       const dealCtx = {
         db: ctx.db,
@@ -634,19 +683,20 @@ export const ENTITIES: readonly EntityDef[] = [
         fields: await ctx.fields('deal'),
         projects: ctx.projects,
       }
-      for (const raw of pick(await ctx.list('deals'), only)) {
-        const id = recordId(raw) ?? 0
-        await recordWrite(result, id, async () => {
-          // Маршрут в проект вне загрузки — не пишется; без маршрута — NO_ROUTE пишет deals.ts.
-          const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
-          if (project !== undefined && !ctx.projects.has(project)) return ['outside']
-          const writes = await upsertDeal(dealCtx, raw)
-          // Метки сделки — сразу после её записи (labels.ts): исход `labels`, если связи менялись.
-          const labels = await writeDealLabels(ctx.db, raw, writes)
-          return [...writes.map((w) => w.outcome), ...labels]
-        })
-      }
-      return result
+      return writeInSteps(pick(await ctx.list('deals'), only), progress, async (part, result) => {
+        for (const raw of part) {
+          const id = recordId(raw) ?? 0
+          await recordWrite(result, id, async () => {
+            // Маршрут в проект вне загрузки — не пишется; без маршрута — NO_ROUTE пишет deals.ts.
+            const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
+            if (project !== undefined && !ctx.projects.has(project)) return ['outside']
+            const writes = await upsertDeal(dealCtx, raw)
+            // Метки сделки — сразу после её записи (labels.ts): исход `labels`, если связи менялись.
+            const labels = await writeDealLabels(ctx.db, raw, writes)
+            return [...writes.map((w) => w.outcome), ...labels]
+          })
+        }
+      })
     },
   },
   {
@@ -720,15 +770,16 @@ export const ENTITIES: readonly EntityDef[] = [
       const id = recordId(raw)
       return id ? { deal: [id] } : {}
     },
-    async write(ctx, only) {
-      const result = emptyResult()
-      const deals = pick(await ctx.list('deals'), only)
+    async write(ctx, only, progress) {
       const items = await ctx.list('deal_products')
       const itemsOf = (batch: unknown[]) => {
         const ids = new Set(batch.map((d) => recordId(d)))
         return items.filter((item) => ids.has(idField(item, 'deal_id')))
       }
-      const count = (writes: Awaited<ReturnType<typeof writeDealProducts>>) => {
+      const count = (
+        result: EntityResult,
+        writes: Awaited<ReturnType<typeof writeDealProducts>>,
+      ) => {
         for (const w of writes) {
           add(result, 'created', w.created)
           add(result, 'updated', w.updated)
@@ -740,22 +791,23 @@ export const ENTITIES: readonly EntityDef[] = [
       const fields = await ctx.fields('deal')
       const write = (batch: unknown[]) =>
         writeDealProducts(ctx.db, batch, itemsOf(batch), purchaseLines(batch, fields))
-      for (let i = 0; i < deals.length; i += DEAL_PRODUCTS_BATCH) {
-        const batch = deals.slice(i, i + DEAL_PRODUCTS_BATCH)
-        try {
-          count(await write(batch))
-        } catch (error) {
-          if (recordErrorCode(error) === null) throw error
-          // Ошибка одной сделки пачки — пачка ещё раз по одной сделке: в failed только она.
-          for (const deal of batch) {
-            await recordWrite(result, recordId(deal) ?? 0, async () => {
-              count(await write([deal]))
-              return []
-            })
+      return writeInSteps(pick(await ctx.list('deals'), only), progress, async (part, result) => {
+        for (let i = 0; i < part.length; i += DEAL_PRODUCTS_BATCH) {
+          const batch = part.slice(i, i + DEAL_PRODUCTS_BATCH)
+          try {
+            count(result, await write(batch))
+          } catch (error) {
+            if (recordErrorCode(error) === null) throw error
+            // Ошибка одной сделки пачки — пачка ещё раз по одной сделке: в failed только она.
+            for (const deal of batch) {
+              await recordWrite(result, recordId(deal) ?? 0, async () => {
+                count(result, await write([deal]))
+                return []
+              })
+            }
           }
         }
-      }
-      return result
+      })
     },
   },
   {
@@ -789,8 +841,7 @@ export const ENTITIES: readonly EntityDef[] = [
       if (persons.size > 0) refs.contact = [...persons]
       return refs
     },
-    async write(ctx, only) {
-      const result = emptyResult()
+    async write(ctx, only, progress) {
       // Задача называет тип ключом key_string, а ссылка типа — по id (долг тикета 15): ключи —
       // из того же ответа /v1/activityTypes, что записал справочник.
       const taskCtx = {
@@ -799,12 +850,17 @@ export const ENTITIES: readonly EntityDef[] = [
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
         projects: ctx.projects,
       }
-      for (const raw of pick(await ctx.list('activities'), only)) {
-        await recordWrite(result, recordId(raw) ?? 0, async () =>
-          (await upsertTask(taskCtx, raw)).map((w) => w.outcome),
-        )
-      }
-      return result
+      return writeInSteps(
+        pick(await ctx.list('activities'), only),
+        progress,
+        async (part, result) => {
+          for (const raw of part) {
+            await recordWrite(result, recordId(raw) ?? 0, async () =>
+              (await upsertTask(taskCtx, raw)).map((w) => w.outcome),
+            )
+          }
+        },
+      )
     },
   },
   {
@@ -827,15 +883,15 @@ export const ENTITIES: readonly EntityDef[] = [
       if (org) refs.organization = [org]
       return refs
     },
-    async write(ctx, only) {
-      const result = emptyResult()
+    async write(ctx, only, progress) {
       const noteCtx = { db: ctx.db, users: (await ctx.users()).map, projects: ctx.projects }
-      for (const raw of pick(await ctx.list('notes'), only)) {
-        await recordWrite(result, recordId(raw) ?? 0, async () =>
-          (await upsertNote(noteCtx, raw)).map((w) => w.outcome),
-        )
-      }
-      return result
+      return writeInSteps(pick(await ctx.list('notes'), only), progress, async (part, result) => {
+        for (const raw of part) {
+          await recordWrite(result, recordId(raw) ?? 0, async () =>
+            (await upsertNote(noteCtx, raw)).map((w) => w.outcome),
+          )
+        }
+      })
     },
   },
 ]
