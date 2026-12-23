@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-look · Ticket: 79 · PR: - · Language: ru
 
 ## 2. Что показано и что сохраняется — два разных значения
 
-Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:252-258` · key lines: 253, 254, 258
+Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:254-260` · key lines: 255, 256, 260
 ```tsx
   const suggestedName = hasPhoneOrEmail(name) ? NAMELESS : name
   const suggestion = suggestedName ? `${suggestedName} — ` : ''
@@ -27,7 +27,7 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:252-258` · key lines: 253,
 
 ## 3. Запрос и сообщение берут одно название
 
-Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:352-355` · key lines: 353
+Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:359-362` · key lines: 360
 ```tsx
     const input: NewDealInput = {
       title: savedTitle,
@@ -58,7 +58,7 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:352-355` · key lines: 353
 
 1. Почему сохраняемое название сравнивается с подсказкой, а не теряет тире в конце строки?
    - Ответ: тире в конце может быть частью имени или своего названия. Убирать нужно только то, которое поставило само окно.
-   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:252-258`
+   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:254-260`
 2. Человек дописал «вебінар», передумал и стёр обратно до тире. Что сохранится и почему?
    - Ответ: имя без тире. Важен текст поля в момент отправки, а не то, трогали ли поле.
-   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:257-258`
+   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:259-260`
