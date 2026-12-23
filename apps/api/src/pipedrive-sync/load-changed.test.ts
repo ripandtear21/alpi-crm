@@ -330,6 +330,8 @@ describe('настройки сменили между законченными 
       const options = { ...syncOptions(base), log: (message: string) => log.push(message) }
       await expect(run(options)).rejects.toThrow(text)
       expect(log).toEqual([expect.stringMatching(text)])
+      expect(log[0]).toMatch(/Исправляется командой загрузки, см\. инструкцию/)
+      expect(log[0]).not.toContain('pnpm stand')
     }
     expect(await content()).toEqual(changed)
     expect(base.fake.requests.length).toBe(requests)
@@ -392,6 +394,47 @@ describe('настройки сменили между законченными 
       await edit(base, table, edited)
     }
     await expectRefused(base, START, MOVED)
+  }, 60_000)
+
+  it('привязки поправили после справочников, до первой сделки: лид — в воронке ALPI, дальше всё идёт', async () => {
+    const base = await open('after_dictionaries')
+    const first = await load(base, { entities: ['user', 'dictionary', 'field'] })
+    expect(loadFailures(finished(first))).toEqual([])
+    await runRouteCommand(base.app, ['set', '1', 'franch'])
+    await runRouteCommand(base.app, ['set', '2', 'alpi'])
+
+    expect(await outcome(base, await load(base))).toEqual(cleanOf('swapped').expected)
+    const own = (await details(base)).filter((line) => line.includes(LEAD))
+    expect(own).toEqual([expect.stringMatching(/^alpi .*\| pd-2 \|/)])
+    expect((await runPoll(syncOptions(base))).status).toBe('done')
+    expect((await runReconcile(syncOptions(base))).status).toBe('done')
+    expect(await outcome(base, await load(base))).toEqual(cleanOf('swapped').expected)
+  }, 60_000)
+
+  it('совет загрузки: свой код воронки назван; сделки в обоих проектах — только новая база', async () => {
+    const base = await open('advice')
+    await setSettings(base, { routes: { 1: ['alpi'], 2: ['franch', 'inshyi'] } })
+    await load(base)
+    await setSettings(base, { routes: { 1: ['alpi'], 2: ['alpi', 'svii'] } })
+    const message = async () => String(await load(base).catch((error: Error) => error.message))
+    const own = await message()
+    expect(own).toContain('верните её: pnpm stand route set 2 franch inshyi. Верна новая')
+    expect(own).toContain('pnpm stand route set 2 alpi svii и остальные привязки')
+    await expect(runRouteCommand(base.app, ['set', '2', 'alpi', 'svii'])).rejects.toThrow(
+      /pnpm stand route set 2 alpi svii и остальные/,
+    )
+
+    // Воронка 2 связана ещё и с воронкой ALPI, где есть сделки.
+    await sql`
+      insert into external_link (project_id, entity_type, entity_id, source, external_id)
+      select l.project_id, l.entity_type, l.entity_id, l.source, '2' from external_link l
+      join project p on p.id = l.project_id
+      where p.code = 'alpi' and l.entity_type = 'pipeline' and l.external_id = '1'
+    `.execute(base.owner)
+    const both = await message()
+    expect(both).toContain('Прежнюю привязку не вернуть')
+    expect(both).toContain('pnpm stand delete')
+    expect(both).not.toContain('route set 2 franch')
   }, 60_000)
 
   it('все сделки воронки в корзине: они в счёт, проект не сменить', async () => {

@@ -125,15 +125,11 @@ export async function removeRoute(db: Kysely<Database>, id: number): Promise<voi
 
 /** Сделки воронки Pipedrive, записанные не в проект её маршрута. */
 interface LoadedElsewhere {
-  pipelineId: number
-  /** Код проекта, где они есть, и их число вместе с корзиной. */
-  loadedIn: string
+  /** Проект, где они есть, код воронки в нём и число сделок вместе с корзиной. */
+  loadedIn: { projectId: string; projectCode: string; pipelineCode: string }
   deals: number
-  /** Код проекта маршрута. */
-  routedTo: string
+  route: PipedriveRoute
 }
-
-type RouteTarget = Pick<PipedriveRoute, 'pipedrivePipelineId' | 'projectId' | 'projectCode'>
 
 /**
  * Воронки маршрутов `routes`, у которых уже есть сделки в другом проекте. По запросу на проект, и
@@ -141,7 +137,7 @@ type RouteTarget = Pick<PipedriveRoute, 'pipedrivePipelineId' | 'projectId' | 'p
  */
 async function loadedElsewhere(
   db: Kysely<Database>,
-  routes: readonly RouteTarget[],
+  routes: readonly PipedriveRoute[],
 ): Promise<LoadedElsewhere[]> {
   const found: LoadedElsewhere[] = []
   if (routes.length === 0) return found
@@ -149,23 +145,31 @@ async function loadedElsewhere(
     const others = routes.filter((route) => route.projectId !== project.id)
     if (others.length === 0) continue
     const { rows } = await withProject(db, project.id, (trx) =>
-      sql<{ pipeline: string; deals: number }>`
-        select w.external_id as pipeline, count(*)::int as deals
-        from external_link w join deal d on d.pipeline_id = w.entity_id::uuid
+      sql<{ pipeline: string; code: string; deals: number }>`
+        select w.external_id as pipeline, p.code, count(*)::int as deals
+        from external_link w join pipeline p on p.id = w.entity_id::uuid
+          join deal d on d.pipeline_id = p.id
         where w.project_id = ${project.id} and d.project_id = ${project.id}
           and w.source = ${PIPEDRIVE_SOURCE} and w.entity_type = 'pipeline'
           and w.external_id in (${sql.join(others.map((route) => String(route.pipedrivePipelineId)))})
-        group by w.external_id
+        group by w.external_id, p.code
       `.execute(trx),
     )
-    for (const { pipeline, deals } of rows) {
+    for (const { pipeline, code, deals } of rows) {
       const route = others.find((r) => String(r.pipedrivePipelineId) === pipeline)
       if (!route) continue
-      const pipelineId = route.pipedrivePipelineId
-      found.push({ pipelineId, loadedIn: project.code, deals, routedTo: route.projectCode })
+      const loadedIn = { projectId: project.id, projectCode: project.code, pipelineCode: code }
+      found.push({ loadedIn, deals, route })
     }
   }
-  return found.sort((a, b) => a.pipelineId - b.pipelineId)
+  return found.sort((a, b) => a.route.pipedrivePipelineId - b.route.pipedrivePipelineId)
+}
+
+/** Команда стенда для привязки; код воронки — только свой: без него `route set` ставит `pd-<id>`. */
+function setCommand(route: Omit<PipedriveRoute, 'projectId'>): string {
+  const { pipedrivePipelineId: id, projectCode, pipelineCode } = route
+  const own = pipelineCode === defaultPipelineCode(id) ? '' : ` ${pipelineCode}`
+  return `pnpm stand route set ${id} ${projectCode}${own}`
 }
 
 /** Что сделать, если верны новые привязки: команды `routes` — в чистой базе. */
@@ -173,19 +177,30 @@ const startOver = (routes: readonly string[]) =>
   `удалите пробную базу и загрузите заново: pnpm stand delete, pnpm stand up, pnpm stand owner <email>, ${routes.join(', ')} и остальные привязки, pnpm stand load`
 
 /**
- * Привязки, которые ведут загруженные воронки в другой проект: что нашлось и что сделать; все на
- * месте — null. С такими ничего не пишут ни загрузка, ни опрос, ни ночная сверка.
+ * Привязки, которые ведут загруженные воронки в другой проект: что нашлось (`reason`) и команды
+ * стенда, чтобы исправить (`advice`); все на месте — null. С такими ничего не пишут ни загрузка, ни
+ * опрос, ни ночная сверка.
  */
-export async function wrongRoutes(db: Kysely<Database>): Promise<string | null> {
+export async function wrongRoutes(
+  db: Kysely<Database>,
+): Promise<{ reason: string; advice: string } | null> {
   const found = await loadedElsewhere(db, await listRoutes(db))
   if (found.length === 0) return null
   const lines = found.map(
-    ({ pipelineId, loadedIn, deals, routedTo }) =>
-      `воронка Pipedrive ${pipelineId} привязана к проекту «${routedTo}», а её сделки уже в проекте «${loadedIn}» (${deals} вместе с корзиной)`,
+    ({ route, loadedIn, deals }) =>
+      `воронка Pipedrive ${route.pipedrivePipelineId} привязана к проекту «${route.projectCode}», а её сделки уже в проекте «${loadedIn.projectCode}» (${deals} вместе с корзиной)`,
   )
-  const back = found.map((f) => `pnpm stand route set ${f.pipelineId} ${f.loadedIn}`)
-  const anew = found.map((f) => `pnpm stand route set ${f.pipelineId} ${f.routedTo}`)
-  return `проект загруженной воронки изменить нельзя, ничего не записано: ${lines.join('; ')}. Верна прежняя привязка — верните её: ${back.join(', ')}. Верна новая — ${startOver(anew)}`
+  const before = found.map(({ route, loadedIn }) => ({ ...route, ...loadedIn }))
+  const anew = startOver([...new Set(found.map(({ route }) => setCommand(route)))])
+  // Сделки одной воронки в нескольких проектах: прежнюю привязку `route set` тоже не примет.
+  const advice =
+    (await loadedElsewhere(db, before)).length > 0
+      ? `Прежнюю привязку не вернуть: сделки воронки — в нескольких проектах. Проверьте привязки, ${anew}`
+      : `Верна прежняя привязка — верните её: ${before.map(setCommand).join(', ')}. Верна новая — ${anew}`
+  return {
+    reason: `проект загруженной воронки изменить нельзя, ничего не записано: ${lines.join('; ')}`,
+    advice,
+  }
 }
 
 /** Маршрут воронки Pipedrive или `null` — маршрута нет. */
@@ -235,11 +250,16 @@ export async function setRoute(db: Kysely<Database>, input: RouteInput): Promise
     )
   }
 
-  const target = { pipedrivePipelineId, projectId: project.id, projectCode: project.code }
+  const target = {
+    pipedrivePipelineId,
+    projectId: project.id,
+    projectCode: project.code,
+    pipelineCode,
+  }
   const [loaded] = await loadedElsewhere(db, [target])
   if (loaded) {
     throw new RouteError(
-      `воронку Pipedrive ${pipedrivePipelineId} нельзя привязать к проекту «${project.code}»: её сделки уже в проекте «${loaded.loadedIn}», ${loaded.deals} вместе с корзиной. Привязка не изменилась. Нужен другой проект — ${startOver([`pnpm stand route set ${pipedrivePipelineId} ${project.code}`])}`,
+      `воронку Pipedrive ${pipedrivePipelineId} нельзя привязать к проекту «${project.code}»: её сделки уже в проекте «${loaded.loadedIn.projectCode}», ${loaded.deals} вместе с корзиной. Привязка не изменилась. Нужен другой проект — ${startOver([setCommand(target)])}`,
     )
   }
 

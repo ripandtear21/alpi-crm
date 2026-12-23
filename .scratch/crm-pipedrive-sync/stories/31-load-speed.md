@@ -262,11 +262,11 @@ async function expectSame() {
 
 ## 12. Проект загруженной воронки не меняется
 
-Code: `apps/api/src/pipedrive-sync/routes.ts:142-169` · key lines: 149, 154, 155
+Code: `apps/api/src/pipedrive-sync/routes.ts:138-166` · key lines: 145, 151, 152
 ```ts
 async function loadedElsewhere(
   db: Kysely<Database>,
-  routes: readonly RouteTarget[],
+  routes: readonly PipedriveRoute[],
 ): Promise<LoadedElsewhere[]> {
   const found: LoadedElsewhere[] = []
   if (routes.length === 0) return found
@@ -274,23 +274,24 @@ async function loadedElsewhere(
     const others = routes.filter((route) => route.projectId !== project.id)
     if (others.length === 0) continue
     const { rows } = await withProject(db, project.id, (trx) =>
-      sql<{ pipeline: string; deals: number }>`
-        select w.external_id as pipeline, count(*)::int as deals
-        from external_link w join deal d on d.pipeline_id = w.entity_id::uuid
+      sql<{ pipeline: string; code: string; deals: number }>`
+        select w.external_id as pipeline, p.code, count(*)::int as deals
+        from external_link w join pipeline p on p.id = w.entity_id::uuid
+          join deal d on d.pipeline_id = p.id
         where w.project_id = ${project.id} and d.project_id = ${project.id}
           and w.source = ${PIPEDRIVE_SOURCE} and w.entity_type = 'pipeline'
           and w.external_id in (${sql.join(others.map((route) => String(route.pipedrivePipelineId)))})
-        group by w.external_id
+        group by w.external_id, p.code
       `.execute(trx),
     )
-    for (const { pipeline, deals } of rows) {
+    for (const { pipeline, code, deals } of rows) {
       const route = others.find((r) => String(r.pipedrivePipelineId) === pipeline)
       if (!route) continue
-      const pipelineId = route.pipedrivePipelineId
-      found.push({ pipelineId, loadedIn: project.code, deals, routedTo: route.projectCode })
+      const loadedIn = { projectId: project.id, projectCode: project.code, pipelineCode: code }
+      found.push({ loadedIn, deals, route })
     }
   }
-  return found.sort((a, b) => a.pipelineId - b.pipelineId)
+  return found.sort((a, b) => a.route.pipedrivePipelineId - b.route.pipedrivePipelineId)
 }
 ```
 
@@ -308,7 +309,7 @@ async function loadedElsewhere(
 ## 14. Как проверено
 
 - `gate fast` (lint и typecheck) — exit 0.
-- `load-changed.test.ts` (65 тестов), `load-check.test.ts` (11), `load-order.test.ts` (3), `load-resume.test.ts` (31), `archive.test.ts` (12), `load-memory.test.ts` (2) и тесты затронутых модулей `pipedrive-sync` — exit 0. Из перебора обрывов здесь пройдены два файла из 20, остальное — в CI.
+- `load-changed.test.ts` (67 тестов), `load-check.test.ts` (11), `load-order.test.ts` (3), `load-resume.test.ts` (31), `archive.test.ts` (12), `load-memory.test.ts` (2) и тесты затронутых модулей `pipedrive-sync` — exit 0. Из перебора обрывов здесь пройдены два файла из 20, остальное — в CI.
 - Тест красный без своей правки: задача после двух переносов сделки, лид, удалённый пользователем, сделки воронки в корзине. Без перезаписи со справочников и без записи контактов дочитанной сделки перебор красный; если читать список целиком, красный тест на память (240 записей сразу вместо не больше 60).
 - Загрузка 25 % объёма на поддельном Pipedrive: контакт 3,5 мс, сделка 5,5, задача 4,1, заметка 4,9, код выхода 0. Полный объём — расчёт. Настоящий Pipedrive не запрашивался. На GitHub 10 % — 348 МБ памяти процесса, 25 % — 378 МБ; полный объём там ещё идёт.
 - Требование: [Done when](../issues/31-load-speed.md#done-when)

@@ -1179,7 +1179,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // До первой записи, и когда просят другой архив: незаконченная загрузка уже в базе.
   if (state?.scope) await sameScope(db, state.scope, ids)
   const wrong = await wrongRoutes(db)
-  if (wrong !== null) throw new SettingsChanged(wrong)
+  if (wrong !== null) throw new SettingsChanged(`${wrong.reason}. ${wrong.advice}`)
   let run: string
   let resumed = false
   if (options.fromArchive !== undefined) {

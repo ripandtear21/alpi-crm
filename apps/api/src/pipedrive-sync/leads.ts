@@ -17,6 +17,7 @@ import {
 import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, linkedIds, relink } from './links.ts'
 import { isNewer, optionalIdSchema, parse, pdTime, sameTime, timeSchema } from './pd-schema.ts'
+import { listRoutes } from './routes.ts'
 import { projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
@@ -242,14 +243,20 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
 }
 
 /**
- * Первый этап основной воронки проекта транзакции: среди воронок из Pipedrive (ссылка
- * `pipeline`), не архивных и не допродажных — первая по порядку Pipedrive (`order_nr` →
- * `position`), в ней — первый живой этап. Нет — null (справочники ещё не записаны).
+ * Первый этап основной воронки проекта транзакции `projectId`: среди воронок из Pipedrive (ссылка
+ * `pipeline`), чей маршрут ведёт сюда, не архивных и не допродажных — первая по порядку Pipedrive
+ * (`order_nr` → `position`), в ней — первый живой этап. Нет — null (справочники ещё не записаны).
+ * Без отбора по маршруту лид лёг бы в пустую копию воронки, которую привязали к другому проекту
+ * после справочников, — и воронка стала бы загруженной не в свой проект (wrongRoutes, routes.ts).
  */
 export async function mainStage(
   trx: Transaction<Database>,
+  projectId: string,
 ): Promise<{ pipelineId: string; stageId: string } | null> {
-  const pipelines = [...(await linkedIds(trx, 'pipeline')).values()]
+  const linked = await linkedIds(trx, 'pipeline')
+  const pipelines = (await listRoutes(trx)).flatMap((route) =>
+    route.projectId === projectId ? (linked.get(String(route.pipedrivePipelineId)) ?? []) : [],
+  )
   if (pipelines.length === 0) return null
   const row = await trx
     .selectFrom('pipeline as p')
@@ -400,7 +407,9 @@ async function writeLead(
 
   // PENDING_LINK — одна на все связи: блокирующая без этапа или контакта, иначе (организация)
   // — нет. Воронку записанной сделки-лида синхронизация не меняет.
-  const target = row ? { pipelineId: row.pipeline_id, stageId: null } : await mainStage(trx)
+  const target = row
+    ? { pipelineId: row.pipeline_id, stageId: null }
+    : await mainStage(trx, projectId)
   let pendingBlocking = target === null
   let contactId: string | null = null
   if (pd.personPipedriveId === null) {
