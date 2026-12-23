@@ -16,7 +16,7 @@ export interface ProblemFieldError {
 
 /**
  * Ответ с ошибкой (RFC 9457). `type`, `title`, `status`, `detail` — члены стандарта;
- * `code` — машинный код ошибки (`PERMISSION_DENIED`, `OPEN_DEAL_EXISTS`…), `errors` — ошибки
+ * `code` — машинный код ошибки (`PERMISSION_DENIED`, `CONTACT_EXISTS`…), `errors` — ошибки
  * полей, `details` — подробности отказа в прежнем виде (их читает клиент apps/web).
  */
 export interface ProblemDetails {

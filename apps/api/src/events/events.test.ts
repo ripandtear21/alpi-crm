@@ -280,16 +280,12 @@ describe('события', () => {
       expect(await fanoutEventIds()).toHaveLength(jobsBefore)
     })
 
-    it('409 «одна открытая сделка» и 422 архивной причины не оставляют ни события, ни задачи', async () => {
+    it('409 повторного «взять в работу» и 422 архивной причины не оставляют ни события, ни задачи', async () => {
       const deal = await createDeal(manager)
       await newEvents()
       const jobsBefore = (await fanoutEventIds()).length
-      const twin = await call(manager, 'POST', '/v1/deals', {
-        title: FAKE.title,
-        pipelineId: pipeline.id,
-        contactId: deal.primaryContactId,
-      })
-      expect(twin.status).toBe(409)
+      const taken = await call(manager, 'POST', `/v1/deals/${deal.id}/take`)
+      expect(taken.status).toBe(409)
       const lost = await call(manager, 'POST', `/v1/deals/${deal.id}/lose`, {
         lostReasonId: archivedReason,
       })

@@ -1363,7 +1363,7 @@ describe('pnpm seed', () => {
       if (!alpi) throw new Error('нет проекта')
       const { browser } = await signInSeed('admin')
       type Group = { reasons: string[]; recordIds: string[] }
-      const groups = async (type: 'contact' | 'deal') => {
+      const groups = async (type: 'contact') => {
         const all: Group[] = []
         let cursor: string | null = null
         do {
@@ -1384,9 +1384,6 @@ describe('pnpm seed', () => {
         expect([...reasons]).toContain(reason)
       }
       expect(contactGroups.some((g) => g.recordIds.length === 3)).toBe(true)
-      const dealGroups = await groups('deal')
-      expect(dealGroups.length).toBeGreaterThan(0)
-      expect(dealGroups.every((g) => g.reasons.includes('open_deals'))).toBe(true)
       // Пара с отметкой «не дубль» на экране не предлагается.
       const marked = await h.owner
         .selectFrom('not_duplicate')
@@ -1735,8 +1732,8 @@ describe('pnpm seed', () => {
       // Пользователи seed — участники оставленного проекта ALPI: остаются, как и их пароли.
       expect(await readCredentials(credentialsFile)).toHaveLength(11)
 
-      // Ручная открытая сделка у контакта C1 в воронке ALPI: при повторном запуске сделка плана
-      // для C1 в этой воронке пропускается, и вывод это называет.
+      // Ручная открытая сделка у контакта C1 в воронке ALPI: повторный запуск всё равно создаёт
+      // сделку плана для C1 в этой воронке — открытых сделок может быть несколько.
       const alpiStage = await h.owner
         .selectFrom('stage as s')
         .innerJoin('pipeline as p', 'p.id', 's.pipeline_id')
@@ -1757,13 +1754,13 @@ describe('pnpm seed', () => {
         .execute()
       log.length = 0
       expect(await runSeed({ ...deps, out: loud }, SCALE)).toBe(0)
-      expect(log.join('\n')).toMatch(/«ALPI»[^\n]*пропущено сделок 1/)
+      expect(log.join('\n')).not.toContain('пропущено сделок')
       const { rows: seededNow } = await sql<{ n: number }>`
         select count(*)::int as n from external_link
         where project_id = ${alpi} and source = 'seed' and entity_type = 'deal'
           and external_id like 'deal-%'
       `.execute(h.owner)
-      expect(seededNow).toEqual([{ n: 499 }])
+      expect(seededNow).toEqual([{ n: 500 }])
     },
     SLOW,
   )
@@ -1846,8 +1843,7 @@ describe('pnpm seed', () => {
         .values({ project_id: alpi, name: 'Ручна мітка', color: 'gray', position: 99 })
         .returning('id')
         .executeTakeFirstOrThrow()
-      // Ручная сделка (выигранная: правило «одна открытая сделка» не мешает) с меткой seed и
-      // ручной меткой.
+      // Ручная сделка (выигранная) с меткой seed и ручной меткой.
       const stage = await h.owner
         .selectFrom('stage')
         .select(['id', 'pipeline_id'])

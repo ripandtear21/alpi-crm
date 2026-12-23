@@ -966,27 +966,23 @@ describe('слияние сделок', () => {
       expect(await problemOf(twice)).toEqual({ code: 'MERGE_ALREADY_UNDONE' })
     })
 
-    it('откат, который даёт вторую открытую сделку контакта в воронке, — 409', async () => {
+    it('откат, который даёт вторую открытую сделку контакта в воронке, проходит (тикет crm-deals/17)', async () => {
       const { pipeline, survivor, merged } = await pair()
       const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
       const fresh = await createDeal({
         pipelineId: pipeline.id,
         contactId: merged.primaryContactId,
       })
-      const refused = await undo(done.merge.id)
-      expect(refused.status).toBe(409)
-      expect(await problemOf(refused)).toEqual({
-        code: 'MERGE_UNDO_DEAL_CONFLICT',
-        details: { dealId: fresh.id },
-      })
-      // Отказ ничего не вернул.
-      expect(
-        await h.owner
-          .selectFrom('deal')
-          .select('merged_into_id')
-          .where('id', '=', merged.id)
-          .executeTakeFirstOrThrow(),
-      ).toEqual({ merged_into_id: survivor.id })
+      await json(await undo(done.merge.id))
+      const open = await h.owner
+        .selectFrom('deal')
+        .select('id')
+        .where('primary_contact_id', '=', merged.primaryContactId)
+        .where('status', '=', 'open')
+        .where('merged_into_id', 'is', null)
+        .orderBy('id')
+        .execute()
+      expect(open.map((deal) => deal.id)).toEqual([merged.id, fresh.id].sort())
     })
 
     it('оставшаяся в корзине — 409; после восстановления откат проходит', async () => {

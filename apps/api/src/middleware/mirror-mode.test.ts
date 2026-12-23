@@ -217,7 +217,7 @@ describe('режим зеркала Pipedrive', () => {
     return { pipelineId: id, stageId: stage.id }
   }
 
-  /** Сделка с новым контактом через API (контакт свой: одна открытая сделка в воронке). */
+  /** Сделка с новым контактом через API. */
   async function createDeal(projectId: string) {
     const send = session(projectId)
     const contact = await json<{ id: string }>(

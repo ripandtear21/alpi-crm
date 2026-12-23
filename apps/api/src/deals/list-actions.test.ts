@@ -287,7 +287,7 @@ describe('массовые действия, выгрузка, корзина', 
       expect((await call(both, 'POST', '/v1/bulk-jobs', bad)).status).toBe(400)
     })
 
-    it('возврат из архива проверяет «одну открытую сделку»: конфликт — в журнале, сделка в архиве', async () => {
+    it('возврат из архива: у контакта уже есть открытая сделка в воронке — возвращается и эта', async () => {
       const initiator = await memberWithRole('head', { read: 'all', write: 'all' }, [
         'bulk_operations',
       ])
@@ -307,7 +307,7 @@ describe('массовые действия, выгрузка, корзина', 
         .select('primary_contact_id')
         .where('id', '=', archived ?? '')
         .executeTakeFirstOrThrow()
-      const open = await h.owner
+      await h.owner
         .insertInto('deal')
         .values({
           project_id: projectA,
@@ -317,8 +317,7 @@ describe('массовые действия, выгрузка, корзина', 
           owner_id: initiator.id,
           primary_contact_id: contact.primary_contact_id,
         })
-        .returning('id')
-        .executeTakeFirstOrThrow()
+        .execute()
       const started = await json<BulkJobSummary>(
         await call(initiator, 'POST', '/v1/bulk-jobs', {
           action: 'deals.unarchive',
@@ -334,16 +333,13 @@ describe('массовые действия, выгрузка, корзина', 
       const job = await json<BulkJobDetails>(
         await call(initiator, 'GET', `/v1/bulk-jobs/${started.id}`),
       )
-      expect(job.errors).toEqual([
-        expect.objectContaining({ recordId: archived, code: 'OPEN_DEAL_EXISTS' }),
-      ])
-      expect(job.errors[0]?.message).toContain(open.id)
+      expect(job.errors).toEqual([])
       const row = await h.owner
         .selectFrom('deal')
         .select('archived_at')
         .where('id', '=', archived ?? '')
         .executeTakeFirstOrThrow()
-      expect(row.archived_at).not.toBeNull()
+      expect(row.archived_at).toBeNull()
     })
 
     it('смена этапа — только в пределах воронки; удаление в корзину — с правом «удалять»', async () => {
@@ -599,7 +595,7 @@ describe('массовые действия, выгрузка, корзина', 
   })
 
   describe('корзина', () => {
-    it('восстановление, нарушающее «одну открытую сделку», отклоняется с подсказкой', async () => {
+    it('восстановление: у контакта уже есть открытая сделка в воронке — возвращается и эта', async () => {
       const pipeline = await createPipeline(projectA)
       const [first] = await seed(projectA, {
         pipeline: pipeline.id,
@@ -612,7 +608,7 @@ describe('массовые действия, выгрузка, корзина', 
         .select('primary_contact_id')
         .where('id', '=', first ?? '')
         .executeTakeFirstOrThrow()
-      const second = await h.owner
+      await h.owner
         .insertInto('deal')
         .values({
           project_id: projectA,
@@ -622,19 +618,17 @@ describe('массовые действия, выгрузка, корзина', 
           owner_id: admin.id,
           primary_contact_id: contact.primary_contact_id,
         })
-        .returning('id')
-        .executeTakeFirstOrThrow()
+        .execute()
       const trash = await json<TrashPage>(await call(admin, 'GET', '/v1/trash?type=deal'))
       const item = trash.data.find((i) => i.id === first)
       expect(item).toBeDefined()
       expect(
         new Date(item?.purgeAt ?? '').getTime() - new Date(item?.deletedAt ?? '').getTime(),
       ).toBe(30 * 24 * 60 * 60 * 1000)
-      const refused = await json<{ code: string; details: { dealId?: string } }>(
+      const restored = await json<{ id: string; status: string; deletedAt: string | null }>(
         await call(admin, 'POST', `/v1/deals/${first}/restore`),
-        409,
       )
-      expect(refused).toMatchObject({ code: 'OPEN_DEAL_EXISTS', details: { dealId: second.id } })
+      expect(restored).toMatchObject({ id: first, status: 'open', deletedAt: null })
     })
 
     it('корзина: охват и изоляция; запись старше 30 дней исчезает после задачи по расписанию', async () => {

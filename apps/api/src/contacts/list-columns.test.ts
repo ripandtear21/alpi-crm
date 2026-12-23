@@ -20,10 +20,7 @@ describe('колонки списка контактов: сделки, след
   let colleague: SignedInUser
   let dealless: SignedInUser
   let projectA: string
-  /**
-   * Воронки и их этапы: у контакта одна открытая сделка на воронку (deal_one_open_per_contact),
-   * поэтому открытые сделки одного контакта — в разных воронках.
-   */
+  /** Воронки и их этапы: открытые сделки одного контакта — в разных воронках. */
   const funnels: { pipeline: string; stage: string }[] = []
   let taskType: string
   let counter = 0

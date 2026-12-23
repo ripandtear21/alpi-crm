@@ -9,7 +9,8 @@ import type { DuplicateScanMessage } from './queue.ts'
 //
 // Правила пары — между живыми записями: слитые (merged_into_id) и в корзине (deleted_at) не
 // считаются.
-// - Контакты:
+// Дубли бывают только у контактов: несколько открытых сделок контакта в воронке — не дубль (тикет
+// crm-deals/17), других правил для сделок нет.
 //   - phone — общий телефон (в базе уже E.164, normalizePhone: `067 123 45 67` и
 //     `+380671234567` — один номер);
 //   - email — общий email (в базе в нижнем регистре, normalizeEmail);
@@ -18,22 +19,18 @@ import type { DuplicateScanMessage } from './queue.ts'
 //   - name_phone — одинаковые имя и фамилия (без учёта регистра и пробелов по краям; нет
 //     фамилии у обоих — тоже одинаковые) и одинаковые последние 9 цифр разных телефонов
 //     (одинаковый целиком телефон — уже причина phone).
-// - Сделки: open_deals — больше одной открытой сделки контакта в одной воронке, архивные
-//   открытые тоже (две открытые неархивные база не допускает: deal_one_open_per_contact;
-//   решено без владельца — подтвердить). Закрытые не считаются.
 // Пара с отметкой «не дубль» (not_duplicate) не предлагается ни по одной причине.
 //
 // Пересчёт пар — одной записью SQL: найденные пары добавляются (время находки старой пары не
 // меняется), пары, которые больше не совпадают, удаляются. Две области:
-// - контакт (задача очереди duplicate-scan): пары контакта и пары его сделок;
-// - весь проект (ночной проход): все пары; так уходят и пары записей, удалённых окончательно,
-//   и пары сделок, сменивших основной контакт.
+// - контакт (задача очереди duplicate-scan): пары контакта;
+// - весь проект (ночной проход): все пары; так уходят и пары записей, удалённых окончательно.
 // Изоляция — row-level security транзакции проекта (withProject): записи других проектов
 // запросу не видны, одинаковый телефон в двух проектах — не пара.
 
 export type DuplicateEntity = DuplicateScanMessage['entity']
 
-export const DUPLICATE_REASONS = ['phone', 'email', 'mark', 'name_phone', 'open_deals'] as const
+export const DUPLICATE_REASONS = ['phone', 'email', 'mark', 'name_phone'] as const
 export type DuplicateReason = (typeof DUPLICATE_REASONS)[number]
 
 /** Итог пересчёта: сколько пар добавлено и удалено. */
@@ -50,7 +47,7 @@ const NAME = (alias: string) =>
 
 /**
  * Пары-кандидаты (entity_type, a_id, b_id, reason) — по всем правилам. `contactId` — только
- * пары этого контакта и его сделок; null — все пары проекта.
+ * пары этого контакта; null — все пары проекта.
  */
 function candidates(contactId: string | null): RawBuilder<unknown> {
   // Пары ключей: в области контакта — его ключи с чужими, в проекте — каждая пара один раз.
@@ -72,7 +69,6 @@ function candidates(contactId: string | null): RawBuilder<unknown> {
   `
   const markScope =
     contactId === null ? sql`true` : sql`(c.id = ${contactId} or o.id = ${contactId})`
-  const dealScope = contactId === null ? sql`true` : sql`d1.primary_contact_id = ${contactId}`
   return sql`
     ${keyRule('contact_phone', 'phone')}
     union all
@@ -93,33 +89,18 @@ function candidates(contactId: string | null): RawBuilder<unknown> {
     join contact c2 on c2.id = k2.contact_id and ${LIVE('c2')}
       and (${NAME('c2')}) = (${NAME('c1')})
     where ${keyPair('k1', 'k2')}
-    union all
-    select 'deal'::text, d1.id, d2.id, 'open_deals'::text
-    from deal d1
-    join deal d2
-      on d2.project_id = d1.project_id and d2.primary_contact_id = d1.primary_contact_id
-        and d2.pipeline_id = d1.pipeline_id and d2.id > d1.id
-        and d2.status = 'open' and ${LIVE('d2')}
-    join contact c on c.id = d1.primary_contact_id and ${LIVE('c')}
-    where d1.status = 'open' and ${LIVE('d1')} and ${dealScope}
   `
 }
 
-/** Пары, которые пересчёт заменяет: пары контакта и его сделок или все пары проекта. */
+/** Пары, которые пересчёт заменяет: пары контакта или все пары проекта. */
 function pairScope(contactId: string | null): RawBuilder<unknown> {
   if (contactId === null) return sql`true`
-  return sql`(
-    (p.entity_type = 'contact' and (p.a_id = ${contactId} or p.b_id = ${contactId}))
-    or (p.entity_type = 'deal' and exists (
-      select 1 from deal d
-      where d.primary_contact_id = ${contactId} and (d.id = p.a_id or d.id = p.b_id)
-    ))
-  )`
+  return sql`(p.entity_type = 'contact' and (p.a_id = ${contactId} or p.b_id = ${contactId}))`
 }
 
 /**
- * Пересчитывает пары в транзакции проекта `trx` (withProject): контакта `contactId` и его
- * сделок или, при null, всего проекта. Пишет только duplicate_pair.
+ * Пересчитывает пары в транзакции проекта `trx` (withProject): контакта `contactId` или, при
+ * null, всего проекта. Пишет только duplicate_pair.
  */
 export async function syncDuplicatePairs(
   trx: Kysely<Database>,
@@ -157,28 +138,16 @@ export async function syncDuplicatePairs(
   return rows[0] ?? { added: 0, removed: 0 }
 }
 
-/**
- * Задача очереди duplicate-scan: пары записи из сообщения. Сделка — через свой основной
- * контакт (пары сделок — между сделками одного контакта); сделки уже нет — нечего считать, её
- * пары уберёт ночной проход.
- */
+/** Задача очереди duplicate-scan: пары контакта из сообщения. */
 export async function scanDuplicates(
   db: Kysely<Database>,
   message: DuplicateScanMessage,
 ): Promise<ScanResult> {
-  return withProject(db, message.projectId, async (trx) => {
-    let contactId: string | null = message.id
-    if (message.entity === 'deal') {
-      const deal = await trx
-        .selectFrom('deal')
-        .select('primary_contact_id')
-        .where('id', '=', message.id)
-        .executeTakeFirst()
-      contactId = deal?.primary_contact_id ?? null
-    }
-    if (contactId === null) return { added: 0, removed: 0 }
-    return syncDuplicatePairs(trx, message.projectId, contactId)
-  })
+  // Задачи сделок очередь держала до тикета crm-deals/17; оставшиеся ничего не считают.
+  if (message.entity !== 'contact') return { added: 0, removed: 0 }
+  return withProject(db, message.projectId, (trx) =>
+    syncDuplicatePairs(trx, message.projectId, message.id),
+  )
 }
 
 /**

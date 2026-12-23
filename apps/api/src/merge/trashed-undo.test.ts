@@ -114,7 +114,7 @@ describe('откат слияния контакта, который лежит 
     return (await send<{ id: string }>('POST', '/v1/deals', body, 201)).id
   }
 
-  /** Два контакта с открытой сделкой в одной воронке: при слиянии контактов сделки объединятся. */
+  /** Два контакта с открытой сделкой в одной воронке. */
   async function pair() {
     const survivor = await createContact()
     const second = await createContact()
@@ -128,11 +128,12 @@ describe('откат слияния контакта, который лежит 
     }
   }
 
-  const merge = async (survivorId: string, mergedId: string, keep: string[] = []) =>
+  /** Слияние контактов; `deals` — сделки, которые объединить в том же действии: [остаётся, скрыта]. */
+  const merge = async (survivorId: string, mergedId: string, deals?: [string, string]) =>
     (
       await send<MergeResult>('POST', `/v1/contacts/${survivorId}/merge`, {
         merge_contact_id: mergedId,
-        keep_deal_ids: keep,
+        deal_pairs: deals ? [{ keep_deal_id: deals[0], merge_deal_id: deals[1] }] : [],
       })
     ).merge.id
 
@@ -214,7 +215,7 @@ describe('откат слияния контакта, который лежит 
 
   it('сделки объединены вместе с контактами: отмена кладёт контакт и сделку в корзину, восстановление возвращает оба', async () => {
     const { survivor, second, kept, hidden } = await pair()
-    const id = await merge(survivor.id, second.id)
+    const id = await merge(survivor.id, second.id, [kept, hidden])
     await trashBySync(second.id)
     const { deletedAt: oldMark } = await contactState(second.id)
 
@@ -282,7 +283,7 @@ describe('откат слияния контакта, который лежит 
     const moved = await openDeal(second.id, await pipeline())
     const apart = await openDeal(second.id, await pipeline())
     // Здесь остаётся сделка второго контакта, скрыта — сделка оставшегося.
-    const id = await merge(survivor.id, second.id, [hidden])
+    const id = await merge(survivor.id, second.id, [hidden, kept])
     await send('DELETE', `/v1/deals/${apart}`, undefined, 204)
     const { deletedAt: apartMark } = await dealState(apart)
     await trashBySync(second.id)
@@ -303,7 +304,7 @@ describe('откат слияния контакта, который лежит 
   it('контакт не в корзине: он и его сделки сразу живые, права удалять сделки не нужно', async () => {
     const { survivor, second, kept, hidden } = await pair()
     const moved = await openDeal(second.id, await pipeline())
-    const id = await merge(survivor.id, second.id)
+    const id = await merge(survivor.id, second.id, [kept, hidden])
     const result = await undo(id, editor)
     expect(result.mergedInTrash).toBe(false)
     expect(result.mergedContact).toMatchObject({ phones: second.phones })
@@ -316,7 +317,7 @@ describe('откат слияния контакта, который лежит 
     const { survivor, second, kept, hidden } = await pair()
     const moved = await openDeal(second.id, await pipeline())
     const apart = await openDeal(second.id, await pipeline())
-    const id = await merge(survivor.id, second.id)
+    const id = await merge(survivor.id, second.id, [kept, hidden])
     // Чужая, но удалённая отдельно: отмена её в корзину не кладёт, и прав на неё не нужно.
     await setOwner([apart], admin)
     await send('DELETE', `/v1/deals/${apart}`, undefined, 204)
@@ -365,8 +366,8 @@ describe('откат слияния контакта, который лежит 
   })
 
   it('этап сделки удалили — 409 STAGE_DELETED, данные не изменились', async () => {
-    const { survivor, second, shared } = await pair()
-    const id = await merge(survivor.id, second.id)
+    const { survivor, second, shared, kept, hidden } = await pair()
+    const id = await merge(survivor.id, second.id, [kept, hidden])
     await trashBySync(second.id)
     // Триггер не даёт удалить этап с открытой сделкой: данные — в обход API, как из прежних версий.
     await h.owner.transaction().execute(async (trx) => {
@@ -382,10 +383,10 @@ describe('откат слияния контакта, который лежит 
     expect(await everything()).toEqual(before)
   })
 
-  it('другая возвращающаяся сделка открыта в той же воронке — 409 MERGE_UNDO_DEAL_CONFLICT, данные не изменились', async () => {
-    const { survivor, second, shared, kept } = await pair()
+  it('другая возвращающаяся сделка открыта в той же воронке — откат проходит, восстановление поднимает обе (тикет crm-deals/17)', async () => {
+    const { survivor, second, shared, kept, hidden } = await pair()
     const moved = await openDeal(second.id, await pipeline())
-    const id = await merge(survivor.id, second.id)
+    const id = await merge(survivor.id, second.id, [kept, hidden])
     await trashBySync(second.id)
     // Сделку пары убрали в архив, а перешедшую перевели в её воронку.
     await h.owner
@@ -398,19 +399,16 @@ describe('откат слияния контакта, который лежит 
       .set({ pipeline_id: shared.id, stage_id: shared.stageId })
       .where('id', '=', moved)
       .execute()
-    // Без прав на сделки — отказ без id мешающей.
     await forbiddenUndo(id, editor)
-    const before = await everything()
-    expect(await refusedUndo(id)).toMatchObject({
-      code: 'MERGE_UNDO_DEAL_CONFLICT',
-      details: { dealId: moved },
-    })
-    expect(await everything()).toEqual(before)
+    await undo(id)
+    expect(await liveDeals(second.id)).toEqual([])
+    await restore(second.id)
+    expect(await liveDeals(second.id)).toEqual([hidden, moved].sort())
   })
 
   it('телефон контакта появился у другого: отмена проходит, восстановление — 409 CONTACT_EXISTS без изменений', async () => {
-    const { survivor, second, hidden } = await pair()
-    const id = await merge(survivor.id, second.id)
+    const { survivor, second, kept, hidden } = await pair()
+    const id = await merge(survivor.id, second.id, [kept, hidden])
     await trashBySync(second.id)
     await undo(id)
     await send('POST', '/v1/contacts', { firstName: 'Новий', phones: second.phones }, 201)
@@ -444,7 +442,7 @@ describe('откат слияния контакта, который лежит 
     for (const path of [`contacts/${second.id}`, `deals/${hidden}`, `deals/${moved}`]) {
       await send('POST', `/v1/${path}/notes`, { text: 'Має вціліти' }, 201)
     }
-    const id = await merge(survivor.id, second.id)
+    const id = await merge(survivor.id, second.id, [kept, hidden])
     // Слили почти 30 дней назад, и почти сразу контакт удалили в Pipedrive.
     await trashBySync(second.id)
     await h.owner

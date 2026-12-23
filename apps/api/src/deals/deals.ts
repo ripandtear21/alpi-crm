@@ -112,7 +112,6 @@ import {
   MAX_LOST_REASON_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
   mergedDealIds,
-  type OpenDealTarget,
   type Result,
   reloadDeal,
   shareContacts,
@@ -136,8 +135,8 @@ import {
 //   сделку, выигрыш не двигает этап, сумму никто не пересчитывает.
 // - События (тикет crm-api/05, events/deal-events.ts) пишутся той же транзакцией сразу после
 //   записи изменения, по состоянию сделки до и после: только сообщают, ничего не меняют.
-// - «Одна открытая сделка у человека в воронке» держит база (частичный уникальный индекс):
-//   любой путь, дающий вторую, получает 409 OPEN_DEAL_EXISTS — store.ts, guardedWrite.
+// - Открытых сделок у человека в воронке бывает несколько (тикет crm-deals/17): ни создание, ни
+//   повторное открытие, ни перенос из-за второй открытой сделки не отказывают.
 // - Каждое изменение полей и участников пишется в change_log той же транзакцией.
 // - Обязательные пользовательские поля (тикет crm-fields/04): создание, смена этапа, выигрыш и
 //   перенос спрашивают требования этапа (stage-requirements.ts) со значениями после изменения —
@@ -397,8 +396,8 @@ async function resolveOwner(
 
 /**
  * Меняет сделку `row` на `set` одной записью и пишет «было → стало» по всем изменившимся
- * полям. `target` — воронка и контакт сделки после изменения (для ответа 409). Сменился
- * ответственный — открытые задачи прежнего идут за сделкой, новому — одно уведомление о них.
+ * полям. Сменился ответственный — открытые задачи прежнего идут за сделкой, новому — одно
+ * уведомление о них.
  */
 async function applyChange(
   ctx: DealContext,
@@ -406,13 +405,7 @@ async function applyChange(
   set: DealSet,
 ): Promise<Result<DealView>> {
   const before = await dealView(ctx, row)
-  const target: OpenDealTarget = {
-    pipelineId: typeof set.pipeline_id === 'string' ? set.pipeline_id : row.pipeline_id,
-    contactId:
-      typeof set.primary_contact_id === 'string' ? set.primary_contact_id : row.primary_contact_id,
-    excludeId: row.id,
-  }
-  const written = await guardedWrite(ctx, target, () =>
+  const written = await guardedWrite(ctx, () =>
     ctx.db
       .updateTable('deal')
       .set({ ...set, updated_at: sql`now()` })
@@ -501,8 +494,8 @@ export interface NewDealRow {
 
 /**
  * Вставка новой сделки — общая для ручного создания и приёма регистраций (тикет crm-intake/06).
- * Отказ базы («одна открытая сделка», удалённый этап) бросается: вызывающий оборачивает её в
- * точку сохранения (guardedWrite) и решает, что ответить. После неё — finishNewDeal.
+ * Отказ базы (удалённый этап) бросается: ручное создание оборачивает её в точку сохранения
+ * (guardedWrite) и отвечает кодом. После неё — finishNewDeal.
  */
 export function insertDealRow(author: ChangeAuthor, deal: NewDealRow): Promise<{ id: string }> {
   return author.db
@@ -560,21 +553,18 @@ async function insertDeal(
   }
   const owner = await resolveOwner(ctx, deal.ownerId, undefined)
   if (!owner.ok) return owner
-  const inserted = await guardedWrite(
-    ctx,
-    { pipelineId: place.value.pipelineId, contactId: deal.contactId },
-    () =>
-      insertDealRow(ctx, {
-        title: deal.title,
-        placement: place.value,
-        amount: deal.amount,
-        currency: deal.currency,
-        ownerId: owner.value,
-        contactId: deal.contactId,
-        organizationId: deal.organizationId,
-        expectedCloseDate: deal.expectedCloseDate,
-        custom: customInsert(custom.value),
-      }),
+  const inserted = await guardedWrite(ctx, () =>
+    insertDealRow(ctx, {
+      title: deal.title,
+      placement: place.value,
+      amount: deal.amount,
+      currency: deal.currency,
+      ownerId: owner.value,
+      contactId: deal.contactId,
+      organizationId: deal.organizationId,
+      expectedCloseDate: deal.expectedCloseDate,
+      custom: customInsert(custom.value),
+    }),
   )
   if (!inserted.ok) return inserted
   const row = await finishNewDeal(ctx, inserted.value.id, custom.value)
@@ -1165,7 +1155,7 @@ export async function trashDeal(ctx: DealContext, id: string): Promise<Result<nu
 
 /**
  * Восстановление из корзины: основной контакт не в корзине (иначе 409 CONTACT_IN_TRASH —
- * сначала контакт), этап открытой сделки действует, «одна открытая сделка» — как при создании.
+ * сначала контакт), этап открытой сделки действует.
  * Зовут маршрут восстановления и движок отката (history/undo/records.ts).
  */
 export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<DealView>> {
@@ -1177,15 +1167,12 @@ export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<
   if (row.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
   const contact = await liveContact(ctx, row.primary_contact_id, 'any')
   if (!contact.ok) return refuse(409, 'CONTACT_IN_TRASH')
-  const written = await guardedWrite(
-    ctx,
-    { pipelineId: row.pipeline_id, contactId: row.primary_contact_id, excludeId: row.id },
-    () =>
-      ctx.db
-        .updateTable('deal')
-        .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
-        .where('id', '=', id)
-        .execute(),
+  const written = await guardedWrite(ctx, () =>
+    ctx.db
+      .updateTable('deal')
+      .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
+      .where('id', '=', id)
+      .execute(),
   )
   if (!written.ok) return written
   await recordChanges(ctx, { type: 'deal', id }, [deletedAtChange(row.deleted_at, null)])

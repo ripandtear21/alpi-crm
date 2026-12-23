@@ -305,10 +305,7 @@ export async function runSeed(deps: SeedDeps, args: string[]): Promise<number> {
     for (const project of plan.projects) {
       const counts = await writeProject(deps.serviceDb, project, users.ids, plan.adminKey, storage)
       out.log(
-        `«${project.name}»: создано товаров ${counts.products}, организаций ${counts.organizations}, контактов ${counts.contacts}, сделок ${counts.deals}` +
-          (counts.skippedDeals > 0
-            ? `; пропущено сделок ${counts.skippedDeals} (у человека уже есть открытая сделка в воронке)`
-            : ''),
+        `«${project.name}»: создано товаров ${counts.products}, организаций ${counts.organizations}, контактов ${counts.contacts}, сделок ${counts.deals}`,
       )
       const n = counts.notes
       out.log(

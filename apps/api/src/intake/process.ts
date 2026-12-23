@@ -17,13 +17,17 @@ import {
   replaceContactKeys,
 } from '../contacts/contacts.ts'
 import { keysOfContact } from '../contacts/keys.ts'
-import { findContactMatch, findEmailContact } from '../contacts/match.ts'
+import {
+  type ContactKeys,
+  type ContactMatch,
+  findContactMatch,
+  findEmailContact,
+} from '../contacts/match.ts'
 import { finishNewDeal, insertDealRow, placement } from '../deals/deals.ts'
 import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
 import { lockActiveMember } from '../members/active-member.ts'
-import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { IntakeSource } from './auth.ts'
 
 // Обработка регистрации (тикет crm-intake/06; .scratch/crm-intake/spec.md, «Приём регистраций»;
@@ -34,13 +38,17 @@ import type { IntakeSource } from './auth.ts'
 // 2. Контакт — findContactMatch, телефон главнее email (пункт 15). Перед поиском — блокировка
 //    нормализованных телефона и email (lockContactKeys): одновременные регистрации одного
 //    человека не создадут два контакта (решено без владельца — подтвердить).
-// 3. Найденный контакт блокируется (FOR UPDATE) и перечитывается: слитый или удалённый за это
-//    время — поиск заново. Пустое заполняется, заполненное не перезаписывается.
-// 4. Сделка: открытая неархивная сделка контакта в воронке источника (FOR UPDATE), иначе новая
-//    на первом этапе воронки. Существующей сделке ничего не меняется (ADR 0003).
+// 3. Найденный контакт блокируется (FOR UPDATE) и ищется ещё раз: за время ожидания его могли
+//    слить, удалить или отдать его телефон другому — тогда поиск заново (lockMatched). Пустое
+//    заполняется, заполненное не перезаписывается.
+// 4. Сделка: открытая неархивная сделка контакта в воронке источника, из нескольких — последняя
+//    изменённая (lockOpenDeal, FOR UPDATE), иначе новая на первом этапе воронки. Существующей
+//    сделке ничего не меняется (ADR 0003). Вторую открытую сделку база не запрещает (тикет
+//    crm-deals/17): две одновременные регистрации одного человека не создают две сделки только
+//    потому, что вторая ждёт первую на ключах контакта или на его строке.
 // 5. Регистрация, события, история.
-// 6. Поиск дублей контакта и его сделок (тикет crm-intake/05) — после каждой регистрации, той же
-//    транзакцией: регистрация могла создать вторую открытую сделку в воронке.
+// 6. Поиск дублей контакта (тикет crm-intake/05) — после каждой регистрации, той же транзакцией:
+//    регистрация могла поставить контакту имя.
 // Порядок блокировок — ключи, контакт, сделка: тот же «контакт, потом сделка», что у слияния и
 // отката контактов и сделок (тикет crm-intake/12; deals/store.ts, lockDeals — основные контакты
 // FOR SHARE до сделок), так что приём с ними не сцепляется. Ответственный новой сделки — последним.
@@ -59,9 +67,8 @@ export type ProcessResult =
 /** Наибольшая длина имени контакта (0009_contacts) и число телефонов или email у контакта. */
 const MAX_NAME_LENGTH = 100
 const MAX_KEYS = 10
-/** Сколько раз искать контакт заново, если найденный слили или удалили до блокировки. */
+/** Сколько раз искать контакт заново, если найденный до блокировки ушёл (lockMatched). */
 const MATCH_ATTEMPTS = 5
-const UNIQUE_VIOLATION = '23505'
 
 const INTAKE_EVENT_KEY = ['project_id', 'intake_source_id', 'kind', 'event_id'] as const
 
@@ -111,16 +118,34 @@ async function repeated(
   }
 }
 
-/** Контакт вне корзины и не слитый, заблокированный до конца транзакции; нет — null. */
-function lockLiveContact(trx: Kysely<Database>, id: string) {
-  return trx
+/**
+ * Найденный контакт `found`, заблокированный до конца транзакции; null — пока ждали строку, поиск
+ * по тем же ключам `keys` стал находить другого, никого или его же, но уже не по телефону.
+ * Слияние, его откат, корзина и смена телефона держат строку контакта, но не ключ, который у него
+ * был: без второго поиска регистрация осталась бы у прежнего контакта, а одновременная вторая
+ * нашла бы нового — и сделок стало бы две.
+ * Ненужная строка отпускается (точка сохранения): дальше блокируется другой контакт, а порядок
+ * двух строк у приёма и слияния разный.
+ */
+async function lockMatched(
+  trx: Kysely<Database>,
+  found: ContactMatch,
+  keys: ContactKeys,
+): Promise<ContactRow | null> {
+  await sql`savepoint intake_contact`.execute(trx)
+  const row = await trx
     .selectFrom('contact')
     .selectAll()
-    .where('id', '=', id)
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
+    .where('id', '=', found.contactId)
     .forUpdate()
     .executeTakeFirst()
+  const again = await findContactMatch(trx, keys)
+  const same = again?.contactId === found.contactId && again.by === found.by
+  await (same
+    ? sql`release savepoint intake_contact`
+    : sql`rollback to savepoint intake_contact`
+  ).execute(trx)
+  return same && row ? row : null
 }
 
 /**
@@ -195,8 +220,7 @@ async function resolveContact(
       })
       return { row, created: true }
     }
-    // Слияние и корзина ключей не блокируют: найденный мог уйти до блокировки строки.
-    const locked = await lockLiveContact(author.db, match.contactId)
+    const locked = await lockMatched(author.db, match, { phones, emails })
     if (!locked) continue
     await fillContact(author, locked, reg)
     const row = await author.db
@@ -209,7 +233,12 @@ async function resolveContact(
   throw new Error('контакт регистрации не найден: найденный каждый раз уходил до блокировки')
 }
 
-/** Открытая неархивная сделка контакта в воронке, заблокированная до конца транзакции. */
+/**
+ * В какую открытую сделку контакта ложится регистрация — единственное место этого правила:
+ * последняя изменённая из открытых неархивных сделок контакта в воронке (решено без владельца —
+ * подтвердить); время равное — с большим id, как в списке сделок `sort=updatedAt:desc`. Сделка
+ * заблокирована до конца транзакции; закрыли, пока ждали строку, — следующая по порядку.
+ */
 function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: string) {
   return trx
     .selectFrom('deal')
@@ -220,6 +249,9 @@ function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: stri
     .where('archived_at', 'is', null)
     .where('deleted_at', 'is', null)
     .where('merged_into_id', 'is', null)
+    .orderBy('updated_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
     .forUpdate()
     .executeTakeFirst()
 }
@@ -299,28 +331,16 @@ async function resolveDeal(
     }
   }
   const title = await dealTitle(trx, source, contact, reg.text)
-  try {
-    // Участник блокируется внутри точки сохранения: отказ «одна открытая сделка» снимает и эту
-    // блокировку, и чужая сделка ниже ждётся без неё — порядок «сделка, потом участник» цел.
-    const { id, ownerId } = await inSavepoint(trx, async () => {
-      const ownerId = reg.ownerEmail === null ? null : await memberByEmail(trx, reg.ownerEmail)
-      const deal = { title, placement: place.value, contactId: contact.id, ownerId }
-      return { ...(await insertDealRow(author, deal)), ownerId }
-    })
-    if (reg.ownerGiven && ownerId === null) warnings.push('OWNER_NOT_FOUND')
-    await finishNewDeal(author, id)
-    return { ok: true, id, created: true }
-  } catch (error) {
-    // Открытую сделку контакта в воронке создали одновременно мимо блокировки контакта
-    // (например, открыли заново проигранную): регистрация — в неё.
-    const constraint = (error as { constraint?: unknown }).constraint
-    if (sqlState(error) !== UNIQUE_VIOLATION || constraint !== 'deal_one_open_per_contact') {
-      throw error
-    }
-    const again = await lockOpenDeal(trx, contact.id, source.pipelineId)
-    if (!again) throw error
-    return { ok: true, id: again.id, created: false }
-  }
+  const ownerId = reg.ownerEmail === null ? null : await memberByEmail(trx, reg.ownerEmail)
+  const { id } = await insertDealRow(author, {
+    title,
+    placement: place.value,
+    contactId: contact.id,
+    ownerId,
+  })
+  if (reg.ownerGiven && ownerId === null) warnings.push('OWNER_NOT_FOUND')
+  await finishNewDeal(author, id)
+  return { ok: true, id, created: true }
 }
 
 /** Обрабатывает регистрацию `reg` источника `source` транзакцией проекта `trx`. */

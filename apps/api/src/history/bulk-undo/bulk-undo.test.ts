@@ -504,12 +504,12 @@ describe('откат массовой операции со сделками', (
     })
   })
 
-  it('снятие архива упирается в deal_one_open_per_contact: сделка пропущена с причиной, остальные вернулись', async () => {
+  it('снятие архива: у контакта уже есть новая открытая сделка в воронке — вернулись все', async () => {
     const seeded = await seedDeals(10)
     const ids = seeded.map((d) => d.id)
     const op = await bulk(head, 'deals.archive', ids)
     // После архива у контакта первой сделки появилась новая открытая сделка в той же воронке.
-    const [blocked] = seeded
+    const [twice] = seeded
     await h.owner
       .insertInto('deal')
       .values({
@@ -518,19 +518,14 @@ describe('откат массовой операции со сделками', (
         pipeline_id: pipelineA.id,
         stage_id: pipelineA.stages[0] ?? '',
         owner_id: head.id,
-        primary_contact_id: blocked?.contactId ?? '',
+        primary_contact_id: twice?.contactId ?? '',
       })
       .execute()
 
     const report = await undo(admin, op)
 
-    const rows = await deals(ids)
-    expect(rows.find((d) => d.id === blocked?.id)?.archived_at).not.toBeNull()
-    expect(rows.filter((d) => d.id !== blocked?.id).every((d) => d.archived_at === null)).toBe(true)
-    expect(report.items.filter((i) => i.entityId === blocked?.id)).toEqual([
-      expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'OPEN_DEAL_EXISTS' }),
-    ])
-    expect(report.counts.records).toEqual({ reverted: 9, skipped: 1 })
+    expect((await deals(ids)).every((d) => d.archived_at === null)).toBe(true)
+    expect(report.counts.records).toEqual({ reverted: 10, skipped: 0 })
   })
 
   it('восстановление из корзины сделки, окончательно удалённой после операции, — PURGED', async () => {

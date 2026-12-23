@@ -66,11 +66,6 @@ export type DealsErrorCode =
   | 'LOST_REASON_CONFLICT'
   | 'LOST_REASON_NOT_FOUND'
   | 'LOST_REASON_ARCHIVED'
-  /**
-   * У основного контакта уже есть открытая сделка в этой воронке: `details.dealId` — если она
-   * видна пользователю, иначе только `details.managerName` («клиент уже в работе у …»).
-   */
-  | 'OPEN_DEAL_EXISTS'
   /** «Взять в работу»: у сделки уже есть ответственный. */
   | 'DEAL_ALREADY_TAKEN'
   /** Допродажа — только из выигранной сделки. */
@@ -528,62 +523,24 @@ export async function dealView(viewer: FieldViewer, row: DealRow): Promise<DealV
   return view
 }
 
-/** Чья открытая сделка помешала: та, что стоит у основного контакта в воронке. */
-export interface OpenDealTarget {
-  pipelineId: string
-  contactId: string
-  /** Сама изменяемая сделка: она себе не помеха. */
-  excludeId?: string
-}
-
-/**
- * 409 OPEN_DEAL_EXISTS: id мешающей сделки — если она видна пользователю; если нет — только
- * имя её менеджера, без данных сделки («чужой клиент»).
- */
-async function openDealExists(ctx: DealContext, target: OpenDealTarget): Promise<Result<never>> {
-  let query = ctx.db
-    .selectFrom('deal as d')
-    .leftJoin('user as u', 'u.id', 'd.owner_id')
-    .select(['d.id', 'd.owner_id', 'u.name'])
-    .where('d.pipeline_id', '=', target.pipelineId)
-    .where('d.primary_contact_id', '=', target.contactId)
-    .where('d.status', '=', 'open')
-    .where('d.archived_at', 'is', null)
-    .where('d.deleted_at', 'is', null)
-    .where('d.merged_into_id', 'is', null)
-  if (target.excludeId !== undefined) query = query.where('d.id', '<>', target.excludeId)
-  const conflict = await query.executeTakeFirst()
-  if (!conflict) return refuse(409, 'OPEN_DEAL_EXISTS')
-  return visibleTo(ctx, conflict.owner_id)
-    ? refuse(409, 'OPEN_DEAL_EXISTS', { dealId: conflict.id })
-    : refuse(409, 'OPEN_DEAL_EXISTS', { managerName: conflict.name })
-}
-
-const UNIQUE_VIOLATION = '23505'
 /** SQLSTATE триггеров migrations/0010_deals.ts. */
 const STAGE_DELETED = 'DL001'
 const LOST_REASON_ARCHIVED = 'DL002'
 
 /**
  * Запись сделки в точке сохранения: отказ базы откатывает только её и становится ответом.
- * «Одна открытая сделка» (частичный уникальный индекс) — 409 OPEN_DEAL_EXISTS про `target`;
- * этап удалён — 409; причина проигрыша в архиве — 422. Индекс и триггеры — последняя линия на
- * случай одновременных запросов: API проверяет то же раньше и отвечает теми же кодами.
+ * этап удалён — 409; причина проигрыша в архиве — 422. Триггеры — последняя линия на случай
+ * одновременных запросов: API проверяет то же раньше и отвечает теми же кодами. Остальные ошибки
+ * базы (в том числе 23505) пробрасываются.
  */
 export async function guardedWrite<T>(
   ctx: DealContext,
-  target: OpenDealTarget,
   write: () => Promise<T>,
 ): Promise<Result<T>> {
   try {
     return ok(await inSavepoint(ctx.db, write))
   } catch (error) {
     switch (sqlState(error)) {
-      case UNIQUE_VIOLATION:
-        if ((error as { constraint?: unknown }).constraint === 'deal_one_open_per_contact') {
-          return openDealExists(ctx, target)
-        }
-        break
       case STAGE_DELETED:
         return refuse(409, 'STAGE_DELETED')
       case LOST_REASON_ARCHIVED:

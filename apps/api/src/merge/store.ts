@@ -406,9 +406,10 @@ export function nestedMerges(
   return (lock ? query.forUpdate() : query).execute()
 }
 
-/** Поиск дублей обеих записей слияния — той же транзакцией. */
-function scanPair(actor: MergeActor, entity: MergeEntity, pair: MergePair) {
-  return enqueueDuplicateScan(actor.db, actor.projectId, [
+/** Поиск дублей обоих контактов слияния — той же транзакцией; у сделок дублей не бывает. */
+async function scanPair(actor: MergeActor, entity: MergeEntity, pair: MergePair): Promise<void> {
+  if (entity !== 'contact') return
+  await enqueueDuplicateScan(actor.db, actor.projectId, [
     { entity, id: pair.survivorId },
     { entity, id: pair.mergedId },
   ])

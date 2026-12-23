@@ -433,12 +433,18 @@ describe('задачи при слиянии', () => {
       expect(await peopleOf(later)).toEqual([survivor])
     })
 
-    it('вместе с контактами сливаются их сделки: задачи сделки переходят, откат возвращает и называет изменённую', async () => {
+    it('вместе с контактами объединены выбранные сделки: задачи сделки переходят, откат возвращает и называет изменённую', async () => {
       const [survivor, merged] = [await contactOf(), await contactOf()]
       const [kept, hidden] = [await dealOf(survivor), await dealOf(merged)]
       const both = await taskOf({ dealId: hidden, contactIds: [merged] })
       const relinked = await taskOf({ dealId: hidden })
-      const mergeId = await merge('contact', survivor, merged)
+      const done = await json<{ merge: { id: string } }>(
+        await call('POST', `/v1/contacts/${survivor}/merge`, {
+          merge_contact_id: merged,
+          deal_pairs: [{ keep_deal_id: kept, merge_deal_id: hidden }],
+        }),
+      )
+      const mergeId = done.merge.id
       expect(await dealOfTask(both)).toBe(kept)
       expect(await peopleOf(both)).toEqual([survivor])
       await json(await call('PATCH', `/v1/tasks/${relinked}`, { dealId: null }))
