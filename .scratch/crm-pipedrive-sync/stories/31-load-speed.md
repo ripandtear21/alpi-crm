@@ -79,27 +79,31 @@ async function writeInSteps(
 
 ## 5. Когда сохранённому месту верить нельзя
 
-Code: `apps/api/src/pipedrive-sync/load.ts:870-877` · key lines: 870, 873, 875, 876
+Code: `apps/api/src/pipedrive-sync/load.ts:1032-1043` · key lines: 1032, 1035, 1038, 1039
 ```ts
       const stamp = await listsStamp(root, run, def.needs)
       const place = places.get(def.name)
       let from: WritePlace | null = null
-      if (place && place.scope === scope && place.stamp === stamp) {
+      const stale = place ? staleReason(place, scope, stamp) : null
+      if (place && !stale) {
         options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${place.total}`)
-        from = { ...place, result: await retryFailed(ctx, def, place.result) }
-        await relinkPassed(ctx, def, place.done)
-      }
+        const tried = { ...place, result: await retryFailed(ctx, def, place.result) }
+        const result = await relinkPassed(ctx, def, tried, progress.redo, (started) => {
+          places.set(def.name, started)
+          return save()
+        })
+        from = { ...tried, result }
 ```
 
-- Что делает: берёт место, только если проекты загрузки, маршруты воронок и файлы списков (размер и время) те же; иначе начинает сущность с начала. Пройденные записи, которые ждали контакт, пишет раньше непройденных: порядок сделок одного контакта тот же, что без обрыва.
+- Что делает: берёт место, только если проекты загрузки, маршруты воронок и файлы списков (размер и время) те же; иначе начинает сущность с начала и пишет в вывод причину. Пройденные записи, которые ждали контакт, пишет раньше непройденных: порядок сделок одного контакта тот же, что без обрыва.
 - Почему здесь: состояние загрузки уже хранит `load.ts` в `pipedrive_cursor`; место лежит в той же строке. Файлы не читаются, поэтому проверка не зависит от числа записей.
 - Без него: владелец завёл недостающий маршрут после обрыва, а сделки этой воронки из пройденной части остались бы незаписанными.
 - Требование: [Что сделать, пп. 3 и 4](../issues/31-load-speed.md#что-сделать)
-- Риски и пробелы test-ов: другой маршрут и заново выгруженный список с тем же числом записей проверяет `load-resume.test.ts`. Копия архива с новым временем файлов тоже начнёт сущность сначала — это только лишнее время.
+- Риски и пробелы test-ов: другой маршрут и заново выгруженный список с тем же числом записей проверяет `load-resume.test.ts`. Полный `--dry-run` между обрывом и продолжением и копия архива меняют время файлов: сущность начнётся сначала, это только лишнее время.
 
 ## 6. Место снимается, когда переписано то, от чего оно зависит
 
-Code: `apps/api/src/pipedrive-sync/load.ts:435-441` · key lines: 436, 437, 439
+Code: `apps/api/src/pipedrive-sync/load.ts:464-470` · key lines: 465, 466, 468
 ```ts
 function restartAfter({ written, places }: LoadState, name: LoadEntity): void {
   for (const later of LOAD_ENTITIES.slice(LOAD_ENTITIES.indexOf(name) + 1)) {
@@ -116,39 +120,120 @@ function restartAfter({ written, places }: LoadState, name: LoadEntity): void {
 - Требование: [Результат, третий круг](../issues/31-load-speed.md#результат)
 - Риски и пробелы test-ов: обрыв на каждой из шести сущностей с местом проверяет `load-resume.test.ts`. Смена набора после обрыва стоит времени: начатое пишется с начала, без дублей.
 
-## 7. Ошибки записи переживают обрыв
+## 7. Повторная запись не теряет ошибку
 
-Code: `apps/api/src/pipedrive-sync/load.ts:523-540` · key lines: 534, 537, 538
+Code: `apps/api/src/pipedrive-sync/load.ts:626-650` · key lines: 634, 637, 638, 641, 648
 ```ts
-async function retryFailed(
+async function writeAgain(
   ctx: LoadContext,
   def: EntityDef,
-  saved: EntityResult,
-): Promise<EntityResult> {
-  const list = def.issueEntity === null ? null : idList(def)
-  if (list === null || saved.failed.length === 0) return saved
-  const failed = new Set(saved.failed.map((f) => f.id))
-  const ids = new Set<number>()
-  for (const raw of await ctx.list(list)) {
-    const id = recordId(raw)
-    if (id !== null && failed.has(id)) ids.add(id)
+  progress: LoadState,
+  ids: ReadonlySet<number>,
+  count: boolean,
+  save: () => Promise<void>,
+): Promise<void> {
+  for (const id of ids) putId(progress.redo, def.name, id)
+  const all = progress.redo.get(def.name)
+  if (!all) return
+  await save()
+  const again = await def.write(ctx, all)
+  progress.results.set(
+    def.name,
+    retried(progress.results.get(def.name) ?? emptyResult(), all, again),
+  )
+  if (count) {
+    const total = progress.relinked.get(def.name) ?? emptyResult()
+    mergeResult(total, { ...again, failed: [] })
+    progress.relinked.set(def.name, total)
   }
-  const result = emptyResult()
-  mergeResult(result, { ...saved, failed: saved.failed.filter((f) => !ids.has(Number(f.id))) })
-  mergeResult(result, await def.write(ctx, ids))
+  progress.redo.delete(def.name)
+  await save()
+}
+```
+
+- Что делает: сначала сохраняет id записей, которые сейчас будут писаться второй раз, потом пишет их, и одним сохранением заменяет их прежние ошибки новыми и снимает id. После обрыва посередине следующий запуск напишет их снова.
+- Почему здесь: состояние загрузки хранит `load.ts`; тикет называет его среди своих файлов. Через эту функцию идут досвязывание и организации без владельца; пройденные сделки (`relinkPassed`) пользуются той же отметкой `redo`.
+- Без него: сделка дождалась контакта и записалась, её метку база отклонила, и тут обрыв: проблема `PENDING_LINK` уже закрыта, ошибки в состоянии нет, код выхода 0.
+- Требование: [Результат, пятый круг](../issues/31-load-speed.md#результат)
+- Риски и пробелы test-ов: обрыв на каждой записи проверяет перебор (шаг 10). Лиды, которые ждут контакт, загрузка не досвязывает: это делает опрос.
+
+## 8. Проблема записи — в её транзакции
+
+Code: `apps/api/src/pipedrive-sync/issues.ts:58-66` · key lines: 63, 64
+```ts
+export async function withIssues<T>(
+  trx: Transaction<Database>,
+  issues: PendingIssues,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const result = await fn()
+  await flushIssues(trx, issues)
   return result
 }
 ```
 
-- Что делает: при продолжении ещё раз пишет записи, которые не записались до обрыва, и у законченных сущностей, и в пройденной части. В итоге остаются только те ошибки, что не ушли.
-- Почему здесь: итоги всех записанных сущностей теперь лежат в состоянии загрузки до её конца, и повтор идёт в том же порядке зависимостей.
-- Без него: ошибки контактов и сделок после обрыва на задачах пропадали из итога, и команда могла закончиться кодом 0.
-- Требование: [Что сделать, пп. 3 и 4](../issues/31-load-speed.md#что-сделать)
-- Риски и пробелы test-ов: два обрыва подряд сравнивает с ровной загрузкой `load-resume.test.ts`. Пользователей и лиды выборочно не пишут: их ошибки остаются в итоге до новой загрузки. Состояние хранит id 1000 ошибок сущности, остальные — числом.
+- Что делает: пишет копию записи и открывает или закрывает её проблемы одной транзакцией.
+- Почему здесь: все записи копий собирали проблемы в общий `PendingIssues` и открывали их своими транзакциями уже после записи. Отказ, который откатывает запись, по-прежнему поднимает проблему отдельно (`withRejectedIssue`).
+- Без него: обрыв между записью и проблемой оставил бы сделку без организации и без `PENDING_LINK`: та же версия второй раз не пишется, и заметить это было бы нечем.
+- Требование: [Результат, пятый круг](../issues/31-load-speed.md#результат)
+- Риски и пробелы test-ов: откат и фиксацию проверяет `issues.test.ts`. Правило действует и для опроса с ночной сверкой: их тесты зелёные.
 
-## 8. Содержимое базы то же
+## 9. Сверка архива с CRM
 
-Code: `apps/api/src/pipedrive-sync/load-resume.test.ts:281-290` · key lines: 283, 284, 285, 287
+Code: `apps/api/src/pipedrive-sync/load-check.ts:277-296` · key lines: 280, 283, 289, 296
+```ts
+    for await (const item of items(list)) {
+      const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
+      note(list, raw)
+      out.records += 1
+      const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
+      if (id !== '0' && seen.has(id)) {
+        out.repeated += 1
+        continue
+      }
+      seen.add(id)
+      // Ошибка строки товара — под номером её сделки.
+      const failedId = list === 'deal_products' ? String(raw.deal_id) : id
+      const verdict = failed.has(failedId) ? 'failed' : verdictOf(raw, id)
+      if (typeof verdict === 'object') {
+        out.skipped[verdict.skipped] = (out.skipped[verdict.skipped] ?? 0) + 1
+        continue
+      }
+      out[verdict] += 1
+      if (verdict === 'written' && waits(id)) out.waiting += 1
+      if (verdict === 'missing' && out.missingIds.length < MAX_MISSING_IDS) out.missingIds.push(id)
+```
+
+- Что делает: в конце читает каждый список архива и для каждой записи ищет след в базе: запись, причину пропуска или ошибку. Запись без следа — «без следа» и код выхода 1.
+- Почему здесь: счётчикам загрузки сверка не верит, поэтому читает архив и базу заново, отдельно от хода загрузки.
+- Без него: потерянная запись была бы видна, только если кто-то сравнит числа в CRM и в Pipedrive сам.
+- Требование: [Результат, пятый круг](../issues/31-load-speed.md#результат)
+- Риски и пробелы test-ов: копий контакта бывает несколько, сверка требует хотя бы одну. Пропавшую ссылку, число и id проверяет `load-resume.test.ts`. Время на полном объёме, 1–2 минуты, — расчёт.
+
+## 10. Перебор всех обрывов
+
+Code: `apps/api/src/pipedrive-sync/testing/crash.ts:76-84` · key lines: 79, 81, 82
+```ts
+  async commit(): Promise<void> {
+    this.#crash.alive()
+    const { rows } = await sql<{ id: string | null }>`
+      select pg_current_xact_id_if_assigned()::text as id
+    `.execute(this.#conn)
+    if (rows[0]?.id != null) this.#crash.reach([...this.#wrote].join(', ') || 'запрос')
+    await sql`commit`.execute(this.#conn)
+    this.#inside = false
+  }
+```
+
+- Что делает: подключение тестов обрывает загрузку перед фиксацией любой транзакции, которая что-то записала. Точки считает сама загрузка, поэтому новый шаг попадает в перебор без правки тестов.
+- Почему здесь: обрыв перед записью N — это и обрыв после записи N−1, других состояний на диске нет. Перед появлением каждого файла архива — такая же точка.
+- Без него: тесты обрывали загрузку в местах, выбранных вручную, и три раза подряд пропускали следующее место.
+- Требование: [Результат, пятый круг](../issues/31-load-speed.md#результат)
+- Риски и пробелы test-ов: после обрыва загрузка продолжается той же командой или другим набором и полной; сравниваются все таблицы, ошибки, код выхода и сверка. Перебор разделён на 12 файлов, `load-crash.test.ts` проверяет, что вместе они проходят все точки. Обрыв самого PostgreSQL не проверяется.
+
+## 11. Содержимое базы то же
+
+Code: `apps/api/src/pipedrive-sync/load-resume.test.ts:286-295` · key lines: 288, 289, 290, 292
 ```ts
 /** Содержимое обеих баз совпало во всех таблицах; возвращает его. */
 async function expectSame() {
@@ -168,17 +253,17 @@ async function expectSame() {
 - Требование: [Done when](../issues/31-load-speed.md#done-when)
 - Риски и пробелы test-ов: обе базы пишет нынешний код; против базы, написанной прежним кодом, сравнение сделано один раз.
 
-## 9. Что сознательно не меняли
+## 12. Что сознательно не меняли
 
 Каждая запись по-прежнему своя транзакция; триггеры, row-level security, роль приложения и `change_log` не тронуты. Чтение ссылок пачкой по 500 и другие отложенные правки — предложениями с оценкой в [«Результате»](../issues/31-load-speed.md#результат): расчёт уже около двух часов.
 - Требование: [Что сделать, п. 4](../issues/31-load-speed.md#что-сделать)
 
-## 10. Как проверено
+## 13. Как проверено
 
 - `gate fast` (lint и typecheck) — exit 0.
-- `load-resume.test.ts` (в третьем круге 25 тестов) и `project-isolation.test.ts` (79) — exit 0, по пять прогонов. Остальные 28 файлов тестов `pipedrive-sync`, `cli/pipedrive-sync.test.ts` и `cli/local-stand.test.ts` — exit 0.
-- Мутанты в копии дерева — все красные: 10 первого круга и 16 доработки (итоги, ошибки, предел, отпечаток списков, дочитанные записи). Один из 16 сначала выжил, тест усилен. Третий круг — ещё 5, все красные.
-- Загрузка 25 % объёма на поддельном Pipedrive: контакт 3,5 мс, сделка 5,5, задача 4,1, заметка 4,9, код выхода 0. После доработки — короткий прогон 4 %: запросов на запись столько же. Полный объём — расчёт. Настоящий Pipedrive не запрашивался.
+- `load-resume.test.ts` (31 тест), `project-isolation.test.ts` (79) и тесты затронутых модулей `pipedrive-sync` — exit 0. Перебор обрывов на перегруженной машине прошёл по частям, целиком его прогоняет CI.
+- Мутанты в копии дерева: 31 за первые три круга, все красные. Для последних двух кругов не прогонялись.
+- Загрузка 25 % объёма на поддельном Pipedrive: контакт 3,5 мс, сделка 5,5, задача 4,1, заметка 4,9, код выхода 0. Полный объём — расчёт. Настоящий Pipedrive не запрашивался. После пятого круга скорость не измерялась.
 - Требование: [Done when](../issues/31-load-speed.md#done-when)
 
 ## Проверить себя
@@ -191,7 +276,7 @@ async function expectSame() {
    - Строки: `apps/api/src/pipedrive-sync/entities.ts:168-173`
 3. Зачем рядом с местом хранить маршруты и проекты?
    - Ответ: От них зависит, куда пишется запись. Сменились — пройденные записи могли бы попасть в другой проект, и сущность надо пройти с начала.
-   - Строки: `apps/api/src/pipedrive-sync/load.ts:454-461`
-4. Загрузка оборвалась дважды, а у сделок были ошибки. Может ли команда закончиться кодом 0?
-   - Ответ: Только если при продолжении эти сделки записались. Иначе ошибки остаются в итоге, и код выхода 1 — даже когда их id не поместились в состояние.
-   - Строки: `apps/api/src/pipedrive-sync/load.ts:994-1005`
+   - Строки: `apps/api/src/pipedrive-sync/load.ts:506-512`
+4. Сделка записалась при продолжении, а её метку база отклонила, и загрузка оборвалась снова. Откуда третий запуск узнает об ошибке?
+   - Ответ: Id сделки сохранён в состоянии до повторной записи и уходит оттуда только вместе с её итогом. Третий запуск напишет её ещё раз и получит ту же ошибку.
+   - Строки: `apps/api/src/pipedrive-sync/load.ts:626-650`
