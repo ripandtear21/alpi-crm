@@ -368,7 +368,13 @@ function RunState({ progress }: { progress: UndoProgress | undefined }) {
         </Notice>
       )}
       {progress?.status === 'failed' && (
-        <Notice kind="alert">{t('dialog.failed', { reason: progress.failure ?? '' })}</Notice>
+        <Notice kind="alert">
+          {t('dialog.failed', {
+            reason: t(`dialog.failures.${progress.failure}` as 'dialog.failures.RECORDS_BUSY', {
+              defaultValue: progress.failure ?? '',
+            }),
+          })}
+        </Notice>
       )}
     </>
   )

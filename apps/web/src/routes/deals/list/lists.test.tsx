@@ -856,6 +856,26 @@ describe('список сделок', () => {
     expect(history.calls.some((c) => c.method === 'preview')).toBe(false)
   }, 15000)
 
+  it.each([
+    ['RECORDS_BUSY', 'Дію зупинено: записи саме змінював хтось інший, спробуйте ще раз'],
+    ['PROCESSING_FAILED', 'Дію зупинено: PROCESSING_FAILED'],
+  ])(
+    'операция остановлена с %s — причина видна в окне (тикет crm-build/25)',
+    async (failure, text) => {
+      const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Угода 0' })] })
+      const poll = api.bulkJob
+      api.bulkJob = async (...args) => ({ ...(await poll(...args)), status: 'failed', failure })
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await titles()).toHaveLength(1))
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+      expect(await within(dialog).findByText(text, {}, { timeout: 5000 })).toBeTruthy()
+    },
+    15000,
+  )
+
   it('«Передати» в массовом действии только с правом «передача угод»', async () => {
     await renderAt(
       '/deals/list',

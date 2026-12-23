@@ -178,6 +178,41 @@ export function taskView(row: TaskRow): TaskView {
   }
 }
 
+/** Люди задач `ids` по id контакта — в том же порядке, что `contact_ids` и история. */
+export async function taskPeople(
+  ctx: Pick<TaskContext, 'db' | 'projectId'>,
+  ids: readonly string[],
+): Promise<Map<string, string[]>> {
+  const people = new Map<string, string[]>(ids.map((id) => [id, []]))
+  if (ids.length === 0) return people
+  const rows = await ctx.db
+    .selectFrom('task_contact')
+    .select(['task_id', 'contact_id'])
+    .where('task_id', 'in', [...ids])
+    .where('project_id', '=', ctx.projectId)
+    .orderBy('contact_id')
+    .execute()
+  for (const row of rows) people.get(row.task_id)?.push(row.contact_id)
+  return people
+}
+
+/**
+ * Задачи `rows`, только что прочитанные с FOR UPDATE, — с нынешними людьми. Запрос, который ждал
+ * строку задачи, её столбцы (сделка, организация) перечитывает, а людей — нет: они из снимка до
+ * ожидания. Слияние контактов за это время их сменило, и правка вернула бы задачу скрытому контакту
+ * (тикет crm-pipedrive-look/88). Людей меняют, только держа задачу, поэтому второго чтения хватает.
+ */
+export async function withCurrentPeople(
+  ctx: TaskContext,
+  rows: readonly TaskRow[],
+): Promise<TaskRow[]> {
+  const people = await taskPeople(
+    ctx,
+    rows.map((row) => row.id),
+  )
+  return rows.map((row) => ({ ...row, contact_ids: people.get(row.id) ?? [] }))
+}
+
 /** Задача проекта по id (в корзине или нет); `lock` — FOR UPDATE до конца транзакции. */
 export async function findTask(
   ctx: TaskContext,
@@ -189,7 +224,9 @@ export async function findTask(
   const query = selectTasks(ctx.db)
     .where('task.id', '=', id)
     .where('task.project_id', '=', ctx.projectId)
-  return (await (lock ? query.forUpdate() : query).executeTakeFirst()) as TaskRow | undefined
+  if (!lock) return (await query.executeTakeFirst()) as TaskRow | undefined
+  const rows = (await query.forUpdate().execute()) as TaskRow[]
+  return (await withCurrentPeople(ctx, rows))[0]
 }
 
 /** Задача для чтения: в охвате чтения и не в корзине, иначе 404 — как несуществующая. */

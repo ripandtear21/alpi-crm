@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import { lockDeals } from '../deals/store.ts'
 import { emitTaskEvent, type TaskEventState } from '../events/task-events.ts'
 import { lockActiveMember } from '../members/active-member.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
@@ -127,19 +128,30 @@ const at = (alias: 'c' | 'l') =>
 
 /**
  * Сделка, с которой задача перешла: сейчас она может быть привязана уже к другой — тогда это
- * «было» первой смены привязки после операции.
+ * «было» первой смены привязки после операции. Ту сделку потом слили — берётся оставшаяся, по всей
+ * цепочке: слитая скрыта и сама не возвращается, а её задачи уже у оставшейся (тикет
+ * crm-pipedrive-look/88).
  */
-const dealAtMove = sql<string | null>`coalesce(
-  (select l.before #>> '{}' from change_log l
-    where l.project_id = c.project_id and l.entity_type = 'task' and l.entity_id = c.entity_id
-      and l.field = 'dealId' and ${at('l')} > ${at('c')}
-    order by ${at('l')}, l.id limit 1),
-  t.deal_id::text)`
+const dealAtMove = sql<string | null>`(
+  with recursive moved_with (id, next) as (
+    select d.id, d.merged_into_id from deal d
+      where d.project_id = c.project_id and d.id = coalesce(
+        (select (l.before #>> '{}')::uuid from change_log l
+          where l.project_id = c.project_id and l.entity_type = 'task' and l.entity_id = c.entity_id
+            and l.field = 'dealId' and ${at('l')} > ${at('c')}
+          order by ${at('l')}, l.id limit 1),
+        t.deal_id)
+    union all
+    select d.id, d.merged_into_id from moved_with
+      join deal d on d.project_id = c.project_id and d.id = moved_with.next
+  )
+  select id::text from moved_with where next is null)`
 
 /**
  * Перед порцией отмены `undoId`: сделки `dealIds`, их прежние ответственные и потом задачи,
  * перешедшие с ними, — в том же порядке, что у самой передачи (lockDealsWithTasks). Задачи с
- * операциями не переходили — ничего.
+ * операциями не переходили — только сделки (тикет crm-build/25). Основные контакты сделок — до
+ * них (deals/store.ts, lockDeals): возврат сделки из корзины блокирует и контакт.
  */
 export async function lockReturningTasks(
   trx: Transaction<Database>,
@@ -147,12 +159,12 @@ export async function lockReturningTasks(
   dealIds: readonly string[],
 ): Promise<void> {
   if (dealIds.length === 0) return
+  await lockDeals(trx, dealIds)
   const { rows } = await sql<{ id: string }>`
     select distinct t.id from ${movedByUndone(undoId)}
     where c.entity_type = 'task' and c.field = 'ownerId' and ${dealAtMove} = any(${[...dealIds]})
   `.execute(trx)
   if (rows.length === 0) return
-  await lockRows(trx, 'deal', dealIds)
   // Кому вернутся сделки — «было» ответственного в отменяемых операциях; не участник — отказ
   // записи (history/bulk-undo/deal-fields.ts).
   const previous = await sql<{ id: string }>`

@@ -11,6 +11,7 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { audit } from '../../audit/record.ts'
+import { isConcurrencyFailure } from '../../bulk/registry.ts'
 import type { BulkJobMessage } from '../../bulk/runner.ts'
 import { DELETED_FIELD } from '../../change-log/record.ts'
 import { loadMemberAccess, type MemberAccess } from '../../roles/access.ts'
@@ -930,7 +931,8 @@ export function refusalCode(error: unknown): string {
 /**
  * Выполнить план записи и записать её строки отчёта. Изменение — в своей точке сохранения:
  * отказ откатывает только эту запись, она идёт в отчёт целиком с REFUSED (или NO_PERMISSION,
- * если модуль отказал по правам); пропуски полей из плана остаются в отчёте.
+ * если модуль отказал по правам); пропуски полей из плана остаются в отчёте. Взаимная блокировка
+ * и ошибка сериализации — не отказ: пробрасываются и откатывают порцию.
  */
 export async function executePlan(
   trx: Transaction<Database>,
@@ -947,6 +949,7 @@ export async function executePlan(
       else await handler.revert?.(trx, plan.ref.entityId, plan.action.values, ctx)
       await sql`release savepoint undo_record`.execute(trx)
     } catch (error) {
+      if (isConcurrencyFailure(error)) throw error
       await sql`rollback to savepoint undo_record`.execute(trx)
       await sql`release savepoint undo_record`.execute(trx)
       const code = refusalCode(error)

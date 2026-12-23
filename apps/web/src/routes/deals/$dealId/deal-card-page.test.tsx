@@ -32,13 +32,19 @@ import {
 } from '../../../components/deal-labels/fake-deal-labels-api.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { ContactsApiProvider } from '../../../components/organization-form/contacts-api-context.tsx'
-import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import {
+  fakeProjectsApi,
+  PROJECT_ALPI,
+} from '../../../components/project-switcher/fake-projects-api.ts'
 import {
   type FakeTasksApi,
   fakeTask,
   fakeTasksApi,
 } from '../../../components/task-form/fake-tasks-api.ts'
-import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
+import {
+  TasksApiProvider,
+  tasksQueryKey,
+} from '../../../components/task-form/tasks-api-context.tsx'
 import {
   type FakeTimelineApi,
   fakeTimelineApi,
@@ -180,6 +186,7 @@ async function renderCard({
   preferences,
   contacts = contactsOver(api),
   labels = labelsOver(api),
+  queryClient = new QueryClient(),
 }: {
   api?: FakeDealCardApi
   timeline?: FakeTimelineApi
@@ -202,8 +209,9 @@ async function renderCard({
   contacts?: FakeContactsApi
   /** Метки «Підсумку» (тикет crm-pipedrive-look/26); по умолчанию — справочник пуст, над `api`. */
   labels?: FakeDealLabelsApi
+  /** Кэш запросов: тест кладёт в него ответ, полученный до открытия карточки. */
+  queryClient?: QueryClient
 } = {}) {
-  const queryClient = new QueryClient()
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
     auth: fakeAuthApi(),
@@ -1733,8 +1741,8 @@ describe('карточка сделки: слияние (тикет crm-intake/0
   it.each([
     [
       'все ненулевые — на месте',
-      { products: 1, participants: 2, labels: 2, notes: 5, files: 3 },
-      ['1 рядок товарів', '2 учасники', '2 мітки', '5 нотаток', '3 файли'],
+      { products: 1, participants: 2, labels: 2, notes: 5, files: 3, tasks: 4 },
+      ['1 рядок товарів', '2 учасники', '2 мітки', '5 нотаток', '3 файли', '4 задачі'],
     ],
     ['только метка', { labels: 1 }, ['1 мітка']],
     [
@@ -1768,6 +1776,37 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     expect(within(dialog).queryByRole('region', { name: 'Що перейде' })).toBeNull()
     expect(within(dialog).queryByRole('heading', { name: 'Що перейде' })).toBeNull()
     expect(within(dialog).queryByText(/нічого/i)).toBeNull()
+  })
+
+  // Тикет crm-pipedrive-look/88: о задачах, закрытых от пользователя, — без числа.
+  it.each([
+    [{ tasks: 1, tasksHidden: true }, ['1 задача']],
+    [{ tasksHidden: true }, []],
+  ])('закрытые задачи в предпросмотре названы: %o', async (preview, lines) => {
+    const api = twoDeals()
+    await renderCard({ api, merges: fakeDealMergesApi({ cards: api, preview }) })
+    const dialog = await openMergeDialog()
+    await within(dialog).findByText('Є задачі поза вашим доступом. Вони теж перейдуть.')
+    expect(
+      within(dialog)
+        .queryAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(lines)
+  })
+
+  it('после слияния прежний список задач из кэша забыт', async () => {
+    const api = twoDeals()
+    const queryClient = new QueryClient()
+    const list = [...tasksQueryKey(PROJECT_ALPI.id), 'list', 'прежний экран']
+    queryClient.setQueryData(list, ['задача'])
+    await renderCard({ api, queryClient })
+    const dialog = await openMergeDialog()
+    const submit = within(dialog).getByRole('button', { name: "Об'єднати" }) as HTMLButtonElement
+    await waitFor(() => expect(submit.disabled).toBe(false))
+    expect(queryClient.getQueryData(list)).toEqual(['задача'])
+    fireEvent.click(submit)
+    await screen.findByRole('region', { name: "Об'єднані угоди" })
+    expect(queryClient.getQueryData(list)).toBeUndefined()
   })
 
   // Тикет crm-pipedrive-look/70: вместо названия поля стоял его код.
@@ -1880,6 +1919,27 @@ describe('карточка сделки: слияние (тикет crm-intake/0
         "Реєстрація — змінено після об'єднання",
       ]),
     )
+  })
+
+  it('итог отмены: задачи — подписями и числом, закрытые — одной строкой', async () => {
+    const task = (itemId: string, reason: 'gone' | 'changed') => ({
+      kind: 'task',
+      itemId,
+      field: null,
+      value: null,
+      reason,
+    })
+    const items = await undoSkipped([
+      task('t-1', 'changed'),
+      task('t-2', 'changed'),
+      task('t-3', 'gone'),
+      { kind: 'hidden_task', itemId: null, field: null, value: null, reason: 'changed' },
+    ])
+    expect(items()).toEqual([
+      "Задача — змінено після об'єднання (2)",
+      'Задача — видалено',
+      "Задачі поза вашим доступом — змінено після об'єднання",
+    ])
   })
 
   it('итог отмены: список полей отказан — код, прежнего названия из кэша нет', async () => {

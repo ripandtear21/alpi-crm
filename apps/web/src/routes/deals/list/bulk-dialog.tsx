@@ -241,7 +241,14 @@ export function BulkDialog({
             </Notice>
           )}
           {current?.status === 'failed' && (
-            <Notice kind="alert">{t('bulk.failedWhole', { reason: current.failure ?? '' })}</Notice>
+            <Notice kind="alert">
+              {t('bulk.failedWhole', {
+                reason: tHistory(
+                  `dialog.failures.${current.failure}` as 'dialog.failures.RECORDS_BUSY',
+                  { defaultValue: current.failure ?? '' },
+                ),
+              })}
+            </Notice>
           )}
           {finished && (current?.errors?.length ?? 0) > 0 && (
             <section aria-label={t('bulk.errorsTitle')}>

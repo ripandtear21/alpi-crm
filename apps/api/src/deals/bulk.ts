@@ -87,7 +87,12 @@ async function selectByFilter(
   return rows.map((row) => row.id)
 }
 
-/** Сделки из `ids`, которые инициатор может менять: охват изменения, не в корзине, не слиты. */
+/**
+ * Сделки из `ids`, которые инициатор может менять: охват изменения, не в корзине, не слиты. Все они
+ * заблокированы по порядку id до первой записи порции (тикет crm-build/25): сама порция идёт в
+ * порядке выбора (список — новые первыми), и по одной сделке сцеплялась бы с тем, кто идёт по id
+ * (задача field-index, jobs/field-index.ts). Дождавшись чужой записи, база проверяет условия заново.
+ */
 async function writable(
   trx: Transaction<Database>,
   ids: readonly string[],
@@ -103,6 +108,8 @@ async function writable(
     .where(
       dealInScope(sql.ref('deal.owner_id'), ctx.access.permissions.scopes.deals.write, ctx.viewer),
     )
+    .orderBy('id')
+    .forUpdate()
     .execute()
   return new Set(rows.map((row) => row.id))
 }

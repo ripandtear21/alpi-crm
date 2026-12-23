@@ -21,6 +21,7 @@ import { PhoneNumber } from '../../ui/phone-number.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
 import { DealPairs, swapDealPair } from '../contacts/merge/merge-dialog.tsx'
 import type { DealPairPreview } from '../contacts/merge/merges-api.tsx'
+import { dropMovedTasks } from '../deals/$dealId/handed-over.tsx'
 import {
   type DuplicateContact,
   type DuplicateDeal,
@@ -352,6 +353,7 @@ const PREVIEW_ITEMS = [
   'participants',
   'notes',
   'files',
+  'tasks',
 ] as const
 
 function previewCount(preview: MergePreview, key: string): number {
@@ -389,9 +391,11 @@ function PreviewOf({
             {PREVIEW_ITEMS.filter((key) => previewCount(preview.data, key) > 0).map((key) => (
               <li key={key}>{t(`preview.${key}`, { count: previewCount(preview.data, key) })}</li>
             ))}
-            {PREVIEW_ITEMS.every((key) => previewCount(preview.data, key) === 0) && (
-              <li>{t('preview.nothing')}</li>
-            )}
+            {preview.data.tasksHidden === true && <li>{t('preview.tasksHidden')}</li>}
+            {preview.data.tasksHidden !== true &&
+              PREVIEW_ITEMS.every((key) => previewCount(preview.data, key) === 0) && (
+                <li>{t('preview.nothing')}</li>
+              )}
           </ul>
         </>
       )}
@@ -486,6 +490,7 @@ function MergeDialog({
       setError(errorText(failure))
     } finally {
       setBusy(false)
+      if (merged) dropMovedTasks(queryClient, projectId)
       // Здесь `started` ещё прежний: окно перерисуется позже, и `enabled` слитую пару не удержит.
       await refresh({ previews: !merged })
     }
@@ -496,6 +501,7 @@ function MergeDialog({
     setError(null)
     try {
       await api.undo(projectId, merge.mergeId)
+      dropMovedTasks(queryClient, projectId)
       setDone((list) =>
         list.map((item) => (item.mergeId === merge.mergeId ? { ...item, undone: true } : item)),
       )

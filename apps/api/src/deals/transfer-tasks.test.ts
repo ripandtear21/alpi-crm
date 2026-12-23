@@ -529,6 +529,34 @@ describe('открытые задачи идут за сделкой', () => {
         expect(await notificationsOf(to.id)).toEqual([])
       })
 
+      // Слитая сделка скрыта и сама не возвращается, а её задачи — уже у оставшейся
+      // (тикет crm-pipedrive-look/88).
+      it('сделки операции потом слили: задачи обеих возвращаются с оставшейся', async () => {
+        const [kept, merged] = [await dealOf(from.id), await dealOf(from.id)]
+        const [own, joined] = [await taskOf(kept, from.id), await taskOf(merged, from.id)]
+        const others = await taskOf(merged, to.id)
+        const bulkJobId = await startAssign(head, [kept, merged], to.id)
+        await run(bulkJobId)
+        expect(await owners(own, joined)).toEqual([to.id, to.id])
+        await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+
+        await undo(head, bulkJobId)
+        expect(await dealOwner(kept)).toBe(from.id)
+        expect(await owners(own, joined, others)).toEqual([from.id, from.id, to.id])
+      })
+
+      it('сделку операции слили в чужую: задачи остаются у нового ответственного', async () => {
+        const [kept, merged] = [await dealOf(third.id), await dealOf(from.id)]
+        const joined = await taskOf(merged, from.id)
+        const bulkJobId = await startAssign(head, [merged], to.id)
+        await run(bulkJobId)
+        await json(await call(head, 'POST', `/v1/deals/${kept}/merge`, { merge_deal_id: merged }))
+
+        await undo(head, bulkJobId)
+        expect(await dealOwner(kept)).toBe(third.id)
+        expect(await owners(joined)).toEqual([to.id])
+      })
+
       it('прежний ответственный отключён: сделка пропущена, задачи остаются у нового', async () => {
         const { user, deals, tasks } = await leaving(2)
         const job = await startTransferAll(head, user.id, to.id)
