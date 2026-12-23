@@ -252,7 +252,8 @@ describe('имя и свои поля контакта из корзины в с
         const ids = rows.map((row) => row.id)
         const from = ids.findIndex((id) => nameless.includes(id))
         expect(ids.slice(from, from + nameless.length), `${name} ${limit}`).toEqual(nameless)
-        expect(text, `${name} ${limit}`).not.toMatch(/38067|zahid302/)
+        // Девять цифр, а не 38067: пять подряд случайно попадаются в uuid строки.
+        expect(text, `${name} ${limit}`).not.toMatch(/380670000|zahid302/)
       }
     }
   })

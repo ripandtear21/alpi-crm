@@ -86,6 +86,13 @@
   min-height: 32px;
 }
 
+/* Пальцем — 44 px, как остальные кнопки (тикет crm-pipedrive-look/86). */
+@media (pointer: coarse) {
+  .deal-card__head-actions .ui-button {
+    min-height: var(--touch-min);
+  }
+}
+
 .deal-card__win {
   background: var(--win-solid);
   border-color: var(--win-solid);

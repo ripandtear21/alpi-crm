@@ -4,7 +4,7 @@ import { DealLabelsApiError } from './components/deal-labels/deal-labels-api.tsx
 import { DealsApiError } from './routes/deals/deals-api.ts'
 import { fakeDeal } from './routes/deals/fake-deals-api.ts'
 import { RolesApiError } from './routes/settings/roles-api.ts'
-import { goOffline, goOnline, mockNetwork, network } from './test/network.ts'
+import { goOffline, goOnline, mockNetwork, network, settled } from './test/network.ts'
 import { type Apis, focusTab, renderAt, setup } from './test/offline-app.tsx'
 
 // Перечитывание без ответа сервера (тикет crm-pipedrive-look/83): загруженное остаётся на экране с
@@ -85,13 +85,14 @@ it('канбан: доступ отняли, пока шла правка, — �
   fireEvent.click(within(card).getByRole('button', { name: /Дії/ }))
   fireEvent.click(await screen.findByRole('menuitem', { name: 'На етап «Контакт»' }))
   apis.deals.stagePage = () => Promise.reject(new DealsApiError(403, 'PERMISSION_DENIED'))
+  // Правка ждёт, пока тест её не отклонит.
+  network.held = 1
   await focusTab()
   expect(cards()).toBe(0)
+  network.held = 0
   network.connected = false
-  await act(async () => {
-    fail(new TypeError('Failed to fetch'))
-    await new Promise((done) => setTimeout(done, 60))
-  })
+  act(() => fail(new TypeError('Failed to fetch')))
+  await settled()
   expect(cards()).toBe(0)
 })
 
@@ -110,7 +111,7 @@ describe.each(SCREENS)('$name: перечитывание оборвалось',
 
     const retry = screen.getByRole('button', { name: 'Оновити' })
     fireEvent.click(retry)
-    await act(() => new Promise((done) => setTimeout(done, 30)))
+    await settled()
     expect(stale()).toBeTruthy()
 
     network.connected = true
@@ -162,7 +163,7 @@ it('настройка: дополнительный запрос не проч�
   await renderAt('/settings/pipelines', apis)
   await screen.findAllByRole('article')
   await waitFor(() => expect(asked).toBeGreaterThan(0))
-  await act(() => new Promise((done) => setTimeout(done, 30)))
+  await settled()
   expect(stale()).toBeNull()
 })
 
@@ -207,7 +208,7 @@ it.each(['products', 'task-types', 'pipelines', 'api-keys', 'webhooks', 'intake-
   'настройка %s: перечитывание оборвалось — то же сообщение',
   async (section) => {
     await renderAt(`/settings/${section}`, setup())
-    await act(() => new Promise((done) => setTimeout(done, 60)))
+    await settled()
     const text = screen.getByRole('main').textContent
     network.connected = false
     await focusTab()
@@ -256,7 +257,9 @@ describe('настройка labels: справочник сам повторя�
     }
     await renameLabel('Тепла')
     await waitFor(() => expect(network.connected).toBe(false))
-    await act(() => new Promise((done) => setTimeout(done, 1500)))
+    // Повтор — через секунду после отказа; ждём его самого.
+    await waitFor(() => expect(network.lost).toBeGreaterThan(0), { timeout: 10_000 })
+    await settled()
     expect(screen.queryByRole('listitem', { name: 'Гаряча' })).toBeNull()
     expect(stale()).toBeNull()
   })
@@ -303,7 +306,8 @@ describe('канбан: следующая страница колонки не 
     }
     await renderAt('/p/alpi/deals', apis)
     expect(await screen.findByText('Не вдалося завантажити ще угоди.')).toBeTruthy()
-    await act(() => new Promise((done) => setTimeout(done, 300)))
+    // Метка на виду сообщает о себе сразу: повтор запроса успел бы начаться.
+    await settled()
     expect(asked).toBe(1)
     // Загруженная карточка на месте; о перечитывании речи нет — его не было.
     expect(cards()).toBe(1)

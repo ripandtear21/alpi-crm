@@ -30,10 +30,14 @@ it('общий реестр отката знает поля всех массо
     'archivedAt',
     'currency',
     'deletedAt',
+    'expectedCloseDate',
+    'organizationId',
     'ownerId',
     'stageId',
     'title',
   ])
+  // Свои поля — по началу имени (тикет crm-history/16).
+  expect(UNDO_REGISTRY.get('deal')?.fields.has('custom.city')).toBe(true)
 })
 
 interface Pipeline {

@@ -703,7 +703,7 @@ describe('откат изменений ключа API за период', () =>
   })
 
   describe('поля контактов и организаций', () => {
-    it('поле, которое ключ менял, а человек — после, — «змінено пізніше» с автором; имя контакта без правки после вернулось, поле организации — «не відкочується», по полям', async () => {
+    it('поле, которое ключ менял, а человек — после, — «змінено пізніше» с автором; имя контакта и сайт организации без правки после вернулись, язык контакта — «не відкочується», по полям', async () => {
       const key = await newKey()
       const contact = await json<{ id: string }>(
         await admin.call(app, 'POST', '/v1/contacts', {
@@ -728,7 +728,11 @@ describe('откат изменений ключа API за период', () =>
         expect(res.status, await res.text()).toBe(200)
       }
       const from = new Date(Date.now() - 1000)
-      await patch(key, `/v1/contacts/${contact.id}`, { firstName: 'Ключ', lastName: 'Ключ' })
+      await patch(key, `/v1/contacts/${contact.id}`, {
+        firstName: 'Ключ',
+        lastName: 'Ключ',
+        language: 'ru',
+      })
       await patch(key, `/v1/organizations/${organization.id}`, {
         name: 'Ключ',
         website: 'https://key.example',
@@ -738,7 +742,7 @@ describe('откат изменений ключа API за период', () =>
       const to = after()
 
       const counts = await preview(key.id, from, to)
-      expect(counts.fields).toEqual({ reverted: 1, skipped: 3 })
+      expect(counts.fields).toEqual({ reverted: 2, skipped: 3 })
       expect(counts.skipped.CHANGED_AFTER).toBe(2)
       expect(counts.skipped.NOT_UNDOABLE).toBe(1)
 
@@ -758,9 +762,13 @@ describe('откат изменений ключа API за период', () =>
         itemsOf(report.items, id).sort((a, b) => (a.field ?? '').localeCompare(b.field ?? ''))
       expect(byField(contact.id)).toEqual([
         expect.objectContaining({ field: 'firstName', outcome: 'reverted', reason: null }),
+        notUndoable('language'),
         changedAfter('lastName'),
       ])
-      expect(byField(organization.id)).toEqual([changedAfter('name'), notUndoable('website')])
+      expect(byField(organization.id)).toEqual([
+        changedAfter('name'),
+        expect.objectContaining({ field: 'website', outcome: 'reverted', reason: null }),
+      ])
     })
   })
 

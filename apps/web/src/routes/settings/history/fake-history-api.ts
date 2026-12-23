@@ -26,7 +26,7 @@ export interface FakeHistoryCall {
 }
 
 /** Строка отчёта подставного клиента: без `title` — запись без названия (null в ответе). */
-export type FakeReportItem = UndoReportItem & { title?: string | null }
+export type FakeReportItem = UndoReportItem & Partial<Pick<UndoReportRow, 'title' | 'trash'>>
 
 export interface FakeHistoryApi extends HistoryApi {
   list: HistoryOperation[]
@@ -35,6 +35,8 @@ export interface FakeHistoryApi extends HistoryApi {
   report: FakeReportItem[]
   /** Поля «було — стане» в предпросмотре (тикет 15); null — таких полей у операции нет. */
   changes: UndoPreview['changes'] | null
+  /** Организации, которые видит смотрящий: id → название; остальные — 404. */
+  organizations: Record<string, string>
   /** Сколько опросов прогресса откат идёт, прежде чем закончиться. */
   undoSteps: number
   /** Отказ предпросмотра и запуска по id операции. */
@@ -115,6 +117,7 @@ export function fakeHistoryApi(
     members: [{ id: 'user-1', name: 'Власник' }],
     report: structuredClone(report),
     changes: null,
+    organizations: {},
     undoSteps: 1,
     refuse: {},
     jobsWithoutOperation: false,
@@ -213,6 +216,12 @@ export function fakeHistoryApi(
     async people(projectId) {
       api.calls.push({ method: 'people', args: [projectId] })
       return structuredClone(api.members)
+    },
+    async organization(projectId, id) {
+      api.calls.push({ method: 'organization', args: [projectId, id] })
+      const name = api.organizations[id]
+      if (name === undefined) throw new HistoryApiError(404, 'ORGANIZATION_NOT_FOUND')
+      return { name }
     },
   }
   return api

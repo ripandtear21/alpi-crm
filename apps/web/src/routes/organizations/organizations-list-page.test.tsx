@@ -168,6 +168,22 @@ describe('«+ Організація» в списке организаций', 
     })
   })
 
+  // Тикет crm-pipedrive-look/86: фокус терялся вместе с окном.
+  it('фокус — на названии, а после закрытия окна — на кнопке «+ Організація»', async () => {
+    await renderOrganizations()
+    const add = await screen.findByRole('button', { name: '+ Організація' })
+    for (const close of ['Скасувати', 'Зберегти']) {
+      add.focus()
+      const dialog = await openDialog()
+      expect(document.activeElement).toBe(within(dialog).getByLabelText('Назва *'))
+      fill(dialog, 'Назва *', 'Дельта')
+      fill(dialog, 'Сегмент *', 'Школи')
+      fireEvent.click(within(dialog).getByRole('button', { name: close }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(document.activeElement).toBe(add)
+    }
+  })
+
   it('без названия «Зберегти» недоступна', async () => {
     await renderOrganizations()
     const dialog = await openDialog()

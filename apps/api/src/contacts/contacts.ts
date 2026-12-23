@@ -64,7 +64,7 @@ import {
   readContactListQuery,
   withUnavailable,
 } from './list.ts'
-import { findContactMatch } from './match.ts'
+import { findContactMatch, type LeavingEmail } from './match.ts'
 import { mergedContactRefusal } from './merged.ts'
 import {
   createContactRoute,
@@ -189,7 +189,7 @@ const MAX_NAME_LENGTH = 100
 const MAX_KEYS = 10
 
 /** Изменяемые поля контакта; при изменении отсутствующее поле не меняется. */
-interface ContactInput {
+export interface ContactInput {
   firstName?: string
   lastName?: string | null
   language?: ContactLanguage | null
@@ -579,19 +579,21 @@ async function phoneTaken(ctx: ContactContext, contactId: string): Promise<Resul
 
 /**
  * Совпадения по новым ключам: телефон — отказ, только email — отметка «возможный дубль» со
- * ссылкой на найденный контакт (`duplicateOf`). `excludeId` — сам изменяемый контакт.
+ * ссылкой на найденный контакт (`duplicateOf`). `excludeId` — сам изменяемый контакт, `leaving` —
+ * email, которые эта же транзакция уберёт у других (match.ts).
  */
 async function checkKeys(
   ctx: ContactContext,
   phones: readonly string[],
   emails: readonly string[],
   excludeId?: string,
+  leaving: readonly LeavingEmail[] = [],
 ): Promise<Result<{ duplicateOf: string | null }>> {
   await lockContactKeys(ctx, phones, emails)
   const match = await findContactMatch(
     ctx.db,
     { phones, emails },
-    excludeId === undefined ? {} : { excludeId },
+    excludeId === undefined ? {} : { excludeId, leaving },
   )
   if (match?.by === 'phone') return phoneTaken(ctx, match.contactId)
   return ok({ duplicateOf: match?.by === 'email' ? match.contactId : null })
@@ -748,10 +750,15 @@ async function createContact(
   return ok(await contactView(ctx, row))
 }
 
-async function updateContact(
+/**
+ * Правка контакта. Зовут маршруты и отмена изменений ключа (history/key-undo/contact-keys.ts); у
+ * отмены `leaving` — email, которые она сейчас уберёт у других контактов: «возможного дубля» с ними нет.
+ */
+export async function updateContact(
   ctx: ContactContext,
   id: string,
   input: ContactInput,
+  leaving: readonly LeavingEmail[] = [],
 ): Promise<Result<ContactView>> {
   // Ключи — до строки контакта: тот же порядок блокировок, что у приёма регистраций.
   await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
@@ -776,7 +783,7 @@ async function updateContact(
   // Поле «всегда» не очищается; правка других полей старого контакта с пустым полем проходит.
   const cleared = requiredFieldsOutcome(await clearedRequired(ctx, 'contact', null, custom.value))
   if (!cleared.ok) return cleared
-  const keys = await checkKeys(ctx, input.phones ?? [], input.emails ?? [], id)
+  const keys = await checkKeys(ctx, input.phones ?? [], input.emails ?? [], id, leaving)
   if (!keys.ok) return keys
   const before = await contactView(ctx, row)
   await ctx.db

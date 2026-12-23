@@ -1,9 +1,11 @@
-import type { UndoPreviewField, UndoReportItem } from '@alpi/shared'
+import type { FieldDefinitionSummary, UndoPreviewField, UndoReportItem } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
+import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
@@ -11,7 +13,11 @@ import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeApiKeysApi, fakeApiKeysApi } from './fake-api-keys-api.ts'
 import { fakeFieldsApi } from './fields/fake-fields-api.ts'
-import { type FakeHistoryApi, fakeHistoryApi } from './history/fake-history-api.ts'
+import {
+  type FakeHistoryApi,
+  type FakeReportItem,
+  fakeHistoryApi,
+} from './history/fake-history-api.ts'
 import { HistoryApiProvider } from './history/history-api.tsx'
 
 // Экран «Налаштування → Ключі API» (тикет crm-api/01) в настоящем дереве маршрутов (вошедший
@@ -25,7 +31,13 @@ async function renderAt(
     language = 'uk',
     history = fakeHistoryApi(),
     api = fakeApiKeysApi({ history }),
-  }: { language?: Language; api?: FakeApiKeysApi; history?: FakeHistoryApi } = {},
+    fields = [],
+  }: {
+    language?: Language
+    api?: FakeApiKeysApi
+    history?: FakeHistoryApi
+    fields?: FieldDefinitionSummary[]
+  } = {},
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -40,7 +52,9 @@ async function renderAt(
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
         <HistoryApiProvider api={history}>
-          <RouterProvider router={router} />
+          <CustomFieldsApiProvider api={fakeCustomFieldsApi({ fields })}>
+            <RouterProvider router={router} />
+          </CustomFieldsApiProvider>
         </HistoryApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -522,6 +536,171 @@ describe('откат изменений ключа за период (тикет
     },
   )
 
+  // Тикет crm-history/16.
+  it.each([
+    {
+      language: 'uk' as const,
+      open: 'Скасувати зміни за період…',
+      show: 'Переглянути',
+      back: 'Що повернеться',
+      kept: 'Що залишиться як є',
+      expected: [
+        'Контакт «Олена» · Телефони — було: порожньо, стане: +380 67 111 0002, +380 67 111 0001',
+        'Контакт «Олена» · Email — було: b@example.com, стане: a@example.com, b@example.com',
+        'Угода «Курс» · Дата закриття — було: 01.03.2027, стане: порожньо',
+        'Угода «Курс» · Організація — було: «Школа», стане: інша організація',
+        'Угода «Курс» · Пакет — було: Базовий, стане: (видалено)',
+        'Угода «Курс» · Внесок — було: порожньо, стане: 100,50 €',
+        'Угода «Курс» · інше поле — повернеться попереднє значення (його приховано)',
+        'Угода «Курс» · інше поле — повернеться попереднє значення (його приховано)',
+        'Організація «Школа» · Власник — було: інший користувач, стане: Власник',
+      ],
+      skipped: [
+        'Угода «Курс» · Пакет — Відмова: попереднє значення вже не підходить полю: змінився тип або варіанти списку',
+        'Угода «Курс» · Внесок — Відмова: поле тепер обов’язкове, а раніше було порожнім',
+        'Угода «Курс» · інше поле — Відмова: поле видалено, в архіві або недоступне',
+        'Угода «Курс» · Організація — Відмова: колишню організацію видалено або вона недоступна',
+        'Контакт «Олена» · Телефони — Відмова: телефон зараз в іншого контакту',
+        'Контакт «Олена» · Email — Відмова: попередній контакт не отримає цей телефон або email, тож він залишається тут',
+        'Контакт «Марія» — Видалено після операції',
+      ],
+      others: 'Інші поля (1) у списку не названі: вони враховані лише в числах угорі.',
+    },
+    {
+      language: 'ru' as const,
+      open: 'Отменить изменения за период…',
+      show: 'Посмотреть',
+      back: 'Что вернётся',
+      kept: 'Что останется как есть',
+      expected: [
+        'Контакт «Олена» · Телефоны — было: пусто, станет: +380 67 111 0002, +380 67 111 0001',
+        'Контакт «Олена» · Адрес электронной почты — было: b@example.com, станет: a@example.com, b@example.com',
+        'Сделка «Курс» · Ожидаемая дата закрытия — было: 01.03.2027, станет: пусто',
+        'Сделка «Курс» · Организация — было: «Школа», станет: другая организация',
+        'Сделка «Курс» · Пакет — было: Базовий, станет: (удалено)',
+        'Сделка «Курс» · Внесок — было: пусто, станет: 100,50 €',
+        'Сделка «Курс» · другое поле — вернётся прежнее значение (оно скрыто)',
+        'Сделка «Курс» · другое поле — вернётся прежнее значение (оно скрыто)',
+        'Организация «Школа» · Владелец — было: другой пользователь, станет: Власник',
+      ],
+      skipped: [
+        'Сделка «Курс» · Пакет — Отказ: прежнее значение уже не подходит полю: изменился тип или варианты списка',
+        'Сделка «Курс» · Внесок — Отказ: поле теперь обязательное, а раньше было пустым',
+        'Сделка «Курс» · другое поле — Отказ: поле удалено, в архиве или недоступно',
+        'Сделка «Курс» · Организация — Отказ: прежняя организация удалена или недоступна',
+        'Контакт «Олена» · Телефоны — Отказ: телефон сейчас у другого контакта',
+        'Контакт «Олена» · Адрес электронной почты — Отказ: прежний контакт не получит этот телефон или email, поэтому он остаётся здесь',
+        'Контакт «Марія» — Удалено после операции',
+      ],
+      others: 'Другие поля (1) в списке не названы: они учтены только в числах вверху.',
+    },
+  ])(
+    'предпросмотр ($language): телефоны, email, дата, организация и свои поля — названиями, а не кодами; скрытое своё поле — «інше поле»',
+    async (texts) => {
+      const field = (code: string, nameUk: string, rest: Partial<FieldDefinitionSummary>) => ({
+        id: `field-${code}`,
+        entity: 'deal' as const,
+        groupId: 'group',
+        code,
+        nameUk,
+        nameRu: null,
+        type: 'text' as const,
+        position: 1,
+        pipelines: 'all' as const,
+        required: { mode: 'none' as const },
+        isImportant: false,
+        isFrequentlyFiltered: false,
+        firstValueAt: null,
+        convertingTo: null,
+        archivedAt: null,
+        purgeRequestedAt: null,
+        options: [],
+        indexState: null,
+        indexError: null,
+        ...rest,
+      })
+      const fields: FieldDefinitionSummary[] = [
+        field('pack', 'Пакет', {
+          type: 'single_option',
+          options: [
+            { id: 'basic', nameUk: 'Базовий', nameRu: null, position: 1, archivedAt: null },
+          ] as FieldDefinitionSummary['options'],
+        }),
+        field('fee', 'Внесок', { type: 'money' }),
+      ]
+      const SCHOOL = '00000000-0000-4000-8000-00000000aaaa'
+      const history = fakeHistoryApi([], keyReport())
+      history.organizations = { [SCHOOL]: 'Школа' }
+      const row = (
+        entityType: string,
+        name: string,
+        rest: Partial<UndoPreviewField>,
+      ): UndoPreviewField => ({
+        entityType,
+        entityId: entityType === 'deal' ? DEAL_A : NOTE,
+        field: name,
+        outcome: 'reverted',
+        reason: null,
+        detail: null,
+        laterEdit: null,
+        mergedIntoId: null,
+        title: { contact: 'Олена', deal: 'Курс', organization: 'Школа' }[entityType] ?? null,
+        change: null,
+        ...rest,
+      })
+      const change = (from: unknown, to: unknown) => ({ change: { from, to } })
+      const refused = (detail: string) => ({
+        outcome: 'skipped' as const,
+        reason: 'REFUSED' as const,
+        detail,
+      })
+      const rows = [
+        row('contact', 'phones', change([], ['+380671110002', '+380671110001'])),
+        row('contact', 'emails', change(['b@example.com'], ['a@example.com', 'b@example.com'])),
+        row('deal', 'expectedCloseDate', change('2027-03-01', null)),
+        row('deal', 'organizationId', change(SCHOOL, DEAL_B)),
+        row('deal', 'custom.pack', change('basic', 'gone')),
+        row('deal', 'custom.fee', change(null, { amount: 100.5, currency: 'EUR' })),
+        row('deal', 'custom', {}),
+        row('deal', 'custom', {}),
+        row('organization', 'ownerId', change('user-404', 'user-1')),
+        row('deal', 'custom.pack', refused('CUSTOM_FIELD_INVALID')),
+        row('deal', 'custom.fee', refused('REQUIRED_FIELDS_MISSING')),
+        row('deal', 'custom.purged', refused('CUSTOM_FIELD_UNKNOWN')),
+        row('deal', 'organizationId', refused('ORGANIZATION_NOT_FOUND')),
+        row('contact', 'phones', refused('PHONE_TAKEN')),
+        row('contact', 'emails', refused('CONTACT_KEY_NOT_RETURNED')),
+        // Запись целиком: в числе полей её нет.
+        {
+          ...row('contact', '', { title: 'Марія', outcome: 'skipped', reason: 'TRASHED_AFTER' }),
+          field: null,
+        },
+      ]
+      history.changes = { total: rows.length, rows }
+      // Полей в числах на одно больше, чем названо в списке.
+      history.report = rows.map(({ change: _change, ...item }) => item)
+      history.report.push({
+        ...(keyReport()[1] as FakeReportItem),
+        field: 'stageId',
+        outcome: 'reverted',
+        reason: null,
+      })
+      await renderAt('/settings/api-keys', { history, language: texts.language, fields })
+      const period = await openPeriod(texts.open)
+      fireEvent.click(within(period).getByRole('button', { name: texts.show }))
+      await screen.findByRole('region', { name: texts.back })
+      // Пробелы номеров и сумм — неразрывные.
+      const lines = (name: string) =>
+        within(screen.getByRole('region', { name }))
+          .getAllByRole('listitem')
+          .map((li) => li.textContent?.replaceAll('\u00a0', ' '))
+      await waitFor(() => expect(lines(texts.back)).toEqual(texts.expected))
+      expect(lines(texts.kept)).toEqual(texts.skipped)
+      expect(screen.getByText(texts.others)).toBeTruthy()
+      expect(document.body.textContent).not.toMatch(/user-404|custom\.|gone/)
+    },
+  )
+
   it('у отозванного ключа кнопка тоже есть', async () => {
     const api = fakeApiKeysApi({ history: fakeHistoryApi() })
     const first = api.keys[0]
@@ -615,7 +794,7 @@ describe('откат изменений ключа за период (тикет
     expect(within(period).getByLabelText('С')).toBeTruthy()
     fireEvent.click(within(period).getByRole('button', { name: 'Посмотреть' }))
     expect((await within(period).findByRole('alert')).textContent).toBe(
-      'За этот период ключ не изменил ничего, что можно вернуть.',
+      'За этот период ключ не изменил ничего, что можно вернуть. Если изменения уже отменяли, поля с отказом из отчёта исправьте вручную.',
     )
     api.refuseUndo = { status: 409, code: 'UNDO_TOO_LARGE' }
     fireEvent.click(within(period).getByRole('button', { name: 'Посмотреть' }))

@@ -67,6 +67,7 @@
     "organizationSearch": "Знайти організацію",
     "organizationPlaceholder": "Назва організації",
     "noOrganizations": "Нічого не знайдено",
+    "organizationSearchFailed": "Не вдалося знайти організації. Спробуйте ще раз.",
     "createOrganization": "Створити організацію «{{name}}»",
     "clearOrganization": "Прибрати організацію",
     "noOwner": "Без власника",
