@@ -254,18 +254,24 @@ describe('экран «Дублі»', () => {
 
   // Тикет crm-deals/17: по умолчанию открытые сделки в одной воронке остаются открытыми.
   describe('открытые сделки контактов в одной воронке', () => {
-    const dealOf = (id: string) => ({ id, title: `Угода ${id}`, amount: 100, currency: 'UAH' })
-    const pairOf = (survivor: string, hidden: string) => ({
+    const dealOf = (id: string) => ({
+      id,
+      title: `Угода ${id}`,
+      amount: 100,
+      currency: 'UAH',
+      createdAt: '2026-03-12T10:00:00.000Z',
+    })
+    const dealsOf = (survivor: string, hidden: string) => ({
       pipeline: { id: 'pipeline-1', name: 'Продажі' },
-      survivorDeal: dealOf(survivor),
-      mergedDeal: dealOf(hidden),
+      survivorDeals: [dealOf(survivor)],
+      mergedDeals: [dealOf(hidden)],
     })
 
-    /** Остаётся контакт 2 (самый старый); его сделка `k` — в паре со сделками контактов 1 и 3. */
+    /** Остаётся контакт 2 (самый старый) со сделкой `k`; у контакта 1 — сделка `a`, у 3 — `c`. */
     async function openPairs() {
       const api = createFakeDuplicatesApi([THREE], undefined, {
-        [ID(1)]: [pairOf('k', 'a')],
-        [ID(3)]: [pairOf('k', 'c')],
+        [ID(1)]: [dealsOf('k', 'a')],
+        [ID(3)]: [dealsOf('k', 'c')],
       })
       await renderAt('/duplicates', { api })
       const group = await screen.findByRole('article', { name: 'Група схожих записів: 3' })
@@ -276,10 +282,11 @@ describe('экран «Дублі»', () => {
           within(dialog).getAllByRole('region', { name: 'Відкриті угоди в одній воронці' }),
         ).toHaveLength(2),
       )
-      const box = (hidden: string) =>
-        within(dialog).getByRole('checkbox', {
-          name: `Об'єднати ці угоди: «Угода k» і «Угода ${hidden}»`,
-        }) as HTMLInputElement
+      const choice = (hidden: string) =>
+        within(dialog).getByRole('combobox', {
+          name: `Що зробити з угодою «Угода ${hidden}»`,
+        }) as HTMLSelectElement
+      const pair = (hidden: string) => fireEvent.change(choice(hidden), { target: { value: 'k' } })
       const swap = (hidden: string) =>
         fireEvent.click(
           within(dialog).getByRole('button', {
@@ -293,7 +300,7 @@ describe('экран «Дублі»', () => {
         )
         return api.calls.filter((call) => call.startsWith('merge'))
       }
-      return { box, swap, confirm }
+      return { choice, pair, swap, confirm }
     }
 
     it('пары не выбраны — слияния уходят без них', async () => {
@@ -302,9 +309,9 @@ describe('экран «Дублі»', () => {
     })
 
     it('одна сделка остаётся в двух парах подряд — обе уходят', async () => {
-      const { box, confirm } = await openPairs()
-      fireEvent.click(box('a'))
-      fireEvent.click(box('c'))
+      const { pair, confirm } = await openPairs()
+      pair('a')
+      pair('c')
       expect(await confirm()).toEqual([
         `merge ${ID(2)} ${ID(1)} pairs=k<a`,
         `merge ${ID(2)} ${ID(3)} pairs=k<c`,
@@ -312,18 +319,14 @@ describe('экран «Дублі»', () => {
     })
 
     it('сделку скрывает пара другой записи — её пары сняты и недоступны', async () => {
-      const { box, swap, confirm } = await openPairs()
-      fireEvent.click(box('c'))
-      fireEvent.click(box('a'))
+      const { choice, pair, swap, confirm } = await openPairs()
+      pair('c')
+      pair('a')
       swap('a')
-      expect(box('c').checked).toBe(false)
-      expect(box('c').disabled).toBe(true)
-      // В недоступной паре скрываемая сделка так и названа: открытой она не останется.
-      const pair = within(box('c').closest('li') as HTMLElement)
-      expect(pair.getAllByRole('term').map((term) => term.textContent)).toEqual([
-        'Буде приховано',
-        'Залишиться відкритою',
-      ])
+      expect(choice('c').value).toBe('')
+      const [, hidden] = choice('c').options
+      expect(hidden?.disabled).toBe(true)
+      expect(hidden?.textContent).toMatch(/^Уже в іншій парі: «Угода k»/)
       expect(await confirm()).toEqual([
         `merge ${ID(2)} ${ID(1)} pairs=a<k`,
         `merge ${ID(2)} ${ID(3)}`,

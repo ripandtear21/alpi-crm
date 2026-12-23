@@ -1,5 +1,5 @@
 import { pairsSuffix } from '../contacts/merge/fake-merges-api.ts'
-import type { DealPairPreview } from '../contacts/merge/merges-api.tsx'
+import type { MergeableDeals } from '../contacts/merge/merges-api.tsx'
 import {
   type DuplicateCounts,
   type DuplicateGroup,
@@ -10,7 +10,7 @@ import {
 
 // Только для тестов: экран «Дублі» без сервера. Группы задаёт тест; «не дубль» убирает пару
 // (и группу, если пар не осталось), слияние убирает слитую запись из групп и записывает вызов.
-// Пары открытых сделок задаёт тест (`dealPairs` по id сливаемого контакта).
+// Открытые сделки, которые можно объединить, задаёт тест (`mergeableDeals` по id сливаемого контакта).
 
 export interface FakeDuplicatesApi extends DuplicatesApi {
   calls: string[]
@@ -22,7 +22,7 @@ export function createFakeDuplicatesApi(
   initial: DuplicateGroup[],
   /** null — нет права на экран: счётчик отвечает 403. */
   counts: DuplicateCounts | null = { contact: initial.length },
-  dealPairs: Record<string, DealPairPreview[]> = {},
+  mergeableDeals: Record<string, MergeableDeals[]> = {},
 ): FakeDuplicatesApi {
   let groups = structuredClone(initial)
   const calls: string[] = []
@@ -69,7 +69,7 @@ export function createFakeDuplicatesApi(
         files: 0,
         tasks: 4,
         tasksHidden: false,
-        dealPairs: dealPairs[mergedId] ?? [],
+        mergeableDeals: mergeableDeals[mergedId] ?? [],
       }
     },
     async merge(_projectId, survivorId, mergedId, pairs = []) {

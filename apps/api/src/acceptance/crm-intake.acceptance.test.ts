@@ -695,7 +695,7 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
           body: { merge_contact_id: merged },
         }),
       )
-      expect(preview).toMatchObject({ deals: 1, notes: 1, dealPairs: [] })
+      expect(preview).toMatchObject({ deals: 1, notes: 1, mergeableDeals: [] })
       const result = await json<MergeResult>(
         await admin.api('POST', `/v1/contacts/${survivor}/merge`, {
           body: { merge_contact_id: merged },
@@ -747,12 +747,12 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
           body: { merge_contact_id: contactD },
         }),
       )
-      expect(preview.dealPairs).toEqual([
-        expect.objectContaining({
+      expect(preview.mergeableDeals).toEqual([
+        {
           pipeline: { id: pipelineId, name: 'ALPI' },
-          survivorDeal: expect.objectContaining({ id: dealC }),
-          mergedDeal: expect.objectContaining({ id: dealD }),
-        }),
+          survivorDeals: [expect.objectContaining({ id: dealC })],
+          mergedDeals: [expect.objectContaining({ id: dealD })],
+        },
       ])
 
       const result = await json<MergeResult>(

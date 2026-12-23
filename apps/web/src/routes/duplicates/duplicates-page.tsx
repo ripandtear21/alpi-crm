@@ -36,10 +36,11 @@ import './duplicates.css'
 // предпросмотр каждого слияния (`…/merge/preview`) и подтверждение; группа из нескольких
 // записей — последовательные слияния в выбранную, каждое со своим откатом (решено без
 // владельца — подтвердить). Открытые сделки контактов в одной воронке — блоком окна слияния
-// карточки контакта: остаются открытыми, пару можно объединить по желанию (тикет crm-deals/17).
-// Отказ сервера в предпросмотре или слиянии показывается как пришёл. «Не дубль» и «Об'єднати» — в строке своей пары (тикет
-// crm-pipedrive-look/64): «Об'єднати» пары сливает только её две записи; у группы из трёх и
-// больше записей остаётся «Об'єднати всі (N)» — слияние всей группы.
+// карточки контакта: остаются открытыми, у каждой можно выбрать, с какой её объединить (тикеты
+// crm-deals/17, crm-intake/14).
+// Отказ сервера в предпросмотре или слиянии показывается как пришёл. «Не дубль» и «Об'єднати» — в
+// строке своей пары (тикет crm-pipedrive-look/64): «Об'єднати» пары сливает только её две записи;
+// у группы из трёх и больше записей остаётся «Об'єднати всі (N)» — слияние всей группы.
 // Экран — только с правом «контакти: змінювати» (счётчик в шапке).
 
 const recordName = (record: DuplicateContact) =>
@@ -339,12 +340,6 @@ function PreviewOf({
       {preview.isError && <Notice kind="alert">{errorText(preview.error)}</Notice>}
       {preview.data && (
         <>
-          <DealPairs
-            pairs={preview.data.dealPairs}
-            chosen={chosen}
-            taken={taken}
-            onChange={onChange}
-          />
           <ul className="duplicates__preview">
             {PREVIEW_ITEMS.filter((key) => previewCount(preview.data, key) > 0).map((key) => (
               <li key={key}>{t(`preview.${key}`, { count: previewCount(preview.data, key) })}</li>
@@ -355,6 +350,12 @@ function PreviewOf({
                 <li>{t('preview.nothing')}</li>
               )}
           </ul>
+          <DealPairs
+            deals={preview.data.mergeableDeals}
+            chosen={chosen}
+            taken={taken}
+            onChange={onChange}
+          />
         </>
       )}
     </li>
