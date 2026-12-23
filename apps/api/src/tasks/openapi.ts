@@ -42,6 +42,8 @@ export const DONE_FILTERS = ['false', 'true', 'all'] as const
  * неделя — в часовом поясе проекта, неделя с понедельника.
  */
 export const TASK_PERIODS = ['today', 'tomorrow', 'this_week', 'next_week'] as const
+/** Значения `include=` списка: `names` — названия связей задач (тикет crm-build/24). */
+export const TASK_INCLUDES = ['names'] as const
 /** Наибольшее число значений в `owner` и `type` списка (через запятую). */
 export const MAX_LIST_VALUES = 50
 export const OWNERS_MODES = ['write', 'filter'] as const
@@ -151,6 +153,17 @@ export const TaskListItemSchema = TaskSchema.extend({
     description:
       'Просрочена: открыта и её конец прошёл по времени проекта (как `overdue=true` запроса)',
   }),
+  names: z
+    .object({
+      deal: z.string().nullable(),
+      organization: z.string().nullable(),
+      contacts: z.array(z.string().nullable()).openapi({ description: 'По порядку contactIds' }),
+    })
+    .optional()
+    .openapi({
+      description:
+        'Названия связей: сделки, организации и людей задачи. Есть только с `include=names`; null — связи нет, у роли нет права смотреть запись, запись вне её охвата, в корзине или слита с другой',
+    }),
 }).openapi('TaskListItem')
 
 const TASK_LIST_ITEM_EXAMPLE = {
@@ -212,6 +225,9 @@ const ListQuerySchema = PageQuerySchema.extend({
   filter_id: IdSchema.optional().openapi({
     description:
       'id сохранённого фильтра задач (`GET /v1/filters?type=tasks`). Фильтр, не видимый ключу (личный или командный фильтр пользователя, фильтр другого ключа или проекта), — 404 FILTER_NOT_FOUND; фильтр сделок, контактов или организаций — 422 FILTER_TYPE_MISMATCH. Вместе с `filter` и остальными параметрами — все условия через «и». Охват задач роли действует всегда: фильтр его не расширяет. Условие с me у ключа — 400; условие по полю, скрытому от роли ключа, не применяется — его число в `unavailableConditions` ответа',
+  }),
+  include: z.enum(TASK_INCLUDES).optional().openapi({
+    description: 'names — вместе с задачами отдать названия их связей (`names`)',
   }),
 })
 

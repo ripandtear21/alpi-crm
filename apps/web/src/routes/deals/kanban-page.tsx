@@ -61,6 +61,7 @@ import type { TimelineApi } from '../../components/timeline/timeline-api.ts'
 import { ViewSwitcher } from '../../components/view-switcher/view-switcher.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { useMediaQuery } from '../../layout/use-media-query.ts'
+import { useReadFailureText } from '../../query-timeout.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
@@ -1502,6 +1503,7 @@ function StageColumn({
   onOpen?: (deal: BoardDeal, index: number) => void
 }) {
   const { t } = useTranslation('deals')
+  const failureText = useReadFailureText()
   const format = useFormat()
   const [over, setOver] = useState(false)
   const deals = useInfiniteQuery({
@@ -1580,7 +1582,7 @@ function StageColumn({
           <Skeleton lines={2} />
         ) : deals.isError ? (
           <p className="ui-notice" role="alert">
-            {t('kanban.loadFailed')}
+            {failureText(deals.error, t('kanban.loadFailed'))}
           </p>
         ) : items.length === 0 ? (
           <p className="kanban-col__empty">{t('kanban.empty')}</p>

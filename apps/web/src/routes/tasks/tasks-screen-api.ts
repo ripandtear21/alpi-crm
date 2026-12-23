@@ -64,6 +64,16 @@ export interface TaskListRow extends Task {
   contactPhone: string | null
   contactEmail: string | null
   overdue: boolean
+  /**
+   * Названия связей (`include=names`, тикет crm-build/24): приходят вместе с задачами, а не по
+   * запросу на запись. null — связи нет или запись не видна пользователю («Немає доступу»).
+   */
+  names: {
+    deal: string | null
+    organization: string | null
+    /** По порядку `contactIds`. */
+    contacts: (string | null)[]
+  }
 }
 
 export interface TasksScreenPage {
@@ -185,6 +195,7 @@ export function createTasksScreenApi(
       do {
         const params = screenQueryParams(query)
         params.set('limit', String(PAGE_LIMIT))
+        params.set('include', 'names')
         if (cursor) params.set('cursor', cursor)
         const page: { data: TaskListRow[]; next_cursor: string | null } = await send(
           projectId,

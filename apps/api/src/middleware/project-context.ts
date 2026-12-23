@@ -9,6 +9,7 @@ import { audit } from '../audit/record.ts'
 import type { AccessEnv } from '../auth/access-guard.ts'
 import { closeOperation, describeOperation } from '../history/operation.ts'
 import { problem } from '../http/problem.ts'
+import { limitReadQueries, READ_QUERY_TIMEOUT_MS } from '../http/query-limit.ts'
 import type { ApiKeyEnv } from './api-key.ts'
 
 // Контекст проекта для запроса (docs/adr/0001-izolyatsiya-proektov.md): клиент присылает
@@ -45,12 +46,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * - нет заголовка — 400 PROJECT_REQUIRED;
  * - проекта нет, пользователь в нём не состоит или его участие отключено — одинаковый 403 PROJECT_FORBIDDEN, чтобы
  *   ответ не выдавал, существует ли проект.
- * Ошибка обработчика откатывает транзакцию проекта.
+ * Ошибка обработчика откатывает транзакцию проекта. Чтение — под пределом времени
+ * `readTimeoutMs` (http/query-limit.ts).
  */
-export function projectContext(db: Kysely<Database>) {
+export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_TIMEOUT_MS) {
   return createMiddleware<ProjectEnv>(async (c, next) => {
     const apiKey = c.get('apiKey')
-    if (apiKey) return apiKeyProjectContext(db, apiKey, c, next)
+    if (apiKey) return apiKeyProjectContext(db, readTimeoutMs, apiKey, c, next)
     const session = c.get('session')
     if (!session?.user.twoFactorEnabled || session.session.twoFactorVerified !== true) {
       return problem(c, 401, 'UNAUTHORIZED')
@@ -81,6 +83,7 @@ export function projectContext(db: Kysely<Database>) {
         c.set('projectId', projectId)
         c.set('actor', { type: 'user', userId: session.user.id })
         c.set('db', trx)
+        await limitReadQueries(trx, c.req.method, readTimeoutMs)
         await next()
         // Hono перехватывает ошибку обработчика сам (ответ 500 уже готов) и не пробрасывает её
         // сюда: без этой строки транзакция с частью изменений зафиксировалась бы.
@@ -115,6 +118,7 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
  */
 async function apiKeyProjectContext(
   db: Kysely<Database>,
+  readTimeoutMs: number,
   apiKey: { id: string; projectId: string },
   c: Context<ProjectEnv>,
   next: Next,
@@ -148,6 +152,8 @@ async function apiKeyProjectContext(
           ]),
         )
         .execute()
+      // После отметки ключа: её ждут за другим запросом того же ключа, это не медленное чтение.
+      await limitReadQueries(trx, c.req.method, readTimeoutMs)
       await next()
       if (c.error) throw c.error
       if (operationId) await closeOperation(trx, { id: operationId })

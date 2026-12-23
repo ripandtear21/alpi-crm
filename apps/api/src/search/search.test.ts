@@ -3,7 +3,15 @@ import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
-import { contactsQuery, parseQuery, type SearchResponse } from './search.ts'
+import {
+  contactsQuery,
+  dealsQuery,
+  parseQuery,
+  rankedRows,
+  type SearchResponse,
+  setSimilarityThreshold,
+  type TextMatches,
+} from './search.ts'
 
 // Быстрый поиск (тикет crm-deals/08): телефон в любом формате, email, имя с опечаткой,
 // изоляция проектов, охват роли и признак «есть ещё», архив и корзина, план запроса на
@@ -414,6 +422,76 @@ describe('быстрый поиск', () => {
       expect(part.found).toBeDefined()
       expect(part.text).toContain('contact_phone_trgm_idx')
       expect(part.text).not.toMatch(/Seq Scan on contact(_phone)?\b/)
+    })
+
+    // Тикет crm-build/24: ступени похожести — только ради скорости, выдача от них не зависит.
+    it('ступенями — те же записи в том же порядке, что полным поиском; частый запрос — без него', async () => {
+      await h.addMember(projectC, manager.id, 'manager')
+      const stage = await h.owner
+        .insertInto('pipeline')
+        .values({ project_id: projectC, code: 'steps', name: 'Ступені', position: 1 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+        .then((pipeline) =>
+          h.owner
+            .insertInto('stage')
+            .values({ project_id: projectC, pipeline_id: pipeline.id, name: 'Етап', position: 1 })
+            .returning(['id', 'pipeline_id'])
+            .executeTakeFirstOrThrow(),
+        )
+      // Выигранные (открытая сделка у контакта одна); часть — менеджера и общей очереди.
+      await sql`
+        insert into deal (project_id, title, pipeline_id, stage_id, status, won_at, owner_id, primary_contact_id)
+        select project_id,
+          (array['Коваленко', 'Ковальчук', 'Кобра', 'Марков', 'Вебінар'])[1 + n % 5] || ' ' ||
+          (array['курс', 'консультація', 'Коваленко', 'повтор'])[1 + n % 4] || ' ' || n,
+          ${stage.pipeline_id}::uuid, ${stage.id}::uuid, 'won', now(),
+          case n % 3 when 0 then ${manager.id} when 1 then ${admin.id} end, id
+        from (select id, project_id, row_number() over (order by id) as n from contact
+          where project_id = ${projectC}::uuid) c
+        where n <= 3000
+      `.execute(h.owner)
+      // Статистика таблицы, как у живой базы: без неё план выбирается наугад.
+      await sql`analyze deal`.execute(h.owner)
+      const queries = [
+        'Коваленко',
+        'ко',
+        'ков',
+        'валенк',
+        'Ковалнко',
+        'Кобра курс',
+        'ов',
+        'Контакт',
+      ]
+      const rare = ['Контакт1234', 'Ковальчук 1201', 'немає такого', '81dc9bdb52d']
+      let short = 0
+      for (const q of [...queries, ...rare, '#1201']) {
+        for (const [scope, userId] of [
+          ['all', admin.id],
+          ['own', manager.id],
+        ] as const) {
+          await withProject(h.appDb, projectC, async (trx) => {
+            const viewer = { userId, teamUserIds: [] }
+            const query = parseQuery(q)
+            const steps: TextMatches[] = []
+            for (const build of [
+              (matches?: TextMatches) => dealsQuery(trx, query, scope, viewer, matches),
+              (matches?: TextMatches) => contactsQuery(trx, query, scope, viewer, matches),
+            ]) {
+              const found = await rankedRows<{ id: string }>(trx, (matches) => {
+                steps.push(matches)
+                return build(matches)
+              })
+              await setSimilarityThreshold(trx, 0.4)
+              const all = (await build().execute()) as { id: string }[]
+              expect(found, `${q}, ${scope}`).toEqual(all)
+            }
+            if (steps.length < 6) short += 1
+          })
+        }
+      }
+      // Ступени не лишние: частые запросы хотя бы одной группы до полного поиска не дошли.
+      expect(short).toBeGreaterThanOrEqual(8)
     })
   })
 })

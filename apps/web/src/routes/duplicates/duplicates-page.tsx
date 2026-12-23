@@ -11,6 +11,7 @@ import { useCurrentProject } from '../../components/project-switcher/current-pro
 import { useFormat } from '../../format/format-provider.tsx'
 import { duplicatesQueryKey, useDuplicateCounts } from '../../layout/duplicates-counter.tsx'
 import { NoAccess } from '../../layout/no-access.tsx'
+import { useReadFailureText } from '../../query-timeout.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -52,9 +53,10 @@ const recordName = (record: GroupRecord) =>
 
 function useErrorText() {
   const { t } = useTranslation('duplicates')
+  const failureText = useReadFailureText()
   return (error: unknown) => {
     const code = error instanceof DuplicatesApiError ? error.code : ''
-    return t(`errors.${code}`, { defaultValue: t('errors.unknown', { code }) })
+    return failureText(error, t(`errors.${code}`, { defaultValue: t('errors.unknown', { code }) }))
   }
 }
 

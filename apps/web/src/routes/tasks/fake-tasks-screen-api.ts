@@ -35,7 +35,8 @@ import {
 // сделки задачи — `dealStages`); другое поле — ошибка теста, а не молча пропущенное условие.
 // Строка списка (тикет crm-pipedrive-look/36): телефон и email одного человека задачи — первого по
 // порядку `contactIds`, у кого в `contacts` есть телефон или email (тикет 48, как API; нет там —
-// как вне охвата контактов роли), просрочка — открыта и день конца раньше `today`.
+// как вне охвата контактов роли), просрочка — открыта и день конца раньше `today`. Названия связей
+// (тикет crm-build/24) — из записей подставного общего клиента; записи там нет — null.
 
 export interface FakeTasksScreenApi extends TasksScreenApi {
   denied: Set<string>
@@ -191,6 +192,9 @@ export function fakeTasksScreenApi(
           `${a.startDate}${a.startTime ?? ''}`.localeCompare(`${b.startDate}${b.startTime ?? ''}`),
         )
       const rows: TaskListRow[] = found.map((task) => {
+        // Как API: запись, которой нет у подставного клиента, — вне доступа (null).
+        const nameOf = (records: readonly { id: string; name: string }[], id: string | null) =>
+          records.find((record) => record.id === id)?.name ?? null
         const contact = task.contactIds
           .map((id) => options.contacts?.[id])
           .find((found) => Boolean(found?.phone || found?.email))
@@ -199,6 +203,11 @@ export function fakeTasksScreenApi(
           contactPhone: contact?.phone ?? null,
           contactEmail: contact?.email ?? null,
           overdue: overdue(task, today),
+          names: {
+            deal: nameOf(tasks.deals, task.dealId),
+            organization: nameOf(tasks.organizations, task.organizationId),
+            contacts: task.contactIds.map((id) => nameOf(tasks.contacts, id)),
+          },
         }
       })
       return { tasks: rows, truncated: false }

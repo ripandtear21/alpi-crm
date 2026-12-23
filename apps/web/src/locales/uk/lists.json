@@ -40,6 +40,8 @@
   "empty": "Нічого не знайдено. Змініть фільтр.",
   "count": "Знайдено: {{total}}",
   "countApprox": "Знайдено: ≈ {{total}}",
+  "countPending": "Рахуємо…",
+  "countFailed": "Кількість невідома",
   "listView": "Список",
   "toolbar": {
     "more": "Інші дії зі списком"

@@ -635,7 +635,10 @@ function DealTotalsRow({
     queryFn: () => api.dealTotals(projectId, scope),
     retry: false,
   })
-  if (!totals.data) return null
+  // Итог приходит после строк (тикет crm-build/24): его место занято сразу, таблица не прыгает.
+  if (!totals.data) {
+    return <p className="list-totals">{t(totals.isError ? 'totals.failed' : 'totals.pending')}</p>
+  }
   const { count, sums, totalUah, rateDate } = totals.data
   return (
     <p className="list-totals" role="status" aria-label={t('totals.label')}>

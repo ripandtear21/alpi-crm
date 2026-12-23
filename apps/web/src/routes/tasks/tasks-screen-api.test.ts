@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { screenQueryParams } from './tasks-screen-api.ts'
+import { createTasksScreenApi, screenQueryParams } from './tasks-screen-api.ts'
 
 // Строка запроса экрана «Задачі»: как «Показати виконані» складывается с сохранённым фильтром
 // и с периодом. Без `done` API отдаёт все задачи, и с `filter_id`, и без него; явный `done`
@@ -57,5 +57,25 @@ describe('screenQueryParams: done, filter_id и период', () => {
       done: 'false',
       filter: JSON.stringify(filter),
     })
+  })
+})
+
+describe('список экрана: названия связей вместе с задачами (тикет crm-build/24)', () => {
+  it('страниц столько, сколько нужно задачам; каждая — с include=names, других запросов нет', async () => {
+    const asked: URL[] = []
+    const row = { id: 'task', names: { deal: 'Угода', organization: null, contacts: [] } }
+    const api = createTasksScreenApi(async (input) => {
+      const url = new URL(String(input), 'http://localhost')
+      asked.push(url)
+      return Response.json({
+        data: Array.from({ length: 200 }, () => row),
+        next_cursor: asked.length < 3 ? `c${asked.length}` : null,
+      })
+    })
+    const page = await api.list('project-1', { types: [], withDone: false })
+    expect(page.tasks).toHaveLength(600)
+    expect(page.tasks[0]?.names.deal).toBe('Угода')
+    expect(asked.map((url) => url.pathname)).toEqual(Array(3).fill('/api/v1/tasks'))
+    expect(asked.map((url) => url.searchParams.get('include'))).toEqual(Array(3).fill('names'))
   })
 })

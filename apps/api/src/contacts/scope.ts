@@ -1,6 +1,6 @@
 import type { Database } from '@alpi/db'
 import type { Scope } from '@alpi/shared'
-import { type Expression, type ExpressionBuilder, type SqlBool, sql } from 'kysely'
+import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { dealInScope } from '../deals/scope.ts'
 import { scopePredicate, type Viewer } from '../roles/scope.ts'
 
@@ -36,16 +36,32 @@ export const CREATED_BY_RULE: ContactScopeRule = (eb, scope, viewer) =>
  * crm-intake/02). Сделка не в корзине — или ушла в корзину вместе с
  * этим контактом (та же отметка deleted_at): так контакт в корзине виден тем же, кому был
  * виден до удаления, и они могут его восстановить.
+ *
+ * Правило разложено на отдельные EXISTS с равенством по id контакта (тикет crm-build/24): так база
+ * сама выбирает, идти ли по индексу от контакта (карточка, страница) или один раз собрать контакты
+ * доступных сделок (счётчик, сортировка). Одно «основной ИЛИ участник» внутри общего EXISTS индекса
+ * не давало: на каждый контакт перебирались все сделки менеджера. Условие корзины — своим EXISTS:
+ * оно сравнивает отметку контакта, и вместе с ним собрать контакты заранее нельзя.
  */
-export const DEAL_RULE: ContactScopeRule = (_eb, scope, viewer) => sql<SqlBool>`exists (
+export const DEAL_RULE: ContactScopeRule = (eb, scope, viewer) => {
+  const primary = (state: RawBuilder<SqlBool>) => sql<SqlBool>`exists (
     select 1 from deal d
-    where (d.deleted_at is null or d.deleted_at = contact.deleted_at)
-      and d.merged_into_id is null
-      and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
-      and (d.primary_contact_id = contact.id or exists (
-        select 1 from deal_participant p where p.deal_id = d.id and p.contact_id = contact.id
-      ))
+    where d.primary_contact_id = contact.id and ${state}
+      and d.merged_into_id is null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
   )`
+  const participant = (state: RawBuilder<SqlBool>) => sql<SqlBool>`exists (
+    select 1 from deal_participant p join deal d on d.id = p.deal_id
+    where p.contact_id = contact.id and ${state}
+      and d.merged_into_id is null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
+  )`
+  const live = sql<SqlBool>`d.deleted_at is null`
+  const together = sql<SqlBool>`d.deleted_at = contact.deleted_at`
+  return eb.or([
+    primary(live),
+    participant(live),
+    sql<SqlBool>`(contact.deleted_at is not null and (${primary(together)} or ${participant(together)}))`,
+  ])
+}
 
 /** Правила охвата контактов: контакт виден, если подходит хотя бы одно. */
 export const CONTACT_SCOPE_RULES: readonly ContactScopeRule[] = [CREATED_BY_RULE, DEAL_RULE]

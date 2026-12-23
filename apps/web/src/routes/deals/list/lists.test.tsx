@@ -125,6 +125,64 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+describe('счётчик и предел времени (тикет crm-build/24)', () => {
+  const deals = () => fakeListsApi({ deals: [fakeDealRow({ title: 'Перша' })] })
+
+  it('строки не ждут счётчика: «Рахуємо…» на его месте, потом число', async () => {
+    const api = deals()
+    const { count, dealTotals } = api
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    api.count = (async (...args: Parameters<typeof count>) => {
+      await gate
+      return count(...args)
+    }) as FakeListsApi['count']
+    api.dealTotals = async (...args) => {
+      await gate
+      return dealTotals(...args)
+    }
+    await renderAt('/deals/list', api)
+    expect(await titles()).toEqual(['Перша'])
+    expect(screen.getByText('Рахуємо…', { selector: '.list-count' })).toBeTruthy()
+    // Место итога под таблицей занято сразу: «Показати ще» и таблица не сдвигаются.
+    expect(screen.getByText('Рахуємо підсумок…', { selector: '.list-totals' })).toBeTruthy()
+    await act(async () => release())
+    expect(await screen.findByText('1 угода', { selector: '.list-count' })).toBeTruthy()
+    expect(screen.queryByText('Рахуємо…')).toBeNull()
+    await waitFor(() => expect(screen.queryByText('Рахуємо підсумок…')).toBeNull())
+  })
+
+  it('счётчик не успел — «Кількість невідома», строки на месте', async () => {
+    const api = deals()
+    const timeout = () => Promise.reject(new ListsApiError(503, 'QUERY_TIMEOUT'))
+    api.count = timeout as FakeListsApi['count']
+    api.dealTotals = timeout
+    await renderAt('/deals/list', api)
+    expect(await titles()).toEqual(['Перша'])
+    expect(await screen.findByText('Кількість невідома', { selector: '.list-count' })).toBeTruthy()
+    expect(await screen.findByText('Підсумок порахувати не вдалося')).toBeTruthy()
+  })
+
+  it('список не успел — понятный текст, а не «оновіть сторінку»; запрос не повторяется', async () => {
+    const api = deals()
+    const page = vi.fn(() => Promise.reject(new ListsApiError(503, 'QUERY_TIMEOUT')))
+    api.page = page as unknown as FakeListsApi['page']
+    await renderAt('/deals/list', api)
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Запит виконувався надто довго, тому сервер його зупинив. Звузьте відбір або спробуйте пізніше.',
+    )
+    // Подставные счётчик и итог берут строки той же функцией — с сортировкой по id, это не выдача.
+    const asked = page.mock.calls as unknown as [string, string, { sort: string }][]
+    expect(asked.filter(([, , query]) => query.sort !== 'id:asc')).toHaveLength(1)
+  })
+
+  it('место счётчика — постоянной ширины', () => {
+    expect(listsRule('.list-count')).toMatch(/min-width:\s*17ch;/)
+  })
+})
+
 describe('список сделок', () => {
   it('строки, счётчик и сортировка по сумме с сервера', async () => {
     const api = await renderAt(

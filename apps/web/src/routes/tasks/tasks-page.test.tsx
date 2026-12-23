@@ -1266,6 +1266,38 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     expect((await cellOf('Дзвінок без доступу', 'Email контакту')).textContent).toBe('')
   }, 15_000)
 
+  // Тикет crm-build/24: названия приходят вместе с задачами, а не карточкой на запись.
+  it('сотня связанных записей — ни одного запроса карточек; закрытая — «Немає доступу»', async () => {
+    const cards = vi.spyOn(tasks, 'linkNames')
+    for (let i = 0; i < 50; i++) {
+      const deal = { id: `deal-${i}`, name: `Угода ${i}` }
+      const contact = { id: `contact-${i}`, name: `Клієнт ${i}` }
+      tasks.deals.push({ ...deal, primaryContactId: contact.id, organizationId: null })
+      tasks.contacts.push({ ...contact, organizationId: null })
+      add(`Задача ${i}`, {
+        startDate: TODAY,
+        endDate: TODAY,
+        dealId: deal.id,
+        contactIds: [contact.id],
+      })
+    }
+    add('Закрита', {
+      startDate: TODAY,
+      endDate: TODAY,
+      dealId: 'deal-closed',
+      organizationId: 'organization-closed',
+      contactIds: ['contact-closed', 'contact-7'],
+    })
+    renderPage()
+    expect((await cellOf('Задача 49', 'Угода')).textContent).toBe('Угода 49')
+    expect((await cellOf('Задача 0', 'Контакт')).textContent).toBe('Клієнт 0')
+    expect((await cellOf('Закрита', 'Угода')).textContent).toBe('Немає доступу')
+    expect((await cellOf('Закрита', 'Організація')).textContent).toBe('Немає доступу')
+    expect((await cellOf('Закрита', 'Контакт')).textContent).toBe('Немає доступу, Клієнт 7')
+    expect(cards).not.toHaveBeenCalled()
+    expect(screenApi.calls.list).toHaveLength(1)
+  }, 15_000)
+
   // Тикет crm-pipedrive-look/48: первый человек вне охвата — телефон и email следующего.
   it('несколько людей: первый вне охвата — телефон и email того, кого роль видит', async () => {
     add('Дзвінок двом', {
