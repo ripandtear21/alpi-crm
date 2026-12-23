@@ -13,7 +13,11 @@ import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeApiKeysApi, fakeApiKeysApi } from './fake-api-keys-api.ts'
 import { fakeFieldsApi } from './fields/fake-fields-api.ts'
-import { type FakeHistoryApi, fakeHistoryApi } from './history/fake-history-api.ts'
+import {
+  type FakeHistoryApi,
+  type FakeReportItem,
+  fakeHistoryApi,
+} from './history/fake-history-api.ts'
 import { HistoryApiProvider } from './history/history-api.tsx'
 
 // Экран «Налаштування → Ключі API» (тикет crm-api/01) в настоящем дереве маршрутов (вошедший
@@ -557,7 +561,10 @@ describe('откат изменений ключа за период (тикет
         'Угода «Курс» · інше поле — Відмова: поле видалено, в архіві або недоступне',
         'Угода «Курс» · Організація — Відмова: колишню організацію видалено або вона недоступна',
         'Контакт «Олена» · Телефони — Відмова: телефон зараз в іншого контакту',
+        'Контакт «Олена» · Email — Відмова: попередній контакт не отримає цей телефон або email, тож він залишається тут',
+        'Контакт «Марія» — Видалено після операції',
       ],
+      others: 'Інші поля (1) у списку не названі: вони враховані лише в числах угорі.',
     },
     {
       language: 'ru' as const,
@@ -582,7 +589,10 @@ describe('откат изменений ключа за период (тикет
         'Сделка «Курс» · другое поле — Отказ: поле удалено, в архиве или недоступно',
         'Сделка «Курс» · Организация — Отказ: прежняя организация удалена или недоступна',
         'Контакт «Олена» · Телефоны — Отказ: телефон сейчас у другого контакта',
+        'Контакт «Олена» · Адрес электронной почты — Отказ: прежний контакт не получит этот телефон или email, поэтому он остаётся здесь',
+        'Контакт «Марія» — Удалено после операции',
       ],
+      others: 'Другие поля (1) в списке не названы: они учтены только в числах вверху.',
     },
   ])(
     'предпросмотр ($language): телефоны, email, дата, организация и свои поля — названиями, а не кодами; скрытое своё поле — «інше поле»',
@@ -659,8 +669,22 @@ describe('откат изменений ключа за период (тикет
         row('deal', 'custom.purged', refused('CUSTOM_FIELD_UNKNOWN')),
         row('deal', 'organizationId', refused('ORGANIZATION_NOT_FOUND')),
         row('contact', 'phones', refused('PHONE_TAKEN')),
+        row('contact', 'emails', refused('CONTACT_KEY_NOT_RETURNED')),
+        // Запись целиком: в числе полей её нет.
+        {
+          ...row('contact', '', { title: 'Марія', outcome: 'skipped', reason: 'TRASHED_AFTER' }),
+          field: null,
+        },
       ]
       history.changes = { total: rows.length, rows }
+      // Полей в числах на одно больше, чем названо в списке.
+      history.report = rows.map(({ change: _change, ...item }) => item)
+      history.report.push({
+        ...(keyReport()[1] as FakeReportItem),
+        field: 'stageId',
+        outcome: 'reverted',
+        reason: null,
+      })
       await renderAt('/settings/api-keys', { history, language: texts.language, fields })
       const period = await openPeriod(texts.open)
       fireEvent.click(within(period).getByRole('button', { name: texts.show }))
@@ -672,6 +696,7 @@ describe('откат изменений ключа за период (тикет
           .map((li) => li.textContent?.replaceAll('\u00a0', ' '))
       await waitFor(() => expect(lines(texts.back)).toEqual(texts.expected))
       expect(lines(texts.kept)).toEqual(texts.skipped)
+      expect(screen.getByText(texts.others)).toBeTruthy()
       expect(document.body.textContent).not.toMatch(/user-404|custom\.|gone/)
     },
   )

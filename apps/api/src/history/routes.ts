@@ -26,7 +26,7 @@ import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
 import { withoutHiddenFields } from './hidden-fields.ts'
 import { previewResponse } from './preview.ts'
-import { recordTitles, titleKey } from './titles.ts'
+import { recordsInTrash, recordTitles, titleKey } from './titles.ts'
 import {
   type EnqueueUndo,
   HISTORY_UNDO_ACTION,
@@ -386,7 +386,21 @@ async function undoProgress(c: Ctx) {
     c,
     page.map((row) => ({ entityType: row.entity_type, entityId: row.entity_id })),
   )
+  const trashed = await recordsInTrash(
+    c,
+    page.flatMap((row) =>
+      row.field === null && row.outcome === 'skipped'
+        ? [{ entityType: row.entity_type, entityId: row.entity_id }]
+        : [],
+    ),
+    titles,
+  )
+  const trashOf = (row: (typeof page)[number]): Pick<UndoReportRow, 'trash'> => {
+    const trash = trashed.get(titleKey(row.entity_type, row.entity_id))
+    return row.field === null && trash ? { trash } : {}
+  }
   const report: UndoReportRow[] = page.map((row) => ({
+    ...trashOf(row),
     entityType: row.entity_type,
     entityId: row.entity_id,
     title: titles.get(titleKey(row.entity_type, row.entity_id)) ?? null,

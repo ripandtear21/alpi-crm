@@ -151,7 +151,7 @@ describe('сборка реестра обработчиков отката', ()
   })
 
   // Тикет crm-history/16.
-  it('поля по началу имени (`custom.`) достаются своей части — и сверка, и возврат; поле с полным именем — его части; порядок записей — не больше одного на вид', async () => {
+  it('поля по началу имени (`custom.`) достаются своей части — и сверка, и возврат; поле с полным именем — его части; группы записей — не больше одной части на вид', async () => {
     const named: UndoFieldValue[][] = []
     const custom: UndoFieldValue[][] = []
     const part = (calls: UndoFieldValue[][]): UndoHandlerPart => ({
@@ -162,10 +162,10 @@ describe('сборка реестра обработчиков отката', ()
         )
       },
     })
-    const order = async (_trx: unknown, ids: readonly string[]) => [...ids].reverse()
+    const units = async (_trx: unknown, ids: readonly string[]) => [[...ids].reverse()]
     const deal = buildUndoRegistry([
       base,
-      { ...part(named), fields: new Set(['title']), order },
+      { ...part(named), fields: new Set(['title']), units },
       { ...part(custom), prefix: 'custom.' },
     ]).get('deal')
     for (const names of [deal?.fields, deal?.inspected]) {
@@ -173,7 +173,7 @@ describe('сборка реестра обработчиков отката', ()
       expect(names?.has('title')).toBe(true)
       expect(names?.has('customCity')).toBe(false)
     }
-    expect(await deal?.order?.(trx, ['a', 'b'], [])).toEqual(['b', 'a'])
+    expect(await deal?.units?.(trx, ['a', 'b'], [])).toEqual([['b', 'a']])
 
     const values = [
       { field: 'custom.city', value: 'Було' },
@@ -193,10 +193,10 @@ describe('сборка реестра обработчиков отката', ()
     )
     expect(() =>
       buildUndoRegistry([
-        { ...base, order },
-        { entityType: 'deal', order },
+        { ...base, units },
+        { entityType: 'deal', units },
       ]),
-    ).toThrow(/order/)
+    ).toThrow(/units/)
   })
 })
 

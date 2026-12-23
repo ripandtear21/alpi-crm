@@ -65,7 +65,7 @@ const CASES: Case[] = [
     column: 'currency',
     base: 'EUR',
     keyed: ['UAH', 'USD'],
-    human: 'EUR',
+    human: 'USD',
   },
   {
     entity: 'contact',
@@ -299,7 +299,7 @@ describe('отмена изменений ключа: название и сум
       await patch(admin, entity, byHuman, { [field]: human })
       await patch(other, entity, byOther, { [field]: human })
       await patch(admin, entity, between, { [field]: human })
-      await patch(key, entity, between, { [field]: keyed[1] })
+      await patch(key, entity, between, { [field]: keyed[0] })
       await pause()
       const to = new Date()
       await pause()
@@ -311,7 +311,7 @@ describe('отмена изменений ключа: название и сум
       const expected = [
         { id: byHuman, value: human, edit: { actorId: admin.id, apiKeyId: null } },
         { id: byOther, value: human, edit: { actorId: null, apiKeyId: other.id } },
-        { id: between, value: keyed[1], edit: { actorId: admin.id, apiKeyId: null } },
+        { id: between, value: keyed[0], edit: { actorId: admin.id, apiKeyId: null } },
         { id: bySelf, value: keyed[1], edit: { actorId: null, apiKeyId: key.id } },
       ]
       expect(counts.skipped.CHANGED_AFTER).toBe(4)
@@ -444,6 +444,39 @@ describe('отмена изменений ключа: название и сум
         expect(itemOf(report.items, id, field)).toMatchObject(skipped)
       }
       expect(report.counts.fields).toEqual(counts.fields)
+    })
+
+    it('человек между изменениями ключа вернул паре прежние значения — вернулись обе; прежнюю сумму, но другую валюту — обе как есть', async () => {
+      const key = await newKey()
+      const [back, partly, untouched] = [
+        (await seed()).deal,
+        (await seed()).deal,
+        (await seed()).deal,
+      ]
+      const from = started()
+      for (const id of [back, partly]) {
+        await patch(key, 'deal', id, { amount: 900, currency: 'UAH' })
+      }
+      await patch(admin, 'deal', back, { amount: 100.5, currency: 'EUR' })
+      await patch(key, 'deal', back, { currency: 'USD' })
+      await patch(admin, 'deal', partly, { amount: 100.5, currency: 'USD' })
+      await patch(key, 'deal', partly, { amount: 800 })
+      // Валюту человек сменил раньше, чем её тронул ключ, а потом вернул ту, что была до ключа.
+      await patch(key, 'deal', untouched, { amount: 900 })
+      await patch(admin, 'deal', untouched, { currency: 'USD' })
+      await patch(key, 'deal', untouched, { currency: 'UAH' })
+      await patch(admin, 'deal', untouched, { currency: 'EUR' })
+      await patch(key, 'deal', untouched, { currency: 'UAH' })
+
+      const report = await undo(key, from)
+
+      for (const id of [back, untouched]) {
+        expect(await row('deal', id)).toMatchObject({ amount: 100.5, currency: 'EUR' })
+      }
+      expect(await row('deal', partly)).toMatchObject({ amount: 800, currency: 'USD' })
+      for (const field of ['amount', 'currency']) {
+        expect(itemOf(report.items, partly, field)).toMatchObject({ reason: 'CHANGED_AFTER' })
+      }
     })
 
     it('одну из пары записали мимо истории — не тронуты обе', async () => {

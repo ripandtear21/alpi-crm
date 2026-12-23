@@ -10,21 +10,21 @@ import {
 } from '../../bulk/registry.ts'
 import type { OperationDescription } from '../operation.ts'
 import {
-  executePlan,
   HISTORY_UNDO_ACTION,
   mayUndo,
   orderedRecords,
   parseRecordKey,
-  planRecords,
+  type RecordRef,
   recordKey,
-  refusalCode,
+  skipWhole,
   type UndoSubject,
   undoContext,
 } from './engine.ts'
 import { emitOperationUndone } from './events.ts'
 import { lockPortion } from './locks.ts'
 import type { UndoContext, UndoRegistry } from './registry.ts'
-import { type PlannedItem, undoCounts, writeItems } from './report.ts'
+import { reportedKeys, undoCounts, writeItems } from './report.ts'
+import { executeUnit, refusalCode, unitsOf } from './units.ts'
 
 // Действие исполнителя массовых операций `history.undo` (тикет crm-history/03): откат идёт
 // фоновой задачей bulk_job с id отката в `params.undoId` и записями «вид:id» в выборе, порциями
@@ -95,9 +95,18 @@ interface PortionState {
   allowed: boolean
 }
 
+/** Группы записей порции (units.ts). */
+interface PortionUnits {
+  /** Ключ записи → вся её группа: в ней бывают и записи других порций. */
+  units: Map<string, RecordRef[]>
+  /** Записи этих групп, которые уже в отчёте: группа выполняется целиком на первой из них. */
+  done: Set<string>
+}
+
 /** Действие отката с обработчиками видов записей `registry`. */
 export function undoBulkAction(registry: UndoRegistry): BulkAction {
   const portions = new WeakMap<BulkContext, Promise<PortionState>>()
+  const portionUnits = new WeakMap<BulkContext, PortionUnits>()
 
   async function portionState(trx: Transaction<Database>, bulk: BulkContext) {
     const undo = await undoOf(trx, bulk)
@@ -130,7 +139,12 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     // Записи вне прав не отдаются каркасу: они идут в отчёт отката (apply).
     async inScope(trx, ids, bulk) {
       const refs = ids.map(parseRecordKey).filter((ref) => ref !== null)
-      await lockPortion(trx, undoIdOf(bulk.params), refs)
+      const undoId = undoIdOf(bulk.params)
+      const units = await unitsOf(trx, registry, await targetsOf(trx, undoId), refs)
+      const members = new Map([...units.values()].flat().map((ref) => [recordKey(ref), ref]))
+      const done = await reportedKeys(trx, undoId, [...members.values()])
+      portionUnits.set(bulk, { units, done })
+      await lockPortion(trx, undoId, [...members.values()])
       return new Set(ids)
     },
     async apply(trx, key, bulk) {
@@ -142,26 +156,29 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
         portions.set(bulk, state)
       }
       const { ctx, operationIds, allowed } = await state
+      const { units, done } = portionUnits.get(bulk) ?? { units: new Map(), done: new Set() }
+      if (done.has(key)) return
       if (!allowed) {
-        await writeItems(trx, ctx.projectId, ctx.undoId, [wholeSkip(ref, 'NO_PERMISSION')])
+        await writeItems(trx, ctx.projectId, ctx.undoId, [skipWhole(ref, 'NO_PERMISSION')])
         return
       }
-      // Ошибка базы вне точки сохранения executePlan (отказ чтения в planRecords) — тоже отказ
-      // записи в отчёте, а не FAILED в журнале операции. Взаимная блокировка — не отказ: каркас
-      // откатывает порцию, и очередь её повторяет (тикет crm-build/25).
+      const unit: RecordRef[] = units.get(key) ?? [ref]
+      for (const member of unit) done.add(recordKey(member))
+      // Ошибка базы вне точки сохранения группы (отказ чтения в planRecords) — тоже отказ записи в
+      // отчёте, а не FAILED в журнале операции. Взаимная блокировка — не отказ: каркас откатывает
+      // порцию, и очередь её повторяет (тикет crm-build/25).
       await sql`savepoint undo_apply`.execute(trx)
       try {
-        const [plan] = await planRecords(trx, registry, ctx, operationIds, [ref], { lock: true })
-        if (plan) await executePlan(trx, registry, ctx, plan)
+        await executeUnit(trx, registry, ctx, operationIds, unit)
         await sql`release savepoint undo_apply`.execute(trx)
       } catch (error) {
         if (isConcurrencyFailure(error)) throw error
         await sql`rollback to savepoint undo_apply`.execute(trx)
         await sql`release savepoint undo_apply`.execute(trx)
         console.error(`откат ${ctx.undoId}: ${key}`, error)
-        await writeItems(trx, ctx.projectId, ctx.undoId, [
-          wholeSkip(ref, 'REFUSED', refusalCode(error)),
-        ])
+        const detail = refusalCode(error)
+        const items = unit.map((member) => skipWhole(member, 'REFUSED', { detail }))
+        await writeItems(trx, ctx.projectId, ctx.undoId, items)
       }
     },
     async operation(trx, job): Promise<OperationDescription> {
@@ -183,11 +200,13 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     async denied(trx, ids, _code, job) {
       const undoId = undoIdOf(job.params)
       const refs = ids.map(parseRecordKey).filter((r) => r !== null)
+      // Запись группы, которую выполнила прошлая порция, уже в отчёте.
+      const done = await reportedKeys(trx, undoId, refs)
       await writeItems(
         trx,
         job.projectId,
         undoId,
-        refs.map((ref) => wholeSkip(ref, 'NO_PERMISSION')),
+        refs.flatMap((ref) => (done.has(recordKey(ref)) ? [] : [skipWhole(ref, 'NO_PERMISSION')])),
       )
     },
     async finish(trx, job) {
@@ -203,24 +222,5 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       // Внешней автоматизации — одно событие в конце отката той же транзакцией (тикет 06).
       await emitOperationUndone(trx, job, undoId, counts)
     },
-  }
-}
-
-/** Пропуск записи целиком: вне прав (NO_PERMISSION) или отказ (REFUSED с кодом). */
-function wholeSkip(
-  ref: { entityType: string; entityId: string },
-  reason: 'NO_PERMISSION' | 'REFUSED',
-  detail: string | null = null,
-): PlannedItem {
-  return {
-    entityType: ref.entityType,
-    entityId: ref.entityId,
-    field: null,
-    outcome: 'skipped',
-    reason,
-    detail,
-    laterEdit: null,
-    laterChangeId: null,
-    mergedIntoId: null,
   }
 }

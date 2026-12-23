@@ -318,6 +318,8 @@ function PreviewChanges({
   fields: number
 }) {
   const { t } = useTranslation('history')
+  // Строка без поля — запись целиком: в числе полей её нет. Такие строки API отдаёт первыми.
+  const listed = total - rows.filter((row) => row.field === null).length
   return (
     <>
       <RowList
@@ -335,8 +337,8 @@ function PreviewChanges({
           {t('dialog.changesShown', { shown: rows.length, total })}
         </p>
       )}
-      {fields > total && (
-        <p className="undo-dialog__hint">{t('dialog.otherFields', { count: fields - total })}</p>
+      {fields > listed && (
+        <p className="undo-dialog__hint">{t('dialog.otherFields', { count: fields - listed })}</p>
       )}
     </>
   )
@@ -542,6 +544,20 @@ function ReportRow({
               {' · '}
               <EntityLink type={item.entityType} id={item.mergedIntoId}>
                 {t('dialog.mergedInto')}
+              </EntityLink>
+            </>
+          )}
+          {item.trash && ` · ${t('dialog.inTrash')}`}
+          {item.trash?.parent && (
+            <>
+              {': '}
+              <EntityLink type={item.trash.parent.entityType} id={item.trash.parent.entityId}>
+                {t('dialog.titled', {
+                  entity: t(
+                    `dialog.entity.${item.trash.parent.entityType}` as 'dialog.entity.deal',
+                  ),
+                  title: item.trash.parent.title,
+                })}
               </EntityLink>
             </>
           )}

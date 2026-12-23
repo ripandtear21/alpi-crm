@@ -26,7 +26,7 @@ export interface FakeHistoryCall {
 }
 
 /** Строка отчёта подставного клиента: без `title` — запись без названия (null в ответе). */
-export type FakeReportItem = UndoReportItem & { title?: string | null }
+export type FakeReportItem = UndoReportItem & Partial<Pick<UndoReportRow, 'title' | 'trash'>>
 
 export interface FakeHistoryApi extends HistoryApi {
   list: HistoryOperation[]

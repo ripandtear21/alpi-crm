@@ -3,6 +3,7 @@ import type { UndoLaterEdit } from '@alpi/shared'
 import type { Transaction } from 'kysely'
 import type { MemberAccess } from '../../roles/access.ts'
 import type { Viewer } from '../../roles/scope.ts'
+import type { RecordPlan } from './engine.ts'
 
 // Реестр обработчиков отката (тикет crm-history/03): вид записи (`change_log.entity_type`,
 // `history_operation_created.entity_type`) → обработчик. Движок (engine.ts) сам решает, что
@@ -117,14 +118,25 @@ export interface UndoEntityHandler {
     options: { lock: boolean },
   ): Promise<UndoInspection>
   /**
-   * Порядок записей `ids` при откате, если он важен: запись, которая освобождает значение, — раньше
-   * той, которой оно возвращается (телефон контакта). Нет метода — по id.
+   * Группы записей, которые откатываются только вместе, одной транзакцией: одна отдаёт значение,
+   * другая его получает (телефон контакта). Каждая из `ids` — ровно в одной группе; в группе бывают
+   * и другие записи тех же операций. Нет метода — каждая запись сама по себе, по id.
    */
-  order?(
+  units?(
     trx: Transaction<Database>,
     ids: readonly string[],
     operationIds: readonly string[],
-  ): Promise<string[]>
+  ): Promise<string[][]>
+  /**
+   * Согласовать планы записей между собой: то, чего не вернуть из-за других записей, — пропуск с
+   * причиной. Ответ — все планы в порядке выполнения. Группа `units` приходит целиком: в
+   * предпросмотре — вместе с остальными записями вида, при откате — одна.
+   */
+  settle?(
+    trx: Transaction<Database>,
+    plans: readonly RecordPlan[],
+    operationIds: readonly string[],
+  ): Promise<RecordPlan[]>
   /** Состояние записей `ids`; `lock` — заблокировать строки до конца порции (откат, не предпросмотр). */
   states(
     trx: Transaction<Database>,
@@ -140,13 +152,15 @@ export interface UndoEntityHandler {
   ): Promise<ReadonlySet<string>>
   /**
    * Вернуть поля записи `id` (только из `fields`), с историей от имени откатывающего и событиями.
-   * Нет метода — поля этого вида не откатываются (NOT_UNDOABLE). Отказ — UndoRefusal.
+   * Нет метода — поля этого вида не откатываются (NOT_UNDOABLE). Отказ — UndoRefusal. `pending` —
+   * планы той же группы (`units`), которые выполнятся после этого.
    */
   revert?(
     trx: Transaction<Database>,
     id: string,
     values: readonly UndoFieldValue[],
     ctx: UndoContext,
+    pending?: readonly RecordPlan[],
   ): Promise<void>
   /**
    * Убрать созданную откатываемой операцией запись `id`: в корзину (сделки, контакты,
@@ -173,7 +187,7 @@ export type UndoRegistry = ReadonlyMap<string, UndoEntityHandler>
 
 /**
  * Часть обработчика вида `entityType`. Ровно одна часть вида даёт `states` и `inScope` (основа
- * записи); `trash` и `order` — не больше одной; поле — не больше одной части (вместе с её
+ * записи); `trash`, `units` и `settle` — не больше одной; поле — не больше одной части (вместе с её
  * `revert`); `editAfter` — любые части (берётся самая поздняя правка). Новое поле отката ключа —
  * новая запись в таблице столбцов (key-undo/fields.ts) или своя часть с `fields`, `inspect` и
  * `revert`.
@@ -189,7 +203,8 @@ export interface UndoHandlerPart {
   inspect?: UndoEntityHandler['inspect']
   states?: UndoEntityHandler['states']
   inScope?: UndoEntityHandler['inScope']
-  order?: UndoEntityHandler['order']
+  units?: UndoEntityHandler['units']
+  settle?: UndoEntityHandler['settle']
   revert?: UndoEntityHandler['revert']
   trash?: UndoEntityHandler['trash']
   editAfter?: UndoEntityHandler['editAfter']
@@ -231,7 +246,7 @@ class FieldNames extends Set<string> {
   }
 }
 
-function only<K extends 'states' | 'inScope' | 'trash' | 'order'>(
+function only<K extends 'states' | 'inScope' | 'trash' | 'units' | 'settle'>(
   type: string,
   parts: readonly UndoHandlerPart[],
   key: K,
@@ -245,7 +260,8 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
   const states = only(type, parts, 'states')
   const inScope = only(type, parts, 'inScope')
   const trash = only(type, parts, 'trash')
-  const order = only(type, parts, 'order')
+  const units = only(type, parts, 'units')
+  const settle = only(type, parts, 'settle')
   if (!states || !inScope) {
     throw new UndoRegistryError(`откат «${type}»: нет основы записи (states и inScope)`)
   }
@@ -287,7 +303,8 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
     states,
     inScope,
     ...(trash ? { trash } : {}),
-    ...(order ? { order } : {}),
+    ...(units ? { units } : {}),
+    ...(settle ? { settle } : {}),
   }
   if (inspectors.length > 0) {
     handler.inspect = async (trx, records, ctx, operationIds, options) => {
@@ -307,12 +324,12 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
     }
   }
   if (parts.some((part) => part.revert)) {
-    handler.revert = async (trx, id, values, ctx) => {
+    handler.revert = async (trx, id, values, ctx, pending) => {
       const unknown = values.find((v) => !ownerOf(v.field))
       if (unknown) throw new Error(`откат «${type}»: поле ${unknown.field} без обработчика`)
       for (const part of parts) {
         const own = values.filter((v) => ownerOf(v.field) === part)
-        if (own.length > 0) await part.revert?.(trx, id, own, ctx)
+        if (own.length > 0) await part.revert?.(trx, id, own, ctx, pending)
       }
     }
   }

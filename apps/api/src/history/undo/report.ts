@@ -5,7 +5,7 @@ import {
   type UndoReportItem,
   type UndoSkipReason,
 } from '@alpi/shared'
-import type { Kysely } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 
 // Отчёт отката (тикет crm-history/03; таблица history_undo_item — migrations/0032): запись строк,
 // числа для журнала опасных действий и прогресса, строки — для маршрута отчёта (тикет 04, с
@@ -73,6 +73,20 @@ export async function writeItems(
       })),
     )
     .execute()
+}
+
+/** Какие из записей `refs` уже в отчёте отката `undoId`: ключи «вид:id» (engine.ts, recordKey). */
+export async function reportedKeys(
+  db: Kysely<Database>,
+  undoId: string,
+  refs: readonly { entityId: string }[],
+): Promise<Set<string>> {
+  if (refs.length === 0) return new Set()
+  const { rows } = await sql<{ key: string }>`
+    select distinct entity_type || ':' || entity_id as key from history_undo_item
+    where undo_id = ${undoId} and entity_id = any(${refs.map((ref) => ref.entityId)}::uuid[])
+  `.execute(db)
+  return new Set(rows.map((row) => row.key))
 }
 
 /** Строки отчёта отката `undoId` в порядке записи. */

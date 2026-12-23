@@ -8,6 +8,7 @@ import {
   type UndoPreview,
   type UndoPreviewField,
   type UndoReportItem,
+  type UndoReportRow,
 } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -401,9 +402,9 @@ describe('отмена изменений ключа: телефоны, email, �
       await who.call(app, 'GET', `/v1/history/undos/${undoId}?limit=200`, { project }),
     )
 
-  async function run(job: UndoStarted): Promise<UndoProgress> {
+  async function run(job: UndoStarted, batchSize = 10): Promise<UndoProgress> {
     const message = queued.find((m) => m.bulkJobId === job.bulkJobId)
-    await runBulkJob(h.appDb, actions, message as BulkJobMessage, { batchSize: 10 })
+    await runBulkJob(h.appDb, actions, message as BulkJobMessage, { batchSize })
     return report(job.undoId)
   }
 
@@ -526,6 +527,20 @@ describe('отмена изменений ключа: телефоны, email, �
         expect(changeOf(counts, id, field)).toMatchObject({ ...skipped, change: null })
         expect(itemOf(done.items, id, field)).toMatchObject(skipped)
       }
+    })
+
+    it('между изменениями ключа человек вернул прежнее значение — это не конфликт: отмена возвращает его', async () => {
+      const key = await newKey()
+      const { n, ...ids } = await seed()
+      const id = ids[entity]
+      const from = started()
+      await patch(key, entity, id, bodyOf(field, keyed[0](n)))
+      await patch(admin, entity, id, bodyOf(field, human(n)))
+      await patch(admin, entity, id, bodyOf(field, base(n)))
+      await patch(key, entity, id, bodyOf(field, keyed[1](n)))
+      const done = await undo(key, from)
+      expect(itemOf(done.items, id, field)).toMatchObject(reverted)
+      expect(await currentOf(entity, id, field)).toEqual(base(n))
     })
 
     it('запись в корзине и запись вне прав не тронуты; в зеркале Pipedrive — 409 на предпросмотр и запуск', async () => {
@@ -735,6 +750,257 @@ describe('отмена изменений ключа: телефоны, email, �
       for (const { contact, n } of [first, second, third]) {
         expect(await keysOf(contact, 'phones')).toEqual([phone(n, 2), phone(n, 1)])
       }
+    })
+
+    describe('ключ перенёс номер или email на другой контакт', () => {
+      const KEYS = { phones: phone, emails: email }
+      type Field = keyof typeof KEYS
+      const kept = refused('CONTACT_KEY_NOT_RETURNED')
+
+      /** Отдавший и получивший: у отдавшего id меньше (`asc`) или больше. */
+      async function pairOf(asc: boolean) {
+        const [a, b] = [await seed(), await seed()]
+        return a.contact < b.contact === asc ? { giver: a, taker: b } : { giver: b, taker: a }
+      }
+
+      const set = (who: KeyClient | SignedInUser, contact: string, field: Field, keys: string[]) =>
+        patch(who, 'contact', contact, { [field]: keys })
+
+      /** Все номера и email живых контактов: после отмены их не меньше, кроме добавленных ключом. */
+      async function live(): Promise<Set<string>> {
+        const { rows } = await sql<{ key: string }>`
+          select k.key from (
+            select contact_id, phone as key from contact_phone
+            union all select contact_id, email from contact_email
+          ) k join contact c on c.id = k.contact_id
+          where c.deleted_at is null and c.merged_into_id is null
+        `.execute(h.owner)
+        return new Set(rows.map((r) => r.key))
+      }
+
+      async function expectNothingLost(before: Set<string>, byKey: readonly string[] = []) {
+        const after = await live()
+        expect([...before].filter((k) => !after.has(k) && !byKey.includes(k))).toEqual([])
+      }
+
+      describe.each(['phones', 'emails'] as const)('%s', (field) => {
+        const of = KEYS[field]
+
+        it.each([true, false])(
+          'прежнему контакту номер не вернуть (правка человека, корзина) — у нового он остаётся, причина у обоих в предпросмотре и отчёте; порядок id: %s',
+          async (asc) => {
+            const key = await newKey()
+            const [edited, trashed] = [await pairOf(asc), await pairOf(asc)]
+            const from = started()
+            for (const { giver, taker } of [edited, trashed]) {
+              await set(key, giver.contact, field, [])
+              await set(key, taker.contact, field, [of(giver.n, 2), of(taker.n, 7)])
+            }
+            await set(admin, edited.giver.contact, field, [of(edited.giver.n, 5)])
+            await sql`
+              update contact set deleted_at = now() where id = ${trashed.giver.contact}
+            `.execute(h.owner)
+            const before = await live()
+
+            const counts = await preview(key, from)
+            const done = await undo(key, from)
+
+            const expected = [
+              [edited, field, { reason: 'CHANGED_AFTER' }],
+              [trashed, null, { reason: 'TRASHED_AFTER' }],
+            ] as const
+            for (const [{ giver, taker }, item, reason] of expected) {
+              expect(await keysOf(taker.contact, field)).toEqual([of(giver.n, 2), of(taker.n, 7)])
+              for (const rows of [counts.changes?.rows ?? [], done.items]) {
+                expect(itemOf(rows, taker.contact, field)).toMatchObject(kept)
+                expect(itemOf(rows, giver.contact, item)).toMatchObject(reason)
+              }
+            }
+            expect(await keysOf(edited.giver.contact, field)).toEqual([of(edited.giver.n, 5)])
+            await expectNothingLost(before)
+          },
+        )
+
+        it.each([true, false])(
+          'база отказала прежнему контакту посреди отмены — номер остался у нового, причина у обоих; порция по одной записи; порядок id: %s',
+          async (asc) => {
+            const key = await newKey()
+            const { giver, taker } = await pairOf(asc)
+            const from = started()
+            await set(key, giver.contact, field, [])
+            await set(key, taker.contact, field, [of(giver.n, 2)])
+            const job = await start(key, from)
+            const before = await live()
+            await sql`
+              create function test_refuse_contact() returns trigger language plpgsql as $$
+              begin raise exception 'тест' using errcode = '23514'; end $$
+            `.execute(h.owner)
+            await sql`
+              create trigger test_refuse_contact before update on contact for each row
+              when (old.id = ${sql.lit(giver.contact)}::uuid)
+              execute function test_refuse_contact()
+            `.execute(h.owner)
+            let done: UndoProgress
+            try {
+              done = await run(job, 1)
+            } finally {
+              await sql`drop function test_refuse_contact() cascade`.execute(h.owner)
+            }
+            expect(itemOf(done.items, giver.contact, null)).toMatchObject(refused('DB_23514'))
+            expect(itemOf(done.items, taker.contact, field)).toMatchObject(kept)
+            expect(done.items).toHaveLength(2)
+            expect(await keysOf(taker.contact, field)).toEqual([of(giver.n, 2)])
+            await expectNothingLost(before)
+          },
+        )
+
+        it('по цепочке: первому не вернуть — номера остаются у обоих следующих; контакт, созданный ключом с этим номером, не уходит в корзину; номер самого ключа убран', async () => {
+          const key = await newKey()
+          const [first, second, third, donor, own] = [
+            await seed(),
+            await seed(),
+            await seed(),
+            await seed(),
+            await seed(),
+          ]
+          const from = started()
+          await set(key, first.contact, field, [])
+          await set(key, second.contact, field, [of(first.n, 2)])
+          await set(key, third.contact, field, [of(second.n, 2)])
+          await set(key, donor.contact, field, [])
+          const created = await json<ContactView>(
+            await key.call(app, 'POST', '/v1/contacts', {
+              body: { firstName: 'Марія', [field]: [of(donor.n, 2)] },
+            }),
+            201,
+          )
+          await set(key, own.contact, field, [of(own.n, 8)])
+          await set(admin, first.contact, field, [of(first.n, 5)])
+          await set(admin, donor.contact, field, [of(donor.n, 5)])
+          const before = await live()
+
+          const counts = await preview(key, from)
+          const done = await undo(key, from)
+
+          expect(await keysOf(second.contact, field)).toEqual([of(first.n, 2)])
+          expect(await keysOf(third.contact, field)).toEqual([of(second.n, 2)])
+          expect((await row('contact', created.id)).deleted_at).toBeNull()
+          for (const rows of [counts.changes?.rows ?? [], done.items]) {
+            expect(itemOf(rows, second.contact, field)).toMatchObject(kept)
+            expect(itemOf(rows, third.contact, field)).toMatchObject(kept)
+            expect(itemOf(rows, created.id, null)).toMatchObject(kept)
+          }
+          expect(await keysOf(own.contact, field)).toEqual([of(own.n, 2), of(own.n, 1)])
+          await expectNothingLost(before, [of(own.n, 8)])
+        })
+      })
+
+      it('прежний телефон занял третий контакт — остальные номера прежнего остаются там, куда их перенёс ключ', async () => {
+        const key = await newKey()
+        const { giver, taker } = await pairOf(true)
+        const other = await seed()
+        const from = started()
+        await set(key, giver.contact, 'phones', [])
+        await set(key, taker.contact, 'phones', [phone(giver.n, 2)])
+        await set(admin, other.contact, 'phones', [phone(giver.n, 1)])
+        const before = await live()
+        const done = await undo(key, from)
+        expect(itemOf(done.items, giver.contact, 'phones')).toMatchObject(refused('PHONE_TAKEN'))
+        expect(itemOf(done.items, taker.contact, 'phones')).toMatchObject(kept)
+        expect(await keysOf(taker.contact, 'phones')).toEqual([phone(giver.n, 2)])
+        await expectNothingLost(before)
+      })
+
+      it('один телефон был у двух контактов ещё до ключа — вернулся первому по id; у второго — причина на телефонах, имя вернулось', async () => {
+        const key = await newKey()
+        const { giver: first, taker: second } = await pairOf(true)
+        await h.owner
+          .insertInto('contact_phone')
+          .values({
+            project_id: project,
+            contact_id: second.contact,
+            phone: phone(first.n, 2),
+            is_primary: false,
+          })
+          .execute()
+        const from = started()
+        for (const { contact } of [first, second]) {
+          await patch(key, 'contact', contact, { firstName: 'Збій', phones: [] })
+        }
+        const counts = await preview(key, from)
+        const done = await undo(key, from)
+        expect(await keysOf(first.contact, 'phones')).toEqual([
+          phone(first.n, 2),
+          phone(first.n, 1),
+        ])
+        for (const rows of [counts.changes?.rows ?? [], done.items]) {
+          expect(itemOf(rows, second.contact, 'phones')).toMatchObject(refused('PHONE_TAKEN'))
+        }
+        expect(await keysOf(second.contact, 'phones')).toEqual([])
+        expect((await row('contact', second.contact)).first_name).toBe('Олена')
+      })
+
+      it('email теперь есть и у третьего контакта — у нового он убран: пропасть ему негде', async () => {
+        const key = await newKey()
+        const { giver, taker } = await pairOf(true)
+        const other = await seed()
+        const from = started()
+        await set(key, giver.contact, 'emails', [])
+        await set(key, taker.contact, 'emails', [email(giver.n, 2)])
+        await set(admin, giver.contact, 'emails', [email(giver.n, 5)])
+        await set(admin, other.contact, 'emails', [email(giver.n, 2)])
+        const before = await live()
+        await undo(key, from)
+        expect(await keysOf(taker.contact, 'emails')).toEqual([
+          email(taker.n, 2),
+          email(taker.n, 1),
+        ])
+        await expectNothingLost(before)
+      })
+
+      it.each([true, false])(
+        'email вернулся прежнему контакту без отметки «возможный дубль» и без события — перенос, обмен и телефон навстречу; порядок id: %s',
+        async (asc) => {
+          const key = await newKey()
+          const [moved, swapped, crossed] = [
+            await pairOf(asc),
+            await pairOf(asc),
+            await pairOf(asc),
+          ]
+          const from = started()
+          await set(key, moved.giver.contact, 'emails', [])
+          await set(key, moved.taker.contact, 'emails', [email(moved.giver.n, 2)])
+          await set(key, swapped.giver.contact, 'emails', [])
+          await set(key, swapped.taker.contact, 'emails', [email(swapped.giver.n, 2)])
+          await set(key, swapped.giver.contact, 'emails', [email(swapped.taker.n, 2)])
+          // Email — в одну сторону, телефон — в другую.
+          await set(key, crossed.giver.contact, 'emails', [])
+          await set(key, crossed.taker.contact, 'emails', [email(crossed.giver.n, 2)])
+          await set(key, crossed.taker.contact, 'phones', [])
+          await set(key, crossed.giver.contact, 'phones', [phone(crossed.taker.n, 2)])
+
+          const done = await undo(key, from)
+
+          expect(done.counts.fields.skipped).toBe(0)
+          for (const { giver, taker } of [moved, swapped, crossed]) {
+            for (const { contact, n } of [giver, taker]) {
+              expect(await keysOf(contact, 'emails')).toEqual([email(n, 2), email(n, 1)])
+              expect(await keysOf(contact, 'phones')).toEqual([phone(n, 2), phone(n, 1)])
+              expect(await row('contact', contact)).toMatchObject({
+                possible_duplicate: false,
+                possible_duplicate_of: null,
+              })
+              const events = await h.owner
+                .selectFrom('webhook_event')
+                .select('id')
+                .where('type', '=', 'contact.possible_duplicate')
+                .where('entity_id', '=', contact)
+                .execute()
+              expect(events).toEqual([])
+            }
+          }
+        },
+      )
     })
 
     it('номер потом записали другому контакту — причина без данных этого контакта, номера у обоих как есть, имя вернулось', async () => {
@@ -1014,14 +1280,30 @@ describe('отмена изменений ключа: телефоны, email, �
         json(await who.call(app, 'POST', `/v1/deals/${id}/${path}`, { project, body }))
       const move = (who: KeyClient | SignedInUser, id: string, index: number) =>
         act(who, id, 'stage', { stageId: pipeline.stages[index] })
+      const back = (await seed()).deal
+      const rearchived = (await seed()).deal
+      await act(admin, rearchived, 'archive')
       const from = started()
+      // Человек вернул то, что было до ключа, — не конфликт.
+      await move(key, back, 1)
+      await move(admin, back, 0)
+      await move(key, back, 2)
+      await act(key, back, 'archive')
+      await act(admin, back, 'unarchive')
+      await act(key, back, 'archive')
+      // Сделка была в архиве, и человек снова положил её туда: время другое, состояние то же.
+      await act(key, rearchived, 'unarchive')
+      await act(admin, rearchived, 'archive')
+      await act(key, rearchived, 'unarchive')
       await move(key, stage, 1)
       await move(admin, stage, 2)
       await move(key, stage, 1)
       await act(key, owner, 'owner', { ownerId: second.id })
       await act(admin, owner, 'owner', { ownerId: member.id })
       await act(key, owner, 'owner', { ownerId: second.id })
-      await act(key, archive, 'archive')
+      await act(admin, archive, 'archive')
+      await act(key, archive, 'unarchive')
+      await act(admin, archive, 'archive')
       await act(admin, archive, 'unarchive')
       await act(key, archive, 'archive')
       // Правки человека между изменениями ключа нет — поля возвращаются, как раньше.
@@ -1037,13 +1319,17 @@ describe('отмена изменений ключа: телефоны, email, �
       expect((await row('deal', owner)).owner_id).toBe(second.id)
       expect(itemOf(done.items, archive, 'archivedAt')).toMatchObject(conflict())
       expect((await row('deal', archive)).archived_at).not.toBeNull()
-      expect(await row('deal', free)).toMatchObject({
-        stage_id: pipeline.stages[0],
-        archived_at: null,
-      })
+      for (const id of [free, back]) {
+        expect(await row('deal', id)).toMatchObject({
+          stage_id: pipeline.stages[0],
+          archived_at: null,
+        })
+      }
+      expect(itemOf(done.items, rearchived, 'archivedAt')).toMatchObject(reverted)
+      expect((await row('deal', rearchived)).archived_at).not.toBeNull()
     })
 
-    it('текст заметки; удалённая ключом ещё раз после возврата из корзины — вся заметка остаётся как есть', async () => {
+    it('текст заметки; удалённая ключом ещё раз после возврата из корзины — снова не в корзине и с прежним текстом; удалённая позже периода — в корзине, отчёт говорит об этом и называет её сделку', async () => {
       const key = await newKey()
       const { deal } = await seed()
       const note = async (who: 'PATCH' | 'DELETE', id: string, text?: string) => {
@@ -1059,7 +1345,7 @@ describe('отмена изменений ключа: телефоны, email, �
             201,
           )
         ).id
-      const [edited, trashed] = [await create(), await create()]
+      const [edited, trashed, binned] = [await create(), await create(), await create()]
       await pause()
       const from = new Date()
       await pause()
@@ -1079,13 +1365,68 @@ describe('отмена изменений ключа: телефоны, email, �
       await note('DELETE', trashed)
       await call('POST', `/deals/${deal}/notes/${trashed}/restore`)
       await note('DELETE', trashed)
+      await note('PATCH', binned, 'Збій')
+      await pause()
+      const to = new Date()
+      await pause()
+      await note('DELETE', binned)
 
-      const done = await undo(key, from)
+      const done = await undo(key, from, to)
 
       expect(itemOf(done.items, edited, 'text')).toMatchObject(conflict())
       expect((await row('note', edited)).text).toContain('Збій 2')
-      expect(itemOf(done.items, trashed, null)).toMatchObject(conflict())
-      expect((await row('note', trashed)).deleted_at).not.toBeNull()
+      expect(itemOf(done.items, trashed, 'deletedAt')).toMatchObject(reverted)
+      expect(await row('note', trashed)).toMatchObject({
+        deleted_at: null,
+        text: expect.stringContaining('До'),
+      })
+      expect((await row('note', binned)).deleted_at).toEqual(expect.any(String))
+      const item = itemOf(done.items, binned, null) as UndoReportRow
+      expect(item).toMatchObject({
+        reason: 'TRASHED_AFTER',
+        trash: { parent: { entityType: 'deal', entityId: deal, title: 'Курс для Олени' } },
+      })
+      expect(done.items.filter((i) => 'trash' in i)).toEqual([item])
+    })
+
+    it('в корзине: сделка — со своим названием; кто записи не видит, того отчёт в корзину не посылает', async () => {
+      const key = await newKey()
+      const { deal, contact, organization } = await seed()
+      const from = started()
+      await patch(key, 'deal', deal, { title: 'Збій' })
+      await patch(key, 'contact', contact, { firstName: 'Збій' })
+      await patch(key, 'organization', organization, { name: 'Збій' })
+      for (const [table, id] of [
+        ['deal', deal],
+        ['contact', contact],
+        ['organization', organization],
+      ] as const) {
+        await sql`update ${sql.table(table)} set deleted_at = now() where id = ${id}`.execute(
+          h.owner,
+        )
+      }
+      // Администратор, у которого после отмены отняли роль: сделок он больше не видит.
+      const second = await h.signIn('user')
+      await h.addMember(project, second.id, 'admin')
+      const job = await json<UndoStarted>(await undoCall(key, from, later(), 'undo', second), 202)
+      const done = await run(job)
+      for (const id of [deal, contact, organization]) {
+        expect(itemOf(done.items, id, null)).toMatchObject({
+          reason: 'TRASHED_AFTER',
+          title: 'Збій',
+          trash: { parent: null },
+        })
+      }
+      const permissions = fullPermissions()
+      permissions.actions.deals = []
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: await createRole(h, project, permissions) })
+        .where('user_id', '=', second.id)
+        .execute()
+      const seen = await report(job.undoId, second)
+      expect(itemOf(seen.items, deal, null)).not.toHaveProperty('trash')
+      expect(itemOf(seen.items, contact, null)).toHaveProperty('trash')
     })
   })
 
