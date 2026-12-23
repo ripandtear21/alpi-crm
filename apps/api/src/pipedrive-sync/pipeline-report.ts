@@ -50,22 +50,33 @@ export async function pipelineRows(ctx: LoadContext): Promise<PipelineRow[]> {
     return r
   }
   // Pipedrive: живые сделки архива (открытые и архивные списки; повтор id — последний).
-  const deals = new Map<number, Record<string, unknown>>()
-  for (const raw of await ctx.list('deals')) {
+  // В памяти — только то, что попадёт в итог.
+  const deals = new Map<
+    number,
+    { stage: number; currency: string; pipeline: number | null; cents: number } | null
+  >()
+  for await (const raw of ctx.items('deals')) {
     const id = recordId(raw)
-    if (id) deals.set(id, raw as Record<string, unknown>)
+    if (!id) continue
+    const deal = raw as Record<string, unknown>
+    const live = deal.is_deleted !== true && deal.status !== 'deleted'
+    deals.set(
+      id,
+      live && typeof deal.stage_id === 'number'
+        ? {
+            stage: deal.stage_id,
+            currency: typeof deal.currency === 'string' ? deal.currency.trim() : '',
+            pipeline: typeof deal.pipeline_id === 'number' ? deal.pipeline_id : null,
+            cents: cents(deal.value),
+          }
+        : null,
+    )
   }
   for (const deal of deals.values()) {
-    if (deal.is_deleted === true || deal.status === 'deleted') continue
-    if (typeof deal.stage_id !== 'number') continue
-    const currency = typeof deal.currency === 'string' ? deal.currency.trim() : ''
-    const r = row(
-      deal.stage_id,
-      currency,
-      typeof deal.pipeline_id === 'number' ? deal.pipeline_id : null,
-    )
+    if (!deal) continue
+    const r = row(deal.stage, deal.currency, deal.pipeline)
     r.pipedrive.count += 1
-    r.pipedrive.cents += cents(deal.value)
+    r.pipedrive.cents += deal.cents
   }
   // CRM: живые сделки со ссылкой Pipedrive (и архивные) по этапу Pipedrive.
   for (const projectId of ctx.projects) {

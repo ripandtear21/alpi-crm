@@ -195,14 +195,13 @@ export function leadCustomFields(
   return out
 }
 
+export const LEADS_PATH = '/v1/leads'
+/** Архивные лиды, без `updated_since`: только в архив JSON. */
+export const ARCHIVED_LEADS_PATH = '/v1/leads/archived'
+
 /** Активные лиды (`/v1/leads`); `query` — отбор (например, `updated_since` опроса, тикет 16). */
 export function fetchLeads(client: Pick<PipedriveSyncClient, 'getAll'>, query?: Query) {
-  return client.getAll('/v1/leads', query)
-}
-
-/** Архивные лиды (`/v1/leads/archived`, без `updated_since`): только в архив JSON. */
-export function fetchArchivedLeads(client: Pick<PipedriveSyncClient, 'getAll'>) {
-  return client.getAll('/v1/leads/archived')
+  return client.getAll(LEADS_PATH, query)
 }
 
 /** Пользователи и поля, которые нужны записи лидов. */

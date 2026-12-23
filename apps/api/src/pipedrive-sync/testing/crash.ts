@@ -13,7 +13,8 @@ import {
 
 // Только для тестов: обрыв процесса загрузки на любой её записи (тикет crm-pipedrive-sync/31).
 // Точка обрыва — перед фиксацией каждой транзакции, которая что-то записала (и каждого
-// самостоятельного запроса, который пишет), и перед появлением каждого файла архива. Обрыв перед
+// самостоятельного запроса, который пишет), перед записью каждого файла архива и посреди неё, при
+// чтении списка — внутри части записей и на границе частей. Обрыв перед
 // записью N — это и обрыв после записи N-1: других состояний на диске у загрузки нет. Точки
 // считает сама загрузка, списка в тестах нет, поэтому новый шаг попадает в перебор сам.
 
@@ -35,6 +36,12 @@ export class Crash {
   /** Процесса уже нет: ни один запрос и файл после обрыва не проходит. */
   alive(): void {
     if (this.#dead) throw new Error(CRASH_MESSAGE)
+  }
+
+  /** Точка `what`, одна на шаг загрузки. */
+  once(what: string): void {
+    this.alive()
+    if (!this.points.includes(`${this.phase} | ${what}`)) this.reach(what)
   }
 
   /** Точка перед записью `what`. */
@@ -172,14 +179,48 @@ export function crashArchive(root: string, crash: Crash | null): void {
   else archives.delete(root)
 }
 
-/** archive.ts с точкой обрыва перед записью файла: для `vi.mock` в файле теста. */
-export function crashingArchive<T extends { writeList: (...args: never[]) => Promise<void> }>(
-  archive: T,
-): T {
-  const writeList = async (...args: Parameters<T['writeList']>) => {
-    const [root, , list] = args as unknown as [string, string, string]
-    archives.get(root)?.reach(`файл ${list}`)
-    await archive.writeList(...args)
+type Archive = typeof import('../archive.ts')
+
+/**
+ * archive.ts с точками обрыва, для `vi.mock` в файле теста: перед записью файла списка, посреди неё
+ * (временный файл уже начат), внутри части читаемого списка и на её границе — `step` записей.
+ * Чтения одного списка на одном шаге загрузки — одна пара точек: других состояний на диске у них
+ * нет.
+ */
+export function crashingArchive<T extends Archive>(archive: T, step = 2): T {
+  type Items = Iterable<unknown> | AsyncIterable<unknown>
+  async function* torn(crash: Crash, list: string, items: Items) {
+    let n = 0
+    for await (const item of items) {
+      if (n === 1) crash.reach(`файл ${list}, посреди записи`)
+      n += 1
+      yield item
+    }
   }
-  return { ...archive, writeList }
+  const crashing =
+    (write: Archive['writeList']): Archive['writeList'] =>
+    async (root, run, list, items, secret) => {
+      const crash = archives.get(root)
+      if (!crash) return write(root, run, list, items, secret)
+      crash.reach(`файл ${list}`)
+      return write(root, run, list, torn(crash, list, items), secret)
+    }
+  async function* listItems(...args: Parameters<Archive['listItems']>) {
+    const [root, , list] = args
+    const crash = archives.get(root)
+    let n = 0
+    for await (const item of archive.listItems(...args)) {
+      crash?.alive()
+      yield item
+      n += 1
+      if (n === 1) crash?.once(`чтение ${list}, внутри части`)
+      if (n === step) crash?.once(`чтение ${list}, граница части`)
+    }
+  }
+  return {
+    ...archive,
+    writeList: crashing(archive.writeList),
+    appendList: crashing(archive.appendList),
+    listItems,
+  }
 }

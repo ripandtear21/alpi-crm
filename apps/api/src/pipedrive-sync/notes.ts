@@ -173,12 +173,14 @@ export function toNote(raw: unknown): PdNote {
   }
 }
 
+export const NOTES_PATH = '/v1/notes'
+
 /** Заметки Pipedrive: `GET /v1/notes` по страницам; `query` — например `updated_since` опроса. */
 export async function fetchNotes(
   client: Pick<PipedriveClient, 'getAll'>,
   query?: Query,
 ): Promise<unknown[]> {
-  return client.getAll('/v1/notes', query)
+  return client.getAll(NOTES_PATH, query)
 }
 
 /** Пользователи, которые нужны записи заметок. */

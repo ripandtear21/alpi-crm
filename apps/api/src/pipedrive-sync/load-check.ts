@@ -225,19 +225,43 @@ function ownReason(list: ArchiveList, raw: Raw): string | null {
   return list === 'notes' && !attached ? 'ни к чему не привязана' : null
 }
 
-/** Номера Pipedrive со ссылкой типа `type` в проектах загрузки. */
-async function linked(ctx: LoadContext, type: PipedriveEntityType): Promise<Set<string>> {
-  const found = new Set<string>()
+/** Строк ответа базы за раз: 600 тысяч задач одним ответом — сотни мегабайт. */
+const PAGE_ROWS = 10_000
+
+/** Ключ записи в наборе: номера — числами, иначе набор задач в несколько раз больше. */
+const idKey = (id: string): string | number => (/^[1-9]\d{0,14}$/.test(id) ? Number(id) : id)
+
+/** Страницы `read` по возрастанию `id`; пустая или неполная — последняя. */
+async function* byPages<T extends { id: string }>(
+  read: (after: string) => Promise<T[]>,
+): AsyncGenerator<T> {
+  for (let after = ''; ; ) {
+    const rows = await read(after)
+    yield* rows
+    const last = rows.at(-1)
+    if (!last || rows.length < PAGE_ROWS) return
+    after = last.id
+  }
+}
+
+/** Записи Pipedrive (idKey) со ссылкой типа `type` в проектах загрузки. */
+async function linked(ctx: LoadContext, type: PipedriveEntityType): Promise<Set<string | number>> {
+  const found = new Set<string | number>()
   for (const projectId of ctx.projects) {
-    const rows = await withProject(ctx.db, projectId, (trx) =>
-      trx
-        .selectFrom('external_link')
-        .select('external_id')
-        .where('source', '=', PIPEDRIVE_SOURCE)
-        .where('entity_type', '=', type)
-        .execute(),
+    const rows = byPages((after) =>
+      withProject(ctx.db, projectId, (trx) =>
+        trx
+          .selectFrom('external_link')
+          .select('external_id as id')
+          .where('source', '=', PIPEDRIVE_SOURCE)
+          .where('entity_type', '=', type)
+          .where('external_id', '>', after)
+          .orderBy('external_id')
+          .limit(PAGE_ROWS)
+          .execute(),
+      ),
     )
-    for (const row of rows) found.add(row.external_id)
+    for await (const row of rows) found.add(idKey(row.id))
   }
   return found
 }
@@ -246,30 +270,47 @@ async function linked(ctx: LoadContext, type: PipedriveEntityType): Promise<Set<
 const COPY_STATES = ['live', 'user', 'sync'] as const
 type CopyState = (typeof COPY_STATES)[number]
 
-/** Копии записей со ссылкой типа `link`: номер Pipedrive → состояние; строки нет — нет и копии. */
-async function copyStates(ctx: LoadContext, link: RecordLink): Promise<Map<string, CopyState>> {
+/** Копии записей со ссылкой типа `link`: idKey → состояние; строки нет — нет и копии. */
+async function copyStates(
+  ctx: LoadContext,
+  link: RecordLink,
+): Promise<Map<string | number, CopyState>> {
   const { table, keys } = TABLES[link]
   const byUser = keys
     ? sql`t.deleted_by is not null or t.deleted_by_api_key_id is not null`
     : sql`t.deleted_by is not null`
-  const found = new Map<string, CopyState>()
+  const found = new Map<string | number, CopyState>()
   for (const projectId of ctx.projects) {
-    const { rows } = await withProject(ctx.db, projectId, (trx) =>
-      sql<{ id: string; state: CopyState }>`
-        select l.external_id as id,
-          case
-            when t.deleted_at is null then 'live'
-            when ${byUser} then 'user'
-            else 'sync'
-          end as state
-        from external_link l join ${sql.table(table)} t on t.id::text = l.entity_id
-        where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type = ${link}
-      `.execute(trx),
+    const rows = byPages((after) =>
+      withProject(ctx.db, projectId, async (trx) => {
+        // Страница ссылок — до соединения: иначе каждая перечитывала бы всю таблицу записей.
+        const page = await sql<{ id: string; state: CopyState | null }>`
+          select l.external_id as id,
+            case
+              when t.id is null then null
+              when t.deleted_at is null then 'live'
+              when ${byUser} then 'user'
+              else 'sync'
+            end as state
+          from (
+            select external_id, entity_id from external_link
+            where project_id = ${projectId} and source = ${PIPEDRIVE_SOURCE}
+              and entity_type = ${link} and external_id > ${after}
+            order by external_id
+            limit ${PAGE_ROWS}
+          ) l
+          left join ${sql.table(table)} t on t.id = l.entity_id::uuid
+          order by l.external_id
+        `.execute(trx)
+        return page.rows
+      }),
     )
-    for (const { id, state } of rows) {
-      const known = found.get(id)
+    for await (const { id, state } of rows) {
+      if (state === null) continue
+      const key = idKey(id)
+      const known = found.get(key)
       if (known === undefined || COPY_STATES.indexOf(state) < COPY_STATES.indexOf(known)) {
-        found.set(id, state)
+        found.set(key, state)
       }
     }
   }
@@ -283,9 +324,22 @@ interface OpenIssue {
   blocking: boolean
 }
 
+type Codes = ReadonlyMap<string, boolean>
+
 /** Открытые проблемы проектов загрузки и аккаунта: `сущность:id` → код → блокирующая ли. */
-async function openIssues(ctx: LoadContext): Promise<Map<string, Map<string, boolean>>> {
-  const rows: OpenIssue[] = []
+async function openIssues(ctx: LoadContext): Promise<Map<string, Codes>> {
+  const found = new Map<string, Codes>()
+  // Разных наборов кодов — единицы: набор хранится один на все записи с ним.
+  const shared = new Map<string, Codes>()
+  const put = ({ entity, pipedrive_id, code, blocking }: OpenIssue) => {
+    const key = `${entity}:${pipedrive_id}`
+    const codes = new Map(found.get(key))
+    codes.set(code, blocking || codes.get(code) === true)
+    const name = [...codes].join(' ')
+    const same = shared.get(name) ?? codes
+    shared.set(name, same)
+    found.set(key, same)
+  }
   for (const projectId of ctx.projects) {
     const own = await withProject(ctx.db, projectId, (trx) =>
       trx
@@ -294,38 +348,30 @@ async function openIssues(ctx: LoadContext): Promise<Map<string, Map<string, boo
         .where('resolved_at', 'is', null)
         .execute(),
     )
-    for (const row of own) rows.push(row)
+    for (const row of own) put(row)
   }
   const account = await sql<OpenIssue>`
     select entity, pipedrive_id, code, blocking from pipedrive_account_issues()
     where resolved_at is null
   `.execute(ctx.db)
-  for (const row of account.rows) rows.push(row)
-  const found = new Map<string, Map<string, boolean>>()
-  for (const { entity, pipedrive_id, code, blocking } of rows) {
-    const key = `${entity}:${pipedrive_id}`
-    const codes = found.get(key) ?? new Map<string, boolean>()
-    codes.set(code, blocking || codes.get(code) === true)
-    found.set(key, codes)
-  }
+  for (const row of account.rows) put(row)
   return found
 }
 
 /** Записи, на которых держится задача или заметка: сделка, а без неё — лид, персона, организация. */
-function parentsOf(raw: Raw): [RecordLink, string][] {
-  const ref = (link: RecordLink, key: string): [RecordLink, string][] =>
-    raw[key] ? [[link, String(raw[key])]] : []
+function parentsOf(raw: Raw): [RecordLink, string | number][] {
+  const ref = (link: RecordLink, key: string): [RecordLink, string | number][] =>
+    raw[key] ? [[link, idKey(String(raw[key]))]] : []
   const own = [ref('deal', 'deal_id'), ref('lead', 'lead_id')].find((r) => r.length > 0)
   return own ?? [...ref('contact', 'person_id'), ...ref('organization', 'org_id')]
 }
 
 /**
- * Сверяет списки архива записанных сущностей (`state.written`) с базой. `items` — записи списка
- * по одной, `state.results` — сохранённые ошибки записи.
+ * Сверяет списки архива записанных сущностей (`state.written`) с базой. Списки читаются по
+ * записи, в памяти — наборы id; `state.results` — сохранённые ошибки записи.
  */
 export async function checkLists(
   ctx: LoadContext,
-  items: (list: ArchiveList) => AsyncIterable<unknown>,
   state: {
     written: ReadonlySet<LoadEntity>
     results: ReadonlyMap<LoadEntity, EntityResult>
@@ -340,10 +386,11 @@ export async function checkLists(
       .filter(([, blocking]) => blocking)
       .map(([code]) => code)
       .sort()[0]
-  const states = new Map<RecordLink, Promise<Map<string, CopyState>>>()
+  // Копии задач и заметок нужны только своим спискам: остальные ссылаются на прочие.
+  const states = new Map<RecordLink, ReturnType<typeof copyStates>>()
   const copies = (link: RecordLink) => {
     const known = states.get(link) ?? copyStates(ctx, link)
-    states.set(link, known)
+    if (link !== 'task' && link !== 'note') states.set(link, known)
     return known
   }
 
@@ -397,7 +444,7 @@ export async function checkLists(
       const { link, issue, entity } = RECORDS[list]
       const own = await copies(link)
       const dependent = list === 'activities' || list === 'notes'
-      const parents = new Map<RecordLink, Map<string, CopyState>>()
+      const parents = new Map<RecordLink, Awaited<ReturnType<typeof copyStates>>>()
       if (dependent) {
         for (const type of ['deal', 'lead', 'contact', 'organization'] as const) {
           parents.set(type, await copies(type))
@@ -407,7 +454,7 @@ export async function checkLists(
         dependent && parentsOf(raw).some(([type, id]) => parents.get(type)?.get(id) === 'user')
       return (raw, id) => {
         const key = `${issue}:${id}`
-        const copy = own.get(id)
+        const copy = own.get(idKey(id))
         const code = blockingCode(key)
         const alive = copy === 'live'
         // Копия задачи или заметки могла остаться живой: новую версию держит та же корзина.
@@ -429,7 +476,7 @@ export async function checkLists(
     if (list === 'deal_products') {
       const links = await linked(ctx, 'deal_product')
       return (raw, id) => {
-        if (links.has(id)) return 'written'
+        if (links.has(idKey(id))) return 'written'
         const deal = idField(raw, 'deal_id') ?? 0
         const code = blockingCode(`deal_product:${deal}`)
         if (code !== undefined) return { skipped: code }
@@ -450,7 +497,7 @@ export async function checkLists(
       const [entity, issue] = FIELD_ISSUES[list]
       const links = await linked(ctx, 'field')
       return (raw, id) => {
-        if (links.has(id)) return 'written'
+        if (links.has(idKey(id))) return 'written'
         if (isPurchaseField(entity, String(raw.name))) return { skipped: 'пишется товарами сделки' }
         if (issues.get(`${issue}:${id}`)?.has(UNMAPPED_FIELD)) return { skipped: UNMAPPED_FIELD }
         return filled[entity].has(id) ? 'missing' : { skipped: 'нет значений' }
@@ -460,31 +507,32 @@ export async function checkLists(
       const links = await linked(ctx, 'deal_label')
       return (raw) => {
         const options = Array.isArray(raw.options) ? raw.options : []
-        if (options.every((o) => links.has(String((o as Raw).id)))) return 'written'
+        if (options.every((o) => links.has(idKey(String((o as Raw).id))))) return 'written'
         const known = issues.get(`deal_field:${LABEL_FIELD_KEY}`)?.has(UNMAPPED_FIELD)
         return known ? { skipped: UNMAPPED_FIELD } : 'missing'
       }
     }
     if (list === 'activity_types') {
       const links = await linked(ctx, 'task_type')
-      return (_raw, id) => (links.has(id) ? 'written' : 'missing')
+      return (_raw, id) => (links.has(idKey(id)) ? 'written' : 'missing')
     }
     if (list === 'products') {
       const links = await linked(ctx, 'product')
       return (_raw, id) => {
-        if (links.has(id)) return 'written'
+        if (links.has(idKey(id))) return 'written'
         return productsWanted ? 'missing' : { skipped: 'у сделок нет товаров' }
       }
     }
     const written = await linked(ctx, 'pipeline')
     const stages = list === 'stages' ? await linked(ctx, 'stage') : null
     return (raw, id) => {
-      if ((stages ?? written).has(id)) return 'written'
+      if ((stages ?? written).has(idKey(id))) return 'written'
       const why = ownReason(list, raw)
       if (why !== null) return { skipped: why }
       const pipeline = stages ? idField(raw, 'pipeline_id') : Number(id)
       if (!routes.has(pipeline ?? 0)) return { skipped: 'нет маршрута' }
-      if (stages) return written.has(String(pipeline)) ? 'missing' : { skipped: PIPELINE_MISSING }
+      if (stages)
+        return written.has(idKey(String(pipeline))) ? 'missing' : { skipped: PIPELINE_MISSING }
       const code = blockingCode(`pipeline:${id}`)
       return code === undefined ? 'missing' : { skipped: code }
     }
@@ -517,18 +565,19 @@ export async function checkLists(
     const verdictOf = await judge(list)
     const waits = (id: string) =>
       has(RECORDS, list) && issues.get(`${RECORDS[list].issue}:${id}`)?.has(PENDING_LINK) === true
-    const seen = new Set<string>()
-    for await (const item of items(list)) {
+    const seen = new Set<string | number>()
+    for await (const item of ctx.items(list)) {
       const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
       note(list, raw)
       if (list === 'deal_products') withoutLines.delete(idField(raw, 'deal_id') ?? 0)
       out.records += 1
       const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
-      if (id !== '0' && seen.has(id)) {
+      const key = idKey(id)
+      if (id !== '0' && seen.has(key)) {
         out.repeated += 1
         continue
       }
-      seen.add(id)
+      seen.add(key)
       // Ошибка строки товара — под номером её сделки.
       const failedId = list === 'deal_products' ? String(raw.deal_id) : id
       const verdict = failed.has(failedId) ? 'failed' : verdictOf(raw, id)
@@ -566,7 +615,7 @@ export async function checkLists(
     const entity = entityOf.get(list)
     if (entity !== undefined && !checks.has(list)) checks.set(list, await check(list, entity))
     else if (entity === undefined && wanted.delete(list)) {
-      for await (const raw of items(list)) note(list, (raw ?? {}) as Raw)
+      for await (const raw of ctx.items(list)) note(list, (raw ?? {}) as Raw)
     }
   }
   return {

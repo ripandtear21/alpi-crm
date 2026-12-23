@@ -79,6 +79,8 @@ export interface PipedriveSyncClient extends PipedriveClient {
    * чтения: загрузка не держит весь список в памяти. Курсор в `query` — продолжение с него.
    */
   getAllCursor(path: string, query?: Query): AsyncIterable<unknown[]>
+  /** Страницы списка v1 (`start`/`limit` 500) — по одной, по мере чтения; предел — как у `getAll`. */
+  getAllPages(path: string, query?: Query): AsyncIterable<unknown[]>
   /**
    * Одна страница списка `GET <path>` (`start`/`limit` — в `query`): записи и `start` следующей
    * страницы; страниц больше нет — `nextStart` null. Фоновый проход продолжает с места остановки.
@@ -487,6 +489,18 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     }
   }
 
+  async function* allPages(path: string, query?: Query): AsyncGenerator<unknown[]> {
+    let start = 0
+    for (let n = 0; n < maxPages; n++) {
+      const body = await request(path, { ...query, start, limit: PAGE_LIMIT }, 'list')
+      const { items, nextStart } = page(path, body, start)
+      yield items
+      if (nextStart === null) return
+      start = nextStart
+    }
+    throw new PipedriveError(`Слишком много страниц: GET ${path}`)
+  }
+
   return {
     async get(path, query) {
       return (await request(path, query, 'one')).data
@@ -494,16 +508,11 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
 
     async getAll(path, query) {
       const items: unknown[] = []
-      let start = 0
-      for (let n = 0; n < maxPages; n++) {
-        const body = await request(path, { ...query, start, limit: PAGE_LIMIT }, 'list')
-        const { items: chunk, nextStart } = page(path, body, start)
-        items.push(...chunk)
-        if (nextStart === null) return items
-        start = nextStart
-      }
-      throw new PipedriveError(`Слишком много страниц: GET ${path}`)
+      for await (const chunk of allPages(path, query)) items.push(...chunk)
+      return items
     },
+
+    getAllPages: allPages,
 
     async getPage(path, query) {
       const start = typeof query?.start === 'number' ? query.start : 0

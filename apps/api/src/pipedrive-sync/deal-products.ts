@@ -175,27 +175,35 @@ export function toDealProduct(raw: unknown): PdDealProduct {
 }
 
 /**
- * Строки товаров сделок Pipedrive пачками по DEAL_PRODUCTS_BATCH сделок. Спрашиваются только
- * живые сделки с `products_count > 0` или без `products_count` (список сделок прочитан без
+ * Страницы строк товаров сделок Pipedrive, пачками по DEAL_PRODUCTS_BATCH сделок. Спрашиваются
+ * только живые сделки с `products_count > 0` или без `products_count` (список сделок прочитан без
  * `include_fields`, DEAL_PRODUCTS_INCLUDE_FIELDS): у сделки с 0 товаров состав и так известен.
+ * Сначала читаются все сделки: в памяти — только их id.
  */
+export async function* dealProductPages(
+  client: Pick<PipedriveSyncClient, 'getAllCursor'>,
+  rawDeals: Iterable<unknown> | AsyncIterable<unknown>,
+): AsyncGenerator<unknown[]> {
+  // Повтор сделки (открытые и архив) — последний, на месте первого.
+  const wanted = new Map<number, boolean>()
+  for await (const raw of rawDeals) {
+    const deal = toDealSummary(raw)
+    wanted.set(deal.pipedriveId, !deal.deleted && deal.productsCount !== 0)
+  }
+  const ids = [...wanted].filter(([, own]) => own).map(([id]) => id)
+  for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {
+    const batch = ids.slice(i, i + DEAL_PRODUCTS_BATCH)
+    yield* client.getAllCursor(DEAL_PRODUCTS_PATH, { deal_ids: batch.join(',') })
+  }
+}
+
+/** Строки товаров сделок `rawDeals` (dealProductPages) одним списком. */
 export async function fetchDealProducts(
   client: Pick<PipedriveSyncClient, 'getAllCursor'>,
   rawDeals: Iterable<unknown>,
 ): Promise<unknown[]> {
-  const ids: number[] = []
-  for (const deal of uniqueDeals(rawDeals).values()) {
-    if (!deal.deleted && deal.productsCount !== 0) ids.push(deal.pipedriveId)
-  }
   const items: unknown[] = []
-  for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {
-    const batch = ids.slice(i, i + DEAL_PRODUCTS_BATCH)
-    for await (const page of client.getAllCursor(DEAL_PRODUCTS_PATH, {
-      deal_ids: batch.join(','),
-    })) {
-      items.push(...page)
-    }
-  }
+  for await (const page of dealProductPages(client, rawDeals)) items.push(...page)
   return items
 }
 

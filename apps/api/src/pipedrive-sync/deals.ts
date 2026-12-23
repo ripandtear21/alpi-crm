@@ -249,14 +249,22 @@ export function toDeal(raw: unknown): PdDeal {
  * Сделки Pipedrive: `/api/v2/deals` и архивные `/api/v2/deals/archived` по курсору. `query` —
  * отбор обоих списков (например, `updated_since` опроса, тикет 16).
  */
+export async function* dealPages(
+  client: Pick<PipedriveSyncClient, 'getAllCursor'>,
+  query?: Query,
+): AsyncGenerator<unknown[]> {
+  for (const path of ['/api/v2/deals', '/api/v2/deals/archived']) {
+    yield* client.getAllCursor(path, query)
+  }
+}
+
+/** Сделки Pipedrive (dealPages) одним списком. */
 export async function fetchDeals(
   client: Pick<PipedriveSyncClient, 'getAllCursor'>,
   query?: Query,
 ): Promise<unknown[]> {
   const items: unknown[] = []
-  for (const path of ['/api/v2/deals', '/api/v2/deals/archived']) {
-    for await (const page of client.getAllCursor(path, query)) items.push(...page)
-  }
+  for await (const page of dealPages(client, query)) items.push(...page)
   return items
 }
 

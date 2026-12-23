@@ -230,13 +230,15 @@ export function taskTypeIds(activityTypes: Iterable<unknown>): Map<string, numbe
   return ids
 }
 
+export const TASKS_PATH = '/api/v2/activities'
+
 /** Задачи Pipedrive: `/api/v2/activities` по курсору; `query` — отбор (опрос, тикет 16). */
 export async function fetchTasks(
   client: Pick<PipedriveSyncClient, 'getAllCursor'>,
   query?: Query,
 ): Promise<unknown[]> {
   const items: unknown[] = []
-  for await (const page of client.getAllCursor('/api/v2/activities', query)) items.push(...page)
+  for await (const page of client.getAllCursor(TASKS_PATH, query)) items.push(...page)
   return items
 }
 

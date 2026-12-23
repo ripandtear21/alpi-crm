@@ -244,9 +244,9 @@ export function toPerson(raw: unknown): PdPerson {
 /** Воронки сделок записей Pipedrive (из архива первичной загрузки, тикет 15). */
 export interface DealIndex {
   /** id персоны → id воронок её сделок. */
-  persons: Map<number, Set<number>>
+  persons: Map<number, ReadonlySet<number>>
   /** id организации → id воронок её сделок. */
-  organizations: Map<number, Set<number>>
+  organizations: Map<number, ReadonlySet<number>>
   /** id организации → id её персон. */
   organizationPersons: Map<number, Set<number>>
   /**
@@ -256,34 +256,49 @@ export interface DealIndex {
   complete?: boolean
 }
 
-function add(map: Map<number, Set<number>>, key: number, value: number) {
-  const set = map.get(key) ?? new Set<number>()
-  set.add(value)
-  map.set(key, set)
-}
-
-/**
- * Указатель воронок по сделкам `deals` (нужны `pipeline_id`, `person_id`, `org_id`; удалённые —
- * не в счёт) и персонам `persons` (нужны `id`, `org_id`).
- */
-export function indexDeals(deals: Iterable<unknown>, persons: Iterable<unknown> = []): DealIndex {
+/** Собирает указатель запись за записью: сами сделки и персоны в памяти не остаются. */
+export function dealIndexer() {
   const index: DealIndex = {
     persons: new Map(),
     organizations: new Map(),
     organizationPersons: new Map(),
   }
-  for (const raw of deals) {
-    const deal = parse(dealSchema, 'deal', raw)
-    if (deal.is_deleted) continue
-    if (deal.person_id) add(index.persons, deal.person_id, deal.pipeline_id)
-    if (deal.org_id) add(index.organizations, deal.org_id, deal.pipeline_id)
+  // Разных наборов воронок — единицы, а персон — 150 тысяч: набор хранится один на всех.
+  const shared = new Map<string, ReadonlySet<number>>()
+  const add = (map: Map<number, ReadonlySet<number>>, key: number, pipeline: number) => {
+    const known = map.get(key)
+    if (known?.has(pipeline)) return
+    const ids = [...(known ?? []), pipeline]
+    const name = ids.join(',')
+    const set = shared.get(name) ?? new Set(ids)
+    shared.set(name, set)
+    map.set(key, set)
   }
-  for (const raw of persons) {
-    const person = parse(personOrgSchema, 'person', raw)
-    if (person.org_id && !person.is_deleted) {
-      add(index.organizationPersons, person.org_id, person.id)
-    }
+  return {
+    index,
+    /** Нужны `pipeline_id`, `person_id`, `org_id`; удалённая — не в счёт. */
+    addDeal(raw: unknown): void {
+      const deal = parse(dealSchema, 'deal', raw)
+      if (deal.is_deleted) return
+      if (deal.person_id) add(index.persons, deal.person_id, deal.pipeline_id)
+      if (deal.org_id) add(index.organizations, deal.org_id, deal.pipeline_id)
+    },
+    /** Нужны `id`, `org_id`. */
+    addPerson(raw: unknown): void {
+      const person = parse(personOrgSchema, 'person', raw)
+      if (!person.org_id || person.is_deleted) return
+      const persons = index.organizationPersons.get(person.org_id)
+      if (persons) persons.add(person.id)
+      else index.organizationPersons.set(person.org_id, new Set([person.id]))
+    },
   }
+}
+
+/** Указатель воронок по сделкам `deals` и персонам `persons`. */
+export function indexDeals(deals: Iterable<unknown>, persons: Iterable<unknown> = []): DealIndex {
+  const { index, addDeal, addPerson } = dealIndexer()
+  for (const raw of deals) addDeal(raw)
+  for (const raw of persons) addPerson(raw)
   return index
 }
 
