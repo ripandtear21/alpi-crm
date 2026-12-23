@@ -304,6 +304,11 @@
     "files_few": "{{count}} файли",
     "files_many": "{{count}} файлів",
     "files_other": "{{count}} файлу",
+    "tasks_one": "{{count}} задача",
+    "tasks_few": "{{count}} задачі",
+    "tasks_many": "{{count}} задач",
+    "tasks_other": "{{count}} задачі",
+    "tasksHidden": "Є задачі поза вашим доступом. Вони теж перейдуть.",
     "primaryContact": "Контакт другої угоди стане учасником",
     "converted_one": "{{count}} рядок товарів отримає ціну товару в {{currency}}.",
     "converted_few": "{{count}} рядки товарів отримають ціну товару в {{currency}}.",
@@ -354,6 +359,8 @@
         "deal_label": "Мітка",
         "note": "Нотатка",
         "file": "Файл",
+        "task": "Задача",
+        "hidden_task": "Задачі поза вашим доступом",
         "registration": "Реєстрація",
         "hidden_field": "Недоступне поле"
       }

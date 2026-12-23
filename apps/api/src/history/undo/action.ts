@@ -6,6 +6,7 @@ import {
   type BulkContext,
   type BulkJobInfo,
   BulkRecordError,
+  isConcurrencyFailure,
 } from '../../bulk/registry.ts'
 import type { OperationDescription } from '../operation.ts'
 import {
@@ -145,14 +146,16 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
         await writeItems(trx, ctx.projectId, ctx.undoId, [wholeSkip(ref, 'NO_PERMISSION')])
         return
       }
-      // Ошибка базы вне точки сохранения executePlan (взаимная блокировка на FOR UPDATE в
-      // planRecords, отказ чтения) — тоже отказ записи в отчёте, а не FAILED в журнале операции.
+      // Ошибка базы вне точки сохранения executePlan (отказ чтения в planRecords) — тоже отказ
+      // записи в отчёте, а не FAILED в журнале операции. Взаимная блокировка — не отказ: каркас
+      // откатывает порцию, и очередь её повторяет (тикет crm-build/25).
       await sql`savepoint undo_apply`.execute(trx)
       try {
         const [plan] = await planRecords(trx, registry, ctx, operationIds, [ref], { lock: true })
         if (plan) await executePlan(trx, registry, ctx, plan)
         await sql`release savepoint undo_apply`.execute(trx)
       } catch (error) {
+        if (isConcurrencyFailure(error)) throw error
         await sql`rollback to savepoint undo_apply`.execute(trx)
         await sql`release savepoint undo_apply`.execute(trx)
         console.error(`откат ${ctx.undoId}: ${key}`, error)

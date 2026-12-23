@@ -61,6 +61,8 @@ export function fakeMergesApi({
         participations: 0,
         notes: 0,
         files: 0,
+        tasks: 0,
+        tasksHidden: false,
         dealsOutOfScope: 0,
         duplicateMarkCleared: false,
         ...preview,

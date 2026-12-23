@@ -16,7 +16,8 @@ import { currentProject, type RecordRef } from './engine.ts'
 //   порядка нет.
 // - Контакты — раньше сделок: откат идёт от сделок к контактам, а слияние, корзина контакта и правка
 //   сделки блокируют контакт раньше сделки (deals/store.ts, lockDeals).
-// - Сделки, участники и задачи, которые вернутся со сделками, — tasks/deal-transfer.ts.
+// - Сделки (и сделки строк товаров, заметок и файлов порции; тикет crm-build/25), участники и задачи,
+//   которые вернутся со сделками, — tasks/deal-transfer.ts.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -41,6 +42,21 @@ async function previousValues(
 const strings = (values: readonly unknown[]) => [
   ...new Set(values.flat().filter((value) => typeof value === 'string')),
 ]
+
+/**
+ * Все сделки порции (тикет crm-build/25): её записи и сделки её строк товаров, заметок и файлов.
+ * Вложения идут в порядке своих id, и `apply` брал бы их сделки вразнобой.
+ */
+async function portionDeals(trx: Transaction<Database>, refs: readonly RecordRef[]) {
+  const idsOf = (type: string) =>
+    refs.filter((ref) => ref.entityType === type).map((ref) => ref.entityId)
+  const { rows } = await sql<{ id: string }>`
+    select deal_id as id from deal_product where id = any(${idsOf('deal_product')}::uuid[])
+    union select deal_id from note where id = any(${idsOf('note')}::uuid[]) and deal_id is not null
+    union select deal_id from file where id = any(${idsOf('file')}::uuid[]) and deal_id is not null
+  `.execute(trx)
+  return [...new Set([...idsOf('deal'), ...rows.map((row) => row.id)])]
+}
 
 /** Блокирует всё, что откат `undoId` поменяет или проверит в записях порции `refs`. */
 export async function lockPortion(
@@ -80,5 +96,5 @@ export async function lockPortion(
       .forUpdate()
       .execute()
   }
-  await lockReturningTasks(trx, undoId, deals)
+  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs))
 }

@@ -520,7 +520,7 @@ describe('отмена изменений ключа: название и сум
         await sql.raw(`drop function ${name}() cascade`).execute(h.owner)
       }
     }
-    const DEADLOCK = "raise exception 'взаимная блокировка' using errcode = '40P01'"
+    const REFUSAL = "raise exception 'отказ базы' using errcode = '23514'"
 
     /** Ключ добавил в сделку строку товара; id строки. */
     async function keyLine(key: KeyClient, deal: string): Promise<string> {
@@ -537,7 +537,7 @@ describe('отмена изменений ключа: название и сум
       const from = started()
       const line = await keyLine(key, deal)
       await patch(key, 'deal', deal, { title: 'Збій', amount: 900, currency: 'UAH' })
-      const repair = await breakLineDelete(deal, DEADLOCK)
+      const repair = await breakLineDelete(deal, REFUSAL)
       let report: UndoProgress
       try {
         report = await undo(key, from)
@@ -547,7 +547,7 @@ describe('отмена изменений ключа: название и сум
 
       expect(itemOf(report.items, line, null)).toMatchObject({
         reason: 'REFUSED',
-        detail: 'DB_40P01',
+        detail: 'DB_23514',
       })
       for (const field of ['amount', 'currency']) {
         expect(itemOf(report.items, deal, field)).toMatchObject({
@@ -595,10 +595,10 @@ describe('отмена изменений ключа: название и сум
       const middle = new Date()
       await pause()
       await patch(key, 'deal', deal, { amount: 900 })
-      const repair = await breakLineDelete(deal, DEADLOCK)
+      const repair = await breakLineDelete(deal, REFUSAL)
       try {
         const report = await undo(key, from, middle)
-        expect(itemOf(report.items, line, null)).toMatchObject({ detail: 'DB_40P01' })
+        expect(itemOf(report.items, line, null)).toMatchObject({ detail: 'DB_23514' })
       } finally {
         await repair()
       }

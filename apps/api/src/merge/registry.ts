@@ -74,6 +74,16 @@ export function itemsOf(row: MergeRegistryRow, items: readonly MovedItem[]): Mov
   return items.filter((item) => row.kinds.includes(item.kind))
 }
 
+/**
+ * Записи сменились между планом и переносом, или их держит другой: попытка откатывается целиком и
+ * повторяется (merge/store.ts, deadlockRefusal). Бросают строки реестра, которым нельзя ждать.
+ */
+export class MergeRetry extends Error {
+  constructor() {
+    super('слияние: записи сменились, нужна новая попытка')
+  }
+}
+
 export const moved = (
   kind: string,
   item: { itemId?: string | null; field?: string | null; value?: unknown },
