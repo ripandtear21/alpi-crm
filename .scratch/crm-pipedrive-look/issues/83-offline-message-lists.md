@@ -1,14 +1,9 @@
 # Без сети список, канбан и остальные правки говорят «Немає мережі»
 
 Type: task
-Status: blocked 2026-12-23T03:50Z
+Status: done 2026-12-23T12:51Z
+PR: #439
 Branch: crm-pipedrive-look-83-offline-message-lists
-Blocked reason: второй REJECTED, PR #439: после 401 или 403 окно создания закрывается, введённое пропадает
-Waits: owner
-Question: Доработать PR #439 ещё одним узким кругом или слить как есть?
-Options:
-- Доработать: открытая форма переживает отказ в доступе, тест
-- Слить как есть
 Blocked by: 77
 Source: находка повторного прогона готовности (crm-build/17), 2026-12-22; поручение управляющей сессии, не решение владельца: владелец может изменить
 
@@ -33,10 +28,13 @@ Source: находка повторного прогона готовности 
   - evidence: test-run pass · `pnpm vitest run apps/web/src/offline-edits.test.tsx` exit 0 · mac - · a0a37c888504cedfc994cb741284dafd62c3f976
   - evidence: test-run pass · `pnpm vitest run apps/web/src/offline-edits.test.tsx` 15 passed, `offline-reread.test.tsx` 25 passed, exit 0 · mac - · f94cdcbe4aba07e4e63d067d1ae7505c79ec9b35
   - evidence: test-run pass · `pnpm vitest run apps/web/src/denied-forms.test.tsx` 42 passed, `offline-reread.test.tsx` 26 passed, `offline-edits.test.tsx` 15 passed, exit 0 · mac - · 427750c12d0aee8e943ffdacab3bf5831a6f817f
+  - evidence: review pass · PR #439 · - - · 078bd787a07ccede6872170de4299330d0985b64
 - [ ] Снимки списка и канбана с сообщением, 1440 px.
   - evidence: screenshot pass · kanban-offline-1440.png, list-offline-1440.png — стенд e2e на данных сида, сеть отключена, снимки у оркестратора · mac dev · a0a37c888504cedfc994cb741284dafd62c3f976
   - evidence: screenshot pass · settings-not-refreshed-1440.png — стенд e2e на данных сида, чтение после сохранения обрывается, снимок у оркестратора · mac dev · f94cdcbe4aba07e4e63d067d1ae7505c79ec9b35
+  - evidence: review pass · PR #439 · - - · 078bd787a07ccede6872170de4299330d0985b64
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51330709662 · ci - · 078bd787a07ccede6872170de4299330d0985b64
 
 Проверка: линза правильности (`correctness`).
 
