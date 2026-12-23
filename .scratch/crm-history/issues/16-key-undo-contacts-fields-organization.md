@@ -33,11 +33,18 @@ Source: рекомендация управляющей сессии 2026-12-23;
 ## Done when
 
 - [ ] Тесты на каждое поле: возврат, поздняя правка человеком и другим ключом, несколько изменений за период, повторный запуск, запись в корзине, нет прав, зеркало Pipedrive (проект только для чтения).
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
 - [ ] Тесты телефонов и email: дубль, смена главного, номер добавлен человеком позже, формат номера.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
 - [ ] Тесты удалённого поля, удалённой и невидимой организации, даты закрытия у открытой и закрытой сделки.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
 - [ ] Тест на пункт 10 для этапа, ответственного, архива и текста заметки: ключ, человек, ключ — правка человека цела.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
 - [ ] Тест предпросмотра: «было — станет», скрытое не раскрыто.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/api-keys-page.test.tsx` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
 - [ ] Массовые операции отменяются как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/bulk-undo/bulk-undo.test.ts` exit 0 · mac - · a863ea54cde64f774584268cfaf3236079ece07e
 - [ ] Снимки предпросмотра и отчёта, 1440 px, uk и ru.
 - [ ] `pnpm verify` зелёный (CI).
 
