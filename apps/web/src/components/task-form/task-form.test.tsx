@@ -7,6 +7,7 @@ import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
+import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import {
   type FakeTasksApi,
@@ -185,6 +186,76 @@ describe('Форма задачи: запрос создания', () => {
     expect(screen.queryByLabelText('Результат')).toBeNull()
     await save(api)
     expect(api.calls.complete).toHaveLength(0)
+  })
+})
+
+// Тикет crm-pipedrive-look/87.
+describe('Форма задачи: недописанные дата и время', () => {
+  const press = () => userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+  const input = (label: string) => screen.getByLabelText(label)
+
+  it.each([
+    ['Дата початку', 'Введіть дату повністю або очистьте поле.'],
+    ['Час початку', 'Введіть час повністю (ГГ:ХХ) або очистьте поле.'],
+    ['Час закінчення', 'Введіть час повністю (ГГ:ХХ) або очистьте поле.'],
+    ['Дата закінчення', 'Введіть дату повністю або очистьте поле.'],
+  ])('«%s» недописано — ошибка с названием поля, запроса нет', async (label, text) => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    typePart(input(label))
+    expect(document.body.textContent).not.toContain('unfinished')
+    await press()
+    expect(screen.getByRole('alert').textContent).toBe(`${label}: ${text}`)
+    expect(input(label).getAttribute('aria-invalid')).toBe('true')
+    expect(api.calls.create).toEqual([])
+  })
+
+  it('начало переписывают по частям: конец и длительность не теряются', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    setValue('Дата закінчення', '2026-12-12')
+    setValue('Час закінчення', '11:00')
+    typePart(input('Час початку'))
+    typePart(input('Дата початку'))
+    expect(fieldValue('Дата закінчення')).toBe('2026-12-12')
+    expect(fieldValue('Час закінчення')).toBe('11:00')
+    typeWhole(input('Дата початку'), '2026-12-15')
+    typeWhole(input('Час початку'), '12:00')
+    expect(await save(api)).toMatchObject({
+      startDate: '2026-12-15',
+      startTime: '12:00',
+      endDate: '2026-12-17',
+      endTime: '13:00',
+    })
+  })
+
+  it.each(['0026-12-10', '20265-12-10'])('год вне границ (%s) — отказ', async (day) => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    typeWhole(input('Дата початку'), day)
+    await press()
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Дата початку: Рік має бути від 1800 до 2999.',
+    )
+    expect(api.calls.create).toEqual([])
+  })
+
+  it('стёртое целиком время — задача на день', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    setValue('Дата початку', '2026-12-10')
+    setValue('Час початку', '10:00')
+    typePart(input('Час початку'))
+    typeWhole(input('Час початку'), '')
+    expect(await save(api)).toMatchObject({ startTime: null, endTime: null })
   })
 })
 
@@ -396,6 +467,18 @@ describe('Окно задачи', () => {
     expect(api.calls.update[0]).toEqual({ taskId: task.id, change: { subject: 'Передзвонити' } })
     expect(api.calls.create).toHaveLength(0)
     await waitFor(() => expect(closed).toHaveLength(1))
+  })
+
+  it('задача со старым годом 0026: другое поле правится, дата не проверяется заново', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({ subject: 'Стара', startDate: '0026-12-10', endDate: '0026-12-10' })
+    api.tasks.push(task)
+    renderDialog(api, task.id)
+    const subject = await screen.findByDisplayValue('Стара')
+    await userEvent.type(subject, ' задача')
+    await userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(api.calls.update).toHaveLength(1))
+    expect(api.calls.update[0]?.change).toEqual({ subject: 'Стара задача' })
   })
 
   it('«Скасувати» и «Зберегти» — в подвале окна, вне прокручиваемого тела (тикет crm-pipedrive-look/49)', async () => {

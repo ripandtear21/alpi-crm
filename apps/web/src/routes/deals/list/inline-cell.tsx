@@ -40,6 +40,7 @@ import {
 import { useTransferOwners } from '../../../components/custom-fields/project-members.ts'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
+import { useUnfinishedText } from '../../../components/date-input/date-input.tsx'
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
@@ -116,6 +117,7 @@ export function InlineCell({
   children: ReactNode
 }) {
   const { t } = useTranslation('lists')
+  const unfinishedText = useUnfinishedText()
   const [draft, setDraft] = useState<FieldDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
@@ -146,6 +148,10 @@ export function InlineCell({
   }
   const commit = async (focusPencil: boolean) => {
     if (!openRef.current || draft === null || saving) return
+    // Недописанная дата: прежнее значение цело, ячейка открыта с введённым — можно дописать.
+    const problem = unfinishedText(formRef.current)
+    if (problem)
+      return onFailed(new CellInvalid(t('inline.invalidWith', { field: label, problem })))
     if (sameDraft(draft, editor.initial)) {
       close(focusPencil)
       return

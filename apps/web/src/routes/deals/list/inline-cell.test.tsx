@@ -10,6 +10,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
@@ -183,6 +184,55 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(updates(api)).toEqual([
       { method: 'updateDeal', entity: deal.id, value: { custom: { close: '2026-12-20' } } },
     ])
+  })
+
+  // Тикет crm-pipedrive-look/87.
+  it('недописанная дата: ошибка, запроса нет, ячейка открыта; пустое поле очищается', async () => {
+    const { api, deal } = setup()
+    deal.custom = { close: '2026-11-25' }
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле close'))
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
+    typePart(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      '«Поле close»: Введіть дату повністю або очистьте поле. Значення не збережено.',
+    )
+    expect(updates(api)).toEqual([])
+    expect(input.isConnected).toBe(true)
+
+    typeWhole(input, '')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(updates(api)).toEqual([
+        { method: 'updateDeal', entity: deal.id, value: { custom: { close: null } } },
+      ]),
+    )
+  })
+
+  it('часть даты в пустой ячейке — ошибка; Escape закрывает без запроса', async () => {
+    const { api } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле close'))
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
+    typePart(input)
+    fireEvent.blur(input)
+    expect((await screen.findByRole('alert')).textContent).toContain('Введіть дату повністю')
+    expect(input.isConnected).toBe(true)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input.isConnected).toBe(false)
+    expect(updates(api)).toEqual([])
+  })
+
+  it.each(['0026-12-23', '20265-12-23'])('год вне границ (%s): отказ, запроса нет', async (day) => {
+    const { api } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Поле close'))
+    const input = within(await rowOf('Альфа')).getByLabelText('Поле close', { selector: 'input' })
+    typeWhole(input, day)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toContain('Рік має бути від 1800')
+    expect(updates(api)).toEqual([])
   })
 
   it('своё текстовое поле: Enter сохраняет; ответственный — выбор из списка', async () => {

@@ -29,7 +29,9 @@ describe('normalizeFieldValue', () => {
     ['money', { amount: 0.01, currency: 'EUR' }, { amount: 0.01, currency: 'EUR' }],
     ['money', { amount: 0.1 + 0.2, currency: 'EUR' }, { amount: 0.3, currency: 'EUR' }],
     ['date', '2026-02-28', '2026-02-28'],
-    ['date', '0001-01-01', '0001-01-01'],
+    ['date', '1800-01-01', '1800-01-01'],
+    ['date', '1931-07-04', '1931-07-04'],
+    ['date', '2999-12-31', '2999-12-31'],
     ['time', '09:30', '09:30'],
     [
       'date_range',
@@ -61,7 +63,16 @@ describe('normalizeFieldValue', () => {
     ['money', { amount: 1, currency: 'UAH', extra: 1 }, 'type'],
     ['date', '2026-02-30', 'format'],
     ['date', '0000-01-01', 'format'],
+    ['date', '', 'format'],
+    ['date', '0001-01-01', 'year'],
+    ['date', '0026-04-15', 'year'],
+    ['date', '1799-12-31', 'year'],
+    ['date', '3000-01-01', 'year'],
+    ['date', '20265-04-15', 'year'],
     ['date_range', { from: '0000-01-01', to: '2026-02-01' }, 'format'],
+    ['date_range', { from: '0026-01-01', to: '2026-02-01' }, 'year'],
+    ['date_range', { from: '2026-01-01', to: '20265-02-01' }, 'year'],
+    ['date_range', { from: '0026-01-01', to: '' }, 'format'],
     ['time', '24:00', 'format'],
     ['date_range', { from: '2026-02-02', to: '2026-02-01' }, 'range'],
     ['date_range', { from: '2026-02-02' }, 'type'],
@@ -101,6 +112,22 @@ describe('normalizeFieldValue', () => {
       problem: 'archived_option',
     })
     expect(check('user', 'gone', { previous: 'gone' })).toEqual({ ok: true, value: 'gone' })
+  })
+
+  it('дата, записанная до границ года, допустима, пока её не меняют', () => {
+    expect(check('date', '0026-04-15', { previous: '0026-04-15' })).toMatchObject({ ok: true })
+    expect(check('date', '0026-04-16', { previous: '0026-04-15' })).toEqual({
+      ok: false,
+      problem: 'year',
+    })
+    const old = { from: '0026-01-01', to: '2026-01-01' }
+    // Менять можно и одну границу периода: вторая остаётся прежней.
+    const range = { from: old.from, to: '2026-05-01' }
+    expect(check('date_range', range, { previous: old })).toEqual({ ok: true, value: range })
+    expect(check('date_range', { ...old, from: '0027-01-01' }, { previous: old })).toEqual({
+      ok: false,
+      problem: 'year',
+    })
   })
 
   it('без списка участников (форма) пользователь проверяется только по виду', () => {

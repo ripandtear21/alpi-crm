@@ -70,7 +70,7 @@
 // контактов, организаций и задач — `deal.labels`. Метки — строки deal_label_link
 // (packages/db/migrations/0050_deal_labels.ts), SQL — apps/api/src/filters/compile.ts.
 
-import { isCalendarDay } from '../fields/values.ts'
+import { calendarDayProblem, DATE_YEAR_MAX, DATE_YEAR_MIN } from '../fields/values.ts'
 import { hasNul } from '../nul.ts'
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
@@ -511,13 +511,29 @@ const ISO_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|
 const MAX_OFFSET_HOURS = 15
 const MAX_USER_ID = 100
 
-/** Точная дата условия по системному полю: момент ISO 8601 с поясом, который примет база. */
-export function isFilterMoment(value: unknown): value is string {
+// Границы года — те же, что у дня, и сутки запаса: полночь 01.01.1800 по Киеву в UTC — ещё 1799 год.
+const DAY_MS = 24 * 60 * 60 * 1000
+const MOMENT_MIN = Date.UTC(DATE_YEAR_MIN, 0, 1) - DAY_MS
+const MOMENT_MAX = Date.UTC(DATE_YEAR_MAX + 1, 0, 1) + DAY_MS
+
+/**
+ * Что не так с точной датой условия по системному полю — моментом ISO 8601 с поясом; null —
+ * годится. `format` — база его не примет, `year` — год вне границ (DATE_YEAR_MIN–DATE_YEAR_MAX).
+ */
+export function filterMomentProblem(value: unknown): 'format' | 'year' | null {
   const parts = typeof value === 'string' ? ISO_TIME.exec(value) : null
-  if (typeof value !== 'string' || !parts) return false
+  if (typeof value !== 'string' || !parts) return 'format'
   // Date переносит 30 февраля на март и принимает любой пояс; база ответила бы ошибкой.
-  if (!isCalendarDay(parts[1]) || Number(parts[2] ?? 0) > MAX_OFFSET_HOURS) return false
-  return !Number.isNaN(new Date(value).getTime())
+  if (calendarDayProblem(parts[1]) === 'format') return 'format'
+  if (Number(parts[2] ?? 0) > MAX_OFFSET_HOURS) return 'format'
+  const time = new Date(value).getTime()
+  if (Number.isNaN(time)) return 'format'
+  return time < MOMENT_MIN || time >= MOMENT_MAX ? 'year' : null
+}
+
+/** Точная дата условия по системному полю, которую примет фильтр. */
+export function isFilterMoment(value: unknown): value is string {
+  return filterMomentProblem(value) === null
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

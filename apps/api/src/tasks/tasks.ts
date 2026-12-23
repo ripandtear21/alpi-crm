@@ -1,6 +1,7 @@
 import {
   can,
   DEFAULT_TASK_BUSY,
+  isCalendarDay,
   type TaskBusy,
   type TaskPriority,
   type TaskResult,
@@ -15,7 +16,7 @@ import { readTaskListFilter } from '../filters/tasks.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { BulkTasksBodySchema, bulkTasks } from './bulk.ts'
-import { listTasks, realDate, type TaskListQuery, taskOwners } from './list.ts'
+import { listTasks, type TaskListQuery, taskOwners } from './list.ts'
 import {
   completeTaskRoute,
   createTaskRoute,
@@ -111,12 +112,15 @@ function shiftDate(date: string, from: string, to: string): string {
 }
 
 /**
- * Даты и время задачи: существующие дни, конец не раньше начала, время конца — только с
- * временем начала. Иначе 400 с полем.
+ * Даты и время задачи: существующие дни с годом в границах, конец не раньше начала, время
+ * конца — только с временем начала. Иначе 400 с полем. Дата, которая уже лежит в задаче
+ * (`before`), заново не проверяется: границы года появились позже неё (crm-pipedrive-look/87).
  */
-function checkPeriod(v: TaskValues): Result<null> {
-  if (!realDate(v.start_date)) return invalid('startDate')
-  if (!realDate(v.end_date)) return invalid('endDate')
+function checkPeriod(v: TaskValues, before: TaskRow | undefined): Result<null> {
+  if (v.start_date !== before?.start_date && !isCalendarDay(v.start_date)) {
+    return invalid('startDate')
+  }
+  if (v.end_date !== before?.end_date && !isCalendarDay(v.end_date)) return invalid('endDate')
   if (v.end_time !== null && v.start_time === null) return invalid('endTime')
   if (v.end_date < v.start_date) return invalid('endDate')
   if (v.end_date === v.start_date && v.end_time !== null && v.end_time < (v.start_time ?? '')) {
@@ -225,7 +229,7 @@ async function prepare(
     organization_id:
       organizationId === undefined ? (before?.organization_id ?? null) : organizationId,
   }
-  const period = checkPeriod(values)
+  const period = checkPeriod(values, before)
   if (!period.ok) return period
   const typeName = await checkType(ctx, typeId, before?.type_id)
   if (!typeName.ok) return typeName

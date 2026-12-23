@@ -12,6 +12,7 @@ import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Input, Select, Textarea } from '../../ui/field.tsx'
+import { DateInput } from '../date-input/date-input.tsx'
 import {
   type FieldDraft,
   isEmptyFieldValue,
@@ -276,34 +277,26 @@ export function FieldEditor({
     }
     case 'date':
     case 'time':
-      return (
-        <Input
-          {...common}
-          size="sm"
-          type={field.type}
-          value={text}
-          onChange={(event) => onDraft(event.target.value)}
-        />
-      )
+      return <DateInput {...common} size="sm" type={field.type} value={text} onValue={onDraft} />
     case 'date_range': {
       const range = draft as RangeDraft
       return (
         <span className="custom-field__pair">
-          <Input
+          <DateInput
             {...common}
             size="sm"
             type="date"
             aria-label={`${label}: ${t('value.rangeFrom')}`}
             value={range.from}
-            onChange={(event) => onDraft({ ...range, from: event.target.value })}
+            onValue={(from) => onDraft({ ...range, from })}
           />
-          <Input
+          <DateInput
             size="sm"
             type="date"
             aria-label={`${label}: ${t('value.rangeTo')}`}
             aria-invalid={invalid || undefined}
             value={range.to}
-            onChange={(event) => onDraft({ ...range, to: event.target.value })}
+            onValue={(to) => onDraft({ ...range, to })}
           />
         </span>
       )

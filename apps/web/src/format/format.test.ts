@@ -212,3 +212,23 @@ describe('по умолчанию', () => {
     ])
   })
 })
+
+// Тикет crm-pipedrive-look/87: Date.UTC читает год 26 как 1926, а «26» читается как 2026.
+describe('год меньше 1000', () => {
+  const dmy = createFormat({ ...DEFAULT_FORMAT_SETTINGS, timeZone: 'UTC' })
+  const us = createFormat({ ...DEFAULT_FORMAT_SETTINGS, dateFormat: 'us', timeZone: 'UTC' })
+
+  it('век не подменяется, год — четырьмя цифрами', () => {
+    expect(dmy.formatDate('0026-12-23')).toBe('23.12.0026')
+    expect(us.formatDate('0026-12-23')).toBe('Dec 23, 0026')
+    expect(dmy.formatDate('0202-01-05')).toBe('05.01.0202')
+    expect(dmy.formatDate('0026-12-23T10:00:00Z')).toBe('23.12.0026')
+    expect(us.formatMonthYear('0026-12-23')).toBe('December 0026')
+    expect(dmy.formatDateLong('0026-12-23')).toContain('0026')
+  })
+
+  it('диапазон: dmy и us', () => {
+    expect(dmy.formatDateRange('0026-12-23', '2026-12-23')).toBe('23 груд. 0026 – 23 груд. 2026')
+    expect(us.formatDateRange('0026-12-23', '2026-12-23')).toBe('Dec 23, 0026 – Dec 23, 2026')
+  })
+})
