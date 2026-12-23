@@ -128,6 +128,7 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     },
     // Записи вне прав не отдаются каркасу: они идут в отчёт отката (apply).
     async inScope(trx, ids, bulk) {
+      await lockContacts(trx, ids)
       // Со сделками вернутся их задачи (bulk-undo/deal-fields.ts): блокировки — до первой записи.
       const deals = ids.map(parseRecordKey).filter((ref) => ref?.entityType === 'deal')
       await lockReturningTasks(
@@ -206,6 +207,27 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       await emitOperationUndone(trx, job, undoId, counts)
     },
   }
+}
+
+/**
+ * Контакты порции — до её сделок и в порядке id (тикет crm-history/15): откат идёт от сделок к
+ * контактам, а слияние, корзина контакта и правка сделки блокируют контакт раньше сделки
+ * (deals/store.ts, lockDeals) — порция, в которой есть и сделки, и контакты, сцепилась бы с ними
+ * (40P01).
+ */
+async function lockContacts(trx: Transaction<Database>, keys: readonly string[]): Promise<void> {
+  const ids = keys.flatMap((key) => {
+    const ref = parseRecordKey(key)
+    return ref?.entityType === 'contact' ? [ref.entityId] : []
+  })
+  if (ids.length === 0) return
+  await trx
+    .selectFrom('contact')
+    .select('id')
+    .where('id', 'in', ids)
+    .orderBy('id')
+    .forUpdate()
+    .execute()
 }
 
 /** Пропуск записи целиком: вне прав (NO_PERMISSION) или отказ (REFUSED с кодом). */

@@ -2,6 +2,7 @@ import {
   emptyUndoCounts,
   type UndoCounts,
   type UndoErrorCode,
+  type UndoPreview,
   type UndoReportItem,
   type UndoReportRow,
 } from '@alpi/shared'
@@ -32,6 +33,8 @@ export interface FakeHistoryApi extends HistoryApi {
   members: HistoryPerson[]
   /** Строки отчёта отката: из них же считаются предпросмотр и итог. */
   report: FakeReportItem[]
+  /** Поля «було — стане» в предпросмотре (тикет 15); null — таких полей у операции нет. */
+  changes: UndoPreview['changes'] | null
   /** Сколько опросов прогресса откат идёт, прежде чем закончиться. */
   undoSteps: number
   /** Отказ предпросмотра и запуска по id операции. */
@@ -111,6 +114,7 @@ export function fakeHistoryApi(
     list: structuredClone(list),
     members: [{ id: 'user-1', name: 'Власник' }],
     report: structuredClone(report),
+    changes: null,
     undoSteps: 1,
     refuse: {},
     jobsWithoutOperation: false,
@@ -138,7 +142,10 @@ export function fakeHistoryApi(
     async preview(projectId, operationId) {
       api.calls.push({ method: 'preview', args: [projectId, operationId] })
       refused(operationId)
-      return countReport(api.report)
+      return {
+        ...countReport(api.report),
+        ...(api.changes ? { changes: structuredClone(api.changes) } : {}),
+      }
     },
     async start(projectId, operationId) {
       api.calls.push({ method: 'start', args: [projectId, operationId] })

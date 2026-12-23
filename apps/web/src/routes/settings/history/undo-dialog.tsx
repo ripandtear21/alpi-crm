@@ -1,8 +1,9 @@
 import {
   type FieldEntity,
   UNDO_SKIP_REASONS,
-  type UndoCounts,
   type UndoLaterEdit,
+  type UndoPreview,
+  type UndoPreviewField,
   type UndoReportItem,
   type UndoReportRow,
 } from '@alpi/shared'
@@ -35,11 +36,13 @@ import './history.css'
 // карточки. Окно не знает, что откатывается: предпросмотр и запуск приходят пропсом `actions`
 // (массовая операция — operationUndo ниже; ключ API за период — тикет 09), прогресс и отчёт —
 // общий `GET /history/undos/:id`. Строки раздела слияний (откат ключа) в списки отчёта не идут:
-// их показывает `reportSection` того, кто открыл окно (тикет crm-history/09).
+// их показывает `reportSection` того, кто открыл окно (тикет crm-history/09). Поля, которые
+// возвращает отмена изменений ключа (название, сумма, имена; тикет 15), предпросмотр показывает
+// построчно: «було — стане» или причина, почему поле останется как есть.
 
 /** Предпросмотр и запуск отката одной цели. Отказ — HistoryApiError с кодом RFC 9457. */
 export interface UndoActions {
-  preview(): Promise<UndoCounts>
+  preview(): Promise<UndoPreview>
   start(): Promise<{ undoId: string }>
 }
 
@@ -222,7 +225,7 @@ export function UndoDialog(props: UndoDialogProps) {
         <div className="undo-dialog__body">
           {preview.isPending && <p role="status">{t('dialog.previewLoading')}</p>}
           {preview.isError && <Notice kind="alert">{errorText(preview.error)}</Notice>}
-          {preview.data && <PreviewCounts counts={preview.data} />}
+          {preview.data && <Preview projectId={projectId} counts={preview.data} />}
           {startError && <Notice kind="alert">{startError}</Notice>}
         </div>
       ) : (
@@ -250,8 +253,8 @@ export function UndoDialog(props: UndoDialogProps) {
   )
 }
 
-/** Предпросмотр: сколько записей вернётся и почему остальные пропущены. */
-function PreviewCounts({ counts }: { counts: UndoCounts }) {
+/** Предпросмотр: сколько записей вернётся, почему остальные пропущены и поля «було — стане». */
+function Preview({ projectId, counts }: { projectId: string; counts: UndoPreview }) {
   const { t } = useTranslation('history')
   const reasons = UNDO_SKIP_REASONS.filter((reason) => counts.skipped[reason] > 0)
   const fields = counts.fields.reverted + counts.fields.skipped
@@ -286,10 +289,52 @@ function PreviewCounts({ counts }: { counts: UndoCounts }) {
           </ul>
         </section>
       )}
+      {counts.changes && (
+        <PreviewChanges projectId={projectId} changes={counts.changes} fields={fields} />
+      )}
       {counts.records.reverted === 0 ? (
         <Notice kind="status">{t('dialog.nothingToRevert')}</Notice>
       ) : (
         <p className="undo-dialog__hint">{t('dialog.warning')}</p>
+      )}
+    </>
+  )
+}
+
+/**
+ * Поля предпросмотра: что вернётся («було — стане») и что останется как есть, с причиной. `fields` —
+ * сколько полей в предпросмотре всего: этапа, ответственного и других прежних полей в строках нет,
+ * они только в числах.
+ */
+function PreviewChanges({
+  projectId,
+  changes: { total, rows },
+  fields,
+}: {
+  projectId: string
+  changes: NonNullable<UndoPreview['changes']>
+  fields: number
+}) {
+  const { t } = useTranslation('history')
+  return (
+    <>
+      <RowList
+        projectId={projectId}
+        title={t('dialog.changesTitle')}
+        items={rows.filter((row) => row.outcome === 'reverted')}
+      />
+      <RowList
+        projectId={projectId}
+        title={t('dialog.keptTitle')}
+        items={rows.filter((row) => row.outcome === 'skipped')}
+      />
+      {total > rows.length && (
+        <p className="undo-dialog__hint">
+          {t('dialog.changesShown', { shown: rows.length, total })}
+        </p>
+      )}
+      {fields > total && (
+        <p className="undo-dialog__hint">{t('dialog.otherFields', { count: fields - total })}</p>
       )}
     </>
   )
@@ -332,46 +377,40 @@ function RunState({ progress }: { progress: UndoProgress | undefined }) {
 /** Отчёт: что вернулось и что пропущено, по записям со ссылками на карточки. */
 function Report({ projectId, items }: { projectId: string; items: UndoReportRow[] }) {
   const { t } = useTranslation('history')
-  const name = usePersonName(projectId)
-  const when = useFormatWhen()
   const records = items.filter((item) => item.entityType !== MERGE_SECTION_ENTITY)
-  const reverted = records.filter((item) => item.outcome === 'reverted')
-  const skipped = records.filter((item) => item.outcome === 'skipped')
   return (
     <>
-      {skipped.length > 0 && (
-        <section aria-label={t('dialog.skippedListTitle')}>
-          <h3 className="undo-dialog__subtitle">{t('dialog.skippedListTitle')}</h3>
-          <ul className="undo-dialog__report">
-            {skipped.map((item) => (
-              <ReportRow
-                key={rowKey(item)}
-                projectId={projectId}
-                item={item}
-                name={name}
-                when={when}
-              />
-            ))}
-          </ul>
-        </section>
-      )}
-      {reverted.length > 0 && (
-        <section aria-label={t('dialog.revertedTitle')}>
-          <h3 className="undo-dialog__subtitle">{t('dialog.revertedTitle')}</h3>
-          <ul className="undo-dialog__report">
-            {reverted.map((item) => (
-              <ReportRow
-                key={rowKey(item)}
-                projectId={projectId}
-                item={item}
-                name={name}
-                when={when}
-              />
-            ))}
-          </ul>
-        </section>
-      )}
+      <RowList
+        projectId={projectId}
+        title={t('dialog.skippedListTitle')}
+        items={records.filter((item) => item.outcome === 'skipped')}
+      />
+      <RowList
+        projectId={projectId}
+        title={t('dialog.revertedTitle')}
+        items={records.filter((item) => item.outcome === 'reverted')}
+      />
     </>
+  )
+}
+
+/** Строка отчёта или предпросмотра: у предпросмотра — ещё и значения поля. */
+type Row = UndoReportRow & Partial<Pick<UndoPreviewField, 'change'>>
+
+/** Раздел со строками по записям; без строк раздела нет. */
+function RowList({ projectId, title, items }: { projectId: string; title: string; items: Row[] }) {
+  const name = usePersonName(projectId)
+  const when = useFormatWhen()
+  if (items.length === 0) return null
+  return (
+    <section aria-label={title}>
+      <h3 className="undo-dialog__subtitle">{title}</h3>
+      <ul className="undo-dialog__report">
+        {items.map((item) => (
+          <ReportRow key={rowKey(item)} projectId={projectId} item={item} name={name} when={when} />
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -435,7 +474,7 @@ function ReportRow({
   when,
 }: {
   projectId: string
-  item: UndoReportRow
+  item: Row
   name: (id: string | null) => string | null
   when: (iso: string) => string
 }) {
@@ -467,6 +506,12 @@ function ReportRow({
           </span>
         </span>
       )}
+      {item.reason === null && item.change !== undefined && (
+        <span>
+          {' — '}
+          <ChangeText change={item.change} />
+        </span>
+      )}
       {item.reason !== null && (
         <span className="undo-dialog__reason">
           {' — '}
@@ -489,6 +534,20 @@ function ReportRow({
       )}
     </li>
   )
+}
+
+/** «було — стане»; null — значений смотрящему не показывают. */
+function ChangeText({ change }: { change: UndoPreviewField['change'] }) {
+  const { t } = useTranslation('history')
+  const format = useFormat()
+  if (change === null) return t('dialog.changeHidden')
+  const text = (value: unknown) => {
+    if (value === null || value === undefined || value === '') return t('dialog.emptyValue')
+    return typeof value === 'number'
+      ? format.formatNumber(value, { maximumFractionDigits: 2 })
+      : `«${String(value)}»`
+  }
+  return t('dialog.change', { from: text(change.from), to: text(change.to) })
 }
 
 /** Кто менял после операции: участник, ключ API, источник регистраций или система. */

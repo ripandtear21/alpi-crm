@@ -6,6 +6,7 @@ import {
   UNDO_WINDOW_DAYS,
   type UndoCounts,
   type UndoErrorCode,
+  type UndoPreview,
   type UndoReportRow,
   type UndoSkipReason,
 } from '@alpi/shared'
@@ -23,6 +24,7 @@ import {
 import { problem } from '../http/problem.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
+import { previewResponse } from './preview.ts'
 import { recordTitles, titleKey } from './titles.ts'
 import {
   type EnqueueUndo,
@@ -444,7 +446,9 @@ export function historyRoutes({ undo, enqueue }: HistoryDeps) {
       })
       await sql`rollback to savepoint undo_preview`.execute(db)
       await sql`release savepoint undo_preview`.execute(db)
-      return result.ok ? c.json<UndoCounts>(result.value) : refused(c, result)
+      return result.ok
+        ? c.json<UndoPreview>(await previewResponse(c, result.value))
+        : refused(c, result)
     })
     .post('/operations/:id/undo', async (c) => {
       const db = c.var.db
