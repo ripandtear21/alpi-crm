@@ -23,7 +23,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { type DragEvent, useEffect, useRef, useState } from 'react'
+import { type DragEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { CustomValues } from '../../components/custom-fields/custom-fields-api.tsx'
 import { readRequiredFieldsMissing } from '../../components/custom-fields/required-fields.ts'
@@ -508,6 +508,9 @@ function BoardView({
   const { t: tFilters } = useTranslation('filters')
   const queryClient = useQueryClient()
   const phone = useMediaQuery(PHONE_QUERY)
+  /** Телефон: сортировка, условия и закрытые сделки развёрнуты кнопкой «Ще». */
+  const [moreOpen, setMoreOpen] = useState(false)
+  const moreId = useId()
   const nextTask = nextTaskFilter({
     field: t('nextTask.title'),
     state: (state) => t(`nextTask.state.${state}`),
@@ -752,6 +755,57 @@ function BoardView({
     })
   }
 
+  const pinned = (
+    <PinnedFilters
+      api={api.menu}
+      projectId={projectId}
+      type="deals"
+      selection={menu.selection}
+      onSelect={select}
+    />
+  )
+  const sortChoice = (
+    <SortChoice
+      sort={sort}
+      onChange={chooseSort}
+      columnLabel={(column) => t(`kanban.sort.columns.${column}`)}
+    />
+  )
+  const conditions = (
+    <ToolbarRow
+      start={
+        <QuickConditions
+          key={quickKey}
+          api={api.menu}
+          projectId={projectId}
+          entity="deals"
+          value={{ selection: menu.selection, quick: menu.quick }}
+          onChange={(quick) => changeMenu({ ...menu, quick })}
+          options={options}
+          customFields={customFields}
+          fieldLabels={nextTask.fieldLabels}
+          visibilities={visibilities}
+          onSaved={(filter) => {
+            setQuickKey((n) => n + 1)
+            changeMenu({
+              ...menu,
+              selection: { kind: 'filter', id: filter.id },
+              quick: [],
+              tree: EMPTY_FILTER,
+            })
+          }}
+          aside={
+            <Button size="sm" variant="quiet" onClick={() => setView({ ...view, closed: !closed })}>
+              {closed ? t('kanban.hideClosed') : t('kanban.showClosed')}
+            </Button>
+          }
+        />
+      }
+    />
+  )
+  /** Сколько включено за «Ще» на телефоне: свёрнутая строка не прячет, что доска сужена. */
+  const moreActive = menu.quick.length + (closed ? 1 : 0)
+
   const header = (
     // Поиск записи у условий-ссылок «Організація», «Контакт» (тикет crm-filters/32).
     <RecordLookupProvider api={api.menu} projectId={projectId}>
@@ -839,62 +893,44 @@ function BoardView({
             )
           }
         />
-        {pipeline && (
-          <>
-            <ToolbarRow
-              start={
-                <PinnedFilters
-                  api={api.menu}
-                  projectId={projectId}
-                  type="deals"
-                  selection={menu.selection}
-                  onSelect={select}
-                />
-              }
-              end={
-                <SortChoice
-                  sort={sort}
-                  onChange={chooseSort}
-                  columnLabel={(column) => t(`kanban.sort.columns.${column}`)}
-                />
-              }
-            />
-            <ToolbarRow
-              start={
-                <QuickConditions
-                  key={quickKey}
-                  api={api.menu}
-                  projectId={projectId}
-                  entity="deals"
-                  value={{ selection: menu.selection, quick: menu.quick }}
-                  onChange={(quick) => changeMenu({ ...menu, quick })}
-                  options={options}
-                  customFields={customFields}
-                  fieldLabels={nextTask.fieldLabels}
-                  visibilities={visibilities}
-                  onSaved={(filter) => {
-                    setQuickKey((n) => n + 1)
-                    changeMenu({
-                      ...menu,
-                      selection: { kind: 'filter', id: filter.id },
-                      quick: [],
-                      tree: EMPTY_FILTER,
-                    })
-                  }}
-                  aside={
-                    <Button
-                      size="sm"
-                      variant="quiet"
-                      onClick={() => setView({ ...view, closed: !closed })}
-                    >
-                      {closed ? t('kanban.hideClosed') : t('kanban.showClosed')}
-                    </Button>
-                  }
-                />
-              }
-            />
-          </>
-        )}
+        {pipeline &&
+          (phone ? (
+            <>
+              {/*
+               * Телефон (тикет crm-pipedrive-look/74): быстрые фильтры — одной строкой.
+               * Закреплённые листаются вбок; сортировка, условия и закрытые сделки — за «Ще».
+               */}
+              <ToolbarRow
+                start={pinned}
+                end={
+                  <Button
+                    size="sm"
+                    aria-expanded={moreOpen}
+                    aria-controls={moreId}
+                    aria-label={
+                      moreActive > 0
+                        ? t('kanban.moreActive', { active: moreActive })
+                        : t('kanban.moreLabel')
+                    }
+                    onClick={() => setMoreOpen(!moreOpen)}
+                  >
+                    {t('kanban.more')}
+                    {moreActive > 0 && <Badge>{moreActive}</Badge>}
+                    <span aria-hidden="true">{moreOpen ? '▴' : '▾'}</span>
+                  </Button>
+                }
+              />
+              <div id={moreId} className="kanban-more" hidden={!moreOpen}>
+                <ToolbarRow start={sortChoice} />
+                {conditions}
+              </div>
+            </>
+          ) : (
+            <>
+              <ToolbarRow start={pinned} end={sortChoice} />
+              {conditions}
+            </>
+          ))}
       </PageToolbar>
       {editor && (
         <FilterEditor
