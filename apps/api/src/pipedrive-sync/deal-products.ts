@@ -56,7 +56,7 @@ import { projectIds } from './trash-links.ts'
 /** Сделок в одном запросе `/api/v2/deals/products` (исследование, раздел 2). */
 export const DEAL_PRODUCTS_BATCH = 100
 
-const DEAL_PRODUCTS_PATH = '/api/v2/deals/products'
+export const DEAL_PRODUCTS_PATH = '/api/v2/deals/products'
 
 /**
  * Поле сделки v2, без которого все сделки запрашиваются за товарами: `include_fields` списка
@@ -112,6 +112,10 @@ function toDealSummary(raw: unknown): PdDealSummary {
     productsCount: pd.products_count ?? null,
   }
 }
+
+/** За товарами сделки идут: она не удалена, и товары у неё есть или их число неизвестно (null). */
+export const asksDealProducts = (deal: Pick<PdDealSummary, 'deleted' | 'productsCount'>) =>
+  !deal.deleted && deal.productsCount !== 0
 
 /** Строка товара сделки Pipedrive в виде CRM. */
 export interface PdDealProduct {
@@ -188,7 +192,7 @@ export async function* dealProductPages(
   const wanted = new Map<number, boolean>()
   for await (const raw of rawDeals) {
     const deal = toDealSummary(raw)
-    wanted.set(deal.pipedriveId, !deal.deleted && deal.productsCount !== 0)
+    wanted.set(deal.pipedriveId, asksDealProducts(deal))
   }
   const ids = [...wanted].filter(([, own]) => own).map(([id]) => id)
   for (let i = 0; i < ids.length; i += DEAL_PRODUCTS_BATCH) {

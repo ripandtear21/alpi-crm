@@ -117,6 +117,8 @@ export interface PipedriveClientOptions {
   requestsPerSecond?: number
   /** Предел расхода этим клиентом, токенов; запрос сверх него не уходит. */
   maxTokens?: number
+  /** Вес запроса в токенах; по умолчанию `requestWeight`. */
+  weight?: (path: string, kind: RequestKind) => number
   /** Подменяется в тестах; сеть в тестах не ходит. */
   fetch?: typeof fetch
   /** Пауза; подменяется в тестах. */
@@ -402,7 +404,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     const url = new URL((VERSIONED_PATH.test(path) ? base.origin : base.href) + path)
     for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, String(value))
     const what = `GET ${path}`
-    const weight = requestWeight(path, kind)
+    const weight = (options.weight ?? requestWeight)(path, kind)
 
     for (let attempt = 1; ; attempt++) {
       charge(weight, what)

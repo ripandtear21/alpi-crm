@@ -91,6 +91,12 @@ const activitySchema = z.object({
   update_time: timeSchema,
 })
 
+/**
+ * Читает ли загрузка поле задачи Pipedrive `code`. Поля не из схемы (`outcome`, пользовательские) она
+ * отбрасывает: ни одного их варианта CRM не знает (пробный прогон считает такие задачи).
+ */
+export const loadsTaskField = (code: string): boolean => Object.hasOwn(activitySchema.shape, code)
+
 const activityTypeKeySchema = z.object({ id: pipedriveIdSchema, key_string: z.string().nullish() })
 
 /** Задача Pipedrive в виде CRM (без проекта: дата и время считаются при записи). */

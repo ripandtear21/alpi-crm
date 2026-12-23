@@ -456,17 +456,19 @@ interface PdDealLabels {
   labelIds: number[]
 }
 
+/** id меток из `label_ids` сделки, каждый — один раз; не список — меток нет. */
+export function pdLabelIds(value: unknown): number[] {
+  const ids: unknown[] = Array.isArray(value) ? value : []
+  return [...new Set(ids.filter((v): v is number => pipedriveIdSchema.safeParse(v).success))]
+}
+
 function readDealLabels(raw: unknown): PdDealLabels | null {
   if (!isObject(raw)) return null
   const id = pipedriveIdSchema.safeParse(raw.id)
   if (!id.success) return null
   const time = (value: unknown) => (typeof value === 'string' ? value : null)
   const { updatedAt } = pdTimes('deal', id.data, time(raw.add_time), time(raw.update_time))
-  const ids = Array.isArray(raw.label_ids) ? raw.label_ids : []
-  const labelIds = [
-    ...new Set(ids.filter((v): v is number => pipedriveIdSchema.safeParse(v).success)),
-  ]
-  return { pipedriveId: id.data, updatedAt, labelIds }
+  return { pipedriveId: id.data, updatedAt, labelIds: pdLabelIds(raw.label_ids) }
 }
 
 /** Исходы, после которых в проекте живая копия этой версии или новее. */
