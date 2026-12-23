@@ -740,7 +740,10 @@ describe('задачи при слиянии', () => {
       let renaming: Promise<Response> | undefined
       await h.owner.transaction().execute(async (trx) => {
         await sql`select id from note where id = ${note} for update`.execute(trx)
-        merging = send('contact', survivor, merged)
+        merging = call('POST', `/v1/contacts/${survivor}/merge`, {
+          merge_contact_id: merged,
+          deal_pairs: [{ keep_deal_id: kept, merge_deal_id: hidden }],
+        })
         await waitForWaiters(1, 'слияние ждёт заметку')
         renaming = call('PATCH', `/v1/tasks/${task}`, { subject: 'Нова тема' })
         await waitForWaiters(2, 'правка ждёт задачу')

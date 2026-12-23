@@ -364,9 +364,12 @@ describe('окно «Нова угода»: открытые сделки кли
     expect(hint.textContent).toContain('Є й інші, тут — останні змінені.')
   })
 
-  it('список не загрузился — подсказки нет, сделка создаётся', async () => {
+  it.each([
+    ['ещё загружается', () => new Promise<never>(() => {})],
+    ['не загрузился', () => Promise.reject(new DealsApiError(500, 'UNKNOWN'))],
+  ])('список %s — подсказки нет, кнопка не ждёт, сделка создаётся', async (_name, openDeals) => {
     const api = fakeDealsApi([openOf('Курс А')])
-    api.openDeals = () => Promise.reject(new DealsApiError(500, 'UNKNOWN'))
+    api.openDeals = openDeals
     const { form } = await openDialog({ api })
     await chooseMarko(form)
     submit()

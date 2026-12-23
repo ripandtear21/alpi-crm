@@ -1143,11 +1143,12 @@ describe('слияние контактов с откатом', () => {
           await mergeWith(user, survivor.id, second.id, [[mine, foreign]]),
           422,
         )
-        expect(JSON.parse(refused).code).toBe('MERGE_DEAL_PAIR_INVALID')
+        const { code, details } = JSON.parse(refused)
+        expect(code).toBe('MERGE_DEAL_PAIR_INVALID')
         expect(refused).not.toContain(foreign)
         // Тот же отказ, что у сделки, которой нет.
         const absent = await mergeWith(user, survivor.id, second.id, [[mine, randomUUID()]])
-        expect(await problemOf(absent)).toEqual(JSON.parse(refused))
+        expect(await problemOf(absent)).toEqual({ code, details })
         const preview = await silent(await previewWith(user, survivor.id, second.id), 200)
         expect((JSON.parse(preview) as MergePreview).dealPairs).toEqual([])
         expect(preview).not.toContain(foreign)

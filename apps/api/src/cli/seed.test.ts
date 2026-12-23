@@ -580,17 +580,21 @@ describe('pnpm seed', () => {
     )
   })
 
-  it('ни у одного контакта нет двух открытых неархивных сделок в воронке; email только example.com, телефоны тестовые', async () => {
-    const { rows: doubles } = await sql<{ n: number }>`
-      select count(*)::int as n from (
-        select 1 from deal
-        where status = 'open' and archived_at is null and deleted_at is null
-          and merged_into_id is null
-        group by project_id, pipeline_id, primary_contact_id
-        having count(*) > 1
-      ) t
+  it('две открытые сделки в воронке — только у контакта, заведённого для этого (тикет crm-deals/17); email только example.com, телефоны тестовые', async () => {
+    const { rows: doubles } = await sql<{ key: string; n: number }>`
+      select l.external_id as key, count(*)::int as n from deal d
+        left join external_link l on l.project_id = d.project_id and l.source = ${SEED_SOURCE}
+          and l.entity_type = 'contact' and l.entity_id = d.primary_contact_id::text
+      where d.status = 'open' and d.archived_at is null and d.deleted_at is null
+        and d.merged_into_id is null
+      group by d.project_id, d.pipeline_id, d.primary_contact_id, l.external_id
+      having count(*) > 1
     `.execute(h.owner)
-    expect(doubles).toEqual([{ n: 0 }])
+    // По одному такому контакту в каждом из двух проектов.
+    expect(doubles).toEqual([
+      { key: 'dup-archived', n: 2 },
+      { key: 'dup-archived', n: 2 },
+    ])
 
     const emails = await h.owner.selectFrom('contact_email').select('email').execute()
     expect(emails.length).toBeGreaterThan(0)

@@ -644,13 +644,8 @@ describe('надсмотрщик за дублями', () => {
         [[x, y, z].sort()[0], [u, v].sort()[0]].sort(),
       )
       expect(
-        await ok<{ contact: number; deal: number }>(
-          await call(admin, 'GET', '/v1/duplicates/count'),
-        ),
-      ).toEqual({
-        contact: 2,
-        deal: 0,
-      })
+        await ok<{ contact: number }>(await call(admin, 'GET', '/v1/duplicates/count')),
+      ).toEqual({ contact: 2 })
       const bad = await call(admin, 'GET', '/v1/duplicates?type=lead')
       expect(bad.status).toBe(400)
       expect((await problemOf(bad)).code).toBe('INVALID_DUPLICATES')

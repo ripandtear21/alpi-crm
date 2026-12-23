@@ -367,6 +367,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         currency: input.currency,
         ownerId: input.ownerId,
         ownerName: input.ownerId === FAKE_ME.id ? FAKE_ME.name : FAKE_COLLEAGUE.name,
+        ...(input.contactId === undefined ? {} : { primaryContactId: input.contactId }),
         contactName: contact ? `${contact.firstName} ${contact.lastName ?? ''}`.trim() : null,
         organizationName:
           api.organizations.find((org) => org.id === input.organizationId)?.name ?? null,

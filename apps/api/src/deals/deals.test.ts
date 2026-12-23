@@ -749,16 +749,17 @@ describe('сделки', () => {
 
     it('прочее нарушение уникальности запись сделки не проглатывает', async () => {
       const contact = await createContact(admin, 'База')
+      const participant = await createContact(admin, 'Учасник бази')
       const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
       await expect(
         inProject(projectA, (trx) =>
           guardedWrite({ db: trx } as unknown as DealContext, () =>
-            sql`insert into deal (id, project_id, title, pipeline_id, stage_id, primary_contact_id)
-                values (${deal.id}, ${projectA}, 'Т', ${deal.pipelineId}, ${deal.stageId},
-                  ${contact.id})`.execute(trx),
+            sql`insert into deal_participant (project_id, deal_id, contact_id)
+                values (${projectA}, ${deal.id}, ${participant.id}),
+                  (${projectA}, ${deal.id}, ${participant.id})`.execute(trx),
           ),
         ),
-      ).rejects.toMatchObject({ code: '23505', constraint: 'deal_pkey' })
+      ).rejects.toMatchObject({ code: '23505' })
     })
   })
 
@@ -905,7 +906,7 @@ describe('сделки', () => {
       expect(left).toEqual([])
     })
 
-    it('10 параллельных созданий открытой сделки одного контакта в воронке — ровно одна', async () => {
+    it('10 параллельных созданий открытой сделки одного контакта в воронке — все проходят', async () => {
       const contact = await createContact(admin, 'Гонка')
       const pipeline = await createPipeline(projectA, ['g1'])
       const results = await Promise.all(
@@ -917,14 +918,13 @@ describe('сделки', () => {
           }),
         ),
       )
-      const statuses = results.map((r) => r.status).sort()
-      expect(statuses).toEqual([201, ...Array(9).fill(409)])
+      expect(results.map((r) => r.status)).toEqual(Array(10).fill(201))
       const rows = await h.owner
         .selectFrom('deal')
         .select('id')
         .where('pipeline_id', '=', pipeline.id)
         .execute()
-      expect(rows).toHaveLength(1)
+      expect(rows).toHaveLength(10)
     })
 
     it('2 параллельных «взять в работу» — один ответственный, второму 409', async () => {

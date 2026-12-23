@@ -658,14 +658,14 @@ describe('слияние сделок', () => {
         .execute()
     })
 
-    it('после слияния у контакта второй сделки можно открыть новую в той же воронке', async () => {
+    it('у контакта второй сделки до и после слияния можно открыть новую в той же воронке', async () => {
       const { pipeline, survivor, merged } = await pair()
       const twin = await call(admin, 'POST', '/v1/deals', {
         title: 'Друга відкрита',
         pipelineId: pipeline.id,
         contactId: merged.primaryContactId,
       })
-      expect(twin.status).toBe(409)
+      expect(twin.status).toBe(201)
       await json(await merge(survivor.id, merged.id))
       await createDeal({ pipelineId: pipeline.id, contactId: merged.primaryContactId })
     })

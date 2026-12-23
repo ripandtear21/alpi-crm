@@ -803,7 +803,7 @@ describe('запись', () => {
 
   it('удалена в Pipedrive — в корзину с update_time; старая живая версия не возвращает, новая возвращает; проблемы сняты', async () => {
     await upsert(deal(1060, { person_id: 917 }))
-    await upsert(deal(1061, { person_id: 917, update_time: T2 }))
+    await upsert(deal(1060, { person_id: 917, currency: 'PLN', update_time: T2 }))
     expect(await openIssues(1060)).toHaveLength(1)
     const id = (await dealIn(1060)).id
     const [deleted] = await upsert(
