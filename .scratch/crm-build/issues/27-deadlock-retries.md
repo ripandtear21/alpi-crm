@@ -1,7 +1,8 @@
 # Один повтор после взаимной блокировки не помогает: человек получает 500
 
 Type: bug
-Status: claimed 2026-12-23T22:17Z
+Status: done 2026-12-23T22:50Z
+PR: #466
 Branch: crm-build-27-deadlock-retries
 Blocked by: 25
 Source: падение CI на PR #465, 2026-12-23, [запуск 51447663249](https://github.com/ripandtear21/alpi-crm/actions/runs/51447663249), задание vitest 6/6, `apps/api/src/tasks/bulk.test.ts:357`; решение агента-оркестратора, не решение владельца: владелец может изменить
@@ -31,16 +32,22 @@ PR #465 менял только документы, а тест «взаимна
 - [ ] Тест: сцепилась и первая попытка, и повтор — запрос успешен, история, событие и уведомление записаны один раз.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1` exit 0 · mac - · 6c9b61ca8c19ad2a5093946b08f32aea931042b4
+  - evidence: review pass · PR #466 · - - · a0de174e60b88c3b581f547a187696a1de5fa9cd
 - [ ] Тест: сцепляется каждая попытка — 503 `RECORDS_BUSY`, не записано ничего; тот же запрос с прежним `Idempotency-Key` потом проходит.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts apps/api/src/deals/transfer-tasks.test.ts --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
+  - evidence: review pass · PR #466 · - - · a0de174e60b88c3b581f547a187696a1de5fa9cd
 - [ ] Тест: новые попытки не начинаются позже предела времени.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/busy-retry.test.ts --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/busy-retry.test.ts --maxWorkers 1` exit 0 · mac - · 6c9b61ca8c19ad2a5093946b08f32aea931042b4
+  - evidence: review pass · PR #466 · - - · a0de174e60b88c3b581f547a187696a1de5fa9cd
 - [ ] Прежний тест `bulk.test.ts`, «вторая попытка», проходит подряд не меньше 20 раз.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts --maxWorkers 1` exit 0, оба действия по 30 раз подряд (временно repeats 29) · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
+  - evidence: review pass · PR #466 · - - · a0de174e60b88c3b581f547a187696a1de5fa9cd
 - [ ] Тест экранов: отказ показан просьбой повторить на украинском и русском — в списке задач, карточке сделки и списке сделок.
   - evidence: test-run pass · `pnpm vitest run tasks-page.test.tsx deal-owner.test.tsx inline-cell.test.tsx --maxWorkers 1` exit 0 · mac - · fe08afff59dd9f9059f31197f24361a816e932e4
+  - evidence: review pass · PR #466 · - - · a0de174e60b88c3b581f547a187696a1de5fa9cd
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51454606191 · ci - · a0de174e60b88c3b581f547a187696a1de5fa9cd
 
 Проверка: линза правильности (`correctness`) с вниманием к блокировкам и повторам.
 
