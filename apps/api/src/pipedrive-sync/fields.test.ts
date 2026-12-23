@@ -285,6 +285,10 @@ describe('поля сделки из поддельного Pipedrive', () => {
   it('все поддержанные типы заведены с тем же названием, группой и порядком вариантов; неподдержанный — UNMAPPED_FIELD и значение в pipedrive_unmapped', async () => {
     const project = await newProject('Поля всіх типів')
     await pdLink(project.id, 'pipeline', project.pipelineId, '501')
+    await h.owner
+      .insertInto('pipedrive_route')
+      .values({ pipedrive_pipeline_id: 501, project_id: project.id, pipeline_code: 'pd-501' })
+      .execute()
     const supported = [
       rawField('Коментар джерела', 'varchar'),
       rawField('Автодоповнення', 'varchar_auto'),

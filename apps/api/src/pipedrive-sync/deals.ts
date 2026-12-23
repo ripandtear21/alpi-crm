@@ -263,6 +263,14 @@ export async function fetchDeals(
   return items
 }
 
+/**
+ * Сделка открыта в Pipedrive (и в его архиве — тоже) и не удалена. Одно правило у сверки загрузки
+ * (load-check.ts) и пробного прогона (probe.ts): по его числу решают, что не переносить.
+ */
+export function isOpenDeal(raw: Record<string, unknown>): boolean {
+  return raw.status === 'open' && raw.is_deleted !== true
+}
+
 /** Пользователи и поля, которые нужны записи сделок. */
 export interface DealSyncContext {
   db: Kysely<Database>

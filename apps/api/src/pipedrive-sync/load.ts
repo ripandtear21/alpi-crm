@@ -44,7 +44,7 @@ import {
   recordId,
   type WritePlace,
 } from './entities.ts'
-import { closeFilledFields } from './fields.ts'
+import { closeFilledFields, syncFieldPipelines } from './fields.ts'
 import { PENDING_LINK } from './issues.ts'
 import { type LoadArchive, loadArchive } from './load-archive.ts'
 import {
@@ -1374,6 +1374,11 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
   // Записи, записанные раньше своих полей (`--entities contact`, затем полная), их уже получили.
   if (written.has('field')) for (const id of ids) await closeFilledFields(db, id)
+  // Есть ли у поля значения в проекте, видно только теперь: сделки и лиды записаны.
+  if ((['field', 'deal', 'lead'] as const).some((name) => written.has(name))) {
+    const dealFields = [...(await ctx.fields('deal')).values()]
+    for (const id of ids) await syncFieldPipelines(db, id, dealFields)
+  }
 
   // Итог — только из сохранённого: состояние читается из базы, списки сверяются с базой.
   await saveState(db, progress, Number.POSITIVE_INFINITY)

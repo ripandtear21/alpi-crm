@@ -1,7 +1,7 @@
 import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
-import { NO_CONTACT, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
+import { isOpenDeal, NO_CONTACT, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   type EntityResult,
   entityDef,
@@ -235,11 +235,6 @@ const FIELD_ISSUES = {
 
 const has = <K extends string>(record: Record<K, unknown>, key: string): key is K =>
   Object.hasOwn(record, key)
-
-/** Сделка открыта в Pipedrive (и в его архиве — тоже) и не удалена. */
-function isOpenDeal(raw: Raw): boolean {
-  return raw.status === 'open' && raw.is_deleted !== true
-}
 
 /** Причина в самой записи: такую загрузка и не пишет. */
 function ownReason(list: ArchiveList, raw: Raw): string | null {

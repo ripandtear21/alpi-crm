@@ -1,8 +1,14 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
+import { deal, LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { FAKE_PERSONAL, FAKE_TOKEN, fakePipedrive } from '../pipedrive-sync/probe-fake.ts'
+import { runRouteCommand } from '../pipedrive-sync/routes.ts'
+import { dbContent } from '../pipedrive-sync/testing/db-content.ts'
+import { load, loadBench, openBase } from '../pipedrive-sync/testing/load-bench.ts'
 import { archiveDir, DEFAULT_ARCHIVE_DIR, runPipedriveSyncCli } from './pipedrive-sync.ts'
 
 // `pnpm pipedrive-sync probe` (тикет crm-pipedrive-sync/05): только GET, отчёт в папку архива,
@@ -37,7 +43,7 @@ describe('pipedrive-sync probe', () => {
     expect(report).toContain('# Пробный прогон Pipedrive — 2026-12-13')
     expect(lines).toContain(`Отчёт: ${file}`)
     expect(output).toContain(
-      'Сделки: 8 (открытые 3, выигранные 1, проигранные 1, удалённые 1, архивные 2)',
+      'Сделки: 8 (открытые 4, из них в архиве Pipedrive 1; выигранные 1, проигранные 1, удалённые 1, остальные архивные 1)',
     )
     expect(output).toContain('пары «контакт и воронка» с ≥ 2 открытыми: 1 (сделок 2)')
     expect(output).toContain('Без контакта: 1')
@@ -140,6 +146,129 @@ describe('pipedrive-sync probe', () => {
       expect(fake.requests).toHaveLength(0)
     }
   })
+})
+
+describe('pipedrive-sync probe: маршруты из базы', () => {
+  loadBench()
+
+  const probe = async (databaseUrl: string | undefined) => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const result = await run(['probe'], {
+      PIPEDRIVE_API_TOKEN: FAKE_TOKEN,
+      PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
+      ...(databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl }),
+    })
+    return { ...result, report: readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8') }
+  }
+  /** Прогон дошёл до конца, но маршруты — «не проверено», а не «нет»; причина — в выводе и отчёте. */
+  const expectUnchecked = (result: Awaited<ReturnType<typeof probe>>, why: string) => {
+    expect(result.exit, result.output).toBe(0)
+    expect(result.report).toContain('| ALPI продажі | 1 | не проверено | 2 |')
+    expect(result.report).not.toContain('| нет | 2 |')
+    expect(result.report).toContain(why)
+    expect(result.lines.join('\n')).toContain(`Маршруты воронок: не проверено. ${why}`)
+    expect(result.errors.join('\n')).toContain(`Маршруты воронок не проверены. ${why}`)
+  }
+
+  it('маршрут и список «не переносить» — в таблице; база та же, в Pipedrive только GET', async () => {
+    const base = await openBase('probe_routes', () => {})
+    await runRouteCommand(base.app, ['unset', '2'])
+    const startedAt = new Date()
+    const before = await dbContent(base.owner, startedAt)
+    const some = await probe(base.appUrl)
+    expect(some.exit).toBe(0)
+    expect(some.report).toContain('| ALPI продажі | 1 | alpi, воронка pd-1 | 2 |')
+    expect(some.report).toContain('| Франч воронка | 2 | нет | 2 | 1 |')
+    expect(some.output).toContain(
+      'Воронки без маршрута, их сделки в CRM не попадут: 1, открытых сделок в них: 2, из них в архиве Pipedrive: 1 («Франч воронка» (id 2) — 2)',
+    )
+    expect(some.fake.requests.every((r) => r.method === 'GET')).toBe(true)
+    expect(await dbContent(base.owner, startedAt)).toEqual(before)
+
+    await runRouteCommand(base.app, ['skip', '2'])
+    expect((await probe(base.appUrl)).report).toContain('| Франч воронка | 2 | не переносить | 2 |')
+  })
+
+  it.each([
+    ['без маршрута', 'unset', 'нет'],
+    ['«не переносить»', 'skip', 'не переносить'],
+  ])(
+    'воронка %s: открытых сделок в прогоне столько же, сколько назовёт загрузка, и архивные — тоже',
+    async (_, action, cellText) => {
+      const base = await openBase(`probe_as_load_${action}`, (state) => {
+        // Из 15 открытых сделок воронки 2 пять — в архиве Pipedrive, ещё одна открытая удалена.
+        for (const n of [2, 4, 6, 8, 10]) state.deals.set(1000 + n, deal(n, { is_archived: true }))
+        state.deals.set(1012, deal(12, { is_deleted: true }))
+        // Выигранная из архива — не открытая.
+        state.deals.set(1032, deal(32, { is_archived: true }))
+      })
+      await runRouteCommand(base.app, ['unset', '2'])
+      if (action === 'skip') await runRouteCommand(base.app, ['skip', '2'])
+      const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+      const lines: string[] = []
+      await runPipedriveSyncCli(['probe'], {
+        env: {
+          PIPEDRIVE_API_TOKEN: LOAD_TOKEN,
+          PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
+          DATABASE_URL: base.appUrl,
+        },
+        cwd: archive,
+        out: { log: (m) => lines.push(m), error: () => {} },
+        fetch: base.fake.fetch,
+        now: () => NOW,
+        sleep: async () => {},
+      })
+      const report = readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8')
+
+      const loaded = await load(base)
+      expect(loaded?.unrouted).toEqual([{ id: 2, open: 14, skipped: action === 'skip' }])
+      expect(report).toContain(`| Франч | 2 | ${cellText} | 14 | 5 |`)
+      expect(lines.join('\n')).toContain(
+        'открытых сделок в них: 14, из них в архиве Pipedrive: 5 («Франч» (id 2) — 14)',
+      )
+    },
+    60_000,
+  )
+
+  it('DATABASE_URL не задан — прогон как раньше, и сказано, что задать', async () => {
+    expectUnchecked(await probe(undefined), 'База CRM не задана. Задайте DATABASE_URL')
+  })
+
+  it.each([
+    ['база не отвечает', 'postgres://tajemna:parol-bazy@127.0.0.1:1/none', 'ошибка ECONNREFUSED'],
+    ['адрес не разобрать', 'postgres://tajemna:parol-bazy@[bad', 'ошибка ERR_INVALID_URL'],
+  ])('%s — причина кодом, без адреса, роли и пароля', async (_, url, why) => {
+    const result = await probe(url)
+    expectUnchecked(result, `База CRM не прочитана: ${why}`)
+    expect(`${result.report}${result.output}`).not.toMatch(/tajemna|parol-bazy|127\.0\.0\.1/)
+  })
+
+  it('роль, которая обходит row-level security, не годится; нет таблицы — тоже «не проверено»', async () => {
+    const base = await openBase('probe_refused', () => {})
+    await sql`create role probe_bypass login bypassrls password 'vygadanyi' in role alpi_app`.execute(
+      base.owner,
+    )
+    const url = new URL(base.appUrl)
+    Object.assign(url, { username: 'probe_bypass', password: 'vygadanyi' })
+    const bypass = await probe(url.href)
+    expectUnchecked(bypass, 'База CRM не прочитана: не ответила или роль не годится')
+    expect(bypass.output).not.toContain('probe_bypass')
+
+    await sql`drop table pipedrive_pipeline_skip`.execute(base.owner)
+    expectUnchecked(await probe(base.appUrl), 'База CRM не прочитана: ошибка 42P01')
+  })
+
+  it('сервер принял соединение и молчит — прогон ждёт недолго и идёт дальше', async () => {
+    const silent = createServer(() => {}).listen(0, '127.0.0.1')
+    await new Promise((ready) => silent.once('listening', ready))
+    const { port } = silent.address() as AddressInfo
+    try {
+      const result = await probe(`postgres://nobody@127.0.0.1:${port}/none`)
+      expectUnchecked(result, 'База CRM не прочитана: не ответила')
+    } finally {
+      silent.close()
+    }
+  }, 30_000)
 })
 
 describe('pipedrive-sync load и route без базы', () => {

@@ -10,6 +10,7 @@ import type { Database } from '@alpi/db'
 import type { FieldType } from '@alpi/shared'
 import type { Transaction } from 'kysely'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from '../pipedrive-sync/links.ts'
+import { emptyCopies } from '../pipedrive-sync/routes.ts'
 
 export interface TargetMember {
   userId: string
@@ -39,7 +40,7 @@ export interface TargetCatalog {
   timezone: string
   /** Действующие участники проекта. */
   members: TargetMember[]
-  /** Воронки без архивных, этапы без удалённых. */
+  /** Воронки без архивных и без пустых копий прежних привязок (routes.ts), этапы без удалённых. */
   pipelines: TargetPipeline[]
   lostReasons: Array<{ id: string; name: string }>
   products: Array<{ id: string; name: string }>
@@ -85,6 +86,7 @@ export async function loadTarget(
     .where('archived_at', 'is', null)
     .orderBy('position')
     .execute()
+  const empty = await emptyCopies(trx, project.id)
   const stages = await trx
     .selectFrom('stage')
     .select(['id', 'name', 'pipeline_id'])
@@ -146,11 +148,15 @@ export async function loadTarget(
     code: project.code,
     timezone: project.timezone,
     members: members.map((m) => ({ userId: m.userId, email: m.email.trim().toLowerCase() })),
-    pipelines: pipelines.map((p) => ({
-      id: p.id,
-      name: p.name,
-      stages: stages.filter((s) => s.pipeline_id === p.id).map((s) => ({ id: s.id, name: s.name })),
-    })),
+    pipelines: pipelines
+      .filter((p) => !empty.has(p.id))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        stages: stages
+          .filter((s) => s.pipeline_id === p.id)
+          .map((s) => ({ id: s.id, name: s.name })),
+      })),
     lostReasons,
     products,
     taskTypes,

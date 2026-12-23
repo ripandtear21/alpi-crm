@@ -4,11 +4,12 @@
 //   pnpm stand up [--no-build]            — поднять (работает, пока открыто окно; Ctrl+C — стоп)
 //   pnpm stand owner <email> [имя]        — создать владельца CRM (пароль спросит скрыто)
 //   pnpm stand route set <id> <проект>    — маршрут воронки Pipedrive; route list — все маршруты
+//   pnpm stand probe [--max-tokens N]     — pipedrive-sync probe с маршрутами стенда; базу не меняет
 //   pnpm stand load [--dry-run] […]       — pipedrive-sync load (токен спросит скрыто)
 //   pnpm stand delete                     — удалить стенд вместе с данными
 //
 // Запускает их stand.ts. Папка — ALPI_STAND_DIR или ~/alpi-crm-stand (local-stand-dir.ts). Секреты стенда — только в
-// его файле 0600 и в окружении его процессов; токен Pipedrive — только в памяти процесса load.
+// его файле 0600 и в окружении его процессов; токен Pipedrive — только в памяти процесса probe и load.
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
@@ -42,6 +43,7 @@ const USAGE = `Локальный стенд CRM. Команды:
   pnpm stand route unset <id воронки Pipedrive>        снять маршрут
   pnpm stand route skip <id воронки Pipedrive>         не переносить (unskip — вернуть)
   pnpm stand route list                  какие воронки куда идут
+  pnpm stand probe                       посчитать записи Pipedrive и проверить маршруты
   pnpm stand load --dry-run              проверка загрузки: в базе ничего не остаётся
   pnpm stand load                        загрузка из Pipedrive
   pnpm stand delete                      удалить стенд вместе с данными`
@@ -79,6 +81,8 @@ export async function runLocalStand(args: string[], deps: LocalStandDeps): Promi
         return await owner(deps, rest)
       case 'route':
         return await sync(deps, command, rest, out)
+      case 'probe':
+        return await probe(deps, rest, out)
       case 'load':
         return await load(deps, rest, out)
       case 'delete':
@@ -219,15 +223,55 @@ async function load(deps: LocalStandDeps, args: string[], out: Out): Promise<num
     } finally {
       await db.destroy()
     }
-    const answer = hidden
-      ? await hidden.read('Вставьте токен API Pipedrive и нажмите Enter (на экране его не видно): ')
-      : ((await deps.readToken?.()) ?? '')
-    token = answer.trim()
+    token = await askToken(deps, hidden)
   } finally {
     hidden?.close()
   }
   if (!token) throw new StandError('Токен не введён: загрузка не начата')
   return sync(deps, 'load', [...projects, ...args], out, token)
+}
+
+async function askToken(deps: LocalStandDeps, hidden: HiddenInput | undefined): Promise<string> {
+  const answer = hidden
+    ? await hidden.read('Вставьте токен API Pipedrive и нажмите Enter (на экране его не видно): ')
+    : ((await deps.readToken?.()) ?? '')
+  return answer.trim()
+}
+
+/**
+ * Пробный прогон с маршрутами стенда. База ему нужна только прочитать их: стенд не работает —
+ * прогон идёт без неё («не проверено»), ничего не поднимает и не создаёт. Отчёт — в архив стенда, без
+ * него — куда обычно; папка из PIPEDRIVE_SYNC_ARCHIVE_DIR важнее.
+ */
+async function probe(deps: LocalStandDeps, args: string[], out: Out): Promise<number> {
+  const hidden = deps.readToken ? undefined : (deps.hidden ?? hideInput())
+  let stand: Awaited<ReturnType<typeof connect>> | null = null
+  let token: string
+  try {
+    try {
+      stand = await connect(deps.env)
+    } catch (error) {
+      if (!(error instanceof StandError)) throw error
+      out.error(error.message)
+      out.error('Без стенда прогон маршрутов не проверит. Прервать его — Ctrl+C')
+    }
+    token = await askToken(deps, hidden)
+  } finally {
+    hidden?.close()
+  }
+  if (!token) throw new StandError('Токен не введён: прогон не начат')
+  return runPipedriveSyncCli(['probe', ...args], {
+    env: {
+      DATABASE_URL: stand?.urls.app,
+      PIPEDRIVE_SYNC_ARCHIVE_DIR: deps.env.PIPEDRIVE_SYNC_ARCHIVE_DIR || stand?.paths.archive,
+      PIPEDRIVE_API_TOKEN: token,
+    },
+    cwd: deps.env.INIT_CWD ?? process.cwd(),
+    out,
+    routesHelp:
+      'Поднимите стенд в другом окне (pnpm stand up), задайте маршруты (pnpm stand route set) и запустите pnpm stand probe ещё раз',
+    ...deps.pipedrive,
+  })
 }
 
 /** `route` и `load` команды pipedrive-sync с базой и архивом стенда. */

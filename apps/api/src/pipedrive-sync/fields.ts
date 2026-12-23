@@ -25,6 +25,7 @@ import {
   raiseIssue,
   resolveIssue,
 } from './links.ts'
+import { emptyCopies } from './routes.ts'
 
 // Поля 1:1 как в Pipedrive (тикет crm-pipedrive-sync/08; ADR 0008; spec.md, «Поля в проект»).
 //
@@ -265,14 +266,13 @@ export async function syncProjectFields(
         ? []
         : await trx
             .selectFrom('field_definition')
-            .select(['id', 'type', 'name_uk', 'position', 'is_important', 'pipeline_visibility'])
+            .select(['id', 'code', 'type', 'name_uk', 'position', 'is_important'])
             .where('entity', '=', entity)
             .where('id', 'in', linkedIdsSet)
             .execute()
     const crmById = new Map(rows.map((r) => [r.id, r]))
     const optionLinks = await linkedIds(trx, 'field_option')
-    const pipelineLinks =
-      entity === 'deal' ? await linkedIds(trx, 'pipeline') : new Map<string, string>()
+    const seenIn = entity === 'deal' ? await fieldPipelines(trx, projectId) : null
     const takenCodes = new Set(
       (
         await trx
@@ -303,16 +303,10 @@ export async function syncProjectFields(
       if (!existing && !filled.has(pd.key)) continue
       const name = fieldName(pd.name, pd.key)
       const position = index + 1
-      // Воронки Pipedrive без маршрута в этот проект пропускаются; не осталось ни одной — поле
-      // видно во всех воронках, а не скрыто: значения в проекте у него есть.
-      const pipelines =
-        pd.pipelines === 'all'
-          ? []
-          : pd.pipelines.flatMap((id) => pipelineLinks.get(String(id)) ?? [])
       let fieldId: string
+      const code = existing?.code ?? freeCode(entity, name, takenCodes)
       if (!existing) {
         groupId ??= await pipedriveGroup(trx, projectId, entity)
-        const code = freeCode(entity, name, takenCodes)
         takenCodes.add(code)
         const row = await trx
           .insertInto('field_definition')
@@ -349,7 +343,7 @@ export async function syncProjectFields(
         // нового вида уходят в pipedrive_unmapped, проблема FIELD_TYPE_CHANGED), when пробный прогон
         // или опрос покажут такие поля.
       }
-      if (entity === 'deal') await writePipelines(trx, projectId, fieldId, pipelines)
+      if (seenIn) await writePipelines(trx, projectId, fieldId, seenIn(pd, code))
       if (hasOptions(type)) {
         const added = await syncOptions(trx, projectId, fieldId, pd, optionLinks)
         if (added && existing) report.optionsAdded.push(pd.key)
@@ -435,6 +429,66 @@ function freeCode(entity: FieldEntity, name: string, taken: ReadonlySet<string>)
     const code = n === 1 ? base : fieldCodeWithSuffix(base, n)
     if (!taken.has(code) && fieldCodeProblem(entity, code) === null) return code
   }
+}
+
+/**
+ * Воронки CRM, в которых видно поле сделки, по его описанию и коду; пустой список — во всех.
+ * Воронки Pipedrive, которых в проекте нет, пропускаются; не осталось ни одной — поле видно во
+ * всех, а не скрыто: значения в проекте у него есть.
+ *
+ * В проекте есть пустые копии прежних привязок (routes.ts, `emptyCopies`) — поле могло прийти
+ * сюда только с ними. Есть ли у него значения, решает база: у чистой загрузки поля без значений в
+ * проекте нет, поэтому такое видно только в пустых копиях. Значениям записей этого прохода верить
+ * нельзя: у опроса там одни изменённые сделки, и видимость менялась бы туда и обратно.
+ */
+async function fieldPipelines(
+  trx: Transaction<Database>,
+  projectId: string,
+): Promise<(pd: PdField, code: string) => string[]> {
+  const links = await linkedIds(trx, 'pipeline')
+  const empty = await emptyCopies(trx, projectId)
+  const valued = new Set<string>()
+  if (empty.size > 0) {
+    const { rows } = await sql<{ code: string }>`
+      select distinct k.code from deal d cross join lateral jsonb_object_keys(d.custom) as k(code)
+      where d.project_id = ${projectId} and d.deleted_at is null
+    `.execute(trx)
+    for (const { code } of rows) valued.add(code)
+  }
+  return (pd, code) => {
+    const own =
+      pd.pipelines === 'all' ? [] : pd.pipelines.flatMap((id) => links.get(String(id)) ?? [])
+    if (empty.size === 0 || valued.has(code)) return own.filter((id) => !empty.has(id))
+    const left = own.filter((id) => empty.has(id))
+    return left.length > 0 ? left : [...empty]
+  }
+}
+
+/**
+ * Видимость полей сделки ещё раз — когда записаны сделки: проход полей идёт раньше них и значений
+ * ещё не видит. Нужна только проекту с пустыми копиями воронок.
+ */
+export async function syncFieldPipelines(
+  db: Kysely<Database>,
+  projectId: string,
+  fields: Iterable<PdField>,
+): Promise<void> {
+  await withSyncProject(db, projectId, async (trx) => {
+    if ((await emptyCopies(trx, projectId)).size === 0) return
+    const seenIn = await fieldPipelines(trx, projectId)
+    const links = await linkedIds(trx, 'field')
+    const rows = await trx
+      .selectFrom('field_definition')
+      .select(['id', 'code'])
+      .where('entity', '=', 'deal')
+      .execute()
+    const codes = new Map(rows.map((row) => [row.id, row.code]))
+    for (const pd of fields) {
+      const id = links.get(pd.key)
+      const code = id && codes.get(id)
+      if (id && code) await writePipelines(trx, projectId, id, seenIn(pd, code))
+    }
+  })
 }
 
 /** Видимость поля сделки: пустой список — во всех воронках. Меняет, только если отличается. */

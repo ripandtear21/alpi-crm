@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, sql, type Transaction } from 'kysely'
 import { findLinked, PIPEDRIVE_SOURCE } from './links.ts'
 
 // Маршрут воронки Pipedrive (тикет crm-pipedrive-sync/07; spec.md, «Модель данных»): какой
@@ -163,6 +163,29 @@ async function loadedElsewhere(
     }
   }
   return found.sort((a, b) => a.route.pipedrivePipelineId - b.route.pipedrivePipelineId)
+}
+
+/**
+ * Пустые копии воронок Pipedrive в проекте транзакции `trx` — id воронок CRM. Привязку сменили или
+ * сняли после загрузки справочников, до первой сделки: воронка в проект больше не ведёт, сделок (и в
+ * корзине) в ней нет. Поля и фильтры по таким не настраиваются (тикет 32). Воронка со сделками сюда
+ * не попадает и без привязки: её сделки остались в проекте. `project_id` — в самом запросе: перенос
+ * фильтров бывает и под ролью без row-level security.
+ */
+export async function emptyCopies(
+  trx: Transaction<Database>,
+  projectId: string,
+): Promise<ReadonlySet<string>> {
+  const { rows } = await sql<{ id: string }>`
+    select l.entity_id as id from external_link l
+    where l.project_id = ${projectId} and l.source = ${PIPEDRIVE_SOURCE}
+      and l.entity_type = 'pipeline'
+      and not exists (select from pipedrive_route r
+        where r.project_id = l.project_id and r.pipedrive_pipeline_id::text = l.external_id)
+      and not exists (select from deal d
+        where d.project_id = l.project_id and d.pipeline_id = l.entity_id::uuid)
+  `.execute(trx)
+  return new Set(rows.map((row) => row.id))
 }
 
 /** Команда стенда для привязки; код воронки — только свой: без него `route set` ставит `pd-<id>`. */
