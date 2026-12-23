@@ -1,7 +1,8 @@
 # Смена пароля отменяет вход, начатый со старым паролем; мелочи полосы «сессия не читается»
 
 Type: task
-Status: open
+Status: claimed 2026-12-23T03:22Z
+Branch: crm-build-23-pending-sign-in-password-change
 Blocked by: 22
 Source: находки проверки crm-build/22 (PR #435), 2026-12-23; решение агента-оркестратора, не решение владельца: владелец может изменить
 
