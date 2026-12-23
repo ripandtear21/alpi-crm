@@ -32,16 +32,18 @@ describe('несколько открытых сделок (0067_several_open_de
       .values({ id: 'author', name: 'Вигаданий Автор', email: 'author@example.com' })
       .execute()
     project = (await createProject(db, { code: 'main', name: 'Проєкт' })).id
-    pipeline = await inserted(
-      db
-        .insertInto('pipeline')
-        .values({ project_id: project, code: 'main', name: 'Продажі', position: 1 }),
-    )
-    stage = await inserted(
-      db
-        .insertInto('stage')
-        .values({ project_id: project, pipeline_id: pipeline, name: 'Новий', position: 1 }),
-    )
+    const place = await db
+      .insertInto('pipeline')
+      .values({ project_id: project, code: 'main', name: 'Продажі', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    pipeline = place.id
+    const start = await db
+      .insertInto('stage')
+      .values({ project_id: project, pipeline_id: pipeline, name: 'Новий', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    stage = start.id
     person = await contactOf()
     first = await dealOf(person)
   })
@@ -51,33 +53,44 @@ describe('несколько открытых сделок (0067_several_open_de
     await testDb?.stop()
   })
 
-  async function inserted(query: {
-    returning(column: 'id'): { executeTakeFirstOrThrow(): Promise<{ id: string }> }
-  }): Promise<string> {
-    return (await query.returning('id').executeTakeFirstOrThrow()).id
+  async function contactOf(): Promise<string> {
+    const { id } = await db
+      .insertInto('contact')
+      .values({ project_id: project, first_name: `Клієнт ${++counter}` })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return id
   }
 
-  const contactOf = () =>
-    inserted(
-      db.insertInto('contact').values({ project_id: project, first_name: `Клієнт ${++counter}` }),
-    )
-
-  const dealOf = (contact: string) =>
-    inserted(
-      db.insertInto('deal').values({
+  async function dealOf(contact: string): Promise<string> {
+    const { id } = await db
+      .insertInto('deal')
+      .values({
         project_id: project,
         title: `Угода ${++counter}`,
         pipeline_id: pipeline,
         stage_id: stage,
         primary_contact_id: contact,
-      }),
-    )
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return id
+  }
 
   /** Пара дублей или отметка «не дубль» в порядке id. */
   const pairOf = (a: string, b: string) => {
     const [a_id, b_id] = [a, b].sort() as [string, string]
     return { project_id: project, a_id, b_id }
   }
+
+  const updatedAt = async (deal: string) =>
+    (
+      await db
+        .selectFrom('deal')
+        .select('updated_at')
+        .where('id', '=', deal)
+        .executeTakeFirstOrThrow()
+    ).updated_at
 
   const openDeals = async (contact: string) =>
     (
@@ -90,7 +103,7 @@ describe('несколько открытых сделок (0067_several_open_de
         .execute()
     ).map((row) => row.id)
 
-  it('до миграции вторую открытую сделку не пускает база, после — их сколько угодно; пары open_deals ушли, прочие пары и отметки «не дубль» остались', async () => {
+  it('до миграции вторую открытую сделку не пускает база, после — их сколько угодно; пары open_deals ушли, прочие пары и отметки «не дубль» остались; вытесненная синхронизацией сделка снова открыта', async () => {
     await expect(dealOf(person)).rejects.toMatchObject({ code: '23505' })
     const [left, right] = [await contactOf(), await contactOf()]
     const [d1, d2] = [await dealOf(left), await dealOf(right)]
@@ -109,8 +122,55 @@ describe('несколько открытых сделок (0067_several_open_de
       ])
       .execute()
 
+    // Синхронизация Pipedrive убрала вторую открытую сделку в архив CRM (OPEN_DEAL_CONFLICT);
+    // рядом — сделка, которую в архив убрали по другой причине, и лид, ждавший соперницу.
+    const [displaced, archived] = [await dealOf(await contactOf()), await dealOf(await contactOf())]
+    await db
+      .updateTable('deal')
+      .set({ archived_at: sql`now()` })
+      .where('id', 'in', [displaced, archived])
+      .execute()
+    const version = await updatedAt(displaced)
+    await db
+      .insertInto('external_link')
+      .values(
+        [
+          { external_id: '501', entity_id: displaced },
+          { external_id: '502', entity_id: archived },
+        ].map((link) => ({
+          ...link,
+          project_id: project,
+          source: 'pipedrive',
+          entity_type: 'deal',
+        })),
+      )
+      .execute()
+    await db
+      .insertInto('pipedrive_issue')
+      .values([
+        { project_id: project, entity: 'deal', pipedrive_id: '501', code: 'OPEN_DEAL_CONFLICT' },
+        { project_id: project, entity: 'lead', pipedrive_id: '502', code: 'OPEN_DEAL_CONFLICT' },
+        { project_id: project, entity: 'deal', pipedrive_id: '502', code: 'PENDING_LINK' },
+      ])
+      .execute()
+
     const up = await createMigrator(db).migrateTo(MIGRATION)
     expect(up.error).toBeUndefined()
+
+    const archive = await db
+      .selectFrom('deal')
+      .select('id')
+      .where('archived_at', 'is not', null)
+      .execute()
+    expect(archive.map((row) => row.id)).toEqual([archived])
+    // Версия Pipedrive та же: опрос не примет открытую сделку за изменённую в CRM.
+    expect(await updatedAt(displaced)).toEqual(version)
+    const issues = await db
+      .selectFrom('pipedrive_issue')
+      .select('code')
+      .where('resolved_at', 'is', null)
+      .execute()
+    expect(issues).toEqual([{ code: 'PENDING_LINK' }])
 
     await dealOf(person)
     await dealOf(person)

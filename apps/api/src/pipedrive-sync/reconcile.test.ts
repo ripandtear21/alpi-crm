@@ -339,13 +339,6 @@ describe('ночная сверка Pipedrive', () => {
     const converted = await copy('deal', alpi, 1061)
     expect(converted?.deleted_at).toBeNull()
     expect(converted?.archived_at).toBeNull()
-    const conflicts = await owner
-      .selectFrom('pipedrive_issue')
-      .select('pipedrive_id')
-      .where('code', '=', 'OPEN_DEAL_CONFLICT')
-      .where('resolved_at', 'is', null)
-      .execute()
-    expect(conflicts).toEqual([])
   })
 
   it('контакт, объединённый в Pipedrive, — ссылка у победителя, проигравший в корзине; сделки, задачи и заметки — у победителя без смены их версии', async () => {
@@ -381,9 +374,8 @@ describe('ночная сверка Pipedrive', () => {
     expect((await copy('contact', alpi, 913))?.id).toBe(winner?.id)
     expect((await copy('contact', alpi, 923))?.deleted_at).toBeNull()
     expect((await rowById('contact', loser?.id))?.deleted_at).not.toBeNull()
-    // Закрытая сделка, задача и заметка переносятся объединением; открытая 1013 упиралась в
-    // открытую 1023 победителя (deal_one_open_per_contact) — её переписала сверка: контакт —
-    // победитель, одна из двух открытых вытеснена по правилу OPEN_DEAL_CONFLICT, не потеряна.
+    // Сделки, задачу и заметку переносит объединение; открытая 1013 — рядом с открытой 1023
+    // победителя (тикет crm-deals/17).
     expect((await copy('deal', alpi, 1043))?.primary_contact_id).toBe(winner?.id)
     expect((await copy('deal', alpi, 1013))?.primary_contact_id).toBe(winner?.id)
     expect((await copy('note', alpi, 4013))?.contact_id).toBe(winner?.id)
@@ -392,16 +384,12 @@ describe('ночная сверка Pipedrive', () => {
     expect([entity(result, 'note').rewritten, entity(result, 'task').rewritten]).toEqual([0, 0])
     const open = await Promise.all([1013, 1023].map((id) => copy('deal', alpi, id)))
     expect(open.map((d) => d?.deleted_at)).toEqual([null, null])
-    expect(open.filter((d) => d?.archived_at === null)).toHaveLength(1)
-    expect((await issue('deal', 1013, 'OPEN_DEAL_CONFLICT'))?.resolved_at).toBeNull()
-    // Следующая сверка той же версии сделку не трогает и не падает.
-    expect(entity(await reconcile(), 'deal').result.failed).toEqual([])
-    // Вытесненная сделка выиграна в Pipedrive — запись снимает её из архива и закрывает проблему.
-    setDeal(13, { person_id: 923, status: 'won', won_time: T4, close_time: T4, update_time: T4 })
-    await reconcile()
-    expect((await copy('deal', alpi, 1013))?.archived_at).toBeNull()
-    expect((await copy('deal', alpi, 1013))?.status).toBe('won')
-    expect((await issue('deal', 1013, 'OPEN_DEAL_CONFLICT'))?.resolved_at).not.toBeNull()
+    expect(open.map((d) => [d?.status, d?.archived_at])).toEqual([
+      ['open', null],
+      ['open', null],
+    ])
+    // Следующая сверка той же версии сделки не трогает.
+    expect(entity(await reconcile(), 'deal')).toMatchObject({ rewritten: 0 })
   })
 
   it('запись, пропущенная опросом (update_time раньше курсора), дописана (долг 11)', async () => {

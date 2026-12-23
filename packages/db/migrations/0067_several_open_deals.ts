@@ -9,6 +9,10 @@ import { type Kysely, sql } from 'kysely'
 // - Причина дубля `open_deals` убирается: две открытые сделки контакта — больше не дубль. У сделок
 //   других причин не было, поэтому пары сделок уходят все, а duplicate_pair держит только
 //   контакты. Отметки «не дубль» (not_duplicate) остаются, в том числе у сделок.
+// - Проблемы синхронизации OPEN_DEAL_CONFLICT (0056) закрываются, а сделки, которые из-за них
+//   лежат в архиве CRM (в Pipedrive они открыты), снова открыты: их версия в Pipedrive не
+//   меняется, и опрос со сверкой их не перечитали бы. Не записанные из-за правила сделки и лиды
+//   допишет ночная сверка.
 //
 // Откат возвращает правило, только пока его никто не нарушил: есть хоть одна пара открытых сделок
 // контакта в воронке — отказ с их числом, данные не меняются. Убранные пары open_deals после
@@ -25,6 +29,21 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         on deal (project_id, pipeline_id, primary_contact_id) where ${OPEN_DEAL}
     `)
     .execute(db)
+
+  await sql`
+    with ended as (
+      update pipedrive_issue set resolved_at = now()
+        where code = 'OPEN_DEAL_CONFLICT' and resolved_at is null
+        returning project_id, entity, pipedrive_id
+    )
+    update deal d set archived_at = null
+      from ended i
+        join external_link l on l.project_id = i.project_id and l.source = 'pipedrive'
+          and l.entity_type = 'deal' and l.external_id = i.pipedrive_id
+      where i.entity = 'deal' and d.project_id = l.project_id and d.id::text = l.entity_id
+        and d.status = 'open' and d.archived_at is not null and d.deleted_at is null
+        and d.merged_into_id is null
+  `.execute(db)
 
   await sql`delete from duplicate_pair where entity_type = 'deal'`.execute(db)
   // Имена ограничений 0029_duplicates дала база: на столбец и на таблицу.
