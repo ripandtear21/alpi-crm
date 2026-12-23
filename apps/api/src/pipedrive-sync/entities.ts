@@ -32,9 +32,10 @@ import { labelFieldList, syncLabelDictionary, writeDealLabels } from './labels.t
 import { fetchArchivedLeads, fetchLeads, leadCustomFields, upsertLead } from './leads.ts'
 import type { PipedriveEntityType } from './links.ts'
 import { fetchNotes, upsertNote } from './notes.ts'
+import { type OpenDeals, openDealsOf } from './open-deals.ts'
 import { pdTime, pipedriveIdSchema } from './pd-schema.ts'
 import { purchaseLines } from './purchases.ts'
-import { listRoutes, type PipedriveRoute } from './routes.ts'
+import { listRoutes, listSkippedPipelines, type PipedriveRoute } from './routes.ts'
 import { fetchTasks, taskTypeIds, upsertTask } from './tasks.ts'
 import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './users.ts'
 
@@ -195,6 +196,12 @@ export interface LoadContext {
   routes(): Promise<ReadonlyMap<number, string>>
   /** Проект по умолчанию (ALPI, решение владельца по В8). */
   defaultProject(): Promise<string>
+  /** Воронки, которые владелец решил не переносить (routes.ts). */
+  skippedPipelines(): Promise<ReadonlySet<number>>
+  /** Сделки списка `deals` из этих воронок: их задачи, заметки и товары тоже не переносятся. */
+  skippedDeals(): Promise<ReadonlySet<number>>
+  /** Открытые сделки всего архива — только у первичной загрузки; у опроса и сверки null. */
+  openDeals(): Promise<OpenDeals | null>
 }
 
 // Пользователь и описание поля в архиве — уже разобранные (fetchUsers, fetchPdFields): при
@@ -222,12 +229,14 @@ const FIELD_LISTS: Record<FieldEntity, ArchiveList> = {
 
 /**
  * Контекст записи: списки из `read` (архив), всё общее считается при первом обращении. `db` —
- * роль приложения (или транзакция --dry-run, load.ts).
+ * роль приложения (или транзакция --dry-run, load.ts). `load` — первичная загрузка: кто из открытых
+ * сделок контакта займёт место, решает весь архив, а не порядок записи (open-deals.ts).
  */
 export function createLoadContext(
   db: Kysely<Database>,
   projects: ReadonlySet<string>,
   read: (name: ArchiveList) => Promise<unknown[] | null>,
+  load = false,
 ): LoadContext {
   // shortcut: нужные сущности списки архива держатся в памяти целиком (модули сущностей
   // принимают массивы; записанные load.ts отпускает — releaseExcept), when на настоящих объёмах
@@ -269,6 +278,18 @@ export function createLoadContext(
     return new Map(all.map((r) => [r.pipedrivePipelineId, r.projectId]))
   })
   const defaultProject = once(() => defaultProjectId(db))
+  const skippedPipelines = once(async () => new Set(await listSkippedPipelines(db)))
+  const skippedDeals = once(async () => {
+    const pipelines = await skippedPipelines.get()
+    const found = new Set<number>()
+    if (pipelines.size === 0) return found
+    for (const raw of await list('deals')) {
+      const id = recordId(raw)
+      if (id !== null && pipelines.has(idField(raw, 'pipeline_id') ?? 0)) found.add(id)
+    }
+    return found
+  })
+  const openDeals = once(async () => (load ? openDealsOf(await list('deals')) : null))
   return {
     db,
     projects,
@@ -276,6 +297,9 @@ export function createLoadContext(
     setList(name, items) {
       lists.set(name, items)
       index.reset()
+      if (name !== 'deals') return
+      skippedDeals.reset()
+      openDeals.reset()
     },
     releaseExcept(keep) {
       for (const name of [...lists.keys()]) if (!keep.has(name)) lists.delete(name)
@@ -294,6 +318,9 @@ export function createLoadContext(
     index: index.get,
     routes: routes.get,
     defaultProject: defaultProject.get,
+    skippedPipelines: skippedPipelines.get,
+    skippedDeals: skippedDeals.get,
+    openDeals: openDeals.get,
   }
 }
 
@@ -353,6 +380,25 @@ export function idField(raw: unknown, key: string): number | null {
 /** Записи списка, отобранные по id (`only` — досвязывание), каждая один раз. */
 function pick(records: readonly unknown[], only?: ReadonlySet<number>): unknown[] {
   return only ? records.filter((raw) => only.has(recordId(raw) ?? 0)) : [...records]
+}
+
+/** Поля ответственного записей сущности: он — первое заполненное. */
+const OWNER_KEYS: Partial<Record<LoadEntity, readonly string[]>> = {
+  organization: ['owner_id'],
+  contact: ['owner_id'],
+  deal: ['owner_id'],
+  lead: ['owner_id'],
+  task: ['owner_id', 'creator_user_id'],
+  note: ['user_id'],
+}
+
+/** Ответственный Pipedrive записи `raw` сущности `name`; нет — null. */
+export function ownerOf(name: LoadEntity, raw: unknown): number | null {
+  for (const key of OWNER_KEYS[name] ?? []) {
+    const id = idField(raw, key)
+    if (id !== null) return id
+  }
+  return null
 }
 
 /** `update_time` записи Pipedrive; нет или не время — null. */
@@ -685,6 +731,8 @@ export const ENTITIES: readonly EntityDef[] = [
         users: (await ctx.users()).map,
         fields: await ctx.fields('deal'),
         projects: ctx.projects,
+        skippedPipelines: await ctx.skippedPipelines(),
+        laterOpen: (await ctx.openDeals())?.later ?? new Set<number>(),
       }
       return writeInSteps(pick(await ctx.list('deals'), only), progress, async (part, result) => {
         for (const raw of part) {
@@ -708,8 +756,8 @@ export const ENTITIES: readonly EntityDef[] = [
     lists: ['leads', 'archived_leads'],
     needs: ['users', 'deal_fields', 'leads', 'archived_leads'],
     cursorList: 'leads',
-    // Досвязывание (load.ts) ведёт записи по числовым id, а id лида — uuid: лид, ждущий
-    // контакт (PENDING_LINK), допишет опрос или сверка (тикет 16).
+    // Досвязывание (load.ts) ведёт записи по числовым id, а id лида — uuid: первичная загрузка
+    // пишет лиды после него, а лид, ждущий контакт, допишет опрос или сверка (тикет 16).
     issueEntity: null,
     fetchAll: async (client) => ({
       leads: await fetchLeads(client),
@@ -736,6 +784,7 @@ export const ENTITIES: readonly EntityDef[] = [
         users: (await ctx.users()).map,
         fields: await ctx.fields('deal'),
         projectId,
+        openDeals: (await ctx.openDeals())?.pipelines ?? new Map<number, ReadonlySet<number>>(),
       }
       for (const raw of [...(await ctx.list('leads')), ...(await ctx.list('archived_leads'))]) {
         const id = (raw as { id?: unknown } | null)?.id
@@ -792,8 +841,9 @@ export const ENTITIES: readonly EntityDef[] = [
         }
       }
       const fields = await ctx.fields('deal')
+      const skipped = await ctx.skippedDeals()
       const write = (batch: unknown[]) =>
-        writeDealProducts(ctx.db, batch, itemsOf(batch), purchaseLines(batch, fields))
+        writeDealProducts(ctx.db, batch, itemsOf(batch), purchaseLines(batch, fields), skipped)
       return writeInSteps(pick(await ctx.list('deals'), only), progress, async (part, result) => {
         for (let i = 0; i < part.length; i += DEAL_PRODUCTS_BATCH) {
           const batch = part.slice(i, i + DEAL_PRODUCTS_BATCH)
@@ -852,6 +902,7 @@ export const ENTITIES: readonly EntityDef[] = [
         users: (await ctx.users()).map,
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
         projects: ctx.projects,
+        skippedDeals: await ctx.skippedDeals(),
       }
       return writeInSteps(
         pick(await ctx.list('activities'), only),
@@ -887,7 +938,12 @@ export const ENTITIES: readonly EntityDef[] = [
       return refs
     },
     async write(ctx, only, progress) {
-      const noteCtx = { db: ctx.db, users: (await ctx.users()).map, projects: ctx.projects }
+      const noteCtx = {
+        db: ctx.db,
+        users: (await ctx.users()).map,
+        projects: ctx.projects,
+        skippedDeals: await ctx.skippedDeals(),
+      }
       return writeInSteps(pick(await ctx.list('notes'), only), progress, async (part, result) => {
         for (const raw of part) {
           await recordWrite(result, recordId(raw) ?? 0, async () =>

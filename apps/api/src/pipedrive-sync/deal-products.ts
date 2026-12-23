@@ -344,12 +344,14 @@ const issueKey = (projectId: string | null, dealPipedriveId: number): PipedriveI
  * без него) строки, которых нет в `rawItems`, удаляются. Каждая сделка — своя транзакция
  * `withSyncProject` в проекте её живой копии, затем проблемы. `fieldLines` — строки из полей
  * брони и пакетов тех же сделок (тикет 27); не задано — строки FIELD_LINE не трогаются.
+ * `skipped` — сделки воронок, которые не переносят: копии у них и не должно быть.
  */
 export async function writeDealProducts(
   db: Kysely<Database>,
   rawDeals: Iterable<unknown>,
   rawItems: Iterable<unknown>,
   fieldLines?: FieldLines,
+  skipped?: ReadonlySet<number>,
 ): Promise<DealProductsWrite[]> {
   const deals = [...uniqueDeals(rawDeals).values()]
   const items = new Map<number, PdDealProduct[]>()
@@ -377,6 +379,7 @@ export async function writeDealProducts(
           views,
           accountIssues.has(deal.pipedriveId),
           fieldLines,
+          skipped?.has(deal.pipedriveId) === true,
         )),
       )
     }
@@ -392,6 +395,7 @@ async function settleDeal(
   views: ReadonlyMap<string, ProjectView>,
   accountIssue: boolean,
   fieldLines: FieldLines | undefined,
+  skipped: boolean,
 ): Promise<DealProductsWrite[]> {
   const pdId = deal.pipedriveId
   const issues = newIssues()
@@ -423,7 +427,7 @@ async function settleDeal(
       ),
     )
   }
-  if (copies === 0 && !deal.deleted && wanted > 0) {
+  if (copies === 0 && !deal.deleted && !skipped && wanted > 0) {
     issues.raise.push({ ...issueKey(null, pdId), blocking: true })
     writes.push({ ...emptyWrite(pdId, null), pending: wanted })
   } else if (accountIssue) {

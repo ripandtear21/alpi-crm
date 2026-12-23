@@ -8,19 +8,25 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { createPipedriveClient } from '../../pipedrive-filters/client.ts'
 import { LOAD_ENTITIES, type LoadEntity } from '../entities.ts'
-import { failedRecords, type LoadResult, loadFailures, runLoad } from '../load.ts'
+import { failedRecords, type LoadResult, loadFailures, loadReviews, runLoad } from '../load.ts'
 import { deal, LOAD_TOKEN, person } from '../load-fake.ts'
-import { setRoute } from '../routes.ts'
+import { setRoute, skipPipeline } from '../routes.ts'
 import { lead } from '../sync-fake.ts'
 import { LABEL_OPTIONS } from './acceptance-data.ts'
 import { CRASH_MESSAGE, Crash, crashArchive, crashDb } from './crash.ts'
 import { dbContent } from './db-content.ts'
 import { type FakePipedrive, fakePipedrive } from './fake-pipedrive.ts'
+import { recordSets } from './record-sets.ts'
 
 // Только для тестов: перебор обрывов загрузки (тикет crm-pipedrive-sync/31). Маленькая выгрузка,
 // где не записывается по записи каждого списка, грузится с обрывом в каждой точке (crash.ts) и
-// продолжается; после продолжения должно быть то же, что у загрузки без обрыва: содержимое всех
-// таблиц, ошибки в итоге, код выхода и сошедшаяся сверка. Точка — своя база и своя папка архива.
+// продолжается; после продолжения должно быть то же, что у загрузки без обрыва: какие сделки, задачи
+// и заметки есть в CRM и с чем связаны — по номерам Pipedrive (record-sets.ts), содержимое всех
+// таблиц, ошибки в итоге, строки команды об ошибках и о случаях для человека. Точка — своя база и
+// своя папка архива.
+//
+// Часть ошибок к продолжению уходит (HEALED): так проверяется, что место открытой сделки контакта
+// не достаётся тому, кого ошибка пропустила вперёд.
 
 const NOW = new Date('2026-12-14T09:00:00Z')
 const T1 = '2025-03-01T08:00:00Z'
@@ -30,12 +36,13 @@ const PLACE = 2
 /** Обрывов в одном тесте; идут одновременно, каждый — в своей базе. */
 const TOGETHER = 6
 /** Тестов на весь перебор: точек — не больше CHUNKS × TOGETHER. */
-const CHUNKS = 36
+const CHUNKS = 60
 /** Файлов на один перебор: CI разносит файлы по заданиям. */
-const PARTS = 3
+const PARTS = 5
 
 type Raw = Record<string, unknown>
-const LEADS = ['5f1d2c3b-0a1b-4c2d-8e3f-000000000001', '5f1d2c3b-0a1b-4c2d-8e3f-000000000002']
+/** Лиды: записывается; не записывается; уступает место открытой сделке своего контакта 905. */
+const LEADS = [1, 2, 3].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-00000000000${n}`)
 const won = { status: 'won', won_time: T3, close_time: T3 }
 
 /**
@@ -56,6 +63,15 @@ const REJECTED: [string, string][] = [
   ['task', '3002'],
   ['note', '4002'],
 ]
+/**
+ * Не записываются до обрыва, а к продолжению причина ушла: контакт двух открытых сделок, лида и
+ * заметки (905), более поздняя из двух открытых сделок контакта 907, ответственный 606.
+ */
+const HEALED = [
+  sql`alter table external_link add constraint test_heal check (
+    (entity_type || ' ' || external_id) <> all ('{"contact 905","deal 1017"}'::text[]))`,
+  sql`alter table "user" add constraint test_heal check (email <> 'piznii@example.test')`,
+]
 /** Ошибки загрузки без обрыва; у метки и строки товара — под номером сделки. */
 const FAILED = [
   'user 605',
@@ -63,6 +79,7 @@ const FAILED = [
   'contact 906',
   'deal 1003',
   'deal 1005',
+  'deal 1009',
   `lead ${LEADS[1]}`,
   'deal_product 1002',
   'task 3002',
@@ -70,9 +87,10 @@ const FAILED = [
 ].sort()
 
 /**
- * Выгрузка: ошибка в каждом списке; контакт 905 до обрыва не записывается, после — записывается,
- * его ждут сделки 1005 (её метку база отклоняет), 1007 и 1011 (вторая открытая); контакта 998 и
- * организации 803 нет в списках, по id они есть; сделки 9999 и организации 899 нет нигде.
+ * Выгрузка: ошибка в каждом списке; то, что записывается только после обрыва (HEALED): контакта
+ * 905 ждут сделки 1005 (её метку база отклоняет), 1007, открытые 1011 и 1013, лид и заметка;
+ * сделки 1099 (с товаром и своей причиной проигрыша), контакта 998 и организации 803 нет в
+ * списках, по id они есть; сделки 9999 и организации 899 нет нигде; воронку 9 не переносят.
  */
 function smallPipedrive(): FakePipedrive {
   const fake = fakePipedrive()
@@ -88,15 +106,22 @@ function smallPipedrive(): FakePipedrive {
   state.users = [
     ...state.users.filter((u) => u.id !== 602),
     { id: 605, name: 'Не пишеться', email: 'zlamanyi@example.test', active_flag: true },
+    { id: 606, name: 'Пізній', email: 'piznii@example.test', active_flag: true },
   ]
   const org = state.organizations.get(801) ?? {}
-  state.organizations = map([org, { ...org, id: 802, name: 'Не пишеться' }])
+  state.organizations = map([
+    org,
+    { ...org, id: 802, name: 'Не пишеться' },
+    { ...org, id: 804, name: 'Пізнього', owner_id: 606 },
+  ])
   state.byId.set('organizations/803', { ...org, id: 803, name: 'Нова' })
   state.persons = map([
     person(901, { org_id: 801 }),
     person(905, { org_id: 801 }),
     person(906, { org_id: null }),
     person(907, { org_id: 803 }),
+    person(908, { org_id: null }),
+    person(909, { org_id: 804, owner_id: 606 }),
     person(932, { org_id: null }),
   ])
   state.byId.set('persons/998', person(998, { org_id: 899 }) as Raw)
@@ -105,18 +130,28 @@ function smallPipedrive(): FakePipedrive {
     deal(1, { person_id: 901, org_id: 801, label_ids: [2], products_count: 1 }),
     deal(2, { person_id: 901, products_count: 1 }),
     deal(3, { ...won, person_id: 901, products_count: 0 }),
-    deal(5, { person_id: 905, label_ids: [1], products_count: 0 }),
+    deal(5, { ...won, person_id: 905, label_ids: [1], products_count: 0 }),
+    // По две открытые сделки контактов 905 и 907: место — у изменённой позже.
+    deal(11, { person_id: 905, products_count: 0 }),
+    deal(13, { person_id: 905, products_count: 1, label_ids: [2], update_time: T3 }),
+    deal(15, { person_id: 907, products_count: 0 }),
+    deal(17, { person_id: 907, products_count: 0, update_time: T3 }),
     deal(7, { ...won, person_id: 905, products_count: 1 }),
-    deal(9, { ...won, person_id: 998, org_id: 899, products_count: 0 }),
-    deal(11, { person_id: 905, products_count: 0, label_ids: [2] }),
+    deal(9, { ...won, person_id: 998, org_id: 899, products_count: 0, label_ids: [1] }),
+    deal(19, { ...won, person_id: 909, owner_id: 606, products_count: 0 }),
+    deal(21, { person_id: 901, pipeline_id: 9, stage_id: 91, products_count: 0 }),
   ])
+  const late = { status: 'lost', lost_reason: 'Своя причина', lost_time: T3, close_time: T3 }
+  state.byId.set('deals/1099', deal(99, { ...late, person_id: 901, products_count: 1 }) as Raw)
   state.dealProducts = map([
     { ...line, id: 7001, deal_id: 1001 },
     { ...line, id: 7002, deal_id: 1002 },
     { ...line, id: 7007, deal_id: 1007 },
+    { ...line, id: 7013, deal_id: 1013 },
+    { ...line, id: 7099, deal_id: 1099 },
   ])
   state.leads = new Map(
-    LEADS.map((id, i) => [id, lead(id, { person_id: i === 0 ? 932 : 907, add_time: T1 })]),
+    LEADS.map((id, i) => [id, lead(id, { person_id: [932, 908, 905][i], add_time: T1 })]),
   )
   const [task] = state.activities.values()
   state.activities = map([
@@ -124,6 +159,12 @@ function smallPipedrive(): FakePipedrive {
     { ...task, id: 3002, deal_id: 1001 },
     { ...task, id: 3005, deal_id: 1005 },
     { ...task, id: 3009, deal_id: null, person_id: 901, org_id: 803 },
+    { ...task, id: 3011, deal_id: 1011 },
+    { ...task, id: 3013, deal_id: 1013 },
+    { ...task, id: 3017, deal_id: 1017 },
+    { ...task, id: 3019, deal_id: 1001, owner_id: 606 },
+    { ...task, id: 3021, deal_id: 1021 },
+    { ...task, id: 3099, deal_id: 1099 },
   ])
   const note = [...state.notes.values()][1]
   state.notes = map([
@@ -131,14 +172,18 @@ function smallPipedrive(): FakePipedrive {
     { ...note, id: 4002, deal_id: 1001 },
     { ...note, id: 4005, deal_id: 1005 },
     { ...note, id: 4009, deal_id: 9999 },
+    { ...note, id: 4013, deal_id: null, person_id: 905, org_id: 801 },
+    { ...note, id: 4015, deal_id: null, lead_id: LEADS[0] },
+    { ...note, id: 4019, deal_id: 1001, user_id: 606 },
+    { ...note, id: 4021, deal_id: 1021 },
   ])
   return fake
 }
 
 interface Outcome {
+  records: string[]
   content: Record<string, string[]>
   failed: string[]
-  exit: boolean
   lines: string[]
 }
 
@@ -250,6 +295,8 @@ export function crashSweep(url: string): void {
           crash.phase = message.replace(/^Продолжение загрузки.*/, 'Продолжение загрузки')
         },
         placeStep: PLACE,
+        // Файл итога пишет команда: обрыв перед ним и после него, до сброса состояния, — две точки.
+        report: async () => crash.reach('файл итога'),
         ...(entities ? { entities } : {}),
       })
     } catch (error) {
@@ -276,22 +323,23 @@ export function crashSweep(url: string): void {
     content.pipedrive_unmapped = (content.pipedrive_unmapped ?? []).filter(
       (row) => JSON.stringify(JSON.parse(row).data) !== '{}',
     )
-    const lines = loadFailures(result)
     return {
+      records: await asOwner(base, recordSets),
       content,
       failed: failedRecords(result)
         .map((f) => `${f.entity} ${f.id}`)
         .sort(),
-      exit: lines.length > 0,
-      lines: lines.filter((line) => line.startsWith('Сверка')),
+      lines: [...loadFailures(result), ...loadReviews(result)],
     }
   }
 
-  /** Причина ошибки контакта 905 ушла, пока загрузка стояла. */
+  /** Причины ошибок HEALED ушли, пока загрузка стояла. */
   const heal = (base: Base) =>
-    asOwner(base, (owner) =>
-      sql`alter table external_link drop constraint test_heal`.execute(owner),
-    )
+    asOwner(base, async (owner) => {
+      for (const table of ['external_link', 'user']) {
+        await sql`alter table ${sql.table(table)} drop constraint test_heal`.execute(owner)
+      }
+    })
 
   beforeAll(async () => {
     startedAt = new Date()
@@ -320,6 +368,7 @@ export function crashSweep(url: string): void {
         .execute()
       await setRoute(owner, { pipedrivePipelineId: 1, projectCode: 'alpi' })
       await setRoute(owner, { pipedrivePipelineId: 2, projectCode: 'franch' })
+      await skipPipeline(owner, 9)
       await sql`
         alter table "user" add constraint test_user check (email <> 'zlamanyi@example.test')
       `.execute(owner)
@@ -348,21 +397,18 @@ export function crashSweep(url: string): void {
     expected = await outcome(whole, await load(whole, new Crash()))
 
     start = await copy(clean, 'start')
-    await asOwner(start, (owner) =>
-      sql`
-        alter table external_link add constraint test_heal
-          check (entity_type <> 'contact' or external_id <> '905')
-      `.execute(owner),
-    )
+    await asOwner(start, async (owner) => {
+      for (const reject of HEALED) await reject.execute(owner)
+    })
     if (stage === 'resumed') {
       const probe = await copy(start, 'probe')
       const all = new Crash()
       await load(probe, all)
-      // Третье сохранение состояния на сделках: место уже за сделкой 1005.
+      // Пятое сохранение состояния на сделках: место уже за парами открытых сделок.
       const saves = all.points.flatMap((p, i) =>
         /^Запись: deal \| .*pipedrive_cursor/.test(p) ? [i] : [],
       )
-      expect(await load(start, new Crash(saves[2]))).toBeNull()
+      expect(await load(start, new Crash(saves[4]))).toBeNull()
       await heal(start)
     }
     const counted = await copy(start, 'counted')
@@ -379,16 +425,28 @@ export function crashSweep(url: string): void {
 
   it('загрузка без обрыва: по ошибке в каждом списке, сверка сошлась; обрывы есть на каждом шаге', () => {
     expect(expected.failed).toEqual(FAILED)
-    expect(expected).toMatchObject({ exit: true, lines: [] })
+    expect(expected.lines.join('\n')).not.toContain('Сверка не сошлась')
+    // Кто занял место в загрузке без обрыва: сделка раньше лида, изменённая позже — раньше другой.
+    const records = expected.records.join('\n')
+    for (const line of ['deal 1013 | open', 'deal 1017 | open', 'deal 1099 | lost', 'task 3099']) {
+      expect(records).toContain(line)
+    }
+    for (const lost of ['deal 1011', 'deal 1015', 'deal 1021', 'task 3021', LEADS[2]]) {
+      expect(records).not.toContain(lost)
+    }
+    expect(records).toContain('note 4013 | контакт: contact 905')
+    expect(records).toContain(`note 4015 | сделка: lead ${LEADS[0]}`)
     const phases = points.join('\n')
     if (stage === 'first') {
       for (const name of LOAD_ENTITIES) expect(phases).toContain(`Запись: ${name} |`)
     } else {
-      // Дождавшиеся сделки пишутся раньше непройденных (relinkPassed).
+      // Дождавшиеся сделки пишутся раньше непройденных (catchUp).
       expect(phases).toMatch(/Продолжение deal: .* \| .*insert into "deal"/)
     }
     expect(phases).toMatch(/Досвязывание, проход \d+ \| файл persons/)
+    expect(phases).toMatch(/Досвязывание, проход \d+ \| файл deal_products/)
     expect(phases).toMatch(/Досвязывание, проход 2/)
+    expect(phases).toMatch(/Сверка архива с CRM \| файл итога\n.*pipedrive_cursor/)
     expect(points.length, `точек обрыва: ${points.length}`).toBeLessThanOrEqual(MAX_POINTS)
   })
 
@@ -399,8 +457,10 @@ export function crashSweep(url: string): void {
     try {
       if ((await load(base, new Crash(at))) !== null) return [`${where}: обрыва не было`]
       if (stage === 'first') await heal(base)
-      const other = LOAD_ENTITIES[at % LOAD_ENTITIES.length] as LoadEntity
-      if (continuation === 'other') await load(base, new Crash(), [other])
+      const name = LOAD_ENTITIES[at % LOAD_ENTITIES.length] as LoadEntity
+      // Лиды без сделок не загружаются.
+      const other: LoadEntity[] = name === 'lead' ? ['deal', name] : [name]
+      if (continuation === 'other') await load(base, new Crash(), other)
       const actual = await outcome(base, await load(base, new Crash()))
       const problems: string[] = []
       const differ = (what: string, a: unknown, b: unknown) => {
@@ -408,9 +468,9 @@ export function crashSweep(url: string): void {
         const by = continuation === 'other' ? ` (--entities ${other})` : ''
         problems.push(`${where}${by}: ${what}: ${JSON.stringify(a)} вместо ${JSON.stringify(b)}`)
       }
+      differ('записи CRM', actual.records, expected.records)
       differ('ошибки', actual.failed, expected.failed)
-      differ('код выхода', actual.exit, expected.exit)
-      differ('сверка', actual.lines, expected.lines)
+      differ('строки команды', actual.lines, expected.lines)
       for (const [table, rows] of Object.entries(expected.content)) {
         const own = actual.content[table] ?? []
         differ(

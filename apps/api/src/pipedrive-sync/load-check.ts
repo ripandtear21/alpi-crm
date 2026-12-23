@@ -1,6 +1,7 @@
 import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
+import { NO_CONTACT, NO_ROUTE, OPEN_DEAL_CONFLICT, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   type EntityResult,
   entityDef,
@@ -8,34 +9,151 @@ import {
   LOAD_ENTITIES,
   type LoadContext,
   type LoadEntity,
+  ownerOf,
   recordId,
 } from './entities.ts'
 import { filledFieldKeys, isPurchaseField, UNMAPPED_FIELD } from './fields.ts'
-import { PENDING_LINK } from './issues.ts'
+import { PENDING_LINK, REJECTED_ISSUES } from './issues.ts'
 import { LABEL_FIELD_KEY } from './labels.ts'
 import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
+import { NOTE_TEXT_INVALID } from './notes.ts'
+import { isOpenDeal } from './open-deals.ts'
+import { NO_OWNER } from './tasks.ts'
 
 // Последняя сверка первичной загрузки (тикет crm-pipedrive-sync/31): у каждой записи архива есть
-// след — запись в CRM, открытая блокирующая проблема, причина в самой записи (удалена, архивный
-// лид…) или ошибка записи. Счётчикам загрузки сверка не верит: читает архив и базу заново.
-// Запись без следа значит, что загрузка её потеряла, — load.ts даёт ненулевой код выхода.
+// след — живая запись в CRM, открытая блокирующая проблема, причина в самой записи (удалена,
+// архивный лид…) или ошибка записи. Счётчикам загрузки сверка не верит: читает архив и базу
+// заново. Запись без следа значит, что загрузка её потеряла.
 //
-// - «Записано» — ссылка external_link хотя бы в одном проекте загрузки: копий у контакта и
-//   организации несколько, полноту каждого проекта сверка не проверяет.
+// - «Записано» — живая копия хотя бы в одном проекте загрузки: копий у контакта и организации
+//   несколько, полноту каждого проекта сверка не проверяет. Ссылка на копию в корзине — не
+//   запись: её убрал пользователь CRM (USER_DELETED — его решение, не потеря) или синхронизация,
+//   хотя в Pipedrive запись жива (SYNC_TRASHED — потеря).
+// - Что значит причина, решает закрытый список REASONS: потеря (код выхода 1), случай для
+//   человека (3) или справка. Незаписанная открытая сделка, её задача и заметка — всегда потеря.
+//   Причина, которой в списке нет, — тоже: новая проблема не должна пройти молча.
 // - Записанная с открытой PENDING_LINK (связанной записи нет) — записана и отдельно посчитана в
 //   `waiting`; не записанная из-за связи — `skipped` с этим кодом. Отложенного без следа нет.
 // - Повтор id в списке — та же запись: считается в `repeated`, а не второй раз.
 // - Поле Pipedrive записывается, только когда у него есть значения (entities.ts, filledByProject).
 // - Итог — числа и id Pipedrive, без данных записей.
 
-/** Номеров записей без следа в итоге на список. */
-const MAX_MISSING_IDS = 20
+/** Номеров записей в итоге на список и причину. */
+const MAX_IDS = 20
+
+/** Потеря (код выхода 1), случай для человека (3), справка с номерами (на код не влияет). */
+export type CaseLevel = 'loss' | 'review' | 'note'
+
+interface Reason {
+  /** У открытой сделки, её задачи и заметки; null — только число. */
+  open: CaseLevel | null
+  /** У остальных записей. */
+  other: CaseLevel | null
+  /** Исправит ли её новая загрузка сама, без изменений в Pipedrive и в CRM. */
+  retry: string
+  /** Что сделать. */
+  fix: string
+}
+
+export const USER_DELETED = 'удалена в CRM пользователем'
+export const PARENT_DELETED = 'её запись удалил пользователь CRM'
+export const SYNC_TRASHED = 'в корзине CRM, а в Pipedrive жива'
+export const IN_CRM_ARCHIVE = 'записана, но в архиве CRM'
+export const PIPELINE_SKIPPED = 'воронку решено не переносить'
+export const NO_PRODUCT_LINES = 'товаров сделки нет в архиве'
+const PIPELINE_MISSING = 'воронка не записана'
+
+const YES = 'да'
+const NO = 'нет'
+
+const reason = (
+  open: Reason['open'],
+  other: Reason['other'],
+  retry: string,
+  fix: string,
+): Reason => ({ open, other, retry, fix })
+/** Так и должно быть: только число. */
+const plain = reason(null, null, NO, '')
+const rejected = (fix: string) => reason('loss', 'loss', NO, fix)
+
+/** Все причины, по которым запись архива не записана (или записана не как в Pipedrive). */
+export const REASONS: Record<string, Reason> = {
+  [PENDING_LINK]: reason(
+    'loss',
+    'review',
+    'только вместе со связанной записью',
+    'связанной записи нет в CRM: у неё своя причина в этом списке, или её нет в Pipedrive',
+  ),
+  [OPEN_DEAL_CONFLICT]: reason(
+    'loss',
+    'review',
+    NO,
+    'у контакта в воронке открыта сделка, изменённая позже: закройте лишнюю в Pipedrive',
+  ),
+  [UNKNOWN_CURRENCY]: reason('loss', 'review', NO, 'смените валюту в Pipedrive'),
+  [NO_ROUTE]: reason(
+    'loss',
+    'review',
+    NO,
+    'задайте маршрут воронки (route set) или решите её не переносить (route skip)',
+  ),
+  UNKNOWN_USER: reason('loss', 'review', NO, 'у ответственного в Pipedrive нет email'),
+  [NO_OWNER]: reason('loss', 'review', NO, 'назначьте ответственного в Pipedrive'),
+  [NO_CONTACT]: reason('loss', 'review', NO, 'добавьте контакт в Pipedrive'),
+  [NOTE_TEXT_INVALID]: reason('loss', 'review', NO, 'исправьте текст заметки в Pipedrive'),
+  [REJECTED_ISSUES.DL001]: rejected('этап удалён: перенесите сделку на живой этап'),
+  [REJECTED_ISSUES.DL002]: rejected('верните причину проигрыша из архива CRM'),
+  [REJECTED_ISSUES.DP001]: rejected('верните товар из архива CRM'),
+  PIPELINE_CODE_TAKEN: rejected('код воронки в проекте занят: задайте другой (route set)'),
+  [PIPELINE_MISSING]: rejected('сначала должна записаться её воронка'),
+  [NO_PRODUCT_LINES]: reason(
+    'loss',
+    'loss',
+    YES,
+    'Pipedrive насчитал у сделки товары, а строк не отдал: новая загрузка выгрузит их заново',
+  ),
+  [SYNC_TRASHED]: reason('loss', 'loss', NO, 'верните запись из корзины CRM'),
+  [IN_CRM_ARCHIVE]: reason(
+    'review',
+    'review',
+    NO,
+    'место заняла сделка контакта, изменённая позже: решите, какая из них нужна',
+  ),
+  [USER_DELETED]: reason('note', 'note', NO, 'загрузка её не возвращает'),
+  [PARENT_DELETED]: reason('note', 'note', NO, 'сначала верните запись из корзины CRM'),
+  [PIPELINE_SKIPPED]: plain,
+  [UNMAPPED_FIELD]: plain,
+  'нет маршрута': plain,
+  'удалено в Pipedrive': plain,
+  'сделка удалена в Pipedrive': plain,
+  'архивный лид': plain,
+  'ни к чему не привязана': plain,
+  'нет значений': plain,
+  'пишется товарами сделки': plain,
+  'у сделок нет товаров': plain,
+}
+
+const UNKNOWN_REASON = rejected(
+  'причины нет в списке сверки (load-check.ts): сообщите разработчику',
+)
+export const reasonOf = (name: string): Reason =>
+  Object.hasOwn(REASONS, name) ? (REASONS[name] as Reason) : UNKNOWN_REASON
+
+/** Записи одного списка с одной причиной. */
+export interface CheckCase {
+  level: CaseLevel
+  reason: string
+  count: number
+  /** Первые MAX_IDS номеров; `reason` NO_PRODUCT_LINES — номера сделок. */
+  ids: string[]
+}
 
 export interface ListCheck {
   list: ArchiveList
   /** Строк в архиве = written + failed + repeated + missing + сумма skipped. */
   records: number
+  /** Живых в CRM. */
   written: number
   /** Из `written`: открыта PENDING_LINK — связанной записи в CRM ещё нет. */
   waiting: number
@@ -45,23 +163,49 @@ export interface ListCheck {
   repeated: number
   missing: number
   missingIds: string[]
+  /** Причины, о которых надо сказать с номерами (REASONS). */
+  cases: CheckCase[]
 }
 
-type Verdict = 'written' | 'failed' | 'missing' | { skipped: string }
+/** Открытые сделки воронки без маршрута: `skipped` — её решено не переносить. */
+export interface PipelineCheck {
+  id: number
+  open: number
+  skipped: boolean
+}
+
+export interface LoadCheck {
+  lists: ListCheck[]
+  /** Воронки из списка «не переносить» — все; остальные без маршрута — с открытыми сделками. */
+  pipelines: PipelineCheck[]
+}
+
+type Verdict = 'written' | 'archived' | 'failed' | 'missing' | { skipped: string }
 type Raw = Record<string, unknown>
 
-/** Списки записей: тип ссылки, сущность проблем, поля ответственного (первое заполненное). */
+/** Списки записей: тип ссылки, сущность проблем, сущность загрузки. */
 const RECORDS = {
-  organizations: { link: 'organization', issue: 'organization', owner: ['owner_id'] },
-  persons: { link: 'contact', issue: 'person', owner: ['owner_id'] },
-  deals: { link: 'deal', issue: 'deal', owner: ['owner_id'] },
-  leads: { link: 'lead', issue: 'lead', owner: ['owner_id'] },
-  archived_leads: { link: 'lead', issue: 'lead', owner: [] },
-  activities: { link: 'task', issue: 'activity', owner: ['owner_id', 'creator_user_id'] },
-  notes: { link: 'note', issue: 'note', owner: ['user_id'] },
+  organizations: { link: 'organization', issue: 'organization', entity: 'organization' },
+  persons: { link: 'contact', issue: 'person', entity: 'contact' },
+  deals: { link: 'deal', issue: 'deal', entity: 'deal' },
+  leads: { link: 'lead', issue: 'lead', entity: 'lead' },
+  archived_leads: { link: 'lead', issue: 'lead', entity: 'lead' },
+  activities: { link: 'task', issue: 'activity', entity: 'task' },
+  notes: { link: 'note', issue: 'note', entity: 'note' },
 } as const satisfies Partial<
-  Record<ArchiveList, { link: PipedriveEntityType; issue: string; owner: readonly string[] }>
+  Record<ArchiveList, { link: PipedriveEntityType; issue: string; entity: LoadEntity }>
 >
+
+/** Таблица записей со ссылкой этого типа: архив и кто удалил — где они есть. */
+const TABLES = {
+  organization: { table: 'organization', archive: false, keys: false },
+  contact: { table: 'contact', archive: false, keys: false },
+  deal: { table: 'deal', archive: true, keys: false },
+  lead: { table: 'deal', archive: true, keys: false },
+  task: { table: 'task', archive: false, keys: true },
+  note: { table: 'note', archive: false, keys: true },
+} as const
+type RecordLink = keyof typeof TABLES
 
 const FIELD_ISSUES = {
   deal_fields: ['deal', 'deal_field'],
@@ -101,6 +245,42 @@ async function linked(ctx: LoadContext, type: PipedriveEntityType): Promise<Set<
   return found
 }
 
+/** Что с копиями записи во всех проектах — по лучшей: первая из этого списка. */
+const COPY_STATES = ['live', 'archived', 'user', 'sync'] as const
+type CopyState = (typeof COPY_STATES)[number]
+
+/** Копии записей со ссылкой типа `link`: номер Pipedrive → состояние; строки нет — нет и копии. */
+async function copyStates(ctx: LoadContext, link: RecordLink): Promise<Map<string, CopyState>> {
+  const { table, archive, keys } = TABLES[link]
+  const archived = archive ? sql`t.archived_at is not null` : sql`false`
+  const byUser = keys
+    ? sql`t.deleted_by is not null or t.deleted_by_api_key_id is not null`
+    : sql`t.deleted_by is not null`
+  const found = new Map<string, CopyState>()
+  for (const projectId of ctx.projects) {
+    const { rows } = await withProject(ctx.db, projectId, (trx) =>
+      sql<{ id: string; state: CopyState }>`
+        select l.external_id as id,
+          case
+            when t.deleted_at is null and ${archived} then 'archived'
+            when t.deleted_at is null then 'live'
+            when ${byUser} then 'user'
+            else 'sync'
+          end as state
+        from external_link l join ${sql.table(table)} t on t.id::text = l.entity_id
+        where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type = ${link}
+      `.execute(trx),
+    )
+    for (const { id, state } of rows) {
+      const known = found.get(id)
+      if (known === undefined || COPY_STATES.indexOf(state) < COPY_STATES.indexOf(known)) {
+        found.set(id, state)
+      }
+    }
+  }
+  return found
+}
+
 interface OpenIssue {
   entity: string
   pipedrive_id: string
@@ -136,6 +316,14 @@ async function openIssues(ctx: LoadContext): Promise<Map<string, Map<string, boo
   return found
 }
 
+/** Записи, на которых держится задача или заметка: сделка, а без неё — лид, персона, организация. */
+function parentsOf(raw: Raw): [RecordLink, string][] {
+  const ref = (link: RecordLink, key: string): [RecordLink, string][] =>
+    raw[key] ? [[link, String(raw[key])]] : []
+  const own = [ref('deal', 'deal_id'), ref('lead', 'lead_id')].find((r) => r.length > 0)
+  return own ?? [...ref('contact', 'person_id'), ...ref('organization', 'org_id')]
+}
+
 /**
  * Сверяет списки архива записанных сущностей (`state.written`) с базой. `items` — записи списка
  * по одной, `state.results` — сохранённые ошибки записи.
@@ -147,14 +335,31 @@ export async function checkLists(
     written: ReadonlySet<LoadEntity>
     results: ReadonlyMap<LoadEntity, EntityResult>
   },
-): Promise<ListCheck[]> {
+): Promise<LoadCheck> {
   const issues = await openIssues(ctx)
   const routes = await ctx.routes()
-  const blockingCode = (key: string) =>
-    [...(issues.get(key) ?? [])].find(([, blocking]) => blocking)?.[0]
+  const skippedPipelines = await ctx.skippedPipelines()
+  /** Блокирующий код проблемы; их несколько — первый по алфавиту, `except` — не он. */
+  const blockingCode = (key: string, except?: string) =>
+    [...(issues.get(key) ?? [])]
+      .filter(([code, blocking]) => blocking && code !== except)
+      .map(([code]) => code)
+      .sort()[0]
+  const states = new Map<RecordLink, Promise<Map<string, CopyState>>>()
+  const copies = (link: RecordLink) => {
+    const known = states.get(link) ?? copyStates(ctx, link)
+    states.set(link, known)
+    return known
+  }
 
   // Что решают сделки, персоны и лиды для других списков: собирается, пока они читаются.
   const deletedDeals = new Set<number>()
+  const openDeals = new Set<number>()
+  const skippedDeals = new Set<number>()
+  /** Сделки, у которых по Pipedrive есть товары, а строк в архиве ещё не встретилось. */
+  const withoutLines = new Set<number>()
+  const pipelines = new Map<number, PipelineCheck>()
+  for (const id of skippedPipelines) pipelines.set(id, { id, open: 0, skipped: true })
   const filled = { deal: new Set<string>(), contact: new Set<string>(), organization: new Set() }
   let productsWanted = false
   const dealFields = state.written.has('field') ? await ctx.fields('deal') : null
@@ -168,26 +373,65 @@ export async function checkLists(
       fields('deal', { custom_fields: leadCustomFields(raw, dealFields) })
     if (list !== 'deals') return
     const id = recordId(raw)
-    if (ownReason(list, raw) !== null && id !== null) deletedDeals.add(id)
-    if (!routes.has(idField(raw, 'pipeline_id') ?? 0)) return
+    const pipeline = idField(raw, 'pipeline_id') ?? 0
+    const deleted = ownReason(list, raw) !== null
+    if (deleted && id !== null) deletedDeals.add(id)
+    if (id !== null && isOpenDeal(raw) && !openDeals.has(id)) {
+      openDeals.add(id)
+      if (!routes.has(pipeline)) {
+        const row = pipelines.get(pipeline) ?? { id: pipeline, open: 0, skipped: false }
+        pipelines.set(pipeline, { ...row, open: row.open + 1 })
+      }
+    }
+    if (id !== null && skippedPipelines.has(pipeline)) skippedDeals.add(id)
+    if (!routes.has(pipeline)) return
     fields('deal', raw)
-    if (raw.is_deleted !== true && raw.products_count !== 0) productsWanted = true
+    if (!deleted && raw.products_count !== 0) productsWanted = true
+    if (!deleted && id !== null && Number(raw.products_count) > 0) withoutLines.add(id)
   }
+
+  /** Открытая сделка, её задача или заметка. */
+  const ofOpenDeal = (list: ArchiveList, raw: Raw): boolean =>
+    list === 'deals'
+      ? isOpenDeal(raw)
+      : (list === 'activities' || list === 'notes') && openDeals.has(idField(raw, 'deal_id') ?? 0)
 
   /** Как судить запись списка: её номер и след. Ссылки читаются один раз на список. */
   async function judge(list: ArchiveList): Promise<(raw: Raw, id: string) => Verdict> {
     if (has(RECORDS, list)) {
-      const { link, issue, owner } = RECORDS[list]
-      const links = await linked(ctx, link)
+      const { link, issue, entity } = RECORDS[list]
+      const own = await copies(link)
+      const dependent = list === 'activities' || list === 'notes'
+      const parents = new Map<RecordLink, Map<string, CopyState>>()
+      if (dependent) {
+        for (const type of ['deal', 'lead', 'contact', 'organization'] as const) {
+          parents.set(type, await copies(type))
+        }
+      }
+      const parentDeleted = (raw: Raw) =>
+        dependent && parentsOf(raw).some(([type, id]) => parents.get(type)?.get(id) === 'user')
       return (raw, id) => {
-        const code = blockingCode(`${issue}:${id}`)
+        const key = `${issue}:${id}`
+        const copy = own.get(id)
+        const conflict = issues.get(key)?.has(OPEN_DEAL_CONFLICT) === true
+        if (copy === 'archived' && conflict && !blockingCode(key, OPEN_DEAL_CONFLICT)) {
+          return 'archived'
+        }
+        const code = blockingCode(key)
+        const alive = copy === 'live' || copy === 'archived'
+        if (!alive && (code === undefined || code === PENDING_LINK) && parentDeleted(raw)) {
+          return { skipped: PARENT_DELETED }
+        }
         if (code !== undefined) return { skipped: code }
-        if (links.has(id)) return 'written'
-        const reason = ownReason(list, raw)
-        if (reason !== null) return { skipped: reason }
+        if (alive) return 'written'
+        const why = ownReason(list, raw)
+        if (why !== null) return { skipped: why }
+        if (copy !== undefined) return { skipped: copy === 'user' ? USER_DELETED : SYNC_TRASHED }
+        const deal = list === 'deals' ? recordId(raw) : dependent ? idField(raw, 'deal_id') : null
+        if (skippedDeals.has(deal ?? 0)) return { skipped: PIPELINE_SKIPPED }
         // Без сопоставленного ответственного запись не пишется, а проблема — у пользователя.
-        const ownerId = owner.map((key) => idField(raw, key)).find((n) => n !== null)
-        const unknown = ownerId ? blockingCode(`user:${ownerId}`) : undefined
+        const owner = ownerOf(entity, raw)
+        const unknown = owner === null ? undefined : blockingCode(`user:${owner}`)
         return unknown === undefined ? 'missing' : { skipped: unknown }
       }
     }
@@ -198,6 +442,7 @@ export async function checkLists(
         const deal = idField(raw, 'deal_id') ?? 0
         const code = blockingCode(`deal_product:${deal}`)
         if (code !== undefined) return { skipped: code }
+        if (skippedDeals.has(deal)) return { skipped: PIPELINE_SKIPPED }
         return deletedDeals.has(deal) ? { skipped: 'сделка удалена в Pipedrive' } : 'missing'
       }
     }
@@ -240,17 +485,15 @@ export async function checkLists(
         return productsWanted ? 'missing' : { skipped: 'у сделок нет товаров' }
       }
     }
-    const pipelines = await linked(ctx, 'pipeline')
+    const written = await linked(ctx, 'pipeline')
     const stages = list === 'stages' ? await linked(ctx, 'stage') : null
     return (raw, id) => {
-      if ((stages ?? pipelines).has(id)) return 'written'
-      const reason = ownReason(list, raw)
-      if (reason !== null) return { skipped: reason }
-      if (stages) {
-        const own = pipelines.has(String(raw.pipeline_id))
-        return own ? 'missing' : { skipped: 'воронка не записана' }
-      }
-      if (!routes.has(Number(id))) return { skipped: 'нет маршрута' }
+      if ((stages ?? written).has(id)) return 'written'
+      const why = ownReason(list, raw)
+      if (why !== null) return { skipped: why }
+      const pipeline = stages ? idField(raw, 'pipeline_id') : Number(id)
+      if (!routes.has(pipeline ?? 0)) return { skipped: 'нет маршрута' }
+      if (stages) return written.has(String(pipeline)) ? 'missing' : { skipped: PIPELINE_MISSING }
       const code = blockingCode(`pipeline:${id}`)
       return code === undefined ? 'missing' : { skipped: code }
     }
@@ -267,6 +510,16 @@ export async function checkLists(
       repeated: 0,
       missing: 0,
       missingIds: [],
+      cases: [],
+    }
+    const addCase = (name: string, open: boolean, id: string) => {
+      const level = reasonOf(name)[open ? 'open' : 'other']
+      if (level === null) return
+      const known = out.cases.find((c) => c.reason === name && c.level === level)
+      const found = known ?? { level, reason: name, count: 0, ids: [] }
+      if (!known) out.cases.push(found)
+      found.count += 1
+      if (found.ids.length < MAX_IDS) found.ids.push(id)
     }
     const result = state.results.get(entity)
     const failed = new Set(result?.failed.map((f) => String(f.id)))
@@ -277,6 +530,7 @@ export async function checkLists(
     for await (const item of items(list)) {
       const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
       note(list, raw)
+      if (list === 'deal_products') withoutLines.delete(idField(raw, 'deal_id') ?? 0)
       out.records += 1
       const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
       if (id !== '0' && seen.has(id)) {
@@ -289,11 +543,17 @@ export async function checkLists(
       const verdict = failed.has(failedId) ? 'failed' : verdictOf(raw, id)
       if (typeof verdict === 'object') {
         out.skipped[verdict.skipped] = (out.skipped[verdict.skipped] ?? 0) + 1
+        addCase(verdict.skipped, ofOpenDeal(list, raw), id)
         continue
       }
-      out[verdict] += 1
-      if (verdict === 'written' && waits(id)) out.waiting += 1
-      if (verdict === 'missing' && out.missingIds.length < MAX_MISSING_IDS) out.missingIds.push(id)
+      if (verdict === 'archived') addCase(IN_CRM_ARCHIVE, true, id)
+      const known = verdict === 'archived' ? 'written' : verdict
+      out[known] += 1
+      if (known === 'written' && waits(id)) out.waiting += 1
+      if (known === 'missing' && out.missingIds.length < MAX_IDS) out.missingIds.push(id)
+    }
+    if (list === 'deal_products') {
+      for (const id of withoutLines) addCase(NO_PRODUCT_LINES, false, String(id))
     }
     // Ошибки прежних запусков, чьи id состояние не сохранило (load.ts, MAX_SAVED_FAILED).
     const unlisted = Math.min(out.missing, result?.unlisted ?? 0)
@@ -309,9 +569,8 @@ export async function checkLists(
   }
   // Списки, по которым судят другие, — первыми; из них нужны и те, что сами не сверяются.
   const wanted = new Set<ArchiveList>()
-  if (['dictionary', 'field', 'deal_product'].some((n) => state.written.has(n as LoadEntity))) {
-    wanted.add('deals')
-  }
+  const byDeals: LoadEntity[] = ['dictionary', 'field', 'deal_product', 'task', 'note']
+  if (byDeals.some((name) => state.written.has(name))) wanted.add('deals')
   if (dealFields) for (const l of ['persons', 'organizations', 'leads'] as const) wanted.add(l)
   const checks = new Map<ArchiveList, ListCheck>()
   for (const list of ['organizations', 'persons', 'deals', 'leads', ...ARCHIVE_LISTS] as const) {
@@ -321,5 +580,8 @@ export async function checkLists(
       for await (const raw of items(list)) note(list, (raw ?? {}) as Raw)
     }
   }
-  return ARCHIVE_LISTS.flatMap((list) => checks.get(list) ?? [])
+  return {
+    lists: ARCHIVE_LISTS.flatMap((list) => checks.get(list) ?? []),
+    pipelines: [...pipelines.values()].sort((a, b) => a.id - b.id),
+  }
 }

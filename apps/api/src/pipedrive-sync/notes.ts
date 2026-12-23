@@ -186,6 +186,8 @@ export interface NoteSyncContext {
   db: Kysely<Database>
   /** Пользователи Pipedrive после `upsertUser` (users.ts): id Pipedrive → учётная запись. */
   users: ReadonlyMap<number, SyncedUser>
+  /** Сделки воронок, которые не переносят (LoadContext.skippedDeals): их заметки — тоже. */
+  skippedDeals?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
 }
@@ -193,7 +195,8 @@ export interface NoteSyncContext {
 /**
  * Что стало с заметкой в проекте: `created`, `updated`; `unchanged` — версия не новее;
  * `trashed` — в корзине (удалена в Pipedrive или ушла в другой проект); `skipped` — удалена в
- * Pipedrive и копии нет, или заметка ни к чему не привязана; `blocked` — проблема, заметка не
+ * Pipedrive и копии нет, заметка ни к чему не привязана или воронку её сделки не переносят;
+ * `blocked` — проблема, заметка не
  * тронута.
  */
 export type NoteOutcome = 'created' | 'updated' | 'unchanged' | 'trashed' | 'skipped' | 'blocked'
@@ -802,6 +805,7 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     projectId: string
     row: NoteRow | null
     records: Record<TargetKind, string | null>
+    contactLinked: boolean
     issues: boolean
   }[] = []
   for (const projectId of await projectIds(ctx.db, ctx.projects)) {
@@ -813,6 +817,9 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
         contact: await recordIn(trx, pd, 'contact'),
         organization: await recordIn(trx, pd, 'organization'),
       },
+      contactLinked:
+        pd.personPipedriveId !== null &&
+        (await findLinked(trx, 'contact', pd.personPipedriveId)) !== null,
       issues: await hasNoteIssues(trx, pd.pipedriveId),
     }))
     seen.push(state)
@@ -825,11 +832,13 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     ctx.db,
     seen.filter((s) => s.records[kind] !== null).map((s) => s.projectId),
   )
+  const pendingKey = noteKey(null, pd.pipedriveId, PENDING_LINK)
   if (projectId === null) {
-    await flushIssues(ctx.db, {
-      raise: [{ ...noteKey(null, pd.pipedriveId, PENDING_LINK), blocking: true }],
-      resolve: [],
-    })
+    if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {
+      await flushIssues(ctx.db, { raise: [], resolve: [pendingKey] })
+      return [{ projectId: null, id: null, outcome: 'skipped' }]
+    }
+    await flushIssues(ctx.db, { raise: [{ ...pendingKey, blocking: true }], resolve: [] })
     return [{ projectId: null, id: null, outcome: 'blocked' }]
   }
   const others = seen.filter((s) => s.projectId !== projectId)
@@ -844,9 +853,14 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     (s) => s.row !== null && s.row.deleted_at === null && sameTime(s.row.updated_at, pd.updatedAt),
   )
 
-  // Запись заметки нашлась — связь есть (writeNote поднимет проблему снова, если она пропала).
+  // Запись заметки нашлась — связь есть (writeNote поднимет проблему снова, если она пропала). На
+  // организации вместо контакта, которого в CRM ещё не было, заметка ждёт его: досвязывание
+  // перенесёт её. Контакт в корзине — удалён, ждать нечего.
   const issues = newIssues(pd.updatedAt)
-  issues.resolve.push(noteKey(null, pd.pipedriveId, PENDING_LINK))
+  const waitsContact =
+    kind === 'organization' && pd.personPipedriveId !== null && !seen.some((s) => s.contactLinked)
+  if (waitsContact) issues.raise.push({ ...pendingKey, blocking: false })
+  else issues.resolve.push(pendingKey)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, () => writeNote(trx, ctx, projectId, pd, kind, comeBack, issues)),
   )

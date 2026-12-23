@@ -12,6 +12,7 @@ import { FILES_STATE_ENTITY } from './files.ts'
 import { HISTORY_STATE_ENTITY } from './history-state.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
 import { RECONCILE_STATE_ENTITY } from './reconcile.ts'
+import { listSkippedPipelines } from './routes.ts'
 
 // Состояние синхронизации с Pipedrive для администратора проекта (тикет crm-pipedrive-sync/21;
 // spec.md, «API», «День перехода» — 0 расхождений и 0 блокирующих проблем).
@@ -232,6 +233,8 @@ export async function readSyncStatus(
         .execute()
     ).map((r) => [r.pipedrive_pipeline_id, r.project_id]),
   )
+  // Воронка из списка «не переносить» — решение владельца, а не забытый маршрут (тикет 31).
+  const skipped = new Set(await listSkippedPipelines(db))
   const links = await crmLinks(db, projectId)
   const reportRow = (row: z.infer<typeof pipelineRowSchema>): ReportRow => {
     const diff = {
@@ -267,7 +270,9 @@ export async function readSyncStatus(
     const failed = state.success ? valid(failureSchema, state.data.failed) : []
     account = {
       issues: await countIssues(db, sql`pipedrive_account_issues() where resolved_at is null`),
-      unroutedRows: rows.filter((row) => routeOf(row) === undefined).map(reportRow),
+      unroutedRows: rows
+        .filter((row) => routeOf(row) === undefined && !skipped.has(row.pipelineId ?? 0))
+        .map(reportRow),
       failed: failed.map((f) => ({ entity: f.entity, id: String(f.id), code: f.code })),
       failedTotal: state.success ? (state.data.failedTotal ?? failed.length) : 0,
     }

@@ -17,13 +17,14 @@
 //   pnpm --filter @alpi/api pipedrive-sync load --project alpi=<id> --project franch=<id>
 //     [--entities deal,task] [--dry-run] [--from-archive 2026-12-14]
 //   pnpm --filter @alpi/api pipedrive-sync route set <id воронки> <код проекта> [<код воронки>]
+//   pnpm --filter @alpi/api pipedrive-sync route skip|unskip <id воронки>
 //   pnpm --filter @alpi/api pipedrive-sync route list
 //
 // load (тикет 15) — первичная загрузка (pipedrive-sync/load.ts): архив в
 // PIPEDRIVE_SYNC_ARCHIVE_DIR/<дата>/, запись, досвязывание, итог `load-<дата>.md` и в вывод.
 // Данные пишет роль приложения (DATABASE_URL); зеркало проектов ставит служебная роль
 // (MIGRATION_DATABASE_URL, как project-preset): без неё load не стартует. route (тикет 07) —
-// маршруты воронок Pipedrive в проекты.
+// маршруты воронок Pipedrive в проекты и воронки, которые решено не переносить (skip, тикет 31).
 //
 //   pnpm --filter @alpi/api pipedrive-sync view-settings [--dry-run]
 //
@@ -51,6 +52,7 @@ import {
   LoadError,
   type LoadProject,
   loadFailures,
+  loadReviews,
   loadSummary,
   parseProjectArg,
   renderLoadReport,
@@ -109,7 +111,7 @@ const COMMANDS: Record<string, Command> = {
   },
   route: {
     usage:
-      'pnpm --filter @alpi/api pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route list — нужен DATABASE_URL',
+      'pnpm --filter @alpi/api pipedrive-sync route set <id воронки Pipedrive> <код проекта> [<код воронки>] | route skip <id воронки Pipedrive> | route unskip <id воронки Pipedrive> | route list — нужен DATABASE_URL',
     run: runRoute,
   },
   'view-settings': {
@@ -125,7 +127,7 @@ const USAGE = `Использование:\n${Object.values(COMMANDS)
 
 /**
  * Код выхода: 0 — готово; 1 — нет токена, Pipedrive отказал, прогон остановлен (предел токенов,
- * блокировка) или отчёт не записан; 2 — неверные аргументы.
+ * блокировка) или отчёт не записан; 2 — неверные аргументы; 3 — только у load (runLoadCommand).
  */
 export async function runPipedriveSyncCli(
   args: string[],
@@ -230,10 +232,15 @@ function describeError(error: unknown): string {
 /** Переменная окружения без пробелов по краям или пусто. */
 const envValue = (deps: PipedriveSyncCliDeps, name: string) => deps.env[name]?.trim() ?? ''
 
+/** Код выхода load: записано всё, но есть случаи для человека. 2 занят неверными аргументами. */
+export const LOAD_REVIEW = 3
+
 /**
- * `load` — первичная загрузка. Код выхода: 0 — загрузка закончена, все записи записаны;
- * 1 — нет переменной окружения, загрузка остановлена (продолжится следующим запуском) или есть
- * записи, которые записать не удалось; 2 — неверные аргументы.
+ * `load` — первичная загрузка. Код выхода: 0 — загрузка закончена, всё чисто; 1 — нет переменной
+ * окружения, загрузка остановлена (продолжится следующим запуском) или данные неполные: ошибка
+ * записи, запись без следа, незаписанная открытая сделка, её задача или заметка (loadFailures);
+ * 2 — неверные аргументы; 3 — всё записано, но есть случаи для человека (loadReviews). Есть и то и
+ * другое — 1.
  */
 async function runLoadCommand(
   args: string[],
@@ -354,19 +361,27 @@ async function runLoadCommand(
         secret: token,
         now,
         log: (message) => out.log(redact(message)),
+        report: async (result) => {
+          file = await writeLoadReport(dir, result.run, redact(renderLoadReport(result)))
+        },
       })
+    let file = ''
     // --dry-run: та же запись одной транзакцией, которая откатывается (withDryRun).
     const result = await withLoadLock(serviceDb, () => (dryRun ? withDryRun(db, load) : load(db)))
-    const file = await writeLoadReport(dir, result.run, redact(renderLoadReport(result)))
     out.log(`Итог: ${redact(file)}`)
     if (dryRun) out.log('Проверка --dry-run: всё записанное откатилось, зеркало не включалось')
     for (const line of loadSummary(result)) out.log(`  ${redact(line)}`)
     const failures = loadFailures(result)
-    for (const line of failures) out.error(line)
-    return failures.length > 0 ? 1 : 0
+    const reviews = loadReviews(result)
+    for (const line of [...failures, ...reviews]) out.error(line)
+    return failures.length > 0 ? 1 : reviews.length > 0 ? LOAD_REVIEW : 0
   } catch (error) {
     out.error(`Загрузка остановлена: ${redact(describeError(error))}`)
-    out.error('Та же команда ещё раз продолжит загрузку с места остановки.')
+    out.error(
+      dryRun
+        ? 'Проверка --dry-run откатилась целиком. Та же команда ещё раз начнёт её заново; выгруженный архив остался.'
+        : 'Та же команда ещё раз продолжит загрузку с места остановки.',
+    )
     return 1
   } finally {
     await db.destroy()
@@ -374,7 +389,7 @@ async function runLoadCommand(
   }
 }
 
-/** `route set|list` (тикет 07): ролью приложения. Код выхода: 0, 1 — нет базы, 2 — ввод. */
+/** `route set|skip|unskip|list` (тикеты 07 и 31): ролью приложения. Код выхода: 0, 1 — нет базы, 2 — ввод. */
 async function runRoute(args: string[], deps: PipedriveSyncCliDeps, out: Output): Promise<number> {
   const url = envValue(deps, 'DATABASE_URL')
   if (!url) {

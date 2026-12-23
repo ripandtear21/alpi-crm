@@ -456,8 +456,11 @@ describe('pipedrive-sync load', () => {
       ],
     }
     const run = await load([], fakeLoadPipedrive(gone))
-    expect(run.errors).toEqual([])
-    expect(run.exit).toBe(0)
+    // Открытая сделка без контакта не записана — данные неполные, код 1.
+    expect(run.errors).toEqual([
+      expect.stringMatching(/^Не записано, deals: PENDING_LINK — 1 \(id 1052\)\. /),
+    ])
+    expect(run.exit).toBe(1)
     const byId = run.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
     expect(byId.map((r) => r.path)).toEqual(['/api/v2/persons/998'])
     expect(run.output).toContain('Досвязывание: проходов 1, дочитано 0, не найдено 1')
@@ -483,8 +486,8 @@ describe('pipedrive-sync load', () => {
         extraActivities: [{ ...ACTIVITIES[0], id: 3998, deal_id: 1054 }],
       }),
     )
-    expect(twoPasses.errors).toEqual([])
-    expect(twoPasses.exit).toBe(0)
+    expect(twoPasses.errors).toHaveLength(1)
+    expect(twoPasses.exit).toBe(1)
     const again = twoPasses.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
     expect(again.map((r) => r.path).sort()).toEqual(['/api/v2/persons/995', '/api/v2/persons/998'])
     expect(twoPasses.output).toContain('Досвязывание: проходов 3, дочитано 2, не найдено 1')

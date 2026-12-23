@@ -68,6 +68,8 @@ import { projectsWithLink } from './trash-links.ts'
 //   открывается той же версией; и задачи и заметки сделок, у которых есть копия в другом проекте
 //   (перенос: их update_time в Pipedrive не меняется). Ночная сверка (reconcile.ts) догоняет
 //   остальное.
+// - Воронка из списка «не переносить» (routes.ts) — не проблема: её сделки, их задачи и заметки
+//   пропускаются (withSkippedDeals).
 // - Записи, которых нет (404, 410), — удаление: копии в корзину; запись с `merged_to_id` —
 //   объединение (mergeLinked). Удалённое синхронизация не стирает (В4). Корзина и объединение —
 //   только в проектах зеркала.
@@ -266,6 +268,31 @@ async function mergeRecord(
   }
 }
 
+/**
+ * Контекст для записи задач и заметок `raws`, когда есть воронки, которые решено не переносить
+ * (тикет 31): список `deals` здесь — только изменённые сделки, и сделку, которой нет ни в нём, ни в
+ * CRM, спрашивает `read`. Сделка такой воронки — задача или заметка пропускается, а не ждёт её
+ * (PENDING_LINK) вечно.
+ */
+async function withSkippedDeals(
+  ctx: LoadContext,
+  raws: readonly unknown[],
+  read: (id: number) => Promise<unknown>,
+): Promise<LoadContext> {
+  const pipelines = await ctx.skippedPipelines()
+  if (pipelines.size === 0) return ctx
+  const known = new Set((await ctx.list('deals')).map(recordId))
+  const skippedDeals = new Set(await ctx.skippedDeals())
+  for (const raw of raws) {
+    const id = idField(raw, 'deal_id')
+    if (id === null || known.has(id)) continue
+    known.add(id)
+    if ((await projectsWithLink(ctx.db, 'deal', id)).length > 0) continue
+    if (pipelines.has(idField(await read(id), 'pipeline_id') ?? 0)) skippedDeals.add(id)
+  }
+  return { ...ctx, skippedDeals: async () => skippedDeals }
+}
+
 /** Пишет записи `raws` сущности `entity` обычным путём (сделка — и её товары). */
 export async function writeRecords(
   opts: Pick<SyncOptions, 'client'>,
@@ -275,7 +302,11 @@ export async function writeRecords(
 ): Promise<EntityResult> {
   const ids = new Set(raws.map((raw) => recordId(raw) ?? 0))
   ctx.setList(LIST_OF[entity], raws)
-  const result = await entityDef(entity).write(ctx, ids)
+  const own =
+    entity === 'task' || entity === 'note'
+      ? await withSkippedDeals(ctx, raws, (id) => fetchRecord(opts.client, 'deal', id))
+      : ctx
+  const result = await entityDef(entity).write(own, ids)
   if (entity === 'deal') {
     ctx.setList('deal_products', await fetchDealProducts(opts.client, raws))
     mergeResult(result, await entityDef('deal_product').write(ctx, ids))
@@ -520,7 +551,10 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
 
   for (const name of ['task', 'note'] as const) {
     if (!polled.has(name)) continue
-    const result = await entityDef(name).write(ctx)
+    const own = await withSkippedDeals(ctx, await ctx.list(LIST_OF[name]), (id) =>
+      oneRecord(failed, 'deal', id, () => fetchRecord(opts.client, 'deal', id)),
+    )
+    const result = await entityDef(name).write(own)
     await done(name, changed.get(LIST_OF[name]) ?? [], result)
   }
 

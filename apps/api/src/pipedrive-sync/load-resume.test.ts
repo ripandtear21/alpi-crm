@@ -555,6 +555,15 @@ async function rejectLink(base: Base, entityType: string, externalId: number | s
 const acceptLink = (base: Base, entityType: string) =>
   sql`alter table external_link drop constraint ${sql.id(`test_${entityType}`)}`.execute(base.owner)
 
+/** Убирает то, чего загрузка не пишет у открытых сделок (код 1): вторую сделку контакта закрыли. */
+function withoutLosses({ fake }: Base) {
+  const { state } = fake
+  const won = { status: 'won', won_time: T4, close_time: T4, update_time: T4 }
+  fake.change('deals', 1051, { ...won, lost_time: null, lost_reason: null })
+  state.activities.delete(3106)
+  state.notes.delete(4205)
+}
+
 describe('итог прерванной загрузки называет все ошибки записи', () => {
   it('два обрыва подряд после ошибок в контактах и сделках: итог и код выхода как у ровной; следующая загрузка чистая', async () => {
     const whole = await openBase('report_even')
@@ -588,7 +597,15 @@ describe('итог прерванной загрузки называет все
     const next = await command(base)
     expect(next.output).not.toContain('Продолжение')
     expect(errorTable(next.report)?.trim()).toBe('Нет.')
-    expect(next.exit).toBe(0)
+    // Осталась потеря: вторая открытая сделка, записи открытых сделок без типа и без автора.
+    expect(next.exit).toBe(1)
+    withoutLosses(base)
+    // Всё, что должно быть записано, записано; закрытые сделки со своими причинами — для человека.
+    const last = await command(base)
+    expect(last.output).not.toContain('Не записано')
+    expect(last.output).toContain('Для человека, deals: NO_ROUTE — 1 (id 1060)')
+    expect(last.report).toContain('| deals | NO_ROUTE | решает человек | 1 | 1060 | нет |')
+    expect(last.exit).toBe(3)
   })
 
   it('причина ошибки ушла: продолжение записывает и законченную сущность, и пройденную часть', async () => {
@@ -612,11 +629,12 @@ describe('итог прерванной загрузки называет все
     // Сделки контакта записались раньше него — их связало досвязывание.
     const pending = await openIssues(base, 'deal')
     expect(pending.filter((issue) => issue.endsWith('PENDING_LINK'))).toEqual(['1062 PENDING_LINK'])
-    // Из двух открытых сделок контакта пройденная записалась раньше непройденной, как в ровной
-    // загрузке: обе в CRM, ранняя — в архиве, её задачи и заметки не потеряны.
-    expect(await isLinked(base, 'deal', 1003)).toBe(true)
+    // Из двух открытых сделок контакта записана последняя изменённая (В12), хотя пройдена не она;
+    // ранняя — проблема, а не запись: место раздаёт архив (open-deals.ts).
     expect(await isLinked(base, 'deal', 1051)).toBe(true)
-    expect(await isLinked(base, 'task', 3003)).toBe(true)
+    expect(await isLinked(base, 'deal', 1003)).toBe(false)
+    expect(await isLinked(base, 'task', 3003)).toBe(false)
+    expect(await openIssues(base, 'deal')).toContain('1003 OPEN_DEAL_CONFLICT')
   })
 
   /**
@@ -630,6 +648,7 @@ describe('итог прерванной загрузки называет все
     for (const id of [1067, 1068]) state.deals.delete(id)
     for (const id of [3102, 3103]) state.activities.delete(id)
     state.notes.delete(4203)
+    withoutLosses(base)
     state.leads.clear()
     const edits: Record<number, Raw> = {
       1005: { label_ids: [1], ...change[1005] },
@@ -752,7 +771,7 @@ describe('итог прерванной загрузки называет все
     expect(resumed.report).toContain('Без следа, activities: 3005, 3006.')
     // Новая загрузка проходит все записи — всё снова на месте.
     const next = await command(base)
-    expect(next).toMatchObject({ exit: 0 })
+    expect(next).toMatchObject({ exit: 3 })
     expect(next.output).not.toContain('Сверка не сошлась')
   })
 
@@ -775,8 +794,8 @@ describe('итог прерванной загрузки называет все
     ])
   })
 
-  it('ошибки пользователя и лида: итог говорит, что продолжение их не пробует; новая загрузка — чистая', async () => {
-    const base = await openBase('not_retried')
+  it('ошибки пользователя и лида: продолжение записывает обоих, в итоге их нет', async () => {
+    const base = await openBase('healed')
     await sql`
       alter table "user" add constraint test_user check (email <> 'tvorets@example.test')
     `.execute(base.owner)
@@ -788,14 +807,8 @@ describe('итог прерванной загрузки называет все
     await acceptLink(base, 'lead')
     const { result } = await load(base)
     if (!result) throw new Error('загрузка не закончилась')
-    const note = 'Ошибки до обрыва (user, lead)'
-    expect(loadFailures(result).join('\n')).toContain(note)
-    expect(renderLoadReport(result)).toContain(note)
-    expect(await isLinked(base, 'lead', FAKE_LEAD_ID)).toBe(false)
-    const next = await load(base)
-    expect(summary(next, 'user').failed).toEqual([])
     expect(await isLinked(base, 'lead', FAKE_LEAD_ID)).toBe(true)
-    expect(renderLoadReport(next.result as LoadResult)).not.toContain('Ошибки до обрыва')
+    expect(failedRecords(result).filter((f) => ['user', 'lead'].includes(f.entity))).toEqual([])
   })
 
   it('обрыв в досвязывании: дочитанные записи дописываются, их ошибки — в итоге', async () => {
@@ -838,7 +851,7 @@ describe('итог прерванной загрузки называет все
     )
     expect(renderLoadReport(result)).toContain('Ещё ошибок: 5 —')
     const listed = failedRecords(result).length
-    expect(loadFailures(result)).toEqual([`Не записано записей: ${listed + 5} — id и коды в итоге`])
+    expect(loadFailures(result)[0]).toBe(`Не записано записей: ${listed + 5} — id и коды в итоге`)
   })
 
   it('--entities после обрыва: ошибки и недописанное остальных сущностей — в итоге', async () => {
@@ -849,13 +862,13 @@ describe('итог прерванной загрузки называет все
     const { result } = await load(base, { entities: ['note'] })
     if (!result) throw new Error('загрузка не закончилась')
     expect(result.entities.map((e) => e.name)).toEqual([
-      'note',
       'user',
       'dictionary',
       'field',
       'organization',
       'contact',
       'deal',
+      'note',
     ])
     expect(failedRecords(result)).toContainEqual({ entity: 'contact', id: 934, code: '22021' })
     expect(entityRow(renderLoadReport(result), 'deal')).toContain('не дописано: пройдено 30 из')
@@ -1031,10 +1044,10 @@ describe('обрыв, затем запуск с другим набором с�
     // Заметки писались раньше своих сделок — теперь ещё раз, после них.
     expect(full.result?.entities.filter((e) => !e.skipped).map((e) => e.name)).toEqual([
       'deal',
-      'lead',
       'deal_product',
       'task',
       'note',
+      'lead',
     ])
     expect(await isLinked(base, 'deal', 1085)).toBe(true)
     // Дописана: следующая загрузка — новая.

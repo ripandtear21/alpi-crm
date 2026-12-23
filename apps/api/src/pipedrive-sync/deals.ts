@@ -73,6 +73,10 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   сделка контакта в воронке (индекс deal_one_open_per_contact) — OPEN_DEAL_CONFLICT (В12):
 //   в CRM открыта последняя изменённая, остальные — в архиве CRM с блокирующей проблемой.
 //   Проблема снимается, когда следующая запись сделки прошла.
+//   Первичная загрузка решает это до записи, по всему архиву (`laterOpen`, open-deals.ts): какая
+//   сделка в списке раньше и на какой оборвалась загрузка, на итог не влияет. Что делать с
+//   остальными — одно место, SECOND_OPEN_DEAL_MODE.
+// - Воронка из списка «не переносить» (routes.ts) — сделка не пишется и проблемой не считается.
 // - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` сделки.
 //   Время (`created_at`, `updated_at`, `stage_changed_at`) — из Pipedrive (applySourceTimes);
 //   вход в этап (deal_stage_entry) получает время Pipedrive: при вставке его ставит
@@ -98,6 +102,17 @@ export type NoContactMode = 'stub' | 'issue'
  * таких сделок; много — `issue` и новый тикет до первичной загрузки.
  */
 export const NO_CONTACT_MODE: NoContactMode = 'stub'
+
+/**
+ * Открытая сделка контакта, у которого в воронке есть открытая сделка, изменённая позже (В12):
+ * `issue` — не пишется, блокирующая OPEN_DEAL_CONFLICT; сделка, которая уже была в CRM, уходит в
+ * архив CRM, когда более поздняя записана. `archive` — пишется всегда, сразу в архив CRM с той же
+ * проблемой.
+ */
+export type SecondOpenDealMode = 'issue' | 'archive'
+
+/** В12, решение владельца. Переключение — только здесь: остальное решают запись и сверка. */
+export const SECOND_OPEN_DEAL_MODE: SecondOpenDealMode = 'issue'
 
 /** Имя контакта-заглушки (В11). */
 export const NO_CONTACT_STUB_NAME = 'з Pipedrive без контакту'
@@ -268,6 +283,12 @@ export interface DealSyncContext {
   fields: ReadonlyMap<string, PdField>
   /** Сделка без контакта (В11); не задано — NO_CONTACT_MODE. */
   noContact?: NoContactMode
+  /** Вторая открытая сделка контакта (В12); не задано — SECOND_OPEN_DEAL_MODE. */
+  secondOpenDeal?: SecondOpenDealMode
+  /** Открытые сделки архива, уступающие место более поздней (openDealsOf); опрос их не знает. */
+  laterOpen?: ReadonlySet<number>
+  /** Воронки, которые владелец решил не переносить (routes.ts). */
+  skippedPipelines?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
 }
@@ -275,7 +296,7 @@ export interface DealSyncContext {
 /**
  * Что стало со сделкой в проекте: `created`, `updated`; `unchanged` — версия не новее;
  * `trashed` — в корзине (удалена в Pipedrive или перенесена в воронку другого проекта);
- * `skipped` — удалена в Pipedrive, копии нет; `unlinked` — удалён перенесённый в копию id
+ * `skipped` — удалена в Pipedrive, копии нет, или воронку не переносят; `unlinked` — удалён перенесённый в копию id
  * (объединение), снята только его ссылка; `blocked` — проблема, сделка не тронута.
  */
 export type DealOutcome =
@@ -624,8 +645,9 @@ interface Resolved {
 /**
  * Проверки сделки в проекте транзакции без изменений в базе: валюта, воронка и этап, причина
  * проигрыша, контакт, организация, вторая открытая сделка. Проблемы — в `issues` (поднимаются
- * не прошедшие, закрываются прошедшие). null — есть блокирующая проблема. `displace` — открытая
- * соперница не позже сделки её не блокирует, а вытесняет (`displaced`; onTrashedContact).
+ * не прошедшие, закрываются прошедшие). null — есть блокирующая проблема. `yields` — место у более
+ * поздней сделки архива, есть она уже в CRM или нет. `displace` — уступающая место сделка не
+ * блокируется, а пишется в архив CRM (`displaced`).
  */
 async function check(
   trx: Transaction<Database>,
@@ -634,7 +656,7 @@ async function check(
   row: DealRow | null,
   noContact: NoContactMode,
   issues: PendingIssues,
-  displace: boolean,
+  { yields, displace }: { yields: boolean; displace: boolean },
 ): Promise<Resolved | null> {
   const key = (code: string) => dealKey(projectId, pd.pipedriveId, code)
   let blocked = false
@@ -699,22 +721,27 @@ async function check(
     issues.resolve.push(key(PENDING_LINK))
   }
 
+  if (yields) {
+    if (displace) issues.raise.push({ ...key(OPEN_DEAL_CONFLICT), blocking: true })
+    else verdict(OPEN_DEAL_CONFLICT, false)
+  }
+
   // Вторая открытая сделка: только у открытой не архивной, когда воронка и контакт известны.
   // У заглушки своя сделка — соперницы нет.
   let rival: Resolved['rival'] = null
-  let displaced = false
+  let displaced = yields && displace
   if (pipelineId !== null && contact !== null) {
     const live = pd.status === 'open' && pd.archivedAt === null
     const other =
       live && contact !== 'stub' ? await openRival(trx, pipelineId, contact, row?.id ?? null) : null
     // OPEN_DEAL_CONFLICT закрывает только состоявшаяся запись (writeDeal): закрытая здесь, при
     // блокировке позже вытесненная сделка осталась бы в архиве без проверки (displacedByConflict).
-    if (other && !laterThan(pd, other)) {
-      // Соперница не позже: сделка блокируется, а с `displace` — вытесняется в архив.
+    if (other && !laterThan(pd, other) && !yields) {
+      // Соперница позже: сделка блокируется, а с `displace` — вытесняется в архив.
       if (displace) issues.raise.push({ ...key(OPEN_DEAL_CONFLICT), blocking: true })
       else verdict(OPEN_DEAL_CONFLICT, false)
       displaced = displace
-    } else if (other?.pipedriveId !== undefined) {
+    } else if (other?.pipedriveId !== undefined && !yields) {
       rival = { id: other.id, pipedriveId: other.pipedriveId }
     }
   }
@@ -746,10 +773,11 @@ async function writeDeal(
 ): Promise<RouteWrite> {
   const row = await dealRow(trx, pd.pipedriveId)
   const contactTrashed = row !== null && (await onTrashedContact(trx, row))
+  const held = row !== null && (await displacedByConflict(trx, row, pd))
   if (
     row &&
     !isNewer(pd.updatedAt, row.updated_at) &&
-    !(await displacedByConflict(trx, row, pd)) &&
+    !held &&
     !(contactTrashed && sameTime(pd.updatedAt, row.updated_at))
   ) {
     const live = row.deleted_at === null
@@ -784,15 +812,14 @@ async function writeDeal(
   }
 
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
-  const resolved = await check(
-    trx,
-    projectId,
-    pd,
-    row,
-    ctx.noContact ?? NO_CONTACT_MODE,
-    issues,
-    contactTrashed,
-  )
+  const toArchive = (ctx.secondOpenDeal ?? SECOND_OPEN_DEAL_MODE) === 'archive'
+  const later = ctx.laterOpen?.has(pd.pipedriveId) === true
+  const resolved = await check(trx, projectId, pd, row, ctx.noContact ?? NO_CONTACT_MODE, issues, {
+    yields: later && (row === null || toArchive),
+    // Новая версия сделки, которая в CRM уже есть, пишется и без места: кто записан раньше, она
+    // или соперница, итог не меняет. Ту же версию, уже убранную в архив, писать незачем.
+    displace: contactTrashed || (!held && (toArchive || (later && row !== null))),
+  })
   if (resolved === null) return blocked
   const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
   if (owner.blocked) return blocked
@@ -857,17 +884,18 @@ async function writeDeal(
       .execute()
     if (row.primary_contact_id !== contactId) await trashStubContact(trx, row.primary_contact_id)
   } else {
+    const archivedAt = resolved.displaced ? new Date() : pd.archivedAt
     // `archived_at` роль приложения при вставке не пишет (0010_deals, DEAL_INSERTABLE).
     // Открытую архивную сделку сразу открытой не вставить: у контакта в воронке может быть
     // живая открытая сделка (deal_one_open_per_contact не считает архивные). Поэтому она
     // вставляется выигранной и в той же транзакции становится открытой архивной.
-    const viaWon = pd.status === 'open' && pd.archivedAt !== null
+    const viaWon = pd.status === 'open' && archivedAt !== null
     const inserted = await trx
       .insertInto('deal')
       .values({
         project_id: projectId,
         ...values,
-        ...(viaWon ? { status: 'won', won_at: pd.archivedAt } : {}),
+        ...(viaWon ? { status: 'won', won_at: archivedAt } : {}),
         created_by: pd.creatorPipedriveId
           ? (ctx.users.get(pd.creatorPipedriveId)?.userId ?? null)
           : null,
@@ -875,10 +903,10 @@ async function writeDeal(
       .returning('id')
       .executeTakeFirstOrThrow()
     id = inserted.id
-    if (pd.archivedAt !== null) {
+    if (archivedAt !== null) {
       await trx
         .updateTable('deal')
-        .set({ status: pd.status, won_at: pd.wonAt, archived_at: pd.archivedAt })
+        .set({ status: pd.status, won_at: pd.wonAt, archived_at: archivedAt })
         .where('id', '=', id)
         .execute()
     }
@@ -898,6 +926,15 @@ async function writeDeal(
   return { id, outcome: row ? 'updated' : 'created', current: true }
 }
 
+/** Есть ли живая копия сделки в проектах записи. */
+async function hasLiveCopy(ctx: DealSyncContext, pipedriveId: number): Promise<boolean> {
+  for (const projectId of await projectIds(ctx.db, ctx.projects)) {
+    const row = await withProject(ctx.db, projectId, (trx) => dealRow(trx, pipedriveId))
+    if (row !== null && row.deleted_at === null) return true
+  }
+  return false
+}
+
 /**
  * Пишет сделку Pipedrive `raw` (запись `/api/v2/deals` или `/api/v2/deals/archived`) в проект
  * маршрута её воронки — своя транзакция `withSyncProject` вместе с проблемами. Удалённая в
@@ -911,6 +948,14 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   if (pd.deleted) return deleteDeal(ctx.db, pd, ctx.projects)
   const route = await findRoute(ctx.db, pd.pipelinePipedriveId)
   if (!route) {
+    // Копия в CRM есть (сделку перенесли в такую воронку позже) — о ней решает администратор.
+    if (
+      ctx.skippedPipelines?.has(pd.pipelinePipedriveId) &&
+      !(await hasLiveCopy(ctx, pd.pipedriveId))
+    ) {
+      await resolveIssue(ctx.db, dealKey(null, pd.pipedriveId, NO_ROUTE))
+      return [{ projectId: null, id: null, outcome: 'skipped' }]
+    }
     await raiseIssue(ctx.db, {
       ...dealKey(null, pd.pipedriveId, NO_ROUTE),
       blocking: true,

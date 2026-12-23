@@ -43,7 +43,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   копии контакта — PENDING_LINK (блокирующая), организации — PENDING_LINK (не блокирующая);
 //   лид без персоны — NO_CONTACT (заглушки, как у сделки, у лида нет). Вторая открытая сделка
 //   контакта в воронке — OPEN_DEAL_CONFLICT у лида: лид не вытесняет сделку, он ждёт, пока
-//   соперница закроется. deals.ts сделку-лид тоже не вытесняет (у неё нет ссылки `deal`): у
+//   соперница закроется; в первичной загрузке — и когда сама открытая сделка архива в CRM не
+//   записана (`openDeals`). deals.ts сделку-лид тоже не вытесняет (у неё нет ссылки `deal`): у
 //   сделки Pipedrive тогда OPEN_DEAL_CONFLICT. Проблемы — без названий, ключ — id лида.
 // - Версия — `update_time` лида в `deal.updated_at` (UPDATE в транзакции синхронизации: триггер
 //   deal_touch её не сдвигает). pipedrive_apply_source_times (0059) принимает только записи со
@@ -214,6 +215,8 @@ export interface LeadSyncContext {
   fields: ReadonlyMap<string, PdField>
   /** Проект лидов; не задан — проект по умолчанию (defaultProjectId). */
   projectId?: string
+  /** Первичная загрузка: персона Pipedrive → воронки её открытых сделок архива (openDealsOf). */
+  openDeals?: ReadonlyMap<number, ReadonlySet<number>>
 }
 
 /**
@@ -329,6 +332,19 @@ async function attachLeadLabel(
     .execute()
 }
 
+/** Есть ли у персоны в архиве открытая сделка воронки `pipelineId` (записана она или нет). */
+async function archiveRival(
+  trx: Transaction<Database>,
+  ctx: LeadSyncContext,
+  personPipedriveId: number | null,
+  pipelineId: string,
+): Promise<boolean> {
+  for (const pipeline of ctx.openDeals?.get(personPipedriveId ?? 0) ?? []) {
+    if ((await findLinked(trx, 'pipeline', pipeline)) === pipelineId) return true
+  }
+  return false
+}
+
 /** Закрывает открытые проблемы лида (LEAD_ISSUE_CODES) в проекте транзакции. */
 async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string) {
   await trx
@@ -434,7 +450,9 @@ async function writeLead(
   // Другая открытая сделка контакта в воронке (deal_one_open_per_contact): лид её не вытесняет.
   // OPEN_DEAL_CONFLICT закрывает только состоявшаяся запись.
   if (target !== null && contactId !== null) {
-    const rival = await openRival(trx, target.pipelineId, contactId, row?.id ?? null)
+    const rival =
+      (await openRival(trx, target.pipelineId, contactId, row?.id ?? null)) !== null ||
+      (await archiveRival(trx, ctx, pd.personPipedriveId, target.pipelineId))
     if (rival) {
       issues.raise.push({ ...key(OPEN_DEAL_CONFLICT), blocking: true })
       blocked = true

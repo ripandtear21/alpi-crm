@@ -87,6 +87,7 @@ const migrationNames = [
   '0064_sign_in_attempt',
   '0066_merged_tasks',
   '0067_external_link_record_idx',
+  '0068_pipedrive_pipeline_skip',
 ]
 
 /**
@@ -239,6 +240,8 @@ const tablesOfMigration = [
   // 0064_sign_in_attempt
   'sign_in_attempt',
   'known_device',
+  // 0068_pipedrive_pipeline_skip
+  'pipedrive_pipeline_skip',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -461,6 +464,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0068_pipedrive_pipeline_skip', 'Down', 'Success'],
           ['0067_external_link_record_idx', 'Down', 'Success'],
           ['0066_merged_tasks', 'Down', 'Success'],
           ['0064_sign_in_attempt', 'Down', 'Success'],
@@ -561,6 +565,7 @@ describe('схема и изоляция проектов', () => {
           ['0064_sign_in_attempt', 'Success'],
           ['0066_merged_tasks', 'Success'],
           ['0067_external_link_record_idx', 'Success'],
+          ['0068_pipedrive_pipeline_skip', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3215,7 +3220,7 @@ describe('схема и изоляция проектов', () => {
       const { rows } = await sql<{ table: string; privileges: string[] }>`
         select t.name as "table", array_agg(p.privilege order by p.privilege) as privileges
         from unnest(array['pipedrive_route', 'pipedrive_cursor', 'pipedrive_inbox',
-          'pipedrive_issue', 'pipedrive_unmapped']) as t(name)
+          'pipedrive_issue', 'pipedrive_unmapped', 'pipedrive_pipeline_skip']) as t(name)
         cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
           'REFERENCES', 'TRIGGER']) as p(privilege)
         where has_table_privilege(${APP_USER}, t.name, p.privilege)
@@ -3227,6 +3232,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'pipedrive_cursor', privileges: full },
         { table: 'pipedrive_inbox', privileges: full },
         { table: 'pipedrive_issue', privileges: ['INSERT', 'SELECT', 'UPDATE'] },
+        { table: 'pipedrive_pipeline_skip', privileges: ['DELETE', 'INSERT', 'SELECT'] },
         { table: 'pipedrive_route', privileges: full },
         { table: 'pipedrive_unmapped', privileges: full },
       ])
@@ -3395,6 +3401,7 @@ describe('схема и изоляция проектов', () => {
           ['0064_sign_in_attempt', 'Success'],
           ['0066_merged_tasks', 'Success'],
           ['0067_external_link_record_idx', 'Success'],
+          ['0068_pipedrive_pipeline_skip', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

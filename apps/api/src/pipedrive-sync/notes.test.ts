@@ -786,7 +786,10 @@ describe('запись', () => {
       organization_id: await linkedOrThrow('organization', 802, alpi),
       contact_id: null,
     })
-    expect(await openIssues(5084)).toEqual([])
+    // Персона может появиться: заметка записана, но ждёт её — досвязывание перенесёт к контакту.
+    expect(await openIssues(5084)).toEqual([
+      { code: 'PENDING_LINK', project_id: null, blocking: false },
+    ])
   })
 
   it('выбор проекта: ALPI среди кандидатов при любом их порядке, иначе первый', async () => {

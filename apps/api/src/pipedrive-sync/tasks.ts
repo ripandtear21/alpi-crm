@@ -300,6 +300,8 @@ export interface TaskSyncContext {
   users: ReadonlyMap<number, SyncedUser>
   /** Ключ типа задачи Pipedrive → id типа (`taskTypeIds`). */
   taskTypes: ReadonlyMap<string, number>
+  /** Сделки воронок, которые не переносят (LoadContext.skippedDeals): их задачи — тоже. */
+  skippedDeals?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
 }
@@ -307,7 +309,7 @@ export interface TaskSyncContext {
 /**
  * Что стало с задачей в проекте: `created`, `updated`; `unchanged` — версия не новее; `trashed`
  * — в корзине (удалена в Pipedrive или перенесена в другой проект со своей сделкой); `skipped` —
- * удалена в Pipedrive, копии нет; `blocked` — проблема, задача не тронута.
+ * удалена в Pipedrive, копии нет, или воронку её сделки не переносят; `blocked` — проблема, задача не тронута.
  */
 export type TaskOutcome = 'created' | 'updated' | 'unchanged' | 'trashed' | 'skipped' | 'blocked'
 
@@ -693,6 +695,10 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   const accountKey = taskKey(null, pd.pipedriveId, PENDING_LINK)
   const projectId = await targetProject(ctx.db, pd)
   if (projectId === null) {
+    if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {
+      await resolveIssue(ctx.db, accountKey)
+      return [{ projectId: null, id: null, outcome: 'skipped' }]
+    }
     await raiseIssue(ctx.db, { ...accountKey, blocking: true })
     return [{ projectId: null, id: null, outcome: 'blocked' }]
   }

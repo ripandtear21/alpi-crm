@@ -32,6 +32,7 @@ export const NOW_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   lost_reason_group: ['created_at', 'updated_at'],
   organization: ['deleted_at'],
   pipedrive_issue: ['first_seen_at', 'last_seen_at', 'resolved_at'],
+  pipedrive_pipeline_skip: ['created_at'],
   pipedrive_route: ['created_at', 'updated_at'],
   pipedrive_unmapped: ['created_at', 'updated_at'],
   pipeline: ['created_at', 'updated_at'],
