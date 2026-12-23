@@ -62,3 +62,35 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:359-362` · key lines: 360
 2. Человек дописал «вебінар», передумал и стёр обратно до тире. Что сохранится и почему?
    - Ответ: имя без тире. Важен текст поля в момент отправки, а не то, трогали ли поле.
    - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:259-260`
+
+## 6. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Тикет crm-pipedrive-look/79, проверена голова 29ce37c0 (линза правильности). После неё в ветке только номера строк в Code story и слияние main.
+> - Недописанная подсказка «Имя — » сохраняется как имя без тире; дописанное, стёртое и своё название, тире внутри имени — как задумано, uk и ru.
+> - Имя в 199 и 200 знаков уходит целиком; раньше сервер такую подсказку отклонял.
+> - Слияние main ничего не потеряло, проверка недописанной даты на месте. Старые сделки не меняются.
+>
+> Проверено: new-deal-dialog, quick-add, проба на 19 тестов — 0.
+>
+> CI: прогон 51315430396 на 5bd7e712 — зелёный.
+>
+> Could not verify: настоящий сервер и браузер.
+> Consider: none
+> Noted: `apps/web/src/routes/deals/new-deal-dialog.tsx:260` [low] — если название дописать, стереть обратно до подсказки и затем сменить контакт, уходит прежнее имя с тире; `apps/web/src/routes/deals/new-deal-dialog.tsx:255` [low] — имя и фамилия по 100 знаков дают 201 знак, сервер отклонит, так было и до PR.
+> Dismissed: устаревшие номера строк Code story — исправлены.
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 104079
+
+Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:260-260` · key lines: 260
+
+```tsx
+  const savedTitle = typedTitle === suggestion.trim() ? suggestedName.trim() : typedTitle
+```
+
+Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:255-255` · key lines: 255
+
+```tsx
+  const suggestion = suggestedName ? `${suggestedName} — ` : ''
+```
