@@ -1,4 +1,4 @@
-import type { UndoReportItem } from '@alpi/shared'
+import type { UndoPreviewField, UndoReportItem } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -372,6 +372,114 @@ describe('откат изменений ключа за период (тикет
     expect((await within(merges).findByRole('status')).textContent).toBe("Об'єднання скасовано.")
     expect(api.calls.at(-1)).toEqual({ method: 'undoMerge', mergeId: MERGE })
   })
+
+  // Тикет crm-history/15: предпросмотр называет поля и значения.
+  it.each([
+    {
+      language: 'uk' as const,
+      open: 'Скасувати зміни за період…',
+      show: 'Переглянути',
+      back: 'Що повернеться',
+      kept: 'Що залишиться як є',
+      expected: [
+        'Угода «Збій» · Назва — було: «Збій», стане: «Курс для Олени»',
+        /^Угода «Збій» · Сума — було: 1.900,5, стане: 0$/,
+        'Контакт «Олена Збій» · Прізвище — було: «Збій», стане: порожньо',
+        "Контакт c3000000 · Ім'я — повернеться попереднє значення (його приховано)",
+      ],
+      skipped: [
+        /^Угода «Інша» · Сума — Змінено після операції \(Власник, .+\)$/,
+        'Угода «Інша» · Валюта — Відмова: в угоді є товари, суму й валюту не змінюємо',
+        'Угода «Інша» · Назва — Відмова: попереднє значення з історії вже не підходить',
+      ],
+      more: 'Показано перші 7 полів із 250.',
+    },
+    {
+      language: 'ru' as const,
+      open: 'Отменить изменения за период…',
+      show: 'Посмотреть',
+      back: 'Что вернётся',
+      kept: 'Что останется как есть',
+      expected: [
+        'Сделка «Збій» · Заголовок — было: «Збій», станет: «Курс для Олени»',
+        /^Сделка «Збій» · Стоимость — было: 1.900,5, станет: 0$/,
+        'Контакт «Олена Збій» · Фамилия — было: «Збій», станет: пусто',
+        'Контакт c3000000 · Имя — вернётся прежнее значение (оно скрыто)',
+      ],
+      skipped: [
+        /^Сделка «Інша» · Стоимость — Изменено после операции \(Власник, .+\)$/,
+        'Сделка «Інша» · Валюта — Отказ: в сделке есть товары, сумму и валюту не меняем',
+        'Сделка «Інша» · Заголовок — Отказ: прежнее значение из истории уже не подходит',
+      ],
+      more: 'Показаны первые 7 полей из 250.',
+    },
+  ])(
+    'предпросмотр ($language): «было — стане» по полям, причины пропуска, скрытые значения',
+    async (texts) => {
+      const history = fakeHistoryApi([], keyReport())
+      const row = (
+        entityType: string,
+        entityId: string,
+        field: string,
+        rest: Partial<UndoPreviewField>,
+      ): UndoPreviewField => ({
+        entityType,
+        entityId,
+        field,
+        outcome: 'reverted',
+        reason: null,
+        detail: null,
+        laterEdit: null,
+        mergedIntoId: null,
+        title: null,
+        change: null,
+        ...rest,
+      })
+      const kept = (field: string, rest: Partial<UndoPreviewField>) =>
+        row('deal', DEAL_B, field, { title: 'Інша', outcome: 'skipped', ...rest })
+      history.changes = {
+        total: 250,
+        rows: [
+          row('deal', DEAL_A, 'title', {
+            title: 'Збій',
+            change: { from: 'Збій', to: 'Курс для Олени' },
+          }),
+          row('deal', DEAL_A, 'amount', { title: 'Збій', change: { from: 1900.5, to: 0 } }),
+          row('contact', NOTE, 'lastName', {
+            title: 'Олена Збій',
+            change: { from: 'Збій', to: null },
+          }),
+          row('contact', NOTE, 'firstName', {}),
+          kept('amount', {
+            reason: 'CHANGED_AFTER',
+            laterEdit: {
+              at: '2026-11-20T15:30:00.000Z',
+              actorId: 'user-1',
+              apiKeyId: null,
+              intakeSourceId: null,
+            },
+          }),
+          kept('currency', { reason: 'REFUSED', detail: 'DEAL_HAS_PRODUCTS' }),
+          kept('title', { reason: 'REFUSED', detail: 'INVALID_VALUE' }),
+        ],
+      }
+      await renderAt('/settings/api-keys', { history, language: texts.language })
+      const period = await openPeriod(texts.open)
+      fireEvent.click(within(period).getByRole('button', { name: texts.show }))
+      const back = await screen.findByRole('region', { name: texts.back })
+      const lines = (region: HTMLElement) =>
+        within(region)
+          .getAllByRole('listitem')
+          .map((li) => li.textContent)
+      const matches = (text: string | RegExp) =>
+        typeof text === 'string' ? text : expect.stringMatching(text)
+      const skipped = screen.getByRole('region', { name: texts.kept })
+      await waitFor(() => expect(skipped.textContent).toContain('Власник'))
+      expect(lines(back)).toEqual(texts.expected.map(matches))
+      expect(lines(skipped)).toEqual(texts.skipped.map(matches))
+      expect(screen.getByText(texts.more)).toBeTruthy()
+    },
+  )
 
   it('у отозванного ключа кнопка тоже есть', async () => {
     const api = fakeApiKeysApi({ history: fakeHistoryApi() })

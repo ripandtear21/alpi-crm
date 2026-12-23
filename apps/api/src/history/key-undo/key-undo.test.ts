@@ -703,7 +703,7 @@ describe('откат изменений ключа API за период', () =>
   })
 
   describe('поля контактов и организаций', () => {
-    it('поле, которое ключ менял, а человек — после, — «змінено пізніше» с автором; поле без правки после — «не відкочується», по полям', async () => {
+    it('поле, которое ключ менял, а человек — после, — «змінено пізніше» с автором; имя контакта без правки после вернулось, поле организации — «не відкочується», по полям', async () => {
       const key = await newKey()
       const contact = await json<{ id: string }>(
         await admin.call(app, 'POST', '/v1/contacts', {
@@ -738,9 +738,9 @@ describe('откат изменений ключа API за период', () =>
       const to = after()
 
       const counts = await preview(key.id, from, to)
-      expect(counts.fields).toEqual({ reverted: 0, skipped: 4 })
+      expect(counts.fields).toEqual({ reverted: 1, skipped: 3 })
       expect(counts.skipped.CHANGED_AFTER).toBe(2)
-      expect(counts.skipped.NOT_UNDOABLE).toBe(2)
+      expect(counts.skipped.NOT_UNDOABLE).toBe(1)
 
       const report = await undoKey(key.id, from, to)
 
@@ -756,7 +756,10 @@ describe('откат изменений ключа API за период', () =>
       // Порядок строк отчёта — не по полю: сравнение по полю.
       const byField = (id: string) =>
         itemsOf(report.items, id).sort((a, b) => (a.field ?? '').localeCompare(b.field ?? ''))
-      expect(byField(contact.id)).toEqual([notUndoable('firstName'), changedAfter('lastName')])
+      expect(byField(contact.id)).toEqual([
+        expect.objectContaining({ field: 'firstName', outcome: 'reverted', reason: null }),
+        changedAfter('lastName'),
+      ])
       expect(byField(organization.id)).toEqual([changedAfter('name'), notUndoable('website')])
     })
   })

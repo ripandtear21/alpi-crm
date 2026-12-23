@@ -106,6 +106,49 @@ describe('сборка реестра обработчиков отката', ()
       ]),
     ).toThrow(/trash/)
   })
+
+  // Тикет crm-history/15.
+  it('сверка: каждая часть получает только свои поля, ответы частей объединены; связанные поля — одна группа', async () => {
+    const asked: string[][] = []
+    const inspecting = (fields: string[], linked?: string[][]): UndoHandlerPart => ({
+      ...fieldsPart(fields, []),
+      ...(linked ? { linked } : {}),
+      async inspect(_trx, records) {
+        asked.push(records.flatMap((r) => r.values.map((v) => v.field)))
+        return new Map(
+          records.map((r) => [r.id, new Map(r.values.map((v) => [v.field, { current: v.value }]))]),
+        )
+      },
+    })
+    const deal = buildUndoRegistry([
+      base,
+      fieldsPart(['ownerId'], []),
+      inspecting(['amount', 'currency'], [['amount', 'currency']]),
+      inspecting(['title']),
+    ]).get('deal')
+    expect([...(deal?.inspected ?? [])].sort()).toEqual(['amount', 'currency', 'title'])
+    expect(deal?.linked.get('amount')).toBe(deal?.linked.get('currency'))
+    expect(deal?.linked.has('title')).toBe(false)
+
+    const values = [
+      { field: 'title', value: 'Було' },
+      { field: 'amount', value: 5 },
+    ]
+    const found = await deal?.inspect?.(trx, [{ id: 'id', values }], ctx, [])
+    expect(asked).toEqual([['amount'], ['title']])
+    expect(Object.fromEntries(found?.get('id') ?? [])).toEqual({
+      title: { current: 'Було' },
+      amount: { current: 5 },
+    })
+
+    // Связанные поля без сверки или чужие для части — ошибка сборки.
+    expect(() =>
+      buildUndoRegistry([base, { ...fieldsPart(['a', 'b'], []), linked: [['a', 'b']] }]),
+    ).toThrow(UndoRegistryError)
+    expect(() => buildUndoRegistry([base, inspecting(['a'], [['a', 'b']])])).toThrow(
+      UndoRegistryError,
+    )
+  })
 })
 
 describe('отказ функции модуля в откате', () => {

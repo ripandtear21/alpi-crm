@@ -5,7 +5,7 @@ import {
   type RoleSummary,
   SCOPED_RESOURCES,
   UNDO_WINDOW_DAYS,
-  type UndoCounts,
+  type UndoPreview,
   type UndoReportItem,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -460,7 +460,7 @@ const earliestStart = (now: number) =>
 /** Предпросмотр выбранного периода: с ним открывается общее окно отката. */
 interface KeyUndoReady {
   period: KeyUndoPeriod
-  counts: UndoCounts
+  counts: UndoPreview
 }
 
 /**

@@ -5,7 +5,7 @@ import type {
   MemberSummary,
   ProjectAccess,
   RoleSummary,
-  UndoCounts,
+  UndoPreview,
 } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { HistoryApiError } from './history/history-api.tsx'
@@ -38,7 +38,7 @@ export interface ApiKeysApi {
   revoke(projectId: string, keyId: string): Promise<ApiKeySummary>
   /** Администратор ли пользователь в проекте: откат ключа — только ему (пункт 4). */
   isAdmin(projectId: string): Promise<boolean>
-  undoPreview(projectId: string, keyId: string, period: KeyUndoPeriod): Promise<UndoCounts>
+  undoPreview(projectId: string, keyId: string, period: KeyUndoPeriod): Promise<UndoPreview>
   undoStart(projectId: string, keyId: string, period: KeyUndoPeriod): Promise<{ undoId: string }>
   /** Откат слияния из раздела слияний отчёта. */
   undoMerge(projectId: string, mergeId: string): Promise<void>

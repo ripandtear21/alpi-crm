@@ -24,12 +24,15 @@ import { UNDO_REGISTRY } from './registry.ts'
 // Реестр — общий реестр приложения UNDO_REGISTRY, как в index.ts: действие history.undo
 // получает его явно, маршруты — по умолчанию createApp (поле undo не передаётся).
 
-it('общий реестр отката знает поля всех массовых действий сделок', () => {
+it('общий реестр отката знает поля всех массовых действий сделок и поля отмены изменений ключа', () => {
   expect([...(UNDO_REGISTRY.get('deal')?.fields ?? [])].sort()).toEqual([
+    'amount',
     'archivedAt',
+    'currency',
     'deletedAt',
     'ownerId',
     'stageId',
+    'title',
   ])
 })
 
