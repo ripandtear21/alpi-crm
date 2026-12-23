@@ -21,6 +21,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../../components/stale-notice/stale-notice.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { NoAccess } from '../../../layout/no-access.tsx'
 import { loadFailed, useOfflineText } from '../../../offline.ts'
@@ -250,6 +251,7 @@ function WebhooksEditor({
       <p className="directory__hint">{t('hint')}</p>
       <SignatureHelp />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={listKey} />
       {allowed.create && (
         <div className="directory__row">
           <Button variant="primary" onClick={() => setEditing({ endpoint: null })}>

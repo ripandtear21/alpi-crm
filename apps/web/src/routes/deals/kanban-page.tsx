@@ -57,6 +57,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import type { TimelineApi } from '../../components/timeline/timeline-api.ts'
 import { ViewSwitcher } from '../../components/view-switcher/view-switcher.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
@@ -1150,7 +1151,9 @@ function BoardView({
       await change()
       setNotice({ kind: 'status', text: done })
     } catch (error) {
-      for (const [key, data] of snapshot) queryClient.setQueryData(key, data)
+      // Данных в кэше уже нет — за это время сервер отказал в доступе: снимок их не возвращает.
+      for (const [key, data] of snapshot)
+        queryClient.setQueryData(key, (now: typeof data) => now && data)
       const missing =
         error instanceof DealsApiError ? readRequiredFieldsMissing(error.code, error.details) : null
       if (missing && onMissing) onMissing(missing)
@@ -1276,6 +1279,7 @@ function BoardView({
           {notice.text}
         </p>
       )}
+      <StaleNotice queryKey={boardKey(projectId)} />
       {stages.length === 0 ? (
         <p>{t('kanban.noStages')}</p>
       ) : phone ? (
@@ -1515,21 +1519,23 @@ function StageColumn({
   const labels = useDealLabels(projectId).data ?? NO_LABELS
   // Дата на карточке — «Час оновлення», когда канбан им и отсортирован, иначе «Створено».
   const date = sort?.column === 'updatedAt' ? 'updatedAt' : 'createdAt'
-  // Не пришла следующая страница — ошибка и без ответа сервера: иначе метка прокрутки просила бы
-  // страницу снова и снова.
-  const failed = loadFailed(deals) || deals.isFetchNextPageError
+  // Не пришла следующая страница: загруженные карточки остаются, сообщение — под ними.
+  const moreFailed = deals.data !== undefined && deals.isFetchNextPageError
+  const failed = !moreFailed && loadFailed(deals)
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
   const count = aggregate?.count ?? 0
   const canLoadMore = deals.hasNextPage && items.length < COLUMN_LIMIT
   const rest = count - items.length
 
   // Подгрузка при прокрутке: метка в конце колонки показалась — следующая страница. Метка видна
-  // и при прокрутке самой колонки, и при прокрутке страницы (телефон).
+  // и при прокрутке самой колонки, и при прокрутке страницы (телефон). После отказа метки нет:
+  // она всё ещё на виду и просила бы страницу без остановки. Повторяет человек — кнопкой.
+  const autoLoad = canLoadMore && !deals.isError
   const sentinel = useRef<HTMLDivElement>(null)
   const { fetchNextPage, isFetchingNextPage } = deals
   useEffect(() => {
     const node = sentinel.current
-    if (!node || !canLoadMore || isFetchingNextPage) return
+    if (!node || !autoLoad || isFetchingNextPage) return
     if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
       (entries) => {
@@ -1539,7 +1545,7 @@ function StageColumn({
     )
     observer.observe(node)
     return () => observer.disconnect()
-  }, [canLoadMore, isFetchingNextPage, fetchNextPage])
+  }, [autoLoad, isFetchingNextPage, fetchNextPage])
 
   const dropProps =
     phone || !dragged
@@ -1630,8 +1636,13 @@ function StageColumn({
             )
           })
         )}
+        {moreFailed && (
+          <p className="ui-notice" role="alert">
+            {t('kanban.loadMoreFailed')}
+          </p>
+        )}
         {canLoadMore && (
-          <div ref={sentinel} className="kanban-col__more">
+          <div ref={autoLoad ? sentinel : null} className="kanban-col__more">
             <Button
               variant="quiet"
               size="sm"

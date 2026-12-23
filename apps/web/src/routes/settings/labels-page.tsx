@@ -23,6 +23,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { NoAccess } from '../../layout/no-access.tsx'
 import { loadFailed } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
@@ -198,6 +199,7 @@ function LabelsEditor({
       <h1>{t('labels.title')}</h1>
       <p className="directory__hint">{t('labels.hint')}</p>
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={dealLabelsQueryKey(projectId)} />
       {/* Список и строка «Нова мітка» — в одной карточке и на одной сетке колонок (labels.css):
           поле новой метки той же ширины, что поля строк (тикет crm-pipedrive-look/64). */}
       <div className="directory__card labels__card">

@@ -1,3 +1,4 @@
+import type { Query } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 // Отказ без ответа сервера — одно правило на всё приложение (тикеты crm-pipedrive-look/77, 83).
@@ -30,10 +31,24 @@ export function useOfflineText(): (error: unknown) => string | null {
 
 /**
  * Показать «не удалось загрузить» вместо данных запроса. Перечитывание оборвалось без ответа
- * сервера — загруженное остаётся; сервер отказал (нет права, ошибка) — прежние данные убираются.
+ * сервера — загруженное остаётся, рядом `StaleNotice`; сервер ответил ошибкой — прежние данные
+ * не показываются. После отказа в доступе их нет и в кэше (denied-data.ts).
  */
 export function loadFailed<Q extends { isError: boolean; data: unknown; error: unknown }>(
   query: Q,
 ): query is Extract<Q, { isLoadingError: true }> {
   return query.isError && (query.data === undefined || serverAnswered(query.error))
+}
+
+/**
+ * На экране прежние данные: перечитывание оборвалось без ответа сервера или ждёт, пока браузер
+ * сообщит о сети. Следующая страница списка — не перечитывание: о ней говорит сам список.
+ */
+export function notRefreshed({ state }: Query): boolean {
+  if (state.data === undefined || state.fetchMeta?.fetchMore) return false
+  if (state.fetchStatus === 'paused') return true
+  // Запрос с повторами (метки) ещё идёт, но первая попытка уже оборвалась.
+  const retried = state.fetchStatus === 'fetching' ? state.fetchFailureReason : null
+  const error = retried ?? state.error
+  return error !== null && !serverAnswered(error)
 }

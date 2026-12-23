@@ -14,6 +14,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import {
@@ -111,6 +112,7 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
       <h1>{t('pipelines.title')}</h1>
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
       {pipelines.data.length === 0 && <p>{t('pipelines.empty')}</p>}
       {pipelines.data.map((pipeline, index) => (
         <PipelineCard

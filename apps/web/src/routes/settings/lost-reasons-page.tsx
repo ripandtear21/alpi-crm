@@ -6,6 +6,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { loadFailed } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import {
@@ -93,6 +94,7 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
       <p className="directory__hint">{t('lostReasons.hint')}</p>
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
       {groups.data.length === 0 && <p>{t('lostReasons.empty')}</p>}
       {groups.data.map((group, index) => (
         <GroupCard

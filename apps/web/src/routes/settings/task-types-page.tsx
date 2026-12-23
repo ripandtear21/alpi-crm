@@ -6,6 +6,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
 import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
@@ -109,6 +110,7 @@ function TaskTypesEditor({ api, projectId }: { api: TaskTypesApi; projectId: str
       <p className="directory__hint">{t('taskTypes.hint')}</p>
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
       {types.data.length === 0 && <p>{t('taskTypes.empty')}</p>}
       {types.data.length > 0 && (
         <div className="ui-table-wrap">

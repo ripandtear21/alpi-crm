@@ -15,6 +15,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
@@ -146,6 +147,7 @@ function ApiKeysEditor({ api, projectId }: { api: ApiKeysApi; projectId: string 
       <p className="directory__hint">{t('apiKeys.hint')}</p>
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
       {grantsRole && integrations.create && (
         <div className="directory__row">
           <Button variant="primary" onClick={() => setCreating(true)}>

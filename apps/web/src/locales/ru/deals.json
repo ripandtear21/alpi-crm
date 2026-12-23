@@ -33,6 +33,7 @@
     "deals_other": "сделки",
     "empty": "Сделок нет.",
     "loadMore": "Загрузить ещё",
+    "loadMoreFailed": "Не удалось загрузить ещё сделки.",
     "loadingMore": "Загрузка…",
     "openAsList": "ещё {{count}} — открыть списком",
     "dropWon": "Выиграно",
