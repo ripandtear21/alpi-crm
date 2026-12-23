@@ -1,7 +1,7 @@
 # Слияние сделок и контактов переносит задачи
 
 Type: task
-Status: open
+Status: claimed 2026-12-23T11:52Z
 Blocked by: 85
 Source: проверка PR #429 (тикет 85) 2026-12-23; правило — ADR 0005, раздел Consequences
 
