@@ -12,6 +12,7 @@ import {
   BulkRecordError,
   BulkSelectionError,
   bulkAllowed,
+  isConcurrencyFailure,
 } from './registry.ts'
 
 // Выполнение массовой операции (тикет crm-deals/04). Вызывает обработчик очереди pg-boss
@@ -26,6 +27,10 @@ import {
 // Откат операций (тикет crm-history/03, history/undo/action.ts) — тоже массовое действие: оно
 // описывает себя операцией `undo` (`operation`), отклонённые по правам записи пишет в свой отчёт
 // (`denied`) и после последней порции пишет итог в журнал (`finish`).
+//
+// Взаимная блокировка и ошибка сериализации на записи (тикет crm-build/25) — не отказ записи: порция
+// откатывается целиком, и её повторяет очередь (jobs/jobs.ts, BULK_RETRY_LIMIT). Изменения, история,
+// события и прогресс порции — одна транзакция, поэтому дважды запись не обрабатывается.
 //
 // С передачей сделок переходят их открытые задачи (тикет crm-pipedrive-look/85). Уведомление о
 // них — одно на операцию, вместе с её концом (`done`, `failed`): порций может быть много.
@@ -52,6 +57,8 @@ const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,59}$/
  * - INITIATOR_BANNED — учётную запись инициатора заблокировал владелец системы;
  * - PROCESSING_FAILED — задача упала после всех повторов pg-boss (в том числе процесс убит, и
  *   срок задачи истёк): её отметку ставит обработчик очереди мёртвых задач (jobs/jobs.ts);
+ * - RECORDS_BUSY — то же, но последней попытке помешала одновременная транзакция: записи меняет
+ *   кто-то ещё, и запустить действие можно снова (тикет crm-build/25);
  * - FILTER_UNAVAILABLE — фильтр не разворачивается правами инициатора на момент старта: поле
  *   условия с запуска ушло в архив или стало скрытым (BulkSelectionError из `select`).
  */
@@ -60,6 +67,7 @@ export type BulkJobFailure =
   | 'PERMISSION_DENIED'
   | 'INITIATOR_BANNED'
   | 'PROCESSING_FAILED'
+  | 'RECORDS_BUSY'
   | 'FILTER_UNAVAILABLE'
 
 export interface RunOptions {
@@ -71,7 +79,8 @@ export interface RunOptions {
 /**
  * Выполняет операцию до конца. Закончилась (`done`) или остановлена целиком (`failed`) —
  * повторный вызов ничего не делает. Ошибка базы или действия вне записи (например, в
- * `inScope`) пробрасывается: порция откатывается, и повтор задачи начнёт её заново.
+ * `inScope`), а на записи — взаимная блокировка или ошибка сериализации пробрасывается: порция
+ * откатывается, и повтор задачи начнёт её заново.
  */
 export async function runBulkJob(
   db: Kysely<Database>,
@@ -282,6 +291,10 @@ async function runPortion(
       try {
         await action.apply(trx, id, ctx)
       } catch (error) {
+        if (isConcurrencyFailure(error)) {
+          console.error(`массовая операция ${job.id}: запись ${id}, порция откатывается`, error)
+          throw error
+        }
         await sql`rollback to savepoint bulk_record`.execute(trx)
         if (error instanceof BulkRecordError) {
           fail(i, error.code, error.message === error.code ? null : error.message)

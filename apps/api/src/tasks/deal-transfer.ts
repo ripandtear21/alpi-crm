@@ -139,7 +139,7 @@ const dealAtMove = sql<string | null>`coalesce(
 /**
  * Перед порцией отмены `undoId`: сделки `dealIds`, их прежние ответственные и потом задачи,
  * перешедшие с ними, — в том же порядке, что у самой передачи (lockDealsWithTasks). Задачи с
- * операциями не переходили — ничего.
+ * операциями не переходили — только сделки (тикет crm-build/25).
  */
 export async function lockReturningTasks(
   trx: Transaction<Database>,
@@ -147,12 +147,12 @@ export async function lockReturningTasks(
   dealIds: readonly string[],
 ): Promise<void> {
   if (dealIds.length === 0) return
+  await lockRows(trx, 'deal', dealIds)
   const { rows } = await sql<{ id: string }>`
     select distinct t.id from ${movedByUndone(undoId)}
     where c.entity_type = 'task' and c.field = 'ownerId' and ${dealAtMove} = any(${[...dealIds]})
   `.execute(trx)
   if (rows.length === 0) return
-  await lockRows(trx, 'deal', dealIds)
   // Кому вернутся сделки — «было» ответственного в отменяемых операциях; не участник — отказ
   // записи (history/bulk-undo/deal-fields.ts).
   const previous = await sql<{ id: string }>`

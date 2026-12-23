@@ -221,6 +221,7 @@ function finished(job: BulkJobProgress | undefined): boolean {
 
 function Progress({ job }: { job: BulkJobProgress | undefined }) {
   const { t } = useTranslation('settings')
+  const { t: tHistory } = useTranslation('history')
   if (!job || job.total === null) {
     return (
       <p role="status" aria-live="polite">
@@ -238,7 +239,11 @@ function Progress({ job }: { job: BulkJobProgress | undefined }) {
       />
       <p>
         {job.status === 'failed'
-          ? t('members.transfer.stopped', { code: job.failure ?? '' })
+          ? t('members.transfer.stopped', {
+              code: tHistory(`dialog.failures.${job.failure}` as 'dialog.failures.RECORDS_BUSY', {
+                defaultValue: job.failure ?? '',
+              }),
+            })
           : job.status === 'done'
             ? t('members.transfer.done', { transferred, total: job.total })
             : t('members.transfer.running', { processed: job.processed, total: job.total })}

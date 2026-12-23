@@ -54,6 +54,18 @@ export class BulkSelectionError extends Error {
   }
 }
 
+/** SQLSTATE «мешает одновременная транзакция»: взаимная блокировка и ошибка сериализации. */
+const CONCURRENCY_FAILURES: readonly unknown[] = ['40P01', '40001']
+
+/**
+ * Записи помешала одновременная транзакция (тикет crm-build/25): сама запись ни в чём не виновата,
+ * и это не её отказ. Каркас и откат пробрасывают такую ошибку, порция откатывается целиком, и её
+ * повторяет очередь. Годится и ошибка базы, и её копия в результате задачи pg-boss.
+ */
+export function isConcurrencyFailure(error: unknown): boolean {
+  return CONCURRENCY_FAILURES.includes((error as { code?: unknown } | null | undefined)?.code)
+}
+
 /** Массовое действие. Все методы получают транзакцию проекта: RLS показывает только его строки. */
 export interface BulkAction {
   /**
@@ -100,13 +112,20 @@ export interface BulkAction {
     filter: Record<string, unknown>,
     ctx: BulkContext,
   ): Promise<string[]>
-  /** Какие из `ids` инициатор может менять: охват изменений его текущей роли. */
+  /**
+   * Какие из `ids` инициатор может менять: охват изменений его текущей роли. Здесь же действие
+   * блокирует записи порции — все сразу, по порядку id, до первой записи (тикет crm-build/25):
+   * `apply` идёт в порядке выбора, и блокировки по одной сцеплялись бы с тем, кто идёт по id.
+   */
   inScope(
     trx: Transaction<Database>,
     ids: readonly string[],
     ctx: BulkContext,
   ): Promise<ReadonlySet<string>>
-  /** Изменить одну запись. Исключение откатывает только эту запись, остальные идут дальше. */
+  /**
+   * Изменить одну запись. Исключение откатывает только эту запись, остальные идут дальше; кроме
+   * взаимной блокировки и ошибки сериализации (isConcurrencyFailure) — они откатывают порцию.
+   */
   apply(trx: Transaction<Database>, id: string, ctx: BulkContext): Promise<void>
   /**
    * Описание операции истории для порции (тикет crm-history/03): откат описывает себя операцией
