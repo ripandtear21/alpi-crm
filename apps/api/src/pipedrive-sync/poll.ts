@@ -414,7 +414,7 @@ async function saveCursor(
 export async function stopOnWrongRoutes({ db, log }: SyncOptions): Promise<void> {
   const wrong = await wrongRoutes(db)
   if (wrong === null) return
-  const text = `${wrong.reason}. Исправляется командой загрузки, см. инструкцию docs/setup/pipedrive-sync.md`
+  const text = `${wrong.reason}. Нужна верная привязка воронки или новая база — раздел «Проект загруженной воронки» в docs/setup/pipedrive-sync.md`
   log(`Синхронизация Pipedrive остановлена: ${text}`)
   throw new Error(text)
 }

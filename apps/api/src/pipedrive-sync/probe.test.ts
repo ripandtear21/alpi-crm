@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyImageUrl,
   imageSources,
+  type ProbeRoutes,
   pickChangelogDeals,
   probePipedrive,
   probeSummary,
@@ -15,6 +16,7 @@ import { FAKE_PERSONAL, FAKE_TOKEN, FIELD_KEYS, fakePipedrive } from './probe-fa
 
 const NOW = new Date('2026-12-13T09:00:00Z')
 const noSleep = async () => {}
+const NO_ROUTES: ProbeRoutes = { list: [], skipped: [] }
 
 async function probe(maxTokens = 100_000) {
   const fake = fakePipedrive()
@@ -22,6 +24,7 @@ async function probe(maxTokens = 100_000) {
     token: FAKE_TOKEN,
     maxTokens,
     now: NOW,
+    routes: NO_ROUTES,
     fetch: fake.fetch,
     sleep: noSleep,
   })
@@ -32,7 +35,7 @@ async function probe(maxTokens = 100_000) {
 /** Ответ подделки по пути — свой: `handler` получает путь и ответ подделки, `undefined` — как есть. */
 type Override = (path: string, real: () => Promise<Response>) => Promise<Response | undefined>
 
-async function probeWith(override: Override) {
+async function probeWith(override: Override, routes: ProbeRoutes = NO_ROUTES) {
   const fake = fakePipedrive()
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const real = () => fake.fetch(input, init)
@@ -42,6 +45,7 @@ async function probeWith(override: Override) {
     token: FAKE_TOKEN,
     maxTokens: 100_000,
     now: NOW,
+    routes,
     fetch,
     sleep: noSleep,
   })
@@ -87,9 +91,9 @@ describe('пробный прогон', () => {
       deleted: 0,
       archived: 2,
     })
-    expect(report).toContain('| ALPI продажі | 2 | 0 | 1 | 1 | 0 | 4 |')
-    expect(report).toContain('| Франч воронка | 1 | 1 | 0 | 0 | 2 | 4 |')
-    expect(report).toContain('| **Всего** | 3 | 1 | 1 | 1 | 2 | 8 |')
+    expect(report).toContain('| ALPI продажі | 1 | нет | 2 | 0 | 1 | 1 | 0 | 4 |')
+    expect(report).toContain('| Франч воронка | 2 | нет | 1 | 1 | 0 | 0 | 2 | 4 |')
+    expect(report).toContain('| **Всего** | | | 3 | 1 | 1 | 1 | 2 | 8 |')
     expect(report).toContain('| ALPI продажі | 1 | 2 | Новий, Оплата |')
   })
 
@@ -274,6 +278,7 @@ describe('пробный прогон', () => {
       token: FAKE_TOKEN,
       maxTokens: 100_000,
       now: NOW,
+      routes: NO_ROUTES,
       fetch: failing,
       sleep: noSleep,
     })
@@ -460,6 +465,128 @@ describe('пробный прогон', () => {
       },
     ])
     expect(`${report}\n${summary.join('\n')}`).not.toContain('1001')
+  })
+})
+
+describe('маршруты воронок', () => {
+  const route = (id: number, projectCode: string, pipelineCode = `pd-${id}`) => ({
+    pipedrivePipelineId: id,
+    projectId: '0b6f2f3e-8a51-4a39-9d3c-1b2c3d4e5f60',
+    projectCode,
+    pipelineCode,
+  })
+  /**
+   * Воронки 3 «Архів | старий» и 5 — без сделок, 4 — с двумя открытыми. У контакта 9001 по две
+   * открытые сделки в воронках 1 и 2, у 9002 — в воронке 2.
+   */
+  const extraPipelines = [
+    { id: 3, name: 'Архів | старий' },
+    { id: 4, name: 'Тестова' },
+    { id: 5, name: 'Порожня' },
+  ]
+  const extraDeals = [
+    { id: 2001, person_id: 9001, pipeline_id: 2 },
+    { id: 2002, person_id: 9001, pipeline_id: 2 },
+    { id: 2003, person_id: 9002, pipeline_id: 2 },
+    { id: 2004, person_id: 9002, pipeline_id: 2 },
+    { id: 2005, person_id: 9003, pipeline_id: 4 },
+    { id: 2006, person_id: null, pipeline_id: 4 },
+  ]
+  const run = (routes: ProbeRoutes) =>
+    probeWith(async (path, real) => {
+      if (path === '/api/v2/pipelines') {
+        return editData(await real(), (list) => [...list, ...extraPipelines])
+      }
+      if (path !== '/api/v2/deals') return undefined
+      const res = await real()
+      // Лишние сделки — один раз, на последней странице списка.
+      const body = (await res.clone().json()) as { additional_data: { next_cursor: unknown } }
+      if (body.additional_data.next_cursor !== null) return res
+      return editData(res, (deals) => [
+        ...deals,
+        ...extraDeals.map((d) => ({ ...deals[0], custom_fields: {}, ...d, status: 'open' })),
+      ])
+    }, routes)
+
+  it('маршрут, «нет» и «не переносить» — в столбце; воронка без сделок — с нулями', async () => {
+    const { report, summary } = await run({
+      list: [route(1, 'alpi'), route(2, 'franch', 'main')],
+      skipped: [4],
+    })
+    expect(report).toContain('| Воронка | id | Маршрут в CRM | Открытые |')
+    expect(report).toContain('| ALPI продажі | 1 | alpi, воронка pd-1 | 2 |')
+    expect(report).toContain('| Франч воронка | 2 | franch, воронка main | 5 |')
+    expect(report).toContain('| Архів \\| старий | 3 | нет | 0 | 0 | 0 | 0 | 0 | 0 |')
+    expect(report).toContain('| Тестова | 4 | не переносить | 2 | 0 | 0 | 0 | 0 | 2 |')
+    expect(report).toContain('«нет» — маршрут не задан')
+    expect(report).toContain('«не переносить» — так решено')
+    expect(report).not.toContain('не проверено')
+    expect(summary).toContain(
+      'Воронки без маршрута, их сделки в CRM не попадут: 2, открытых сделок в них: 0 («Архів | старий» (id 3) — 0, «Порожня» (id 5) — 0)',
+    )
+    expect(summary).toContain(
+      'Воронки из списка «не переносить»: 1, открытых сделок в них: 2 («Тестова» (id 4) — 2)',
+    )
+    for (const line of summary) expect(report).toContain(`- ${line}`)
+  })
+
+  it('без маршрута — открытые сделки таких воронок в итоге; все с маршрутом — 0 и без пояснений', async () => {
+    const some = await run({ list: [route(1, 'alpi')], skipped: [] })
+    expect(some.summary).toContain(
+      'Воронки без маршрута, их сделки в CRM не попадут: 4, открытых сделок в них: 7 («Франч воронка» (id 2) — 5, «Архів | старий» (id 3) — 0, «Тестова» (id 4) — 2, «Порожня» (id 5) — 0)',
+    )
+    const all = await run({ list: [1, 2, 3, 4, 5].map((id) => route(id, 'alpi')), skipped: [] })
+    expect(all.summary).toContain('Воронки без маршрута, их сделки в CRM не попадут: 0')
+    expect(all.summary).toContain('Воронки из списка «не переносить»: 0')
+    expect(all.report).not.toContain('«нет» — маршрут не задан')
+  })
+
+  it('маршруты не прочитаны — «не проверено» и причина, а не «нет»', async () => {
+    const { report, summary, result } = await run({ unchecked: 'База CRM не задана. Задайте.' })
+    expect(result.stopped).toBeNull()
+    expect(report).toContain('| ALPI продажі | 1 | не проверено | 2 |')
+    expect(report).toContain('| Порожня | 5 | не проверено | 0 |')
+    expect(report).toContain('«не проверено»: База CRM не задана. Задайте.')
+    expect(report).not.toMatch(/\| нет \| \d/)
+    expect(summary).toContain('Маршруты воронок: не проверено. База CRM не задана. Задайте.')
+    expect(summary.join('\n')).not.toContain('без маршрута')
+  })
+
+  it('воронка и с маршрутом, и в списке «не переносить» — видно, что оставить надо одно', async () => {
+    const { report } = await run({ list: [route(4, 'alpi')], skipped: [4] })
+    expect(report).toContain(
+      '| Тестова | 4 | alpi, воронка pd-4; она же в списке «не переносить» — оставьте одно | 2 |',
+    )
+  })
+
+  it('контакт с парами в двух воронках в общем числе — один раз, по воронкам — в каждой', async () => {
+    const { report, summary, result } = await run(NO_ROUTES)
+    expect(result.deals?.openPairContacts).toBe(2)
+    const line =
+      'Контакты с двумя и больше открытыми сделками в одной воронке: 2 («ALPI продажі» (id 1) — 1, «Франч воронка» (id 2) — 2; в общем числе контакт из нескольких воронок — один раз)'
+    expect(summary).toContain(line)
+    expect(report).toContain(`- ${line}`)
+    expect(summary.join('\n')).toContain('пары «контакт и воронка» с ≥ 2 открытыми: 3 (сделок 6)')
+  })
+
+  it('шаг «сделки» не прошёл — воронки без маршрута названы, открытые сделки «не посчитано»', async () => {
+    const { summary } = await probeWith(async (path) =>
+      path === '/api/v2/deals' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(summary).toContain(
+      'Воронки без маршрута, их сделки в CRM не попадут: 2, открытых сделок в них: не посчитано («ALPI продажі» (id 1), «Франч воронка» (id 2))',
+    )
+  })
+
+  it('список воронок не прочитан — это сказано; нет и сделок — «не посчитано»', async () => {
+    const noList = await probeWith(async (path) =>
+      path === '/api/v2/pipelines' ? new Response('{}', { status: 404 }) : undefined,
+    )
+    expect(noList.summary.join('\n')).toMatch(
+      /Воронки без маршрута, .*: 2, .*список воронок не прочитан, посчитаны только воронки со сделками/,
+    )
+    const nothing = await probe(20)
+    expect(nothing.summary).toContain('Воронки без маршрута: не посчитано')
   })
 })
 

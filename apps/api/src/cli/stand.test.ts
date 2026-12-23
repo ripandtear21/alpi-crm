@@ -49,6 +49,17 @@ describe.skipIf(process.platform === 'win32')('скрытый ввод в тер
     expect(result.screen).not.toContain(SECRET)
   })
 
+  it('probe: токен вставлен до вопроса — на экране его нет; ключи команды проверяет сам probe', async () => {
+    // Неверный ключ: до базы и до Pipedrive команда не доходит.
+    const result = await run(
+      ['probe', '--max-tokens', '0'],
+      [{ on: WORKING, act: ({ type }) => type(`${SECRET}\r`) }],
+    )
+    expect(result.screen).toContain('--max-tokens — целое число токенов больше нуля')
+    expect(result).toMatchObject({ code: 2, echoRestored: true })
+    expect(result.screen).not.toContain(SECRET)
+  })
+
   it('owner: вставленное до вопроса принято, видно его не было; короткий пароль — отказ', async () => {
     const result = await run(
       ['owner', 'vlasnyk@example.com'],
@@ -62,7 +73,7 @@ describe.skipIf(process.platform === 'win32')('скрытый ввод в тер
     expect(result.screen).not.toContain('korotkyi')
   })
 
-  it.each([['load'], ['owner', 'vlasnyk@example.com']])(
+  it.each([['load'], ['probe'], ['owner', 'vlasnyk@example.com']])(
     '%s: Ctrl+C до вопроса — выход 130, эхо вернулось',
     async (...args) => {
       const result = await run(args, [{ on: WORKING, act: ({ type }) => type(`${SECRET}\u0003`) }])
@@ -92,6 +103,7 @@ describe.skipIf(process.platform === 'win32')('скрытый ввод в тер
 
   it.each([
     ['load', 'до вопроса', WORKING],
+    ['probe', 'до вопроса', WORKING],
     ['owner', 'до вопроса', WORKING],
     ['owner', 'на вопросе', /Придумайте пароль/],
   ])('%s: окно закрыли %s — процесс не остаётся', async (command, _, moment) => {

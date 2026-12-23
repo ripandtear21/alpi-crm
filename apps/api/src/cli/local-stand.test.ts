@@ -1,5 +1,13 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs'
 import { request } from 'node:http'
 import { connect } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
@@ -10,6 +18,7 @@ import { PROJECT_HEADER, type ProjectSummary } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DEALS, fakeLoadPipedrive, LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
+import { fakePipedrive } from '../pipedrive-sync/probe-fake.ts'
 import { totp } from '../testing/totp.ts'
 import { cleanEnv, runLocalStand } from './local-stand.ts'
 import { databaseUrls, type StandRun, type StandSecrets } from './local-stand-dir.ts'
@@ -104,12 +113,12 @@ function ownProcesses(): string {
   return rows.flatMap(([, pid, , command]) => (own.has(Number(pid)) ? [command] : [])).join('\n')
 }
 
-/** Команда стенда в этом процессе: Pipedrive — поддельный. */
-async function command(args: string[], answer = '') {
+/** Команда стенда в этом процессе: Pipedrive — поддельный (у probe — свой). */
+async function command(args: string[], answer = '', extraEnv: NodeJS.ProcessEnv = {}) {
   const lines: string[] = []
-  const fake = fakeLoadPipedrive()
+  const fake = args[0] === 'probe' ? fakePipedrive() : fakeLoadPipedrive()
   const code = await runLocalStand(args, {
-    env,
+    env: { ...env, ...extraEnv },
     out: { log: (m) => lines.push(m), error: (m) => lines.push(m) },
     readToken: async () => ` ${LOAD_TOKEN}\n`,
     ask: async () => answer,
@@ -348,6 +357,17 @@ onPosix('владелец и загрузка', () => {
     expect((await command(['route', 'set', '2', 'franch'])).code).toBe(0)
     expect((await command(['route', 'list'])).text).toBe('1\talpi\tpd-1\n2\tfranch\tpd-2')
 
+    const probe = await command(['probe', '--max-tokens', '5000'])
+    expect(probe.code, probe.text).toBe(0)
+    const reports = () => readdirSync(join(dir, 'archive')).filter((n) => n.startsWith('probe-'))
+    const [file = ''] = reports()
+    const report = readFileSync(join(dir, 'archive', file), 'utf8')
+    expect(report).toContain('| ALPI продажі | 1 | alpi, воронка pd-1 |')
+    expect(report).toContain('| Франч воронка | 2 | franch, воронка pd-2 |')
+    expect(report).toContain('из предела 5000')
+    expect(probe.text).toContain('Воронки без маршрута, их сделки в CRM не попадут: 0')
+    rmSync(join(dir, 'archive', file))
+
     const dry = await command(['load', '--dry-run'])
     expect(dry.code, dry.text).toBe(0)
     expect(await countDeals()).toBe(0)
@@ -403,6 +423,20 @@ onPosix('остановка, повторный запуск и удаление
     expect(stopped).toMatchObject({ code: 1 })
     expect(stopped.text).toContain('Стенд не запущен')
 
+    // Пробному прогону база не обязательна: идёт без неё, отчёт — в папку из окружения.
+    const reports = mkdtempSync(join(tmpdir(), 'stand-probe-'))
+    const probe = await command(['probe'], '', { PIPEDRIVE_SYNC_ARCHIVE_DIR: reports })
+    expect(probe.code, probe.text).toBe(0)
+    expect(probe.text).toContain('Стенд не запущен')
+    expect(probe.text).toContain(
+      'Маршруты воронок: не проверено. База CRM не задана. Поднимите стенд',
+    )
+    const [report = ''] = readdirSync(reports)
+    expect(readFileSync(join(reports, report), 'utf8')).toContain(
+      '| ALPI продажі | 1 | не проверено |',
+    )
+    expect(existsSync(join(dir, 'run.json'))).toBe(false)
+
     // Вкладка CRM осталась открытой и спрашивает раньше, чем поднялся API.
     const early = firstAnswer(`${webUrl}/api/health`)
     webUrl = await up()
@@ -450,6 +484,13 @@ onPosix('остановка, повторный запуск и удаление
     expect(refused.text).toContain(dir)
     expect(existsSync(join(dir, 'data', 'PG_VERSION'))).toBe(true)
     expect((await command(['delete'], 'удалить')).code).toBe(0)
+    expect(existsSync(dir)).toBe(false)
+
+    // Стенда нет совсем — probe его не создаёт.
+    const reports = mkdtempSync(join(tmpdir(), 'stand-probe-'))
+    const probe = await command(['probe'], '', { PIPEDRIVE_SYNC_ARCHIVE_DIR: reports })
+    expect(probe.code, probe.text).toBe(0)
+    expect(probe.text).toContain('Стенда ещё нет')
     expect(existsSync(dir)).toBe(false)
   }, 120_000)
 

@@ -25,6 +25,7 @@ import {
   raiseIssue,
   resolveIssue,
 } from './links.ts'
+import { emptyCopies } from './routes.ts'
 
 // Поля 1:1 как в Pipedrive (тикет crm-pipedrive-sync/08; ADR 0008; spec.md, «Поля в проект»).
 //
@@ -271,8 +272,13 @@ export async function syncProjectFields(
             .execute()
     const crmById = new Map(rows.map((r) => [r.id, r]))
     const optionLinks = await linkedIds(trx, 'field_option')
-    const pipelineLinks =
-      entity === 'deal' ? await linkedIds(trx, 'pipeline') : new Map<string, string>()
+    const pipelineLinks = new Map<string, string>()
+    if (entity === 'deal') {
+      const empty = await emptyCopies(trx, projectId)
+      for (const [pdId, id] of await linkedIds(trx, 'pipeline')) {
+        if (!empty.has(id)) pipelineLinks.set(pdId, id)
+      }
+    }
     const takenCodes = new Set(
       (
         await trx
@@ -303,8 +309,9 @@ export async function syncProjectFields(
       if (!existing && !filled.has(pd.key)) continue
       const name = fieldName(pd.name, pd.key)
       const position = index + 1
-      // Воронки Pipedrive без маршрута в этот проект пропускаются; не осталось ни одной — поле
-      // видно во всех воронках, а не скрыто: значения в проекте у него есть.
+      // Воронки Pipedrive, которых в этом проекте нет (и пустые копии прежних привязок),
+      // пропускаются; не осталось ни одной — поле видно во всех воронках, а не скрыто: значения в
+      // проекте у него есть.
       const pipelines =
         pd.pipelines === 'all'
           ? []

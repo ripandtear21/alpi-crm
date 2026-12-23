@@ -60,9 +60,17 @@ export type {
   WebhookEventTable,
 } from './schema.ts'
 
-/** Подключение к PostgreSQL через пул `pg`. Закрывать — `db.destroy()`. */
-export function createDb(connectionString: string): Kysely<Database> {
-  const pool = new pg.Pool({ connectionString })
+/**
+ * Подключение к PostgreSQL через пул `pg`. Закрывать — `db.destroy()`. `timeoutMs` — сколько ждать
+ * подключения и ответа на запрос, дальше ошибка; без него — сколько придётся.
+ */
+export function createDb(connectionString: string, timeoutMs?: number): Kysely<Database> {
+  const pool = new pg.Pool({
+    connectionString,
+    ...(timeoutMs === undefined
+      ? {}
+      : { connectionTimeoutMillis: timeoutMs, query_timeout: timeoutMs }),
+  })
   // Сервер может оборвать соединение сам (перезапуск, остановка): ошибка приходит событием
   // на соединении, и без обработчика роняет весь процесс. Запрос на таком соединении всё
   // равно получает ошибку, а пул выбрасывает соединение и откроет новое.

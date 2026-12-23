@@ -9,6 +9,9 @@
 // товаров каталога. Адрес картинки сводится к хосту и шаблону пути без id и имён. Значения
 // changelog не читаются — только имена полей и время.
 //
+// Маршруты воронок (тикет 32) прогон получает готовыми: базу читает команда (cli/pipedrive-sync.ts).
+// Не прочитала — «не проверено», а не «маршрута нет».
+//
 // Клиент — общий клиент Pipedrive (pipedrive-filters/client.ts): только GET, токен в заголовке,
 // предел расхода `maxTokens`. Заголовки лимита снимает обёртка над fetch — клиент хранит только
 // четыре известных.
@@ -22,6 +25,7 @@ import {
   PipedriveError,
   type PipedriveSyncClient,
 } from '../pipedrive-filters/client.ts'
+import type { PipedriveRoute } from './routes.ts'
 
 /** Предел расхода прогона по умолчанию, токенов (п. 7 тикета). */
 export const DEFAULT_PROBE_MAX_TOKENS = 100_000
@@ -104,9 +108,18 @@ export interface LimitHeader {
   last: string
 }
 
+/**
+ * Маршруты и список «не переносить» из базы (routes.ts). `unchecked` — не прочитаны: почему и что
+ * сделать, предложениями для отчёта — без адреса базы и имени роли.
+ */
+export type ProbeRoutes =
+  | { list: readonly PipedriveRoute[]; skipped: readonly number[] }
+  | { unchecked: string }
+
 export interface ProbeResult {
   date: string
   maxTokens: number
+  routes: ProbeRoutes
   /** Почему прогон остановлен раньше конца; `null` — дошёл до конца. */
   stopped: string | null
   /** Шаги, которые не удались (ответ Pipedrive не тот), — прогон шёл дальше. */
@@ -120,6 +133,8 @@ export interface ProbeResult {
     withoutContactOpen: number
     /** Пары «контакт и воронка» с двумя и больше открытыми сделками: по воронке — пар и сделок. */
     openPairs: Map<string, { pairs: number; deals: number }>
+    /** Разных контактов в этих парах: с парами в двух воронках — один. */
+    openPairContacts: number
     currencies: Map<string, number>
     lostWithoutReason: number
     unknownOwnerDeals: number
@@ -164,6 +179,7 @@ export interface ProbeOptions {
   token: string
   maxTokens: number
   now: Date
+  routes: ProbeRoutes
   fetch?: typeof fetch
   sleep?: (ms: number) => Promise<void>
   /** Ход прогона: какой шаг идёт (без данных). */
@@ -210,6 +226,7 @@ export async function probePipedrive(options: ProbeOptions): Promise<ProbeResult
   const result: ProbeResult = {
     date: options.now.toISOString().slice(0, 10),
     maxTokens: options.maxTokens,
+    routes: options.routes,
     stopped: null,
     skipped: [],
     limits: [],
@@ -397,14 +414,18 @@ async function collect(
   })
   deals.unknownOwners = unknownOwners.size
   deals.customKeysSeen = dealCounter.keysSeen.size
+  const pairContacts = new Set<string>()
   for (const [pair, count] of pairs) {
     if (count < 2) continue
-    const pipeline = pair.slice(pair.indexOf(':') + 1)
+    const colon = pair.indexOf(':')
+    const pipeline = pair.slice(colon + 1)
+    pairContacts.add(pair.slice(0, colon))
     const stat = deals.openPairs.get(pipeline) ?? { pairs: 0, deals: 0 }
     stat.pairs++
     stat.deals += count
     deals.openPairs.set(pipeline, stat)
   }
+  deals.openPairContacts = pairContacts.size
   const known = (field: keyof typeof missing, n: number) => (missing[field] === 0 ? n : null)
   deals.withProducts = known('products', above.products0)
   deals.participantsAbove0 = known('participants', above.participants0)
@@ -679,6 +700,7 @@ function newDealStats(): NonNullable<ProbeResult['deals']> {
     withoutContact: 0,
     withoutContactOpen: 0,
     openPairs: new Map(),
+    openPairContacts: 0,
     currencies: new Map(),
     lostWithoutReason: 0,
     unknownOwnerDeals: 0,
@@ -860,14 +882,82 @@ export function classifyImageUrl(src: string): {
 
 // --- Отчёт ---
 
+function pipelineName(result: ProbeResult, pid: string): string {
+  if (pid === '') return '(без воронки)'
+  const p = result.pipelines?.find((x) => String(x.id) === pid)
+  return p ? p.name.replace(/\s+/g, ' ') : `воронка ${pid} (нет в списке воронок)`
+}
+
+/** Название с id: воронок с одинаковым названием бывает две. */
+const pipelineWithId = (result: ProbeResult, pid: string) =>
+  pid === '' ? pipelineName(result, pid) : `«${pipelineName(result, pid)}» (id ${pid})`
+
+/** Столбец «Маршрут в CRM», когда проекта у воронки нет. */
+const NO_ROUTE_CELL = 'нет'
+const SKIPPED_CELL = 'не переносить'
+const UNCHECKED_CELL = 'не проверено'
+
+function routeCell(routes: ProbeRoutes, pid: string): string {
+  if (pid === '') return '—'
+  if ('unchecked' in routes) return UNCHECKED_CELL
+  const route = routes.list.find((r) => String(r.pipedrivePipelineId) === pid)
+  const skipped = routes.skipped.some((id) => String(id) === pid)
+  if (!route) return skipped ? SKIPPED_CELL : NO_ROUTE_CELL
+  const target = `${cell(route.projectCode)}, воронка ${cell(route.pipelineCode)}`
+  return skipped ? `${target}; она же в списке «не переносить» — оставьте одно` : target
+}
+
+/** Воронки списка Pipedrive (и без сделок — с нулями) и воронки сделок, по возрастанию id. */
+function pipelineRows(result: ProbeResult) {
+  const rows = new Map(result.pipelines?.map((p) => [String(p.id), emptyRow()]))
+  for (const [pid, row] of result.deals?.byPipeline ?? []) rows.set(pid, row)
+  return sortedEntries(rows).map(([pid, row]) => ({
+    pid,
+    row,
+    route: routeCell(result.routes, pid),
+  }))
+}
+
+/** Строки итога о воронках, чьи сделки в CRM не попадут, и о контактах с несколькими сделками. */
+function routeSummary(result: ProbeResult): string[] {
+  if ('unchecked' in result.routes) {
+    return [`Маршруты воронок: ${UNCHECKED_CELL}. ${result.routes.unchecked}`]
+  }
+  const d = result.deals
+  if (!result.pipelines && !d) return ['Воронки без маршрута: не посчитано']
+  const rows = pipelineRows(result)
+  const line = (title: string, route: string) => {
+    const found = rows.filter((r) => r.route === route)
+    if (found.length === 0) return `${title}: 0`
+    const open = d ? found.reduce((sum, r) => sum + r.row.open, 0) : null
+    const each = found.map((r) => `${pipelineWithId(result, r.pid)}${d ? ` — ${r.row.open}` : ''}`)
+    return `${title}: ${found.length}, открытых сделок в них: ${counted(open)} (${each.join(', ')})`
+  }
+  const partial = result.pipelines
+    ? ''
+    : '; список воронок не прочитан, посчитаны только воронки со сделками'
+  return [
+    line('Воронки без маршрута, их сделки в CRM не попадут', NO_ROUTE_CELL) + partial,
+    line('Воронки из списка «не переносить»', SKIPPED_CELL),
+  ]
+}
+
+/** «Контакты с двумя и больше …»: общее число — разные контакты, дальше — по воронкам. */
+function openPairsLine(result: ProbeResult, d: NonNullable<ProbeResult['deals']>): string {
+  const title = `Контакты с двумя и больше открытыми сделками в одной воронке: ${d.openPairContacts}`
+  if (d.openPairs.size === 0) return title
+  const each = sortedEntries(d.openPairs).map(
+    ([pid, v]) => `${pipelineWithId(result, pid)} — ${v.pairs}`,
+  )
+  const pairs = [...d.openPairs.values()].reduce((sum, v) => sum + v.pairs, 0)
+  const twice =
+    pairs > d.openPairContacts ? '; в общем числе контакт из нескольких воронок — один раз' : ''
+  return `${title} (${each.join(', ')}${twice})`
+}
+
 /** Markdown-отчёт `probe-<дата>.md`: только числа и названия воронок, этапов, полей, товаров. */
 export function renderProbeReport(result: ProbeResult): string {
   const lines: string[] = []
-  const pipelineName = (pid: string) => {
-    if (pid === '') return '(без воронки)'
-    const p = result.pipelines?.find((x) => String(x.id) === pid)
-    return p ? cell(p.name) : `воронка ${pid} (нет в списке воронок)`
-  }
   lines.push(`# Пробный прогон Pipedrive — ${result.date}`, '')
   lines.push(
     'Только числа, коды и названия воронок, этапов, полей и товаров: без имён, телефонов, email,',
@@ -895,17 +985,36 @@ export function renderProbeReport(result: ProbeResult): string {
   if (d) {
     lines.push('## Сделки по воронкам и статусам', '')
     lines.push(
-      '| Воронка | Открытые | Выигранные | Проигранные | Удалённые (30 дней) | Архивные | Всего |',
-      '|---|---|---|---|---|---|---|',
+      '| Воронка | id | Маршрут в CRM | Открытые | Выигранные | Проигранные | Удалённые (30 дней) | Архивные | Всего |',
+      '|---|---|---|---|---|---|---|---|---|',
     )
     const totals = emptyRow()
-    for (const [pid, row] of sortedEntries(d.byPipeline)) {
+    const rows = pipelineRows(result)
+    for (const { pid, row, route } of rows) {
       for (const c of DEAL_COLUMNS) totals[c] += row[c]
       lines.push(
-        `| ${pipelineName(pid)} | ${DEAL_COLUMNS.map((c) => row[c]).join(' | ')} | ${sumRow(row)} |`,
+        `| ${cell(pipelineName(result, pid))} | ${pid || '—'} | ${route} | ${DEAL_COLUMNS.map((c) => row[c]).join(' | ')} | ${sumRow(row)} |`,
       )
     }
-    lines.push(`| **Всего** | ${DEAL_COLUMNS.map((c) => totals[c]).join(' | ')} | ${d.total} |`, '')
+    lines.push(
+      `| **Всего** | | | ${DEAL_COLUMNS.map((c) => totals[c]).join(' | ')} | ${d.total} |`,
+      '',
+    )
+    if ('unchecked' in result.routes) {
+      lines.push(`«${UNCHECKED_CELL}»: ${result.routes.unchecked}`, '')
+    }
+    if (rows.some((r) => r.route === NO_ROUTE_CELL)) {
+      lines.push(
+        `«${NO_ROUTE_CELL}» — маршрут не задан: сделки этой воронки, их задачи и заметки в CRM не попадут. До первой команды \`load\` задайте маршрут (\`route set\`) или решите её не переносить (\`route skip\`).`,
+        '',
+      )
+    }
+    if (rows.some((r) => r.route === SKIPPED_CELL)) {
+      lines.push(
+        `«${SKIPPED_CELL}» — так решено командой \`route skip\`: её сделок в CRM не будет, и это не ошибка.`,
+        '',
+      )
+    }
 
     lines.push('## Правила CRM', '')
     lines.push(
@@ -917,8 +1026,9 @@ export function renderProbeReport(result: ProbeResult): string {
       `- Пары «контакт и воронка» с двумя и больше открытыми сделками: ${pairsTotal} (сделок в них ${pairDeals}) — переносятся все, открытыми.`,
     )
     for (const [pid, v] of sortedEntries(d.openPairs)) {
-      lines.push(`  - ${pipelineName(pid)}: пар ${v.pairs}, сделок ${v.deals}`)
+      lines.push(`  - ${pipelineWithId(result, pid)}: пар ${v.pairs}, сделок ${v.deals}`)
     }
+    lines.push(`- ${openPairsLine(result, d)}`)
     lines.push(`- Валюты сделок — вопрос В13: ${formatCounts(d.currencies)}`)
     lines.push(`- Проигранные без причины: ${d.lostWithoutReason}`)
     lines.push(
@@ -1145,6 +1255,10 @@ export function probeSummary(result: ProbeResult): string[] {
     lines.push(
       `Сделки: ${d.total} (открытые ${t.open}, выигранные ${t.won}, проигранные ${t.lost}, удалённые ${t.deleted}, архивные ${t.archived}); воронок ${result.pipelines?.length ?? '?'}`,
     )
+  }
+  lines.push(...routeSummary(result))
+  if (d) {
+    lines.push(openPairsLine(result, d))
     const pairs = [...d.openPairs.values()].reduce((s, v) => s + v.pairs, 0)
     const pairDeals = [...d.openPairs.values()].reduce((s, v) => s + v.deals, 0)
     lines.push(

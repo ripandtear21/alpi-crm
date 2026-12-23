@@ -10,7 +10,7 @@ import { limitLoadHeap } from './load-heap.ts'
 
 const args = process.argv.slice(2)
 limitLoadHeap(args[0])
-const hidden = args[0] === 'load' || args[0] === 'owner' ? hideInput() : undefined
+const hidden = ['load', 'probe', 'owner'].includes(args[0] ?? '') ? hideInput() : undefined
 try {
   const { runLocalStand } = await import('./local-stand.ts')
   process.exitCode = await runLocalStand(args, {

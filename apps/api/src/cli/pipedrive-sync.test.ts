@@ -1,8 +1,13 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { FAKE_PERSONAL, FAKE_TOKEN, fakePipedrive } from '../pipedrive-sync/probe-fake.ts'
+import { runRouteCommand } from '../pipedrive-sync/routes.ts'
+import { dbContent } from '../pipedrive-sync/testing/db-content.ts'
+import { loadBench, openBase } from '../pipedrive-sync/testing/load-bench.ts'
 import { archiveDir, DEFAULT_ARCHIVE_DIR, runPipedriveSyncCli } from './pipedrive-sync.ts'
 
 // `pnpm pipedrive-sync probe` (тикет crm-pipedrive-sync/05): только GET, отчёт в папку архива,
@@ -140,6 +145,88 @@ describe('pipedrive-sync probe', () => {
       expect(fake.requests).toHaveLength(0)
     }
   })
+})
+
+describe('pipedrive-sync probe: маршруты из базы', () => {
+  loadBench()
+
+  const probe = async (databaseUrl: string | undefined) => {
+    const archive = mkdtempSync(join(tmpdir(), 'pipedrive-sync-'))
+    const result = await run(['probe'], {
+      PIPEDRIVE_API_TOKEN: FAKE_TOKEN,
+      PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
+      ...(databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl }),
+    })
+    return { ...result, report: readFileSync(join(archive, 'probe-2026-12-13.md'), 'utf8') }
+  }
+  /** Прогон дошёл до конца, но маршруты — «не проверено», а не «нет»; причина — в выводе и отчёте. */
+  const expectUnchecked = (result: Awaited<ReturnType<typeof probe>>, why: string) => {
+    expect(result.exit, result.output).toBe(0)
+    expect(result.report).toContain('| ALPI продажі | 1 | не проверено | 2 |')
+    expect(result.report).not.toContain('| нет | 2 |')
+    expect(result.report).toContain(why)
+    expect(result.lines.join('\n')).toContain(`Маршруты воронок: не проверено. ${why}`)
+    expect(result.errors.join('\n')).toContain(`Маршруты воронок не проверены. ${why}`)
+  }
+
+  it('маршрут и список «не переносить» — в таблице; база та же, в Pipedrive только GET', async () => {
+    const base = await openBase('probe_routes', () => {})
+    await runRouteCommand(base.app, ['unset', '2'])
+    const startedAt = new Date()
+    const before = await dbContent(base.owner, startedAt)
+    const some = await probe(base.appUrl)
+    expect(some.exit).toBe(0)
+    expect(some.report).toContain('| ALPI продажі | 1 | alpi, воронка pd-1 | 2 |')
+    expect(some.report).toContain('| Франч воронка | 2 | нет | 1 |')
+    expect(some.output).toContain(
+      'Воронки без маршрута, их сделки в CRM не попадут: 1, открытых сделок в них: 1 («Франч воронка» (id 2) — 1)',
+    )
+    expect(some.fake.requests.every((r) => r.method === 'GET')).toBe(true)
+    expect(await dbContent(base.owner, startedAt)).toEqual(before)
+
+    await runRouteCommand(base.app, ['skip', '2'])
+    expect((await probe(base.appUrl)).report).toContain('| Франч воронка | 2 | не переносить | 1 |')
+  })
+
+  it('DATABASE_URL не задан — прогон как раньше, и сказано, что задать', async () => {
+    expectUnchecked(await probe(undefined), 'База CRM не задана. Задайте DATABASE_URL')
+  })
+
+  it.each([
+    ['база не отвечает', 'postgres://tajemna:parol-bazy@127.0.0.1:1/none', 'ошибка ECONNREFUSED'],
+    ['адрес не разобрать', 'postgres://tajemna:parol-bazy@[bad', 'ошибка ERR_INVALID_URL'],
+  ])('%s — причина кодом, без адреса, роли и пароля', async (_, url, why) => {
+    const result = await probe(url)
+    expectUnchecked(result, `База CRM не прочитана: ${why}`)
+    expect(`${result.report}${result.output}`).not.toMatch(/tajemna|parol-bazy|127\.0\.0\.1/)
+  })
+
+  it('роль, которая обходит row-level security, не годится; нет таблицы — тоже «не проверено»', async () => {
+    const base = await openBase('probe_refused', () => {})
+    await sql`create role probe_bypass login bypassrls password 'vygadanyi' in role alpi_app`.execute(
+      base.owner,
+    )
+    const url = new URL(base.appUrl)
+    Object.assign(url, { username: 'probe_bypass', password: 'vygadanyi' })
+    const bypass = await probe(url.href)
+    expectUnchecked(bypass, 'База CRM не прочитана: не ответила или роль не годится')
+    expect(bypass.output).not.toContain('probe_bypass')
+
+    await sql`drop table pipedrive_pipeline_skip`.execute(base.owner)
+    expectUnchecked(await probe(base.appUrl), 'База CRM не прочитана: ошибка 42P01')
+  })
+
+  it('сервер принял соединение и молчит — прогон ждёт недолго и идёт дальше', async () => {
+    const silent = createServer(() => {}).listen(0, '127.0.0.1')
+    await new Promise((ready) => silent.once('listening', ready))
+    const { port } = silent.address() as AddressInfo
+    try {
+      const result = await probe(`postgres://nobody@127.0.0.1:${port}/none`)
+      expectUnchecked(result, 'База CRM не прочитана: не ответила')
+    } finally {
+      silent.close()
+    }
+  }, 30_000)
 })
 
 describe('pipedrive-sync load и route без базы', () => {

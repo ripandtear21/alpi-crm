@@ -5,7 +5,8 @@
 //
 // probe (тикет 05) — пробный прогон: только GET к Pipedrive, отчёт `probe-<дата>.md` в папку
 // архива (PIPEDRIVE_SYNC_ARCHIVE_DIR, по умолчанию `.pipedrive-sync/` в корне репозитория — она в
-// .gitignore) и его итог в выводе. Инструкция — docs/setup/pipedrive-sync.md.
+// .gitignore) и его итог в выводе. Задан DATABASE_URL — рядом с воронками стоят их маршруты, базу
+// probe только читает (тикет 32). Инструкция — docs/setup/pipedrive-sync.md.
 //
 // Токен — только из переменной окружения PIPEDRIVE_API_TOKEN: нет ни аргумента, ни значения по
 // умолчанию; в вывод, в отчёт и в текст ошибок он не попадает.
@@ -63,11 +64,17 @@ import {
 } from '../pipedrive-sync/load.ts'
 import {
   DEFAULT_PROBE_MAX_TOKENS,
+  type ProbeRoutes,
   probePipedrive,
   probeSummary,
   renderProbeReport,
 } from '../pipedrive-sync/probe.ts'
-import { RouteError, runRouteCommand } from '../pipedrive-sync/routes.ts'
+import {
+  listRoutes,
+  listSkippedPipelines,
+  RouteError,
+  runRouteCommand,
+} from '../pipedrive-sync/routes.ts'
 import { runViewSettings, viewSettingsSummary } from '../pipedrive-sync/view-settings.ts'
 import { sqlState } from '../roles/roles.ts'
 import { limitLoadHeap } from './load-heap.ts'
@@ -94,6 +101,8 @@ export interface PipedriveSyncCliDeps {
   fetch?: typeof fetch
   now?: () => Date
   sleep?: (ms: number) => Promise<void>
+  /** Что сделать, чтобы probe увидел маршруты; без него — задать DATABASE_URL (стенд — своё). */
+  routesHelp?: string
 }
 
 interface Command {
@@ -103,7 +112,7 @@ interface Command {
 
 const COMMANDS: Record<string, Command> = {
   probe: {
-    usage: `pnpm --filter @alpi/api pipedrive-sync probe [--max-tokens ${DEFAULT_PROBE_MAX_TOKENS}] — токен в переменной окружения PIPEDRIVE_API_TOKEN`,
+    usage: `pnpm --filter @alpi/api pipedrive-sync probe [--max-tokens ${DEFAULT_PROBE_MAX_TOKENS}] — токен в переменной окружения PIPEDRIVE_API_TOKEN; с DATABASE_URL показывает и маршруты воронок`,
     run: runProbe,
   },
   load: {
@@ -152,6 +161,41 @@ export function archiveDir(env: Record<string, string | undefined>, cwd: string)
   return dir ? resolve(cwd, dir) : DEFAULT_ARCHIVE_DIR
 }
 
+/** Сколько probe ждёт базу: она нужна ему только для столбца маршрутов. */
+const ROUTES_TIMEOUT_MS = 5_000
+
+/**
+ * Маршруты и список «не переносить» для probe — как у `route list`: ролью приложения; транзакция
+ * только для чтения. Базы нет или она отказала — не ошибка прогона, а «не проверено» с причиной. Из
+ * ошибки берётся только код: в её тексте бывают адрес сервера и имя роли, а отчёт пересылают.
+ */
+async function readProbeRoutes(deps: PipedriveSyncCliDeps): Promise<ProbeRoutes> {
+  const help =
+    deps.routesHelp ??
+    'Задайте DATABASE_URL роли приложения, как для route list, и запустите прогон ещё раз или сверьте id воронок с выводом route list'
+  const url = envValue(deps, 'DATABASE_URL')
+  if (!url) return { unchecked: `База CRM не задана. ${help}` }
+  let db: Kysely<Database> | undefined
+  try {
+    db = createDb(url, ROUTES_TIMEOUT_MS)
+    await assertRestrictedRole(db)
+    return await db
+      .transaction()
+      .setAccessMode('read only')
+      .execute(async (trx) => ({
+        list: await listRoutes(trx),
+        skipped: await listSkippedPipelines(trx),
+      }))
+  } catch (error) {
+    const code = sqlState(error)
+    const why =
+      typeof code === 'string' ? `ошибка ${code}` : 'не ответила или роль не годится для приложения'
+    return { unchecked: `База CRM не прочитана: ${why}. ${help}` }
+  } finally {
+    await db?.destroy()
+  }
+}
+
 async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output): Promise<number> {
   let values: { 'max-tokens'?: string | undefined }
   try {
@@ -184,10 +228,14 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
 
   try {
     const now = deps.now?.() ?? new Date()
+    const routes = await readProbeRoutes(deps)
+    // До первого запроса: прогон идёт долго, и его ещё можно прервать.
+    if ('unchecked' in routes) out.error(`Маршруты воронок не проверены. ${routes.unchecked}`)
     const result = await probePipedrive({
       token,
       maxTokens,
       now,
+      routes,
       ...(deps.fetch ? { fetch: deps.fetch } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
       log: (message) => out.log(redact(message)),
@@ -199,7 +247,7 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
     await writeFile(file, redact(renderProbeReport(result)), { mode: 0o600 })
     await chmod(file, 0o600)
     out.log(`Отчёт: ${redact(file)}`)
-    out.log('Итог (только числа — его можно приложить к тикету):')
+    out.log('Итог (числа, id и названия воронок и полей; имён, телефонов и email нет):')
     for (const line of probeSummary(result)) out.log(`  ${redact(line)}`)
     if (result.stopped) {
       out.error(`Пробный прогон остановлен: ${redact(result.stopped)}`)
