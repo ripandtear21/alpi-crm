@@ -1091,6 +1091,7 @@ export interface WebhookDeliveryAttemptTable {
  * Источник регистраций (migrations/0025_intake_sources.ts). Виден только в контексте своего
  * проекта. Отпечаток ключа роль приложения пишет, но не читает: источник по ключу находит
  * функция `intake_source_by_key_hash`. Название и воронка не меняются; строка не удаляется.
+ * `deal_mode` — 0068_intake_source_deal_mode.
  */
 export interface IntakeSourceTable {
   id: Generated<string>
@@ -1101,6 +1102,8 @@ export interface IntakeSourceTable {
   key_hash: ColumnType<never, string, string>
   /** Первые 12 символов ключа — для показа в списке. */
   key_prefix: string
+  /** Куда идёт заявка: в открытую сделку контакта (нет её — в новую) или всегда в новую. */
+  deal_mode: Generated<'open_deal' | 'new_deal'>
   created_by: ColumnType<string, string, never>
   created_at: ColumnType<Date, Date | string | undefined, never>
   disabled_at: Date | null
@@ -1456,7 +1459,7 @@ export interface PipedriveRouteTable {
 }
 
 /**
- * Воронка Pipedrive, которую владелец решил не переносить (0069_pipedrive_pipeline_skip). Таблица
+ * Воронка Pipedrive, которую владелец решил не переносить (0070_pipedrive_pipeline_skip). Таблица
  * аккаунта, без RLS.
  */
 export interface PipedrivePipelineSkipTable {

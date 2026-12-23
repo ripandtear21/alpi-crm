@@ -62,6 +62,7 @@ function source(
     id: fakeUuid('9800'),
     name,
     pipeline: { id: pipelineOf.id, name: pipelineOf.name },
+    dealMode: 'open_deal',
     keyPrefix: fakeKey().slice(0, 12),
     createdAt: ago(10 * DAY_MS),
     createdBy: AUTHOR,
@@ -189,10 +190,19 @@ export function fakeIntakeSourcesApi({
         throw new RolesApiError(409, 'INTAKE_SOURCE_NAME_TAKEN')
       }
       const chosen = [sales, archived].find((p) => p.id === input.pipelineId) ?? sales
-      const created = source(input.name, chosen, { createdAt: new Date().toISOString() })
+      const created = source(input.name, chosen, {
+        createdAt: new Date().toISOString(),
+        dealMode: input.dealMode ?? 'open_deal',
+      })
       sources.unshift(created)
       journal.set(created.id, [])
       return issue(created)
+    },
+    update: async (_projectId, id, input) => {
+      calls.push({ method: 'update', sourceId: id, input })
+      const target = find(id)
+      target.dealMode = input.dealMode
+      return { ...target }
     },
     reissueKey: async (_projectId, id) => {
       calls.push({ method: 'reissueKey', sourceId: id })

@@ -126,6 +126,9 @@ describe('источники регистраций', () => {
   const post = (user: SignedInUser, path: string, body?: unknown) =>
     user.api('POST', path, { project: projectA, ...(body === undefined ? {} : { body }) })
 
+  const patch = (user: SignedInUser, id: string, body: unknown, project = projectA) =>
+    user.api('PATCH', `/v1/intake-sources/${id}`, { project, body })
+
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_intake_sources')
     admin = await h.signIn('owner')
@@ -167,6 +170,9 @@ describe('источники регистраций', () => {
         expect(res.status).toBe(404)
         expect(await problemOf(res)).toEqual({ code: 'INTAKE_SOURCE_NOT_FOUND' })
       }
+      const changed = await patch(admin, source.id, { dealMode: 'new_deal' }, projectB)
+      expect(changed.status).toBe(404)
+      expect(await problemOf(changed)).toEqual({ code: 'INTAKE_SOURCE_NOT_FOUND' })
     })
 
     it('источник нельзя создать с воронкой другого проекта — ни через API, ни в базе', async () => {
@@ -254,11 +260,13 @@ describe('источники регистраций', () => {
         for (const action of ['reissue-key', 'disable', 'enable']) {
           await denied(await post(user, `/v1/intake-sources/${target.source.id}/${action}`))
         }
+        await denied(await patch(user, target.source.id, { dealMode: 'new_deal' }))
       }
       // Источник цел: ключ работает.
       expect(await intakeSourceByKey(h.appDb, target.key)).not.toBeNull()
 
-      // С integrations: edit — смена ключа, отключение и включение.
+      // С integrations: edit — куда идёт регистрация, смена ключа, отключение и включение.
+      expect((await patch(editOnly, target.source.id, { dealMode: 'new_deal' })).status).toBe(200)
       for (const action of ['reissue-key', 'disable', 'enable']) {
         const res = await post(editOnly, `/v1/intake-sources/${target.source.id}/${action}`)
         expect(res.status, action).toBe(200)
@@ -283,6 +291,7 @@ describe('источники регистраций', () => {
       const requests: [Method, string, unknown?][] = [
         ['GET', '/v1/intake-sources'],
         ['POST', '/v1/intake-sources', { name: `Ключем ${++counter}`, pipelineId: pipelineA }],
+        ['PATCH', `/v1/intake-sources/${source.id}`, { dealMode: 'new_deal' }],
         ['POST', `/v1/intake-sources/${source.id}/reissue-key`],
         ['POST', `/v1/intake-sources/${source.id}/disable`],
         ['POST', `/v1/intake-sources/${source.id}/enable`],
@@ -680,6 +689,7 @@ describe('источники регистраций', () => {
       expect(rows[0]?.details).toEqual({
         name: 'Під журнал',
         pipeline: { id: pipelineA, name: expect.any(String) },
+        dealMode: 'open_deal',
       })
       const text = JSON.stringify(rows)
       expect(text).not.toContain(key.slice(12))
@@ -691,6 +701,78 @@ describe('источники регистраций', () => {
       })
       expect(page.status).toBe(200)
       expect(await page.text()).toContain(source.id)
+    })
+  })
+
+  describe('куда идёт регистрация (тикет crm-intake/13)', () => {
+    it('по умолчанию — в открытую сделку; выбор меняется, виден в списке и пишется в журнал один раз', async () => {
+      const { source } = await createSource()
+      expect(source.dealMode).toBe('open_deal')
+      const changed = await patch(admin, source.id, { dealMode: 'new_deal' })
+      expect(changed.status).toBe(200)
+      expect(await changed.json()).toEqual({ ...source, dealMode: 'new_deal' })
+      // Тот же выбор ещё раз — записи в журнале нет.
+      expect((await patch(admin, source.id, { dealMode: 'new_deal' })).status).toBe(200)
+
+      const list = await admin.api('GET', '/v1/intake-sources', { project: projectA })
+      const item = ((await list.json()) as IntakeSourceSummary[]).find((s) => s.id === source.id)
+      expect(item?.dealMode).toBe('new_deal')
+
+      const rows = await h.owner
+        .selectFrom('audit_log')
+        .select(['project_id', 'actor_id', 'entity_type', 'details'])
+        .where('entity_id', '=', source.id)
+        .where('action', '=', 'intake_source.updated')
+        .execute()
+      const details = { name: source.name, pipeline: source.pipeline }
+      expect(rows).toEqual([
+        {
+          project_id: projectA,
+          actor_id: admin.id,
+          entity_type: 'intake_source',
+          details: {
+            before: { ...details, dealMode: 'open_deal' },
+            after: { ...details, dealMode: 'new_deal' },
+          },
+        },
+      ])
+    })
+
+    it('другое значение, пустое тело, название и воронка в теле — 400, источник прежний; неизвестный источник — 404', async () => {
+      const { source } = await createSource()
+      const cases: [unknown, string][] = [
+        [{ dealMode: 'product' }, 'dealMode'],
+        [{ dealMode: null }, 'dealMode'],
+        [{}, 'dealMode'],
+        [{ dealMode: 'new_deal', name: 'Інша назва' }, 'name'],
+        [{ dealMode: 'new_deal', pipelineId: pipelineA }, 'pipelineId'],
+      ]
+      for (const [body, path] of cases) {
+        const res = await patch(admin, source.id, body)
+        expect(res.status, JSON.stringify(body)).toBe(400)
+        expect(await problemOf(res)).toMatchObject({
+          code: 'INVALID_INTAKE_SOURCE',
+          details: { path },
+        })
+      }
+      const created = await post(admin, '/v1/intake-sources', {
+        name: `Спроба ${++counter}`,
+        pipelineId: pipelineA,
+        dealMode: 'product',
+      })
+      expect(created.status).toBe(400)
+      const { deal_mode } = await h.owner
+        .selectFrom('intake_source')
+        .select('deal_mode')
+        .where('id', '=', source.id)
+        .executeTakeFirstOrThrow()
+      expect(deal_mode).toBe('open_deal')
+
+      for (const id of [randomUUID(), 'not-uuid']) {
+        const res = await patch(admin, id, { dealMode: 'new_deal' })
+        expect(res.status).toBe(404)
+        expect(await problemOf(res)).toEqual({ code: 'INTAKE_SOURCE_NOT_FOUND' })
+      }
     })
   })
 

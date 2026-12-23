@@ -90,6 +90,7 @@ const MIRROR_WRITABLE = new Set([
   'POST /v1/webhook-endpoints/:id/catch-up',
   // Источники регистраций и их ключи.
   'POST /v1/intake-sources',
+  'PATCH /v1/intake-sources/:id',
   'POST /v1/intake-sources/:id/reissue-key',
   'POST /v1/intake-sources/:id/disable',
   'POST /v1/intake-sources/:id/enable',

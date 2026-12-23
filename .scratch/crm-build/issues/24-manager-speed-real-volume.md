@@ -1,7 +1,8 @@
 # Контакты, поиск и задачи менеджера быстры на настоящем объёме данных
 
 Type: task
-Status: claimed 2026-12-23T04:56Z
+Status: done 2026-12-23T18:24Z
+PR: #444
 Branch: crm-build-24-manager-speed-real-volume
 Risk: high
 Blocked by: —
@@ -63,11 +64,13 @@ Source: замер скорости проверки готовности (crm-b
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related-rows.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/scope.test.ts --maxWorkers 1` exit 0 · mac - · 8fcad8faec852bf74aa8bfdd902864b751ab3970
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/related-rows.test.ts --maxWorkers 1` exit 0 · mac - · 8fcad8faec852bf74aa8bfdd902864b751ab3970
+  - evidence: review pass · PR #444 · - - · 351ef11422f675f9e3dcd372362db01dae5e6910
 - [ ] Замер до и после на 5, 50 и 220 тыс. сделок по таблице выше, планы самых медленных запросов.
   - evidence: commit pass · crm-build/24: замер до и после, условия замера и результат в тикете, 503 QUERY_TIMEOUT в описании API · - - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/read-volume.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/read-volume.test.ts --maxWorkers 1` exit 0 · mac - · 8fcad8faec852bf74aa8bfdd902864b751ab3970
   - evidence: commit pass · crm-build/24: замер итоговой версии на GitHub в тикете и чек-листе, остаток — тикет 26 · - - · db44414eecf42f554d1a17c16ba15c4b3774643e
+  - evidence: review pass · PR #444 · - - · 351ef11422f675f9e3dcd372362db01dae5e6910
 - [ ] Тест: «Задачі» с сотней связанных записей — один запрос названий; закрытая запись названия не раскрывает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/list-names.test.ts --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
@@ -75,11 +78,14 @@ Source: замер скорости проверки готовности (crm-b
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/list-names.test.ts --maxWorkers 1` exit 0 · mac - · 8fcad8faec852bf74aa8bfdd902864b751ab3970
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/tasks/tasks-page.test.tsx --maxWorkers 1` exit 0 · mac - · 8fcad8faec852bf74aa8bfdd902864b751ab3970
+  - evidence: review pass · PR #444 · - - · 351ef11422f675f9e3dcd372362db01dae5e6910
 - [ ] Тест: запрос дольше предела получает понятный ответ, соединение возвращается в пул.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/query-limit.test.ts --maxWorkers 1` exit 0 · mac - · d18f423c2d33e0590776afddbef1a527bfdbdc0b
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/query-limit.test.ts --maxWorkers 1` exit 0 · mac - · b26e225e57dbc9bcc5f6014a776b1ef346945f76
   - evidence: test-run pass · `pnpm vitest run apps/api/src/http/query-limit.test.ts --maxWorkers 1` exit 0 · mac - · 8fcad8faec852bf74aa8bfdd902864b751ab3970
+  - evidence: review pass · PR #444 · - - · 351ef11422f675f9e3dcd372362db01dae5e6910
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51396013845 · ci - · 351ef11422f675f9e3dcd372362db01dae5e6910
 
 Проверка: линза правильности (`correctness`) с вниманием к правам, затем полное ревью ветки (`Risk: high`).
 
@@ -140,7 +146,9 @@ Source: замер скорости проверки готовности (crm-b
 - **Правило слияния** — отбор сделок по имени контакта не хуже первой версии, 95 % экранов в 1–1,5 с — выполнено, так решила управляющая сессия 2026-12-23. Страница с отбором только по имени читает ровно столько же страниц базы, что и у первой версии (менеджер): «ко» с датой — 17 901, «ленко» — 19 894, частая фамилия — 34 703, редкая — 30 745, никого — 148 715, без «ко» — 17 795; у тимлида тоже поровну; медиана от −1 до +8 %, в пределах разброса. В 1–1,5 с укладываются экраны без нагрузки; при 20 менеджерах общие 95 % — 1,6 и 1,8 с, у первой версии — 1,5 и 1,8.
 - **Цель «20 менеджеров — до 2 с» достигнута не целиком.** В неё укладываются общие 95 %, но самый долгий ответ — 3,3 с, а 95 % дольше 2 с у счётчика «Дублей» (2512 мс), поиска «ко» (2525) и счётчика контактов (2194). Это и мелкие отставания в редких отборах — тикет [crm-build/26](26-speed-leftovers.md), запуск он не держит.
 - **Соединение таблиц у страницы сделок оставлено.** Вариант «только наборы» на обычном отборе по имени медленнее: «ко» с датой — 176 мс против 73, «без «ко»» — 291 против 77. Быстрее он только там, где имени нет ни у кого: 135 мс против 192.
-- **Второй такой же замер** идёт на тех же версиях: тот же запуск, попытка 2. Его числа будут дописаны сюда.
+- **Второй такой же замер** на тех же версиях — [попытка 2](https://github.com/ripandtear21/alpi-crm/actions/runs/51366788752/attempts/2), 23.12.2026. GitHub дал машину с более старым процессором: AMD EPYC 7763 вместо 9V45, тоже 4 ядра. Все версии стали медленнее почти одинаково: 95 % запросов экранов — в 1,46 раза у первой версии и в 1,44 у итоговой (медиана по 60 запросам). Выдача снова совпала в 1862 сравнениях из 1862, отказов нет.
+  - Без нагрузки самое долгое — та же сортировка сделок по контакту у администратора: 1231 мс вместо 907. Дольше 1 с больше ничего нет, граница правила слияния (1,5 с) соблюдена.
+  - 20 менеджеров, пауза около 1 с, медиана / 95 % / худшее: первая версия 1014 / 2334 / 5225 и 1129 / 2508 / 4360, итоговая 1460 / 2990 / 5387 и 1348 / 2953 / 4706. Без пауз — 1803 / 3362 / 5576 и 2092 / 3603 / 5930. **На такой машине цель «до 2 с» не достигнута**, и под нагрузкой итоговая версия медленнее первой на 18–28 % (95 %). Продолжение — в тикете [crm-build/26](26-speed-leftovers.md).
 
 **Замер на Mac, 220 тыс. сделок, более ранние версии ветки** (220 430 сделок, 154 521 контакт, 600 176 задач, 250 842 заметки, 25 менеджеров; роль приложения, row-level security включена). Медиана / 95 %, мс; до 20 повторов, у прежнего кода на медленных — от 1. Средняя загрузка машины (load average, 8 ядер): до — 2,5–8,6, после — 1,5–4,1. На прежнем коде загрузка выше и из-за моих тестов рядом, но разница в десятки раз ею не объясняется.
 

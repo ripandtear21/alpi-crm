@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 31 · PR: - · Language: ru
 
 ## 2. Поиск ссылки не зависит от статистики
 
-Code: `packages/db/migrations/0068_external_link_record_idx.ts:15-21` · key lines: 18, 20
+Code: `packages/db/migrations/0069_external_link_record_idx.ts:15-21` · key lines: 18, 20
 ```ts
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`
@@ -285,7 +285,7 @@ async function expectSame() {
 
 1. Почему свежая статистика (`ANALYZE`) не заменила бы новый индекс?
    - Ответ: В `--dry-run` вся запись — одна незакрытая транзакция, и статистики её строк нет. Новый индекс убирает сам неверный выбор: поиску по id Pipedrive подходит только уникальный ключ.
-   - Строки: `packages/db/migrations/0068_external_link_record_idx.ts:6-13`
+   - Строки: `packages/db/migrations/0069_external_link_record_idx.ts:6-13`
 2. Процесс убили между записью части и сохранением места. Что случится при повторе?
    - Ответ: До 500 уже записанных записей пройдут ещё раз без дублей: место сохраняется после записи и обогнать её не может.
    - Строки: `apps/api/src/pipedrive-sync/entities.ts:183-187`

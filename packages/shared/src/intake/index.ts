@@ -29,12 +29,25 @@ export function isIntakeKey(value: string): boolean {
   return INTAKE_KEY_PATTERN.test(value)
 }
 
+/**
+ * Куда источник кладёт регистрацию (тикет crm-intake/13): `open_deal` — в открытую сделку контакта
+ * в воронке источника (из нескольких — в последнюю изменённую), нет её — в новую; `new_deal` —
+ * всегда в новую. Повтор `event_id` в обоих режимах сделку не создаёт.
+ */
+export const INTAKE_DEAL_MODES = ['open_deal', 'new_deal'] as const
+export type IntakeDealMode = (typeof INTAKE_DEAL_MODES)[number]
+
+export function isIntakeDealMode(value: unknown): value is IntakeDealMode {
+  return INTAKE_DEAL_MODES.some((mode) => mode === value)
+}
+
 /** Источник регистраций в ответах API. Ключа здесь нет никогда. */
 export interface IntakeSourceSummary {
   id: string
   name: string
   /** Воронка источника: новые сделки приёма — на её первом этапе. */
   pipeline: { id: string; name: string }
+  dealMode: IntakeDealMode
   /** Первые 12 символов ключа. */
   keyPrefix: string
   createdAt: string
@@ -59,6 +72,13 @@ export interface IntakeSourceWithKey {
 export interface IntakeSourceCreateInput {
   name: string
   pipelineId: string
+  /** Не передан — `open_deal`. */
+  dealMode?: IntakeDealMode
+}
+
+/** Тело `PATCH /api/v1/intake-sources/:id`. */
+export interface IntakeSourceUpdateInput {
+  dealMode: IntakeDealMode
 }
 
 /**

@@ -30,7 +30,7 @@ import { recordSets } from './testing/record-sets.ts'
 
 // Ускорение загрузки не меняет того, что она пишет (тикет crm-pipedrive-sync/31). Одна и та же
 // поддельная выгрузка грузится в две базы: «ровная» — прежним путём (индекс external_link до
-// 0068, каждая сущность без остановки), «рваная» — новым (обрыв посреди каждой сущности и
+// 0069, каждая сущность без остановки), «рваная» — новым (обрыв посреди каждой сущности и
 // продолжение с сохранённого места). После каждого шага содержимое всех таблиц обеих баз
 // сравнивается целиком (testing/db-content.ts). Тесты идут по порядку и продолжают состояние баз.
 
@@ -195,7 +195,7 @@ beforeAll(async () => {
   testDb = await startTestDatabase()
   even = await openBase('even')
   torn = await openBase('torn')
-  // Индекс, с которым загрузка работала до миграции 0068.
+  // Индекс, с которым загрузка работала до миграции 0069.
   await sql`drop index external_link_record_idx`.execute(even.owner)
   await sql`
     create index external_link_entity_idx
