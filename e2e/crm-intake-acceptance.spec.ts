@@ -15,7 +15,7 @@ import { startStack } from './support/stack-process.ts'
 // тикет crm-intake/11) на данных pnpm seed: источник и ключ один раз (шаг 1), журнал источника с
 // приёмом и повтором (шаг 3), регистрации и просмотр вебинара в карточке сделки (шаги 4–5),
 // «Дублі» и объединение группы seed «один телефон в разной записи» (шаг 7), окно слияния
-// контактов с конфликтующими сделками и откат (шаги 8–9). Сценарий целиком, все 11 шагов, — в
+// контактов с открытыми сделками в одной воронке и откат (шаги 8–9). Сценарий целиком, все 11 шагов, — в
 // apps/api/src/acceptance/crm-intake.acceptance.test.ts.
 // Своя база: стенд поднимается здесь. Регистрации шлёт тестовый источник того сценария — HTTP,
 // как n8n, ключом, скопированным с экрана, через прокси стенда (`<адрес>/api/intake/…`).
@@ -215,7 +215,7 @@ test.describe
       await expect(page.getByRole('link', { name: nameOf(survivor) })).toBeVisible()
     })
 
-    test('8–9. Окно слияния с конфликтующими сделками; после — одна открытая сделка; откат возвращает оба контакта и обе сделки, заметка остаётся', async () => {
+    test('8–9. Окно слияния контактов с открытыми сделками в одной воронке: пара отмечена — после одна открытая сделка; откат возвращает оба контакта и обе сделки, заметка остаётся', async () => {
       const c = await registered(registrationOf(fakePerson(`Христина Основна ${tag()}`)))
       const dPerson = fakePerson(`Дарина Друга ${tag()}`)
       const d = await registered(registrationOf(dPerson))
@@ -227,11 +227,15 @@ test.describe
       const dialog = page.getByRole('dialog', { name: "Об'єднати контакти" })
       await dialog.getByRole('combobox', { name: "З яким контактом об'єднати" }).fill(dPerson.name)
       await dialog.getByRole('option', { name: new RegExp(dPerson.name) }).click()
-      const pairs = dialog.getByRole('region', { name: "Угоди, які теж буде об'єднано" })
+      const pairs = dialog.getByRole('region', { name: 'Відкриті угоди в одній воронці' })
       await expect(pairs).toContainText(`Воронка «${PIPELINE}»`)
-      await expect(
-        pairs.getByRole('button', { name: `Поміняти угоди у воронці «${PIPELINE}»` }),
-      ).toBeVisible()
+      // По умолчанию обе сделки остаются открытыми (тикет crm-deals/17): пару отмечает человек.
+      await expect(pairs.getByText('Залишиться відкритою')).toHaveCount(2)
+      const merge = pairs.getByRole('checkbox', { name: /^Об'єднати ці угоди/ })
+      await expect(merge).not.toBeChecked()
+      await merge.check()
+      await expect(pairs.getByText('Буде приховано')).toHaveCount(1)
+      await expect(pairs.getByRole('button', { name: /^Поміняти/ })).toBeVisible()
       await dialog.getByRole('button', { name: "Об'єднати", exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)
 
