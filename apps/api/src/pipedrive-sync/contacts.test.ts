@@ -15,6 +15,7 @@ import {
   upsertOrganization,
 } from './contacts.ts'
 import {
+  closeFilledFields,
   fetchPdFields,
   filledFieldKeys,
   type PdField,
@@ -1110,6 +1111,46 @@ describe('запись', () => {
       expect(raised).toEqual([
         { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false, resolved_at: null },
       ])
+    })
+
+    it(`${entity}: поле завели после записи — та же версия дописывает значение, старая — нет; проблема закрыта, когда значений без поля не осталось`, async () => {
+      const key = `u${(entity === 'contact' ? '3' : '4').padStart(39, '0')}`
+      const ids = entity === 'contact' ? [1182, 1183] : [1184, 1185]
+      const raw = (id: number, extra: Record<string, unknown> = {}) =>
+        record(entity, id, { custom_fields: { [key]: `x${id}` }, update_time: T2, ...extra })
+      for (const id of ids) await upsertIn(entity, raw(id))
+      const own = entity === 'contact' ? ctxContacts : ctxOrganizations
+      const [sample] = own.fields.values()
+      if (!sample) throw new Error('нет описаний полей')
+      const late: PdField = { ...sample, key, name: 'Пізнє поле', type: 'varchar', options: [] }
+      await syncProjectFields(sync.appDb, alpi, entity, [late], new Set([key]))
+      const fields = new Map([...own.fields, [key, late]])
+      const again = async (id: number, extra?: Record<string, unknown>) => {
+        const write = entity === 'contact' ? upsertContact : upsertOrganization
+        const [result] = await write({ ...own, fields }, raw(id, extra), targets(alpi))
+        expect(result?.outcome).toBe('unchanged')
+        const row = await copyIn(entity, id, alpi)
+        const { custom, updated_at } =
+          entity === 'contact' ? await contactRow(row) : await organizationRow(row)
+        expect(new Date(updated_at).toISOString()).toBe(new Date(T2).toISOString())
+        return Object.values(custom as Record<string, unknown>)
+      }
+      const open = async () => {
+        await closeFilledFields(sync.appDb, alpi)
+        const rows = await sync.owner
+          .selectFrom('pipedrive_issue')
+          .select('code')
+          .where('pipedrive_id', '=', key)
+          .where('resolved_at', 'is', null)
+          .execute()
+        return rows.map((r) => r.code)
+      }
+      const [first = 0, second = 0] = ids
+      expect(await again(first, { update_time: T1 })).toEqual([])
+      expect(await again(first)).toEqual([`x${first}`])
+      expect(await open()).toEqual(['UNMAPPED_FIELD'])
+      expect(await again(second)).toEqual([`x${second}`])
+      expect(await open()).toEqual([])
     })
   }
 

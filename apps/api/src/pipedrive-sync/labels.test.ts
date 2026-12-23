@@ -620,6 +620,32 @@ describe('метки сделок из Pipedrive', () => {
     expect(await openIssues(PENDING_LABEL)).toEqual([])
   })
 
+  it('сделку вытеснила в архив другая открытая — повтор той же версии ставит ей метку; не записанная новая версия меток не меняет', async () => {
+    const person_id = 933
+    const person = { ...LEAD_PERSON, id: person_id, name: 'Особа-Тест 933', last_name: '933' }
+    await upsertContact(
+      { db: sync.appDb, users: (await ctx.users()).map, fields: new Map() },
+      person,
+      await projectTargets(sync.appDb, 'contact', person_id, indexDeals([], [person])),
+    )
+    const displaced = deal(1021, { person_id, label_ids: [2, 6] })
+    await writeDeals(displaced, deal(1022, { person_id, update_time: T2 }))
+    const pending = { project_id: alpi, entity: 'deal', pipedrive_id: '1021', blocking: false }
+    expect(await openIssues(PENDING_LABEL)).toEqual([pending])
+    expect(await openIssues('OPEN_DEAL_CONFLICT')).toEqual([{ ...pending, blocking: true }])
+
+    await setLabels([...THREE, { id: 5, label: 'Нова' }, { id: 6, label: 'Пізня' }])
+    await writeFields()
+    expect((await writeDeals(displaced)).outcomes).toMatchObject({ blocked: 1 })
+    expect((await dealLabels(1021)).map((l) => l.name)).toEqual(['Повторна', 'Пізня'])
+    expect(await openIssues(PENDING_LABEL)).toEqual([])
+
+    // Новая версия не записалась (валюты в CRM нет): в CRM прежняя сделка с её метками.
+    const next = { ...displaced, currency: 'PLN', label_ids: [3], update_time: T3 }
+    expect((await writeDeals(next)).outcomes).toMatchObject({ blocked: 1 })
+    expect((await dealLabels(1021)).map((l) => l.name)).toEqual(['Повторна', 'Пізня'])
+  })
+
   it('больше 20 меток у сделки — первые 20 по порядку и проблема DEAL_LABEL_LIMIT; меньше — проблема закрыта', async () => {
     const many = Array.from({ length: 22 }, (_, i) => ({ id: 101 + i, label: `Мітка ${101 + i}` }))
     await setLabels([...THREE, ...many])

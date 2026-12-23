@@ -8,6 +8,7 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { ARCHIVE_LISTS } from './archive.ts'
 import { type EntityResult, type LoadEntity, PLACE_STEP, type WritePlace } from './entities.ts'
 import {
   failedRecords,
@@ -198,6 +199,7 @@ afterAll(async () => {
   for (const base of opened) {
     await base.app.destroy()
     await base.owner.destroy()
+    rmSync(base.archive, { recursive: true, force: true })
   }
   await testDb?.stop()
 })
@@ -255,6 +257,9 @@ const goOn = (base: Base) => sql`drop trigger test_stop on external_link`.execut
 
 /** Строки «продолжение с места» — без строки о продолжении самой загрузки. */
 const continued = (logs: string[]) => logs.filter((m) => /^Продолжение (?!загрузки)/.test(m))
+
+/** Строки «место не подошло, сущность — с начала» с причиной. */
+const startedOver = (logs: string[]) => logs.filter((m) => / — с начала, /.test(m))
 
 /** Состояние оборванной загрузки. */
 async function savedState(base: Base) {
@@ -334,7 +339,21 @@ const syncOptions = (base: Base) => ({
 describe('загрузка с обрывами пишет то же, что ровная', () => {
   it('обрыв посреди каждой сущности: продолжение с последнего сохранённого места, содержимое базы то же', async () => {
     const whole = await load(even)
-    expect(whole.result).not.toBeNull()
+    // Сверка архива с базой сошлась на всех списках: ложной тревоги нет.
+    const checks = whole.result?.checks ?? []
+    expect(checks.map((c) => c.list)).toEqual([...ARCHIVE_LISTS])
+    for (const c of checks) {
+      const skipped = Object.values(c.skipped).reduce((sum, n) => sum + n, 0)
+      expect(c.written + skipped + c.failed + c.repeated, c.list).toBe(c.records)
+      expect(c.missing, c.list).toBe(0)
+    }
+    expect(checks.find((c) => c.list === 'persons')).toMatchObject({
+      skipped: { 'удалено в Pipedrive': 1 },
+      failed: 2,
+      repeated: 1,
+    })
+    // Персона 933 записана, её организации 899 нет нигде.
+    expect(checks.find((c) => c.list === 'persons')?.waiting).toBe(1)
 
     // Сущность, ссылка, на которой обрыв, и сколько записей к этому времени отмечено пройденными.
     const stops: [string, number, number][] = [
@@ -458,6 +477,11 @@ describe('загрузка с обрывами пишет то же, что ро
     const resumed = await load(torn)
     expect(resumed.result).not.toBeNull()
     expect(continued(resumed.logs)).toEqual([])
+    expect(startedOver(resumed.logs)).toEqual([
+      expect.stringMatching(
+        /^Запись deal — с начала, .*: изменились проекты или маршруты воронок$/,
+      ),
+    ])
     expect(await openIssues(torn, 'deal')).not.toContain('1060 NO_ROUTE')
   })
 
@@ -477,6 +501,9 @@ describe('загрузка с обрывами пишет то же, что ро
     const resumed = await load(torn)
     expect(resumed.result?.archived.find((a) => a.list === 'deals')?.count).toBe(total)
     expect(continued(resumed.logs)).toEqual([])
+    expect(startedOver(resumed.logs)).toEqual([
+      expect.stringMatching(/^Запись deal — с начала, .*: изменились файлы её списков в архиве/),
+    ])
     expect(await isLinked(torn, 'deal', 1075)).toBe(true)
   })
 })
@@ -592,6 +619,162 @@ describe('итог прерванной загрузки называет все
     expect(await isLinked(base, 'task', 3003)).toBe(true)
   })
 
+  /**
+   * База, где ошибка записи одна: метки сделок отклоняются, метка есть только у сделки 1005. Её и
+   * сделку 1007 держит контакт 905; `change` — правки сделок до загрузки.
+   */
+  async function labelBase(name: string, change: Record<number, Raw> = {}) {
+    const base = await openBase(name)
+    const { state } = base.fake
+    for (const id of [934, 936]) state.persons.delete(id)
+    for (const id of [1067, 1068]) state.deals.delete(id)
+    for (const id of [3102, 3103]) state.activities.delete(id)
+    state.notes.delete(4203)
+    state.leads.clear()
+    const edits: Record<number, Raw> = {
+      1005: { label_ids: [1], ...change[1005] },
+      1007: { person_id: 905, status: 'won', won_time: T3, ...change[1007] },
+      1031: { label_ids: [] },
+    }
+    for (const [id, extra] of Object.entries(edits)) {
+      state.deals.set(Number(id), { ...state.deals.get(Number(id)), ...extra })
+    }
+    await sql`
+      create function test_label() returns trigger language plpgsql as $$
+      begin raise exception 'метка' using errcode = '23514'; end $$
+    `.execute(base.owner)
+    await sql`
+      create trigger test_label before insert on deal_label_link
+        for each row execute function test_label()
+    `.execute(base.owner)
+    return base
+  }
+  /** Контакт 905 не записался, обрыв на сделках; к повтору причина ушла. */
+  async function stopWithoutContact(base: Base) {
+    await rejectLink(base, 'contact', 905)
+    await stopAt(base, 'deal', 1036)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    await acceptLink(base, 'contact')
+  }
+  const dealOutcomes = (loaded: Awaited<ReturnType<typeof load>>) =>
+    loaded.result?.entities.find((e) => e.name === 'deal')?.result.outcomes ?? {}
+
+  it('сделка дождалась контакта при продолжении, а её метка отклонена: ошибка в итоге, счёт как у ровной', async () => {
+    const whole = await load(await labelBase('label_even'))
+    const base = await labelBase('label_torn')
+    await stopWithoutContact(base)
+    const resumed = await load(base)
+    if (!whole.result || !resumed.result) throw new Error('загрузка не закончилась')
+    expect(continued(resumed.logs)).toHaveLength(1)
+    expect(await isLinked(base, 'deal', 1005)).toBe(true)
+    expect(failedRecords(resumed.result)).toEqual([{ entity: 'deal', id: 1005, code: '23514' }])
+    expect(loadFailures(resumed.result)).toEqual(['Не записано записей: 1 — id и коды в итоге'])
+    expect(summary(resumed, 'deal')).toEqual(summary(whole, 'deal'))
+    expect(dealOutcomes(resumed).blocked).toBe(dealOutcomes(whole).blocked)
+  })
+
+  it('обрыв, пока пишутся дождавшиеся сделки: ошибка уже записанной не теряется, код выхода 1', async () => {
+    const whole = await load(await labelBase('label_even_twice'))
+    const base = await labelBase('label_twice')
+    await stopWithoutContact(base)
+    // Сделка 1005 записана, её метка отклонена; на следующей, 1007, — обрыв.
+    await stopAt(base, 'deal', 1007)
+    expect((await load(base)).result).toBeNull()
+    expect(await isLinked(base, 'deal', 1005)).toBe(true)
+    expect(await openIssues(base, 'deal')).not.toContain('1005 PENDING_LINK')
+    await goOn(base)
+    const resumed = await command(base)
+    expect(resumed.exit).toBe(1)
+    expect(errorTable(resumed.report)?.match(/\| deal \| 1005 \| 23514 \|/g)).toHaveLength(1)
+    expect(resumed.output).toContain('Не записано записей: 1 —')
+    expect(entityRow(resumed.report, 'deal')).toContain(`blocked ${dealOutcomes(whole).blocked}`)
+    expect(await isLinked(base, 'deal', 1007)).toBe(true)
+  })
+
+  it('связи сделки всё ещё нет: её ошибку считает только досвязывание, blocked — только незаписанные', async () => {
+    // У 1005 нет ещё и организации (сделка пишется без неё), у 1007 контакта нет вовсе.
+    const change = { 1005: { org_id: 899 }, 1007: { person_id: 999 } }
+    const whole = await load(await labelBase('label_even_open', change))
+    const base = await labelBase('label_open', change)
+    await stopWithoutContact(base)
+    const { logs, result } = await load(base)
+    if (!result) throw new Error('загрузка не закончилась')
+    expect(continued(logs)).toHaveLength(1)
+    expect(await isLinked(base, 'deal', 1005)).toBe(true)
+    expect(await openIssues(base, 'deal')).toEqual(
+      expect.arrayContaining(['1005 PENDING_LINK', '1007 PENDING_LINK']),
+    )
+    expect(failedRecords(result)).toEqual([{ entity: 'deal', id: 1005, code: '23514' }])
+    expect(dealOutcomes({ logs, result }).blocked).toBe(dealOutcomes(whole).blocked)
+  })
+
+  it('обрыв в досвязывании после записанной сделки: ошибка её метки не теряется, код выхода 1', async () => {
+    // Контакта 998 нет в списке: обе сделки ждут его и пишутся досвязыванием.
+    const base = await labelBase('label_relink', {
+      1005: { person_id: 998 },
+      1007: { person_id: 998 },
+    })
+    base.fake.state.byId.set('persons/998', person(998, { org_id: null }) as Raw)
+    await stopAt(base, 'deal', 1007)
+    expect((await load(base)).result).toBeNull()
+    expect(await isLinked(base, 'deal', 1005)).toBe(true)
+    expect(await openIssues(base, 'deal')).not.toContain('1005 PENDING_LINK')
+    await goOn(base)
+    const resumed = await command(base)
+    expect(resumed.exit).toBe(1)
+    expect(errorTable(resumed.report)?.match(/\| deal \| 1005 \| 23514 \|/g)).toHaveLength(1)
+    expect(await isLinked(base, 'deal', 1007)).toBe(true)
+  })
+
+  it('запись пропала без следа: сверка называет список, число и id, код выхода 1', async () => {
+    const base = await labelBase('lost')
+    await sql`drop trigger test_label on deal_label_link`.execute(base.owner)
+    await stopAt(base, 'note', 4013)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    for (const [type, id] of [
+      ['contact', '920'],
+      ['task', '3005'],
+      ['task', '3006'],
+    ] as const) {
+      await base.owner
+        .deleteFrom('external_link')
+        .where('entity_type', '=', type)
+        .where('external_id', '=', id)
+        .execute()
+    }
+    const resumed = await command(base)
+    expect(resumed.exit).toBe(1)
+    expect(resumed.output).toContain('Сверка не сошлась: persons — 1 записей архива без следа')
+    expect(resumed.output).toContain('Сверка не сошлась: activities — 2 записей архива без следа')
+    expect(resumed.output).not.toContain('Не записано записей')
+    expect(resumed.report).toContain('Без следа, activities: 3005, 3006.')
+    // Новая загрузка проходит все записи — всё снова на месте.
+    const next = await command(base)
+    expect(next).toMatchObject({ exit: 0 })
+    expect(next.output).not.toContain('Сверка не сошлась')
+  })
+
+  it('полный --dry-run на прерванной папке дочитал архив: сделки — с начала, причина в выводе', async () => {
+    const base = await openBase('dry_between')
+    await stopAt(base, 'deal', 1036)
+    expect((await load(base)).result).toBeNull()
+    await goOn(base)
+    // Дочитанная сделка меняет файл списка сделок.
+    base.fake.state.byId.set('deals/9999', {
+      ...deal(81, { person_id: 901, status: 'won', won_time: T3 }),
+      id: 9999,
+    } as Raw)
+    await command(base, ['--dry-run'])
+    expect(await savedPlace(base)).toMatchObject({ entity: 'deal', done: 30 })
+    const { logs } = await load(base)
+    expect(continued(logs)).toEqual([])
+    expect(startedOver(logs)).toEqual([
+      expect.stringMatching(/^Запись deal — с начала, .*: изменились файлы её списков в архиве/),
+    ])
+  })
+
   it('ошибки пользователя и лида: итог говорит, что продолжение их не пробует; новая загрузка — чистая', async () => {
     const base = await openBase('not_retried')
     await sql`
@@ -628,9 +811,7 @@ describe('итог прерванной загрузки называет все
     const resumed = await load(base)
     const { relink } = resumed.result ?? {}
     expect(relink?.fetched).toBe(2)
-    expect(relink?.entities.find((e) => e.name === 'contact')?.result.failed).toEqual([
-      { id: 999, code: '22021' },
-    ])
+    expect(summary(resumed, 'contact').failed).toContainEqual({ id: 999, code: '22021' })
     expect(await isLinked(base, 'contact', 998)).toBe(true)
     expect(await openIssues(base, 'deal')).not.toContain('1076 PENDING_LINK')
   })
@@ -802,6 +983,9 @@ describe('обрыв, затем запуск с другим набором с�
       expect(await labelCount(base, dealId)).toBe(1)
       expect(await openIssues(base, 'deal')).not.toContain(`${dealId} PENDING_LABEL`)
       expect(continued(full.logs)).toEqual([])
+      expect(startedOver(full.logs)).toEqual([
+        expect.stringMatching(/ заново записано то, что идёт раньше неё$/),
+      ])
       expect(full.result?.entities.filter((e) => e.skipped)).toEqual([])
       expect(await isLinked(base, entity, id)).toBe(true)
     },

@@ -239,22 +239,32 @@ async function listLines(
   })()
 }
 
-/** Список из архива; файла нет — null. Строка не JSON — ошибка с номером строки, без текста. */
+/** Записи списка по одной; файла нет — ни одной. Строка не JSON — ошибка с её номером, без текста. */
+export async function* listItems(
+  root: string,
+  run: string,
+  list: ArchiveList,
+): AsyncGenerator<unknown> {
+  for await (const [n, line] of (await listLines(root, run, list)) ?? []) {
+    let item: unknown
+    try {
+      item = JSON.parse(line)
+    } catch {
+      throw new ArchiveError(`Архив ${run}/${list}.jsonl: строка ${n} — не JSON`)
+    }
+    yield item
+  }
+}
+
+/** Список из архива; файла нет — null. */
 export async function readList(
   root: string,
   run: string,
   list: ArchiveList,
 ): Promise<unknown[] | null> {
-  const lines = await listLines(root, run, list)
-  if (lines === null) return null
+  if (!(await hasList(root, run, list))) return null
   const items: unknown[] = []
-  for await (const [n, line] of lines) {
-    try {
-      items.push(JSON.parse(line))
-    } catch {
-      throw new ArchiveError(`Архив ${run}/${list}.jsonl: строка ${n} — не JSON`)
-    }
-  }
+  for await (const item of listItems(root, run, list)) items.push(item)
   return items
 }
 

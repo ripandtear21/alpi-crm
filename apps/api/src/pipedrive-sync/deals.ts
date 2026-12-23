@@ -8,6 +8,7 @@ import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { lostReasonId } from './dictionaries.ts'
 import {
+  fillCustomValues,
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
@@ -18,13 +19,13 @@ import {
   DEAL_LABEL_LIMIT,
   DEAL_PRODUCT_ENTITY,
   DEAL_REJECTED_ISSUES,
-  flushIssues,
   newIssues,
   PENDING_LABEL,
   PENDING_LINK,
   type PendingIssues,
   PRODUCT_ARCHIVED,
   resolveRejected,
+  withIssues,
   withRejectedIssue,
 } from './issues.ts'
 import {
@@ -82,7 +83,7 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 // - Запись идёт мимо HTTP и сервиса сделок: без событий CRM (`webhook_event`), без журнала
 //   (`change_log`, историю переносит тикет 19), без требований этапа (stage-requirements.ts) и
 //   guardedWrite.
-// - Проблемы поднимаются после транзакции записи, своими транзакциями (links.ts): без названий и
+// - Проблемы поднимаются в транзакции записи сделки (withIssues, issues.ts): без названий и
 //   имён — только id и код.
 
 /**
@@ -770,6 +771,15 @@ async function writeDeal(
         issues.resolve.push(dealKey(projectId, pd.pipedriveId, PENDING_LINK))
       }
     }
+    if (live && sameTime(pd.updatedAt, row.updated_at)) {
+      await fillCustomValues(
+        trx,
+        { projectId, id: row.id, entity: 'deal' },
+        raw,
+        ctx.fields,
+        issues,
+      )
+    }
     return { id: row.id, outcome: 'unchanged', current: live }
   }
 
@@ -890,8 +900,8 @@ async function writeDeal(
 
 /**
  * Пишет сделку Pipedrive `raw` (запись `/api/v2/deals` или `/api/v2/deals/archived`) в проект
- * маршрута её воронки — своя транзакция `withSyncProject`, затем проблемы. Удалённая в Pipedrive
- * — в корзину во всех проектах с копией. Перенесённая в воронку другого проекта — в новом
+ * маршрута её воронки — своя транзакция `withSyncProject` вместе с проблемами. Удалённая в
+ * Pipedrive — в корзину во всех проектах с копией. Перенесённая в воронку другого проекта — в новом
  * проекте пишется, в остальных, когда в новом живая копия этой версии, — в корзину, и проблемы
  * сделки там закрываются. Контакты и организации пишутся раньше сделок (spec.md, порядок
  * зависимостей). Проекты — `ctx.projects` (зеркала; не задано — все).
@@ -943,9 +953,10 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
     version: pd.updatedAt,
   }
   const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
-    withSyncProject(ctx.db, projectId, (trx) => writeDeal(trx, ctx, projectId, pd, raw, issues)),
+    withSyncProject(ctx.db, projectId, (trx) =>
+      withIssues(trx, issues, () => writeDeal(trx, ctx, projectId, pd, raw, issues)),
+    ),
   )
-  await flushIssues(ctx.db, issues)
   const writes: DealWrite[] = [{ projectId, ...write }]
   if (!current) return writes
 

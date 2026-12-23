@@ -14,13 +14,14 @@ import {
   UNKNOWN_CURRENCY,
 } from './deals.ts'
 import {
+  fillCustomValues,
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
   unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, linkedIds, relink } from './links.ts'
 import { isNewer, optionalIdSchema, parse, pdTime, sameTime, timeSchema } from './pd-schema.ts'
 import { projectIds, trashRow } from './trash-links.ts'
@@ -378,6 +379,20 @@ async function writeLead(
         issues.resolve.push(key(PENDING_LINK))
       }
     }
+    if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
+      await fillCustomValues(
+        trx,
+        {
+          projectId,
+          id: row.id,
+          entity: 'deal',
+          unmappedAs: { entityType: 'lead', id: pd.pipedriveId },
+        },
+        { custom_fields: leadCustomFields(raw, ctx.fields) },
+        ctx.fields,
+        issues,
+      )
+    }
     return { id: row.id, outcome: 'unchanged' }
   }
 
@@ -531,7 +546,7 @@ async function retireIn(
 
 /**
  * Пишет лид Pipedrive `raw` (запись `/v1/leads` или `/v1/leads/archived`) в проект лидов — своя
- * транзакция `withSyncProject`, затем проблемы. Архивный или удалённый — копия в корзину.
+ * транзакция `withSyncProject` вместе с проблемами. Архивный или удалённый — копия в корзину.
  * Контакты, организации и сделки пишутся раньше лидов (entities.ts, порядок зависимостей).
  */
 export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<LeadWrite[]> {
@@ -542,9 +557,8 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
   }
   const issues = newIssues()
   const write = await withSyncProject(ctx.db, projectId, (trx) =>
-    writeLead(trx, ctx, projectId, pd, raw, issues),
+    withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues)),
   )
-  await flushIssues(ctx.db, issues)
   return [{ projectId, ...write }]
 }
 

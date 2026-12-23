@@ -1394,6 +1394,29 @@ describe('запись', () => {
     }
   })
 
+  it('поле завели после записи сделки — та же версия дописывает значение, прочие значения на месте', async () => {
+    const key = `u${'5'.padStart(39, '0')}`
+    const raw = deal(1216, {
+      person_id: 905,
+      status: 'won',
+      won_time: T1,
+      custom_fields: { [CITY_KEY]: 'Львів', [key]: 'x' },
+    })
+    await upsert(raw)
+    const before = await dealIn(1216)
+    expect(Object.values(before.custom as Record<string, unknown>)).toEqual(['Львів'])
+    const [city] = ctx.fields.values()
+    if (!city) throw new Error('нет описаний полей')
+    const late: PdField = { ...city, key, name: 'Пізнє поле', type: 'varchar', options: [] }
+    const fields = new Map([...ctx.fields, [key, late]])
+    await syncProjectFields(sync.appDb, alpi, 'deal', [...fields.values()], new Set([key]))
+    const [write] = await upsert(raw, { fields })
+    expect(write?.outcome).toBe('unchanged')
+    const after = await dealIn(1216)
+    expect(Object.values(after.custom as Record<string, unknown>).sort()).toEqual(['x', 'Львів'])
+    expect(after.updated_at).toEqual(before.updated_at)
+  })
+
   it('изоляция: сделка проекта A не видна из B', async () => {
     const inAlpi = (await dealIn(1001)).id
     const seen = await withProject(sync.appDb, franch, async (trx) => ({

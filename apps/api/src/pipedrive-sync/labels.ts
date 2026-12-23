@@ -12,10 +12,10 @@ import type { DealWrite } from './deals.ts'
 import { unmappedFieldIssues } from './fields.ts'
 import {
   DEAL_LABEL_LIMIT,
-  flushIssues,
   newIssues,
   PENDING_LABEL,
   type PendingIssues,
+  withIssues,
 } from './issues.ts'
 import { firstAdmin, LEAD_LABEL_NAME } from './leads.ts'
 import {
@@ -482,12 +482,15 @@ const labelKey = (projectId: string, pipedriveId: number, code: string): Pipedri
 /**
  * Метки сделки `dealId` проекта транзакции — к составу Pipedrive. Возвращает, менялись ли связи.
  * Сделки нет или она в корзине — проблемы меток закрываются; копия новее версии — не трогается.
+ * `blocked` — эта версия сделки не записалась: метки ставятся, только если копия — она же (сделку
+ * вытеснила в архив другая открытая, OPEN_DEAL_CONFLICT), а не прежняя версия.
  */
 async function setDealLabels(
   trx: Transaction<Database>,
   projectId: string,
   dealId: string,
   pd: PdDealLabels,
+  blocked: boolean,
   issues: PendingIssues,
 ): Promise<boolean> {
   const key = (code: string) => labelKey(projectId, pd.pipedriveId, code)
@@ -502,7 +505,9 @@ async function setDealLabels(
     return false
   }
   // Более новая версия сделки уже в CRM: её метки и её проблемы.
-  if (new Date(deal.updated_at).getTime() > pd.updatedAt.getTime()) return false
+  const copy = new Date(deal.updated_at).getTime()
+  if (copy > pd.updatedAt.getTime()) return false
+  if (blocked && copy !== pd.updatedAt.getTime()) return false
 
   const links = await linkedIds(trx, 'deal_label')
   const wanted = new Set<string>()
@@ -573,10 +578,11 @@ async function setDealLabels(
 
 /**
  * Метки сделки Pipedrive `raw` после её записи (`writes` — итог upsertDeal, deals.ts): в проекте,
- * где копия записана или не изменилась, — состав меток как в Pipedrive. Где копия ушла (корзина,
+ * где копия записана или не изменилась, — состав меток как в Pipedrive; у вытесненной в архив
+ * (`blocked`) — тоже: повтор той же версии даёт тот же итог, что первая запись. Где копия ушла (корзина,
  * перенос, объединение), проблемы меток закрывает сама сделка: их коды — среди её кодов
  * (DEAL_ISSUE_CODES, deals.ts), и так же на путях без записи сделки (trashLinked, mergeLinked).
- * Своя транзакция на проект, проблемы — после неё. Возвращает исход `labels`, если связи менялись.
+ * Своя транзакция на проект, проблемы — в ней. Возвращает исход `labels`, если связи менялись.
  */
 export async function writeDealLabels(
   db: Kysely<Database>,
@@ -588,12 +594,12 @@ export async function writeDealLabels(
   const outcomes: string[] = []
   for (const write of writes) {
     const { projectId, id } = write
-    if (projectId === null || id === null || !WRITTEN.has(write.outcome)) continue
+    const blocked = write.outcome === 'blocked'
+    if (projectId === null || id === null || !(blocked || WRITTEN.has(write.outcome))) continue
     const issues = newIssues(pd.updatedAt)
     const changed = await withSyncProject(db, projectId, (trx) =>
-      setDealLabels(trx, projectId, id, pd, issues),
+      withIssues(trx, issues, () => setDealLabels(trx, projectId, id, pd, blocked, issues)),
     )
-    await flushIssues(db, issues)
     if (changed) outcomes.push('labels')
   }
   return outcomes

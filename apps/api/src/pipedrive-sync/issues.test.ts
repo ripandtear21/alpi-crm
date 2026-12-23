@@ -6,13 +6,14 @@ import {
   REJECTED_ISSUES,
   rejectedIssueCode,
   resolveRejected,
+  withIssues,
   withRejectedIssue,
 } from './issues.ts'
 import { raiseIssue } from './links.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
 
-// Проблемы прохода записи (тикет crm-pipedrive-sync/29): после транзакции записи сначала
-// закрываются, потом открываются. Ролью приложения; данные выдуманные.
+// Проблемы прохода записи (тикет crm-pipedrive-sync/29): сначала закрываются, потом открываются —
+// в транзакции записи (тикет 31). Ролью приложения; данные выдуманные.
 
 let sync: SyncDatabase
 
@@ -53,6 +54,35 @@ describe('flushIssues', () => {
   it('без проблем — ничего не пишется', async () => {
     await flushIssues(sync.appDb, newIssues())
     expect(await issuesOf('7002')).toEqual([])
+  })
+})
+
+// Обрыв между записью и её проблемой оставил бы запись без следа о том, чего ей не хватает.
+describe('withIssues — проблемы в транзакции записи', () => {
+  it('транзакция не зафиксирована — прежняя проблема открыта, новой нет; зафиксирована — вместе с записью', async () => {
+    const { a } = sync.projects
+    const key = (code: string) => ({
+      entity: 'deal',
+      pipedriveId: '7003',
+      projectId: a.id,
+      code,
+    })
+    await raiseIssue(sync.appDb, { ...key('PENDING_LINK'), blocking: true })
+    const write = (commit: boolean) =>
+      withSyncProject(sync.appDb, a.id, async (trx) => {
+        const issues = newIssues()
+        await withIssues(trx, issues, async () => {
+          issues.resolve.push(key('PENDING_LINK'))
+          issues.raise.push({ ...key('PENDING_LABEL'), blocking: false })
+        })
+        if (!commit) throw new Error('обрыв')
+      })
+    const open = async () =>
+      (await issuesOf('7003')).filter((r) => r.resolved_at === null).map((r) => r.code)
+    await expect(write(false)).rejects.toThrow('обрыв')
+    expect(await open()).toEqual(['PENDING_LINK'])
+    await write(true)
+    expect(await open()).toEqual(['PENDING_LABEL'])
   })
 })
 

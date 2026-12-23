@@ -6,7 +6,7 @@ import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { defaultProjectId } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, type PipedriveIssueKey, raiseIssue, relink, resolveIssue } from './links.ts'
 import {
   isNewer,
@@ -48,7 +48,7 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   в Pipedrive задачу та же версия не вернёт.
 // - Удаление в Pipedrive — копии в корзину, их `updated_at` = время удаления: более старая
 //   версия их не вернёт. Задачи в Pipedrive не объединяются.
-// - Проблемы — после транзакции записи (issues.ts), только id и код.
+// - Проблемы — в транзакции записи (issues.ts), только id и код.
 
 /** Сущность Pipedrive в проблемах и `pipedrive_unmapped` (`external_link` — `task`). */
 const ENTITY = 'activity'
@@ -665,7 +665,7 @@ async function retireIn(
 
 /**
  * Пишет задачу Pipedrive `raw` (запись `/api/v2/activities`) в проект по её данным — своя
- * транзакция `withSyncProject`, затем проблемы. Удалённая в Pipedrive — в корзину во всех
+ * транзакция `withSyncProject` вместе с проблемами. Удалённая в Pipedrive — в корзину во всех
  * проектах с копией. Копии в других проектах (сделку перенесли) — в корзину, когда в проекте
  * задачи живая копия этой версии. Сделки, контакты и организации пишутся раньше задач (spec.md,
  * порядок зависимостей). Проекты — `ctx.projects` (зеркала; не задано — все).
@@ -702,11 +702,13 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   )
   const issues = newIssues(pd.updatedAt)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
-    writeTask(trx, ctx, projectId, pd, liveElsewhere, issues),
+    withIssues(trx, issues, async () => {
+      const done = await writeTask(trx, ctx, projectId, pd, liveElsewhere, issues)
+      if (done.current) issues.resolve.push(accountKey)
+      return done
+    }),
   )
   const written = write.outcome === 'created' || write.outcome === 'updated'
-  if (current) issues.resolve.push(accountKey)
-  await flushIssues(ctx.db, issues)
   const writes: TaskWrite[] = [{ projectId, ...write }]
   if (!current) return writes
 

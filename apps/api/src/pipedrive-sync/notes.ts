@@ -14,7 +14,7 @@ import type { PipedriveClient, Query } from '../pipedrive-filters/client.ts'
 import { defaultProjectId } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
 import {
   isNewer,
@@ -67,7 +67,7 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   тикет 16, trashLinked): копии в корзину, `updated_at` — время удаления, более старая живая
 //   версия копию не вернёт. Заметки в Pipedrive не объединяются — шагов объединения нет.
 // - Запись — withSyncProject: триггер deal_touch не сдвигает «Час оновлення» сделки; без событий
-//   CRM, без журнала. Проблемы — после транзакции записи (issues.ts), без текста заметки: только
+//   CRM, без журнала. Проблемы — в транзакции записи (issues.ts), без текста заметки: только
 //   id и код.
 // - Закрепление (тикет 25; столбец note.pinned_at, `crm-pipedrive-look/02`): заметка закреплена,
 //   если в Pipedrive стоит флаг закрепления той записи, к которой она привязана в CRM
@@ -786,7 +786,7 @@ const attached = (pd: PdNote) =>
 
 /**
  * Пишет заметку Pipedrive `raw` (запись `GET /v1/notes`) в проект её записи — своя транзакция
- * `withSyncProject`, затем проблемы. Удалённая (`active_flag = false`) — в корзину во всех
+ * `withSyncProject` вместе с проблемами. Удалённая (`active_flag = false`) — в корзину во всех
  * проектах с копией. Ушла в другой проект — там пишется, в остальных, когда в новом живая копия
  * этой версии, — в корзину. Проекты — `ctx.projects` (зеркала; не задано — все): копия вне
  * зеркала не трогается. Сделки, контакты и организации пишутся раньше заметок (spec.md,
@@ -848,9 +848,8 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   const issues = newIssues(pd.updatedAt)
   issues.resolve.push(noteKey(null, pd.pipedriveId, PENDING_LINK))
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
-    writeNote(trx, ctx, projectId, pd, kind, comeBack, issues),
+    withIssues(trx, issues, () => writeNote(trx, ctx, projectId, pd, kind, comeBack, issues)),
   )
-  await flushIssues(ctx.db, issues)
   const writes: NoteWrite[] = [{ projectId, ...write }]
   if (!current) return writes
 

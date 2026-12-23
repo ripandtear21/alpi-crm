@@ -5,13 +5,14 @@ import { z } from 'zod'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { hasOpenRival, openLiveDeal } from './deals.ts'
 import {
+  fillCustomValues,
   mapCustomValues,
   type PdField,
   STANDARD_FIELDS_KEY,
   unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues } from './issues.ts'
+import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, relink } from './links.ts'
 import {
   isNewer,
@@ -19,6 +20,7 @@ import {
   parse,
   pdTimes,
   pipedriveIdSchema,
+  sameTime,
   timeSchema,
 } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
@@ -58,7 +60,7 @@ import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 // - Чему нет места в CRM (телефон или email, который не разбирается; имя или адрес длиннее
 //   предела), — в `pipedrive_unmapped` записи под ключом STANDARD_FIELDS_KEY; значения
 //   пользовательских полей — там же под `custom_fields` (mapCustomValues, fields.ts).
-// - Проблемы поднимаются после транзакции записи, своими транзакциями (issues.ts): без имён,
+// - Проблемы поднимаются в транзакции записи копии (withIssues, issues.ts): без имён,
 //   телефонов и email — только id и код.
 
 /** Код проекта по умолчанию: сюда идут записи без сделок (решение владельца по В8). */
@@ -549,7 +551,7 @@ async function fillMissingOwner(
 /**
  * Пишет организацию Pipedrive `raw` (запись `/api/v2/organizations`) в проекты `targets`
  * (`projectTargets`: проект и право завести участие владельцу): в каждом проекте — своя
- * транзакция `withSyncProject`, затем проблемы.
+ * транзакция `withSyncProject` вместе с проблемами.
  */
 export async function upsertOrganization(
   ctx: PartySyncContext,
@@ -561,13 +563,17 @@ export async function upsertOrganization(
   for (const target of targets) {
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
-    const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
+    const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'organization', pd.pipedriveId)
       if (pd.deleted) {
         return deletedInPipedrive(trx, 'organization', projectId, pd, row, issues)
       }
       if (row && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'organization', target, row, pd, ctx.users, issues)
+        if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
+          const own = { projectId, id: row.id, entity: 'organization' } as const
+          await fillCustomValues(trx, own, raw, ctx.fields, issues)
+        }
         return { id: row.id, outcome: 'unchanged' }
       }
       const owner = await ownerIn(trx, target, pd.ownerPipedriveId, ctx.users, issues)
@@ -610,8 +616,10 @@ export async function upsertOrganization(
         updated_at: pd.updatedAt,
       })
       return { id, outcome: row ? 'updated' : 'created' }
-    })
-    await flushIssues(ctx.db, issues)
+    }
+    const write = await withSyncProject(ctx.db, projectId, (trx) =>
+      withIssues(trx, issues, () => copy(trx)),
+    )
     writes.push({ projectId, ...write })
   }
   return writes
@@ -683,7 +691,7 @@ async function contactOrganization(
 /**
  * Пишет персону Pipedrive `raw` (запись `/api/v2/persons`) в проекты `targets`
  * (`projectTargets`: проект и право завести участие владельцу): в каждом проекте — своя
- * транзакция `withSyncProject`, затем проблемы. Организации пишутся раньше контактов
+ * транзакция `withSyncProject` вместе с проблемами. Организации пишутся раньше контактов
  * (spec.md, порядок зависимостей).
  */
 export async function upsertContact(
@@ -696,11 +704,15 @@ export async function upsertContact(
   for (const target of targets) {
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
-    const write = await withSyncProject(ctx.db, projectId, async (trx): Promise<CopyWrite> => {
+    const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
       if (row && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'contact', target, row, pd, ctx.users, issues)
+        if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
+          const own = { projectId, id: row.id, entity: 'contact' } as const
+          await fillCustomValues(trx, own, raw, ctx.fields, issues)
+        }
         // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать.
         if (row.organization_id === null && pd.organizationPipedriveId !== null) {
           const organizationId = await contactOrganization(trx, projectId, pd, issues)
@@ -757,8 +769,10 @@ export async function upsertContact(
         updated_at: pd.updatedAt,
       })
       return { id, outcome: row ? 'updated' : 'created' }
-    })
-    await flushIssues(ctx.db, issues)
+    }
+    const write = await withSyncProject(ctx.db, projectId, (trx) =>
+      withIssues(trx, issues, () => copy(trx)),
+    )
     writes.push({ projectId, ...write })
   }
   return writes

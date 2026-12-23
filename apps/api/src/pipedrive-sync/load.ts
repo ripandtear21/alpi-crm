@@ -18,6 +18,7 @@ import {
   createRun,
   hasList,
   isRunName,
+  listItems,
   listsStamp,
   readList,
   runExists,
@@ -43,7 +44,9 @@ import {
   recordId,
   type WritePlace,
 } from './entities.ts'
+import { closeFilledFields } from './fields.ts'
 import { PENDING_LINK } from './issues.ts'
+import { checkLists, type ListCheck } from './load-check.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
 import { listRoutes } from './routes.ts'
 
@@ -70,10 +73,17 @@ import { listRoutes } from './routes.ts'
 //   31), а не с начала списка; маршруты, проекты или файлы её списков с тех пор другие — с
 //   начала. С начала — и всё, что записано или начато раньше сущности, от которой зависит
 //   (`--entities deal`, обрыв, затем полная загрузка — restartAfter). Запуск с `--entities`, который
-//   прерванную загрузку не закончил, её состояния не сбрасывает. Итоги записанных сущностей тоже в состоянии: итог загрузки после любых обрывов
-//   называет все ошибки записи. Записи с ошибкой продолжение пробует ещё раз (retryFailed). После
-//   записи сущности — её курсор опроса (`last_update_time` — наибольший `update_time` архива,
-//   `last_full_at` — время запуска).
+//   прерванную загрузку не закончил, её состояния не сбрасывает. Записи с ошибкой продолжение
+//   пробует ещё раз (retryFailed). После записи сущности — её курсор опроса (`last_update_time` —
+//   наибольший `update_time` архива, `last_full_at` — время запуска).
+// - Ошибки записи — тоже в состоянии, и итог с кодом выхода считаются только из него (runLoad
+//   читает его из базы в конце): что процесс помнил и не сохранил, обрыв потерял бы молча.
+//   Ошибка пишется одним запросом с отметкой, которая её обгоняет, — местом, «записано»,
+//   «дописано ещё раз». Второй раз запись пишется только через writeAgain и relinkPassed: её id
+//   в состоянии (`redo`) до записи и уходит оттуда вместе с её итогом. У записи одна ошибка —
+//   последней попытки.
+// - В конце — сверка архива с базой по каждому списку (load-check.ts): запись без следа —
+//   ненулевой код выхода.
 // - Список архива держится в памяти, пока он нужен сущностям впереди (EntityDef.needs).
 // - `--dry-run` — та же запись одной транзакцией роли приложения, которая в конце откатывается
 //   (createDryRunDb): в базе не остаётся ничего, зеркало не включается (флаг ставит служебная
@@ -147,12 +157,15 @@ export interface LoadResult {
     unfinished?: { done: number; total: number } | undefined
     result: EntityResult
   }[]
+  /** Досвязывание: исходы — всех запусков загрузки, ошибки — в итоге сущности (`entities`). */
   relink: {
     passes: number
     fetched: number
     notFound: number
-    entities: { name: LoadEntity; result: EntityResult }[]
+    entities: { name: LoadEntity; outcomes: EntityResult['outcomes'] }[]
   }
+  /** Сверка списков записанных сущностей с базой (load-check.ts). */
+  checks: ListCheck[]
   pipelines: PipelineRow[]
   /** Открытые проблемы: код проекта (`account` — без проекта), код проблемы, число. */
   issues: { project: string; code: string; open: number }[]
@@ -373,18 +386,31 @@ interface LoadPlace extends WritePlace {
   stamp: string
 }
 
+type IdSets = Map<LoadEntity, Set<number>>
+function putId(sets: IdSets, name: LoadEntity, id: number): void {
+  const set = sets.get(name) ?? new Set<number>()
+  set.add(id)
+  sets.set(name, set)
+}
+
 interface LoadState {
   run: string
   /** Сущности, которые просили запуски этой загрузки: пока записаны не все, она не закончена. */
   requested: Set<LoadEntity>
   /** Записанные сущности. */
   written: Set<LoadEntity>
-  /** Итоги записанных сущностей: итог загрузки после обрыва называет и их ошибки. */
+  /** Итоги записанных сущностей и ошибки пользователей (putUserErrors). */
   results: Map<LoadEntity, EntityResult>
+  /** Записаны, но их итог не сохранился: их писала прежняя версия команды. */
+  unknown: Set<LoadEntity>
   /** Места недописанных сущностей. */
   places: Map<LoadEntity, LoadPlace>
-  /** Записи, дочитанные досвязыванием в архив (relink): дописать их, если оно оборвалось. */
+  /** Записи, дочитанные досвязыванием в архив (relink), — для итога. */
   fetched: IdSets
+  /** Записи, которые пишутся ещё раз (writeAgain, relinkPassed): итога этой записи ещё нет. */
+  redo: IdSets
+  /** Исходы досвязывания. */
+  relinked: Map<LoadEntity, EntityResult>
 }
 
 const emptyState = (run: string): LoadState => ({
@@ -392,8 +418,11 @@ const emptyState = (run: string): LoadState => ({
   requested: new Set(),
   written: new Set(),
   results: new Map(),
+  unknown: new Set(),
   places: new Map(),
   fetched: new Map(),
+  redo: new Map(),
+  relinked: new Map(),
 })
 
 /**
@@ -440,14 +469,36 @@ function restartAfter({ written, places }: LoadState, name: LoadEntity): void {
   }
 }
 
-/** Итог для состояния: id не больше MAX_SAVED_FAILED ошибок, остальные — числом. */
-function savedResult(result: EntityResult): EntityResult {
-  const over = result.failed.length - MAX_SAVED_FAILED
-  if (over <= 0) return result
+/** Ошибки по одной на запись — последняя; у записей без id (0) — все. */
+function onePerRecord(failed: EntityResult['failed']): EntityResult['failed'] {
+  const last = new Map(failed.map((f, i) => [f.id === 0 ? `0 ${i}` : String(f.id), f]))
+  return [...last.values()]
+}
+
+/**
+ * Итог для состояния: одна ошибка на запись (дубль в списке — та же запись) и id не больше
+ * `limit` ошибок, остальные — числом.
+ */
+function savedResult(result: EntityResult, limit: number): EntityResult {
+  const failed = onePerRecord(result.failed)
+  const over = failed.length - limit
+  if (over <= 0) return { ...result, failed }
   return {
     outcomes: result.outcomes,
-    failed: result.failed.slice(0, MAX_SAVED_FAILED),
+    failed: failed.slice(0, limit),
     unlisted: (result.unlisted ?? 0) + over,
+  }
+}
+
+/** Итог с новой попыткой `again` записей `tried`: их прежние ошибки заменяет её итог. */
+function retried(
+  result: EntityResult,
+  tried: ReadonlySet<number>,
+  again: EntityResult,
+): EntityResult {
+  return {
+    ...result,
+    failed: [...result.failed.filter((f) => !tried.has(Number(f.id))), ...again.failed],
   }
 }
 
@@ -460,6 +511,16 @@ async function placeScope(ctx: LoadContext): Promise<string> {
   return [[...ctx.projects].sort().join(','), ...routes.map((r) => r.join('='))].join(';')
 }
 
+/** Почему сущность нельзя продолжить с места `place`; null — можно. */
+function staleReason(place: LoadPlace, scope: string, stamp: string): string | null {
+  if (place.scope === '') return 'заново записано то, что идёт раньше неё'
+  if (place.scope !== scope) return 'изменились проекты или маршруты воронок'
+  if (place.stamp !== stamp) {
+    return 'изменились файлы её списков в архиве (так бывает после полного --dry-run)'
+  }
+  return null
+}
+
 async function readState(db: Kysely<Database>): Promise<LoadState | null> {
   const row = await db
     .selectFrom('pipedrive_cursor')
@@ -470,17 +531,31 @@ async function readState(db: Kysely<Database>): Promise<LoadState | null> {
   if (!state || typeof state.run !== 'string' || !isRunName(state.run)) return null
   const names = (value: unknown) =>
     new Set(LOAD_ENTITIES.filter((name) => Array.isArray(value) && value.includes(name)))
+  const written = names(state.written)
+  const results = byEntity(state.results, resultSchema)
+  const unknown = names(state.unknown)
+  for (const name of written) if (!results.has(name)) unknown.add(name)
   return {
     run: state.run,
     requested: names(state.requested),
-    written: names(state.written),
-    results: byEntity(state.results, resultSchema),
+    written,
+    results,
+    unknown,
     places: byEntity(state.places, placeSchema),
     fetched: byEntity(state.fetched, idsSchema),
+    redo: byEntity(state.redo, idsSchema),
+    relinked: byEntity(state.relinked, resultSchema),
   }
 }
 
-async function saveState(db: Kysely<Database>, state: LoadState | null): Promise<void> {
+/** Состояние — одной строкой: всё в нём меняется вместе. `limit` — id ошибок на сущность. */
+async function saveState(
+  db: Kysely<Database>,
+  state: LoadState | null,
+  limit = MAX_SAVED_FAILED,
+): Promise<void> {
+  const byName = <T, V>(map: ReadonlyMap<LoadEntity, T>, value: (item: T) => V) =>
+    Object.fromEntries([...map].map(([name, item]) => [name, value(item)]))
   const backfill =
     state === null
       ? null
@@ -488,11 +563,12 @@ async function saveState(db: Kysely<Database>, state: LoadState | null): Promise
           run: state.run,
           requested: [...state.requested],
           written: [...state.written],
-          results: Object.fromEntries([...state.results].map(([n, r]) => [n, savedResult(r)])),
-          places: Object.fromEntries(
-            [...state.places].map(([n, p]) => [n, { ...p, result: savedResult(p.result) }]),
-          ),
-          fetched: Object.fromEntries([...state.fetched].map(([n, ids]) => [n, [...ids]])),
+          results: byName(state.results, (r) => savedResult(r, limit)),
+          unknown: [...state.unknown],
+          places: byName(state.places, (p) => ({ ...p, result: savedResult(p.result, limit) })),
+          fetched: byName(state.fetched, (ids) => [...ids]),
+          redo: byName(state.redo, (ids) => [...ids]),
+          relinked: byName(state.relinked, (r) => r),
         })
   await db
     .insertInto('pipedrive_cursor')
@@ -533,25 +609,127 @@ async function retryFailed(
     const id = recordId(raw)
     if (id !== null && failed.has(id)) ids.add(id)
   }
+  if (ids.size === 0) return saved
+  const again = await def.write(ctx, ids)
   const result = emptyResult()
-  mergeResult(result, { ...saved, failed: saved.failed.filter((f) => !ids.has(Number(f.id))) })
-  mergeResult(result, await def.write(ctx, ids))
+  mergeResult(result, retried(saved, ids, again))
+  mergeResult(result, { ...again, failed: [] })
   return result
 }
 
 /**
- * Пройденные до обрыва записи, которые ждут связи (PENDING_LINK), — раньше непройденных: контакт
- * мог записаться при повторе (retryFailed), и сделка после места заняла бы его первой, а более
- * ранняя осталась бы незаписанной (OPEN_DEAL_CONFLICT). Исходы и ошибки посчитает досвязывание.
+ * Пишет записи `ids` записанной сущности ещё раз — вместе с теми, на которых такая запись
+ * оборвалась. Записанная, она может больше ничем себя не выдать (PENDING_LINK закрыта, а метка
+ * отклонена), поэтому её id сохраняется до записи и снимается вместе с сохранённым итогом.
+ * `count` — исходы в итог досвязывания.
  */
-async function relinkPassed(ctx: LoadContext, def: EntityDef, done: number): Promise<void> {
-  const list = idList(def)
-  if (def.issueEntity === null || list === null) return
-  const pending = (await openPendingLinks(ctx.db, ctx.projects)).get(def.issueEntity)
-  if (!pending) return
-  const passed = (await ctx.list(list)).slice(0, done).map((raw) => recordId(raw) ?? 0)
-  const waiting = new Set(passed.filter((id) => pending.has(id)))
-  if (waiting.size > 0) await def.write(ctx, waiting)
+async function writeAgain(
+  ctx: LoadContext,
+  def: EntityDef,
+  progress: LoadState,
+  ids: ReadonlySet<number>,
+  count: boolean,
+  save: () => Promise<void>,
+): Promise<void> {
+  for (const id of ids) putId(progress.redo, def.name, id)
+  const all = progress.redo.get(def.name)
+  if (!all) return
+  await save()
+  const again = await def.write(ctx, all)
+  progress.results.set(
+    def.name,
+    retried(progress.results.get(def.name) ?? emptyResult(), all, again),
+  )
+  if (count) {
+    const total = progress.relinked.get(def.name) ?? emptyResult()
+    mergeResult(total, { ...again, failed: [] })
+    progress.relinked.set(def.name, total)
+  }
+  progress.redo.delete(def.name)
+  await save()
+}
+
+/** Сделки с открытой PENDING_LINK в проектах загрузки: id Pipedrive → проблема блокирующая. */
+async function pendingDeals(ctx: LoadContext): Promise<Map<number, boolean>> {
+  const found = new Map<number, boolean>()
+  for (const projectId of ctx.projects) {
+    const rows = await withProject(ctx.db, projectId, (trx) =>
+      trx
+        .selectFrom('pipedrive_issue')
+        .select(['pipedrive_id', 'blocking'])
+        .where('entity', '=', 'deal')
+        .where('code', '=', PENDING_LINK)
+        .where('resolved_at', 'is', null)
+        .execute(),
+    )
+    for (const row of rows) {
+      const id = Number(row.pipedrive_id)
+      found.set(id, row.blocking || found.get(id) === true)
+    }
+  }
+  return found
+}
+
+/**
+ * Пройденные до обрыва сделки, которые не записались без контакта (блокирующая PENDING_LINK), —
+ * раньше непройденных: контакт мог записаться при повторе (retryFailed), и сделка после места
+ * заняла бы его первой, а более ранняя осталась бы незаписанной (OPEN_DEAL_CONFLICT). У остальных
+ * сущностей порядок записей ничего не решает: их допишет досвязывание.
+ *
+ * Возвращает итог места с этой записью: дождавшаяся сделка больше не `blocked`, её исходы и
+ * ошибка — в итоге. Сделка, которая ждёт и дальше, остаётся `blocked`. Какие сделки пишутся,
+ * `save` сохраняет до первой из них (`redo`), а снимает следующее сохранённое место — вместе с их
+ * итогом.
+ */
+async function relinkPassed(
+  ctx: LoadContext,
+  def: EntityDef,
+  place: LoadPlace,
+  redo: IdSets,
+  save: (place: LoadPlace) => Promise<void>,
+): Promise<EntityResult> {
+  if (def.name !== 'deal') return place.result
+  const ids = new Set(redo.get('deal'))
+  for (const [id, blocking] of await pendingDeals(ctx)) if (blocking) ids.add(id)
+  // Записи с ошибкой только что пробовал retryFailed.
+  for (const { id } of place.result.failed) ids.delete(Number(id))
+  const waiting: { id: number; raw: unknown }[] = []
+  for (const raw of (await ctx.list('deals')).slice(0, place.done)) {
+    const id = recordId(raw)
+    if (id !== null && ids.has(id)) waiting.push({ id, raw })
+  }
+  if (waiting.length === 0) return place.result
+  redo.set('deal', new Set(waiting.map(({ id }) => id)))
+  await save(place)
+
+  // По одной: исход нужен у каждой сделки свой.
+  const writes: { id: number; written: EntityResult }[] = []
+  for (const { id, raw } of waiting) {
+    const list: LoadContext['list'] = async (name) => (name === 'deals' ? [raw] : ctx.list(name))
+    writes.push({ id, written: await def.write({ ...ctx, list }) })
+  }
+  const pending = await pendingDeals(ctx)
+  const result = emptyResult()
+  mergeResult(result, place.result)
+  for (const { id, written } of writes) {
+    if (pending.get(id) && written.failed.length === 0) continue
+    result.outcomes.blocked = Math.max(0, (result.outcomes.blocked ?? 0) - 1)
+    mergeResult(result, written)
+  }
+  redo.delete('deal')
+  return result
+}
+
+/**
+ * Пользователей пишет каждый запуск (ctx.users): их записи нужны остальным сущностям, даже если
+ * сам список уже записан или не выбран. Новые ошибки — в итог до первой записи, которой такой
+ * пользователь помешает. Прежние остаются: записи этих пользователей могли пройти без них.
+ */
+async function putUserErrors(ctx: LoadContext, progress: LoadState): Promise<void> {
+  const { failed } = (await ctx.users()).result
+  if (failed.length === 0) return
+  const result = progress.results.get('user') ?? emptyResult()
+  progress.results.set('user', { ...result, failed: [...result.failed, ...failed] })
 }
 
 // ─── Досвязывание ────────────────────────────────────────────────────────────────────────────
@@ -593,13 +771,8 @@ function idList(def: EntityDef): ArchiveList | null {
   return def.name === 'deal_product' ? 'deals' : def.cursorList
 }
 
-type IdSets = Map<LoadEntity, Set<number>>
 const hasId = (sets: IdSets, name: LoadEntity, id: number) => sets.get(name)?.has(id) === true
-function putId(sets: IdSets, name: LoadEntity, id: number): void {
-  const set = sets.get(name) ?? new Set<number>()
-  set.add(id)
-  sets.set(name, set)
-}
+const sumSizes = (sets: IdSets) => [...sets.values()].reduce((sum, ids) => sum + ids.size, 0)
 
 /**
  * Шаг 3 — до MAX_RELINK_PASSES проходов: записи с открытой PENDING_LINK пишутся из архива
@@ -612,29 +785,20 @@ function putId(sets: IdSets, name: LoadEntity, id: number): void {
  * запись досвязалась только сейчас (сделка дочитана на проходе 1, её контакт — на проходе 2,
  * задача сделки — после них).
  *
- * `fetched` — дочитанные записи запуска, вместе с прерванным: `save` сохраняет их до архива.
- * После обрыва они уже в архиве, и отсутствие в нём их не выдаст, поэтому первый проход пишет их
- * ещё раз.
+ * Досвязываются все записанные сущности загрузки, а не только выбранные в этом запуске: прерванное
+ * досвязывание прошлого запуска — их. Дочитанная запись сначала в `redo` состояния, потом в
+ * архиве: после обрыва она уже в архиве, и отсутствие в нём её не выдаст. Проход, который начался
+ * с таких записей, — не последний: они могут ссылаться на то, чего в архиве ещё нет.
  */
 async function relink(
   options: LoadOptions,
   ctx: LoadContext,
-  run: string,
-  entities: ReadonlySet<LoadEntity>,
-  fetched: IdSets,
+  progress: LoadState,
   save: () => Promise<void>,
-): Promise<LoadResult['relink']> {
-  const out: LoadResult['relink'] = { passes: 0, fetched: 0, notFound: 0, entities: [] }
-  const resultOf = (name: LoadEntity) => {
-    let entry = out.entities.find((e) => e.name === name)
-    if (!entry) {
-      entry = { name, result: emptyResult() }
-      out.entities.push(entry)
-    }
-    return entry.result
-  }
+): Promise<{ passes: number; notFound: number }> {
+  const { run, written: entities, redo } = progress
+  let passes = 0
   const notFound: IdSets = new Map()
-  let interrupted: IdSets = new Map([...fetched].map(([name, ids]) => [name, new Set(ids)]))
   for (let pass = 1; pass <= MAX_RELINK_PASSES; pass++) {
     const pending = await openPendingLinks(options.db, ctx.projects)
     // Карта id → запись — одна на список за проход (проход дописывает списки).
@@ -677,12 +841,12 @@ async function relink(
         putId(work, def.name, id)
       }
     }
-    if (work.size === 0 && interrupted.size === 0) break
-    out.passes = pass
+    const interrupted = [...entities].some((name) => redo.has(name))
+    if (work.size === 0 && !interrupted) break
+    passes = pass
     options.log(`Досвязывание, проход ${pass}`)
 
-    const fetchedIds = interrupted
-    interrupted = new Map()
+    let fetched = false
     for (const def of ENTITIES) {
       const ids = missing.get(def.name)
       const list = idList(def)
@@ -704,10 +868,11 @@ async function relink(
           continue
         }
         added.push(raw)
-        putId(fetchedIds, def.name, id)
-        putId(fetched, def.name, id)
+        putId(redo, def.name, id)
+        putId(progress.fetched, def.name, id)
       }
       if (added.length > 0) {
+        fetched = true
         await save()
         const items = [...(await ctx.list(list)), ...added]
         await writeList(options.archiveRoot, run, list, items, options.secret)
@@ -717,15 +882,11 @@ async function relink(
 
     for (const def of ENTITIES) {
       if (!entities.has(def.name)) continue
-      const ids = new Set([...(work.get(def.name) ?? []), ...(fetchedIds.get(def.name) ?? [])])
-      if (ids.size === 0) continue
-      mergeResult(resultOf(def.name), await def.write(ctx, ids))
+      await writeAgain(ctx, def, progress, work.get(def.name) ?? new Set(), true, save)
     }
-    if (fetchedIds.size === 0) break
+    if (!fetched && !interrupted) break
   }
-  for (const ids of fetched.values()) out.fetched += ids.size
-  for (const ids of notFound.values()) out.notFound += ids.size
-  return out
+  return { passes, notFound: sumSizes(notFound) }
 }
 
 /** Id Pipedrive организаций, у живых копий которых в проектах загрузки нет владельца. */
@@ -854,26 +1015,40 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
 
   // Шаг 2 — запись по порядку зависимостей; записанное в прошлом запуске не повторяется и его
   // списки не читаются — кроме записей с ошибкой: они пробуются ещё раз (retryFailed).
-  const entities: LoadResult['entities'] = []
   const order = ENTITIES.filter((def) => requested.has(def.name))
   const scope = await placeScope(ctx)
+  /** Записанные этим запуском — только для слов итога. */
+  const writtenNow = new Set<LoadEntity>()
+  if (ENTITIES.some((d) => progress.requested.has(d.name) && d.needs.includes('users'))) {
+    await putUserErrors(ctx, progress)
+    await save()
+  }
   for (const [i, def] of order.entries()) {
-    const records = def.lists.reduce((sum, l) => sum + (counts.get(l) ?? 0), 0)
     if (written.has(def.name)) {
-      const saved = results.get(def.name)
-      const result = await retryFailed(ctx, def, saved ?? emptyResult())
-      if (saved) results.set(def.name, result)
+      results.set(def.name, await retryFailed(ctx, def, results.get(def.name) ?? emptyResult()))
       await save()
-      entities.push({ name: def.name, records, skipped: true, unknown: !saved, result })
     } else {
       options.log(`Запись: ${def.name}`)
       const stamp = await listsStamp(root, run, def.needs)
       const place = places.get(def.name)
       let from: WritePlace | null = null
-      if (place && place.scope === scope && place.stamp === stamp) {
+      const stale = place ? staleReason(place, scope, stamp) : null
+      if (place && !stale) {
         options.log(`Продолжение ${def.name}: пройдено записей ${place.done} из ${place.total}`)
-        from = { ...place, result: await retryFailed(ctx, def, place.result) }
-        await relinkPassed(ctx, def, place.done)
+        const tried = { ...place, result: await retryFailed(ctx, def, place.result) }
+        const result = await relinkPassed(ctx, def, tried, progress.redo, (started) => {
+          places.set(def.name, started)
+          return save()
+        })
+        from = { ...tried, result }
+      } else {
+        if (place) {
+          options.log(
+            `Запись ${def.name} — с начала, пройденные до обрыва ${place.done} из ${place.total} тоже: ${stale}`,
+          )
+        }
+        // Пишутся все записи, и те, что писались ещё раз, — среди них.
+        progress.redo.delete(def.name)
       }
       const result = await def.write(ctx, undefined, {
         from,
@@ -886,11 +1061,12 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       const last = def.cursorList ? maxUpdateTime(await ctx.list(def.cursorList)) : null
       await saveCursor(db, def.name, last, startedAt)
       written.add(def.name)
+      writtenNow.add(def.name)
       results.set(def.name, result)
       places.delete(def.name)
+      for (const old of [progress.unknown, progress.redo, progress.relinked]) old.delete(def.name)
       restartAfter(progress, def.name)
       await save()
-      entities.push({ name: def.name, records, skipped: false, unknown: false, result })
     }
     ctx.releaseExcept(new Set(order.slice(i + 1).flatMap((later) => later.needs)))
   }
@@ -899,31 +1075,40 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // персон и сделок, а участие её ответственному в проекте, куда она попала только через
   // персон, заводят они. Повтор той же версии ставит владельца копии без него, если
   // ответственный теперь участник проекта (fillMissingOwner, contacts.ts).
-  const organizations = entities.find((e) => e.name === 'organization')
-  if (organizations) {
+  if (written.has('organization')) {
     const ownerless = await organizationsWithoutOwner(db, ids)
-    if (ownerless.size > 0) {
-      const repeat = await entityDef('organization').write(ctx, ownerless)
-      organizations.result.failed.push(...repeat.failed)
-    }
+    await writeAgain(ctx, entityDef('organization'), progress, ownerless, false, save)
   }
 
   // Шаг 3 — досвязывание.
-  const relinked = await relink(options, ctx, run, requested, progress.fetched, save)
+  const { passes, notFound } = await relink(options, ctx, progress, save)
+  ctx.releaseExcept(new Set<ArchiveList>(['deals']))
+  // Записи, записанные раньше своих полей (`--entities contact`, затем полная), их уже получили.
+  if (written.has('field')) for (const id of ids) await closeFilledFields(db, id)
 
-  // Сущности прерванной загрузки, которых в этом запуске не просили (`--entities`): итог
-  // называет и их ошибки — если всё остальное дописано, состояние сейчас сбросится.
-  for (const def of ENTITIES.filter((d) => !requested.has(d.name))) {
-    const place = places.get(def.name)
-    const result = results.get(def.name) ?? place?.result
+  // Итог — только из сохранённого: состояние читается из базы, списки сверяются с базой.
+  await saveState(db, progress, Number.POSITIVE_INFINITY)
+  const saved = await readState(db)
+  if (!saved) throw new Error('состояние загрузки пропало из pipedrive_cursor')
+  options.log('Сверка архива с CRM')
+  const checks = await checkLists(ctx, (list) => listItems(root, run, list), saved)
+  const entities: LoadResult['entities'] = []
+  for (const def of [...order, ...ENTITIES.filter((d) => !requested.has(d.name))]) {
+    const place = saved.places.get(def.name)
+    const result = savedErrors(saved, def.name)
     if (!result) continue
     let records = 0
-    for (const l of def.lists) records += await countList(root, run, l)
-    const unfinished = place ? { done: place.done, total: place.total } : undefined
-    entities.push({ name: def.name, records, skipped: true, unknown: false, unfinished, result })
+    for (const l of def.lists) records += counts.get(l) ?? (await countList(root, run, l))
+    entities.push({
+      name: def.name,
+      records,
+      skipped: !writtenNow.has(def.name) && (saved.written.has(def.name) || place !== undefined),
+      unknown: saved.unknown.has(def.name),
+      unfinished: place ? { done: place.done, total: place.total } : undefined,
+      result,
+    })
   }
-
-  const unfinished = LOAD_ENTITIES.filter((n) => progress.requested.has(n) && !written.has(n))
+  const unfinished = LOAD_ENTITIES.filter((n) => saved.requested.has(n) && !saved.written.has(n))
   const loaded: LoadResult = {
     run,
     unfinished,
@@ -932,7 +1117,13 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     projects: options.projects,
     archived,
     entities,
-    relink: relinked,
+    relink: {
+      passes,
+      notFound,
+      fetched: sumSizes(saved.fetched),
+      entities: [...saved.relinked].map(([name, { outcomes }]) => ({ name, outcomes })),
+    },
+    checks,
     pipelines: await pipelineRows(ctx),
     issues: await openIssues(db, options.projects),
     pendingJobs,
@@ -942,12 +1133,20 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   return loaded
 }
 
+/** Итог сущности в состоянии; пишется заново и не дописана — и её ошибки, и прежние. */
+function savedErrors({ results, places }: LoadState, name: LoadEntity): EntityResult | undefined {
+  const result = results.get(name)
+  const place = places.get(name)?.result
+  if (!result || !place) return place ?? result
+  return { ...place, failed: onePerRecord([...result.failed, ...place.failed]) }
+}
+
 // ─── Итог для человека ───────────────────────────────────────────────────────────────────────
 
 const money = (c: number) => (c / 100).toFixed(2)
 
-function outcomes(result: EntityResult): string {
-  const parts = Object.entries(result.outcomes)
+function outcomes(counts: Record<string, number>): string {
+  const parts = Object.entries(counts)
     .filter(([, n]) => n > 0)
     .map(([k, n]) => `${k} ${n}`)
   return parts.length > 0 ? parts.join(', ') : '—'
@@ -957,12 +1156,7 @@ function outcomes(result: EntityResult): string {
 export function failedRecords(
   result: LoadResult,
 ): { entity: LoadEntity; id: number | string; code: string }[] {
-  return [
-    ...result.entities.flatMap((e) => e.result.failed.map((f) => ({ entity: e.name, ...f }))),
-    ...result.relink.entities.flatMap((e) =>
-      e.result.failed.map((f) => ({ entity: e.name, ...f })),
-    ),
-  ]
+  return result.entities.flatMap((e) => e.result.failed.map((f) => ({ entity: e.name, ...f })))
 }
 
 /** Ошибки прерванных запусков, чьи id состояние не сохранило (MAX_SAVED_FAILED). */
@@ -1001,6 +1195,12 @@ export function loadFailures(result: LoadResult): string[] {
       `Ошибки записи прерванного запуска не сохранились (${unknown.join(', ')}): запустите load ещё раз — новая загрузка проверит все записи`,
     )
   }
+  for (const c of result.checks) {
+    if (c.missing === 0) continue
+    lines.push(
+      `Сверка не сошлась: ${c.list} — ${c.missing} записей архива без следа (не записаны, причины и ошибки нет), id в итоге. Запустите load ещё раз: новая загрузка проверит все записи`,
+    )
+  }
   return [...lines, ...leftovers(result)]
 }
 
@@ -1008,13 +1208,37 @@ export function loadFailures(result: LoadResult): string[] {
 function entityOutcome(e: LoadResult['entities'][number]): string {
   if (e.unknown) return 'записано в прошлом запуске, итог не сохранился'
   if (e.unfinished) {
-    return `не дописано: пройдено ${e.unfinished.done} из ${e.unfinished.total}, в этом запуске не выбрано: ${outcomes(e.result)}`
+    return `не дописано: пройдено ${e.unfinished.done} из ${e.unfinished.total}, в этом запуске не выбрано: ${outcomes(e.result.outcomes)}`
   }
-  return e.skipped ? `записано в прошлом запуске: ${outcomes(e.result)}` : outcomes(e.result)
+  return e.skipped
+    ? `записано в прошлом запуске: ${outcomes(e.result.outcomes)}`
+    : outcomes(e.result.outcomes)
 }
 
 const failedOf = (e: LoadResult['entities'][number]) =>
   e.result.failed.length + (e.result.unlisted ?? 0)
+
+/** Сверка архива с базой: на что разошлись записи каждого списка. */
+function checkTable(checks: ListCheck[]): string[] {
+  const lines = [
+    '',
+    '## Сверка архива с CRM',
+    '',
+    'Записей в архиве = записано + пропущено с причиной + ошибки + повторы id + без следа. «Ждёт связи» — часть записанных: запись в CRM есть, а связанной с ней ещё нет (PENDING_LINK).',
+    '',
+    '| Список | В архиве | Записано | Ждёт связи | Пропущено | Ошибки | Повторы id | Без следа |',
+    '|---|---:|---:|---:|---|---:|---:|---:|',
+  ]
+  for (const c of checks) {
+    lines.push(
+      `| ${c.list} | ${c.records} | ${c.written} | ${c.waiting} | ${outcomes(c.skipped)} | ${c.failed} | ${c.repeated} | ${c.missing} |`,
+    )
+  }
+  for (const c of checks) {
+    if (c.missing > 0) lines.push('', `Без следа, ${c.list}: ${c.missingIds.join(', ')}.`)
+  }
+  return lines
+}
 
 /**
  * Итог `load-<папка>.md`: только числа, коды, id воронок и этапов Pipedrive и коды проектов —
@@ -1058,7 +1282,7 @@ export function renderLoadReport(result: LoadResult): string {
   if (result.resumed) {
     lines.push(
       '',
-      `Загрузка прерывалась. Записи, которые успели записаться перед самым обрывом (до ${PLACE_STEP} на обрыв, у коротких сущностей — все), пройдены ещё раз и посчитаны как \`unchanged\`, а не \`created\` или \`updated\`. Итог записи досвязывания — только этого запуска. Ошибки записи — всех запусков.`,
+      `Загрузка прерывалась. Записи, которые успели записаться перед самым обрывом (до ${PLACE_STEP} на обрыв, у коротких сущностей — все), пройдены ещё раз и посчитаны как \`unchanged\`, а не \`created\` или \`updated\`. Ошибки записи и итог досвязывания — всех запусков этой загрузки.`,
       ...leftovers(result).flatMap((line) => ['', `${line}.`]),
     )
   }
@@ -1070,8 +1294,9 @@ export function renderLoadReport(result: LoadResult): string {
   )
   if (result.relink.entities.length > 0) {
     lines.push('', '| Сущность | Итог записи |', '|---|---|')
-    for (const e of result.relink.entities) lines.push(`| ${e.name} | ${outcomes(e.result)} |`)
+    for (const e of result.relink.entities) lines.push(`| ${e.name} | ${outcomes(e.outcomes)} |`)
   }
+  lines.push(...checkTable(result.checks))
   lines.push(
     '',
     '## Сделки по воронкам и этапам',
