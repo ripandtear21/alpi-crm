@@ -1,7 +1,8 @@
 # Таблица контактов помещается в 1440 px, своё поле «телефон» не делает ссылку из любого текста
 
 Type: task
-Status: claimed 2026-12-23T03:07Z
+Status: done 2026-12-23T03:50Z
+PR: #438
 Branch: crm-pipedrive-look-84-contacts-width-field-links
 Blocked by: 76
 Source: находки повторного прогона готовности (crm-build/17) и проверки crm-pipedrive-look/76, 2026-12-22; поручение управляющей сессии, не решение владельца: владелец может изменить
@@ -23,9 +24,12 @@ Source: находки повторного прогона готовности 
 
 - [ ] Замер в браузере на 1440 px, администратор и менеджер: прокрутки нет. Снимки до и после.
   - evidence: screenshot pass · Playwright, контакты на 1440 px до и после: администратор и менеджер, ALPI и «Франч», uk и ru, с полосой 15 px и без, light и dark; 390 px (в отчёте исполнителя) · mac dev · f57d186cfe209e48111775aeacd71b61ea50609c
+  - evidence: review pass · PR #438 · - - · 628d47db4717fa9cadb426332147a8d9beae8236
 - [ ] Тест: номер и адрес — ссылка; «112», произвольный текст — без ссылки; то же правило у списка и карточки.
   - evidence: test-run pass · `pnpm vitest run` по одному файлу: phone-email-link, contacts-list-page, lists-css, custom-fields, phone-number, custom-phone-email, inline-cell, lists, contact-card-page, organization-card-page, deal-card-page, --maxWorkers 1 --testTimeout 60000, exit 0 · mac dev · f57d186cfe209e48111775aeacd71b61ea50609c
+  - evidence: review pass · PR #438 · - - · 628d47db4717fa9cadb426332147a8d9beae8236
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51236318170 · ci - · 628d47db4717fa9cadb426332147a8d9beae8236
 
 Проверка: линза правильности (`correctness`).
 
