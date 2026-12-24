@@ -159,15 +159,15 @@ export interface TimelineApi {
     pinned: boolean,
   ): Promise<Note>
   /**
-   * Загрузка: тело запроса — сам файл, имя — в `?name=`; ответ — id нового файла (картинка
-   * заметки встаёт в текст путём этого файла, тикет crm-pipedrive-look/45).
+   * Загрузка: тело запроса — сам файл, имя — в `?name=`; ответ — id нового файла и его вид: его
+   * определяет сервер по содержимому, а не браузер.
    */
   uploadFile(
     projectId: string,
     entity: TimelineEntity,
     id: string,
     file: File,
-  ): Promise<{ id: string }>
+  ): Promise<{ id: string; contentType: string }>
   /** Содержимое файла: скачивание идёт с заголовком проекта, поэтому не простой ссылкой. */
   downloadFile(projectId: string, entity: TimelineEntity, id: string, fileId: string): Promise<Blob>
   deleteFile(projectId: string, entity: TimelineEntity, id: string, fileId: string): Promise<void>
@@ -269,8 +269,8 @@ export function createTimelineApi(
       const res = await send(projectId, 'POST', `${base(entity, id)}/files?name=${name}`, {
         raw: file,
       })
-      const body = (await res.json()) as { id: string }
-      return { id: body.id }
+      const body = (await res.json()) as { id: string; contentType: string }
+      return { id: body.id, contentType: body.contentType }
     },
     async downloadFile(projectId, entity, id, fileId) {
       const res = await send(projectId, 'GET', `${base(entity, id)}/files/${fileId}`)

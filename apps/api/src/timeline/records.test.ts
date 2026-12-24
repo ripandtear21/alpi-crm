@@ -208,6 +208,20 @@ describe('заметки, файлы и лента', () => {
       const file = await upload(manager2, `/v1/deals/${deal}/files?name=a.txt`, projectA, text('x'))
       expect(file.status).toBe(404)
       expect(await storedFiles()).toEqual(before)
+      // Зная id файла, его не скачать ни через сделку коллеги, ни через свою.
+      const theirs = (await (
+        await upload(manager1, `/v1/deals/${deal}/files?name=a.zip`, projectA, text('PK\x03\x04'))
+      ).json()) as FileView
+      const own = await createDeal(projectA, manager2.id)
+      for (const [through, code] of [
+        [deal, 'DEAL_NOT_FOUND'],
+        [own.deal, 'FILE_NOT_FOUND'],
+      ]) {
+        const url = `/v1/deals/${through}/files/${theirs.id}`
+        const download = await call(manager2, 'GET', url, projectA)
+        expect(download.status, code).toBe(404)
+        expect(await problemOf(download)).toEqual({ code })
+      }
     })
 
     it('чужую заметку менеджер не меняет и не удаляет — 403; автор меняет, «удалять» удаляет', async () => {
@@ -330,24 +344,8 @@ describe('заметки, файлы и лента', () => {
       expect(list.map((f) => f.id)).toEqual([big.id])
     })
 
-    it('файл .pdf с содержимым HTML — 415; настоящий PDF — application/pdf', async () => {
+    it('PDF — application/pdf при любом имени; пустой файл и файл без имени — отказ', async () => {
       const { deal } = await createDeal(projectA, manager1.id)
-      const html = await upload(
-        manager1,
-        `/v1/deals/${deal}/files?name=invoice.pdf`,
-        projectA,
-        text('<!DOCTYPE html><html><body><script>alert(1)</script></body></html>'),
-      )
-      expect(html.status).toBe(415)
-      expect(await problemOf(html)).toEqual({ code: 'UNSUPPORTED_FILE_TYPE' })
-      const svg = await upload(
-        manager1,
-        `/v1/deals/${deal}/files?name=logo.png`,
-        projectA,
-        text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
-      )
-      expect(svg.status).toBe(415)
-
       const pdf = await upload(
         manager1,
         `/v1/deals/${deal}/files?name=invoice.html`,
@@ -356,11 +354,13 @@ describe('заметки, файлы и лента', () => {
       )
       expect(pdf.status).toBe(201)
       expect(((await pdf.json()) as FileView).contentType).toBe('application/pdf')
-      // Пустой файл и файл без имени не принимаются.
+      // Пустой файл не принимается и в хранилище не остаётся.
+      const before = await storedFiles()
       expect(
         (await upload(manager1, `/v1/deals/${deal}/files?name=a.txt`, projectA, new Uint8Array(0)))
           .status,
       ).toBe(422)
+      expect(await storedFiles()).toEqual(before)
       expect((await upload(manager1, `/v1/deals/${deal}/files`, projectA, text('x'))).status).toBe(
         400,
       )
@@ -388,6 +388,123 @@ describe('заметки, файлы и лента', () => {
         `attachment; filename="_______ _______.csv"; filename*=UTF-8''${encodeURIComponent('Клієнти "весна".csv')}`,
       )
       expect(new Uint8Array(await download.arrayBuffer())).toEqual(content)
+    })
+
+    /** Загружает файл в сделку и скачивает его обратно. */
+    async function roundTrip(deal: string, name: string, content: Uint8Array) {
+      const url = `/v1/deals/${deal}/files`
+      const query = `?name=${encodeURIComponent(name)}`
+      const res = await upload(manager1, `${url}${query}`, projectA, content)
+      expect(res.status, name).toBe(201)
+      const file = (await res.json()) as FileView
+      const download = await call(manager1, 'GET', `${url}/${file.id}`, projectA)
+      expect(download.status, name).toBe(200)
+      return { file, download }
+    }
+
+    /** Заголовки, с которыми браузер скачивает файл, а не открывает страницей. */
+    function expectNeverPage(download: Response, name: string) {
+      expect(download.headers.get('content-disposition'), name).toMatch(/^attachment; /)
+      expect(download.headers.get('x-content-type-options'), name).toBe('nosniff')
+      expect(download.headers.get('content-security-policy'), name).toBe(
+        "default-src 'none'; sandbox",
+      )
+      expect(download.headers.get('content-type'), name).not.toMatch(/html|xml|svg|script/)
+    }
+
+    it('любой вид принят и скачивается тем же содержимым (тикет crm-deals/26)', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const body = Array.from({ length: 200 }, (_, i) => i)
+      const at4 = (box: string) => [0, 0, 0, 24, ...text(box), ...body]
+      for (const [name, content] of [
+        ['дзвінок.mp3', [...text('ID3'), 3, 0, ...body]],
+        ['запис.wav', [...text('RIFF'), 1, 0, 0, 0, ...text('WAVEfmt '), ...body]],
+        ['урок.mp4', at4('ftypisom')],
+        ['IMG_0001.HEIC', at4('ftypheic')],
+        ['архів.zip', [0x50, 0x4b, 3, 4, ...body]],
+        ['договір.doc', [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...body]],
+        ['ціни.xls', [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 1, ...body]],
+        ['дані.xyz', [0, 1, 2, 3]],
+      ] as const) {
+        const { file, download } = await roundTrip(deal, name, Uint8Array.from(content))
+        expect(file, name).toMatchObject({
+          name,
+          contentType: 'application/octet-stream',
+          size: content.length,
+        })
+        expectNeverPage(download, name)
+        expect([...new Uint8Array(await download.arrayBuffer())], name).toEqual([...content])
+      }
+    })
+
+    it('страница, сценарий и картинка со страницей внутри: принимаются, страницей не открываются, в заметку не встают', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const page = '<!DOCTYPE html><html><body><script>alert(1)</script></body></html>'
+      const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+      const addImage = async (fileId: string) => {
+        const img = `<img src="/v1/deals/${deal}/files/${fileId}">`
+        const res = await call(manager1, 'POST', `/v1/deals/${deal}/notes`, projectA, {
+          text: `<p>фото ${img}</p>`,
+        })
+        expect(res.status).toBe(201)
+        return { img, note: (await res.json()) as NoteView }
+      }
+      for (const [name, content] of [
+        ['сторінка.html', text(page)],
+        ['фото.jpg', text(page)],
+        [
+          'лого.svg',
+          text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+        ],
+        ['запуск.js', text('alert(1)')],
+        ['знімок.png', Uint8Array.from([...png, ...text(page)])],
+        // Страница — за первыми 64 КБ.
+        ['велике.png', Uint8Array.from([...png, ...new Uint8Array(70_000), ...text(page)])],
+      ] as const) {
+        const { file, download } = await roundTrip(deal, name, content)
+        expect(file, name).toMatchObject({ name, contentType: 'application/octet-stream' })
+        expectNeverPage(download, name)
+        expect(download.headers.get('content-type'), name).toBe('application/octet-stream')
+        expect(new Uint8Array(await download.arrayBuffer()), name).toEqual(content)
+        expect((await addImage(file.id)).note.text, name).toBe('<p>фото </p>')
+      }
+      // Обычная картинка в заметке остаётся.
+      const { file } = await roundTrip(deal, 'схема.png', Uint8Array.from([...png, 1, 2, 3, 4]))
+      expect(file.contentType).toBe('image/png')
+      const { img, note } = await addImage(file.id)
+      expect(note.text).toBe(`<p>фото ${img}</p>`)
+    })
+
+    it('файл сразу двух видов (PDF и страница) — тоже только вложением', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const { file, download } = await roundTrip(
+        deal,
+        'рахунок.html',
+        text('%PDF-1.7\n<html><script>alert(1)</script></html>'),
+      )
+      expect(file.contentType).toBe('application/pdf')
+      expectNeverPage(download, file.name)
+    })
+
+    it('посторонний вид в базе: в заголовок он не попадает, в заметку файл не встаёт', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const { file } = await roundTrip(deal, 'стара.jpg', text('<html></html>'))
+      for (const type of ['text/html', 'image/svg+xml', 'application/xhtml+xml', 'image/png; x']) {
+        await h.owner
+          .updateTable('file')
+          .set({ content_type: type })
+          .where('id', '=', file.id)
+          .execute()
+        const url = `/v1/deals/${deal}`
+        const download = await call(manager1, 'GET', `${url}/files/${file.id}`, projectA)
+        expectNeverPage(download, type)
+        expect(download.headers.get('content-type'), type).toBe('application/octet-stream')
+        await download.body?.cancel()
+        const note = await call(manager1, 'POST', `${url}/notes`, projectA, {
+          text: `<p>фото <img src="${url}/files/${file.id}"></p>`,
+        })
+        expect(((await note.json()) as NoteView).text, type).toBe('<p>фото </p>')
+      }
     })
 
     it('имя ../../x не выходит за каталог хранилища', async () => {

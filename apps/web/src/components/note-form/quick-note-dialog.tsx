@@ -1,4 +1,4 @@
-import { isNoteEmpty, noteImageSrc } from '@alpi/shared'
+import { isNoteEmpty } from '@alpi/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -7,6 +7,7 @@ import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { NoteEditor, type NoteImages, noteFits } from '../note-editor/note-editor.tsx'
+import { uploadNoteImage } from '../note-editor/note-image.ts'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { SEARCH_MIN_LENGTH, type SearchApi, type SearchResults } from '../search-bar/search-api.ts'
 import {
@@ -113,10 +114,7 @@ export function QuickNoteDialog({
     if (!record) return undefined
     const { entity, id } = record
     return {
-      async upload(file: File) {
-        const { id: fileId } = await timeline.uploadFile(projectId, entity, id, file)
-        return noteImageSrc({ record: entity, recordId: id, fileId })
-      },
+      upload: (file) => uploadNoteImage(timeline, projectId, entity, id, file),
       load: (ref) => timeline.downloadFile(projectId, ref.record, ref.recordId, ref.fileId),
     }
   }, [timeline, projectId, record])
