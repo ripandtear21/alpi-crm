@@ -61,6 +61,11 @@ function records(state: State) {
   for (const id of [931, 932, 933]) state.persons.set(id, person(id))
   state.persons.set(934, person(934, { org_id: 807 }))
   for (const id of [918, 920]) state.persons.set(id, person(id, { org_id: 806 }))
+  // Опрос спрашивает изменённые с последней версии. Она — у посторонних сделки и персоны, поэтому прочих
+  // сделок и персон опрос не видит: судить по выборке ему нельзя.
+  const newest = '2025-06-01T08:00:00Z'
+  state.deals.set(1050, { ...state.deals.get(1050), update_time: newest })
+  state.persons.set(930, { ...state.persons.get(930), update_time: newest })
   // 1002 — сделка «Франча», 1011 — ALPI.
   deal(1911, 1002, { person_id: 911 })
   deal(1907, 1002, { person_id: null, org_id: 807 })

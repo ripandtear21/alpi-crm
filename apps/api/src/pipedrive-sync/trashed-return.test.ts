@@ -133,7 +133,13 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     const base = await opened('archive')
     await load(base)
     // Вторая загрузка скачала списки и оборвалась; пока она стояла, сделку в Pipedrive стёрли.
-    base.fake.state.deals.set(1999, { ...base.fake.state.deals.get(1005), id: 1999 })
+    // Новая сделка — первой в списке: до 1003 загрузка не дошла и после обрыва ещё запишет её из архива.
+    const { deals } = base.fake.state
+    const before = [...deals]
+    deals.clear()
+    for (const [id, raw] of [[1999, { ...before[4]?.[1], id: 1999 }] as const, ...before]) {
+      deals.set(id, raw)
+    }
     const go = await stopAt(base, 'deal', 1999)
     expect(await load(base)).toBeNull()
     await go()
