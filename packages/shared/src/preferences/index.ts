@@ -1,7 +1,8 @@
 // Личные настройки пользователя (тикет crm-pipedrive-look/03; .scratch/crm-pipedrive-look/spec.md,
-// «Личные настройки: формат дат и денег»): язык интерфейса, формат дат и чисел, формат времени.
+// «Личные настройки: формат дат и денег»): язык интерфейса, формат дат и чисел, формат времени, окно
+// «Запланувати наступну задачу» (тикет crm-tasks/20).
 // Хранятся на сервере за пользователем, общие для всех его проектов (таблица user_preference,
-// packages/db/migrations/0047_user_preferences.ts). Списки значений повторены проверками базы.
+// packages/db/migrations/0047_user_preferences.ts, 0091_next_task_window.ts). Списки значений повторены проверками базы.
 //
 // API: `GET /api/me/preferences` — действующие настройки; `PUT /api/me/preferences` — изменить
 // переданные поля (apps/api/src/preferences). Только по сессии.
@@ -21,12 +22,23 @@ export type DateFormat = (typeof DATE_FORMATS)[number]
 export const TIME_FORMATS = ['24h', '12h'] as const
 export type TimeFormat = (typeof TIME_FORMATS)[number]
 
+/**
+ * Срок в окне «Запланувати наступну задачу» — через сколько рабочих дней: 0 — сегодня, 1 — следующий
+ * рабочий день.
+ */
+export const MAX_NEXT_TASK_DAYS = 30
+export const DEFAULT_NEXT_TASK_DAYS = 1
+
 /** Ответ `GET` и `PUT /api/me/preferences`: действующие настройки пользователя. */
 export interface UserPreferences {
   /** Свой выбор пользователя; не выбран — язык текущего проекта (defaultLanguage). */
   language: Language
   dateFormat: DateFormat
   timeFormat: TimeFormat
+  /** Показывать окно «Запланувати наступну задачу» после «виконано». */
+  nextTaskPrompt: boolean
+  /** Срок, который окно подставляет: 0–MAX_NEXT_TASK_DAYS рабочих дней. */
+  nextTaskDays: number
 }
 
 /**
@@ -37,6 +49,8 @@ export interface UserPreferencesUpdate {
   language?: Language | null
   dateFormat?: DateFormat
   timeFormat?: TimeFormat
+  nextTaskPrompt?: boolean
+  nextTaskDays?: number
 }
 
 /** Язык без проекта и при языке проекта, которого интерфейс не знает. */
@@ -67,6 +81,9 @@ const UPDATE_FIELDS: Record<keyof UserPreferencesUpdate, (value: unknown) => boo
   language: (value) => value === null || isOneOf(LANGUAGES, value),
   dateFormat: (value) => isOneOf(DATE_FORMATS, value),
   timeFormat: (value) => isOneOf(TIME_FORMATS, value),
+  nextTaskPrompt: (value) => typeof value === 'boolean',
+  nextTaskDays: (value) =>
+    Number.isInteger(value) && Number(value) >= 0 && Number(value) <= MAX_NEXT_TASK_DAYS,
 }
 
 /** Разбор тела `PUT /api/me/preferences`: изменение или путь к полю с ошибкой. */

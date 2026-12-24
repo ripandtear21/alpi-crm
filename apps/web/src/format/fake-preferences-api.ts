@@ -1,5 +1,6 @@
 import {
   DEFAULT_DATE_FORMAT,
+  DEFAULT_NEXT_TASK_DAYS,
   DEFAULT_TIME_FORMAT,
   FALLBACK_LANGUAGE,
   type Language,
@@ -8,8 +9,9 @@ import {
 } from '@alpi/shared'
 import type { PreferencesApi } from './preferences-api.ts'
 
-// Подставной клиент личных настроек для тестов. Настройки живут в «сервере» — объекте `saved`:
-// второй клиент с тем же `saved` — тот же пользователь в новом браузере. `hold()` задерживает
+// Подставной клиент личных настроек для тестов. Настройки живут в «сервере» — объекте `saved`
+// (не заданные тестом — по умолчанию): второй клиент с тем же `saved` — тот же пользователь в новом
+// браузере. `hold()` задерживает
 // ответы `get` до `release()` — так тест видит экран до ответа сервера. `projectLanguages` —
 // язык проектов для того, кто свой не выбирал (как `project.default_locale` на сервере): с ними
 // своего выбора у пользователя сначала нет.
@@ -26,11 +28,7 @@ export interface FakePreferencesApi extends PreferencesApi {
 }
 
 export function fakePreferencesApi(
-  saved: UserPreferences = {
-    language: FALLBACK_LANGUAGE,
-    dateFormat: DEFAULT_DATE_FORMAT,
-    timeFormat: DEFAULT_TIME_FORMAT,
-  },
+  saved: Partial<UserPreferences> = {},
   projectLanguages?: Record<string, Language>,
 ): FakePreferencesApi {
   let chosen = projectLanguages === undefined
@@ -43,7 +41,14 @@ export function fakePreferencesApi(
   let held = false
   let waiting: (() => void)[] = []
   const api: FakePreferencesApi = {
-    saved,
+    saved: {
+      language: FALLBACK_LANGUAGE,
+      dateFormat: DEFAULT_DATE_FORMAT,
+      timeFormat: DEFAULT_TIME_FORMAT,
+      nextTaskPrompt: true,
+      nextTaskDays: DEFAULT_NEXT_TASK_DAYS,
+      ...saved,
+    },
     updates: [],
     reads: [],
     hold() {

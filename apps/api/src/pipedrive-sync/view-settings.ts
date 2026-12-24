@@ -11,7 +11,7 @@ import {
   type SavedFilterType,
   type TimeFormat,
 } from '@alpi/shared'
-import type { Kysely, Transaction } from 'kysely'
+import { type Kysely, sql, type Transaction } from 'kysely'
 import { normalizeEmail } from '../members/service.ts'
 import type { PipedriveClient } from '../pipedrive-filters/client.ts'
 import { MAX_LIST_COLUMNS } from '../view-settings/routes.ts'
@@ -25,7 +25,8 @@ import { findAccounts } from './users.ts'
 //
 // - Каждому пользователю Pipedrive, чья учётная запись CRM найдена (findAccounts, users.ts: по прежней
 //   связи, а без неё — по email), — язык и формат даты и времени в личные настройки (таблица user_preference,
-//   crm-pipedrive-look/03), только если строки настроек у пользователя ещё нет. Язык — `uk`/`ru`
+//   crm-pipedrive-look/03), только если язык и форматы в CRM ещё по умолчанию: строка бывает и из-за
+//   окна следующей задачи (тикет crm-tasks/20), его перенос не меняет. Язык — `uk`/`ru`
 //   из языка Pipedrive (`language.language_code`, иначе начало `locale`); другой — не задаётся
 //   (null: действует язык проекта). Формат — из `locale`: `en_US` — как в Pipedrive «English
 //   (US)» (`us`, 12 часов), остальные — `dmy`, 24 часа. Всё по умолчанию — строка не пишется.
@@ -35,7 +36,9 @@ import { findAccounts } from './users.ts'
 //   если строки настроек вида там у него ещё нет. Остальное — в отчёт «не перенесено» (только
 //   ключи, без значений).
 // - Остальным пользователям настройки вида не задаются: действуют значения по умолчанию.
-// - Повтор ничего не меняет: строка настроек уже есть — не трогается, кто бы её ни записал.
+// - Повтор ничего не меняет: свой язык, формат и строка настроек вида не трогаются, кто бы их ни
+//   записал. Исключение — язык и форматы вернули к умолчаниям: по строке это не отличить от «не
+//   выбирал», повтор перенесёт их снова.
 //   `dryRun` — та же запись одной транзакцией, которая откатывается (withDryRun, load.ts).
 //
 // Публичный API Pipedrive отдаёт колонки и выбор канбана только владельцу токена, и их ключи в
@@ -291,7 +294,7 @@ async function crmColumns(
   return columns.slice(0, MAX_LIST_COLUMNS)
 }
 
-/** Язык и формат всем сопоставленным пользователям; строка настроек уже есть — не трогается. */
+/** Язык и формат всем сопоставленным пользователям; свой язык или формат не трогается. */
 async function writePreferences(
   db: Kysely<Database>,
   users: readonly PdUserLocale[],
@@ -312,18 +315,25 @@ async function writePreferences(
       result.preferencesDefault += 1
       continue
     }
-    const inserted = await db
+    const locale = {
+      language: user.language,
+      date_format: user.dateFormat,
+      time_format: user.timeFormat,
+    }
+    const written = await db
       .insertInto('user_preference')
-      .values({
-        user_id: userId,
-        language: user.language,
-        date_format: user.dateFormat,
-        time_format: user.timeFormat,
-      })
-      .onConflict((oc) => oc.column('user_id').doNothing())
+      .values({ user_id: userId, ...locale })
+      .onConflict((oc) =>
+        oc
+          .column('user_id')
+          .doUpdateSet({ ...locale, updated_at: sql`now()` })
+          .where('user_preference.language', 'is', null)
+          .where('user_preference.date_format', '=', DEFAULT_DATE_FORMAT)
+          .where('user_preference.time_format', '=', DEFAULT_TIME_FORMAT),
+      )
       .returning('user_id')
       .executeTakeFirst()
-    if (inserted) result.preferencesSet += 1
+    if (written) result.preferencesSet += 1
     else result.preferencesKept += 1
   }
 }

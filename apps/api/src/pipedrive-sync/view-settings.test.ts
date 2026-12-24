@@ -150,7 +150,15 @@ afterAll(async () => {
 async function preferences() {
   return sync.owner
     .selectFrom('user_preference')
-    .select(['user_id', 'language', 'date_format', 'time_format', 'updated_at'])
+    .select([
+      'user_id',
+      'language',
+      'date_format',
+      'time_format',
+      'next_task_prompt',
+      'next_task_days',
+      'updated_at',
+    ])
     .orderBy('user_id')
     .execute()
 }
@@ -266,6 +274,37 @@ describe('runViewSettings', () => {
     expect(result.notTransferred).toContain(
       'воронка канбана: у воронки Pipedrive нет маршрута в проект',
     )
+  })
+
+  it('строка есть из-за окна следующей задачи — язык и форматы переносятся; выбранные человеком — нет (тикет crm-tasks/20)', async () => {
+    type Chosen = Partial<Record<'language' | 'date_format' | 'time_format', string>>
+    const rowOf = async () => (await preferences()).find((row) => row.user_id === ids.ru)
+    const runWith = async (chosen: Chosen) => {
+      await sync.owner
+        .updateTable('user_preference')
+        .set({
+          language: null,
+          date_format: 'dmy',
+          time_format: '24h',
+          ...chosen,
+          next_task_prompt: false,
+          next_task_days: 5,
+        })
+        .where('user_id', '=', ids.ru)
+        .execute()
+      const before = await rowOf()
+      const result = await runViewSettings({ db: sync.appDb, client: fakeClient().client })
+      return { before, after: await rowOf(), result }
+    }
+    const choices: Chosen[] = [{ language: 'uk' }, { date_format: 'us' }, { time_format: '12h' }]
+    for (const chosen of choices) {
+      const { before, after, result } = await runWith(chosen)
+      expect(after).toEqual(before)
+      expect(result).toMatchObject({ preferencesSet: 0, preferencesKept: 4 })
+    }
+    const { after, result } = await runWith({})
+    expect(after).toMatchObject({ language: 'ru', next_task_prompt: false, next_task_days: 5 })
+    expect(result).toMatchObject({ preferencesSet: 1, preferencesKept: 3 })
   })
 
   it('воронка канбана — только в проекте маршрута воронки, даже если ссылка на неё есть и в другом', async () => {

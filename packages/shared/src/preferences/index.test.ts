@@ -31,7 +31,25 @@ describe('разбор изменения настроек', () => {
     for (const timeFormat of TIME_FORMATS) {
       expect(parsePreferencesUpdate({ timeFormat })).toEqual({ ok: true, value: { timeFormat } })
     }
-    const all = { language: 'ru', dateFormat: 'us', timeFormat: '12h' }
+    for (const nextTaskPrompt of [true, false]) {
+      expect(parsePreferencesUpdate({ nextTaskPrompt })).toEqual({
+        ok: true,
+        value: { nextTaskPrompt },
+      })
+    }
+    for (const nextTaskDays of [0, 1, 30]) {
+      expect(parsePreferencesUpdate({ nextTaskDays })).toEqual({
+        ok: true,
+        value: { nextTaskDays },
+      })
+    }
+    const all = {
+      language: 'ru',
+      dateFormat: 'us',
+      timeFormat: '12h',
+      nextTaskPrompt: false,
+      nextTaskDays: 5,
+    }
     expect(parsePreferencesUpdate(all)).toEqual({ ok: true, value: all })
   })
 
@@ -51,6 +69,13 @@ describe('разбор изменения настроек', () => {
       [{ dateFormat: null }, 'dateFormat'],
       [{ timeFormat: '24' }, 'timeFormat'],
       [{ timeFormat: null }, 'timeFormat'],
+      [{ nextTaskPrompt: null }, 'nextTaskPrompt'],
+      [{ nextTaskPrompt: 'false' }, 'nextTaskPrompt'],
+      [{ nextTaskDays: -1 }, 'nextTaskDays'],
+      [{ nextTaskDays: 31 }, 'nextTaskDays'],
+      [{ nextTaskDays: 1.5 }, 'nextTaskDays'],
+      [{ nextTaskDays: '1' }, 'nextTaskDays'],
+      [{ nextTaskDays: null }, 'nextTaskDays'],
       [{ dateFormat: 'us', theme: 'dark' }, 'theme'],
       [{ userId: 'someone-else', language: 'ru' }, 'userId'],
     ]
