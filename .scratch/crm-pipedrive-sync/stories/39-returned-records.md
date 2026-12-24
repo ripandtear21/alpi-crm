@@ -31,7 +31,7 @@ export const comesBack = (
 
 ## 3. Более старая версия — после чтения по id
 
-Code: `apps/api/src/pipedrive-sync/reconcile.ts:479-515` · key lines: 496, 499, 506
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:487-523` · key lines: 504, 507, 514
 ```ts
 async function confirmReturned(
   opts: SyncOptions,
@@ -113,7 +113,7 @@ export async function restoreEdited(
 
 ## 5. Не уверен — не переноси
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:780-797` · key lines: 787, 792, 794, 796
+Code: `apps/api/src/pipedrive-sync/contacts.ts:827-844` · key lines: 834, 839, 841, 843
 ```ts
 export async function homeProject(
   db: Kysely<Database>,
@@ -143,7 +143,7 @@ export async function homeProject(
 
 ## 6. Список, которому можно верить
 
-Code: `apps/api/src/pipedrive-sync/reconcile.ts:371-425` · key lines: 390, 398, 410, 416, 424
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:379-433` · key lines: 398, 406, 418, 424, 432
 ```ts
 export async function unlistedRecords(
   opts: Pick<ReconcileOptions, 'db' | 'log' | 'confirmDeletions'>,
@@ -256,7 +256,7 @@ async function completeArchive(
 
 ## 8. Новый клиент ждёт полного списка
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:877-930` · key lines: 900, 910
+Code: `apps/api/src/pipedrive-sync/contacts.ts:924-977` · key lines: 947, 957
 ```ts
 export async function projectTargets(
   db: Kysely<Database>,
@@ -334,10 +334,10 @@ export async function projectTargets(
 
 1. Почему сверка не возвращает более старую версию сразу, раз запись снова есть в списке?
    - Ответ: список мог опоздать и показать запись, которую уже удалили; решает ответ по id.
-   - Строки: `apps/api/src/pipedrive-sync/reconcile.ts:479-515`
+   - Строки: `apps/api/src/pipedrive-sync/reconcile.ts:487-523`
 2. Что будет с новой задачей из опроса, если её проект не подтверждён, а в CRM есть непринятая сделка?
    - Ответ: она не пишется и ждёт ночной сверки: в чужом проекте её ответственный получил бы участие.
-   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:780-797`
+   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:827-844`
 3. Почему продолженная загрузка не вернёт контакт, который за это время удалили, даже той же версией?
    - Ответ: её списки из архива, не свежие, а без этого условия копия не возвращается.
    - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:136-145`
