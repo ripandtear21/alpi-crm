@@ -259,12 +259,15 @@ export interface DealsApi {
     stageId: string,
     custom?: Record<string, unknown>,
     fill?: DealFill,
+    /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
+    idempotencyKey?: string,
   ): Promise<void>
   win(
     projectId: string,
     dealId: string,
     custom?: Record<string, unknown>,
     fill?: DealFill,
+    idempotencyKey?: string,
   ): Promise<void>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<void>
   take(projectId: string, dealId: string): Promise<void>
@@ -335,8 +338,21 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     filter: filterParam(filter),
     status: closed ? 'any' : undefined,
   })
-  const action = (projectId: string, dealId: string, name: string, body: unknown = {}) =>
-    send<unknown>(projectId, 'POST', `/deals/${dealId}/${name}`, body).then(() => undefined)
+  const action = (
+    projectId: string,
+    dealId: string,
+    name: string,
+    body: unknown = {},
+    idempotencyKey?: string,
+  ) =>
+    send<unknown>(
+      projectId,
+      'POST',
+      `/deals/${dealId}/${name}`,
+      body,
+      undefined,
+      idempotencyKey,
+    ).then(() => undefined)
 
   return {
     pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),
@@ -364,17 +380,22 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     viewSettings: (projectId) => send(projectId, 'GET', '/view-settings'),
     saveViewSettings: (projectId, settings) => send(projectId, 'PUT', '/view-settings', settings),
     menu: createFilterMenuApi(fetchImpl),
-    changeStage: (projectId, dealId, stageId, custom, fill) =>
-      action(projectId, dealId, 'stage', {
-        stageId,
-        ...(custom ? { custom } : {}),
-        ...(fill ? { fill } : {}),
-      }),
-    win: (projectId, dealId, custom, fill) =>
-      action(projectId, dealId, 'win', {
-        ...(custom ? { custom } : {}),
-        ...(fill ? { fill } : {}),
-      }),
+    changeStage: (projectId, dealId, stageId, custom, fill, idempotencyKey) =>
+      action(
+        projectId,
+        dealId,
+        'stage',
+        { stageId, ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) },
+        idempotencyKey,
+      ),
+    win: (projectId, dealId, custom, fill, idempotencyKey) =>
+      action(
+        projectId,
+        dealId,
+        'win',
+        { ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) },
+        idempotencyKey,
+      ),
     lose: (projectId, dealId, input) => action(projectId, dealId, 'lose', input),
     take: (projectId, dealId) => action(projectId, dealId, 'take'),
     create: (projectId, input, idempotencyKey) =>

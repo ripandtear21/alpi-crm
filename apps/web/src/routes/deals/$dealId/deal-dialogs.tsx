@@ -442,10 +442,10 @@ export function MoveDialog({
     if (stageId === '') return
     const { api, projectId, deal } = card
     const stage = pipeline?.stages.find((item) => item.id === stageId)
-    const failure = await place(stage?.name ?? '', (custom, fill) =>
+    const failure = await place(stage?.name ?? '', (custom, fill, key) =>
       pipelineId === deal.pipelineId
-        ? api.changeStage(projectId, deal.id, stageId, custom, fill)
-        : api.move(projectId, deal.id, pipelineId, stageId, custom, fill),
+        ? api.changeStage(projectId, deal.id, stageId, custom, fill, key)
+        : api.move(projectId, deal.id, pipelineId, stageId, custom, fill, key),
     )
     if (failure) setError(failure)
     else onClose()

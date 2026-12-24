@@ -12,6 +12,7 @@ import { Field } from '../../ui/field.tsx'
 import type { CustomValues } from './custom-fields-api.tsx'
 import { FieldEditor, type FieldMember, useFieldLocale } from './field-editor.tsx'
 import { type FieldDraft, problemKey } from './field-values.ts'
+import { type FillAttempt, type FilledValues, useFillAttempt } from './fill-attempt.ts'
 import {
   collectRequired,
   mergeMissing,
@@ -159,11 +160,13 @@ export function RequiredFieldsDialog({
   /** Отказ повторного запроса, кроме обязательных полей. */
   error?: string | null
   onCancel: () => void
-  onSubmit: (custom: CustomValues, fill?: DealFill) => void
+  /** Значения и попытка формы: запрос уходит через неё (fill-attempt.ts). */
+  onSubmit: (values: FilledValues, attempt: FillAttempt) => void
 }) {
   const { t } = useTranslation('custom-fields')
   const locale = useFieldLocale()
   const formId = useId()
+  const attempt = useFillAttempt()
   const describe = (codes: readonly string[]) =>
     splitByAccess(
       codes.flatMap((code) => fields.filter((f) => f.code === code)),
@@ -201,8 +204,7 @@ export function RequiredFieldsDialog({
     const fill = system.collect()
     setProblems(collected.ok ? {} : collected.problems)
     if (!collected.ok || fill === null) return
-    if (system.fillable) onSubmit(collected.custom, fill)
-    else onSubmit(collected.custom)
+    onSubmit({ custom: collected.custom, ...(system.fillable ? { fill } : {}) }, attempt)
   }
 
   return (

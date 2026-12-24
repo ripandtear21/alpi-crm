@@ -36,13 +36,15 @@ import {
   initialDraft,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
+import {
+  AlreadyFilledError,
+  type FillAttempt,
+  type FilledValues,
+} from '../../../components/custom-fields/fill-attempt.ts'
 import { useTransferOwners } from '../../../components/custom-fields/project-members.ts'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
-import {
-  type DealFill,
-  useFillErrorText,
-} from '../../../components/custom-fields/system-fields-form.tsx'
+import { useFillErrorText } from '../../../components/custom-fields/system-fields-form.tsx'
 import { useUnfinishedText } from '../../../components/date-input/date-input.tsx'
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
@@ -488,11 +490,14 @@ export function useDealInlineEdit({
   const changeStage = async (
     row: DealRow,
     stageId: string,
-    custom?: Record<string, unknown>,
-    fill?: DealFill,
+    filled?: { values: FilledValues; attempt: FillAttempt },
   ) => {
     try {
-      await api.changeDealStage(projectId, row.id, stageId, custom, fill)
+      if (filled) {
+        await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+          api.changeDealStage(projectId, row.id, stageId, custom, fill, key),
+        )
+      } else await api.changeDealStage(projectId, row.id, stageId)
       await refresh()
       return null
     } catch (error) {
@@ -729,16 +734,18 @@ export function useDealInlineEdit({
     )
   }
 
-  async function submitFilling(
-    current: Filling,
-    custom: Record<string, unknown>,
-    fill: DealFill | undefined,
-  ) {
+  async function submitFilling(current: Filling, values: FilledValues, attempt: FillAttempt) {
     setFillingBusy(true)
     setFilling({ ...current, error: null })
     try {
-      setFilling(await changeStage(current.row, current.stageId, custom, fill))
+      setFilling(await changeStage(current.row, current.stageId, { values, attempt }))
     } catch (error) {
+      if (error instanceof AlreadyFilledError) {
+        setFilling(null)
+        onFailed(fillFailText(error))
+        await refresh()
+        return
+      }
       // Окно закрыли, пока шёл ответ, или открыли для другой смены — отказ уже не о нём.
       setFilling((now) =>
         now?.row.id === current.row.id && now.stageId === current.stageId
@@ -767,7 +774,7 @@ export function useDealInlineEdit({
         members={members}
         busy={fillingBusy}
         onCancel={() => setFilling(null)}
-        onSubmit={(custom, fill) => void submitFilling(filling, custom, fill)}
+        onSubmit={(values, attempt) => void submitFilling(filling, values, attempt)}
       />
     ) : null
 

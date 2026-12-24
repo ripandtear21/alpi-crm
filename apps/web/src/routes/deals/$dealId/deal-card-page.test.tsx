@@ -510,6 +510,59 @@ describe('карточка сделки: статусы', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
 
+    describe('ответ на «Зберегти» потерялся, а сервер всё записал', () => {
+      async function lost(api: FakeDealCardApi) {
+        api.requiredSystem = { [STAGES.decision]: [{ code: 'amount', fillable: true }] }
+        const dialog = await toDecision(api)
+        const amount = within(dialog).getByLabelText('Сума * (EUR)')
+        fireEvent.change(amount, { target: { value: '250' } })
+        api.idempotency.loseNext = true
+        save(dialog)
+        expect(await within(dialog).findByRole('alert')).toBeTruthy()
+        return { dialog, amount }
+      }
+
+      it('повтор с тем же ключом: форма закрыта, запись одна', async () => {
+        const api = fakeDealCardApi()
+        const { dialog } = await lost(api)
+        save(dialog)
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+        expect(api.idempotency.keys).toHaveLength(2)
+        expect(new Set(api.idempotency.keys).size).toBe(1)
+        expect(api.sentFill).toEqual([{ amount: 250 }])
+        expect(api.calls.filter((call) => call === 'stage')).toHaveLength(1)
+        expect(screen.queryByRole('alert')).toBeNull()
+      })
+
+      it('введённое изменили — второй записи нет: форма закрыта, сообщение просит проверить сделку', async () => {
+        const api = fakeDealCardApi()
+        const { dialog, amount } = await lost(api)
+        fireEvent.change(amount, { target: { value: '300' } })
+        save(dialog)
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+        expect((await screen.findByRole('alert')).textContent).toBe(
+          'Угоду вже змінила попередня спроба — з тодішніми значеннями. Нові значення не збережено: перевірте угоду.',
+        )
+        expect(api.sentFill).toEqual([{ amount: 250 }])
+      })
+    })
+
+    it('отказ, введённое изменили — новый ключ', async () => {
+      const api = fakeDealCardApi()
+      api.requiredSystem = { [STAGES.decision]: [{ code: 'amount', fillable: true }] }
+      const dialog = await toDecision(api)
+      const amount = within(dialog).getByLabelText('Сума * (EUR)')
+      fireEvent.change(amount, { target: { value: '250' } })
+      api.idempotency.refuseNext = { status: 409, code: 'CONTACT_IS_PARTICIPANT' }
+      save(dialog)
+      expect(await within(dialog).findByRole('alert')).toBeTruthy()
+      fireEvent.change(amount, { target: { value: '300' } })
+      save(dialog)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(new Set(api.idempotency.keys).size).toBe(2)
+      expect(api.sentFill).toEqual([{ amount: 300 }])
+    })
+
     it.each([
       ['стёртая сумма — «не указана»', '', null],
       ['введённый 0 — указанный ноль', '0', 0],

@@ -181,6 +181,12 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     }
   }
 
+  /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
+  const keyed = (key: string | undefined, body: unknown, run: () => void): Promise<void> =>
+    key === undefined
+      ? (async () => run())()
+      : api.idempotency.run(key, body, async () => run())
+
   function find(id: string): BoardDeal {
     const deal = api.deals.find((d) => d.id === id)
     if (!deal) throw new DealsApiError(404, 'DEAL_NOT_FOUND')
@@ -357,30 +363,32 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
       api.settings = structuredClone(settings)
       return structuredClone(settings)
     },
-    async changeStage(_projectId, dealId, stageId, custom, fill) {
-      api.calls.push({
-        action: 'changeStage',
-        dealId,
-        value: stageId,
-        ...(custom ? { custom } : {}),
-        ...(fill ? { fill } : {}),
-      })
-      failIfAsked()
-      const deal = find(dealId)
-      deal.stageId = stageId
-      // Пришедшая на этап — сверху колонки, как у API.
-      api.deals = [deal, ...api.deals.filter((d) => d !== deal)]
-    },
-    async win(_projectId, dealId, custom, fill) {
-      api.calls.push({
-        action: 'win',
-        dealId,
-        ...(custom ? { custom } : {}),
-        ...(fill ? { fill } : {}),
-      })
-      failIfAsked()
-      find(dealId).status = 'won'
-    },
+    changeStage: (_projectId, dealId, stageId, custom, fill, key) =>
+      keyed(key, { stageId, custom, fill }, () => {
+        api.calls.push({
+          action: 'changeStage',
+          dealId,
+          value: stageId,
+          ...(custom ? { custom } : {}),
+          ...(fill ? { fill } : {}),
+        })
+        failIfAsked()
+        const deal = find(dealId)
+        deal.stageId = stageId
+        // Пришедшая на этап — сверху колонки, как у API.
+        api.deals = [deal, ...api.deals.filter((d) => d !== deal)]
+      }),
+    win: (_projectId, dealId, custom, fill, key) =>
+      keyed(key, { custom, fill }, () => {
+        api.calls.push({
+          action: 'win',
+          dealId,
+          ...(custom ? { custom } : {}),
+          ...(fill ? { fill } : {}),
+        })
+        failIfAsked()
+        find(dealId).status = 'won'
+      }),
     async lose(_projectId, dealId, input) {
       api.calls.push({ action: 'lose', dealId, value: input })
       failIfAsked()

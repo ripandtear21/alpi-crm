@@ -330,6 +330,8 @@ export interface ListsApi {
     stageId: string,
     custom?: CustomValues,
     fill?: DealFill,
+    /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
+    idempotencyKey?: string,
   ): Promise<void>
   /** Правка поля основного контакта или организации сделки из ячейки списка (тикет 17). */
   updateRelated(
@@ -553,12 +555,15 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     updateDeal: async (projectId, dealId, change) => {
       await request(projectId, 'PUT', `/deals/${encodeURIComponent(dealId)}`, change)
     },
-    changeDealStage: async (projectId, dealId, stageId, custom, fill) => {
-      await request(projectId, 'POST', `/deals/${encodeURIComponent(dealId)}/stage`, {
-        stageId,
-        ...(custom ? { custom } : {}),
-        ...(fill ? { fill } : {}),
-      })
+    changeDealStage: async (projectId, dealId, stageId, custom, fill, idempotencyKey) => {
+      await request(
+        projectId,
+        'POST',
+        `/deals/${encodeURIComponent(dealId)}/stage`,
+        { stageId, ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) },
+        undefined,
+        idempotencyKey,
+      )
     },
     updateRelated: async (projectId, record, id, change) => {
       const path = `/${record === 'contact' ? 'contacts' : 'organizations'}/${encodeURIComponent(id)}`

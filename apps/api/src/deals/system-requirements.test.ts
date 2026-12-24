@@ -560,19 +560,21 @@ describe('обязательные системные поля сделки', ()
       expect(await stored(id)).toMatchObject({ stage_id: at.stages[1], amount: '12.50' })
     })
 
-    it('ключ API: повтор с тем же Idempotency-Key после успеха — тот же ответ, строки не задваиваются', async () => {
+    // Экран шлёт ключ из формы обязательных полей (apps/web, fill-attempt.ts): ответ потерян, повтор.
+    it.each([
+      ['ключ API', false],
+      ['пользователь', true],
+    ])('%s: повтор с тем же Idempotency-Key после успеха — тот же ответ, строки не задваиваются', async (_name, session) => {
       const at = await place('products')
-      const key = await createApiKey(
-        h,
-        admin,
-        project,
-        await createRole(h, project, fullPermissions()),
-      )
+      const who = session
+        ? admin
+        : await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
       const id = await deal(at)
       const headers = { 'Idempotency-Key': randomUUID() }
       const send = async () =>
         json<DealView>(
-          await key.call(ops.app, 'POST', `/v1/deals/${id}/stage`, {
+          await who.call(ops.app, 'POST', `/v1/deals/${id}/stage`, {
+            project,
             headers,
             body: {
               stageId: at.stages[1],

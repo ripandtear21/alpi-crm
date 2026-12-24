@@ -53,13 +53,17 @@ const QUEUE = ''
 type Opened = 'win' | 'lose' | 'upsell' | 'duplicate' | 'move' | 'remove' | 'merge' | null
 
 /** Действие, которое может потребовать обязательные поля: значения формы уходят с ним. */
-export type Placing = (custom?: CustomValues, fill?: DealFill) => Promise<DealCard>
+export type Placing = (
+  custom?: CustomValues,
+  fill?: DealFill,
+  idempotencyKey?: string,
+) => Promise<DealCard>
 
 /** Открытая форма заполнения. */
 interface Filling {
   title: string
   missing: RequiredFieldsMissing
-  submit: (custom: CustomValues, fill?: DealFill) => void
+  submit: (values: FilledValues, attempt: FillAttempt) => void
   /** Отказ повтора. */
   error?: unknown
 }
@@ -114,12 +118,18 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const tryPlace = async (
     title: string,
     action: Placing,
-    custom?: CustomValues,
-    fill?: DealFill,
+    filled?: { values: FilledValues; attempt: FillAttempt },
   ): Promise<unknown> => {
     setError(null)
     setFilling((current) => current && { ...current, error: null })
-    const failure = await card.act(() => action(custom, fill))
+    const failure = await card.act(async () => {
+      if (!filled) return action()
+      let changed: DealCard | undefined
+      await filled.attempt.create(filled.values, async ({ custom, fill }, key) => {
+        changed = await action(custom, fill, key)
+      })
+      return changed
+    })
     const missing =
       failure instanceof DealCardApiError
         ? readRequiredFieldsMissing(failure.code, failure.details)
@@ -128,11 +138,17 @@ export function DealHeader({ card }: { card: DealCardModel }) {
       setFilling({
         title,
         missing,
-        submit: (values, system) => void tryPlace(title, action, values, system),
+        submit: (values, attempt) => void tryPlace(title, action, { values, attempt }),
       })
       return null
     }
-    if (failure && custom !== undefined) {
+    if (failure instanceof AlreadyFilledError) {
+      card.refresh()
+      setFilling(null)
+      setError(failure)
+      return null
+    }
+    if (failure && filled) {
       setFilling((current) => current && { ...current, error: failure })
       return null
     }
@@ -145,8 +161,8 @@ export function DealHeader({ card }: { card: DealCardModel }) {
 
   const winning =
     (wonAt?: string): Placing =>
-    async (custom, fill) => {
-      const won = await api.win(projectId, id, custom, wonAt, fill)
+    async (custom, fill, key) => {
+      const won = await api.win(projectId, id, custom, wonAt, fill, key)
       setJustWonAt(won.wonAt)
       return won
     }
@@ -508,8 +524,8 @@ function StagePath({ card, place, days }: StagePathProps) {
             disabled={!card.rights.edit || card.busy}
             onClick={() => {
               if (index === current) return
-              void place(t('fill.stage', { stage: stage.name }), (custom, fill) =>
-                api.changeStage(projectId, deal.id, stage.id, custom, fill),
+              void place(t('fill.stage', { stage: stage.name }), (custom, fill, key) =>
+                api.changeStage(projectId, deal.id, stage.id, custom, fill, key),
               )
             }}
           >

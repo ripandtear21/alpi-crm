@@ -30,16 +30,17 @@ import {
   CreateWindowPart,
   useCreateWindow,
 } from '../../components/create-window/create-window.tsx'
-import type { CustomValues } from '../../components/custom-fields/custom-fields-api.tsx'
+import {
+  AlreadyFilledError,
+  type FillAttempt,
+  type FilledValues,
+} from '../../components/custom-fields/fill-attempt.ts'
 import { readRequiredFieldsMissing } from '../../components/custom-fields/required-fields.ts'
 import {
   RequiredFieldsDialog,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
-import {
-  type DealFill,
-  useFillErrorText,
-} from '../../components/custom-fields/system-fields-form.tsx'
+import { useFillErrorText } from '../../components/custom-fields/system-fields-form.tsx'
 import { DealCard } from '../../components/deal-card/deal-card.tsx'
 import { useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
@@ -177,10 +178,10 @@ interface Filling {
   error?: string | null
 }
 
-/** Значения формы заполнения. */
+/** Значения формы заполнения и её попытка: повтор после потерянного ответа ничего не пишет заново. */
 interface Filled {
-  custom: CustomValues
-  fill?: DealFill | undefined
+  values: FilledValues
+  attempt: FillAttempt
 }
 
 function readStoredPipeline(projectId: string): string | null {
@@ -1160,6 +1161,8 @@ function BoardView({
     aggregates.data?.stages.find((s) => s.stageId === stageId)
 
   function errorText(error: unknown): string {
+    const badField = fillErrorText(error)
+    if (badField) return badField
     if (!(error instanceof DealsApiError)) return offlineText(error) ?? t('errors.unknown')
     const missing = readRequiredFieldsMissing(error.code, error.details)
     if (missing) {
@@ -1167,8 +1170,6 @@ function BoardView({
         ? t('errors.STAGE_REQUIREMENTS_MISSING', { fields: missingText(missing) })
         : t('errors.REQUIRED_FIELDS_MISSING', { fields: missingText(missing) })
     }
-    const badField = fillErrorText(error)
-    if (badField) return badField
     return t(`errors.${error.code}`, { defaultValue: t('errors.unknown') })
   }
 
@@ -1216,7 +1217,10 @@ function BoardView({
       const missing =
         error instanceof DealsApiError ? readRequiredFieldsMissing(error.code, error.details) : null
       if (missing && onMissing) onMissing(missing)
-      else onRefused(errorText(error))
+      else if (error instanceof AlreadyFilledError) {
+        setFilling(null)
+        setNotice({ kind: 'alert', text: errorText(error) })
+      } else onRefused(errorText(error))
     } finally {
       void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
     }
@@ -1232,8 +1236,11 @@ function BoardView({
     const moved = { ...deal, stageId: stage.id }
     void perform(
       async () => {
-        await api.changeStage(projectId, deal.id, stage.id, filled?.custom, filled?.fill)
-        if (filled) setFilling(null)
+        if (!filled) return api.changeStage(projectId, deal.id, stage.id)
+        await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+          api.changeStage(projectId, deal.id, stage.id, custom, fill, key),
+        )
+        setFilling(null)
       },
       () => {
         const remove = withoutDeal(deal.id)
@@ -1259,8 +1266,11 @@ function BoardView({
   function winDeal(deal: BoardDeal, filled?: Filled) {
     void perform(
       async () => {
-        await api.win(projectId, deal.id, filled?.custom, filled?.fill)
-        if (filled) setFilling(null)
+        if (!filled) return api.win(projectId, deal.id)
+        await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+          api.win(projectId, deal.id, custom, fill, key),
+        )
+        setFilling(null)
       },
       () => editColumns(withoutDeal(deal.id)),
       t('kanban.won', { title: deal.title }),
@@ -1409,9 +1419,9 @@ function BoardView({
           busy={filling.busy ?? false}
           error={filling.error ?? null}
           onCancel={() => setFilling(null)}
-          onSubmit={(custom, fill) => {
+          onSubmit={(values, attempt) => {
             setFilling({ ...filling, busy: true, error: null })
-            filling.retry({ custom, fill })
+            filling.retry({ values, attempt })
           }}
         />
       )}

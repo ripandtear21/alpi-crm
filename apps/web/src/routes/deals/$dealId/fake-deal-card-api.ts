@@ -233,6 +233,11 @@ export function fakeDealCardApi({
     found.updatedAt = new Date().toISOString()
     return structuredClone(found)
   }
+  /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
+  const keyed = (key: string | undefined, body: unknown, run: () => DealCard): Promise<DealCard> =>
+    key === undefined
+      ? (async () => run())()
+      : api.idempotency.run(key, body, async () => run())
   const total = (found: DealCard) =>
     Math.round(found.products.reduce((sum, line) => sum + line.total, 0) * 100) / 100
 
@@ -355,30 +360,33 @@ export function fakeDealCardApi({
         Object.assign(found, fields, fields.amount === null ? { amount: 0 } : {}),
       )
     },
-    async changeStage(_projectId, id, stageId, custom, fill) {
-      requireFilled(id, stageId, custom, fill)
-      return change(id, 'stage', (found) => {
-        found.stageId = stageId
-        found.stageChangedAt = new Date().toISOString()
-      })
-    },
-    async move(_projectId, id, pipelineId, stageId, custom, fill) {
-      const pipeline = api.pipelineList.find((item) => item.id === pipelineId)
-      requireFilled(id, stageId ?? pipeline?.stages[0]?.id ?? '', custom, fill)
-      return change(id, 'move', (found) => {
-        found.pipelineId = pipelineId
-        found.stageId = stageId ?? pipeline?.stages[0]?.id ?? found.stageId
-      })
-    },
-    async win(_projectId, id, custom, wonAt, fill) {
-      requireFilled(id, 'win', custom, fill)
-      return change(id, 'win', (found) => {
-        found.status = 'won'
-        found.wonAt = wonAt ?? new Date().toISOString()
-        found.lostAt = null
-        Object.assign(found, LOST_CLEARED)
-      })
-    },
+    changeStage: (_projectId, id, stageId, custom, fill, key) =>
+      keyed(key, { stageId, custom, fill }, () => {
+        requireFilled(id, stageId, custom, fill)
+        return change(id, 'stage', (found) => {
+          found.stageId = stageId
+          found.stageChangedAt = new Date().toISOString()
+        })
+      }),
+    move: (_projectId, id, pipelineId, stageId, custom, fill, key) =>
+      keyed(key, { pipelineId, stageId, custom, fill }, () => {
+        const pipeline = api.pipelineList.find((item) => item.id === pipelineId)
+        requireFilled(id, stageId ?? pipeline?.stages[0]?.id ?? '', custom, fill)
+        return change(id, 'move', (found) => {
+          found.pipelineId = pipelineId
+          found.stageId = stageId ?? pipeline?.stages[0]?.id ?? found.stageId
+        })
+      }),
+    win: (_projectId, id, custom, wonAt, fill, key) =>
+      keyed(key, { custom, wonAt, fill }, () => {
+        requireFilled(id, 'win', custom, fill)
+        return change(id, 'win', (found) => {
+          found.status = 'won'
+          found.wonAt = wonAt ?? new Date().toISOString()
+          found.lostAt = null
+          Object.assign(found, LOST_CLEARED)
+        })
+      }),
     async lose(_projectId, id, input) {
       const reasonId = ('lostReasonId' in input && input.lostReasonId) || null
       const reasonText = ('lostReasonText' in input && input.lostReasonText) || null

@@ -374,10 +374,19 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(api.rows.deals.find((d) => d.title === 'Альфа')?.stageId).not.toBe(LIST_STAGE_CALL)
 
     online.mockRestore()
+    // Сервер всё записал, а ответ потерялся: повтор с тем же ключом второй раз ничего не пишет.
+    api.idempotency.loseNext = true
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() =>
+      expect(api.rows.deals.find((d) => d.title === 'Альфа')?.stageId).toBe(LIST_STAGE_CALL),
+    )
+    await within(dialog).findByText('Етап не змінено. Спробуйте ще раз.')
+    const written = updates(api, 'changeDealStage').length
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(updates(api, 'changeDealStage')).toHaveLength(written)
   })
 
   it('своё текстовое поле: Enter сохраняет; ответственный — выбор из списка', async () => {

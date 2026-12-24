@@ -30,6 +30,7 @@ import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { useCustomFieldsApi } from './custom-fields-api.tsx'
 import type { FieldMember } from './field-editor.tsx'
+import { AlreadyFilledError } from './fill-attempt.ts'
 
 // Обязательные системные поля сделки в форме заполнения (тикет crm-fields/11): сумма, дата закрытия,
 // организация, контакт, ответственный, товары, телефон и email контакта. Какие не заполнены и какие
@@ -72,11 +73,15 @@ export function useSystemFieldName(): (code: RequirableSystemField) => string {
   return (code) => t(`system.${code}`)
 }
 
-/** Отказ API о поле из `fill` — с названием поля; отказ о другом — null. */
+/**
+ * Отказ API о поле из `fill` — с названием поля; действие уже выполнила прошлая попытка — об этом;
+ * другой отказ — null.
+ */
 export function useFillErrorText(): (error: unknown) => string | null {
   const { t } = useTranslation('custom-fields')
   const name = useSystemFieldName()
   return (error) => {
+    if (error instanceof AlreadyFilledError) return t('fill.alreadyDone')
     const details = (error as { details?: Record<string, unknown> | null } | null)?.details
     const path = typeof details?.path === 'string' ? details.path : ''
     const code = path.startsWith('fill.') ? path.split('.')[1] : undefined

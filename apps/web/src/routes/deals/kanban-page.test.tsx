@@ -455,9 +455,17 @@ describe('канбан воронки', () => {
         expect(amount.value).toBe('99')
       }
 
+      // Сервер всё записал, а ответ потерялся: повтор с тем же ключом второй раз ничего не пишет.
+      const before = api.calls.length
+      api.idempotency.loseNext = true
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() => expect(api.calls).toHaveLength(before + 1))
+      await within(dialog).findByText('Не вдалося зберегти. Спробуйте ще раз.')
+
       fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       await cardIn('Контакт', 'Без суми')
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(api.calls).toHaveLength(before + 1)
       expect(api.calls.at(-1)).toEqual({
         action: 'changeStage',
         dealId: deal.id,
