@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { withProject } from '@alpi/db'
 import {
   fullPermissions,
   MAX_TASK_SHIFT_DAYS,
@@ -7,14 +9,21 @@ import {
 } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { MAX_BODY_BYTES } from '../app.ts'
 import type { BulkAction } from '../bulk/registry.ts'
-import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
+import {
+  type BulkJobDetails,
+  type BulkJobSummary,
+  MAX_BULK_BODY_BYTES,
+  MAX_SELECTED_IDS,
+} from '../bulk/routes.ts'
 import type { HistoryOperationsPage } from '../history/routes.ts'
 import { sendTaskReminders } from '../notifications/reminders.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { bulkOperations } from '../testing/bulk.ts'
 import { TASK_BULK_REGISTRY } from './bulk.ts'
+import { completeTask } from './tasks.ts'
 
 // Массовые действия с задачами и их отмена (тикет crm-tasks/17) на настоящем PostgreSQL: операция
 // запускается маршрутом /v1/bulk-jobs, отмена — маршрутами /v1/history, обе задачи выполняет
@@ -472,6 +481,70 @@ describe('массовые действия с задачами', () => {
     ])
     expect((await rowOf(before)).owner).toBe(mate.id)
     expect((await rowOf(after)).owner).toBe(other.id)
+  })
+
+  it('«виконано» началось раньше порции передачи, а записано после неё — отмена задачу не трогает', async () => {
+    const id = await insertTask(mate.id)
+    const job = await withProject(h.appDb, project, async (trx) => {
+      // now() этой транзакции, то есть done_at, — раньше строки истории о передаче.
+      const moved = await ops.bulk(admin, 'tasks.assign', [id], { ownerId: other.id })
+      const done = await completeTask(
+        {
+          ...{ db: trx, projectId: project, actorId: admin.id, actorApiKeyId: null },
+          permissions: fullPermissions(),
+          viewer: { userId: admin.id, teamUserIds: [] },
+        },
+        id,
+        undefined,
+      )
+      expect(done.ok).toBe(true)
+      return moved
+    })
+    expect((await ops.undo(admin, job.id)).items).toMatchObject([
+      { entityId: id, field: 'ownerId', reason: 'REFUSED', detail: 'TASK_DONE' },
+    ])
+    expect((await rowOf(id)).owner).toBe(other.id)
+  })
+
+  it('после передачи выполнила синхронизация, без строки истории — отмена задачу не трогает', async () => {
+    const id = await insertTask(mate.id)
+    const job = await ops.bulk(admin, 'tasks.assign', [id], { ownerId: other.id })
+    await h.owner.updateTable('task').set({ done_at: sql`now()` }).where('id', '=', id).execute()
+    expect((await ops.undo(admin, job.id)).items).toMatchObject([{ detail: 'TASK_DONE' }])
+    expect((await rowOf(id)).owner).toBe(other.id)
+  })
+
+  // ---- Выбор ----------------------------------------------------------------------------------
+
+  it('выбор из 10 000 задач запускается одним запросом; больше — отказ', async () => {
+    const ids = Array.from({ length: MAX_SELECTED_IDS }, () => randomUUID())
+    const job = await json<BulkJobSummary>(await ops.launch(admin, 'tasks.complete', ids), 202)
+    const { selection } = await h.owner
+      .selectFrom('bulk_job')
+      .select('selection')
+      .where('id', '=', job.id)
+      .executeTakeFirstOrThrow()
+    expect(selection).toEqual({ ids })
+    const over = await ops.launch(admin, 'tasks.complete', [...ids, randomUUID()])
+    expect(await json<unknown>(over, 400)).toMatchObject({ code: 'INVALID_SELECTION' })
+  })
+
+  it('большое тело — только у запуска операций, и у него есть предел', async () => {
+    const send = async (path: string, size: number) =>
+      (await admin.call(ops.app, 'POST', path, { project, body: { padding: 'x'.repeat(size) } }))
+        .status
+    expect(await send('/v1/bulk-jobs', MAX_BODY_BYTES)).toBe(400)
+    expect(await send('/v1/bulk-jobs', MAX_BULK_BODY_BYTES)).toBe(413)
+    for (const path of ['/v1/bulk-jobs/x', `/v1/history/operations/${randomUUID()}/undo`]) {
+      expect(await send(path, MAX_BODY_BYTES), path).toBe(413)
+    }
+  })
+
+  it('id заглавными буквами — та же задача, один раз', async () => {
+    const id = await insertTask()
+    const job = await ops.bulk(admin, 'tasks.shift', [id.toUpperCase(), id], { days: 1 })
+    expect(job).toMatchObject({ total: 1, failed: 0 })
+    expect((await rowOf(id)).start).toBe('2026-12-11')
   })
 
   // ---- Отказ до запуска -----------------------------------------------------------------------

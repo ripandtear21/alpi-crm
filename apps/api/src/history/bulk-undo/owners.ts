@@ -104,13 +104,20 @@ const TASK_FIELDS_UNDO_PART = columnFieldsPart({
   ],
   async refusals(trx, records, _ctx, operationIds, { lock }) {
     const refusals = await ownerRefusals(trx, records, lock)
+    // Когда выполнили — по времени строки истории: done_at — начало транзакции, и у «виконано»,
+    // которое ждало порцию передачи, оно раньше её. Без строки истории (синхронизация) — done_at.
     const { rows } = await sql<{ id: string }>`
       select t.id from task t
       join change_log c on c.project_id = t.project_id and c.entity_type = 'task'
         and c.entity_id = t.id and c.field = 'ownerId'
         and c.operation_id = any(${[...operationIds]}::uuid[])
       where t.id = any(${records.map((record) => record.id)}::uuid[])
-        and t.done_at >= coalesce(c.recorded_at, c.occurred_at)
+        and t.done_at is not null
+        and greatest(t.done_at, (
+          select max(coalesce(d.recorded_at, d.occurred_at)) from change_log d
+          where d.project_id = t.project_id and d.entity_type = 'task' and d.entity_id = t.id
+            and d.field = 'doneAt'
+        )) >= coalesce(c.recorded_at, c.occurred_at)
     `.execute(trx)
     for (const { id } of rows) refuseField(refusals, id, 'ownerId', 'TASK_DONE')
     return refusals

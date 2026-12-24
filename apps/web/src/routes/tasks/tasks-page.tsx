@@ -236,8 +236,8 @@ export function TasksPage({
   useAutoHide(notice?.autoHide ? notice : null, setNotice)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
-  /** Массовое действие: задачи, выбранные при открытии окна, и закончилось ли оно. */
-  const [bulk, setBulk] = useState<{ ids: string[]; finished: boolean } | null>(null)
+  /** Массовое действие: задачи, выбранные при открытии окна. */
+  const [bulkIds, setBulkIds] = useState<string[] | null>(null)
 
   const saved = useSavedFilters(api.menu, projectId, 'tasks')
   const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null
@@ -755,11 +755,7 @@ export function TasksPage({
                 <section className="list-selection" aria-label={t('screen.select.actions')}>
                   <span>{t('screen.select.count', { count: selected.size })}</span>
                   {canEdit && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => setBulk({ ids: [...selected], finished: false })}
-                    >
+                    <Button size="sm" variant="primary" onClick={() => setBulkIds([...selected])}>
                       {tLists('bulk.title')}
                     </Button>
                   )}
@@ -924,19 +920,19 @@ export function TasksPage({
           onClose={() => setColumnsOpen(false)}
         />
       )}
-      {bulk && (
+      {bulkIds && (
         <TasksBulkDialog
           api={api.bulk}
           projectId={projectId}
-          ids={bulk.ids}
+          ids={bulkIds}
           onFinished={() => {
-            setBulk((current) => current && { ...current, finished: true })
             void queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId) })
             void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'timeline') })
           }}
-          onClose={() => {
-            if (bulk.finished) setSelected(new Set())
-            setBulk(null)
+          onClose={(launched) => {
+            // Второй запуск по тому же выбору сдвинул бы срок ещё раз.
+            if (launched) setSelected(new Set())
+            setBulkIds(null)
           }}
         />
       )}

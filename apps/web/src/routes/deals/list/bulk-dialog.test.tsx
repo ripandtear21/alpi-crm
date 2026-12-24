@@ -433,6 +433,27 @@ describe('массовое действие: отказ, повтор и ито�
     await expectSent(opened, 'deals.reopen')
   })
 
+  it.each([
+    [500, 'сбой сервера — ход спрашивают дальше', true],
+    [404, 'операцию больше не видно — перестают', false],
+  ])('чтение хода ответило %i: %s', async (status, _, goesOn) => {
+    const api = fakeListsApi({ deals: [fakeDealRow()] })
+    const { bulkJob } = api
+    let reads = 0
+    api.bulkJob = async (...args) => {
+      reads += 1
+      if (reads === 1) throw new ListsApiError(status, '')
+      return bulkJob(...args)
+    }
+    const opened = await open('deals.reopen', { api })
+    await run(opened)
+    await waitFor(() => expect(reads).toBe(1))
+    // Следующий вопрос был бы через секунду.
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    expect(reads).toBe(goesOn ? 2 : 1)
+    expect(opened.dialog.queryByText('Готово: оброблено 1, з помилкою 0.') !== null).toBe(goesOn)
+  })
+
   it('итог с ошибками: у каждой записи — название и причина; чужая и незнакомый код — без кодов', async () => {
     const api = fakeListsApi({ deals: [fakeDealRow(), fakeDealRow(), fakeDealRow()] })
     const poll = api.bulkJob

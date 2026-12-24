@@ -11,6 +11,7 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { audit } from '../../audit/record.ts'
+import { isTaskAction, TASK_ACTION_PREFIX } from '../../bulk/registry.ts'
 import type { BulkJobMessage } from '../../bulk/runner.ts'
 import { CREATED_FIELD, DELETED_FIELD } from '../../change-log/record.ts'
 import { loadMemberAccess, type MemberAccess } from '../../roles/access.ts'
@@ -167,9 +168,6 @@ export type UndoSubject =
   | { kind: 'bulk'; initiatorId: string; action: string | null }
   | { kind: 'api_key' }
 
-/** Начало кодов массовых действий с задачами (tasks/bulk.ts). */
-const TASK_ACTIONS = 'tasks.'
-
 /**
  * Право начать (и продолжать на каждой порции) откат: массовую операцию — её инициатор с
  * правом «массовые операции» или администратор проекта; изменения ключа — только
@@ -188,7 +186,7 @@ export function mayUndo(
     subject.kind === 'bulk' &&
     subject.initiatorId === actorId &&
     (hasStandalone(access.permissions, 'bulk_operations') ||
-      (subject.action?.startsWith(TASK_ACTIONS) ?? false))
+      (subject.action !== null && isTaskAction(subject.action)))
   )
 }
 
@@ -336,7 +334,7 @@ export async function touchedRecords(
             and c.field = ${CREATED_FIELD})`,
         sql<boolean>`operation_id in (
           select o.id from history_operation o join bulk_job j on j.id = o.bulk_job_id
-          where ${anyOf('o.id', operationIds)} and starts_with(j.action, ${TASK_ACTIONS}))`,
+          where ${anyOf('o.id', operationIds)} and starts_with(j.action, ${TASK_ACTION_PREFIX}))`,
       ]),
     )
     .execute()

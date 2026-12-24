@@ -9,7 +9,13 @@ import { apiKeysRoutes, apiKeyUndoRoutes } from './api-keys/routes.ts'
 import { auditRoutes, systemAuditRoutes } from './audit/routes.ts'
 import { type AccessEnv, accessGuard } from './auth/access-guard.ts'
 import { AUTH_BASE_PATH, type Auth } from './auth/auth.ts'
-import { type BulkDeps, bulkRoutes, NO_BULK } from './bulk/routes.ts'
+import {
+  type BulkDeps,
+  bulkRoutes,
+  isBulkLaunch,
+  MAX_BULK_BODY_BYTES,
+  NO_BULK,
+} from './bulk/routes.ts'
 import { contactsRoutes } from './contacts/contacts.ts'
 import type { ContactDependents } from './contacts/dependents.ts'
 import { contactListRoutes } from './contacts/list.ts'
@@ -75,7 +81,8 @@ import { NO_WEBHOOKS, webhookEndpointsRoutes } from './webhook-endpoints/routes.
  * Наибольшее тело запроса. JSON API (роли, вход) — единицы килобайт; большие тела не должны
  * доходить до разбора JSON и до транзакции проекта. Загрузка файлов (files/files.ts) идёт мимо
  * этого предела: у неё свой, 25 МБ, на своём маршруте; у записи заметок и задач — тоже свой,
- * MAX_NOTE_BODY_BYTES (notes/openapi.ts). Приём регистраций /intake — только с этим.
+ * MAX_NOTE_BODY_BYTES (notes/openapi.ts), и у запуска массовой операции — MAX_BULK_BODY_BYTES
+ * (bulk/routes.ts). Приём регистраций /intake — только с этим.
  */
 export const MAX_BODY_BYTES = 100 * 1024
 
@@ -284,6 +291,7 @@ export function createApp({
     bodyLimit({ maxSize, onError: (c) => problem(c, 413, 'PAYLOAD_TOO_LARGE') })
   const usualBody = jsonBodyLimit(MAX_BODY_BYTES)
   const longTextBody = jsonBodyLimit(MAX_NOTE_BODY_BYTES)
+  const bulkBody = jsonBodyLimit(MAX_BULK_BODY_BYTES)
   const sessionGuard = accessGuard(auth, watchAddress)
   const v1 = v1Routes({
     stageDeals,
@@ -309,6 +317,7 @@ export function createApp({
       .use('*', (c, next) => {
         const { method, path } = c.req
         if (isFileUpload(method, path)) return next()
+        if (isBulkLaunch(method, path)) return bulkBody(c, next)
         return hasLongText(method, path) ? longTextBody(c, next) : usualBody(c, next)
       })
       // Приём регистраций (/api/intake, эпик crm-intake): только ключ источника — до проверки

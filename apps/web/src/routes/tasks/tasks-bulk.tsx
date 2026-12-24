@@ -24,7 +24,7 @@ type FormProps = BulkFormProps<TaskSources>
 
 /** Новый ответственный — из тех, кого роль может назначить (`GET /v1/tasks/owners?for=write`). */
 function OwnerForm({ sources: { projectId }, ...form }: FormProps) {
-  const { t } = useTranslation(['lists', 'tasks'])
+  const { t } = useTranslation('tasks')
   const api = useTasksApi()
   const [ownerId, setOwnerId] = useState('')
   const owners = useQuery({
@@ -32,10 +32,10 @@ function OwnerForm({ sources: { projectId }, ...form }: FormProps) {
     queryFn: () => api.owners(projectId),
   })
   return (
-    <WithDirectory directory={owners} loading={t('tasks:screen.loading')}>
+    <WithDirectory directory={owners} loading={t('screen.loading')}>
       {(people) => (
         <BulkForm {...form} blocked={ownerId === ''} read={() => ({ ownerId })}>
-          <Field label={t('tasks:screen.bulk.owner')}>
+          <Field label={t('screen.bulk.owner')}>
             <Select value={ownerId} onChange={(event) => setOwnerId(event.target.value)}>
               <option value="">—</option>
               {people.map((owner) => (
@@ -128,7 +128,7 @@ export function TasksBulkDialog({
   api: BulkApi
   projectId: string
   ids: string[]
-  onClose: () => void
+  onClose: (launched: boolean) => void
   onFinished: () => void
 }) {
   return (

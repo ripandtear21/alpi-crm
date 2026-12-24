@@ -1,5 +1,5 @@
 import type { FilterGroup } from '@alpi/shared'
-import { useQuery } from '@tanstack/react-query'
+import { type QueryClient, QueryObserver, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ComponentType, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCreateAttempt } from '../../../create-attempt.ts'
@@ -16,9 +16,10 @@ import './lists.css'
 
 // Окно массового действия (тикет crm-deals/12): действие выполняет сервер фоновой задачей (каркас
 // crm-deals/04), окно показывает прогресс и журнал записей с ошибкой. После завершения —
-// «Скасувати»: окно отмены операции (тикет crm-history/07) вместо этого. Данные действия собирает его
-// форма (bulk-forms.tsx, тикет crm-deals/29). Запуск идёт с `Idempotency-Key`: повторное нажатие
-// после потерянного ответа второй операции не запускает (create-attempt.ts).
+// «Скасувати дію»: окно отмены операции (тикет crm-history/07) вместо этого. Данные действия собирает
+// его форма (bulk-forms.tsx, тикет crm-deals/29). Запуск идёт с `Idempotency-Key`: повторное нажатие
+// после потерянного ответа второй операции не запускает (create-attempt.ts). Окно можно закрыть до
+// конца операции: за ней следит followJob, и экран всё равно узнаёт, что она закончилась.
 // Окно одно у сделок (bulk-dialog.tsx) и у задач (routes/tasks/tasks-bulk.tsx, тикет crm-tasks/17):
 // действия, их формы и ссылку на запись даёт экран.
 
@@ -37,8 +38,34 @@ class AlreadyStartedError extends Error {
 /** Как часто спрашивать прогресс. */
 const POLL_MS = 1000
 
+const jobQuery = (api: BulkApi, projectId: string, jobId: string) => ({
+  queryKey: ['bulk-job', projectId, jobId],
+  queryFn: () => api.bulkJob(projectId, jobId),
+  retry: false,
+})
+
+const isFinished = (job: BulkJob | undefined) => job?.status === 'done' || job?.status === 'failed'
+
+/**
+ * Спрашивает ход операции, пока она не закончится, — и когда окно закрыли; тогда же — `onFinished`.
+ * Сбой связи и сервера — ждём дальше; отказ (вышли из системы, операции не видно) — перестаём.
+ */
+function followJob(
+  queryClient: QueryClient,
+  query: ReturnType<typeof jobQuery>,
+  onFinished: () => void,
+) {
+  const observer = new QueryObserver(queryClient, { ...query, refetchInterval: POLL_MS })
+  const stop = observer.subscribe(({ data, error }) => {
+    if (isFinished(data)) {
+      stop()
+      onFinished()
+    } else if (error instanceof ListsApiError && [401, 403, 404].includes(error.status)) stop()
+  })
+}
+
 /** Причина отказа словами; у незнакомого кода — общий текст, а не код. */
-export function useBulkErrorText(): (code: string) => string {
+function useBulkErrorText(): (code: string) => string {
   const { t } = useTranslation('lists')
   return (code) =>
     t(`bulk.errors.${code}` as 'bulk.errors.FAILED', { defaultValue: t('bulk.errors.FAILED') })
@@ -68,7 +95,9 @@ export function BulkWindow<Sources, Action extends string>({
   sources: Sources
   /** Адрес записи с ошибкой; нет — названия без ссылок. */
   recordHref?: (id: string) => string
-  onClose: () => void
+  /** `launched` — действие запускали, даже если ответа ещё нет: выбор записей отработал. */
+  onClose: (launched: boolean) => void
+  /** Операция (или её отмена) закончилась — в том числе после закрытия окна. */
   onFinished: () => void
 }) {
   const { t } = useTranslation('lists')
@@ -84,20 +113,15 @@ export function BulkWindow<Sources, Action extends string>({
   const [busy, setBusy] = useState(false)
   const [undoing, setUndoing] = useState(false)
 
-  const job = useQuery({
-    queryKey: ['bulk-job', projectId, jobId],
-    queryFn: async () => {
-      const current = await api.bulkJob(projectId, jobId ?? '')
-      if (current.status === 'done' || current.status === 'failed') onFinished()
-      return current
-    },
-    enabled: jobId !== null,
-    refetchInterval: (query) => {
-      const status = (query.state.data as BulkJob | undefined)?.status
-      return status === 'done' || status === 'failed' ? false : POLL_MS
-    },
-    retry: false,
-  })
+  const queryClient = useQueryClient()
+  // Ход спрашивает followJob, окно только показывает прочитанное.
+  const job = useQuery({ ...jobQuery(api, projectId, jobId ?? ''), enabled: false })
+
+  function follow(id: string) {
+    setJobId(id)
+    followJob(queryClient, jobQuery(api, projectId, id), onFinished)
+  }
+  const close = () => onClose(busy || jobId !== null)
 
   /** Почему операция не запущена. */
   function refusalText(caught: unknown): string {
@@ -116,11 +140,11 @@ export function BulkWindow<Sources, Action extends string>({
         { action, selection, ...(params ? { params } : {}) },
         (input, key) => api.startBulk(projectId, input, key),
       )
-      setJobId(started.id)
+      follow(started.id)
     } catch (caught) {
       if (caught instanceof AlreadyStartedError) {
         setEarlier(true)
-        setJobId(caught.job.id)
+        follow(caught.job.id)
       } else setError(refusalText(caught))
     } finally {
       setBusy(false)
@@ -129,7 +153,7 @@ export function BulkWindow<Sources, Action extends string>({
 
   const ActionForm: ComponentType<BulkFormProps<Sources>> = forms[action]
   const current = job.data
-  const finished = current?.status === 'done' || current?.status === 'failed'
+  const finished = isFinished(current)
   // Отменять есть что, только если изменена хоть одна запись.
   const undoable = finished && current !== undefined && current.processed > current.failed
 
@@ -141,7 +165,7 @@ export function BulkWindow<Sources, Action extends string>({
           action: tHistory(`actions.${current?.action ?? action}` as 'actions.deals.archive'),
         })}
         actions={operationUndo(history, projectId, { bulkJobId: jobId })}
-        onClose={onClose}
+        onClose={close}
         onFinished={onFinished}
       />
     )
@@ -150,17 +174,17 @@ export function BulkWindow<Sources, Action extends string>({
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={close}
       title={t('bulk.title')}
       footer={
         jobId === null ? undefined : (
           <>
             {undoable && (
               <Button variant="secondary" onClick={() => setUndoing(true)}>
-                {tHistory('undo')}
+                {t('bulk.undo')}
               </Button>
             )}
-            <Button variant={finished ? 'primary' : 'quiet'} onClick={onClose}>
+            <Button variant={finished ? 'primary' : 'quiet'} onClick={close}>
               {t('bulk.close')}
             </Button>
           </>
@@ -194,7 +218,7 @@ export function BulkWindow<Sources, Action extends string>({
             sources={sources}
             busy={busy}
             error={error}
-            onCancel={onClose}
+            onCancel={close}
             onStart={(params) => void start(params)}
           />
         </div>

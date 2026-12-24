@@ -134,11 +134,10 @@ describe('длинные заметки', () => {
       expect(await problemOf(res)).toEqual({ code: 'PAYLOAD_TOO_LARGE' })
     })
 
-    it('другие пути — прежний предел: сделка, массовые операции, корзина заметки', async () => {
+    it('другие пути — прежний предел: сделка, товары, корзина заметки', async () => {
       const big = { padding: 'x'.repeat(MAX_BODY_BYTES) }
       for (const [method, path] of [
         ['PATCH', `/v1/deals/${dealId}`],
-        ['POST', '/v1/bulk-jobs'],
         ['POST', `/v1/deals/${dealId}/products`],
         ['PUT', `${notes}/x/pin`],
         ['POST', `${notes}/x/restore`],

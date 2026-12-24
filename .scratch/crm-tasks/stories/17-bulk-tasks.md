@@ -104,7 +104,7 @@ const shiftTasks = taskChange<number>({
 
 ## 5. Что возвращает отмена
 
-Code: `apps/api/src/history/bulk-undo/owners.ts:84-130` · key lines: 101, 102, 115, 126
+Code: `apps/api/src/history/bulk-undo/owners.ts:84-137` · key lines: 101, 102, 122, 133
 ```ts
 const TASK_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'task',
@@ -129,13 +129,20 @@ const TASK_FIELDS_UNDO_PART = columnFieldsPart({
   ],
   async refusals(trx, records, _ctx, operationIds, { lock }) {
     const refusals = await ownerRefusals(trx, records, lock)
+    // Когда выполнили — по времени строки истории: done_at — начало транзакции, и у «виконано»,
+    // которое ждало порцию передачи, оно раньше её. Без строки истории (синхронизация) — done_at.
     const { rows } = await sql<{ id: string }>`
       select t.id from task t
       join change_log c on c.project_id = t.project_id and c.entity_type = 'task'
         and c.entity_id = t.id and c.field = 'ownerId'
         and c.operation_id = any(${[...operationIds]}::uuid[])
       where t.id = any(${records.map((record) => record.id)}::uuid[])
-        and t.done_at >= coalesce(c.recorded_at, c.occurred_at)
+        and t.done_at is not null
+        and greatest(t.done_at, (
+          select max(coalesce(d.recorded_at, d.occurred_at)) from change_log d
+          where d.project_id = t.project_id and d.entity_type = 'task' and d.entity_id = t.id
+            and d.field = 'doneAt'
+        )) >= coalesce(c.recorded_at, c.occurred_at)
     `.execute(trx)
     for (const { id } of rows) refuseField(refusals, id, 'ownerId', 'TASK_DONE')
     return refusals
@@ -158,11 +165,11 @@ const TASK_FIELDS_UNDO_PART = columnFieldsPart({
 - Почему здесь: пункт 3 тикета. Здесь уже возвращался ответственный задачи, добавлены срок и выполнение.
 - Без него: отмена вернула бы дату, но оставила новое время, и у задачи получился бы срок, которого никто не ставил.
 - Требование: [Что сделать](../issues/17-bulk-tasks.md#что-сделать)
-- Риски и пробелы test-ов: `TASK_DONE` теперь — только если задачу выполнили после передачи. Это меняет и отмену передачи записей участника: задачи, выполненные до передачи, возвращаются.
+- Риски и пробелы test-ов: `TASK_DONE` теперь — только если задачу выполнили после передачи. Время берётся из истории: `done_at` — начало транзакции, и у «виконано», которое ждало порцию, оно раньше передачи. Это меняет и отмену передачи записей участника: задачи, выполненные до передачи, возвращаются.
 
 ## 6. Кто отменяет
 
-Code: `apps/api/src/history/undo/engine.ts:180-193` · key lines: 186, 189, 191
+Code: `apps/api/src/history/undo/engine.ts:178-191` · key lines: 184, 187, 189
 ```ts
 export function mayUndo(
   access: MemberAccess | null,
@@ -175,7 +182,7 @@ export function mayUndo(
     subject.kind === 'bulk' &&
     subject.initiatorId === actorId &&
     (hasStandalone(access.permissions, 'bulk_operations') ||
-      (subject.action?.startsWith(TASK_ACTIONS) ?? false))
+      (subject.action !== null && isTaskAction(subject.action)))
   )
 }
 ```
@@ -187,7 +194,7 @@ export function mayUndo(
 
 ## 7. Отмена не спотыкается о чужие поля
 
-Code: `apps/api/src/history/undo/engine.ts:707-708` · key lines: 707, 708
+Code: `apps/api/src/history/undo/engine.ts:705-706` · key lines: 705, 706
 ```ts
   const inspectedGroups = new Map([...handler.linked].filter(([field]) => inspects(field)))
   const partners = await untouchedPartners(trx, type, inspectedGroups, targetFields)
@@ -254,9 +261,9 @@ export function WithDirectory<T>({
 
 ## 10. Итог называет записи и причины
 
-Code: `apps/web/src/routes/deals/list/bulk-window.tsx:41-45` · key lines: 44
+Code: `apps/web/src/routes/deals/list/bulk-window.tsx:68-72` · key lines: 71
 ```tsx
-export function useBulkErrorText(): (code: string) => string {
+function useBulkErrorText(): (code: string) => string {
   const { t } = useTranslation('lists')
   return (code) =>
     t(`bulk.errors.${code}` as 'bulk.errors.FAILED', { defaultValue: t('bulk.errors.FAILED') })
@@ -268,18 +275,42 @@ export function useBulkErrorText(): (code: string) => string {
 - Требование: [Что сделать](../issues/17-bulk-tasks.md#что-сделать)
 - Риски и пробелы test-ов: полноту текстов сверяет `bulk-texts.test.ts` со списком `BULK_RECORD_CODES`. Код, который забыли внести в список, тест не найдёт — человек увидит общий текст.
 
-## 11. Что сознательно не меняли
+## 11. Окно закрыли до конца операции
+
+Code: `apps/web/src/routes/deals/list/bulk-window.tsx:53-65` · key lines: 58, 62, 63
+```tsx
+function followJob(
+  queryClient: QueryClient,
+  query: ReturnType<typeof jobQuery>,
+  onFinished: () => void,
+) {
+  const observer = new QueryObserver(queryClient, { ...query, refetchInterval: POLL_MS })
+  const stop = observer.subscribe(({ data, error }) => {
+    if (isFinished(data)) {
+      stop()
+      onFinished()
+    } else if (error instanceof ListsApiError && [401, 403, 404].includes(error.status)) stop()
+  })
+}
+```
+- Что делает: спрашивает ход операции раз в секунду, пока она не закончится, и тогда просит экран перечитать список. Окно для этого не нужно.
+- Почему здесь: находка проверки PR. При закрытии окно ещё сообщает экрану, запускали ли действие, и выбор снимается.
+- Без него: выбор и старые даты оставались бы на экране, и повторный запуск сдвинул бы срок второй раз.
+- Требование: [Что сделать](../issues/17-bulk-tasks.md#что-сделать)
+- Риски и пробелы test-ов: если связь оборвалась и ответа на запуск нет совсем, окно показывает ошибку, а выбор остаётся. Операция при этом могла запуститься. Повтор в том же окне её узнает, а закрыть окно и запустить снова — это новая операция.
+
+## 12. Что сознательно не меняли
 
 - Действия со сделками и их права, изоляцию проектов, row-level security. Миграций нет.
 - Утреннее напоминание о задаче без времени и часовой пояс сотрудника — другие тикеты.
-- Общий предел тела запроса, 100 КБ: это около 2600 id за один запуск. Экран выбирает не больше 1000.
+- Предел тела остальных запросов, 100 КБ. Свой, 500 КБ, — только у запуска операций: в него входят 10 000 id.
 - Отмену изменений ключа API: задачи она по-прежнему не возвращает.
 
-## 12. Как проверено
+## 13. Как проверено
 
-- `pnpm vitest run apps/api/src/tasks/bulk.test.ts` — exit 0, 51 test: действия, право, охват, обрыв и повтор, отмена, уведомления, летнее время.
-- `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` — exit 0, 89 test-ов, среди них остатки отмены.
-- `pnpm vitest run apps/web/src/routes/deals/list/bulk-dialog.test.tsx`, `bulk-texts.test.ts`, `apps/web/src/routes/tasks/tasks-page.test.tsx` — exit 0.
+- `pnpm vitest run apps/api/src/tasks/bulk.test.ts` — exit 0, 56 test-ов: действия, право, охват, выбор из 10 000 id, обрыв и повтор, отмена, уведомления, летнее время.
+- `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` — exit 0, 91 test, среди них остатки отмены.
+- `pnpm vitest run apps/web/src/routes/deals/list/bulk-dialog.test.tsx`, `bulk-texts.test.ts`, `apps/web/src/routes/deals/list/lists.test.tsx`, `apps/web/src/routes/tasks/tasks-page.test.tsx` — exit 0.
 - `gate fast` (lint и typecheck) — exit 0.
 - Восемь намеренных поломок по одной: право, охват, задача без даты, одно уведомление, кто отменяет (две), поле, сменённое мимо истории, удалённая метка. Каждую поймал test.
 - Замер на 10 тысячах задач — в «Результате» тикета.
@@ -296,4 +327,4 @@ export function useBulkErrorText(): (code: string) => string {
    - Строки: `apps/api/src/tasks/bulk.ts:60-79`
 3. Почему сотрудник без «массовых операций» отменяет свой перенос срока, но не чужой?
    - Ответ: для задач это право не нужно ни при запуске, ни при отмене, но операция должна быть его. Чужую отменяет администратор.
-   - Строки: `apps/api/src/history/undo/engine.ts:180-191`
+   - Строки: `apps/api/src/history/undo/engine.ts:178-189`

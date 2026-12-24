@@ -12,6 +12,7 @@ import {
   type FakeFilterMenuApi,
   fakeFilterMenuApi,
 } from '../../components/filter-menu/fake-filter-menu-api.ts'
+import { addDays, daysBetween, mondayOf } from '../../components/task-calendar/task-move.ts'
 import type { FakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import { type Task, TasksApiError } from '../../components/task-form/tasks-api.ts'
 import { type FakeIdempotency, fakeIdempotency } from '../deals/fake-idempotency.ts'
@@ -77,20 +78,6 @@ export interface FakeTasksScreenOptions {
   contacts?: Readonly<Record<string, { phone?: string | null; email?: string | null }>>
 }
 
-function addDays(date: string, days: number): string {
-  const d = new Date(`${date}T00:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + days)
-  return d.toISOString().slice(0, 10)
-}
-
-const daysBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000
-
-/** Понедельник недели дня `date`. */
-function monday(date: string): string {
-  const weekday = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7
-  return addDays(date, -weekday)
-}
-
 function periodRange(query: TasksScreenQuery, today: string): [string, string] | null {
   switch (query.period) {
     case 'today':
@@ -98,9 +85,9 @@ function periodRange(query: TasksScreenQuery, today: string): [string, string] |
     case 'tomorrow':
       return [addDays(today, 1), addDays(today, 1)]
     case 'this_week':
-      return [monday(today), addDays(monday(today), 6)]
+      return [mondayOf(today), addDays(mondayOf(today), 6)]
     case 'next_week':
-      return [addDays(monday(today), 7), addDays(monday(today), 13)]
+      return [addDays(mondayOf(today), 7), addDays(mondayOf(today), 13)]
     default:
       return null
   }

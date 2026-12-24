@@ -156,6 +156,11 @@ export interface BulkAction {
   ): Promise<void>
 }
 
+/** Начало кодов массовых действий с задачами (tasks/bulk.ts); записи остальных действий — сделки. */
+export const TASK_ACTION_PREFIX = 'tasks.'
+
+export const isTaskAction = (action: string): boolean => action.startsWith(TASK_ACTION_PREFIX)
+
 /** Массовая операция для `operation` и `finish`. */
 export interface BulkJobInfo {
   bulkJobId: string

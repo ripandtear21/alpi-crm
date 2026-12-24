@@ -69,11 +69,6 @@ export type TasksErrorCode =
   | 'FILTER_NOT_FOUND'
   /** `filter_id`: фильтр не задач. */
   | 'FILTER_TYPE_MISMATCH'
-  /**
-   * Записи всё время меняет кто-то ещё: попытки кончились, не изменилось ничего, запрос можно
-   * повторить (http/busy-retry.ts).
-   */
-  | 'RECORDS_BUSY'
   /** Массовый сдвиг срока: у задачи нет даты (bulk.ts). */
   | 'TASK_HAS_NO_DATE'
 
@@ -237,10 +232,7 @@ export async function taskPeople(
  * ожидания. Слияние контактов за это время их сменило, и правка вернула бы задачу скрытому контакту
  * (тикет crm-pipedrive-look/88). Людей меняют, только держа задачу, поэтому второго чтения хватает.
  */
-export async function withCurrentPeople(
-  ctx: TaskContext,
-  rows: readonly TaskRow[],
-): Promise<TaskRow[]> {
+async function withCurrentPeople(ctx: TaskContext, rows: readonly TaskRow[]): Promise<TaskRow[]> {
   const people = await taskPeople(
     ctx,
     rows.map((row) => row.id),

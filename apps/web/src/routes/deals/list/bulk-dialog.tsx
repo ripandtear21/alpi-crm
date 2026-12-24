@@ -78,7 +78,7 @@ export function BulkDialog({
   total: string
   actions: BulkActionCode[]
   sources: BulkSources
-  onClose: () => void
+  onClose: (launched: boolean) => void
   onFinished: () => void
 }) {
   const code = useProjectCode()

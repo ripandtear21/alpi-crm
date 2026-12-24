@@ -809,6 +809,52 @@ describe('список сделок', () => {
     expect(await screen.findByText('Нічого не знайдено. Змініть фільтр.')).toBeTruthy()
   }, 15000)
 
+  it('окно закрыли до конца операции: выбор снят, а список обновляется, когда она закончилась', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Одна' })] })
+    api.bulkStep = 0
+    await renderAt('/deals/list', api)
+    await waitFor(async () => expect(await titles()).toEqual(['Одна']))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Одна»' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    expect(await within(dialog).findByText('Виконано 0 з 1')).toBeTruthy()
+    fireEvent.click(
+      within(dialog).getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement,
+    )
+    await waitFor(() => expect(screen.queryByText('Вибрано: 1')).toBeNull())
+    expect(await titles()).toEqual(['Одна'])
+
+    api.bulkStep = 1
+    expect(
+      await screen.findByText('Нічого не знайдено. Змініть фільтр.', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+  }, 15000)
+
+  it('окно закрыли, пока ответа на запуск нет: выбор снят, список обновляется после операции', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Одна' })] })
+    const { startBulk } = api
+    let answer = () => {}
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    api.startBulk = async (...args) => {
+      await answered
+      return startBulk(...args)
+    }
+    await renderAt('/deals/list', api)
+    await waitFor(async () => expect(await titles()).toEqual(['Одна']))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Одна»' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    await waitFor(() => expect(screen.queryByText('Вибрано: 1')).toBeNull())
+
+    answer()
+    expect(await screen.findByText('Нічого не знайдено. Змініть фільтр.')).toBeTruthy()
+  }, 15000)
+
   it('без права «масові операції» нет выбора строк действия, без «експорт» — выгрузки', async () => {
     await renderAt(
       '/deals/list',
@@ -826,7 +872,7 @@ describe('список сделок', () => {
     expect(screen.queryByRole('button', { name: 'Масова дія' })).toBeNull()
   })
 
-  it('после завершения массовой операции — «Скасувати»: окно отката с предпросмотром (тикет crm-history/07)', async () => {
+  it('после завершения массовой операции — «Скасувати дію»: окно отката с предпросмотром (тикет crm-history/07)', async () => {
     const api = fakeListsApi({
       deals: Array.from({ length: 3 }, (_, i) => fakeDealRow({ title: `Угода ${i}` })),
     })
@@ -843,7 +889,7 @@ describe('список сделок', () => {
       await within(dialog).findByText('Готово: оброблено 3, з помилкою 0.', {}, { timeout: 5000 }),
     ).toBeTruthy()
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати дію' }))
     const undo = await screen.findByRole('dialog', { name: /Архівування угод/ })
     expect(await within(undo).findByText(/^Повернеться записів:/)).toBeTruthy()
     expect(within(undo).getByRole('button', { name: 'Скасувати операцію' })).toBeTruthy()
@@ -855,7 +901,7 @@ describe('список сделок', () => {
     expect(history.calls.some((c) => c.method === 'preview')).toBe(true)
   }, 15000)
 
-  it('у задачи без операции истории «Скасувати» объясняет, что откатывать нечего', async () => {
+  it('у задачи без операции истории «Скасувати дію» объясняет, что откатывать нечего', async () => {
     const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Угода 0' })] })
     const history = fakeHistoryApi()
     history.jobsWithoutOperation = true
@@ -868,7 +914,7 @@ describe('список сделок', () => {
     expect(
       await within(dialog).findByText('Готово: оброблено 1, з помилкою 0.', {}, { timeout: 5000 }),
     ).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати дію' }))
 
     const undo = await screen.findByRole('dialog', { name: /Архівування угод/ })
     expect((await within(undo).findByRole('alert')).textContent).toBe(

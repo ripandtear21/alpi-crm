@@ -824,14 +824,59 @@ describe('экран «Задачі»: действия', () => {
     expect(screenApi.calls.bulk).toEqual([])
   })
 
-  it('«Скасувати» в итоге открывает отмену этой операции', async () => {
+  it('окно закрыли до конца операции: выбор снят, а список обновляется, когда она закончилась', async () => {
+    renderPage()
+    await pick('Завтрашня зустріч')
+    const { bulkJob } = screenApi.bulk
+    let finished = false
+    screenApi.bulk.bulkJob = async (...args) => {
+      const job = await bulkJob(...args)
+      return finished ? job : { ...job, status: 'running', processed: 0 }
+    }
+    const dialog = await openBulk('tasks.shift')
+    await userEvent.type(dialog.getByLabelText('На скільки днів'), '3')
+    await launch(dialog)
+    expect(await dialog.findByText('Виконано 0 з 1')).toBeTruthy()
+    await close(dialog)
+    expect(screen.queryByRole('dialog', { name: 'Масова дія' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Дії з вибраними' })).toBeNull()
+
+    const reads = screenApi.calls.list.length
+    finished = true
+    await waitFor(() => expect(screenApi.calls.list.length).toBeGreaterThan(reads), {
+      timeout: 5000,
+    })
+  })
+
+  it('окно закрыли, пока ответа на запуск нет: выбор снят, список обновляется после операции', async () => {
+    renderPage()
+    await pick('Завтрашня зустріч')
+    const { startBulk } = screenApi.bulk
+    let answer = () => {}
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    screenApi.bulk.startBulk = async (...args) => {
+      await answered
+      return startBulk(...args)
+    }
+    const dialog = await openBulk('tasks.complete')
+    await launch(dialog)
+    await userEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    expect(screen.queryByRole('region', { name: 'Дії з вибраними' })).toBeNull()
+
+    answer()
+    await waitFor(async () => expect(await shownSubjects()).not.toContain('Завтрашня зустріч'))
+  })
+
+  it('«Скасувати дію» в итоге открывает отмену этой операции', async () => {
     const history = fakeHistoryApi()
     renderPage({ history })
     await pick('Кілька днів')
     const dialog = await openBulk('tasks.complete')
     await launch(dialog)
     await dialog.findByText('Готово: оброблено 1, з помилкою 0.')
-    await userEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    await userEvent.click(dialog.getByRole('button', { name: 'Скасувати дію' }))
     expect(
       await screen.findByRole('dialog', { name: 'Скасувати: Позначення задач виконаними' }),
     ).toBeTruthy()
