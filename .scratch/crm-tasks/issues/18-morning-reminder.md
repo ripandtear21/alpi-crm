@@ -1,7 +1,8 @@
 # Утреннее напоминание о задаче без времени
 
 Type: task
-Status: open 2026-12-24T12:45Z
+Status: done 2026-12-24T14:49Z
+PR: #506
 Blocked by: 17
 Source: пункт 28 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
 
@@ -29,16 +30,22 @@ Source: пункт 28 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты: час по умолчанию и свой, выключено, пять и шесть задач, перенос, выполненная, удалённая, без даты, просроченная, смена ответственного.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/morning-reminders.test.ts` exit 0, 13 тестов · mac - · 66c6e6b7b34dd2690979ac9c4dcdfab970cea2ef
+  - evidence: review pass · PR #506 · - - · db58d5e075764f9f2c4b2c4e993b6614b3b17cb7
 - [ ] Тест: повторный и одновременный запуск не дают второго напоминания; переход на летнее время.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/morning-reminders.test.ts` exit 0: «два запуска одновременно», «переход на летнее время и обратно» · mac - · 66c6e6b7b34dd2690979ac9c4dcdfab970cea2ef
+  - evidence: review pass · PR #506 · - - · db58d5e075764f9f2c4b2c4e993b6614b3b17cb7
 - [ ] Миграция вперёд и назад, изоляция проектов.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/morning-reminder.test.ts` exit 0 · mac - · 66c6e6b7b34dd2690979ac9c4dcdfab970cea2ef
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts` exit 0 · mac - · 66c6e6b7b34dd2690979ac9c4dcdfab970cea2ef
+  - evidence: review pass · PR #506 · - - · db58d5e075764f9f2c4b2c4e993b6614b3b17cb7
 - [ ] Время прохода на 600 тыс. задач.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/bench18.test.ts` exit 0, временный замер удалён, числа в «Результате» · mac - · 66c6e6b7b34dd2690979ac9c4dcdfab970cea2ef
+  - evidence: review pass · PR #506 · - - · db58d5e075764f9f2c4b2c4e993b6614b3b17cb7
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 12 снимков .scratch/crm-tasks/evidence/18-*.png, 390 и 1440 px, обе темы, локальный стенд, данные выдуманные · mac dev · 66c6e6b7b34dd2690979ac9c4dcdfab970cea2ef
+  - evidence: review pass · PR #506 · - - · db58d5e075764f9f2c4b2c4e993b6614b3b17cb7
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51599487580 · ci - · db58d5e075764f9f2c4b2c4e993b6614b3b17cb7
 
 Проверка: линза `correctness`, по снимкам — вид.
 
