@@ -36,13 +36,23 @@ Source: пункт 25 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тест: человек с открытыми сделками отключён; следующий его запрос с прежней сессией получает отказ; в другом проекте он работает.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] Тест: тимлид отключён, команда без тимлида; последний администратор — отказ.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/teams --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] Тесты передачи: каждый вид записей, одному, нескольким поровну, в очередь; обрыв и повтор; две передачи сразу; отмена.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/transfer.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] Тест прав: руководитель без права на сотрудников не отключает и не передаёт; чужой проект не виден.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/transfer.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] Тест: заявка и ключ API с email отключённого не теряются.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/transfer.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] Замер передачи 20 тыс. сделок и 20 тыс. контактов: время и размер порции в «Результат».
 - [ ] Миграция вперёд и назад; откат при команде без тимлида понятно отказывает.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/team-without-lead.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] Снимки 390 и 1440 px, обе темы: список сотрудников со счётчиком, окно передачи. Данные выдуманные.
+  - evidence: screenshot pass · 20 снимков .scratch/crm-build/evidence/28-*.png, 1440 и 390 px, обе темы · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: вход и права), по снимкам — вид.
@@ -87,7 +97,7 @@ Source: пункт 25 решения владельца 2026-12-24 (`.scratch/cr
 | Просмотр отмены, запуск отмены | по 3,3 с |
 | Отмена всей передачи | 572 с, около 1,4 с на порцию |
 
-После передачи за отключённым осталось 0 записей, после отмены вернулись все 20 000 сделок, 20 000 контактов и 20 000 задач. Память процесса — до 280 МБ при передаче и до 440 МБ при запуске отмены. Тест замера в репозиторий не вошёл.
+После передачи за отключённым осталось 0 записей, после отмены вернулись все 20 000 сделок, 20 000 контактов и 20 000 задач. Память процесса — до 280 МБ при передаче и до 440 МБ при запуске отмены. Замер сделан до переноса ветки на main с миграцией 0075; его тест в репозиторий не вошёл.
 
 ### Решения исполнителя, не владельца
 
