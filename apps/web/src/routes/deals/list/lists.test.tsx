@@ -911,6 +911,29 @@ describe('список сделок', () => {
     expect(click).toHaveBeenCalled()
   })
 
+  it('колонка «Причина програшу»: свободная причина — текстом, без причины — пусто (тикет crm-deals/25)', async () => {
+    await renderAt(
+      '/deals/list?closed=1',
+      fakeListsApi({
+        deals: [
+          fakeDealRow({ title: 'Текстом', status: 'lost', lostReasonText: 'Переїхав' }),
+          fakeDealRow({ title: 'Без причини', status: 'lost' }),
+        ],
+      }),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Налаштування стовпців' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Налаштування стовпців' })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Причина програшу' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await screen.findByRole('columnheader', { name: /Причина програшу/ })
+    const headers = screen.getAllByRole('columnheader').map((h) => h.textContent ?? '')
+    const index = headers.findIndex((text) => text.includes('Причина програшу'))
+    const reasonOf = (title: string) =>
+      screen.getByRole('link', { name: title }).closest('tr')?.cells[index]?.textContent
+    expect(reasonOf('Текстом')).toBe('Переїхав')
+    expect(reasonOf('Без причини')).toBe('')
+  })
+
   it('колонка «Наступна задача»: метка в строке и сортировка с сервера (тикет crm-tasks/07)', async () => {
     const api = await renderAt(
       '/deals/list?closed=1',

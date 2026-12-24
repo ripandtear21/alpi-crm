@@ -38,7 +38,8 @@ const MIRROR_WRITABLE = new Set([
   'PUT /me/preferences',
   // Создание проекта — вне контекста проекта, только владелец системы.
   'POST /projects',
-  // Роли, участники, команды — их готовят к переходу.
+  // Настройки проекта (тикет crm-deals/25), роли, участники, команды — их готовят к переходу.
+  'PUT /project/settings',
   'POST /roles',
   'PUT /roles/:id',
   'DELETE /roles/:id',

@@ -46,6 +46,8 @@ export function SettingsPage({
   const integrationsAllowed = rights.can('integrations', 'view')
   // Воронки и причины проигрыша читает каждый, кто видит сделки: без права менять — без кнопок.
   const dealsAllowed = rights.can('deals', 'view')
+  // На экране причин — ещё и настройка проекта «Вимагати причину програшу» (тикет crm-deals/25).
+  const lostReasonsAllowed = dealsAllowed || rights.has('project_settings')
   // Проба администратора читает участников и роли (право «пользователи и роли»): без этого права
   // пользователь точно не администратор — пробы нет, и нет лишних запросов с ответом 403.
   const usersAllowed = rights.can('users_roles', 'view')
@@ -130,7 +132,7 @@ export function SettingsPage({
               )}
             />
           )}
-          {dealsAllowed && (
+          {lostReasonsAllowed && (
             <Tile
               icon={<LostReasonsIcon />}
               text={t('index.lostReasons')}

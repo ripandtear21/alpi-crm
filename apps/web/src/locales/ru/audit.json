@@ -84,7 +84,8 @@
       "unpinned": "Откреплена заметка"
     },
     "project": {
-      "preset_applied": "Применена стартовая настройка"
+      "preset_applied": "Применена стартовая настройка",
+      "settings_updated": "Изменены настройки проекта"
     },
     "contact": {
       "purged": "Контакт удалён окончательно",
@@ -187,6 +188,8 @@
     "archived": "в архиве",
     "restored": "возвращено из архива",
     "reordered": "новый порядок",
+    "lostReasonRequired": "причина проигрыша обязательна",
+    "lostReasonOptional": "причина проигрыша необязательна",
     "presetApplied": "настройка {{preset}}",
     "sourceDeal": {
       "open_deal": "{{name}}: в открытую сделку клиента",

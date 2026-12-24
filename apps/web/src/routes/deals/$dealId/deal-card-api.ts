@@ -6,6 +6,7 @@ import {
   type PipelineSummary,
   type ProductSummary,
   type ProjectAccess,
+  type ProjectSettings,
   readPage,
 } from '@alpi/shared'
 import type {
@@ -48,7 +49,7 @@ export interface DealCard {
   stageId: string
   status: DealStatus
   lostReasonId: string | null
-  /** Причина свободным вводом (тикет crm-pipedrive-look/23); у проигранной — она или lostReasonId. */
+  /** Причина свободным вводом (тикет crm-pipedrive-look/23); у проигранной — она, lostReasonId или никакой. */
   lostReasonText: string | null
   /** Комментарий к проигрышу; у открытой и выигранной — null. */
   lostComment: string | null
@@ -237,6 +238,8 @@ export interface DealCardApi extends MembersSource {
   applyProductsTotal(projectId: string, dealId: string): Promise<DealCard>
   pipelines(projectId: string): Promise<PipelineSummary[]>
   lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
+  /** Настройка проекта «Вимагати причину програшу» (`GET /project`). */
+  lostReasonRequired(projectId: string): Promise<boolean>
   contact(projectId: string, contactId: string): Promise<ContactCard>
   searchContacts(projectId: string, query: string): Promise<ContactCard[]>
   createContact(projectId: string, input: NewContactInput): Promise<ContactCard>
@@ -336,6 +339,8 @@ export function createDealCardApi(
     applyProductsTotal: (projectId, id) => action(projectId, id, 'apply-products-total'),
     pipelines: (projectId) => send(projectId, 'GET', '/v1/pipelines'),
     lostReasons: (projectId) => send(projectId, 'GET', '/v1/lost-reasons'),
+    lostReasonRequired: async (projectId) =>
+      (await send<ProjectSettings>(projectId, 'GET', '/project')).lostReasonRequired,
     contact: (projectId, contactId) =>
       send(projectId, 'GET', `/v1/contacts/${encodeURIComponent(contactId)}`),
     searchContacts: (projectId, query) =>
