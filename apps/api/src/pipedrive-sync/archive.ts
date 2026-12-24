@@ -33,6 +33,8 @@ export const ARCHIVE_LISTS = [
   'organization_fields',
   // Поле меток сделок (тикет 24): варианты системного поля «Мітка» — справочник меток.
   'deal_labels',
+  // Поле меток персон (тикет 36): названия меток контакта. В архивах, снятых раньше, списка нет.
+  'person_labels',
   // Поля задач (тикет 38): из них — варианты важности. В архивах, снятых раньше, списка нет.
   'activity_fields',
   'organizations',
@@ -42,6 +44,9 @@ export const ARCHIVE_LISTS = [
   'leads',
   'archived_leads',
   'deal_products',
+  // Участники (тикет 36): строка на сделку, только номера (deal-participants.ts). Список растёт по
+  // мере выгрузки: на каждую сделку — свой запрос.
+  'deal_participants',
   'activities',
   'notes',
 ] as const

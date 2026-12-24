@@ -69,6 +69,7 @@ const REJECTED: [string, string][] = [
   ['deal', '1003'],
   ['lead', LEADS[1] ?? ''],
   ['deal_product', '7002'],
+  ['deal_participant', '1002:908'],
   ['task', '3002'],
   ['note', '4002'],
 ]
@@ -81,7 +82,7 @@ const HEALED = [
     (entity_type || ' ' || external_id) <> all ('{"contact 905","deal 1017"}'::text[]))`,
   sql`alter table "user" add constraint test_heal check (email <> 'piznii@example.test')`,
 ]
-/** Ошибки загрузки без обрыва; у метки и строки товара — под номером сделки. */
+/** Ошибки загрузки без обрыва; у метки, строки товара и участников — под номером сделки. */
 const FAILED = [
   'user 605',
   'organization 802',
@@ -91,6 +92,7 @@ const FAILED = [
   'deal 1009',
   `lead ${LEADS[1]}`,
   'deal_product 1002',
+  'deal_participant 1002',
   'task 3002',
   'note 4002',
 ].sort()
@@ -102,6 +104,11 @@ const FAILED = [
  * другой проект), контакта 998 и организации 803 нет в списках, по id они есть;
  * сделки 9999 и организации 899 нет нигде; воронку 9 не переносят. У контакта 901 в воронке 1 две
  * открытые сделки, 1001 и 1023, и лид — все с заметкой, сделки и с задачей.
+ *
+ * Участники (тикет crm-pipedrive-sync/36): у 1001 — 905, чей контакт записывается только после
+ * обрыва, и 908; у 1002 — 908, у которого в её проекте других дел нет (строку база отклоняет); у 1023 —
+ * персона 997, которой нет нигде; у дочитанной 1099 — 907. Строка 7001 — со скидкой, налогом и
+ * примечанием, у 905 — должность, день рождения и мессенджер, у задачи 3001 — место.
  *
  * Чего в Pipedrive нет (тикет crm-pipedrive-sync/35): проигранная сделка 1025 — без персоны и без
  * причины; лид без персоны; задачи 3005 без даты, 3017 с неверной датой, 3023 со временем без даты.
@@ -137,7 +144,12 @@ function smallPipedrive(): FakePipedrive {
   state.byId.set('organizations/803', { ...org, id: 803, name: 'Нова' })
   state.persons = map([
     person(901, { org_id: 801 }),
-    person(905, { org_id: 801 }),
+    person(905, {
+      org_id: 801,
+      job_title: 'Директор',
+      birthday: '1990-02-28',
+      im: [{ value: 'osoba905', label: 'telegram', primary: true }],
+    }),
     person(906, { org_id: null }),
     person(907, { org_id: 803, phones: [SHARED_PHONE] }),
     person(908, {
@@ -153,6 +165,12 @@ function smallPipedrive(): FakePipedrive {
   ])
   state.byId.set('persons/998', person(998, { org_id: 899 }) as Raw)
   const [line] = state.dealProducts.values()
+  state.participants = new Map([
+    [1001, [901, 905, 908]],
+    [1002, [901, 908]],
+    [1023, [901, 997]],
+    [1099, [909, 907]],
+  ])
   state.deals = map([
     deal(1, {
       person_id: 901,
@@ -184,7 +202,17 @@ function smallPipedrive(): FakePipedrive {
   const fetched = { ...late, pipeline_id: 2, stage_id: 21, person_id: 909, products_count: 1 }
   state.byId.set('deals/1099', deal(99, fetched) as Raw)
   state.dealProducts = map([
-    { ...line, id: 7001, deal_id: 1001 },
+    {
+      ...line,
+      id: 7001,
+      deal_id: 1001,
+      quantity: 2.5,
+      discount: 100,
+      discount_type: 'amount',
+      tax: 20,
+      tax_method: 'exclusive',
+      comments: 'Зі знижкою',
+    },
     { ...line, id: 7002, deal_id: 1002 },
     { ...line, id: 7007, deal_id: 1007 },
     { ...line, id: 7013, deal_id: 1013 },
@@ -195,7 +223,7 @@ function smallPipedrive(): FakePipedrive {
   )
   const [task] = state.activities.values()
   state.activities = map([
-    { ...task, id: 3001, deal_id: 1001 },
+    { ...task, id: 3001, deal_id: 1001, location: { value: 'Київ, вул. Вигадана, 1' } },
     { ...task, id: 3002, deal_id: 1001 },
     { ...task, id: 3005, deal_id: 1005, due_date: null },
     { ...task, id: 3009, deal_id: null, person_id: 901, org_id: 803 },
@@ -500,6 +528,9 @@ export function crashSweep(url: string): void {
       '101 внутрішній',
     ])
     expect(records).toContain(`note 4015 | сделка: lead ${LEADS[0]}`)
+    // Участник, записанный только после обрыва, и участник дочитанной сделки; отклонённый — нет.
+    const participants = rows('deal_participant').map((row) => String(row.contact_id))
+    expect(participants.sort()).toEqual(['<contact:905>', '<contact:907>', '<contact:908>'])
     const groups = (expected.content.field_group ?? []).map((row) => JSON.parse(row).name_uk)
     expect(groups).toEqual(expect.arrayContaining(['Franch AI', 'Метки', 'Pipedrive']))
     const phases = points.join('\n')
@@ -511,6 +542,7 @@ export function crashSweep(url: string): void {
     }
     expect(phases).toMatch(/Досвязывание, проход \d+ \| файл persons/)
     expect(phases).toMatch(/Досвязывание, проход \d+ \| файл deal_products/)
+    expect(phases).toMatch(/Досвязывание, проход \d+ \| файл deal_participants/)
     expect(phases).toMatch(/Досвязывание, проход 2/)
     expect(phases).toMatch(/Сверка архива с CRM \| файл итога\n.*pipedrive_cursor/)
     expect(points.length, `точек обрыва: ${points.length}`).toBeLessThanOrEqual(MAX_POINTS)

@@ -21,7 +21,7 @@ export const PENDING_LINK = 'PENDING_LINK'
 
 /**
  * Проблемы меток сделки (тикет 24, labels.ts): у сделки в Pipedrive больше 100 меток; метки нет в
- * справочнике проекта. Здесь, а не в labels.ts: сделка (deals.ts) закрывает их вместе со своими,
+ * справочнике проекта (она же у контакта — contacts.ts, тикет 36). Здесь, а не в labels.ts: сделка (deals.ts) закрывает их вместе со своими,
  * когда копия ушла в корзину, слита или записана.
  */
 export const DEAL_LABEL_LIMIT = 'DEAL_LABEL_LIMIT'
@@ -86,6 +86,11 @@ export const DEAL_REJECTED_ISSUES = [REJECTED_ISSUES.DL001, REJECTED_ISSUES.DL00
 export const PRODUCT_ARCHIVED = REJECTED_ISSUES.DP001
 /** Сущность проблем строк товаров сделки: `pipedrive_id` у неё — id сделки (deal-products.ts). */
 export const DEAL_PRODUCT_ENTITY = 'deal_product'
+/**
+ * Сущность проблем участников сделки: `pipedrive_id` — тоже id сделки; она же — тип ссылки строки
+ * участника (deal-participants.ts).
+ */
+export const PARTICIPANT_ENTITY = 'deal_participant'
 
 /** Код проблемы отказа триггера (REJECTED_ISSUES) по ошибке записи; другая ошибка — null. */
 export function rejectedIssueCode(error: unknown): string | null {

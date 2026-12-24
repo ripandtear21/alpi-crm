@@ -1,10 +1,13 @@
 import { withProject } from '@alpi/db'
+import { AMOUNT_DISCOUNT_RULE } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import {
+  checkLineSum,
   DEAL_PRODUCTS_BATCH,
   fetchDealProducts,
+  lineLeftovers,
   toDealProduct,
   writeDealProducts,
 } from './deal-products.ts'
@@ -163,11 +166,28 @@ async function lines(id: string) {
   return sync.owner
     .selectFrom('deal_product')
     .select(['id', 'product_id', 'unit_price', 'created_at', 'updated_at'])
-    .select(sql<number>`quantity::float8`.as('quantity'))
+    .select(['discount_type', 'tax_method', 'comment'])
+    .select([
+      sql<number>`quantity::float8`.as('quantity'),
+      sql<number>`discount::float8`.as('discount'),
+      sql<number>`tax::float8`.as('tax'),
+    ])
     .where('deal_id', '=', id)
     .orderBy('product_id')
     .orderBy('quantity')
     .execute()
+}
+
+/** Раздел строк товаров в служебной таблице сделки. */
+async function section(pipedriveId: number): Promise<unknown> {
+  const row = await sync.owner
+    .selectFrom('pipedrive_unmapped')
+    .select('data')
+    .where('project_id', '=', alpi)
+    .where('entity_type', '=', 'deal')
+    .where('entity_id', '=', String(pipedriveId))
+    .executeTakeFirst()
+  return row?.data[DEAL_PRODUCTS_KEY]
 }
 
 async function openIssues(pipedriveId: number) {
@@ -221,36 +241,133 @@ describe('toDealProduct', () => {
       unitPrice: 12.35,
       unmapped: {},
     })
+  })
+
+  it('скидка, налог, примечание и дробное количество — в строке, в служебной таблице их нет', () => {
+    const percent = line(2, 10, BASIC, {
+      quantity: 2.5,
+      discount: 12.5,
+      tax: 20,
+      tax_method: 'exclusive',
+      comments: ' Коментар ',
+    })
+    expect(toDealProduct(percent)).toMatchObject({
+      quantity: 2.5,
+      discount: 12.5,
+      discountType: 'percentage',
+      tax: 20,
+      taxMethod: 'exclusive',
+      comment: 'Коментар',
+      unmapped: {},
+    })
+    const amount = { discount: 30.5, discount_type: 'amount', tax: 7, tax_method: 'inclusive' }
+    expect(toDealProduct(line(3, 10, BASIC, amount))).toMatchObject({
+      discount: 30.5,
+      discountType: 'amount',
+      tax: 7,
+      taxMethod: 'inclusive',
+      comment: null,
+      unmapped: {},
+    })
+  })
+
+  it('чего строка CRM не хранит, — отдельно и названо словами итога', () => {
     const odd = toDealProduct(
-      line(2, 10, BASIC, {
-        quantity: 1.5,
+      line(4, 10, BASIC, {
+        quantity: 0,
         item_price: -5,
         discount: 10,
-        tax: 20,
+        discount_type: 'amount',
+        tax: 120,
         tax_method: 'inclusive',
-        comments: 'Коментар',
+        comments: 'я'.repeat(5001),
         product_variation_id: 7,
         is_enabled: false,
       }),
     )
-    expect(odd).toMatchObject({ quantity: 2, unitPrice: 0 })
+    expect(odd).toMatchObject({ quantity: 1, unitPrice: 0, discount: 0, tax: 0, taxMethod: 'none' })
+    expect(odd.comment).toBe('я'.repeat(5000))
     expect(odd.unmapped).toEqual({
-      quantity: 1.5,
+      quantity: 0,
       item_price: -5,
       discount: 10,
-      discount_type: 'percentage',
-      tax: 20,
+      discount_type: 'amount',
+      tax: 120,
       tax_method: 'inclusive',
-      comments: 'Коментар',
+      comments: 'я'.repeat(5001),
       product_variation_id: 7,
       is_enabled: false,
     })
+    expect(lineLeftovers(odd)).toEqual([
+      'вариация товара',
+      'отключённая строка',
+      'количество округлено или вне границ CRM',
+      'отрицательная цена',
+      'скидка округлена или вне границ CRM',
+      'налог округлён или вне границ CRM',
+      'примечание длиннее предела',
+    ])
+    // Лишние знаки: в строке — округлённое, исходное число — в служебной таблице.
+    const rate = { discount: 33.333333, tax: 7.12345, tax_method: 'inclusive' }
+    const percent = toDealProduct(line(7, 10, BASIC, rate))
+    expect(percent).toMatchObject({ discount: 33.3333, tax: 7.1235 })
+    expect(percent.unmapped).toEqual({ ...rate, discount_type: 'percentage' })
+    expect(lineLeftovers(percent)).toEqual([
+      'скидка округлена или вне границ CRM',
+      'налог округлён или вне границ CRM',
+    ])
+    const third = { discount: 10.005, discount_type: 'amount' }
+    expect(toDealProduct(line(8, 10, BASIC, third))).toMatchObject({
+      discount: 10.01,
+      unmapped: third,
+    })
+    // Скидка суммой больше строки: база её пустила бы, а сумма строки стала бы отрицательной.
+    const over = line(5, 10, BASIC, { discount: 100.01, discount_type: 'amount' })
+    expect(toDealProduct(over)).toMatchObject({ discount: 0, unmapped: { discount: 100.01 } })
+    for (const quantity of [1_000_001, 0.1234567]) {
+      expect(toDealProduct(line(6, 10, BASIC, { quantity })).unmapped).toEqual({ quantity })
+    }
   })
 
   it('запись не той формы — ошибка без данных записи', () => {
     expect(() => toDealProduct({ id: 1, deal_id: 'Особа', product_id: 2 })).toThrow(
       /deal_product.*deal_id/,
     )
+  })
+})
+
+describe('checkLineSum: сумма строки CRM против `sum` Pipedrive', () => {
+  // 3 × 100 − 10: скидка на строку — 290, на единицу — 270.
+  const amount = { quantity: 3, item_price: 100, discount: 10, discount_type: 'amount' }
+  const sumOf = (sum: number, extra: Record<string, unknown> = {}) =>
+    line(1, 10, BASIC, { ...amount, ...extra, sum })
+
+  it('правило скидки суммой — на строку: разошлась строка, где Pipedrive считал на единицу', () => {
+    expect(checkLineSum(sumOf(290), 'line')).toEqual({ cents: null, hint: null })
+    expect(checkLineSum(sumOf(270), 'line')).toEqual({ cents: 2000, hint: 'discount' })
+  })
+
+  it('правило — на единицу: разошлась строка, где Pipedrive считал на строку', () => {
+    expect(checkLineSum(sumOf(270), 'unit')).toEqual({ cents: null, hint: null })
+    expect(checkLineSum(sumOf(290), 'unit')).toEqual({ cents: -2000, hint: 'discount' })
+  })
+
+  it('по умолчанию — правило CRM (AMOUNT_DISCOUNT_RULE)', () => {
+    for (const sum of [290, 270]) {
+      expect(checkLineSum(sumOf(sum))).toEqual(checkLineSum(sumOf(sum), AMOUNT_DISCOUNT_RULE))
+    }
+  })
+
+  it('налог сверху, копейка округления, отрицательная цена, нет sum', () => {
+    const taxed = { discount: 0, tax: 20, tax_method: 'exclusive' }
+    expect(checkLineSum(sumOf(360, taxed))).toEqual({ cents: null, hint: null })
+    expect(checkLineSum(sumOf(300, taxed))).toEqual({ cents: 6000, hint: 'tax' })
+    expect(checkLineSum(sumOf(290.01))).toEqual({ cents: null, hint: null })
+    expect(checkLineSum(sumOf(-300, { item_price: -100, discount: 0 }))).toEqual({
+      cents: 30000,
+      hint: null,
+    })
+    expect(checkLineSum(line(1, 10, BASIC))).toBeNull()
   })
 })
 
@@ -524,6 +641,45 @@ describe('writeDealProducts', () => {
     expect(await linked('deal_product', 7301)).not.toBeNull()
   })
 
+  it('сделку удалили, слили или её нет в Pipedrive — PENDING_LINK строк закрыта вместе со сделкой', async () => {
+    const leave: [number, (raw: ReturnType<typeof deal>) => Promise<unknown>][] = [
+      [3011, (raw) => upsertDeal(ctx, { ...raw, is_deleted: true, update_time: T3 })],
+      [3012, () => trashLinked(sync.appDb, 3012)],
+      [3013, () => mergeLinked(sync.appDb, 3013, 1003)],
+    ]
+    for (const [id, gone] of leave) {
+      const raw = deal(id, { products_count: 1 })
+      pdLines = [line(id, id, LATE + 5)]
+      await pass([raw])
+      await upsertDeal(ctx, raw)
+      await raiseIssue(sync.appDb, {
+        entity: 'deal_product',
+        pipedriveId: id,
+        projectId: alpi,
+        code: 'PENDING_LINK',
+        blocking: true,
+      })
+      expect((await openIssues(id)).map((issue) => issue.project_id)).toEqual([alpi, null])
+      await gone(raw)
+      expect(await openIssues(id)).toEqual([])
+    }
+  })
+
+  it('сделку убрал в корзину человек — её строк никто не ждёт, прежняя проблема закрыта', async () => {
+    const raw = deal(3014, { products_count: 1 })
+    pdLines = [line(3014, 3014, BASIC)]
+    await pass([raw])
+    expect(await openIssues(3014)).toHaveLength(1)
+    await upsertDeal(ctx, raw)
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: sql`now()`, deleted_by: sql`(select id from "user" limit 1)` })
+      .where('id', '=', await dealId(3014))
+      .execute()
+    expect(await pass([raw])).toEqual([])
+    expect(await openIssues(3014)).toEqual([])
+  })
+
   it('удалённая в Pipedrive сделка — строки не трогаются, её проблемы закрываются', async () => {
     const id = await dealId(1003)
     // Строка 7101 сменила товар на неизвестный каталогу: прежняя строка остаётся, проблема открыта.
@@ -540,68 +696,174 @@ describe('writeDealProducts', () => {
     expect(await lines(id)).toEqual(before)
   })
 
-  it('то, чему нет места в строке CRM, — в pipedrive_unmapped сделки', async () => {
-    pdLines = [line(7501, 1002, BASIC, { quantity: 2.5, discount: 15, comments: 'Знижка' })]
-    const [write] = await pass([deal(1002, { products_count: 1 })])
-    expect(write).toMatchObject({ created: 1 })
-    const unmapped = await withProject(sync.appDb, alpi, (trx) =>
-      trx
-        .selectFrom('pipedrive_unmapped')
-        .select('data')
-        .where('entity_type', '=', 'deal')
-        .where('entity_id', '=', '1002')
-        .executeTakeFirst(),
-    )
-    expect(unmapped?.data).toEqual({
-      [DEAL_PRODUCTS_KEY]: {
-        7501: { quantity: 2.5, discount: 15, discount_type: 'percentage', comments: 'Знижка' },
-      },
+  it('скидка, налог, примечание и 2,5 — в строке; сменилась только скидка — строка обновилась', async () => {
+    const id = await dealId(1002)
+    const amount = async () =>
+      (
+        await sync.owner
+          .selectFrom('deal')
+          .select('amount')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow()
+      ).amount
+    const before = await amount()
+    const own = { quantity: 2.5, tax: 20, tax_method: 'exclusive', comments: 'Знижка' }
+    pdLines = [
+      line(7501, 1002, BASIC, { ...own, discount: 15, product_variation_id: 7 }),
+      line(7502, 1002, PRO, { discount: 9.5, discount_type: 'amount', item_price: -1 }),
+    ]
+    const raw = deal(1002, { products_count: 2 })
+    expect(await pass([raw])).toEqual([expect.objectContaining({ created: 2 })])
+    const find = async () => {
+      const line = await linked('deal_product', 7501)
+      return (await lines(id)).find((l) => l.id === line)
+    }
+    const values = {
+      quantity: 2.5,
+      unit_price: '100.00',
+      discount: 15,
+      discount_type: 'percentage',
+      tax: 20,
+      tax_method: 'exclusive',
+      comment: 'Знижка',
+    }
+    expect(await find()).toMatchObject(values)
+    // Скидку строки с отрицательной ценой снять не с чего: в служебной таблице и она.
+    const left = { item_price: -1, discount: 9.5, discount_type: 'amount' }
+    expect(await section(1002)).toEqual({ 7501: { product_variation_id: 7 }, 7502: left })
+    expect(await pass([raw])).toEqual([expect.objectContaining({ updated: 0, unchanged: 2 })])
+
+    pdLines[0] = line(7501, 1002, BASIC, { ...own, discount: 16, update_time: T2 })
+    expect(await pass([raw])).toEqual([expect.objectContaining({ updated: 1, unchanged: 1 })])
+    expect(await find()).toMatchObject({ ...values, discount: 16 })
+    expect(await section(1002)).toEqual({ 7502: left })
+    expect(await amount()).toBe(before)
+  })
+
+  it('примечание длиннее предела: символ на границе не делится, повтор ничего не меняет', async () => {
+    const raw = deal(1020, { products_count: 1 })
+    await upsertDeal(ctx, raw)
+    const comments = `${'я'.repeat(4999)}😀 далі`
+    pdLines = [line(7520, 1020, BASIC, { comments })]
+    await pass([raw])
+    expect(await lines(await dealId(1020))).toMatchObject([{ comment: 'я'.repeat(4999) }])
+    expect(await section(1020)).toEqual({ 7520: { comments } })
+    expect(await pass([raw])).toEqual([expect.objectContaining({ updated: 0, unchanged: 1 })])
+  })
+
+  it('смена товара и перенос строки в другую сделку сохраняют скидку, налог и примечание', async () => {
+    const own = {
+      discount: 5,
+      tax: 7,
+      tax_method: 'inclusive',
+      comments: 'Нотатка',
+      quantity: 1.25,
+    }
+    const kept = {
+      quantity: 1.25,
+      discount: 5,
+      discount_type: 'percentage',
+      tax: 7,
+      tax_method: 'inclusive',
+      comment: 'Нотатка',
+    }
+    for (const id of [1010, 1011]) await upsertDeal(ctx, deal(id, { products_count: 1 }))
+    pdLines = [line(7510, 1010, BASIC, own)]
+    await pass([deal(1010, { products_count: 1 })])
+    pdLines = [line(7510, 1010, PRO, { ...own, update_time: T2 })]
+    await pass([deal(1010, { products_count: 1 })])
+    const pro = await linked('product', PRO)
+    expect(await lines(await dealId(1010))).toMatchObject([{ ...kept, product_id: pro }])
+
+    pdLines = [line(7510, 1011, PRO, { ...own, update_time: T3 })]
+    await pass([deal(1011, { products_count: 1 }), deal(1010, { products_count: 0 })])
+    expect(await lines(await dealId(1011))).toMatchObject([{ ...kept, product_id: pro }])
+    expect(await lines(await dealId(1010))).toEqual([])
+  })
+
+  it('прежняя загрузка: та же версия переносит скидку из служебной таблицы в строку и убирает её оттуда', async () => {
+    await upsertDeal(ctx, deal(1012, { products_count: 2 }))
+    const id = await dealId(1012)
+    const own = { quantity: 1.5, discount: 10, tax: 20, tax_method: 'inclusive', comments: 'Опис' }
+    pdLines = [line(7520, 1012, BASIC, own), line(7521, 1012, PRO, own)]
+    const raw = deal(1012, { products_count: 2 })
+    await pass([raw])
+    // Так писала прежняя загрузка: количество вверх, остальное — в служебной таблице.
+    const old = { quantity: 1.5, discount: 10, discount_type: 'percentage', comments: 'Опис' }
+    await sync.owner
+      .updateTable('deal_product')
+      .set({ quantity: 2, discount: 0, tax: 0, tax_method: 'none', comment: null })
+      .where('deal_id', '=', id)
+      .execute()
+    // Вторую строку с тех пор правили в CRM: её время новее версии Pipedrive.
+    const edited = await linked('deal_product', 7521)
+    await sync.owner
+      .updateTable('deal_product')
+      .set({ discount: 33, updated_at: new Date() })
+      .where('id', '=', edited)
+      .execute()
+    await sync.owner
+      .insertInto('pipedrive_unmapped')
+      .values({
+        project_id: alpi,
+        entity_type: 'deal',
+        entity_id: '1012',
+        data: JSON.stringify({ [DEAL_PRODUCTS_KEY]: { 7520: old, 7521: old } }),
+      })
+      .execute()
+
+    expect(await pass([raw])).toEqual([expect.objectContaining({ updated: 1, unchanged: 1 })])
+    const rows = await lines(id)
+    expect(rows.find((l) => l.id !== edited)).toMatchObject({
+      quantity: 1.5,
+      discount: 10,
+      tax: 20,
+      tax_method: 'inclusive',
+      comment: 'Опис',
     })
-    pdLines = [line(7501, 1002, BASIC, { quantity: 3, update_time: T2 })]
-    await pass([deal(1002, { products_count: 1 })])
-    const cleared = await withProject(sync.appDb, alpi, (trx) =>
-      trx
-        .selectFrom('pipedrive_unmapped')
-        .select('data')
-        .where('entity_type', '=', 'deal')
-        .where('entity_id', '=', '1002')
-        .executeTakeFirst(),
-    )
-    expect(cleared?.data ?? {}).toEqual({})
+    expect(rows.find((l) => l.id === edited)).toMatchObject({ quantity: 2, discount: 33 })
+    expect(await section(1012)).toEqual({ 7521: old })
+    expect(await pass([raw])).toEqual([expect.objectContaining({ updated: 0, unchanged: 2 })])
+
+    // Разница в любом одном поле — уже не «та же строка».
+    for (const other of [
+      { quantity: 2 },
+      { unit_price: 99 },
+      { discount: 0 },
+      { discount_type: 'amount' as const },
+      { tax: 0, tax_method: 'none' as const },
+      { tax_method: 'exclusive' as const },
+      { comment: null },
+    ]) {
+      const first = await linked('deal_product', 7520)
+      await sync.owner.updateTable('deal_product').set(other).where('id', '=', first).execute()
+      expect(await pass([raw]), JSON.stringify(other)).toEqual([
+        expect.objectContaining({ updated: 1, unchanged: 1 }),
+      ])
+    }
   })
 
   it('те же числа в более новой версии сдвигают время строки: опоздавшая версия между ними ничего не пишет', async () => {
     await upsertDeal(ctx, deal(1005, { products_count: 1 }))
     const id = await dealId(1005)
-    const section = async () =>
-      (
-        await withProject(sync.appDb, alpi, (trx) =>
-          trx
-            .selectFrom('pipedrive_unmapped')
-            .select('data')
-            .where('entity_type', '=', 'deal')
-            .where('entity_id', '=', '1005')
-            .executeTakeFirst(),
-        )
-      )?.data
     const raw = deal(1005, { products_count: 1 })
 
     pdLines = [line(7601, 1005, BASIC, { quantity: 3, update_time: T2 })]
     await pass([raw])
-    pdLines = [line(7601, 1005, BASIC, { quantity: 3, discount: 5, update_time: T3 })]
+    pdLines = [line(7601, 1005, BASIC, { quantity: 3, product_variation_id: 5, update_time: T3 })]
     const [same] = await pass([raw])
     expect(same).toMatchObject({ updated: 1, created: 0 })
     const [row] = await lines(id)
     expect(row && iso(row.updated_at)).toBe(iso(T3))
-    const withDiscount = { 7601: { discount: 5, discount_type: 'percentage' } }
-    expect(await section()).toEqual({ [DEAL_PRODUCTS_KEY]: withDiscount })
+    const variation = { 7601: { product_variation_id: 5 } }
+    expect(await section(1005)).toEqual(variation)
 
     // Версия между T2 и T3 пришла последней — строка и раздел остаются от T3.
     pdLines = [line(7601, 1005, BASIC, { quantity: 9, update_time: '2025-04-20T00:00:00Z' })]
     const [late] = await pass([raw])
     expect(late).toMatchObject({ updated: 0, unchanged: 1 })
     expect(await lines(id)).toEqual([row])
-    expect(await section()).toEqual({ [DEAL_PRODUCTS_KEY]: withDiscount })
+    expect(await section(1005)).toEqual(variation)
 
     // Более новая версия с товаром не из каталога: строка не записана — прежняя строка и её
     // запись раздела остаются.
@@ -609,7 +871,7 @@ describe('writeDealProducts', () => {
     const [pending] = await pass([raw])
     expect(pending).toMatchObject({ pending: 1 })
     expect(await lines(id)).toEqual([row])
-    expect(await section()).toEqual({ [DEAL_PRODUCTS_KEY]: withDiscount })
+    expect(await section(1005)).toEqual(variation)
   })
 
   it('старый список другой сделки не забирает строку, записанную позже', async () => {

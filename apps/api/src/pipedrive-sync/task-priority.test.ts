@@ -380,7 +380,7 @@ describe('архив, снятый до того, как справочник с
     const result = finished(
       await load(base, { fromArchive: run, log: (m: string) => logs.push(m) }),
     )
-    expect(logs.join('\n')).toMatch(/Справочник полей задач не выгружен: .*403/)
+    expect(logs.join('\n')).toMatch(/Справочник не выгружен \(activity_fields\): .*403/)
     expect(result.unfinished).toEqual([])
     // Слово понятно и без справочника.
     expect(await inCrm(base)).toEqual(onlyWords())

@@ -257,7 +257,7 @@ function userOf(pdId: number): string {
 
 async function loadPersons(rawPersons: unknown[]) {
   const index = indexDeals(indexedDeals, rawPersons)
-  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of rawPersons) {
     const id = (raw as { id: number }).id
     await upsertContact(partyCtx, raw, await projectTargets(sync.appDb, 'contact', id, index))
@@ -283,7 +283,7 @@ beforeAll(async () => {
   }
 
   const index = indexDeals(indexedDeals, persons)
-  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of organizations) {
     await upsertOrganization(
       partyCtx,
@@ -410,6 +410,32 @@ describe('преобразование', () => {
     expect(toTask(activity(6, { due_date: null })).unmapped).toEqual({})
     expect(toTask(activity(2, { subject: '   ' })).subject).toBeNull()
     expect(toTask(activity(3, { owner_id: 0 })).ownerPipedriveId).toBeNull()
+  })
+
+  it('место — адрес объекта или строка; длинное обрезано, полное — отдельно; заметка до 100 000 знаков', () => {
+    const address = 'вул. Вигадана, 1, Київ'
+    expect(
+      toTask(activity(1, { location: { value: ` ${address} `, country: 'UA' } })),
+    ).toMatchObject({ location: address, unmapped: {} })
+    expect(toTask(activity(2, { location: address })).location).toBe(address)
+    for (const location of [null, undefined, '', { value: null }, { value: ' ' }, 7, []]) {
+      expect(toTask(activity(3, { location }))).toMatchObject({ location: null, unmapped: {} })
+    }
+    const long = 'я'.repeat(1001)
+    expect(toTask(activity(4, { location: { value: long } }))).toMatchObject({
+      location: 'я'.repeat(1000),
+      unmapped: { location: long },
+    })
+    const emoji = `${'я'.repeat(999)}😀`
+    expect(toTask(activity(5, { location: emoji })).location).toBe('я'.repeat(999))
+    expect(toTask(activity(5, { note: 'я'.repeat(100_000) }))).toMatchObject({
+      note: 'я'.repeat(100_000),
+      unmapped: {},
+    })
+    expect(toTask(activity(6, { note: 'я'.repeat(100_001) }))).toMatchObject({
+      note: 'я'.repeat(100_000),
+      unmapped: { note: 'я'.repeat(100_001) },
+    })
   })
 
   it('сроки — в часовом поясе проекта; без времени — на день; без даты — без сроков', () => {
@@ -899,6 +925,53 @@ describe('запись', () => {
       await upsertTask(ctx, none)
       expect((await schedule(5112))[0]).toBe('2025-03-01')
     })
+  })
+
+  it('место и длинная заметка: та же версия дописывает их после прежней загрузки; правку в CRM — нет', async () => {
+    const id = 5130
+    const text = 'я'.repeat(30_000)
+    const location = 'вул. Вигадана, 1, Київ'
+    const raw = activity(id, { person_id: 903, note: text, location: { value: location } })
+    const state = () =>
+      sql<{ location: string | null; note: string | null; updated_at: Date; data: unknown }>`
+        select t.location, t.note, t.updated_at, u.data
+        from external_link l
+        join task t on t.id::text = l.entity_id
+        left join pipedrive_unmapped u on u.entity_type = 'task' and u.entity_id = l.external_id
+        where l.entity_type = 'task' and l.external_id = ${String(id)}
+      `
+        .execute(sync.owner)
+        .then(({ rows }) => rows[0])
+    await upsertTask(ctx, raw)
+    const written = await state()
+    expect(written).toMatchObject({ location, note: text, data: null })
+    // Как после прежней загрузки: место отброшено, заметка обрезана, полная — в служебной таблице.
+    await sql`
+      update task set location = null, note = left(note, 20000), updated_at = updated_at
+      where id = (select entity_id::uuid from external_link
+        where entity_type = 'task' and external_id = ${String(id)})
+    `.execute(sync.owner)
+    await sync.owner
+      .insertInto('pipedrive_unmapped')
+      .values({
+        project_id: alpi,
+        entity_type: 'task',
+        entity_id: String(id),
+        data: JSON.stringify({ standard_fields: { note: text }, custom: { own: 1 } }),
+      })
+      .execute()
+    for (let pass = 1; pass <= 2; pass++) {
+      expect((await upsertTask(ctx, raw))[0]?.outcome).toBe('unchanged')
+      // Перенесённое из служебной таблицы ушло, прочее в ней осталось.
+      expect(await state()).toEqual({ ...written, data: { custom: { own: 1 } } })
+    }
+    await sql`
+      update task set location = 'Офіс', updated_at = now()
+      where id = (select entity_id::uuid from external_link
+        where entity_type = 'task' and external_id = ${String(id)})
+    `.execute(sync.owner)
+    await upsertTask(ctx, raw)
+    expect((await state())?.location).toBe('Офіс')
   })
 
   describe('важность (тикет 38)', () => {

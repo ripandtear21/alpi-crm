@@ -175,10 +175,21 @@ export function deal(n: number, extra: Record<string, unknown> = {}) {
     expected_close_date: null,
     lost_reason: status === 'lost' ? 'Дорого' : null,
     products_count: n <= 5 ? 1 : 0,
+    // Участник один — основной контакт.
+    participants_count: extra.person_id === null ? 0 : 1,
     custom_fields: n === 1 ? { [CITY_KEY]: 'Київ-Тест' } : {},
     ...extra,
   }
 }
+
+/** Ответ `/v1/deals/{id}/participants`: персоны — вложенными, как их отдаёт v1; удалённые — с признаком. */
+export const participantItems = (persons: readonly number[], deleted: readonly number[] = []) =>
+  persons.map((value, i) => ({
+    id: 8001 + i,
+    person_id: { value, name: `Особа ${value}`, active_flag: !deleted.includes(value) },
+    active_flag: true,
+    add_time: '2025-03-01 08:00:00',
+  }))
 
 export const DEALS = Array.from({ length: 50 }, (_, i) => deal(i + 1))
 
@@ -250,6 +261,11 @@ export interface FakeLoadOptions {
   /** Задачи и заметки сверх ACTIVITIES и NOTES. */
   extraActivities?: unknown[]
   extraNotes?: unknown[]
+  /**
+   * Участники сделки по её id; `participants_count` в сделке ставит тест. Нет здесь — один основной
+   * контакт.
+   */
+  participants?: Record<number, readonly unknown[]>
   /** Путь, на который Pipedrive отвечает 500 (обрыв). */
   failPath?: string
   /**
@@ -303,6 +319,16 @@ export function fakeLoadPipedrive(options: FakeLoadOptions = {}) {
     if (path === '/api/v2/deals/products') {
       const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
       return cursorList(DEAL_PRODUCTS.filter((item) => ids.includes(item.deal_id)))
+    }
+    const participants = /^\/v1\/deals\/(\d+)\/participants$/.exec(path)
+    if (participants) {
+      const id = Number(participants[1])
+      const found = byId.deals?.find((r) => (r as { id: number }).id === id) as
+        | { person_id: number | null }
+        | undefined
+      if (!found) return new Response('{}', { status: 404 })
+      const main = found.person_id === null ? [] : [found.person_id]
+      return v1List([...(options.participants?.[id] ?? participantItems(main))])
     }
     const one = /^\/api\/v2\/(persons|organizations|deals)\/(\d+)$/.exec(path)
     if (one) {
