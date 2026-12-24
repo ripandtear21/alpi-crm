@@ -1,4 +1,5 @@
 import type { Database } from '@alpi/db'
+import type { Page } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { PRIORITY, plainText } from './volume-content.ts'
 import { is, MANY_PHONE, PERSON_LABELS, type Volume, volumeRecords } from './volume-fake.ts'
@@ -263,8 +264,14 @@ export async function sampleRecords(
     (f) => [f.file_name, `https://drive.google.com/open?id=${f.remote_id}`],
     async (id, f) => {
       const on = await inAlpi('deal', f.deal_id ?? 0)
-      const answer = await get(`/v1/deals/${on}/files`)
-      const list = (Array.isArray(answer) ? answer : (answer as { items: Json[] }).items) as Json[]
+      const list: Json[] = []
+      let cursor: string | null = ''
+      while (cursor !== null) {
+        const next = cursor && `?cursor=${encodeURIComponent(cursor)}`
+        const page = (await get(`/v1/deals/${on}/files${next}`)) as Page<Json>
+        list.push(...page.data)
+        cursor = page.next_cursor
+      }
       const file = list.find((item) => item.id === id)
       return [file?.name, file?.url]
     },
