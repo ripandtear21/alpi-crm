@@ -32,39 +32,37 @@ Code: `packages/db/migrations/0079_fields_from_pipedrive.ts:49-60` · key lines:
 
 ## 3. День рождения не сдвигается поясом
 
-Code: `apps/api/src/contacts/birthdays.ts:9-22` · key lines: 17
+Code: `apps/api/src/contacts/birthdays.ts:8-8` · key lines: 8
 ```ts
-export async function birthdaysOf(
-  db: Kysely<Database>,
-  rows: readonly Pick<Selectable<ContactTable>, 'id' | 'birthday'>[],
-): Promise<Map<string, string>> {
-  const ids = rows.flatMap((row) => (row.birthday === null ? [] : [row.id]))
-  if (ids.length === 0) return new Map()
-  const days = await db
-    .selectFrom('contact')
-    .select(['id', sql<string>`to_char(birthday, 'YYYY-MM-DD')`.as('day')])
-    .where('id', 'in', ids)
-    .where('birthday', 'is not', null)
-    .execute()
-  return new Map(days.map((row) => [row.id, row.day]))
-}
+export const BIRTHDAY_DAY = sql<string | null>`to_char(contact.birthday, 'YYYY-MM-DD')`
 ```
 - Что делает: читает день из базы готовым текстом `ГГГГ-ММ-ДД`.
 - Почему здесь: драйвер базы превращает дату в момент времени по поясу процесса; пункт 1 тикета называет поле датой.
 - Без него: на сервере с другим поясом день рождения уезжал бы на сутки.
 - Требование: [Что сделать](../issues/23-fields-from-pipedrive.md#что-сделать)
-- Риски и пробелы test-ов: тест меняет часовой пояс процесса: `apps/api/src/contacts/pipedrive-fields.test.ts`. На страницу списка — один дополнительный запрос.
+- Риски и пробелы test-ов: тест меняет часовой пояс процесса: `apps/api/src/contacts/pipedrive-fields.test.ts`. В списке это столбец того же запроса.
 
 ## 4. Блок «З Pipedrive»: белый список
 
-Code: `apps/api/src/contacts/pipedrive-info.ts:36-39` · key lines: 37, 38
+Code: `apps/api/src/contacts/pipedrive-info.ts:37-51` · key lines: 49, 50
 ```ts
+const each = <T>(item: z.ZodType<T>) =>
+  z
+    .array(z.unknown())
+    .catch([])
+    .transform((list) =>
+      list.flatMap((value) => {
+        const read = item.safeParse(value)
+        return read.success ? [read.data] : []
+      }),
+    )
+
 const InfoSchema = z.object({
-  labels: z.array(Text).catch([]),
-  messengers: z.array(z.object({ label: Text.nullable().catch(null), value: Text })).catch([]),
+  labels: each(Text),
+  messengers: each(z.object({ label: Text.nullable().catch(null), value: Text })),
 })
 ```
-- Что делает: берёт из служебной строки только названия меток, подписи и значения мессенджеров. Остальные ключи отбрасывает.
+- Что делает: берёт из служебной строки только названия меток, подписи и значения мессенджеров. Остальные ключи отбрасывает, негодный элемент пропускает.
 - Почему здесь: пункт 3 тикета: блок не обходит скрытые группы полей, служебные данные в ответ не попадают. В той же строке `pipedrive_unmapped` лежат значения полей скрытых групп, поэтому раздел отдельный.
 - Без него: вместе с метками роль увидела бы id и всё, что загрузка положит рядом.
 - Требование: [Что сделать](../issues/23-fields-from-pipedrive.md#что-сделать)
@@ -72,81 +70,78 @@ const InfoSchema = z.object({
 
 ## 5. Блок читает и слитые контакты
 
-Code: `apps/api/src/contacts/pipedrive-info.ts:50-66` · key lines: 54, 62
+Code: `apps/api/src/contacts/pipedrive-info.ts:65-75` · key lines: 65, 72
 ```ts
+  const ids = (await contactChains(db, [id])).get(id) ?? [id]
   const { rows } = await sql<{ info: unknown }>`
-    with recursive chain(id) as (
-      select cast(${id} as uuid)
-      union
-      select c.id from contact c join chain on c.merged_into_id = chain.id
-    )
     select u.data -> ${CONTACT_INFO_KEY}::text as info
-    from chain
-    join external_link l
-      on l.entity_type = 'contact' and l.source = ${PIPEDRIVE_SOURCE} and l.entity_id = chain.id::text
+    from external_link l
     join pipedrive_unmapped u
       on u.project_id = l.project_id and u.entity_type = l.entity_type and u.entity_id = l.external_id
-    where u.data ? ${CONTACT_INFO_KEY}::text
-    order by (chain.id = cast(${id} as uuid)) desc, l.created_at, l.external_id
+    where l.entity_type = 'contact' and l.source = ${PIPEDRIVE_SOURCE}
+      and l.entity_id = any(cast(${ids} as text[]))
+      and u.data ? ${CONTACT_INFO_KEY}::text
+    order by (l.entity_id = ${id}) desc, l.created_at, l.external_id
   `.execute(db)
-  const labels = new Set<string>()
-  const messengers = new Map<string, PipedriveMessenger>()
 ```
-- Что делает: собирает разделы самого контакта и всех, кого в него слили.
+- Что делает: собирает разделы самого контакта и всех, кого в него слили. id передаёт готовым текстом, чтобы сработал индекс.
 - Почему здесь: пункт 6 тикета: метки и мессенджеры объединяются, откат возвращает всё.
 - Без него: после слияния метки второго контакта пропали бы с экрана. Если их копировать, откату пришлось бы разбирать, чьи они.
 - Требование: [Что сделать](../issues/23-fields-from-pipedrive.md#что-сделать)
-- Риски и пробелы test-ов: слияние, вложенное слияние и откат — в `apps/api/src/contacts/pipedrive-fields.test.ts`.
+- Риски и пробелы test-ов: слияние, вложенное слияние и откат — в `apps/api/src/contacts/pipedrive-fields.test.ts`. Без индекса карточка на 150 тыс. контактов открывалась бы больше полсекунды; план закреплён в `apps/api/src/contacts/pipedrive-info-plan.test.ts`.
 
 ## 6. Окончательное удаление стирает и данные слитых
 
-Code: `apps/api/src/change-log/record.ts:114-121` · key lines: 118, 120
+Code: `apps/api/src/change-log/record.ts:115-122` · key lines: 118, 121
 ```ts
 export async function purgeFromTrash(
   author: ChangeAuthor,
   entity: { type: ChangeLogEntity; id: string },
+  chain: readonly string[] = [entity.id],
 ): Promise<void> {
-  const ids = await recordWithMerged(author.db, entity)
   await sql`select purge_from_trash(${entity.type}, ${entity.id}::uuid)`.execute(author.db)
-  await purgeRecordUnmapped(author.db, entity.type, ids)
+  await purgeRecordUnmapped(author.db, entity.type, chain)
 }
 ```
-- Что делает: до стирания запоминает всю цепочку слитых записей, после — удаляет служебные строки каждой.
-- Почему здесь: пункт 7 тикета: это личные данные. Цепочку читают заранее: после стирания её уже нет.
+- Что делает: получает всю цепочку слитых записей и после стирания удаляет служебные строки каждой.
+- Почему здесь: пункт 7 тикета: это личные данные. Цепочку читает вызывающий, до стирания: после него её уже нет.
 - Без него: метки и мессенджеры слитого контакта лежали бы в базе до ночной очистки корзины.
 - Требование: [Что сделать](../issues/23-fields-from-pipedrive.md#что-сделать)
 - Риски и пробелы test-ов: правило действует и для сделок: там раньше тоже ждали очистки.
 
 ## 7. Адрес внешней ссылки
 
-Code: `apps/api/src/files/external-url.ts:9-14` · key lines: 12
+Code: `packages/shared/src/https-url.ts:22-26` · key lines: 25
 ```ts
-export function readExternalUrl(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || !URL.canParse(raw)) return undefined
-  const url = new URL(raw)
-  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return undefined
-  return url.href.length > MAX_EXTERNAL_URL_LENGTH ? undefined : url.href
+export function parseHttpsUrl(text: string): HttpsUrl | null {
+  if (!URL.canParse(text)) return null
+  const url = new URL(text)
+  return url.protocol === 'https:' && url.username === '' && url.password === '' ? url : null
 }
 ```
 - Что делает: принимает только `https` без имени и пароля в адресе и возвращает его в едином виде.
-- Почему здесь: пункт 1 тикета: адрес `https`. Запрет имени и пароля — уточнение к тикету.
+- Почему здесь: пункт 1 тикета: адрес `https`. Запрет имени и пароля — уточнение к тикету. Сервер и экран проверяют одной функцией.
 - Без него: в карточку попал бы `javascript:` или адрес, где настоящий сайт спрятан после «@».
 - Требование: [Что сделать](../issues/23-fields-from-pipedrive.md#что-сделать)
 - Риски и пробелы test-ов: сервер по адресу не ходит: жива ли ссылка, CRM не знает.
 
 ## 8. Хранилище у ссылки не трогают
 
-Code: `apps/api/src/trash/purgers.ts:183-185` · key lines: 184
+Code: `apps/api/src/files/content.ts:10-16` · key lines: 15
 ```ts
-      for (const { storage_key: key } of rows) {
-        if (key !== null) afterCommit(trx, () => storage.delete(key))
-      }
+export function deleteContentAfterCommit(
+  db: Kysely<Database>,
+  storage: FileStorage,
+  { storage_key: key }: { storage_key: string | null },
+): void {
+  if (key !== null) afterCommit(db, () => storage.delete(key))
+}
 ```
-- Что делает: при очистке корзины стирает содержимое только у строк, где оно есть.
+- Что делает: стирает содержимое только у строк, где оно есть. Эту функцию вызывают удаление, корзина и ночная очистка.
 - Почему здесь: у ссылки ключа хранилища нет. Содержимое стирается после фиксации — правило crm-build/28.
 - Без него: очистка обращалась бы к хранилищу с пустым ключом.
 - Требование: [Что сделать](../issues/23-fields-from-pipedrive.md#что-сделать)
-- Риски и пробелы test-ов: хранилище теста отказывает на любой вызов: `apps/api/src/files/link.test.ts`. Удаление вручную устроено так же.
+- Риски и пробелы test-ов: хранилище теста отказывает на любой вызов: `apps/api/src/files/link.test.ts`. Уборка объектов без строки ссылки за файлы с содержимым не считает: `apps/api/src/trash/cleanup.test.ts`.
 
 ## 9. Фильтр по дню рождения
 
@@ -171,13 +166,11 @@ Code: `apps/api/src/filters/compile.ts:1016-1025` · key lines: 1019, 1021
 
 ## 10. Внешняя ссылка на экране
 
-Code: `apps/web/src/ui/external-link.tsx:9-23` · key lines: 11, 13, 19
+Code: `apps/web/src/ui/external-link.tsx:7-19` · key lines: 9, 15
 ```tsx
-export function httpsUrl(text: string | null): URL | null {
+export function httpsUrl(text: string | null): HttpsUrl | null {
   const value = text?.trim() ?? ''
-  if (!/^https:\/\/\S+$/i.test(value) || !URL.canParse(value)) return null
-  const url = new URL(value)
-  return url.username === '' && url.password === '' ? url : null
+  return /^https:\/\/\S+$/i.test(value) ? parseHttpsUrl(value) : null
 }
 
 /** Новая вкладка; сайту не передаётся ни адрес страницы CRM, ни доступ к её окну. */
@@ -205,17 +198,17 @@ export function ExternalLink({ href, children }: { href: string; children: React
 - `pnpm vitest run packages/db packages/shared` — код 0.
 - `pnpm vitest run apps/api/src/contacts apps/api/src/files apps/api/src/tasks apps/api/src/merge apps/api/src/trash apps/api/src/history` — код 0.
 - `gate fast` — код 0.
-- Восемь правил по очереди ломали — каждый раз падал тест.
+- Двенадцать правил по очереди ломали — каждый раз падал тест.
 - Полный набор тестов и e2e выполняет CI.
 
 ## Проверить себя
 
 1. Контакт А слили в контакт Б и потом откатили. Как метки А вернулись к нему?
    - Ответ: их никуда не переносили. Карточка Б читала раздел А по цепочке слияния; откат её разорвал.
-   - Строки: `apps/api/src/contacts/pipedrive-info.ts:50-66`
+   - Строки: `apps/api/src/contacts/pipedrive-info.ts:65-75`
 2. Почему раздел с метками отдельный, а не весь `pipedrive_unmapped`?
    - Ответ: рядом лежат значения полей из скрытых групп. Блок показал бы роли то, что ей закрыто.
-   - Строки: `apps/api/src/contacts/pipedrive-info.ts:36-39`
+   - Строки: `apps/api/src/contacts/pipedrive-info.ts:37-51`
 3. Почему в базе две проверки у файла, а не одна проверка адреса?
    - Ответ: вторая держит «либо содержимое, либо ссылка»: без неё была бы возможна строка без того и другого.
    - Строки: `packages/db/migrations/0079_fields_from_pipedrive.ts:49-60`
