@@ -8,6 +8,7 @@ import {
   addExistingMember,
   assignRole,
   changeMemberTeams,
+  changeProfile,
   createMember,
   disableMember,
   enableMember,
@@ -15,10 +16,12 @@ import {
   listMembers,
   type MemberContext,
   type MemberErrorCode,
+  memberEmail,
   type NewMemberInput,
   normalizeEmail,
   normalizeName,
   type Outcome,
+  resetSignIn,
   setAcceptsNewDeals,
   setMemberTeam,
   type TeamsChange,
@@ -104,6 +107,22 @@ function readNewMember(body: Record<string, unknown>): NewMemberInput | string {
 
 function invalid(c: Ctx, path: string) {
   return fail(c, 400, 'INVALID_MEMBER', { path })
+}
+
+const CODE = /^\d{6}$/
+
+/**
+ * Код второго фактора того, кто меняет (тикет crm-build/31): null — верен, иначе готовый отказ.
+ * Проверяет Better Auth, неверные коды ограничены вместе с кодами на его же страницах
+ * (auth/attempt-limit.ts). До блокировок в базе: предел попыток может подождать.
+ */
+async function refuseCode(c: Ctx, auth: Auth, code: unknown) {
+  if (typeof code !== 'string' || !CODE.test(code)) return invalid(c, 'code')
+  const checked = await auth.confirmCode(c.req.raw, c.get('session').user.id, code)
+  if (checked === 'ok') return null
+  if (checked === 'invalid') return fail(c, 403, 'SECOND_FACTOR_INVALID')
+  c.header('Retry-After', checked.retryAfter)
+  return c.json({ code: 'TOO_MANY_ATTEMPTS' satisfies MemberErrorCode }, 429)
 }
 
 /** Маршруты участников: `/members`. */
@@ -201,6 +220,31 @@ export function membersRoutes({ auth }: MembersDeps) {
         // Пароль — только в этом ответе; не кэшировать.
         c.header('cache-control', 'no-store')
         return c.json<CreatedMemberResponse>(outcome.value, 200)
+      })
+      // Сброс входа (тикет crm-build/31): { code } — код второго фактора того, кто сбрасывает.
+      // Только сессия, как и маршрут ниже.
+      .post('/:userId/reset-sign-in', requirePermission('users_roles', 'edit'), async (c) => {
+        const refused = await refuseCode(c, auth, (await readBody(c))?.code)
+        if (refused) return refused
+        const outcome = await resetSignIn(memberContext(c), auth, c.req.param('userId'))
+        if (!outcome.ok) return fail(c, outcome.status, outcome.code)
+        c.header('cache-control', 'no-store')
+        return c.json<CreatedMemberResponse>(outcome.value, 200)
+      })
+      // Имя и email (тикет crm-build/31): { name?, email?, code? }; код нужен для нового email.
+      .patch('/:userId', requirePermission('users_roles', 'edit'), async (c) => {
+        const body = await readBody(c)
+        if (!body || (body.name === undefined && body.email === undefined)) return invalid(c, '')
+        const name = body.name === undefined ? undefined : normalizeName(body.name)
+        if (name === null) return invalid(c, 'name')
+        const email = body.email === undefined ? undefined : normalizeEmail(body.email)
+        if (email === null) return invalid(c, 'email')
+        const userId = c.req.param('userId')
+        const current = await memberEmail(c.get('db'), userId)
+        const confirmed = email !== undefined && current !== null && email !== current
+        const refused = confirmed ? await refuseCode(c, auth, body.code) : null
+        if (refused) return refused
+        return respond(c, await changeProfile(memberContext(c), userId, { name, email, confirmed }))
       })
   )
 }

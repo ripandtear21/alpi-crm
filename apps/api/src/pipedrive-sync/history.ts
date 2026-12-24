@@ -39,7 +39,13 @@ import {
   type RecordFailure,
   readCursors,
 } from './poll.ts'
-import { ensureOwner, fetchUsers, type SyncedUser } from './users.ts'
+import {
+  ensureOwner,
+  fetchUsers,
+  linkedAccounts,
+  type PipedriveUser,
+  type SyncedUser,
+} from './users.ts'
 
 // История сделок из changelog Pipedrive (тикет crm-pipedrive-sync/19; ADR 0008; spec.md, «Модель
 // данных», «Лимиты API»).
@@ -365,8 +371,8 @@ export async function mapChangelog(
 // ─── Запись истории сделки ───────────────────────────────────────────────────────────────────
 
 /**
- * Пользователи Pipedrive → учётные записи CRM по email без учёта регистра, как lockAccount (их
- * заводит проход пользователей).
+ * Пользователи Pipedrive → учётные записи CRM по email без учёта регистра, а не нашлось — по прежней
+ * ссылке, как upsertUser (их заводит проход пользователей).
  */
 export async function syncedUsers(
   db: Kysely<Database>,
@@ -383,9 +389,13 @@ export async function syncedUsers(
           .where(sql<string>`lower(email)`, 'in', emails)
           .execute()
   const byEmail = new Map(accounts.map((a) => [a.email, a.id]))
+  const idByEmail = (u: PipedriveUser) =>
+    u.email === null ? undefined : byEmail.get(u.email.toLowerCase())
+  const unknown = users.filter((u) => u.email !== null && !idByEmail(u)).map((u) => u.id)
+  const linked = await db.transaction().execute((trx) => linkedAccounts(trx, unknown))
   const map = new Map<number, SyncedUser>()
   for (const u of users) {
-    const userId = u.email === null ? undefined : byEmail.get(u.email.toLowerCase())
+    const userId = idByEmail(u) ?? linked.get(u.id)
     if (userId) map.set(u.id, { pipedriveId: u.id, userId, active: u.active, created: false })
   }
   return map

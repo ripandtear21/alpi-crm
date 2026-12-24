@@ -1396,7 +1396,7 @@ describe('участники проекта', () => {
 
   it('без права «пользователи и роли» — 403 на каждый маршрут участников и команд', async () => {
     const manager = await newMember('manager')
-    const routes: ['GET' | 'POST' | 'PUT' | 'DELETE', string, unknown][] = [
+    const routes: ['GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', string, unknown][] = [
       ['GET', '/members', undefined],
       ['POST', '/members', { email: 'a@example.test', roleId: roleId('manager') }],
       ['POST', '/members/new', { email: 'a@example.test', name: 'A', roleId: roleId('manager') }],
@@ -1406,6 +1406,8 @@ describe('участники проекта', () => {
       ['PUT', `/members/${manager.id}/accepts-new-deals`, { acceptsNewDeals: false }],
       ['POST', `/members/${manager.id}/disable`, undefined],
       ['POST', `/members/${manager.id}/enable`, undefined],
+      ['POST', `/members/${manager.id}/reset-sign-in`, { code: '000000' }],
+      ['PATCH', `/members/${manager.id}`, { name: 'Імʼя' }],
       ['GET', '/teams', undefined],
       ['POST', '/teams', { name: 'T', leadUserId: manager.id }],
       ['PUT', `/teams/${crypto.randomUUID()}`, { name: 'T' }],

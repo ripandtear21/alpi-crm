@@ -26,7 +26,7 @@ import {
 // Пользователи Pipedrive (тикет crm-pipedrive-sync/06; spec.md, «Запись»; ADR 0008).
 //
 // - Учётная запись CRM (`"user"`) — общая для всех проектов (ADR 0001) и сопоставляется по
-//   email. Нет такой — синхронизация заводит её без строки `account`: войти нельзя до дня
+//   email, а если его сменили — по прежней ссылке `user`. Нет такой — синхронизация заводит её без строки `account`: войти нельзя до дня
 //   перехода (или до временного пароля администратора, POST /members/:userId/temporary-password).
 // - «Создан синхронизацией» = у учётной записи нет строки `account`: все другие пути (Better Auth,
 //   createMember, create-owner) создают её сразу с паролем. Только такую учётную запись
@@ -150,6 +150,38 @@ async function userLinkState(
   return state
 }
 
+/**
+ * Учётные записи, с которыми id Pipedrive `pipedriveIds` уже связаны хоть в одном проекте (тикет
+ * crm-build/31): email в CRM мог сменить администратор, и по email человека не найти. Связан в
+ * разных проектах с разными — берётся первый проект: конфликт в остальных назовёт ensureMember.
+ * Транзакция переключается по проектам, как в userLinkState.
+ */
+export async function linkedAccounts(
+  trx: Transaction<Database>,
+  pipedriveIds: readonly number[],
+): Promise<Map<number, string>> {
+  const found = new Map<number, string>()
+  if (pipedriveIds.length === 0) return found
+  const projects = await trx.selectFrom('project').select('id').orderBy('id').execute()
+  for (const { id } of projects) {
+    await setTransactionProject(trx, id)
+    const rows = await trx
+      .selectFrom('external_link')
+      .select(['entity_id', 'external_id'])
+      .where('project_id', '=', id)
+      .where('entity_type', '=', 'user')
+      .where('source', '=', PIPEDRIVE_SOURCE)
+      .where('external_id', 'in', pipedriveIds.map(String))
+      .execute()
+    for (const row of rows) {
+      const pipedriveId = Number(row.external_id)
+      if (!found.has(pipedriveId)) found.set(pipedriveId, row.entity_id)
+    }
+  }
+  await setTransactionProject(trx, '')
+  return found
+}
+
 /** Проход синхронизации (загрузка, опрос, сверка — entities.ts), а не отдельный вызов. */
 export interface UpsertUserOptions {
   /**
@@ -162,7 +194,8 @@ export interface UpsertUserOptions {
 
 /**
  * Учётная запись CRM пользователя Pipedrive по email: есть — берётся (имя, email и пароль не
- * меняются), нет — создаётся без пароля. Без email — проблема аккаунта `UNKNOWN_USER`
+ * меняются). Нет — берётся та, с которой этот id Pipedrive уже связан (тикет crm-build/31: email
+ * сменили в CRM или в Pipedrive); нет и такой — создаётся без пароля. Без email — проблема аккаунта `UNKNOWN_USER`
  * (блокирующая для записей пользователя) и null. Новый активный пользователь — проблема
  * `NEW_USER` (не блокирующая: роль решает администратор).
  *
@@ -198,6 +231,10 @@ export async function upsertUser(
     // блокировкой учётной записи.
     const findExisting = () => lockAccount(trx, { email })
     let existing = await findExisting()
+    if (!existing) {
+      const linked = (await linkedAccounts(trx, [pdUser.id])).get(pdUser.id)
+      if (linked !== undefined) existing = await lockAccount(trx, { id: linked })
+    }
     if (!existing) {
       const inserted = await trx
         .insertInto('user')

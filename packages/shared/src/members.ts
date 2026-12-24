@@ -57,8 +57,9 @@ export interface ProjectUser {
 }
 
 /**
- * Ответ `POST /members/new` (участник и временный пароль новой учётной записи) и
- * `POST /members/:userId/temporary-password` (временный пароль перенесённому участнику).
+ * Ответ `POST /members/new` (участник и временный пароль новой учётной записи),
+ * `POST /members/:userId/temporary-password` (временный пароль перенесённому участнику) и
+ * `POST /members/:userId/reset-sign-in` (вместо забытого).
  */
 export interface CreatedMemberResponse {
   member: MemberSummary
@@ -123,10 +124,40 @@ export type MembersErrorCode =
    */
   | 'MEMBER_BANNED'
   /**
-   * Пользователь состоит и в других проектах, а у выдающего временный пароль нет там права
-   * «пользователи и роли: изменять» над ним: учётная запись общая для всех проектов.
+   * Пользователь состоит и в других проектах, а у того, кто выдаёт временный пароль, сбрасывает вход
+   * или правит имя и email, нет там права «пользователи и роли: изменять» над ним: учётная запись
+   * общая для всех проектов.
    */
   | 'MEMBER_IN_OTHER_PROJECTS'
+  // Тикет crm-build/31: сброс входа, имя и email.
+  /** Свою учётную запись этими действиями не меняют. */
+  | 'OWN_ACCOUNT'
+  /** Учётную запись владельца системы не меняет никто. */
+  | 'SYSTEM_OWNER'
+  /** Вход отключённому участнику не сбрасывают: сначала включите его. */
+  | 'MEMBER_DISABLED'
+  /** Код второго фактора того, кто меняет, неверен. */
+  | 'SECOND_FACTOR_INVALID'
+  /** Неверных кодов слишком много; `Retry-After` — через сколько секунд повторить. */
+  | 'TOO_MANY_ATTEMPTS'
+
+/**
+ * Тело `POST /members/:userId/reset-sign-in` (тикет crm-build/31): код второго фактора того, кто
+ * сбрасывает. Ответ — `CreatedMemberResponse`.
+ */
+export interface ResetSignInRequest {
+  code: string
+}
+
+/**
+ * Тело `PATCH /members/:userId` (тикет crm-build/31): имя, email или оба. `code` — код второго
+ * фактора того, кто правит; нужен, только когда меняется email: это логин.
+ */
+export interface MemberProfileRequest {
+  name?: string
+  email?: string
+  code?: string
+}
 
 /** Тело `POST /v1/members/:userId/transfer` (тикет crm-build/28). */
 export interface MemberTransferRequest {

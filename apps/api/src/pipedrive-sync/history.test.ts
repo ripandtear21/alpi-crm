@@ -1154,6 +1154,29 @@ describe('история сделок из changelog Pipedrive', () => {
       ],
     } as unknown as PipedriveClient
     expect((await syncedUsers(app, client)).get(777)?.userId).toBe(id)
+
+    // Email сменили в CRM (тикет crm-build/31): автора находит прежняя связь.
+    const { id: linkProject } = await owner
+      .selectFrom('project')
+      .select('id')
+      .limit(1)
+      .executeTakeFirstOrThrow()
+    await owner
+      .insertInto('external_link')
+      .values({
+        project_id: linkProject,
+        source: 'pipedrive',
+        entity_type: 'user',
+        external_id: '777',
+        entity_id: id,
+      })
+      .execute()
+    await owner
+      .updateTable('user')
+      .set({ email: 'avtor-new@example.test' })
+      .where('id', '=', id)
+      .execute()
+    expect((await syncedUsers(app, client)).get(777)?.userId).toBe(id)
   })
 })
 

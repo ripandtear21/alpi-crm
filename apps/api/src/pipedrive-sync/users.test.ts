@@ -701,15 +701,24 @@ describe('upsertUser и ensureMember', () => {
       { external_id: String(owner.id), source: 'pipedrive' },
     ])
 
-    // id Pipedrive уже связан с другим пользователем CRM (email в Pipedrive сменили на новый):
-    // новая учётная запись в проекте ещё ни с чем не связана — всё равно UNKNOWN_USER, не ошибка.
-    const renamed = await upsertOk({ ...owner, email: `renamed-${owner.id}@example.test` })
-    expect(renamed.userId).not.toBe(ownerSynced.userId)
-    expect(await ensure(project, renamed)).toMatchObject({
+    // id Pipedrive уже связан с другим пользователем CRM (email в Pipedrive сменили на чужой) —
+    // UNKNOWN_USER.
+    const third = await upsertOk(pdUser())
+    const thirdRow = await userRow(third.userId)
+    const moved = await upsertOk({ ...owner, email: thirdRow?.email ?? '' })
+    expect(moved.userId).toBe(third.userId)
+    expect(await ensure(project, moved)).toMatchObject({
       userId: null,
       issue: { code: 'UNKNOWN_USER', projectId: project.id, blocking: true },
     })
-    expect(await memberOf(project, renamed.userId)).toEqual([])
+    expect(await memberOf(project, moved.userId)).toEqual([])
+
+    // Email в Pipedrive сменили на новый: прежняя связь находит того же человека (тикет
+    // crm-build/31), второй учётной записи нет.
+    const renamed = await upsertOk({ ...owner, email: `renamed-${owner.id}@example.test` })
+    expect(renamed).toMatchObject({ userId: ownerSynced.userId, created: false })
+    expect(await usersWithEmail(`renamed-${owner.id}@example.test`)).toEqual([])
+    expect(await ensure(project, renamed)).toEqual({ userId: ownerSynced.userId, issue: null })
     expect(await userLinks(project, ownerSynced.userId)).toEqual([
       { external_id: String(owner.id), source: 'pipedrive' },
     ])

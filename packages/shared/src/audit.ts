@@ -21,6 +21,15 @@ export const PROJECT_AUDIT_ACTIONS = [
    */
   'member.password_issued',
   /**
+   * Вход сброшен (тикет crm-build/31): прежние пароль, второй фактор и сессии не действуют, выдан
+   * временный пароль; самого пароля в записи нет.
+   */
+  'member.sign_in_reset',
+  /** Имя участника изменено (тикет crm-build/31; details — было/стало). */
+  'member.renamed',
+  /** Email участника — его логин — изменён (тикет crm-build/31; details — было/стало). */
+  'member.email_changed',
+  /**
    * Прежние записи: одна команда сменилась другой. С тикета crm-build/30 команд может быть
    * несколько, и новые записи — `member.team_added` и `member.team_removed`.
    */
