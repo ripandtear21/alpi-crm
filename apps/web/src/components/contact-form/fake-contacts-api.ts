@@ -5,6 +5,7 @@ import {
   type ProjectAccess,
 } from '@alpi/shared'
 import { accessOf, USER_ID } from '../../routes/deals/$dealId/fake-deal-card-api.ts'
+import { type FakeIdempotency, fakeIdempotency } from '../../routes/deals/fake-idempotency.ts'
 import {
   type ContactInput,
   type ContactRecord,
@@ -40,6 +41,8 @@ export interface FakeContactsApi extends ContactsApi {
   pipelineList: PipelineSummary[]
   me: ProjectAccess
   calls: string[]
+  /** `Idempotency-Key` создания контакта: повторы и потерянный ответ. */
+  idempotency: FakeIdempotency
 }
 
 let counter = 0
@@ -153,6 +156,7 @@ export function fakeContactsApi({
     ],
     me: access,
     calls: [],
+    idempotency: fakeIdempotency(ContactsApiError),
 
     async access() {
       return structuredClone(api.me)
@@ -171,21 +175,22 @@ export function fakeContactsApi({
         ),
       )
     },
-    async createContact(_projectId, input) {
-      const { phones, emails } = keys(input, null)
-      const created: ContactRecord = sampleContact({
-        id: fakeId(),
-        firstName: input.firstName ?? '',
-        lastName: input.lastName ?? null,
-        language: input.language ?? null,
-        organizationId: input.organizationId ?? null,
-        phones,
-        emails,
-      })
-      api.contacts.push(created)
-      api.calls.push('createContact')
-      return structuredClone(created)
-    },
+    createContact: (_projectId, input, key) =>
+      api.idempotency.run(key, input, async () => {
+        const { phones, emails } = keys(input, null)
+        const created: ContactRecord = sampleContact({
+          id: fakeId(),
+          firstName: input.firstName ?? '',
+          lastName: input.lastName ?? null,
+          language: input.language ?? null,
+          organizationId: input.organizationId ?? null,
+          phones,
+          emails,
+        })
+        api.contacts.push(created)
+        api.calls.push('createContact')
+        return structuredClone(created)
+      }),
     async updateContact(_projectId, id, input) {
       const found = contact(id)
       const { phones, emails } = keys(input, id)

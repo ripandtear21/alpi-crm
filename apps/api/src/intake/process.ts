@@ -4,6 +4,7 @@ import {
   hasPhoneOrEmail,
   NAMELESS,
   type ParsedRegistration,
+  phoneKey,
   type RegistrationAccepted,
   type RegistrationWarning,
 } from '@alpi/shared'
@@ -35,7 +36,8 @@ import type { IntakeSource } from './auth.ts'
 //
 // 1. Повтор: пара «источник, event_id» (intake_event) уже есть — те же id, ничего не меняется.
 //    Одновременный второй запрос с тем же event_id ждёт первый на первичном ключе intake_event.
-// 2. Контакт — findContactMatch, телефон главнее email (пункт 15). Перед поиском — блокировка
+// 2. Контакт — findContactMatch, телефон главнее email (пункт 15); номер у нескольких клиентов —
+//    самый старый из них (выбор по email и времени изменения — тикет crm-intake/15). Перед поиском — блокировка
 //    нормализованных телефона и email (lockContactKeys): одновременные регистрации одного
 //    человека не создадут два контакта (решено без владельца — подтвердить).
 // 3. Найденный контакт блокируется (FOR UPDATE) и ищется ещё раз: за время ожидания его могли
@@ -83,7 +85,8 @@ function keyName(phone: string | null, email: string | null): string {
 /** Имя поставлено из одного из телефонов или email контакта (keyName), а не введено. */
 function isKeyName(name: string, keys: { phones: string[]; emails: string[] }): boolean {
   return (
-    keys.phones.some((phone) => keyName(phone, null) === name) ||
+    // Номер могли записать иначе: имя из него — в международном виде.
+    keys.phones.some((phone) => keyName(phoneKey(phone) ?? phone, null) === name) ||
     keys.emails.some((email) => keyName(null, email) === name)
   )
 }

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useCreateAttempt } from '../../create-attempt.ts'
 import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
@@ -49,6 +50,10 @@ import './record-card.css'
 // Новый контакт показывает пользовательские поля «всегда» (тикет crm-fields/04): без них запрос
 // не уходит. Отказ 422 об обязательных полях (поля, скрытые от роли; «всегда» новой организации)
 // — текстом со списком.
+//
+// Новый контакт уходит с `Idempotency-Key` (../../create-attempt.ts, тикет crm-deals/18): телефон у
+// клиентов может повторяться, и повтор «Зберегти» после потерянного ответа сервер отказом не
+// остановит — без ключа он создал бы второго клиента.
 
 export function contactName(contact: { firstName: string; lastName: string | null }): string {
   return [contact.firstName, contact.lastName].filter(Boolean).join(' ')
@@ -61,11 +66,24 @@ interface Row {
 
 interface FormError {
   text: string
-  /** Ссылка на найденный контакт с тем же телефоном. */
+  /** Ссылка на контакт, который уже есть. */
   contactId?: string
 }
 
 const NEW_ORGANIZATION = 'new-organization'
+
+/** Контакт создала прошлая попытка, ответ на которую не дошёл; новые поля в него не попали. */
+class ContactAlreadyCreatedError extends Error {
+  readonly contactId: string
+
+  constructor({ id }: ContactRecord) {
+    super('Контакт создала прошлая попытка')
+    this.name = 'ContactAlreadyCreatedError'
+    this.contactId = id
+  }
+}
+
+const contactAlreadyCreated = (contact: ContactRecord) => new ContactAlreadyCreatedError(contact)
 
 /** Текст отказа API по контакту; `contactId` — ссылка на существующий контакт. */
 export function useContactError() {
@@ -73,6 +91,9 @@ export function useContactError() {
   const missingText = useMissingFieldsText()
   const offlineText = useOfflineText()
   return (failure: unknown): FormError => {
+    if (failure instanceof ContactAlreadyCreatedError) {
+      return { text: t('errors.alreadyCreated'), contactId: failure.contactId }
+    }
     if (!(failure instanceof ContactsApiError)) {
       return { text: offlineText(failure) ?? t('errors.unknown') }
     }
@@ -185,6 +206,7 @@ export function ContactFormDialog({
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
   const contactError = useContactError()
+  const attempt = useCreateAttempt<ContactInput, ContactRecord>(contactAlreadyCreated)
   // Поля «всегда» нового контакта (тикет crm-fields/04).
   const fieldsApi = useCustomFieldsApi()
   const fieldDefinitions = useQuery({
@@ -287,7 +309,7 @@ export function ContactFormDialog({
     try {
       const saved =
         contact === null
-          ? await api.createContact(projectId, input)
+          ? await attempt.create(input, (sent, key) => api.createContact(projectId, sent, key))
           : await api.updateContact(projectId, contact.id, input)
       onSaved(saved)
     } catch (failure) {

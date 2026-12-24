@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { lockContactKeys } from './contacts.ts'
 import { keysOfContacts } from './keys.ts'
+import { phoneRow } from './phones.ts'
 
 // Общее чтение телефонов и email контактов (тикет crm-integrations-api/27) на настоящем
 // PostgreSQL. Порядок и состав в ответах держат тесты карточки, списка сделок и приёма; здесь —
@@ -41,7 +42,12 @@ describe('телефоны и email контактов одним чтением
     for (const [index, phone] of (options.phones ?? []).entries()) {
       await h.owner
         .insertInto('contact_phone')
-        .values({ project_id: project, contact_id: id, phone, is_primary: index === 0 })
+        .values({
+          project_id: project,
+          contact_id: id,
+          ...phoneRow(phone),
+          is_primary: index === 0,
+        })
         .execute()
     }
     for (const [index, email] of (options.emails ?? []).entries()) {

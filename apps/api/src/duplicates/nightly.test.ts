@@ -9,6 +9,8 @@ import { scanAllDuplicates } from './finder.ts'
 // пишутся одним запросом служебным подключением.
 
 const CONTACTS = 100_000
+/** Общий телефон офиса: без порога (MAX_PHONE_CONTACTS) он дал бы 12 млн пар. */
+const OFFICE = 5_000
 /** Меньше пар проход найти не может: телефон повторяет каждый 50-й контакт. */
 const PAIRS = 2_000
 const LIMIT_MS = 5 * 60 * 1000
@@ -33,12 +35,19 @@ describe('ночной проход на 100 тыс. контактов', () => 
         select id, row_number() over (order by created_at, id) as n from contact
         where project_id = ${projectId}::uuid
       )
-      insert into contact_phone (project_id, contact_id, phone, is_primary)
-      select ${projectId}::uuid, id,
-        case when n % 200 = 0 then '+48' else '+38' end
-          || '067' || lpad((case when n % 50 = 0 then n - 1 else n end)::text, 7, '0'),
-        true
-      from numbered
+      insert into contact_phone (project_id, contact_id, phone, phone_key, is_primary)
+      select ${projectId}::uuid, id, phone, phone, true
+      from (
+        select id,
+          case when n % 200 = 0 then '+48' else '+38' end
+            || '067' || lpad((case when n % 50 = 0 then n - 1 else n end)::text, 7, '0') as phone
+        from numbered
+      ) phones
+    `.execute(h.owner)
+    await sql`
+      insert into contact_phone (project_id, contact_id, phone, phone_key)
+      select ${projectId}::uuid, id, '044 000 00 00', '0440000000' from contact
+        where project_id = ${projectId}::uuid order by created_at, id limit ${OFFICE}
     `.execute(h.owner)
     await sql`
       with numbered as (
@@ -66,10 +75,13 @@ describe('ночной проход на 100 тыс. контактов', () => 
     const secondMs = Math.round(performance.now() - again)
     console.info(
       `ночной проход, ${CONTACTS} контактов: первый ${firstMs} мс (пар добавлено ${first.added}),` +
-        ` повторный ${secondMs} мс (добавлено ${second.added}, удалено ${second.removed})`,
+        ` повторный ${secondMs} мс (добавлено ${second.added}, удалено ${second.removed}),` +
+        ` общих телефонов пропущено ${first.skippedPhones}`,
     )
     expect(first.added).toBeGreaterThan(PAIRS)
-    expect(second).toEqual({ added: 0, removed: 0 })
+    expect(first).toMatchObject({ removed: 0, skippedPhones: 1 })
+    expect(first.added).toBeLessThan(5 * PAIRS)
+    expect(second).toEqual({ added: 0, removed: 0, skippedPhones: 1 })
     expect(firstMs).toBeLessThan(LIMIT_MS)
     expect(secondMs).toBeLessThan(LIMIT_MS)
   })

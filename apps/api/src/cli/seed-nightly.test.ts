@@ -71,7 +71,7 @@ describe('ночной проход на данных pnpm seed полного �
           `пар ${volume?.pairs}`,
       )
       expect(ms).toBeLessThan(LIMIT_MS)
-      expect(result).toEqual({ added: 0, removed: 0 })
+      expect(result).toEqual({ added: 0, removed: 0, skippedPhones: 0 })
     },
     SLOW,
   )

@@ -1,5 +1,7 @@
+import { phoneKey } from '@alpi/shared'
 import { sql } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import { phoneRow } from '../contacts/phones.ts'
 import {
   attachedRow,
   canonical,
@@ -21,7 +23,8 @@ import { CONTACT_TASKS } from './tasks.ts'
 //    заполняются из слитого; заполненные не меняются. У слитого значения остаются.
 // 2. Телефоны и email слитого, которых нет у оставшегося, переходят к нему не основными
 //    (у оставшегося без телефонов первый перешедший становится основным). Совпавшие остаются у
-//    слитого.
+//    слитого. Телефоны сравниваются по ключу номера (тикет crm-deals/18): `0671234567` и
+//    `+380671234567` — один номер; номер переходит как введён, вместе с подписью.
 // 3. Сделки, где слитый основной, и его участие в сделках — все, в том числе вне охвата
 //    пользователя (решено без владельца — подтвердить). Участие, которое повторило бы
 //    оставшегося в той же сделке, снимается; участие оставшегося в сделке, где он стал основным,
@@ -137,32 +140,53 @@ interface MovedKey {
   primary: boolean
   /** Стал основным у оставшегося (у того ключей этого вида не было). */
   survivorPrimary: boolean
+  /** Подпись номера у слитого; у email и у слияний до тикета crm-deals/18 её нет. */
+  label?: string | null
 }
 
 function keysRow(kind: 'phone' | 'email'): MergeRegistryRow {
   const table = kind === 'phone' ? 'contact_phone' : 'contact_email'
   const column = kind === 'phone' ? 'phone' : 'email'
+  // По чему ключи совпадают: у телефона — по ключу номера, а не по записи.
+  const match = kind === 'phone' ? 'phone_key' : 'email'
   const keysOf = async (actor: ChangeAuthor, contactId: string) => {
     const rows = await actor.db
       .selectFrom(table)
-      .select([`${column} as key`, 'is_primary'])
+      .select([`${column} as key`, `${match} as match`, 'is_primary'])
+      .$if(kind === 'phone', (query) => query.select(sql<string | null>`label`.as('label')))
       .where('contact_id', '=', contactId)
       .orderBy('is_primary', 'desc')
       .orderBy(column)
       .execute()
-    return rows as { key: string; is_primary: boolean }[]
+    return rows as { key: string; match: string; is_primary: boolean; label?: string | null }[]
+  }
+  /**
+   * Строка `key` у оставшегося. Номер после слияния записали иначе — по ключу номера, но не строка
+   * другого перешедшего из `moved`.
+   */
+  const survivorRow = async (
+    actor: ChangeAuthor,
+    contactId: string,
+    key: string,
+    moved: ReadonlySet<string>,
+  ) => {
+    const rows = await keysOf(actor, contactId)
+    const same = rows.find((row) => row.key === key)
+    if (same || kind === 'email') return same
+    return rows.find((row) => row.match === phoneKey(key) && !moved.has(row.key))
   }
   return {
     kinds: [kind],
     async plan(actor, pair) {
-      const survivor = new Set((await keysOf(actor, pair.survivorId)).map((row) => row.key))
-      const fresh = (await keysOf(actor, pair.mergedId)).filter((row) => !survivor.has(row.key))
+      const survivor = new Set((await keysOf(actor, pair.survivorId)).map((row) => row.match))
+      const fresh = (await keysOf(actor, pair.mergedId)).filter((row) => !survivor.has(row.match))
       return fresh.map((row, index) =>
         moved(kind, {
           value: {
             key: row.key,
             primary: row.is_primary,
             survivorPrimary: survivor.size === 0 && index === 0,
+            ...(kind === 'phone' ? { label: row.label ?? null } : {}),
           } satisfies MovedKey,
         }),
       )
@@ -180,25 +204,28 @@ function keysRow(kind: 'phone' | 'email'): MergeRegistryRow {
     },
     async restore(actor, pair, items) {
       const skips: UndoSkip[] = []
+      const keys = new Set(items.map((item) => (item.value as MovedKey).key))
       for (const item of items) {
-        const { key, primary } = item.value as MovedKey
-        const row = await actor.db
-          .deleteFrom(table)
-          .where('contact_id', '=', pair.survivorId)
-          .where(column, '=', key)
-          .returning('is_primary')
-          .executeTakeFirst()
+        const { key, primary, label } = item.value as MovedKey
+        const row = await survivorRow(actor, pair.survivorId, key, keys)
         if (!row) {
           skips.push(skipped(item, 'gone'))
           continue
         }
+        await actor.db
+          .deleteFrom(table)
+          .where('contact_id', '=', pair.survivorId)
+          .where(column, '=', row.key)
+          .execute()
         if (row.is_primary) await promoteFirst(actor, table, column, pair.survivorId)
         await actor.db
           .insertInto(table)
           .values({
             project_id: actor.projectId,
             contact_id: pair.mergedId,
-            [column]: key,
+            ...(kind === 'phone'
+              ? { ...phoneRow(key), label: label === undefined ? row.label : label }
+              : { email: key }),
             is_primary: primary,
           } as never)
           .execute()

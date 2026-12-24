@@ -406,16 +406,18 @@ describe('откат слияния контакта, который лежит 
     expect(await liveDeals(second.id)).toEqual([hidden, moved].sort())
   })
 
-  it('телефон контакта появился у другого: отмена проходит, восстановление — 409 CONTACT_EXISTS без изменений', async () => {
+  it('телефон контакта появился у другого: отмена проходит, восстановление тоже — номер у обоих', async () => {
     const { survivor, second, kept, hidden } = await pair()
     const id = await merge(survivor.id, second.id, [kept, hidden])
     await trashBySync(second.id)
     await undo(id)
     await send('POST', '/v1/contacts', { firstName: 'Новий', phones: second.phones }, 201)
-    const before = await everything()
-    expect(await restore(second.id, 409)).toMatchObject({ code: 'CONTACT_EXISTS' })
-    expect(await everything()).toEqual(before)
-    expect((await dealState(hidden)).deletedAt).toBe((await contactState(second.id)).deletedAt)
+    expect(await restore(second.id)).toMatchObject({
+      phones: second.phones,
+      phoneMatches: [{ contacts: [{ firstName: 'Новий' }] }],
+    })
+    expect((await contactState(second.id)).deletedAt).toBeNull()
+    expect((await dealState(hidden)).deletedAt).toBeNull()
   })
 
   it('самостоятельное слияние сделок контакта в корзине — прежний отказ CONTACT_IN_TRASH: контакт можно восстановить', async () => {

@@ -94,6 +94,7 @@ const migrationNames = [
   '0072_task_without_date',
   '0073_lost_without_reason',
   '0074_seven_card_fields',
+  '0075_phones_as_entered',
 ]
 
 /**
@@ -472,6 +473,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0075_phones_as_entered', 'Down', 'Success'],
           ['0074_seven_card_fields', 'Down', 'Success'],
           ['0073_lost_without_reason', 'Down', 'Success'],
           ['0072_task_without_date', 'Down', 'Success'],
@@ -586,6 +588,7 @@ describe('схема и изоляция проектов', () => {
           ['0072_task_without_date', 'Success'],
           ['0073_lost_without_reason', 'Success'],
           ['0074_seven_card_fields', 'Success'],
+          ['0075_phones_as_entered', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -794,7 +797,13 @@ describe('схема и изоляция проектов', () => {
         .executeTakeFirstOrThrow()
       await owner
         .insertInto('contact_phone')
-        .values({ project_id: projectId, contact_id: contact.id, phone: '+380501112233' })
+        .values({
+          project_id: projectId,
+          contact_id: contact.id,
+          phone: '050 111 22 33',
+          phone_key: '+380501112233',
+          label: 'робочий',
+        })
         .execute()
       await owner
         .insertInto('contact_email')
@@ -3459,6 +3468,7 @@ describe('схема и изоляция проектов', () => {
           ['0072_task_without_date', 'Success'],
           ['0073_lost_without_reason', 'Success'],
           ['0074_seven_card_fields', 'Success'],
+          ['0075_phones_as_entered', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

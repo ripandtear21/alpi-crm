@@ -33,16 +33,30 @@ export async function keysOfContacts(
   for (const { contact_id, phone, is_primary } of phones) {
     byContact.get(contact_id)?.phones.push({ phone, isPrimary: is_primary })
   }
-  const emails = await db
+  for (const { contact_id, email, is_primary } of await emailRows(db, ids)) {
+    byContact.get(contact_id)?.emails.push({ email, isPrimary: is_primary })
+  }
+  return byContact
+}
+
+const emailRows = (db: Kysely<Database>, ids: readonly string[]) =>
+  db
     .selectFrom('contact_email')
     .select(['contact_id', 'email', 'is_primary'])
     .where('contact_id', 'in', ids)
     .orderBy('is_primary', 'desc')
     .orderBy('email')
     .execute()
-  for (const { contact_id, email, is_primary } of emails) {
-    byContact.get(contact_id)?.emails.push({ email, isPrimary: is_primary })
-  }
+
+/** Только email контактов `ids`, в том же порядке: телефоны вызывающий берёт из phoneDetails. */
+export async function emailsOfContacts(
+  db: Kysely<Database>,
+  ids: readonly string[],
+): Promise<Map<string, string[]>> {
+  const byContact = new Map<string, string[]>(ids.map((id) => [id, []]))
+  if (ids.length === 0) return byContact
+  for (const { contact_id, email } of await emailRows(db, ids))
+    byContact.get(contact_id)?.push(email)
   return byContact
 }
 

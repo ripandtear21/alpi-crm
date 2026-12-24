@@ -17,6 +17,7 @@ import type { BulkActionRegistry } from '../../bulk/registry.ts'
 import { type BulkJobMessage, runBulkJob } from '../../bulk/runner.ts'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { type ContactView, lockContactKeys } from '../../contacts/contacts.ts'
+import { phoneRow } from '../../contacts/phones.ts'
 import { DUPLICATE_SCAN_QUEUE } from '../../duplicates/queue.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
@@ -299,7 +300,7 @@ describe('отмена изменений ключа: телефоны, email, �
         [2, 1].map((k, index) => ({
           project_id: project,
           contact_id: contact.id,
-          phone: phone(n, k),
+          ...phoneRow(phone(n, k)),
           is_primary: index === 0,
         })),
       )
@@ -641,29 +642,29 @@ describe('отмена изменений ключа: телефоны, email, �
       }
     })
 
-    it('формат: тот же номер и email в другом виде — не правка, список вернулся без повтора; негодное значение истории — причина, email вернулся', async () => {
+    it('формат: тот же текст номера с пробелами по краям и email в другом регистре — не правка; телефон, который человек записал иначе, — правка; негодное значение истории — причина, email вернулся', async () => {
       const key = await newKey()
-      const [formatted, broken] = [await seed(), await seed()]
+      const [formatted, rewritten, broken] = [await seed(), await seed(), await seed()]
       const { n } = formatted
-      const digits = phone(n, 3).slice(3)
+      const spaced = (e164: string) => `${e164.slice(3, 6)} ${e164.slice(6, 9)}-${e164.slice(9)}`
       const from = started()
       await patch(key, 'contact', formatted.contact, {
-        phones: [
-          `${digits.slice(0, 3)} ${digits.slice(3, 6)}-${digits.slice(6, 8)}-${digits.slice(8)}`,
-        ],
+        phones: [spaced(phone(n, 3))],
         emails: [email(n, 3).toUpperCase()],
       })
-      expect(await keysOf(formatted.contact, 'phones')).toEqual([phone(n, 3)])
+      expect(await keysOf(formatted.contact, 'phones')).toEqual([spaced(phone(n, 3))])
       await patch(admin, 'contact', formatted.contact, {
-        phones: [`+38 (${digits.slice(0, 3)}) ${digits.slice(3)}`],
+        phones: [` ${spaced(phone(n, 3))} `],
         emails: [` ${email(n, 3)} `],
       })
+      await patch(key, 'contact', rewritten.contact, { phones: [phone(rewritten.n, 3)] })
+      await patch(admin, 'contact', rewritten.contact, { phones: [spaced(phone(rewritten.n, 3))] })
       await patch(key, 'contact', broken.contact, {
         phones: [phone(broken.n, 3)],
         emails: [email(broken.n, 3)],
       })
       await sql`
-        update change_log set before = '["067 111"]'::jsonb
+        update change_log set before = '["без цифр"]'::jsonb
         where entity_id = ${broken.contact} and field = 'phones'
       `.execute(h.owner)
 
@@ -671,12 +672,50 @@ describe('отмена изменений ключа: телефоны, email, �
 
       expect(await keysOf(formatted.contact, 'phones')).toEqual([phone(n, 2), phone(n, 1)])
       expect(await keysOf(formatted.contact, 'emails')).toEqual([email(n, 2), email(n, 1)])
+      expect(itemOf(done.items, rewritten.contact, 'phones')).toMatchObject({
+        reason: 'CHANGED_AFTER',
+      })
+      expect(await keysOf(rewritten.contact, 'phones')).toEqual([spaced(phone(rewritten.n, 3))])
       expect(itemOf(done.items, broken.contact, 'phones')).toMatchObject(refused('INVALID_VALUE'))
       expect(await keysOf(broken.contact, 'phones')).toEqual([phone(broken.n, 3)])
       expect(await keysOf(broken.contact, 'emails')).toEqual([
         email(broken.n, 2),
         email(broken.n, 1),
       ])
+    })
+
+    it('номер непривычного вида возвращается с текстом, ключом и подписью, даже если он теперь есть у другого контакта', async () => {
+      const key = await newKey()
+      const [mine, other] = [await seed(), await seed()]
+      const unusual = ['612 345 678', '2-15', '067 000 11 22 доб. 3']
+      await patch(admin, 'contact', mine.contact, { phones: unusual })
+      await h.owner
+        .updateTable('contact_phone')
+        .set({ label: 'робочий' })
+        .where('contact_id', '=', mine.contact)
+        .where('phone', '<>', '2-15')
+        .execute()
+      const stored = () =>
+        h.owner
+          .selectFrom('contact_phone')
+          .select(['phone', 'phone_key', 'label', 'is_primary'])
+          .where('contact_id', '=', mine.contact)
+          .orderBy('phone')
+          .execute()
+      const before = await stored()
+      const from = started()
+      await patch(key, 'contact', mine.contact, { phones: ['2-15'] })
+      await patch(key, 'contact', mine.contact, { phones: [] })
+      await patch(admin, 'contact', other.contact, { phones: ['612345678', '2-15'] })
+
+      const done = await undo(key, from)
+
+      expect(done.counts.fields).toEqual({ reverted: 1, skipped: 0 })
+      expect(await stored()).toEqual(before)
+      expect(before.map((row) => row.label)).toEqual(
+        before.map((row) => (row.phone === '2-15' ? null : 'робочий')),
+      )
+      expect(await keysOf(other.contact, 'phones')).toEqual(['612345678', '2-15'])
     })
 
     it('у контакта не было ни телефонов, ни email — снова нет', async () => {
@@ -719,7 +758,7 @@ describe('отмена изменений ключа: телефоны, email, �
       expect((await row('contact', created.id)).deleted_at).not.toBeNull()
     })
 
-    it('ключ поменял номера двух контактов местами — не вернуть никому, предпросмотр говорит то же; по цепочке из трёх контактов номера вернулись', async () => {
+    it('ключ поменял номера двух контактов местами или перенёс по цепочке из трёх — номера вернулись всем, предпросмотр говорит то же', async () => {
       const key = await newKey()
       const [a, b, first, second, third] = [
         await seed(),
@@ -742,12 +781,8 @@ describe('отмена изменений ключа: телефоны, email, �
       // undo сверяет числа предпросмотра и отчёта.
       const done = await undo(key, from)
 
-      for (const { contact } of [a, b]) {
-        expect(itemOf(done.items, contact, 'phones')).toMatchObject(refused('PHONE_TAKEN'))
-      }
-      expect(await keysOf(a.contact, 'phones')).toEqual([phone(b.n, 2)])
-      expect(await keysOf(b.contact, 'phones')).toEqual([phone(a.n, 2)])
-      for (const { contact, n } of [first, second, third]) {
+      expect(done.counts.fields).toEqual({ reverted: 5, skipped: 0 })
+      for (const { contact, n } of [a, b, first, second, third]) {
         expect(await keysOf(contact, 'phones')).toEqual([phone(n, 2), phone(n, 1)])
       }
     })
@@ -895,7 +930,7 @@ describe('отмена изменений ключа: телефоны, email, �
         })
       })
 
-      it('прежний телефон занял третий контакт — остальные номера прежнего остаются там, куда их перенёс ключ', async () => {
+      it('прежний телефон есть и у третьего контакта — номера вернулись прежнему, у третьего он тоже остался', async () => {
         const key = await newKey()
         const { giver, taker } = await pairOf(true)
         const other = await seed()
@@ -905,13 +940,15 @@ describe('отмена изменений ключа: телефоны, email, �
         await set(admin, other.contact, 'phones', [phone(giver.n, 1)])
         const before = await live()
         const done = await undo(key, from)
-        expect(itemOf(done.items, giver.contact, 'phones')).toMatchObject(refused('PHONE_TAKEN'))
-        expect(itemOf(done.items, taker.contact, 'phones')).toMatchObject(kept)
-        expect(await keysOf(taker.contact, 'phones')).toEqual([phone(giver.n, 2)])
+        expect(done.counts.fields).toEqual({ reverted: 2, skipped: 0 })
+        for (const { contact, n } of [giver, taker]) {
+          expect(await keysOf(contact, 'phones')).toEqual([phone(n, 2), phone(n, 1)])
+        }
+        expect(await keysOf(other.contact, 'phones')).toEqual([phone(giver.n, 1)])
         await expectNothingLost(before)
       })
 
-      it('один телефон был у двух контактов ещё до ключа — вернулся первому по id; у второго — причина на телефонах, имя вернулось', async () => {
+      it('один телефон был у двух контактов ещё до ключа — вернулся обоим', async () => {
         const key = await newKey()
         const { giver: first, taker: second } = await pairOf(true)
         await h.owner
@@ -919,7 +956,7 @@ describe('отмена изменений ключа: телефоны, email, �
           .values({
             project_id: project,
             contact_id: second.contact,
-            phone: phone(first.n, 2),
+            ...phoneRow(phone(first.n, 2)),
             is_primary: false,
           })
           .execute()
@@ -927,17 +964,94 @@ describe('отмена изменений ключа: телефоны, email, �
         for (const { contact } of [first, second]) {
           await patch(key, 'contact', contact, { firstName: 'Збій', phones: [] })
         }
-        const counts = await preview(key, from)
         const done = await undo(key, from)
+        expect(done.counts.fields).toEqual({ reverted: 4, skipped: 0 })
         expect(await keysOf(first.contact, 'phones')).toEqual([
           phone(first.n, 2),
           phone(first.n, 1),
         ])
-        for (const rows of [counts.changes?.rows ?? [], done.items]) {
-          expect(itemOf(rows, second.contact, 'phones')).toMatchObject(refused('PHONE_TAKEN'))
-        }
-        expect(await keysOf(second.contact, 'phones')).toEqual([])
+        expect(await keysOf(second.contact, 'phones')).toEqual([
+          phone(second.n, 2),
+          ...[phone(first.n, 2), phone(second.n, 1)].sort(),
+        ])
         expect((await row('contact', second.contact)).first_name).toBe('Олена')
+      })
+
+      describe('номер был общий: у мужа и жены', () => {
+        /**
+         * Номер `n` мужа есть и у жены, записан иначе. Ключ забирает его у мужа и ставит контакту Б —
+         * живому или созданному тем же ключом.
+         */
+        async function moved(target: 'живой' | 'созданный', fromWife = false) {
+          const key = await newKey()
+          const { giver: husband, taker } = await pairOf(true)
+          const wife = await seed()
+          const shared = phone(husband.n, 2)
+          const local = shared.replace('+38', '')
+          await set(admin, wife.contact, 'phones', [local, phone(wife.n, 1)])
+          const from = started()
+          await set(key, husband.contact, 'phones', [phone(husband.n, 1)])
+          if (fromWife) await set(key, wife.contact, 'phones', [phone(wife.n, 1)])
+          let to = taker.contact
+          if (target === 'живой') await set(key, to, 'phones', [shared])
+          else {
+            const created = await json<ContactView>(
+              await key.call(app, 'POST', '/v1/contacts', {
+                body: { firstName: 'Марія', phones: [shared] },
+              }),
+              201,
+            )
+            to = created.id
+          }
+          return { key, from, husband, wife, taker, to, shared, local }
+        }
+
+        it.each(['живой', 'созданный'] as const)(
+          'мужу номер не вернуть (правка человека) — у Б (%s) он остаётся, причина в предпросмотре и отчёте; номер жены мужу его не возвращает',
+          async (target) => {
+            const { key, from, husband, wife, to, shared, local } = await moved(target)
+            await set(admin, husband.contact, 'phones', [phone(husband.n, 5)])
+
+            const counts = await preview(key, from)
+            const done = await undo(key, from)
+
+            const field = target === 'живой' ? 'phones' : null
+            for (const rows of [counts.changes?.rows ?? [], done.items]) {
+              expect(itemOf(rows, to, field)).toMatchObject(kept)
+              expect(itemOf(rows, husband.contact, 'phones')).toMatchObject({
+                reason: 'CHANGED_AFTER',
+              })
+            }
+            expect(await keysOf(to, 'phones')).toEqual([shared])
+            expect((await row('contact', to)).deleted_at).toBeNull()
+            expect(await keysOf(husband.contact, 'phones')).toEqual([phone(husband.n, 5)])
+            expect(await keysOf(wife.contact, 'phones')).toEqual([local, phone(wife.n, 1)])
+          },
+        )
+
+        it('ключ забрал номер у обоих, вернуть можно только жене — у Б он остаётся', async () => {
+          const { key, from, husband, wife, to, shared, local } = await moved('живой', true)
+          await set(admin, husband.contact, 'phones', [phone(husband.n, 5)])
+          const done = await undo(key, from)
+          expect(itemOf(done.items, to, 'phones')).toMatchObject(kept)
+          expect(await keysOf(to, 'phones')).toEqual([shared])
+          expect(await keysOf(wife.contact, 'phones')).toEqual([local, phone(wife.n, 1)])
+        })
+
+        it.each(['отмена', 'человек'] as const)(
+          'мужу номер вернул(а) %s — у Б он убран, у жены остался',
+          async (who) => {
+            const { key, from, husband, wife, taker, shared, local } = await moved('живой')
+            if (who === 'человек') await set(admin, husband.contact, 'phones', [shared])
+            await undo(key, from)
+            expect(await keysOf(husband.contact, 'phones')).toContain(shared)
+            expect(await keysOf(taker.contact, 'phones')).toEqual([
+              phone(taker.n, 2),
+              phone(taker.n, 1),
+            ])
+            expect(await keysOf(wife.contact, 'phones')).toEqual([local, phone(wife.n, 1)])
+          },
+        )
       })
 
       it('email теперь есть и у третьего контакта — у нового он убран: пропасть ему негде', async () => {
@@ -1003,7 +1117,7 @@ describe('отмена изменений ключа: телефоны, email, �
       )
     })
 
-    it('номер потом записали другому контакту — причина без данных этого контакта, номера у обоих как есть, имя вернулось', async () => {
+    it('номер потом записали другому контакту — номер вернулся и остался у другого; отчёт другого контакта не называет', async () => {
       const key = await newKey()
       const [mine, other] = [await seed(), await seed()]
       const from = started()
@@ -1016,13 +1130,9 @@ describe('отмена изменений ключа: телефоны, email, �
       const counts = await preview(key, from)
       const done = await undo(key, from)
 
-      expect(changeOf(counts, mine.contact, 'phones')).toMatchObject({
-        ...refused('PHONE_TAKEN'),
-        change: null,
-      })
-      expect(itemOf(done.items, mine.contact, 'phones')).toMatchObject(refused('PHONE_TAKEN'))
+      expect(done.counts.fields).toEqual({ reverted: 2, skipped: 0 })
       expect(JSON.stringify([counts, done])).not.toMatch(new RegExp(`${other.contact}|Марія`))
-      expect(await keysOf(mine.contact, 'phones')).toEqual([phone(mine.n, 1)])
+      expect(await keysOf(mine.contact, 'phones')).toEqual([phone(mine.n, 2), phone(mine.n, 1)])
       expect(await keysOf(other.contact, 'phones')).toEqual([phone(mine.n, 2)])
       expect((await row('contact', mine.contact)).first_name).toBe('Олена')
     })
@@ -1553,7 +1663,7 @@ describe('отмена изменений ключа: телефоны, email, �
       throw new Error('никто не ждёт блокировку')
     }
 
-    it('номер записывают другому контакту, пока отмена идёт: она ждёт номер и его не возвращает', async () => {
+    it('номер записывают другому контакту, пока отмена идёт: она ждёт номер и возвращает его — он у обоих', async () => {
       const key = await newKey()
       const [mine, other] = [await seed(), await seed()]
       const from = started()
@@ -1569,16 +1679,15 @@ describe('отмена изменений ключа: телефоны, email, �
           .values({
             project_id: project,
             contact_id: other.contact,
-            phone: phone(mine.n, 2),
+            ...phoneRow(phone(mine.n, 2)),
             is_primary: false,
           })
           .execute()
       })
       const done = await undone
-      expect(itemOf(done?.items ?? [], mine.contact, 'phones')).toMatchObject(
-        refused('PHONE_TAKEN'),
-      )
-      expect(await keysOf(mine.contact, 'phones')).toEqual([phone(mine.n, 1)])
+      expect(done?.counts.fields).toEqual({ reverted: 1, skipped: 0 })
+      expect(await keysOf(mine.contact, 'phones')).toEqual([phone(mine.n, 2), phone(mine.n, 1)])
+      expect(await keysOf(other.contact, 'phones')).toContain(phone(mine.n, 2))
     })
 
     it('организацию удаляют: она заблокирована, потом её контакт и сделка — отмена ждёт её, не держа их, и отвечает причиной', async () => {

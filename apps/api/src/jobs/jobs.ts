@@ -462,7 +462,12 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     }
   })
   await boss.work(QUEUES.duplicateNightly, polling, async () => {
-    await scanAllDuplicates(options.db)
+    // Итог (пары и пропущенные общие телефоны) pg-boss хранит в `output` задачи.
+    const result = await scanAllDuplicates(options.db)
+    if (result.skippedPhones > 0) {
+      console.info(`дубли: общих телефонов пропущено ${result.skippedPhones}`)
+    }
+    return result
   })
   const ratesFetch = options.ratesFetch ?? fetch
   await boss.work(QUEUES.ratesNbu, polling, async (batch) => {

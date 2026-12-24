@@ -1,7 +1,7 @@
 import { FIELD_ENTITIES, type FieldEntity, type FieldType } from '../fields/index.ts'
 import { isCalendarDay } from '../fields/values.ts'
 import { hasNul } from '../nul.ts'
-import { normalizeEmail, normalizePhone } from '../phone.ts'
+import { normalizeEmail, phoneText } from '../phone.ts'
 import type { ConditionEntity, FilterEntity, FilterOperator } from './index.ts'
 import { FILTER_LIMITS, LIST_TOO_LONG } from './limits.ts'
 
@@ -227,10 +227,10 @@ function readCustomScalar(
     if (typeof value !== 'string') return null
     const text = value.trim()
     if (text === '' || text.length > FILTER_LIMITS.text) return null
-    // «Равно» и «не равно» сравнивают приведённые значения (тикет crm-fields/02): телефон —
-    // E.164, email — нижний регистр.
+    // «Равно» и «не равно» (тикет crm-fields/02): телефон — номер в любой записи, сравнивает его
+    // сервер по ключу номера (phoneKey, тикет crm-deals/18); email — нижний регистр.
     const exact = op === 'eq' || op === 'neq'
-    if (exact && type === 'phone') return normalizePhone(text)
+    if (exact && type === 'phone') return phoneText(text)
     if (exact && type === 'email') return normalizeEmail(text)
     return text
   }

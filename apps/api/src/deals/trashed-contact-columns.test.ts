@@ -1,5 +1,6 @@
 import { fullPermissions } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
@@ -43,7 +44,7 @@ describe('колонки телефона и email контакта из кор�
     const row = { project_id: project, contact_id: id }
     await h.owner
       .insertInto('contact_phone')
-      .values(phones.map((phone, i) => ({ ...row, phone, is_primary: i === 0 })))
+      .values(phones.map((phone, i) => ({ ...row, ...phoneRow(phone), is_primary: i === 0 })))
       .execute()
     await h.owner
       .insertInto('contact_email')

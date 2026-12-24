@@ -1,10 +1,11 @@
 import { randomInt } from 'node:crypto'
 import { withProject } from '@alpi/db'
-import { type IntakeSourceWithKey, normalizeEmail, normalizePhone } from '@alpi/shared'
+import { type IntakeSourceWithKey, normalizeEmail } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { NO_BULK_ACTIONS } from '../bulk/registry.ts'
 import { replaceContactKeys } from '../contacts/contacts.ts'
+import { phoneRow } from '../contacts/phones.ts'
 import { startJobs } from '../jobs/jobs.ts'
 import {
   type ApiHarness,
@@ -16,7 +17,12 @@ import {
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import { NO_TRASH_PURGERS } from '../trash/purge.ts'
-import { scanAllDuplicates, scanDuplicates, syncDuplicatePairs } from './finder.ts'
+import {
+  MAX_PHONE_CONTACTS,
+  scanAllDuplicates,
+  scanDuplicates,
+  syncDuplicatePairs,
+} from './finder.ts'
 import { DUPLICATE_SCAN_QUEUE, type DuplicateScanMessage, enqueueDuplicateScan } from './queue.ts'
 import type { DuplicateGroupView } from './routes.ts'
 
@@ -135,7 +141,12 @@ describe('надсмотрщик за дублями', () => {
     for (const [index, phone] of (contact.phones ?? []).entries()) {
       await h.owner
         .insertInto('contact_phone')
-        .values({ project_id: project, contact_id: id, phone, is_primary: index === 0 })
+        .values({
+          project_id: project,
+          contact_id: id,
+          ...phoneRow(phone),
+          is_primary: index === 0,
+        })
         .execute()
     }
     for (const [index, email] of (contact.emails ?? []).entries()) {
@@ -236,11 +247,45 @@ describe('надсмотрщик за дублями', () => {
         201,
       )
       const e164 = `+38067${suffix}`
-      expect(normalizePhone(e164)).toBe(e164)
-      expect(created.phones).toEqual([e164])
-      const other = await insertContact({ phones: [normalizePhone(e164) ?? ''] })
+      expect(created.phones).toEqual([local])
+      const other = await insertContact({ phones: [e164] })
       await scanContact(other)
       expect(await pairsOf(other)).toEqual([pair('contact', created.id, other, 'phone')])
+    })
+
+    it('номер короче 9 цифр пары не даёт, даже с одинаковым именем', async () => {
+      const short = randomInt(1_000_000, 9_999_999).toString()
+      const name = uniqueName('Офіс')
+      const x = await insertContact({ firstName: name, phones: [short] })
+      const y = await insertContact({ firstName: name, phones: [short] })
+      await scanContact(x)
+      expect(await pairsOf(x)).toEqual([])
+      expect(await pairsOf(y)).toEqual([])
+    })
+
+    it('общий номер: у MAX_PHONE_CONTACTS контактов — все пары, у следующего — ни одной, и проход говорит, сколько номеров пропустил; прежние пары снимает ночной проход, свой номер пару даёт', async () => {
+      const shared = fakePhone()
+      const own = fakePhone()
+      const before = (await scanAllDuplicates(h.appDb)).skippedPhones
+      const office: string[] = []
+      for (let i = 0; i < MAX_PHONE_CONTACTS; i++) {
+        // Разная запись одного номера — тот же номер.
+        const phone = i % 2 === 0 ? shared : `0${shared.slice(4)}`
+        office.push(await insertContact({ phones: i < 2 ? [phone, own] : [phone] }))
+      }
+      const all = (MAX_PHONE_CONTACTS * (MAX_PHONE_CONTACTS - 1)) / 2
+      const between = async () =>
+        (await pairs()).filter((p) => office.includes(p.a_id) && office.includes(p.b_id))
+      expect((await scanAllDuplicates(h.appDb)).skippedPhones).toBe(before)
+      expect(await between()).toHaveLength(all)
+
+      const extra = await insertContact({ phones: [shared] })
+      expect(
+        await scanDuplicates(h.appDb, { projectId: projectA, entity: 'contact', id: extra }),
+      ).toEqual({ added: 0, removed: 0, skippedPhones: 1 })
+      expect(await pairsOf(extra)).toEqual([])
+      expect((await scanAllDuplicates(h.appDb)).skippedPhones).toBe(before + 1)
+      expect(await between()).toEqual([pair('contact', office[0] ?? '', office[1] ?? '', 'phone')])
     })
 
     it('email в разном регистре', async () => {
@@ -423,7 +468,7 @@ describe('надсмотрщик за дублями', () => {
     await scanContact(first)
     // Задача сделки, поставленная до тикета crm-deals/17 и дождавшаяся нового кода.
     const old = { projectId: projectA, entity: 'deal', id: deal } as unknown as DuplicateScanMessage
-    expect(await scanDuplicates(h.appDb, old)).toEqual({ added: 0, removed: 0 })
+    expect(await scanDuplicates(h.appDb, old)).toEqual({ added: 0, removed: 0, skippedPhones: 0 })
     await scanAllDuplicates(h.appDb)
     expect((await pairsOf(first)).map((row) => row.reason)).toEqual(['mark', 'phone'])
     expect(await snapshot()).toEqual(before)
@@ -597,7 +642,7 @@ describe('надсмотрщик за дублями', () => {
       // Телефон сменился мимо API (задачи нет) — пару убирает ночной проход.
       await h.owner
         .updateTable('contact_phone')
-        .set({ phone: fakePhone() })
+        .set(phoneRow(fakePhone()))
         .where('contact_id', '=', y)
         .execute()
       await scanAllDuplicates(h.appDb)

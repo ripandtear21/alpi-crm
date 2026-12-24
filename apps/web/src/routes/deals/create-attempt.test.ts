@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { CreateAttempt, DealAlreadyCreatedError } from './create-attempt.tsx'
+import { CreateAttempt } from '../../create-attempt.ts'
+import { DealAlreadyCreatedError } from './create-attempt.tsx'
 import { DealsApiError } from './deals-api.ts'
 import { fakeIdempotency } from './fake-idempotency.ts'
 
@@ -12,7 +13,9 @@ interface Input {
 
 function setup() {
   const server = fakeIdempotency(DealsApiError)
-  const attempt = new CreateAttempt<Input, { id: string }>()
+  const attempt = new CreateAttempt<Input, { id: string }>(
+    ({ id }, { title }) => new DealAlreadyCreatedError({ id, title }),
+  )
   const created: string[] = []
   /** Отказ до обработчика и до ключа: сессия, права, обрыв по дороге к серверу. */
   let before: Error | null = null

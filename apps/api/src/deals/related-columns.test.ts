@@ -6,6 +6,7 @@ import {
   type RolePermissions,
 } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { phoneRow } from '../contacts/phones.ts'
 import { loadFilterCatalog } from '../filters/custom.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
@@ -93,7 +94,12 @@ describe('колонки полей контакта и организации �
     for (const { phone, primary } of seed.phones ?? []) {
       await h.owner
         .insertInto('contact_phone')
-        .values({ project_id: projectId, contact_id: row.id, phone, is_primary: primary ?? false })
+        .values({
+          project_id: projectId,
+          contact_id: row.id,
+          ...phoneRow(phone),
+          is_primary: primary ?? false,
+        })
         .execute()
     }
     for (const { email, primary } of seed.emails ?? []) {

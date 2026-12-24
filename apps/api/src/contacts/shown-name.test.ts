@@ -7,6 +7,7 @@ import type { ContactMergeView, MergeResult, UndoResult } from '../merge/contact
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
+import { phoneRow } from './phones.ts'
 
 // Имя контакта из корзины вне списка сделок (тикет crm-integrations-api/29): отчёт
 // отката и слияния контакта закрывают телефон и email в имени тем же правилом, что список сделок
@@ -191,7 +192,7 @@ describe('имя контакта из корзины вне списка сде
       const phone = trashed ? '+380670000208' : '+380670000209'
       await h.owner
         .insertInto('contact_phone')
-        .values({ ...key, phone })
+        .values({ ...key, ...phoneRow(phone) })
         .execute()
       const { merge } = JSON.parse(
         await read(`/v1/contacts/${survivor}/merge`, 'POST', { merge_contact_id: merged }),

@@ -611,8 +611,32 @@ describe('pnpm seed', () => {
     // Тестовые номера: +380 70 (код абонентам не выдан) и для правила «имя и последние 9 цифр» —
     // польский +48 70x (платные услуги, не абонентский).
     const phones = await h.owner.selectFrom('contact_phone').select('phone').execute()
-    expect(phones.filter((p) => !/^\+(38070\d{7}|4870\d{7})$/.test(p.phone))).toEqual([])
-    expect(phones.filter((p) => normalizePhone(p.phone) !== p.phone)).toEqual([])
+    const unusual = phones
+      .map((p) => p.phone)
+      .filter(
+        (phone) => !/^\+(38070\d{7}|4870\d{7})$/.test(phone) || normalizePhone(phone) !== phone,
+      )
+    // Номера непривычного вида (тикет crm-deals/18) — по одному набору в двух проектах:
+    // иностранный, без кода, короткий, с добавочным и две записи общего номера.
+    expect(unusual).toHaveLength(12)
+    expect(
+      new Set(unusual.filter((phone) => !phone.includes('70 ') && !phone.includes('38070'))),
+    ).toEqual(new Set(['+44 7700 900123', '07700 900 456', '2-15']))
+  })
+
+  it('один номер у трёх контактов в разной записи — один ключ (тикет crm-deals/18)', async () => {
+    const { rows } = await sql<{ keys: number; texts: number; n: number }>`
+      select count(distinct k.phone_key)::int as keys, count(distinct k.phone)::int as texts,
+        count(*)::int as n
+      from external_link l join contact_phone k on k.contact_id::text = l.entity_id
+      where l.source = ${SEED_SOURCE} and l.entity_type = 'contact'
+        and l.external_id like 'phone-shared-%'
+      group by l.project_id
+    `.execute(h.owner)
+    expect(rows).toEqual([
+      { keys: 1, texts: 3, n: 3 },
+      { keys: 1, texts: 3, n: 3 },
+    ])
   })
 
   /** Метки проекта (справочник) с пометкой seed, в порядке справочника. */

@@ -171,12 +171,17 @@ describe('общие правила /api/v1', () => {
       expect(missing.status).toBe(404)
       expect((await problemOf(missing)).code).toBe('DEAL_NOT_FOUND')
 
-      const contact = { firstName: 'Повтор', phones: [fakePhone()] }
-      const first = await admin.api('POST', '/v1/contacts', { project: projectA, body: contact })
-      expect(first.status).toBe(201)
-      const second = await admin.api('POST', '/v1/contacts', { project: projectA, body: contact })
-      expect(second.status).toBe(409)
-      expect((await problemOf(second)).code).toBe('CONTACT_EXISTS')
+      const created = await admin.api('POST', '/v1/contacts', {
+        project: projectA,
+        body: { firstName: 'Не в кошику', phones: [fakePhone()] },
+      })
+      expect(created.status).toBe(201)
+      const { id } = (await created.json()) as { id: string }
+      const conflict = await admin.api('DELETE', `/v1/contacts/${id}/permanent`, {
+        project: projectA,
+      })
+      expect(conflict.status).toBe(409)
+      expect((await problemOf(conflict)).code).toBe('NOT_IN_TRASH')
 
       const invalid = await admin.api('POST', '/v1/contacts', {
         project: projectA,

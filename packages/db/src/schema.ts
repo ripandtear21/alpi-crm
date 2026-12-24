@@ -427,12 +427,24 @@ export interface ContactTable {
   owner_id: ColumnType<string | null, string | null | undefined, string | null>
 }
 
-/** Телефон контакта в E.164; не больше одного основного у контакта. */
+/**
+ * Телефон контакта: номер как введён и ключ сравнения (migrations/0075_phones_as_entered.ts, тикет
+ * crm-deals/18). Не больше одного основного у контакта; один номер бывает у нескольких контактов.
+ */
 export interface ContactPhoneTable {
   id: Generated<string>
   project_id: string
   contact_id: string
+  /** Как введён: хотя бы одна цифра, до 100 знаков (phoneText из @alpi/shared). */
   phone: string
+  /** Ключ точного сравнения (phoneKey из @alpi/shared); пишется вместе с `phone`. */
+  phone_key: string
+  /** Цифры ключа, для поиска по части номера; считает база. */
+  phone_digits: ColumnType<string, never, never>
+  /** Последние 9 цифр ключа (phoneTail из @alpi/shared); считает база. */
+  phone_tail: ColumnType<string, never, never>
+  /** Подпись номера («рабочий»): пишет загрузка из Pipedrive; null — нет. */
+  label: ColumnType<string | null, string | null | undefined, string | null>
   is_primary: Generated<boolean>
   created_at: Timestamp
 }
@@ -469,6 +481,11 @@ export interface ChangeLogTable {
   /** Было и стало: значения JSON. Читаются значением, пишутся строкой JSON. */
   before: ColumnType<unknown, string | null, never>
   after: ColumnType<unknown, string | null, never>
+  /**
+   * Подписи номеров контакта до правки, {номер: подпись} (migrations/0075_phones_as_entered.ts):
+   * только у поля `phones`; пишется строкой JSON. null — подписей не было.
+   */
+  phone_labels: ColumnType<Record<string, string> | null, string | null | undefined, never>
   /**
    * Операция, которой сделано изменение (migrations/0031_history_operation.ts); null — ручная
    * правка, приём регистраций, система. Ставит триггер из описания операции в транзакции

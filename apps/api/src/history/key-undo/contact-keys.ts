@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { normalizeEmail, normalizePhone } from '@alpi/shared'
+import { normalizeEmail, phoneKey, phoneText } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { updateContact } from '../../contacts/contacts.ts'
 import { keysOfContacts, plainKeys } from '../../contacts/keys.ts'
@@ -17,20 +17,25 @@ import type { UndoFieldState, UndoHandlerPart } from '../undo/registry.ts'
 //   ключа — весь список остаётся как есть, вместе с этим номером (движок, undo/engine.ts).
 // - Пишет обычная правка контакта (contacts/contacts.ts, updateContact): те же проверки, история,
 //   отметка «возможный дубль» и поиск дублей.
-// - Телефон сейчас у другого контакта — PHONE_TAKEN без данных этого контакта: двух живых контактов с
-//   одним телефоном правка не создаёт.
+// - Телефон возвращается как был введён, вместе с подписью, даже если он теперь есть и у другого
+//   контакта (тикет crm-deals/18): один номер бывает у нескольких клиентов. Отказа PHONE_TAKEN больше
+//   нет, он остался только в отчётах прежних откатов.
+// - Номер сравнивается по ключу (phoneKey): `0671234567` и `+380671234567` — один номер, и новая
+//   запись того же номера — не перенос.
 // - Ключ перенёс номер или email с одного контакта на другой: оба — одна группа (`units`) и решаются
-//   вместе (`settle`). У нового номер забирают, только если он вернётся прежнему или есть у
-//   кого-то ещё; иначе — CONTACT_KEY_NOT_RETURNED, и номер остаётся у нового. После отмены пропадают
-//   только номера, которые добавил сам ключ.
-// - Порядок в группе — по телефонам: сначала тот, кто номер отдаёт. Email порядка не требует: телефон
-//   и email ключ мог перенести навстречу друг другу. Правка знает, какие email сейчас уйдут от
-//   других контактов группы, и «возможного дубля» с ними не видит (contacts/match.ts, `leaving`).
+//   вместе (`settle`). У нового телефон забирают, только если он вернётся каждому прежнему контакту
+//   или уже есть у него: такой же номер у кого-то третьего (муж и жена) прежнему его не возвращает.
+//   Email — ещё и если он теперь у кого-то третьего: email — признак одного человека. Иначе —
+//   CONTACT_KEY_NOT_RETURNED, и номер остаётся у нового. После отмены пропадают только номера,
+//   которые добавил сам ключ.
+// - Порядка в группе нет: номер, который ещё не ушёл от другого контакта, записи не мешает. Правка
+//   знает, какие email сейчас уйдут от других контактов группы, и «возможного дубля» с ними не видит
+//   (contacts/match.ts, `leaving`).
 
 const KEY_FIELDS = ['phones', 'emails'] as const
 type KeyField = (typeof KEY_FIELDS)[number]
 
-const NORMALIZE = { phones: normalizePhone, emails: normalizeEmail }
+const NORMALIZE = { phones: phoneText, emails: normalizeEmail }
 
 /** Прежний список годится: каждый ключ — в том виде, в каком его записала бы правка. */
 const validKeys = (field: KeyField, value: unknown): value is string[] =>
@@ -39,8 +44,9 @@ const validKeys = (field: KeyField, value: unknown): value is string[] =>
 
 const isKeyField = (field: string): field is KeyField => field === 'phones' || field === 'emails'
 
-/** Телефон или email вместе с видом: ключ карт ниже. */
-const slotOf = (field: KeyField, key: string) => `${field}:${key}`
+/** Телефон (ключом номера) или email вместе с видом: ключ карт ниже. */
+const slotOf = (field: KeyField, key: string) =>
+  `${field}:${field === 'phones' ? (phoneKey(key) ?? key) : key}`
 
 /** Телефон или email → id контактов. */
 type Slots = Map<string, Set<string>>
@@ -51,8 +57,13 @@ function add(slots: Slots, slot: string, contactId: string): void {
   else slots.set(slot, new Set([contactId]))
 }
 
-const keysIn = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((key) => typeof key === 'string') : []
+/** Телефоны или email списка `value` из истории. */
+const slotsIn = (field: KeyField, value: unknown): Set<string> =>
+  new Set(
+    Array.isArray(value)
+      ? value.filter((key) => typeof key === 'string').map((key) => slotOf(field, key))
+      : [],
+  )
 
 /** Что откатываемые операции сделали с телефонами и email. */
 interface KeyMoves {
@@ -89,7 +100,7 @@ async function keyMoves(
       and operation_id = any(${ops})
   `.execute(trx)
 
-  /** «Контакт/поле» → ключи, которые сейчас стоят там из-за операций. */
+  /** «Контакт/поле» → телефоны или email, которые сейчас стоят там из-за операций. */
   const placed = new Map<string, Set<string>>()
   // Контакт, созданный операциями: его первые номера — от них. Создание в историю их не пишет: это
   // `before` первой правки, а правок нет — номера сейчас.
@@ -103,29 +114,29 @@ async function keyMoves(
   for (const id of createdIds) {
     for (const field of KEY_FIELDS) {
       const place = `${id}/${field}`
-      const keys = first.has(place) ? keysIn(first.get(place)) : plainKeys(current.get(id))[field]
-      placed.set(place, new Set(keys))
+      const value = first.has(place) ? first.get(place) : plainKeys(current.get(id))[field]
+      placed.set(place, slotsIn(field, value))
     }
   }
   for (const { entity_id, field, before, after, own } of rows) {
     const place = `${entity_id}/${field}`
     const mine = placed.get(place) ?? new Set<string>()
     placed.set(place, mine)
-    const [from, to] = [new Set(keysIn(before)), new Set(keysIn(after))]
-    for (const key of from) {
-      if (to.has(key)) continue
-      if (own && !mine.has(key)) add(moves.taken, slotOf(field, key), entity_id)
-      mine.delete(key)
+    const [from, to] = [slotsIn(field, before), slotsIn(field, after)]
+    for (const slot of from) {
+      if (to.has(slot)) continue
+      if (own && !mine.has(slot)) add(moves.taken, slot, entity_id)
+      mine.delete(slot)
     }
-    for (const key of to) {
-      if (from.has(key)) continue
-      if (own) mine.add(key)
-      else mine.delete(key)
+    for (const slot of to) {
+      if (from.has(slot)) continue
+      if (own) mine.add(slot)
+      else mine.delete(slot)
     }
   }
-  for (const [place, keys] of placed) {
-    const [id = '', field] = place.split('/') as [string, KeyField]
-    for (const key of keys) add(moves.placed, slotOf(field, key), id)
+  for (const [place, slots] of placed) {
+    const [id = ''] = place.split('/')
+    for (const slot of slots) add(moves.placed, slot, id)
   }
   return moves
 }
@@ -140,22 +151,22 @@ async function holdersOf(trx: Transaction<Database>, slots: Iterable<string>): P
   const { rows } = await sql<{ field: KeyField; key: string; id: string }>`
     select k.field, k.key, c.id
     from (
-      select 'phones' as field, phone as key, contact_id from contact_phone
-      where phone = any(${keys.phones}::text[])
+      select 'phones' as field, phone_key as key, contact_id from contact_phone
+      where phone_key = any(${keys.phones}::text[])
       union all
       select 'emails', email, contact_id from contact_email where email = any(${keys.emails}::text[])
     ) k
     join contact c on c.id = k.contact_id and c.deleted_at is null and c.merged_into_id is null
   `.execute(trx)
   const holders: Slots = new Map()
-  for (const { field, key, id } of rows) add(holders, slotOf(field, key), id)
+  for (const { field, key, id } of rows) add(holders, `${field}:${key}`, id)
   return holders
 }
 
 /** План контакта: что из телефонов и email к нему вернётся. */
 interface Draft {
   plan: RecordPlan
-  /** Списки, которые вернёт план. */
+  /** Телефоны и email (slotOf), которые вернёт план. */
   back: Map<KeyField, ReadonlySet<string>>
 }
 
@@ -163,21 +174,30 @@ function draftOf(plan: RecordPlan): Draft {
   const back: Draft['back'] = new Map()
   if (plan.action.kind === 'revert') {
     for (const { field, value } of plan.action.values) {
-      if (isKeyField(field)) back.set(field, new Set(keysIn(value)))
+      if (isKeyField(field)) back.set(field, slotsIn(field, value))
     }
   }
   return { plan, back }
 }
 
-/** Поле `field` (null — созданный контакт целиком) остаётся как есть с кодом отказа `detail`. */
-function block(draft: Draft, field: KeyField | null, detail: string): Draft {
+/**
+ * Поле `field` (null — созданный контакт целиком) остаётся как есть: номера не вернуть прежнему
+ * контакту.
+ */
+function block(draft: Draft, field: KeyField | null): Draft {
   const { ref, items, action } = draft.plan
   const values = action.kind === 'revert' ? action.values.filter((v) => v.field !== field) : []
   return draftOf({
     ref,
     items: items.map((item) =>
       item.field === field && item.outcome === 'reverted'
-        ? { ...item, outcome: 'skipped', reason: 'REFUSED', detail, change: null }
+        ? {
+            ...item,
+            outcome: 'skipped',
+            reason: 'REFUSED',
+            detail: 'CONTACT_KEY_NOT_RETURNED',
+            change: null,
+          }
         : item,
     ),
     action: values.length > 0 ? { kind: 'revert', values } : { kind: 'none' },
@@ -185,32 +205,20 @@ function block(draft: Draft, field: KeyField | null, detail: string): Draft {
 }
 
 /**
- * Порядок планов по телефонам: кто номер отдаёт — раньше того, кому он вернётся. `stuck` — номера по
- * кругу (ключ поменял их местами) и те, кто ждёт такой круг: первым в нём никто стать не может.
+ * Подписи телефонов контакта `id`, которые он терял вместе с номером: {номер → подпись}. В истории
+ * список номеров — без подписей, они рядом (change_log.phone_labels); берётся последняя известная.
  */
-function phoneOrder(drafts: ReadonlyMap<string, Draft>, holders: Slots) {
-  const waiting = new Map<string, number>()
-  const releases = new Map<string, string[]>()
-  for (const [id, { back }] of drafts) {
-    const givers = new Set(
-      [...(back.get('phones') ?? [])].flatMap((key) => [
-        ...(holders.get(slotOf('phones', key)) ?? []),
-      ]),
-    )
-    givers.delete(id)
-    waiting.set(id, givers.size)
-    for (const giver of givers) releases.set(giver, [...(releases.get(giver) ?? []), id])
-  }
-  const order = [...drafts.keys()].filter((id) => waiting.get(id) === 0)
-  for (const id of order) {
-    for (const next of releases.get(id) ?? []) {
-      const left = (waiting.get(next) ?? 0) - 1
-      waiting.set(next, left)
-      if (left === 0) order.push(next)
-    }
-  }
-  const ready = new Set(order)
-  return { order, stuck: [...drafts.keys()].filter((id) => !ready.has(id)) }
+async function lostPhoneLabels(
+  trx: Transaction<Database>,
+  id: string,
+): Promise<ReadonlyMap<string, string>> {
+  const { rows } = await sql<{ phone: string; label: string }>`
+    select distinct on (l.key) l.key as phone, l.value as label
+    from change_log c, jsonb_each_text(c.phone_labels) l
+    where c.entity_type = 'contact' and c.entity_id = ${id}::uuid and c.field = 'phones'
+    order by l.key, coalesce(c.recorded_at, c.occurred_at) desc, c.id desc
+  `.execute(trx)
+  return new Map(rows.map(({ phone, label }) => [phone, label]))
 }
 
 export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
@@ -284,9 +292,9 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     /** Телефон или email → кому он возвращается. */
     const wanted: Slots = new Map()
     for (const [id, { back }] of drafts) {
-      for (const [field, keys] of back) for (const key of keys) add(wanted, slotOf(field, key), id)
+      for (const slots of back.values()) for (const slot of slots) add(wanted, slot, id)
     }
-    const holders = await holdersOf(trx, new Set([...taken.keys(), ...wanted.keys()]))
+    const holders = await holdersOf(trx, taken.keys())
     /** Контакт → забранные у других телефоны и email, которые сейчас у него. */
     const received = new Map<string, string[]>()
     for (const slot of taken.keys()) {
@@ -299,51 +307,34 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     const keeps = (id: string, slot: string): boolean => {
       const draft = drafts.get(id)
       if (draft?.plan.action.kind === 'trash') return false
-      const at = slot.indexOf(':')
-      const back = draft?.back.get(slot.slice(0, at) as KeyField)
-      return back ? back.has(slot.slice(at + 1)) : (holders.get(slot)?.has(id) ?? false)
+      const back = draft?.back.get(slot.slice(0, slot.indexOf(':')) as KeyField)
+      return back ? back.has(slot) : (holders.get(slot)?.has(id) ?? false)
     }
     const others = (id: string, slots: Slots, slot: string) =>
       [...(slots.get(slot) ?? [])].filter((other) => other !== id && keeps(other, slot))
+    /** Пропадёт ли телефон или email, если `id` его отдаст. */
+    const lostFrom = (id: string, field: KeyField, slot: string): boolean =>
+      field === 'phones'
+        ? [...(taken.get(slot) ?? [])].some((giver) => !keeps(giver, slot))
+        : others(id, holders, slot).length + others(id, wanted, slot).length === 0
 
     /** У прежних хозяев не вернулось: их строки «запись целиком» нужны и в предпросмотре. */
     const notReturned = new Set<string>()
     for (;;) {
-      const blocked: [id: string, field: KeyField | null, detail: string][] = []
+      const blocked: [id: string, field: KeyField | null][] = []
       for (const [id, { plan, back }] of drafts) {
-        const phoneTaken = [...(back.get('phones') ?? [])].some((key) => {
-          const slot = slotOf('phones', key)
-          // Один номер вернулся бы двоим (дубль был до ключа) — получает первый по id.
-          return (
-            others(id, holders, slot).length > 0 ||
-            others(id, wanted, slot).some((other) => other < id)
-          )
-        })
-        if (phoneTaken) blocked.push([id, 'phones', 'PHONE_TAKEN'])
         const leaves = plan.action.kind === 'trash' ? KEY_FIELDS : [...back.keys()]
         for (const field of leaves) {
           const lost = (received.get(id) ?? []).filter(
-            (slot) =>
-              slot.startsWith(`${field}:`) &&
-              !keeps(id, slot) &&
-              others(id, holders, slot).length + others(id, wanted, slot).length === 0,
+            (slot) => slot.startsWith(`${field}:`) && !keeps(id, slot) && lostFrom(id, field, slot),
           )
           if (lost.length === 0) continue
           for (const slot of lost) for (const giver of taken.get(slot) ?? []) notReturned.add(giver)
-          blocked.push([
-            id,
-            plan.action.kind === 'trash' ? null : field,
-            'CONTACT_KEY_NOT_RETURNED',
-          ])
+          blocked.push([id, plan.action.kind === 'trash' ? null : field])
         }
       }
-      const { order, stuck } = phoneOrder(drafts, holders)
       if (blocked.length === 0) {
-        blocked.push(...stuck.map((id): (typeof blocked)[number] => [id, 'phones', 'PHONE_TAKEN']))
-      }
-      if (blocked.length === 0) {
-        return order.map((id) => {
-          const { plan } = drafts.get(id) as Draft
+        return [...drafts].map(([id, { plan }]) => {
           if (!notReturned.has(id)) return plan
           const items = plan.items.map((item) =>
             item.field === null && item.outcome === 'skipped' ? { ...item, change: null } : item,
@@ -352,8 +343,8 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
         })
       }
       drafts = new Map(drafts)
-      for (const [id, field, detail] of blocked) {
-        drafts.set(id, block(drafts.get(id) as Draft, field, detail))
+      for (const [id, field] of blocked) {
+        drafts.set(id, block(drafts.get(id) as Draft, field))
       }
     }
   },
@@ -366,12 +357,10 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
       input[field] = [...new Set(value)]
     }
     refused(
-      await updateContact(
-        contactContext(trx, ctx),
-        id,
-        input,
-        leavingEmails(input.emails ?? [], pending),
-      ),
+      await updateContact(contactContext(trx, ctx), id, input, {
+        leaving: leavingEmails(input.emails ?? [], pending),
+        ...(input.phones === undefined ? {} : { phoneLabels: await lostPhoneLabels(trx, id) }),
+      }),
     )
   },
 }
@@ -382,7 +371,7 @@ function leavingEmails(emails: readonly string[], pending: readonly RecordPlan[]
     const back = draftOf(plan).back.get('emails')
     if (back === undefined && plan.action.kind !== 'trash') return []
     return emails
-      .filter((email) => !back?.has(email))
+      .filter((email) => !back?.has(slotOf('emails', email)))
       .map((email) => ({ contactId: plan.ref.entityId, email }))
   })
 }

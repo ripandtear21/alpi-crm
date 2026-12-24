@@ -221,7 +221,8 @@ describe.each(LISTS)('свои поля «телефон» и «email» в сп�
       ['0671234567 доб. 12', null],
       ['javascript:0671234567', null],
       ['112', null],
-      ['+380 67 123 4567', 'tel:+380671234567'],
+      // Номер без «+» — как записан: в международный вид он не переводится (тикет crm-deals/18).
+      ['067 123 45 67', 'tel:+380671234567'],
     ])
     expect((await column(EMAIL)).map(shown)).toEqual([
       ['olena@example.com', 'mailto:olena@example.com'],
@@ -252,7 +253,7 @@ describe.each(LISTS)('свои поля «телефон» и «email» в сп�
     expect(await axeViolations(await table())).toEqual([])
 
     const edits = [
-      [PHONE, STORED.work_phone, '050 111 22 33', { work_phone: '+380501112233' }],
+      [PHONE, STORED.work_phone, '050 111 22 33', { work_phone: '050 111 22 33' }],
       [EMAIL, STORED.work_email, 'Nova@Example.com', { work_email: 'nova@example.com' }],
     ] as const
     for (const [name, before, typed, custom] of edits) {

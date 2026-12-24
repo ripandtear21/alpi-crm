@@ -180,7 +180,7 @@ export const TaskListItemSchema = TaskSchema.extend({
   }),
   contactPhone: z.string().nullable().openapi({
     description:
-      'Основной телефон человека задачи (нет основного — первый по алфавиту). Человек один на contactPhone и contactEmail: первый по порядку contactIds, которого роль видит и у которого есть телефон или email. null — у него нет телефона, нет права «контакты: смотреть» или ни один человек задачи не в охвате контактов роли',
+      'Основной телефон человека задачи, как введён (нет основного — первый по алфавиту). Человек один на contactPhone и contactEmail: первый по порядку contactIds, которого роль видит и у которого есть телефон или email. null — у него нет телефона, нет права «контакты: смотреть» или ни один человек задачи не в охвате контактов роли',
   }),
   contactEmail: z.string().nullable().openapi({
     description: 'Основной email того же человека, что у contactPhone; null — у него email нет',

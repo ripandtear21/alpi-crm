@@ -242,8 +242,8 @@ describe('редакторы 15 типов: значение сохраняет�
     {
       type: 'phone',
       fill: (form, name) => change(within(form).getByLabelText(name), '067 123 45 67'),
-      saved: '+380671234567',
-      shown: '+380 67 123 4567',
+      saved: '067 123 45 67',
+      shown: '067 123 45 67',
     },
     {
       type: 'email',

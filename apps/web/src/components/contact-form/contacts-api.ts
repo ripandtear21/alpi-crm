@@ -1,4 +1,10 @@
-import type { Page, PipelineSummary, ProjectAccess } from '@alpi/shared'
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENT_REPLAYED_HEADER,
+  type Page,
+  type PipelineSummary,
+  type ProjectAccess,
+} from '@alpi/shared'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
 
 // Запросы карточек контакта и организации (тикет crm-deals/14) к API: контакты
@@ -101,13 +107,21 @@ export class ContactsApiError extends Error {
   readonly status: number
   readonly code: string
   readonly details: Record<string, unknown>
+  /** Сохранённый отказ прошлого запроса с тем же `Idempotency-Key` (../../create-attempt.ts). */
+  readonly replayed: boolean
 
-  constructor(status: number, code: string, details: Record<string, unknown> = {}) {
+  constructor(
+    status: number,
+    code: string,
+    details: Record<string, unknown> = {},
+    replayed = false,
+  ) {
     super(`API ответил ${status} ${code}`)
     this.name = 'ContactsApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.replayed = replayed
   }
 }
 
@@ -116,7 +130,12 @@ export interface ContactsApi {
   pipelines(projectId: string): Promise<PipelineSummary[]>
   contact(projectId: string, contactId: string): Promise<ContactRecord>
   searchContacts(projectId: string, query: string): Promise<ContactRecord[]>
-  createContact(projectId: string, input: ContactInput): Promise<ContactRecord>
+  /** `idempotencyKey` — один на попытку: повтор с ним второго контакта не создаёт. */
+  createContact(
+    projectId: string,
+    input: ContactInput,
+    idempotencyKey: string,
+  ): Promise<ContactRecord>
   updateContact(projectId: string, contactId: string, input: ContactInput): Promise<ContactRecord>
   /**
    * В корзину. Контакт основной в сделках — нужен `confirm` с id ровно этих сделок, иначе
@@ -147,8 +166,10 @@ export function createContactsApi(
     method: string,
     path: string,
     body?: unknown,
+    idempotencyKey?: string,
   ): Promise<T> {
     const headers = projectHeaders(projectId)
+    if (idempotencyKey !== undefined) headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey)
     if (body !== undefined) headers.set('content-type', 'application/json')
     const res = await fetchImpl(`/api${path}`, {
       method,
@@ -167,6 +188,7 @@ export function createContactsApi(
         typeof payload?.details === 'object' && payload.details !== null
           ? (payload.details as Record<string, unknown>)
           : {},
+        res.headers.get(IDEMPOTENT_REPLAYED_HEADER) === 'true',
       )
     }
     return (res.status === 204 ? undefined : await res.json()) as T
@@ -192,7 +214,8 @@ export function createContactsApi(
     contact: (projectId, id) => send(projectId, 'GET', contact(id)),
     searchContacts: (projectId, text) =>
       send(projectId, 'GET', `/v1/contacts?${query({ q: text, limit: '10' })}`),
-    createContact: (projectId, input) => send(projectId, 'POST', '/v1/contacts', input),
+    createContact: (projectId, input, idempotencyKey) =>
+      send(projectId, 'POST', '/v1/contacts', input, idempotencyKey),
     updateContact: (projectId, id, input) => send(projectId, 'PUT', contact(id), input),
     removeContact: (projectId, id, confirm) =>
       send(

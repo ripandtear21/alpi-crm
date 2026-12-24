@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import type { ContactView } from '../contacts/contacts.ts'
 import { findContactMatch } from '../contacts/match.ts'
+import { phoneRow } from '../contacts/phones.ts'
 import { SNIFF_BYTES } from '../files/sniff.ts'
 import type { SearchResponse } from '../search/search.ts'
 import { localDiskStorage } from '../storage/storage.ts'
@@ -314,7 +315,12 @@ describe('слияние контактов с откатом', () => {
       // Один номер у двух контактов: так бывает у дублей из приёма — API такого не создаёт.
       await h.owner
         .insertInto('contact_phone')
-        .values({ project_id: projectA, contact_id: second.id, phone: shared, is_primary: false })
+        .values({
+          project_id: projectA,
+          contact_id: second.id,
+          ...phoneRow(shared),
+          is_primary: false,
+        })
         .execute()
       const primaryDeal = await createDeal(second.id, manager2.id)
       const otherContact = await createContact({})
@@ -560,6 +566,71 @@ describe('слияние контактов с откатом', () => {
   })
 
   describe('откат', () => {
+    it('номера любого вида: слияние сравнивает их по ключу и переносит текст, ключ и подпись; откат возвращает их и не отказывает, хотя номер есть и у других', async () => {
+      const both = fakePhone()
+      const spaced = `0${both.slice(4, 6)} ${both.slice(6, 9)} ${both.slice(9)}`
+      const survivor = await createContact({ phones: [both] })
+      const second = await createContact({
+        phones: [spaced, '612 345 678', '+34 612 345 678', '2-15', '067 000 11 22 доб. 3'],
+      })
+      await h.owner
+        .updateTable('contact_phone')
+        .set({ label: 'робочий' })
+        .where('contact_id', '=', second.id)
+        .where('phone', 'in', ['612 345 678', '2-15'])
+        .execute()
+      const stored = (id: string) =>
+        h.owner
+          .selectFrom('contact_phone')
+          .select(['phone', 'phone_key', 'label', 'is_primary'])
+          .where('contact_id', '=', id)
+          .orderBy('phone')
+          .execute()
+      const before = { survivor: await stored(survivor.id), second: await stored(second.id) }
+
+      const { merge: record } = await merged(survivor.id, second.id)
+      // Тот же номер в другой записи остаётся у скрытого, остальные перешли.
+      expect(await stored(second.id)).toEqual(before.second.filter((row) => row.phone === spaced))
+      expect(await stored(survivor.id)).toEqual(
+        [
+          ...before.survivor,
+          ...before.second
+            .filter((row) => row.phone !== spaced)
+            .map((row) => ({ ...row, is_primary: false })),
+        ].sort((a, b) => (a.phone < b.phone ? -1 : 1)),
+      )
+
+      // Номер за это время появился у другого клиента, а у оставшегося один номер записали иначе.
+      await createContact({ phones: ['612345678', '2-15'] })
+      const kept = (await stored(survivor.id)).map((row) => row.phone)
+      await ok(
+        await call(admin, 'PATCH', `/v1/contacts/${survivor.id}`, {
+          phones: [both, ...kept.filter((p) => p !== both && p !== '612 345 678'), '612-345-678'],
+        }),
+      )
+      const result = await ok<UndoResult>(await undo(admin, record.id))
+      expect(result.skipped).toEqual([])
+      expect(await stored(survivor.id)).toEqual(before.survivor)
+      expect(await stored(second.id)).toEqual(before.second)
+    })
+
+    it('слияние, записанное до подписей номеров (crm-deals/18), откатывается: номер возвращается', async () => {
+      const survivor = await createContact({ phones: [fakePhone()] })
+      const own = fakePhone()
+      const second = await createContact({ phones: [own] })
+      const { merge: record } = await merged(survivor.id, second.id)
+      await sql`
+        update merge_moved_item set value = value - 'label'
+        where merge_id = ${record.id} and kind = 'phone'
+      `.execute(h.owner)
+      const result = await ok<UndoResult>(await undo(admin, record.id))
+      expect(result.skipped).toEqual([])
+      expect(result.mergedContact).toMatchObject({
+        phones: [own],
+        phoneDetails: [{ phone: own, label: null }],
+      })
+    })
+
     it('возвращает ровно перешедшее; появившееся после слияния остаётся; изменённое поле — в итоге', async () => {
       const own = fakePhone()
       const movedPhone = fakePhone()
