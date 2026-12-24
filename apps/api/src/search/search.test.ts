@@ -527,6 +527,7 @@ describe('быстрый поиск', () => {
         const query = contactsQuery(trx, parseQuery(q), 'all', {
           userId: admin.id,
           teamUserIds: [],
+          pipelines: 'all',
         })
         const rows = await query.explain()
         const [found] = await query.execute()
@@ -602,7 +603,7 @@ describe('быстрый поиск', () => {
           ['own', manager.id],
         ] as const) {
           await withProject(h.appDb, projectC, async (trx) => {
-            const viewer = { userId, teamUserIds: [] }
+            const viewer = { userId, teamUserIds: [], pipelines: 'all' }
             const query = parseQuery(q)
             const steps: TextMatches[] = []
             for (const build of [

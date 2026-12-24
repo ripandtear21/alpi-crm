@@ -498,18 +498,19 @@ async function timeline(
         type,
       )
     : []
+  const { permissions } = c.get('access')
   // Охват задач нужен задачам ленты и числам первой страницы (они не зависят от `type`).
   const firstPage = cursor === undefined
   const needsTasks = kinds.includes('task') || firstPage
   const viewer =
     needsTasks || kinds.includes('webinar_view')
-      ? await requestViewer(c.get('db'), c.get('actor'))
+      ? await requestViewer(c.get('db'), c.get('actor'), permissions.pipelines)
       : null
   const taskScope: TaskScopeRole | null =
-    needsTasks && viewer ? { permissions: c.get('access').permissions, viewer } : null
+    needsTasks && viewer ? { permissions, viewer } : null
   const mergedIds =
     type === 'deal' && kinds.includes('change')
-      ? await mergedDealIds(c.get('db'), entity.value.id)
+      ? await mergedDealIds(c.get('db'), entity.value.id, permissions.pipelines)
       : []
   const views =
     kinds.includes('webinar_view') && viewer ? await viewsAccess(c, entity.value, viewer) : null

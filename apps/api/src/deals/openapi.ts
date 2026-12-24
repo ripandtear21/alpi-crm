@@ -8,7 +8,6 @@ import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
 import {
-  OwnerWarningsOut,
   PipedriveIdOut,
   PipedriveIdQuery,
   UnavailableConditionsSchema,
@@ -208,6 +207,15 @@ const LostComment = z.string().nullable().openapi({
   description: 'Комментарий к проигрышу, до 2000 символов; у открытой и выигранной — null',
 })
 
+/** Предупреждения ответа об ответственном (contacts/owner.ts, deals/owner-access.ts). */
+const DealWarningsOut = z
+  .array(z.enum(['OWNER_DISABLED', 'OWNER_PIPELINE_HIDDEN']))
+  .optional()
+  .openapi({
+    description:
+      'Только в ответе на создание и смену ответственного. OWNER_DISABLED — участник из `ownerId` отключён, сделка создана ключом без ответственного. OWNER_PIPELINE_HIDDEN — роли ответственного закрыта воронка сделки: он назначен, но сделки не увидит',
+  })
+
 export const DealSchema = z
   .object({
     id: Id,
@@ -221,7 +229,7 @@ export const DealSchema = z
     amount: z.number(),
     currency: Currency,
     ownerId: z.string().nullable().openapi({ description: 'null — общая очередь' }),
-    warnings: OwnerWarningsOut,
+    warnings: DealWarningsOut,
     primaryContactId: Id.nullable().openapi({
       description: 'Основной контакт; null — у сделки нет контакта',
     }),
@@ -504,7 +512,7 @@ const CreateBodySchema = z.strictObject({
   currency: Currency.optional().openapi({ description: 'По умолчанию EUR' }),
   ownerId: OwnerId.optional().openapi({
     description:
-      'Ответственный; по умолчанию у ключа — общая очередь. Назначить кого-то — право «передача сделок». Участник отключён — сделка создаётся в общей очереди, в ответе `warnings: ["OWNER_DISABLED"]`; не участник проекта — 422 OWNER_NOT_MEMBER',
+      'Ответственный; по умолчанию у ключа — общая очередь. Назначить кого-то — право «передача сделок». Участник отключён — сделка создаётся в общей очереди, в ответе `warnings: ["OWNER_DISABLED"]`; роли участника закрыта эта воронка — он назначен, в ответе `warnings: ["OWNER_PIPELINE_HIDDEN"]`; не участник проекта — 422 OWNER_NOT_MEMBER',
   }),
   expectedCloseDate: CloseDate.optional(),
   custom: Custom.optional(),
@@ -735,7 +743,7 @@ export const stageRoute = action(
 export const ownerRoute = action(
   'owner',
   'Сменить ответственного',
-  'Назначить, сменить или снять (null — общая очередь) ответственного ключом — только с правом «передача сделок», в том числе на сделке общей очереди. Без этого права свою сделку другому участнику передаёт только пользователь, который за неё отвечает; у ключа своих сделок нет. Ответственный — действующий участник проекта, иначе 422 OWNER_NOT_MEMBER. Сделку или её задачи всё время меняет кто-то ещё — 503 RECORDS_BUSY: не изменилось ничего, повторите запрос с тем же Idempotency-Key.',
+  'Назначить, сменить или снять (null — общая очередь) ответственного ключом — только с правом «передача сделок», в том числе на сделке общей очереди. Без этого права свою сделку другому участнику передаёт только пользователь, который за неё отвечает; у ключа своих сделок нет. Ответственный — действующий участник проекта, иначе 422 OWNER_NOT_MEMBER. Роли участника закрыта воронка сделки — он назначен, но сделки не увидит; в ответе `warnings: ["OWNER_PIPELINE_HIDDEN"]`. Сделку или её задачи всё время меняет кто-то ещё — 503 RECORDS_BUSY: не изменилось ничего, повторите запрос с тем же Idempotency-Key.',
   z.strictObject({ ownerId: OwnerId }),
   { ownerId: EXAMPLE_IDS.owner },
   true,

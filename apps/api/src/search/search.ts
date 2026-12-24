@@ -6,7 +6,7 @@ import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
 import { type Ctx, fail, likePattern, refusalHook, refuse, typed } from '../contacts/http.ts'
 import { keysOfContacts, plainKeys } from '../contacts/keys.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import type { DealStatus } from '../deals/store.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
@@ -157,7 +157,7 @@ export function dealsQuery(
     .where('deleted_at', 'is', null)
     // Слитая сделка скрыта (тикет crm-intake/02).
     .where('merged_into_id', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), scope, viewer))
+    .where(dealInScope(dealColumns(), scope, viewer))
   // Сделка по номеру Pipedrive — первой.
   if (linked !== null) ordered = ordered.orderBy(sql`deal.id in ${linked}`, 'desc')
   return ordered
@@ -201,7 +201,7 @@ export function dealsOfContactsQuery(
     found = sql`with newest as materialized (
       select id, primary_contact_id from deal
       where deleted_at is null and merged_into_id is null
-        and ${dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer)}
+        and ${dealInScope(dealColumns(), scopes.deals, viewer)}
       order by created_at desc, id limit ${NEAREST_ROWS}
     ) ${found}`
   }
@@ -211,7 +211,7 @@ export function dealsOfContactsQuery(
     .where('id', 'in', sql<string>`(${found})`)
     .where('deleted_at', 'is', null)
     .where('merged_into_id', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer))
+    .where(dealInScope(dealColumns(), scopes.deals, viewer))
   if (linked !== null) ordered = ordered.orderBy(sql`deal.id in ${linked}`, 'desc')
   return ordered
     .orderBy('created_at', 'desc')
@@ -260,7 +260,7 @@ export function dealsByNameQuery(
     .select(DEAL_COLUMNS.map((column) => `deal.${column}` as const))
     .where('deal.deleted_at', 'is', null)
     .where('deal.merged_into_id', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer))
+    .where(dealInScope(dealColumns(), scopes.deals, viewer))
     .orderBy('found.rank', 'desc')
     .orderBy('deal.title')
     .orderBy('deal.id')
@@ -324,7 +324,7 @@ async function search(
   // projectContext уже проверил участие или ключ; пропасть они могли только в этой же транзакции.
   if (!access) return null
   const { permissions } = access
-  const viewer = await requestViewer(db, c.get('actor'))
+  const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
   const { deals, contacts } = permissions.scopes
   const seesContacts = can(permissions, 'contacts', 'view')
 

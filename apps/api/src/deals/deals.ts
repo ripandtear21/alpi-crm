@@ -6,6 +6,8 @@ import {
   hasStandalone,
   isCalendarDay,
   NAMELESS,
+  type PipelineAccess,
+  pipelineAllowed,
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
@@ -30,7 +32,7 @@ import {
   requiredText,
   UUID,
 } from '../contacts/http.ts'
-import { type NewOwner, newOwner, type OwnerWarnings } from '../contacts/owner.ts'
+import { type NewOwner, newOwner } from '../contacts/owner.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitDealChanges, emitDealCreated } from '../events/deal-events.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
@@ -107,7 +109,8 @@ import {
   upsellRoute,
   winRoute,
 } from './openapi.ts'
-import { ownerAllowed } from './scope.ts'
+import { type DealWarnings, ownerAccessWarning } from './owner-access.ts'
+import { dealAllowed, personInScope, pipelineInAccess } from './scope.ts'
 import {
   CUSTOM_FIELD_REQUIREMENTS,
   type StageRequirements,
@@ -304,10 +307,12 @@ export interface Placement {
 /**
  * Куда ставится открытая сделка: действующая воронка проекта и её действующий этап (по
  * умолчанию первый). Этап блокируется FOR SHARE до конца транзакции: удаление этапа подождёт.
- * Общая для ручного создания и приёма регистраций (тикет crm-intake/06).
+ * Общая для ручного создания и приёма регистраций (тикет crm-intake/06). `pipelines` — воронки роли
+ * того, кто ставит (тикет crm-build/33): закрытая — как несуществующая; приём ими не ограничен.
  */
 export async function placement(
   ctx: Pick<DealContext, 'db'>,
+  pipelines: PipelineAccess,
   pipelineId: string,
   stageId: string | undefined,
 ): Promise<Result<Placement>> {
@@ -316,7 +321,9 @@ export async function placement(
     .select(['id', 'archived_at'])
     .where('id', '=', pipelineId)
     .executeTakeFirst()
-  if (!pipeline) return refuse(404, 'PIPELINE_NOT_FOUND')
+  if (!pipeline || !pipelineAllowed(pipelines, pipeline.id)) {
+    return refuse(404, 'PIPELINE_NOT_FOUND')
+  }
   if (pipeline.archived_at !== null) return refuse(422, 'PIPELINE_ARCHIVED')
   return liveStage(ctx, pipelineId, stageId)
 }
@@ -424,7 +431,7 @@ async function resolveOwner(
   const givesOwn = requested !== null && current !== null && current === ctx.actorId
   if (!takesForSelf && !givesOwn) {
     if (!hasStandalone(ctx.permissions, 'transfer_deals')) return refuse(403, 'PERMISSION_DENIED')
-    if (!ownerAllowed(requested, ctx.scope.write, ctx.viewer)) {
+    if (!personInScope(requested, ctx.scope.write, ctx.viewer)) {
       return refuse(403, 'PERMISSION_DENIED')
     }
   }
@@ -488,6 +495,19 @@ async function changeDeal(
 /** Ответ маршрута: сделка после действия. Массовым действиям (bulk-change.ts) он не нужен. */
 const viewed = async (ctx: DealContext, changed: Result<DealRow>): Promise<Result<DealView>> =>
   changed.ok ? ok(await dealView(ctx, changed.value)) : changed
+
+/** То же после назначения ответственного — с предупреждением, если он сделку не увидит. */
+async function assigned(
+  ctx: DealContext,
+  changed: Result<DealRow>,
+): Promise<Result<DealView & DealWarnings>> {
+  if (!changed.ok) return changed
+  const { owner_id, pipeline_id } = changed.value
+  return ok({
+    ...(await dealView(ctx, changed.value)),
+    ...(await ownerAccessWarning(ctx, owner_id, pipeline_id)),
+  })
+}
 
 /**
  * Смена ответственного `attempt` с повтором после взаимной блокировки (http/busy-retry.ts). Свои
@@ -580,10 +600,10 @@ async function insertDeal(
   ctx: DealContext,
   deal: NewDeal,
   requirements: StageRequirements,
-): Promise<Result<DealView & OwnerWarnings>> {
+): Promise<Result<DealView & DealWarnings>> {
   const custom = await prepareCustom(ctx, 'deal', {}, deal.custom)
   if (!custom.ok) return custom
-  const place = await placement(ctx, deal.pipelineId, deal.stageId)
+  const place = await placement(ctx, ctx.viewer.pipelines, deal.pipelineId, deal.stageId)
   if (!place.ok) return place
   const required = await checkRequirements(
     ctx,
@@ -601,7 +621,11 @@ async function insertDeal(
   }
   const owner = await newDealOwner(ctx, deal.ownerId)
   if (!owner.ok) return owner
-  const { ownerId, ...warnings } = owner.value
+  const { ownerId, ...disabled } = owner.value
+  const warnings: DealWarnings = {
+    ...disabled,
+    ...(await ownerAccessWarning(ctx, ownerId, place.value.pipelineId)),
+  }
   const inserted = await guardedWrite(ctx, () =>
     insertDealRow(ctx, {
       title: deal.title,
@@ -689,7 +713,7 @@ async function createDeal(
   c: Ctx,
   ctx: DealContext,
   requirements: StageRequirements,
-): Promise<Result<DealView & OwnerWarnings>> {
+): Promise<Result<DealView & DealWarnings>> {
   const body = await readBody(c)
   if (!body) return invalid('')
   const extra = unknownKey(body, CREATE_KEYS)
@@ -734,7 +758,7 @@ async function createDeal(
 
   return rollbackOnRefusal(ctx, async () => {
     let id = contactId
-    let warnings: OwnerWarnings = {}
+    let warnings: DealWarnings = {}
     if (newContact !== undefined) {
       const created = await createContactInRequest(c, newContact as Record<string, unknown>)
       if (!created.ok) return created
@@ -833,7 +857,7 @@ async function createUpsell(
   // допродажа ставит её контакт в новую сделку пользователя, а с ней — в его охват контактов.
   const source = UUID.test(id) ? await findDeal(ctx, id, ctx.scope.read) : undefined
   if (!source || source.deleted_at !== null) return refuse(404, 'DEAL_NOT_FOUND')
-  if (!ownerAllowed(source.owner_id, ctx.scope.write, ctx.viewer)) {
+  if (!dealAllowed(source, ctx.scope.write, ctx.viewer)) {
     return refuse(403, 'PERMISSION_DENIED')
   }
   if (source.status !== 'won') return refuse(409, 'DEAL_NOT_WON')
@@ -843,6 +867,8 @@ async function createUpsell(
       .selectFrom('pipeline')
       .select('id')
       .where('is_upsell', '=', true)
+      // Закрытой роли воронки допродаж для неё нет (тикет crm-build/33).
+      .where(pipelineInAccess(sql.ref('id'), ctx.viewer.pipelines))
       .executeTakeFirst()
     if (!upsell) return refuse(422, 'UPSELL_PIPELINE_MISSING')
     target = upsell.id
@@ -905,7 +931,8 @@ async function updateDeal(
   const customInput = readCustomInput(body.custom)
   if (customInput === null) return invalid('custom')
   if (Object.keys(input).length === 0 && customInput === undefined) return invalid('')
-  return viewed(ctx, await editDeal(ctx, id, input, customInput))
+  const changed = await editDeal(ctx, id, input, customInput)
+  return input.ownerId === undefined ? viewed(ctx, changed) : assigned(ctx, changed)
 }
 
 /** Записать разобранные поля сделки: `PUT`, `PATCH` и массовые действия (bulk-change.ts). */
@@ -1304,7 +1331,7 @@ async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result
       return ok({ owner_id: owner.value })
     }),
   )
-  return viewed(ctx, changed)
+  return assigned(ctx, changed)
 }
 
 /** Куда перенести сделку: воронка и её этап (нет — первый). */
@@ -1349,7 +1376,7 @@ export function placeInPipeline(
   requirements: StageRequirements = CUSTOM_FIELD_REQUIREMENTS,
 ): Promise<Result<DealRow>> {
   return placeDeal(ctx, id, customInput, async (row, custom) => {
-    const place = await placement(ctx, pipelineId, stageId)
+    const place = await placement(ctx, ctx.viewer.pipelines, pipelineId, stageId)
     if (!place.ok) return place
     if (place.value.pipelineId === row.pipeline_id && place.value.stageId === row.stage_id) {
       return ok(null)
@@ -1368,10 +1395,12 @@ export function placeInPipeline(
  * «Взять в работу»: ответственный — сам пользователь, только если его ещё нет. Сделка общей
  * очереди блокируется до конца транзакции: из двух одновременных запросов второй ждёт строку, не
  * находит пустого ответственного и получает 409. Потом — участник (тикет crm-pipedrive-look/80):
- * того, кого отключили, пока запрос шёл, ответственным не сделать.
+ * того, кого отключили, пока запрос шёл, ответственным не сделать. Сделка в воронке, закрытой роли,
+ * — 404 в обоих случаях (тикет crm-build/33).
  */
 async function takeDeal(ctx: DealContext, id: string): Promise<Result<DealView>> {
   if (!UUID.test(id)) return refuse(404, 'DEAL_NOT_FOUND')
+  const inPipelines = pipelineInAccess(sql.ref('deal.pipeline_id'), ctx.viewer.pipelines)
   const queued = await ctx.db
     .selectFrom('deal')
     .select('id')
@@ -1379,6 +1408,7 @@ async function takeDeal(ctx: DealContext, id: string): Promise<Result<DealView>>
     .where('owner_id', 'is', null)
     .where('deleted_at', 'is', null)
     .where('merged_into_id', 'is', null)
+    .where(inPipelines)
     .forUpdate()
     .executeTakeFirst()
   if (!queued) {
@@ -1390,6 +1420,7 @@ async function takeDeal(ctx: DealContext, id: string): Promise<Result<DealView>>
       .where('id', '=', id)
       .where('deleted_at', 'is', null)
       .where('merged_into_id', 'is', null)
+      .where(inPipelines)
       .executeTakeFirst()
     return row ? refuse(409, 'DEAL_ALREADY_TAKEN') : refuse(404, 'DEAL_NOT_FOUND')
   }
@@ -1472,7 +1503,7 @@ async function purgeDeal(ctx: DealContext, id: string): Promise<Result<null>> {
   const found = await writableDeal(ctx, id, { inTrash: true })
   if (!found.ok) return found
   if (found.value.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
-  const chain = [found.value.id, ...(await mergedDealIds(ctx.db, id))]
+  const chain = [found.value.id, ...(await mergedDealIds(ctx.db, id, 'all'))]
   await purgeFromTrash(ctx, { type: 'deal', id }, chain)
   return ok(null)
 }
@@ -1623,7 +1654,7 @@ async function dealHistory(c: Ctx, ctx: DealContext, id: string) {
   if (limit === undefined) return invalid('limit')
   const deal = await visibleDeal(ctx, id)
   if (!deal.ok) return deal
-  const merged = await mergedDealIds(ctx.db, deal.value.id)
+  const merged = await mergedDealIds(ctx.db, deal.value.id, ctx.viewer.pipelines)
   // Изменения пользовательских полей — только тех, что роль видит (тикет crm-fields/03).
   const customFields = await visibleHistoryFields(ctx, 'deal')
   const rows = await ctx.db

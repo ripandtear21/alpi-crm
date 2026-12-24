@@ -70,6 +70,17 @@ export type StandalonePermission = (typeof STANDALONE_PERMISSIONS)[number]
 export const FIELD_GROUP_ACCESS = ['edit', 'read', 'hidden'] as const
 export type FieldGroupAccess = (typeof FIELD_GROUP_ACCESS)[number]
 
+/**
+ * Воронки роли (тикет crm-build/33): «все» или список id, хотя бы один. Сделки остальных воронок и
+ * сами эти воронки роли не видны (apps/api/src/deals/scope.ts).
+ */
+export type PipelineAccess = 'all' | string[]
+
+/** Открыта ли воронка `pipelineId` (id строчными, как их отдаёт база). */
+export function pipelineAllowed(access: PipelineAccess, pipelineId: string): boolean {
+  return access === 'all' || access.includes(pipelineId)
+}
+
 /** Права роли — то, что лежит в `role.permissions`. */
 export interface RolePermissions {
   /** Разрешённые действия по каждой части системы (в порядке ACTIONS). */
@@ -84,6 +95,12 @@ export interface RolePermissions {
    * группа этого проекта, проверяет сервер: каталог проектов не знает.
    */
   fieldGroups: Record<string, FieldGroupAccess>
+  /**
+   * Открытые роли воронки (тикет crm-build/33). Поле обязательно: код, который собирает права
+   * заново, не должен молча открыть все воронки. Что каждый id — воронка этого проекта, проверяет
+   * сервер.
+   */
+  pipelines: PipelineAccess
 }
 
 /** Шаблоны ролей, которые создаются в каждом новом проекте. */
@@ -111,7 +128,8 @@ export type ParseResult =
 /**
  * Проверяет права роли, пришедшие снаружи (тело запроса, JSONB из базы), и приводит их к
  * единому виду: все части системы и охваты на месте, списки — в порядке каталога, без
- * повторов. Отсутствующая часть системы — без действий; отсутствующий охват — «свои».
+ * повторов. Отсутствующая часть системы — без действий; отсутствующий охват — «свои»;
+ * отсутствующие воронки — «все» (так читаются роли, записанные до тикета crm-build/33).
  *
  * Любое действие, кроме «смотреть», требует «смотреть»: менять то, чего не видишь, нельзя.
  */
@@ -122,7 +140,7 @@ export function parseRolePermissions(input: unknown): ParseResult {
   })
   if (!isPlainObject(input)) return fail('', 'ожидается объект')
 
-  const known = ['actions', 'scopes', 'standalone', 'fieldGroups']
+  const known = ['actions', 'scopes', 'standalone', 'fieldGroups', 'pipelines']
   for (const key of Object.keys(input)) {
     if (!known.includes(key)) return fail(key, 'неизвестное поле')
   }
@@ -192,7 +210,20 @@ export function parseRolePermissions(input: unknown): ParseResult {
   groupEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const fieldGroups = Object.fromEntries(groupEntries)
 
-  return { ok: true, permissions: { actions, scopes, standalone, fieldGroups } }
+  const rawPipelines = input.pipelines ?? 'all'
+  let pipelines: PipelineAccess = 'all'
+  if (rawPipelines !== 'all') {
+    if (!Array.isArray(rawPipelines)) return fail('pipelines', 'ожидается «all» или список')
+    if (rawPipelines.length === 0) return fail('pipelines', 'нужна хотя бы одна воронка')
+    const ids = new Set<string>()
+    for (const id of rawPipelines) {
+      if (typeof id !== 'string' || !UUID.test(id)) return fail('pipelines', 'ожидается id воронки')
+      ids.add(id.toLowerCase())
+    }
+    pipelines = [...ids].sort()
+  }
+
+  return { ok: true, permissions: { actions, scopes, standalone, fieldGroups, pipelines } }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -214,6 +245,7 @@ export function fullPermissions(): RolePermissions {
     ) as Record<ScopedResource, ResourceScope>,
     standalone: [...STANDALONE_PERMISSIONS],
     fieldGroups: {},
+    pipelines: 'all',
   }
 }
 
@@ -283,6 +315,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       scopes: scoped('all'),
       standalone: ['bulk_operations', 'transfer_deals', 'shared_filters'],
       fieldGroups: {},
+      pipelines: 'all',
     },
   },
   {
@@ -303,6 +336,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       // Общие фильтры — только для своей команды: у тимлида нет охвата «все».
       standalone: ['transfer_deals', 'shared_filters'],
       fieldGroups: {},
+      pipelines: 'all',
     },
   },
   {
@@ -320,6 +354,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       scopes: scoped('own'),
       standalone: [],
       fieldGroups: {},
+      pipelines: 'all',
     },
   },
 ]
@@ -343,6 +378,8 @@ export type RolesErrorCode =
   | 'INVALID_ROLE'
   /** В `fieldGroups` — id, который не группа полей этого проекта (422, `details.path`). */
   | 'FIELD_GROUP_NOT_FOUND'
+  /** В `pipelines` — id, который не воронка этого проекта (422, `details.path`). */
+  | 'PIPELINE_NOT_FOUND'
   /** Роли «администратор» записывают доступ к группе ниже «изменять» (422). */
   | 'ADMIN_FIELD_GROUPS_LOCKED'
   | 'ROLE_NOT_FOUND'

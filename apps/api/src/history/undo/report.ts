@@ -1,11 +1,13 @@
 import type { Database } from '@alpi/db'
 import {
   emptyUndoCounts,
+  type PipelineAccess,
   type UndoCounts,
   type UndoReportItem,
   type UndoSkipReason,
 } from '@alpi/shared'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, type SqlBool, sql } from 'kysely'
+import { closedDealIds, dealInClosedPipeline } from '../../deals/scope.ts'
 
 // Отчёт отката (тикет crm-history/03; таблица history_undo_item — migrations/0032): запись строк,
 // числа для журнала опасных действий и прогресса, строки — для маршрута отчёта (тикет 04, с
@@ -27,6 +29,29 @@ export interface PlannedItem extends UndoReportItem {
  * владельца — подтвердить).
  */
 export const MERGE_SECTION_ENTITY = 'merge'
+
+/**
+ * Строки отчёта без сделок воронок, закрытых роли (тикет crm-build/33): откат их не меняет, а отчёт о
+ * них не говорит — ни строкой, ни числом. Сделка могла уйти в такую воронку после операции.
+ */
+export async function withoutClosedDeals<T extends { entityType: string; entityId: string }>(
+  db: Kysely<Database>,
+  access: PipelineAccess,
+  items: readonly T[],
+): Promise<T[]> {
+  const isDeal = (item: T) => item.entityType === 'deal'
+  const closed = await closedDealIds(
+    db,
+    access,
+    items.filter(isDeal).map((item) => item.entityId),
+  )
+  return items.filter((item) => !(isDeal(item) && closed.has(item.entityId)))
+}
+
+/** То же условием на строку `history_undo_item`: строка — о сделке закрытой воронки. */
+export const aboutClosedDeal = (access: PipelineAccess) =>
+  sql<SqlBool>`(history_undo_item.entity_type = 'deal'
+    and ${dealInClosedPipeline(sql.ref('history_undo_item.entity_id'), access)})`
 
 /** Числа по строкам отчёта (одной функцией — предпросмотр и итог считаются одинаково). */
 export function countItems(items: readonly UndoReportItem[]): UndoCounts {

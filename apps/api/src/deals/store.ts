@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import {
   type DiscountType,
   lineTotal,
+  type PipelineAccess,
   type ResourceScope,
   type RolePermissions,
   type Scope,
@@ -18,7 +19,7 @@ import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
-import { dealInScope, ownerAllowed } from './scope.ts'
+import { dealAllowed, dealColumns, dealInScope, pipelineInAccess } from './scope.ts'
 
 // Сделки в базе (тикет crm-deals/05): чтение строки в охвате, ответ API, запись с переводом
 // отказов базы в ответы 409/422. Маршруты и правила действий — deals.ts.
@@ -145,7 +146,7 @@ export async function dealContext(c: Ctx): Promise<DealContext> {
     ...requestAuthor(actor),
     permissions,
     scope: permissions.scopes.deals,
-    viewer: await requestViewer(db, actor),
+    viewer: await requestViewer(db, actor, permissions.pipelines),
   }
 }
 
@@ -316,7 +317,7 @@ export function findDeal(ctx: DealContext, id: string, scope: Scope, lock = fals
   const query = selectDeals(ctx.db)
     .where('id', '=', id)
     .where('merged_into_id', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), scope, ctx.viewer))
+    .where(dealInScope(dealColumns(), scope, ctx.viewer))
   return (lock ? query.forUpdate() : query).executeTakeFirst()
 }
 
@@ -357,7 +358,7 @@ export async function lockDeals(db: Kysely<Database>, ids: readonly string[]): P
  */
 export async function lockDealChains(db: Kysely<Database>, ids: readonly string[]) {
   const chain = [...ids]
-  for (const id of ids) chain.push(...(await mergedDealIds(db, id)))
+  for (const id of ids) chain.push(...(await mergedDealIds(db, id, 'all')))
   return lockDeals(db, chain)
 }
 
@@ -401,16 +402,22 @@ export async function lockDealContacts(
 /**
  * Сделки, слитые в сделку `id` (по всей цепочке) и ещё не откаченные: их история показывается
  * в ленте и истории оставшейся с пометкой «зі злитої угоди» (строки change_log не переносятся —
- * таблица только добавляется, ADR 0003).
+ * таблица только добавляется, ADR 0003). Слитые из воронки, закрытой `pipelines` (воронки роли
+ * того, кто смотрит), не отдаются: их история называла бы скрытую сделку (тикет crm-build/33).
  */
-export async function mergedDealIds(db: Kysely<Database>, id: string): Promise<string[]> {
+export async function mergedDealIds(
+  db: Kysely<Database>,
+  id: string,
+  pipelines: PipelineAccess,
+): Promise<string[]> {
   const { rows } = await sql<{ id: string }>`
     with recursive chain(id) as (
       select d.id from deal d where d.merged_into_id = ${id}
       union
       select d.id from deal d join chain on d.merged_into_id = chain.id
     )
-    select id from chain order by id
+    select deal.id from chain join deal on deal.id = chain.id
+    where ${pipelineInAccess(sql.ref('deal.pipeline_id'), pipelines)} order by deal.id
   `.execute(db)
   return rows.map((row) => row.id)
 }
@@ -444,7 +451,7 @@ export async function writableDeal(
   if (!UUID.test(id)) return refuse(404, 'DEAL_NOT_FOUND')
   const row = await findDeal(ctx, id, ctx.scope.read, true)
   if (!row || (row.deleted_at !== null && !inTrash)) return refuse(404, 'DEAL_NOT_FOUND')
-  if (!ownerAllowed(row.owner_id, ctx.scope.write, ctx.viewer)) {
+  if (!dealAllowed(row, ctx.scope.write, ctx.viewer)) {
     return refuse(403, 'PERMISSION_DENIED')
   }
   return ok(row)

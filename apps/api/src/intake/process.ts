@@ -368,7 +368,7 @@ const sourceSettings = (trx: Kysely<Database>, source: IntakeSource) =>
 
 /**
  * Куда ставится новая сделка источника: выбранный этап, а не выбран или удалён (предупреждение
- * STAGE_DELETED) — первый.
+ * STAGE_DELETED) — первый. Воронками роли приём не ограничен (тикет crm-build/33).
  */
 async function newDealPlacement(
   trx: Kysely<Database>,
@@ -376,9 +376,9 @@ async function newDealPlacement(
   warnings: RegistrationWarning[],
 ): Promise<{ ok: true; value: Placement } | Extract<ProcessResult, { ok: false }>> {
   const { pipeline_id: pipelineId, stage_id: stageId } = settings
-  let place = await placement({ db: trx }, pipelineId, stageId ?? undefined)
+  let place = await placement({ db: trx }, 'all', pipelineId, stageId ?? undefined)
   if (!place.ok && place.code === 'STAGE_NOT_FOUND') {
-    place = await placement({ db: trx }, pipelineId, undefined)
+    place = await placement({ db: trx }, 'all', pipelineId, undefined)
     warnings.push('STAGE_DELETED')
   }
   if (place.ok) return place

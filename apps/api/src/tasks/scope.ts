@@ -1,7 +1,7 @@
 import type { Database } from '@alpi/db'
 import { can, type RolePermissions, type Scope } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { dealInScope, ownerInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope, ownerInScope } from '../deals/scope.ts'
 import { teamScopeIds, type Viewer } from '../roles/scope.ts'
 
 // Охват задач (.scratch/crm-tasks/spec.md, «Права»; тикет crm-tasks/03). Задача видна (или
@@ -110,7 +110,7 @@ export function taskOwnerAllowed(ctx: Pick<TaskScopeRole, 'permissions'>): boole
  * не в корзине и не слита, и она в охвате сделок — чтения и записи, как привязка контакта к
  * сделке (deals/deals.ts, liveContact): привязка меняет сделку (её метку следующей задачи и
  * ленту). Сделку общей очереди можно (её видит и меняет каждый с правом на сделки,
- * deals/scope.ts). Ответ один — «нельзя» — и для чужой, и для несуществующей сделки: он не выдаёт,
+ * deals/scope.ts), сделку воронки, закрытой роли, — нет. Ответ один — «нельзя» — и для чужой, и для несуществующей сделки: он не выдаёт,
  * есть ли сделка вне охвата.
  *
  * Строка сделки блокируется FOR SHARE до конца транзакции: удаление сделки (FOR UPDATE)
@@ -119,15 +119,14 @@ export function taskOwnerAllowed(ctx: Pick<TaskScopeRole, 'permissions'>): boole
 export async function taskDealLinkAllowed(ctx: TaskScopeContext, dealId: string): Promise<boolean> {
   if (!UUID.test(dealId) || !can(ctx.permissions, 'deals', 'view')) return false
   const { read, write } = ctx.permissions.scopes.deals
-  const owner = sql.ref('deal.owner_id')
   const row = await ctx.db
     .selectFrom('deal')
     .select('deal.id')
     .where('deal.id', '=', dealId)
     .where('deal.deleted_at', 'is', null)
     .where('deal.merged_into_id', 'is', null)
-    .where(dealInScope(owner, read, ctx.viewer))
-    .where(dealInScope(owner, write, ctx.viewer))
+    .where(dealInScope(dealColumns(), read, ctx.viewer))
+    .where(dealInScope(dealColumns(), write, ctx.viewer))
     .forShare()
     .executeTakeFirst()
   return row !== undefined

@@ -100,3 +100,21 @@ export async function reorder(
   `.execute(db)
   return true
 }
+
+/**
+ * То же, когда роль видит не все записи: `ids` — ровно видимые (`visible`) в новом порядке, скрытые
+ * остаются на своих местах. id скрытой — как неизвестный: отказ не выдаёт, что она есть. `current` —
+ * по порядку позиций.
+ */
+export async function reorderVisible(
+  db: Kysely<Database>,
+  table: OrderedTable,
+  current: string[],
+  visible: ReadonlySet<string>,
+  ids: string[],
+): Promise<boolean> {
+  if (ids.length !== visible.size || !ids.every((id) => visible.has(id))) return false
+  const queue = [...ids]
+  const order = current.map((id) => (visible.has(id) ? (queue.shift() as string) : id))
+  return reorder(db, table, current, order)
+}

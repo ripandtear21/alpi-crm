@@ -4,9 +4,11 @@ import {
   PHONE_LINK_DIGITS,
   phoneKey,
   phoneLinkKey,
+  type PipelineAccess,
   type Scope,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
+import { pipelineInAccess } from '../deals/scope.ts'
 import type { Viewer } from '../roles/scope.ts'
 import { contactScopePredicate } from './scope.ts'
 
@@ -73,11 +75,13 @@ export async function phoneDetails(
 /**
  * Менеджер открытой сделки одного из контактов `ids` (он основной): «клиент уже в работе у
  * <менеджер>». Сначала неархивная, затем самая новая; сделки общей очереди менеджера не имеют.
- * null — таких нет.
+ * null — таких нет. Сделка воронки, закрытой `pipelines` (воронки роли того, кто смотрит), менеджера
+ * не называет: клиент просто чужой (тикет crm-build/33).
  */
 export async function openDealManager(
   db: Kysely<Database>,
   ids: readonly string[],
+  pipelines: PipelineAccess,
 ): Promise<string | null> {
   if (ids.length === 0) return null
   const row = await db
@@ -88,6 +92,7 @@ export async function openDealManager(
     .where('d.status', '=', 'open')
     .where('d.deleted_at', 'is', null)
     .where('d.merged_into_id', 'is', null)
+    .where(pipelineInAccess(sql.ref('d.pipeline_id'), pipelines))
     .orderBy(sql`d.archived_at is null`, 'desc')
     .orderBy('d.created_at', 'desc')
     .orderBy('d.id')
@@ -136,6 +141,7 @@ export async function hiddenAmong(
     managerName: await openDealManager(
       reader.db,
       hidden.map((row) => row.id),
+      reader.viewer.pipelines,
     ),
   }
 }

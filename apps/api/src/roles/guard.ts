@@ -2,6 +2,7 @@ import {
   ACTIONS,
   fieldGroupAccess,
   fieldGroupAccessRank,
+  type PipelineAccess,
   RESOURCES,
   type RolePermissions,
   SCOPED_RESOURCES,
@@ -18,7 +19,8 @@ import type { MemberAccess } from './access.ts'
 //       только администратор проекта;
 //   (б) не-администратор, создавая, меняя или назначая роль, не выдаёт прав, которых нет у него
 //       самого: действий, более широкого охвата, отдельных прав, доступа к группе полей выше
-//       своего (`edit` > `read` > `hidden`, тикет crm-fields/03);
+//       своего (`edit` > `read` > `hidden`, тикет crm-fields/03), воронок, закрытых ему самому
+//       (тикет crm-build/33);
 //   (в) не-администратор не меняет свою роль участника и не правит роль, назначенную ему;
 //   (г) роль участника, у которого прав больше, чем у действующего пользователя, меняет или
 //       снимает только администратор; то же для участия такого участника — команды, приёма
@@ -92,7 +94,14 @@ export function grantsBeyondOwn(
     const added = after.standalone.includes(permission) && !before?.standalone.includes(permission)
     if (added && !actor.standalone.includes(permission)) return true
   }
-  return false
+  return opensPipelines(actor.pipelines, before?.pipelines ?? [], after.pipelines)
+}
+
+/** Открывает ли `before → after` воронку, закрытую самому `actor` (тикет crm-build/33). */
+function opensPipelines(actor: PipelineAccess, before: PipelineAccess, after: PipelineAccess) {
+  if (actor === 'all' || before === 'all') return false
+  if (after === 'all') return true
+  return after.some((id) => !before.includes(id) && !actor.includes(id))
 }
 
 /** Создание роли; `groups` — группы полей проекта. */

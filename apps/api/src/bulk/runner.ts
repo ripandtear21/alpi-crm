@@ -344,7 +344,12 @@ async function context(
     projectId: job.project_id,
     initiatorId: job.initiator_id,
     access,
-    viewer: await resolveViewer(trx, job.initiator_id, PROJECT_TEAMS),
+    viewer: await resolveViewer(
+      trx,
+      job.initiator_id,
+      PROJECT_TEAMS,
+      access.permissions.pipelines,
+    ),
     params: job.params,
   }
 }

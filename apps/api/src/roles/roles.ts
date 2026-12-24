@@ -108,6 +108,21 @@ async function unknownFieldGroup(
   return missing === undefined ? undefined : `permissions.fieldGroups.${missing}`
 }
 
+/**
+ * Каждый id в `pipelines` — воронка этого проекта (чужих row-level security не покажет). Путь
+ * первого чужого id; undefined — все свои. Воронки не удаляют, поэтому блокировка не нужна.
+ */
+async function unknownPipeline(
+  db: Kysely<Database>,
+  { pipelines }: RolePermissions,
+): Promise<string | undefined> {
+  if (pipelines === 'all') return undefined
+  const found = await db.selectFrom('pipeline').select('id').where('id', 'in', pipelines).execute()
+  const known = new Set(found.map((p) => p.id))
+  const missing = pipelines.find((id) => !known.has(id))
+  return missing === undefined ? undefined : `permissions.pipelines.${missing}`
+}
+
 /** Группы полей проекта для проверки guard.ts; администратору проверка не нужна. */
 function guardGroups(c: Ctx): Promise<FieldGroupRef[]> {
   return c.get('access').isAdmin ? Promise.resolve([]) : loadFieldGroupRefs(c.get('db'))
@@ -156,6 +171,10 @@ interface RoleInput {
   permissions?: RolePermissions
 }
 
+/** Названы ли в правах запроса воронки (тикет crm-build/33). */
+const namesPipelines = (permissions: unknown) =>
+  (permissions as { pipelines?: unknown } | undefined)?.pipelines !== undefined
+
 /** Значения для записи в role: права — строкой JSON для JSONB. */
 function roleValues({ name, permissions }: RoleInput) {
   return {
@@ -168,7 +187,9 @@ function roleValues({ name, permissions }: RoleInput) {
 async function readRoleInput(
   c: Ctx,
   partial: boolean,
-): Promise<{ ok: true; value: RoleInput } | { ok: false; details: unknown }> {
+): Promise<
+  { ok: true; value: RoleInput; pipelinesNamed: boolean } | { ok: false; details: unknown }
+> {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
   if (typeof body !== 'object' || body === null) return { ok: false, details: 'ожидается JSON' }
   const value: RoleInput = {}
@@ -187,7 +208,7 @@ async function readRoleInput(
   if (value.name === undefined && value.permissions === undefined) {
     return { ok: false, details: 'нечего менять' }
   }
-  return { ok: true, value }
+  return { ok: true, value, pipelinesNamed: namesPipelines(body.permissions) }
 }
 
 /** Маршруты ролей: `/roles`. */
@@ -204,6 +225,8 @@ export function rolesRoutes() {
       const db = c.get('db')
       const unknownGroup = await unknownFieldGroup(db, permissions)
       if (unknownGroup) return fail(c, 422, 'FIELD_GROUP_NOT_FOUND', { path: unknownGroup })
+      const pipeline = await unknownPipeline(db, permissions)
+      if (pipeline) return fail(c, 422, 'PIPELINE_NOT_FOUND', { path: pipeline })
       const failure = checkRoleCreate(c.get('access'), permissions, await guardGroups(c))
       if (failure) return denied(c, failure)
       try {
@@ -246,8 +269,13 @@ export function rolesRoutes() {
       if (!current) return fail(c, 404, 'ROLE_NOT_FOUND')
       const next = input.value.permissions
       if (next) {
+        // Запрос без воронок оставляет прежние: клиент, который о них не знает (вкладка, открытая
+        // до обновления), не должен открыть роли всё.
+        if (!input.pipelinesNamed) next.pipelines = effectivePermissions(current).pipelines
         const unknownGroup = await unknownFieldGroup(db, next)
         if (unknownGroup) return fail(c, 422, 'FIELD_GROUP_NOT_FOUND', { path: unknownGroup })
+        const pipeline = await unknownPipeline(db, next)
+        if (pipeline) return fail(c, 422, 'PIPELINE_NOT_FOUND', { path: pipeline })
       }
       const failure = checkRoleEdit(
         c.get('access'),

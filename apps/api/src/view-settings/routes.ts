@@ -1,6 +1,7 @@
 import {
   DEFAULT_KANBAN_SORT,
   type KanbanSort,
+  type PipelineAccess,
   parseFilterColumns,
   parseKanbanSort,
   SAVED_FILTER_TYPES,
@@ -9,8 +10,10 @@ import {
 import { Hono } from 'hono'
 import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
+import { pipelineInAccess } from '../deals/scope.ts'
 import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
+import { findPipeline } from '../pipelines/access.ts'
 
 // Настройки вида пользователя в проекте (тикеты crm-filters/24, crm-pipedrive-look/13):
 // `/v1/view-settings` (снаружи — /api/v1/view-settings). Хранятся на сервере за пользователем в
@@ -146,16 +149,24 @@ function settingsOf(row: SettingsRow | undefined): ViewSettings {
   }
 }
 
+/** Воронки роли запроса; маршруты вида открыты каждому участнику, роль здесь читается впервые. */
+async function pipelinesOf(c: Ctx): Promise<PipelineAccess> {
+  return (await requestAccess(c))?.permissions.pipelines ?? []
+}
+
 async function readSettings(c: Ctx): Promise<ViewSettings> {
+  const pipelines = await pipelinesOf(c)
   const row = await c
     .get('db')
     .selectFrom('view_setting as v')
-    // Только действующая воронка проекта: архивная читается как отсутствие значения.
+    // Только действующая и открытая роли воронка проекта: архивная и закрытая (тикет crm-build/33)
+    // читаются как отсутствие значения.
     .leftJoin('pipeline as p', (join) =>
       join
         .onRef('p.project_id', '=', 'v.project_id')
         .onRef('p.id', '=', 'v.deal_kanban_pipeline_id')
-        .on('p.archived_at', 'is', null),
+        .on('p.archived_at', 'is', null)
+        .on(pipelineInAccess(sql.ref('p.id'), pipelines)),
     )
     .select([
       'v.deal_kanban_sort_column',
@@ -201,17 +212,10 @@ function parseChange(body: Record<string, unknown> | null): Result<Change> {
   return Object.keys(change).length === 0 ? invalid('') : ok(change)
 }
 
-/** Воронка проекта и не в архиве (RLS и условие проекта: чужую не видно). */
+/** Воронка проекта, открытая роли и не в архиве. */
 async function activePipeline(c: Ctx, id: string): Promise<boolean> {
-  const row = await c
-    .get('db')
-    .selectFrom('pipeline')
-    .select('id')
-    .where('project_id', '=', c.get('projectId'))
-    .where('id', '=', id)
-    .where('archived_at', 'is', null)
-    .executeTakeFirst()
-  return row !== undefined
+  const pipeline = await findPipeline(c.get('db'), await pipelinesOf(c), id)
+  return pipeline !== undefined && pipeline.archived_at === null
 }
 
 async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {

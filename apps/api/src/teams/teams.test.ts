@@ -446,7 +446,9 @@ describe('команды проекта', () => {
     })
 
     async function viewerOf(userId: string): Promise<Viewer> {
-      return withProject(h.appDb, projectId, (trx) => resolveViewer(trx, userId, PROJECT_TEAMS))
+      return withProject(h.appDb, projectId, (trx) =>
+        resolveViewer(trx, userId, PROJECT_TEAMS, 'all'),
+      )
     }
 
     async function visible(viewer: Viewer): Promise<string[]> {

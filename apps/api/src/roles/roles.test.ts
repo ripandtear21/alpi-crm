@@ -911,7 +911,7 @@ describe('роли и права проекта', () => {
         .execute()
     })
 
-    const viewer: Viewer = { userId: 'u-me', teamUserIds: ['u-mate'] }
+    const viewer: Viewer = { userId: 'u-me', teamUserIds: ['u-mate'], pipelines: 'all' }
 
     async function visible(scope: 'own' | 'team' | 'all', who: Viewer = viewer) {
       const rows = await db
@@ -942,8 +942,8 @@ describe('роли и права проекта', () => {
     })
 
     it('пользователь не в команде — «команда» равна «свои»', async () => {
-      const alone = await resolveViewer(h.owner, 'u-me', PROJECT_TEAMS)
-      expect(alone).toEqual({ userId: 'u-me', teamUserIds: [] })
+      const alone = await resolveViewer(h.owner, 'u-me', PROJECT_TEAMS, 'all')
+      expect(alone).toEqual({ userId: 'u-me', teamUserIds: [], pipelines: 'all' })
       expect(await visible('team', alone)).toEqual(['mine'])
     })
 
@@ -955,7 +955,7 @@ describe('роли и права проекта', () => {
           scopePredicate(
             eb,
             'team',
-            { userId: "x' or 1=1 --", teamUserIds: ['y'] },
+            { userId: "x' or 1=1 --", teamUserIds: ['y'], pipelines: 'all' },
             'owner_user_id',
           ),
         )

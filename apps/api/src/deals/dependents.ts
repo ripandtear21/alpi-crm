@@ -9,7 +9,7 @@ import {
   type DependentsActor,
 } from '../contacts/dependents.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
-import { ownerAllowed } from './scope.ts'
+import { dealAllowed } from './scope.ts'
 
 // Сделки, где удаляемый контакт основной (тикет crm-deals/20). Что с ними станет, выбирает
 // пользователь: остаются без контакта (`keep`) или уходят в корзину вместе с ним (`trash`) — с той
@@ -65,30 +65,34 @@ export async function detachContact(
   }
 }
 
-/** Сделку пользователь меняет сам: ответственный в охвате чтения и изменения (или очередь). */
-function writable(actor: DependentsActor, ownerId: string | null): boolean {
+/** От чего зависит, вправе ли пользователь менять сделку. */
+interface ScopedDeal {
+  owner_id: string | null
+  pipeline_id: string
+}
+
+/** Сделку пользователь меняет сам: она в охвате чтения и изменения. */
+function writable(actor: DependentsActor, deal: ScopedDeal): boolean {
   const { read, write } = actor.permissions.scopes.deals
-  return ownerAllowed(ownerId, read, actor.viewer) && ownerAllowed(ownerId, write, actor.viewer)
+  return dealAllowed(deal, read, actor.viewer) && dealAllowed(deal, write, actor.viewer)
 }
 
 /**
  * Пользователь сам удалил бы каждую из сделок: право «сделки: удалять» и охват изменения. Общее для
  * удаления контакта и отката слияния, который кладёт сделки контакта в корзину (merge/contacts.ts).
  */
-export function deletable(actor: DependentsActor, deals: readonly { owner_id: string | null }[]) {
-  return (
-    can(actor.permissions, 'deals', 'delete') && deals.every((d) => writable(actor, d.owner_id))
-  )
+export function deletable(actor: DependentsActor, deals: readonly ScopedDeal[]) {
+  return can(actor.permissions, 'deals', 'delete') && deals.every((d) => writable(actor, d))
 }
 
 /** Что пользователь вправе сделать с каждой из сделок удаляемого контакта; сделок нет — любое. */
 function dealsChoices(
   actor: DependentsActor,
-  deals: readonly { owner_id: string | null }[],
+  deals: readonly ScopedDeal[],
 ): readonly DealsChoice[] {
   if (deals.length === 0) return DEALS_CHOICES
   const editable =
-    can(actor.permissions, 'deals', 'edit') && deals.every((d) => writable(actor, d.owner_id))
+    can(actor.permissions, 'deals', 'edit') && deals.every((d) => writable(actor, d))
   return [
     ...(editable ? ['keep' as const] : []),
     ...(deletable(actor, deals) ? ['trash' as const] : []),
@@ -161,7 +165,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       .execute()
     const rows = await actor.db
       .selectFrom('deal')
-      .select(['id', 'title', 'owner_id'])
+      .select(['id', 'title', 'owner_id', 'pipeline_id'])
       .where('primary_contact_id', '=', contactId)
       .where('deleted_at', 'is', null)
       .where('merged_into_id', 'is', null)
@@ -208,7 +212,14 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
     // Удалённые вместе с контактом и помнящие его — одним запросом по id: порядок блокировок.
     const deals = await actor.db
       .selectFrom('deal')
-      .select(['id', 'deleted_at', 'owner_id', 'primary_contact_id', 'merged_into_id'])
+      .select([
+        'id',
+        'deleted_at',
+        'owner_id',
+        'pipeline_id',
+        'primary_contact_id',
+        'merged_into_id',
+      ])
       .select(removedTogether.as('together'))
       .where((eb) => eb.or([eb('trashed_contact_id', '=', contactId), removedTogether]))
       .orderBy('id')
@@ -219,7 +230,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
     // Сделка, где уже есть основной контакт, и скрытая слиянием для пользователя не меняются: их
     // охват не нужен.
     const waiting = deals.filter((d) => d.primary_contact_id === null && d.merged_into_id === null)
-    if (![...together, ...waiting].every((d) => writable(actor, d.owner_id))) {
+    if (![...together, ...waiting].every((d) => writable(actor, d))) {
       return { refusal: { code: 'PERMISSION_DENIED' } }
     }
     if (together.length > 0) {
@@ -284,7 +295,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       .execute()
     const deals = await actor.db
       .selectFrom('deal')
-      .select(['id', 'owner_id', 'primary_contact_id'])
+      .select(['id', 'owner_id', 'pipeline_id', 'primary_contact_id'])
       .where('primary_contact_id', 'in', chain)
       .orderBy('id')
       .execute()

@@ -17,7 +17,7 @@ import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import {
   type CsvValue,
   csvHeader,
@@ -266,13 +266,14 @@ const sortKey = (sort: ContactSort, custom: readonly CatalogField[]) =>
 export async function contactListContext(c: Ctx): Promise<ContactListContext> {
   const db = c.get('db')
   const actor = c.get('actor')
+  const { permissions } = c.get('access')
   return {
     db,
     projectId: c.get('projectId'),
     actorId: requestAuthor(actor).actorId,
-    scope: c.get('access').permissions.scopes.contacts.read,
-    viewer: await requestViewer(db, actor),
-    permissions: c.get('access').permissions,
+    scope: permissions.scopes.contacts.read,
+    viewer: await requestViewer(db, actor, permissions.pipelines),
+    permissions,
   }
 }
 
@@ -460,7 +461,7 @@ async function countDeals(
     .where('deal.deleted_at', 'is', null)
     .where('deal.merged_into_id', 'is', null)
     .where('deal.archived_at', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), ctx.permissions.scopes.deals.read, ctx.viewer))
+    .where(dealInScope(dealColumns(), ctx.permissions.scopes.deals.read, ctx.viewer))
     .groupBy('deal.primary_contact_id')
     .execute()
   return new Map(rows.map((row) => [row.contact_id, { open: row.open, closed: row.closed }]))

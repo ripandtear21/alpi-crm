@@ -2,6 +2,7 @@ import { can, NOTE_PREVIEW_LENGTH, type Page, textStart } from '@alpi/shared'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, ok, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { closedDealIds } from '../deals/scope.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -21,6 +22,7 @@ import {
   type TaskRow,
   type TaskView,
   taskView,
+  withoutClosedDeals,
 } from './store.ts'
 
 // Список задач и список ответственных (тикет crm-tasks/04).
@@ -249,7 +251,14 @@ export async function listTasks(
       query.type.split(',').map((id) => id.toLowerCase()),
     )
   }
-  if (query.deal !== undefined) rows = rows.where('task.deal_id', '=', query.deal)
+  if (query.deal !== undefined) {
+    // Сделка закрытой воронки — как несуществующая: задач по ней нет (тикет crm-build/33).
+    const closed = await closedDealIds(ctx.db, ctx.viewer.pipelines, [query.deal])
+    rows =
+      closed.size > 0
+        ? rows.where(sql<boolean>`false`)
+        : rows.where('task.deal_id', '=', query.deal)
+  }
   if (query.organization !== undefined) {
     rows = rows.where('task.organization_id', '=', query.organization)
   }
@@ -305,23 +314,24 @@ export async function listTasks(
   const page = found.slice(0, query.limit)
   const last = page.at(-1)
   const contacts = await contactDetails(ctx, [...new Set(page.flatMap((row) => row.contact_ids))])
+  const data = page.map((row) => {
+    // Телефон и email — одного человека (тикет crm-pipedrive-look/48): первого по порядку
+    // contactIds, которого роль видит и у которого есть телефон или email.
+    const contact = row.contact_ids
+      .map((id) => contacts.get(id))
+      .find((found) => found !== undefined && (found.phone !== null || found.email !== null))
+    const note = textStart(row.note ?? '', NOTE_PREVIEW_LENGTH)
+    return {
+      ...taskView(row),
+      note: row.note === null ? null : note.text,
+      noteTruncated: note.truncated,
+      contactPhone: contact?.phone ?? null,
+      contactEmail: contact?.email ?? null,
+      overdue: row.overdue,
+    }
+  })
   return ok({
-    data: page.map((row) => {
-      // Телефон и email — одного человека (тикет crm-pipedrive-look/48): первого по порядку
-      // contactIds, которого роль видит и у которого есть телефон или email.
-      const contact = row.contact_ids
-        .map((id) => contacts.get(id))
-        .find((found) => found !== undefined && (found.phone !== null || found.email !== null))
-      const note = textStart(row.note ?? '', NOTE_PREVIEW_LENGTH)
-      return {
-        ...taskView(row),
-        note: row.note === null ? null : note.text,
-        noteTruncated: note.truncated,
-        contactPhone: contact?.phone ?? null,
-        contactEmail: contact?.email ?? null,
-        overdue: row.overdue,
-      }
-    }),
+    data: await withoutClosedDeals(ctx, data),
     next_cursor:
       found.length > query.limit && last
         ? encodePageCursor(SORT, { v: last.sort_key, id: last.id })
@@ -348,7 +358,7 @@ export async function taskOwners(
     .innerJoin('user as u', 'u.id', 'm.user_id')
     .select(['u.id', 'u.name', sql<boolean>`m.disabled_at is not null`.as('disabled')])
     .where('m.project_id', '=', ctx.projectId)
-    .where(listedOwner(withDisabled && mode === 'filter'))
+    .where(listedOwner(withDisabled && mode === 'filter', ctx.viewer.pipelines))
   if (mode === 'write' && !taskOwnerAllowed(ctx)) return []
   if (mode === 'filter') query = query.where(taskReadPredicate(ctx, sql.ref('m.user_id')))
   const rows = await query.orderBy('u.name').orderBy('u.id').execute()

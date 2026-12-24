@@ -772,7 +772,7 @@ describe('открытые задачи идут за сделкой', () => {
         projectId: project,
         initiatorId: who.id,
         access,
-        viewer: { userId: who.id, teamUserIds: [] },
+        viewer: { userId: who.id, teamUserIds: [], pipelines: 'all' },
       }
     }
 

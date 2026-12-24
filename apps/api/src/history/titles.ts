@@ -3,7 +3,7 @@ import { sql } from 'kysely'
 import type { Ctx } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { fieldVisible } from '../fields/access.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
@@ -112,7 +112,7 @@ export async function recordTitles(
   if (!access) return titles
   const { permissions } = access
   const db = c.get('db')
-  const viewer = await requestViewer(db, c.get('actor'))
+  const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
   const rows: { id: string; title: string }[] = []
 
   if (deals.length > 0 && can(permissions, 'deals', 'view')) {
@@ -123,7 +123,7 @@ export async function recordTitles(
           .select(['id', 'title'])
           .where('id', 'in', deals)
           .$if(!includeMerged, (qb) => qb.where('merged_into_id', 'is', null))
-          .where(dealInScope(sql.ref('deal.owner_id'), permissions.scopes.deals.read, viewer))
+          .where(dealInScope(dealColumns(), permissions.scopes.deals.read, viewer))
           .$if(live, (qb) => qb.where('deleted_at', 'is', null))
           .execute()
       ).map((row) => ({ id: titleKey('deal', row.id), title: row.title })),

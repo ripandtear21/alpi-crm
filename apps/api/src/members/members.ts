@@ -139,8 +139,9 @@ export function membersRoutes({ auth }: MembersDeps) {
         // нужно и у действующих: передать записи можно до отключения.
         if (c.req.query('include') !== 'records') return c.json<MemberListEntry[]>(members)
         const ctx = memberContext(c)
-        const viewer = await resolveViewer(db, ctx.actor.userId, PROJECT_TEAMS)
-        const recordsOf = await memberRecords(db, { permissions: ctx.actor.permissions, viewer })
+        const { permissions, userId } = ctx.actor
+        const viewer = await resolveViewer(db, userId, PROJECT_TEAMS, permissions.pipelines)
+        const recordsOf = await memberRecords(db, { permissions, viewer })
         const jobs = await runningTransfers(ctx)
         return c.json<MemberListEntry[]>(
           members.map((member) => ({

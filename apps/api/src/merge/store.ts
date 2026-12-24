@@ -58,7 +58,7 @@ export async function mergeContext(c: Ctx, entity: MergeEntity): Promise<MergeCo
     actorApiKeyId: null,
     ip: c.get('clientIp'),
     permissions,
-    viewer: await requestViewer(db, actor),
+    viewer: await requestViewer(db, actor, permissions.pipelines),
     scope: permissions.scopes[entity === 'contact' ? 'contacts' : 'deals'],
   }
 }

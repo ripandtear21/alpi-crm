@@ -11,6 +11,7 @@ import { sql } from 'kysely'
 import { diffFields, type FieldChange, recordChanges } from '../change-log/record.ts'
 import { type Ctx, fail, ok, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { closedDealIds } from '../deals/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { readTaskListFilter } from '../filters/tasks.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
@@ -41,6 +42,7 @@ import {
   taskContext,
   taskView,
   visibleTask,
+  withoutClosedDeals,
   writableTask,
 } from './store.ts'
 
@@ -372,7 +374,15 @@ export async function updateTask(
   const found = await writableTask(ctx, id)
   if (!found.ok) return found
   const before = found.value
-  const prepared = await prepare(ctx, input, before)
+  // Сделку закрытой воронки ответ не называет (withoutClosedDeals), и форма присылает её пустой:
+  // это «не менялась», а не «отвязать» (тикет crm-build/33).
+  const closed = await closedDealIds(ctx.db, ctx.viewer.pipelines, [before.deal_id])
+  const { dealId, ...rest } = input
+  const prepared = await prepare(
+    ctx,
+    dealId === undefined || (dealId === null && closed.size > 0) ? rest : { ...rest, dealId },
+    before,
+  )
   if (!prepared.ok) return prepared
   const { values, contactIds } = prepared.value
   const changed = (Object.keys(values) as (keyof TaskValues)[]).filter(
@@ -493,8 +503,20 @@ async function purgeTask(ctx: TaskContext, id: string): Promise<Result<null>> {
 // Тела и строки запроса уже проверены схемой маршрута (openapi.ts), но c.req.valid() отдаёт их
 // здесь как unknown: тип значения указывается явно, по той же схеме.
 
-const respond = <T>(c: Ctx, outcome: Result<T>, status: 200 | 201 = 200) =>
-  outcome.ok ? c.json(outcome.value as object, status) : fail(c, outcome)
+const respond = <T>(c: Ctx, outcome: Result<T>) =>
+  outcome.ok ? c.json(outcome.value as object) : fail(c, outcome)
+
+/** Задача в ответе — без сделки, закрытой от роли. */
+async function respondTask(
+  c: Ctx,
+  ctx: TaskContext,
+  outcome: Result<TaskView>,
+  status: 200 | 201 = 200,
+) {
+  if (!outcome.ok) return fail(c, outcome)
+  const [task] = await withoutClosedDeals(ctx, [outcome.value])
+  return c.json(task as TaskView, status)
+}
 
 const noContent = (c: Ctx, outcome: Result<null>) =>
   outcome.ok ? c.body(null, 204) : fail(c, outcome)
@@ -541,25 +563,28 @@ export function tasksRoutes() {
   app.openapi(
     getTaskRoute,
     async (c) => {
-      const row = await visibleTask(await taskContext(c), id(c))
-      return typed(row.ok ? c.json<TaskView>(taskView(row.value)) : fail(c, row))
+      const ctx = await taskContext(c)
+      const row = await visibleTask(ctx, id(c))
+      return typed(await respondTask(c, ctx, row.ok ? ok(taskView(row.value)) : row))
     },
     hook,
   )
   app.openapi(
     createTaskRoute,
-    async (c) =>
-      typed(
-        respond(c, await createTask(await taskContext(c), c.req.valid('json') as TaskInput), 201),
-      ),
+    async (c) => {
+      const ctx = await taskContext(c)
+      const created = await createTask(ctx, c.req.valid('json') as TaskInput)
+      return typed(await respondTask(c, ctx, created, 201))
+    },
     hook,
   )
   app.openapi(
     patchTaskRoute,
-    async (c) =>
-      typed(
-        respond(c, await updateTask(await taskContext(c), id(c), c.req.valid('json') as TaskInput)),
-      ),
+    async (c) => {
+      const ctx = await taskContext(c)
+      const updated = await updateTask(ctx, id(c), c.req.valid('json') as TaskInput)
+      return typed(await respondTask(c, ctx, updated))
+    },
     hook,
   )
   app.openapi(
@@ -571,18 +596,23 @@ export function tasksRoutes() {
     completeTaskRoute,
     async (c) => {
       const body = (c.req.valid('json') as { result?: TaskResult | null } | undefined) ?? {}
-      return typed(respond(c, await completeTask(await taskContext(c), id(c), body.result)))
+      const ctx = await taskContext(c)
+      return typed(await respondTask(c, ctx, await completeTask(ctx, id(c), body.result)))
     },
     hook,
   )
   app.openapi(
     reopenTaskRoute,
-    async (c) => typed(respond(c, await reopenTask(await taskContext(c), id(c)))),
+    async (c) => {
+      const ctx = await taskContext(c)
+      return typed(await respondTask(c, ctx, await reopenTask(ctx, id(c))))
+    },
     hook,
   )
-  app.post('/:id/restore', requirePermission('trash', 'edit'), async (c) =>
-    respond(c, await restoreTask(await taskContext(c), c.req.param('id'))),
-  )
+  app.post('/:id/restore', requirePermission('trash', 'edit'), async (c) => {
+    const ctx = await taskContext(c)
+    return respondTask(c, ctx, await restoreTask(ctx, c.req.param('id')))
+  })
   app.delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) =>
     noContent(c, await purgeTask(await taskContext(c), c.req.param('id'))),
   )

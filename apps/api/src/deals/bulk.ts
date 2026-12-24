@@ -15,7 +15,7 @@ import { roomForSets } from '../http/query-limit.ts'
 import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealsWhere } from './board.ts'
-import { dealInScope, ownerAllowed } from './scope.ts'
+import { dealColumns, dealInScope, personInScope, pipelineInAccess } from './scope.ts'
 import { dealTriggerCode } from './store.ts'
 
 // Массовые действия списка сделок (тикет crm-deals/12) на каркасе тикета 04 (bulk/runner.ts:
@@ -106,9 +106,7 @@ async function writable(
     .where('id', 'in', [...ids])
     .where('deleted_at', 'is', null)
     .where('merged_into_id', 'is', null)
-    .where(
-      dealInScope(sql.ref('deal.owner_id'), ctx.access.permissions.scopes.deals.write, ctx.viewer),
-    )
+    .where(dealInScope(dealColumns(), ctx.access.permissions.scopes.deals.write, ctx.viewer))
     .orderBy('id')
     .forUpdate()
     .execute()
@@ -259,7 +257,7 @@ export const assignDeals: BulkAction = {
     // Новый ответственный — тоже в охвате изменения: тимлид передаёт только внутри команды.
     const owner = readOwner(ctx.params)
     if (owner === undefined) return new Set()
-    if (!ownerAllowed(owner, ctx.access.permissions.scopes.deals.write, ctx.viewer)) {
+    if (!personInScope(owner, ctx.access.permissions.scopes.deals.write, ctx.viewer)) {
       return new Set()
     }
     const allowed = await writable(trx, ids, ctx)
@@ -310,6 +308,8 @@ export const changeDealsStage: BulkAction = {
       .selectFrom('stage')
       .select(['pipeline_id', 'deleted_at'])
       .where('id', '=', stageId)
+      // Этап скрытой воронки — как несуществующий (тикет crm-build/33).
+      .where(pipelineInAccess(sql.ref('pipeline_id'), ctx.viewer.pipelines))
       .executeTakeFirst()
     if (!stage || stage.deleted_at !== null) throw new BulkRecordError('STAGE_NOT_FOUND')
     // Смена этапа — только в пределах воронки сделки; перенос между воронками — своё действие

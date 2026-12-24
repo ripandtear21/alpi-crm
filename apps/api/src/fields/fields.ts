@@ -15,6 +15,8 @@ import {
   fieldCodeWithSuffix,
   fieldGroupAccess,
   hasOptions,
+  type PipelineAccess,
+  pipelineAllowed,
   typeChangeWithValues,
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
@@ -28,8 +30,9 @@ import {
   recordChanges,
 } from '../change-log/record.ts'
 import { type Ctx, fail, readBody, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
+import { pipelineInAccess } from '../deals/scope.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
-import { isoOrNull, readIds, reorder } from '../pipelines/directory.ts'
+import { isoOrNull, readIds, reorder, reorderVisible } from '../pipelines/directory.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { fieldVisible } from './access.ts'
@@ -167,9 +170,34 @@ function optionSummary(row: OptionRow): FieldOptionSummary {
 
 const isFieldType = (value: unknown): value is FieldType => FIELD_TYPES.some((t) => t === value)
 
-/** Описания полей с видимостью, правилами и вариантами; порядок — группа, потом поле. */
+/**
+ * Описание поля глазами роли с воронками `access` (тикет crm-build/33): закрытых воронок в нём нет ни в
+ * видимости, ни в обязательности; поле, видное только в закрытых, — как несуществующее (null).
+ */
+function fieldForPipelines(
+  field: FieldDefinitionSummary,
+  access: PipelineAccess,
+): FieldDefinitionSummary | null {
+  if (access === 'all') return field
+  const pipelines =
+    field.pipelines === 'all'
+      ? 'all'
+      : field.pipelines.filter((id) => pipelineAllowed(access, id))
+  if (pipelines.length === 0) return null
+  if (field.required.mode !== 'stages') return { ...field, pipelines }
+  const stages = field.required.stages.filter((s) => pipelineAllowed(access, s.pipelineId))
+  const required: FieldRequirement =
+    stages.length === 0 ? { mode: 'none' } : { mode: 'stages', stages }
+  return { ...field, pipelines, required }
+}
+
+/**
+ * Описания полей с видимостью, правилами и вариантами; порядок — группа, потом поле. `access` —
+ * воронки роли, которая их прочтёт ('all' — описание целиком, для проверок сервера).
+ */
 async function loadFields(
   db: Kysely<Database>,
+  access: PipelineAccess,
   filter: { entity?: FieldEntity; ids?: string[]; includeArchived?: boolean },
 ): Promise<FieldDefinitionSummary[]> {
   let query = db
@@ -215,13 +243,13 @@ async function loadFields(
     .orderBy('created_at')
     .orderBy('id')
     .execute()
-  return rows.map((row) => {
+  return rows.flatMap((row) => {
     const stages = rules
       .filter((r) => r.field_id === row.id)
       .map((r) => ({ pipelineId: r.pipeline_id, stageId: r.stage_id }))
     const required: FieldRequirement =
       row.required === 'stages' ? { mode: 'stages', stages } : { mode: row.required }
-    return {
+    const field: FieldDefinitionSummary = {
       id: row.id,
       entity: row.entity,
       groupId: row.group_id,
@@ -245,11 +273,14 @@ async function loadFields(
       indexState: row.index_state,
       indexError: row.index_error,
     }
+    return fieldForPipelines(field, access) ?? []
   })
 }
 
-async function fieldSummary(db: Kysely<Database>, id: string): Promise<FieldDefinitionSummary> {
-  const [field] = await loadFields(db, { ids: [id], includeArchived: true })
+/** Поле `id` той же транзакции: для ответа — глазами роли запроса, `whole` — целиком. */
+async function fieldSummary(c: Ctx, id: string, whole = false): Promise<FieldDefinitionSummary> {
+  const access = whole ? 'all' : editorPermissions(c).pipelines
+  const [field] = await loadFields(c.get('db'), access, { ids: [id], includeArchived: true })
   if (!field) throw new Error('поле пропало в той же транзакции')
   return field
 }
@@ -281,7 +312,8 @@ const editorPermissions = (c: Ctx) => c.get('access').permissions
 /**
  * Поле `:id` текущего проекта, заблокированное до конца транзакции; undefined — нет такого или
  * его группа скрыта от роли: ответ — как на несуществующее поле, не выдаёт, что оно есть
- * (тикет crm-fields/03). У администратора скрытых групп нет.
+ * (тикет crm-fields/03). У администратора скрытых групп нет. Поле, видное только в закрытых роли
+ * воронках, — тоже как несуществующее (тикет crm-build/33).
  */
 async function lockField(c: Ctx): Promise<FieldRow | undefined> {
   const id = c.req.param('id') ?? ''
@@ -291,6 +323,20 @@ async function lockField(c: Ctx): Promise<FieldRow | undefined> {
     .selectFrom('field_definition')
     .select(FIELD_COLUMNS)
     .where('id', '=', id)
+    .where((eb) =>
+      eb.or([
+        eb('pipeline_visibility', '=', 'all'),
+        eb.exists(
+          eb
+            .selectFrom('field_pipeline as fp')
+            .select('fp.field_id')
+            .whereRef('fp.field_id', '=', 'field_definition.id')
+            .where(
+              pipelineInAccess(sql.ref('fp.pipeline_id'), editorPermissions(c).pipelines),
+            ),
+        ),
+      ]),
+    )
     .forUpdate()
     .executeTakeFirst()
   if (!row) return undefined
@@ -362,6 +408,17 @@ function readRequirement(value: unknown): FieldRequirement | null {
   }
   const pipelines = new Set(rules.map((r) => r.pipelineId))
   return pipelines.size === rules.length ? { mode: 'stages', stages: rules } : null
+}
+
+/** Открыты ли роли все воронки, названные в видимости и обязательности поля. */
+function pipelinesOpen(
+  access: PipelineAccess,
+  pipelines: FieldPipelines | undefined,
+  required: FieldRequirement | undefined,
+): boolean {
+  const rules = required?.mode === 'stages' ? required.stages.map((rule) => rule.pipelineId) : []
+  const named = pipelines === undefined || pipelines === 'all' ? rules : [...pipelines, ...rules]
+  return named.every((id) => pipelineAllowed(access, id))
 }
 
 /**
@@ -546,6 +603,9 @@ async function createField(c: Ctx, deps: FieldsDeps) {
     const refusal = codeRefusal(entity, body.code)
     if (refusal) return fail(c, refusal)
   }
+  if (!pipelinesOpen(editorPermissions(c).pipelines, pipelines, required)) {
+    return fail(c, refuse(422, 'FIELD_PIPELINE_NOT_FOUND'))
+  }
   const checked = await checkPipelinesAndRequirement(db, entity, pipelines, required)
   if (checked) return fail(c, checked)
 
@@ -597,7 +657,7 @@ async function createField(c: Ctx, deps: FieldsDeps) {
       .execute()
   }
   await enqueueIndex(c, deps, id, null)
-  const field = await fieldSummary(db, id)
+  const field = await fieldSummary(c, id)
   await recordInRequest(c, {
     action: 'field.created',
     entity: { type: 'field', id },
@@ -619,10 +679,10 @@ async function updateField(c: Ctx, deps: FieldsDeps) {
   const names = readNames(body, true)
   if (typeof names === 'string') return fail(c, invalid(names))
   if (body.type !== undefined && !isFieldType(body.type)) return fail(c, invalid('type'))
-  const pipelinesInput = body.pipelines === undefined ? undefined : readPipelines(body.pipelines)
-  if (pipelinesInput === null) return fail(c, invalid('pipelines'))
-  const requiredInput = body.required === undefined ? undefined : readRequirement(body.required)
-  if (requiredInput === null) return fail(c, invalid('required'))
+  const pipelinesSent = body.pipelines === undefined ? undefined : readPipelines(body.pipelines)
+  if (pipelinesSent === null) return fail(c, invalid('pipelines'))
+  const requiredSent = body.required === undefined ? undefined : readRequirement(body.required)
+  if (requiredSent === null) return fail(c, invalid('required'))
   const isImportant = readFlag(body, 'isImportant')
   if (isImportant === null) return fail(c, invalid('isImportant'))
   const isFrequentlyFiltered = readFlag(body, 'isFrequentlyFiltered')
@@ -632,7 +692,26 @@ async function updateField(c: Ctx, deps: FieldsDeps) {
   const row = await lockField(c)
   if (!row) return fail(c, notFound())
   if (row.purge_requested_at !== null) return fail(c, refuse(409, 'FIELD_PURGE_PENDING'))
-  const current = await fieldSummary(db, row.id)
+  const current = await fieldSummary(c, row.id, true)
+  // Правила закрытых воронок роль не видит и не меняет: присланное без изменений — не правка, а
+  // правка целого списка стёрла бы их (тикет crm-build/33).
+  const { pipelines: access } = editorPermissions(c)
+  const seen = fieldForPipelines(current, access) ?? current
+  const edited = <T>(sent: T | undefined, visible: T) =>
+    JSON.stringify(sent) === JSON.stringify(visible) ? undefined : sent
+  const pipelinesInput = edited(pipelinesSent, seen.pipelines)
+  const requiredInput = edited(requiredSent, seen.required)
+  for (const [key, sent] of [
+    ['pipelines', pipelinesInput],
+    ['required', requiredInput],
+  ] as const) {
+    if (sent !== undefined && JSON.stringify(seen[key]) !== JSON.stringify(current[key])) {
+      return fail(c, refuse(403, 'EXCEEDS_OWN_PERMISSIONS', { path: key }))
+    }
+  }
+  if (!pipelinesOpen(access, pipelinesInput, requiredInput)) {
+    return fail(c, refuse(422, 'FIELD_PIPELINE_NOT_FOUND'))
+  }
 
   const before: Record<string, unknown> = {}
   const after: Record<string, unknown> = {}
@@ -744,9 +823,9 @@ async function updateField(c: Ctx, deps: FieldsDeps) {
       fieldId: row.id,
       actorId: c.get('session').user.id,
     })
-    return c.json<FieldDefinitionSummary>(await fieldSummary(db, row.id), 202)
+    return c.json<FieldDefinitionSummary>(await fieldSummary(c, row.id), 202)
   }
-  return c.json<FieldDefinitionSummary>(await fieldSummary(db, row.id))
+  return c.json<FieldDefinitionSummary>(await fieldSummary(c, row.id))
 }
 
 async function reorderFields(c: Ctx) {
@@ -762,16 +841,15 @@ async function reorderFields(c: Ctx) {
     .select('id')
     .where('group_id', '=', group.id)
     .where('archived_at', 'is', null)
+    .orderBy('position')
+    .orderBy('created_at')
+    .orderBy('id')
     .forUpdate()
     .execute()
-  if (
-    !(await reorder(
-      db,
-      'field_definition',
-      current.map((r) => r.id),
-      ids,
-    ))
-  ) {
+  const all = current.map((r) => r.id)
+  const { pipelines: access } = editorPermissions(c)
+  const visible = (await loadFields(db, access, { ids: all })).map((f) => f.id)
+  if (!(await reorderVisible(db, 'field_definition', all, new Set(visible), ids))) {
     return fail(c, refuse(400, 'INVALID_ORDER'))
   }
   await recordInRequest(c, {
@@ -780,7 +858,7 @@ async function reorderFields(c: Ctx) {
     details: { entity: group.entity, after: { ids } },
   })
   return c.json<FieldDefinitionSummary[]>(
-    (await loadFields(db, { entity: group.entity })).filter((f) => f.groupId === group.id),
+    (await loadFields(db, access, { entity: group.entity })).filter((f) => f.groupId === group.id),
   )
 }
 
@@ -793,7 +871,7 @@ async function archiveField(c: Ctx, deps: FieldsDeps, archived: boolean) {
     await setArchived(c, row, archived ? deps.now() : null)
     await enqueueIndex(c, deps, row.id, row.index_token)
   }
-  return c.json<FieldDefinitionSummary>(await fieldSummary(db, row.id))
+  return c.json<FieldDefinitionSummary>(await fieldSummary(c, row.id))
 }
 
 async function setArchived(c: Ctx, row: FieldRow, at: Date | null) {
@@ -830,7 +908,7 @@ async function deleteField(c: Ctx, deps: FieldsDeps) {
   }
   if (row.archived_at === null) {
     await setArchived(c, row, deps.now())
-    return c.json<FieldDefinitionSummary>(await fieldSummary(db, row.id))
+    return c.json<FieldDefinitionSummary>(await fieldSummary(c, row.id))
   }
   if (row.purge_requested_at === null) {
     const availableAt = new Date(
@@ -858,7 +936,7 @@ async function deleteField(c: Ctx, deps: FieldsDeps) {
       details: { name: row.name_uk, code: row.code, entity: row.entity },
     })
   }
-  return c.json<FieldDefinitionSummary>(await fieldSummary(db, row.id), 202)
+  return c.json<FieldDefinitionSummary>(await fieldSummary(c, row.id), 202)
 }
 
 /**
@@ -873,14 +951,15 @@ function fieldFor(c: Ctx, field: FieldDefinitionSummary): FieldDefinitionSummary
 async function readField(c: Ctx) {
   const id = c.req.param('id') ?? ''
   if (!UUID.test(id)) return fail(c, notFound())
-  const [field] = await loadFields(c.get('db'), { ids: [id], includeArchived: true })
-  if (!field) return fail(c, notFound())
-  const permissions = await entityReader(c, field.entity)
+  const [whole] = await loadFields(c.get('db'), 'all', { ids: [id], includeArchived: true })
+  if (!whole) return fail(c, notFound())
+  const permissions = await entityReader(c, whole.entity)
   // Поле скрытой группы — как несуществующее: ответ не выдаёт, что оно есть (тикет 03). Проверка
   // до 403 «нет права смотреть»: иначе 403 выдал бы скрытое поле роли, которая не видит и саму
   // сущность. Роль запроса entityReader оставил в `access`; нет её — нет и участия (403).
   const access = c.get('access') as MemberAccess | undefined
-  if (access && !fieldVisible(access.permissions, field)) return fail(c, notFound())
+  const field = access ? fieldForPipelines(whole, access.permissions.pipelines) : whole
+  if (!field || (access && !fieldVisible(access.permissions, field))) return fail(c, notFound())
   if (!permissions) return fail(c, refuse(403, 'PERMISSION_DENIED'))
   return c.json<FieldDefinitionSummary>(fieldFor(c, field))
 }
@@ -1062,7 +1141,7 @@ async function reorderOptions(c: Ctx) {
     entity: { type: 'field', id: field.id },
     details: { name: field.name_uk, code: field.code, after: { ids } },
   })
-  return c.json<FieldOptionSummary[]>((await fieldSummary(db, field.id)).options)
+  return c.json<FieldOptionSummary[]>((await fieldSummary(c, field.id)).options)
 }
 
 /** Маршруты описаний полей и вариантов: `/api/v1/fields`. */
@@ -1074,7 +1153,7 @@ export function fieldsRoutes(deps: FieldsDeps) {
     const { entity, includeArchived } = c.req.valid('query')
     const permissions = await entityReader(c, entity)
     if (!permissions) return typed(fail(c, refuse(403, 'PERMISSION_DENIED')))
-    const fields = await loadFields(c.get('db'), {
+    const fields = await loadFields(c.get('db'), permissions.pipelines, {
       entity,
       includeArchived: includeArchived === 'true',
     })

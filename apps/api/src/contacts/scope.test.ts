@@ -11,7 +11,7 @@ import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
 import type { Scope } from '@alpi/shared'
 import { type Kysely, type SqlBool, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { apiKeyViewer, type Viewer } from '../roles/scope.ts'
 import { CONTACT_SCOPE_RULES, contactScopePredicate } from './scope.ts'
 
@@ -36,7 +36,7 @@ function legacy(scope: Scope, viewer: Viewer, includeMerged: boolean) {
           select 1 from deal d
           where (d.deleted_at is null or d.deleted_at = contact.deleted_at)
             and d.merged_into_id is null
-            and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
+            and ${dealInScope(dealColumns('d'), scope, viewer)}
             and (d.primary_contact_id = contact.id or exists (
               select 1 from deal_participant p where p.deal_id = d.id and p.contact_id = contact.id
             ))
@@ -147,10 +147,10 @@ describe('охват контактов: новое правило равно п
   }
 
   const VIEWERS: Record<string, Viewer> = {
-    'менеджер с командой': { userId: USERS.me, teamUserIds: [USERS.mate] },
-    'участник без команды': { userId: USERS.me, teamUserIds: [] },
-    'участник без сделок и контактов': { userId: USERS.lonely, teamUserIds: [] },
-    'ключ API': apiKeyViewer(keyA),
+    'менеджер с командой': { userId: USERS.me, teamUserIds: [USERS.mate], pipelines: 'all' },
+    'участник без команды': { userId: USERS.me, teamUserIds: [], pipelines: 'all' },
+    'участник без сделок и контактов': { userId: USERS.lonely, teamUserIds: [], pipelines: 'all' },
+    'ключ API': apiKeyViewer(keyA, 'all'),
   }
 
   const idsOf = async (

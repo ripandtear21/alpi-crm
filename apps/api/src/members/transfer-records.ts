@@ -19,7 +19,7 @@ import {
 import { type BulkAction, type BulkContext, BulkRecordError } from '../bulk/registry.ts'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope, ownerAllowed } from '../deals/scope.ts'
+import { dealColumns, dealInScope, personInScope } from '../deals/scope.ts'
 import { handOverDeal, openDeal } from '../deals/transfer.ts'
 import type { Viewer } from '../roles/scope.ts'
 import { reassign } from '../tasks/deal-transfer.ts'
@@ -40,7 +40,9 @@ import type { MemberContext } from './service.ts'
 // - Без ответственного остаются сделки, контакты и организации; у задачи он обязателен.
 // - Закрытые сделки, выполненные задачи и записи в корзине остаются за участником: это история.
 // - Права: «користувачі та ролі: змінювати» и право изменять записи вида; у сделок вдобавок
-//   «передача сделок», а получатели — в охвате изменения. Запись вне охвата не выбирается.
+//   «передача сделок», а получатели — в охвате изменения. Запись вне охвата не выбирается; сделка в
+//   воронке, закрытой роли, — тоже (тикет crm-build/33): она и её задачи остаются за участником, и ни
+//   числа, ни ход передачи о них не говорят.
 
 /** Код действия в реестре массовых операций. */
 export const MEMBER_TRANSFER_ACTION = 'members.transfer'
@@ -158,7 +160,7 @@ export function mayTransfer(
   const scope = permissions.scopes.deals.write
   return (
     hasStandalone(permissions, 'transfer_deals') &&
-    toUserIds.every((id) => ownerAllowed(id, scope, viewer))
+    toUserIds.every((id) => personInScope(id, scope, viewer))
   )
 }
 
@@ -171,7 +173,7 @@ function accessible(
   const { scopes } = permissions
   switch (kind) {
     case 'deals':
-      return dealInScope(sql.ref('deal.owner_id'), scopes.deals[access], viewer)
+      return dealInScope(dealColumns(), scopes.deals[access], viewer)
     case 'tasks':
       return (access === 'read' ? taskReadPredicate : taskWritePredicate)({ permissions, viewer })
     case 'contacts':
