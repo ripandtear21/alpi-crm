@@ -208,7 +208,7 @@
 
 /* Подпись кнопки — по левому краю подсказки под ней. */
 .next-task-off .ui-button {
-  margin-left: calc(-1 * var(--s-3));
+  margin-left: calc(-1 * var(--s-2));
 }
 
 .next-task-off__note {

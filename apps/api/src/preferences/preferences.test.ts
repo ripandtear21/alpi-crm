@@ -199,6 +199,7 @@ describe('личные настройки по сессии', () => {
     expect(setting(await read(mallory, projectUk))).toEqual([true, 1])
     expect((await save(mallory, { userId: eve.id, nextTaskPrompt: false })).status).toBe(400)
     await json(await save(mallory, { nextTaskPrompt: false, nextTaskDays: 0 }))
+    expect(setting(await read(mallory))).toEqual([false, 0])
     expect(setting(await read(eve))).toEqual([true, 5])
   })
 

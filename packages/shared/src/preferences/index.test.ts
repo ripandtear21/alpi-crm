@@ -38,7 +38,10 @@ describe('разбор изменения настроек', () => {
       })
     }
     for (const nextTaskDays of [0, 1, 30]) {
-      expect(parsePreferencesUpdate({ nextTaskDays })).toEqual({ ok: true, value: { nextTaskDays } })
+      expect(parsePreferencesUpdate({ nextTaskDays })).toEqual({
+        ok: true,
+        value: { nextTaskDays },
+      })
     }
     const all = {
       language: 'ru',

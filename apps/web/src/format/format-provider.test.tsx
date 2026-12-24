@@ -467,30 +467,38 @@ describe('FormatProvider: окно следующей задачи', () => {
     shown: ReturnType<typeof usePreferences>
   }
 
+  /** Отдаёт тесту то, что хуки видят сейчас. */
+  function Hold({ onHooks }: { onHooks: (hooks: Hooks) => void }) {
+    onHooks({
+      latest: useLatestNextTask(),
+      save: useSavePreferences(),
+      shown: usePreferences(),
+    })
+    return null
+  }
+
   function open(api: PreferencesApi) {
     const hooks = {} as Hooks
-    function Hold() {
-      hooks.latest = useLatestNextTask()
-      hooks.save = useSavePreferences()
-      hooks.shown = usePreferences()
-      return null
-    }
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const i18n = createI18n('uk')
     const at = (projectId: string, userId = 'user-1') => (
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={queryClient}>
           <FormatProvider api={api} userId={userId} projectId={projectId}>
-            <Hold />
+            <Hold onHooks={(now) => Object.assign(hooks, now)} />
           </FormatProvider>
         </QueryClientProvider>
       </I18nextProvider>
     )
     const view = render(at(X))
-    return { hooks, go: (projectId: string, userId?: string) => view.rerender(at(projectId, userId)) }
+    return {
+      hooks,
+      go: (projectId: string, userId?: string) => view.rerender(at(projectId, userId)),
+    }
   }
 
-  const settled = () => act(async () => {})
+  // Кэш запросов сообщает экрану о новых данных отдельной задачей: дождаться и её.
+  const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)))
   const setting = (nextTaskPrompt: boolean, nextTaskDays: number) => ({
     nextTaskPrompt,
     nextTaskDays,
@@ -509,7 +517,11 @@ describe('FormatProvider: окно следующей задачи', () => {
         return answer
       },
     }
-    return { api, answer: (index: number, ok = true) => act(async () => puts[index]?.(ok)) }
+    const answer = async (index: number, ok = true) => {
+      puts[index]?.(ok)
+      await settled()
+    }
+    return { api, answer }
   }
 
   it('сохранено в одном проекте — действует и в другом, уже открытом раньше', async () => {
@@ -537,6 +549,7 @@ describe('FormatProvider: окно следующей задачи', () => {
       latest = await hooks.latest()
     })
     expect(latest).toEqual(setting(true, 2))
+    await settled()
     expect(hooks.shown).toMatchObject(setting(true, 2))
   })
 
@@ -560,8 +573,9 @@ describe('FormatProvider: окно следующей задачи', () => {
     backend.hold()
     const latest = hooks.latest()
     await act(async () => void (await hooks.save(setting(false, 5))))
-    await act(async () => backend.release())
+    backend.release()
     expect(await latest).toEqual(setting(false, 5))
+    await settled()
     expect(hooks.shown).toMatchObject(setting(false, 5))
   })
 

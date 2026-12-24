@@ -391,9 +391,9 @@ describe('личная настройка окна (тикет crm-tasks/20)', (
     const { dialog } = await openPrompt()
     const button = within(dialog).getByRole('button', { name: OFF })
     // Где включить обратно — видно до нажатия.
-    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
-      'Увімкнути знову: «Профіль» → «Особисті налаштування».',
-    )
+    expect(
+      document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent,
+    ).toBe('Увімкнути знову: «Профіль» → «Особисті налаштування».')
     await userEvent.click(button)
     await waitFor(noPrompt)
     expect(preferences.updates).toEqual([{ nextTaskPrompt: false }])
@@ -421,25 +421,28 @@ describe('личная настройка окна (тикет crm-tasks/20)', (
         }),
     ],
   ]
-  it.each(EDITS)('уже ввели %s — после выключения окно с введённым остаётся', async (_what, edit) => {
-    const preferences = fakePreferencesApi()
-    const api = renderTwo(preferences)
-    const { dialog, form } = await openPrompt('B')
-    edit(form)
-    await userEvent.click(within(dialog).getByRole('button', { name: OFF }))
-    expect(
-      await within(dialog).findByText(
-        'Вікно більше не з’являтиметься. Увімкнути знову: «Профіль» → «Особисті налаштування».',
-      ),
-    ).toBe(document.activeElement)
-    await settle()
-    expect(form.isConnected).toBe(true)
-    expect(within(dialog).queryByRole('button', { name: OFF })).toBeNull()
-    expect(preferences.saved.nextTaskPrompt).toBe(false)
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    await waitFor(() => expect(api.calls.create).toHaveLength(1))
-    await waitFor(noPrompt)
-  })
+  it.each(EDITS)(
+    'уже ввели %s — после выключения окно с введённым остаётся',
+    async (_what, edit) => {
+      const preferences = fakePreferencesApi()
+      const api = renderTwo(preferences)
+      const { dialog, form } = await openPrompt('B')
+      edit(form)
+      await userEvent.click(within(dialog).getByRole('button', { name: OFF }))
+      expect(
+        await within(dialog).findByText(
+          'Вікно більше не з’являтиметься. Увімкнути знову: «Профіль» → «Особисті налаштування».',
+        ),
+      ).toBe(document.activeElement)
+      await settle()
+      expect(form.isConnected).toBe(true)
+      expect(within(dialog).queryByRole('button', { name: OFF })).toBeNull()
+      expect(preferences.saved.nextTaskPrompt).toBe(false)
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() => expect(api.calls.create).toHaveLength(1))
+      await waitFor(noPrompt)
+    },
+  )
 
   it('начали заполнять, пока настройка сохранялась, — окно остаётся', async () => {
     const preferences = fakePreferencesApi()
