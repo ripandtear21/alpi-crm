@@ -97,7 +97,8 @@ describe('уборка папок прерванных прогонов', () => 
     const before = await left()
     const db = await startTestDatabase({ parentDir })
     databases.push(db)
-    const name = (await left()).find((entry) => !before.includes(entry)) ?? ''
+    const isNew = (name: string) => /^alpi-pg-\w{6}$/.test(name) && !before.includes(name)
+    const name = (await left()).find(isNew) ?? ''
     const dir = path.join(parentDir, name)
     return { dir, pid: await serverPid(dir), url: db.connectionString }
   }
@@ -341,15 +342,18 @@ describe('уборка папок прерванных прогонов', () => 
     await chmod(stuck, 0o500)
     await folder('alpi-pg-bbbbbb')
 
-    const { dir, url } = await database()
+    const claimed = path.join(parentDir, `alpi-pg-aaaaaa-removing-${process.pid}`)
+    try {
+      const { dir, url } = await database()
 
-    expect(await answers(url)).toBe(true)
-    const claimed = `alpi-pg-aaaaaa-removing-${process.pid}`
-    expect(await left()).toEqual([claimed, path.basename(dir)].sort())
-    expect(warnings()).toEqual([expect.stringMatching(/alpi-pg-aaaaaa оставлена: E/)])
-    // Её возьмёт следующий запуск, но не сейчас: время папки новое.
-    expect(Date.now() - (await lstat(path.join(parentDir, claimed))).mtimeMs).toBeLessThan(HOUR)
-    await chmod(path.join(parentDir, claimed, 'data'), 0o700)
+      expect(await answers(url)).toBe(true)
+      expect(await left()).toEqual([path.basename(claimed), path.basename(dir)].sort())
+      expect(warnings()).toEqual([expect.stringMatching(/alpi-pg-aaaaaa оставлена: E/)])
+      // Её возьмёт следующий запуск, но не сейчас: время папки новое.
+      expect(Date.now() - (await lstat(claimed)).mtimeMs).toBeLessThan(HOUR)
+    } finally {
+      await chmod(path.join(claimed, 'data'), 0o700).catch(() => chmod(stuck, 0o700))
+    }
   }, 120_000)
 
   it('нет старых папок — ps не запускается; временной папки нет — только предупреждение', async () => {
