@@ -296,10 +296,11 @@ describe('справочники результатов задач и языко
 
     it('две транзакции: значение ставят, пока его удаляют или убирают в архив', async () => {
       const column = sql.ref(list === 'taskResults' ? 'result' : 'language')
-      const put = (record: { table: string; id: string }, code: string) => (trx: ApiHarness['owner']) =>
-        sql`update ${sql.table(record.table)} set ${column} = ${code} where id = ${record.id}`.execute(
-          trx,
-        )
+      const put =
+        (record: { table: string; id: string }, code: string) => (trx: ApiHarness['owner']) =>
+          sql`update ${sql.table(record.table)} set ${column} = ${code} where id = ${record.id}`.execute(
+            trx,
+          )
       const stored = async (record: { table: string; id: string }) => {
         const { rows } = await sql<{ code: string | null }>`
           select ${column} as code from ${sql.table(record.table)} where id = ${record.id}
@@ -335,11 +336,13 @@ describe('справочники результатов задач и языко
     it('две транзакции: значение убирают в архив, пока его ставят, — запись отказана', async () => {
       const value = await create(list)
       const { id } = await blank(list)
+      const table = sql.table(VALUE_LISTS[list].table)
       const res = await whileOpen(
-        (trx) =>
-          sql`update ${sql.table(VALUE_LISTS[list].table)} set archived_at = now() where id = ${value.id}`.execute(
-            trx,
-          ),
+        async (trx) => {
+          // Как в API (lockValue): сначала строка под FOR UPDATE, потом правка.
+          await sql`select id from ${table} where id = ${value.id} for update`.execute(trx)
+          await sql`update ${table} set archived_at = now() where id = ${value.id}`.execute(trx)
+        },
         () =>
           list === 'taskResults'
             ? complete(id, value.code)
