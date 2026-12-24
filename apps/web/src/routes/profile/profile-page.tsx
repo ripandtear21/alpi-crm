@@ -1,23 +1,32 @@
 import {
   DATE_FORMATS,
   DEFAULT_DATE_FORMAT,
+  DEFAULT_NEXT_TASK_DAYS,
   DEFAULT_TIME_FORMAT,
+  MAX_NEXT_TASK_DAYS,
   TIME_FORMATS,
   type UserPreferencesUpdate,
 } from '@alpi/shared'
 import { Link } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useFormat, usePreferences, useSavePreferences } from '../../format/format-provider.tsx'
+import {
+  useFormat,
+  useLatestNextTask,
+  usePreferences,
+  useSavePreferences,
+} from '../../format/format-provider.tsx'
 import { DEFAULT_LANGUAGE, isLanguage, LANGUAGES } from '../../i18n/index.ts'
+import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
 import { readThemeChoice, storeThemeChoice, THEME_CHOICES } from './theme-choice.ts'
 import './profile.css'
 
 // Страница «Особисті налаштування» (тикет crm-pipedrive-look/06; spec.md, «Профиль и личные
-// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, тема,
-// ссылки на смену пароля и настройку 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`)
+// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, тема, окно
+// «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20), ссылки на смену пароля и настройку
+// 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`)
 // и применяется без перезагрузки; тема — в этом браузере (layout/theme.ts).
 
 export interface ProfileUser {
@@ -29,6 +38,9 @@ export interface ProfileUser {
 const EXAMPLE_DATE = '2026-12-04'
 const EXAMPLE_TIME = '15:13'
 const EXAMPLE_AMOUNT = 1234.56
+
+/** Срок в окне следующей задачи: «Сьогодні» … «Через 30 робочих днів». */
+const NEXT_TASK_DAYS = Array.from({ length: MAX_NEXT_TASK_DAYS + 1 }, (_, days) => days)
 
 export function ProfilePage({ user }: { user: ProfileUser }) {
   const { t, i18n } = useTranslation('profile')
@@ -46,6 +58,12 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
   const language = isLanguage(i18n.resolvedLanguage) ? i18n.resolvedLanguage : DEFAULT_LANGUAGE
   const dateFormat = preferences.dateFormat ?? DEFAULT_DATE_FORMAT
   const timeFormat = preferences.timeFormat ?? DEFAULT_TIME_FORMAT
+  const nextTaskPrompt = preferences.nextTaskPrompt ?? true
+  // Окно следующей задачи могли выключить на другом устройстве: показываем то, что на сервере.
+  const latestNextTask = useLatestNextTask()
+  useEffect(() => {
+    void latestNextTask()
+  }, [latestNextTask])
 
   async function save(change: UserPreferencesUpdate) {
     saves.current += 1
@@ -154,7 +172,39 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
             ))}
           </Select>
         </Field>
-        {failed.size > 0 && <Notice kind="alert">{t('saveFailed')}</Notice>}
+        {['language', 'dateFormat', 'timeFormat'].some((field) => failed.has(field)) && (
+          <Notice kind="alert">{t('saveFailed')}</Notice>
+        )}
+      </section>
+
+      <section className="profile-page__panel" aria-labelledby="profile-tasks">
+        <h2 id="profile-tasks">{t('nextTask.title')}</h2>
+        <p className="profile-page__hint">{t('nextTask.hint')}</p>
+        <Checkbox
+          label={t('nextTask.show')}
+          checked={nextTaskPrompt}
+          onChange={(event) => void save({ nextTaskPrompt: event.target.checked })}
+        />
+        <Field label={t('nextTask.days')} hint={t('nextTask.daysHint')}>
+          <Select
+            disabled={!nextTaskPrompt}
+            value={preferences.nextTaskDays ?? DEFAULT_NEXT_TASK_DAYS}
+            onChange={(event) => void save({ nextTaskDays: Number(event.target.value) })}
+          >
+            {NEXT_TASK_DAYS.map((days) => (
+              <option key={days} value={days}>
+                {days === 0
+                  ? t('nextTask.today')
+                  : days === 1
+                    ? t('nextTask.nextDay')
+                    : t('nextTask.inDays', { count: days })}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {['nextTaskPrompt', 'nextTaskDays'].some((field) => failed.has(field)) && (
+          <Notice kind="alert">{t('saveFailed')}</Notice>
+        )}
       </section>
 
       <section className="profile-page__panel" aria-labelledby="profile-security">
