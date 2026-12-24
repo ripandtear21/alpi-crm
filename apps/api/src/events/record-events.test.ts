@@ -18,6 +18,7 @@ import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-lo
 import { LOGGED_FIELDS as CONTACT_FIELDS } from '../contacts/contacts.ts'
 import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import { DEAL_CHANGE_REGISTRY } from '../deals/bulk-change.ts'
+import type { CopiedDeal } from '../deals/deals.ts'
 import { LOGGED_FIELDS as DEAL_FIELDS, type DealView } from '../deals/store.ts'
 import type { FileView } from '../files/files.ts'
 import type { UndoStarted } from '../history/undo/engine.ts'
@@ -443,6 +444,35 @@ describe('события об изменении записей', () => {
       await check(user(admin), () => send(admin, 'POST', `${url}/unarchive`), [
         ['deal.unarchived', id],
       ])
+    })
+
+    // Участники, метки и строка истории о прежней сделке пишутся уже после создания новой.
+    it.each([
+      ['копия', 'duplicate', {}],
+      ['допродажа с товарами', 'upsell', { withProducts: true }],
+    ])('%s — один deal.created, у исходной событий нет', async (_, action, body) => {
+      const url = `/deals/${await deal({ amount: FAKE.amount })}`
+      await send(admin, 'PATCH', url, { custom: { [hidden.code]: FAKE.custom } })
+      await send(admin, 'POST', `${url}/participants`, {
+        contactId: await contact(),
+        role: FAKE.role,
+      })
+      await send(admin, 'PUT', `${url}/labels/${label}`)
+      await send(admin, 'POST', `${url}/products`, { productId: product, quantity: 1 })
+      const input = action === 'upsell' ? { ...body, pipelineId: pipeline.id } : body
+      const copy = async (who: SignedInUser | KeyClient, by: Parameters<typeof check>[0]) => {
+        // id новой сделки известен только из ответа.
+        const expected: Sent[] = []
+        const run = async () => {
+          const made = await send<CopiedDeal>(who, 'POST', `${url}/${action}`, input)
+          expect(made.notCopied).toEqual([])
+          expect(made.products).toHaveLength(1)
+          expected.push(['deal.created', made.id])
+        }
+        await check(by, run, expected)
+      }
+      await copy(admin, user(admin))
+      await copy(key, apiKey(key))
     })
 
     it('корзина и возврат: человеком и ключом', async () => {

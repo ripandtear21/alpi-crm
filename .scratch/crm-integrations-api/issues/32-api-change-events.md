@@ -60,6 +60,7 @@ CRM сообщает внешним сервисам о новой сделке,
 | Передача записей участника | сделка — прежнее `deal.owner_changed`; контакт — `contact.updated` с `ownerId` | `record-events.test.ts` |
 | Слияние контактов и его отмена | `contact.merged` / `contact.unmerged`; у сделки, которая сменила контакт, — `deal.updated` | там же |
 | Слияние сделок и его отмена | только `deal.merged` / `deal.unmerged` | там же |
+| Копия сделки и допродажа (crm-deals/32) | только `deal.created` новой сделки, у исходной событий нет | `record-events.test.ts` |
 | Перенос в другую воронку, смена этапа | `deal.stage_changed`; поля, заполненные тем же действием, — `deal.updated` | `bulk-change.test.ts`, `record-events.test.ts` |
 | Отмена массового действия и изменений ключа | как у обычной правки: `updated`, `restored`, `trashed` | там же, `apps/api/src/history/bulk-undo/bulk-undo.test.ts` |
 | Стирание организации и контакта из корзины вручную | у связанных контактов и сделок — `contact.updated`, `deal.updated` с `organizationId` или `participants` | `record-events.test.ts` |
