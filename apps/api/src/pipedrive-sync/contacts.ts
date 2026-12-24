@@ -536,24 +536,77 @@ export function neededProjects(
 const routesOf = async (db: Kysely<Database>) =>
   new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
 
-/** Проекты сделок записи: её собственных и, у организации, каждой её персоны. */
+/** Проекты сделок записи: её собственных и, у организации, каждой её персоны (id Pipedrive → проекты). */
 interface DealPlaces {
   own: ReadonlySet<string>
-  persons: ReadonlySet<string>[]
+  persons: ReadonlyMap<number, ReadonlySet<string>>
 }
 
 /** DealPlaces по указателю `index` (списки Pipedrive). */
-async function indexPlaces(
-  db: Kysely<Database>,
+export function indexPlaces(
   entity: PartyEntity,
   pipedriveId: number,
   index: DealIndex,
-): Promise<DealPlaces> {
-  const routes = await routesOf(db)
-  const own = ownDealProjects(entity, pipedriveId, index, routes)
-  if (entity === 'contact') return { own, persons: [] }
-  const persons = [...(index.organizationPersons.get(pipedriveId) ?? [])]
-  return { own, persons: persons.map((id) => ownDealProjects('contact', id, index, routes)) }
+  routes: ReadonlyMap<number, string>,
+): DealPlaces {
+  const persons = entity === 'contact' ? [] : (index.organizationPersons.get(pipedriveId) ?? [])
+  return {
+    own: ownDealProjects(entity, pipedriveId, index, routes),
+    persons: new Map(
+      [...persons].map((id) => [id, ownDealProjects('contact', id, index, routes)] as const),
+    ),
+  }
+}
+
+/**
+ * Проекты, где быть записи по её сделкам и сделкам её персон. Персона без сделок даёт организации проект
+ * по умолчанию (`fallback`), только если её копия там есть или копий у неё ещё нет — тогда она туда и
+ * попадёт. Персона из `away` (copiedElsewhere) его не даёт: последнюю её сделку «Франча» удалили, в ALPI её
+ * нет, и копия организации собрала бы там чужие задачи и участие ответственного (тикет 39).
+ */
+export function placesOf(
+  { own, persons }: DealPlaces,
+  fallback: string,
+  away: ReadonlySet<number>,
+): Set<string> {
+  const places = new Set(own)
+  for (const [id, deals] of persons) {
+    for (const projectId of deals) places.add(projectId)
+    if (deals.size === 0 && !away.has(id)) places.add(fallback)
+  }
+  return places
+}
+
+/** Персоны из `persons` (id Pipedrive), чьи копии есть только в других проектах, а не в `fallback`. */
+export async function copiedElsewhere(
+  db: Kysely<Database>,
+  persons: readonly number[],
+  fallback: string,
+): Promise<Set<number>> {
+  const copiedIn = async (projectId: string, ids: readonly number[]) => {
+    if (ids.length === 0) return []
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql<{ id: string }>`
+        select external_id as id from external_link where entity_type = 'contact'
+          and source = ${PIPEDRIVE_SOURCE} and external_id = any(${ids.map(String)}::text[])
+      `.execute(trx),
+    )
+    return rows.map((row) => Number(row.id))
+  }
+  const away = new Set<number>()
+  for (const projectId of persons.length > 0 ? await projectIds(db) : []) {
+    if (projectId === fallback) continue
+    for (const id of await copiedIn(projectId, persons)) away.add(id)
+  }
+  for (const id of await copiedIn(fallback, [...away])) away.delete(id)
+  return away
+}
+
+/** placesOf одной записи: проект по умолчанию и копии спрашиваются, только когда есть персоны без сделок. */
+async function readPlaces(db: Kysely<Database>, places: DealPlaces): Promise<Set<string>> {
+  const idle = [...places.persons].filter(([, deals]) => deals.size === 0).map(([id]) => id)
+  const fallback = idle.length > 0 ? await defaultProjectId(db) : ''
+  return placesOf(places, fallback, await copiedElsewhere(db, idle, fallback))
 }
 
 /**
@@ -645,7 +698,7 @@ async function crmPlaces(
   pipedriveId: number,
 ): Promise<DealPlaces> {
   const own = new Set<string>()
-  const persons = new Map<string, Set<string>>()
+  const persons = new Map<number, Set<string>>()
   for (const projectId of await projectsWithLink(db, entity, pipedriveId)) {
     await withProject(db, projectId, async (trx) => {
       const id = sql`${await findLinked(trx, entity, pipedriveId)}::uuid`
@@ -661,23 +714,14 @@ async function crmPlaces(
         ${linksOf('contact', people(sql`c.id::text`))}`.execute(trx)
       const busy = await withDeals(trx, people(sql`c.id`))
       for (const person of linked.rows) {
-        const places = persons.get(person.external_id) ?? new Set()
+        const key = Number(person.external_id)
+        const places = persons.get(key) ?? new Set()
         if (busy.has(person.entity_id)) places.add(projectId)
-        persons.set(person.external_id, places)
+        persons.set(key, places)
       }
     })
   }
-  return { own, persons: [...persons.values()] }
-}
-
-/** Проекты сделок записи и её персон; персона без сделок — в проекте по умолчанию, и организация там же. */
-async function placesOf(db: Kysely<Database>, { own, persons }: DealPlaces): Promise<Set<string>> {
-  const places = new Set(own)
-  for (const person of persons) {
-    for (const projectId of person.size > 0 ? person : [await defaultProjectId(db)])
-      places.add(projectId)
-  }
-  return places
+  return { own, persons }
 }
 
 /** Проекты сделок записи по указателю (сделок её персон — тоже) → право завести участие владельцу. */
@@ -687,11 +731,12 @@ async function dealProjects(
   pipedriveId: number,
   index: DealIndex,
 ): Promise<Map<string, boolean>> {
-  const { own, persons } = await indexPlaces(db, entity, pipedriveId, index)
+  const { own, persons } = indexPlaces(entity, pipedriveId, index, await routesOf(db))
   // По неполному указателю опроса (тикет 16) «персона без сделок» не знаем: её сделки могли не попасть
   // в выборку изменённых — копия организации в проекте по умолчанию из-за неё не заводится.
-  const known = index.complete === false ? persons.filter((places) => places.size > 0) : persons
-  const targets = await placesOf(db, { own, persons: known })
+  const known =
+    index.complete === false ? new Map([...persons].filter(([, deals]) => deals.size > 0)) : persons
+  const targets = await readPlaces(db, { own, persons: known })
   return new Map([...targets].map((projectId) => [projectId, own.has(projectId)]))
 }
 
@@ -746,12 +791,14 @@ export async function homeProjects(
   index: DealIndex | null,
 ): Promise<PartyHome> {
   const places = index
-    ? await indexPlaces(db, entity, pipedriveId, index)
+    ? indexPlaces(entity, pipedriveId, index, await routesOf(db))
     : await crmPlaces(db, entity, pipedriveId)
-  const homes = await placesOf(db, places)
+  const homes = await readPlaces(db, places)
   return {
     projects: homes.size > 0 ? homes : new Set([await defaultProjectId(db)]),
-    proven: index ? null : new Set([places.own, ...places.persons].flatMap((own) => [...own])),
+    proven: index
+      ? null
+      : new Set([places.own, ...places.persons.values()].flatMap((own) => [...own])),
   }
 }
 
@@ -857,8 +904,8 @@ export async function waitingParties(
 /**
  * Проекты записи Pipedrive (В8) с правом завести участие владельцу:
  * - проекты маршрутов воронок её сделок по указателю `index` (из архива) — да;
- * - у организации — проекты её персон (их сделок; персона без сделок — проект по умолчанию) —
- *   нет: организация попала туда только ради копии контакта;
+ * - у организации — проекты её персон (их сделок; персона без сделок — проект по умолчанию, если её копия
+ *   там есть или копий ещё нет, placesOf) — нет: организация попала туда только ради копии контакта;
  * - проекты сделок, где персона — участник, а не основной контакт, — нет; у организации — проекты
  *   сделок, где участвуют её персоны, — тоже нет. На остальные проекты записи они не влияют;
  * - запись активного лида (у организации — и лида её персоны) — ещё и проект по умолчанию, где лид, —

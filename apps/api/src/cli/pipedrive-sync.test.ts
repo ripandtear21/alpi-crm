@@ -11,9 +11,9 @@ import { runRouteCommand } from '../pipedrive-sync/routes.ts'
 import { dbContent } from '../pipedrive-sync/testing/db-content.ts'
 import {
   type Base,
+  NOW as LOADED_AT,
   load,
   loadBench,
-  NOW as LOADED_AT,
   openBase,
 } from '../pipedrive-sync/testing/load-bench.ts'
 import { archiveDir, DEFAULT_ARCHIVE_DIR, runPipedriveSyncCli } from './pipedrive-sync.ts'

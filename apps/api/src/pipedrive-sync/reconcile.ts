@@ -1,7 +1,15 @@
 import { type Database, withProject } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import type { ArchiveList } from './archive.ts'
-import { neededProjects, ownDealProjects, resolveWaiting, waitingParties } from './contacts.ts'
+import {
+  copiedElsewhere,
+  indexPlaces,
+  neededProjects,
+  ownDealProjects,
+  placesOf,
+  resolveWaiting,
+  waitingParties,
+} from './contacts.ts'
 import { trySyncLock } from './context.ts'
 import { calendarDate } from './deals.ts'
 import {
@@ -733,20 +741,19 @@ async function missingProjects(
   const index = await ctx.index()
   const routes = await ctx.routes()
   const fallback = await ctx.defaultProject()
-  const dealt = (id: number) => {
-    const projects = ownDealProjects(entity, id, index, routes)
-    if (entity === 'contact') return projects
-    for (const person of index.organizationPersons.get(id) ?? []) {
-      const own = ownDealProjects('contact', person, index, routes)
-      if (own.size === 0 && index.complete) own.add(fallback)
-      for (const project of own) projects.add(project)
+  const idle = new Set<number>()
+  for (const persons of entity === 'organization' ? index.organizationPersons.values() : []) {
+    for (const id of persons) {
+      if (ownDealProjects('contact', id, index, routes).size === 0) idle.add(id)
     }
-    return projects
   }
+  // По неполному указателю «персона без сделок» не знаем (projectTargets): проекта она не даёт.
+  const away = index.complete ? await copiedElsewhere(ctx.db, [...idle], fallback) : idle
   return (id, copies) =>
-    [...dealt(id), ...neededProjects(entity, id, index, routes, fallback)].some(
-      (project) => ctx.projects.has(project) && !copies.some((c) => c.projectId === project),
-    )
+    [
+      ...placesOf(indexPlaces(entity, id, index, routes), fallback, away),
+      ...neededProjects(entity, id, index, routes, fallback),
+    ].some((project) => ctx.projects.has(project) && !copies.some((c) => c.projectId === project))
 }
 
 /**

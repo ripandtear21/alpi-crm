@@ -190,7 +190,7 @@ async function liveIds(base: Base, type: 'deal' | 'lead') {
 }
 const liveDeals = (base: Base) => liveIds(base, 'deal')
 const leadsOf = (base: Base) => liveIds(base, 'lead')
-/** Контакты и организации, отложенные до полного списка. */
+/** Отложенные до полного списка контакты и организации — и их задачи и заметки. */
 async function waiting(base: Base) {
   const { rows } = await sql<{ line: string }>`
     select concat_ws(' ', entity, pipedrive_id) as line from pipedrive_issue
@@ -420,7 +420,15 @@ describe('проект задачи и заметки без сделки', () =
       await again()
       expect(await incomplete(base)).toEqual(['deals'])
       expect(await missing(base)).toEqual({ deals: 50 + SUSPICIOUS_GONE })
-      expect.soft(await waiting(base)).toEqual(['organization 860', 'person 960', 'person 962'])
+      expect
+        .soft(await waiting(base))
+        .toEqual([
+          ...[3960, 3961, 3962].map((id) => `activity ${id}`),
+          ...[4960, 4961, 4962].map((id) => `note ${id}`),
+          'organization 860',
+          'person 960',
+          'person 962',
+        ])
       expect.soft(await found(), 'список неполный').toEqual(partial)
 
       // Опрос не пишет того, что отложено до полного списка.
@@ -510,7 +518,12 @@ describe('проект задачи и заметки без сделки', () =
       expect(await liveDeals(base), night).toHaveLength(50 + GONE)
       expect(await incomplete(base), night).toEqual(['deals'])
       expect(await missing(base), night).toEqual({ deals: GONE + 1 })
-      expect(await waiting(base), night).toEqual(['organization 860', 'person 960'])
+      expect(await waiting(base), night).toEqual([
+        ...[3960, 3961].map((id) => `activity ${id}`),
+        ...[4960, 4961].map((id) => `note ${id}`),
+        'organization 860',
+        'person 960',
+      ])
       expect(await memberships(base), night).toEqual([])
     }
 
@@ -629,6 +642,90 @@ describe('проект задачи и заметки без сделки', () =
       expect(seen.at(-1)).toBe(at('alpi'))
     },
   )
+
+  it('у одного из людей организации удалили сделку «Франча» — в ALPI, где её людей нет, организация и её записи не попадают', async () => {
+    // У 862 есть и лид: её копия в ALPI — только ради него.
+    const people = [961, 962, 963, 964]
+    const orgOf = (i: number) => (i < 2 ? 861 : 862)
+    const base = await openBase('home_idle', (state) => {
+      for (const id of [861, 862]) {
+        state.organizations.set(id, { ...state.organizations.get(805), id, owner_id: OWNER })
+      }
+      state.leads.set(
+        leadOf(862),
+        lead(leadOf(862), { person_id: null, organization_id: 862, owner_id: 601 }),
+      )
+      for (const [i, id] of people.entries()) {
+        state.persons.set(id, person(id, { org_id: orgOf(i) }))
+        const raw = { ...state.deals.get(1002), products_count: 0, person_id: id, org_id: null }
+        state.deals.set(1961 + i, { ...raw, id: 1961 + i })
+      }
+    })
+    await load(base)
+    const copies = [
+      ...people.map((id) => `contact ${id} franch`),
+      'organization 861 franch',
+      'organization 862 alpi',
+      'organization 862 franch',
+    ]
+    const found = async () => [
+      ...(await clients(base, people, 861)),
+      ...(await clients(base, [], 862)),
+    ]
+    expect(await found()).toEqual(copies)
+    expect(await memberships(base)).toEqual([])
+
+    for (const id of [1962, 1964]) base.fake.remove('deals', id)
+    await reconcile(base)
+    expect((await liveDeals(base)).filter((id) => id > '1960')).toEqual(['1961', '1963'])
+    expect.soft(await found(), 'сверка').toEqual(copies)
+
+    const fresh = [
+      [3961, 4961, 861],
+      [3962, 4962, 862],
+    ] as const
+    for (const [task, note, organization] of fresh) {
+      putRecords(base.fake.state, [task, note], { person_id: null, org_id: organization })
+    }
+    const change = (day: number) => {
+      for (const [task, note, organization] of fresh) {
+        edit(base, task, note, day)
+        base.fake.change('organizations', organization, {
+          update_time: `2026-01-${day}T10:00:00Z`,
+        })
+      }
+    }
+    const homes = () => Promise.all(fresh.map(([task, note]) => places(base, task, note)))
+    change(12)
+    await poll(base)
+    expect.soft(await homes(), 'опрос').toEqual([at('franch'), at('franch')])
+    change(13)
+    await reconcile(base)
+    expect.soft(await homes(), 'правка, сверка').toEqual([at('franch'), at('franch')])
+    expect(await found()).toEqual(copies)
+    expect(await memberships(base)).toEqual(['участник franch'])
+
+    const { entities } = await reconcile(base)
+    expect(entities.filter((e) => e.rewritten + e.gone.written + e.gone.trashed > 0)).toEqual([])
+  }, 120_000)
+
+  it('у организации «Франча» новый человек без сделок — его копия и копия организации в ALPI', async () => {
+    const base = await openBase('home_idle_new', (state) => {
+      state.organizations.set(861, { ...state.organizations.get(805), id: 861 })
+      state.persons.set(961, person(961, { org_id: 861 }))
+      const raw = { ...state.deals.get(1002), products_count: 0, person_id: 961, org_id: null }
+      state.deals.set(1961, { ...raw, id: 1961 })
+    })
+    await load(base)
+    base.fake.state.persons.set(962, person(962, { org_id: 861 }))
+    await reconcile(base)
+    expect(await clients(base, [961, 962], 861)).toEqual([
+      'contact 961 franch',
+      'contact 962 alpi',
+      'organization 861 alpi',
+      'organization 861 franch',
+    ])
+  })
 
   it('повторная загрузка с полным списком переносит, как прежде: сделка «Франча» теперь в ALPI', async () => {
     const [task, note] = [taskOf(0), noteOf(0)]
