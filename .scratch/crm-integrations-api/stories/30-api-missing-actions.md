@@ -163,7 +163,7 @@ function refusalOf(
 
 ## 8. Перенесённый номер не пропадает у обоих контактов
 
-Code: `apps/api/src/history/key-undo/contact-keys.ts:329-334` · key lines: 332, 333
+Code: `apps/api/src/history/key-undo/contact-keys.ts:348-353` · key lines: 351, 352
 ```ts
     const keeps = (id: string, slot: string): boolean => {
       const draft = drafts.get(id)
@@ -215,19 +215,44 @@ Code: `apps/api/src/history/key-undo/parts.ts:342-365` · key lines: 349, 355, 3
 - Требование: [Что сделать, п. 9](../issues/30-api-missing-actions.md#что-сделать)
 - Риски и пробелы test-ов: сделка с сотнями строк не проверялась на скорость.
 
-## 10. Что сознательно не меняли
+## 10. В корзину запись уходит после своих полей
+
+Code: `apps/api/src/history/undo/registry.ts:372-384` · key lines: 373, 374, 378
+```ts
+  if (parts.some((part) => part.revert)) {
+    const returning = [...parts].sort((a, b) => Number(!a.beforeBase) - Number(!b.beforeBase))
+    const leaving = [...returning].sort((a, b) => Number(!!a.states) - Number(!!b.states))
+    handler.revert = async (trx, id, values, ctx, pending) => {
+      const unknown = values.find((v) => !ownerOf(v.field))
+      if (unknown) throw new Error(`откат «${type}»: поле ${unknown.field} без обработчика`)
+      const leaves = values.some((v) => v.field === 'deletedAt' && v.value !== null)
+      for (const part of leaves ? leaving : returning) {
+        const own = values.filter((v) => ownerOf(v.field) === part)
+        if (own.length > 0) await part.revert?.(trx, id, own, ctx, pending)
+      }
+    }
+  }
+```
+
+- Что делает: порядок частей отмены зависит от того, куда идёт запись. Возвращается из корзины — сначала корзина, потом поля. Уходит в корзину — сначала поля.
+- Почему здесь: порядок частей записи задаёт реестр отмены. До этой правки корзина всегда шла первой.
+- Без него: ключ вернул контакт из корзины и отдал ему чужой номер. Отмена убирала контакт, не могла забрать у него номер, и он оставался у обоих. Касается только телефонов и email: название и имя отмена возвращала и раньше.
+- Требование: [Что сделать, п. 9](../issues/30-api-missing-actions.md#что-сделать)
+- Риски и пробелы test-ов: ключ вернул контакт, сменил номер и сам снова убрал — номер остаётся от ключа, отчёт об этом говорит.
+
+## 11. Что сознательно не меняли
 
 - Человек стирает файл сразу, как раньше.
 - Ключу по-прежнему закрыты окончательное удаление, очистка и список корзины, люди, роли, ключи, адреса событий, объединение и массовые действия.
 - Права ролей, изоляция проектов, скрытые группы полей, режим зеркала и предел частоты запросов.
 - Синхронизация с Pipedrive: запись, убранная ключом, ведёт себя как убранная человеком.
 
-## 11. Как проверено
+## 12. Как проверено
 
 - Тесты затронутых модулей — по одному файлу, у каждого exit 0. Полный `pnpm test` локально не запускался, его выполняет CI.
 - Новые файлы тестов: `files/api-key.test.ts`, `trash/api-key.test.ts`, `history/key-undo/actions.test.ts`, `packages/db/src/file-api-key-author.test.ts`.
-- Мутанты своих правил: 8 мест сломано по одному, на каждое тест стал красным. Разделы 8 и 9 проверены иначе: их тесты написаны до исправления и на прежнем коде падали.
-- `gate fast` — exit 0.
+- Мутанты своих правил: 8 мест сломано по одному, на каждое тест стал красным. Разделы 8, 9 и 10 проверены иначе: их тесты написаны до исправления и на прежнем коде падали.
+- `gate fast` — exit 0, до правки раздела 10. Она локально не запускалась: её проверяет CI этого PR.
 - Снимки на тестовом стенде с выдуманными данными: `evidence/30-file-*.png` (390 и 1440 px, обе темы), `evidence/30-trash-1440-*.png`.
 
 ## Проверить себя

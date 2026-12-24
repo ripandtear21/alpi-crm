@@ -180,6 +180,24 @@ describe('отмена новых действий ключа', () => {
     return lists
   }
 
+  /** Номера (или email) контакта `id`, в том числе из корзины. */
+  async function storedKeys(field: 'phones' | 'emails', id: string): Promise<string[]> {
+    if (field === 'phones') {
+      const rows = await h.owner
+        .selectFrom('contact_phone')
+        .select('phone')
+        .where('contact_id', '=', id)
+        .execute()
+      return rows.map((r) => r.phone)
+    }
+    const rows = await h.owner
+      .selectFrom('contact_email')
+      .select('email')
+      .where('contact_id', '=', id)
+      .execute()
+    return rows.map((r) => r.email)
+  }
+
   async function upload(key: KeyClient, dealId: string): Promise<string> {
     const res = await app.request(`${ORIGIN}/v1/deals/${dealId}/files?name=a.txt`, {
       method: 'POST',
@@ -597,6 +615,144 @@ describe('отмена новых действий ключа', () => {
       expect(await liveKeys('phones', [from, to])).toEqual([[other], [moved]])
       await h.owner.deleteFrom('contact').where('id', 'in', [from, to]).execute()
     })
+
+    it.each(['phones', 'emails'] as const)(
+      'ключ вернул контакт из корзины и отдал ему %s, никто потом не правил: у прежнего номер снова, контакт — в корзине без него',
+      async (field) => {
+        const key = await newKey()
+        const [from, to] = [await contact(), await contact()]
+        await send(admin, 'PATCH', `/contacts/${from}`, { [field]: [VALUES[field].moved] })
+        await send(admin, 'DELETE', `/contacts/${to}`)
+        await send(key, 'POST', `/contacts/${to}/restore`)
+        await moveKey(field, key, from, to)
+
+        const report = await undo(key)
+        expect(outcomes(report, from)).toEqual({ [field]: 'reverted' })
+        expect(outcomes(report, to)).toEqual({ deletedAt: 'reverted', [field]: 'reverted' })
+        expect(await liveKeys(field, [from, to])).toEqual([[VALUES[field].moved]])
+        expect(await inTrash('contacts', to)).toBe(true)
+        expect(await storedKeys(field, to)).toEqual([])
+        await h.owner.deleteFrom('contact').where('id', 'in', [from, to]).execute()
+      },
+    )
+
+    it.each(['phones', 'emails'] as const)(
+      'ключ вернул контакт из корзины и сменил его %s: контакт снова в корзине, с прежним',
+      async (field) => {
+        const key = await newKey()
+        const id = await contact()
+        const { moved, other } = VALUES[field]
+        await send(admin, 'PATCH', `/contacts/${id}`, { [field]: [moved] })
+        await send(admin, 'DELETE', `/contacts/${id}`)
+        await send(key, 'POST', `/contacts/${id}/restore`)
+        await send(key, 'PATCH', `/contacts/${id}`, { [field]: [other] })
+
+        const report = await undo(key)
+        expect(outcomes(report, id)).toEqual({ deletedAt: 'reverted', [field]: 'reverted' })
+        expect(await inTrash('contacts', id)).toBe(true)
+        expect(await storedKeys(field, id)).toEqual([moved])
+        await h.owner.deleteFrom('contact').where('id', '=', id).execute()
+      },
+    )
+
+    it('ключ вернул записи из корзины и переименовал: в корзину уходят с прежними названиями', async () => {
+      const key = await newKey()
+      const target = { deals: await deal(null), organizations: await organization() }
+      const person = await contact('Стара назва')
+      const nameOf = async () => {
+        const [a, b, c] = [
+          await h.owner
+            .selectFrom('deal')
+            .select('title as name')
+            .where('id', '=', target.deals)
+            .executeTakeFirstOrThrow(),
+          await h.owner
+            .selectFrom('organization')
+            .select('name')
+            .where('id', '=', target.organizations)
+            .executeTakeFirstOrThrow(),
+          await h.owner
+            .selectFrom('contact')
+            .select('first_name as name')
+            .where('id', '=', person)
+            .executeTakeFirstOrThrow(),
+        ]
+        return [a.name, b.name, c.name]
+      }
+      const before = await nameOf()
+      for (const [url, body] of [
+        [`/deals/${target.deals}`, { title: 'Від ключа' }],
+        [`/organizations/${target.organizations}`, { name: 'Від ключа' }],
+        [`/contacts/${person}`, { firstName: 'Від ключа' }],
+      ] as const) {
+        await send(admin, 'DELETE', url)
+        await send(key, 'POST', `${url}/restore`)
+        await send(key, 'PATCH', url, body)
+      }
+
+      const report = await undo(key)
+      expect(outcomes(report, target.deals)).toEqual({ deletedAt: 'reverted', title: 'reverted' })
+      expect(outcomes(report, target.organizations)).toEqual({
+        deletedAt: 'reverted',
+        name: 'reverted',
+      })
+      expect(outcomes(report, person)).toEqual({ deletedAt: 'reverted', firstName: 'reverted' })
+      expect(await nameOf()).toEqual(before)
+      expect(await inTrash('deals', target.deals)).toBe(true)
+      expect(await inTrash('organizations', target.organizations)).toBe(true)
+      expect(await inTrash('contacts', person)).toBe(true)
+    })
+
+    it('ключ вернул контакт, сменил телефон и снова убрал: контакт остаётся в корзине, отчёт не обещает прежний номер', async () => {
+      const key = await newKey()
+      const id = await contact()
+      const { moved, other } = VALUES.phones
+      await send(admin, 'PATCH', `/contacts/${id}`, { phones: [moved] })
+      await send(admin, 'DELETE', `/contacts/${id}`)
+      await send(key, 'POST', `/contacts/${id}/restore`)
+      await send(key, 'PATCH', `/contacts/${id}`, { phones: [other] })
+      await send(key, 'DELETE', `/contacts/${id}`)
+
+      const report = await undo(key)
+      expect(outcomes(report, id)).toEqual({ deletedAt: 'reverted', phones: 'CONTACT_NOT_FOUND' })
+      expect(await inTrash('contacts', id)).toBe(true)
+      await h.owner.deleteFrom('contact').where('id', '=', id).execute()
+    })
+
+    it.each([
+      { edited: false, left: [[VALUES.phones.moved], [], []] },
+      { edited: true, left: [[VALUES.phones.other], [], [VALUES.phones.moved]] },
+    ])(
+      'номер прошёл через три контакта, последнего ключ убрал (первого потом правил человек: $edited) — он у одного живого',
+      async ({ edited, left }) => {
+        const key = await newKey()
+        const [first, middle, last] = [await contact(), await contact(), await contact()]
+        await send(admin, 'PATCH', `/contacts/${first}`, { phones: [VALUES.phones.moved] })
+        await moveKey('phones', key, first, middle)
+        await moveKey('phones', key, middle, last)
+        await send(key, 'DELETE', `/contacts/${last}`)
+        if (edited) {
+          await send(admin, 'PATCH', `/contacts/${first}`, { phones: [VALUES.phones.other] })
+        }
+        await undo(key)
+        expect(await liveKeys('phones', [first, middle, last])).toEqual(left)
+        await h.owner.deleteFrom('contact').where('id', 'in', [first, middle, last]).execute()
+      },
+    )
+
+    it('нового хозяина номера человек слил с другим контактом: номер возвращается прежнему и остаётся у основного', async () => {
+      const key = await newKey()
+      const [from, to, main] = [await contact(), await contact(), await contact()]
+      const { moved } = VALUES.phones
+      await send(admin, 'PATCH', `/contacts/${from}`, { phones: [moved] })
+      await moveKey('phones', key, from, to)
+      await send(admin, 'POST', `/contacts/${main}/merge`, { merge_contact_id: to })
+
+      const report = await undo(key)
+      expect(outcomes(report, from)).toEqual({ phones: 'reverted' })
+      expect(outcomes(report, to)).toEqual({ запись: 'MERGED' })
+      expect(await liveKeys('phones', [from, main])).toEqual([[moved], [moved]])
+    })
   })
 
   describe('внутри сделки, которую ключ потом убрал', () => {
@@ -647,6 +803,55 @@ describe('отмена новых действий ключа', () => {
         { outcome: 'skipped', reason: 'TRASHED_AFTER' },
       ])
       expect((await money(target)).lines).toBe(1)
+    })
+
+    it('строку товара ключа правил человек, потом ключ убрал сделку — строка остаётся, сделка возвращается', async () => {
+      const key = await newKey()
+      const target = await deal(await contact(), { amount: '900' })
+      await send(key, 'PATCH', `/deals/${target}`, { amount: 100 })
+      const { products } = await send<DealView>(key, 'POST', `/deals/${target}/products`, {
+        productId: await product(),
+        quantity: 2,
+      })
+      const line = products[0]?.id ?? ''
+      await send(admin, 'PUT', `/deals/${target}/products/${line}`, { quantity: 3 })
+      await send(key, 'DELETE', `/deals/${target}`)
+
+      const report = await undo(key)
+      expect(outcomes(report, line)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
+      expect(outcomes(report, target)).toMatchObject({
+        deletedAt: 'reverted',
+        amount: 'DEAL_HAS_PRODUCTS',
+      })
+      expect(await inTrash('deals', target)).toBe(false)
+      expect(await money(target)).toEqual({ amount: 100, lines: 1 })
+    })
+
+    it('строку убирает тот, кто отменяет: так в истории сделки, событий наружу нет', async () => {
+      const key = await newKey()
+      const target = await deal(await contact())
+      await send(key, 'POST', `/deals/${target}/products`, {
+        productId: await product(),
+        quantity: 2,
+      })
+      await send(key, 'DELETE', `/deals/${target}`)
+      const events = () =>
+        h.owner.selectFrom('webhook_event').select('type').where('entity_id', '=', target).execute()
+      const before = await events()
+
+      await undo(key)
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select(['field', 'after'])
+        .where('entity_id', '=', target)
+        .where('actor_id', '=', admin.id)
+        .orderBy('field')
+        .execute()
+      expect(rows).toEqual([
+        { field: 'deletedAt', after: null },
+        { field: 'products', after: [] },
+      ])
+      expect(await events()).toEqual(before)
     })
 
     it('созданная ключом сделка с товаром, которую он сам убрал, остаётся в корзине', async () => {

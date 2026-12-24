@@ -32,6 +32,8 @@ import { returningFromTrash } from '../undo/returning.ts'
 // - Хозяин номера — живой контакт или тот, которого эта же отмена вернёт из корзины. Контакт,
 //   которого она в корзину кладёт (создал или вернул ключ), номер теряет: если его больше ни у
 //   кого не будет, контакт остаётся живым.
+// - Номера и email пишутся только живому контакту. Контакт, который и до отмены, и после неё в
+//   корзине (ключ вернул его, правил и снова убрал), остаётся с нынешними: CONTACT_NOT_FOUND.
 // - Порядка в группе нет: номер, который ещё не ушёл от другого контакта, записи не мешает. Правка
 //   знает, какие email сейчас уйдут от других контактов группы, и «возможного дубля» с ними не видит
 //   (contacts/match.ts, `leaving`).
@@ -178,6 +180,20 @@ async function holdersOf(
   return holders
 }
 
+/** Какие из контактов `ids` сейчас в корзине и после отмены операций `operationIds` там останутся. */
+async function stayingInTrash(
+  trx: Transaction<Database>,
+  ids: readonly string[],
+  operationIds: readonly string[],
+): Promise<Set<string>> {
+  const { rows } = await sql<{ id: string }>`
+    select id from contact where id = any(${[...ids]}::uuid[]) and deleted_at is not null
+  `.execute(trx)
+  const trashed = rows.map((row) => row.id)
+  const returning = await returningFromTrash(trx, 'contact', trashed, operationIds)
+  return new Set(trashed.filter((id) => !returning.has(id)))
+}
+
 /** План контакта: что из телефонов и email к нему вернётся. */
 interface Draft {
   plan: RecordPlan
@@ -246,11 +262,14 @@ async function lostPhoneLabels(
 export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
   entityType: 'contact',
   fields: new Set<KeyField>(KEY_FIELDS),
-  async inspect(trx, records) {
-    const current = await keysOfContacts(
-      trx,
-      records.map((r) => r.id),
-    )
+  async inspect(trx, records, _ctx, operationIds) {
+    const ids = records.map((r) => r.id)
+    const current = await keysOfContacts(trx, ids)
+    const unwritable = await stayingInTrash(trx, ids, operationIds)
+    const refusalOf = (id: string, field: KeyField, value: unknown) => {
+      if (!validKeys(field, value)) return { refusal: 'INVALID_VALUE' }
+      return unwritable.has(id) ? { refusal: 'CONTACT_NOT_FOUND' } : {}
+    }
     return new Map(
       records.map(({ id, values }) => [
         id,
@@ -262,7 +281,7 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
                     field,
                     {
                       current: plainKeys(current.get(id))[field],
-                      ...(validKeys(field, value) ? {} : { refusal: 'INVALID_VALUE' }),
+                      ...refusalOf(id, field, value),
                     },
                   ],
                 ]
