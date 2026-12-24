@@ -69,6 +69,13 @@ export function nextWorkingDay(date: string): string {
   return formatDay(at)
 }
 
+/** Через `days` рабочих дней после даты: 0 — сама дата, даже в выходной; 5 — через неделю. */
+export function addWorkingDays(date: string, days: number): string {
+  let day = date
+  for (let left = days; left > 0; left -= 1) day = nextWorkingDay(day)
+  return day
+}
+
 /** Та же дата через `months` месяцев; дня нет в том месяце (31-е, 29 февраля) — последний день. */
 export function addMonths(date: string, months: number): string {
   const at = parseDay(date)

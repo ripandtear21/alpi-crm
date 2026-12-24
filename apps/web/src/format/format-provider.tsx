@@ -1,5 +1,6 @@
 import {
   DEFAULT_DATE_FORMAT,
+  DEFAULT_NEXT_TASK_DAYS,
   DEFAULT_TIME_FORMAT,
   type UserPreferences,
   type UserPreferencesUpdate,
@@ -19,6 +20,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -35,6 +37,43 @@ import type { PreferencesApi } from './preferences-api.ts'
 // Кэш — по ключу ['preferences', id пользователя, id проекта]: язык того, кто свой не выбирал,
 // зависит от проекта. Выбор в этом окне (save) главнее любого ответа GET: ответ, который
 // разминулся с PUT, и старый ответ другого проекта в кэше не откатывают выбор.
+//
+// Окно «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20) — ещё и общие для всех
+// устройств: их спрашивают у сервера заново, когда они нужны (latestNextTask), а выбор в этом окне
+// главнее ответа, только пока сервер его не сохранил.
+
+const NEXT_TASK_FIELDS = ['nextTaskPrompt', 'nextTaskDays'] as const
+
+export type NextTaskPreferences = Pick<UserPreferences, (typeof NEXT_TASK_FIELDS)[number]>
+
+const NEXT_TASK_DEFAULTS: NextTaskPreferences = {
+  nextTaskPrompt: true,
+  nextTaskDays: DEFAULT_NEXT_TASK_DAYS,
+}
+
+/** Сколько «виконано» ждёт ответа сервера, прежде чем решить по известным значениям. */
+const LATEST_TIMEOUT_MS = 3000
+
+/** Только поля окна следующей задачи; нет ни одного — пусто. */
+function nextTaskOf(source: Partial<UserPreferences> | undefined): Partial<NextTaskPreferences> {
+  return {
+    ...(source?.nextTaskPrompt === undefined ? {} : { nextTaskPrompt: source.nextTaskPrompt }),
+    ...(source?.nextTaskDays === undefined ? {} : { nextTaskDays: source.nextTaskDays }),
+  }
+}
+
+/** Ответ `answer`; отказ или молчание дольше `ms` — undefined. */
+async function within<T>(answer: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const silence = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms)
+  })
+  try {
+    return await Promise.race([answer.catch(() => undefined), silence])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 interface PreferencesContextValue {
   /** Настройки с сервера и поверх них выбор в этом окне; до ответа и выбора — пусто. */
@@ -45,6 +84,11 @@ interface PreferencesContextValue {
    * перезагрузки). Не отклоняется.
    */
   save(change: UserPreferencesUpdate): Promise<boolean>
+  /**
+   * Окно следующей задачи и его срок с сервера — и то, что изменили на другом устройстве. Сервер
+   * отказал или молчит дольше LATEST_TIMEOUT_MS — известные здесь значения. Не отклоняется.
+   */
+  latestNextTask(): Promise<NextTaskPreferences>
   /** Часовой пояс текущего проекта; нет — пояс браузера. */
   timeZone: string | undefined
 }
@@ -84,6 +128,8 @@ async function storeSaved(
   if (change.language) changed.language = saved.language
   if (change.dateFormat) changed.dateFormat = saved.dateFormat
   if (change.timeFormat) changed.timeFormat = saved.timeFormat
+  if (change.nextTaskPrompt !== undefined) changed.nextTaskPrompt = saved.nextTaskPrompt
+  if (change.nextTaskDays !== undefined) changed.nextTaskDays = saved.nextTaskDays
   queryClient.setQueriesData<UserPreferences>(
     { queryKey: ['preferences', userId], predicate: (query) => others(query.queryKey) },
     (old) => old && { ...old, ...changed },
@@ -100,6 +146,12 @@ async function storeSaved(
     type: 'active',
     predicate: (query) => others(query.queryKey) && query.state.data === undefined,
   })
+}
+
+/** Выбор в этом окне и кто его сделал. */
+interface Choice {
+  userId: string
+  chosen: Partial<UserPreferences>
 }
 
 const PreferencesContext = createContext<PreferencesContextValue | null>(null)
@@ -134,15 +186,23 @@ export function FormatProvider({
     queryFn: api ? () => api.get(projectId) : skipToken,
     // Смена проекта не сбрасывает формат на значения по умолчанию, пока идёт новый запрос.
     placeholderData: keepPreviousData,
-    // Настройки меняет только этот клиент (save), повторно спрашивать сервер незачем.
+    // Формат и язык меняет этот клиент (save), повторно спрашивать сервер незачем; окно следующей
+    // задачи перечитывает latestNextTask.
     staleTime: Number.POSITIVE_INFINITY,
   })
 
   // Выбор в этом окне — за пользователем: другой пользователь в той же вкладке его не получит.
-  const [choice, setChoice] = useState<{ userId: string; chosen: Partial<UserPreferences> }>({
-    userId,
-    chosen: {},
-  })
+  const [choice, setChoice] = useState<Choice>({ userId, chosen: {} })
+  // Тот же выбор без ожидания отрисовки: его читают ответы сервера (save, latestNextTask).
+  const choiceNow = useRef(choice)
+  const choose = useCallback((next: Choice) => {
+    choiceNow.current = next
+    setChoice(next)
+  }, [])
+  // Номер последнего сохранения каждого поля окна следующей задачи и сколько их уже сохранено.
+  const saves = useRef(0)
+  const lastSave = useRef(new Map<string, number>())
+  const stored = useRef(0)
   const chosen = choice.userId === userId ? choice.chosen : undefined
   const preferences = useMemo(() => ({ ...data, ...chosen }), [data, chosen])
 
@@ -155,24 +215,69 @@ export function FormatProvider({
   const save = useCallback(
     async (change: UserPreferencesUpdate): Promise<boolean> => {
       if (!api) return true
-      setChoice((previous) => ({
+      const previous = choiceNow.current
+      choose({
         userId,
         chosen: withChange(previous.userId === userId ? previous.chosen : {}, change),
-      }))
+      })
+      const fields = NEXT_TASK_FIELDS.filter((field) => change[field] !== undefined)
+      saves.current += 1
+      const id = saves.current
+      for (const field of fields) lastSave.current.set(field, id)
       // Отказ PUT: выбор действует в этом окне до перезагрузки, потом снова настройки сервера.
       // Показывает его тот, кто сохранял (страница «Особисті налаштування», тикет 06).
       return api.update(change, projectId).then(
-        async (saved) => {
+        async (answer) => {
+          // Окно следующей задачи берём из ответа, только если позже его поля не меняли: ответы
+          // двух PUT могут прийти в обратном порядке. Иначе — то, что уже в кэше.
+          const cached = queryClient.getQueryData<UserPreferences>(queryKey)
+          const own = fields.filter((field) => lastSave.current.get(field) === id)
+          const saved: UserPreferences = {
+            ...answer,
+            ...nextTaskOf(cached),
+            ...Object.fromEntries(own.map((field) => [field, answer[field]])),
+          }
+          if (own.length > 0) stored.current += 1
           await storeSaved(queryClient, userId, queryKey, change, saved)
+          // Сохранено — дальше главнее сервер: поле могут изменить на другом устройстве.
+          const now = choiceNow.current
+          const confirmed = own.filter((field) => lastSave.current.get(field) === id)
+          if (confirmed.length > 0 && now.userId === userId) {
+            const chosen = { ...now.chosen }
+            for (const field of confirmed) delete chosen[field]
+            choose({ userId, chosen })
+          }
           return true
         },
         () => false,
       )
     },
-    [api, userId, projectId, queryClient, queryKey],
+    [api, userId, projectId, queryClient, queryKey, choose],
   )
 
-  const value = useMemo(() => ({ preferences, save, timeZone }), [preferences, save, timeZone])
+  const latestNextTask = useCallback(async (): Promise<NextTaskPreferences> => {
+    const before = stored.current
+    const answer = api && (await within(api.get(projectId), LATEST_TIMEOUT_MS))
+    // Пока ждали, здесь сохранили своё: ответ мог прочитать настройки до записи.
+    const fresh = answer && stored.current === before ? nextTaskOf(answer) : undefined
+    if (fresh) {
+      queryClient.setQueriesData<UserPreferences>(
+        { queryKey: ['preferences', userId] },
+        (old) => old && { ...old, ...fresh },
+      )
+    }
+    const { userId: chooser, chosen } = choiceNow.current
+    return {
+      ...NEXT_TASK_DEFAULTS,
+      ...(fresh ?? nextTaskOf(queryClient.getQueryData<UserPreferences>(queryKey))),
+      ...(chooser === userId ? nextTaskOf(chosen) : {}),
+    }
+  }, [api, userId, projectId, queryClient, queryKey])
+
+  const value = useMemo(
+    () => ({ preferences, save, latestNextTask, timeZone }),
+    [preferences, save, latestNextTask, timeZone],
+  )
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>
 }
 
@@ -208,6 +313,15 @@ const NO_PREFERENCES: Partial<UserPreferences> = {}
 /** Сохранить личные настройки на сервере; вне каркаса (экраны входа) — ничего не делает. */
 export function useSavePreferences(): PreferencesContextValue['save'] {
   return useContext(PreferencesContext)?.save ?? ignore
+}
+
+/** Спросить у сервера окно следующей задачи и его срок; вне каркаса — значения по умолчанию. */
+export function useLatestNextTask(): PreferencesContextValue['latestNextTask'] {
+  return useContext(PreferencesContext)?.latestNextTask ?? defaultNextTask
+}
+
+async function defaultNextTask(): Promise<NextTaskPreferences> {
+  return NEXT_TASK_DEFAULTS
 }
 
 async function ignore(): Promise<boolean> {

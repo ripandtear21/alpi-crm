@@ -3,11 +3,18 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { i18n } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n, LANGUAGE_STORAGE_KEY } from '../i18n/index.ts'
 import { LanguageSwitcher } from '../layout/language-switcher.tsx'
 import { type FakePreferencesApi, fakePreferencesApi } from './fake-preferences-api.ts'
-import { FormatProvider, useFormat, useSavePreferences } from './format-provider.tsx'
+import {
+  FormatProvider,
+  type NextTaskPreferences,
+  useFormat,
+  useLatestNextTask,
+  usePreferences,
+  useSavePreferences,
+} from './format-provider.tsx'
 import type { PreferencesApi } from './preferences-api.ts'
 
 // Поставщик личных настроек (тикет crm-pipedrive-look/04): до ответа сервера — формат по
@@ -400,6 +407,8 @@ describe('FormatProvider: смена проекта и пользователя'
       language: 'uk',
       dateFormat: 'us',
       timeFormat: '24h',
+      nextTaskPrompt: true,
+      nextTaskDays: 1,
     })
   })
 
@@ -444,6 +453,162 @@ describe('FormatProvider: смена проекта и пользователя'
     view.rerender(shell(queryClient, i18n, second, X, 'user-2'))
     await waitFor(() => expect(second.reads).toEqual([X]))
     await waitFor(() => expect(i18n.language).toBe('uk'))
+  })
+})
+
+// Окно «Запланувати наступну задачу» и его срок (тикет crm-tasks/20): спрашиваются у сервера, когда
+// нужны; общие для всех проектов; несохранённый выбор в этом окне главнее ответа.
+describe('FormatProvider: окно следующей задачи', () => {
+  const X = 'project-x'
+  const Y = 'project-y'
+  type Hooks = {
+    latest: () => Promise<NextTaskPreferences>
+    save: ReturnType<typeof useSavePreferences>
+    shown: ReturnType<typeof usePreferences>
+  }
+
+  function open(api: PreferencesApi) {
+    const hooks = {} as Hooks
+    function Hold() {
+      hooks.latest = useLatestNextTask()
+      hooks.save = useSavePreferences()
+      hooks.shown = usePreferences()
+      return null
+    }
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const i18n = createI18n('uk')
+    const at = (projectId: string, userId = 'user-1') => (
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={queryClient}>
+          <FormatProvider api={api} userId={userId} projectId={projectId}>
+            <Hold />
+          </FormatProvider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    const view = render(at(X))
+    return { hooks, go: (projectId: string, userId?: string) => view.rerender(at(projectId, userId)) }
+  }
+
+  const settled = () => act(async () => {})
+  const setting = (nextTaskPrompt: boolean, nextTaskDays: number) => ({
+    nextTaskPrompt,
+    nextTaskDays,
+  })
+
+  /** Клиент, у которого ответы PUT и GET отдаёт тест: `answer(номер)`, `answer(номер, false)` — отказ. */
+  function heldPuts(backend: FakePreferencesApi) {
+    const puts: ((ok: boolean) => void)[] = []
+    const api: PreferencesApi = {
+      get: backend.get,
+      // Сервер записывает сразу, ответ — позже.
+      update: async (change, projectId) => {
+        const answer = await backend.update(change, projectId)
+        const ok = await new Promise<boolean>((resolve) => puts.push(resolve))
+        if (!ok) throw new Error('503')
+        return answer
+      },
+    }
+    return { api, answer: (index: number, ok = true) => act(async () => puts[index]?.(ok)) }
+  }
+
+  it('сохранено в одном проекте — действует и в другом, уже открытом раньше', async () => {
+    const api = server({})
+    const { hooks, go } = open(api)
+    await settled()
+    go(Y)
+    await settled()
+    go(X)
+    await act(async () => void (await hooks.save(setting(false, 5))))
+    go(Y)
+    await settled()
+    expect(hooks.shown).toMatchObject(setting(false, 5))
+    expect(await hooks.latest()).toEqual(setting(false, 5))
+  })
+
+  it('сохранённое здесь и изменённое потом на другом устройстве — с сервера', async () => {
+    const api = server({})
+    const { hooks } = open(api)
+    await settled()
+    await act(async () => void (await hooks.save(setting(false, 5))))
+    api.saved = { ...api.saved, ...setting(true, 2) }
+    let latest: NextTaskPreferences | undefined
+    await act(async () => {
+      latest = await hooks.latest()
+    })
+    expect(latest).toEqual(setting(true, 2))
+    expect(hooks.shown).toMatchObject(setting(true, 2))
+  })
+
+  it('пока PUT в пути и после отказа — выбор этого окна', async () => {
+    const backend = server({})
+    const { api, answer } = heldPuts(backend)
+    const { hooks } = open(api)
+    await settled()
+    void hooks.save({ nextTaskDays: 7 })
+    await settled()
+    backend.saved = { ...backend.saved, nextTaskDays: 1 }
+    expect(await hooks.latest()).toEqual(setting(true, 7))
+    await answer(0, false)
+    expect(await hooks.latest()).toEqual(setting(true, 7))
+  })
+
+  it('ответ, прочитанный до записи, сохранённое не откатывает', async () => {
+    const backend = server({})
+    const { hooks } = open(backend)
+    await settled()
+    backend.hold()
+    const latest = hooks.latest()
+    await act(async () => void (await hooks.save(setting(false, 5))))
+    await act(async () => backend.release())
+    expect(await latest).toEqual(setting(false, 5))
+    expect(hooks.shown).toMatchObject(setting(false, 5))
+  })
+
+  it('ответы двух PUT в обратном порядке — остаётся последний выбор', async () => {
+    const { api, answer } = heldPuts(server({}))
+    const { hooks } = open(api)
+    await settled()
+    void hooks.save({ nextTaskDays: 2 })
+    void hooks.save({ nextTaskDays: 3 })
+    await settled()
+    await answer(1)
+    await answer(0)
+    expect(hooks.shown.nextTaskDays).toBe(3)
+
+    // И сохранение другого поля, начатое раньше, срок не откатывает.
+    void hooks.save({ dateFormat: 'us' })
+    void hooks.save({ nextTaskDays: 4 })
+    await settled()
+    await answer(3)
+    await answer(2)
+    expect(hooks.shown).toMatchObject({ dateFormat: 'us', nextTaskDays: 4 })
+  })
+
+  it('сервер молчит — через 3 секунды известные значения', async () => {
+    const backend = server({ nextTaskDays: 5 })
+    const { hooks } = open(backend)
+    await settled()
+    backend.hold()
+    vi.useFakeTimers()
+    try {
+      const latest = hooks.latest()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(await latest).toEqual(setting(true, 5))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('выбор одного пользователя другому не достаётся', async () => {
+    const backend = server({})
+    const { hooks, go } = open({ get: backend.get, update: () => Promise.reject(new Error('503')) })
+    await settled()
+    await act(async () => void (await hooks.save(setting(false, 5))))
+    expect(await hooks.latest()).toEqual(setting(false, 5))
+    go(X, 'user-2')
+    await settled()
+    expect(await hooks.latest()).toEqual(setting(true, 1))
   })
 })
 

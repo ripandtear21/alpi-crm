@@ -10,7 +10,14 @@ import { totp } from '../testing/totp.ts'
 // строка: пользователь B не читает и не меняет настройки пользователя A никаким запросом.
 // Имена и адреса — вымышленные.
 
-const DEFAULTS: UserPreferences = { language: 'uk', dateFormat: 'dmy', timeFormat: '24h' }
+const DEFAULTS: UserPreferences = {
+  language: 'uk',
+  dateFormat: 'dmy',
+  timeFormat: '24h',
+  // Прежнее поведение окна «Запланувати наступну задачу» (тикет crm-tasks/20).
+  nextTaskPrompt: true,
+  nextTaskDays: 1,
+}
 
 describe('личные настройки по сессии', () => {
   let h: ApiHarness
@@ -97,7 +104,7 @@ describe('личные настройки по сессии', () => {
     const saved = await json<UserPreferences>(
       await save(alice, { language: 'ru', dateFormat: 'us', timeFormat: '12h' }),
     )
-    expect(saved).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '12h' })
+    expect(saved).toEqual({ ...DEFAULTS, language: 'ru', dateFormat: 'us', timeFormat: '12h' })
     expect(await read(alice)).toEqual(saved)
     // Настройки общие для всех проектов пользователя.
     expect(await read(alice, projectUk)).toEqual(saved)
@@ -106,11 +113,12 @@ describe('личные настройки по сессии', () => {
 
     // Меняется только переданное поле; остальные остаются.
     expect(await json<UserPreferences>(await save(again, { timeFormat: '24h' }))).toEqual({
+      ...DEFAULTS,
       language: 'ru',
       dateFormat: 'us',
       timeFormat: '24h',
     })
-    expect(await read(alice)).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '24h' })
+    expect(await read(alice)).toEqual({ ...DEFAULTS, language: 'ru', dateFormat: 'us' })
     expect(await rowsOf(alice.id)).toEqual([
       { user_id: alice.id, language: 'ru', date_format: 'us', time_format: '24h' },
     ])
@@ -152,10 +160,46 @@ describe('личные настройки по сессии', () => {
     await json(await save(bob, { dateFormat: 'dmy', timeFormat: '24h', language: 'uk' }))
 
     expect(await rowsOf(alice.id)).toEqual(aliceRows)
-    expect(await read(alice)).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '12h' })
+    expect(await read(alice)).toEqual({
+      ...DEFAULTS,
+      language: 'ru',
+      dateFormat: 'us',
+      timeFormat: '12h',
+    })
     expect(await rowsOf(bob.id)).toEqual([
       { user_id: bob.id, language: 'uk', date_format: 'dmy', time_format: '24h' },
     ])
+  })
+
+  it('окно следующей задачи: одно на все проекты и сессии человека, чужое не видно и не изменить', async () => {
+    const setting = (body: UserPreferences) => [body.nextTaskPrompt, body.nextTaskDays]
+    const eve = await h.signIn()
+    const mallory = await h.signIn()
+    for (const user of [eve, mallory]) {
+      await h.addMember(projectUk, user.id)
+      await h.addMember(projectRu, user.id)
+    }
+    expect(setting(await read(eve, projectUk))).toEqual([true, 1])
+
+    // Сохранено в одном проекте — действует в другом, без проекта и на другом устройстве.
+    await json(await save(eve, { nextTaskPrompt: false, nextTaskDays: 5 }, projectUk))
+    const device = await newSession(eve)
+    for (const project of [projectUk, projectRu, undefined]) {
+      expect(setting(await read(eve, project))).toEqual([false, 5])
+      expect(setting(await read(device, project))).toEqual([false, 5])
+    }
+    // Одно поле другого не трогает, и форматы целы.
+    expect(await json<UserPreferences>(await save(device, { nextTaskPrompt: true }))).toEqual({
+      ...DEFAULTS,
+      nextTaskDays: 5,
+    })
+    await json(await save(eve, { dateFormat: 'us' }))
+    expect(setting(await read(eve))).toEqual([true, 5])
+
+    expect(setting(await read(mallory, projectUk))).toEqual([true, 1])
+    expect((await save(mallory, { userId: eve.id, nextTaskPrompt: false })).status).toBe(400)
+    await json(await save(mallory, { nextTaskPrompt: false, nextTaskDays: 0 }))
+    expect(setting(await read(eve))).toEqual([true, 5])
   })
 
   it('ключ API — 403 API_KEY_NOT_ALLOWED на чтение и запись', async () => {
@@ -192,6 +236,8 @@ describe('личные настройки по сессии', () => {
       // Неверное поле рядом с верным: не сохраняется ничего.
       [{ timeFormat: '12h', dateFormat: 'iso' }, 'dateFormat'],
       [{ timeFormat: '12h', theme: 'dark' }, 'theme'],
+      [{ nextTaskPrompt: 0 }, 'nextTaskPrompt'],
+      [{ nextTaskPrompt: false, nextTaskDays: 31 }, 'nextTaskDays'],
       [{}, ''],
       [null, ''],
       [['us'], ''],
@@ -221,7 +267,7 @@ describe('личные настройки по сессии', () => {
       // Сохранение форматов язык не фиксирует: он по-прежнему из проекта.
       expect(
         await json<UserPreferences>(await save(carol, { dateFormat: 'us' }, projectRu)),
-      ).toEqual({ language: 'ru', dateFormat: 'us', timeFormat: '24h' })
+      ).toEqual({ ...DEFAULTS, language: 'ru', dateFormat: 'us' })
       expect(await read(carol, projectUk)).toEqual({ ...DEFAULTS, dateFormat: 'us' })
       expect((await rowsOf(carol.id))[0]?.language).toBeNull()
     })
@@ -232,7 +278,7 @@ describe('личные настройки по сессии', () => {
       await json(await save(carol, { language: 'ru' }))
       expect((await read(carol, projectUk)).language).toBe('ru')
       expect(await json<UserPreferences>(await save(carol, { language: null }, projectRu))).toEqual(
-        { language: 'ru', dateFormat: 'us', timeFormat: '24h' },
+        { ...DEFAULTS, language: 'ru', dateFormat: 'us' },
       )
       expect((await read(carol, projectUk)).language).toBe('uk')
     })
