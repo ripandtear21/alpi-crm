@@ -38,15 +38,18 @@ Source: пункт 13 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты действий: дата, сдвиг вперёд и назад, снять дату, выполнить, назначить; задача без даты; переход на летнее время; отказ по праву и охвату; отмена и правка после операции.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts` exit 0, 51 тест · mac - · 6ca9435c49676323c7e86e91143df8985110aa04
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts` exit 0, 56 тестов: доработка — 10 000 id, регистр id, время выполнения · mac - · b23fc15ca2c4ac5bbca927aef09654b498317a03
 - [ ] Тест обрыва и повтора; уведомление одно на операцию.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bulk.test.ts` exit 0, группы «обрыв и повтор» и «одно уведомление» · mac - · 6ca9435c49676323c7e86e91143df8985110aa04
 - [ ] Тест на каждый пункт остатков.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0, 89 тестов: отмена без лишних отказов, удалённая метка · mac - · 6ca9435c49676323c7e86e91143df8985110aa04
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals/list/bulk-dialog.test.tsx` и `bulk-texts.test.ts` exit 0: справочник не прочитан, названия записей, тексты причин · mac - · 6ca9435c49676323c7e86e91143df8985110aa04
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0, 91 тест · mac - · b23fc15ca2c4ac5bbca927aef09654b498317a03
 - [ ] Замер на 10 тыс. задач.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/bench17.test.ts` exit 0, временный замер удалён, числа в «Результате» · mac - · 6ca9435c49676323c7e86e91143df8985110aa04
 - [ ] Снимки 390 и 1440 px, обе темы: выбор действия, итог с названиями. Данные выдуманные.
   - evidence: screenshot pass · 16 снимков .scratch/crm-tasks/evidence/17-*.png, 390 и 1440 px, обе темы, экран на выдуманных данных без сервера · mac dev · 6ca9435c49676323c7e86e91143df8985110aa04
+  - evidence: screenshot pass · итог переснят с кнопкой «Скасувати дію»: .scratch/crm-tasks/evidence/17-result-*.png · mac dev · b23fc15ca2c4ac5bbca927aef09654b498317a03
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: массовая правка), по снимкам — вид.
