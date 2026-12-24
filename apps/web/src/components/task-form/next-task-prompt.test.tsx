@@ -1,13 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type FakePreferencesApi, fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
+import { Dialog } from '../../ui/dialog.tsx'
 import { NextTaskBadge } from '../next-task/next-task-badge.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import {
@@ -97,6 +98,21 @@ function CompleteButton({
     >
       {label}
     </button>
+  )
+}
+
+/** Окно экрана: `open` — уже открыто; кнопка «other» открывает его. */
+function OtherWindow({ open = false, children }: { open?: boolean; children?: ReactNode }) {
+  const [shown, setShown] = useState(open)
+  return (
+    <>
+      <button type="button" onClick={() => setShown(true)}>
+        other
+      </button>
+      <Dialog open={shown} onClose={() => setShown(false)} title="Інше вікно">
+        {children}
+      </Dialog>
+    </>
   )
 }
 
@@ -465,6 +481,76 @@ describe('личная настройка окна (тикет crm-tasks/20)', (
     await settle()
     expect(subject.isConnected && subject.value).toBe('Нагадати')
     expect(document.activeElement).toBe(subject)
+  })
+
+  it('сразу отправили форму, а сервер отказал — окно с ошибкой остаётся', async () => {
+    const preferences = fakePreferencesApi()
+    let answer = () => {}
+    const api = renderTwo({
+      get: preferences.get,
+      update: async (change, projectId) => {
+        await new Promise<void>((resolve) => {
+          answer = resolve
+        })
+        return preferences.update(change, projectId)
+      },
+    })
+    const { dialog, form } = await openPrompt()
+    await userEvent.click(within(dialog).getByRole('button', { name: OFF }))
+    api.failNextWith = { status: 503, code: 'UNAVAILABLE' }
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    expect(await within(form).findByRole('alert')).toBeTruthy()
+    await act(async () => answer())
+    await settle()
+    expect(form.isConnected).toBe(true)
+    expect(within(form).getByRole('alert')).toBeTruthy()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(noPrompt)
+    expect(preferences.saved.nextTaskPrompt).toBe(false)
+  })
+
+  /** Ответ на вопрос «показывать ли окно» ждёт `release()`. */
+  function renderWaiting(children: (complete: ReactNode) => ReactNode) {
+    const preferences = fakePreferencesApi()
+    const api = fakeTasksApi()
+    const task = dealTask(api)
+    renderWithPrompt(api, children(<CompleteButton taskId={task.id} label="A" />), preferences)
+    return {
+      complete: async () => {
+        await settle()
+        preferences.hold()
+        fireEvent.click(screen.getByText('A'))
+        await waitFor(() => expect(preferences.reads).toHaveLength(2))
+      },
+      release: async () => {
+        await act(async () => preferences.release())
+        await settle()
+      },
+    }
+  }
+
+  it('пока ждали сервер, открыли другое окно — своё поверх не ставим', async () => {
+    const { complete, release } = renderWaiting((button) => (
+      <>
+        {button}
+        <OtherWindow />
+      </>
+    ))
+    await complete()
+    fireEvent.click(screen.getByText('other'))
+    await screen.findByRole('dialog', { name: 'Інше вікно' })
+    await release()
+    noPrompt()
+  })
+
+  it('«виконано» нажали в уже открытом окне — своё открывается', async () => {
+    const { complete, release } = renderWaiting((button) => (
+      <OtherWindow open>{button}</OtherWindow>
+    ))
+    await complete()
+    await release()
+    expect(await promptDialog()).toBeTruthy()
   })
 
   it('сервер не сохранил — окно остаётся с сообщением, в этой вкладке выключено', async () => {

@@ -601,19 +601,50 @@ describe('FormatProvider: окно следующей задачи', () => {
     expect(hooks.shown).toMatchObject({ dateFormat: 'us', nextTaskDays: 4 })
   })
 
-  it('сервер молчит — через 3 секунды известные значения', async () => {
-    const backend = server({ nextTaskDays: 5 })
-    const { hooks } = open(backend)
-    await settled()
+  /** Ответ `latest()`, когда сервер молчит. */
+  async function whenSilent(backend: FakePreferencesApi, hooks: Hooks) {
     backend.hold()
     vi.useFakeTimers()
     try {
       const latest = hooks.latest()
       await vi.advanceTimersByTimeAsync(3000)
-      expect(await latest).toEqual(setting(true, 5))
+      return await latest
     } finally {
       vi.useRealTimers()
     }
+  }
+
+  it('сервер молчит — через 3 секунды известные значения', async () => {
+    const backend = server({ nextTaskDays: 5 })
+    const { hooks } = open(backend)
+    await settled()
+    expect(await whenSilent(backend, hooks)).toEqual(setting(true, 5))
+  })
+
+  it('новый проект ещё не прочитан, сервер молчит — значения другого проекта, но не другого человека', async () => {
+    const backend = server(setting(false, 5))
+    const { hooks, go } = open(backend)
+    await settled()
+    backend.hold()
+    go(Y)
+    await settled()
+    expect(await whenSilent(backend, hooks)).toEqual(setting(false, 5))
+    go(Y, 'user-2')
+    await settled()
+    expect(await whenSilent(backend, hooks)).toEqual(setting(true, 1))
+  })
+
+  it('первое чтение не удалось, второе удалось — его помнят, когда сервер замолчит', async () => {
+    const backend = server(setting(false, 5))
+    let refuse = true
+    const { hooks } = open({
+      get: (projectId) => (refuse ? Promise.reject(new Error('503')) : backend.get(projectId)),
+      update: backend.update,
+    })
+    await settled()
+    refuse = false
+    expect(await hooks.latest()).toEqual(setting(false, 5))
+    expect(await whenSilent(backend, hooks)).toEqual(setting(false, 5))
   })
 
   it('выбор одного пользователя другому не достаётся', async () => {

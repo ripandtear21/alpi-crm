@@ -30,6 +30,9 @@ interface Offer {
   days: number
 }
 
+/** Открытые сейчас окна (ui/dialog.tsx). */
+const openDialogs = () => [...document.querySelectorAll('dialog[open]')]
+
 function hasLinks(task: Task): boolean {
   return task.dealId !== null || task.organizationId !== null || task.contactIds.length > 0
 }
@@ -44,7 +47,10 @@ export function NextTaskPromptProvider({ children }: { children: ReactNode }) {
       if (!hasLinks(task)) return
       lastTurn.current += 1
       const turn = lastTurn.current
+      const before = openDialogs()
       const { nextTaskPrompt, nextTaskDays } = await latestNextTask()
+      // Пока ждали, человек открыл другое окно: поверх него своё не ставим.
+      if (openDialogs().some((dialog) => !before.includes(dialog))) return
       if (nextTaskPrompt && turn === lastTurn.current) {
         setOffer({ projectId, task, days: nextTaskDays })
       }
@@ -74,8 +80,8 @@ function NextTaskPrompt({ offer, onClose }: { offer: Offer; onClose: () => void 
       className="task-dialog"
       footer={
         <TurnOff
-          // Начатую задачу выключение окна не выбрасывает: окно остаётся до «Зберегти» и
-          // «Пропустити».
+          // Начатую задачу выключение окна не выбрасывает: окно остаётся, пока её не сохранят или
+          // не нажмут «Пропустити». Отправленную — тоже: сервер может отказать.
           onSaved={() => {
             if (!edited.current) onClose()
           }}

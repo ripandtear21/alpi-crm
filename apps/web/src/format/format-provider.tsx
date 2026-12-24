@@ -62,6 +62,16 @@ function nextTaskOf(source: Partial<UserPreferences> | undefined): Partial<NextT
   }
 }
 
+/** Настройки пользователя `userId`, прочитанные последними, — в любом его проекте. */
+function lastRead(queryClient: QueryClient, userId: string): UserPreferences | undefined {
+  const [latest] = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['preferences', userId] })
+    .filter((query) => query.state.data !== undefined)
+    .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)
+  return latest?.state.data as UserPreferences | undefined
+}
+
 /** Ответ `answer`; отказ или молчание дольше `ms` — undefined. */
 async function within<T>(answer: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -86,7 +96,8 @@ interface PreferencesContextValue {
   save(change: UserPreferencesUpdate): Promise<boolean>
   /**
    * Окно следующей задачи и его срок с сервера — и то, что изменили на другом устройстве. Сервер
-   * отказал или молчит дольше LATEST_TIMEOUT_MS — известные здесь значения. Не отклоняется.
+   * отказал или молчит дольше LATEST_TIMEOUT_MS — прочитанные последними в любом проекте этого
+   * пользователя. Не отклоняется.
    */
   latestNextTask(): Promise<NextTaskPreferences>
   /** Часовой пояс текущего проекта; нет — пояс браузера. */
@@ -260,7 +271,9 @@ export function FormatProvider({
     const answer = api && (await within(api.get(projectId), LATEST_TIMEOUT_MS))
     // Пока ждали, здесь сохранили своё: ответ мог прочитать настройки до записи.
     const fresh = answer && stored.current === before ? nextTaskOf(answer) : undefined
-    if (fresh) {
+    if (answer && fresh) {
+      // Первое чтение этого проекта не удалось — есть это: его и берём, если сервер замолчит.
+      queryClient.setQueryData<UserPreferences>(queryKey, (old) => old ?? answer)
       queryClient.setQueriesData<UserPreferences>(
         { queryKey: ['preferences', userId] },
         (old) => old && { ...old, ...fresh },
@@ -269,7 +282,7 @@ export function FormatProvider({
     const { userId: chooser, chosen } = choiceNow.current
     return {
       ...NEXT_TASK_DEFAULTS,
-      ...(fresh ?? nextTaskOf(queryClient.getQueryData<UserPreferences>(queryKey))),
+      ...(fresh ?? nextTaskOf(lastRead(queryClient, userId))),
       ...(chooser === userId ? nextTaskOf(chosen) : {}),
     }
   }, [api, userId, projectId, queryClient, queryKey])

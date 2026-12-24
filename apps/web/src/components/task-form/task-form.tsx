@@ -85,7 +85,7 @@ export interface TaskFormProps {
   onCancel?: () => void
   /** Подпись кнопки отмены вместо «Скасувати» («Пропустити» окна следующей задачи). */
   cancelLabel?: string
-  /** Человек начал заполнять: набирает текст или изменил любое поле. */
+  /** Человек начал: набирает текст, изменил любое поле или отправил форму как есть. */
   onEdited?: () => void
 }
 
@@ -260,6 +260,7 @@ function TaskFormBody({
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    onEdited?.()
     if (draft.typeId === '') return setInvalid(t('errors.typeRequired'))
     for (const field of undated ? [] : DATE_FIELDS) {
       const type = field === 'startDate' || field === 'endDate' ? 'date' : 'time'
