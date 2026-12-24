@@ -36,9 +36,13 @@ Source: пункт 5 решения владельца 2026-12-24 (`.scratch/crm
 ## Done when
 
 - [ ] Тесты: создать сделку только с названием; добавить, заменить и убрать контакт в карточке; строка списка и карточка канбана без контакта.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 096d124db4ba3f2122d45752554412b056fee8e3
 - [ ] Тесты окна удаления: выбор по умолчанию, второй вариант, отказ сервера, контакт без сделок (выбора нет).
+  - evidence: test-run pass · `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 096d124db4ba3f2122d45752554412b056fee8e3
 - [ ] Тест: контакт есть, но скрыт от роли — не показано «Контакту немає».
+  - evidence: test-run pass · `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 096d124db4ba3f2122d45752554412b056fee8e3
 - [ ] Снимки 390 и 1440 px, светлая и тёмная тема: новая сделка без контакта, карточка, список, канбан, окно удаления. Данные выдуманные.
+  - evidence: screenshot pass · 20 снимков .scratch/crm-deals/evidence/21-*.png, настоящий интерфейс на поддельных ответах API · mac dev · 096d124db4ba3f2122d45752554412b056fee8e3
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза `correctness`, по снимкам — вид.
