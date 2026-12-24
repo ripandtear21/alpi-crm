@@ -27,8 +27,9 @@ import { parseJson, writeInbound } from './journal.ts'
 // 2. Контакт — findContactMatch (телефон, затем email); номер у нескольких контактов — правило
 //    приёма, но раньше остальных те, у кого есть регистрация на этот вебинар (тикет 15). Номер
 //    короче 9 цифр контакт не находит: без email такой просмотр — 400, как и без номера. По ключам
-//    никого нет — контакт с теми же последними 9 цифрами, если он один с заявкой на этот вебинар
-//    (findWebinarContact): `dial_code` бывает только у заявки или только у просмотра.
+//    никого нет или у найденного нет регистрации на этот вебинар — контакт с теми же последними 9
+//    цифрами, если он один с такой регистрацией (findWebinarContact): `dial_code` бывает только у
+//    заявки или только у просмотра.
 //    Найденный блокируется FOR SHARE и перечитывается: слияние не перенесёт его регистрации, пока просмотр пишется; слитый или
 //    удалённый за это время — поиск заново. Порядок блокировок — контакт, регистрация, как у
 //    слияния (тикет 12).
@@ -115,6 +116,29 @@ function lockLatestRegistration(trx: Kysely<Database>, contactId: string, webina
     .executeTakeFirst()
 }
 
+/**
+ * Регистрация контакта `contactId` на вебинар `webinar`, заблокированная вместе с ним; null — её нет;
+ * 'gone' — контакт слили или удалили, пока ждали его строку. Без регистрации контакт отпускается
+ * (точка сохранения): дальше блокируется другой, а слияние берёт два контакта в своём порядке.
+ */
+async function lockContactRegistration(trx: Kysely<Database>, contactId: string, webinar: string) {
+  await sql`savepoint view_contact`.execute(trx)
+  const live = await trx
+    .selectFrom('contact')
+    .select('id')
+    .where('id', '=', contactId)
+    .where('deleted_at', 'is', null)
+    .where('merged_into_id', 'is', null)
+    .forShare()
+    .executeTakeFirst()
+  const registration = live && (await lockLatestRegistration(trx, live.id, webinar))
+  await (registration
+    ? sql`release savepoint view_contact`
+    : sql`rollback to savepoint view_contact`
+  ).execute(trx)
+  return live ? (registration ?? null) : 'gone'
+}
+
 /** Регистрация просмотра (шаги 2 и 3): заблокированная, или null — контакта или её нет. */
 async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) {
   const keys = {
@@ -123,21 +147,17 @@ async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) 
   }
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
     const match = await findContactMatch(trx, keys, { webinar: view.webinar })
-    const contactId =
-      match?.contactId ??
-      (view.phone === null ? null : await findWebinarContact(trx, view.phone, view.webinar))
-    if (contactId === null) return null
-    // Слияние и корзина ключей не блокируют: найденный мог уйти до блокировки строки.
-    const live = await trx
-      .selectFrom('contact')
-      .select('id')
-      .where('id', '=', contactId)
-      .where('deleted_at', 'is', null)
-      .where('merged_into_id', 'is', null)
-      .forShare()
-      .executeTakeFirst()
-    if (!live) continue
-    return (await lockLatestRegistration(trx, live.id, view.webinar)) ?? null
+    if (match !== null) {
+      const found = await lockContactRegistration(trx, match.contactId, view.webinar)
+      if (found === 'gone') continue
+      if (found !== null) return found
+    }
+    if (view.phone === null) return null
+    const other = await findWebinarContact(trx, view.phone, view.webinar)
+    if (other === null) return null
+    // Регистрация у него была; ушла, пока ждали строку (слияние), — поиск заново.
+    const found = await lockContactRegistration(trx, other, view.webinar)
+    if (found !== null && found !== 'gone') return found
   }
   throw new Error('контакт просмотра не найден: найденный каждый раз уходил до блокировки')
 }

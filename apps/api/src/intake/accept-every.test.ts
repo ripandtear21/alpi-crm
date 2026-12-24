@@ -31,10 +31,10 @@ describe('заявка принимается всегда', () => {
   let pipelineId: string
   let source: IntakeSourceWithKey
 
-  const post = (path: string, body: unknown) =>
+  const post = (path: string, body: unknown, key = source.key) =>
     h.app.request(`${ORIGIN}/intake/${path}`, {
       method: 'POST',
-      headers: { origin: ORIGIN, authorization: `Bearer ${source.key}` },
+      headers: { origin: ORIGIN, authorization: `Bearer ${key}` },
       body: JSON.stringify(body),
     })
 
@@ -626,6 +626,95 @@ describe('заявка принимается всегда', () => {
         .where('id', '=', registered.contact_id)
         .execute()
       expect(await watch({ phone: digits })).toEqual(none)
+    })
+
+    it('по email найден прежний контакт без заявки на этот вебинар — просмотр в заявку второго, с кодом страны', async () => {
+      const email = fakeEmail()
+      const digits = nine('67')
+      const old = await createContact({ emails: [email] })
+      const registered = await register({
+        phone: digits,
+        dial_code: '+380',
+        email,
+        webinar: WEBINAR,
+      })
+      expect([registered.contact_created, registered.contact_id === old]).toEqual([true, false])
+      expect(await watch({ phone: digits, email })).toEqual({
+        registration_id: registered.registration_id,
+        matched: true,
+      })
+    })
+
+    it('по номеру без кода найден контакт без заявки на этот вебинар — просмотр в заявку контакта с кодом; двое с заявкой — не угадывается', async () => {
+      const digits = nine('67')
+      const bare = await createContact({ phones: [digits] })
+      const full = await register({ phone: digits, dial_code: '+380', webinar: WEBINAR })
+      expect(full.contact_id).not.toBe(bare)
+      expect(await watch({ phone: digits })).toEqual({
+        registration_id: full.registration_id,
+        matched: true,
+      })
+      await register({ phone: digits, dial_code: '+34', webinar: WEBINAR })
+      expect(await watch({ phone: digits })).toEqual(none)
+    })
+
+    it('слитый контакт — не в счёт: ни вторым, ни единственным', async () => {
+      const digits = nine('67')
+      const live = await register({ phone: digits, dial_code: '+380', webinar: WEBINAR })
+      const second = await register({ phone: digits, dial_code: '+34', webinar: WEBINAR })
+      const survivor = await createContact({})
+      const merge = (id: string) =>
+        h.owner
+          .updateTable('contact')
+          .set({ merged_into_id: survivor, merged_at: new Date() })
+          .where('id', '=', id)
+          .execute()
+      await merge(second.contact_id)
+      expect((await watch({ phone: digits })).registration_id).toBe(live.registration_id)
+      await merge(live.contact_id)
+      expect(await watch({ phone: digits })).toEqual(none)
+    })
+
+    it('заявка другого проекта с такими цифрами на вебинар с тем же названием — не в счёт', async () => {
+      const other = (await h.createProject(admin, `Інший проєкт ${++counter}`)).id
+      const { id: otherPipeline } = await h.owner
+        .insertInto('pipeline')
+        .values({ project_id: other, code: 'every', name: 'Заявки', position: 100 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .insertInto('stage')
+        .values({ project_id: other, pipeline_id: otherPipeline, name: 'Нова', position: 1 })
+        .execute()
+      const { key } = await json<IntakeSourceWithKey>(
+        await admin.api('POST', '/v1/intake-sources', {
+          project: other,
+          body: { name: SOURCE, pipelineId: otherPipeline },
+        }),
+        201,
+      )
+      const digits = nine('67')
+      const foreign = { event_id: eventId(), phone: digits, dial_code: '+380', webinar: WEBINAR }
+      await json(await post('registrations', foreign, key), 201)
+      expect(await watch({ phone: digits })).toEqual(none)
+      const own = await register({ phone: digits, dial_code: '+34', webinar: WEBINAR })
+      expect((await watch({ phone: digits })).registration_id).toBe(own.registration_id)
+    })
+
+    it('пока просмотр ждёт второй контакт, первый он не держит: со слиянием этих двух не сцепится', async () => {
+      const digits = nine('67')
+      const bare = await createContact({ phones: [digits] })
+      const full = await register({ phone: digits, dial_code: '+380', webinar: WEBINAR })
+      const { view } = await h.owner.transaction().execute(async (trx) => {
+        const lock = (id: string) =>
+          trx.selectFrom('contact').select('id').where('id', '=', id).forUpdate()
+        await lock(full.contact_id).execute()
+        const waiting = watch({ phone: digits })
+        await waitForLockWait()
+        await lock(bare).noWait().execute()
+        return { view: waiting }
+      })
+      expect((await view).registration_id).toBe(full.registration_id)
     })
   })
 
