@@ -373,7 +373,9 @@ test.describe
       const registered = await testSource(`${baseURL}/api`, source.key).register({
         event_id: `${TAG}-registration-1`,
         name: person.name,
+        // 070 — код тестовых номеров: без кода страны это номер неизвестной страны (crm-intake/15).
         phone: person.phoneRaw,
+        dial_code: '+380',
         email: person.email,
       })
       expect(registered.status, JSON.stringify(registered.body)).toBe(201)

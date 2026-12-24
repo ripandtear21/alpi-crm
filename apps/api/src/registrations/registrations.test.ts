@@ -373,6 +373,25 @@ describe('регистрации в API', () => {
       ).toBe(404)
     })
 
+    it('пометки (тикет crm-intake/15) видит тот, кто видит контакт: вне охвата список пуст', async () => {
+      const accepted = await json<RegistrationAccepted>(
+        await keyRequest(h.app, sourceA.key, 'POST', '/intake/registrations', {
+          body: { event_id: `evt-mark-${++counter}`, phone: 'немає' },
+        }),
+        201,
+      )
+      await h.owner
+        .updateTable('deal')
+        .set({ owner_id: admin.id })
+        .where('id', '=', accepted.deal_id ?? '')
+        .execute()
+      const path = `/v1/deals/${accepted.deal_id}/registrations`
+      const marks = async (key: KeyClient) =>
+        (await json<Page<RegistrationView>>(await key.api('GET', path))).data.map((r) => r.warnings)
+      expect(await marks(full)).toEqual([['PHONE_INVALID', 'CONTACT_KEYS_MISSING']])
+      expect(await marks(ownContacts)).toEqual([[]])
+    })
+
     it('контакт вне охвата: extra, адрес страницы и referrer тоже скрыты (телефон массивом лёг в extra)', async () => {
       // Настоящий приём: телефон массивом — не той формы, поэтому уходит в extra.phone;
       // неизвестный ключ — тоже в extra; адрес страницы и referrer несут email и телефон.
@@ -664,6 +683,7 @@ describe('регистрации в API', () => {
         fbc: fields.fbc,
         userAgent: fields.user_agent,
         extra: { misto: 'Київ', n: expect.any(Number) },
+        warnings: [],
         view: null,
       })
 
