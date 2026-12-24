@@ -15,11 +15,18 @@ import { type Kysely, sql } from 'kysely'
 // - «Повторная заявка» (тикет crm-intake/17) — ответственному открытой сделки, в которую легла новая
 //   заявка (intake/process.ts), той же транзакцией. Ничего из заявки и сделки в строке нет: что
 //   показать получателю, решает чтение (routes.ts).
+// - «Ваш вхід скинуто» (тикет crm-build/31) — тому, чей вход сбросили (members/service.ts), той же
+//   транзакцией: кто сбросил. Временного пароля в нём нет.
 // - Напоминания пишет фоновая задача task-reminders (reminders.ts), очистку старше 30 дней —
 //   notification-purge (purge.ts); обе ставит apps/api/src/jobs/jobs.ts.
 
-/** Виды уведомлений; тот же список — проверка notification_kind_values (0038, 0083). */
-export const NOTIFICATION_KINDS = ['task_reminder', 'task_assigned', 'repeat_registration'] as const
+/** Виды уведомлений; тот же список — проверка notification_kind_values (0038, 0083, 0084). */
+export const NOTIFICATION_KINDS = [
+  'task_reminder',
+  'task_assigned',
+  'repeat_registration',
+  'sign_in_reset',
+] as const
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]
 
 /** За сколько минут до начала задачи напоминать; тот же список — проверка в 0038. */
@@ -74,29 +81,45 @@ export async function notifyTaskAssignment(
     .execute()
 }
 
-/**
- * Пишет «повторная заявка» о регистрации `registrationId` ответственному `recipientId`. Отключённому
- * участнику — ничего.
- */
-export async function notifyRepeatRegistration(
+/** Пишет уведомление участнику `recipientId`; отключённому в проекте — ничего. */
+async function notifyActiveMember(
   db: Kysely<Database>,
-  input: { projectId: string; recipientId: string; registrationId: string },
+  notice: {
+    projectId: string
+    recipientId: string
+    kind: NotificationKind
+    registrationId?: string
+    actorId?: string
+  },
 ): Promise<void> {
   await db
     .insertInto('notification')
-    .columns(['project_id', 'user_id', 'kind', 'registration_id'])
+    .columns(['project_id', 'user_id', 'kind', 'registration_id', 'actor_user_id'])
     .expression((eb) =>
       eb
         .selectFrom('project_member')
         .select((s) => [
           'project_id',
           'user_id',
-          s.val('repeat_registration' satisfies NotificationKind).as('kind'),
-          sql<string>`${input.registrationId}::uuid`.as('registration_id'),
+          s.val(notice.kind).as('kind'),
+          sql<string | null>`${notice.registrationId ?? null}::uuid`.as('registration_id'),
+          s.val(notice.actorId ?? null).as('actor_user_id'),
         ])
-        .where('project_id', '=', input.projectId)
-        .where('user_id', '=', input.recipientId)
+        .where('project_id', '=', notice.projectId)
+        .where('user_id', '=', notice.recipientId)
         .where('disabled_at', 'is', null),
     )
     .execute()
 }
+
+/** Пишет «повторная заявка» о регистрации `registrationId` ответственному `recipientId`. */
+export const notifyRepeatRegistration = (
+  db: Kysely<Database>,
+  input: { projectId: string; recipientId: string; registrationId: string },
+) => notifyActiveMember(db, { ...input, kind: 'repeat_registration' })
+
+/** Пишет «ваш вхід скинуто» участнику `recipientId`. */
+export const notifySignInReset = (
+  db: Kysely<Database>,
+  input: { projectId: string; recipientId: string; actorId: string },
+) => notifyActiveMember(db, { ...input, kind: 'sign_in_reset' })

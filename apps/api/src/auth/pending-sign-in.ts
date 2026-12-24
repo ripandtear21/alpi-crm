@@ -44,25 +44,34 @@ export function pendingSignIns(db: Kysely<Database>) {
       .where('user_id', '=', userId)
       .where('seen_at', '<', String(Date.now() - PENDING_MAX_AGE_MS))
       .execute()
-    // Пока проверялся пароль, его могли сменить. Чтение с блокировкой ждёт начатую смену, а новая
-    // дождётся конца этой транзакции и увидит отметку.
+    // Пока проверялся пароль, его или email могли сменить. Чтение с блокировкой ждёт начатую смену, а
+    // новая дождётся конца этой транзакции и увидит отметку. Сначала "user", потом account — как у
+    // тех, кто меняет.
     const account = await db.transaction().execute(async (trx) => {
       await trx
         .insertInto('known_device')
         .values({ id: identifier, user_id: userId, account: PENDING, seen_at: Date.now() })
         .execute()
-      return trx
+      const user = await trx
+        .selectFrom('user')
+        .select('email')
+        .where('id', '=', userId)
+        .forShare()
+        .executeTakeFirst()
+      const credential = await trx
         .selectFrom('account')
         .select('password')
         .where('user_id', '=', userId)
         .where('provider_id', '=', 'credential')
         .forShare()
         .executeTakeFirst()
+      return { email: user?.email, password: credential?.password }
     })
     const password: unknown = ctx?.body?.password
     const valid =
       typeof password === 'string' &&
-      !!account?.password &&
+      !!account.password &&
+      account.email === String(ctx?.body?.email).toLowerCase() &&
       (await ctx?.context.password.verify({ hash: account.password, password }))
     if (!valid) await marks().where('id', '=', identifier).execute()
   }

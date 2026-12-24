@@ -36,6 +36,9 @@
       "created": "Создан пользователь",
       "enabled": "Включён участник",
       "password_issued": "Выдан временный пароль",
+      "sign_in_reset": "Сброшен вход",
+      "renamed": "Изменено имя пользователя",
+      "email_changed": "Изменён email пользователя",
       "team_changed": "Изменена команда участника",
       "team_added": "Добавлен в команду",
       "team_removed": "Убран из команды"
@@ -165,6 +168,7 @@
   "summary": {
     "roleChanged": "{{user}}: {{before}} → {{after}}",
     "renamed": "{{before}} → {{after}}",
+    "emailChanged": "{{user}}: {{before}} → {{after}}",
     "permissionsChanged": "изменены права",
     "teamChanged": "{{user}}: {{before}} → {{after}}",
     "teamAdded": "{{user}} → {{team}}",

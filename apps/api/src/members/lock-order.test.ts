@@ -159,6 +159,7 @@ describe('отключение участника и одновременные 
         ensureMember(trx, project, {
           pipedriveId: 28_001,
           userId: lead.id,
+          email: lead.email,
           active: false,
           created: false,
         }),

@@ -1148,11 +1148,44 @@ describe('история сделок из changelog Pipedrive', () => {
       .insertInto('user')
       .values({ id, name: 'Автор', email: 'Avtor.Mixed@Example.test' })
       .execute()
+    let email = 'avtor.mixed@example.test'
     const client = {
-      get: async () => [
-        { id: 777, email: 'avtor.mixed@example.test', name: 'Автор', active_flag: true },
-      ],
+      get: async () => [{ id: 777, email, name: 'Автор', active_flag: true }],
     } as unknown as PipedriveClient
+    expect((await syncedUsers(app, client)).get(777)?.userId).toBe(id)
+
+    // Email сменили в CRM (тикет crm-build/31): автора находит прежняя связь.
+    const { id: linkProject } = await owner
+      .selectFrom('project')
+      .select('id')
+      .limit(1)
+      .executeTakeFirstOrThrow()
+    await owner
+      .insertInto('external_link')
+      .values({
+        project_id: linkProject,
+        source: 'pipedrive',
+        entity_type: 'user',
+        external_id: '777',
+        entity_id: id,
+        source_email: email,
+      })
+      .execute()
+    await owner
+      .updateTable('user')
+      .set({ email: 'avtor-new@example.test' })
+      .where('id', '=', id)
+      .execute()
+    expect((await syncedUsers(app, client)).get(777)?.userId).toBe(id)
+    // Освободившийся email — у другого человека: автор прежний.
+    const other = { id: randomUUID(), name: 'Інший', email }
+    await owner.insertInto('user').values(other).execute()
+    expect((await syncedUsers(app, client)).get(777)?.userId).toBe(id)
+    // Email сменили в Pipedrive: на этом месте может быть уже другой человек.
+    email = 'novyi@example.test'
+    expect((await syncedUsers(app, client)).has(777)).toBe(false)
+    // Он же у связанной учётной записи — тот же человек.
+    email = 'avtor-new@example.test'
     expect((await syncedUsers(app, client)).get(777)?.userId).toBe(id)
   })
 })

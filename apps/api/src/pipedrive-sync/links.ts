@@ -75,13 +75,14 @@ export async function findLinked(
 /**
  * Связывает запись CRM `entityId` с `pipedriveId` в текущем проекте. Повтор с той же парой —
  * без новой строки. `pipedriveId` уже связан с другой записью — ошибка: перевод ссылки —
- * `relink`.
+ * `relink`. `sourceEmail` — только у `user`: email в Pipedrive (users.ts, linkedAccount).
  */
 export async function link(
   trx: Transaction<Database>,
   entityType: PipedriveEntityType,
   entityId: string,
   pipedriveId: PipedriveId,
+  sourceEmail: string | null = null,
 ): Promise<void> {
   const externalId = String(pipedriveId)
   await trx
@@ -92,6 +93,7 @@ export async function link(
       entity_id: entityId,
       source: PIPEDRIVE_SOURCE,
       external_id: externalId,
+      source_email: sourceEmail,
     })
     .onConflict((oc) =>
       oc.columns(['project_id', 'entity_type', 'source', 'external_id']).doNothing(),
