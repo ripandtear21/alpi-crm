@@ -84,7 +84,7 @@ async function crmVersion(
 
 ## 4. Задача
 
-Code: `apps/api/src/pipedrive-sync/tasks.ts:579-660` · key lines: 610, 631, 653, 657
+Code: `apps/api/src/pipedrive-sync/tasks.ts:582-668` · key lines: 613, 634, 661, 665
 ```ts
 async function crmVersion(
   trx: Transaction<Database>,
@@ -139,6 +139,11 @@ async function crmVersion(
   const main = pd.personPipedriveIds[0]
   persons.sort((a, b) => Number(b === main) - Number(a === main))
   if (deal === null && persons.length === 0 && organization === null) return null
+  // Результат, которого в этом проекте нет, едет дальше, пока выполнение то же.
+  const lost = waiting?.result
+  if (lost && !values.result && values.done_at && sameTime(new Date(values.done_at), lost.doneAt)) {
+    values.result = lost.code
+  }
 
   const type = await trx
     .selectFrom('external_link')
@@ -174,11 +179,11 @@ async function crmVersion(
 - Почему здесь: рядом с записью задачи, которая принимает этот результат.
 - Без него: перенесённый срок или отметка «выполнена» пропали бы вместе с задачей.
 - Требование: [Что сделать, п. 2](../issues/41-edited-note-moves.md#что-сделать)
-- Риски и пробелы test-ов: часовой пояс проектов считается одинаковым. Люди и типы, созданные в CRM, не едут, но при возврате сделки прежняя копия выходит из корзины с ними (раздел 5).
+- Риски и пробелы test-ов: часовой пояс проектов считается одинаковым. Результата задачи может не быть в справочнике нового проекта: тогда поле пустое, а код ждёт в разделе `carried` и возвращается со сделкой. Люди и типы, созданные в CRM, не едут, но при возврате сделки прежняя копия выходит из корзины с ними (раздел 5).
 
 ## 5. Сделка вернулась
 
-Code: `apps/api/src/pipedrive-sync/carried.ts:50-56` · key lines: 50, 55
+Code: `apps/api/src/pipedrive-sync/carried.ts:52-58` · key lines: 52, 57
 ```ts
 export const sameContent = (
   row: { id: string; updated_at: Date | string },
@@ -197,7 +202,7 @@ export const sameContent = (
 
 ## 6. Задача ждёт своих людей
 
-Code: `apps/api/src/pipedrive-sync/tasks.ts:739-763` · key lines: 748, 757, 759, 761
+Code: `apps/api/src/pipedrive-sync/tasks.ts:747-771` · key lines: 756, 765, 767, 769
 ```ts
 async function settleParties(
   trx: Transaction<Database>,
@@ -218,8 +223,8 @@ async function settleParties(
       .execute()
   }
   await addContacts(trx, projectId, taskId, parties.contactIds)
-  const { version, copies } = carried
-  await writeCarried(trx, 'task', pd.pipedriveId, { version, copies, ...parties.missing })
+  const { persons: _persons, organization: _organization, ...rest } = carried
+  await writeCarried(trx, 'task', pd.pipedriveId, { ...rest, ...parties.missing })
   const key = taskKey(projectId, pd.pipedriveId, PENDING_LINK)
   if (parties.pending) issues.raise.push({ ...key, blocking: false })
   else issues.resolve.push(key)

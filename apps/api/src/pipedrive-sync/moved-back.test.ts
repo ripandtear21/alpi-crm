@@ -121,6 +121,19 @@ async function editTask(base: Base) {
   `.execute(base.owner)
 }
 
+/** Проблемы без версии в третьем проекте зеркала, где копий записей нет. */
+const strayIssues = (base: Base, issues: readonly (readonly [string, string, string])[]) =>
+  sql`
+    with third as (
+      insert into project (code, name, pipedrive_mirror) values ('tretii', 'Третій', true)
+      on conflict (code) do update set name = excluded.name returning id
+    )
+    insert into pipedrive_issue (project_id, entity, pipedrive_id, code, blocking)
+    select id, entity, pd, problem, true
+    from third, (values ${sql.join(issues.map((issue) => sql`(${sql.join(issue)})`))})
+      as open (entity, pd, problem)
+  `.execute(base.owner)
+
 const TASK_IN_ALPI = `Правка | Свій тип | Людина ALPI | Організація ${ORGANIZATION} | ${PERSON}, з CRM`
 
 /** Персону 907 и организацию 805 получает сделка «Франча» 1002: там появляются и они. */
@@ -261,16 +274,10 @@ describe('сделка уехала и вернулась', () => {
 
   it('проблема правленой записи в проекте, где её копии нет, закрывается переездом', async () => {
     const base = await opened('back_issue')
-    await sql`
-      with third as (
-        insert into project (code, name, pipedrive_mirror) values ('tretii', 'Третій', true)
-        returning id
-      )
-      insert into pipedrive_issue (project_id, entity, pipedrive_id, code, blocking)
-      select id, entity, pd, problem, true
-      from third, (values ('note', '4001', 'NOTE_TEXT_INVALID'), ('activity', '3001', 'PENDING_LINK'))
-        as open (entity, pd, problem)
-    `.execute(base.owner)
+    await strayIssues(base, [
+      ['note', '4001', 'NOTE_TEXT_INVALID'],
+      ['activity', '3001', 'PENDING_LINK'],
+    ])
     for (const [table, id] of [
       ['note', 4001],
       ['task', 3001],
@@ -287,6 +294,98 @@ describe('сделка уехала и вернулась', () => {
     expect(await blocking()).toHaveLength(2)
     await go(base, 'franch', '2026-01-11T10:00:00Z')
     expect(await blocking()).toEqual([])
+  })
+
+  it('проблема задачи в проекте без её копии закрывается и без записи — ночь её больше не пишет', async () => {
+    const base = await opened('back_unchanged')
+    const rewritten = async () => {
+      const { entities } = await runReconcile(syncOptions(base))
+      return entities.find((entity) => entity.name === 'task')?.rewritten ?? 0
+    }
+    await rewritten()
+    const quiet = await rewritten()
+    for (const edited of [false, true]) {
+      if (edited) {
+        await sql`
+          update task set updated_at = ${EDITED}::timestamptz
+          where id = ${await idOf(base, 'alpi', 'task', 3001)}::uuid
+        `.execute(base.owner)
+      }
+      await strayIssues(base, [['activity', '3001', 'PENDING_LINK']])
+      expect(await taskIssues(base)).toHaveLength(1)
+      expect(await rewritten()).toBe(quiet + 1)
+      expect(await taskIssues(base)).toEqual([])
+      expect(await rewritten()).toBe(quiet)
+    }
+  })
+})
+
+describe('результат задачи и справочник другого проекта (crm-tasks/19)', () => {
+  /** Живая задача 3001 в проекте: результат, выполнена ли, код из служебной таблицы. */
+  const resultOf = async (base: Base, code: string) => {
+    const { rows } = await sql<{ result: string | null; done: boolean; lost: string | null }>`
+      select t.result, t.done_at is not null as done, u.data #>> '{carried,result,code}' as lost
+      from task t left join pipedrive_unmapped u on u.project_id = t.project_id
+        and u.entity_type = 'task' and u.entity_id = '3001'
+      where t.deleted_at is null and t.id::text = ${await linkOf(base, code, 'task', 3001)}
+    `.execute(base.owner)
+    return rows
+  }
+  /** Задачу 3001 выполнили в CRM проекта `code` в `at` с результатом `result`. */
+  const complete = async (base: Base, code: string, at: string, result: string | null) => {
+    await sql`
+      update task set done_at = ${at}::timestamptz, result = ${result}, updated_at = ${at}::timestamptz
+      where id = ${await idOf(base, code, 'task', 3001)}::uuid
+    `.execute(base.owner)
+    await editedDeal(base, code)
+  }
+
+  it('в новом проекте такого нет — поле пустое, код не теряется и возвращается со сделкой', async () => {
+    const base = await opened('result_missing')
+    await sql`
+      insert into task_result (project_id, code, name_uk, position)
+      values (${projectOf(base, 'alpi')}::uuid, 'svii', 'Свій результат', 90)
+    `.execute(base.owner)
+    await complete(base, 'alpi', EDITED, 'svii')
+    const there = [{ result: null, done: true, lost: 'svii' }]
+    const home = [{ result: 'svii', done: true, lost: null }]
+    await go(base, 'franch', '2026-01-11T10:00:00Z')
+    expect(await resultOf(base, 'alpi')).toEqual([])
+    expect(await resultOf(base, 'franch')).toEqual(there)
+    // Персона и организация приехали позже: код остаётся и после досвязывания.
+    arrive(base, '2026-01-12T10:00:00Z')
+    for (const _ of [1, 2]) await runReconcile(syncOptions(base))
+    expect(await taskIssues(base)).toEqual([])
+    expect(await resultOf(base, 'franch')).toEqual(there)
+
+    // Там правили другое поле — результат едет обратно; уехала ещё раз — снова ждёт.
+    await sql`
+      update task set subject = 'Друга', updated_at = '2026-01-13T10:00:00Z'
+      where id = ${await idOf(base, 'franch', 'task', 3001)}::uuid
+    `.execute(base.owner)
+    await editedDeal(base, 'franch')
+    await go(base, 'alpi', '2026-01-14T10:00:00Z')
+    expect(await resultOf(base, 'alpi')).toEqual(home)
+    await go(base, 'franch', '2026-01-15T10:00:00Z')
+    expect(await resultOf(base, 'franch')).toEqual(there)
+
+    // Выполнили заново без результата — прежний к этому выполнению не относится.
+    await complete(base, 'franch', '2026-01-16T10:00:00Z', null)
+    await go(base, 'alpi', '2026-01-17T10:00:00Z')
+    expect(await resultOf(base, 'alpi')).toEqual([{ result: null, done: true, lost: null }])
+  })
+
+  it('в новом проекте такой в архиве — остаётся у задачи', async () => {
+    const base = await opened('result_archived')
+    await sql`
+      update task_result set archived_at = now()
+      where project_id = ${projectOf(base, 'franch')}::uuid and code = 'connected'
+    `.execute(base.owner)
+    await complete(base, 'alpi', EDITED, 'connected')
+    await go(base, 'franch', '2026-01-11T10:00:00Z')
+    expect(await resultOf(base, 'franch')).toEqual([
+      { result: 'connected', done: true, lost: null },
+    ])
   })
 })
 

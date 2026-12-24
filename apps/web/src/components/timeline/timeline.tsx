@@ -521,7 +521,7 @@ function TimelineRow(
           <span>
             {item.actorApiKeyId
               ? t('apiKeyActor', { name: item.actorName ?? '' })
-              : (item.actorName ?? t('system'))}
+              : (item.actorName ?? t(item.actorId === null ? 'system' : 'outsider'))}
           </span>
           {item.note && <NoteEdited note={item.note} />}
         </p>
@@ -884,13 +884,22 @@ export function NoteText({
 
 type NoteEditMark = Pick<Note, 'editedAt' | 'editedByName'>
 
-/** Кто и когда последним изменил текст: рядом с автором; не меняли — ничего. */
+/**
+ * Кто и когда последним изменил текст: рядом с автором; не меняли — ничего. Изменивший есть всегда, без
+ * имени — он из другого проекта, откуда приехала сделка (тикет crm-pipedrive-sync/41).
+ */
 export function NoteEdited({ note }: { note: NoteEditMark }) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
   if (!note.editedAt) return null
   const at = format.formatDateTime(note.editedAt)
-  return <span>{t('note.editedBy', { name: note.editedByName ?? t('system'), at })}</span>
+  return (
+    <span>
+      {note.editedByName
+        ? t('note.editedBy', { name: note.editedByName, at })
+        : t('note.editedByOutsider', { at })}
+    </span>
+  )
 }
 
 /** «Попередні версії» изменённой заметки: прежние тексты по запросу, новые правки сверху. */

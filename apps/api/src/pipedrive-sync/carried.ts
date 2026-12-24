@@ -20,6 +20,8 @@ export interface Carried {
   /** Люди и организация задачи из Pipedrive, которых в этом проекте ещё нет (tasks.ts). */
   persons?: number[]
   organization?: number
+  /** Результат задачи, которого в справочнике этого проекта нет, и время выполнения, к которому он относится. */
+  result?: { code: string; doneAt: string }
 }
 
 /** Раздел копии записи Pipedrive `pipedriveId` в проекте транзакции; нет — null. */
