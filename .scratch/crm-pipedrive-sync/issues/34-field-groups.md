@@ -40,10 +40,14 @@ Source: пункт 9 решения владельца 2026-12-24 (`.scratch/crm
 ## Done when
 
 - [ ] Тесты: поле каждой записи в своей группе; одно название с разными типами; неоднозначное и неизвестное — в «Pipedrive» и в итоге; пустая группа не создана.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
 - [ ] Тесты повтора и опроса: ручной перенос поля цел, переименованная группа цела, второй группы нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
 - [ ] Тест прав: роль со скрытой группой не видит её полей.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
 - [ ] Перебор обрывов загрузки (20 файлов `load-crash-*`) зелёный, в подставных данных не меньше трёх групп; число точек не выше предела 360, предел не поднят.
 - [ ] Сверка архива с CRM: «без следа» — 0.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
 - [ ] Снимки 390 и 1440 px: карточка сделки с группами после загрузки выдуманных данных.
 - [ ] `pnpm verify` зелёный (CI).
 
