@@ -30,14 +30,16 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 ## 3. Настройку спрашивают заново
 
-Code: `apps/web/src/format/format-provider.tsx:258-275` · key lines: 260, 262, 273
+Code: `apps/web/src/format/format-provider.tsx:269-288` · key lines: 271, 273, 286
 ```tsx
   const latestNextTask = useCallback(async (): Promise<NextTaskPreferences> => {
     const before = stored.current
     const answer = api && (await within(api.get(projectId), LATEST_TIMEOUT_MS))
     // Пока ждали, здесь сохранили своё: ответ мог прочитать настройки до записи.
     const fresh = answer && stored.current === before ? nextTaskOf(answer) : undefined
-    if (fresh) {
+    if (answer && fresh) {
+      // Первое чтение этого проекта не удалось — есть это: его и берём, если сервер замолчит.
+      queryClient.setQueryData<UserPreferences>(queryKey, (old) => old ?? answer)
       queryClient.setQueriesData<UserPreferences>(
         { queryKey: ['preferences', userId] },
         (old) => old && { ...old, ...fresh },
@@ -46,12 +48,12 @@ Code: `apps/web/src/format/format-provider.tsx:258-275` · key lines: 260, 262, 
     const { userId: chooser, chosen } = choiceNow.current
     return {
       ...NEXT_TASK_DEFAULTS,
-      ...(fresh ?? nextTaskOf(queryClient.getQueryData<UserPreferences>(queryKey))),
+      ...(fresh ?? nextTaskOf(lastRead(queryClient, userId))),
       ...(chooser === userId ? nextTaskOf(chosen) : {}),
     }
   }, [api, userId, projectId, queryClient, queryKey])
 ```
-- Что делает: спрашивает у сервера обе настройки, кладёт их в кэш всех проектов и отдаёт ответ. Ответ, прочитанный до сохранения в этом окне, отбрасывает. Не сохранённый ещё выбор главнее ответа.
+- Что делает: спрашивает у сервера обе настройки, кладёт их в кэш всех проектов и отдаёт ответ. Ответ, прочитанный до сохранения в этом окне, отбрасывает. Не сохранённый ещё выбор главнее ответа. Сервер молчит — берёт прочитанное последним в любом проекте этого человека.
 - Почему здесь: пункт 2 тикета — действует на следующем же выполнении и на всех устройствах. Остальные личные настройки браузер спрашивает один раз при загрузке.
 - Без него: выключив окно на телефоне, человек видел бы его на компьютере до перезагрузки.
 - Требование: [Что сделать](../issues/20-next-task-window.md#что-сделать)
@@ -59,7 +61,7 @@ Code: `apps/web/src/format/format-provider.tsx:258-275` · key lines: 260, 262, 
 
 ## 4. Сохранённое и ответы вразнобой
 
-Code: `apps/web/src/format/format-provider.tsx:230-250` · key lines: 234, 237, 247
+Code: `apps/web/src/format/format-provider.tsx:241-261` · key lines: 245, 248, 258
 ```tsx
         async (answer) => {
           // Окно следующей задачи берём из ответа, только если позже его поля не меняли: ответы
@@ -91,7 +93,7 @@ Code: `apps/web/src/format/format-provider.tsx:230-250` · key lines: 234, 237, 
 
 ## 5. Показывать ли окно
 
-Code: `apps/web/src/components/task-form/next-task-prompt.tsx:39-52` · key lines: 45, 47, 48
+Code: `apps/web/src/components/task-form/next-task-prompt.tsx:42-58` · key lines: 48, 51, 53, 54
 ```tsx
   const latestNextTask = useLatestNextTask()
   // Два «виконано» подряд: окно — для последнего, в каком бы порядке ни ответил сервер.
@@ -101,14 +103,17 @@ Code: `apps/web/src/components/task-form/next-task-prompt.tsx:39-52` · key line
       if (!hasLinks(task)) return
       lastTurn.current += 1
       const turn = lastTurn.current
+      const before = openDialogs()
       const { nextTaskPrompt, nextTaskDays } = await latestNextTask()
+      // Пока ждали, человек открыл другое окно: поверх него своё не ставим.
+      if (openDialogs().some((dialog) => !before.includes(dialog))) return
       if (nextTaskPrompt && turn === lastTurn.current) {
         setOffer({ projectId, task, days: nextTaskDays })
       }
     },
     [latestNextTask],
 ```
-- Что делает: после «виконано» ждёт настройку и открывает окно со сроком из неё. Если за это время выполнили ещё одну задачу, окно только у последней.
+- Что делает: после «виконано» ждёт настройку и открывает окно со сроком из неё. Если за это время выполнили ещё одну задачу, окно только у последней. Если открыли другое окно, своё не ставит.
 - Почему здесь: через этот обработчик идут все места, где отмечают «виконано», поэтому условие одно.
 - Без него: условие пришлось бы повторить в форме, «Фокусе», метке и списке, и новое место его бы забыло.
 - Требование: [Что сделать](../issues/20-next-task-window.md#что-сделать)
@@ -116,7 +121,7 @@ Code: `apps/web/src/components/task-form/next-task-prompt.tsx:39-52` · key line
 
 ## 6. Введённое не теряется
 
-Code: `apps/web/src/components/task-form/next-task-prompt.tsx:68-84` · key lines: 80
+Code: `apps/web/src/components/task-form/next-task-prompt.tsx:74-90` · key lines: 86
 ```tsx
   const edited = useRef(false)
   return (
@@ -127,8 +132,8 @@ Code: `apps/web/src/components/task-form/next-task-prompt.tsx:68-84` · key line
       className="task-dialog"
       footer={
         <TurnOff
-          // Начатую задачу выключение окна не выбрасывает: окно остаётся до «Зберегти» и
-          // «Пропустити».
+          // Начатую задачу выключение окна не выбрасывает: окно остаётся, пока её не сохранят или
+          // не нажмут «Пропустити». Отправленную — тоже: сервер может отказать.
           onSaved={() => {
             if (!edited.current) onClose()
           }}
@@ -140,33 +145,57 @@ Code: `apps/web/src/components/task-form/next-task-prompt.tsx:68-84` · key line
 - Почему здесь: пункт 3 тикета. О вводе сообщает сама форма, свойством `onEdited`.
 - Без него: человек, который начал задачу и выключил окно, потерял бы набранное.
 - Требование: [Что сделать](../issues/20-next-task-window.md#что-сделать)
-- Риски и пробелы test-ов: исправленное обратно считается вводом, окно тогда остаётся.
+- Риски и пробелы test-ов: исправленное обратно и отправка формы считаются вводом, окно тогда остаётся.
 
-## 7. Что сознательно не меняли
+## 7. Перенос языка из Pipedrive
+
+Code: `apps/api/src/pipedrive-sync/view-settings.ts:323-335` · key lines: 329, 330, 331, 332
+```ts
+    const written = await db
+      .insertInto('user_preference')
+      .values({ user_id: userId, ...locale })
+      .onConflict((oc) =>
+        oc
+          .column('user_id')
+          .doUpdateSet({ ...locale, updated_at: sql`now()` })
+          .where('user_preference.language', 'is', null)
+          .where('user_preference.date_format', '=', DEFAULT_DATE_FORMAT)
+          .where('user_preference.time_format', '=', DEFAULT_TIME_FORMAT),
+      )
+      .returning('user_id')
+      .executeTakeFirst()
+```
+- Что делает: пишет язык и форматы из Pipedrive и в уже существующую строку, если они там ещё по умолчанию.
+- Почему здесь: раньше строка означала, что человек сам выбрал язык или формат. Теперь она появляется и от выключения окна.
+- Без него: кто выключил окно до переноса, остался бы без своего языка и форматов.
+- Требование: [Что сделать](../issues/20-next-task-window.md#что-сделать)
+- Риски и пробелы test-ов: кто сам вернул всё к умолчаниям, неотличим от того, кто не выбирал. Повторный перенос вернёт ему значения из Pipedrive.
+
+## 8. Что сознательно не меняли
 
 - Окно само задачу не создаёт. Массовые действия и задачи из API его не касаются.
 - Настройки напоминаний, их значения и адреса API.
 - «Сегодня» по часам компьютера: это crm-build/34.
 
-## 8. Как проверено
+## 9. Как проверено
 
-- Прогон `51679843741` на коде `32212db7`: 159 файлов test-ов, 3059 из 3059; проверка типов — exit 0.
+- Прогон `51682070072` на коде `0b448c57`: 161 файл test-ов, 3098 из 3098; lint и проверка типов — exit 0.
 - `next-task-places.test.tsx` — пять мест с «виконано», в каждом окно включено и выключено.
-- `next-task-prompt.test.tsx` — сроки 0, 1 и 5 через выходные, изменение на другом устройстве, введённое в окне, отказ сервера.
+- `next-task-prompt.test.tsx` — сроки 0, 1 и 5 через выходные, изменение на другом устройстве, введённое в окне, отказ сервера, другое окно на экране.
 - `preferences.test.ts` — одна настройка на все проекты, чужую не видно и не изменить; `next-task-window.test.ts` — миграция вперёд и назад.
-- 36 намеренных поломок, каждую ловит test.
+- `view-settings.test.ts` — перенос языка и форматов в строку, которая появилась от выключения окна.
+- 46 намеренных поломок: 45 поймал этот прогон, последнюю — усиленный test в прогоне `51682696500`.
 - 12 снимков на выдуманных данных: `.scratch/crm-tasks/evidence/20-*`.
-- Lint того прогона нашёл одну ошибку в test-е. Она исправлена, проверяет её CI этого PR.
 - Не проверено: окно с настоящим сервером в браузере, кроме e2e в CI.
 
 ## Проверить себя
 
 1. Окно выключили на телефоне. Почему на компьютере, где страница открыта с утра, оно больше не появится?
    - Ответ: при каждом «виконано» браузер спрашивает настройку у сервера заново и только потом решает.
-   - Строки: `apps/web/src/components/task-form/next-task-prompt.tsx:45-48`
+   - Строки: `apps/web/src/components/task-form/next-task-prompt.tsx:48-54`
 2. Человек изменил срок, пока ответ с прежним сроком ещё в пути. Какой срок подставится?
    - Ответ: новый. Ответ, прочитанный до записи, отбрасывается, а пока запись не подтверждена, главнее выбор этого окна.
-   - Строки: `apps/web/src/format/format-provider.tsx:260-273`
+   - Строки: `apps/web/src/format/format-provider.tsx:271-286`
 3. Нажали «Більше не показувати» и сразу начали печатать тему. Закроется ли окно, когда сервер ответит?
    - Ответ: нет. Ввод проверяется после ответа, и окно остаётся.
-   - Строки: `apps/web/src/components/task-form/next-task-prompt.tsx:80-80`
+   - Строки: `apps/web/src/components/task-form/next-task-prompt.tsx:86-86`
