@@ -572,11 +572,17 @@ describe('приёмка crm-integrations-api: сервис работает с 
     meeting = await createLabel(alpi, 'Призначена зустріч')
     vip = await createLabel(alpi, 'VIP')
     expect(await json(await key.api('GET', '/v1/deal-labels'))).toEqual([meeting, vip])
-    expect(
-      await refusal(
-        await key.api('POST', '/v1/deal-labels', { body: { name: 'Від ключа', color: 'red' } }),
-      ),
-    ).toEqual(refused(403, 'API_KEY_NOT_ALLOWED'))
+    // Метку заводит и ключ, но удалить её не может: удаление сняло бы её со всех сделок (тикет 31).
+    const byKey = await json<DealLabelSummary>(
+      await key.api('POST', '/v1/deal-labels', { body: { name: 'Від ключа', color: 'red' } }),
+      201,
+    )
+    expect(await json(await key.api('GET', '/v1/deal-labels'))).toEqual([meeting, vip, byKey])
+    const ownLabel = `/v1/deal-labels/${byKey.id}`
+    expect(await refusal(await key.api('DELETE', ownLabel))).toEqual(
+      refused(403, 'API_KEY_NOT_ALLOWED'),
+    )
+    await json(await session(alpi, admin).api('DELETE', ownLabel))
 
     const labels = `/v1/deals/${olena.deal}/labels`
     await json(await session(alpi, manager).api('PUT', `${labels}/${vip.id}`))
@@ -741,6 +747,18 @@ describe('приёмка crm-integrations-api: сервис работает с 
         // «Чужой клиент» — подсказка о контакте своего проекта, а не соседнего.
         if (path.startsWith('/v1/contacts')) expect(body).toMatchObject({ outOfScope: null })
       }
+      // Общий поиск по телефону, который есть в обоих проектах, и по человеку, который есть у ALPI.
+      for (const [person, contacts, deals] of [
+        [OLENA, [own.contact], [own.deal]],
+        [PETRO, [], []],
+      ] as const) {
+        const q = encodeURIComponent(person.phone)
+        type Found = Record<'contacts' | 'deals', { items: { id: string }[] }>
+        const plain = (await ask('GET', `/v1/search?q=${q}`)).body as Found
+        const linked = (await ask('GET', `/v1/search?q=${q}&deals_by_contact=true`)).body as Found
+        expect(ids(plain.contacts.items)).toEqual(contacts)
+        expect(ids(linked.deals.items)).toEqual(deals)
+      }
       const count = await ask('GET', `/v1/deals/count?primary_contact=${olena.contact}`)
       expect((count.body as ListCount).count).toBe(0)
 
@@ -755,6 +773,21 @@ describe('приёмка crm-integrations-api: сервис работает с 
           'NOT_FOUND',
         ]),
         ['GET', `/v1/products/${alpi.booking.id}`, 'PRODUCT_NOT_FOUND'],
+        // Справочники: чужие товар, варианты поля и метка.
+        ['PUT', `/v1/products/${alpi.booking.id}`, 'PRODUCT_NOT_FOUND', { name: 'Чужий' }],
+        ...ENTITIES.flatMap((e): [Method, string, string, unknown][] => {
+          const options = `/v1/fields/${alpi.fields[e].id}/options`
+          return [
+            ['POST', options, 'NOT_FOUND', { nameUk: 'Чужий' }],
+            [
+              'PUT',
+              `${options}/${alpi.fields[e].options[0]?.id}`,
+              'NOT_FOUND',
+              { nameUk: 'Чужий' },
+            ],
+          ]
+        }),
+        ['PATCH', `/v1/deal-labels/${vip.id}`, 'LABEL_NOT_FOUND', { color: 'red' }],
         ['GET', `/v1/registrations/${olena.id}`, 'REGISTRATION_NOT_FOUND'],
         ['GET', `${dealA}/registrations`, 'DEAL_NOT_FOUND'],
         ['GET', `/v1/contacts/${olena.contact}/registrations`, 'CONTACT_NOT_FOUND'],
@@ -846,6 +879,14 @@ describe('приёмка crm-integrations-api: сервис работает с 
       // 04 и 05 — контакт в строке списка, открытая сделка контакта.
       ['get', '/deals', ['include', 'primary_contact', 'pipeline', 'status', 'filter_id']],
       ['get', '/deals/count', ['primary_contact']],
+      // 31 — общий поиск и правка справочников.
+      ['get', '/search', ['q', 'deals_by_contact']],
+      ['post', '/products', ['idempotency-key']],
+      ['put', '/products/{id}', ['id']],
+      ['post', '/fields/{id}/options', ['id', 'idempotency-key']],
+      ['put', '/fields/{id}/options/{optionId}', ['id', 'optionId']],
+      ['post', '/deal-labels', ['idempotency-key']],
+      ['patch', '/deal-labels/{id}', ['id']],
       // 12 — фильтр по id Pipedrive.
       ['get', '/filters', ['type', 'pipedrive_id']],
       // Готовый API crm-pipedrive-look, на который опирается сценарий.

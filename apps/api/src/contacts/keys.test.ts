@@ -133,4 +133,49 @@ describe('телефоны и email контактов одним чтением
     })
     expect((await pending)?.status).toBe(200)
   })
+
+  // Тикет crm-integrations-api/31: отмена изменений ключа правит телефоны и email и в корзине.
+  it('пока восстановление ждало строку, email контакта в корзине сменился: ждёт и новый, дубль отмечен', async () => {
+    const email = 'restored@example.com'
+    const id = await createContact({ emails: ['before@example.com'], inTrash: true })
+    let pending: Promise<Response> | undefined
+    // Приём регистрации с тем же email ещё не завершён: контакта пока никто не видит.
+    const other = await h.owner.transaction().execute(async (intake) => {
+      await lockContactKeys({ db: intake, projectId: project }, [], [email])
+      await h.owner.transaction().execute(async (undo) => {
+        await undo
+          .selectFrom('contact')
+          .select('id')
+          .where('id', '=', id)
+          .forUpdate()
+          .executeTakeFirst()
+        pending = admin.api('POST', `/v1/contacts/${id}/restore`, { project })
+        await waitForLockWaiter()
+        await undo
+          .updateTable('contact_email')
+          .set({ email })
+          .where('contact_id', '=', id)
+          .execute()
+      })
+      // Восстановление либо ждёт новый email, либо уже закончилось.
+      await Promise.race([pending, sleep(1000)])
+      const { id: created } = await intake
+        .insertInto('contact')
+        .values({ project_id: project, first_name: 'Вигаданий' })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await intake
+        .insertInto('contact_email')
+        .values({ project_id: project, contact_id: created, email, is_primary: true })
+        .execute()
+      return created
+    })
+    const res = await pending
+    expect(res?.status).toBe(200)
+    expect(await res?.json()).toMatchObject({
+      emails: [email],
+      possibleDuplicate: true,
+      possibleDuplicateOf: other,
+    })
+  })
 })

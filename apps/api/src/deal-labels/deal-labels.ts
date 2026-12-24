@@ -10,19 +10,30 @@ import {
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
-import { recordInRequest } from '../audit/record.ts'
+import { audit, recordInRequest } from '../audit/record.ts'
+import {
+  authorOf,
+  createdByKey,
+  type FieldChange,
+  type RequestAuthor,
+  recordChanges,
+} from '../change-log/record.ts'
+import { refusalHook, typed } from '../contacts/http.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { type Ctx, readBody, readIds, UUID } from '../pipelines/directory.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
-import { listDealLabelsRoute } from './openapi.ts'
+import { createDealLabelRoute, listDealLabelsRoute, updateDealLabelRoute } from './openapi.ts'
 
 // Справочник меток сделок (тикет crm-pipedrive-look/41; .scratch/crm-pipedrive-look/spec.md,
 // «Модель данных» — метки): `/api/v1/deal-labels`.
 //
 // - Читает каждый с правом «угоди: бачити» — и сессией, и ключом API (метки видны на сделках);
-//   меняет — только сессия с правом «воронки» (`pipelines`: создавать / изменять / удалять), как
-//   типы задач и причины проигрыша. Ключу API изменение закрыто: 403 API_KEY_NOT_ALLOWED.
+//   меняет — право «воронки» (`pipelines`: создавать / изменять / удалять), как типы задач и причины
+//   проигрыша. Ключу API открыты создание и правка (тикет crm-integrations-api/31); порядок и
+//   удаление — только сессия, ключу 403 API_KEY_NOT_ALLOWED: удаление метки окончательное.
+// - Правки названия и цвета пишутся и в историю (change_log) — для отмены изменений ключа
+//   (history/key-undo/directories.ts).
 // - Удаление настоящее, не в архив: связи со сделками уходят каскадом (migrations/0050), ответ —
 //   со скольких сделок метка снята.
 // - Название уникально в проекте без учёта регистра (индекс deal_label_name_key) — повтор 409;
@@ -30,19 +41,19 @@ import { listDealLabelsRoute } from './openapi.ts'
 //   время транзакции: два одновременных создания не проскочат сотую метку вдвоём.
 // - Метка ищется по id и проекту запроса: чужая — 404 и в коде, и под политикой RLS.
 
-interface Row {
+export interface DealLabelRow {
   id: string
   name: string
   color: string
   position: number
 }
 
-const COLUMNS = ['id', 'name', 'color', 'position'] as const
+export const LABEL_COLUMNS = ['id', 'name', 'color', 'position'] as const
 
 const UNIQUE_VIOLATION = '23505'
 const NAME_INDEX = 'deal_label_name_key'
 
-function summary(row: Row): DealLabelSummary {
+function summary(row: DealLabelRow): DealLabelSummary {
   return {
     id: row.id,
     name: row.name,
@@ -58,7 +69,7 @@ export async function listDealLabels(
 ): Promise<DealLabelSummary[]> {
   const rows = await db
     .selectFrom('deal_label')
-    .select(COLUMNS)
+    .select(LABEL_COLUMNS)
     .where('project_id', '=', projectId)
     .orderBy('position')
     .orderBy('created_at')
@@ -72,12 +83,12 @@ function fail(c: Ctx, status: 400 | 404 | 409 | 422, code: DealLabelsErrorCode, 
 }
 
 /** Метка текущего проекта по id, заблокированная до конца транзакции; нет — undefined. */
-async function lockLabel(c: Ctx, id: string): Promise<Row | undefined> {
+async function lockLabel(c: Ctx, id: string): Promise<DealLabelRow | undefined> {
   if (!UUID.test(id)) return undefined
   return c
     .get('db')
     .selectFrom('deal_label')
-    .select(COLUMNS)
+    .select(LABEL_COLUMNS)
     .where('id', '=', id)
     .where('project_id', '=', c.get('projectId'))
     .forUpdate()
@@ -91,15 +102,15 @@ function readName(value: unknown): string | null {
   return name.length > 0 && name.length <= MAX_DEAL_LABEL_NAME_LENGTH ? name : null
 }
 
-interface Change {
+export interface DealLabelChange {
   name?: string
   color?: DealLabelColor
 }
 
 /** Изменение метки: название и/или цвет; строка — какое поле неверно ('' — тело пустое). */
-function readChange(body: Record<string, unknown> | null): Change | string {
+function readChange(body: Record<string, unknown> | null): DealLabelChange | string {
   if (!body) return ''
-  const change: Change = {}
+  const change: DealLabelChange = {}
   if (body.name !== undefined) {
     const name = readName(body.name)
     if (!name) return 'name'
@@ -119,6 +130,56 @@ function nameTaken(error: unknown): boolean {
     sqlState(error) === UNIQUE_VIOLATION &&
     (error as { constraint?: unknown }).constraint === NAME_INDEX
   )
+}
+
+/** Поле метки в истории → столбец; по ним же отмена возвращает прежнее (history/key-undo). */
+export const LABEL_FIELDS = { name: 'name', color: 'color' } as const
+
+/**
+ * Меняет название и цвет заблокированной метки `label`, с журналом и историей. Название занято
+ * другой меткой — null, ничего не изменилось.
+ */
+export async function changeDealLabel(
+  author: RequestAuthor,
+  label: DealLabelRow,
+  change: DealLabelChange,
+): Promise<DealLabelRow | null> {
+  const changes: FieldChange[] = []
+  for (const key of Object.values(LABEL_FIELDS)) {
+    const after = change[key]
+    if (after !== undefined && after !== label[key]) {
+      changes.push({ field: key, before: label[key], after })
+    }
+  }
+  if (changes.length === 0) return label
+  const { db, projectId } = author
+  let row: DealLabelRow
+  try {
+    row = await inSavepoint(db, () =>
+      db
+        .updateTable('deal_label')
+        .set({ ...change, updated_at: sql`now()` })
+        .where('id', '=', label.id)
+        .where('project_id', '=', projectId)
+        .returning(LABEL_COLUMNS)
+        .executeTakeFirstOrThrow(),
+    )
+  } catch (error) {
+    if (nameTaken(error)) return null
+    throw error
+  }
+  const valuesOf = (side: 'before' | 'after') =>
+    Object.fromEntries(changes.map((item) => [item.field, item[side]]))
+  await audit.record(db, projectId, {
+    action: 'deal_label.updated',
+    actorId: author.actorId,
+    actorApiKeyId: author.actorApiKeyId ?? null,
+    ip: author.ip ?? null,
+    entity: { type: 'deal_label', id: label.id },
+    details: { name: row.name, before: valuesOf('before'), after: valuesOf('after') },
+  })
+  await recordChanges(author, { type: 'deal_label', id: label.id }, changes)
+  return row
 }
 
 async function createLabel(c: Ctx) {
@@ -141,7 +202,8 @@ async function createLabel(c: Ctx) {
   if (Number(stats?.count ?? 0) >= MAX_DEAL_LABELS_PER_PROJECT) {
     return fail(c, 422, 'LABEL_LIMIT_REACHED')
   }
-  let row: Row
+  const author = authorOf(c)
+  let row: DealLabelRow
   try {
     row = await inSavepoint(db, () =>
       db
@@ -151,9 +213,9 @@ async function createLabel(c: Ctx) {
           name,
           color,
           position: Number(stats?.max ?? 0) + 1,
-          created_by: c.get('session').user.id,
+          created_by: author.actorId,
         })
-        .returning(COLUMNS)
+        .returning(LABEL_COLUMNS)
         .executeTakeFirstOrThrow(),
     )
   } catch (error) {
@@ -165,6 +227,7 @@ async function createLabel(c: Ctx) {
     entity: { type: 'deal_label', id: row.id },
     details: { after: { name, color } },
   })
+  await recordChanges(author, { type: 'deal_label', id: row.id }, createdByKey(author))
   return c.json<DealLabelSummary>(summary(row), 201)
 }
 
@@ -175,44 +238,8 @@ async function updateLabel(c: Ctx) {
   }
   const label = await lockLabel(c, c.req.param('id') ?? '')
   if (!label) return fail(c, 404, 'LABEL_NOT_FOUND')
-
-  const before: Record<string, unknown> = {}
-  const after: Record<string, unknown> = {}
-  const set: Change = {}
-  if (change.name !== undefined && change.name !== label.name) {
-    before.name = label.name
-    after.name = change.name
-    set.name = change.name
-  }
-  if (change.color !== undefined && change.color !== label.color) {
-    before.color = label.color
-    after.color = change.color
-    set.color = change.color
-  }
-  if (Object.keys(set).length === 0) return c.json<DealLabelSummary>(summary(label))
-
-  const db = c.get('db')
-  let row: Row
-  try {
-    row = await inSavepoint(db, () =>
-      db
-        .updateTable('deal_label')
-        .set({ ...set, updated_at: sql`now()` })
-        .where('id', '=', label.id)
-        .where('project_id', '=', c.get('projectId'))
-        .returning(COLUMNS)
-        .executeTakeFirstOrThrow(),
-    )
-  } catch (error) {
-    if (nameTaken(error)) return fail(c, 409, 'LABEL_NAME_TAKEN')
-    throw error
-  }
-  await recordInRequest(c, {
-    action: 'deal_label.updated',
-    entity: { type: 'deal_label', id: label.id },
-    details: { name: row.name, before, after },
-  })
-  return c.json<DealLabelSummary>(summary(row))
+  const row = await changeDealLabel(authorOf(c), label, change)
+  return row ? c.json<DealLabelSummary>(summary(row)) : fail(c, 409, 'LABEL_NAME_TAKEN')
 }
 
 /** Новый порядок всех меток проекта: ровно те же id, иначе 400. */
@@ -241,12 +268,12 @@ async function reorderLabels(c: Ctx) {
   return c.json<DealLabelSummary[]>(await listDealLabels(db, projectId))
 }
 
-/** Удаление настоящее: связи со сделками уходят каскадом; ответ — со скольких сделок снята. */
-async function deleteLabel(c: Ctx) {
-  const label = await lockLabel(c, c.req.param('id') ?? '')
-  if (!label) return fail(c, 404, 'LABEL_NOT_FOUND')
-  const db = c.get('db')
-  const projectId = c.get('projectId')
+/**
+ * Удаляет заблокированную метку `label` насовсем, с журналом: связи со сделками уходят каскадом;
+ * ответ — со скольких сделок снята.
+ */
+export async function removeDealLabel(author: RequestAuthor, label: DealLabelRow): Promise<number> {
+  const { db, projectId } = author
   // Метка заблокирована (FOR UPDATE): новая связь с ней ждёт конца транзакции, счёт точен.
   const links = await db
     .selectFrom('deal_label_link')
@@ -260,26 +287,32 @@ async function deleteLabel(c: Ctx) {
     .where('id', '=', label.id)
     .where('project_id', '=', projectId)
     .execute()
-  await recordInRequest(c, {
+  await audit.record(db, projectId, {
     action: 'deal_label.deleted',
+    actorId: author.actorId,
+    actorApiKeyId: author.actorApiKeyId ?? null,
+    ip: author.ip ?? null,
     entity: { type: 'deal_label', id: label.id },
     details: { before: { name: label.name, color: label.color }, dealCount },
   })
-  return c.json<DealLabelDeleteResult>({ dealCount })
+  return dealCount
 }
 
-/** Маршруты справочника меток: `/api/v1/deal-labels`. Ключу API открыт только список. */
+async function deleteLabel(c: Ctx) {
+  const label = await lockLabel(c, c.req.param('id') ?? '')
+  if (!label) return fail(c, 404, 'LABEL_NOT_FOUND')
+  return c.json<DealLabelDeleteResult>({ dealCount: await removeDealLabel(authorOf(c), label) })
+}
+
+/** Маршруты справочника меток: `/api/v1/deal-labels`. Ключу API открыты список, создание и правка. */
 export function dealLabelsRoutes() {
-  const app = new OpenAPIHono<PermissionsEnv>()
+  const app = new OpenAPIHono<PermissionsEnv>({ defaultHook: refusalHook('INVALID_INPUT') })
   app.openapi(listDealLabelsRoute, async (c) =>
     c.json<DealLabelSummary[], 200>(await listDealLabels(c.get('db'), c.get('projectId')), 200),
   )
-  return (
-    app
-      .post('/', requirePermission('pipelines', 'create'), createLabel)
-      // …/order — до …/:id: иначе «order» читался бы как id метки.
-      .put('/order', requirePermission('pipelines', 'edit'), reorderLabels)
-      .patch('/:id', requirePermission('pipelines', 'edit'), updateLabel)
-      .delete('/:id', requirePermission('pipelines', 'delete'), deleteLabel)
-  )
+  app.openapi(createDealLabelRoute, async (c) => typed(await createLabel(c)))
+  app.openapi(updateDealLabelRoute, async (c) => typed(await updateLabel(c)))
+  return app
+    .put('/order', requirePermission('pipelines', 'edit'), reorderLabels)
+    .delete('/:id', requirePermission('pipelines', 'delete'), deleteLabel)
 }
