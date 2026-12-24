@@ -44,7 +44,8 @@ describe('созданное в CRM у прежней копии: план по�
         select r.* from (select * from task where project_id = ${alpi} limit 1) one,
           unnest(${ids}::uuid[]) copy, generate_series(1, ${TASKS}::int) n,
           jsonb_populate_record(null::task, to_jsonb(one)
-            || jsonb_build_object('id', gen_random_uuid(), 'deal_id', copy, 'deleted_at', null)) r
+            || jsonb_build_object('id', gen_random_uuid(), 'deal_id', copy, 'subject', 'Задача ' || n,
+              'deleted_at', null)) r
       `.execute(trx)
       // Половина задач — из Pipedrive.
       await sql`

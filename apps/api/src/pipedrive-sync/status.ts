@@ -419,9 +419,7 @@ export async function listIssues(
       id: r.id,
       entity: r.entity === DEAL_COPY ? 'deal' : r.entity,
       pipedriveId:
-        r.entity === DEAL_COPY
-          ? (numbers.get(r.pipedrive_id)?.toString() ?? null)
-          : r.pipedrive_id,
+        r.entity === DEAL_COPY ? (numbers.get(r.pipedrive_id)?.toString() ?? null) : r.pipedrive_id,
       code: r.code,
       blocking: r.blocking,
       account: r.account,
