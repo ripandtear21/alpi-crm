@@ -45,12 +45,19 @@ Source: пункты 7, 8 и 10 решения владельца 2026-12-24 (`.
 ## Done when
 
 - [ ] Тесты товаров: процент, сумма, налог двух видов, 2,5, примечание; сменилась только скидка — строка обновилась; сумма сделки та же; вариация и отрицательная цена видны в итоге.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0, `pnpm vitest run apps/api/src/pipedrive-sync/load-lines.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
 - [ ] Тест: «Тип закриття» остался полем, скидки у товара нет.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-lines.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
 - [ ] Тесты участников: один (запроса нет), трое, счётчика нет, участник не записан, убран в Pipedrive, добавлен вручную, отказ по лимиту и продолжение.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-participants.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
 - [ ] Тесты должности, дня рождения, меток, мессенджеров, места, важности, ссылки Drive, заметки в 100 000 знаков и с таблицей.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0, то же с tasks, task-priority, notes, files · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
 - [ ] Повтор и опрос — `unchanged`; данные прежней загрузки перенесены из служебной таблицы без повторов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0, то же с load-lines, deal-participants, contacts, tasks, notes, files · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
 - [ ] Перебор обрывов (20 файлов `load-crash-*`) зелёный с новыми записями в подставных данных. Предел 360 точек не поднят; упёрлись — остановиться и написать управляющей сессии.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-crash-*.test.ts` exit 0, все 20 файлов по одному, точек 358, до перебазирования на #493 · mac - · ffd2f5ab
 - [ ] Сверка архива с CRM: «без следа» — 0; тест памяти загрузки (`load-memory.test.ts`) зелёный.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-memory.test.ts` exit 0, `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: перенос данных, деньги, личные данные). Своего экрана нет, снимки — в crm-pipedrive-sync/37.
