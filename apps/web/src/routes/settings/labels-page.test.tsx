@@ -224,6 +224,28 @@ describe('экран меток сделок', () => {
     expect(screen.queryByRole('list', { name: 'Мітки угод' })).toBeNull()
   })
 
+  it('метка удалена во время поиска, осталось двадцать — поле поиска не исчезает, пока в нём текст', async () => {
+    const many = Array.from({ length: 21 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    await renderAt('/settings/labels', { api: fakeDealLabelsApi({ labels: many }) })
+    await list()
+    const search = screen.getByRole('searchbox', { name: 'Пошук мітки' })
+    fireEvent.change(search, { target: { value: 'мітка 2' } })
+    await waitFor(async () =>
+      expect(await shownNames()).toEqual(['Мітка 2', 'Мітка 20', 'Мітка 21']),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Видалити мітку «Мітка 21»' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити' }))
+    await waitFor(async () => expect(await shownNames()).toEqual(['Мітка 2', 'Мітка 20']))
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Пошук мітки' }), {
+      target: { value: '' },
+    })
+    await waitFor(async () => expect(await shownNames()).toHaveLength(20))
+    expect(screen.queryByRole('searchbox', { name: 'Пошук мітки' })).toBeNull()
+  })
+
   it('длинный справочник рисуется по сто строк; «Показати ще» добавляет остальные', async () => {
     const many = Array.from({ length: 103 }, (_, i) =>
       dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),

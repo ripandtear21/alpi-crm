@@ -33,7 +33,7 @@ import { Checkbox } from '../../ui/checkbox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import { DateInput, UNFINISHED, useDateProblem } from '../date-input/date-input.tsx'
 import { LabelChip } from '../deal-labels/label-chip.tsx'
-import { LABEL_SEARCH_FROM, useLabelSearch } from '../deal-labels/label-search.ts'
+import { useLabelSearch } from '../deal-labels/label-search.ts'
 import './filter-menu.css'
 import { ObjectIcon, TrashIcon } from './filter-menu-icons.tsx'
 import { RecordPicker, recordKindOf, ValueChips } from './record-picker.tsx'
@@ -489,7 +489,7 @@ function LabelSetControl({
       .filter((id) => !known.has(id))
       .map((id) => ({ value: id, label: t('editor.deletedLabel') })),
   ]
-  const { query, setQuery, found } = useLabelSearch(items, choiceLabel)
+  const { query, setQuery, found, offered } = useLabelSearch(items, choiceLabel)
   const toggle = (id: string, on: boolean) => {
     const next = items
       .map((item) => item.value)
@@ -499,7 +499,7 @@ function LabelSetControl({
   return (
     <fieldset className="ui-field condition-values__item deal-label-picker__list">
       <legend className="ui-field__label">{t('editor.value')}</legend>
-      {items.length > LABEL_SEARCH_FROM && (
+      {offered && (
         <Input
           type="search"
           size="sm"

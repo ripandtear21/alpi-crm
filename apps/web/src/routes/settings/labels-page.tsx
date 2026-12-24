@@ -19,7 +19,7 @@ import {
   useDealLabelsApi,
 } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelChip } from '../../components/deal-labels/label-chip.tsx'
-import { LABEL_SEARCH_FROM, useLabelSearch } from '../../components/deal-labels/label-search.ts'
+import { useLabelSearch } from '../../components/deal-labels/label-search.ts'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -219,7 +219,7 @@ function LabelsEditor({
           поле новой метки той же ширины, что поля строк (тикет crm-pipedrive-look/64). */}
       <div className="directory__card labels__card">
         {labels.data.length === 0 && <p>{t('labels.empty')}</p>}
-        {labels.data.length > LABEL_SEARCH_FROM && (
+        {search.offered && (
           <Input
             type="search"
             size="sm"
