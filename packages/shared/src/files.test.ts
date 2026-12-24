@@ -49,6 +49,8 @@ describe('needsFileWarning', () => {
 
   it('расширение — последнее; точки, пробелы и невидимые знаки в конце его не прячут', () => {
     expect(hasRiskyExtension('фото.jpg.exe')).toBe(true)
+    expect(hasRiskyExtension('CRM.appref-ms')).toBe(true)
+    expect(hasRiskyExtension('сервер.rdp')).toBe(true)
     expect(hasRiskyExtension('фото.jpg.exe. .')).toBe(true)
     // Знаки направления текста и нулевой ширины на экране не видны.
     expect(hasRiskyExtension('x.bat\u200e')).toBe(true)

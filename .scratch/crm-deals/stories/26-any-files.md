@@ -109,7 +109,7 @@ Code: `apps/web/src/components/note-editor/note-image.ts:25-30` · key lines: 26
 
 ## 7. Предупреждение под названием
 
-Code: `packages/shared/src/files.ts:60-65` · key lines: 61, 63, 64
+Code: `packages/shared/src/files.ts:62-67` · key lines: 63, 65, 66
 ```ts
 export function needsFileWarning(file: { name: string; contentType: string }): boolean {
   if (hasRiskyExtension(file.name)) return true
@@ -147,4 +147,4 @@ export function needsFileWarning(file: { name: string; contentType: string }): b
    - Строки: `apps/api/src/files/files.ts:254-264`
 3. Почему у архива нет предупреждения, а у «фото.jpg» с видом `application/octet-stream` есть?
    - Ответ: Архив сервер не опознаёт никогда, это обычный файл. Настоящее фото он бы опознал, значит, содержимое не то, что обещает имя.
-   - Строки: `packages/shared/src/files.ts:60-65`
+   - Строки: `packages/shared/src/files.ts:62-67`

@@ -39,6 +39,8 @@ const RISKY_EXTENSIONS = words(`
   exe com scr pif cpl dll sys msi msp msix appx jar jnlp apk aab ipa app dmg pkg iso img vhd vhdx
   deb rpm run appimage reg inf lnk url webloc desktop scf gadget workflow terminal mobileconfig
   docm dotm xlsm xltm xlam xll pptm potm ppam ppsm sldm slk iqy
+  msc rdp application appref-ms appinstaller msixbundle appxbundle settingcontent-ms library-ms
+  search-ms wsc sct msu diagcab mpkg scpt applescript inetloc fileloc webarchive
 `)
 
 /** Расширения, которые обещают картинку из NOTE_IMAGE_TYPES. */
