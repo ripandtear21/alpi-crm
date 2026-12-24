@@ -691,6 +691,15 @@ describe('лиды Pipedrive', () => {
         fields,
       ),
     ).toEqual({ [CITY_KEY]: 'Львів', [BUDGET_KEY]: { value: 5, currency: 'UAH' } })
+    // Описаний этих полей CRM ещё не читала: значение не теряется, сумма и интервал — с парой.
+    const late = { [CITY_KEY]: 'Львів', [BUDGET_KEY]: 5, [`${BUDGET_KEY}_currency`]: 'UAH', x: 1 }
+    const period = `d${'9'.padStart(39, '0')}`
+    const dates = { [period]: '2026-01-01', [`${period}_until`]: '2026-01-05' }
+    expect(leadCustomFields({ id: L1, ...late, ...dates }, new Map())).toEqual({
+      [CITY_KEY]: 'Львів',
+      [BUDGET_KEY]: { value: 5, currency: 'UAH' },
+      [period]: { value: '2026-01-01', until: '2026-01-05' },
+    })
     expect(leadCustomFields({ custom_fields: { [CITY_KEY]: 'Дніпро' } }, fields)).toEqual({
       [CITY_KEY]: 'Дніпро',
     })
