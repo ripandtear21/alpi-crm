@@ -350,7 +350,7 @@ describe('список сделок', () => {
     await waitFor(async () => expect(await titles()).toEqual(['Велика', 'Середня', 'Мала']))
   }, 15_000)
 
-  it('сортировка по любой колонке: заголовок каждой колонки, кроме «Мітки», — кнопка, «Виграно» и «Програно» в обе стороны, пустые в конце (тикет crm-filters/24)', async () => {
+  it('сортировка по любой колонке: заголовок каждой колонки, кроме меток, товаров и последней заявки, — кнопка, «Виграно» и «Програно» в обе стороны, пустые в конце (тикет crm-filters/24)', async () => {
     // Закрытые — по ссылке «Показати закриті угоди» (тикет crm-pipedrive-look/37).
     const api = await renderAt(
       '/deals/list?closed=1',
@@ -376,8 +376,9 @@ describe('список сделок', () => {
     )
     expect(headers.length).toBeGreaterThanOrEqual(16)
     for (const th of headers) {
-      // «Мітки» — набор меток, сортировки по ней нет (тикет crm-pipedrive-look/27).
-      if (th.textContent === 'Мітки') {
+      // «Мітки» и «Товари» — набор, а не одно значение (тикеты crm-pipedrive-look/27,
+      // crm-filters/43); по полям последней заявки сортировки тоже нет (там же).
+      if (/^(Мітки|Товари)$|\(остання реєстрація\)$/.test(th.textContent ?? '')) {
         expect(within(th).queryByRole('button')).toBeNull()
         continue
       }
@@ -1648,7 +1649,7 @@ describe('список сделок', () => {
       expect(screen.queryByText('Київ')).toBeNull()
     }, 15_000)
 
-    it('«Вивантажити CSV» не передаёт колонки контакта и организации: выгрузка их не делает', async () => {
+    it('«Вивантажити CSV» передаёт все колонки экрана, и контакта с организацией тоже (тикет crm-filters/43)', async () => {
       const api = fakeListsApi({ deals: [fakeDealRow({ contactPhone: '+380671112233' })] })
       api.customFields = [relatedField(ORG_FIELD, 'organization', 'galuz', 'Галузь')]
       api.savedColumns.deals = [
@@ -1662,9 +1663,58 @@ describe('список сделок', () => {
       await exportFromMenu()
       await waitFor(() => expect(api.calls.some((c) => c.method === 'exportCsv')).toBe(true))
       expect(api.calls.find((c) => c.method === 'exportCsv')?.value).toMatchObject({
-        columns: ['title', 'amount'],
+        columns: ['title', 'contact.phone', 'amount', `organization.custom.${ORG_FIELD}`],
       })
     })
+
+    it('дата закрытия, время обновления, товары и последняя заявка (тикет crm-filters/43)', async () => {
+      const api = fakeListsApi({
+        deals: [
+          fakeDealRow({
+            title: 'Угода з товарами',
+            expectedCloseDate: '2026-12-31',
+            updatedAt: '2026-12-05T10:00:00.000Z',
+            productSummary: { names: ['Курс А', 'Курс Б'], lines: 3 },
+            lastRegistration: { webinar: 'Зимовий вебінар', utmTerm: null },
+          }),
+          fakeDealRow({
+            title: 'Порожня угода',
+            productSummary: { names: [], lines: 0 },
+            lastRegistration: null,
+          }),
+        ],
+      })
+      api.savedColumns.deals = ['title', 'expectedCloseDate', 'updatedAt']
+      await renderAt('/deals/list', api)
+      expect(await within(await table()).findByText('31.12.2026')).toBeTruthy()
+      expect(within(await table()).getByText('05.12.2026')).toBeTruthy()
+      // Товары и заявка — лишний запрос к базе: пока колонок нет, их не просят.
+      expect(requestedColumns(api)).toEqual([])
+
+      await addColumn('Угода', 'Товари')
+      await addColumn('Угода', 'Вебінар (остання реєстрація)')
+      await addColumn('Угода', 'UTM term (остання реєстрація)')
+
+      const products = await within(await table()).findByText('Курс А, Курс Б (3)')
+      expect(products.getAttribute('title')).toBe('Курс А, Курс Б (3)')
+      expect(await within(await table()).findByText('Зимовий вебінар')).toBeTruthy()
+      expect(requestedColumns(api)).toEqual([
+        'products',
+        'registration.webinar',
+        'registration.utmTerm',
+      ])
+      for (const name of ['Товари', 'Вебінар (остання реєстрація)']) {
+        const header = screen.getByRole('columnheader', { name })
+        expect(header.getAttribute('aria-sort')).toBeNull()
+      }
+      const empty = within(await table()).getByRole('row', { name: /Порожня угода/ })
+      expect(
+        within(empty)
+          .getAllByRole('cell')
+          .slice(-3)
+          .map((cell) => cell.textContent),
+      ).toEqual(['', '', ''])
+    }, 15_000)
 
     /**
      * Сделки с сохранёнными колонками телефона и своего поля контакта; `fail` — отказ на запрос
@@ -2075,6 +2125,33 @@ describe('закрытые сделки в списке (тикет crm-pipedriv
       'Відкрита',
       'Ще відкрита',
     ])
+  }, 15_000)
+
+  it('«Масова дія → усі за фільтром» с отбором по телефону отдаёт серверу само условие (тикет crm-filters/43)', async () => {
+    const api = fakeListsApi({
+      deals: ['Одна', 'Друга', 'Третя'].map((title, i) =>
+        fakeDealRow({ title, contactPhone: i === 2 ? '+380500004404' : `+38067000110${i}` }),
+      ),
+    })
+    api.pageSize = 1
+    const phone = { field: 'contact.phone', op: 'contains', value: '38067' }
+    await renderAt(
+      `/p/alpi/deals/list?closed=1&filter=${encodeURIComponent(JSON.stringify({ and: [phone] }))}`,
+      api,
+    )
+    await waitFor(async () => expect(await titles()).toHaveLength(1))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Вибрати всі 2 за фільтром' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    expect(within(dialog).getByText('Усі записи за фільтром: 2')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    await waitFor(() => expect(api.calls.some((c) => c.method === 'startBulk')).toBe(true))
+    // Не перечень id: кого коснётся действие, решает сервер по охвату того, кто его запустил.
+    expect(api.calls.find((c) => c.method === 'startBulk')?.value).toMatchObject({
+      selection: { filter: { and: [phone] } },
+    })
   }, 15_000)
 
   it('«Масова дія → усі за фільтром» с закрытыми берёт все статусы', async () => {

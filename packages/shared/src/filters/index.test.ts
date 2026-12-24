@@ -30,6 +30,9 @@ const ID_OPS = ['eq', 'neq', 'in', 'not_in'] as const
 const USER_OPS = [...ID_OPS, 'in_team', 'empty', 'not_empty'] as const
 const NUMBER_OPS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const
 const EMPTY = ['empty', 'not_empty'] as const
+/** Все телефоны и адреса контакта (crm-filters/43): наборы операторов из тикета. */
+const PHONE_OPS = ['contains', ...EMPTY] as const
+const EMAIL_OPS = ['contains', 'eq', ...EMPTY] as const
 /** Поле с несколькими вариантами (метки сделки, crm-pipedrive-look/44): восемь операторов. */
 const SET_OPS = [
   'eq',
@@ -97,6 +100,8 @@ const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
   'product.createdAt': DATE_OPS,
   // Основной контакт и организация сделки (crm-filters/16): операторы — как у их списков.
   'contact.name': TEXT_OPS,
+  'contact.phone': PHONE_OPS,
+  'contact.email': EMAIL_OPS,
   // Должность и день рождения (crm-deals/23): день — операторы своего поля «дата», с «між».
   'contact.jobTitle': [...TEXT_OPS, ...EMPTY],
   'contact.birthday': [...DATE_OPS, 'between', ...EMPTY],
@@ -122,6 +127,10 @@ const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
   'registration.utmSource': [...TEXT_OPS, ...EMPTY],
   'registration.utmMedium': [...TEXT_OPS, ...EMPTY],
   'registration.utmCampaign': [...TEXT_OPS, ...EMPTY],
+  // Вебинар и ещё две метки (crm-filters/43) — как UTM Campaign.
+  'registration.webinar': [...TEXT_OPS, ...EMPTY],
+  'registration.utmContent': [...TEXT_OPS, ...EMPTY],
+  'registration.utmTerm': [...TEXT_OPS, ...EMPTY],
 }
 
 /** Строки таблицы сделок, чьё поле начинается с `prefix` (`task.`, `product`…): те же операторы. */
@@ -157,6 +166,8 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
   deals: DEALS_EXPECTED,
   contacts: {
     name: TEXT_OPS,
+    phone: PHONE_OPS,
+    email: EMAIL_OPS,
     jobTitle: [...TEXT_OPS, ...EMPTY],
     birthday: [...DATE_OPS, 'between', ...EMPTY],
     language: [...ID_OPS, ...EMPTY],
@@ -217,6 +228,10 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
         return '2026-03-01'
       case 'text':
         return 'Київ'
+      case 'phone':
+        return '067 000'
+      case 'email':
+        return 'olena@example.com'
       case 'boolean':
         return true
       case 'stage_entry':

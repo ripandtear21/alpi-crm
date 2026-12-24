@@ -69,9 +69,15 @@
 // поля с несколькими вариантами, значение — список id меток (до FILTER_LIMITS.listValues); у
 // контактов, организаций и задач — `deal.labels`. Метки — строки deal_label_link
 // (packages/db/migrations/0050_deal_labels.ts), SQL — apps/api/src/filters/compile.ts.
+//
+// Телефон и email контакта, вебинар и UTM Content / Term заявки (тикет crm-filters/43): `phone` и
+// `email` смотрят все номера и адреса контакта, `registration.webinar`, `.utmContent`, `.utmTerm` —
+// любую регистрацию сделки. Контакт вне охвата чтения контактов того, кто смотрит, условиям по
+// телефону и email не отвечает: иначе перебор цифр по счётчику списка восстановил бы чужой номер.
 
 import { calendarDayProblem, DATE_YEAR_MAX, DATE_YEAR_MIN } from '../fields/values.ts'
 import { hasNul } from '../nul.ts'
+import { phoneSearchDigits } from '../phone.ts'
 import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
 import {
   CUSTOM_FIELD_VIAS,
@@ -122,7 +128,10 @@ export type ConditionEntity = (typeof CONDITION_ENTITIES)[number]
  * - boolean — да / нет;
  * - stage_entry — вход на этап («увійшов на етап»): значение StageEntryValue;
  * - id_set — набор записей справочника у записи (метки сделки, тикет crm-pipedrive-look/44):
- *   операторы поля с несколькими вариантами, значение — непустой список uuid без повторов.
+ *   операторы поля с несколькими вариантами, значение — непустой список uuid без повторов;
+ * - phone — телефоны контакта (тикет crm-filters/43): «содержит цифры» — хотя бы одна цифра, пробелы,
+ *   скобки и «+» значения не важны; «пусто» — ни одного номера;
+ * - email — адреса контакта (там же): часть адреса или адрес целиком без учёта регистра.
  */
 export type FilterFieldType =
   | 'id'
@@ -135,6 +144,8 @@ export type FilterFieldType =
   | 'boolean'
   | 'stage_entry'
   | 'id_set'
+  | 'phone'
+  | 'email'
 
 export interface FilterFieldSpec {
   type: FilterFieldType
@@ -199,6 +210,8 @@ const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
   // Как у пользовательского поля «несколько вариантов» (customOperators): «є» — ровно этот набор,
   // «не є», «є всі», «немає всіх», «є будь-яка з», «немає жодної з».
   id_set: ['eq', 'neq', 'contains', 'not_contains', 'in', 'not_in'],
+  phone: ['contains'],
+  email: ['contains', 'eq'],
 }
 
 /** Операторы поля: по типу и свои, у пустого поля — ещё «пусто» и «не пусто». */
@@ -219,6 +232,9 @@ export type NextTaskState = (typeof NEXT_TASK_STATES)[number]
 /** Системные поля фильтра контактов; с префиксом `contact.` — поля основного контакта сделки. */
 const CONTACT_FILTER_FIELDS = {
   name: { type: 'text' },
+  /** Любой номер и любой адрес контакта (тикет crm-filters/43), не только основной. */
+  phone: { type: 'phone', nullable: true },
+  email: { type: 'email', nullable: true },
   /** Должность и день рождения (тикет crm-deals/23). */
   jobTitle: { type: 'text', nullable: true },
   birthday: { type: 'day', nullable: true },
@@ -388,9 +404,13 @@ const REGISTRATION_FIELDS = {
   registeredAt: { type: 'date', nullable: true },
   form: { type: 'text', nullable: true },
   pageUrl: { type: 'text', nullable: true },
+  /** Вебинар и ещё две метки UTM (тикет crm-filters/43). */
+  webinar: { type: 'text', nullable: true },
   utmSource: { type: 'text', nullable: true },
   utmMedium: { type: 'text', nullable: true },
   utmCampaign: { type: 'text', nullable: true },
+  utmContent: { type: 'text', nullable: true },
+  utmTerm: { type: 'text', nullable: true },
 } as const satisfies Record<string, FilterFieldSpec>
 
 /** Системные поля фильтров по спискам и задачам. */
@@ -595,9 +615,13 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
         : null
     case 'date':
       return isFilterMoment(value) ? value : null
-    case 'text': {
+    case 'text':
+    case 'email':
+    case 'phone': {
       if (typeof value !== 'string') return null
       const text = value.trim()
+      // Телефон ищется по цифрам: без них условие подошло бы любому номеру.
+      if (spec.type === 'phone' && phoneSearchDigits(text) === '') return null
       return text !== '' && text.length <= FILTER_LIMITS.text && !hasNul(text) ? text : null
     }
     case 'boolean':
@@ -922,6 +946,37 @@ export function relatedColumnRef(entity: FilterEntity, column: string): CustomFi
   return ref?.via !== undefined && records.includes(ref.via) ? ref : null
 }
 
+/** Поля последней заявки сделки, которые показывает список сделок (тикет crm-filters/43). */
+export const DEAL_REGISTRATION_FIELDS = [
+  'webinar',
+  'utmSource',
+  'utmMedium',
+  'utmCampaign',
+  'utmContent',
+  'utmTerm',
+] as const
+export type DealRegistrationField = (typeof DEAL_REGISTRATION_FIELDS)[number]
+export type DealRegistrationColumn = `registration.${DealRegistrationField}`
+
+/** Колонки последней заявки сделки: `registration.<поле>`, как у условий фильтра. Сортировки нет. */
+export const DEAL_REGISTRATION_COLUMNS: readonly DealRegistrationColumn[] =
+  DEAL_REGISTRATION_FIELDS.map((field) => `registration.${field}` as const)
+
+/** Поле заявки колонки списка сделок `registration.<поле>`; другая колонка — null. */
+export function dealRegistrationField(column: string): DealRegistrationField | null {
+  return DEAL_REGISTRATION_FIELDS.find((field) => column === `registration.${field}`) ?? null
+}
+
+/** Товары сделки в списке (тикет crm-filters/43): разные названия по порядку строк и число строк. */
+export interface DealProductSummary {
+  names: string[]
+  lines: number
+}
+
+/** Ячейка «Товари» — одна на экран и выгрузку: «Курс А, Курс Б (3)»; без товаров — пусто. */
+export const dealProductsText = ({ names, lines }: DealProductSummary): string =>
+  lines === 0 ? '' : `${names.join(', ')} (${lines})`
+
 /** Колонки списков: ключ — для выбора колонок, сортировки и выгрузки CSV. */
 export const LIST_COLUMNS = {
   deals: [
@@ -941,10 +996,16 @@ export const LIST_COLUMNS = {
     'lostReason',
     'archivedAt',
     'nextTask',
+    // Ожидаемая дата закрытия, «Час оновлення» и товары (тикет crm-filters/43).
+    'expectedCloseDate',
+    'updatedAt',
+    'products',
     // «Мітки» (тикет crm-pipedrive-look/27): метки сделки чипами; сортировки по ней нет.
     'labels',
     // Поля основного контакта и организации (тикет crm-pipedrive-look/16), без сортировки.
     ...DEAL_RELATED_COLUMNS,
+    // Вебинар и UTM последней заявки (тикет crm-filters/43), без сортировки.
+    ...DEAL_REGISTRATION_COLUMNS,
   ],
   contacts: [
     'name',
@@ -994,20 +1055,19 @@ export const DEFAULT_LIST_COLUMNS: { [E in FilterEntity]: readonly ListColumn<E>
  * Поля сортировки сделок, которых нет среди колонок списка: их предлагает «Сортувати за»
  * канбана (тикет crm-filters/24, как в нашем Pipedrive).
  */
-const DEAL_SORT_EXTRA = [
-  'updatedAt',
-  'expectedCloseDate',
-  'doneTaskCount',
-  'openTaskCount',
-  'productCount',
-] as const
+const DEAL_SORT_EXTRA = ['doneTaskCount', 'openTaskCount', 'productCount'] as const
 
 /**
- * Колонки списка сделок без сортировки: «Мітки» — набор, а не одно значение (тикет 27); поля
- * контакта и организации (тикет crm-pipedrive-look/16) — сортировки по ним нет, как в
- * `crm-filters/24`.
+ * Колонки списка сделок без сортировки: «Мітки» и товары — набор, а не одно значение (тикет 27; по
+ * числу товаров — `productCount`); поля контакта и организации (тикет crm-pipedrive-look/16) и
+ * последней заявки — сортировки по ним нет, как в `crm-filters/24`.
  */
-const DEAL_UNSORTED = ['labels', ...DEAL_RELATED_COLUMNS] as const
+const DEAL_UNSORTED = [
+  'labels',
+  'products',
+  ...DEAL_RELATED_COLUMNS,
+  ...DEAL_REGISTRATION_COLUMNS,
+] as const
 type DealUnsorted = (typeof DEAL_UNSORTED)[number]
 const DEAL_SORTED_COLUMNS = LIST_COLUMNS.deals.filter(
   (column): column is Exclude<ListColumn<'deals'>, DealUnsorted> =>
@@ -1108,26 +1168,32 @@ export function parseKanbanSort(raw: unknown): KanbanSort | null {
   return { column: column as KanbanSortColumn, direction }
 }
 
+/** Разбор перечня колонок (parseColumns). */
+export type ColumnsResult =
+  | { ok: true; columns: string[] }
+  | { ok: false; unknownCustomField?: string; unknownColumn?: string }
+
 /**
  * Колонки списка из перечня `raw` (выгрузка: `columns=a,b,c`): системные — из LIST_COLUMNS,
  * пользовательские — `custom.<id|код>` из каталога `custom` (в ответе — `custom.<id>`), у сделок —
  * ещё свои поля контакта и организации `contact.custom.<id|код>`, `organization.custom.<id|код>`
  * (поля каталога с `via`, в ответе — с id; тикет crm-pipedrive-look/16).
- * Повторы убираются. Пустой перечень, незнакомая колонка — `{ ok: false }`; пользовательское
- * поле не из каталога — ещё и `unknownCustomField` (API отвечает 422, как на неизвестный код).
+ * Повторы убираются. Пустой перечень — `{ ok: false }`, незнакомая колонка — ещё и
+ * `unknownColumn` (API называет её в отказе, тикет crm-filters/43); пользовательское поле не из
+ * каталога — `unknownCustomField` (API отвечает 422, как на неизвестный код).
  */
 export function parseColumns(
   entity: FilterEntity,
   raw: readonly string[],
   custom: readonly CustomFilterField[] = [],
-): { ok: true; columns: string[] } | { ok: false; unknownCustomField?: string } {
+): ColumnsResult {
   const known: readonly string[] = LIST_COLUMNS[entity]
   const columns: string[] = []
   for (const column of raw) {
     const ref = parseCustomRef(column) ?? relatedColumnRef(entity, column)
     const found = ref && !ref.part ? findCustomField(custom, ref.key, ref.via) : undefined
     if (ref && !found) return { ok: false, unknownCustomField: column }
-    if (!ref && !known.includes(column)) return { ok: false }
+    if (!ref && !known.includes(column)) return { ok: false, unknownColumn: column }
     const key = found ? customFieldKey(found.id, undefined, ref?.via) : column
     if (!columns.includes(key)) columns.push(key)
   }

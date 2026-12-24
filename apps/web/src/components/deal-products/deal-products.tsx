@@ -14,7 +14,7 @@ import {
   TAX_METHODS,
   type TaxMethod,
 } from '@alpi/shared'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -26,7 +26,8 @@ import './deal-products.css'
 // добавить, изменить, убрать. «Сума по товарах» сумму сделки не меняет (ответ владельца
 // 13.0.4): если они расходятся, кнопка «Підставити» ставит сумму строк в сумму сделки.
 // Скидка, налог, примечание и дробное количество — тикет crm-deals/22; сумму строки считает
-// lineTotal (packages/shared/src/deal-lines.ts), та же, что на сервере.
+// lineTotal (packages/shared/src/deal-lines.ts), та же, что на сервере. Поля строки (LineFields) и их
+// разбор (readDraft) — общие с окном «Нова угода» (new-deal-products.tsx, тикет crm-deals/31).
 
 export interface ProductLine {
   id: string
@@ -157,7 +158,7 @@ export function DealProducts(props: DealProductsProps) {
 export type LineValues = Pick<ProductLine, (typeof LINE_VALUE_FIELDS)[number]>
 
 /** Строка в полях ввода; пустые скидка и налог — пустые поля, а не нули. */
-interface LineDraft {
+export interface LineDraft {
   quantity: string
   unitPrice: string
   discount: string
@@ -178,15 +179,15 @@ const draftOf = (line: ProductLine): LineDraft => ({
 })
 
 /** Что в полях не так: ключ текста `products.problems`. */
-type Problem = 'quantity' | 'unitPrice' | 'discount' | 'discountTooLarge' | 'tax'
+export type Problem = 'quantity' | 'unitPrice' | 'discount' | 'discountTooLarge' | 'tax'
 
 /**
- * Поля ввода → значения строки; границы — как в API (apps/api/src/deals/lines.ts). Скидка, которая
- * уже не помещается в строку, не мешает править примечание и налог.
+ * Поля ввода → значения строки; границы — как в API (apps/api/src/deals/lines.ts). У записанной
+ * строки `saved` скидка, которая уже не помещается в неё, не мешает править примечание и налог.
  */
-function readDraft(
-  line: ProductLine,
+export function readDraft(
   draft: LineDraft,
+  saved?: ProductLine,
 ): { values: LineValues } | { problem: Problem } {
   const quantity = readQuantity(draft.quantity)
   if (quantity === undefined) return { problem: 'quantity' }
@@ -210,7 +211,8 @@ function readDraft(
     taxMethod: draft.taxMethod,
     comment: draft.comment.trim() || null,
   }
-  const samePrice = LINE_DISCOUNT_FIELDS.every((key) => values[key] === line[key])
+  const samePrice =
+    saved !== undefined && LINE_DISCOUNT_FIELDS.every((key) => values[key] === saved[key])
   return samePrice || discountFits(values) ? { values } : { problem: 'discountTooLarge' }
 }
 
@@ -241,6 +243,192 @@ function LineView({ line, money }: { line: ProductLine; money: (value: number) =
   )
 }
 
+/** Ошибка строки: текст и поле, у которого она стоит (null — у строки целиком). */
+export interface LineError {
+  field: 'quantity' | 'unitPrice' | 'discount' | 'tax' | null
+  text: string
+}
+
+/** Какие из полей под строкой показаны без кнопки «⋯». */
+export interface LineTerms {
+  discount: boolean
+  tax: boolean
+  comment: boolean
+}
+
+/**
+ * Поля одной строки: количество, цена, сумма, под ними скидка, налог и примечание. Общие у строки
+ * сделки (LineItem) и у строки окна «Нова угода» (new-deal-products.tsx, тикет crm-deals/31).
+ */
+export function LineFields({
+  name,
+  draft,
+  onDraft,
+  currency,
+  pricePlaceholder,
+  total,
+  error,
+  filled,
+  open,
+  onOpen,
+  busy = false,
+  action,
+  onRemove,
+}: {
+  name: string
+  draft: LineDraft
+  onDraft: (change: Partial<LineDraft>) => void
+  currency: DealProductsProps['currency']
+  pricePlaceholder?: string
+  /** Сумма строки, уже текстом. */
+  total: string
+  error: LineError | null
+  /** Пустые скидка, налог и примечание открываются кнопкой; заполненные видны всегда. */
+  filled: LineTerms
+  open: boolean
+  onOpen: (open: boolean) => void
+  busy?: boolean
+  action?: ReactNode
+  onRemove: () => void
+}) {
+  const { t } = useTranslation('deal-card')
+  const errorId = useId()
+  const allFilled = filled.discount && filled.tax && filled.comment
+  const withTerms = open || filled.discount || filled.tax || filled.comment
+  const invalid = (field: LineError['field']) =>
+    error?.field === field ? { 'aria-invalid': true, 'aria-describedby': errorId } : {}
+  return (
+    <>
+      <span className="deal-products__name">{name}</span>
+      <Input
+        size="sm"
+        inputMode="decimal"
+        aria-label={t('products.quantity')}
+        {...invalid('quantity')}
+        value={draft.quantity}
+        onChange={(event) => onDraft({ quantity: event.target.value })}
+      />
+      <Input
+        size="sm"
+        inputMode="decimal"
+        aria-label={t('products.unitPrice')}
+        placeholder={pricePlaceholder}
+        {...invalid('unitPrice')}
+        value={draft.unitPrice}
+        onChange={(event) => onDraft({ unitPrice: event.target.value })}
+      />
+      <span className="deal-products__end">
+        <b className="deal-products__sum">{total}</b>
+        {!withTerms && action}
+        {!allFilled && (
+          <Button
+            size="sm"
+            variant="quiet"
+            icon
+            aria-expanded={open}
+            aria-label={t('products.termsOf', { name })}
+            title={t('products.terms')}
+            onClick={() => onOpen(!open)}
+          >
+            <span aria-hidden="true">⋯</span>
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="quiet"
+          icon
+          busy={busy}
+          aria-label={t('products.remove', { name })}
+          title={t('products.remove', { name })}
+          onClick={onRemove}
+        >
+          <span aria-hidden="true">✕</span>
+        </Button>
+      </span>
+      {withTerms && (
+        <div className="deal-products__terms">
+          {(open || filled.discount) && (
+            <div className="deal-products__term">
+              <span aria-hidden="true">{t('products.discount')}</span>
+              <Input
+                size="sm"
+                inputMode="decimal"
+                placeholder="0"
+                aria-label={t('products.discount')}
+                {...invalid('discount')}
+                value={draft.discount}
+                onChange={(event) => onDraft({ discount: event.target.value })}
+              />
+              <Select
+                size="sm"
+                aria-label={t('products.discountType')}
+                value={draft.discountType}
+                onChange={(event) => {
+                  const discountType = DISCOUNT_TYPES.find((v) => v === event.target.value)
+                  if (discountType) onDraft({ discountType })
+                }}
+              >
+                <option value="percentage">%</option>
+                <option value="amount">{currency}</option>
+              </Select>
+            </div>
+          )}
+          {(open || filled.tax) && (
+            <div className="deal-products__term">
+              <span aria-hidden="true">{t('products.tax')}</span>
+              <Input
+                size="sm"
+                inputMode="decimal"
+                placeholder="0"
+                aria-label={t('products.taxRate')}
+                {...invalid('tax')}
+                value={draft.tax}
+                onChange={(event) => onDraft({ tax: event.target.value })}
+              />
+              <Select
+                size="sm"
+                aria-label={t('products.taxMethod')}
+                value={draft.taxMethod}
+                onChange={(event) => {
+                  const taxMethod = TAX_METHODS.find((v) => v === event.target.value)
+                  if (taxMethod) onDraft({ taxMethod })
+                }}
+              >
+                {TAX_METHODS.map((method) => (
+                  <option key={method} value={method}>
+                    {t(`products.taxMethods.${method}`)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+          {(open || filled.comment) && (
+            <Textarea
+              className="deal-products__comment-input"
+              rows={2}
+              maxLength={MAX_LINE_COMMENT_LENGTH}
+              aria-label={t('products.comment')}
+              placeholder={t('products.comment')}
+              value={draft.comment}
+              onChange={(event) => onDraft({ comment: event.target.value })}
+            />
+          )}
+          {action}
+        </div>
+      )}
+      {error && (
+        <p id={errorId} className="deal-products__problem" role="alert">
+          {error.text}
+        </p>
+      )}
+    </>
+  )
+}
+
+/** Поле, у которого стоит ошибка разбора. */
+export const fieldOfProblem = (problem: Problem): LineError['field'] =>
+  problem === 'discountTooLarge' ? 'discount' : problem
+
 function LineItem({
   line,
   currency,
@@ -261,24 +449,13 @@ function LineItem({
   const [open, setOpen] = useState(false)
   // Ошибка видна после «Зберегти», а не пока число ещё набирают.
   const [submitted, setSubmitted] = useState(false)
-  const problemId = useId()
-  const set = (change: Partial<LineDraft>) => setDraft((now) => ({ ...now, ...change }))
 
   const initial = draftOf(line)
   const changed = LINE_VALUE_FIELDS.some((key) => draft[key] !== initial[key])
-  const read = readDraft(line, draft)
+  const read = readDraft(draft, line)
   const problem = submitted && 'problem' in read ? read.problem : null
   // Пока правят, сумма строки — та же функция, что на сервере.
   const total = changed && 'values' in read ? lineTotal(read.values) : line.total
-
-  // Пустые скидка, налог и примечание открываются кнопкой; заполненные видны всегда.
-  const filled = {
-    discount: line.discount !== 0,
-    tax: line.tax !== 0 || line.taxMethod !== 'none',
-    comment: line.comment !== null,
-  }
-  const allFilled = filled.discount && filled.tax && filled.comment
-  const withTerms = open || filled.discount || filled.tax || filled.comment
 
   const save = (event: FormEvent) => {
     event.preventDefault()
@@ -293,15 +470,6 @@ function LineItem({
     setDraft(initial)
     setSubmitted(false)
   }
-  const invalid = (...problems: Problem[]) =>
-    problem !== null && problems.includes(problem)
-      ? { 'aria-invalid': true, 'aria-describedby': problemId }
-      : {}
-  const saveButton = changed && (
-    <Button type="submit" size="sm" busy={busy}>
-      {t('products.save')}
-    </Button>
-  )
 
   return (
     <li className="deal-products__line">
@@ -310,127 +478,32 @@ function LineItem({
         aria-label={t('products.line', { name: line.name })}
         onSubmit={save}
       >
-        <span className="deal-products__name">{line.name}</span>
-        <Input
-          size="sm"
-          inputMode="decimal"
-          aria-label={t('products.quantity')}
-          {...invalid('quantity')}
-          value={draft.quantity}
-          onChange={(event) => set({ quantity: event.target.value })}
+        <LineFields
+          name={line.name}
+          draft={draft}
+          onDraft={(change) => setDraft((now) => ({ ...now, ...change }))}
+          currency={currency}
+          total={money(total)}
+          error={
+            problem && { field: fieldOfProblem(problem), text: t(`products.problems.${problem}`) }
+          }
+          filled={{
+            discount: line.discount !== 0,
+            tax: line.tax !== 0 || line.taxMethod !== 'none',
+            comment: line.comment !== null,
+          }}
+          open={open}
+          onOpen={setOpen}
+          busy={busy}
+          action={
+            changed && (
+              <Button type="submit" size="sm" busy={busy}>
+                {t('products.save')}
+              </Button>
+            )
+          }
+          onRemove={onRemove}
         />
-        <Input
-          size="sm"
-          inputMode="decimal"
-          aria-label={t('products.unitPrice')}
-          {...invalid('unitPrice')}
-          value={draft.unitPrice}
-          onChange={(event) => set({ unitPrice: event.target.value })}
-        />
-        <span className="deal-products__end">
-          <b className="deal-products__sum">{money(total)}</b>
-          {!withTerms && saveButton}
-          {!allFilled && (
-            <Button
-              size="sm"
-              variant="quiet"
-              icon
-              aria-expanded={open}
-              aria-label={t('products.termsOf', { name: line.name })}
-              title={t('products.terms')}
-              onClick={() => setOpen(!open)}
-            >
-              <span aria-hidden="true">⋯</span>
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant="quiet"
-            icon
-            busy={busy}
-            aria-label={t('products.remove', { name: line.name })}
-            title={t('products.remove', { name: line.name })}
-            onClick={onRemove}
-          >
-            <span aria-hidden="true">✕</span>
-          </Button>
-        </span>
-        {withTerms && (
-          <div className="deal-products__terms">
-            {(open || filled.discount) && (
-              <div className="deal-products__term">
-                <span aria-hidden="true">{t('products.discount')}</span>
-                <Input
-                  size="sm"
-                  inputMode="decimal"
-                  placeholder="0"
-                  aria-label={t('products.discount')}
-                  {...invalid('discount', 'discountTooLarge')}
-                  value={draft.discount}
-                  onChange={(event) => set({ discount: event.target.value })}
-                />
-                <Select
-                  size="sm"
-                  aria-label={t('products.discountType')}
-                  value={draft.discountType}
-                  onChange={(event) => {
-                    const discountType = DISCOUNT_TYPES.find((v) => v === event.target.value)
-                    if (discountType) set({ discountType })
-                  }}
-                >
-                  <option value="percentage">%</option>
-                  <option value="amount">{currency}</option>
-                </Select>
-              </div>
-            )}
-            {(open || filled.tax) && (
-              <div className="deal-products__term">
-                <span aria-hidden="true">{t('products.tax')}</span>
-                <Input
-                  size="sm"
-                  inputMode="decimal"
-                  placeholder="0"
-                  aria-label={t('products.taxRate')}
-                  {...invalid('tax')}
-                  value={draft.tax}
-                  onChange={(event) => set({ tax: event.target.value })}
-                />
-                <Select
-                  size="sm"
-                  aria-label={t('products.taxMethod')}
-                  value={draft.taxMethod}
-                  onChange={(event) => {
-                    const taxMethod = TAX_METHODS.find((v) => v === event.target.value)
-                    if (taxMethod) set({ taxMethod })
-                  }}
-                >
-                  {TAX_METHODS.map((method) => (
-                    <option key={method} value={method}>
-                      {t(`products.taxMethods.${method}`)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            )}
-            {(open || filled.comment) && (
-              <Textarea
-                className="deal-products__comment-input"
-                rows={2}
-                maxLength={MAX_LINE_COMMENT_LENGTH}
-                aria-label={t('products.comment')}
-                placeholder={t('products.comment')}
-                value={draft.comment}
-                onChange={(event) => set({ comment: event.target.value })}
-              />
-            )}
-            {saveButton}
-          </div>
-        )}
-        {problem && (
-          <p id={problemId} className="deal-products__problem" role="alert">
-            {t(`products.problems.${problem}`)}
-          </p>
-        )}
       </form>
     </li>
   )

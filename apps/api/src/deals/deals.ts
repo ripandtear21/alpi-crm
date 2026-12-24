@@ -70,7 +70,15 @@ import {
   putDealLabel,
   readLabelIds,
 } from './labels.ts'
-import { addLine, productsTotalChange, removeLine, updateLine } from './lines.ts'
+import {
+  addLine,
+  insertNewLines,
+  type NewLine,
+  productsTotalChange,
+  readNewLines,
+  removeLine,
+  updateLine,
+} from './lines.ts'
 import {
   addDealProductRoute,
   deleteDealProductRoute,
@@ -505,6 +513,8 @@ interface NewDeal {
   expectedCloseDate: string | null
   /** Значения пользовательских полей из тела запроса. */
   custom: CustomValues
+  /** Строки товаров; сумму сделки они не меняют. */
+  products?: readonly NewLine[]
   /** Дата создания задним числом; нет — сейчас. */
   createdAt?: string | undefined
   /** Сделка создаётся сразу закрытой: что поменять в новой, чтобы выиграть или проиграть её. */
@@ -615,6 +625,8 @@ async function insertDeal(
       .where('id', '=', id)
       .execute()
   }
+  const lines = await insertNewLines(ctx, { id, currency: deal.currency }, deal.products ?? [])
+  if (!lines.ok) return lines
   const row = await finishNewDeal(ctx, id, custom.value)
   if (!deal.close) return ok({ ...(await dealView(ctx, row)), ...warnings })
   // То же, что «выиграть» и «проиграть»: проверки, история и событие — после deal.created.
@@ -633,6 +645,7 @@ const CREATE_KEYS = [
   'contactId',
   'contact',
   'labelIds',
+  'products',
   'status',
   ...LOSS_KEYS,
 ]
@@ -669,7 +682,8 @@ function readClosing(
 /**
  * Создать сделку с существующим контактом (`contactId`), новым (`contact` — тело как у
  * `POST /v1/contacts`, нужно право «контакты: создавать») или без контакта. Ответственный по
- * умолчанию — сам пользователь. Отказ откатывает и созданный для сделки контакт.
+ * умолчанию — сам пользователь. Товары (`products`) требуют права менять сделки, как строка готовой
+ * сделки (lines.ts). Отказ откатывает и созданный для сделки контакт.
  */
 async function createDeal(
   c: Ctx,
@@ -703,6 +717,11 @@ async function createDeal(
   }
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
+  const products = readNewLines(body.products)
+  if (!products.ok) return products
+  if (products.value.length > 0 && !can(ctx.permissions, 'deals', 'edit')) {
+    return refuse(403, 'PERMISSION_DENIED')
+  }
   // Метки (тикет crm-pipedrive-look/42) — до новой сделки и нового контакта: чужая — 404.
   const labelIds = readLabelIds(body.labelIds)
   if (!labelIds.ok) return labelIds
@@ -735,6 +754,7 @@ async function createDeal(
         ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
         expectedCloseDate: fields.value.expectedCloseDate ?? null,
         custom: custom ?? {},
+        products: products.value,
         createdAt: fields.value.createdAt,
         close: close.value,
       },

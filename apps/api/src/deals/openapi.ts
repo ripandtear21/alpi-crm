@@ -1,4 +1,9 @@
-import { DISCOUNT_TYPES, MAX_LABELS_PER_DEAL, NEXT_TASK_STATES, TAX_METHODS } from '@alpi/shared'
+import {
+  MAX_LABELS_PER_DEAL,
+  MAX_LINE_COMMENT_LENGTH,
+  MAX_NEW_DEAL_LINES,
+  NEXT_TASK_STATES,
+} from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -11,6 +16,7 @@ import {
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema, pathParams } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
+import { DiscountTypeSchema, NewLineSchema, TaxMethodSchema } from './line-schema.ts'
 import {
   DATE,
   DEAL_CURRENCIES,
@@ -34,6 +40,18 @@ import {
 //   Схема ловит форму и типы, разбор тела — остальное, с тем же кодом ответа.
 // - Параметр `id` пути — строка: сделка с id не в формате UUID отвечает 404, как раньше.
 // - Примеры — только выдуманные данные.
+
+/**
+ * Наибольшее тело создания сделки (app.ts): MAX_NEW_DEAL_LINES строк с самыми длинными примечаниями,
+ * записанными в JSON как `\uXXXX` (6 байт на букву), до 500 байт на остальные поля строки и ещё 100 КБ
+ * на саму сделку, как у обычного запроса (app.ts, MAX_BODY_BYTES).
+ */
+export const MAX_NEW_DEAL_BODY_BYTES =
+  MAX_NEW_DEAL_LINES * (MAX_LINE_COMMENT_LENGTH * 6 + 500) + 100 * 1024
+
+/** Создание сделки — единственный её запрос, который несёт сразу много строк товаров (app.ts). */
+export const isDealCreate = (method: string, path: string): boolean =>
+  method === 'POST' && path === '/v1/deals'
 
 /** Ошибка схемы запроса сделки — 400 INVALID_DEAL с путём к полю, как у разбора тела. */
 // biome-ignore lint/suspicious/noExplicitAny: один обработчик для маршрутов с любыми схемами
@@ -121,6 +139,7 @@ const BOARD_DEAL_EXAMPLE = {
   wonAt: null,
   lostAt: null,
   archivedAt: null,
+  expectedCloseDate: '2026-12-01',
   custom: { dzherelo: 'Сайт' },
   nextTask: {
     state: 'today',
@@ -165,15 +184,6 @@ const Custom = z.record(z.string(), z.unknown()).openapi({
   description:
     'Значения пользовательских полей по коду. Меняются только переданные коды; null — очистить. Код скрытой для роли ключа группы — 422 CUSTOM_FIELD_UNKNOWN, группы «только чтение» — 403',
   example: { dzherelo: 'Сайт' },
-})
-
-export const DiscountTypeSchema = z.enum(DISCOUNT_TYPES).openapi({
-  description: 'Вид скидки: `percentage` — процент, `amount` — сумма в валюте сделки',
-})
-
-export const TaxMethodSchema = z.enum(TAX_METHODS).openapi({
-  description:
-    '`none` — без налога, `inclusive` — налог уже в цене, `exclusive` — налог сверху; сумму меняет только `exclusive`',
 })
 
 const LabelIds = z.array(Id).openapi({
@@ -312,6 +322,10 @@ const BoardDealSchema = z
     wonAt: IsoTime.nullable(),
     lostAt: IsoTime.nullable(),
     archivedAt: IsoTime.nullable(),
+    expectedCloseDate: z.string().nullable().openapi({
+      format: 'date',
+      description: 'Ожидаемая дата закрытия, ГГГГ-ММ-ДД; null — не указана',
+    }),
     custom: z.record(z.string(), z.unknown()),
     nextTask: NextTaskSchema.nullable().openapi({
       description: 'Метка следующей задачи; у выигранной и проигранной сделки — null',
@@ -352,6 +366,22 @@ const BoardDealSchema = z
     organizationCustom: z.record(z.string(), z.unknown()).optional().openapi({
       description:
         'Колонки `organization.custom.<код>`: значения пользовательских полей организации сделки по коду — только запрошенные в `columns`; `{}` — организации нет',
+    }),
+    productSummary: z
+      .object({
+        names: z.array(z.string()).openapi({
+          description: 'Названия товаров по порядку строк, без повторов',
+        }),
+        lines: z.number().int().min(0).openapi({ description: 'Число строк товаров' }),
+      })
+      .optional()
+      .openapi({
+        description:
+          'Колонка `products`: товары сделки. Есть, только когда колонка в `columns`; товаров нет — `names` пуст, `lines` 0',
+      }),
+    lastRegistration: z.record(z.string(), z.string().nullable()).nullable().optional().openapi({
+      description:
+        'Колонки `registration.<поле>`: запрошенные поля последней заявки сделки (webinar, utmSource, utmMedium, utmCampaign, utmContent, utmTerm). Есть, когда запрошена хоть одна; null — заявок нет',
     }),
     contact: z
       .object({
@@ -405,7 +435,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   }),
   filter: z.string().optional().openapi({
     description:
-      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит. «Пусто» — причины нет: проигранные без причины и все открытые и выигранные, поэтому добавляйте условие `status`',
+      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит. «Пусто» — причины нет: проигранные без причины и все открытые и выигранные, поэтому добавляйте условие `status`. Поля `contact.phone` («contains» — номер или его часть, важны только цифры) и `contact.email` («contains», «eq») смотрят все номера и адреса основного контакта; контакт в корзине или вне охвата контактов роли им не отвечает. `registration.webinar`, `registration.utmContent`, `registration.utmTerm` смотрят любую заявку сделки. У всех этих полей есть «empty» и «not_empty»',
   }),
   filter_id: Id.optional().openapi({
     description:
@@ -416,7 +446,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   ),
   columns: z.string().optional().openapi({
     description:
-      'Колонки списка через запятую, как у выгрузки: значения полей основного контакта и организации сделки отдаются только для перечисленных — `contact.phone`, `contact.email`, `organization.address`, `organization.website`, `contact.custom.<код>`, `organization.custom.<код>` (свойства contactPhone, contactEmail, contactCustom, organizationAddress, organizationWebsite, organizationCustom). Остальные свойства сделки отдаются всегда. Незнакомая колонка — 400; поле, которого роль не видит (скрытая группа, архив, нет права смотреть контакты или организации), — 422 CUSTOM_FIELD_UNKNOWN. Сортировки по этим колонкам нет',
+      'Колонки списка через запятую, как у выгрузки: значения полей основного контакта и организации сделки отдаются только для перечисленных — `contact.phone`, `contact.email`, `organization.address`, `organization.website`, `contact.custom.<код>`, `organization.custom.<код>` (свойства contactPhone, contactEmail, contactCustom, organizationAddress, organizationWebsite, organizationCustom). Так же, только для перечисленных, — товары `products` (productSummary) и последняя заявка `registration.webinar`, `registration.utmSource`, `registration.utmMedium`, `registration.utmCampaign`, `registration.utmContent`, `registration.utmTerm` (lastRegistration). Остальные свойства сделки отдаются всегда. Незнакомая колонка — 400 с её названием; поле, которого роль не видит (скрытая группа, архив, нет права смотреть контакты или организации), — 422 CUSTOM_FIELD_UNKNOWN. Сортировки по этим колонкам нет',
   }),
   include: z.enum(DEAL_INCLUDES).optional().openapi({
     description:
@@ -483,6 +513,13 @@ const CreateBodySchema = z.strictObject({
     .optional()
     .openapi({
       description: `Метки новой сделки — id из справочника \`GET /v1/deal-labels\`, не больше ${MAX_LABELS_PER_DEAL} (больше — 422 DEAL_LABEL_LIMIT_REACHED); повтор id считается один раз. Метки нет в справочнике проекта — 404 LABEL_NOT_FOUND, сделка не создаётся`,
+    }),
+  products: z
+    .array(NewLineSchema)
+    .max(MAX_NEW_DEAL_LINES)
+    .optional()
+    .openapi({
+      description: `Строки товаров по порядку, не больше ${MAX_NEW_DEAL_LINES}; поля и проверки — как у \`POST /v1/deals/{id}/products\`, \`amount\` они не меняют. Не подошла одна — сделка не создаётся, \`errors[].field\` называет строку (с нуля) и поле: \`products.1.discount\``,
     }),
   createdAt: CreatedAt.optional(),
   status: z.enum(DEAL_STATUSES).optional().openapi({
@@ -620,7 +657,7 @@ export const createDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Создать сделку',
   description:
-    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса. Сделку можно создать задним числом (`createdAt`) и сразу закрытой (`status` won или lost): `wonAt` и `lostAt` — дата, без неё — сейчас; дата не того статуса — 422 DEAL_DATE_STATUS_MISMATCH, причина не у проигранной — 400. Проверки те же, что у «выиграть» и «проиграть», события — deal.created, затем deal.won или deal.lost. Для `createdAt` и закрытого статуса нужно и право «сделки: изменять».',
+    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса. Сделку можно создать задним числом (`createdAt`) и сразу закрытой (`status` won или lost): `wonAt` и `lostAt` — дата, без неё — сейчас; дата не того статуса — 422 DEAL_DATE_STATUS_MISMATCH, причина не у проигранной — 400. Проверки те же, что у «выиграть» и «проиграть», события — deal.created, затем deal.won или deal.lost. Сделка, новый контакт и строки товаров (`products`) пишутся вместе: не прошла одна часть — не создано ничего. Для `createdAt`, закрытого статуса и `products` нужно и право «сделки: изменять».',
   middleware: [create],
   request: body(
     CreateBodySchema,

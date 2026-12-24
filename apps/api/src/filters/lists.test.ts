@@ -323,6 +323,11 @@ describe('списки и фильтры', () => {
             return `2${String(100 + (n % 900))}-03-04`
           case 'text':
             return `${injected} t${n}`
+          case 'phone':
+            // Из телефона в запрос идут только цифры, поэтому вставки SQL здесь нет.
+            return String(7_770_000_000 + n)
+          case 'email':
+            return `${injected} e${n}`
           case 'boolean':
             return true
           case 'stage_entry':

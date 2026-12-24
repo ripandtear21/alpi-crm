@@ -47,6 +47,7 @@ import {
   contactsQuery,
   MAX_QUERY_LENGTH,
   MIN_QUERY_LENGTH,
+  nearestRows,
   parseMatch,
   rankedRows,
   type TextMatches,
@@ -1158,14 +1159,16 @@ async function matchingContacts(
   organizationId: string | undefined,
 ): Promise<ContactView[]> {
   const match = parseMatch(q)
-  const build = (matches?: TextMatches) => {
-    const query = contactsQuery(ctx.db, match, ctx.scope.read, ctx.viewer, matches, limit)
+  const build = (matches: TextMatches, nearest = false) => {
+    const query = contactsQuery(ctx.db, match, ctx.scope.read, ctx.viewer, matches, limit, nearest)
     return organizationId === undefined
       ? query
       : query.where('organization_id', '=', organizationId)
   }
   const found =
-    match.kind === 'text' ? await rankedRows(ctx.db, build, limit) : await build().execute()
+    match.kind === 'text'
+      ? await rankedRows(ctx.db, (matches) => build(matches), limit)
+      : await nearestRows(ctx.db, match, (nearest) => build('all', nearest), limit)
   if (found.length === 0) return []
   const order = new Map(found.map((row, index) => [row.id, index]))
   const rows = await ctx.db

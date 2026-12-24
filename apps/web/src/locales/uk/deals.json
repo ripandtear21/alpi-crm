@@ -162,7 +162,18 @@
     "statusLost": "Програна",
     "createdAt": "Дата створення",
     "wonAt": "Дата виграшу",
-    "reasonRequired": "Виберіть причину програшу зі списку."
+    "reasonRequired": "Виберіть причину програшу зі списку.",
+    "allFields": "Показати всі поля",
+    "fewerFields": "Показати менше полів",
+    "contactGroup": "Ще про контакт",
+    "addPhone": "+ Телефон",
+    "email": "Email",
+    "addEmail": "+ Email",
+    "invalidEmail": "Не схоже на email.",
+    "products": "Товари",
+    "productsFailed": "Не вдалося завантажити товари. Спробуйте ще раз.",
+    "ownFields": "Додаткові поля",
+    "checkFields": "Перевірте позначені поля."
   },
   "fields": {
     "title": "назва",
@@ -186,7 +197,9 @@
     "lostAt": "дата програшу",
     "lostReasonId": "причина програшу",
     "lostReasonText": "причина програшу",
-    "lostComment": "коментар"
+    "lostComment": "коментар",
+    "products": "товари",
+    "emails": "email"
   },
   "errors": {
     "STAGE_REQUIREMENTS_MISSING": "Етап вимагає заповнити: {{fields}}.",

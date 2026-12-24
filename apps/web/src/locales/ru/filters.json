@@ -63,6 +63,7 @@
     "remove": "Удалить условие",
     "apply": "Применить",
     "invalid": "Заполните значение во всех условиях.",
+    "phoneNoDigits": "Введите хотя бы одну цифру номера.",
     "tooManyValues": "Слишком много значений в одном условии: можно выбрать не больше {{n}}.",
     "yes": "Да",
     "no": "Нет",
@@ -175,6 +176,8 @@
     },
     "contacts": {
       "name": "Имя",
+      "phone": "Телефон",
+      "email": "Email",
       "language": "Язык",
       "jobTitle": "Должность",
       "birthday": "День рождения",
@@ -226,7 +229,10 @@
       "pageUrl": "Страница",
       "utmSource": "UTM source",
       "utmMedium": "UTM medium",
-      "utmCampaign": "UTM campaign"
+      "webinar": "Вебинар",
+      "utmCampaign": "UTM campaign",
+      "utmContent": "UTM content",
+      "utmTerm": "UTM term"
     }
   },
   "values": {
@@ -287,6 +293,15 @@
     "was": "был"
   },
   "opsByType": {
+    "phone": {
+      "contains": "содержит цифры",
+      "empty": "нет",
+      "not_empty": "есть"
+    },
+    "email": {
+      "empty": "нет",
+      "not_empty": "есть"
+    },
     "date": {
       "eq": "является",
       "neq": "не является",

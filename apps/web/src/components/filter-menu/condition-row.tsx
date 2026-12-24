@@ -19,6 +19,7 @@ import {
   isRelativeDate,
   operatorsOf,
   parseAnyCustomRef,
+  phoneSearchDigits,
   RELATIVE_DATE_OPERATORS,
   RELATIVE_PERIODS,
   type RelativeDate,
@@ -323,6 +324,50 @@ function fromDateInput(value: string): string | undefined {
   return calendarDayProblem(value) === null ? new Date(`${value}T00:00:00`).toISOString() : value
 }
 
+/** В условии по телефону текст без единой цифры: parseFilter его не примет (тикет crm-filters/43). */
+export const hasBadPhone = (entity: ConditionEntity, { field, value }: ConditionDraft): boolean =>
+  specOf(entity, field).type === 'phone' &&
+  typeof value === 'string' &&
+  phoneSearchDigits(value) === ''
+
+/** Номер или его часть. Ошибка — у поля, но не раньше, чем из него ушли: номер начинают и с «+». */
+function PhoneField({
+  label,
+  value,
+  bad,
+  disabled,
+  onValue,
+}: {
+  label: string
+  value: string
+  bad: boolean
+  disabled: boolean
+  onValue: (value: string) => void
+}) {
+  const { t } = useTranslation('filters')
+  const [typing, setTyping] = useState(false)
+  return (
+    <Field
+      label={label}
+      className="condition-values__item"
+      error={bad && !typing ? t('editor.phoneNoDigits') : undefined}
+    >
+      <Input
+        size="sm"
+        // С цифровой клавиатурой на телефоне.
+        type="tel"
+        disabled={disabled}
+        value={value}
+        onChange={(event) => {
+          setTyping(true)
+          onValue(event.target.value)
+        }}
+        onBlur={() => setTyping(false)}
+      />
+    </Field>
+  )
+}
+
 /** Поле даты или времени условия. Ошибка — у поля, но не раньше, чем из него ушли. */
 function DateField({
   label,
@@ -598,7 +643,10 @@ export function ConditionRow({
     return via && !short ? `${t(`groups.${groupOf(entity, `${via}.custom`)}`)}: ${label}` : label
   }
 
-  /** Подпись оператора: у дат, «увійшов на етап», нескольких вариантов и меток — своя. */
+  /**
+   * Подпись оператора: у дат, «увійшов на етап», нескольких вариантов, меток, телефона и email —
+   * своя.
+   */
   function opLabel(op: FilterOperator): string {
     const generic = tx(`ops.${op}`)
     const type = custom ? custom.field.type : specOf(entity, condition.field).type
@@ -614,7 +662,11 @@ export function ConditionRow({
             ? 'multi'
             : type === 'id_set'
               ? 'labels'
-              : null
+              : type === 'phone' || type === 'email'
+                ? custom
+                  ? null
+                  : type
+                : null
     return kind ? tx(`opsByType.${kind}.${op}`, { defaultValue: generic }) : generic
   }
 
@@ -944,6 +996,18 @@ export function ConditionRow({
         condition.value,
         (raw) => set(raw === '' ? undefined : Number(raw)),
         true,
+      )
+    }
+    if (spec.type === 'phone') {
+      return (
+        <PhoneField
+          key={field}
+          label={t('editor.value')}
+          value={typeof condition.value === 'string' ? condition.value : ''}
+          bad={hasBadPhone(entity, condition)}
+          disabled={readOnly}
+          onValue={(raw) => set(raw === '' ? undefined : raw)}
+        />
       )
     }
     return input(t('editor.value'), 'text', condition.value, (raw) =>
