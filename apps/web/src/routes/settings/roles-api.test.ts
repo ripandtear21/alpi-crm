@@ -17,7 +17,7 @@ function respond(byEntity: Record<string, { status: number; body: unknown }>) {
   return { api: createRolesApi(fetchImpl), urls }
 }
 
-describe('createRolesApi().fieldGroups', () => {
+describe('createRolesApi(): группы полей и воронки', () => {
   it('группы всех сущностей; сущность без права смотреть (403) — без групп', async () => {
     const { api, urls } = respond({
       deal: { status: 200, body: [{ id: 'd1', entity: 'deal' }] },
@@ -30,6 +30,14 @@ describe('createRolesApi().fieldGroups', () => {
       '/api/v1/field-groups?entity=contact',
       '/api/v1/field-groups?entity=organization',
     ])
+  })
+
+  it('воронки: без права смотреть сделки (403) — ни одной, другая ошибка — отказ', async () => {
+    const answer = (status: number, body: unknown) =>
+      createRolesApi((async () => new Response(JSON.stringify(body), { status })) as typeof fetch)
+    expect(await answer(200, [{ id: 'p1' }]).pipelines(PROJECT)).toEqual([{ id: 'p1' }])
+    expect(await answer(403, { code: 'PERMISSION_DENIED' }).pipelines(PROJECT)).toEqual([])
+    await expect(answer(500, {}).pipelines(PROJECT)).rejects.toBeInstanceOf(RolesApiError)
   })
 
   it('другая ошибка — отказ с кодом', async () => {

@@ -2,15 +2,19 @@ import type { Database } from '@alpi/db'
 import {
   isStageRottingDays,
   PIPELINE_CODE,
+  type PipelineAccess,
   type PipelineSummary,
+  pipelineAllowed,
   type StageSummary,
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
+import { pipelineInAccess } from '../deals/scope.ts'
 import { moveRulesOffStage } from '../fields/stage-rules.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { inSavepoint } from '../roles/roles.ts'
+import { routePipeline } from './access.ts'
 import { getCardFields, putCardFields } from './card-fields.ts'
 import {
   type Ctx,
@@ -21,6 +25,7 @@ import {
   readIds,
   readName,
   reorder,
+  reorderVisible,
   UUID,
   uniqueRefusal,
 } from './directory.ts'
@@ -30,7 +35,8 @@ import type { StageDealsChecker } from './stage-deals.ts'
 
 // Воронки и этапы проекта (тикет crm-deals/02): `/api/v1/pipelines`. Читает каждый с правом
 // «сделки: смотреть» (канбан и карточка сделки показывают воронки и этапы); меняет — право
-// «воронки и этапы». Охвата у воронок нет: это настройки проекта, а не записи с ответственным.
+// «воронки и этапы». Охвата у воронок нет: это настройки проекта, а не записи с ответственным, — но
+// роль видит только открытые ей (тикет crm-build/33): закрытой нет в списках, и по id она — 404.
 // Код воронки уникален в проекте, «воронка допродаж» — не больше одной: это держит база
 // (migrations/0008_pipelines.ts). Каждое изменение пишется в журнал проекта той же транзакцией.
 // Ни один запрос не трогает сделки (ADR 0003): архив воронки и удаление этапа меняют только
@@ -95,14 +101,16 @@ async function liveStages(db: Kysely<Database>, pipelineIds: string[]): Promise<
     .execute()
 }
 
-/** Воронки проекта (или одна — `pipelineId`) с действующими этапами, по порядку. */
+/** Открытые `access` воронки проекта (или одна — `pipelineId`) с действующими этапами, по порядку. */
 export async function listPipelines(
   db: Kysely<Database>,
+  access: PipelineAccess,
   pipelineId?: string,
 ): Promise<PipelineView[]> {
   let query = db
     .selectFrom('pipeline')
     .select(['id', 'code', 'name', 'position', 'is_upsell', 'archived_at'])
+    .where(pipelineInAccess(sql.ref('pipeline.id'), access))
     .orderBy('position')
     .orderBy('created_at')
     .orderBy('id')
@@ -123,22 +131,21 @@ export async function listPipelines(
   }))
 }
 
+/**
+ * Воронка после записи — тому, кто её создал или изменил: и новая, закрытая роли со списком (тикет
+ * crm-build/33), — её данные он только что прислал сам.
+ */
 async function pipelineSummary(db: Kysely<Database>, id: string): Promise<PipelineView> {
-  const [pipeline] = await listPipelines(db, id)
+  const [pipeline] = await listPipelines(db, 'all', id)
   if (!pipeline) throw new Error('воронка пропала в той же транзакции')
   return pipeline
 }
 
-/** Воронка текущего проекта, заблокированная до конца транзакции; undefined — нет такой. */
-async function lockPipeline(db: Kysely<Database>, id: string): Promise<PipelineRow | undefined> {
-  if (!UUID.test(id)) return undefined
-  return db
-    .selectFrom('pipeline')
-    .select(['id', 'code', 'name', 'position', 'is_upsell', 'archived_at'])
-    .where('id', '=', id)
-    .forUpdate()
-    .executeTakeFirst()
-}
+/** Воронки роли запроса: requirePermission маршрута уже загрузил её. */
+const accessOf = (c: Ctx) => c.get('access').permissions.pipelines
+
+/** Воронка `:id`, открытая роли, заблокированная до конца транзакции; undefined — нет такой. */
+const lockPipeline = (c: Ctx) => routePipeline(c, { lock: true })
 
 /** Действующий этап воронки, заблокированный до конца транзакции. */
 async function lockStage(
@@ -252,7 +259,7 @@ async function updatePipeline(c: Ctx) {
   const change = readPipelineChange(body)
   if (typeof change === 'string') return invalid(c, change)
   const db = c.get('db')
-  const pipeline = await lockPipeline(db, c.req.param('id') ?? '')
+  const pipeline = await lockPipeline(c)
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
 
   const before: Record<string, unknown> = {}
@@ -311,35 +318,28 @@ async function reorderPipelines(c: Ctx) {
     .orderBy('position')
     .forUpdate()
     .execute()
-  if (
-    !(await reorder(
-      db,
-      'pipeline',
-      current.map((r) => r.id),
-      ids,
-    ))
-  ) {
+  // Роль со списком переставляет открытые ей воронки, закрытые остаются на своих местах.
+  const all = current.map((r) => r.id)
+  const visible = new Set(all.filter((id) => pipelineAllowed(accessOf(c), id)))
+  if (!(await reorderVisible(db, 'pipeline', all, visible, ids))) {
     return fail(c, 400, 'INVALID_ORDER')
   }
   await recordInRequest(c, { action: 'pipeline.reordered', details: { after: { ids } } })
-  return c.json<PipelineView[]>(await listPipelines(db))
+  return c.json<PipelineView[]>(await listPipelines(db, accessOf(c)))
 }
 
 async function listStages(c: Ctx) {
-  const id = c.req.param('id') ?? ''
   const db = c.get('db')
-  const exists =
-    UUID.test(id) &&
-    (await db.selectFrom('pipeline').select('id').where('id', '=', id).executeTakeFirst())
-  if (!exists) return fail(c, 404, 'NOT_FOUND')
-  return c.json<StageView[]>((await liveStages(db, [id])).map(stageSummary))
+  const pipeline = await routePipeline(c)
+  if (!pipeline) return fail(c, 404, 'NOT_FOUND')
+  return c.json<StageView[]>((await liveStages(db, [pipeline.id])).map(stageSummary))
 }
 
 async function createStage(c: Ctx) {
   const name = readName((await readBody(c))?.name)
   if (!name) return invalid(c, 'name')
   const db = c.get('db')
-  const pipeline = await lockPipeline(db, c.req.param('id') ?? '')
+  const pipeline = await lockPipeline(c)
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
   const row = await db
     .insertInto('stage')
@@ -380,7 +380,7 @@ async function updateStage(c: Ctx) {
   }
   if (change.name === undefined && change.rotting_days === undefined) return invalid(c, 'name')
   const db = c.get('db')
-  const pipeline = await lockPipeline(db, c.req.param('id') ?? '')
+  const pipeline = await lockPipeline(c)
   const stage = pipeline && (await lockStage(db, pipeline.id, c.req.param('stageId') ?? ''))
   if (!pipeline || !stage) return fail(c, 404, 'NOT_FOUND')
   const before: Record<string, unknown> = {}
@@ -413,7 +413,7 @@ async function reorderStages(c: Ctx) {
   const ids = readIds(await readBody(c))
   if (!ids) return invalid(c, 'ids')
   const db = c.get('db')
-  const pipeline = await lockPipeline(db, c.req.param('id') ?? '')
+  const pipeline = await lockPipeline(c)
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
   const current = await db
     .selectFrom('stage')
@@ -442,7 +442,7 @@ async function reorderStages(c: Ctx) {
 
 async function deleteStage(c: Ctx, stageDeals: StageDealsChecker) {
   const db = c.get('db')
-  const pipeline = await lockPipeline(db, c.req.param('id') ?? '')
+  const pipeline = await lockPipeline(c)
   const stage = pipeline && (await lockStage(db, pipeline.id, c.req.param('stageId') ?? ''))
   if (!pipeline || !stage) return fail(c, 404, 'NOT_FOUND')
   if (await stageDeals.hasOpenDeals(db, stage.id)) return fail(c, 409, 'STAGE_HAS_OPEN_DEALS')
@@ -474,7 +474,7 @@ async function deleteStage(c: Ctx, stageDeals: StageDealsChecker) {
 export function pipelinesRoutes({ stageDeals }: { stageDeals: StageDealsChecker }) {
   const app = new OpenAPIHono<PermissionsEnv>()
   app.openapi(listPipelinesRoute, async (c) =>
-    c.json<PipelineView[], 200>(await listPipelines(c.get('db')), 200),
+    c.json<PipelineView[], 200>(await listPipelines(c.get('db'), accessOf(c)), 200),
   )
   app.openapi(listStagesRoute, (c) => listStages(c) as never)
   return (

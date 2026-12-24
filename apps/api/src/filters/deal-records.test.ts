@@ -272,7 +272,7 @@ describe('условия по контакту, организации и рег
   /** Права роли и смотрящий для построителя: из них он берёт охват задач и охват контактов. */
   const fullRole = (): TaskScopeRole => ({
     permissions: fullPermissions(),
-    viewer: { userId: admin.id, teamUserIds: [] },
+    viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
   })
 
   /**
@@ -720,7 +720,7 @@ describe('условия по контакту, организации и рег
           ...fullPermissions(),
           actions: { ...fullPermissions().actions, contacts: [] },
         },
-        viewer: { userId: admin.id, teamUserIds: [] },
+        viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
       }
       const pageUrl = { field: 'registration.pageUrl', op: 'not_empty' }
       expect(await matching(pipeline.id, pageUrl)).toEqual(sorted(own, foreign))
@@ -742,7 +742,7 @@ describe('условия по контакту, организации и рег
           ...fullPermissions(),
           actions: { ...fullPermissions().actions, contacts: [] },
         },
-        viewer: { userId: admin.id, teamUserIds: [] },
+        viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
       }
       for (const condition of [
         { field: 'contact.language', op: 'eq', value: 'uk' },
@@ -779,7 +779,7 @@ describe('условия по контакту, организации и рег
           ...fullPermissions(),
           actions: { ...fullPermissions().actions, organizations: [] },
         },
-        viewer: { userId: admin.id, teamUserIds: [] },
+        viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
       }
       const cases: [object, (string | undefined)[]][] = [
         [{ field: 'organization.name', op: 'eq', value: 'Бета' }, [beta]],
@@ -1100,7 +1100,10 @@ describe('условия по контакту, организации и рег
           custom,
           timezone: KYIV,
           now: new Date(NOW),
-          tasks: { permissions: fullPermissions(), viewer: { userId: admin.id, teamUserIds: [] } },
+          tasks: {
+            permissions: fullPermissions(),
+            viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
+          },
         })
         const rows = await withProject(h.appDb, projectId, (trx) =>
           sql<{ id: string }>`

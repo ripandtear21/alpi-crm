@@ -1,4 +1,4 @@
-import type { FieldGroupSummary } from '@alpi/shared'
+import type { FieldGroupSummary, PipelineSummary } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -201,6 +201,80 @@ describe('экран ролей', () => {
       await renderRoles('uk', api)
       const alert = await screen.findByRole('alert')
       expect(alert.textContent).toBe('Не вдалося завантажити групи полів. Оновіть сторінку.')
+    })
+  })
+
+  describe('раздел «Воронки»', () => {
+    const pipeline = (id: number, name: string, archived = false): PipelineSummary => ({
+      id: `00000000-0000-4000-a000-${String(id).padStart(12, '0')}`,
+      code: `p${id}`,
+      name,
+      position: id,
+      isUpsell: false,
+      archivedAt: archived ? '2026-01-20T09:30:00.000Z' : null,
+      stages: [],
+    })
+    const PIPELINES = [
+      pipeline(1, 'Основна'),
+      pipeline(2, 'Партнери'),
+      pipeline(3, 'Торішня', true),
+    ]
+    const [MAIN, PARTNERS] = PIPELINES.map((p) => p.id)
+    const radio = (name: string) => screen.getByRole('radio', { name }) as HTMLInputElement
+
+    it('список начинается со всех воронок; сохраняются отмеченные', async () => {
+      const api = await renderRoles('uk', fakeRolesApi({ pipelines: PIPELINES }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Менеджер/ }))
+      await screen.findByRole('radio', { name: 'Лише вибрані' })
+      expect(radio('Усі воронки, і нові також').checked).toBe(true)
+      expect(screen.queryByRole('checkbox', { name: 'Основна' })).toBeNull()
+
+      fireEvent.click(radio('Лише вибрані'))
+      expect(checkbox('Партнери').checked).toBe(true)
+      fireEvent.click(checkbox('Партнери'))
+      fireEvent.click(checkbox('Торішня (в архіві)'))
+      fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+      await screen.findByText('Роль збережено.')
+      expect(api.calls[0]?.input?.permissions.pipelines).toEqual([MAIN])
+
+      // Обратно ко всем — без списка.
+      fireEvent.click(radio('Усі воронки, і нові також'))
+      fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() => expect(api.calls).toHaveLength(2))
+      expect(api.calls[1]?.input?.permissions.pipelines).toBe('all')
+    })
+
+    it('ни одной воронки — пояснение, роль не сохраняется', async () => {
+      const api = await renderRoles('ru', fakeRolesApi({ pipelines: PIPELINES.slice(0, 1) }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Менеджер/ }))
+      fireEvent.click(await screen.findByRole('radio', { name: 'Только выбранные' }))
+      fireEvent.click(checkbox('Основна'))
+      expect((await screen.findByRole('alert')).textContent).toBe('Выберите хотя бы одну воронку.')
+      fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+      expect(api.calls).toHaveLength(0)
+    })
+
+    it('воронка, закрытая самому пользователю, остаётся в списке роли', async () => {
+      const api = fakeRolesApi({ pipelines: PIPELINES.slice(0, 1) })
+      const list = api.list
+      api.list = async (projectId) =>
+        (await list(projectId)).map((role) => ({
+          ...role,
+          permissions: { ...role.permissions, pipelines: [MAIN ?? '', PARTNERS ?? ''] },
+        }))
+      await renderRoles('uk', api)
+      fireEvent.click(await screen.findByRole('button', { name: /^Менеджер/ }))
+      expect(await screen.findByText(/Роль бачить і воронки, закриті для вас/)).toBeTruthy()
+      fireEvent.click(checkbox('Основна'))
+      fireEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+      await screen.findByText('Роль збережено.')
+      expect(api.calls[0]?.input?.permissions.pipelines).toEqual([PARTNERS])
+    })
+
+    it('у администратора — пояснение без выбора', async () => {
+      await renderRoles('uk', fakeRolesApi({ pipelines: PIPELINES }))
+      expect(await screen.findByText('Адміністратор завжди бачить усі воронки.')).toBeTruthy()
+      expect(screen.queryAllByRole('radio')).toHaveLength(0)
     })
   })
 

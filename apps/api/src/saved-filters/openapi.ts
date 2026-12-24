@@ -112,7 +112,7 @@ export const SavedFilterSchema = z
     conditions: ConditionsSchema,
     unavailableConditions: z.number().int().openapi({
       description:
-        'Сколько условий не применяется: поле в архиве, удалено или скрыто от роли (в `conditions` их нет)',
+        'Сколько условий не применяется: поле в архиве, удалено или скрыто от роли, воронка закрыта для роли (в `conditions` их нет)',
     }),
     columns: ColumnsSchema.openapi({
       description:

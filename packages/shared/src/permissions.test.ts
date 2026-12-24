@@ -5,6 +5,7 @@ import {
   fieldGroupAccessRank,
   fullPermissions,
   parseRolePermissions,
+  pipelineAllowed,
   ROLE_TEMPLATES,
   type RolePermissions,
 } from './permissions.ts'
@@ -49,6 +50,29 @@ describe('parseRolePermissions — fieldGroups', () => {
       error: { path: 'fieldGroups.g1', message: 'ожидается id группы полей' },
     })
     expect(parseRolePermissions({ fieldGroups: [] }).ok).toBe(false)
+  })
+})
+
+describe('parseRolePermissions — pipelines (тикет crm-build/33)', () => {
+  it('без ключа (роль со старыми данными) и у шаблонов — все воронки', () => {
+    expect(parsed({}).pipelines).toBe('all')
+    expect(parsed({ pipelines: 'all' }).pipelines).toBe('all')
+    for (const template of ROLE_TEMPLATES) expect(template.permissions.pipelines).toBe('all')
+  })
+
+  it('список: строчными, по порядку, без повторов', () => {
+    const { pipelines } = parsed({ pipelines: [OTHER, GROUP.toUpperCase(), OTHER] })
+    expect(pipelines).toEqual([GROUP, OTHER])
+    expect(pipelineAllowed(pipelines, OTHER)).toBe(true)
+    expect(pipelineAllowed(pipelines, 'інша')).toBe(false)
+    expect(pipelineAllowed('all', 'інша')).toBe(true)
+  })
+
+  it('пустой список, не id и не список — отказ', () => {
+    for (const pipelines of [[], ['p1'], null, 'none', {}, [GROUP, 1]]) {
+      const result = parseRolePermissions({ pipelines })
+      expect(result.ok ? null : result.error.path).toBe('pipelines')
+    }
   })
 })
 

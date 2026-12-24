@@ -31,6 +31,7 @@ import { LostDialog } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
 import { OpenDealsHint } from '../open-deals-hint.tsx'
+import { useOwnerWarning } from '../owner-warning.ts'
 import { type CopiedDeal, DealCardApiError, type UpsellInput } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
@@ -176,6 +177,7 @@ export function DuplicateDialog({ card, onClose }: { card: DealCardModel; onClos
   // Один и тот же объект на все нажатия: запрос копии всегда один и тот же.
   const [input] = useState({ title: card.deal.title })
   const attempt = useDealAttempt<{ title: string }, CopiedDeal>()
+  const warnOwner = useOwnerWarning()
 
   const submit = async () => {
     setError(null)
@@ -187,8 +189,13 @@ export function DuplicateDialog({ card, onClose }: { card: DealCardModel; onClos
       // Копия — новая сделка, текущая не меняется: в кэш её не кладём.
       return undefined
     })
-    if (failure || !created.deal) setError(failure)
-    else if (created.deal.notCopied.length > 0) setPartial(created.deal)
+    if (failure || !created.deal) {
+      setError(failure)
+      return
+    }
+    // Копия остаётся на ответственном исходной сделки: воронка могла быть закрыта его роли.
+    warnOwner(created.deal, card.ownerName(created.deal.ownerId))
+    if (created.deal.notCopied.length > 0) setPartial(created.deal)
     else await open(created.deal.id)
   }
 

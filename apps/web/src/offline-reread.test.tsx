@@ -195,8 +195,9 @@ it('канбан: сделка перенесена, но перечитыван
   const card = await screen.findByRole('article', { name: 'Альфа' })
   const change = apis.deals.changeStage
   apis.deals.changeStage = async (...args) => {
-    await change(...args)
+    const answer = await change(...args)
     network.connected = false
+    return answer
   }
   fireEvent.click(within(card).getByRole('button', { name: /Дії/ }))
   fireEvent.click(await screen.findByRole('menuitem', { name: 'На етап «Контакт»' }))

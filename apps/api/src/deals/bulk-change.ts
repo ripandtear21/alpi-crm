@@ -206,7 +206,12 @@ export const moveDeals = dealChange<{ target: MoveTarget; custom: CustomValues }
     return ok({ target: target.value, custom: values })
   },
   async check(input, { target, custom }) {
-    const place = await placement(input, target.pipelineId, target.stageId)
+    const place = await placement(
+      input,
+      input.permissions.pipelines,
+      target.pipelineId,
+      target.stageId,
+    )
     return problemFrom(place) ?? customProblem(input, custom)
   },
   change: (ctx, id, { target, custom }) =>

@@ -21,6 +21,7 @@ import type { NextTaskLabel } from '../../../components/next-task/next-task-badg
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { DealChange } from '../$dealId/deal-card-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
+import type { DealWarnings } from '../owner-warning.ts'
 import type { CustomValues } from './custom-values.ts'
 
 // Запросы списков сделок, контактов и организаций (тикет crm-deals/12) к API: страницы с
@@ -319,7 +320,7 @@ export interface ListsApi {
   /** Меню «Фільтр»: сохранённые фильтры, «Обране», закреплённые, люди и команды. */
   menu: FilterMenuApi
   /** Правка полей сделки из ячейки списка (тикет crm-pipedrive-look/17). */
-  updateDeal(projectId: string, dealId: string, change: DealCellChange): Promise<void>
+  updateDeal(projectId: string, dealId: string, change: DealCellChange): Promise<DealWarnings>
   /**
    * Смена этапа из ячейки (`POST /v1/deals/:id/stage`); `custom` и `fill` — значения окна
    * обязательных полей. Этап с незаполненными обязательными полями — 422 STAGE_REQUIREMENTS_MISSING.
@@ -332,7 +333,7 @@ export interface ListsApi {
     fill?: DealFill,
     /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
     idempotencyKey?: string,
-  ): Promise<void>
+  ): Promise<DealWarnings>
   /** Правка поля основного контакта или организации сделки из ячейки списка (тикет 17). */
   updateRelated(
     projectId: string,
@@ -552,19 +553,17 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         })
       ).columns,
     menu: createFilterMenuApi(fetchImpl),
-    updateDeal: async (projectId, dealId, change) => {
-      await request(projectId, 'PUT', `/deals/${encodeURIComponent(dealId)}`, change)
-    },
-    changeDealStage: async (projectId, dealId, stageId, custom, fill, idempotencyKey) => {
-      await request(
+    updateDeal: (projectId, dealId, change) =>
+      json(projectId, 'PUT', `/deals/${encodeURIComponent(dealId)}`, change),
+    changeDealStage: (projectId, dealId, stageId, custom, fill, idempotencyKey) =>
+      json(
         projectId,
         'POST',
         `/deals/${encodeURIComponent(dealId)}/stage`,
         { stageId, ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) },
         undefined,
         idempotencyKey,
-      )
-    },
+      ),
     updateRelated: async (projectId, record, id, change) => {
       const path = `/${record === 'contact' ? 'contacts' : 'organizations'}/${encodeURIComponent(id)}`
       const body: Record<string, unknown> = {}

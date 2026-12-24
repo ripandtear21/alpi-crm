@@ -2,6 +2,7 @@ import {
   type Action,
   can,
   hasStandalone,
+  type PipelineAccess,
   type Resource,
   type StandalonePermission,
 } from '@alpi/shared'
@@ -40,6 +41,14 @@ export async function requestAccess(c: Context<PermissionsEnv>): Promise<MemberA
       : await loadApiKeyAccess(c.get('db'), actor.apiKeyId)
   if (loaded) c.set('access', loaded)
   return loaded
+}
+
+/**
+ * Воронки роли автора запроса — на маршрутах, где роль сама ничего не разрешает и не запрещает (тикет
+ * crm-build/33). Роли нет — ни одной воронки, а не «все».
+ */
+export async function requestPipelines(c: Context<PermissionsEnv>): Promise<PipelineAccess> {
+  return (await requestAccess(c))?.permissions.pipelines ?? []
 }
 
 /**

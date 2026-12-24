@@ -5,7 +5,7 @@ import { type ContactContext, restoreContact, trashContact } from '../../contact
 import { contactScopePredicate } from '../../contacts/scope.ts'
 import { restoreDeal, trashDeal } from '../../deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from '../../deals/dependents.ts'
-import { dealInScope } from '../../deals/scope.ts'
+import { dealColumns, dealInScope } from '../../deals/scope.ts'
 import { dealContextOf } from '../../deals/store.ts'
 import {
   type OrganizationContext,
@@ -188,7 +188,7 @@ export const DEAL_UNDO_BASE: UndoHandlerPart = {
       .selectFrom('deal')
       .select('id')
       .where('id', 'in', [...ids])
-      .where(dealInScope(sql.ref('deal.owner_id'), permissions.scopes.deals.write, ctx.viewer))
+      .where(dealInScope(dealColumns(), permissions.scopes.deals.write, ctx.viewer))
       .execute()
     return new Set(rows.map((row) => row.id))
   },

@@ -1,10 +1,10 @@
-import { can, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX } from '@alpi/shared'
+import { can, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX, type PipelineAccess } from '@alpi/shared'
 import { Hono } from 'hono'
-import { sql } from 'kysely'
+import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
 import { validCursorValue } from '../filters/page.ts'
-import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
+import { type PermissionsEnv, requestAccess, requestPipelines } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 import {
@@ -196,6 +196,18 @@ function pageQuery(c: Ctx): Result<{ cursor: Cursor | null; limit: number }> {
   return ok({ cursor, limit })
 }
 
+/**
+ * Уведомление не о сделке воронки, закрытой роли: иначе список и число непрочитанных говорили бы о
+ * сделке, которой человек не видит (тикет crm-build/33). Открыли воронку — уведомления вернулись.
+ */
+const aboutOpenDeal = (registrationId: RawBuilder<unknown>, access: PipelineAccess) =>
+  access === 'all'
+    ? sql<boolean>`true`
+    : sql<boolean>`not ${dealInClosedPipeline(
+        sql`(select r.deal_id from registration r where r.id = ${registrationId})`,
+        access,
+      )}`
+
 /** Свои уведомления, новые сверху. Задача и сделка — только не в корзине и в охвате чтения. */
 async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
   const page = pageQuery(c)
@@ -204,9 +216,11 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
   const db = c.get('db')
   const access = await requestAccess(c)
   if (!access) return refuse(403, 'PERMISSION_DENIED')
-  const scope = { permissions: access.permissions, viewer: await requestViewer(db, c.get('actor')) }
-  const dealVisible = can(access.permissions, 'deals', 'view')
-    ? dealInScope(sql.ref('d.owner_id'), access.permissions.scopes.deals.read, scope.viewer)
+  const { permissions } = access
+  const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
+  const scope = { permissions, viewer }
+  const dealVisible = can(permissions, 'deals', 'view')
+    ? dealInScope(dealColumns('d'), permissions.scopes.deals.read, viewer)
     : sql`false`
   const { rows } = await sql<Row>`
     select n.id, n.kind, n.count, n.task_start_at, n.created_at, n.read_at,
@@ -231,6 +245,7 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
     left join api_key k on k.project_id = n.project_id and k.id = n.actor_api_key_id
     where n.project_id = ${c.get('projectId')}
       and n.user_id = ${recipientOf(c)}
+      and ${aboutOpenDeal(sql.ref('n.registration_id'), permissions.pipelines)}
       and (${cursor === null}
         or (n.created_at, n.id) < (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
     order by n.created_at desc, n.id desc
@@ -246,6 +261,7 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
 }
 
 async function unreadCount(c: Ctx): Promise<UnreadCount> {
+  const pipelines = await requestPipelines(c)
   const row = await c
     .get('db')
     .selectFrom('notification')
@@ -253,11 +269,16 @@ async function unreadCount(c: Ctx): Promise<UnreadCount> {
     .where('project_id', '=', c.get('projectId'))
     .where('user_id', '=', recipientOf(c))
     .where('read_at', 'is', null)
+    .where(aboutOpenDeal(sql.ref('notification.registration_id'), pipelines))
     .executeTakeFirstOrThrow()
   return { count: Number(row.n) }
 }
 
-/** `{ ids }` — эти свои, `{}` — все свои непрочитанные. Чужие и несуществующие id пропускаются. */
+/**
+ * `{ ids }` — эти свои, `{}` — все свои непрочитанные. Чужие и несуществующие id пропускаются, и
+ * уведомления о сделке закрытой воронки тоже: `updated` о них не говорит, и откроют воронку — они
+ * останутся непрочитанными (тикет crm-build/33).
+ */
 async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
   const body = await readBody(c)
   if (!body) return invalid('ids')
@@ -271,6 +292,7 @@ async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
   ) {
     return invalid('ids')
   }
+  const pipelines = await requestPipelines(c)
   let query = c
     .get('db')
     .updateTable('notification')
@@ -278,6 +300,7 @@ async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
     .where('project_id', '=', c.get('projectId'))
     .where('user_id', '=', recipientOf(c))
     .where('read_at', 'is', null)
+    .where(aboutOpenDeal(sql.ref('notification.registration_id'), pipelines))
   if (ids !== undefined) query = query.where('id', 'in', ids as string[])
   const result = await query.executeTakeFirst()
   return ok({ updated: Number(result.numUpdatedRows) })

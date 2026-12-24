@@ -1,8 +1,7 @@
 import { type Action, can, type Resource } from '@alpi/shared'
-import { sql } from 'kysely'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope, ownerAllowed } from '../deals/scope.ts'
+import { dealAllowed, dealColumns, dealInScope } from '../deals/scope.ts'
 import { requestViewer } from '../roles/scope.ts'
 
 // Запись, к которой относятся заметки, файлы и лента (тикет crm-deals/07): сделка, контакт или
@@ -102,8 +101,8 @@ export async function entityFor(
     return row ? ok(ref) : notFound
   }
   // Автор запроса — участник или ключ API (тикет crm-api/04): сессии у ключа нет.
-  const viewer = await requestViewer(db, c.get('actor'))
   const { permissions } = c.get('access')
+  const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
   if (type === 'deal') {
     const scope = permissions.scopes.deals
     // Слитая сделка скрыта (тикет crm-intake/02). Для изменения строка блокируется FOR NO KEY
@@ -116,14 +115,14 @@ export async function entityFor(
     // первую. Цена — правка и удаление заметок и файлов одной сделки идут по очереди.
     const query = db
       .selectFrom('deal')
-      .select('owner_id')
+      .select(['owner_id', 'pipeline_id'])
       .where('id', '=', ref.id)
       .where('deleted_at', 'is', null)
       .where('merged_into_id', 'is', null)
-      .where(dealInScope(sql.ref('deal.owner_id'), scope.read, viewer))
+      .where(dealInScope(dealColumns(), scope.read, viewer))
     const row = await (lock ? query.forNoKeyUpdate() : query).executeTakeFirst()
     if (!row) return notFound
-    if (need === 'write' && !ownerAllowed(row.owner_id, scope.write, viewer)) {
+    if (need === 'write' && !dealAllowed(row, scope.write, viewer)) {
       return refuse(403, 'PERMISSION_DENIED')
     }
     return ok(ref)

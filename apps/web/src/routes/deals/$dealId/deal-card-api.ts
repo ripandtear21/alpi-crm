@@ -22,6 +22,7 @@ import type { LineValues } from '../../../components/deal-products/deal-products
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
 import { type OpenDeals, openDealsPath } from '../open-deals-hint.tsx'
+import type { DealWarnings } from '../owner-warning.ts'
 
 // Запросы карточки сделки к API (тикет crm-deals/13): сделка и её действия
 // (apps/api/src/deals/deals.ts), воронки и причины проигрыша, контакты и организация сделки,
@@ -204,7 +205,7 @@ export interface UpsellInput {
 }
 
 /** Новая сделка из этой — копия или допродажа; `notCopied` — чего в неё не попало, видом данных. */
-export type CopiedDeal = DealCard & { notCopied: DealCopyPart[] }
+export type CopiedDeal = DealCard & DealWarnings & { notCopied: DealCopyPart[] }
 
 export interface DealCardApi extends MembersSource {
   /**
@@ -217,7 +218,7 @@ export interface DealCardApi extends MembersSource {
   deal(projectId: string, dealId: string): Promise<DealCard>
   /** Дни на этапах текущей воронки; этапа без истории в ответе нет. */
   stageDays(projectId: string, dealId: string): Promise<StageDays[]>
-  update(projectId: string, dealId: string, change: DealChange): Promise<DealCard>
+  update(projectId: string, dealId: string, change: DealChange): Promise<DealCard & DealWarnings>
   /**
    * Смена этапа; `custom` и `fill` — значения обязательных полей из формы заполнения (тикеты
    * crm-fields/04 и 11), уходят тем же запросом.
@@ -230,7 +231,7 @@ export interface DealCardApi extends MembersSource {
     fill?: DealFill,
     /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
     idempotencyKey?: string,
-  ): Promise<DealCard>
+  ): Promise<DealCard & DealWarnings>
   /** Другая воронка; этап не задан — первый этап воронки. */
   move(
     projectId: string,
@@ -240,7 +241,7 @@ export interface DealCardApi extends MembersSource {
     custom?: Record<string, unknown>,
     fill?: DealFill,
     idempotencyKey?: string,
-  ): Promise<DealCard>
+  ): Promise<DealCard & DealWarnings>
   /** `wonAt` — дата выигрыша, момент ISO; нет — сейчас. */
   win(
     projectId: string,
@@ -249,7 +250,7 @@ export interface DealCardApi extends MembersSource {
     wonAt?: string,
     fill?: DealFill,
     idempotencyKey?: string,
-  ): Promise<DealCard>
+  ): Promise<DealCard & DealWarnings>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<DealCard>
   reopen(projectId: string, dealId: string): Promise<DealCard>
   archive(projectId: string, dealId: string): Promise<DealCard>

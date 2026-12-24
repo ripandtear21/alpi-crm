@@ -220,7 +220,7 @@ describe('условие «Мітки» (crm-pipedrive-look/44)', () => {
     if (!template) throw new Error(`нет шаблона роли ${key}`)
     return {
       permissions: structuredClone(template.permissions),
-      viewer: { userId: admin.id, teamUserIds: [] },
+      viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
     }
   }
 

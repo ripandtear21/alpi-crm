@@ -389,14 +389,15 @@ async function contactContext(c: Ctx, dependents: ContactDependents): Promise<Co
   // Автор — участник или ключ API (тикет crm-api/03): сделка с новым контактом по ключу пишет
   // contact.created и историю от имени ключа; сессии у такого запроса нет.
   const actor = c.get('actor')
+  const { permissions } = c.get('access')
   return {
     db,
     projectId: c.get('projectId'),
     ...requestAuthor(actor),
     ip: c.get('clientIp'),
-    scope: c.get('access').permissions.scopes.contacts,
-    permissions: c.get('access').permissions,
-    viewer: await requestViewer(db, actor),
+    scope: permissions.scopes.contacts,
+    permissions,
+    viewer: await requestViewer(db, actor, permissions.pipelines),
     dependents,
   }
 }
