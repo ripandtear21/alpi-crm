@@ -1,7 +1,7 @@
 # Загрузка: телефоны как есть, сделки и лиды без контакта, задачи без даты
 
 Type: task
-Status: ready-for-agent
+Status: open 2026-12-24T02:19Z
 Risk: high
 Blocked by: crm-deals/18, crm-deals/20, crm-tasks/16, crm-deals/25
 Source: пункты 1, 3, 4, 5 и 6 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца

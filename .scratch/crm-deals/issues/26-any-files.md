@@ -1,7 +1,8 @@
 # Файлы любого вида
 
 Type: task
-Status: ready-for-agent
+Status: done 2026-12-24T02:30Z
+PR: #477
 Risk: high
 Blocked by: none
 Source: пункт 11 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -33,16 +34,21 @@ CRM принимает файлы только 13 видов. Нельзя пр�
 - [ ] Тесты: аудио, видео, zip, .doc, .xls, HEIC, неизвестный вид — приняты и скачиваются тем же содержимым; больше предела — отказ, как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/files apps/api/src/timeline/records.test.ts apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
   - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
+  - evidence: review pass · PR #477 · - - · a50126834a5afc862c7fedee4f07b569cbe70665
 - [ ] Тесты безопасности: HTML, SVG, HTML с именем «фото.jpg», картинка с HTML внутри — хранятся и отдаются так, что браузер их не откроет страницей; такой файл нельзя вставить картинкой в заметку.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/files apps/api/src/timeline/records.test.ts apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
   - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
   - evidence: test-run pass · `pnpm vitest run apps/api/src/files/sniff.test.ts --maxWorkers 1` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
+  - evidence: review pass · PR #477 · - - · a50126834a5afc862c7fedee4f07b569cbe70665
 - [ ] Тест прав: файл записи вне доступа и чужого проекта не скачать.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts` exit 0 · mac - · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
   - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
+  - evidence: review pass · PR #477 · - - · a50126834a5afc862c7fedee4f07b569cbe70665
 - [ ] Снимки 390 и 1440 px, обе темы: список файлов разных видов, предупреждение. Данные выдуманные.
   - evidence: screenshot pass · 12 снимков .scratch/crm-deals/evidence/26-*.png, настоящий интерфейс на поддельных ответах API · mac dev · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
+  - evidence: review pass · PR #477 · - - · a50126834a5afc862c7fedee4f07b569cbe70665
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51486175849 · ci - · a50126834a5afc862c7fedee4f07b569cbe70665
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: чужие файлы в браузере), по снимкам — вид.
 

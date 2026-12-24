@@ -1,7 +1,7 @@
 # Пробная загрузка полного объёма с новыми видами данных
 
 Type: task
-Status: ready-for-agent
+Status: open 2026-12-24T02:19Z
 Risk: high
 Blocked by: 34, 35, 36, 38, crm-deals/19, crm-deals/21, crm-intake/15
 Source: пункты 1–10 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца

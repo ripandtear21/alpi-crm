@@ -1,7 +1,8 @@
 # Заметки до 100 000 знаков и таблицы в них
 
 Type: task
-Status: ready-for-agent
+Status: done 2026-12-24T02:30Z
+PR: #471
 Risk: high
 Blocked by: none
 Source: пункт 10 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -41,17 +42,24 @@ Source: пункт 10 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты пределов: 100 000 украинских букв проходят, 100 001 — отказ с понятной причиной; то же у заметки задачи; другой путь с телом больше 100 КБ — отказ, как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes` exit 0 (formatted.test.ts, long-notes.test.ts) · mac - · 91c2a752deb6a70e86056c7a8edb8ad918107ec9
+  - evidence: review pass · PR #471 · - - · 1989639782895b5ecf31f839ae48d79acc737c5d
 - [ ] Тесты безопасности очистки: скрипт, обработчик, стиль, опасная ссылка и картинка внутри ячейки; огромное объединение ячеек; незакрытые и вложенные таблицы.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/tables.test.ts` exit 0 · mac - · 91c2a752deb6a70e86056c7a8edb8ad918107ec9
+  - evidence: review pass · PR #471 · - - · 1989639782895b5ecf31f839ae48d79acc737c5d
 - [ ] Тест времени очистки на худшем вводе; замер записан в «Результат».
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/notes/tables.test.ts` exit 0, замер — в разделе «Результат» · mac - · 91c2a752deb6a70e86056c7a8edb8ad918107ec9
+  - evidence: review pass · PR #471 · - - · 1989639782895b5ecf31f839ae48d79acc737c5d
 - [ ] Тест ленты: длинная заметка приходит началом, полностью — по запросу и с теми же правами.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notes/long-notes.test.ts apps/web/src/components/timeline` exit 0 · mac - · 91c2a752deb6a70e86056c7a8edb8ad918107ec9
+  - evidence: review pass · PR #471 · - - · 1989639782895b5ecf31f839ae48d79acc737c5d
 - [ ] Тесты истории и отмены; миграция вперёд и назад, отказ отката.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo packages/db/src/task-note-length.test.ts` exit 0 · mac - · 91c2a752deb6a70e86056c7a8edb8ad918107ec9
+  - evidence: review pass · PR #471 · - - · 1989639782895b5ecf31f839ae48d79acc737c5d
 - [ ] Снимки 390 и 1440 px, обе темы: таблица из 3 и из 12 столбцов, длинная заметка до и после раскрытия, редактор. Данные выдуманные.
   - evidence: screenshot pass · 28 снимков .scratch/crm-deals/evidence/24-*.png, настоящий интерфейс на поддельных ответах API · mac dev · 91c2a752deb6a70e86056c7a8edb8ad918107ec9
+  - evidence: review pass · PR #471 · - - · 1989639782895b5ecf31f839ae48d79acc737c5d
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51473911128 · ci - · 1989639782895b5ecf31f839ae48d79acc737c5d
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: очистка чужого HTML, миграция), по снимкам — вид.
 

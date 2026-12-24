@@ -1,7 +1,7 @@
 # Загрузка: товары, участники, поля, ссылки Drive и длинные заметки
 
 Type: task
-Status: ready-for-agent
+Status: open 2026-12-24T02:19Z
 Risk: high
 Blocked by: 35, crm-deals/22, crm-deals/23, crm-deals/24, crm-fields/10
 Source: пункты 7, 8 и 10 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца

@@ -1,7 +1,8 @@
 # Загрузка из Pipedrive: важность задачи не теряется
 
 Type: task
-Status: ready-for-agent
+Status: done 2026-12-24T02:30Z
+PR: #470
 Blocked by: 33
 Source: найдено при работе над crm-pipedrive-sync/33 (PR #467) и подтверждено его проверкой, 2026-12-23; поручение управляющей сессии
 
@@ -45,12 +46,16 @@ Pipedrive отдаёт важность задачи (`priority`) номером
 
 - [ ] Тесты: номер из справочника, слово, пусто, неизвестный номер, справочника нет; загрузка и опрос дают одно и то же.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
+  - evidence: review pass · PR #470 · - - · 6fd9b476d32e954aff3862f506df39ce675a8b45
 - [ ] Тест: неизвестный вариант назван в отчёте загрузки с числом задач.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
+  - evidence: review pass · PR #470 · - - · 6fd9b476d32e954aff3862f506df39ce675a8b45
 - [ ] Тест: важность, которую поставил менеджер, загрузка и опрос не затирают.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
+  - evidence: review pass · PR #470 · - - · 6fd9b476d32e954aff3862f506df39ce675a8b45
 - [ ] Тесты: пустая важность дописывается следующим проходом той же версией задачи; архив без справочника — дочитан, отказ Pipedrive, сбой Pipedrive.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/task-priority.test.ts apps/api/src/pipedrive-sync/tasks.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51465307877 · ci - · 6fd9b476d32e954aff3862f506df39ce675a8b45
 - [ ] Тесты пробного прогона: два прогона за день — два отчёта; «Pipedrive не прислал поля» первой строкой с кодом `0`; строк товаров меньше, чем `products_count`.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/probe.test.ts apps/api/src/pipedrive-sync/probe-incomplete.test.ts apps/api/src/cli/pipedrive-sync.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 509099f540214349932c41ff736ced1b34020a4a
 - [ ] `pnpm verify` зелёный (CI).
