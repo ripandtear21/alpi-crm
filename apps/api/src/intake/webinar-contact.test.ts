@@ -257,6 +257,14 @@ describe('просмотры вебинара у клиента', () => {
       expect(await ownerOf(hers)).toEqual({ contact: wife, registration: null })
     })
 
+    it('номера в просмотре нет, email у двоих — просмотр ничей', async () => {
+      const email = fakeEmail()
+      await createContact({ emails: [email] })
+      await createContact({ emails: [email] })
+      const event = await watch({ email, webinar: webinarName() })
+      expect(await ownerOf(event)).toEqual({ contact: null, registration: null })
+    })
+
     it('совпали только последние 9 цифр — без заявки и общего email не угадывается; номер одного, email другого — решает номер', async () => {
       const phone = fakePhone()
       const email = fakeEmail()
@@ -444,6 +452,12 @@ describe('просмотры вебинара у клиента', () => {
       const before = await watch({ phone: early, webinar, minutes: 9 })
       const later = await register({ phone: early, webinar })
       expect(await ownerOf(before)).toEqual({ contact: later.contact_id, registration: null })
+      // Заявка — по email, номер добавили после неё: просмотр всё равно был раньше.
+      const added = fakePhone()
+      const waiting = await watch({ phone: added, webinar, minutes: 9 })
+      const byEmail = await register({ email: fakeEmail(), webinar })
+      await json(await call('PATCH', `/contacts/${byEmail.contact_id}`, { phones: [added] }))
+      expect(await ownerOf(waiting)).toEqual({ contact: byEmail.contact_id, registration: null })
     })
 
     it('общий номер — остаётся ничьим; дубли слили — просмотр у оставшегося', async () => {

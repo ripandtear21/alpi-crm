@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../components/filter-menu/axe.ts'
+import { fakeProjectsApi } from '../components/project-switcher/fake-projects-api.ts'
 import {
   FAKE_TASK_IDS,
   type FakeTasksApi,
@@ -13,10 +15,13 @@ import { TasksApiProvider } from '../components/task-form/tasks-api-context.tsx'
 import { fakePreferencesApi } from '../format/fake-preferences-api.ts'
 import { FormatProvider } from '../format/format-provider.tsx'
 import type { PreferencesApi } from '../format/preferences-api.ts'
-import { createI18n } from '../i18n/index.ts'
+import { createI18n, type Language } from '../i18n/index.ts'
+import { createAppRouter } from '../router.tsx'
+import { fakeAuthApi } from '../routes/auth/fake-auth-api.ts'
 import {
   createNotificationsApi,
   type NotificationItem,
+  type NotificationsApi,
   NotificationsApiProvider,
   NotificationsBell,
   UNREAD_REFRESH_MS,
@@ -337,5 +342,67 @@ describe('колокольчик', () => {
       await vi.advanceTimersByTimeAsync(UNREAD_REFRESH_MS)
     })
     expect(await within(root()).findByText('2')).toBeTruthy()
+  })
+})
+
+describe('повторная регистрация в колокольчике (тикет crm-intake/17)', () => {
+  /** Настоящая шапка на канбане проекта `alpi`: ссылке на сделку нужен маршрутизатор. */
+  async function openBell(items: NotificationItem[], language: Language = 'uk') {
+    const read: (readonly string[] | undefined)[] = []
+    const api: NotificationsApi = {
+      list: async () => ({ data: items, next_cursor: null }),
+      unreadCount: async () => items.length,
+      markRead: async (_projectId, ids) => {
+        read.push(ids)
+      },
+      reminderMinutes: async () => 15,
+      saveReminderMinutes: async (_projectId, minutes) => minutes,
+    }
+    const router = createAppRouter({
+      history: createMemoryHistory({ initialEntries: ['/p/alpi/deals'] }),
+      auth: fakeAuthApi(),
+      projects: fakeProjectsApi(),
+    })
+    render(
+      <I18nextProvider i18n={createI18n(language)}>
+        <NotificationsApiProvider api={api}>
+          <RouterProvider router={router} />
+        </NotificationsApiProvider>
+      </I18nextProvider>,
+    )
+    const name = language === 'uk' ? 'Сповіщення' : 'Уведомления'
+    fireEvent.click(await screen.findByRole('button', { name }))
+    const panel = await screen.findByRole('dialog', { name })
+    await within(panel).findAllByRole('listitem')
+    return { router, panel, read }
+  }
+
+  const DEAL = '00000000-0000-4000-9a00-000000000003'
+  const repeat = (fields: Partial<NotificationItem> = {}) =>
+    item({
+      id: 'n-1',
+      kind: 'repeat_registration',
+      deal: { id: DEAL, title: 'Олена Вигадана · Вебінар' },
+      form: 'Безкоштовний урок',
+      ...fields,
+    })
+
+  it('форма и ссылка на сделку; нажатие закрывает список, отмечает прочитанным и открывает сделку', async () => {
+    const { router, panel, read } = await openBell([repeat()])
+    expect(panel.textContent).toContain('Повторна реєстрація клієнта')
+    expect(panel.textContent).toContain('Форма: Безкоштовний урок')
+    expect(panel.textContent).not.toContain('Задача недоступна')
+    expect(await axeViolations(panel)).toEqual([])
+    fireEvent.click(within(panel).getByRole('link', { name: 'Олена Вигадана · Вебінар' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/p/alpi/deals/${DEAL}`))
+    expect(read).toEqual([['n-1']])
+    expect(screen.queryByRole('dialog', { name: 'Сповіщення' })).toBeNull()
+  })
+
+  it('сделка не видна — «Угода недоступна» без ссылки; по-русски — тоже', async () => {
+    const { panel } = await openBell([repeat({ deal: null, form: null })], 'ru')
+    expect(panel.textContent).toContain('Повторная регистрация клиента')
+    expect(panel.textContent).toContain('Сделка недоступна')
+    expect(within(panel).queryByRole('link')).toBeNull()
   })
 })

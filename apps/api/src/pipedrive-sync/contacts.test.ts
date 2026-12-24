@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { lockContactKeys } from '../contacts/contacts.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import {
   type DealIndex,
@@ -1335,15 +1336,19 @@ describe('запись', () => {
 
   describe('просмотры вебинара, ждавшие клиента (тикет crm-intake/17)', () => {
     /** Просмотр без клиента с номером или email в проекте; возвращает id. */
-    async function waiting(projectId: string, keys: { phone?: string; email?: string }) {
-      const { id: pipeline } = await sync.owner
+    async function waiting(
+      projectId: string,
+      keys: { phone?: string; email?: string },
+      db: typeof sync.owner = sync.owner,
+    ) {
+      const { id: pipeline } = await db
         .selectFrom('pipeline')
         .select('id')
         .where('project_id', '=', projectId)
         .limit(1)
         .executeTakeFirstOrThrow()
       const source = randomUUID()
-      await sync.owner
+      await db
         .insertInto('intake_source')
         .values({
           id: source,
@@ -1355,7 +1360,7 @@ describe('запись', () => {
           created_by: syncedUser(PD_ACTIVE).userId,
         })
         .execute()
-      const { id } = await sync.owner
+      const { id } = await db
         .insertInto('webinar_view')
         .values({
           project_id: projectId,
@@ -1406,6 +1411,22 @@ describe('запись', () => {
       // Повтор той же версии дописывает номер, которого у прежней загрузки не было.
       await upsertContact(ctxContacts, raw([first, second, third], T2), targets(alpi))
       expect(await seen()).toEqual([id, id, id, id])
+    })
+
+    it('просмотр ещё записывается, а персона уже грузится — загрузка ждёт и находит его', async () => {
+      const phone = '+380670001705'
+      const raw = record('contact', 954, { phones: [{ value: phone }] })
+      let loading: Promise<unknown> = Promise.resolve()
+      const view = await sync.owner.transaction().execute(async (trx) => {
+        await lockContactKeys({ db: trx, projectId: alpi }, [phone], [])
+        const id = await waiting(alpi, { phone }, trx)
+        loading = upsertContact(ctxContacts, raw, targets(alpi))
+        // Без блокировки номера загрузка успела бы закончиться, не увидев просмотра.
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        return id
+      })
+      await loading
+      expect(await viewer(view)).toBe(await copyIn('contact', 954, alpi))
     })
 
     it('номер у двух персон — просмотр остаётся без клиента', async () => {

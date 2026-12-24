@@ -347,25 +347,35 @@ describe('просмотры вебинара у клиента (0083_webinar_vi
       select ${project(0).id}, c, '0670000012', '670000012'
       from unnest(array[${gone}, ${other}]::uuid[]) c
     `.execute(owner)
+    await sql`
+      insert into contact_email (project_id, contact_id, email)
+      select ${project(0).id}, c, 'both@example.com' from unnest(array[${gone}, ${other}]::uuid[]) c
+    `.execute(owner)
     const own = await insertView(owner, 0, { contact_id: gone })
     const byPhone = await insertView(owner, 0, { phone_key: '670000010' })
     const byEmail = await insertView(owner, 0, { email_key: 'gone@example.com' })
     const shared = await insertView(owner, 0, { phone_key: '670000012' })
     const stranger = await insertView(owner, 0, { phone_key: '670000011' })
     const foreign = await insertView(owner, 1, { phone_key: '670000010' })
-    const all = [own, byPhone, byEmail, shared, stranger, foreign].map((row) => row.id)
+    const sharedEmail = await insertView(owner, 0, { email_key: 'both@example.com' })
+    const foreignEmail = await insertView(owner, 1, { email_key: 'gone@example.com' })
+    const all = [own, byPhone, byEmail, shared, stranger, foreign, sharedEmail, foreignEmail].map(
+      (row) => row.id,
+    )
     const left = async () =>
       (await owner.selectFrom('webinar_view').select('id').where('id', 'in', all).execute()).map(
         (row) => row.id,
       )
 
     // Правка номера — не удаление контакта: просмотры на месте.
-    expect((await left()).length).toBe(6)
+    expect((await left()).length).toBe(8)
     await owner.deleteFrom('contact').where('id', '=', gone).execute()
-    expect((await left()).sort()).toEqual([shared.id, stranger.id, foreign.id].sort())
+    expect((await left()).sort()).toEqual(
+      [shared, stranger, foreign, sharedEmail, foreignEmail].map((row) => row.id).sort(),
+    )
     // Последний клиент с этим номером стёрт — просмотр уходит вместе с ним.
     await owner.deleteFrom('contact').where('id', '=', other).execute()
-    expect(await left()).toEqual([foreign.id])
+    expect((await left()).sort()).toEqual([foreign.id, foreignEmail.id].sort())
     // Двое с одним номером, стёртые одной командой.
     const pair = [
       await insertContact(0, '670000013', 'p1@example.com'),
