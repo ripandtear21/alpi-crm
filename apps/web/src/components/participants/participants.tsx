@@ -1,8 +1,11 @@
+import { phoneText } from '@alpi/shared'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Field, Input } from '../../ui/field.tsx'
+import { PhoneField, type PhoneHoldersApi } from '../phone-field/phone-field.tsx'
+import { NewParticipantAttempt } from './new-participant.ts'
 import './participants.css'
 
 // Участники сделки с ролями (тикет crm-deals/13): список, добавить — найти контакт или завести
@@ -32,7 +35,14 @@ export interface ParticipantsProps {
   canEdit: boolean
   search: (query: string) => Promise<ComboboxOption[]>
   onAdd: (contactId: string, role: string | null) => Promise<unknown>
-  onCreate: (input: NewParticipantInput, role: string | null) => Promise<unknown>
+  /** `attempt` — одна на открытую форму: повтор после обрыва второго контакта не создаёт. */
+  onCreate: (
+    input: NewParticipantInput,
+    role: string | null,
+    attempt: NewParticipantAttempt,
+  ) => Promise<unknown>
+  /** Что нужно подсказкам под телефоном нового контакта. */
+  phone: { api: PhoneHoldersApi; projectId: string }
   onRoleChange: (contactId: string, role: string | null) => Promise<unknown>
   onRemove: (contactId: string) => Promise<unknown>
   errorText: (error: unknown) => string
@@ -162,6 +172,7 @@ function AddParticipant({
   search,
   onAdd,
   onCreate,
+  phone,
   run,
   onDone,
 }: ParticipantsProps & {
@@ -179,6 +190,8 @@ function AddParticipant({
     phone: '',
   })
   const [busy, setBusy] = useState(false)
+  const [phoneError, setPhoneError] = useState<string | null>(null)
+  const [attempt] = useState(() => new NewParticipantAttempt())
 
   useEffect(() => {
     const text = query.trim()
@@ -213,7 +226,11 @@ function AddParticipant({
   const create = (event: FormEvent) => {
     event.preventDefault()
     if (draft.firstName.trim() === '') return
-    finish(() => onCreate(draft, roleOrNull(role)))
+    if (draft.phone.trim() !== '' && phoneText(draft.phone) === null) {
+      setPhoneError(t('errors.INVALID_PHONE'))
+      return
+    }
+    finish(() => onCreate(draft, roleOrNull(role), attempt))
   }
 
   return (
@@ -244,14 +261,17 @@ function AddParticipant({
               onChange={(event) => setDraft({ ...draft, lastName: event.target.value })}
             />
           </Field>
-          <Field label={t('participants.phone')}>
-            <Input
-              size="sm"
-              type="tel"
-              value={draft.phone}
-              onChange={(event) => setDraft({ ...draft, phone: event.target.value })}
-            />
-          </Field>
+          <PhoneField
+            {...phone}
+            size="sm"
+            label={t('participants.phone')}
+            error={phoneError}
+            value={draft.phone}
+            onChange={(value) => {
+              setDraft({ ...draft, phone: value })
+              setPhoneError(null)
+            }}
+          />
           <div className="participants__actions">
             <Button type="submit" size="sm" variant="primary" busy={busy}>
               {t('participants.createAndAdd')}

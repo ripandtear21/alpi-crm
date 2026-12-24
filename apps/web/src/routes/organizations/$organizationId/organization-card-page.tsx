@@ -24,6 +24,7 @@ import {
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import { CustomFieldGroups } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { customOf } from '../../../components/custom-fields/custom-fields-api.tsx'
+import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -521,7 +522,7 @@ function OrganizationContacts({
             .map((contact) => ({
               id: contact.id,
               label: contactName(contact),
-              ...(contact.phones[0] ? { hint: <PhoneNumber value={contact.phones[0]} /> } : {}),
+              hint: contactHint(contact, text),
             }))}
           onSelect={(option) => {
             setSearch('')

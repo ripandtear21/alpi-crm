@@ -1,7 +1,7 @@
-import { formatPhone, normalizeEmail, normalizePhone, type RolePermissions } from '@alpi/shared'
+import { formatPhone, normalizeEmail, phoneText, type RolePermissions } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { type FormEvent, useId, useRef, useState } from 'react'
+import { type ComponentProps, type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCreateAttempt } from '../../create-attempt.ts'
 import { useHeld } from '../../held-data.ts'
@@ -25,6 +25,7 @@ import {
   RequiredFieldInputs,
   useMissingFieldsText,
 } from '../custom-fields/required-fields-form.tsx'
+import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import {
   CONTACT_LANGUAGES,
@@ -38,14 +39,13 @@ import {
 import './record-card.css'
 
 // Форма контакта (тикет crm-deals/14): создание и изменение из карточек контакта и
-// организации. Имя и фамилия, телефоны и email (несколько, первый — основной; телефон — в любом
-// формате, сервер приводит его к E.164), язык общения, организация (найти или создать; не
-// больше одной).
+// организации. Имя и фамилия, телефоны и email (несколько, первый — основной), язык общения,
+// организация (найти или создать; не больше одной).
 //
-// Неразбираемый телефон или email подсвечивается у своего поля ещё до запроса. Ответы API:
-// «чужий клієнт» — «клієнт уже в роботі у <менеджер>» без данных чужого контакта; телефон у
-// видимого контакта — ссылка «відкрити існуючий»; совпал только email — контакт создаётся с
-// пометкой «можливий дубль» (её показывает карточка).
+// Телефон сохраняется как введён, любой текст с цифрой; неполный номер и номер, который уже есть у
+// другого клиента, — подсказкой под полем (../phone-field/phone-field.tsx, тикет crm-deals/19).
+// Телефон без цифр и неразбираемый email подсвечиваются у своего поля ещё до запроса. Совпал
+// email — контакт создаётся с пометкой «можливий дубль» (её показывает карточка).
 //
 // Новый контакт показывает пользовательские поля «всегда» (тикет crm-fields/04): без них запрос
 // не уходит. Отказ 422 об обязательных полях (поля, скрытые от роли; «всегда» новой организации)
@@ -66,7 +66,7 @@ interface Row {
 
 interface FormError {
   text: string
-  /** Ссылка на контакт, который уже есть. */
+  /** Ссылка на контакт, который создала прошлая попытка. */
   contactId?: string
 }
 
@@ -85,7 +85,7 @@ class ContactAlreadyCreatedError extends Error {
 
 const contactAlreadyCreated = (contact: ContactRecord) => new ContactAlreadyCreatedError(contact)
 
-/** Текст отказа API по контакту; `contactId` — ссылка на существующий контакт. */
+/** Текст отказа API по контакту; `contactId` — ссылка на контакт прошлой попытки. */
 export function useContactError() {
   const { t } = useTranslation('contact-card')
   const missingText = useMissingFieldsText()
@@ -100,17 +100,6 @@ export function useContactError() {
     const missing = readRequiredFieldsMissing(failure.code, failure.details)
     if (missing)
       return { text: t('errors.REQUIRED_FIELDS_MISSING', { fields: missingText(missing) }) }
-    if (failure.code === 'CONTACT_OUT_OF_SCOPE') {
-      // Без данных чужого контакта: только имя менеджера, если клиент у него в работе.
-      const manager =
-        typeof failure.details.managerName === 'string' ? failure.details.managerName : null
-      return {
-        text: manager ? t('errors.inWorkAt', { name: manager }) : t('errors.inWorkElsewhere'),
-      }
-    }
-    if (failure.code === 'CONTACT_EXISTS' && typeof failure.details.contactId === 'string') {
-      return { text: t('errors.CONTACT_EXISTS'), contactId: failure.details.contactId }
-    }
     return { text: t(`errors.${failure.code}`, { defaultValue: t('errors.unknown') }) }
   }
 }
@@ -277,7 +266,7 @@ export function ContactFormDialog({
     setNameError(name === '' ? t('form.firstNameRequired') : null)
     const badPhones: Record<number, string> = {}
     phones.forEach((row, index) => {
-      if (row.value.trim() !== '' && normalizePhone(row.value) === null) {
+      if (row.value.trim() !== '' && phoneText(row.value) === null) {
         badPhones[index] = t('form.invalidPhone')
       }
     })
@@ -372,6 +361,7 @@ export function ContactFormDialog({
           rows={phones}
           errors={phoneErrors}
           type="tel"
+          phone={{ api, projectId, contactId: contact?.id }}
           label={t('form.phone')}
           primaryLabel={t('form.phonePrimary')}
           addLabel={t('form.addPhone')}
@@ -460,6 +450,7 @@ function KeyList({
   rows,
   errors,
   type,
+  phone,
   label,
   primaryLabel,
   addLabel,
@@ -469,6 +460,8 @@ function KeyList({
   rows: Row[]
   errors: Record<number, string>
   type: 'tel' | 'email'
+  /** Список телефонов: что нужно подсказкам под полем. */
+  phone?: Pick<ComponentProps<typeof PhoneField>, 'api' | 'projectId' | 'contactId'>
   label: string
   primaryLabel: string
   addLabel: string
@@ -476,19 +469,25 @@ function KeyList({
   newRow: () => Row
 }) {
   const { t } = useTranslation('contact-card')
+  const change = (row: Row, value: string) =>
+    onChange(rows.map((r) => (r.key === row.key ? { ...r, value } : r)))
   return (
     <div className="record-form__keys">
       {rows.map((row, index) => (
         <div key={row.key} className="record-form__key">
-          <Field label={index === 0 ? primaryLabel : label} error={errors[index]}>
-            <Input
-              type={type}
+          {phone ? (
+            <PhoneField
+              {...phone}
+              label={index === 0 ? primaryLabel : label}
+              error={errors[index]}
               value={row.value}
-              onChange={(e) =>
-                onChange(rows.map((r) => (r.key === row.key ? { ...r, value: e.target.value } : r)))
-              }
+              onChange={(value) => change(row, value)}
             />
-          </Field>
+          ) : (
+            <Field label={index === 0 ? primaryLabel : label} error={errors[index]}>
+              <Input type={type} value={row.value} onChange={(e) => change(row, e.target.value)} />
+            </Field>
+          )}
           <div className="record-form__key-actions">
             {index > 0 && (
               <Button

@@ -5,6 +5,7 @@ import { contactName } from '../../../components/contact-form/contact-form.tsx'
 import type { ContactRecord, ContactsApi } from '../../../components/contact-form/contacts-api.ts'
 import { useCustomFieldName } from '../../../components/merge/custom-field-name.ts'
 import { useMergeErrorText } from '../../../components/merge/undo-merge.tsx'
+import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -164,7 +165,7 @@ export function MergeContactDialog({
             .map((c) => ({
               id: c.id,
               label: contactName(c),
-              ...(c.phones[0] ? { hint: <PhoneNumber value={c.phones[0]} /> } : {}),
+              hint: contactHint(c, text),
             }))}
           onSelect={(option) => {
             setChosen(suggestions.data?.find((c) => c.id === option.id) ?? null)

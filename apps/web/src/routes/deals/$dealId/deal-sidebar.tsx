@@ -46,6 +46,7 @@ import { DateInput, useDateProblem } from '../../../components/date-input/date-i
 import { DealProducts } from '../../../components/deal-products/deal-products.tsx'
 import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { Participants } from '../../../components/participants/participants.tsx'
+import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
 import {
   projectQueryKey,
   useProjectCode,
@@ -58,11 +59,11 @@ import { Button } from '../../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
-import { PhoneNumber } from '../../../ui/phone-number.tsx'
 import {
   type ContactCard,
   DEAL_CURRENCIES,
   type DealCard,
+  DealCardApiError,
   type DealChange,
   type OrganizationCard,
 } from './deal-card-api.ts'
@@ -86,13 +87,11 @@ import { Registrations } from './registrations/registrations.tsx'
 export const contactName = (contact: ContactCard) =>
   [contact.firstName, contact.lastName].filter(Boolean).join(' ')
 
-function contactOption(contact: ContactCard): ComboboxOption {
-  const phone = contact.phones[0]
-  const hint = phone ? <PhoneNumber value={phone} raw /> : contact.emails[0]
-  return hint
-    ? { id: contact.id, label: contactName(contact), hint }
-    : { id: contact.id, label: contactName(contact) }
-}
+const contactOption = (contact: ContactCard, query: string): ComboboxOption => ({
+  id: contact.id,
+  label: contactName(contact),
+  hint: contactHint(contact, query),
+})
 
 export function DealSidebar({ card }: { card: DealCardModel }) {
   const { t } = useTranslation('deal-card')
@@ -1113,7 +1112,8 @@ function PrimaryContact({
 function useContactSearch(card: DealCardModel) {
   const { api, projectId } = card
   return useCallback(
-    async (query: string) => (await api.searchContacts(projectId, query)).map(contactOption),
+    async (query: string) =>
+      (await api.searchContacts(projectId, query)).map((found) => contactOption(found, query)),
     [api, projectId],
   )
 }
@@ -1121,6 +1121,7 @@ function useContactSearch(card: DealCardModel) {
 function DealParticipants({ card }: { card: DealCardModel }) {
   const { deal, api, projectId } = card
   const errorText = useCardErrorText()
+  const contactsApi = useContactsApi()
   const search = useContactSearch(card)
   const contacts = useQueries({
     queries: deal.participants.map((participant) => ({
@@ -1147,14 +1148,26 @@ function DealParticipants({ card }: { card: DealCardModel }) {
       onAdd={(contactId, role) =>
         act(() => api.addParticipant(projectId, deal.id, contactId, role))
       }
-      onCreate={async (input, role) => {
-        const created = await api.createContact(projectId, {
-          firstName: input.firstName.trim(),
-          ...(input.lastName.trim() === '' ? {} : { lastName: input.lastName.trim() }),
-          ...(input.phone.trim() === '' ? {} : { phones: [input.phone.trim()] }),
-        })
-        await act(() => api.addParticipant(projectId, deal.id, created.id, role))
+      onCreate={async (input, role, attempt) => {
+        const created = await attempt.contact(
+          {
+            firstName: input.firstName.trim(),
+            ...(input.lastName.trim() === '' ? {} : { lastName: input.lastName.trim() }),
+            ...(input.phone.trim() === '' ? {} : { phones: [input.phone.trim()] }),
+          },
+          (sent, key) => api.createContact(projectId, sent, key),
+        )
+        await act(() =>
+          api.addParticipant(projectId, deal.id, created.id, role).catch((failure: unknown) => {
+            // Добавила прошлая попытка, ответ на которую не дошёл; роль с тех пор могли исправить.
+            if (failure instanceof DealCardApiError && failure.code === 'PARTICIPANT_EXISTS') {
+              return api.updateParticipant(projectId, deal.id, created.id, role)
+            }
+            throw failure
+          }),
+        )
       }}
+      phone={{ api: contactsApi, projectId }}
       onRoleChange={(contactId, role) =>
         act(() => api.updateParticipant(projectId, deal.id, contactId, role))
       }

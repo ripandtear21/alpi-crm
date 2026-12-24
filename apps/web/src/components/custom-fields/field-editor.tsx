@@ -13,6 +13,7 @@ import { Badge } from '../../ui/badge.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Input, Select, Textarea } from '../../ui/field.tsx'
 import { DateInput } from '../date-input/date-input.tsx'
+import { PhoneIncompleteHint } from '../phone-field/phone-field.tsx'
 import {
   type FieldDraft,
   isEmptyFieldValue,
@@ -369,20 +370,26 @@ export function FieldEditor({
         </Select>
       )
     }
+    case 'phone':
+      // Правило и подсказка — как у телефона контакта (тикет crm-deals/19).
+      return (
+        <span className="custom-field__phone">
+          <Input
+            {...common}
+            size="sm"
+            type="tel"
+            value={text}
+            onChange={(event) => onDraft(event.target.value)}
+          />
+          <PhoneIncompleteHint value={text} />
+        </span>
+      )
     default:
       return (
         <Input
           {...common}
           size="sm"
-          type={
-            field.type === 'phone'
-              ? 'tel'
-              : field.type === 'email'
-                ? 'email'
-                : field.type === 'url'
-                  ? 'url'
-                  : 'text'
-          }
+          type={field.type === 'email' ? 'email' : field.type === 'url' ? 'url' : 'text'}
           value={text}
           onChange={(event) => onDraft(event.target.value)}
         />

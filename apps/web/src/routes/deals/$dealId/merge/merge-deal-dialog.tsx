@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { contactName } from '../../../../components/contact-form/contact-form.tsx'
 import { useCustomFieldName } from '../../../../components/merge/custom-field-name.ts'
 import { useMergeErrorText } from '../../../../components/merge/undo-merge.tsx'
+import { contactHint } from '../../../../components/phone-field/contact-hint.tsx'
 import { projectQueryKey } from '../../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../../format/format-provider.tsx'
 import { Button } from '../../../../ui/button.tsx'
@@ -44,6 +46,19 @@ function useFieldLabel(projectId: string) {
     const code = custom ? field.slice('custom.'.length) : field
     return (custom ? customName(code) : null) ?? t('merge.customField', { code })
   }
+}
+
+/** Чья сделка (имя и номер клиента) и её состояние: сделки одного названия иначе не различить. */
+function DealHitHint({ hit, query }: { hit: DealHit; query: string }) {
+  const { t } = useTranslation('deal-card')
+  const phone = hit.contact ? contactHint(hit.contact, query) : undefined
+  return (
+    <>
+      {hit.contact && <>{contactName(hit.contact)} · </>}
+      {phone !== undefined && <>{phone} · </>}
+      {hit.archivedAt === null ? t(`status.${hit.status}`) : t('status.archived')}
+    </>
+  )
 }
 
 export function MergeDealDialog({
@@ -134,7 +149,7 @@ export function MergeDealDialog({
             .map((hit) => ({
               id: hit.id,
               label: hit.title,
-              hint: hit.archivedAt === null ? t(`status.${hit.status}`) : t('status.archived'),
+              hint: <DealHitHint hit={hit} query={text} />,
             }))}
           onSelect={(option) => {
             setChosen(suggestions.data?.find((hit) => hit.id === option.id) ?? null)

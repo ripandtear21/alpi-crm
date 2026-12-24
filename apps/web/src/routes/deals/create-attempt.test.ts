@@ -110,7 +110,7 @@ describe('попытка создать сделку', () => {
     [403, 'PERMISSION_DENIED'],
     [403, 'CUSTOM_FIELD_READ_ONLY'],
     [404, 'CONTACT_NOT_FOUND'],
-    [409, 'CONTACT_OUT_OF_SCOPE'],
+    [409, 'PIPELINE_ARCHIVED'],
     [422, 'STAGE_REQUIREMENTS_MISSING'],
   ])('сохранённый отказ %s %s', (status, code) => {
     it('потерян, поля исправили — уходят сразу', async () => {

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isPhone, PhoneLink, PhoneList, PhoneNumber } from './phone-number.tsx'
+import { PhoneLink, PhoneList, PhoneNumber } from './phone-number.tsx'
 
 // Номер телефона целиком на одной строке (тикет crm-build/19). Раскладку happy-dom не считает:
 // класс проверяется на элементе, а само правило — по тексту styles/base.css, как в dialog.test.tsx.
@@ -58,26 +58,22 @@ describe('PhoneNumber', () => {
     expect(copy('+380 70 600 0010\tОстап')).toEqual({ prevented: false, copied: [] })
   })
 
-  // Тикет crm-pipedrive-look/76: в своих полях встречаются старые данные.
+  // Тикет crm-deals/19: показывается, как введён; набирается международный вид или сами цифры.
   it.each([
-    ['+380671234567', true],
-    ['067 123 45 67', true],
-    ['(067) 123-45-67', true],
-    ['', false],
-    ['112', false],
-    ['2024-12-01', false],
-    ['0671234567 доб. 12', false],
-    ['0671234567, 0501234567', false],
-    ['javascript:0671234567', false],
-    ['0671234567;ext=1', false],
-  ])('«%s» — номер целиком: %s', (value, expected) => {
-    expect(isPhone(value)).toBe(expected)
+    ['+380671234567', '+380 67 123 4567', 'tel:+380671234567'],
+    ['067 123 45 67', '067 123 45 67', 'tel:+380671234567'],
+    ['612 345 678', '612 345 678', 'tel:612345678'],
+    ['12-34', '12-34', 'tel:1234'],
+    ['032 212 34 56 доб. 12', '032 212 34 56 доб. 12', 'tel:0322123456'],
+  ])('ссылка «%s»', (value, text, href) => {
+    render(<PhoneLink value={value} />)
+    expect(screen.getByRole('link', { name: text }).getAttribute('href')).toBe(href)
   })
 
-  it('номер без «+» показывается как введён (тикет crm-deals/18); в ссылке — без пробелов', () => {
-    render(<PhoneLink value="067 123 45 67" />)
-    const link = screen.getByRole('link', { name: '067 123 45 67' })
-    expect(link.getAttribute('href')).toBe('tel:+380671234567')
+  it('текст без цифр (старые данные своего поля) — не ссылка', () => {
+    const { container } = render(<PhoneLink value="дзвонити ввечері" />)
+    expect(container.textContent).toBe('дзвонити ввечері')
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it('класс whitespace-nowrap запрещает перенос (styles/base.css)', () => {

@@ -178,7 +178,7 @@ describe('карточка контакта: поля правятся на ме
 })
 
 describe('карточка контакта: телефоны', () => {
-  it('телефон «067 123 45 67» сохраняется в E.164 и показывается как +380 67 123 4567', async () => {
+  it('телефон «067 123 45 67» сохраняется и показывается как введён, номер не переносится', async () => {
     const { api } = await renderCard()
     const form = await editField('Телефон')
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
@@ -187,22 +187,27 @@ describe('карточка контакта: телефоны', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
     const details = await screen.findByRole('complementary', { name: 'Дані контакту' })
-    const phone = await within(details).findByRole('link', { name: '+380 67 123 4567' })
+    const phone = await within(details).findByRole('link', { name: '067 123 45 67' })
     // Номер не переносится посередине строки (тикет crm-build/19).
-    expect(phone.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
-    expect(api.contacts[0]?.phones).toEqual(['+380671234567'])
+    expect(phone.querySelector('.whitespace-nowrap')?.textContent).toBe('067 123 45 67')
+    expect(phone.getAttribute('href')).toBe('tel:+380671234567')
+    expect(api.contacts[0]?.phones).toEqual(['067 123 45 67'])
     expect(screen.queryByRole('form', { name: 'Телефон' })).toBeNull()
   })
 
-  it('неразбираемый номер подсвечивается ошибкой у своего поля, запрос не уходит', async () => {
+  it('телефон без цифр: причина у своего поля, запрос не уходит', async () => {
     const { api } = await renderCard()
     const form = await editField('Телефон')
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
-      target: { value: '12-34' },
+      target: { value: 'не сказав' },
     })
     fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
-    expect(await within(form).findByText('Не схоже на номер телефону.')).toBeTruthy()
+    expect(
+      await within(form).findByText(
+        'У номері має бути хоча б одна цифра, а весь текст — не довший за 100 знаків.',
+      ),
+    ).toBeTruthy()
     expect(within(form).getByLabelText('Телефон (основний)').getAttribute('aria-invalid')).toBe(
       'true',
     )
@@ -218,7 +223,7 @@ describe('карточка контакта: телефоны', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'Зробити основним' }))
     fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
-    await waitFor(() => expect(api.contacts[0]?.phones).toEqual(['+380501112233', '+380671234567']))
+    await waitFor(() => expect(api.contacts[0]?.phones).toEqual(['0501112233', '+380671234567']))
   })
 })
 
@@ -248,52 +253,6 @@ describe('карточка контакта: организация', () => {
 })
 
 describe('карточка контакта: совпадения', () => {
-  it('«чужий клієнт»: имя менеджера и ничего о чужом контакте', async () => {
-    const api = fakeContactsApi()
-    api.foreignPhones['+380679990011'] = 'Олена Коваль'
-    await renderCard({ api })
-    const form = await editField('Телефон')
-    fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
-      target: { value: '+380 67 999 00 11' },
-    })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
-
-    const alert = await within(form).findByText(/Клієнт уже в роботі у Олена Коваль/)
-    expect(alert.textContent).toBe('Клієнт уже в роботі у Олена Коваль.')
-    expect(within(form).queryByRole('link')).toBeNull()
-    expect(api.calls).toEqual([])
-  })
-
-  it('«чужий клієнт» без открытой сделки — без имени менеджера', async () => {
-    const api = fakeContactsApi()
-    api.foreignPhones['+380679990011'] = null
-    await renderCard({ api })
-    const form = await editField('Телефон')
-    fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
-      target: { value: '0679990011' },
-    })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
-    expect(await within(form).findByText('Клієнт уже в роботі в іншого менеджера.')).toBeTruthy()
-  })
-
-  it('телефон у видимого контакта — ссылка «відкрити існуючий»', async () => {
-    const api = fakeContactsApi({
-      contacts: [
-        sampleContact(),
-        sampleContact({ id: OTHER_CONTACT_ID, firstName: 'Петро', phones: ['+380671234567'] }),
-      ],
-    })
-    await renderCard({ api })
-    const form = await editField('Телефон')
-    fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
-      target: { value: '(067) 123-45-67' },
-    })
-    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
-
-    const link = await within(form).findByRole('link', { name: 'Відкрити існуючий' })
-    expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${OTHER_CONTACT_ID}`)
-  })
-
   it('пометка «можливий дубль» видна в шапке', async () => {
     await renderCard({
       api: fakeContactsApi({ contacts: [sampleContact({ possibleDuplicate: true })] }),
@@ -596,6 +555,30 @@ describe('карточка контакта: слияние (тикет crm-inta
     const option = await within(dialog).findByRole('option', { name: /Олег Коваль/ })
     expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
   })
+
+  // Тикет crm-deals/19.
+  it.each([
+    ['часть номера', '123 45', '+380 67 123 4567'],
+    ['номер в другой записи', '067 123-45-67', '+380 67 123 4567'],
+    ['второй номер контакта', '212 34', '032 212 34 56'],
+    ['email', 'oleg@', 'oleg@example.test · +380 67 123 4567'],
+  ])(
+    'поиск второго контакта, %s: контакт находится, в строке виден номер',
+    async (_label, q, hint) => {
+      const found = {
+        ...other(),
+        phones: ['+380671234567', '032 212 34 56'],
+        emails: ['oleg@example.test'],
+      }
+      await renderCard({ api: fakeContactsApi({ contacts: [sampleContact(), found] }) })
+      await chooseMore("Об'єднати з…")
+      const dialog = await screen.findByRole('dialog', { name: "Об'єднати контакти" })
+      const search = within(dialog).getByRole('combobox', { name: "З яким контактом об'єднати" })
+      fireEvent.change(search, { target: { value: q } })
+      const option = await within(dialog).findByRole('option')
+      expect(option.textContent).toBe(`Олег Коваль${hint}`)
+    },
+  )
 
   // Тикет crm-pipedrive-look/81: строки «Нотатки: 0», «Файли: 0» не показываем.
   it.each([

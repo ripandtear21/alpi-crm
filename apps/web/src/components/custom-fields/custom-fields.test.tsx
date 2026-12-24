@@ -448,6 +448,35 @@ describe('правка на месте', () => {
     expect(api.saves).toEqual([])
   })
 
+  // Тикет crm-deals/19: своё поле «телефон» — по правилу телефона контакта.
+  it('телефон: короткий сохраняется, под полем — «номер неповний»; полный — без подсказки', async () => {
+    const target = field('phone', { nameUk: 'Телефон школи' })
+    const { api } = renderGroups({ fields: [target] })
+    const form = await openEditor('Телефон школи')
+    const input = within(form).getByLabelText('Телефон школи')
+    change(input, '12-34')
+    expect((await within(form).findByRole('status')).textContent).toBe('Схоже, номер неповний.')
+    change(input, '612 345 678')
+    expect(within(form).queryByRole('status')).toBeNull()
+    change(input, '12-34')
+    await save(form)
+    expect(api.saves[0]?.custom).toEqual({ [target.code]: '12-34' })
+    const link = await screen.findByRole('link', { name: '12-34' })
+    expect(link.getAttribute('href')).toBe('tel:1234')
+  })
+
+  it('телефон без цифр — ошибка у поля, запрос не уходит', async () => {
+    const target = field('phone', { nameUk: 'Телефон школи' })
+    const { api } = renderGroups({ fields: [target] })
+    const form = await openEditor('Телефон школи')
+    change(within(form).getByLabelText('Телефон школи'), 'не сказав')
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    expect((await within(form.parentElement as HTMLElement).findByRole('alert')).textContent).toBe(
+      'У номері має бути хоча б одна цифра, а весь текст — не довший за 100 знаків.',
+    )
+    expect(api.saves).toEqual([])
+  })
+
   it('пустое значение убирает поле: в запросе null', async () => {
     const target = field('text', { nameUk: 'Місто' })
     const { api, store } = renderGroups({ fields: [target], custom: { f_text: 'Київ' } })
