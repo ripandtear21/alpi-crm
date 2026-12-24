@@ -235,13 +235,21 @@ export class ListsApiError extends Error {
   readonly status: number
   readonly code: string
   readonly details: Record<string, unknown>
+  /** Сохранённый отказ прошлого запроса с тем же `Idempotency-Key` (create-attempt.ts). */
+  readonly replayed: boolean
 
-  constructor(status: number, code: string, details: Record<string, unknown> = {}) {
+  constructor(
+    status: number,
+    code: string,
+    details: Record<string, unknown> = {},
+    replayed = false,
+  ) {
     super(`API ответил ${status} ${code}`)
     this.name = 'ListsApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.replayed = replayed
   }
 }
 
@@ -305,7 +313,8 @@ export interface ListsApi {
     id: string,
     change: RelatedCellChange,
   ): Promise<void>
-  startBulk(projectId: string, input: BulkStart): Promise<BulkJob>
+  /** `idempotencyKey` — один на попытку: повтор с ним второй операции не запускает. */
+  startBulk(projectId: string, input: BulkStart, idempotencyKey: string): Promise<BulkJob>
   bulkJob(projectId: string, id: string): Promise<BulkJob>
   trash(projectId: string, type: TrashType, cursor?: string): Promise<ListPage<TrashItem>>
   /** `returnedDeals` — скольким сделкам вернулся восстановленный контакт; у остальных записей 0. */
@@ -425,8 +434,10 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     path: string,
     body?: unknown,
     base = '/api/v1',
+    idempotencyKey?: string,
   ): Promise<Response> {
     const headers = projectHeaders(projectId)
+    if (idempotencyKey !== undefined) headers.set('idempotency-key', idempotencyKey)
     if (body !== undefined) headers.set('content-type', 'application/json')
     const res = await fetchImpl(`${base}${path}`, {
       method,
@@ -445,6 +456,7 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         typeof payload?.details === 'object' && payload.details !== null
           ? (payload.details as Record<string, unknown>)
           : {},
+        res.headers.get('idempotent-replayed') === 'true',
       )
     }
     return res
@@ -455,7 +467,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     path: string,
     body?: unknown,
     base?: string,
-  ) => (await (await request(projectId, method, path, body, base)).json()) as T
+    idempotencyKey?: string,
+  ) => (await (await request(projectId, method, path, body, base, idempotencyKey)).json()) as T
 
   const listParams = (entity: FilterEntity, { filter, filterId, closed }: ListScope) => ({
     ...(entity === 'deals' ? dealParams(closed) : {}),
@@ -539,7 +552,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
       }
       await request(projectId, 'PUT', path, body)
     },
-    startBulk: (projectId, input) => json(projectId, 'POST', '/bulk-jobs', input),
+    startBulk: (projectId, input, idempotencyKey) =>
+      json(projectId, 'POST', '/bulk-jobs', input, undefined, idempotencyKey),
     bulkJob: (projectId, id) => json(projectId, 'GET', `/bulk-jobs/${id}`),
     trash: async (projectId, type, cursor) =>
       readPage(

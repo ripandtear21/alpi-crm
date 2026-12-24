@@ -22,6 +22,7 @@ import type { Viewer } from '../roles/scope.ts'
 /** С чем действие работает: инициатор и его права на момент текущей порции. */
 export interface BulkContext {
   bulkJobId: string
+  projectId: string
   initiatorId: string
   access: MemberAccess
   viewer: Viewer
@@ -66,6 +67,12 @@ export function isConcurrencyFailure(error: unknown): boolean {
   return CONCURRENCY_FAILURES.includes((error as { code?: unknown } | null | undefined)?.code)
 }
 
+/**
+ * Отказ в запуске: текст для `detail` ответа или ещё и код причины (`details.code`), если экран
+ * объясняет её сам (тикет crm-deals/29).
+ */
+export type BulkProblem = string | { code: string; detail: string }
+
 /** Массовое действие. Все методы получают транзакцию проекта: RLS показывает только его строки. */
 export interface BulkAction {
   /**
@@ -96,7 +103,7 @@ export interface BulkAction {
    */
   alsoRequires?: StandalonePermission
   /**
-   * Проверка параметров и фильтра при запуске: текст ошибки — 400, null — годится. `db` —
+   * Проверка параметров и фильтра при запуске: отказ — 400, null — годится. `db` —
    * транзакция проекта запроса, `permissions` — роль инициатора: по ним фильтр проверяется
    * с каталогом пользовательских полей, которые инициатор видит.
    */
@@ -104,8 +111,9 @@ export interface BulkAction {
     params: Record<string, unknown>
     filter?: Record<string, unknown>
     db: Kysely<Database>
+    projectId: string
     permissions: RolePermissions
-  }): string | null | Promise<string | null>
+  }): BulkProblem | null | Promise<BulkProblem | null>
   /** id записей по фильтру, в порядке обработки. */
   select(
     trx: Transaction<Database>,

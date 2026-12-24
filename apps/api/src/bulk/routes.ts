@@ -227,15 +227,20 @@ export function bulkRoutes({ actions, enqueue }: BulkDeps) {
       const params = body.params === undefined ? {} : body.params
       if (!isObject(params)) return fail(400, 'INVALID_PARAMS')
       const db = c.var.db
-      const invalidParams = await action.validate?.({
+      const refused = await action.validate?.({
         params,
         ...('filter' in selection ? { filter: selection.filter } : {}),
         db,
+        projectId: c.var.projectId,
         permissions,
       })
-      if (invalidParams) {
-        // Текст проверки действия — в `detail` ответа (RFC 9457).
-        return problem(c, 400, 'INVALID_PARAMS' satisfies BulkErrorCode, { detail: invalidParams })
+      if (refused) {
+        // Текст проверки действия — в `detail` ответа (RFC 9457), код причины — в `details`.
+        const why =
+          typeof refused === 'string'
+            ? { detail: refused }
+            : { detail: refused.detail, details: { code: refused.code } }
+        return problem(c, 400, 'INVALID_PARAMS' satisfies BulkErrorCode, why)
       }
 
       const row = await db

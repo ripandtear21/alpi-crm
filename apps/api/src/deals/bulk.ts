@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { type FilterError, parseFilter, type RolePermissions } from '@alpi/shared'
+import { type FilterError, parseFilter, type RequiredFieldsMissing } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import {
   type BulkAction,
@@ -9,7 +9,7 @@ import {
 } from '../bulk/registry.ts'
 import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-log/record.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
-import { anyMissing, missingRequired } from '../fields/requirements.ts'
+import { anyMissing, missingDetails, missingRequired } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
 import { roomForSets } from '../http/query-limit.ts'
 import { isUserId, lockActiveMember } from '../members/active-member.ts'
@@ -27,7 +27,8 @@ import { dealInScope, ownerAllowed } from './scope.ts'
 // Каждое изменение пишется в историю сделки «было → стало» и даёт события (events/deal-events.ts)
 // с автором — инициатором операции. Запускает только человек (ADR 0003). С передачей переходят и
 // открытые задачи прежнего ответственного (tasks/deal-transfer.ts); новому — одно уведомление в
-// конце операции (bulk/runner.ts).
+// конце операции (bulk/runner.ts). Остальные массовые действия (выиграть, проиграть, метка, поле,
+// перенос…) — bulk-change.ts.
 
 export const DEAL_BULK_ACTIONS = {
   archive: 'deals.archive',
@@ -113,6 +114,9 @@ async function writable(
   return new Set(rows.map((row) => row.id))
 }
 
+/** Что получает проверка запуска (bulk/registry.ts, validate). */
+export type BulkInput = Parameters<NonNullable<BulkAction['validate']>>[0]
+
 const filterProblem = (error: FilterError) => `фильтр: ${error.path || 'корень'} — ${error.message}`
 
 /**
@@ -121,11 +125,9 @@ const filterProblem = (error: FilterError) => `фильтр: ${error.path || 'к
  * поле»): ответ не выдаёт, что скрытое поле есть. Выбор записей (selectByFilter) проверяет
  * фильтр ещё раз на момент старта: поле могли убрать в архив или скрыть после запуска.
  */
-async function validateFilter(input: {
-  filter?: Record<string, unknown>
-  db: Kysely<Database>
-  permissions: RolePermissions
-}): Promise<string | null> {
+export async function validateFilter(
+  input: Omit<BulkInput, 'params' | 'projectId'>,
+): Promise<string | null> {
   if (input.filter === undefined) return null
   const custom = await catalogFor(input.db, input.permissions, 'deal', JSON.stringify(input.filter))
   const parsed = parseFilter('deals', input.filter, custom)
@@ -179,13 +181,13 @@ async function log(
 }
 
 /** Общее у действий: выбор по фильтру и охват изменения. */
-const base = {
+export const dealBulkBase = {
   select: selectByFilter,
   inScope: writable,
 } satisfies Pick<BulkAction, 'select' | 'inScope'>
 
 export const archiveDeals: BulkAction = {
-  ...base,
+  ...dealBulkBase,
   requires: { resource: 'deals', action: 'edit' },
   validate: validateFilter,
   async apply(trx, id, ctx) {
@@ -205,7 +207,7 @@ export const archiveDeals: BulkAction = {
 }
 
 export const unarchiveDeals: BulkAction = {
-  ...base,
+  ...dealBulkBase,
   requires: { resource: 'deals', action: 'edit' },
   validate: validateFilter,
   async apply(trx, id, ctx) {
@@ -226,6 +228,17 @@ export const unarchiveDeals: BulkAction = {
   },
 }
 
+/**
+ * Текст ошибки записи о незаполненных обязательных полях: коды видимых роли, скрытые — числом
+ * (`details` отказа, fields/requirements.ts). У других отказов текста нет: хватает кода.
+ */
+export function requirementsText(code: string, details: unknown): string | undefined {
+  if (code !== 'STAGE_REQUIREMENTS_MISSING' && code !== 'REQUIRED_FIELDS_MISSING') return undefined
+  const { fields, hiddenCount } = details as RequiredFieldsMissing
+  const hidden = hiddenCount > 0 ? `скрытых полей: ${hiddenCount}` : ''
+  return `не заполнены обязательные поля этапа: ${[fields.join(', '), hidden].filter(Boolean).join('; ')}`
+}
+
 /** Новый ответственный: id участника или null — общая очередь. */
 function readOwner(params: Record<string, unknown>): string | null | undefined {
   const { ownerId } = params
@@ -233,7 +246,7 @@ function readOwner(params: Record<string, unknown>): string | null | undefined {
 }
 
 export const assignDeals: BulkAction = {
-  ...base,
+  ...dealBulkBase,
   // Передача — «массовые операции» плюс «передача сделок» (тикет 12).
   requires: { resource: 'deals', action: 'edit' },
   alsoRequires: 'transfer_deals',
@@ -284,7 +297,7 @@ function readStage(params: Record<string, unknown>): string | undefined {
 const STAGE_DELETED = 'DL001'
 
 export const changeDealsStage: BulkAction = {
-  ...base,
+  ...dealBulkBase,
   requires: { resource: 'deals', action: 'edit' },
   async validate({ params, ...input }) {
     if (readStage(params) === undefined) return 'ожидается stageId — этап воронки'
@@ -301,8 +314,8 @@ export const changeDealsStage: BulkAction = {
       .where('id', '=', stageId)
       .executeTakeFirst()
     if (!stage || stage.deleted_at !== null) throw new BulkRecordError('STAGE_NOT_FOUND')
-    // Смена этапа — только в пределах воронки сделки; перенос между воронками — отдельное
-    // действие карточки.
+    // Смена этапа — только в пределах воронки сделки; перенос между воронками — своё действие
+    // (deals.move, bulk-change.ts).
     if (stage.pipeline_id !== deal.pipeline_id) {
       throw new BulkRecordError('STAGE_NOT_IN_PIPELINE', 'этап другой воронки')
     }
@@ -315,12 +328,8 @@ export const changeDealsStage: BulkAction = {
       deal.custom,
     )
     if (anyMissing(missing)) {
-      const named = missing.fields.map((f) => f.code).join(', ')
-      const hidden = missing.hiddenCount > 0 ? `скрытых полей: ${missing.hiddenCount}` : ''
-      throw new BulkRecordError(
-        'STAGE_REQUIREMENTS_MISSING',
-        `не заполнены обязательные поля этапа: ${[named, hidden].filter(Boolean).join('; ')}`,
-      )
+      const code = 'STAGE_REQUIREMENTS_MISSING'
+      throw new BulkRecordError(code, requirementsText(code, missingDetails(missing)))
     }
     try {
       await trx
@@ -345,7 +354,7 @@ export const changeDealsStage: BulkAction = {
 }
 
 export const trashDeals: BulkAction = {
-  ...base,
+  ...dealBulkBase,
   // Удаление в корзину — «массовые операции» плюс «сделки: удалять».
   requires: { resource: 'deals', action: 'delete' },
   validate: validateFilter,

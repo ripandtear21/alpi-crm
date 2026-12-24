@@ -7,7 +7,7 @@ import {
 import { sql } from 'kysely'
 import { type Outcome, ok, refuse } from '../contacts/http.ts'
 import type { FieldViewer } from './access.ts'
-import type { CustomValues, CustomWrite } from './values.ts'
+import { type CustomValues, type CustomWrite, customValue } from './values.ts'
 
 // Обязательность пользовательских полей (тикет crm-fields/04; spec.md MVP, разделы 5.1 и 13.0.4;
 // ADR 0003) — одна функция сервера: по записи, месту, куда её ставят, и значениям после
@@ -53,8 +53,6 @@ export function missingDetails(missing: MissingFields): RequiredFieldsMissing {
     hiddenCount: missing.hiddenCount,
   }
 }
-
-const isEmpty = (value: unknown) => value === undefined || value === null
 
 /**
  * Незаполненные обязательные поля записи, которую ставят в `target`, со значениями `values`
@@ -127,7 +125,7 @@ export async function missingRequired(
   return split(
     viewer,
     target.entity,
-    rows.filter((row) => isEmpty(values[row.code])),
+    rows.filter((row) => customValue(values, row.code) === null),
   )
 }
 

@@ -148,6 +148,25 @@
   gap: var(--s-3);
 }
 
+.bulk-form__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--s-2);
+}
+
+.bulk-form legend {
+  padding: 0;
+}
+
+.bulk-form__required {
+  display: grid;
+  gap: var(--s-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .bulk-errors {
   margin: 0;
   padding-left: var(--s-4);

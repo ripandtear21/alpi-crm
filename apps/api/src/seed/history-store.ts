@@ -219,9 +219,10 @@ async function startOperation(ctx: Ctx, op: PlannedOperation, dealIds: string[])
       params,
       ...('filter' in selection ? { filter: selection.filter } : {}),
       db: trx,
+      projectId: ctx.pid,
       permissions: access.permissions,
     })
-    if (invalid) throw new Error(`массовая операция ${op.key}: ${invalid}`)
+    if (invalid) throw new Error(`массовая операция ${op.key}: ${JSON.stringify(invalid)}`)
     const { id } = await trx
       .insertInto('bulk_job')
       .values({
@@ -338,6 +339,7 @@ async function writeEdit(
     if (!access) throw new Error(`ручная правка ${edit.key}: ${edit.byKey} не участник проекта`)
     const bulk: BulkContext = {
       bulkJobId: '',
+      projectId: ctx.pid,
       initiatorId: userId,
       access,
       viewer: await resolveViewer(trx, userId, PROJECT_TEAMS),

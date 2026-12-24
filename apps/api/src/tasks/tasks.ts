@@ -74,7 +74,7 @@ export type { TasksErrorCode, TaskView } from './store.ts'
 const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 
 /** Поля задачи из тела создания или изменения (после схемы openapi.ts). */
-interface TaskInput {
+export interface TaskInput {
   typeId?: string
   subject?: string | null
   startDate?: string | null
@@ -154,7 +154,7 @@ function periodOf(input: TaskInput, before: TaskRow | undefined): Result<Period>
 
 /** Тип задачи проекта: название; архивный — только если он уже стоит у задачи (`current`). */
 async function checkType(
-  ctx: TaskContext,
+  ctx: Pick<TaskContext, 'db' | 'projectId'>,
   typeId: string,
   current?: string,
 ): Promise<Result<string>> {
@@ -323,7 +323,22 @@ async function finish(
 
 // ---- Действия -------------------------------------------------------------------------------
 
-async function createTask(ctx: TaskContext, input: TaskInput): Promise<Result<TaskView>> {
+/** Дата, время и тип будущих задач — до их создания: массовое действие со сделками (crm-deals/29). */
+export async function checkTaskTemplate(
+  ctx: Pick<TaskContext, 'db' | 'projectId'>,
+  input: TaskInput,
+): Promise<Result<unknown>> {
+  const period = periodOf(input, undefined)
+  if (!period.ok) return period
+  return input.typeId === undefined ? invalid('typeId') : checkType(ctx, input.typeId)
+}
+
+/** Создать задачу. `notify: false` — ответственному сообщит вызывающий: одним уведомлением на все. */
+export async function createTask(
+  ctx: TaskContext,
+  input: TaskInput,
+  { notify = true }: { notify?: boolean } = {},
+): Promise<Result<TaskView>> {
   const prepared = await prepare(ctx, input, undefined)
   if (!prepared.ok) return prepared
   const { values, contactIds } = prepared.value
@@ -338,7 +353,7 @@ async function createTask(ctx: TaskContext, input: TaskInput): Promise<Result<Ta
     .returning('id')
     .executeTakeFirstOrThrow()
   if (contactIds) await replaceContacts(ctx, id, contactIds)
-  await notifyOwner(ctx, values.owner_id, id)
+  if (notify) await notifyOwner(ctx, values.owner_id, id)
   const row = await reloadTask(ctx, id)
   await emitTaskEvent(ctx, 'created', row)
   return ok(taskView(row))
@@ -427,8 +442,11 @@ function deletedAtChange(before: Date | string | null, after: Date | string | nu
   return { field: 'deletedAt', before: iso(before), after: iso(after) }
 }
 
-/** В корзину: кто положил — пользователь или ключ API; событие task.deleted. */
-async function trashTask(ctx: TaskContext, id: string): Promise<Result<null>> {
+/**
+ * В корзину: кто положил — пользователь или ключ API; событие task.deleted. Зовут маршрут и движок
+ * отката (history/bulk-undo/owners.ts) с правами того, кто откатывает.
+ */
+export async function trashTask(ctx: TaskContext, id: string): Promise<Result<null>> {
   const found = await writableTask(ctx, id)
   if (!found.ok) return found
   const { deleted_at } = await ctx.db
