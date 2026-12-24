@@ -524,7 +524,7 @@ describe('список длиннее предела — ошибка назыв
   ])('$field $op', ({ field, op }) => {
     const parse = (value: unknown) =>
       parseFilter('deals', { and: [{ field, op, value }] }, [
-        { code: 'tags', type: 'multi_option' },
+        { id: UUID, code: 'tags', type: 'multi_option' },
       ])
     expect(parse(ids(LIMIT))).toMatchObject({ ok: true })
     expect(parse(ids(LIMIT + 1))).toEqual({

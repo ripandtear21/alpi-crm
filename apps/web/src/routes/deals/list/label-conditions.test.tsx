@@ -18,7 +18,6 @@ import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { objectOf } from '../../../components/filter-menu/condition-row.tsx'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
-import { FormatProvider } from '../../../format/format-provider.tsx'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -223,23 +222,19 @@ describe('поле «Мітки» в редакторе фильтра (crm-pipe
       const filter = { and: [{ field: 'labels', op: 'in', value: many.map((label) => label.id) }] }
       render(
         <I18nextProvider i18n={createI18n(language)}>
-          <QueryClientProvider client={new QueryClient()}>
-            <FormatProvider>
-              <FilterEditor
-                entity="deals"
-                open
-                value={filter as FilterGroup}
-                options={{
-                  labels: many.map((l) => ({ value: l.id, label: l.name, color: l.color })),
-                }}
-                onApply={() => {
-                  throw new Error('фильтр сверх предела применён')
-                }}
-                onClose={() => {}}
-                onSave={async () => {}}
-              />
-            </FormatProvider>
-          </QueryClientProvider>
+          <FilterEditor
+            entity="deals"
+            open
+            value={filter as FilterGroup}
+            options={{
+              labels: many.map((l) => ({ value: l.id, label: l.name, color: l.color })),
+            }}
+            onApply={() => {
+              throw new Error('фильтр сверх предела применён')
+            }}
+            onClose={() => {}}
+            onSave={async () => {}}
+          />
         </I18nextProvider>,
       )
       fireEvent.click(screen.getByRole('button', { name: apply }))
