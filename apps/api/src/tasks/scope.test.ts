@@ -523,7 +523,12 @@ describe('охват задач', () => {
     })
 
     it('ключ «свои» назначает ответственного (решение владельца 2026-12-03), но задач не видит и не меняет; ключ «все» — меняет', async () => {
-      const ownViewer = { userId: null, teamUserIds: [], pipelines: 'all', apiKeyId: randomUUID() }
+      const ownViewer = {
+        userId: null,
+        teamUserIds: [],
+        pipelines: 'all' as const,
+        apiKeyId: randomUUID(),
+      }
       const ownCtx = { permissions: MANAGER, viewer: ownViewer }
       expect(taskOwnerAllowed(ownCtx)).toBe(true)
       expect(taskInScope(ownCtx, { owner_id: users.mate.id }, 'read')).toBe(false)

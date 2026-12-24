@@ -586,7 +586,7 @@ describe('ответственный передаёт свою сделку', ()
           projectId: project,
           initiatorId: admin.id,
           access,
-          viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
+          viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' as const },
           params: { ownerId: taker.id },
         }
         await assignDeals.apply(trx, first.id, ctx)
@@ -619,7 +619,7 @@ describe('ответственный передаёт свою сделку', ()
           projectId: project,
           initiatorId: admin.id,
           access,
-          viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
+          viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' as const },
           params: params(),
         })
       })
@@ -641,7 +641,7 @@ describe('ответственный передаёт свою сделку', ()
           projectId: project,
           initiatorId: admin.id,
           access,
-          viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
+          viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' as const },
           params: { ownerId: receiver.id },
         }
         await assignDeals.apply(trx, first.id, ctx)

@@ -603,7 +603,7 @@ describe('быстрый поиск', () => {
           ['own', manager.id],
         ] as const) {
           await withProject(h.appDb, projectC, async (trx) => {
-            const viewer = { userId, teamUserIds: [], pipelines: 'all' }
+            const viewer = { userId, teamUserIds: [], pipelines: 'all' as const }
             const query = parseQuery(q)
             const steps: TextMatches[] = []
             for (const build of [
