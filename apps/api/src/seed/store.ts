@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { applyProjectPreset, createProject, type Database, PROJECT_PRESETS } from '@alpi/db'
 import { type FieldType, type FieldValue, normalizeFieldValue } from '@alpi/shared'
 import { type Kysely, type SqlBool, sql, type Transaction } from 'kysely'
+import { phoneRow } from '../contacts/phones.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
 import { resetFilters } from './filters-store.ts'
@@ -368,7 +369,7 @@ export async function writeProject(
           rows.map(({ id, item }) => ({
             project_id: pid,
             contact_id: id,
-            phone: item.phone,
+            ...phoneRow(item.phone),
             is_primary: true,
           })),
         )

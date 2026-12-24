@@ -32,7 +32,10 @@ const CONTACT_EXAMPLE = {
   organizationId: EXAMPLE_IDS.organization,
   possibleDuplicate: false,
   possibleDuplicateOf: null,
-  phones: ['+380670000001'],
+  phones: ['067 000 00 01'],
+  phoneDetails: [
+    { phone: '067 000 00 01', international: '+380670000001', label: null, shared: true },
+  ],
   emails: ['olena.testova@example.test'],
   custom: { dzherelo: 'Сайт' },
   ownerId: EXAMPLE_IDS.owner,
@@ -40,6 +43,20 @@ const CONTACT_EXAMPLE = {
   createdBy: null,
   createdAt: '2026-11-04T10:00:00.000Z',
   updatedAt: '2026-11-04T10:15:00.000Z',
+}
+
+const SAVED_CONTACT_EXAMPLE = {
+  ...CONTACT_EXAMPLE,
+  phoneMatches: [
+    {
+      phone: '067 000 00 01',
+      contacts: [
+        { id: 'b7f0c1d2-3e4a-4b5c-8d6e-7f8091a2b3c4', firstName: 'Іван', lastName: 'Тестовий' },
+      ],
+      hasMore: false,
+      outOfScope: null,
+    },
+  ],
 }
 
 const ORGANIZATION_EXAMPLE = {
@@ -112,6 +129,25 @@ const OwnerIn = (record: 'контакта' | 'организации') =>
       example: EXAMPLE_IDS.owner,
     })
 
+/** Номер контакта с подробностями (contacts/phones.ts, PhoneDetails). */
+const PhoneDetailsSchema = z
+  .object({
+    phone: z.string().openapi({ description: 'Номер, как введён; тот же текст, что в `phones`' }),
+    international: z.string().nullable().openapi({
+      description:
+        'Тот же номер в международном виде E.164; null — страна не известна, номер неполный или с добавочным',
+    }),
+    label: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Подпись номера, например «робочий»; null — нет' }),
+    shared: z.boolean().openapi({
+      description:
+        'Такой же номер есть у другого клиента, в том числе вне охвата роли. У номера короче 9 цифр — всегда false',
+    }),
+  })
+  .openapi('ContactPhone')
+
 export const ContactSchema = z
   .object({
     id: IdSchema,
@@ -126,7 +162,13 @@ export const ContactSchema = z
       description:
         'С каким контактом совпал email при отметке «возможный дубль»; null — не известно',
     }),
-    phones: z.array(z.string()).openapi({ description: 'E.164, основной — первым' }),
+    phones: z.array(z.string()).openapi({
+      description:
+        'Номера, как их ввели, основной — первым: номер может быть без «+» и кода страны, коротким, с добавочным, и один номер бывает у нескольких клиентов. Международный вид — в `phoneDetails`',
+    }),
+    phoneDetails: z
+      .array(PhoneDetailsSchema)
+      .openapi({ description: 'Те же номера в том же порядке, с подробностями' }),
     emails: z.array(z.string()).openapi({ description: 'В нижнем регистре, основной — первым' }),
     custom: CustomOut,
     ownerId: OwnerOut('контакт'),
@@ -164,6 +206,29 @@ const OutOfScopeSchema = z
       '«Чужой клиент»: совпал контакт вне охвата роли — без его id, имени, телефонов и email; null — таких совпадений нет',
   })
 
+/** Контакт в ответе на создание и изменение: ещё и у кого есть его номера. */
+const SavedContactSchema = ContactSchema.extend({
+  phoneMatches: z
+    .array(
+      z.object({
+        phone: z.string().openapi({ description: 'Номер этого контакта, как введён' }),
+        contacts: z
+          .array(z.object({ id: IdSchema, firstName: z.string(), lastName: z.string().nullable() }))
+          .openapi({
+            description: 'Другие клиенты с этим номером в охвате роли, старые — первыми',
+          }),
+        hasMore: z
+          .boolean()
+          .openapi({ description: 'В охвате есть ещё: в `contacts` — первые 10' }),
+        outOfScope: OutOfScopeSchema,
+      }),
+    )
+    .openapi({
+      description:
+        'Подсказка «такой номер уже есть»: только номера, которые есть и у других клиентов; пусто — ни у кого. Запись она не запрещает',
+    }),
+}).openapi('SavedContact')
+
 /** Сколько условий сохранённого фильтра не применено (только с `filter_id`; и у сделок). */
 export const UnavailableConditionsSchema = z.number().int().min(0).optional().openapi({
   description:
@@ -172,6 +237,10 @@ export const UnavailableConditionsSchema = z.number().int().min(0).optional().op
 
 const ContactSearchPageSchema = pageSchema(ContactSchema).extend({
   outOfScope: OutOfScopeSchema,
+  possibleMatches: z.array(ContactSchema).openapi({
+    description:
+      'Только с `phone`: контакты в охвате роли, у которых с номером совпали лишь последние 9 цифр (`612345678` и `+34612345678`). Это может быть другой человек: берите такой контакт, только если совпало что-то ещё. Контакты вне охвата здесь не упоминаются',
+  }),
   unavailableConditions: UnavailableConditionsSchema,
 })
 
@@ -192,7 +261,7 @@ const ContactBody = {
   }),
   phones: z.array(z.string()).max(10).optional().openapi({
     description:
-      'Телефоны в любой записи: приводятся к E.164 (номер без кода страны — Украина); неразбираемый — 422 INVALID_PHONE. Первый — основной. Передан — заменяет весь список',
+      'Телефоны: сохраняются как присланы, страна не угадывается. 422 INVALID_PHONE — только если в тексте нет ни одной цифры или он длиннее 100 знаков. Первый — основной. Передан — заменяет весь список; подписи номеров, которые остались, сохраняются',
   }),
   emails: z.array(z.string()).max(10).optional().openapi({
     description: 'Email; первый — основной. Передан — заменяет весь список',
@@ -219,6 +288,9 @@ const OrganizationParams = pathParams({ id: EXAMPLE_IDS.organization })
 const contactResponse = (status: 200 | 201, description: string) => ({
   [status]: { description, content: jsonContent(ContactSchema, CONTACT_EXAMPLE) },
 })
+const savedContactResponse = (status: 200 | 201, description: string) => ({
+  [status]: { description, content: jsonContent(SavedContactSchema, SAVED_CONTACT_EXAMPLE) },
+})
 const organizationResponse = (status: 200 | 201, description: string) => ({
   [status]: { description, content: jsonContent(OrganizationSchema, ORGANIZATION_EXAMPLE) },
 })
@@ -231,7 +303,7 @@ export const searchContactsRoute = keyRoute({
   tags: ['Контакты'],
   summary: 'Найти контакт по телефону или email; контакты сохранённого фильтра',
   description:
-    'Точное совпадение по телефону (в любой записи: `067 123 45 67`, `+380671234567` и `(067) 123-45-67` — один номер) или email без учёта регистра; оба параметра — оба условия. Ответ — все совпадения одной страницей (`next_cursor` — null). Контакт вне охвата роли в `data` не попадает: вместо него — `outOfScope` («чужой клиент») без данных контакта.\n\nСохранённый фильтр — `filter_id` вместо `phone` и `email` (вместе с ними — 400): контакты фильтра в охвате роли, новые сверху (`createdAt` по убыванию), курсорная выдача (`limit`, `cursor`); `outOfScope` — null, контакт вне охвата в выдачу не попадает.\n\nКонтакт по id Pipedrive — `pipedrive_id` вместо `phone`, `email` и `filter_id` (вместе с ними — 400): 0 или 1 контакт одной страницей; контакт вне охвата роли — `outOfScope`, как при поиске по телефону. Нужен `phone`, `email`, `filter_id` или `pipedrive_id`, иначе 400.',
+    'Точное совпадение по телефону (в любой записи: `067 123 45 67`, `+380671234567` и `(067) 123-45-67` — один номер) или email без учёта регистра; оба параметра — оба условия. Ответ — совпадения одной страницей, старые первыми, не больше 200 (`next_cursor` — null). **Один телефон бывает у нескольких клиентов**: в `data` тогда несколько контактов, и первый — не обязательно нужный. Номер без «+» и кода страны считается украинским, только если это 0, код украинского мобильного оператора и ещё 7 цифр; иначе страна не известна, и контакты, у которых совпали лишь последние 9 цифр, приходят отдельно, в `possibleMatches`. В `phone` нет ни одной цифры — 422 INVALID_PHONE. Контакт вне охвата роли в `data` не попадает: вместо него — `outOfScope` («чужой клиент») без данных контакта.\n\nСохранённый фильтр — `filter_id` вместо `phone` и `email` (вместе с ними — 400): контакты фильтра в охвате роли, новые сверху (`createdAt` по убыванию), курсорная выдача (`limit`, `cursor`); `outOfScope` — null, контакт вне охвата в выдачу не попадает.\n\nКонтакт по id Pipedrive — `pipedrive_id` вместо `phone`, `email` и `filter_id` (вместе с ними — 400): 0 или 1 контакт одной страницей; контакт вне охвата роли — `outOfScope`, как при поиске по телефону. Нужен `phone`, `email`, `filter_id` или `pipedrive_id`, иначе 400.',
   middleware: [requirePermission('contacts', 'view')],
   request: {
     query: PageQuerySchema.partial().extend({
@@ -248,6 +320,7 @@ export const searchContactsRoute = keyRoute({
         data: [CONTACT_EXAMPLE],
         next_cursor: null,
         outOfScope: null,
+        possibleMatches: [],
       }),
     },
   },
@@ -271,7 +344,7 @@ export const createContactRoute = keyRoute({
   tags: ['Контакты'],
   summary: 'Создать контакт',
   description:
-    'Телефон совпал с контактом, видимым роли, — 409 CONTACT_EXISTS (`details.contactId`); с контактом вне охвата — 409 CONTACT_OUT_OF_SCOPE без его данных (только `details.managerName`, если он в работе). Совпал только email — контакт создаётся с `possibleDuplicate: true`. Контакт, созданный ключом, входит в охват «свои» и «команда» этого ключа.',
+    'Телефон может быть и у другого клиента: контакт создаётся, а `phoneMatches` ответа говорит, у кого номер уже есть. О контакте вне охвата роли — только `outOfScope` с именем менеджера, если он в работе. Не нужен второй клиент с тем же номером — сначала найдите его: `GET /v1/contacts?phone=`. Совпал email — контакт создаётся с `possibleDuplicate: true`. Контакт, созданный ключом, входит в охват «свои» и «команда» этого ключа.',
   middleware: [requirePermission('contacts', 'create')],
   request: jsonBody(CreateContactBody, {
     firstName: 'Олена',
@@ -281,7 +354,7 @@ export const createContactRoute = keyRoute({
     emails: ['olena.testova@example.test'],
     custom: { dzherelo: 'Сайт' },
   }),
-  responses: contactResponse(201, 'Контакт создан'),
+  responses: savedContactResponse(201, 'Контакт создан'),
 })
 
 export const patchContactRoute = keyRoute({
@@ -290,13 +363,13 @@ export const patchContactRoute = keyRoute({
   tags: ['Контакты'],
   summary: 'Изменить контакт',
   description:
-    'Меняются только переданные поля. Совпадение телефона и email — по тем же правилам, что при создании. Контакт в охвате чтения, но не изменения — 403.',
+    'Меняются только переданные поля. Телефон и email, которые есть у другого контакта, — по тем же правилам, что при создании. Контакт в охвате чтения, но не изменения — 403.',
   middleware: [requirePermission('contacts', 'edit')],
   request: {
     params: ContactParams,
     ...jsonBody(PatchContactBody, { lastName: 'Тестова-Приклад', language: 'ru' }),
   },
-  responses: contactResponse(200, 'Контакт после изменения'),
+  responses: savedContactResponse(200, 'Контакт после изменения'),
 })
 
 // ---- Организации ----------------------------------------------------------------------------

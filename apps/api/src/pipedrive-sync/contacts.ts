@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import { normalizeEmail, normalizePhone } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
+import { phoneRow } from '../contacts/phones.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import {
   fillCustomValues,
@@ -154,7 +155,7 @@ export interface PdOrganization extends PartyBase {
 export interface PdPerson extends PartyBase {
   firstName: string
   lastName: string | null
-  /** E.164, основной — первым. */
+  /** E.164, основной — первым; номер как в Pipedrive и подпись — тикет crm-pipedrive-sync/35. */
   phones: string[]
   /** В нижнем регистре, основной — первым. */
   emails: string[]
@@ -700,7 +701,7 @@ async function replaceKeys(
         pd.phones.map((phone, i) => ({
           project_id: projectId,
           contact_id: contactId,
-          phone,
+          ...phoneRow(phone),
           is_primary: i === 0,
         })),
       )

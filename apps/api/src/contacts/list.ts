@@ -149,7 +149,7 @@ export interface ContactListItem {
   id: string
   firstName: string
   lastName: string | null
-  /** Основной телефон (E.164) или первый; null — телефонов нет. */
+  /** Основной телефон, как введён, или первый; null — телефонов нет. */
   phone: string | null
   email: string | null
   organizationId: string | null

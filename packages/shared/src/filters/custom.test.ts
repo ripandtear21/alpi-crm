@@ -207,10 +207,10 @@ describe('операторы пользовательских полей по т
     expect(parse({ field: 'custom.rng.start', op: 'includes', value: '2026-02-01' })).toMatchObject(
       { ok: false, error: { path: '.and.0.op' } },
     )
-    // Телефон: «не дорівнює» сравнивает приведённое значение, как «дорівнює».
+    // Телефон: значение остаётся как введено, по ключу номера сравнивает сервер.
     expect(parse({ field: 'custom.ph', op: 'neq', value: '050 111 22 33' })).toEqual({
       ok: true,
-      filter: { and: [{ field: `custom.${PH.id}`, op: 'neq', value: '+380501112233' }] },
+      filter: { and: [{ field: `custom.${PH.id}`, op: 'neq', value: '050 111 22 33' }] },
     })
     // Текст: % и _ — обычные символы, значение не меняется.
     expect(parse({ field: 'custom.txt', op: 'not_starts_with', value: ' 50%_ ' })).toEqual({
@@ -241,7 +241,7 @@ describe('parseFilter с пользовательскими полями', () =>
         and: [
           { field: `custom.${NUM.id}`, op: 'between', value: [1, 5] },
           { field: `custom.${RNG.id}.start`, op: 'lt', value: '2026-02-01' },
-          { field: `custom.${PH.id}`, op: 'eq', value: '+380501112233' },
+          { field: `custom.${PH.id}`, op: 'eq', value: '050 111 22 33' },
           { field: `custom.${MANY.id}`, op: 'in', value: [OPTION] },
           { field: 'title', op: 'contains', value: 'Альфа' },
         ],

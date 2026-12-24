@@ -318,7 +318,13 @@ const BoardDealSchema = z
         id: Id,
         name: z.string(),
         phones: z.array(
-          z.object({ phone: z.string().openapi({ description: 'E.164' }), isPrimary: z.boolean() }),
+          z.object({
+            phone: z.string().openapi({
+              description:
+                'Как введён: может быть без «+» и кода страны; один номер бывает у нескольких клиентов',
+            }),
+            isPrimary: z.boolean(),
+          }),
         ),
         emails: z.array(z.object({ email: z.string(), isPrimary: z.boolean() })),
       })
@@ -384,7 +390,7 @@ const ListQuerySchema = PageQuerySchema.extend({
 
 const NewContactSchema = z.record(z.string(), z.unknown()).openapi({
   description:
-    'Новый контакт — как тело создания контакта: firstName (обязательно), lastName, language (uk | ru), phones, emails, organizationId, custom. Нужно право «контакты: создавать»',
+    'Новый контакт — как тело создания контакта: firstName (обязательно), lastName, language (uk | ru), phones, emails, organizationId, custom. Телефон, который есть у другого клиента, созданию не мешает. Нужно право «контакты: создавать»',
   example: { firstName: 'Олена', lastName: 'Тестова', phones: ['+380670000001'] },
 })
 

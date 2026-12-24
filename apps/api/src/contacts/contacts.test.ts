@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { withProject } from '@alpi/db'
+import { formatPhone } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
@@ -10,8 +11,13 @@ import {
   type SignedInUser,
   startApiHarness,
 } from '../testing/api-harness.ts'
-import { pathError, problemFields, problemOf } from '../testing/problem.ts'
-import type { ContactSearchPage, ContactView } from './contacts.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
+import {
+  type ContactSearchPage,
+  type ContactView,
+  lockContactKeys,
+  type SavedContactView,
+} from './contacts.ts'
 import type { ContactDependents } from './dependents.ts'
 import { findContactMatch } from './match.ts'
 
@@ -105,11 +111,14 @@ describe('контакты и организации', () => {
     user: SignedInUser,
     body: Record<string, unknown>,
     project = projectA,
-  ): Promise<ContactView> {
+  ): Promise<SavedContactView> {
     const res = await call(user, 'POST', '/v1/contacts', body, project)
     expect(res.status, JSON.stringify(await res.clone().json())).toBe(201)
-    return json<ContactView>(res)
+    return json<SavedContactView>(res)
   }
+
+  /** Контакт, как его отдаёт чтение: без подсказки, которая есть только в ответе на запись. */
+  const read = ({ phoneMatches: _, ...contact }: SavedContactView): ContactView => contact
 
   async function createOrganization(name: string, project = projectA): Promise<OrganizationView> {
     const res = await call(admin, 'POST', '/v1/organizations', { name }, project)
@@ -122,7 +131,7 @@ describe('контакты и организации', () => {
     withProject(h.appDb, projectId, (trx) => fn(trx as unknown as Kysely<never>))
 
   describe('создание и выдача', () => {
-    it('телефоны в E.164, email в нижнем регистре, первый — основной', async () => {
+    it('телефоны как введены, email в нижнем регистре, первый — основной', async () => {
       const p1 = fakePhone()
       const p2 = fakePhone()
       const contact = await createContact(admin, {
@@ -138,7 +147,12 @@ describe('контакты и организации', () => {
         language: 'uk',
         organizationId: null,
         possibleDuplicate: false,
-        phones: [p1.e164, p2.e164],
+        phones: [p1.spaced, p2.national],
+        phoneDetails: [
+          { phone: p1.spaced, international: p1.e164, label: null, shared: false },
+          { phone: p2.national, international: p2.e164, label: null, shared: false },
+        ],
+        phoneMatches: [],
         emails: ['taras.test@example.test'],
         createdBy: admin.id,
       })
@@ -148,12 +162,12 @@ describe('контакты и организации', () => {
         .where('contact_id', '=', contact.id)
         .orderBy('phone')
         .execute()
-      expect(primary.find((r) => r.is_primary)?.phone).toBe(p1.e164)
+      expect(primary.find((r) => r.is_primary)?.phone).toBe(p1.spaced)
       expect(primary.filter((r) => r.is_primary)).toHaveLength(1)
 
       const got = await call(admin, 'GET', `/v1/contacts/${contact.id}`)
       expect(got.status).toBe(200)
-      expect(await json<ContactView>(got)).toEqual(contact)
+      expect(await json<ContactView>(got)).toEqual(read(contact))
 
       const byPhone = await call(
         admin,
@@ -162,16 +176,45 @@ describe('контакты и организации', () => {
       )
       // Поиск по телефону — страница выдачи /api/v1 (тикет crm-api/04).
       expect(await json<ContactSearchPage>(byPhone)).toEqual({
-        data: [contact],
+        data: [read(contact)],
         next_cursor: null,
         outOfScope: null,
+        possibleMatches: [],
       })
     })
 
-    it('неразбираемый телефон — 422 INVALID_PHONE с указанием поля', async () => {
+    it('непривычный номер сохраняется и возвращается тем же текстом: иностранный без кода, короткий, с добавочным', async () => {
+      const phones = ['612 345 678', '2-15', '067 123 45 67 доб. 12', '+34 612 34 56 78']
+      const contact = await createContact(admin, { firstName: 'Незвичний', phones })
+      const got = await json<ContactView>(await call(admin, 'GET', `/v1/contacts/${contact.id}`))
+      expect(got.phones[0]).toBe('612 345 678')
+      expect([...got.phones].sort()).toEqual([...phones].sort())
+      expect(new Map(got.phoneDetails.map((d) => [d.phone, d.international]))).toEqual(
+        new Map([
+          ['612 345 678', null],
+          ['2-15', null],
+          ['067 123 45 67 доб. 12', null],
+          ['+34 612 34 56 78', '+34612345678'],
+        ]),
+      )
+      // Правка телефонов тем же списком ничего не меняет: в истории нет новой строки.
+      const same = await call(admin, 'PATCH', `/v1/contacts/${contact.id}`, { phones: got.phones })
+      expect(same.status).toBe(200)
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select('id')
+        .where('entity_id', '=', contact.id)
+        .execute()
+      expect(rows).toEqual([])
+    })
+
+    it.each([
+      ['текст без цифр', 'не телефон'],
+      ['длиннее 100 знаков', '1'.repeat(101)],
+    ])('%s — 422 INVALID_PHONE с указанием поля', async (_label, phone) => {
       const res = await call(admin, 'POST', '/v1/contacts', {
         firstName: 'Мусор',
-        phones: [fakePhone().e164, 'не телефон'],
+        phones: [fakePhone().e164, phone],
       })
       expect(res.status).toBe(422)
       expect(await problemOf(res)).toEqual(pathError('INVALID_PHONE', 'phones.1'))
@@ -282,7 +325,7 @@ describe('контакты и организации', () => {
   })
 
   describe('совпадения по телефону и email', () => {
-    it('«чужой клиент»: 409 без имени, телефона, email и id чужого контакта', async () => {
+    it('«чужой клиент»: номер сохраняется, подсказка — только имя менеджера, без имени, телефона, email и id чужого контакта', async () => {
       const phone = fakePhone()
       const email = fakeEmail()
       const theirs = await createContact(managerA2, {
@@ -291,6 +334,7 @@ describe('контакты и организации', () => {
         phones: [phone.e164],
         emails: [email],
       })
+      const own = await createContact(managerA1, { firstName: 'Свій' })
 
       for (const res of [
         await call(managerA1, 'POST', '/v1/contacts', {
@@ -298,41 +342,131 @@ describe('контакты и организации', () => {
           phones: [phone.spaced],
         }),
         // Изменение своего контакта на чужой телефон — тот же ответ.
-        await call(
-          managerA1,
-          'PUT',
-          `/v1/contacts/${(await createContact(managerA1, { firstName: 'Свій' })).id}`,
-          { phones: [phone.national] },
-        ),
+        await call(managerA1, 'PUT', `/v1/contacts/${own.id}`, { phones: [phone.national] }),
       ]) {
-        expect(res.status).toBe(409)
+        expect([200, 201]).toContain(res.status)
         const text = await res.text()
-        expect(problemFields(JSON.parse(text), 409)).toEqual({ code: 'CONTACT_OUT_OF_SCOPE' })
-        for (const secret of [
-          theirs.id,
-          'Секретна',
-          'Клієнтка',
-          phone.e164,
-          phone.e164.slice(4),
-          email,
-        ]) {
+        const view = JSON.parse(text) as SavedContactView
+        expect(view.phoneDetails).toMatchObject([{ shared: true }])
+        expect(view.phoneMatches).toMatchObject([{ outOfScope: { managerName: null } }])
+        for (const secret of [theirs.id, 'Секретна', 'Клієнтка', email]) {
           expect(text).not.toContain(secret)
         }
+        // Номера чужого клиента в той записи, в какой он хранится, в ответе нет.
+        expect(JSON.stringify({ ...view, phoneDetails: [] })).not.toContain(phone.e164)
+      }
+
+      // Открытая сделка чужого клиента: подсказка называет её менеджера и больше ничего.
+      const pipeline = await h.owner
+        .selectFrom('stage')
+        .select(['id', 'pipeline_id'])
+        .where('project_id', '=', projectA)
+        .orderBy('position')
+        .executeTakeFirst()
+      const stage =
+        pipeline ??
+        (await (async () => {
+          const { id } = await h.owner
+            .insertInto('pipeline')
+            .values({ project_id: projectA, code: 'phones', name: 'Продажі', position: 1 })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+          return h.owner
+            .insertInto('stage')
+            .values({ project_id: projectA, pipeline_id: id, name: 'Новий', position: 1 })
+            .returning(['id', 'pipeline_id'])
+            .executeTakeFirstOrThrow()
+        })())
+      await h.owner
+        .insertInto('deal')
+        .values({
+          project_id: projectA,
+          title: 'Таємна угода',
+          pipeline_id: stage.pipeline_id,
+          stage_id: stage.id,
+          primary_contact_id: theirs.id,
+          owner_id: managerA2.id,
+        })
+        .execute()
+      const { name: managerName } = await h.owner
+        .selectFrom('user')
+        .select('name')
+        .where('id', '=', managerA2.id)
+        .executeTakeFirstOrThrow()
+      const res = await call(managerA1, 'PATCH', `/v1/contacts/${own.id}`, {
+        phones: [phone.spaced],
+      })
+      const text = await res.text()
+      const match = (JSON.parse(text) as SavedContactView).phoneMatches[0]
+      expect(match?.outOfScope).toEqual({ managerName })
+      expect(match?.contacts.map((c) => c.firstName)).toEqual(['Новий'])
+      const found = await call(managerA1, 'GET', `/v1/contacts?phone=${phone.national}`)
+      const page = await found.text()
+      expect((JSON.parse(page) as ContactSearchPage).outOfScope).toEqual({ managerName })
+      for (const secret of [theirs.id, 'Секретна', 'Клієнтка', email, 'Таємна']) {
+        expect(text).not.toContain(secret)
+        expect(page).not.toContain(secret)
       }
     })
 
-    it('совпал телефон с видимым контактом — 409 со ссылкой на него', async () => {
+    it('один номер у трёх клиентов: каждый сохранён, ответ называет остальных, поиск отдаёт всех, старые первыми', async () => {
       const phone = fakePhone()
-      const existing = await createContact(admin, { firstName: 'Є', phones: [phone.e164] })
-      const res = await call(admin, 'POST', '/v1/contacts', {
-        firstName: 'Повтор',
-        phones: [phone.spaced],
-      })
-      expect(res.status).toBe(409)
-      expect(await problemOf(res)).toEqual({
-        code: 'CONTACT_EXISTS',
-        details: { contactId: existing.id },
-      })
+      const [one, two] = [
+        await createContact(admin, { firstName: 'Чоловік', phones: [phone.e164] }),
+        await createContact(admin, { firstName: 'Дружина', phones: [phone.spaced] }),
+      ]
+      const three = await createContact(admin, { firstName: 'Донька', phones: [phone.national] })
+      expect(one.phoneMatches).toEqual([])
+      expect(two.phoneMatches).toEqual([
+        {
+          phone: phone.spaced,
+          contacts: [{ id: one.id, firstName: 'Чоловік', lastName: null }],
+          hasMore: false,
+          outOfScope: null,
+        },
+      ])
+      expect(three.phoneMatches[0]?.contacts.map((c) => c.id)).toEqual([one.id, two.id])
+
+      const page = await json<ContactSearchPage>(
+        await call(admin, 'GET', `/v1/contacts?phone=${encodeURIComponent(phone.e164)}`),
+      )
+      expect(page.data.map((c) => c.id)).toEqual([one.id, two.id, three.id])
+      expect(page.data.map((c) => c.phones)).toEqual([
+        [phone.e164],
+        [phone.spaced],
+        [phone.national],
+      ])
+      expect(page.data.every((c) => c.phoneDetails[0]?.shared)).toBe(true)
+      expect(page).toMatchObject({ outOfScope: null, possibleMatches: [] })
+    })
+
+    it('?phone=: совпали только последние 9 цифр — possibleMatches; чужой клиент там не упомянут; короткий номер ни с кем не связывается', async () => {
+      const tail = `6${String(randomInt(10_000_000, 99_999_999))}`
+      const spain = await createContact(managerA1, { firstName: 'Іспанія', phones: [`+34${tail}`] })
+      const plain = await createContact(managerA1, { firstName: 'Без коду', phones: [tail] })
+      await createContact(managerA2, { firstName: 'Чужа', phones: [`+48${tail}`] })
+      expect(plain.phoneMatches).toEqual([])
+
+      const search = async (user: SignedInUser, phone: string) =>
+        json<ContactSearchPage>(
+          await call(user, 'GET', `/v1/contacts?phone=${encodeURIComponent(phone)}`),
+        )
+      const own = await search(managerA1, tail)
+      expect(own.data.map((c) => c.id)).toEqual([plain.id])
+      expect(own.possibleMatches.map((c) => c.id)).toEqual([spain.id])
+      expect(own.outOfScope).toBeNull()
+      expect(JSON.stringify(own)).not.toContain('Чужа')
+      expect((await search(admin, `00 34 ${tail}`)).data.map((c) => c.id)).toEqual([spain.id])
+
+      const short = String(randomInt(1_000_000, 9_999_999))
+      const office = await createContact(admin, { firstName: 'Офіс', phones: [short] })
+      const next = await createContact(admin, { firstName: 'Сусід', phones: [short] })
+      expect(next.phoneDetails).toMatchObject([{ international: null, shared: false }])
+      expect(next.phoneMatches).toEqual([])
+      expect((await search(admin, short)).data.map((c) => c.id)).toEqual([office.id, next.id])
+      const letters = await call(admin, 'GET', '/v1/contacts?phone=abc')
+      expect(letters.status).toBe(422)
+      expect(await problemOf(letters)).toEqual(pathError('INVALID_PHONE', 'phone'))
     })
 
     it('совпал только email — контакт создаётся с отметкой «возможный дубль»', async () => {
@@ -346,7 +480,7 @@ describe('контакты и организации', () => {
       expect(second.possibleDuplicate).toBe(true)
     })
 
-    it('конфликт «телефон — один, email — другой»: выигрывает телефон, признак конфликта', async () => {
+    it('конфликт «телефон — один, email — другой»: выигрывает телефон, признак конфликта; через API — подсказка о телефоне и отметка по email', async () => {
       const phone = fakePhone()
       const email = fakeEmail()
       const byPhone = await createContact(admin, { firstName: 'Телефон', phones: [phone.e164] })
@@ -363,17 +497,123 @@ describe('контакты и организации', () => {
       )
       expect(onlyEmail).toEqual({ contactId: byEmail.id, by: 'email', conflict: false })
 
-      // Через API — ссылка на контакт по телефону.
-      const res = await call(admin, 'POST', '/v1/contacts', {
+      const both = await createContact(admin, {
         firstName: 'Обидва',
         phones: [phone.national],
         emails: [email],
       })
-      expect(res.status).toBe(409)
-      expect(await problemOf(res)).toEqual({
-        code: 'CONTACT_EXISTS',
-        details: { contactId: byPhone.id },
+      expect(both.phoneMatches[0]?.contacts.map((c) => c.id)).toEqual([byPhone.id])
+      expect(both).toMatchObject({ possibleDuplicate: true, possibleDuplicateOf: byEmail.id })
+    })
+  })
+
+  describe('одновременные записи и подписи номеров', () => {
+    it('два создания с одним номером в разной записи идут по очереди: второе видит первое, взаимной блокировки нет', async () => {
+      for (let round = 0; round < 5; round++) {
+        const phone = fakePhone()
+        const other = fakePhone()
+        // Порядок номеров у запросов обратный: блокировки берутся отсортированными.
+        const created = await Promise.all([
+          createContact(admin, { firstName: 'Раз', phones: [phone.e164, other.spaced] }),
+          createContact(admin, { firstName: 'Два', phones: [other.e164, phone.spaced] }),
+          createContact(admin, { firstName: 'Три', phones: [phone.national, other.e164] }),
+        ])
+        const seen = created.map(
+          (c) => c.phoneMatches.find((m) => m.contacts.length > 0)?.contacts.length ?? 0,
+        )
+        expect(seen.sort()).toEqual([0, 1, 2])
+      }
+    })
+
+    it('пока один запрос держит номер, другая его запись ждёт, а другой номер — нет', async () => {
+      const phone = fakePhone()
+      let release = () => {}
+      const held = new Promise<void>((resolve) => {
+        release = resolve
       })
+      let locked = () => {}
+      const taken = new Promise<void>((resolve) => {
+        locked = resolve
+      })
+      const holder = withProject(h.appDb, projectA, async (trx) => {
+        await lockContactKeys({ db: trx, projectId: projectA }, [phone.e164], [])
+        locked()
+        await held
+      })
+      await taken
+      let done = false
+      const waiting = createContact(admin, { firstName: 'Чекає', phones: [phone.spaced] }).then(
+        () => {
+          done = true
+        },
+      )
+      try {
+        await createContact(admin, { firstName: 'Не чекає', phones: [fakePhone().e164] })
+        expect(done).toBe(false)
+      } finally {
+        release()
+      }
+      await holder
+      await waiting
+      expect(done).toBe(true)
+    })
+
+    it('форма прислала номер так, как показала, — он остаётся как записан, правки телефонов нет; записанный иначе — правка', async () => {
+      const phone = fakePhone()
+      const contact = await createContact(admin, { firstName: 'Форма', phones: [phone.e164] })
+      const save = async (phones: string[]) =>
+        (
+          await json<SavedContactView>(
+            await call(admin, 'PATCH', `/v1/contacts/${contact.id}`, { firstName: 'Ф', phones }),
+          )
+        ).phones
+      expect(await save([formatPhone(phone.e164)])).toEqual([phone.e164])
+      const fields = async () =>
+        (
+          await h.owner
+            .selectFrom('change_log')
+            .select('field')
+            .where('entity_id', '=', contact.id)
+            .execute()
+        ).map((row) => row.field)
+      expect(await fields()).toEqual(['firstName'])
+      expect(await save([phone.spaced])).toEqual([phone.spaced])
+      expect(await fields()).toEqual(['firstName', 'phones'])
+    })
+
+    it('правка списка не стирает подпись: у того же текста и у номера, который записали иначе; у нового номера подписи нет', async () => {
+      const kept = fakePhone()
+      const rewritten = fakePhone()
+      const contact = await createContact(admin, {
+        firstName: 'Підписи',
+        phones: [kept.e164, rewritten.e164],
+      })
+      await h.owner
+        .updateTable('contact_phone')
+        .set({ label: 'робочий' })
+        .where('contact_id', '=', contact.id)
+        .execute()
+      const fresh = fakePhone()
+      const res = await call(admin, 'PATCH', `/v1/contacts/${contact.id}`, {
+        phones: [kept.e164, rewritten.spaced, fresh.e164],
+      })
+      const labels = (await json<SavedContactView>(res)).phoneDetails.map((d) => [d.phone, d.label])
+      expect(new Map(labels as [string, string | null][])).toEqual(
+        new Map([
+          [kept.e164, 'робочий'],
+          [rewritten.spaced, 'робочий'],
+          [fresh.e164, null],
+        ]),
+      )
+      const logged = await h.owner
+        .selectFrom('change_log')
+        .select('phone_labels')
+        .where('entity_id', '=', contact.id)
+        .where('field', '=', 'phones')
+        .execute()
+      expect(logged).toEqual([
+        { phone_labels: { [kept.e164]: 'робочий', [rewritten.e164]: 'робочий' } },
+      ])
     })
   })
 
@@ -482,7 +722,7 @@ describe('контакты и организации', () => {
           actor_id: managerA1.id,
           field: 'phones',
           before: [before.e164],
-          after: [after.e164],
+          after: [after.spaced],
           project_id: projectA,
         },
       ])
@@ -490,7 +730,7 @@ describe('контакты и организации', () => {
       // Повтор тех же значений — без новых строк.
       await call(managerA1, 'PUT', `/v1/contacts/${contact.id}`, {
         firstName: 'Нова',
-        phones: [after.e164],
+        phones: [after.spaced],
       })
       const again = await h.owner
         .selectFrom('change_log')
@@ -671,27 +911,36 @@ describe('контакты и организации', () => {
       return row.deleted_at !== null
     }
 
-    it('телефон у контакта вне охвата — 409 без данных, контакт остаётся в корзине', async () => {
+    it('телефон у контакта вне охвата — восстановление проходит, чужой клиент не раскрыт', async () => {
       const { mine, theirs, phone } = await trashedWithClash(ownRestorer, managerA2, 'phone')
       const res = await call(ownRestorer, 'POST', `/v1/contacts/${mine.id}/restore`)
-      expect(res.status).toBe(409)
+      expect(res.status).toBe(200)
       const text = await res.text()
-      expect(problemFields(JSON.parse(text), 409)).toEqual({ code: 'CONTACT_OUT_OF_SCOPE' })
-      for (const secret of [theirs.id, 'Таємний', phone.e164, phone.e164.slice(4)]) {
+      expect(JSON.parse(text)).toMatchObject({
+        phones: [phone.e164],
+        phoneMatches: [{ contacts: [], hasMore: false, outOfScope: { managerName: null } }],
+      })
+      for (const secret of [theirs.id, 'Таємний', phone.spaced]) {
         expect(text).not.toContain(secret)
       }
-      expect(await inTrash(mine.id)).toBe(true)
+      expect(await inTrash(mine.id)).toBe(false)
     })
 
-    it('телефон у видимого контакта — 409 со ссылкой на него, контакт остаётся в корзине', async () => {
-      const { mine, theirs } = await trashedWithClash(admin, managerA1, 'phone')
+    it('телефон у видимого контакта — восстановление проходит и называет его; текст, ключ и подпись номера на месте', async () => {
+      const { mine, theirs, phone } = await trashedWithClash(admin, managerA1, 'phone')
+      await h.owner
+        .updateTable('contact_phone')
+        .set({ label: 'робочий' })
+        .where('contact_id', '=', mine.id)
+        .execute()
       const res = await call(admin, 'POST', `/v1/contacts/${mine.id}/restore`)
-      expect(res.status).toBe(409)
-      expect(await problemOf(res)).toEqual({
-        code: 'CONTACT_EXISTS',
-        details: { contactId: theirs.id },
-      })
-      expect(await inTrash(mine.id)).toBe(true)
+      expect(res.status).toBe(200)
+      const view = await json<SavedContactView>(res)
+      expect(view.phoneMatches[0]?.contacts.map((c) => c.id)).toEqual([theirs.id])
+      expect(view.phoneDetails).toEqual([
+        { phone: phone.e164, international: phone.e164, label: 'робочий', shared: true },
+      ])
+      expect(await inTrash(mine.id)).toBe(false)
     })
 
     it('только email — восстанавливается с отметкой «возможный дубль», и вне охвата тоже', async () => {
@@ -722,7 +971,7 @@ describe('контакты и организации', () => {
       }
     })
 
-    it('при создании те же правила: email вне охвата — «возможный дубль», телефон — 409', async () => {
+    it('при создании те же правила: email вне охвата — «возможный дубль», телефон — подсказка без данных', async () => {
       const email = fakeEmail()
       const phone = fakePhone()
       await createContact(managerA2, {
@@ -732,12 +981,13 @@ describe('контакты и организации', () => {
       })
       const byEmail = await createContact(ownRestorer, { firstName: 'Новий', emails: [email] })
       expect(byEmail.possibleDuplicate).toBe(true)
-      const byPhone = await call(ownRestorer, 'POST', '/v1/contacts', {
+      const byPhone = await createContact(ownRestorer, {
         firstName: 'Новий',
         phones: [phone.national],
       })
-      expect(byPhone.status).toBe(409)
-      expect(await problemOf(byPhone)).toEqual({ code: 'CONTACT_OUT_OF_SCOPE' })
+      expect(byPhone.phoneMatches).toMatchObject([
+        { contacts: [], outOfScope: { managerName: null } },
+      ])
     })
   })
 

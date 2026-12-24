@@ -90,6 +90,7 @@ const migrationNames = [
   '0068_intake_source_deal_mode',
   '0069_external_link_record_idx',
   '0070_pipedrive_pipeline_skip',
+  '0074_phones_as_entered',
 ]
 
 /**
@@ -466,6 +467,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0074_phones_as_entered', 'Down', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Down', 'Success'],
           ['0069_external_link_record_idx', 'Down', 'Success'],
           ['0068_intake_source_deal_mode', 'Down', 'Success'],
@@ -572,6 +574,7 @@ describe('схема и изоляция проектов', () => {
           ['0068_intake_source_deal_mode', 'Success'],
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
+          ['0074_phones_as_entered', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -779,7 +782,13 @@ describe('схема и изоляция проектов', () => {
         .executeTakeFirstOrThrow()
       await owner
         .insertInto('contact_phone')
-        .values({ project_id: projectId, contact_id: contact.id, phone: '+380501112233' })
+        .values({
+          project_id: projectId,
+          contact_id: contact.id,
+          phone: '050 111 22 33',
+          phone_key: '+380501112233',
+          label: 'робочий',
+        })
         .execute()
       await owner
         .insertInto('contact_email')
@@ -3410,6 +3419,7 @@ describe('схема и изоляция проектов', () => {
           ['0068_intake_source_deal_mode', 'Success'],
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
+          ['0074_phones_as_entered', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

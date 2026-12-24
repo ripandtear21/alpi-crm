@@ -1,4 +1,4 @@
-import { normalizeEmail, normalizePhone } from '../phone.ts'
+import { normalizeEmail, PHONE_MAX_LENGTH, phoneText } from '../phone.ts'
 import type { FieldType } from './index.ts'
 
 // Значения пользовательских полей (эпик crm-fields, тикет 02; spec.md MVP, раздел 3.3):
@@ -250,7 +250,9 @@ export function normalizeFieldValue(
     case 'phone': {
       if (typeof raw !== 'string') return bad('type')
       if (raw.trim() === '') return good(null)
-      const phone = normalizePhone(raw)
+      // Как телефон контакта (тикет crm-deals/18): номер как введён, хотя бы с одной цифрой.
+      if (raw.trim().length > PHONE_MAX_LENGTH) return bad('too_long')
+      const phone = phoneText(raw)
       return phone === null ? bad('format') : good(phone)
     }
     case 'email': {

@@ -1,6 +1,7 @@
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
+import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { problemFields, requiredErrors } from '../testing/problem.ts'
 import type { BoardDeal, DealOwner, DealsPage, DealTotals, PipelineAggregates } from './board.ts'
@@ -767,7 +768,7 @@ describe('канбан: выдача, агрегаты, требования э�
         .values({
           project_id: projectA,
           contact_id: foreign,
-          phone: '+380679990011',
+          ...phoneRow('+380679990011'),
           is_primary: true,
         })
         .execute()

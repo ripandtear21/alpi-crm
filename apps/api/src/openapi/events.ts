@@ -14,7 +14,7 @@ export function eventSchemaName(type: EventType): string {
     .join('')}`
 }
 
-const DELIVERY = `Тело запроса POST на адрес автоматизации. Подпись и заголовки webhook-id, webhook-timestamp, webhook-signature — по Standard Webhooks. Тело «тонкое»: id и неизменяемые факты изменения, без имён, телефонов, email и значений пользовательских полей; актуальное состояние читайте через API ключом. Тело меняется только добавлением полей.`
+const DELIVERY = `Тело запроса POST на адрес автоматизации. Подпись и заголовки webhook-id, webhook-timestamp, webhook-signature — по Standard Webhooks. Тело «тонкое»: id и неизменяемые факты изменения, без имён, телефонов, email и значений пользовательских полей; актуальное состояние читайте через API ключом. Телефон контакта там — как его ввели: он может быть без «+» и кода страны, и один номер бывает у нескольких клиентов. Тело меняется только добавлением полей.`
 
 /** Схемы тел событий для components.schemas и раздел webhooks со ссылками на них. */
 export function eventWebhooks() {

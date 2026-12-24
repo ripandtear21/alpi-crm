@@ -18,7 +18,7 @@ import {
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import type { TimelinePage } from '../timeline/timeline.ts'
-import type { ContactSearchPage, ContactView } from './contacts.ts'
+import type { ContactSearchPage, ContactView, SavedContactView } from './contacts.ts'
 
 // Контакты, организации, заметки и справочники по ключу API (тикет crm-api/04) на настоящем
 // PostgreSQL, API ходит ролью приложения: изоляция проектов, права роли ключа, поиск по
@@ -229,6 +229,7 @@ describe('контакты, организации, заметки и справ
           data: [expect.objectContaining({ id: contactB })],
           next_cursor: null,
           outOfScope: null,
+          possibleMatches: [],
         })
       }
       const res = await keyB.api('GET', `/v1/contacts/${contactA}`)
@@ -279,6 +280,7 @@ describe('контакты, организации, заметки и справ
           data: [],
           next_cursor: null,
           outOfScope: { managerName },
+          possibleMatches: [],
         })
         for (const secret of [foreign.id, 'Таємна', 'Клієнтка', '380509990011', 'tayemna']) {
           expect(text).not.toContain(secret)
@@ -287,6 +289,18 @@ describe('контакты, организации, заметки и справ
       // Ключ со всеми правами видит его как обычно.
       const visible = await json<ContactSearchPage>(await search(full, { phone: '0509990011' }))
       expect(visible.data.map((c) => c.id)).toEqual([foreign.id])
+      // Тот же номер в новом контакте ключа: создан, о чужом клиенте — только имя менеджера.
+      const created = await own.api('POST', '/v1/contacts', {
+        body: { firstName: 'Новий', phones: ['050 999-00-11'] },
+      })
+      const text = await created.text()
+      expect(created.status, text).toBe(201)
+      expect((JSON.parse(text) as SavedContactView).phoneMatches).toEqual([
+        { phone: '050 999-00-11', contacts: [], hasMore: false, outOfScope: { managerName } },
+      ])
+      for (const secret of [foreign.id, 'Таємна', 'Клієнтка', 'tayemna']) {
+        expect(text).not.toContain(secret)
+      }
     })
 
     it('неразбираемый телефон — 422; без телефона и email — 400; прежняя выдача ключу закрыта', async () => {
@@ -300,15 +314,18 @@ describe('контакты, организации, заметки и справ
   })
 
   describe('создание и изменение контакта ключом', () => {
-    it('телефон видимого контакта — 409 со ссылкой; совпал только email — «возможный дубль»', async () => {
-      const taken = await full.api('POST', '/v1/contacts', {
-        body: { firstName: 'Двійник', phones: ['(067) 123-45-67'] },
-      })
-      expect(taken.status).toBe(409)
-      expect(await problemOf(taken)).toEqual({
-        code: 'CONTACT_EXISTS',
-        details: { contactId: contactA },
-      })
+    it('телефон видимого контакта — контакт создан, ответ называет его; совпал только email — «возможный дубль»', async () => {
+      const twin = await json<SavedContactView>(
+        await full.api('POST', '/v1/contacts', {
+          body: { firstName: 'Двійник', phones: ['(067) 123-45-67'] },
+        }),
+        201,
+      )
+      expect(twin.phones).toEqual(['(067) 123-45-67'])
+      expect(twin.phoneMatches[0]?.contacts.map((c) => c.id)).toEqual([contactA])
+      // Первым в поиске остаётся самый старый клиент с номером.
+      const page = await json<ContactSearchPage>(await search(full, { phone: PHONE }))
+      expect(page.data.map((c) => c.id)).toEqual([contactA, twin.id])
 
       const duplicate = await json<ContactView>(
         await full.api('POST', '/v1/contacts', {
@@ -330,14 +347,14 @@ describe('контакты, организации, заметки и справ
       expect(row).toEqual({ created_by: null, created_by_api_key_id: full.id })
     })
 
-    it('PATCH меняет переданные поля, история — с автором-ключом; телефон приводится к E.164', async () => {
+    it('PATCH меняет переданные поля, история — с автором-ключом; телефон — как прислан', async () => {
       const created = await json<ContactView>(
         await full.api('POST', '/v1/contacts', {
           body: { firstName: 'Марта', phones: ['063 111 22 33'] },
         }),
         201,
       )
-      expect(created.phones).toEqual(['+380631112233'])
+      expect(created.phones).toEqual(['063 111 22 33'])
       const patched = await json<ContactView>(
         await full.api('PATCH', `/v1/contacts/${created.id}`, {
           body: { lastName: 'Вигадана', language: 'ru' },
@@ -370,7 +387,7 @@ describe('контакты, организации, заметки и справ
       )
       expect(audit.every((a) => a.actor_id === null)).toBe(true)
       const invalid = await full.api('PATCH', `/v1/contacts/${created.id}`, {
-        body: { phones: ['123'] },
+        body: { phones: ['—'] },
       })
       expect(invalid.status).toBe(422)
       expect((await problemOf(invalid)).code).toBe('INVALID_PHONE')

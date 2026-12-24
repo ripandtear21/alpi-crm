@@ -21,6 +21,9 @@ import {
   isRelativeDate,
   isRelativeMoment,
   parseCustomRef,
+  phoneKey,
+  phoneSearchDigits,
+  phoneSpellings,
   type RelativeDate,
   type RolePermissions,
   relativeDayRange,
@@ -198,6 +201,38 @@ export function compileTextCondition(
   }
 }
 
+/** Условие — номер телефона, а не текст: цифры, «+» и разделители. */
+const PHONE_LIKE = /^[\d\s+().-]+$/
+
+/**
+ * Условие по своему полю типа «телефон» (тикет crm-deals/18): номер в нём — как введён, поэтому
+ * «равно» сравнивает номера по ключу (phoneKey), а «содержит» и «начинается с» ищут номер ещё и по
+ * одним цифрам: `067123` есть в «067 123 45 67». Слова в условии ищутся как текст. «Не …» пустые
+ * значения пропускают, как у текста.
+ */
+function compilePhoneCondition(
+  column: RawBuilder<unknown>,
+  op: FilterOperator,
+  value: string,
+): RawBuilder<SqlBool> | null {
+  const digits = sql`regexp_replace(${column}, '[^0-9]', '', 'g')`
+  if (op === 'eq' || op === 'neq') {
+    const spellings = phoneSpellings(phoneKey(value) ?? '')
+    const same = sql<SqlBool>`((case when ${column} ~ '^[^0-9]*[+]' then '+' else '' end) || ${digits}
+      = any(${asTextArray(spellings)}))`
+    return op === 'eq' ? same : sql<SqlBool>`(not ${same})`
+  }
+  const text = compileTextCondition(column, op, value)
+  const part = phoneSearchDigits(value)
+  if (text === null || part === '' || !PHONE_LIKE.test(value)) return text
+  const negative = op === 'not_contains' || op === 'not_starts_with'
+  const anywhere = op === 'contains' || op === 'not_contains'
+  const pattern = asText(`${anywhere ? '%' : ''}${part}%`)
+  return negative
+    ? sql<SqlBool>`(${text} and ${digits} not like ${pattern})`
+    : sql<SqlBool>`(${text} or ${digits} like ${pattern})`
+}
+
 /**
  * «Пользователь входит в команду» (`in_team`): `user` — выражение id пользователя в строке
  * `table`, `team` — id команды параметром. Участники — project_member того же проекта.
@@ -268,10 +303,11 @@ export function compileCustomCondition(
     if (condition.op === 'neq' || condition.value.relative === 'rotting') return main
     copy = build(column)
   } else if (isCustomTextType(field.type)) {
-    const text = compileTextCondition(value.text, condition.op, String(single))
+    const compile = field.type === 'phone' ? compilePhoneCondition : compileTextCondition
+    const text = compile(value.text, condition.op, String(single))
     if (!text) throw new Error(`оператор ${condition.op} у текстового поля`)
     if (condition.op !== 'eq' || !field.indexReady) return text
-    const copyText = compileTextCondition(column, 'eq', String(single))
+    const copyText = compile(column, 'eq', String(single))
     main = text
     copy = copyText
   } else if (field.type === 'multi_option' && !part) {

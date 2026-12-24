@@ -1,9 +1,10 @@
 import type { Database } from '@alpi/db'
-import { can, normalizePhone, type Scope } from '@alpi/shared'
+import { can, internationalPhone, phoneSearchDigits, type Scope } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
 import { type Ctx, fail, likePattern, refuse } from '../contacts/http.ts'
+import { withPhoneKey } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
 import type { DealStatus } from '../deals/store.ts'
@@ -24,9 +25,9 @@ import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
 //   ещё и находит сделку со ссылкой Pipedrive с этим номером (целиком, не частью) — она первая в
 //   группе сделок. Название сделки ищется и таким запросом: цифры — как текст, поэтому название
 //   из цифр находится; контакт по цифрам по-прежнему ищется как телефон.
-// - Телефон, который normalizePhone приводит к E.164, ищется по номеру точно; неполный номер
-//   (`067123`) — по его цифрам как подстроке номера в E.164 (решено без владельца —
-//   подтвердить; результат тикета crm-deals/08).
+// - Полный номер, у которого известна страна (`067 123 45 67`, `+34 612 345 678`), ищется точно, по
+//   ключу номера; остальное — по цифрам как части ключа: `067 123`, `+38067123`, `67123` и
+//   `671234567` находят `+380671234567` (тикет crm-deals/18; contact_phone.phone_key и phone_digits).
 // - Текст — подстрока (ILIKE) или похожие слова (оператор <% pg_trgm): находит часть фамилии
 //   с опечаткой. Выше — более похожие (word_similarity).
 // - Похожих на частый запрос — десятки тысяч, а показать надо десять первых (тикет crm-build/24).
@@ -104,7 +105,7 @@ export interface SearchResponse {
 export type SearchQuery = { q: string; pipedriveId: number | null } & (
   | { kind: 'text'; pattern: string }
   | { kind: 'email'; pattern: string }
-  | { kind: 'phone'; e164: string }
+  | { kind: 'phone'; key: string }
   | { kind: 'phone-digits'; pattern: string }
 )
 
@@ -117,9 +118,9 @@ export function parseQuery(q: string): SearchQuery {
   if (q.includes('@'))
     return { q, pipedriveId, kind: 'email', pattern: likePattern(q.toLowerCase()) }
   if (PHONE_LIKE.test(q) && /\d/.test(q)) {
-    const e164 = normalizePhone(q)
-    if (e164 !== null) return { q, pipedriveId, kind: 'phone', e164 }
-    return { q, pipedriveId, kind: 'phone-digits', pattern: likePattern(q.replace(/\D/g, '')) }
+    const key = internationalPhone(q)
+    if (key !== null) return { q, pipedriveId, kind: 'phone', key }
+    return { q, pipedriveId, kind: 'phone-digits', pattern: likePattern(phoneSearchDigits(q)) }
   }
   return { q, pipedriveId, kind: 'text', pattern: likePattern(q) }
 }
@@ -219,9 +220,9 @@ export function contactsQuery(
         ? candidates('contact_email_search', sql`text like ${query.pattern}`)
         : query.kind === 'phone-digits'
           ? candidates('contact_phone_search', sql`text like ${query.pattern}`)
-          : // Полный номер — точное равенство: обычный индекс contact_phone_search_idx работает
-            // и под политикой.
-            sql<string>`(select contact_id from contact_phone where phone = ${query.e164})`
+          : // Полный номер — точное равенство: обычный индекс contact_phone_key_idx работает и под
+            // политикой.
+            withPhoneKey(query.key)
   let ordered = db
     .selectFrom('contact')
     .select(['id', 'first_name', 'last_name'])

@@ -477,7 +477,7 @@ describe('mapCustomValues', () => {
       [code(time)]: '09:30',
       [code(address)]: 'Київ, вул. Вигадана, 1',
       [code(curator)]: admin.id,
-      [code(phone)]: '+380671234567',
+      [code(phone)]: '+380 67 123 45 67',
       [code(count)]: 12,
       [code(date)]: '2026-12-13',
     })

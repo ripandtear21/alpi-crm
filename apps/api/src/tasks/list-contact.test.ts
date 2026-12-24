@@ -1,5 +1,6 @@
 import { ROLE_TEMPLATES, type RolePermissions } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
 import type { TaskListItem } from './list.ts'
@@ -48,7 +49,7 @@ describe('GET /v1/tasks: телефон и email контакта, просро�
     for (const [phone, primary] of fields.phones ?? []) {
       await h.owner
         .insertInto('contact_phone')
-        .values({ project_id: projectA, contact_id: id, phone, is_primary: primary })
+        .values({ project_id: projectA, contact_id: id, ...phoneRow(phone), is_primary: primary })
         .execute()
     }
     for (const [email, primary] of fields.emails ?? []) {

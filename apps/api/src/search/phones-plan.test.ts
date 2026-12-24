@@ -1,0 +1,123 @@
+import { type Database, withProject } from '@alpi/db'
+import { type Kysely, sql } from 'kysely'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { ContactSearchPage } from '../contacts/contacts.ts'
+import { hiddenAmong, liveContacts, withPhoneKey, withPhoneTail } from '../contacts/phones.ts'
+import { contactScopePredicate } from '../contacts/scope.ts'
+import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { contactsQuery, parseQuery } from './search.ts'
+
+// Поиск по телефону на 150 тысячах контактов (тикет crm-deals/18): быстрый поиск и
+// `GET /v1/contacts?phone=` берут номера из индексов — и под row-level security роли приложения, и с
+// охватом «свои». Время от машины зависит, поэтому тест проверяет план, а время печатает. Номера —
+// вымышленные.
+
+const CONTACTS = 150_000
+/** Общий телефон: у стольких контактов он стоит. */
+const SHARED = 2_000
+
+describe('поиск по телефону на 150 тыс. контактов', () => {
+  let h: ApiHarness
+  let admin: SignedInUser
+  let manager: SignedInUser
+  let project: string
+
+  beforeAll(async () => {
+    h = await startApiHarness('alpi_test_phones_plan')
+    admin = await h.signIn('owner')
+    manager = await h.signIn()
+    project = (await h.createProject(admin, 'Обсяг телефонів')).id
+    await h.addMember(project, manager.id, 'manager')
+    await h.owner.transaction().execute(async (trx) => {
+      // События и проверки при вставке не нужны: проверяется чтение.
+      await sql`set local session_replication_role = replica`.execute(trx)
+      await sql`
+        insert into contact (project_id, first_name, created_at, created_by)
+        select ${project}, 'Контакт ' || n, now() - n * interval '1 second', ${admin.id}
+        from generate_series(1, ${CONTACTS}::int) n
+      `.execute(trx)
+      await sql`
+        insert into contact_phone (project_id, contact_id, phone, phone_key, is_primary)
+        select ${project}, id, '0' || digits, '+380' || digits, true
+        from (select id, '67' || (1000000 + row_number() over (order by created_at)) as digits
+          from contact where project_id = ${project}) people
+      `.execute(trx)
+      await sql`
+        insert into contact_phone (project_id, contact_id, phone, phone_key)
+        select ${project}, id, '612 345 678', '612345678'
+        from contact where project_id = ${project} order by created_at limit ${SHARED}
+      `.execute(trx)
+    })
+    for (const table of ['contact', 'contact_phone', 'contact_email', 'deal']) {
+      await sql`vacuum analyze ${sql.table(table)}`.execute(h.owner)
+    }
+  }, 300_000)
+
+  afterAll(async () => {
+    await h?.stop()
+  })
+
+  const viewer = () => ({ userId: manager.id, teamUserIds: [] })
+
+  async function expectIndex(
+    index: string,
+    query: (trx: Kysely<Database>) => { explain(): Promise<unknown[]> },
+  ) {
+    const rows = await withProject(h.appDb, project, (trx) => query(trx).explain())
+    const plan = rows.map((row) => (row as { 'QUERY PLAN': string })['QUERY PLAN']).join('\n')
+    expect(plan).toContain(index)
+    expect(plan).not.toMatch(/Seq Scan on contact(_phone)?\b/)
+  }
+
+  it.each([
+    ['полный номер', '067 107 50 00', 'contact_phone_key_idx'],
+    ['часть номера', '107 50 0', 'contact_phone_trgm_idx'],
+    ['четыре цифры', '7512', 'contact_phone_trgm_idx'],
+  ])('быстрый поиск, %s — индекс', async (_label, q, index) => {
+    for (const scope of ['all', 'own'] as const) {
+      await expectIndex(index, (trx) => contactsQuery(trx, parseQuery(q), scope, viewer()))
+    }
+  })
+
+  it.each([
+    ['ключ', 'contact_phone_key_idx', withPhoneKey('+380671075000')],
+    ['последние 9 цифр', 'contact_phone_tail_idx', withPhoneTail('671075000')],
+  ] as const)('?phone=, %s — индекс', async (_label, index, holders) => {
+    for (const scope of ['all', 'own'] as const) {
+      await expectIndex(index, (trx) =>
+        liveContacts(trx)
+          .selectAll('contact')
+          .where('contact.id', 'in', holders)
+          .where((eb) => contactScopePredicate(eb, scope, viewer()))
+          .orderBy('contact.created_at')
+          .limit(200),
+      )
+    }
+  })
+
+  it('общий номер у тысяч контактов: ответ ограничен страницей, у чужих — только их наличие', async () => {
+    const timed = async (user: SignedInUser, path: string) => {
+      const started = performance.now()
+      const res = await user.api('GET', path, { project })
+      expect(res.status).toBe(200)
+      const body: unknown = await res.json()
+      console.info(`${path}: ${Math.round(performance.now() - started)} мс`)
+      return body
+    }
+    const phone = encodeURIComponent('612 345 678')
+    const all = (await timed(admin, `/v1/contacts?phone=${phone}`)) as ContactSearchPage
+    expect(all.data).toHaveLength(200)
+    const own = (await timed(manager, `/v1/contacts?phone=${phone}`)) as ContactSearchPage
+    expect(own).toMatchObject({ data: [], outOfScope: { managerName: null }, possibleMatches: [] })
+    await timed(admin, '/v1/search?q=7512')
+    await timed(admin, '/v1/search?q=380')
+    // То, что ищет `outOfScope`, — тоже по индексу и с пределом.
+    const hidden = await withProject(h.appDb, project, (trx) =>
+      hiddenAmong(
+        { db: trx, scope: { read: 'own' }, viewer: viewer() },
+        liveContacts(trx).where('contact.id', 'in', withPhoneKey('612345678')),
+      ),
+    )
+    expect(hidden).toEqual({ managerName: null })
+  })
+})

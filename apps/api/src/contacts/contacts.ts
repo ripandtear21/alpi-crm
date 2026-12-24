@@ -1,10 +1,14 @@
 import type { ContactTable, Database } from '@alpi/db'
 import {
   type CustomFieldErrorCode,
+  formatPhone,
   normalizeEmail,
-  normalizePhone,
   PAGE_LIMIT_MAX,
   type Page,
+  phoneKey,
+  phoneLinks,
+  phoneTail,
+  phoneText,
   type ResourceScope,
   type RolePermissions,
   type Scope,
@@ -64,7 +68,7 @@ import {
   readContactListQuery,
   withUnavailable,
 } from './list.ts'
-import { findContactMatch, type LeavingEmail } from './match.ts'
+import { findEmailContact, type LeavingEmail } from './match.ts'
 import { mergedContactRefusal } from './merged.ts'
 import {
   createContactRoute,
@@ -73,6 +77,18 @@ import {
   searchContactsRoute,
 } from './openapi.ts'
 import { checkOwner, defaultOwner, type OwnerErrorCode, readOwnerId } from './owner.ts'
+import {
+  hiddenAmong,
+  liveContacts,
+  type OutOfScope,
+  type PhoneDetails,
+  type PhoneMatch,
+  phoneDetails,
+  phoneMatches,
+  phoneRow,
+  withPhoneKey,
+  withPhoneTail,
+} from './phones.ts'
 import { contactScopePredicate } from './scope.ts'
 
 // Контакты проекта (тикет crm-deals/03; spec.md, разделы 3.2 и 4): маршруты `/v1/contacts`
@@ -85,11 +101,12 @@ import { contactScopePredicate } from './scope.ts'
 //   окончательно удалить — «корзина: удалять».
 // - Охват чтения и изменения — contacts/scope.ts. Контакт вне охвата чтения — 404, как
 //   несуществующий; в охвате чтения, но не изменения — 403.
-// - Телефоны и email: первый в списке — основной. Совпал телефон с другим контактом — 409:
-//   с видимым — CONTACT_EXISTS со ссылкой на него, с контактом вне охвата — CONTACT_OUT_OF_SCOPE
-//   без каких-либо его данных («чужой клиент»): только имя менеджера его открытой сделки
+// - Телефоны и email: первый в списке — основной. Телефон хранится как введён, один номер бывает у
+//   нескольких клиентов (тикет crm-deals/18, contacts/phones.ts): отказа из-за занятого номера нет,
+//   ответ на создание, изменение и восстановление говорит, у кого он уже есть (`phoneMatches`).
+//   Клиент вне охвата («чужой клиент») не раскрывается: только имя менеджера его открытой сделки
 //   («клиент уже в работе у <менеджер>», spec.md, раздел 4), если такая сделка есть.
-//   Совпал только email — контакт пишется с отметкой «возможный дубль» (решено без владельца,
+//   Совпал email — контакт пишется с отметкой «возможный дубль» (решено без владельца,
 //   подтвердить) и ссылкой на найденный контакт (`possibleDuplicateOf`, тикет crm-intake/01).
 // - Контакт, слитый с другим (тикет crm-intake/01, merge/), скрыт: любой запрос к нему по id —
 //   404 CONTACT_MERGED с id оставшегося (contacts/merged.ts).
@@ -108,16 +125,12 @@ import { contactScopePredicate } from './scope.ts'
 export type ContactsErrorCode =
   | 'PERMISSION_DENIED'
   | 'INVALID_CONTACT'
-  /** Телефон не разбирается как номер. */
+  /** В номере нет ни одной цифры, или он длиннее 100 знаков. */
   | 'INVALID_PHONE'
   | 'INVALID_EMAIL'
   | 'CONTACT_NOT_FOUND'
   /** Контакт слит с другим: `details.merged_into_id` — оставшийся (contacts/merged.ts). */
   | 'CONTACT_MERGED'
-  /** Телефон уже у видимого контакта: `details.contactId`. */
-  | 'CONTACT_EXISTS'
-  /** Телефон у контакта вне охвата: без его данных, `details.managerName` — если он в работе. */
-  | 'CONTACT_OUT_OF_SCOPE'
   /** Контакт основной в сделках: `details.deals` — что уйдёт в корзину вместе с ним. */
   | 'CONTACT_HAS_DEALS'
   /**
@@ -151,8 +164,10 @@ export interface ContactView {
   possibleDuplicate: boolean
   /** С каким контактом совпал email при отметке «возможный дубль»; null — не известно. */
   possibleDuplicateOf: string | null
-  /** E.164, основной — первым. */
+  /** Как введены, основной — первым. */
   phones: string[]
+  /** Те же номера в том же порядке с подробностями (contacts/phones.ts). */
+  phoneDetails: PhoneDetails[]
   /** В нижнем регистре, основной — первым. */
   emails: string[]
   /** Значения пользовательских полей по коду (fields/values.ts). */
@@ -170,6 +185,12 @@ export interface ContactView {
   createdBy: string | null
   createdAt: string
   updatedAt: string
+}
+
+/** Контакт в ответе на создание, изменение и восстановление. */
+export interface SavedContactView extends ContactView {
+  /** У кого ещё есть номера этого контакта; пусто — ни у кого. */
+  phoneMatches: PhoneMatch[]
 }
 
 /** Поля, изменения которых пишутся в журнал изменений. */
@@ -213,7 +234,10 @@ const INPUT_FIELDS = new Set([
   'custom',
 ])
 
-/** Список ключей: строки, не больше MAX_KEYS, нормализованные и без повторов. */
+/**
+ * Список ключей: строки, не больше MAX_KEYS, без повторов. Email — в нижнем регистре, телефон — как
+ * введён: один номер в двух записях — две строки контакта.
+ */
 function parseKeys(value: unknown, field: 'phones' | 'emails'): Result<string[]> {
   if (!Array.isArray(value) || value.length > MAX_KEYS) {
     return refuse(400, 'INVALID_CONTACT', { path: field })
@@ -222,7 +246,7 @@ function parseKeys(value: unknown, field: 'phones' | 'emails'): Result<string[]>
   for (const [index, raw] of value.entries()) {
     if (typeof raw !== 'string')
       return refuse(400, 'INVALID_CONTACT', { path: `${field}.${index}` })
-    const key = field === 'phones' ? normalizePhone(raw) : normalizeEmail(raw)
+    const key = field === 'phones' ? phoneText(raw) : normalizeEmail(raw)
     if (key === null) {
       return refuse(422, field === 'phones' ? 'INVALID_PHONE' : 'INVALID_EMAIL', {
         path: `${field}.${index}`,
@@ -462,6 +486,7 @@ export async function contactViews(
           ).map((row) => row.id),
         )
   const keys = await keysOfContacts(db, ids)
+  const details = await phoneDetails(db, ids)
   const custom = await visibleCustom(
     viewer,
     'contact',
@@ -480,6 +505,7 @@ export async function contactViews(
         ? row.possible_duplicate_of
         : null,
     ...plainKeys(keys.get(row.id)),
+    phoneDetails: details.get(row.id) ?? [],
     custom: custom[index] ?? {},
     ownerId: row.owner_id,
     pipedriveId: pipedrive.get(row.id) ?? null,
@@ -496,6 +522,11 @@ export async function contactView(
   const [view] = await contactViews(viewer, [row])
   if (!view) throw new Error('контакт пропал в той же транзакции')
   return view
+}
+
+/** Ответ на запись контакта: он сам и подсказка, у кого ещё есть его номера. */
+async function saved(ctx: ContactContext, view: ContactView): Promise<SavedContactView> {
+  return { ...view, phoneMatches: await phoneMatches(ctx, view.id, view.phoneDetails) }
 }
 
 async function reload(ctx: ContactContext, id: string): Promise<ContactRow> {
@@ -520,8 +551,10 @@ async function organizationExists(db: Kysely<Database>, id: string): Promise<boo
 
 /**
  * Одновременные запросы с одним телефоном или email проверяют совпадение по очереди:
- * блокировка на нормализованный ключ в проекте до конца транзакции. Ключи — одним
- * отсортированным списком (телефоны и email вместе), чтобы не было взаимной блокировки.
+ * блокировка в проекте до конца транзакции — на email и на последние 9 цифр телефона (у короткого —
+ * на все): разные записи одного номера (`0671234567`, `+380671234567`, `671234567`) ждут друг друга.
+ * Ключи — одним отсортированным списком (телефоны и email вместе), чтобы не было взаимной
+ * блокировки.
  * Порядок с блокировками строк: сначала ключи, потом строка контакта, потом сделки.
  */
 export async function lockContactKeys(
@@ -530,7 +563,9 @@ export async function lockContactKeys(
   emails: readonly string[],
 ): Promise<void> {
   const keys = [
-    ...phones.map((phone) => `contact_phone:${author.projectId}:${phone}`),
+    ...phones.map(
+      (phone) => `contact_phone:${author.projectId}:${phoneTail(phoneKey(phone) ?? phone)}`,
+    ),
     ...emails.map((email) => `contact_email:${author.projectId}:${email}`),
   ].sort()
   for (const key of keys) {
@@ -544,61 +579,6 @@ async function lockStoredKeys(ctx: Pick<ChangeAuthor, 'db' | 'projectId'>, id: s
   await lockContactKeys(ctx, phones, emails)
 }
 
-/**
- * Менеджер открытой сделки контакта (он основной): «клиент уже в работе у <менеджер>». Сначала
- * неархивная, затем самая новая; сделки общей очереди менеджера не имеют. null — таких нет.
- */
-async function openDealManager(db: Kysely<Database>, contactId: string): Promise<string | null> {
-  const row = await db
-    .selectFrom('deal as d')
-    .innerJoin('user as u', 'u.id', 'd.owner_id')
-    .select('u.name')
-    .where('d.primary_contact_id', '=', contactId)
-    .where('d.status', '=', 'open')
-    .where('d.deleted_at', 'is', null)
-    .where('d.merged_into_id', 'is', null)
-    .orderBy(sql`d.archived_at is null`, 'desc')
-    .orderBy('d.created_at', 'desc')
-    .limit(1)
-    .executeTakeFirst()
-  return row?.name ?? null
-}
-
-/**
- * Телефон совпал с контактом `contactId`: ссылка на него или «чужой клиент» — без данных
- * контакта и сделки, только имя менеджера, у которого он в работе.
- */
-async function phoneTaken(ctx: ContactContext, contactId: string): Promise<Result<never>> {
-  const visible = await findContact(ctx, contactId, ctx.scope.read)
-  if (visible) return refuse(409, 'CONTACT_EXISTS', { contactId })
-  const managerName = await openDealManager(ctx.db, contactId)
-  return managerName === null
-    ? refuse(409, 'CONTACT_OUT_OF_SCOPE')
-    : refuse(409, 'CONTACT_OUT_OF_SCOPE', { managerName })
-}
-
-/**
- * Совпадения по новым ключам: телефон — отказ, только email — отметка «возможный дубль» со
- * ссылкой на найденный контакт (`duplicateOf`). `excludeId` — сам изменяемый контакт, `leaving` —
- * email, которые эта же транзакция уберёт у других (match.ts).
- */
-async function checkKeys(
-  ctx: ContactContext,
-  phones: readonly string[],
-  emails: readonly string[],
-  excludeId?: string,
-  leaving: readonly LeavingEmail[] = [],
-): Promise<Result<{ duplicateOf: string | null }>> {
-  await lockContactKeys(ctx, phones, emails)
-  const match = await findContactMatch(
-    ctx.db,
-    { phones, emails },
-    excludeId === undefined ? {} : { excludeId, leaving },
-  )
-  if (match?.by === 'phone') return phoneTaken(ctx, match.contactId)
-  return ok({ duplicateOf: match?.by === 'email' ? match.contactId : null })
-}
-
 /** Отметка «возможный дубль» после записи: уже стоящая не меняется, новая — со ссылкой. */
 function duplicateMark(row: ContactRow, duplicateOf: string | null) {
   if (row.possible_duplicate) {
@@ -608,16 +588,62 @@ function duplicateMark(row: ContactRow, duplicateOf: string | null) {
 }
 
 /**
- * Заменяет телефоны или email контакта (что передано); первый — основной. Ставит поиск дублей
+ * Подпись номера из списка `phones`, который заменяет номера `rows`: своя у того же текста; у номера,
+ * который только записали иначе, — прежняя. Иначе любая правка списка стёрла бы подписи.
+ */
+function keptLabels(
+  rows: readonly { phone: string; phone_key: string; label: string | null }[],
+  phones: readonly string[],
+): (phone: string) => string | null {
+  return (phone) => {
+    const same = rows.find((row) => row.phone === phone)
+    if (same) return same.label
+    const { phone_key } = phoneRow(phone)
+    const rewritten = rows.find(
+      (row) => row.phone_key === phone_key && row.label !== null && !phones.includes(row.phone),
+    )
+    return rewritten?.label ?? null
+  }
+}
+
+/**
+ * Номера `phones`, которые форма прислала так, как показывала (formatPhone), — так, как они записаны в
+ * `stored`: иначе сохранение карточки с другой правкой переписало бы номера и попало в историю.
+ */
+function asStored(stored: readonly string[], phones: readonly string[]): string[] {
+  const kept = phones.map((phone) =>
+    stored.includes(phone) ? phone : (stored.find((old) => formatPhone(old) === phone) ?? phone),
+  )
+  return [...new Set(kept)]
+}
+
+/**
+ * Заменяет телефоны или email контакта (что передано); первый — основной. Подписи оставшихся
+ * номеров не меняются (keptLabels). Ставит поиск дублей
  * контакта той же транзакцией (duplicates/queue.ts) — и без ключей во `input`: её зовут создание
  * и каждая правка контакта, а пары зависят и от имени, и от отметки «возможный дубль».
  */
 export async function replaceContactKeys(
   ctx: ChangeAuthor,
   contactId: string,
-  input: { phones?: readonly string[]; emails?: readonly string[] },
+  input: {
+    /** Как введены, уже проверенные (phoneText). */
+    phones?: readonly string[]
+    emails?: readonly string[]
+    /** Подписи номеров, которых у контакта сейчас нет: отмена возвращает номер вместе с подписью. */
+    phoneLabels?: ReadonlyMap<string, string>
+  },
 ) {
   if (input.phones !== undefined) {
+    const label = keptLabels(
+      await ctx.db
+        .selectFrom('contact_phone')
+        .select(['phone', 'phone_key', 'label'])
+        .where('contact_id', '=', contactId)
+        .orderBy('phone')
+        .execute(),
+      input.phones,
+    )
     await ctx.db.deleteFrom('contact_phone').where('contact_id', '=', contactId).execute()
     if (input.phones.length > 0) {
       await ctx.db
@@ -626,7 +652,8 @@ export async function replaceContactKeys(
           input.phones.map((phone, index) => ({
             project_id: ctx.projectId,
             contact_id: contactId,
-            phone,
+            ...phoneRow(phone),
+            label: label(phone) ?? input.phoneLabels?.get(phone) ?? null,
             is_primary: index === 0,
           })),
         )
@@ -668,6 +695,7 @@ export interface NewContact {
   lastName?: string | null
   language?: ContactLanguage | null
   organizationId?: string | null
+  /** Как введены, уже проверенные (phoneText). */
   phones: readonly string[]
   emails: readonly string[]
   /** С каким контактом совпал email: отметка «возможный дубль» со ссылкой; null — нет. */
@@ -715,7 +743,7 @@ export async function insertContact(
 async function createContact(
   ctx: ContactContext,
   input: ContactInput,
-): Promise<Result<ContactView>> {
+): Promise<Result<SavedContactView>> {
   if (input.organizationId && !(await organizationExists(ctx.db, input.organizationId))) {
     return refuse(404, 'ORGANIZATION_NOT_FOUND')
   }
@@ -729,8 +757,7 @@ async function createContact(
   // Без поля: сессией — тот, кто создаёт; ключом — без владельца.
   const owner = await checkOwner(ctx.db, defaultOwner(input.ownerId, ctx.actorId), undefined)
   if (!owner.ok) return owner
-  const keys = await checkKeys(ctx, input.phones ?? [], input.emails ?? [])
-  if (!keys.ok) return keys
+  await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
   const row = await insertContact(
     ctx,
     {
@@ -740,26 +767,38 @@ async function createContact(
       organizationId: input.organizationId ?? null,
       phones: input.phones ?? [],
       emails: input.emails ?? [],
-      duplicateOf: keys.value.duplicateOf,
+      duplicateOf: await findEmailContact(ctx.db, input.emails ?? []),
       custom: customInsert(custom.value),
       ownerId: owner.value,
     },
     (inserted) =>
       finishCustom(ctx, { type: 'contact', id: inserted.id }, custom.value, { history: false }),
   )
-  return ok(await contactView(ctx, row))
+  return ok(await saved(ctx, await contactView(ctx, row)))
+}
+
+/** Подписи номеров {номер: подпись} — в строку истории телефонов; undefined — подписей нет. */
+function labelsOf(view: ContactView): Record<string, string> | undefined {
+  const labels = view.phoneDetails.flatMap(({ phone, label }) =>
+    label === null ? [] : [[phone, label] as const],
+  )
+  return labels.length === 0 ? undefined : Object.fromEntries(labels)
 }
 
 /**
  * Правка контакта. Зовут маршруты и отмена изменений ключа (history/key-undo/contact-keys.ts); у
- * отмены `leaving` — email, которые она сейчас уберёт у других контактов: «возможного дубля» с ними нет.
+ * отмены `leaving` — email, которые она сейчас уберёт у других контактов: «возможного дубля» с ними
+ * нет; `phoneLabels` — подписи возвращаемых номеров.
  */
 export async function updateContact(
   ctx: ContactContext,
   id: string,
   input: ContactInput,
-  leaving: readonly LeavingEmail[] = [],
-): Promise<Result<ContactView>> {
+  {
+    leaving = [],
+    phoneLabels,
+  }: { leaving?: readonly LeavingEmail[]; phoneLabels?: ReadonlyMap<string, string> } = {},
+): Promise<Result<SavedContactView>> {
   // Ключи — до строки контакта: тот же порядок блокировок, что у приёма регистраций.
   await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
   const found = await writableContact(ctx, id)
@@ -783,8 +822,7 @@ export async function updateContact(
   // Поле «всегда» не очищается; правка других полей старого контакта с пустым полем проходит.
   const cleared = requiredFieldsOutcome(await clearedRequired(ctx, 'contact', null, custom.value))
   if (!cleared.ok) return cleared
-  const keys = await checkKeys(ctx, input.phones ?? [], input.emails ?? [], id, leaving)
-  if (!keys.ok) return keys
+  const duplicateOf = await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
   const before = await contactView(ctx, row)
   await ctx.db
     .updateTable('contact')
@@ -795,17 +833,32 @@ export async function updateContact(
       ...(input.organizationId === undefined ? {} : { organization_id: input.organizationId }),
       ...(input.ownerId === undefined ? {} : { owner_id: input.ownerId }),
       ...(changesCustom(custom.value) ? { custom: customUpdate(custom.value) } : {}),
-      ...duplicateMark(row, keys.value.duplicateOf),
+      ...duplicateMark(row, duplicateOf),
       updated_at: sql`now()`,
     })
     .where('id', '=', id)
     .execute()
-  await replaceContactKeys(ctx, id, input)
+  await replaceContactKeys(ctx, id, {
+    ...input,
+    // Отмена возвращает номер буква в букву.
+    ...(phoneLabels
+      ? { phoneLabels }
+      : input.phones && { phones: asStored(before.phones, input.phones) }),
+  })
   const after = await contactView(ctx, await reload(ctx, id))
-  await recordChanges(ctx, { type: 'contact', id }, diffFields(before, after, LOGGED_FIELDS))
+  const phoneLabelsBefore = labelsOf(before)
+  await recordChanges(
+    ctx,
+    { type: 'contact', id },
+    diffFields(before, after, LOGGED_FIELDS).map((change) =>
+      change.field === 'phones' && phoneLabelsBefore
+        ? { ...change, phoneLabels: phoneLabelsBefore }
+        : change,
+    ),
+  )
   await finishCustom(ctx, { type: 'contact', id }, custom.value, { history: true })
   await markedDuplicate(ctx, id, before.possibleDuplicate, after.possibleDuplicate)
-  return ok(after)
+  return ok(await saved(ctx, after))
 }
 
 function deletedAtChange(before: Date | string | null, after: Date | string | null): FieldChange {
@@ -865,16 +918,14 @@ function dependentRefusal(refused: DependentRefusal): Result<never> {
 }
 
 /**
- * Восстановление из корзины проверяет совпадения по тем же правилам, что создание
- * (checkKeys): пока контакт лежал в корзине, его телефон или email могли появиться у другого
- * контакта. Совпал телефон — 409 (с видимым — CONTACT_EXISTS со ссылкой, вне охвата —
- * CONTACT_OUT_OF_SCOPE без данных), контакт остаётся в корзине; совпал только email —
- * восстанавливается с отметкой «возможный дубль».
+ * Восстановление из корзины проверяет совпадения по тем же правилам, что создание: пока контакт
+ * лежал в корзине, его телефон или email могли появиться у другого контакта. Телефон
+ * восстановлению не мешает — ответ говорит, у кого он ещё есть; совпал email — отметка «возможный
+ * дубль».
  */
-async function restoreContact(ctx: ContactContext, id: string): Promise<Result<ContactView>> {
+async function restoreContact(ctx: ContactContext, id: string): Promise<Result<SavedContactView>> {
   // Ключи — до строки контакта, как у updateContact и приёма регистраций: иначе одновременные
-  // восстановление и правка ждали бы друг друга (40P01). Ключи контакта в корзине не меняются;
-  // checkKeys ниже берёт те же блокировки повторно (в той же транзакции — сразу).
+  // восстановление и правка ждали бы друг друга (40P01). Ключи контакта в корзине не меняются.
   if (UUID.test(id)) await lockStoredKeys(ctx, id)
   const found = await writableContact(ctx, id)
   if (!found.ok) return found
@@ -882,8 +933,7 @@ async function restoreContact(ctx: ContactContext, id: string): Promise<Result<C
   const { deleted_at } = row
   if (deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
   const before = await contactView(ctx, row)
-  const keys = await checkKeys(ctx, before.phones, before.emails, id)
-  if (!keys.ok) return keys
+  const duplicateOf = await findEmailContact(ctx.db, before.emails, { excludeId: id })
   // Пока контакт в корзине, его отметка deleted_at — та же, что у сделок, удалённых с ним.
   const refused = await ctx.dependents.restore(ctx, id)
   if (refused) return dependentRefusal(refused)
@@ -892,7 +942,7 @@ async function restoreContact(ctx: ContactContext, id: string): Promise<Result<C
     .set({
       deleted_at: null,
       deleted_by: null,
-      ...duplicateMark(row, keys.value.duplicateOf),
+      ...duplicateMark(row, duplicateOf),
       updated_at: sql`now()`,
     })
     .where('id', '=', id)
@@ -905,7 +955,7 @@ async function restoreContact(ctx: ContactContext, id: string): Promise<Result<C
     ...diffFields(before, after, LOGGED_FIELDS),
   ])
   await markedDuplicate(ctx, id, before.possibleDuplicate, after.possibleDuplicate)
-  return ok(after)
+  return ok(await saved(ctx, after))
 }
 
 /**
@@ -964,14 +1014,23 @@ export interface ContactSearchPage extends Page<ContactView> {
    * «Чужой клиент»: совпал контакт вне охвата чтения — без его id, имени, телефонов и email,
    * только менеджер его открытой сделки (spec.md MVP, раздел 4); null — таких совпадений нет.
    */
-  outOfScope: { managerName: string | null } | null
+  outOfScope: OutOfScope | null
+  /**
+   * Только у поиска по телефону: контакты в охвате, у которых с номером совпали лишь последние 9
+   * цифр, — это может быть другой человек (`612345678` и `+34612345678`). Вне охвата — не упомянуты.
+   */
+  possibleMatches: ContactView[]
 }
 
 /**
- * Поиск по точному телефону (любая запись номера, normalizePhone), email (normalizeEmail, без
- * учёта регистра) или id Pipedrive (ссылка проекта, тикет crm-pipedrive-sync/03) среди контактов
- * проекта вне корзины: видимые — в `data`, совпадение вне охвата — `outOfScope` без данных
- * контакта. Контакты и ссылки другого проекта не видны вовсе (row-level security).
+ * Поиск по телефону (любая запись номера, phoneKey), email (normalizeEmail, без учёта регистра) или
+ * id Pipedrive (ссылка проекта, тикет crm-pipedrive-sync/03) среди контактов проекта вне корзины:
+ * видимые — в `data`, старые первыми, совпадение вне охвата — `outOfScope` без данных контакта;
+ * совпали только последние 9 цифр номера — `possibleMatches`. Контакты и ссылки другого проекта не
+ * видны вовсе (row-level security).
+ *
+ * shortcut: одна страница без курсора, больше PAGE_LIMIT_MAX совпадений не отдаёт; нужен курсор,
+ * если один телефон или email окажется у сотен контактов проекта.
  */
 async function searchContacts(
   ctx: ContactContext,
@@ -979,60 +1038,57 @@ async function searchContacts(
   rawEmail: string | undefined,
   pipedriveId?: number,
 ): Promise<Result<ContactSearchPage>> {
-  let query = ctx.db
-    .selectFrom('contact')
-    .select('id')
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
-    .orderBy('created_at')
-    .orderBy('id')
-    // shortcut: одна страница без курсора, больше PAGE_LIMIT_MAX совпадений не отдаёт; нужен
-    // курсор, если один телефон или email окажется у сотен контактов проекта.
-    .limit(PAGE_LIMIT_MAX)
-  if (rawPhone !== undefined) {
-    const phone = normalizePhone(rawPhone)
-    if (phone === null) return refuse(422, 'INVALID_PHONE', { path: 'phone' })
-    query = query.where('id', 'in', (eb) =>
-      eb.selectFrom('contact_phone').select('contact_id').where('phone', '=', phone),
-    )
-  }
+  const key = rawPhone === undefined ? undefined : searchedPhone(rawPhone)
+  if (key === null) return refuse(422, 'INVALID_PHONE', { path: 'phone' })
+  let others = liveContacts(ctx.db)
   if (rawEmail !== undefined) {
     const email = normalizeEmail(rawEmail)
     if (email === null) return refuse(422, 'INVALID_EMAIL', { path: 'email' })
-    query = query.where('id', 'in', (eb) =>
+    others = others.where('contact.id', 'in', (eb) =>
       eb.selectFrom('contact_email').select('contact_id').where('email', '=', email),
     )
   }
   if (pipedriveId !== undefined) {
-    query = query.where('id', 'in', pipedriveLinked('contact', pipedriveId))
+    others = others.where('contact.id', 'in', pipedriveLinked('contact', pipedriveId))
   }
-  const matched = (await query.execute()).map((row) => row.id)
-  const visible =
-    matched.length === 0
-      ? []
-      : await ctx.db
-          .selectFrom('contact')
-          .selectAll()
-          .where('id', 'in', matched)
-          .where((eb) => contactScopePredicate(eb, ctx.scope.read, ctx.viewer))
-          .orderBy('created_at')
-          .orderBy('id')
-          .execute()
-  const visibleIds = new Set(visible.map((row) => row.id))
-  const hidden = matched.find((id) => !visibleIds.has(id))
+  const matched = key === undefined ? others : others.where('contact.id', 'in', withPhoneKey(key))
+  const visible = async (query: typeof matched) =>
+    contactViews(
+      ctx,
+      await query
+        .selectAll('contact')
+        .where((eb) => contactScopePredicate(eb, ctx.scope.read, ctx.viewer))
+        .orderBy('contact.created_at')
+        .orderBy('contact.id')
+        .limit(PAGE_LIMIT_MAX)
+        .execute(),
+    )
   return ok({
-    data: await contactViews(ctx, visible),
+    data: await visible(matched),
     next_cursor: null,
-    outOfScope:
-      hidden === undefined ? null : { managerName: await openDealManager(ctx.db, hidden) },
+    outOfScope: await hiddenAmong(ctx, matched),
+    possibleMatches:
+      key === undefined || !phoneLinks(key)
+        ? []
+        : await visible(
+            others
+              .where('contact.id', 'in', withPhoneTail(phoneTail(key)))
+              .where('contact.id', 'not in', withPhoneKey(key)),
+          ),
   })
+}
+
+/** Ключ номера из параметра `phone`; null — не номер. */
+function searchedPhone(raw: string): string | null {
+  const phone = phoneText(raw)
+  return phone === null ? null : phoneKey(phone)
 }
 
 /**
  * `GET /v1/contacts?filter_id=` (тикет crm-filters/05): контакты сохранённого фильтра в охвате
  * чтения — по правилам списка (contacts/list.ts: `filter_id`, `limit`, `cursor`, новые сверху),
  * в форме карточки контакта, как у поиска. Контакт вне охвата в выдачу не попадает, поэтому
- * `outOfScope` — null.
+ * `outOfScope` — null, `possibleMatches` — пусто.
  */
 async function contactsByFilter(
   ctx: ContactContext,
@@ -1043,7 +1099,12 @@ async function contactsByFilter(
   const page = await contactListRows({ ...ctx, scope: ctx.scope.read }, query.value)
   return ok(
     withUnavailable(
-      { data: await contactViews(ctx, page.rows), next_cursor: page.next_cursor, outOfScope: null },
+      {
+        data: await contactViews(ctx, page.rows),
+        next_cursor: page.next_cursor,
+        outOfScope: null,
+        possibleMatches: [],
+      },
       query.value,
     ),
   )
@@ -1056,7 +1117,7 @@ async function contactsByFilter(
 export async function createContactInRequest(
   c: Ctx,
   body: Record<string, unknown>,
-): Promise<Result<ContactView>> {
+): Promise<Result<SavedContactView>> {
   const input = parseInput(body, true)
   if (!input.ok) return input
   return createContact(await contactContext(c, NO_CONTACT_DEPENDENTS), input.value)
@@ -1078,7 +1139,7 @@ export function contactsRoutes({
     const input = parseInput(body, false)
     if (!input.ok) return fail(c, input)
     const outcome = await updateContact(await context(c), c.req.param('id') ?? '', input.value)
-    return outcome.ok ? c.json<ContactView>(outcome.value) : fail(c, outcome)
+    return outcome.ok ? c.json<SavedContactView>(outcome.value) : fail(c, outcome)
   }
   // Маршруты, открытые ключу API, — `openapi()` с keyRoute (contacts/openapi.ts); остальные —
   // только сессия: ключ получает 403 API_KEY_NOT_ALLOWED.
@@ -1156,7 +1217,7 @@ export function contactsRoutes({
     })
     .post('/:id/restore', requirePermission('trash', 'edit'), async (c) => {
       const outcome = await restoreContact(await context(c), c.req.param('id'))
-      return outcome.ok ? c.json<ContactView>(outcome.value) : fail(c, outcome)
+      return outcome.ok ? c.json<SavedContactView>(outcome.value) : fail(c, outcome)
     })
     .delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) => {
       const outcome = await purgeContact(await context(c), c.req.param('id'))

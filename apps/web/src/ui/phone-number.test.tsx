@@ -74,9 +74,9 @@ describe('PhoneNumber', () => {
     expect(isPhone(value)).toBe(expected)
   })
 
-  it('номер, записанный с пробелами: в ссылке — без них', () => {
+  it('номер без «+» показывается как введён (тикет crm-deals/18); в ссылке — без пробелов', () => {
     render(<PhoneLink value="067 123 45 67" />)
-    const link = screen.getByRole('link', { name: '+380 67 123 4567' })
+    const link = screen.getByRole('link', { name: '067 123 45 67' })
     expect(link.getAttribute('href')).toBe('tel:+380671234567')
   })
 

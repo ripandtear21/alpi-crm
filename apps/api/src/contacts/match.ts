@@ -1,4 +1,5 @@
 import type { Database } from '@alpi/db'
+import { phoneKey, phoneLinks } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 
 // Поиск совпадения контакта по ключам — телефону и email (тикет crm-deals/03). Сначала по
@@ -6,13 +7,19 @@ import { type Kysely, sql } from 'kysely'
 // выигрывает телефон, а ответ несёт признак конфликта. Его же позже использует приём
 // регистраций.
 //
+// Телефоны сравниваются по ключу номера (phoneKey, тикет crm-deals/18): запись номера не важна.
+// Номер короче 9 цифр контакт не находит. Номер у нескольких клиентов — берётся самый старый из них;
+// выбор по email и по времени изменения — тикет crm-intake/15.
+//
 // Ищет среди контактов текущего проекта (row-level security) вне корзины и не слитых с другим
 // (тикет crm-intake/01: скрытый контакт совпадением не считается), без учёта охвата: что
 // показать пользователю о найденном контакте, решает вызывающий.
 
-/** Ключи поиска, уже нормализованные (normalizePhone, normalizeEmail из @alpi/shared). */
+/** Ключи поиска. */
 export interface ContactKeys {
+  /** Номера в любой записи. */
   phones: readonly string[]
+  /** Уже нормализованные (normalizeEmail из @alpi/shared). */
   emails: readonly string[]
 }
 
@@ -35,13 +42,13 @@ const NO_CONTACT = '00000000-0000-0000-0000-000000000000'
 
 /**
  * Первый по времени создания контакт (вне корзины, не слитый, не `excludeId`) с одним из email;
- * null — таких нет. Приём регистраций (тикет crm-intake/06): при конфликте findContactMatch —
- * тот «другой» контакт, на который ссылается отметка «возможный дубль».
+ * null — таких нет. На него ссылается отметка «возможный дубль»: при записи контакта и в приёме
+ * регистраций (тикет crm-intake/06, при конфликте findContactMatch — тот «другой» контакт).
  */
 export async function findEmailContact(
   db: Kysely<Database>,
   emails: readonly string[],
-  options: { excludeId?: string } = {},
+  options: { excludeId?: string; leaving?: readonly LeavingEmail[] } = {},
 ): Promise<string | null> {
   // Ветка email из findContactMatch: правило «вне корзины и не слитый» — в одном месте.
   const match = await findContactMatch(db, { phones: [], emails }, options)
@@ -60,14 +67,18 @@ export async function findContactMatch(
 ): Promise<ContactMatch | null> {
   const exclude = options.excludeId ?? NO_CONTACT
   const leaving = options.leaving ?? []
+  const phoneKeys = keys.phones.flatMap((phone) => {
+    const key = phoneKey(phone)
+    return key !== null && phoneLinks(key) ? [key] : []
+  })
   const byPhone =
-    keys.phones.length === 0
+    phoneKeys.length === 0
       ? undefined
       : await db
           .selectFrom('contact_phone as k')
           .innerJoin('contact as c', 'c.id', 'k.contact_id')
           .select('c.id')
-          .where('k.phone', 'in', [...keys.phones])
+          .where('k.phone_key', 'in', phoneKeys)
           .where('c.deleted_at', 'is', null)
           .where('c.merged_into_id', 'is', null)
           .where('c.id', '<>', exclude)

@@ -15,7 +15,7 @@ import { down as downTasks } from '../../../../packages/db/migrations/0036_tasks
 import { down as downNotifications } from '../../../../packages/db/migrations/0038_notifications.ts'
 import { down as downStageEntries } from '../../../../packages/db/migrations/0043_deal_stage_entry.ts'
 import { down as downDealLabels } from '../../../../packages/db/migrations/0050_deal_labels.ts'
-import type { ContactView } from '../contacts/contacts.ts'
+import type { ContactView, SavedContactView } from '../contacts/contacts.ts'
 import {
   type ApiHarness,
   type Method,
@@ -1605,7 +1605,7 @@ describe('сделки', () => {
   })
 
   describe('«чужой клиент» в контактах', () => {
-    it('телефон контакта вне охвата — 409 с именем менеджера его открытой сделки, без данных', async () => {
+    it('телефон контакта вне охвата — контакт создан, в ответе имя менеджера его открытой сделки, без данных', async () => {
       const phone = fakePhone()
       const contactRes = await call(admin, 'POST', '/v1/contacts', {
         firstName: 'Зайнятий',
@@ -1621,11 +1621,13 @@ describe('сделки', () => {
         firstName: 'Спроба',
         phones: [phone],
       })
-      expect(res.status).toBe(409)
-      expect(await problemOf(res)).toEqual({
-        code: 'CONTACT_OUT_OF_SCOPE',
-        details: { managerName: 'Ганна Вигадана' },
-      })
+      expect(res.status).toBe(201)
+      const text = await res.text()
+      expect((JSON.parse(text) as SavedContactView).phoneMatches).toEqual([
+        { phone, contacts: [], hasMore: false, outOfScope: { managerName: 'Ганна Вигадана' } },
+      ])
+      expect(text).not.toContain(contact.id)
+      expect(text).not.toContain('Зайнятий')
     })
   })
 

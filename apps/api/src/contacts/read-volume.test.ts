@@ -111,10 +111,10 @@ describe('запросы менеджера не растут как «конт�
         from generate_series(1, ${CONTACTS}::int) n`.execute(trx)
       // Телефон — один на двоих, и эти пары уже найдены ночным поиском дублей.
       await sql`
-        insert into contact_phone (project_id, contact_id, phone, is_primary)
-        select ${projectId}, id, '+38050' || lpad((n / 2)::text, 7, '0'), true
-        from (select id, row_number() over (order by created_at) as n from contact
-          where project_id = ${projectId}) people
+        insert into contact_phone (project_id, contact_id, phone, phone_key, is_primary)
+        select ${projectId}, id, phone, phone, true
+        from (select id, '+38050' || lpad((n / 2)::text, 7, '0') as phone from (select id, row_number() over (order by created_at) as n from contact
+          where project_id = ${projectId}) numbered) people
       `.execute(trx)
       await sql`
         insert into duplicate_pair (project_id, entity_type, a_id, b_id, reason)

@@ -232,7 +232,7 @@ describe('значения пользовательских полей', () => {
         ['single_option', single.code, first.id, first.id, archived.id],
         ['multi_option', multi.code, [optB.id, optA.id], [optA.id, optB.id], [optA.id, 'nope']],
         ['boolean', null, true, true, 'так'],
-        ['phone', null, '067 123 45 67', '+380671234567', '067'],
+        ['phone', null, ' 067 123 45 67 ', '067 123 45 67', 'немає'],
         ['email', null, 'Olena@Alpi.UA', 'olena@alpi.ua', 'olena@'],
         ['url', null, 'https://alpi.ua/', 'https://alpi.ua/', 'javascript:alert(1)'],
         ['address', null, ' Львів ', 'Львів', { city: 'Львів' }],

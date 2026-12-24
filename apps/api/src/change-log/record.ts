@@ -34,6 +34,11 @@ export interface FieldChange {
   field: string
   before: unknown
   after: unknown
+  /**
+   * Подписи номеров до правки телефонов контакта, {номер: подпись} (тикет crm-deals/18): в `before` —
+   * только номера, а отмена возвращает номер вместе с подписью. В ответах API их нет.
+   */
+  phoneLabels?: Record<string, string>
 }
 
 /**
@@ -92,6 +97,7 @@ export async function recordChanges(
         field: change.field,
         before: JSON.stringify(change.before ?? null),
         after: JSON.stringify(change.after ?? null),
+        phone_labels: change.phoneLabels ? JSON.stringify(change.phoneLabels) : null,
       })),
     )
     .execute()

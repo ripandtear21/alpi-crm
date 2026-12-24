@@ -1,6 +1,7 @@
 import { withProject } from '@alpi/db'
 import { fullPermissions, type ListCount, type RolePermissions } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
@@ -78,7 +79,12 @@ describe('include=contact в списке сделок', () => {
     for (const [index, phone] of phones.entries()) {
       await h.owner
         .insertInto('contact_phone')
-        .values({ project_id: projectId, contact_id: id, phone, is_primary: index === 0 })
+        .values({
+          project_id: projectId,
+          contact_id: id,
+          ...phoneRow(phone),
+          is_primary: index === 0,
+        })
         .execute()
     }
     for (const [index, email] of emails.entries()) {
@@ -336,13 +342,13 @@ describe('include=contact в списке сделок', () => {
           {
             project_id: projectA,
             contact_id: id,
-            phone: `+38050${String(i).padStart(7, '0')}`,
+            ...phoneRow(`+38050${String(i).padStart(7, '0')}`),
             is_primary: true,
           },
           {
             project_id: projectA,
             contact_id: id,
-            phone: `+38063${String(i).padStart(7, '0')}`,
+            ...phoneRow(`+38063${String(i).padStart(7, '0')}`),
             is_primary: false,
           },
         ]),

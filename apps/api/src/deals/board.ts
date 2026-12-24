@@ -130,7 +130,7 @@ import {
 export interface DealContact {
   id: string
   name: string
-  /** E.164. */
+  /** Как введены (тикет crm-deals/18). */
   phones: { phone: string; isPrimary: boolean }[]
   emails: { email: string; isPrimary: boolean }[]
 }

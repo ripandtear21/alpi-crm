@@ -1,6 +1,7 @@
 import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import {
@@ -68,7 +69,7 @@ describe('быстрый поиск', () => {
     if (seed.phone) {
       await h.owner
         .insertInto('contact_phone')
-        .values({ project_id: project, contact_id: id, phone: seed.phone, is_primary: true })
+        .values({ project_id: project, contact_id: id, ...phoneRow(seed.phone), is_primary: true })
         .execute()
     }
     if (seed.email) {
@@ -167,6 +168,37 @@ describe('быстрый поиск', () => {
       expect(ids((await search(admin, '067123')).contacts)).toContain(target)
       expect(ids((await search(admin, '45 67')).contacts)).toContain(target)
       expect(ids((await search(admin, '0679999')).contacts)).not.toContain(target)
+    })
+
+    it.each(['067 123', '+38067123', '67123', '4567', '456', '00380 67 123'])(
+      'часть номера «%s» находит номер, как бы он ни был записан',
+      async (q) => {
+        expect(ids((await search(admin, q)).contacts)).toContain(target)
+      },
+    )
+
+    it('номер непривычного вида: иностранный без кода, короткий, с добавочным — целиком, частью и с пробелами', async () => {
+      const abroad = await contact({ firstName: 'Іспанія', phone: '612 90 81 72' })
+      const withCode = await contact({ firstName: 'Іспанія', phone: '+34 612 90 81 72' })
+      const short = await contact({ firstName: 'Приймальня', phone: '8-19-03' })
+      const extra = await contact({ firstName: 'Офіс', phone: '044 555 01 02 доб. 7719' })
+      const found = async (q: string) => ids((await search(admin, q)).contacts).sort()
+      // Без кода страны номер — часть и того, и другого: страна не угадывается.
+      for (const q of ['612908172', '612 90 81 72', '90 81 72'])
+        expect(await found(q), q).toEqual([abroad, withCode].sort())
+      expect(await found('+34612908172')).toEqual([withCode])
+      expect(await found('0034 612 90 81 72')).toEqual([withCode])
+      expect(await found('81903')).toEqual([short])
+      expect(await found('8 19 03')).toEqual([short])
+      expect(await found('7719')).toEqual([extra])
+    })
+
+    it('один номер у нескольких клиентов — находятся все', async () => {
+      const both = [
+        await contact({ firstName: 'Чоловік', phone: '+380631230001' }),
+        await contact({ firstName: 'Дружина', phone: '063 123-00-01' }),
+      ]
+      expect(ids((await search(admin, '063 123 00 01')).contacts).sort()).toEqual(both.sort())
     })
 
     it('email — без учёта регистра, целиком и частью', async () => {
@@ -380,9 +412,11 @@ describe('быстрый поиск', () => {
         select ${projectC}::uuid, 'Контакт' || g, md5(g::text) from generate_series(1, 10000) g
       `.execute(h.owner)
       await sql`
-        insert into contact_phone (project_id, contact_id, phone, is_primary)
-        select project_id, id, '+38067' || (1000000 + row_number() over (order by id))::text, true
-        from contact where project_id = ${projectC}::uuid
+        insert into contact_phone (project_id, contact_id, phone, phone_key, is_primary)
+        select project_id, id, phone, phone, true
+        from (select project_id, id,
+            '+38067' || (1000000 + row_number() over (order by id))::text as phone
+          from contact where project_id = ${projectC}::uuid) people
       `.execute(h.owner)
       // Статистика для планировщика и перенос новых строк из очереди GIN-индекса в сам индекс
       // (fastupdate): иначе план считает по несвёрнутой очереди.
@@ -415,7 +449,7 @@ describe('быстрый поиск', () => {
     it('по полному номеру — индекс номера; по части номера — триграммный индекс', async () => {
       const full = await plan('067 100 50 00')
       expect(full.found).toBeDefined()
-      expect(full.text).toContain('contact_phone_search_idx')
+      expect(full.text).toContain('contact_phone_key_idx')
       expect(full.text).not.toMatch(/Seq Scan on contact(_phone)?\b/)
 
       const part = await plan('1005000')

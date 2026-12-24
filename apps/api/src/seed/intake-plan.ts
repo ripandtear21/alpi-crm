@@ -351,7 +351,7 @@ export function addIntake(project: ProjectPlan, random: Random, options: IntakeO
     disabledAt: source.key === profile.disabledKey ? disabledAt : null,
   }))
   const fixtures = duplicateFixtures(random, options)
-  project.contacts.push(...fixtures.contacts)
+  project.contacts.push(...fixtures.contacts, ...phoneFixtures(profile))
   project.deals.push(...fixtures.deals)
 
   const contacts = new Map(project.contacts.map((c) => [c.key, c]))
@@ -531,6 +531,33 @@ function duplicateFixtures(
   add('merge-old-1', { phone: phone(18) })
   add('merge-old-2', { phone: phone(18) })
   return { contacts, deals }
+}
+
+/**
+ * Телефоны непривычного вида (тикет crm-deals/18): иностранный с кодом страны и без него, короткий,
+ * с добавочным и один номер у троих, записанный по-разному. Иностранные — из британского диапазона
+ * для кино и телевидения (Ofcom, 07700 900xxx): абонентам он не выдаётся.
+ */
+function phoneFixtures(profile: IntakeProfile): PlannedContact[] {
+  const shared = phoneOf(profile.phones.fixtures + 30)
+  const phones: [key: string, firstName: string, lastName: string, phone: string][] = [
+    ['phone-foreign', 'Емма', 'Вигадана', '+44 7700 900123'],
+    ['phone-no-code', 'Джон', 'Вигаданий', '07700 900 456'],
+    ['phone-short', 'Приймальня', 'школи', '2-15'],
+    ['phone-extension', 'Бухгалтерія', 'школи', `${phoneOf(profile.phones.fixtures + 31)} доб. 12`],
+    ['phone-shared-1', 'Іван', 'Спільний', shared],
+    ['phone-shared-2', 'Марія', 'Спільна', `+380 ${national(shared).slice(1)}`],
+    ['phone-shared-3', 'Софія', 'Спільна', shared.slice(1)],
+  ]
+  return phones.map(([key, firstName, lastName, phone]) => ({
+    key,
+    firstName,
+    lastName,
+    language: 'uk',
+    organizationKey: null,
+    phone,
+    email: null,
+  }))
 }
 
 /**

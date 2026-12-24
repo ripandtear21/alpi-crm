@@ -420,6 +420,7 @@ describe('номер Pipedrive: ответы и отбор pipedrive_id', () => 
         data: [],
         next_cursor: null,
         outOfScope: { managerName: null },
+        possibleMatches: [],
       })
       expect(text).not.toContain(foreign)
       // Ключ со всеми правами видит его как обычно.
