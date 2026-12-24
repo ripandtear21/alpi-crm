@@ -1,7 +1,15 @@
 import { type Database, withProject } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import type { ArchiveList } from './archive.ts'
-import { neededProjects } from './contacts.ts'
+import {
+  copiedElsewhere,
+  indexPlaces,
+  neededProjects,
+  ownDealProjects,
+  placesOf,
+  resolveWaiting,
+  waitingParties,
+} from './contacts.ts'
 import { trySyncLock } from './context.ts'
 import { calendarDate } from './deals.ts'
 import {
@@ -18,9 +26,9 @@ import {
   updateTime,
 } from './entities.ts'
 import { queueDealHistory } from './history-state.ts'
-import { DEAL_PRODUCT_ENTITY, PARTICIPANT_ENTITY } from './issues.ts'
+import { DEAL_PRODUCT_ENTITY, INCOMPLETE_LIST, LIST_ENTITY, PARTICIPANT_ENTITY } from './issues.ts'
 import { trashLinked as trashLead } from './leads.ts'
-import { PIPEDRIVE_SOURCE } from './links.ts'
+import { PIPEDRIVE_SOURCE, raiseIssue, resolveIssue } from './links.ts'
 import { isNewer, sameTime } from './pd-schema.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
 import {
@@ -39,7 +47,7 @@ import {
   stopOnWrongRoutes,
 } from './poll.ts'
 import { priorityLeft, settledPriority, taskPriorities } from './task-priority.ts'
-import { dealTrashedBySync, projectIds } from './trash-links.ts'
+import { type CopyEntity, comesBack, projectIds, trashedBySync } from './trash-links.ts'
 
 // Ночная полная сверка Pipedrive и CRM (тикет crm-pipedrive-sync/16; spec.md, «Поток
 // изменений», «Конфликты»; решение владельца по В4 — удалённое в Pipedrive в корзину CRM).
@@ -61,9 +69,14 @@ import { dealTrashedBySync, projectIds } from './trash-links.ts'
 //   копии в корзину (не стираются), `merged_to_id` — объединение, есть — запись. Удаление без
 //   подтверждения по id не делается: неполный список Pipedrive не уводит CRM в корзину.
 //   Подозрительно много таких записей (больше SUSPICIOUS_GONE и пятой части живых копий) — шаг
-//   удаления сущности пропускается с записью в журнал. Сделки и персоны, которых не было в списках, а по id
-//   они есть, — такие же, как из списка (completeList): по спискам решается, где быть остальным записям. Отказ Pipedrive по одной записи (403 без
-//   429, 500) — в `failed` и журнал, сверка идёт дальше.
+//   удаления сущности пропускается с записью в журнал, пока человек не подтвердит массовое удаление
+//   (ReconcileOptions.confirmDeletions, команда CONFIRM_DELETIONS); по id читается и тогда каждая. Сделки и
+//   персоны, которых не было в списках, а по id они есть, — такие же, как из списка (completeList): по спискам
+//   решается, где быть остальным записям. Отказ Pipedrive по одной записи (403 без 429, 500) — в `failed` и
+//   журнал, сверка идёт дальше: её проект и связи берутся из CRM (LoadContext.unread).
+// - Копию контакта, организации и сделки, которую убрала в корзину сама синхронизация, возвращает запись
+//   списка: той же версией — сразу, более старой — когда её подтвердило чтение по id (confirmReturned).
+//   Копия, чьей записи в списке нет, запросов не стоит, сколько бы их ни лежало в корзине.
 // - Ссылки не числом (контакт-заглушка прежней загрузки `no-person:<id сделки>`, stub-contacts.ts) —
 //   не записи Pipedrive: сверка их не трогает, убирает заглушки загрузка.
 // - Товары сделок пишутся по всем сделкам: удаление строки товара и строка, которую не
@@ -96,6 +109,18 @@ export const FAILED_IN_REPORT = 200
 /** Сколько исчезнувших из Pipedrive записей сущности перечитывать без подозрений. */
 export const SUSPICIOUS_GONE = 200
 
+/** Команда, которой человек подтверждает, что записи в Pipedrive и правда удалили; она же — на экране. */
+export const CONFIRM_DELETIONS =
+  'pnpm --filter @alpi/api pipedrive-sync reconcile --confirm-deletions'
+
+export interface ReconcileOptions extends SyncOptions {
+  /**
+   * Человек подтвердил массовое удаление: исчезнувшие записи перечитываются по id, сколько бы их ни было, и в
+   * корзину уходят те, которых нет. Только команда CONFIRM_DELETIONS — расписание (jobs.ts) не ставит никогда.
+   */
+  confirmDeletions?: boolean
+}
+
 /** Сколько сделок без других признаков спрашивать за ночь из-за одного лишь числа участников. */
 export const PARTICIPANTS_SAMPLE = 500
 
@@ -114,13 +139,15 @@ interface Copy {
    * в корзине.
    */
   attachedTrashed: boolean
+  /** Заметка на организации. */
+  onOrganization: boolean
   /** Задача с датой. */
   dated: boolean
   /** Важность задачи. */
   priority: string | null
   /** Номер важности задачи, который ждёт справочника (priorityLeft); иначе null. */
   priorityLeft: unknown
-  /** Сделку убрала в корзину синхронизация: её вернёт и та же версия (deals.ts, writeDeal). */
+  /** Контакт, организацию или сделку убрала в корзину синхронизация (comesBack, trash-links.ts). */
   trashedBySync: boolean
 }
 
@@ -160,7 +187,7 @@ const report = (name: LoadEntity, result: EntityResult, records = 0): ReconcileE
 })
 
 /** Ночная полная сверка. */
-export async function runReconcile(opts: SyncOptions): Promise<ReconcileResult> {
+export async function runReconcile(opts: ReconcileOptions): Promise<ReconcileResult> {
   const projects = await mirrorProjects(opts.db)
   if (projects.size === 0) return skipped('no-mirror')
   const run = await trySyncLock(opts.db, () => reconcile(opts, projects))
@@ -172,7 +199,7 @@ export async function runReconcile(opts: SyncOptions): Promise<ReconcileResult> 
 }
 
 async function reconcile(
-  opts: SyncOptions,
+  opts: ReconcileOptions,
   projects: ReadonlySet<string>,
 ): Promise<ReconcileResult> {
   const startedAt = opts.now()
@@ -190,16 +217,19 @@ async function reconcile(
   const { ctx } = await prepareContext({ db, client, now, log }, projects)
   ctx.complete = true
   const read: ReadById = { contact: new Map(), deal: new Map() }
+  const failed: RecordFailure[] = []
   for (const def of ENTITIES) {
     if (def.name === 'user' || def.name === 'dictionary' || def.name === 'field') continue
     const lists = await def.fetchAll(opts.client, ctx)
     for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])
-    if (def.name === 'contact' || def.name === 'deal') {
+    if (def.name !== 'organization' && def.name !== 'contact' && def.name !== 'deal') continue
+    if (def.name !== 'organization') {
       ctx.complete = (await completeList(opts, ctx, def, def.name, read)) && ctx.complete
     }
+    const copies = await crmCopies(opts.db, def.name)
+    await confirmReturned(opts, ctx, def, def.name, copies, failed)
   }
 
-  const failed: RecordFailure[] = []
   // До контактов: по участникам решается, в каких проектах нужны их копии.
   const stale = await staleParticipants(opts, ctx)
   ctx.setList('deal_participants', await fetchDealParticipants(opts, ctx, stale, failed))
@@ -255,39 +285,159 @@ async function reconcile(
   return { status: 'done', entities, pipelines: rows, failed }
 }
 
-/** Номера живых копий `copies`, которых нет среди записей Pipedrive `listed`. */
-function goneIds(
-  copies: ReadonlyMap<number, Copy[]>,
-  listed: { has(id: number): boolean },
-): { gone: number[]; suspicious: boolean; live: number } {
-  // Ссылка проигравшей объединения ведёт на копию победителя (mergeLinked) — это копия записи из
-  // списка, не исчезнувшая.
-  const present = new Set<string>()
-  for (const [id, found] of copies) {
-    if (listed.has(id)) for (const c of found) present.add(`${c.projectId}:${c.entityId}`)
-  }
-  const gone = [...copies]
-    .filter(
-      ([id, found]) =>
-        !listed.has(id) &&
-        found.some((c) => c.live && !present.has(`${c.projectId}:${c.entityId}`)),
+/**
+ * Проект → id Pipedrive записей `entity` с живой копией в нём. Только номера, одним значением: повторная
+ * загрузка сверяет так 220 тысяч сделок в пределе кучи LOAD_HEAP_MB (cli/load-heap.ts).
+ */
+async function liveIds(
+  db: Kysely<Database>,
+  entity: RefreshEntity,
+): Promise<ReadonlyMap<string, readonly number[]>> {
+  const live = new Map<string, readonly number[]>()
+  for (const projectId of await projectIds(db)) {
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql<{ ids: number[] | null }>`
+        select json_agg(l.external_id::bigint) as ids
+        from external_link l join ${sql.table(entity)} t on t.id::text = l.entity_id
+        where l.entity_type = ${entity} and l.source = ${PIPEDRIVE_SOURCE}
+          and l.external_id ~ '^[0-9]{1,15}$' and t.deleted_at is null
+      `.execute(trx),
     )
-    .map(([id]) => id)
-  const live = [...copies.values()].filter((found) => found.some((c) => c.live)).length
-  return { gone, suspicious: gone.length > SUSPICIOUS_GONE && gone.length > live / 5, live }
+    const ids = rows[0]?.ids
+    if (ids) live.set(projectId, ids)
+  }
+  return live
+}
+
+/**
+ * Записи с живой копией (`live`, liveIds), которых нет среди записей Pipedrive `listed`. Их подозрительно
+ * много — удалять нельзя, пока это не подтвердил человек (`confirmed`, ReconcileOptions.confirmDeletions).
+ */
+async function goneIds(
+  db: Kysely<Database>,
+  entity: RefreshEntity,
+  live: ReadonlyMap<string, readonly number[]>,
+  listed: { has(id: number): boolean },
+  confirmed = false,
+): Promise<{ gone: number[]; suspicious: boolean; live: number }> {
+  const all = new Set<number>()
+  const gone = new Set<number>()
+  for (const [projectId, ids] of live) {
+    for (const id of ids) all.add(id)
+    const absent = ids.filter((id) => !listed.has(id))
+    if (absent.length === 0) continue
+    // Ссылка проигравшей объединения ведёт на копию победителя (mergeLinked) — это копия записи из
+    // списка, не исчезнувшая.
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql<{ id: string; other: string }>`
+        select l.external_id as id, o.external_id as other
+        from external_link l join external_link o on o.project_id = l.project_id
+          and o.entity_type = l.entity_type and o.source = l.source and o.entity_id = l.entity_id
+          and o.external_id <> l.external_id
+        where l.entity_type = ${entity} and l.source = ${PIPEDRIVE_SOURCE}
+          and l.external_id = any(${absent.map(String)}::text[])
+      `.execute(trx),
+    )
+    const merged = new Set<number>()
+    for (const row of rows) if (listed.has(Number(row.other))) merged.add(Number(row.id))
+    for (const id of absent) if (!merged.has(id)) gone.add(id)
+  }
+  const many = gone.size > SUSPICIOUS_GONE && gone.size > all.size / 5
+  return { gone: [...gone], suspicious: many && !confirmed, live: all.size }
 }
 
 /** Прочитанное по id до записи (completeList): удаление той же ночью (compare) второй раз не спрашивает. */
 type ReadById = Record<'contact' | 'deal', Map<number, unknown>>
 
+/** Запись `id` есть в Pipedrive: ответ `raw` по id — она сама, не удалённая и не слитая. */
+const alive = (raw: unknown, id: number) =>
+  recordId(raw) === id &&
+  (raw as { is_deleted?: unknown }).is_deleted !== true &&
+  idField(raw, 'merged_to_id') === null
+
+/** Чем unlistedRecords читает список и записи по id. */
+export interface UnlistedReads {
+  /** id записей списка. Не спрашивается, когда проверять в CRM нечего: в пустой базе — ни разу. */
+  listed(): Promise<{ has(id: number): boolean }>
+  /** Запись по id. */
+  read(id: number): Promise<unknown>
+  /** Дописывает в список найденные записи. */
+  keep(found: unknown[]): Promise<void>
+  /** Сколько найденных держать в памяти между `keep`; не задано — все. */
+  step?: number
+  /** Pipedrive не отвечает, а проход идёт дальше: список останется неполным. */
+  survives?(error: unknown): boolean
+}
+
 /**
- * Дописывает в список `entity` записи с живой копией и сделки с открытой проблемой, которых Pipedrive в
- * нём не отдал, а по id отдаёт: сделку, которую вернули из архива между чтениями двух её списков, нет ни
- * в одном. Полон ли теперь список: нет,
- * если таких подозрительно много или запись не прочиталась, — тогда, где быть записям, решают сделки CRM.
+ * Записи с живой копией и сделки с открытой проблемой, которых Pipedrive не отдал в списке, а по id отдаёт
+ * (`keep`): сделку, которую вернули из архива между чтениями двух её списков, нет ни в одном. `complete` —
+ * полон ли список вместе с ними: нет, если таких подозрительно много или Pipedrive замолчал. Неполный —
+ * проблема INCOMPLETE_LIST, полный её снимает. `unread` — записи, по которым Pipedrive отказал: остальных они
+ * не держат, их место берётся из CRM (unreadPlaces, contacts.ts). Правило одно у загрузки и сверки.
+ */
+export async function unlistedRecords(
+  opts: Pick<ReconcileOptions, 'db' | 'log' | 'confirmDeletions'>,
+  entity: 'contact' | 'deal',
+  { step = Number.POSITIVE_INFINITY, ...reads }: UnlistedReads,
+): Promise<{ complete: boolean; unread: number[] }> {
+  const def = entityDef(entity)
+  const list = def.cursorList as ArchiveList
+  const issue = { entity: LIST_ENTITY, pipedriveId: list, projectId: null, code: INCOMPLETE_LIST }
+  const copies = await liveIds(opts.db, entity)
+  const issues =
+    entity === 'deal'
+      ? await dealIssueIds(opts.db, await openIssueIds(opts.db, def))
+      : new Set<number>()
+  const listed = issues.size + copies.size > 0 ? await reads.listed() : new Set<number>()
+  const { gone, suspicious, live } = await goneIds(
+    opts.db,
+    entity,
+    copies,
+    listed,
+    opts.confirmDeletions,
+  )
+  const unread: RecordFailure[] = []
+  const check = async () => {
+    let found: unknown[] = []
+    for (const id of new Set([...gone, ...issues])) {
+      if (listed.has(id)) continue
+      const raw = await oneRecord(unread, entity, id, () => reads.read(id))
+      if (alive(raw, id)) found.push(raw)
+      if (found.length < step) continue
+      await reads.keep(found)
+      found = []
+    }
+    if (found.length > 0) await reads.keep(found)
+  }
+  let complete = !suspicious
+  if (!suspicious) {
+    try {
+      await check()
+    } catch (error) {
+      if (!reads.survives?.(error)) throw error
+      opts.log(`Чтение по id прервано: ${(error as Error).message}`)
+      complete = false
+    }
+  }
+  logUnwritten(opts.log, `Список ${list} Pipedrive`, [], unread, '; копии остаются на местах')
+  if (complete) await resolveIssue(opts.db, issue)
+  else {
+    opts.log(
+      `Список ${list} Pipedrive неполный: живых копий без записи в нём — ${gone.length} из ${live}. Ничего не удаляется, новые записи без видимых сделок ждут. Удалили в Pipedrive — подтвердите: ${CONFIRM_DELETIONS}`,
+    )
+    await mergeState(opts.db, LIST_ENTITY, { [list]: gone.length })
+    await raiseIssue(opts.db, { ...issue, blocking: false })
+  }
+  return { complete, unread: unread.map((failure) => failure.id) }
+}
+
+/**
+ * Дописывает в список `entity` записи, которых в нём не было (unlistedRecords). Полон ли теперь список: нет —
+ * тогда, где быть записям, решают сделки CRM.
  */
 async function completeList(
-  opts: SyncOptions,
+  opts: ReconcileOptions,
   ctx: LoadContext,
   def: EntityDef,
   entity: 'contact' | 'deal',
@@ -295,25 +445,81 @@ async function completeList(
 ): Promise<boolean> {
   const list = def.cursorList as ArchiveList
   const records = await ctx.list(list)
-  const listed = new Set(records.map(recordId))
-  const { gone, suspicious } = goneIds(await crmCopies(opts.db, entity), listed)
-  if (suspicious) return false
-  const issues =
-    entity === 'deal' ? await dealIssueIds(opts.db, await openIssueIds(opts.db, def)) : []
-  const unread: RecordFailure[] = []
-  const found: unknown[] = []
-  for (const id of new Set([...gone, ...issues])) {
-    if (listed.has(id)) continue
-    const raw = await oneRecord(unread, entity, id, async () => {
+  const { complete, unread } = await unlistedRecords(opts, entity, {
+    listed: async () => new Set(records.map(recordId)),
+    read: async (id) => {
       const answer = (await fetchRecord(opts.client, entity, id)) ?? null
       read[entity].set(id, answer)
       return answer
-    })
-    const alive = recordId(raw) === id && (raw as { is_deleted?: unknown }).is_deleted !== true
-    if (alive && idField(raw, 'merged_to_id') === null) found.push(raw)
+    },
+    keep: async (found) => {
+      for (const raw of found) ctx.confirmed[entity].add(recordId(raw) ?? 0)
+      ctx.setList(list, [...records, ...found])
+    },
+  })
+  for (const id of unread) ctx.unread[entity].add(id)
+  return complete
+}
+
+/**
+ * Копия сделки `raw` в проекте маршрута её воронки: там её пишут и возвращают; null — там копии нет,
+ * undefined — у воронки нет маршрута, и сделку не пишут нигде.
+ */
+function homeCopy(
+  routes: ReadonlyMap<number, string>,
+  raw: unknown,
+  copies: readonly Copy[],
+): Copy | null | undefined {
+  const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
+  if (project === undefined) return undefined
+  return copies.find((c) => c.projectId === project) ?? null
+}
+
+/**
+ * Записи списка `entity`, чью копию синхронизация убрала в корзину с более новым временем: в Pipedrive их
+ * удалили и восстановили с прежним. Список мог опоздать, поэтому решает чтение по id: жива — её ответ
+ * встаёт в список и вернёт копию (comesBack). Сделка — только без живой копии нигде. Копию в проекте её
+ * маршрута удалил человек или маршрута у воронки нет — не вернётся и не спрашивается.
+ *
+ * Предела за ночь нет: запрос стоит только восстановленная запись, и один раз — вернувшись, копия живёт с
+ * её временем.
+ */
+async function confirmReturned(
+  opts: SyncOptions,
+  ctx: LoadContext,
+  def: EntityDef,
+  entity: CopyEntity,
+  copies: ReadonlyMap<number, Copy[]>,
+  failed: RecordFailure[],
+): Promise<void> {
+  const list = def.cursorList as ArchiveList
+  const records = await ctx.list(list)
+  const routes = await ctx.routes()
+  const waits = (raw: unknown, id: number) => {
+    const time = updateTime(raw)
+    const found = (copies.get(id) ?? []).filter((c) => ctx.projects.has(c.projectId))
+    if (time === null) return false
+    if (entity === 'deal') {
+      const home = homeCopy(routes, raw, found)
+      if (home === undefined || home?.trashedBySync === false) return false
+      if (found.some((c) => c.live)) return false
+    }
+    return found.some((c) => c.trashedBySync && c.updatedAt !== null && isNewer(c.updatedAt, time))
   }
-  if (found.length > 0) ctx.setList(list, [...records, ...found])
-  return unread.length === 0
+  const answers = new Map<number, unknown>()
+  for (const raw of records) {
+    const id = recordId(raw)
+    if (id === null || ctx.confirmed[entity].has(id) || !waits(raw, id)) continue
+    const answer = await oneRecord(failed, entity, id, () => fetchRecord(opts.client, entity, id))
+    if (!alive(answer, id)) continue
+    answers.set(id, answer)
+    ctx.confirmed[entity].add(id)
+  }
+  if (answers.size === 0) return
+  ctx.setList(
+    list,
+    records.map((raw) => answers.get(recordId(raw) ?? 0) ?? raw),
+  )
 }
 
 /**
@@ -350,18 +556,25 @@ async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<u
     const times = found.flatMap((c) => (c.updatedAt ? [c.updatedAt.getTime()] : []))
     const time = updateTime(raw)
     const changed = time !== null && isNewer(time, new Date(Math.max(...times)))
-    // Вернётся только копия в проекте маршрута: в прежнем проекте её убрал перенос сделки.
-    const home = found.find((c) => c.projectId === routes.get(idField(raw, 'pipeline_id') ?? 0))
-    const comesBack =
-      home?.trashedBySync === true &&
+    const live = found.filter((c) => c.live)
+    // Вернётся копия в проекте маршрута — в прежнем её убрал перенос сделки. Там копии нет и живой нет
+    // нигде — сделка из прежнего проекта, если её подтвердило чтение по id.
+    const home = homeCopy(routes, raw, found)
+    const left = live.length === 0 && ctx.confirmed.deal.has(id) ? found : []
+    const back = home ?? left.find((c) => c.trashedBySync)
+    const returns =
       time !== null &&
-      home.updatedAt !== null &&
-      sameTime(time, home.updatedAt)
-    if (issues.has(id) || times.length === 0 || changed || comesBack) {
+      back?.updatedAt != null &&
+      comesBack(
+        { fresh: ctx.fresh, confirmed: ctx.confirmed.deal },
+        { trashed_by_sync: back.trashedBySync, updated_at: back.updatedAt },
+        id,
+        time,
+      )
+    if (issues.has(id) || times.length === 0 || changed || returns) {
       stale.push(raw)
       continue
     }
-    const live = found.filter((c) => c.live)
     const { participants_count: count, person_id: person } = raw as Record<string, unknown>
     if (typeof count !== 'number') continue
     const others = Math.max(0, count - (person ? 1 : 0))
@@ -380,7 +593,7 @@ async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<u
  * и перечитать по id живые копии, которых нет в полном списке Pipedrive.
  */
 async function compare(
-  opts: SyncOptions,
+  opts: ReconcileOptions,
   ctx: LoadContext,
   def: EntityDef,
   entity: RefreshEntity,
@@ -414,12 +627,19 @@ async function compare(
     c.live &&
     ctx.projects.has(c.projectId) &&
     settledPriority(priorities, c.priorityLeft, c.priority) !== undefined
+  /** Контакт или организация вернулись не во всех проектах: в одном запись не прошла. */
+  const partly = (found: Copy[]) =>
+    (entity === 'contact' || entity === 'organization') &&
+    found.some((c) => c.trashedBySync && ctx.projects.has(c.projectId))
+  const returned = await returnedContact(ctx, entity, pd, copies)
   const toWrite = new Set<number>()
   for (const [id, raw] of pd) {
     const found = copies.get(id) ?? []
     if (
       found.some(understood) ||
       participating(id, found) ||
+      partly(found) ||
+      returned(raw, found) ||
       needsWrite(entity, raw, found, issues.has(id), dealProjects, owners(id, found))
     ) {
       toWrite.add(id)
@@ -431,14 +651,27 @@ async function compare(
     records.length,
   )
   entry.rewritten = toWrite.size
+  // Отложенной до полного списка (raiseWaiting) записи в списке нет: её удалили, ждать нечего. Появится —
+  // запишется как новая.
+  if (ctx.complete && (entity === 'contact' || entity === 'organization')) {
+    for (const id of await waitingParties(opts.db, entity)) {
+      if (!pd.has(id)) await resolveWaiting(opts.db, entity, id)
+    }
+  }
   // История сделок (тикет 19): сделка, записанная заново после своего прохода, — на повтор.
   if (entity === 'deal') await queueDealHistory(opts.db, toWrite, opts.log)
 
   // Живые копии, которых нет в полном списке: перечитать по id.
-  const { gone, suspicious, live } = goneIds(copies, pd)
+  const { gone, suspicious, live } = await goneIds(
+    opts.db,
+    entity,
+    await liveIds(opts.db, entity),
+    pd,
+    opts.confirmDeletions,
+  )
   if (suspicious) {
     opts.log(
-      `Сверка Pipedrive: ${def.name} — ${gone.length} живых копий нет в списке Pipedrive (из ${live}); удаление пропущено, проверьте список`,
+      `Сверка Pipedrive: ${def.name} — ${gone.length} живых копий нет в списке Pipedrive (из ${live}); удаление пропущено, проверьте список. Удалили в Pipedrive — подтвердите: ${CONFIRM_DELETIONS}`,
     )
     return entry
   }
@@ -481,12 +714,7 @@ async function ownerProjects(
   const routes = await ctx.routes()
   const defaultProject = await ctx.defaultProject()
   return (id, copies) => {
-    const pipelines = entity === 'contact' ? index.persons.get(id) : index.organizations.get(id)
-    const projects = new Set<string>()
-    for (const pipeline of pipelines ?? []) {
-      const project = routes.get(pipeline)
-      if (project !== undefined) projects.add(project)
-    }
+    const projects = ownDealProjects(entity, id, index, routes)
     if (
       entity === 'contact' &&
       projects.size === 0 &&
@@ -500,9 +728,10 @@ async function ownerProjects(
 }
 
 /**
- * Нет ли у контакта или организации копии там, где она нужна чужим записям (neededProjects):
- * сделке с таким участником (по перечитанным сделкам) или лиду. Она нужна, даже если версия записи не
- * менялась.
+ * Нет ли у контакта или организации копии там, где она нужна: в проекте своих сделок (у организации — и её
+ * персон, как projectTargets), сделки с таким участником (по перечитанным сделкам) или лида
+ * (neededProjects). Она нужна, даже если версия записи не менялась: сделка в новом для клиента проекте
+ * иначе ждала бы его копию (PENDING_LINK), пока клиента не поправят в Pipedrive.
  */
 async function missingProjects(
   ctx: LoadContext,
@@ -512,10 +741,46 @@ async function missingProjects(
   const index = await ctx.index()
   const routes = await ctx.routes()
   const fallback = await ctx.defaultProject()
+  const idle = new Set<number>()
+  for (const persons of entity === 'organization' ? index.organizationPersons.values() : []) {
+    for (const id of persons) {
+      if (ownDealProjects('contact', id, index, routes).size === 0) idle.add(id)
+    }
+  }
+  // По неполному указателю «персона без сделок» не знаем (projectTargets): проекта она не даёт.
+  const away = index.complete ? await copiedElsewhere(ctx.db, [...idle], fallback) : idle
   return (id, copies) =>
-    [...neededProjects(entity, id, index, routes, fallback)].some(
-      (project) => ctx.projects.has(project) && !copies.some((c) => c.projectId === project),
-    )
+    [
+      ...placesOf(indexPlaces(entity, id, index, routes), fallback, away),
+      ...neededProjects(entity, id, index, routes, fallback),
+    ].some((project) => ctx.projects.has(project) && !copies.some((c) => c.projectId === project))
+}
+
+/**
+ * Перевести ли заметку с организации на контакт: пока он лежал в корзине, её туда увела сверка
+ * (attachedTrashed), а контакт с тех пор вернулся.
+ */
+async function returnedContact(
+  ctx: LoadContext,
+  entity: RefreshEntity,
+  records: ReadonlyMap<number, unknown>,
+  copies: ReadonlyMap<number, Copy[]>,
+): Promise<(raw: unknown, copies: Copy[]) => boolean> {
+  if (entity !== 'note') return () => false
+  const contactOf = (raw: unknown, found: Copy[]) => {
+    const { deal_id: deal, lead_id: lead } = raw as { deal_id?: unknown; lead_id?: unknown }
+    if (deal || lead || !found.some((c) => c.live && c.onOrganization)) return null
+    return idField(raw, 'person_id')
+  }
+  if (![...records].some(([id, raw]) => contactOf(raw, copies.get(id) ?? []) !== null)) {
+    return () => false
+  }
+  const contacts = await crmCopies(ctx.db, 'contact')
+  return (raw, found) => {
+    const contact = contactOf(raw, found)
+    if (contact === null) return false
+    return (contacts.get(contact) ?? []).some((c) => c.live && ctx.projects.has(c.projectId))
+  }
 }
 
 /**
@@ -588,11 +853,14 @@ async function takeMissingLeads(db: Kysely<Database>): Promise<Set<string>> {
 }
 
 /** Запомнить лиды, которых нет в списках Pipedrive (`leadsMissing`), сразу после проверки. */
-async function saveMissingLeads(db: Kysely<Database>, missing: string[]): Promise<void> {
-  const state = JSON.stringify({ leadsMissing: missing })
+const saveMissingLeads = (db: Kysely<Database>, missing: string[]) =>
+  mergeState(db, RECONCILE_STATE_ENTITY, { leadsMissing: missing })
+
+/** Дописывает `patch` в состояние строки `entity` pipedrive_cursor; строки нет — заводит. */
+async function mergeState(db: Kysely<Database>, entity: string, patch: Record<string, unknown>) {
   await sql`
     insert into pipedrive_cursor (entity, backfill_state)
-    values (${RECONCILE_STATE_ENTITY}, ${state}::jsonb)
+    values (${entity}, ${JSON.stringify(patch)}::jsonb)
     on conflict (entity) do update set backfill_state =
       coalesce(pipedrive_cursor.backfill_state, '{}'::jsonb) || excluded.backfill_state
   `.execute(db)
@@ -686,6 +954,7 @@ async function crmCopies(
         updated_at: Date | null
         owner_missing: boolean
         attached_trashed: boolean
+        on_organization: boolean
         dated: boolean
         priority: string | null
         priority_left: unknown
@@ -695,9 +964,10 @@ async function crmCopies(
           (t.id is not null and t.deleted_at is null) as live, t.updated_at,
           coalesce(${owner}, false) as owner_missing,
           coalesce(${attached}, false) as attached_trashed,
+          ${entity === 'note' ? sql`t.organization_id is not null` : sql`false`} as on_organization,
           ${entity === 'task' ? sql`t.start_date is not null` : sql`false`} as dated,
           ${entity === 'task' ? sql`t.priority` : sql`null`} as priority, ${left} as priority_left,
-          ${entity === 'deal' ? dealTrashedBySync('t') : sql`false`} as trashed_by_sync
+          ${entity === 'task' || entity === 'note' ? sql`false` : trashedBySync(entity, 't')} as trashed_by_sync
         from external_link l
         left join ${sql.table(entity)} t on t.id::text = l.entity_id
         where l.entity_type = ${entity} and l.source = ${PIPEDRIVE_SOURCE}
@@ -714,6 +984,7 @@ async function crmCopies(
         updatedAt: row.updated_at === null ? null : new Date(row.updated_at),
         ownerMissing: row.exists && row.owner_missing,
         attachedTrashed: row.exists && row.attached_trashed,
+        onOrganization: row.exists && row.on_organization,
         dated: row.dated,
         priority: row.priority,
         priorityLeft: row.priority_left,

@@ -65,6 +65,8 @@ export interface SyncIssue {
   blocking: boolean
   /** Проблема аккаунта без проекта. */
   account: boolean
+  /** INCOMPLETE_LIST — сколько записей CRM не пришло в списке Pipedrive; у остальных null. */
+  missing?: number | null
   firstSeenAt: string
   lastSeenAt: string
 }

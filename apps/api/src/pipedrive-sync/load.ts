@@ -13,6 +13,7 @@ import {
 } from 'kysely'
 import { z } from 'zod'
 import { QUEUES } from '../jobs/jobs.ts'
+import { PipedriveError } from '../pipedrive-filters/client.ts'
 import {
   type ArchiveList,
   createRun,
@@ -70,7 +71,9 @@ import {
   reasonOf,
 } from './load-check.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
+import { fetchRecord } from './poll.ts'
 import { cell } from './probe.ts'
+import { unlistedRecords } from './reconcile.ts'
 import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 
 // Первичная загрузка из Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Первичная загрузка»;
@@ -81,6 +84,10 @@ import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 // - Обрыв и чужая ошибка не меняют того, какие записи окажутся в CRM и с чем они связаны: записи,
 //   которые мешала записать причина, ушедшая к продолжению, пишутся до того, что идёт после них
 //   (catchUp); лиды — после всех сделок, в том числе дочитанных (WRITE_ORDER).
+// - Повтор загрузки не верит списку сделок и персон на слово (completeArchive, тикет 39): запись с живой
+//   копией в CRM, которой в нём нет, перечитывается по id, и живая дописывается в архив; не прочиталась —
+//   остаётся где была и других не держит. Таких слишком много — список неполный, проблема INCOMPLETE_LIST:
+//   записи остаются в своих проектах, воронки не архивируются, новый клиент без видимых сделок ждёт.
 // - Проекты загрузки задаёт владелец (`--project <код>=<id>`); загрузка не начинается, если
 //   маршрут воронки, проект по умолчанию (ALPI) или ссылка Pipedrive (external_link) — в
 //   проекте не из их числа: туда синхронизация писала бы мимо зеркала (задачи и заметки идут в
@@ -1143,6 +1150,94 @@ async function waitingRecords(
 }
 
 /**
+ * Дописывает в архив записи `added` сущности `name`, прочитанные по id. Сделку — вместе со строками товаров
+ * и участниками, если их списки уже выгружены (записаны они или ещё нет): второй раз их не выгружают.
+ */
+async function appendFetched(
+  options: LoadOptions,
+  ctx: LoadContext,
+  archive: LoadArchive,
+  { run, written, redo, fetched }: LoadState,
+  save: () => Promise<void>,
+  name: LoadEntity,
+  added: unknown[],
+): Promise<void> {
+  // Сначала всё чтение Pipedrive: прерванное на нём ни в состоянии, ни в архиве следа не оставляет.
+  let lines: unknown[] = []
+  let participants: unknown[] = []
+  if (name === 'deal' && (await hasList(options.archiveRoot, run, 'deal_products'))) {
+    lines = await fetchDealProducts(options.client, added)
+  }
+  if (name === 'deal' && (await hasList(options.archiveRoot, run, 'deal_participants'))) {
+    participants = await fetchParticipants(options.client, await ctx.routes(), added)
+  }
+  const dependent = (['deal_product', 'deal_participant'] as const).filter(
+    (other) => name === 'deal' && written.has(other),
+  )
+  for (const id of added.map((raw) => recordId(raw) ?? 0)) {
+    putId(fetched, name, id)
+    for (const again of [name, ...dependent]) putId(redo, again, id)
+  }
+  await save()
+  // Строки и участники — раньше сделки: прерванное между ними дочитает сделку ещё раз, а сделку
+  // без её строк в архиве уже ничто не выдало бы.
+  for (const [to, items] of [
+    ['deal_products', lines] as const,
+    ['deal_participants', participants] as const,
+    [idList(entityDef(name)) as ArchiveList, added] as const,
+  ]) {
+    if (items.length === 0) continue
+    await archive.append(to, items)
+    ctx.changed(to)
+  }
+}
+
+/**
+ * Список сделок или персон архива — вместе с живыми записями, которых Pipedrive в нём не отдал
+ * (unlistedRecords): без сделок «Франча» задачи их людей ушли бы в ALPI, а пустой список увёл бы в архив и
+ * воронки. Неполный — по нему не переносится и не архивируется ничего (LoadContext.complete); непрочитанные
+ * по id остаются на местах по CRM (LoadContext.unread). Найденное дописывается частями: остановка на лимите не
+ * теряет прочитанного.
+ *
+ * Готовый архив (`--from-archive`) пишется и без Pipedrive: он не ответил — список остаётся неполным, а
+ * загрузка идёт дальше. Ошибка базы или чужой аккаунт останавливают и её. Возвращает, отвечал ли Pipedrive.
+ */
+async function completeArchive(
+  options: LoadOptions,
+  ctx: LoadContext,
+  archive: LoadArchive,
+  progress: LoadState,
+  save: () => Promise<void>,
+  entity: 'contact' | 'deal',
+  sameAccount: () => Promise<void>,
+): Promise<boolean> {
+  const list = idList(entityDef(entity)) as ArchiveList
+  let online = true
+  const { complete, unread } = await unlistedRecords(options, entity, {
+    async listed() {
+      const ids = new Set<number>()
+      for await (const raw of ctx.items(list)) ids.add(recordId(raw) ?? 0)
+      return ids
+    },
+    async read(id) {
+      await sameAccount()
+      return fetchRecord(options.client, entity, id)
+    },
+    keep: (found) => appendFetched(options, ctx, archive, progress, save, entity, found),
+    step: options.placeStep ?? PLACE_STEP,
+    survives(error) {
+      if (options.fromArchive === undefined || !(error instanceof PipedriveError)) return false
+      online = false
+      return true
+    },
+  })
+  ctx.complete &&= complete
+  for (const id of unread) ctx.unread[entity].add(id)
+  if (!complete || unread.length > 0) ctx.changed(list)
+  return online
+}
+
+/**
  * Шаг 3 — до MAX_RELINK_PASSES проходов: записи с открытой PENDING_LINK пишутся из архива
  * заново (та же версия досвязывает), а записи, на которые они ссылаются и которых в архиве нет
  * (созданы в Pipedrive, пока шла выгрузка), дочитываются по id, дописываются в архив и пишутся
@@ -1153,8 +1248,8 @@ async function waitingRecords(
  * запись досвязалась только сейчас (сделка дочитана на проходе 1, её контакт — на проходе 2,
  * задача сделки — после них).
  *
- * С дочитанной сделкой дочитываются её строки товаров и участники, если их списки уже выгружены
- * (записаны они или ещё нет): второй раз их не выгружают. Справочники и поля после дочитывания пишутся ещё раз, до самих записей: причина
+ * С дочитанной сделкой дочитываются её строки товаров и участники (appendFetched). Справочники и поля
+ * после дочитывания пишутся ещё раз, до самих записей: причина
  * проигрыша, каталог товаров и поля заводятся по данным сделок, персон и организаций. Контакт и
  * организация дочитанной сделки — тоже ещё раз и раньше неё: в её проекте их копий могло не быть. Так
  * же — контакты участников, которых ждёт сделка: их копии могла записать загрузка без списка участников
@@ -1164,6 +1259,8 @@ async function waitingRecords(
  * досвязывание прошлого запуска — их. Дочитанная запись сначала в `redo` состояния, потом в
  * архиве: после обрыва она уже в архиве, и отсутствие в нём её не выдаст. Проход, который начался
  * с таких записей, — не последний: они могут ссылаться на то, чего в архиве ещё нет.
+ *
+ * Без Pipedrive (`online` false) ничего не дочитывается: ждущие остаются в проблемах до следующего прохода.
  */
 async function relink(
   options: LoadOptions,
@@ -1172,14 +1269,16 @@ async function relink(
   progress: LoadState,
   save: () => Promise<void>,
   sameAccount: () => Promise<void>,
+  online: boolean,
 ): Promise<{ passes: number; notFound: number }> {
-  const { run, written: entities, redo } = progress
+  const { written: entities, redo } = progress
   const step = options.placeStep ?? PLACE_STEP
   let passes = 0
   const notFound: IdSets = new Map()
   for (let pass = 1; pass <= MAX_RELINK_PASSES; pass++) {
     const pending = await openPendingLinks(options.db, ctx.projects)
     const { work, missing } = await waitingRecords(ctx, entities, pending, notFound)
+    if (!online) missing.clear()
     const interrupted = [...entities].some((name) => redo.has(name))
     if (work.size === 0 && !interrupted) break
     passes = pass
@@ -1211,37 +1310,10 @@ async function relink(
             continue
           }
           added.push(raw)
-          putId(redo, def.name, id)
-          putId(progress.fetched, def.name, id)
         }
         if (added.length === 0) continue
         fetched = true
-        let lines: unknown[] = []
-        let participants: unknown[] = []
-        if (def.name === 'deal' && (await hasList(options.archiveRoot, run, 'deal_products'))) {
-          lines = await fetchDealProducts(options.client, added)
-          if (entities.has('deal_product')) {
-            for (const raw of added) putId(redo, 'deal_product', recordId(raw) ?? 0)
-          }
-        }
-        if (def.name === 'deal' && (await hasList(options.archiveRoot, run, 'deal_participants'))) {
-          participants = await fetchParticipants(options.client, await ctx.routes(), added)
-          if (entities.has('deal_participant')) {
-            for (const raw of added) putId(redo, 'deal_participant', recordId(raw) ?? 0)
-          }
-        }
-        await save()
-        // Строки и участники — раньше сделки: прерванное между ними дочитает сделку ещё раз, а сделку
-        // без её строк в архиве уже ничто не выдало бы.
-        for (const [to, items] of [
-          ['deal_products', lines] as const,
-          ['deal_participants', participants] as const,
-          [list, added] as const,
-        ]) {
-          if (items.length === 0) continue
-          await archive.append(to, items)
-          ctx.changed(to)
-        }
+        await appendFetched(options, ctx, archive, progress, save, def.name, added)
       }
     }
     if (fetched || interrupted) {
@@ -1389,6 +1461,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // незаписанного — потеря (load-check.ts).
   if ((['task', 'note'] as const).some((name) => requested.has(name))) needed.add('deals')
   const archived: LoadResult['archived'] = []
+  /** Pipedrive отвечает; иначе (только `--from-archive`) досвязывание идёт по архиву. */
+  let online = true
   let participants: Omit<NonNullable<LoadResult['participants']>, 'asked'> | null = null
   for (const def of ENTITIES) {
     const lists = def.lists.filter((l) => needed.has(l))
@@ -1437,6 +1511,18 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
         if (again.length > 0) await save()
       }
     }
+    if ((def.name === 'contact' || def.name === 'deal') && lists.length > 0) {
+      const read = await completeArchive(
+        options,
+        ctx,
+        archive,
+        progress,
+        save,
+        def.name,
+        sameAccount,
+      )
+      online &&= read
+    }
     for (const l of lists) {
       archived.push({ list: l, count: await archive.count(l), fetched: missing.includes(l) })
     }
@@ -1472,7 +1558,11 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   const finish = async (def: EntityDef, result: EntityResult) => {
     let last: Date | null = null
     if (def.cursorList) {
-      for await (const raw of ctx.items(def.cursorList)) last = laterUpdate(last, raw)
+      // Без дочитанных по id: они новее списка, и опрос пропустил бы правки, сделанные после него.
+      const fetched = progress.fetched.get(def.name)
+      for await (const raw of ctx.items(def.cursorList)) {
+        if (!fetched?.has(recordId(raw) ?? 0)) last = laterUpdate(last, raw)
+      }
     }
     await saveCursor(db, def.name, last, startedAt)
     written.add(def.name)
@@ -1518,7 +1608,15 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
 
   // Шаг 3 — досвязывание.
-  const { passes, notFound } = await relink(options, ctx, archive, progress, save, sameAccount)
+  const { passes, notFound } = await relink(
+    options,
+    ctx,
+    archive,
+    progress,
+    save,
+    sameAccount,
+    online,
+  )
 
   // Шаг 3а — владельцы организаций (тикет 23, пункт 18 приёмки): организация пишется раньше
   // персон и сделок, и дочитанных тоже, а участие её ответственному в проекте, куда она попала

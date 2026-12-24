@@ -167,6 +167,10 @@ const IssueSchema = z
     account: z.boolean().openapi({
       description: 'Проблема аккаунта без проекта — видна только администратору системы',
     }),
+    missing: z.number().int().nullable().openapi({
+      description:
+        'INCOMPLETE_LIST — скольких записей с живой копией в CRM не было в списке Pipedrive; у остальных проблем null',
+    }),
     firstSeenAt: IsoTimeSchema,
     lastSeenAt: IsoTimeSchema,
   })
@@ -198,6 +202,7 @@ export const syncIssuesRoute = createRoute({
             code: 'UNKNOWN_CURRENCY',
             blocking: true,
             account: false,
+            missing: null,
             firstSeenAt: '2026-12-10T08:00:00.000Z',
             lastSeenAt: '2026-12-14T09:50:00.000Z',
           },
