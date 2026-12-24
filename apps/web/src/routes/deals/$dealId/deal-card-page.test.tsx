@@ -1246,7 +1246,8 @@ describe('карточка сделки: допродажа', () => {
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Перенести товари' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
     const partial = await screen.findByRole('dialog', { name: 'Скопійовано не все' })
-    expect(within(partial).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(partial).getAllByRole('listitem')).toHaveLength(2)
+    expect(partial.textContent).toContain('Організація: вона в кошику.')
     fireEvent.click(within(partial).getByRole('button', { name: 'Відкрити нову угоду' }))
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(`/p/alpi/deals/${api.deals[1]?.id}`),
