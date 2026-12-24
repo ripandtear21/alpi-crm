@@ -19,6 +19,7 @@ import {
 import type { NextTaskLabel } from '../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { type OpenDeals, openDealsPath } from './open-deals-hint.tsx'
+import type { DealWarnings } from './owner-warning.ts'
 
 // Запросы канбана к API (apps/api/src/deals): `/api/v1/...` в контексте проекта. Отказ —
 // DealsApiError с кодом и подробностями ответа (список полей этапа, «клиент уже в работе у …»).
@@ -261,7 +262,11 @@ export interface DealsApi {
   lose(projectId: string, dealId: string, input: LoseInput): Promise<void>
   take(projectId: string, dealId: string): Promise<void>
   /** `idempotencyKey` — один на попытку: повтор с ним второй сделки не создаёт (create-attempt.tsx). */
-  create(projectId: string, input: NewDealInput, idempotencyKey: string): Promise<{ id: string }>
+  create(
+    projectId: string,
+    input: NewDealInput,
+    idempotencyKey: string,
+  ): Promise<{ id: string } & DealWarnings>
   /** Каталог товаров вместе с архивными, как у карточки сделки: выбор в окне «Нова угода». */
   products(projectId: string): Promise<ProductSummary[]>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>

@@ -400,6 +400,7 @@ describe('правка в ячейке списка сделок (тикет crm
     api.updateDeal = async (...args) => {
       await update(...args)
       api.rows.deals = api.rows.deals.filter((row) => row.ownerId === LIST_ME.id)
+      return { warnings: ['OWNER_PIPELINE_HIDDEN'] }
     }
     const queryClient = await renderList(api)
     // Эти экраны открывали раньше: «назад» не должно показать их прежние данные.
@@ -425,6 +426,12 @@ describe('правка в ячейке списка сделок (тикет crm
     fireEvent.keyDown(owner, { key: 'Enter' })
     expect(
       await screen.findByText('Угоду «Альфа» передано. Новий відповідальний — Остап Тестовий.'),
+    ).toBeTruthy()
+    // Воронка закрыта роли нового ответственного (тикет crm-build/33) — уведомление.
+    expect(
+      screen.getByText(
+        'Відповідальний — Остап Тестовий. Воронку закрито для ролі цього учасника: угоди він не побачить.',
+      ),
     ).toBeTruthy()
     expect(seen.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)).toEqual([])
     expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull()

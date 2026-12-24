@@ -210,7 +210,7 @@ export function parseRolePermissions(input: unknown): ParseResult {
   groupEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const fieldGroups = Object.fromEntries(groupEntries)
 
-  const rawPipelines = input.pipelines ?? 'all'
+  const rawPipelines = input.pipelines === undefined ? 'all' : input.pipelines
   let pipelines: PipelineAccess = 'all'
   if (rawPipelines !== 'all') {
     if (!Array.isArray(rawPipelines)) return fail('pipelines', 'ожидается «all» или список')

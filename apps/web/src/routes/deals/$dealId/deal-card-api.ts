@@ -18,6 +18,7 @@ import type {
 } from '../../../components/custom-fields/project-members.ts'
 import type { LineValues } from '../../../components/deal-products/deal-products.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
+import type { DealWarnings } from '../owner-warning.ts'
 import type { LoseInput } from '../deals-api.ts'
 import { type OpenDeals, openDealsPath } from '../open-deals-hint.tsx'
 
@@ -207,7 +208,7 @@ export interface DealCardApi extends MembersSource {
   deal(projectId: string, dealId: string): Promise<DealCard>
   /** Дни на этапах текущей воронки; этапа без истории в ответе нет. */
   stageDays(projectId: string, dealId: string): Promise<StageDays[]>
-  update(projectId: string, dealId: string, change: DealChange): Promise<DealCard>
+  update(projectId: string, dealId: string, change: DealChange): Promise<DealCard & DealWarnings>
   /**
    * Смена этапа; `custom` — значения обязательных полей из формы заполнения (тикет
    * crm-fields/04), уходят тем же запросом.

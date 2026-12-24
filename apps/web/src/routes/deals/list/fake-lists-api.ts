@@ -708,6 +708,7 @@ export function fakeListsApi(
           : null
       }
       if (custom) deal.custom = withCustom(deal.custom, custom)
+      return {}
     },
     async changeDealStage(_projectId, dealId, stageId, custom) {
       api.calls.push({ method: 'changeDealStage', entity: dealId, value: { stageId, custom } })

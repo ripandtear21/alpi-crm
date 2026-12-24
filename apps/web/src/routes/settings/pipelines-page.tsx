@@ -564,6 +564,7 @@ function CreatePipelineForm({
       <label className="directory__check">
         <input type="checkbox" name="isUpsell" /> {t('pipelines.upsell')}
       </label>
+      <p className="directory__hint">{t('pipelines.newHint')}</p>
       <Button size="sm" type="submit" variant="primary" disabled={pending}>
         {t('pipelines.create')}
       </Button>

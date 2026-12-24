@@ -72,6 +72,7 @@ import { LossFields, useLossForm } from './lost-dialog.tsx'
 import { useLostReasonRequired } from './lost-reason-required.ts'
 import { MomentInput, useMomentField } from './moment-field.tsx'
 import { OpenDealsHint } from './open-deals-hint.tsx'
+import { type DealWarnings, useOwnerWarning } from './owner-warning.ts'
 import './new-deal-dialog.css'
 
 // Форма «+ Угода» (тикет crm-deals/11). Обязательно только название: сделка бывает без контакта и
@@ -209,6 +210,7 @@ export function NewDealDialog({
   const [amount, setAmount] = useState('')
   const [currency, setCurrency] = useState<DealCurrency>('EUR')
   const [ownerId, setOwnerId] = useState(userId)
+  const warnOwner = useOwnerWarning()
   // null — организацию пользователь убрал; undefined — не трогал, действует организация контакта.
   const [pickedOrganization, setPickedOrganization] = useState<OrganizationOption | null>()
   const [organizationSearch, setOrganizationSearch] = useState('')
@@ -229,7 +231,7 @@ export function NewDealDialog({
     if (wrong) wrong.focus()
     else formRef.current?.querySelector('[role="alert"]')?.scrollIntoView?.({ block: 'nearest' })
   }, [refusals])
-  const attempt = useDealAttempt<NewDealInput, { id: string }>()
+  const attempt = useDealAttempt<NewDealInput, { id: string } & DealWarnings>()
   const missingText = useMissingFieldsText()
   const dateProblem = useDateProblem()
   // Тот же ключ, что у описаний полей канбана (kanban-page.tsx, boardKey): один запрос.
@@ -596,6 +598,7 @@ export function NewDealDialog({
     setSending(true)
     try {
       const created = await attempt.create(input, (sent, key) => api.create(projectId, sent, key))
+      warnOwner(created, ownerOptions.find((owner) => owner.id === ownerId)?.name ?? '')
       onCreated({ id: created.id, title: input.title })
     } catch (failure) {
       if (refuseRow(failure)) return

@@ -56,6 +56,7 @@ import {
   type ValueEditor,
 } from '../$dealId/deal-sidebar.tsx'
 import { dropDealCache, dropMovedTasks } from '../$dealId/handed-over.tsx'
+import { useOwnerWarning } from '../owner-warning.ts'
 import { customColumn, relatedColumn } from './custom-values.ts'
 import {
   type ContactRow,
@@ -420,6 +421,7 @@ export function useDealInlineEdit({
   const [filling, setFilling] = useState<Filling | null>(null)
   const [fillingBusy, setFillingBusy] = useState(false)
   const failedText = useFailedText()
+  const warnOwner = useOwnerWarning()
   const members: FieldMember[] = owners.map((owner) => ({
     userId: owner.id,
     name: owner.name,
@@ -561,13 +563,13 @@ export function useDealInlineEdit({
         ),
         save: async (draft) => {
           const ownerId = asText(draft) === '' ? null : asText(draft)
-          await api.updateDeal(projectId, row.id, { ownerId })
+          const name = choices.find((owner) => owner.id === ownerId)?.name
+          warnOwner(await api.updateDeal(projectId, row.id, { ownerId }), name ?? '')
           dropMovedTasks(queryClient, projectId)
           // Своя сделка могла уйти из охвата: открытая раньше карточка перечитается, а не
           // покажет по «назад» прежние данные.
           if (rights.transferToAnyone) dropDealCache(queryClient, projectId, row.id)
           await refresh()
-          const name = choices.find((owner) => owner.id === ownerId)?.name
           if (rights.transferToAnyone && name !== undefined) {
             onTransferred(t('inline.transferred', { title: row.title, name }))
           }

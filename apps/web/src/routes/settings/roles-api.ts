@@ -1,6 +1,7 @@
 import {
   FIELD_ENTITIES,
   type FieldGroupSummary,
+  type PipelineSummary,
   type ProjectAccess,
   type RolePermissions,
   type RoleSummary,
@@ -8,7 +9,7 @@ import {
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 
 // Запросы ролей проекта к API (apps/api/src/roles/roles.ts). Все — в контексте проекта.
-// Группы полей (apps/api/src/fields/groups.ts) — для раздела «Групи полів» редактора ролей.
+// Группы полей (apps/api/src/fields/groups.ts) и воронки — для своих разделов редактора ролей.
 
 export interface RoleInput {
   name: string
@@ -27,6 +28,11 @@ export interface RolesApi {
    * нельзя (403), — без групп: выдать доступ к ним он всё равно не может.
    */
   fieldGroups(projectId: string): Promise<FieldGroupSummary[]>
+  /**
+   * Воронки проекта, открытые самому пользователю, и архивные; без права смотреть сделки (403) —
+   * ни одной.
+   */
+  pipelines(projectId: string): Promise<PipelineSummary[]>
 }
 
 /** Отказ API с кодом ответа (`PERMISSION_DENIED`, `ROLE_NAME_TAKEN`…). */
@@ -75,6 +81,16 @@ export function createRolesApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     return (res.status === 204 ? undefined : await res.json()) as T
   }
 
+  /** Список раздела, который пользователю смотреть нельзя (403), пуст. */
+  async function visible<T>(projectId: string, path: string): Promise<T[]> {
+    try {
+      return await send<T[]>(projectId, 'GET', path)
+    } catch (error) {
+      if (error instanceof RolesApiError && error.status === 403) return []
+      throw error
+    }
+  }
+
   return {
     access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/roles'),
@@ -84,15 +100,11 @@ export function createRolesApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     async fieldGroups(projectId) {
       const lists = await Promise.all(
         FIELD_ENTITIES.map((entity) =>
-          send<FieldGroupSummary[]>(projectId, 'GET', `/v1/field-groups?entity=${entity}`).catch(
-            (error: unknown) => {
-              if (error instanceof RolesApiError && error.status === 403) return []
-              throw error
-            },
-          ),
+          visible<FieldGroupSummary>(projectId, `/v1/field-groups?entity=${entity}`),
         ),
       )
       return lists.flat()
     },
+    pipelines: (projectId) => visible(projectId, '/v1/pipelines'),
   }
 }

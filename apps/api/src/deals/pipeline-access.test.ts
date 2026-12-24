@@ -603,9 +603,7 @@ const WRITES: Checks = {
   ],
   // У контакта есть сделки, и не все видны: отказ не говорит о закрытых.
   'DELETE /v1/contacts/:id': (w) => [{ path: `/v1/contacts/${w.contact}` }],
-  'POST /v1/contacts/:id/restore': (w) => [
-    { path: `/v1/contacts/${w.contact}/restore`, body: {} },
-  ],
+  'POST /v1/contacts/:id/restore': (w) => [{ path: `/v1/contacts/${w.contact}/restore`, body: {} }],
   'DELETE /v1/contacts/:id/permanent': (w) => [{ path: `/v1/contacts/${w.contact}/permanent` }],
   'POST /v1/contacts/:id/merge/preview': (w) => [
     {
@@ -1090,7 +1088,13 @@ describe('воронка, закрытая роли, не видна ни в о�
         const seen = leaks(`${path} ${JSON.stringify(body ?? null)}`, text)
         if (seen.length > 0) found.push({ route, path, leaks: seen, text: text.slice(0, 400) })
         if (res.status >= 500 || (strict && status !== undefined && res.status !== status)) {
-          found.push({ route, path, status: res.status, expected: status, text: text.slice(0, 400) })
+          found.push({
+            route,
+            path,
+            status: res.status,
+            expected: status,
+            text: text.slice(0, 400),
+          })
         }
       }
     }
