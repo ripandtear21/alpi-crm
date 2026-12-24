@@ -280,10 +280,8 @@ describe('пользовательские поля в списках и фил�
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectA)
-        .where('user_id', '=', manager.id)
+        .insertInto('team_member')
+        .values({ project_id: projectA, team_id: team.id, user_id: manager.id })
         .execute()
       return team.id
     })

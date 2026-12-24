@@ -6,6 +6,7 @@ import {
   projectQueryKey,
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
+import { JoinTeamDialog, joinsOneMore, SeveralTeamsNote, teamsOf } from './member-teams.tsx'
 import type { MembersApi } from './members-api.ts'
 import { useApiErrorText } from './members-page.tsx'
 import { RolesApiError } from './roles-api.ts'
@@ -15,8 +16,9 @@ import './settings.css'
 import { Button } from '../../ui/button.tsx'
 
 // Настройки → команды: создать команду с тимлидом, переименовать, сменить тимлида, добавить и
-// убрать участников. Тимлид один и сам состоит в команде, участник — не больше чем в одной
-// команде (держит база); перевод участника из другой команды уводит его оттуда. Тимлида отключили —
+// убрать участников. Тимлид у команды один и сам состоит в ней (держит база). Человек может состоять
+// в нескольких командах и вести несколько (тикет crm-build/30): остальные его команды подписаны рядом
+// с именем, а перед добавлением ещё в одну окно говорит, кто чьи записи увидит. Тимлида отключили —
 // команда временно без него (тикет crm-build/28): у неё пометка, пока не назначат нового. Меняет команды
 // только администратор проекта (checkTeamChange в apps/api/src/roles/guard.ts): остальные с правом
 // «користувачі та ролі» видят состав без кнопок.
@@ -53,6 +55,12 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
   })
   const rights = useSectionRights(projectId, api.access)
   const [message, setMessage] = useState<string | null>(null)
+  /** Ещё одна команда человеку: ждёт подтверждения. */
+  const [joining, setJoining] = useState<{
+    name: string
+    team: string
+    action: () => Promise<unknown>
+  } | null>(null)
 
   const change = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
@@ -90,6 +98,16 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
     const member = members.data.find((m) => m.userId === userId)
     return member ? member.name || member.email : userId
   }
+  /** Участие в команде: человеку из другой команды — после предупреждения. */
+  const join = (team: TeamSummary, userId: string, action: () => Promise<unknown>) => {
+    const member = members.data.find((m) => m.userId === userId)
+    if (joinsOneMore(member, team.id)) {
+      setMessage(null)
+      setJoining({ name: nameOf(userId), team: team.name, action })
+    } else {
+      run(action)
+    }
+  }
 
   return (
     <section className="members">
@@ -107,23 +125,47 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
           team={team}
           members={active}
           nameOf={nameOf}
+          otherTeamsOf={(userId) =>
+            teamsOf(
+              members.data.find((m) => m.userId === userId)?.teamIds ?? [],
+              teams.data,
+            ).filter((other) => other.id !== team.id)
+          }
           isDisabled={(userId) => members.data.some((m) => m.userId === userId && m.disabled)}
           editable={rights.isAdmin}
           pending={change.isPending}
           onRename={(name) => run(() => api.updateTeam(projectId, team.id, { name }))}
-          onLead={(leadUserId) => run(() => api.updateTeam(projectId, team.id, { leadUserId }))}
-          onAdd={(userId) => run(() => api.setTeam(projectId, userId, team.id))}
-          onRemove={(userId) => run(() => api.setTeam(projectId, userId, null))}
+          onLead={(leadUserId) =>
+            join(team, leadUserId, () => api.updateTeam(projectId, team.id, { leadUserId }))
+          }
+          onAdd={(userId) =>
+            join(team, userId, () =>
+              api.changeTeams(projectId, userId, { add: [team.id], remove: [] }),
+            )
+          }
+          onRemove={(userId) =>
+            run(() => api.changeTeams(projectId, userId, { add: [], remove: [team.id] }))
+          }
           onDelete={() => run(() => api.removeTeam(projectId, team.id))}
         />
       ))}
       {rights.isAdmin && (
         <CreateTeamForm
           members={active}
-          teams={teams.data}
           nameOf={nameOf}
           pending={change.isPending}
           onCreate={(input) => run(() => api.createTeam(projectId, input))}
+        />
+      )}
+      {joining && (
+        <JoinTeamDialog
+          name={joining.name}
+          team={joining.team}
+          onConfirm={() => {
+            setJoining(null)
+            run(joining.action)
+          }}
+          onClose={() => setJoining(null)}
         />
       )}
     </section>
@@ -134,6 +176,7 @@ function TeamCard({
   team,
   members,
   nameOf,
+  otherTeamsOf,
   isDisabled,
   editable,
   pending,
@@ -146,6 +189,8 @@ function TeamCard({
   team: TeamSummary
   members: MemberSummary[]
   nameOf: (userId: string) => string
+  /** Остальные команды человека. */
+  otherTeamsOf: (userId: string) => TeamSummary[]
   isDisabled: (userId: string) => boolean
   editable: boolean
   pending: boolean
@@ -158,7 +203,7 @@ function TeamCard({
   const { t } = useTranslation('settings')
   const [name, setName] = useState(team.name)
   const [toAdd, setToAdd] = useState('')
-  const outside = members.filter((m) => m.teamId !== team.id)
+  const outside = members.filter((m) => !m.teamIds.includes(team.id))
 
   return (
     <article className="members__team" aria-label={team.name}>
@@ -220,6 +265,17 @@ function TeamCard({
         {team.memberUserIds.map((userId) => (
           <li key={userId}>
             {nameOf(userId)}
+            {otherTeamsOf(userId).length > 0 && (
+              <span className="members__hint">
+                {' '}
+                —{' '}
+                {t('teams.alsoIn', {
+                  teams: otherTeamsOf(userId)
+                    .map((other) => `«${other.name}»`)
+                    .join(', '),
+                })}
+              </span>
+            )}
             {/* Отключённый остаётся в команде: его закрытые сделки — история команды. */}
             {isDisabled(userId) && (
               <span className="members__hint"> — {t('members.disabledMark')}</span>
@@ -284,54 +340,64 @@ function TeamCard({
 
 function CreateTeamForm({
   members,
-  teams,
   nameOf,
   pending,
   onCreate,
 }: {
   members: MemberSummary[]
-  teams: TeamSummary[]
   nameOf: (userId: string) => string
   pending: boolean
   onCreate: (input: { name: string; leadUserId: string }) => void
 }) {
   const { t } = useTranslation('settings')
-  // Тот, кто уже ведёт команду, вторую не ведёт.
-  const leads = new Set(teams.map((team) => team.leadUserId))
-  const candidates = members.filter((m) => !leads.has(m.userId))
+  const [name, setName] = useState('')
+  const [leadUserId, setLeadUserId] = useState('')
+  const lead = members.find((m) => m.userId === leadUserId)
   return (
     <form
       className="members__add"
       aria-label={t('teams.new')}
       onSubmit={(event: FormEvent<HTMLFormElement>) => {
         event.preventDefault()
-        const form = new FormData(event.currentTarget)
-        const name = String(form.get('name')).trim()
-        const leadUserId = String(form.get('leadUserId'))
-        if (name !== '' && leadUserId !== '') {
-          onCreate({ name, leadUserId })
-          event.currentTarget.reset()
+        if (name.trim() !== '' && lead) {
+          onCreate({ name: name.trim(), leadUserId })
+          setName('')
+          setLeadUserId('')
         }
       }}
     >
       <h2>{t('teams.new')}</h2>
       <label>
         {t('teams.name')}{' '}
-        <input className="ui-input ui-input--sm" name="name" maxLength={60} required />
+        <input
+          className="ui-input ui-input--sm"
+          maxLength={60}
+          required
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
       </label>
       <label>
         {t('teams.lead')}{' '}
-        <select className="ui-select ui-select--sm" name="leadUserId" required defaultValue="">
+        <select
+          className="ui-select ui-select--sm"
+          required
+          value={leadUserId}
+          onChange={(event) => setLeadUserId(event.target.value)}
+        >
           <option value="" disabled>
             —
           </option>
-          {candidates.map((m) => (
+          {members.map((m) => (
             <option key={m.userId} value={m.userId}>
               {nameOf(m.userId)}
             </option>
           ))}
         </select>
       </label>
+      {lead && name.trim() !== '' && joinsOneMore(lead, null) && (
+        <SeveralTeamsNote name={nameOf(lead.userId)} teams={[name.trim()]} />
+      )}
       <Button size="sm" type="submit" variant="primary" disabled={pending}>
         {t('teams.create')}
       </Button>

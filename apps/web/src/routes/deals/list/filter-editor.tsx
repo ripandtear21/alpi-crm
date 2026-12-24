@@ -21,7 +21,13 @@ import {
   firstCondition,
 } from '../../../components/filter-menu/condition-row.tsx'
 import { InfoIcon, LockIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
-import { visibilityChoices } from '../../../components/filter-menu/save-filter-form.tsx'
+import {
+  choiceLabel,
+  type OwnTeam,
+  shareOf,
+  type VisibilityChoice,
+  visibilityChoices,
+} from '../../../components/filter-menu/save-filter-form.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
@@ -54,6 +60,8 @@ export interface SaveFilterRequest {
   id: string | null
   name: string
   visibility: SavedFilterVisibility
+  /** Которой из своих команд — только если их несколько. */
+  teamId?: string
   conditions: FilterGroup
   /**
    * Галочка «Зберегти вибрані стовпці з фільтром» (тикет crm-filters/23): текущие столбцы списка
@@ -176,6 +184,7 @@ export function FilterEditor({
   onClose,
   saved = null,
   visibilities = ['personal'],
+  ownTeams = [],
   onSave,
   onDelete,
   columns,
@@ -203,6 +212,8 @@ export function FilterEditor({
   saved?: SavedFilterResponse | null
   /** Видимости, доступные по правам (allowedVisibilities); по умолчанию — «Тільки я». */
   visibilities?: readonly SavedFilterVisibility[]
+  /** Свои команды: которой из них показать фильтр. */
+  ownTeams?: readonly OwnTeam[]
   /** «Зберегти» и «Зберегти як новий»: название, видимость и условия окна. */
   onSave: (request: SaveFilterRequest) => Promise<void>
   /** «Видалити» открытого фильтра (окончательно). */
@@ -237,7 +248,8 @@ export function FilterEditor({
   const readOnly = locked || grouped
   // Изменяемый фильтр открывается со своей видимостью; новый и копия чужого — с доступной.
   const initialVisibility = saved?.canEdit ? saved.visibility : (visibilities[0] ?? 'personal')
-  const [visibility, setVisibility] = useState<SavedFilterVisibility>(initialVisibility)
+  const choices = visibilityChoices(visibilities, initialVisibility, ownTeams, saved?.teamId)
+  const [visibility, setVisibility] = useState(choices.initialChoice)
   const [name, setName] = useState(saved?.name ?? '')
   const [saveColumns, setSaveColumns] = useState(Boolean(saved?.columns))
   const [nameError, setNameError] = useState<string | null>(null)
@@ -248,7 +260,6 @@ export function FilterEditor({
   const [failed, setFailed] = useState<string | null>(null)
   const [shown, setShown] = useState<PreviewState>({ kind: 'none' })
   const context = { entity, options, customFields, fieldLabels }
-  const choices = visibilityChoices(visibilities, initialVisibility)
   const ownerId = saved ? saved.ownerId : (userId ?? null)
   const author = options.owner?.find((option) => option.value === ownerId)?.label
 
@@ -318,14 +329,15 @@ export function FilterEditor({
     const tree = conditions()
     if (trimmed === '' || !tree) return
     // Копия фильтра проекта у неадминистратора: «Увесь проєкт» ему недоступен — копия личная.
-    const allowed = target !== null || ['personal', ...visibilities].includes(visibility)
+    const share = shareOf(visibility)
+    const allowed = target !== null || ['personal', ...visibilities].includes(share.visibility)
     setFailed(null)
     setBusy(true)
     try {
       await onSave({
         id: target,
         name: trimmed,
-        visibility: allowed ? visibility : 'personal',
+        ...(allowed ? share : { visibility: 'personal' as const }),
         conditions: tree,
         ...columnsOf(target),
       })
@@ -495,11 +507,11 @@ export function FilterEditor({
             <Select
               value={visibility}
               disabled={grouped || choices.locked}
-              onChange={(event) => setVisibility(event.target.value as SavedFilterVisibility)}
+              onChange={(event) => setVisibility(event.target.value as VisibilityChoice)}
             >
               {choices.offered.map((option) => (
                 <option key={option} value={option}>
-                  {t(`editor.visibilities.${option}`)}
+                  {choiceLabel(option, t, 'editor.visibilities', ownTeams)}
                 </option>
               ))}
             </Select>

@@ -157,10 +157,8 @@ describe('перенос фильтров Pipedrive в проект', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: created.id })
-        .where('project_id', '=', db.projects.alpi)
-        .where('user_id', '=', 'u-iryna')
+        .insertInto('team_member')
+        .values({ project_id: db.projects.alpi, team_id: created.id, user_id: 'u-iryna' })
         .execute()
       return created
     })

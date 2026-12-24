@@ -36,7 +36,9 @@
       "created": "Создан пользователь",
       "enabled": "Включён участник",
       "password_issued": "Выдан временный пароль",
-      "team_changed": "Изменена команда участника"
+      "team_changed": "Изменена команда участника",
+      "team_added": "Добавлен в команду",
+      "team_removed": "Убран из команды"
     },
     "team": {
       "created": "Создана команда",
@@ -165,9 +167,12 @@
     "renamed": "{{before}} → {{after}}",
     "permissionsChanged": "изменены права",
     "teamChanged": "{{user}}: {{before}} → {{after}}",
+    "teamAdded": "{{user}} → {{team}}",
+    "teamRemoved": "{{user}} — {{team}}",
     "noTeam": "без команды",
     "noLead": "без тимлида",
     "leadDisabled": "{{user}}; команда {{team}} осталась без тимлида",
+    "leadsDisabled": "{{user}}; без тимлида остались команды: {{teams}}",
     "teamCreated": "{{team}}, тимлид {{lead}}",
     "leadAssigned": "{{team}}: {{before}} → {{after}}",
     "inside": "{{parent}}: {{name}}",

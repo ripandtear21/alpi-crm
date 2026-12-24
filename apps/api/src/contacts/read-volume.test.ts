@@ -83,10 +83,14 @@ describe('запросы менеджера не растут как «конт�
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectId)
-        .where('user_id', 'in', [lead.id, manager.id])
+        .insertInto('team_member')
+        .values(
+          [lead.id, manager.id].map((userId) => ({
+            project_id: projectId,
+            team_id: team.id,
+            user_id: userId,
+          })),
+        )
         .execute()
     })
     const insert = async (query: ReturnType<typeof sql<{ id: string }>>) =>

@@ -166,7 +166,7 @@ const CreateBodySchema = z.strictObject({
   visibility: Visibility,
   teamId: IdSchema.optional().openapi({
     description:
-      'Только у видимости team; по умолчанию — своя команда. Чужая команда — с правом «общие фильтры» и охватом сделок «все»',
+      'Только у видимости team; по умолчанию — первая из своих команд (`teamId` пользователя). Чужая команда — с правом «общие фильтры» и охватом сделок «все»',
   }),
   conditions: ConditionsSchema,
   columns: ColumnsSchema.optional(),
@@ -221,7 +221,7 @@ export const createFilterRoute = keyRoute({
   tags: TAGS,
   summary: 'Сохранить фильтр',
   description:
-    'personal — каждый, кто видит список; team и project — с правом «общие фильтры»: team — для своей команды, для чужой — ещё и с охватом сделок «все»; project у пользователя — только администратор проекта, остальным (и руководителю) — 403 PERMISSION_DENIED. Ключ сохраняет personal (только для себя) и project — с «общими фильтрами» и охватом сделок «все»; team — 422 NO_TEAM. Значение «я» в условиях ключа — 400. Условие или столбец по полю, которого роль не видит, — 422 CUSTOM_FIELD_UNKNOWN. `columns` — столбцы списка, которые выбор фильтра ставит в списке (прав не добавляет).',
+    'personal — каждый, кто видит список; team и project — с правом «общие фильтры»: team — для любой своей команды, для чужой — ещё и с охватом сделок «все»; project у пользователя — только администратор проекта, остальным (и руководителю) — 403 PERMISSION_DENIED. Ключ сохраняет personal (только для себя) и project — с «общими фильтрами» и охватом сделок «все»; team — 422 NO_TEAM. Значение «я» в условиях ключа — 400. Условие или столбец по полю, которого роль не видит, — 422 CUSTOM_FIELD_UNKNOWN. `columns` — столбцы списка, которые выбор фильтра ставит в списке (прав не добавляет).',
   request: jsonBody(CreateBodySchema, {
     type: 'deals',
     name: FILTER_EXAMPLE.name,

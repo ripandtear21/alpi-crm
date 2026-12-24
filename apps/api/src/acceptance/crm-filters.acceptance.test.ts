@@ -356,7 +356,7 @@ describe('приёмка crm-filters: меню «Фільтр», канбан, �
     team1 = teamId('Команда 1')
     team1Members = (
       await h.owner
-        .selectFrom('project_member')
+        .selectFrom('team_member')
         .select('user_id')
         .where('project_id', '=', projectId)
         .where('team_id', '=', team1)

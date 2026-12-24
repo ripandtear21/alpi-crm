@@ -590,10 +590,14 @@ describe('передача записей участника', () => {
       expect(await seen(lead, from.id)).toEqual({ deals: 0, tasks: 0, contacts: 0 })
       const team = await insert('team', { name: `Команда ${++counter}`, lead_user_id: null })
       await h.owner
-        .updateTable('project_member')
-        .set({ team_id: team })
-        .where('project_id', '=', project)
-        .where('user_id', 'in', [lead.id, from.id])
+        .insertInto('team_member')
+        .values(
+          [lead.id, from.id].map((userId) => ({
+            project_id: project,
+            team_id: team,
+            user_id: userId,
+          })),
+        )
         .execute()
       expect(await seen(lead, from.id)).toEqual({ deals: 1, tasks: 1, contacts: 0 })
       expect(await recordsOf(from.id)).toEqual(allOnes())

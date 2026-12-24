@@ -33,6 +33,7 @@
     "failed": "Не удалось загрузить фильтры.",
     "actionFailed": "Не удалось сохранить изменение."
   },
+  "visibilityOfTeam": "Команда «{{name}}»",
   "visibility": {
     "personal": "Только я",
     "team": "Моя команда",

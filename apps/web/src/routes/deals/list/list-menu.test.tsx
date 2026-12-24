@@ -490,18 +490,26 @@ describe('список сделок: «Видимість» окна фильт�
 
   it('тимлид со своей командой — «Команда»; с «общими фильтрами» без команды — нет; менеджер без права — только «Особистий»', async () => {
     const teamlead = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
-    teamlead.teamId = LIST_TEAM
     expect(await newFilterVisibilities(teamlead)).toEqual(['Особистий', 'Команда'])
     cleanup()
 
     const noTeam = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
-    noTeam.teamId = null
+    noTeam.teams = []
     expect(await newFilterVisibilities(noTeam)).toEqual(['Особистий'])
     cleanup()
 
     const manager = fakeListsApi({ deals: [fakeDealRow()] }, role('manager'))
-    manager.teamId = LIST_TEAM
     expect(await newFilterVisibilities(manager)).toEqual(['Особистий'])
+  }, 20_000)
+
+  it('своих команд две — в выборе обе по названию (тикет crm-build/30)', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
+    api.teams.push({ id: 'team-2', name: 'Південь' })
+    expect(await newFilterVisibilities(api)).toEqual([
+      'Особистий',
+      'Команда «Франч»',
+      'Команда «Південь»',
+    ])
   }, 20_000)
 
   it('роль со всеми правами, но не администратор — «Загальний фільтр» нет; администратор — есть (crm-filters/42)', async () => {
@@ -517,7 +525,6 @@ describe('список сделок: «Видимість» окна фильт�
 
   it('тимлид сохраняет стартовый фильтр проекта из редактора без ошибки: видимость прежняя, название и условия новые', async () => {
     const api = fakeListsApi({ deals: [fakeDealRow()] }, role('teamlead'))
-    api.teamId = LIST_TEAM
     // Как сервер после crm-filters/31: тимлид задаёт только «Особистий» и «Команда»;
     // прежняя видимость «Загальний фільтр» в PATCH — не смена.
     api.menu.visibilities = ['personal', 'team']

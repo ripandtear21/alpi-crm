@@ -275,7 +275,7 @@ beforeAll(async () => {
     .executeTakeFirstOrThrow()
   await sync.owner
     .insertInto('project_member')
-    .values({ project_id: franch, user_id: sync.userId, role_id: adminRole.id, team_id: null })
+    .values({ project_id: franch, user_id: sync.userId, role_id: adminRole.id })
     .execute()
 
   // Реестр, как загрузка: пользователи, справочники, поля — из поддельного Pipedrive.

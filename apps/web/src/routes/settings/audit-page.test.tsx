@@ -340,6 +340,65 @@ describe('экран журнала', () => {
     )
   })
 
+  it('команды участника (тикет crm-build/30): добавлен, убран, без тимлида остались две; прежние записи читаются', async () => {
+    const entry = {
+      occurredAt: '2026-12-24T12:00:00.000Z',
+      actor: null,
+      apiKey: null,
+      ip: null,
+      entityType: 'user',
+      entityId: 'u-taras',
+      entityName: 'Тарас',
+    }
+    const north = { id: 'north', name: 'Північ' }
+    const south = { id: 'south', name: 'Південь' }
+    await renderAudit(
+      'uk',
+      fakeAuditApi({
+        first: [
+          {
+            ...entry,
+            id: 'a-1',
+            action: 'member.team_added' as const,
+            details: { after: { teamId: north.id, teamName: north.name } },
+          },
+          {
+            ...entry,
+            id: 'a-2',
+            action: 'member.team_removed' as const,
+            details: { before: { teamId: north.id, teamName: north.name } },
+          },
+          {
+            ...entry,
+            id: 'a-3',
+            action: 'member.disabled' as const,
+            details: { ledTeams: [north, south] },
+          },
+          // До тикета: команда у человека была одна.
+          {
+            ...entry,
+            id: 'a-4',
+            action: 'member.disabled' as const,
+            details: { ledTeam: north },
+          },
+          {
+            ...entry,
+            id: 'a-5',
+            action: 'member.team_changed' as const,
+            details: { before: { teamName: north.name }, after: { teamName: south.name } },
+          },
+        ],
+      }),
+    )
+    expect((await rows()).slice(0, 5).map((row) => row.split(' | ').slice(1).join(' | '))).toEqual([
+      'Додано до команди | Тарас → Північ',
+      'Прибрано з команди | Тарас — Північ',
+      'Вимкнено учасника | Тарас; без тімліда залишилися команди: Північ, Південь',
+      'Вимкнено учасника | Тарас; команда Північ залишилася без тімліда',
+      'Змінено команду учасника | Тарас: Північ → Південь',
+    ])
+  })
+
   it('сохранённые фильтры (тикет crm-filters/04): название; у изменения — «было → стало»', async () => {
     const entry = {
       occurredAt: '2026-12-03T12:00:00.000Z',

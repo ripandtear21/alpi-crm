@@ -248,7 +248,8 @@ function compilePhoneCondition(
 
 /**
  * «Пользователь входит в команду» (`in_team`): `user` — выражение id пользователя в строке
- * `table`, `team` — id команды параметром. Участники — project_member того же проекта.
+ * `table`, `team` — id команды параметром. Участники — team_member того же проекта:
+ * годится любая команда пользователя, отключённый остаётся в своих (тикет crm-build/30).
  */
 export function inTeamSql(
   table: RecordTable | 'task',
@@ -256,9 +257,9 @@ export function inTeamSql(
   team: unknown,
 ): RawBuilder<SqlBool> {
   return sql<SqlBool>`coalesce(${user} in (
-    select pm.user_id from project_member pm
-    where pm.project_id = ${sql.ref(`${table}.project_id`)}
-      and pm.team_id = ${sql`cast(${team} as uuid)`}
+    select tm.user_id from team_member tm
+    where tm.project_id = ${sql.ref(`${table}.project_id`)}
+      and tm.team_id = ${sql`cast(${team} as uuid)`}
   ), false)`
 }
 

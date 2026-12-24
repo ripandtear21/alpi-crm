@@ -371,7 +371,10 @@ describe('pnpm seed', () => {
         .selectFrom('project_member as m')
         .innerJoin('role as r', 'r.id', 'm.role_id')
         .innerJoin('user as u', 'u.id', 'm.user_id')
-        .leftJoin('team as t', 't.id', 'm.team_id')
+        .leftJoin('team_member as tm', (join) =>
+          join.onRef('tm.project_id', '=', 'm.project_id').onRef('tm.user_id', '=', 'm.user_id'),
+        )
+        .leftJoin('team as t', 't.id', 'tm.team_id')
         .select(['u.id', 'u.email', 'r.template_key', 't.name as team', 't.lead_user_id'])
         .where('m.project_id', '=', alpi)
         .execute()

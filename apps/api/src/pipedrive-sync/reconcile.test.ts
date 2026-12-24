@@ -618,7 +618,7 @@ describe('ночная сверка Pipedrive', () => {
       .executeTakeFirstOrThrow()
     await owner
       .insertInto('project_member')
-      .values({ project_id: other, user_id: String(owned), role_id: roleId, team_id: null })
+      .values({ project_id: other, user_id: String(owned), role_id: roleId })
       .execute()
     const { id: pipelineId } = await owner
       .insertInto('pipeline')

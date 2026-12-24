@@ -189,8 +189,8 @@ export interface FakeListsApi extends ListsApi {
   permissions: RolePermissions
   /** Люди меню «Власники» и «кому назначить» (`/deals/owners`). Свою сделку передают всем — `transferOwners`. */
   ownerList: (ListOwner & { disabled?: true })[]
-  /** Своя команда в ответе `GET /project/access` (тикет crm-filters/31); null — без команды. */
-  teamId: string | null
+  /** Свои команды в ответе `GET /project/access` (тикеты crm-filters/31, crm-build/30). */
+  teams: { id: string; name: string }[]
   /**
    * Администратор ли пользователь в ответе `GET /project/access`. По умолчанию — да, а с правами,
    * заданными тестом, — нет: так выглядит обычная роль, и со всеми правами тоже.
@@ -434,7 +434,7 @@ export function fakeListsApi(
     failColumnSaves: null,
     permissions: permissions ?? fullPermissions(),
     ownerList: [LIST_ME, LIST_COLLEAGUE],
-    teamId: LIST_TEAM,
+    teams: [{ id: LIST_TEAM, name: 'Франч' }],
     isAdmin: permissions === undefined,
     pageSize: 50,
     bulkStep: 1000,
@@ -444,7 +444,8 @@ export function fakeListsApi(
     async access() {
       return {
         userId: LIST_ME.id,
-        teamId: api.teamId,
+        teamId: api.teams[0]?.id ?? null,
+        teams: api.teams,
         isAdmin: api.isAdmin,
         permissions: api.permissions,
       }

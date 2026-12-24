@@ -3211,6 +3211,7 @@ describe('карточка сделки: шапка в одну строку и 
     name: 'Олена Коваль',
     roleId: 'manager',
     teamId: null,
+    teamIds: [],
     acceptsNewDeals: true,
     disabled: false,
   }

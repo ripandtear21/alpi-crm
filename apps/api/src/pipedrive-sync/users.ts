@@ -4,7 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import {
   LAST_ADMIN,
   lockAccount,
-  lockLedTeam,
+  lockLedTeams,
   normalizeEmail,
   normalizeName,
   setTransactionProject,
@@ -293,7 +293,7 @@ async function switchMemberships(
       continue
     }
     if (project.pipedrive_mirror) {
-      await lockLedTeam(trx, userId)
+      await lockLedTeams(trx, userId)
       try {
         await inSavepoint(trx, () =>
           members()
@@ -391,7 +391,7 @@ export async function ensureMember(
       .forUpdate()
       .executeTakeFirst()
   // Отключение снимает тимлида с команды: её строка — раньше участника, как у members/service.ts.
-  if (!user.active) await lockLedTeam(trx, user.userId)
+  if (!user.active) await lockLedTeams(trx, user.userId)
   let member = await findMember()
   let problem: PipedriveIssue | null = null
   if (!member) {
@@ -420,7 +420,6 @@ export async function ensureMember(
           project_id: projectId,
           user_id: user.userId,
           role_id: role.id,
-          team_id: null,
           disabled_at: user.active && !needsReview ? null : sql<Date>`now()`,
         })
         .execute()

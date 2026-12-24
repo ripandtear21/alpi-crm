@@ -135,12 +135,30 @@ function useSummary() {
       case 'member.enabled':
       case 'member.password_issued':
         return entry.entityName ?? entry.entityId ?? ''
-      // Вёл команду — она осталась без тимлида (тикет crm-build/28).
+      // Вёл команды — они остались без тимлида (тикет crm-build/28). `ledTeam` — записи до
+      // crm-build/30, когда команда у человека была одна.
       case 'member.disabled': {
         const user = entry.entityName ?? entry.entityId ?? ''
-        const team = (entry.details.ledTeam as { name?: unknown } | undefined)?.name
-        return typeof team === 'string' ? t('summary.leadDisabled', { user, team }) : user
+        const { ledTeam, ledTeams } = entry.details
+        const names = (Array.isArray(ledTeams) ? ledTeams : [ledTeam]).flatMap(
+          (team: { name?: unknown } | undefined) => text(team?.name) || [],
+        )
+        if (names.length === 0) return user
+        return names.length === 1
+          ? t('summary.leadDisabled', { user, team: names[0] })
+          : t('summary.leadsDisabled', { user, teams: names.join(', ') })
       }
+      case 'member.team_added':
+        return t('summary.teamAdded', {
+          user: entry.entityName ?? entry.entityId ?? '',
+          team: text(after.teamName),
+        })
+      case 'member.team_removed':
+        return t('summary.teamRemoved', {
+          user: entry.entityName ?? entry.entityId ?? '',
+          team: text(before.teamName),
+        })
+      // Записи до crm-build/30: команда у человека была одна, теперь её добавляют и убирают.
       case 'member.team_changed':
         return t('summary.teamChanged', {
           user: entry.entityName ?? entry.entityId ?? '',

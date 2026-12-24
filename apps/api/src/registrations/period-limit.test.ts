@@ -133,10 +133,14 @@ describe('предел периода регистраций', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', project)
-        .where('user_id', 'in', [lead.id, mate.id])
+        .insertInto('team_member')
+        .values(
+          [lead.id, mate.id].map((userId) => ({
+            project_id: project,
+            team_id: team.id,
+            user_id: userId,
+          })),
+        )
         .execute()
     })
     clients['ключ, свои'] = await key(roles.own)

@@ -52,8 +52,6 @@ export interface ProjectMemberTable {
   user_id: string
   /** Роль проекта (`role.id` того же проекта); у участника ровно одна роль. */
   role_id: string
-  /** Команда (`team.id` того же проекта); у участника не больше одной команды. */
-  team_id: string | null
   /** «Принимает новые сделки»: по умолчанию да. */
   accepts_new_deals: Generated<boolean>
   /** Участие отключено: пользователь не входит в проект. null — действует. */
@@ -66,19 +64,33 @@ export interface ProjectMemberTable {
 
 /**
  * Команда проекта. Видна только в контексте своего проекта. Тимлид один (`lead_user_id`) и сам
- * состоит в команде — защищает база (migrations/0006_teams.ts).
+ * состоит в команде — защищает база (migrations/0006_teams.ts, 0082_several_teams.ts); вести он может
+ * несколько команд.
  */
 export interface TeamTable {
   id: Generated<string>
   project_id: string
   name: string
   /**
-   * id учётной записи тимлида: участник проекта с `team_id` этой команды. null — тимлида отключили,
+   * id учётной записи тимлида: участник этой команды (`team_member`). null — тимлида отключили,
    * нового ещё не назначили (migrations/0076_team_without_lead.ts).
    */
   lead_user_id: string | null
   created_at: Timestamp
   updated_at: Timestamp
+  created_by: string | null
+}
+
+/**
+ * Кто в какой команде (migrations/0082_several_teams.ts): строка на пару «команда — участник», у
+ * участника может быть несколько команд. Видна только в контексте своего проекта.
+ */
+export interface TeamMemberTable {
+  project_id: string
+  team_id: string
+  user_id: string
+  /** Когда добавили: по нему и `team_id` упорядочены команды участника. */
+  joined_at: Timestamp
   created_by: string | null
 }
 
@@ -1603,6 +1615,7 @@ export interface Database {
   project_member: ProjectMemberTable
   role: RoleTable
   team: TeamTable
+  team_member: TeamMemberTable
   pipeline: PipelineTable
   stage: StageTable
   lost_reason_group: LostReasonGroupTable

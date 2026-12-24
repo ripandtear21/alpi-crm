@@ -23,7 +23,7 @@ import {
 } from './condition-row.tsx'
 import type { FilterMenuApi } from './filter-menu-api.ts'
 import { filterMenuKeys, savedFiltersQuery } from './filter-menu-queries.ts'
-import { SaveFilterForm } from './save-filter-form.tsx'
+import { type OwnTeam, SaveFilterForm, type SaveFilterInput } from './save-filter-form.tsx'
 import { type FilterMenuValue, selectionTree } from './selection.ts'
 import './filter-menu.css'
 
@@ -45,6 +45,8 @@ export interface QuickConditionsProps {
   fieldLabels?: Partial<Record<string, string>>
   /** Видимости для «Зберегти як фільтр» (allowedVisibilities). */
   visibilities: readonly SavedFilterVisibility[]
+  /** Свои команды: которой из них показать фильтр. */
+  ownTeams?: readonly OwnTeam[]
   /** Фильтр сохранён: экран выбирает его и снимает быстрые условия. */
   onSaved: (filter: SavedFilterResponse) => void
   /**
@@ -79,6 +81,7 @@ export function QuickConditions({
   customFields = [],
   fieldLabels = {},
   visibilities,
+  ownTeams = [],
   onSaved,
   aside,
 }: QuickConditionsProps) {
@@ -127,7 +130,7 @@ export function QuickConditions({
     if (JSON.stringify(quick) !== JSON.stringify(value.quick)) onChange(quick)
   }
 
-  async function save(input: { name: string; visibility: SavedFilterVisibility }) {
+  async function save(input: SaveFilterInput) {
     const filters = await queryClient.ensureQueryData(savedFiltersQuery(api, projectId, entity))
     const conditions = selectionTree(value, filters)
     if (!conditions) throw new Error('выбранного фильтра больше нет')
@@ -179,6 +182,7 @@ export function QuickConditions({
       {saving && (
         <SaveFilterForm
           visibilities={visibilities}
+          ownTeams={ownTeams}
           initialVisibility="personal"
           onSubmit={save}
           onCancel={() => setSaving(false)}
