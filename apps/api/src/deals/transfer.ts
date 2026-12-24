@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, sql, type Transaction } from 'kysely'
 import type { BulkAction } from '../bulk/registry.ts'
 import { BulkRecordError } from '../bulk/registry.ts'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
@@ -11,8 +11,9 @@ import { dealInScope, ownerAllowed } from './scope.ts'
 // Передача открытых сделок участника одному менеджеру или в общую очередь (тикет crm-deals/09;
 // spec.md MVP, раздел 4, «Уход сотрудника»). Действие массовой операции тикета 04: каркас
 // (bulk/runner.ts) режет сделки на порции и на каждой порции заново проверяет права
-// инициатора; запускает его маршрут POST /v1/members/:userId/transfer-deals
-// (members/transfer.ts). Каждая переданная сделка получает запись «ответственный: было →
+// инициатора. Экран сотрудников передаёт все виды записей сразу (members/transfer-records.ts,
+// тикет crm-build/28) и сделку отдаёт той же функцией handOverDeal; это действие осталось тем, кому
+// хватает права на сделки, — через POST /v1/bulk-jobs. Каждая переданная сделка получает запись «ответственный: было →
 // стало» в истории и событие deal.owner_changed (events/deal-events.ts) с автором — инициатором
 // операции. Сделки передаются только по команде человека (ADR 0003): ни автоматики, ни раздачи
 // по команде. Открытые задачи участника по этим сделкам идут за ними (tasks/deal-transfer.ts);
@@ -111,45 +112,59 @@ export const transferDeals: BulkAction = {
 
   async apply(trx, id, ctx) {
     const { fromUserId, toUserId } = params(ctx)
-    const deal = await trx
-      .selectFrom('deal')
-      .select([
-        'project_id',
-        'pipeline_id',
-        'stage_id',
-        'owner_id',
-        'status',
-        'lost_reason_id',
-        'archived_at',
-        'deleted_at',
-        'merged_into_id',
-      ])
-      .where('id', '=', id)
-      .forUpdate()
-      .executeTakeFirst()
-    // Пока операция шла, сделку закрыли, удалили или уже передали другому: у участника её
-    // больше нет — делать нечего, чужую передачу не перебиваем.
-    if (
-      deal?.status !== 'open' ||
-      deal.deleted_at !== null ||
-      deal.merged_into_id !== null ||
-      deal.owner_id !== fromUserId
-    ) {
-      return
-    }
-    if (toUserId !== null && !(await lockActiveMember(trx, toUserId))) {
-      throw new BulkRecordError('OWNER_NOT_MEMBER', 'получатель не участник проекта')
-    }
-    await trx
-      .updateTable('deal')
-      .set({ owner_id: toUserId, updated_at: sql`now()` })
-      .where('id', '=', id)
-      .execute()
-    const author: ChangeAuthor = { db: trx, projectId: deal.project_id, actorId: ctx.initiatorId }
-    await recordChanges(author, { type: 'deal', id }, [
-      { field: 'ownerId', before: fromUserId, after: toUserId },
-    ])
-    await emitDealChanges(author, { ...deal, id }, { ...deal, id, owner_id: toUserId })
-    await moveDealTasks(author, id, fromUserId, toUserId)
+    await handOverDeal(trx, id, fromUserId, toUserId, ctx.initiatorId)
   },
+}
+
+/**
+ * Передать открытую сделку `id` от `fromUserId` к `toUserId` (null — общая очередь) вместе с её
+ * открытыми задачами: запись, история, событие от имени `initiatorId`.
+ */
+export async function handOverDeal(
+  trx: Transaction<Database>,
+  id: string,
+  fromUserId: string,
+  toUserId: string | null,
+  initiatorId: string,
+): Promise<void> {
+  const deal = await trx
+    .selectFrom('deal')
+    .select([
+      'project_id',
+      'pipeline_id',
+      'stage_id',
+      'owner_id',
+      'status',
+      'lost_reason_id',
+      'archived_at',
+      'deleted_at',
+      'merged_into_id',
+    ])
+    .where('id', '=', id)
+    .forUpdate()
+    .executeTakeFirst()
+  // Пока операция шла, сделку закрыли, удалили или уже передали другому: у участника её
+  // больше нет — делать нечего, чужую передачу не перебиваем.
+  if (
+    deal?.status !== 'open' ||
+    deal.deleted_at !== null ||
+    deal.merged_into_id !== null ||
+    deal.owner_id !== fromUserId
+  ) {
+    return
+  }
+  if (toUserId !== null && !(await lockActiveMember(trx, toUserId))) {
+    throw new BulkRecordError('OWNER_NOT_MEMBER', 'получатель не участник проекта')
+  }
+  await trx
+    .updateTable('deal')
+    .set({ owner_id: toUserId, updated_at: sql`now()` })
+    .where('id', '=', id)
+    .execute()
+  const author: ChangeAuthor = { db: trx, projectId: deal.project_id, actorId: initiatorId }
+  await recordChanges(author, { type: 'deal', id }, [
+    { field: 'ownerId', before: fromUserId, after: toUserId },
+  ])
+  await emitDealChanges(author, { ...deal, id }, { ...deal, id, owner_id: toUserId })
+  await moveDealTasks(author, id, fromUserId, toUserId)
 }

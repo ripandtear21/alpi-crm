@@ -72,8 +72,11 @@ export interface TeamTable {
   id: Generated<string>
   project_id: string
   name: string
-  /** id учётной записи тимлида: участник проекта с `team_id` этой команды. */
-  lead_user_id: string
+  /**
+   * id учётной записи тимлида: участник проекта с `team_id` этой команды. null — тимлида отключили,
+   * нового ещё не назначили (migrations/0076_team_without_lead.ts).
+   */
+  lead_user_id: string | null
   created_at: Timestamp
   updated_at: Timestamp
   created_by: string | null

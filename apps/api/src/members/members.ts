@@ -3,7 +3,6 @@ import type { Context } from 'hono'
 import { Hono } from 'hono'
 import type { Auth } from '../auth/auth.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
-import type { OpenDealsChecker } from './open-deals.ts'
 import {
   addExistingMember,
   assignRole,
@@ -21,6 +20,7 @@ import {
   setAcceptsNewDeals,
   setMemberTeam,
 } from './service.ts'
+import { memberRecords, NO_RECORDS, runningTransfers } from './transfer-records.ts'
 
 // Участники проекта (тикет crm-foundation/06): маршруты `/members`, все — в контексте проекта
 // (после projectContext) и под правом «пользователи и роли» на соответствующее действие.
@@ -32,7 +32,6 @@ type Ctx = Context<PermissionsEnv>
 
 export interface MembersDeps {
   auth: Auth
-  openDeals: OpenDealsChecker
 }
 
 function fail(c: Ctx, status: 400 | 403 | 404 | 409, code: MemberErrorCode, details?: unknown) {
@@ -81,12 +80,22 @@ function invalid(c: Ctx, path: string) {
 }
 
 /** Маршруты участников: `/members`. */
-export function membersRoutes({ auth, openDeals }: MembersDeps) {
+export function membersRoutes({ auth }: MembersDeps) {
   return (
     new Hono<PermissionsEnv>()
-      .get('/', requirePermission('users_roles', 'view'), async (c) =>
-        c.json<MemberListEntry[]>(await listMembers(c.get('db'))),
-      )
+      .get('/', requirePermission('users_roles', 'view'), async (c) => {
+        const db = c.get('db')
+        const members = await listMembers(db)
+        const records = await memberRecords(db)
+        const jobs = await runningTransfers(memberContext(c))
+        return c.json<MemberListEntry[]>(
+          members.map((member) => ({
+            ...member,
+            records: records.get(member.userId) ?? NO_RECORDS,
+            transferJobId: jobs.get(member.userId) ?? null,
+          })),
+        )
+      })
       // Добавить существующую учётную запись по email.
       .post('/', requirePermission('users_roles', 'create'), async (c) => {
         const body = await readBody(c)
@@ -139,7 +148,7 @@ export function membersRoutes({ auth, openDeals }: MembersDeps) {
         )
       })
       .post('/:userId/disable', requirePermission('users_roles', 'edit'), async (c) =>
-        respond(c, await disableMember(memberContext(c), openDeals, c.req.param('userId'))),
+        respond(c, await disableMember(memberContext(c), c.req.param('userId'))),
       )
       .post('/:userId/enable', requirePermission('users_roles', 'edit'), async (c) =>
         respond(c, await enableMember(memberContext(c), c.req.param('userId'))),

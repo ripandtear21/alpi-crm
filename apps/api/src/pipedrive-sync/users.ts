@@ -4,7 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import {
   LAST_ADMIN,
   lockAccount,
-  MEMBER_IS_TEAM_LEAD,
+  lockLedTeam,
   normalizeEmail,
   normalizeName,
   setTransactionProject,
@@ -293,6 +293,7 @@ async function switchMemberships(
       continue
     }
     if (project.pipedrive_mirror) {
+      await lockLedTeam(trx, userId)
       try {
         await inSavepoint(trx, () =>
           members()
@@ -302,7 +303,7 @@ async function switchMemberships(
         )
       } catch (error) {
         const state = sqlState(error)
-        if (state !== MEMBER_IS_TEAM_LEAD && state !== LAST_ADMIN) throw error
+        if (state !== LAST_ADMIN) throw error
         await raiseIssue(trx, {
           ...key,
           projectId: project.id,
@@ -424,6 +425,7 @@ export async function ensureMember(
     }
   }
   if (member && !user.active && member.disabled_at === null && !(await bannedBySync(trx, user))) {
+    await lockLedTeam(trx, user.userId)
     try {
       await inSavepoint(trx, () =>
         trx
@@ -435,7 +437,7 @@ export async function ensureMember(
       )
     } catch (error) {
       const state = sqlState(error)
-      if (state !== MEMBER_IS_TEAM_LEAD && state !== LAST_ADMIN) throw error
+      if (state !== LAST_ADMIN) throw error
       problem = issue('MEMBER_NOT_DISABLED', false)
     }
   }

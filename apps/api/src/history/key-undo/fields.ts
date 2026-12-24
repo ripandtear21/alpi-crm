@@ -2,10 +2,9 @@ import type { Database } from '@alpi/db'
 import { can, isCalendarDay } from '@alpi/shared'
 import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
-import { checkOwner } from '../../contacts/owner.ts'
 import { DEAL_CURRENCIES, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../../deals/store.ts'
 import { enqueueDuplicateScan } from '../../duplicates/queue.ts'
-import { lockActiveMember } from '../../members/active-member.ts'
+import { lockAnyMember } from '../../members/active-member.ts'
 import {
   type UndoContext,
   type UndoFieldState,
@@ -57,7 +56,7 @@ interface ColumnField {
 }
 
 interface ColumnFields {
-  entityType: 'deal' | 'contact' | 'organization'
+  entityType: 'deal' | 'contact' | 'organization' | 'task'
   /** Имя поля в API и в истории → столбец. */
   fields: Record<string, ColumnField>
   linked?: readonly (readonly string[])[]
@@ -103,7 +102,7 @@ async function currentValues(
 }
 
 /** Часть обработчика для полей, которые лежат в столбцах записи. */
-function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
+export function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
   const { entityType, fields, linked, refusals, hidden, written } = config
   return {
     entityType,
@@ -180,7 +179,7 @@ const MAX_ORGANIZATION_TEXT_LENGTH = 500
 /** Отказы по полям: id записи → поле → код. */
 type Refusals = Map<string, Map<string, string>>
 
-function refuseField(refusals: Refusals, id: string, field: string, code: string): void {
+export function refuseField(refusals: Refusals, id: string, field: string, code: string): void {
   refusals.set(id, (refusals.get(id) ?? new Map<string, string>()).set(field, code))
 }
 
@@ -227,6 +226,33 @@ async function dealsKeepingLines(
     if (!removed) kept.add(line.deal_id)
   }
   return kept
+}
+
+/**
+ * Прежний ответственный — участник проекта, в том числе отключённый: отмена ставит всё как было, а
+ * записи отключённого видны в счётчике и передаются снова (тикет crm-build/28).
+ */
+export async function ownerRefusals(
+  trx: Transaction<Database>,
+  records: readonly UndoInspectRecord[],
+  lock: boolean,
+): Promise<Refusals> {
+  const refusals: Refusals = new Map()
+  const wanted = wantedValues(records, 'ownerId')
+  for (const owner of [...new Set(wanted.map(({ value }) => value))].sort()) {
+    const member = lock
+      ? await lockAnyMember(trx, owner)
+      : await trx
+          .selectFrom('project_member')
+          .select('user_id')
+          .where('user_id', '=', owner)
+          .executeTakeFirst()
+    if (member) continue
+    for (const { id, value } of wanted) {
+      if (value === owner) refuseField(refusals, id, 'ownerId', 'OWNER_NOT_MEMBER')
+    }
+  }
+  return refusals
 }
 
 const MONEY_FIELDS = ['amount', 'currency'] as const
@@ -348,17 +374,7 @@ export const ORGANIZATION_FIELDS_UNDO_PART = columnFieldsPart({
       valid: (value) => value === null || typeof value === 'string',
     },
   },
-  // Владелец — действующий участник проекта, как при правке (contacts/owner.ts).
-  async refusals(trx, records, _ctx, _operationIds, { lock }) {
-    const refusals: Refusals = new Map()
-    for (const { id, value } of wantedValues(records, 'ownerId')) {
-      const member = lock
-        ? await lockActiveMember(trx, value)
-        : (await checkOwner(trx, value, undefined)).ok
-      if (!member) refuseField(refusals, id, 'ownerId', 'OWNER_NOT_MEMBER')
-    }
-    return refusals
-  },
+  refusals: (trx, records, _ctx, _operationIds, { lock }) => ownerRefusals(trx, records, lock),
 })
 
 /** Поля отмены изменений ключа: в общий реестр приложения (bulk-undo/registry.ts). */

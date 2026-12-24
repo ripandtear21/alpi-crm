@@ -3,7 +3,7 @@ import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { lockDeals } from '../deals/store.ts'
 import { emitTaskEvent, type TaskEventState } from '../events/task-events.ts'
-import { lockActiveMember } from '../members/active-member.ts'
+import { lockActiveMember, lockAnyMember } from '../members/active-member.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 
 // Открытые задачи идут за сделкой (тикет crm-pipedrive-look/85): ответственный сделки сменился —
@@ -24,7 +24,7 @@ import { notifyTaskAssignment } from '../notifications/notifications.ts'
 // поэтому передача с ними не сцепляется.
 
 /** Задачи `tasks` (заблокированы вызывающим) — ответственному `ownerId`: запись, история, событие. */
-async function reassign(
+export async function reassign(
   author: ChangeAuthor,
   tasks: readonly TaskEventState[],
   ownerId: string,
@@ -151,6 +151,7 @@ const dealAtMove = sql<string | null>`(
 /**
  * Перед порцией отмены `undoId`: сделки `dealIds`, прежние ответственные — их и задач, перешедших
  * с ними, — и потом сами эти задачи, в том же порядке, что у самой передачи (lockDealsWithTasks).
+ * `own` — остальные записи порции: их прежние ответственные и отдельные задачи (crm-build/28).
  * Задачи с операциями не переходили — только сделки (тикет crm-build/25). Основные контакты сделок
  * — до них (deals/store.ts, lockDeals): возврат сделки из корзины блокирует и контакт.
  */
@@ -158,14 +159,13 @@ export async function lockReturningTasks(
   trx: Transaction<Database>,
   undoId: string,
   dealIds: readonly string[],
+  own: { owners: readonly string[]; tasks: readonly string[] } = { owners: [], tasks: [] },
 ): Promise<void> {
-  if (dealIds.length === 0) return
-  await lockDeals(trx, dealIds)
+  if (dealIds.length > 0) await lockDeals(trx, dealIds)
   const { rows } = await sql<{ id: string; previous: string }>`
     select distinct t.id, c.before #>> '{}' as previous from ${movedByUndone(undoId)}
     where c.entity_type = 'task' and c.field = 'ownerId' and ${dealAtMove} = any(${[...dealIds]})
   `.execute(trx)
-  if (rows.length === 0) return
   // Кому вернутся сделки и задачи — «было» ответственного в отменяемых операциях (у сделок,
   // которые потом слили, люди могли быть разные); не участник — отказ записи
   // (history/bulk-undo/deal-fields.ts).
@@ -178,11 +178,13 @@ export async function lockReturningTasks(
       and c.before #>> '{}' is not null
   `.execute(trx)
   const previous = new Set([
+    ...own.owners,
     ...ofDeals.rows.map((row) => row.id),
     ...rows.map((row) => row.previous),
   ])
-  for (const id of [...previous].sort()) await lockActiveMember(trx, id)
-  await lockRows(trx, 'task', [...new Set(rows.map((row) => row.id))])
+  for (const id of [...previous].sort()) await lockAnyMember(trx, id)
+  const tasks = new Set([...own.tasks, ...rows.map((row) => row.id)])
+  if (tasks.size > 0) await lockRows(trx, 'task', [...tasks])
 }
 
 /**

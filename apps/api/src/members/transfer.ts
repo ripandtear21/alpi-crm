@@ -1,90 +1,87 @@
 import type { BulkJobProgress } from '@alpi/shared'
-import { can } from '@alpi/shared'
 import { Hono } from 'hono'
 import { recordInRequest } from '../audit/record.ts'
 import { type BulkDeps, type BulkJobSummary, COLUMNS, summary } from '../bulk/routes.ts'
 import { ownerAllowed } from '../deals/scope.ts'
-import { openDealsOf, readTransferParams, TRANSFER_DEALS_ACTION } from '../deals/transfer.ts'
 import { problem } from '../http/problem.ts'
-import { type PermissionsEnv, requireStandalone } from '../middleware/permissions.ts'
+import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import type { MemberErrorCode } from './service.ts'
+import {
+  MEMBER_TRANSFER_ACTION,
+  mayTransfer,
+  memberRecords,
+  NO_RECORDS,
+  readMemberTransfer,
+} from './transfer-records.ts'
 
-// Передача открытых сделок участника (тикет crm-deals/09): `POST /v1/members/:userId/
-// transfer-deals` (снаружи — /api/v1/...). Одному участнику проекта или в общую очередь
-// (`toUserId: null`). Право — «передача сделок» (`transfer_deals`) и «сделки: изменять»; чьи
-// сделки и кому — оба в охвате изменения сделок: тимлид передаёт только в своей команде.
-// Передачу выполняет массовая операция (действие deals/transfer.ts): здесь — проверки, строка
-// bulk_job, запись в журнал опасных действий и постановка в очередь, одной транзакцией.
+// Передача записей участника (тикет crm-build/28; прежде — только открытых сделок, crm-deals/09):
+// `POST /v1/members/:userId/transfer` (снаружи — /api/v1/...), тело — MemberTransferRequest: какие
+// виды записей и кому (одному, нескольким поровну или без ответственного). Участник может быть уже
+// отключён. Право — «користувачі та ролі: змінювати», как у отключения, и право на записи каждого
+// выбранного вида. Передачу выполняет массовая операция (transfer-records.ts): здесь — проверки,
+// строка bulk_job, запись в журнал опасных действий и постановка в очередь, одной транзакцией.
 //
-// Отдельный маршрут, а не POST /v1/bulk-jobs: у тимлида нет права «массовые операции», а
-// получатель проверяется до запуска (422), а не только по записи в журнале ошибок.
+// Отдельный маршрут, а не POST /v1/bulk-jobs: права другие, а получатель проверяется до запуска
+// (422), а не только по записи в журнале ошибок.
 //
-// Журнал — то же событие bulk.started, что у любой массовой операции (решено без владельца —
-// подтвердить): запуск передачи и есть запуск массовой операции, а фильтр журнала по
-// bulk.started находит все массовые изменения сразу. Чьи сделки и кому — в подробностях.
+// Журнал — то же событие bulk.started, что у любой массовой операции: фильтр журнала по нему
+// находит все массовые изменения сразу. Чьи записи, какие и кому — в подробностях.
 
 type Status = 400 | 403 | 404 | 422
 
 export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
   return new Hono<PermissionsEnv>().post(
-    '/:userId/transfer-deals',
-    requireStandalone('transfer_deals'),
+    '/:userId/transfer',
+    requirePermission('users_roles', 'edit'),
     async (c) => {
       const fail = (status: Status, code: MemberErrorCode, details?: Record<string, unknown>) =>
         problem(c, status, code, { details })
       const { permissions } = c.var.access
-      if (!can(permissions, 'deals', 'edit')) return fail(403, 'PERMISSION_DENIED')
-      if (!actions.has(TRANSFER_DEALS_ACTION)) {
-        throw new Error('действие передачи сделок не зарегистрировано в реестре массовых операций')
+      if (!actions.has(MEMBER_TRANSFER_ACTION)) {
+        throw new Error('передача записей не зарегистрирована в реестре массовых операций')
       }
 
       const body = (await c.req.json().catch(() => null)) as unknown
-      const toUserId =
-        typeof body === 'object' && body !== null && 'toUserId' in body
-          ? (body as { toUserId: unknown }).toUserId
-          : undefined
-      const fromUserId = c.req.param('userId')
-      const params = readTransferParams({ fromUserId, toUserId })
-      if (!params) return fail(400, 'INVALID_MEMBER', { path: 'toUserId' })
+      const input = typeof body === 'object' && body !== null ? body : {}
+      const params = readMemberTransfer({ ...input, fromUserId: c.req.param('userId') })
+      if (typeof params === 'string') return fail(400, 'INVALID_MEMBER', { path: params })
+      const { fromUserId, kinds, toUserIds } = params
 
       const db = c.var.db
-      // Участник текущего проекта, в том числе отключённый: его сделки тоже можно передать.
+      // Участник текущего проекта, в том числе отключённый.
       const source = await db
         .selectFrom('project_member')
         .select('user_id')
-        .where('user_id', '=', params.fromUserId)
+        .where('user_id', '=', fromUserId)
         .executeTakeFirst()
       if (!source) return fail(404, 'MEMBER_NOT_FOUND')
 
       const viewer = await resolveViewer(db, c.var.session.user.id, PROJECT_TEAMS)
-      const scope = permissions.scopes.deals.write
-      if (
-        !ownerAllowed(params.fromUserId, scope, viewer) ||
-        !ownerAllowed(params.toUserId, scope, viewer)
-      ) {
-        return fail(403, 'PERMISSION_DENIED')
-      }
-      if (params.toUserId !== null) {
-        const recipient = await db
+      const denied = kinds.find(
+        (kind) =>
+          !mayTransfer({ permissions, viewer }, kind, toUserIds) ||
+          (kind === 'deals' && !ownerAllowed(fromUserId, permissions.scopes.deals.write, viewer)),
+      )
+      if (denied) return fail(403, 'PERMISSION_DENIED', { kind: denied })
+      if (toUserIds.length > 0) {
+        const recipients = await db
           .selectFrom('project_member')
           .select('user_id')
-          .where('user_id', '=', params.toUserId)
+          .where('user_id', 'in', toUserIds)
           .where('disabled_at', 'is', null)
-          .executeTakeFirst()
-        if (!recipient) return fail(422, 'OWNER_NOT_MEMBER')
+          .execute()
+        if (recipients.length < toUserIds.length) return fail(422, 'OWNER_NOT_MEMBER')
       }
 
-      const { count } = await openDealsOf(db, params.fromUserId)
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .executeTakeFirstOrThrow()
+      const records = (await memberRecords(db, fromUserId)).get(fromUserId) ?? NO_RECORDS
       const row = await db
         .insertInto('bulk_job')
         .values({
           project_id: c.var.projectId,
           initiator_id: c.var.session.user.id,
-          action: TRANSFER_DEALS_ACTION,
-          // Какие сделки — по параметрам действия (открытые сделки fromUserId) на момент старта.
+          action: MEMBER_TRANSFER_ACTION,
+          // Какие записи — по параметрам действия на момент старта.
           selection: JSON.stringify({ filter: {} }),
           params: JSON.stringify(params),
         })
@@ -94,11 +91,11 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
         action: 'bulk.started',
         entity: { type: 'bulk_job', id: row.id },
         details: {
-          action: TRANSFER_DEALS_ACTION,
+          action: MEMBER_TRANSFER_ACTION,
           selection: 'filter',
-          fromUserId: params.fromUserId,
-          toUserId: params.toUserId,
-          count: Number(count),
+          fromUserId,
+          toUserIds,
+          records: Object.fromEntries(kinds.map((kind) => [kind, records[kind]])),
         },
       })
       // В той же транзакции: откатился запуск — задачи в очереди нет, и наоборот.

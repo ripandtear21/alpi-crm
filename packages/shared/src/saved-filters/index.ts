@@ -151,6 +151,8 @@ export interface PatchSavedFilterInput {
 export interface FavoriteTarget {
   id: string
   name: string
+  /** Человек отключён, но за ним ещё есть записи (тикет crm-build/28). */
+  disabled?: true
 }
 
 /**

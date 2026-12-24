@@ -24,7 +24,9 @@ import { inSavepoint } from '../roles/roles.ts'
 
 // Команды проекта (тикет crm-foundation/06; GLOSSARY.md — «Команда»): маршруты `/teams` под
 // правом «пользователи и роли». Тимлид один и сам состоит в команде, участник — не больше чем в
-// одной команде: это держит база (packages/db/migrations/0006_teams.ts). Состав команды меняет
+// одной команде: это держит база (packages/db/migrations/0006_teams.ts). Отключили тимлида —
+// команда временно без него (`leadUserId: null`), пока администратор не назначит другого (тикет
+// crm-build/28). Состав команды меняет
 // PUT /members/:userId/team; здесь — создание, название, тимлид, удаление. Всё это меняет
 // только администратор проекта (guard.ts, правило (д)): команда задаёт охват «команда».
 // Держатели права «пользователи и роли» без роли администратора команды только смотрят.
@@ -221,7 +223,7 @@ async function updateTeam(
         team: change.name ?? team.name,
         before: {
           leadUserId: team.lead_user_id,
-          leadName: await userName(ctx.db, team.lead_user_id),
+          leadName: team.lead_user_id && (await userName(ctx.db, team.lead_user_id)),
         },
         after: { leadUserId: newLead, leadName: lead.name },
       },

@@ -33,7 +33,13 @@ import {
   listOrganizationsRoute,
   patchOrganizationRoute,
 } from '../contacts/openapi.ts'
-import { checkOwner, defaultOwner, type OwnerErrorCode, readOwnerId } from '../contacts/owner.ts'
+import {
+  checkNewOwner,
+  checkOwner,
+  type OwnerErrorCode,
+  type OwnerWarnings,
+  readOwnerId,
+} from '../contacts/owner.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { clearedRequired, missingRequired, requiredFieldsOutcome } from '../fields/requirements.ts'
 import {
@@ -377,7 +383,7 @@ async function organizationByPipedrive(
 async function createOrganization(
   ctx: OrganizationContext,
   input: OrganizationInput,
-): Promise<Result<OrganizationView>> {
+): Promise<Result<OrganizationView & OwnerWarnings>> {
   const custom = await prepareCustom(ctx, 'organization', {}, input.custom ?? {})
   if (!custom.ok) return custom
   // Поля «всегда» (тикет crm-fields/04): без значения организация не создаётся.
@@ -386,8 +392,9 @@ async function createOrganization(
   )
   if (!required.ok) return required
   // Без поля: сессией — тот, кто создаёт; ключом — без владельца.
-  const owner = await checkOwner(ctx.db, defaultOwner(input.ownerId, ctx.actorId), undefined)
+  const owner = await checkNewOwner(ctx.db, input.ownerId, ctx.actorId)
   if (!owner.ok) return owner
+  const { ownerId, ...warnings } = owner.value
   const row = await ctx.db
     .insertInto('organization')
     .values({
@@ -396,13 +403,13 @@ async function createOrganization(
       address: input.address ?? null,
       website: input.website ?? null,
       custom: customInsert(custom.value),
-      owner_id: owner.value,
+      owner_id: ownerId,
       created_by: ctx.actorId,
     })
     .returningAll()
     .executeTakeFirstOrThrow()
   await finishCustom(ctx, { type: 'organization', id: row.id }, custom.value, { history: false })
-  return ok(await view(ctx, row))
+  return ok({ ...(await view(ctx, row)), ...warnings })
 }
 
 /** Маршруты организаций: `/v1/organizations`. */

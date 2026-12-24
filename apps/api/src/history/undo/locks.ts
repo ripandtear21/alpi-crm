@@ -17,8 +17,9 @@ import { currentProject, type RecordRef } from './engine.ts'
 // - Контакты — раньше сделок: откат идёт от сделок к контактам, а слияние, корзина контакта и правка
 //   сделки блокируют контакт раньше сделки (deals/store.ts, lockDeals). Контакты одной группы, между
 //   которыми ключ перенёс номер (units.ts), блокируются все сразу, даже из разных порций.
-// - Сделки (и сделки строк товаров, заметок и файлов порции; тикет crm-build/25), участники и задачи,
-//   которые вернутся со сделками, — tasks/deal-transfer.ts.
+// - Сделки (и сделки строк товаров, заметок и файлов порции; тикет crm-build/25), участники, которым
+//   вернутся записи порции, и задачи — те, что вернутся со сделками, и свои (тикет crm-build/28), —
+//   tasks/deal-transfer.ts.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -97,5 +98,11 @@ export async function lockPortion(
       .forUpdate()
       .execute()
   }
-  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs))
+  const tasks = idsOf('task')
+  const owners = strings([
+    ...(await previousValues(trx, undoId, 'contact', 'ownerId', contacts)),
+    ...(await previousValues(trx, undoId, 'organization', 'ownerId', idsOf('organization'))),
+    ...(await previousValues(trx, undoId, 'task', 'ownerId', tasks)),
+  ])
+  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs), { owners, tasks })
 }
