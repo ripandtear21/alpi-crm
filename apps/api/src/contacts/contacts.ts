@@ -62,6 +62,7 @@ import {
   type DependentRefusal,
   NO_CONTACT_DEPENDENTS,
 } from './dependents.ts'
+import { type ContactRegistrations, contactRegistrations, hasHiddenRecords } from './hidden.ts'
 import {
   type Ctx,
   fail,
@@ -77,7 +78,6 @@ import {
   typed,
   UUID,
 } from './http.ts'
-import { type ContactRegistrations, contactRegistrations, hasHiddenRecords } from './hidden.ts'
 import { emailsOfContacts, keysOfContact } from './keys.ts'
 import {
   contactListRows,

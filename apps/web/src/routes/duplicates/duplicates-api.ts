@@ -49,10 +49,7 @@ export interface DuplicateCounts {
 }
 
 /** Что перейдёт при слиянии: из ответа `…/merge/preview` — то, что показывает экран. */
-export type MergePreview = Omit<
-  ContactMergePreview,
-  'survivor' | 'merged' | 'duplicateMarkCleared'
->
+export type MergePreview = Omit<ContactMergePreview, 'survivor' | 'merged' | 'duplicateMarkCleared'>
 
 export interface DuplicatesApi {
   /** null — нет права «контакти: змінювати» (API ответил 403). */
