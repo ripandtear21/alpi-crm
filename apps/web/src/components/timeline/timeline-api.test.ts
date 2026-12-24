@@ -44,7 +44,7 @@ describe('клиент ленты: задачи «Фокуса»', () => {
     expect(await api.taskOwners('project-1')).toEqual([{ id: 'u1', name: 'Олена' }])
     await api.deleteTask('project-1', 'task-1')
     expect(calls).toEqual([
-      { url: '/api/v1/tasks/owners?for=filter', method: 'GET' },
+      { url: '/api/v1/tasks/owners?for=filter&withDisabled=true', method: 'GET' },
       { url: '/api/v1/tasks/task-1', method: 'DELETE' },
     ])
   })

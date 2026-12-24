@@ -1,12 +1,13 @@
 import type {
   BulkJobProgress,
   MemberListEntry,
+  MemberRecords,
   MemberSummary,
   ProjectAccess,
   TeamSummary,
 } from '@alpi/shared'
 import { accessOf } from './fake-access.ts'
-import { type MembersApi, MembersApiError } from './members-api.ts'
+import type { MembersApi } from './members-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
 // Подставной клиент участников и команд для тестов: данные в памяти, вызовы записываются.
@@ -22,11 +23,13 @@ export interface FakeMembersApi extends MembersApi {
   failNextWith: string | null
   members: MemberListEntry[]
   teams: TeamSummary[]
-  /** Открытые сделки участников: отключение с ними — 409 HAS_OPEN_DEALS с числом. */
-  openDeals: Record<string, number>
+  /** Сколько записей числится за участниками (нет в карте — ничего). */
+  records: Record<string, MemberRecords>
   /** Массовые операции передачи: id → ход, который вернёт bulkJob (сразу законченный). */
   jobs: Map<string, BulkJobProgress>
 }
+
+const NO_RECORDS = { deals: 0, tasks: 0, contacts: 0, organizations: 0 }
 
 export function fakeMembersApi({
   access = accessOf('admin'),
@@ -61,10 +64,17 @@ export function fakeMembersApi({
       },
     ],
     teams: [],
-    openDeals: {},
+    records: {},
     jobs: new Map(),
-    async list() {
-      return structuredClone(api.members)
+    list: async () => structuredClone(api.members),
+    async listWithRecords() {
+      return structuredClone(
+        api.members.map((m) => ({
+          transferJobId: null,
+          ...m,
+          records: { ...NO_RECORDS, ...api.records[m.userId] },
+        })),
+      )
     },
     async addExisting(_projectId, input) {
       record('addExisting', input)
@@ -105,26 +115,29 @@ export function fakeMembersApi({
     setAcceptsNewDeals: (_p, userId, value) =>
       change('setAcceptsNewDeals', userId, { acceptsNewDeals: value }),
     async disable(_p, userId) {
-      const count = api.openDeals[userId] ?? 0
-      if (count > 0) {
-        record('disable', userId)
-        throw new MembersApiError(409, 'HAS_OPEN_DEALS', { count })
-      }
-      return change('disable', userId, { disabled: true })
+      const disabled = await change('disable', userId, { disabled: true })
+      // Команда остаётся без тимлида.
+      for (const team of api.teams) if (team.leadUserId === userId) team.leadUserId = null
+      return disabled
     },
     enable: (_p, userId) => change('enable', userId, { disabled: false }),
     async issueTemporaryPassword(_projectId, userId) {
       record('issueTemporaryPassword', userId)
       const member = api.members.find((m) => m.userId === userId)
-      if (!member || member.disabled) throw new MembersApiError(404, 'MEMBER_NOT_FOUND')
-      if (member.hasPassword) throw new MembersApiError(409, 'MEMBER_HAS_PASSWORD')
+      if (!member || member.disabled) throw new RolesApiError(404, 'MEMBER_NOT_FOUND')
+      if (member.hasPassword) throw new RolesApiError(409, 'MEMBER_HAS_PASSWORD')
       member.hasPassword = true
       return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-7654321' }
     },
-    async transferDeals(_projectId, userId, input) {
-      record('transferDeals', userId, input)
-      const total = api.openDeals[userId] ?? 0
-      api.openDeals[userId] = 0
+    async transfer(_projectId, userId, input) {
+      record('transfer', userId, input)
+      const held = { ...NO_RECORDS, ...api.records[userId] }
+      let total = 0
+      for (const kind of input.kinds) {
+        total += held[kind]
+        held[kind] = 0
+      }
+      api.records[userId] = held
       const id = `job-${nextId++}`
       const started: BulkJobProgress = {
         id,

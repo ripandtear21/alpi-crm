@@ -2,6 +2,7 @@ import { can } from '@alpi/shared'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type CSSProperties, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useOwnerOptions } from '../../../components/filter-menu/filter-owners.ts'
 import { PageToolbar, ToolbarRow } from '../../../components/page-toolbar/page-toolbar.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import {
@@ -285,7 +286,8 @@ export function TasksCalendarPage({
         ? format.formatDateRange(from, to)
         : format.formatMonthYear(anchor)
 
-  const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
+  const ownerOptions = useOwnerOptions(filterOwners.data ?? [])
+  const ownerNames = new Map(ownerOptions.map((o) => [o.id, o.name] as const))
   const days = daysFrom(from, to)
   const tasksOn = (date: string) => tasks.filter((task) => coversDay(task, date))
   // Сворачивается только неделя: «День» — один день целиком, его открывает и «ще N» месяца.
@@ -337,7 +339,7 @@ export function TasksCalendarPage({
                         })
                   }
                   legend={tt('screen.ownerLegend')}
-                  options={(filterOwners.data ?? []).map((owner) => ({
+                  options={ownerOptions.map((owner) => ({
                     id: owner.id,
                     label: owner.name,
                   }))}

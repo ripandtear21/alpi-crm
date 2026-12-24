@@ -8,7 +8,7 @@ import type { BulkActionRegistry } from '../../bulk/registry.ts'
 import type { BulkJobSummary } from '../../bulk/routes.ts'
 import { type BulkJobMessage, failBulkJob, runBulkJob } from '../../bulk/runner.ts'
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
-import { TRANSFER_DEALS_ACTION, transferDeals } from '../../deals/transfer.ts'
+import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../../members/transfer-records.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
 import { createRole } from '../../testing/api-key.ts'
 import type { UndoProgress, UndoStartedResponse } from '../routes.ts'
@@ -63,7 +63,7 @@ describe('откат массовой операции со сделками', (
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_bulk_undo')
     actions = new Map([
-      [TRANSFER_DEALS_ACTION, transferDeals],
+      [MEMBER_TRANSFER_ACTION, transferMemberRecords],
       ...DEAL_BULK_REGISTRY,
       [HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)],
     ])
@@ -332,14 +332,14 @@ describe('откат массовой операции со сделками', (
       expect(await events('deal.owner_changed', ids, admin.id)).toHaveLength(10)
     })
 
-    it('deals.transfer (передача сделок участника): прежний ответственный, deal.owner_changed', async () => {
+    it('members.transfer (передача записей участника): прежний ответственный, deal.owner_changed', async () => {
       const leaving = await h.signIn('user')
       await h.addMember(projectA, leaving.id, 'manager')
       const ids = (await seedDeals(10, { ownerId: leaving.id })).map((d) => d.id)
       const job = await json<BulkJobSummary>(
-        await head.call(app, 'POST', `/v1/members/${leaving.id}/transfer-deals`, {
+        await admin.call(app, 'POST', `/v1/members/${leaving.id}/transfer`, {
           project: projectA,
-          body: { toUserId: colleague.id },
+          body: { kinds: ['deals'], toUserIds: [colleague.id] },
         }),
         202,
       )
@@ -351,17 +351,18 @@ describe('откат массовой операции со сделками', (
       expect((await deals(ids)).every((d) => d.owner_id === leaving.id)).toBe(true)
       expect(sorted(reverted(report.items, 'ownerId'))).toEqual(sorted(ids))
       await expectHistory(report.id, ids, 'ownerId')
-      expect(await events('deal.owner_changed', ids, admin.id)).toHaveLength(10)
+      // Передал и отменил администратор: по событию на сделку за каждое.
+      expect(await events('deal.owner_changed', ids, admin.id)).toHaveLength(20)
     })
 
-    it('deals.transfer: участник уже отключён — сделки пропущены с OWNER_NOT_MEMBER', async () => {
+    it('members.transfer: участник уже отключён — сделки всё равно возвращаются ему', async () => {
       const gone = await h.signIn('user')
       await h.addMember(projectA, gone.id, 'manager')
       const ids = (await seedDeals(2, { ownerId: gone.id })).map((d) => d.id)
       const job = await json<BulkJobSummary>(
-        await head.call(app, 'POST', `/v1/members/${gone.id}/transfer-deals`, {
+        await admin.call(app, 'POST', `/v1/members/${gone.id}/transfer`, {
           project: projectA,
-          body: { toUserId: colleague.id },
+          body: { kinds: ['deals'], toUserIds: [colleague.id] },
         }),
         202,
       )
@@ -375,12 +376,8 @@ describe('откат массовой операции со сделками', (
 
       const report = await undo(admin, await operationOf(job.id))
 
-      expect((await deals(ids)).every((d) => d.owner_id === colleague.id)).toBe(true)
-      expect(report.items).toEqual(
-        ids.map(() =>
-          expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'OWNER_NOT_MEMBER' }),
-        ),
-      )
+      expect((await deals(ids)).every((d) => d.owner_id === gone.id)).toBe(true)
+      expect(report.counts.records).toEqual({ reverted: 2, skipped: 0 })
     })
 
     it('deals.trash: сделки вернулись из корзины, история deletedAt — от того, кто откатил', async () => {

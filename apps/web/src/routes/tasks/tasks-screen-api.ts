@@ -111,7 +111,7 @@ export class BulkTasksError extends TasksApiError {
 export interface TasksScreenApi {
   /** Задачи по отбору, по началу; не больше MAX_SCREEN_TASKS. */
   list(projectId: string, query: TasksScreenQuery): Promise<TasksScreenPage>
-  /** Чьи задачи роль видит — для фильтра «Відповідальний». */
+  /** Чьи задачи роль видит — для фильтра «Відповідальний»; и отключённые, за которыми есть записи. */
   filterOwners(projectId: string): Promise<TaskOwner[]>
   bulk(projectId: string, request: BulkTaskRequest): Promise<BulkTaskResponse>
   /** Воронки и этапы — варианты условий по сделке задачи. */
@@ -232,7 +232,8 @@ export function createTasksScreenApi(
   return {
     list: (projectId, query) => load(projectId, query, 'names'),
     listForCalendar: (projectId, query) => load(projectId, query),
-    filterOwners: (projectId) => send(projectId, 'GET', '/tasks/owners?for=filter'),
+    filterOwners: (projectId) =>
+      send(projectId, 'GET', '/tasks/owners?for=filter&withDisabled=true'),
     bulk: (projectId, request) => send(projectId, 'POST', '/tasks/bulk', request),
     pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),
     access: (projectId) => send(projectId, 'GET', '/project/access', undefined, '/api'),

@@ -43,6 +43,12 @@ import {
   filterMenuKeys,
   useSavedFilters,
 } from '../../components/filter-menu/filter-menu-queries.ts'
+import {
+  filterOwnersQuery,
+  useAssignees,
+  useFilterOwners,
+  useOwnerOptions,
+} from '../../components/filter-menu/filter-owners.ts'
 import { PinnedFilters } from '../../components/filter-menu/pinned-filters.tsx'
 import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
 import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
@@ -557,16 +563,15 @@ function BoardView({
     queryFn: () => api.pipelines(projectId),
     retry: false,
   })
-  const owners = useQuery({
-    queryKey: boardKey(projectId, 'owners'),
-    queryFn: () => api.owners(projectId),
-    retry: false,
-  })
+  const ownersQuery = filterOwnersQuery(api.menu, projectId)
+  const assignees = useAssignees(ownersQuery) ?? []
   const teams = useQuery({
     queryKey: boardKey(projectId, 'teams'),
     queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
+  const filterOwners = useFilterOwners(api.menu, projectId)
+  const ownerOptions = useOwnerOptions(filterOwners)
   const saved = useSavedFilters(api.menu, projectId, 'deals')
   // «Сортувати за» (тикет crm-filters/24): адрес или выбор на экране, иначе настройка
   // пользователя на сервере (Board ждёт её ответа), иначе память браузера.
@@ -685,7 +690,7 @@ function BoardView({
   const cardFormat: CustomFormat = {
     language: i18n.language,
     formatter: format,
-    users: new Map((owners.data ?? []).map((o) => [o.id, o.name] as const)),
+    users: new Map(assignees.map((o) => [o.id, o.name] as const)),
     yes: t('card.yes'),
     no: t('card.no'),
   }
@@ -698,7 +703,7 @@ function BoardView({
   // Товары, типы задач и причины проигрыша — у условий-ссылок, как в списке (тикет crm-filters/32).
   const directories = useConditionDirectories(api.menu, projectId)
   const options = {
-    ...dealFilterOptions(active, owners.data ?? [], { teams: teams.data ?? [], ...directories }),
+    ...dealFilterOptions(active, ownerOptions, { teams: teams.data ?? [], ...directories }),
     ...nextTask.options,
   }
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
@@ -851,7 +856,7 @@ function BoardView({
                         projectId={projectId}
                         pipelines={active}
                         pipelineId={pipeline.id}
-                        ownersKey={boardKey(projectId, 'owners')}
+                        ownersQuery={ownersQuery}
                         userId={userId}
                         onClose={() => showWindow(null)}
                         onCreated={() => {
@@ -902,7 +907,7 @@ function BoardView({
                   type="deals"
                   selection={menu.selection}
                   onSelect={select}
-                  owners={{ users: owners.data ?? [], teams: teams.data ?? [] }}
+                  owners={{ users: filterOwners, teams: teams.data ?? [] }}
                   userId={userId}
                   onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
                   onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}
@@ -1363,7 +1368,7 @@ function BoardView({
           fields={customFields}
           values={filling.deal.custom ?? {}}
           permissions={access.data?.permissions ?? null}
-          members={(owners.data ?? []).map((o) => ({
+          members={assignees.map((o) => ({
             userId: o.id,
             name: o.name,
             disabled: false,

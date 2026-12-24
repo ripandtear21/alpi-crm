@@ -166,6 +166,8 @@
     "permissionsChanged": "змінено права",
     "teamChanged": "{{user}}: {{before}} → {{after}}",
     "noTeam": "без команди",
+    "noLead": "без тімліда",
+    "leadDisabled": "{{user}}; команда {{team}} залишилася без тімліда",
     "teamCreated": "{{team}}, тімлід {{lead}}",
     "leadAssigned": "{{team}}: {{before}} → {{after}}",
     "inside": "{{parent}}: {{name}}",

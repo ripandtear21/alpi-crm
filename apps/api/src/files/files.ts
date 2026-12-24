@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Database } from '@alpi/db'
+import { afterCommit, afterRollback, type Database } from '@alpi/db'
 import { isRecognizedFileType, OCTET_STREAM } from '@alpi/shared'
 import { Hono } from 'hono'
 import type { Selectable } from 'kysely'
@@ -184,6 +184,8 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
     if (error instanceof TooLarge) return tooLarge(c)
     throw error
   }
+  // Запрос откатится (ошибка записи строки, участие отключили за время потока) — объект лишний.
+  afterRollback(c.get('db'), () => storage.delete(key))
   if (counter.bytes === 0) {
     await storage.delete(key)
     return fail(c, refuse(422, 'FILE_EMPTY'))
@@ -197,25 +199,20 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
     await storage.delete(key)
     return fail(c, current)
   }
-  try {
-    await c
-      .get('db')
-      .insertInto('file')
-      .values({
-        id,
-        project_id: projectId,
-        ...targetValues(entity.value),
-        name,
-        content_type: sniffer.type(),
-        size: counter.bytes,
-        storage_key: key,
-        author_id: c.get('session').user.id,
-      })
-      .execute()
-  } catch (error) {
-    await storage.delete(key)
-    throw error
-  }
+  await c
+    .get('db')
+    .insertInto('file')
+    .values({
+      id,
+      project_id: projectId,
+      ...targetValues(entity.value),
+      name,
+      content_type: sniffer.type(),
+      size: counter.bytes,
+      storage_key: key,
+      author_id: c.get('session').user.id,
+    })
+    .execute()
   const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
   return c.json<FileView>(view(row), 201)
 }
@@ -278,11 +275,8 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   const writable = await entityFor(c, type, entity.id, 'write')
   if (!writable.ok) return writable
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
-  // shortcut: объект удаляется до фиксации транзакции запроса; если фиксация сорвётся, строка
-  // останется без содержимого (скачивание — 500). Перенести удаление на «после фиксации», когда
-  // у контекста проекта появится такой крючок (он же нужен уборке объектов при окончательном
-  // удалении записи из корзины — эпик эксплуатации).
-  await storage.delete(file.storage_key)
+  // Содержимое — только после фиксации: запрос откатится — строка вернётся, а файл нет.
+  afterCommit(c.get('db'), () => storage.delete(file.storage_key))
   return ok(null)
 }
 
@@ -314,9 +308,7 @@ async function purgeFile(c: Ctx, type: EntityType, storage: FileStorage): Promis
   if (!found.ok) return found
   const { file } = found.value
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
-  // shortcut: объект удаляется до фиксации транзакции запроса, как в deleteFile; перенести на
-  // «после фиксации» вместе с ним, когда у контекста проекта появится такой крючок.
-  await storage.delete(file.storage_key)
+  afterCommit(c.get('db'), () => storage.delete(file.storage_key))
   return ok(null)
 }
 

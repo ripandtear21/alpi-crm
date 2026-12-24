@@ -84,7 +84,13 @@ import {
   patchContactRoute,
   searchContactsRoute,
 } from './openapi.ts'
-import { checkOwner, defaultOwner, type OwnerErrorCode, readOwnerId } from './owner.ts'
+import {
+  checkNewOwner,
+  checkOwner,
+  type OwnerErrorCode,
+  type OwnerWarnings,
+  readOwnerId,
+} from './owner.ts'
 import {
   hiddenAmong,
   liveContacts,
@@ -753,7 +759,7 @@ export async function insertContact(
 async function createContact(
   ctx: ContactContext,
   input: ContactInput,
-): Promise<Result<SavedContactView>> {
+): Promise<Result<SavedContactView & OwnerWarnings>> {
   if (input.organizationId && !(await organizationExists(ctx.db, input.organizationId))) {
     return refuse(404, 'ORGANIZATION_NOT_FOUND')
   }
@@ -765,8 +771,9 @@ async function createContact(
   )
   if (!required.ok) return required
   // Без поля: сессией — тот, кто создаёт; ключом — без владельца.
-  const owner = await checkOwner(ctx.db, defaultOwner(input.ownerId, ctx.actorId), undefined)
+  const owner = await checkNewOwner(ctx.db, input.ownerId, ctx.actorId)
   if (!owner.ok) return owner
+  const { ownerId, ...warnings } = owner.value
   await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
   const row = await insertContact(
     ctx,
@@ -779,12 +786,12 @@ async function createContact(
       emails: input.emails ?? [],
       duplicateOf: await findEmailContact(ctx.db, input.emails ?? []),
       custom: customInsert(custom.value),
-      ownerId: owner.value,
+      ownerId,
     },
     (inserted) =>
       finishCustom(ctx, { type: 'contact', id: inserted.id }, custom.value, { history: false }),
   )
-  return ok(await saved(ctx, await contactView(ctx, row)))
+  return ok({ ...(await saved(ctx, await contactView(ctx, row))), ...warnings })
 }
 
 /** Подписи номеров {номер: подпись} — в строку истории телефонов; undefined — подписей нет. */
@@ -1158,7 +1165,7 @@ async function contactsByFilter(
 export async function createContactInRequest(
   c: Ctx,
   body: Record<string, unknown>,
-): Promise<Result<SavedContactView>> {
+): Promise<Result<SavedContactView & OwnerWarnings>> {
   const input = parseInput(body, true)
   if (!input.ok) return input
   return createContact(await contactContext(c, NO_CONTACT_DEPENDENTS), input.value)

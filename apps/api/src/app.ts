@@ -39,7 +39,6 @@ import { intakeSourcesRoutes } from './intake/sources.ts'
 import { lostReasonsRoutes } from './lost-reasons/lost-reasons.ts'
 import { teamDirectoryRoutes, usersRoutes } from './members/directory.ts'
 import { membersRoutes } from './members/members.ts'
-import { OPEN_MEMBER_DEALS, type OpenDealsChecker } from './members/open-deals.ts'
 import { memberTransferRoutes } from './members/transfer.ts'
 import { contactMergeRoutes } from './merge/contacts.ts'
 import { dealMergeRoutes, mergesRoutes } from './merge/deals.ts'
@@ -97,8 +96,6 @@ export interface AppDeps {
   auth: Auth
   /** Подключение ролью приложения (член alpi_app): под ней действует изоляция проектов. */
   db: Kysely<Database>
-  /** Открытые сделки участника — для отключения участия; по умолчанию — по таблице deal. */
-  openDeals?: OpenDealsChecker
   /** Массовые действия и очередь pg-boss (apps/api/src/jobs/jobs.ts); без них действий нет. */
   bulk?: BulkDeps
   /** Открытые сделки на этапе — для удаления этапа; по умолчанию — по таблице deal. */
@@ -276,7 +273,6 @@ function v1Routes({
 export function createApp({
   auth,
   db,
-  openDeals = OPEN_MEMBER_DEALS,
   bulk = NO_BULK,
   stageDeals = OPEN_STAGE_DEALS,
   contactDependents = DEAL_CONTACT_DEPENDENTS,
@@ -355,7 +351,7 @@ export function createApp({
       .use('*', mirrorMode())
       .route('/project', currentProjectRoutes())
       .route('/roles', rolesRoutes())
-      .route('/members', membersRoutes({ auth, openDeals }))
+      .route('/members', membersRoutes({ auth }))
       .route('/teams', teamsRoutes())
       .route('/audit', auditRoutes())
       // Маршруты /api/v1 (прокси отдаёт API путь без /api): разделы эпика сделок.

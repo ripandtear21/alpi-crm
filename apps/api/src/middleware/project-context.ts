@@ -46,7 +46,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * - нет заголовка — 400 PROJECT_REQUIRED;
  * - проекта нет, пользователь в нём не состоит или его участие отключено — одинаковый 403 PROJECT_FORBIDDEN, чтобы
  *   ответ не выдавал, существует ли проект.
- * Ошибка обработчика откатывает транзакцию проекта. Чтение — под пределом времени
+ * Участие проверяется на каждом запросе: отключённый получает отказ на следующем же. Запись,
+ * начатая до отключения (долгая загрузка файла), проверяется ещё раз перед фиксацией (тикет
+ * crm-build/28). Ошибка обработчика откатывает транзакцию проекта. Чтение — под пределом времени
  * `readTimeoutMs` (http/query-limit.ts).
  */
 export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_TIMEOUT_MS) {
@@ -88,8 +90,16 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
         // Hono перехватывает ошибку обработчика сам (ответ 500 уже готов) и не пробрасывает её
         // сюда: без этой строки транзакция с частью изменений зафиксировалась бы.
         if (c.error) throw c.error
+        if (SAFE_METHODS.has(c.req.method) || c.res.status >= 400) return
+        if (!(await stillMember(trx, session.user.id))) throw new MembershipEnded()
       })
     } catch (error) {
+      if (error instanceof MembershipEnded) {
+        // Ответ обработчика уже готов; без сброса Hono сложил бы его заголовки с новыми.
+        c.res = undefined
+        c.res = problem(c, 403, 'PROJECT_FORBIDDEN')
+        return
+      }
       if (c.error !== undefined && error === c.error) return
       throw error
     }
@@ -97,6 +107,25 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
       return problem(c, 403, 'PROJECT_FORBIDDEN')
     }
   })
+}
+
+/** Участие отключили, пока шёл изменяющий запрос: его транзакция откатывается. */
+class MembershipEnded extends Error {}
+
+/**
+ * Участие ещё действует — или его отключил сам же этот запрос (человек отключил себя; now() —
+ * время начала транзакции, у каждой своё). Строка — FOR SHARE до фиксации: отключение
+ * (members/service.ts) дождётся этой записи, и после его ответа новых записей человека не появится.
+ */
+async function stillMember(trx: Transaction<Database>, userId: string): Promise<boolean> {
+  const row = await trx
+    .selectFrom('project_member')
+    .select('id')
+    .where('user_id', '=', userId)
+    .where((eb) => eb.or([eb('disabled_at', 'is', null), eb('disabled_at', '=', sql<Date>`now()`)]))
+    .forShare()
+    .executeTakeFirst()
+  return row !== undefined
 }
 
 /** Как часто обновляется отметка последнего запроса ключа: не пишем в базу на каждый запрос. */

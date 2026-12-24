@@ -95,6 +95,7 @@ const migrationNames = [
   '0073_lost_without_reason',
   '0074_seven_card_fields',
   '0075_phones_as_entered',
+  '0076_team_without_lead',
 ]
 
 /**
@@ -473,6 +474,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0076_team_without_lead', 'Down', 'Success'],
           ['0075_phones_as_entered', 'Down', 'Success'],
           ['0074_seven_card_fields', 'Down', 'Success'],
           ['0073_lost_without_reason', 'Down', 'Success'],
@@ -589,6 +591,7 @@ describe('схема и изоляция проектов', () => {
           ['0073_lost_without_reason', 'Success'],
           ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
+          ['0076_team_without_lead', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3469,6 +3472,7 @@ describe('схема и изоляция проектов', () => {
           ['0073_lost_without_reason', 'Success'],
           ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
+          ['0076_team_without_lead', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

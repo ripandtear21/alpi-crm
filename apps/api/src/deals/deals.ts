@@ -30,6 +30,7 @@ import {
   requiredText,
   UUID,
 } from '../contacts/http.ts'
+import { type NewOwner, newOwner, type OwnerWarnings } from '../contacts/owner.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitDealChanges, emitDealCreated } from '../events/deal-events.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
@@ -394,6 +395,11 @@ async function resolveOwner(
     : refuse(422, 'OWNER_NOT_MEMBER')
 }
 
+/** Ответственный новой сделки; ключ API назвал отключённого — без него (contacts/owner.ts). */
+async function newDealOwner(ctx: DealContext, requested: string | null): Promise<Result<NewOwner>> {
+  return newOwner(ctx.db, await resolveOwner(ctx, requested, undefined), requested, ctx.actorId)
+}
+
 // ---- Изменение и история --------------------------------------------------------------------
 
 /**
@@ -528,7 +534,7 @@ async function insertDeal(
   ctx: DealContext,
   deal: NewDeal,
   requirements: StageRequirements,
-): Promise<Result<DealView>> {
+): Promise<Result<DealView & OwnerWarnings>> {
   const custom = await prepareCustom(ctx, 'deal', {}, deal.custom)
   if (!custom.ok) return custom
   const place = await placement(ctx, deal.pipelineId, deal.stageId)
@@ -545,15 +551,16 @@ async function insertDeal(
   if (deal.organizationId !== null && !(await organizationExists(ctx, deal.organizationId))) {
     return refuse(404, 'ORGANIZATION_NOT_FOUND')
   }
-  const owner = await resolveOwner(ctx, deal.ownerId, undefined)
+  const owner = await newDealOwner(ctx, deal.ownerId)
   if (!owner.ok) return owner
+  const { ownerId, ...warnings } = owner.value
   const inserted = await guardedWrite(ctx, () =>
     insertDealRow(ctx, {
       title: deal.title,
       placement: place.value,
       amount: deal.amount,
       currency: deal.currency,
-      ownerId: owner.value,
+      ownerId,
       contactId: deal.contactId,
       organizationId: deal.organizationId,
       expectedCloseDate: deal.expectedCloseDate,
@@ -562,7 +569,7 @@ async function insertDeal(
   )
   if (!inserted.ok) return inserted
   const row = await finishNewDeal(ctx, inserted.value.id, custom.value)
-  return ok(await dealView(ctx, row))
+  return ok({ ...(await dealView(ctx, row)), ...warnings })
 }
 
 const CREATE_KEYS = [...FIELD_KEYS, 'pipelineId', 'stageId', 'contactId', 'contact', 'labelIds']
@@ -576,7 +583,7 @@ async function createDeal(
   c: Ctx,
   ctx: DealContext,
   requirements: StageRequirements,
-): Promise<Result<DealView>> {
+): Promise<Result<DealView & OwnerWarnings>> {
   const body = await readBody(c)
   if (!body) return invalid('')
   const extra = unknownKey(body, CREATE_KEYS)
@@ -617,10 +624,12 @@ async function createDeal(
 
   return rollbackOnRefusal(ctx, async () => {
     let id = contactId
+    let warnings: OwnerWarnings = {}
     if (id === undefined) {
       const created = await createContactInRequest(c, newContact as Record<string, unknown>)
       if (!created.ok) return created
       id = created.value.id
+      if (created.value.warnings) warnings = { warnings: created.value.warnings }
     }
     const deal = await insertDeal(
       ctx,
@@ -638,9 +647,11 @@ async function createDeal(
       },
       requirements,
     )
-    if (!deal.ok || labels.length === 0) return deal
+    if (!deal.ok) return deal
+    if (deal.value.warnings) warnings = { warnings: deal.value.warnings }
+    if (labels.length === 0) return ok({ ...deal.value, ...warnings })
     await insertDealLabels(ctx, deal.value.id, labels)
-    return ok(await dealView(ctx, await reloadDeal(ctx, deal.value.id)))
+    return ok({ ...(await dealView(ctx, await reloadDeal(ctx, deal.value.id))), ...warnings })
   })
 }
 
@@ -1429,7 +1440,8 @@ export function dealsRoutes({
   app.get('/owners', view, async (c) => {
     const mode = c.req.query('for') ?? 'filter'
     if (mode !== 'filter' && mode !== 'write') return fail(c, invalid('for'))
-    return respond(c, ok(await dealOwners(await dealContext(c), mode)))
+    const withDisabled = c.req.query('withDisabled') === 'true'
+    return respond(c, ok(await dealOwners(await dealContext(c), mode, withDisabled)))
   })
   app.openapi(
     getDealRoute,

@@ -132,10 +132,15 @@ function useSummary() {
       }
       case 'member.added':
       case 'member.created':
-      case 'member.disabled':
       case 'member.enabled':
       case 'member.password_issued':
         return entry.entityName ?? entry.entityId ?? ''
+      // Вёл команду — она осталась без тимлида (тикет crm-build/28).
+      case 'member.disabled': {
+        const user = entry.entityName ?? entry.entityId ?? ''
+        const team = (entry.details.ledTeam as { name?: unknown } | undefined)?.name
+        return typeof team === 'string' ? t('summary.leadDisabled', { user, team }) : user
+      }
       case 'member.team_changed':
         return t('summary.teamChanged', {
           user: entry.entityName ?? entry.entityId ?? '',
@@ -174,7 +179,7 @@ function useSummary() {
       case 'team.lead_assigned':
         return t('summary.leadAssigned', {
           team: text(entry.details.team),
-          before: text(before.leadName),
+          before: text(before.leadName) || t('summary.noLead'),
           after: text(after.leadName),
         })
       case 'bulk.started':
