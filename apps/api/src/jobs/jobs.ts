@@ -29,7 +29,7 @@ import { FIELD_RETYPE_BATCH_SIZE, type FieldRetypeMessage, retypeField } from '.
 import { type InboundReplayMessage, replayInbound } from '../intake/replay.ts'
 import { failInboundReplay } from '../intake/replay-status.ts'
 import { purgeNotifications } from '../notifications/purge.ts'
-import { sendTaskReminders } from '../notifications/reminders.ts'
+import { sendMorningReminders, sendTaskReminders } from '../notifications/reminders.ts'
 import {
   createPipedriveClient,
   createRateGate,
@@ -103,7 +103,8 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 //   последней загруженной даты до завтра. Общий справочник, без withProject; сбой НБУ — ошибка
 //   задачи, pg-boss повторяет.
 // - task-reminders — каждую минуту: напоминания о задачах в колокольчик
-//   (notifications/reminders.ts, тикет crm-tasks/11), проекты по одному, каждый в withProject;
+//   (notifications/reminders.ts, тикет crm-tasks/11), проекты по одному, каждый в withProject; там же —
+//   утреннее, о задачах дня без времени (тикет crm-tasks/18);
 // - notification-purge — ежедневно: уведомления колокольчика старше 30 дней
 //   (notifications/purge.ts).
 // - pipedrive-poll, pipedrive-reconcile, pipedrive-refresh — только с PIPEDRIVE_API_TOKEN (тикет
@@ -480,7 +481,12 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     }
   })
   await boss.work(QUEUES.taskReminders, polling, async () => {
-    await sendTaskReminders(options.db)
+    // Сбой одного вида не отменяет другой.
+    try {
+      await sendTaskReminders(options.db)
+    } finally {
+      await sendMorningReminders(options.db)
+    }
   })
   await boss.work(QUEUES.notificationPurge, polling, async () => {
     await purgeNotifications(options.db)

@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { sql } from 'kysely'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
 import { sendTaskReminders } from './reminders.ts'
 
@@ -174,6 +176,48 @@ describe('напоминания о задачах (task-reminders)', () => {
     // В начало + 59 с — ещё напоминает.
     await sendTaskReminders(h.appDb, at('2026-12-15T08:00:59Z'))
     expect(await reminders(late)).toHaveLength(1)
+  })
+
+  it('задачи блокирует по порядку id, как передача сделки: взаимной блокировки нет', async () => {
+    const user = await member(projectA)
+    const [low, high] = [randomUUID(), randomUUID()].sort() as [string, string]
+    // Строка с большим id записана первой: без сортировки она и вставлялась бы первой.
+    const ids = [
+      await task(projectA, user, '2026-12-16', '10:00'),
+      await task(projectA, user, '2026-12-16', '10:00'),
+    ]
+    await h.owner
+      .updateTable('task')
+      .set({ id: high })
+      .where('id', '=', ids[0] ?? '')
+      .execute()
+    await h.owner
+      .updateTable('task')
+      .set({ id: low })
+      .where('id', '=', ids[1] ?? '')
+      .execute()
+    const lock = (trx: typeof h.owner, id: string) =>
+      sql`select from task where id = ${id} for update nowait`.execute(trx)
+    const started = await h.owner.transaction().execute(async (trx) => {
+      await lock(trx, low)
+      const running = sendTaskReminders(h.appDb, at('2026-12-16T07:50:00Z'))
+      await vi.waitFor(
+        async () => {
+          const { rows } = await sql<{ n: number }>`
+            select count(*)::int as n from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+          `.execute(h.owner)
+          expect(rows[0]?.n).toBe(1)
+        },
+        { timeout: 20_000 },
+      )
+      // Запуск ждёт первую задачу и второй ещё не держит.
+      await lock(trx, high)
+      return { running }
+    })
+    await started.running
+    expect(await reminders(low)).toHaveLength(1)
+    expect(await reminders(high)).toHaveLength(1)
   })
 
   it('напоминание получает ответственный в своём проекте; отключённому участнику — нет', async () => {

@@ -779,6 +779,7 @@ describe('приёмка crm-tasks: задачи от карточки до ко
       await json<NotificationSettings>(await manager.api('GET', '/v1/notifications/settings')),
     ).toEqual({
       reminderMinutes: 15,
+      morningHour: 9,
     })
     const start = zonedInstant(dated(focusTask).startDate, focusTask.startTime ?? '')
     const at = (minutes: number) => new Date(start.getTime() + minutes * MINUTE)
@@ -795,7 +796,7 @@ describe('приёмка crm-tasks: задачи от карточки до ко
       await json<NotificationSettings>(
         await manager.api('PUT', '/v1/notifications/settings', { body: { reminderMinutes: 5 } }),
       ),
-    ).toEqual({ reminderMinutes: 5 })
+    ).toEqual({ reminderMinutes: 5, morningHour: 9 })
     const tomorrow = addDays(today, 1)
     const later = await json<TaskView>(
       await manager.api('POST', '/v1/tasks', {
