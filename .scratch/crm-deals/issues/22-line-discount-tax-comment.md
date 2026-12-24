@@ -44,11 +44,17 @@ Source: пункт 7 решения владельца 2026-12-24 (`.scratch/crm
 ## Done when
 
 - [ ] Тест функции: процент, сумма, налог сверху, налог в цене, скидка вместе с налогом, 2,5 штуки, округление, нули; примеры посчитаны по описанию Pipedrive, ссылка в тикете.
+  - evidence: test-run pass · `pnpm vitest run packages/shared/src/deal-lines.test.ts` exit 0 · mac - · 77eccb084bfaf9067efb64fcfd0ccd624a81a73e
 - [ ] Тест: SQL и функция дают одно и то же на одном наборе строк.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/line-total.test.ts` exit 0 · mac - · 77eccb084bfaf9067efb64fcfd0ccd624a81a73e
 - [ ] Тесты API: старый запрос без новых полей, правка одного поля, границы, `amount` не изменилась, «підставити» берёт новую сумму.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/line-terms.test.ts apps/api/src/deals/lines.test.ts` exit 0 · mac - · 77eccb084bfaf9067efb64fcfd0ccd624a81a73e
 - [ ] Тесты слияния с откатом, истории, отмены изменений ключа, фильтра по дробному количеству.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/merge/deal-merge.test.ts apps/api/src/history/key-undo apps/api/src/filters/related.test.ts apps/web/src/routes/deals/$dealId/deal-changes.test.tsx` exit 0 · mac - · 77eccb084bfaf9067efb64fcfd0ccd624a81a73e
 - [ ] Миграция вперёд и назад; прежние суммы совпали до копейки; отказ отката на каждом виде новых данных.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/line-discount-tax-comment.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 77eccb084bfaf9067efb64fcfd0ccd624a81a73e
 - [ ] Снимки 390 и 1440 px, обе темы: простая строка, строка со всеми полями, расхождение с суммой сделки. Данные выдуманные.
+  - evidence: screenshot pass · 16 снимков .scratch/crm-deals/evidence/22-*.png, 1440 и 390 px, обе темы, тестовые данные · mac dev · 77eccb084bfaf9067efb64fcfd0ccd624a81a73e
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: деньги, миграция), по снимкам — вид.
