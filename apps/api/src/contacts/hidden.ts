@@ -1,8 +1,8 @@
 import type { Database } from '@alpi/db'
 import { can, type RolePermissions } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { dealInScope } from '../deals/scope.ts'
-import { registrationInScope } from '../registrations/scope.ts'
+import { dealReadPredicate } from '../deals/scope.ts'
+import { registrationReadPredicate } from '../registrations/scope.ts'
 import type { Viewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 
@@ -18,25 +18,18 @@ export interface ContactReader {
   viewer: Viewer
 }
 
-/** Заявка `r` со сделкой `d` видна читающему: право «сделки: смотреть» и registrationInScope. */
-function registrationVisible({ permissions, viewer }: ContactReader) {
-  return can(permissions, 'deals', 'view')
-    ? registrationInScope(permissions.scopes.deals.read, viewer)
-    : sql<SqlBool>`false`
-}
+const seesAll = (
+  { permissions }: Pick<ContactReader, 'permissions'>,
+  resource: 'deals' | 'tasks',
+): boolean => can(permissions, resource, 'view') && permissions.scopes[resource].read === 'all'
 
 /**
  * Есть ли у контакта `id` закрытые от читающего записи: сделка, где он основной или участник,
  * задача или заявка. Записи в корзине и слитые сделки не считаются: их не видно никому.
  */
 export async function hasHiddenRecords(reader: ContactReader, id: string): Promise<boolean> {
-  const { permissions, viewer } = reader
-  const seesAll = (resource: 'deals' | 'tasks') =>
-    can(permissions, resource, 'view') && permissions.scopes[resource].read === 'all'
-  if (seesAll('deals') && seesAll('tasks')) return false
-  const dealVisible = can(permissions, 'deals', 'view')
-    ? dealInScope(sql.ref('d.owner_id'), permissions.scopes.deals.read, viewer)
-    : sql<SqlBool>`false`
+  if (seesAll(reader, 'deals') && seesAll(reader, 'tasks')) return false
+  const dealVisible = dealReadPredicate(reader, sql.ref('d.owner_id'))
   const live = sql`d.deleted_at is null and d.merged_into_id is null`
   const { rows } = await sql<{ hidden: boolean }>`
     select exists (
@@ -52,7 +45,7 @@ export async function hasHiddenRecords(reader: ContactReader, id: string): Promi
       ) or exists (
         select 1 from registration r left join deal d on d.id = r.deal_id
         where r.contact_id = ${id} and (r.deal_id is null or (${live}))
-          and (${registrationVisible(reader)}) is not true
+          and (${registrationReadPredicate(reader)}) is not true
       ) as hidden
   `.execute(reader.db)
   return rows[0]?.hidden ?? false
@@ -60,13 +53,11 @@ export async function hasHiddenRecords(reader: ContactReader, id: string): Promi
 
 /**
  * Заявку `r` со сделкой `d` можно посчитать для читающего, когда говорят, что сотрётся вместе с
- * контактом: как registrationVisible, но и заявки его сделок в корзине — стираются и они.
+ * контактом: как registrationReadPredicate, но и заявки его сделок в корзине — стираются и они.
  */
-function registrationCounted({ permissions, viewer }: Omit<ContactReader, 'db'>) {
-  if (!can(permissions, 'deals', 'view')) return sql<SqlBool>`false`
-  const scope = permissions.scopes.deals.read
-  if (scope === 'all') return sql<SqlBool>`true`
-  return sql<SqlBool>`(d.id is not null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)})`
+function registrationCounted(reader: Omit<ContactReader, 'db'>) {
+  if (seesAll(reader, 'deals')) return sql<SqlBool>`true`
+  return sql<SqlBool>`(d.id is not null and ${dealReadPredicate(reader, sql.ref('d.owner_id'))})`
 }
 
 /** Заявки контакта: сколько из них видит читающий и есть ли другие. */

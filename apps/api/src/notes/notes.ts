@@ -44,7 +44,7 @@ import { noteStartOf } from './start.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
-// Заметку меняет и удаляет её автор (с правом «изменять» запись); чужую — пользователь с правом
+// Свою заметку меняет и удаляет автор с правом «изменять» запись, любую — пользователь с правом
 // «удалять» эту часть системы (.scratch/crm-mvp/spec.md, 13.0.5, пункт 26; тикет crm-deals/30).
 // Всё — в охвате изменения записи. Автор при правке прежний, а кто и когда изменил текст последним
 // — в `editedAt` и `editedByName` (note.edited_at, edited_by; миграция 0087). Прежнее «чужую заметку
@@ -394,13 +394,13 @@ async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   )
 }
 
-/** Пользователь с правом «удалять» меняет и удаляет чужие заметки; ключ — только свои. */
+/** Пользователь с правом «удалять» меняет и удаляет и чужие заметки; ключ — только свои. */
 const changesOthers = (c: Ctx, type: EntityType) =>
   c.get('actor').type === 'user' && entityCan(c, type, 'delete')
 
 /**
- * Заметка записи, которую автор запроса может менять и удалять: свою — с правом «изменять» запись,
- * чужую — changesOthers. Строка блокируется до конца транзакции.
+ * Заметка записи, которую автор запроса может менять и удалять: любую — changesOthers, свою — и с
+ * правом «изменять» запись. Строка блокируется до конца транзакции.
  */
 async function ownNote(
   c: Ctx,
@@ -419,7 +419,7 @@ async function ownNote(
         .executeTakeFirst()
     : undefined
   if (!note) return refuse(404, 'NOTE_NOT_FOUND')
-  const allowed = ownedBy(c, note) ? entityCan(c, type, 'edit') : changesOthers(c, type)
+  const allowed = changesOthers(c, type) || (ownedBy(c, note) && entityCan(c, type, 'edit'))
   if (!allowed) return refuse(403, 'PERMISSION_DENIED')
   const writable = await entityFor(c, type, entity.value.id, 'write')
   if (!writable.ok) return writable
@@ -444,19 +444,19 @@ async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   const found = await ownNote(c, type)
   if (!found.ok) return found
   const { entity, note } = found.value
-  const changed = note.text !== text.value
-  await c
-    .get('db')
-    .updateTable('note')
-    .set({
-      text: text.value,
-      updated_at: new Date(),
-      // Тот же текст — не правка: прежняя отметка остаётся.
-      ...(changed ? editedBy(requestAuthor(c.get('actor'))) : {}),
-    })
-    .where('id', '=', note.id)
-    .execute()
-  if (changed) {
+  // Тот же текст — не правка: ни отметки, ни нового времени. Иначе правка из Pipedrive, сделанная до
+  // такого сохранения, сочлась бы устаревшей и пропала (pipedrive-sync/notes.ts).
+  if (note.text !== text.value) {
+    await c
+      .get('db')
+      .updateTable('note')
+      .set({
+        text: text.value,
+        updated_at: new Date(),
+        ...editedBy(requestAuthor(c.get('actor'))),
+      })
+      .where('id', '=', note.id)
+      .execute()
     await recordNoteChange(c, note.id, { field: 'text', before: note.text, after: text.value })
   }
   return ok(
@@ -569,8 +569,8 @@ export function notesRoutes(type: EntityType) {
   app.openapi(routes.update, async (c) => respond(c, await updateNote(c, type)), hook)
   app.openapi(routes.pin, async (c) => respond(c, await pinNote(c, type, true)), hook)
   app.openapi(routes.unpin, async (c) => respond(c, await pinNote(c, type, false)), hook)
-  // Своя заметка меняется и удаляется с правом «изменять», чужая — с правом «удалять»: проверка в
-  // ownNote.
+  // Своя заметка меняется и удаляется с правом «изменять» или «удалять», чужая — «удалять»: проверка
+  // в ownNote.
   app.openapi(
     routes.remove,
     async (c) => {

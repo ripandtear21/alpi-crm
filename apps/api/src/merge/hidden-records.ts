@@ -1,7 +1,8 @@
 import { can } from '@alpi/shared'
-import { type RawBuilder, sql } from 'kysely'
-import { dealInScope } from '../deals/scope.ts'
-import { registrationInScope } from '../registrations/scope.ts'
+import { sql } from 'kysely'
+import { dealReadPredicate } from '../deals/scope.ts'
+import { registrationReadPredicate } from '../registrations/scope.ts'
+import { movedDealIds } from './contact-registry.ts'
 import { type MergeActor, type MovedItem, moved, skipped, type UndoSkip } from './registry.ts'
 
 // Чужие сделки и заявки контакта в ответах слияния (тикет crm-deals/30; .scratch/crm-mvp/spec.md,
@@ -26,12 +27,12 @@ const itemIds = (items: readonly MovedItem[]) => [
 
 /** Какие из сделок `ids` в охвате чтения сделок пользователя; стёртых здесь нет. */
 async function visibleDealIds(actor: MergeActor, ids: readonly string[]): Promise<Set<string>> {
-  if (ids.length === 0 || !can(actor.permissions, 'deals', 'view')) return new Set()
+  if (ids.length === 0) return new Set()
   const rows = await actor.db
     .selectFrom('deal')
     .select('id')
     .where('id', 'in', [...ids])
-    .where(dealInScope(sql.ref('deal.owner_id'), actor.permissions.scopes.deals.read, actor.viewer))
+    .where(dealReadPredicate(actor))
     .execute()
   return new Set(rows.map((row) => row.id))
 }
@@ -40,14 +41,14 @@ export async function dealCounts(
   actor: MergeActor,
   items: readonly MovedItem[],
 ): Promise<DealCounts> {
-  const deals = items.filter((item) => item.kind === 'deal' || item.kind === 'deal_participant')
-  const visible = await visibleDealIds(actor, itemIds(deals))
+  const ids = movedDealIds(items)
+  const visible = await visibleDealIds(actor, ids)
   const seen = (kind: string) =>
-    deals.filter((item) => item.kind === kind && visible.has(item.itemId ?? '')).length
+    items.filter((item) => item.kind === kind && visible.has(item.itemId ?? '')).length
   return {
     deals: seen('deal'),
     participations: seen('deal_participant'),
-    dealsHidden: deals.some((item) => !visible.has(item.itemId ?? '')),
+    dealsHidden: visible.size < ids.length,
   }
 }
 
@@ -58,9 +59,7 @@ async function visibleRegistrationIds(
   ids: readonly string[],
 ): Promise<Set<string>> {
   if (ids.length === 0) return new Set()
-  const inScope: RawBuilder<unknown> = can(actor.permissions, 'deals', 'view')
-    ? registrationInScope(actor.permissions.scopes.deals.read, actor.viewer)
-    : sql`false`
+  const inScope = registrationReadPredicate(actor)
   const { rows } = await (table === 'registration'
     ? sql<{ id: string }>`
         select r.id from registration r left join deal d on d.id = r.deal_id

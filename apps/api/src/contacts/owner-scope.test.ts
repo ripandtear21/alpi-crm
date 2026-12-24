@@ -367,6 +367,31 @@ describe('охват контактов по владельцу', () => {
       expect(foreign.status).toBe(404)
     })
 
+    it('без права «сделки: смотреть» охват «все» ничего не открывает: сделки и заявки закрыты', async () => {
+      const permissions = scoped('all')
+      permissions.actions.deals = []
+      const reader = await h.signIn()
+      await h.owner
+        .insertInto('project_member')
+        .values({
+          project_id: project,
+          user_id: reader.id,
+          role_id: await createRole(h, project, permissions),
+        })
+        .execute()
+      const path = `/v1/contacts/${contact.id}`
+      const card = await json<ContactCardView>(await call(reader, 'GET', path))
+      expect(card.hasHiddenRecords).toBe(true)
+      const views = await json<TimelinePage>(
+        await call(reader, 'GET', `${path}/timeline?type=webinar_view`),
+      )
+      expect(views.data.map((item) => item.webinarView?.webinar)).toEqual(['Відкритий вебінар'])
+      const preview = await call(reader, 'POST', `/v1/contacts/${twin.id}/merge/preview`, {
+        merge_contact_id: contact.id,
+      })
+      expect(await json(preview)).toMatchObject({ deals: 0, participations: 0, dealsHidden: true })
+    })
+
     it('удаление: заявки и сделки — без чисел и названий', async () => {
       const path = `/v1/contacts/${contact.id}/removal`
       const res = await call(owner, 'GET', path)

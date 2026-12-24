@@ -11,7 +11,7 @@ import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
 import { noteStartOf } from '../notes/start.ts'
-import { registrationInScope } from '../registrations/scope.ts'
+import { registrationReadPredicate } from '../registrations/scope.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
@@ -210,7 +210,7 @@ interface TimelineRow {
 
 /** Что из просмотров вебинара видно читающему ленту. */
 interface ViewsAccess {
-  /** Регистрация `r` со сделкой `d` видна — правило registrations.ts. */
+  /** Регистрация `r` со сделкой `d` видна — registrationReadPredicate. */
   registration: RawBuilder<unknown>
   /** Лента сделки: её основной контакт, если он в охвате чтения. */
   dealContactId: string | null
@@ -219,9 +219,7 @@ interface ViewsAccess {
 async function viewsAccess(c: Ctx, entity: EntityRef, viewer: Viewer): Promise<ViewsAccess> {
   const db = c.get('db')
   const { permissions } = c.get('access')
-  const registration = can(permissions, 'deals', 'view')
-    ? registrationInScope(permissions.scopes.deals.read, viewer)
-    : sql`false`
+  const registration = registrationReadPredicate({ permissions, viewer })
   if (entity.type !== 'deal' || !can(permissions, 'contacts', 'view')) {
     return { registration, dealContactId: null }
   }

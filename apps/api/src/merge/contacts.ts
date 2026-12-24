@@ -44,6 +44,7 @@ import { type DealCounts, dealCounts, visibleRecordSkips } from './hidden-record
 import { mergedRefusal } from './merged.ts'
 import {
   applyAll,
+  liveNotes,
   type MergePair,
   type MovedItem,
   planAll,
@@ -507,7 +508,7 @@ async function preview(
     phones: keys('phone'),
     emails: keys('email'),
     ...(await dealCounts(ctx, items)),
-    notes: of('note').length,
+    notes: await liveNotes(ctx, items),
     files: of('file').length,
     ...(await taskCounts(ctx, items)),
     duplicateMarkCleared: of('possible_duplicate').length > 0,

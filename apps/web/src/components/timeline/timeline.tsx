@@ -109,9 +109,9 @@ export function useTimelineRights(): TimelineRights {
   return useContext(RightsContext)
 }
 
-/** Своё меняет и удаляет тот, кто может менять запись; чужое — право «удалять». */
+/** Любую заметку меняет и удаляет право «удалять», свою — и право менять запись. */
 export const canChange = (own: boolean, { canWrite, canDeleteOthers }: TimelineRights): boolean =>
-  own ? canWrite : canDeleteOthers
+  canDeleteOthers || (own && canWrite)
 
 /** Закреплённые заметки записи: один запрос на «Фокус», булавки «Історії» и счётчик. */
 export function usePinnedNotes({ api, projectId, entity, id }: TimelineRecord) {
@@ -466,7 +466,6 @@ function TimelineRow(
   const { item, items, pinned, currentUserId } = props
   const when = format.formatDateTime(item.occurredAt)
   const own = item.actorId !== null && item.actorId === currentUserId
-  const canDelete = canChange(own, props)
   return (
     <li className={cx('timeline__item', `timeline__item--${item.kind}`)}>
       <span className="timeline__icon" aria-hidden="true">
@@ -474,10 +473,14 @@ function TimelineRow(
       </span>
       <article className="timeline__card" aria-label={t(`kind.${item.kind}`)}>
         {item.kind === 'note' && item.note && (
-          <NoteBody {...props} note={item.note} canChange={canDelete} />
+          <NoteBody {...props} note={item.note} canChange={canChange(own, props)} />
         )}
         {item.kind === 'file' && item.file && (
-          <FileBody {...props} file={item.file} canDelete={canDelete} />
+          <FileBody
+            {...props}
+            file={item.file}
+            canDelete={own ? props.canWrite : props.canDeleteOthers}
+          />
         )}
         {item.kind === 'change' && item.change && (
           // div, а не p: описание изменения может быть списком (товары сделки).

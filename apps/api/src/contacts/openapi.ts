@@ -123,12 +123,12 @@ const CreatedBy = z.string().nullable().openapi({
 })
 
 /** Владелец записи в ответе (тикет crm-pipedrive-look/46). */
-const OwnerOut = (record: 'контакт' | 'организация') =>
+const OwnerOut = (record: 'контакт' | 'организация', visibility: string) =>
   z
     .string()
     .nullable()
     .openapi({
-      description: `Владелец — участник проекта (id пользователя), за которым числится ${record}, как «Владелец» в Pipedrive; null — нет. На видимость не влияет`,
+      description: `Владелец — участник проекта (id пользователя), за которым числится ${record}, как «Владелец» в Pipedrive; null — нет. ${visibility}`,
     })
 
 /** Владелец записи в теле запроса: участник проекта или null. */
@@ -197,7 +197,10 @@ export const ContactSchema = z
       .openapi({ description: 'Те же номера в том же порядке, с подробностями' }),
     emails: z.array(z.string()).openapi({ description: 'В нижнем регистре, основной — первым' }),
     custom: CustomOut,
-    ownerId: OwnerOut('контакт'),
+    ownerId: OwnerOut(
+      'контакт',
+      'Владельцу контакт виден с охватом «свои», его команде — с охватом «команда»; ключу API владение доступа не даёт',
+    ),
     pipedriveId: PipedriveIdOut,
     createdBy: CreatedBy,
     createdAt: IsoTimeSchema,
@@ -212,7 +215,7 @@ export const OrganizationSchema = z
     address: z.string().nullable(),
     website: z.string().nullable(),
     custom: CustomOut,
-    ownerId: OwnerOut('организация'),
+    ownerId: OwnerOut('организация', 'На видимость не влияет'),
     warnings: OwnerWarningsOut,
     pipedriveId: PipedriveIdOut,
     createdBy: CreatedBy,

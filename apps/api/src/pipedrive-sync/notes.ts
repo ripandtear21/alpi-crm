@@ -67,8 +67,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   или контакта — UPDATE копии (права 0026, 0027: id, закрепление и история правок остаются).
 //   Смена организации или автора — у роли приложения нет права их менять: прежняя копия
 //   удаляется и вставляется новая (новый id; закрепление переносится в новую копию той же
-//   записью; триггер note_history_purge стирает её историю). Версия старше копии в другом
-//   проекте ничего не пишет.
+//   записью, а прежние тексты — moveTextHistory: историю удалённой строки стирает триггер
+//   note_history_purge). Версия старше копии в другом проекте ничего не пишет.
 // - Правка и удаление человеком (тикет crm-deals/30): правка в CRM ставит `updated_at` временем
 //   правки, поэтому прежняя версия Pipedrive её не перезаписывает, и convertNote такой текст не
 //   трогает. Более новая версия Pipedrive ложится поверх, а текст человека остаётся в истории
@@ -295,6 +295,48 @@ async function removedNote(trx: Transaction<Database>, pipedriveId: number) {
   return version === null
     ? null
     : { updated_at: version, deleted_at: version, deleted_by: '', deleted_by_api_key_id: null }
+}
+
+/**
+ * Прежние тексты заметки `fromId` — новой её строке `toId`, с тем же временем и авторами правок.
+ * Зовётся до удаления прежней строки: вместе с ней триггер стирает и её историю (0034).
+ */
+async function moveTextHistory(
+  trx: Transaction<Database>,
+  fromId: string,
+  toId: string,
+): Promise<void> {
+  const texts = trx
+    .selectFrom('change_log')
+    .select([
+      'project_id',
+      'occurred_at',
+      'actor_id',
+      'actor_api_key_id',
+      'entity_type',
+      sql<string>`${toId}::uuid`.as('entity_id'),
+      'field',
+      'before',
+      'after',
+    ])
+    .where('entity_type', '=', 'note')
+    .where('entity_id', '=', fromId)
+    .where('field', '=', 'text')
+  await trx
+    .insertInto('change_log')
+    .columns([
+      'project_id',
+      'occurred_at',
+      'actor_id',
+      'actor_api_key_id',
+      'entity_type',
+      'entity_id',
+      'field',
+      'before',
+      'after',
+    ])
+    .expression(texts)
+    .execute()
 }
 
 /** Живая (не в корзине) запись проекта транзакции по ссылке Pipedrive; нет — null. */
@@ -771,7 +813,6 @@ async function writeNote(
       .where('id', '=', id)
       .execute()
   } else {
-    if (row) await trx.deleteFrom('note').where('id', '=', row.id).execute()
     const inserted = await trx
       .insertInto('note')
       .values({
@@ -788,6 +829,10 @@ async function writeNote(
     id = inserted.id
     outcome = row ? 'updated' : 'created'
     await relink(trx, 'note', id, pd.pipedriveId)
+    if (row) {
+      await moveTextHistory(trx, row.id, id)
+      await trx.deleteFrom('note').where('id', '=', row.id).execute()
+    }
   }
   if (row && row.edited_at !== null && row.text !== text) {
     // Поверх правки в CRM легла новая версия Pipedrive: текст человека остаётся в истории.

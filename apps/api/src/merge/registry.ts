@@ -208,6 +208,19 @@ export function attachedRow(
   }
 }
 
+/** Сколько заметок из `items` не в корзине: предпросмотр называет их, а переходят все. */
+export async function liveNotes(actor: MergeActor, items: readonly MovedItem[]): Promise<number> {
+  const ids = items.flatMap((item) => (item.kind === 'note' && item.itemId ? [item.itemId] : []))
+  if (ids.length === 0) return 0
+  const { count } = await actor.db
+    .selectFrom('note')
+    .select((eb) => eb.fn.countAll<string>().as('count'))
+    .where('id', 'in', ids)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirstOrThrow()
+  return Number(count)
+}
+
 /** Запуск строк реестра: план всех строк до первого изменения. */
 export async function planAll(
   registry: MergeRegistry,

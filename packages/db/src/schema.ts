@@ -427,8 +427,9 @@ export interface OrganizationTable {
 }
 
 /**
- * Контакт — человек в проекте. Организация не больше одной; ответственного нет, охват
- * считается от `created_by`. `deleted_at` — в корзине. Владелец (`owner_id`) на охват не влияет.
+ * Контакт — человек в проекте. Организация не больше одной. Охват считается от владельца
+ * (`owner_id`), создателя (`created_by`) и доступных сделок (apps/api/src/contacts/scope.ts, тикет
+ * crm-deals/30). `deleted_at` — в корзине.
  */
 export interface ContactTable {
   id: Generated<string>

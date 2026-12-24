@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-deals · Ticket: 30 · PR: - · Language: ru
 
 ## 2. Владелец — ещё одно правило охвата
 
-Code: `apps/api/src/contacts/scope.ts:49-53` · key lines: 50, 53
+Code: `apps/api/src/contacts/scope.ts:48-52` · key lines: 49, 52
 ```ts
 export const OWNER_RULE: ContactScopeRule = (eb, scope, viewer) =>
   scopePredicate(eb, scope, viewer, 'contact.owner_id')
@@ -25,16 +25,11 @@ export const OWN_CONTACT_RULES: readonly ContactScopeRule[] = [OWNER_RULE, CREAT
 
 ## 3. Карточка говорит, что закрытые записи есть
 
-Code: `apps/api/src/contacts/hidden.ts:32-59` · key lines: 36, 46, 51, 55
+Code: `apps/api/src/contacts/hidden.ts:30-52` · key lines: 31, 39, 44, 48
 ```ts
 export async function hasHiddenRecords(reader: ContactReader, id: string): Promise<boolean> {
-  const { permissions, viewer } = reader
-  const seesAll = (resource: 'deals' | 'tasks') =>
-    can(permissions, resource, 'view') && permissions.scopes[resource].read === 'all'
-  if (seesAll('deals') && seesAll('tasks')) return false
-  const dealVisible = can(permissions, 'deals', 'view')
-    ? dealInScope(sql.ref('d.owner_id'), permissions.scopes.deals.read, viewer)
-    : sql<SqlBool>`false`
+  if (seesAll(reader, 'deals') && seesAll(reader, 'tasks')) return false
+  const dealVisible = dealReadPredicate(reader, sql.ref('d.owner_id'))
   const live = sql`d.deleted_at is null and d.merged_into_id is null`
   const { rows } = await sql<{ hidden: boolean }>`
     select exists (
@@ -50,7 +45,7 @@ export async function hasHiddenRecords(reader: ContactReader, id: string): Promi
       ) or exists (
         select 1 from registration r left join deal d on d.id = r.deal_id
         where r.contact_id = ${id} and (r.deal_id is null or (${live}))
-          and (${registrationVisible(reader)}) is not true
+          and (${registrationReadPredicate(reader)}) is not true
       ) as hidden
   `.execute(reader.db)
   return rows[0]?.hidden ?? false
@@ -64,20 +59,20 @@ export async function hasHiddenRecords(reader: ContactReader, id: string): Promi
 
 ## 4. Слияние не выдаёт число чужих сделок
 
-Code: `apps/api/src/merge/hidden-records.ts:39-52` · key lines: 44, 46, 50
+Code: `apps/api/src/merge/hidden-records.ts:40-53` · key lines: 45, 47, 51
 ```ts
 export async function dealCounts(
   actor: MergeActor,
   items: readonly MovedItem[],
 ): Promise<DealCounts> {
-  const deals = items.filter((item) => item.kind === 'deal' || item.kind === 'deal_participant')
-  const visible = await visibleDealIds(actor, itemIds(deals))
+  const ids = movedDealIds(items)
+  const visible = await visibleDealIds(actor, ids)
   const seen = (kind: string) =>
-    deals.filter((item) => item.kind === kind && visible.has(item.itemId ?? '')).length
+    items.filter((item) => item.kind === kind && visible.has(item.itemId ?? '')).length
   return {
     deals: seen('deal'),
     participations: seen('deal_participant'),
-    dealsHidden: deals.some((item) => !visible.has(item.itemId ?? '')),
+    dealsHidden: visible.size < ids.length,
   }
 }
 ```
@@ -108,14 +103,14 @@ async function ownNote(
         .executeTakeFirst()
     : undefined
   if (!note) return refuse(404, 'NOTE_NOT_FOUND')
-  const allowed = ownedBy(c, note) ? entityCan(c, type, 'edit') : changesOthers(c, type)
+  const allowed = changesOthers(c, type) || (ownedBy(c, note) && entityCan(c, type, 'edit'))
   if (!allowed) return refuse(403, 'PERMISSION_DENIED')
   const writable = await entityFor(c, type, entity.value.id, 'write')
   if (!writable.ok) return writable
   return ok({ entity: entity.value, note })
 }
 ```
-- Что делает: свою заметку меняет тот, кто может менять запись. Чужую — человек с правом «удалять» у этой записи. Запись в обоих случаях должна быть в охвате изменения.
+- Что делает: любую заметку меняет человек с правом «удалять» у этой записи. Свою — и тот, кто может менять запись. Запись в обоих случаях должна быть в охвате изменения.
 - Почему здесь: пункты 1 и 2 тикета. Ключу API чужая заметка по-прежнему закрыта — решение исполнителя: так обещает описание API.
 - Без него: право «удалять» открывало бы заметки у записей, которых человек не видит.
 - Требование: [Что сделать](../issues/30-foreign-note-contact-owner.md#что-сделать)
@@ -123,7 +118,7 @@ async function ownNote(
 
 ## 6. Правка оставляет автора и прежний текст
 
-Code: `apps/api/src/notes/notes.ts:438-465` · key lines: 447, 455, 460
+Code: `apps/api/src/notes/notes.ts:438-465` · key lines: 449, 456, 460
 ```ts
 async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   if (!entityCan(c, type, 'edit') && !changesOthers(c, type)) {
@@ -134,19 +129,19 @@ async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   const found = await ownNote(c, type)
   if (!found.ok) return found
   const { entity, note } = found.value
-  const changed = note.text !== text.value
-  await c
-    .get('db')
-    .updateTable('note')
-    .set({
-      text: text.value,
-      updated_at: new Date(),
-      // Тот же текст — не правка: прежняя отметка остаётся.
-      ...(changed ? editedBy(requestAuthor(c.get('actor'))) : {}),
-    })
-    .where('id', '=', note.id)
-    .execute()
-  if (changed) {
+  // Тот же текст — не правка: ни отметки, ни нового времени. Иначе правка из Pipedrive, сделанная до
+  // такого сохранения, сочлась бы устаревшей и пропала (pipedrive-sync/notes.ts).
+  if (note.text !== text.value) {
+    await c
+      .get('db')
+      .updateTable('note')
+      .set({
+        text: text.value,
+        updated_at: new Date(),
+        ...editedBy(requestAuthor(c.get('actor'))),
+      })
+      .where('id', '=', note.id)
+      .execute()
     await recordNoteChange(c, note.id, { field: 'text', before: note.text, after: text.value })
   }
   return ok(
@@ -154,9 +149,9 @@ async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   )
 }
 ```
-- Что делает: ставит отметку, кто и когда изменил, и пишет прежний текст в историю. Тот же текст правкой не считается.
+- Что делает: ставит отметку, кто и когда изменил, и пишет прежний текст в историю. Тот же текст правкой не считается: ни отметки, ни нового времени.
 - Почему здесь: пункт 1 тикета: автор прежний, рядом — кто изменил, прежний текст в истории.
-- Без него: чужие слова стояли бы под именем автора, а исходный текст пропал бы.
+- Без него: чужие слова стояли бы под именем автора, а исходный текст пропал бы. А пустое сохранение отбрасывало бы правку, которую раньше сделали в Pipedrive.
 - Требование: [Что сделать](../issues/30-foreign-note-contact-owner.md#что-сделать)
 - Риски и пробелы test-ов: две правки подряд с одним временем стоят в истории по id.
 
@@ -207,16 +202,16 @@ async function removedNote(trx: Transaction<Database>, pipedriveId: number) {
 - Почему здесь: пункт 7 тикета; правило «новее» уже было, второе рядом не заводилось.
 - Без него: отметка из шага 7 лежала бы в базе без дела.
 - Требование: [Что сделать](../issues/30-foreign-note-contact-owner.md#что-сделать)
-- Риски и пробелы test-ов: более новая версия Pipedrive ложится поверх правки человека. Его текст остаётся в истории заметки, но отметка «Змінив» снимается, и экран прежних версий тогда не предлагает.
+- Риски и пробелы test-ов: более новая версия Pipedrive ложится поверх правки человека. Его текст остаётся в истории заметки, но отметка «Змінив» снимается, и экран прежних версий тогда не предлагает. Когда новая версия меняет организацию или автора, строка заметки создаётся заново, и прежние тексты переходят к ней (`moveTextHistory`).
 
 ## 9. Экран: одно правило для «Змінити» и «Видалити»
 
 Code: `apps/web/src/components/timeline/timeline.tsx:113-114` · key lines: 114
 ```tsx
 export const canChange = (own: boolean, { canWrite, canDeleteOthers }: TimelineRights): boolean =>
-  own ? canWrite : canDeleteOthers
+  canDeleteOthers || (own && canWrite)
 ```
-- Что делает: решает, показывать ли кнопки у заметки: свою — по праву менять запись, чужую — по праву «видаляти».
+- Что делает: решает, показывать ли кнопки у заметки: любую — по праву «видаляти», свою — и по праву менять запись.
 - Почему здесь: пункт 1 тикета; «Історія» и «Фокус» берут правило из одного места.
 - Без него: в «Фокусі» и в «Історії» кнопки могли бы разойтись.
 - Требование: [Что сделать](../issues/30-foreign-note-contact-owner.md#что-сделать)
@@ -231,19 +226,18 @@ export const canChange = (own: boolean, { canWrite, canDeleteOthers }: TimelineR
 
 ## 11. Как проверено
 
-- Намеренные поломки на GitHub, test-ы заметили каждую из десяти. О заметках: чужую правит любой; её правит ключ API; её правят без доступа к записи; прежняя версия Pipedrive возвращает стёртую; картинки переписывают правку человека; текст человека теряется под новой версией. О владельце: он не видит контакта; виден контакт владельца из чужой команды; карточка молчит о закрытых записях; слияние считает чужие сделки.
-- Те же test-ы без поломок зелёные: 187, среди них 25 об охвате владельца, 11 о чужой заметке, 4 о миграции.
+- Намеренные поломки на GitHub, запуск 51638428209: test-ы заметили каждую из десяти. О заметках: чужую правит любой; её правит ключ API; её правят без доступа к записи; прежняя версия Pipedrive возвращает стёртую; картинки переписывают правку человека; текст человека теряется под новой версией. О владельце: он не видит контакта; виден контакт владельца из чужой команды; карточка молчит о закрытых записях; слияние считает чужие сделки.
 - Поломка «правка без доступа к записи» сначала прошла незамеченной, для неё добавлен отдельный test.
+- Находки полной проверки: сначала test-ы, потом правка. На прежнем коде новые test-ы красные по делу: девять, запуск 51640588687. Проверка «ключ API не читает историю заметки» зелёная и там: это правило уже работало.
 - Снимки экранов — в `.scratch/crm-deals/evidence/`, 390 и 1440 px, обе темы.
-- Замер скорости идёт на GitHub, итог будет в «Результате» тикета.
+- Скорость — таблица в «Результате» тикета. Поиск в шапке у тимлида с одной командой — 503 мс при цели 500, ускорение в crm-build/26.
 - Локально ничего не запускалось: так велено в поручении.
-
 
 ## Проверить себя
 
 1. Владелец открыл свой контакт, на котором две чужие сделки. Что он узнает о них из карточки и из окна слияния?
    - Ответ: только что недоступные записи есть. Ни числа, ни названий, ни сумм.
-   - Строки: `apps/api/src/contacts/hidden.ts:32-59`
+   - Строки: `apps/api/src/contacts/hidden.ts:30-52`
 2. Заметку Pipedrive удалили в CRM, через 30 дней корзина её стёрла. Почему следующая загрузка не создаст её снова?
    - Ответ: триггер сохранил её версию в ссылке, и та же версия считается удалённой. Более новая версия из Pipedrive заметку вернёт.
    - Строки: `packages/db/migrations/0087_note_edited.ts:36-48`
