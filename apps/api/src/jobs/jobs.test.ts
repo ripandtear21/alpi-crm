@@ -11,12 +11,19 @@ import { FILES_STATE_ENTITY } from '../pipedrive-sync/files.ts'
 import { HISTORY_CRON } from '../pipedrive-sync/history.ts'
 import { LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { PIPEDRIVE_QUEUES } from '../pipedrive-sync/poll.ts'
+import { runReconcile } from '../pipedrive-sync/reconcile.ts'
 import { fakeSyncPipedrive } from '../pipedrive-sync/sync-fake.ts'
 import { addDays, todayIn } from '../rates/dates.ts'
 import { localDiskStorage } from '../storage/storage.ts'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
 import { purgeProjectTrash, TRASH_RETENTION_DAYS, type TrashRegistry } from '../trash/purge.ts'
 import { type Jobs, pipedriveClients, QUEUES, startJobs } from './jobs.ts'
+
+// Сверка настоящая, запоминаются только её параметры.
+vi.mock('../pipedrive-sync/reconcile.ts', async (original) => {
+  const actual = await original<typeof import('../pipedrive-sync/reconcile.ts')>()
+  return { ...actual, runReconcile: vi.fn(actual.runReconcile) }
+})
 
 // Фоновые задачи по расписанию (тикет crm-deals/04) на настоящем PostgreSQL: pg-boss ходит
 // ролью приложения в схему pgboss из миграции 0007. Корзина — на тестовой таблице trash_probe.
@@ -528,6 +535,14 @@ describe('задачи синхронизации Pipedrive (тикет crm-pipe
       expect(job.state).toBe('completed')
     }
     expect(fake.requests).toEqual([])
+  })
+
+  it('сверка по расписанию идёт без --confirm-deletions: массовое удаление подтверждает только человек', async () => {
+    vi.mocked(runReconcile).mockClear()
+    const job = await settled(await jobs.boss.send(PIPEDRIVE_QUEUES.reconcile, null))
+    expect(job.state).toBe('completed')
+    expect(runReconcile).toHaveBeenCalledOnce()
+    expect(vi.mocked(runReconcile).mock.calls[0]?.[0]).not.toHaveProperty('confirmDeletions')
   })
 
   it('задача, которая меняет данные проекта, в проекте зеркала не выполняется (долг 10)', async () => {

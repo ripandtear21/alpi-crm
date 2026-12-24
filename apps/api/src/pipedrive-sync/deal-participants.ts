@@ -22,7 +22,7 @@ import {
   resolveIssue,
 } from './links.ts'
 import { optionalIdSchema, parse, pipedriveIdSchema } from './pd-schema.ts'
-import { projectIds } from './trash-links.ts'
+import { projectIds, trashedBySync } from './trash-links.ts'
 
 // Участники сделок из Pipedrive (тикет crm-pipedrive-sync/36; прежнее «участники не переносятся»
 // отменено 2026-12-24, 13.0.5).
@@ -43,7 +43,8 @@ import { projectIds } from './trash-links.ts'
 // - Участника, которого убрали в CRM (change_log), синхронизация не возвращает.
 // - Контакта участника в проекте сделки нет — блокирующая PENDING_LINK с id сделки; остальные
 //   участники пишутся. Ту же проблему открывает опрос, если Pipedrive не отдал участников сделки: ночная
-//   сверка спросит их снова. Контакт в корзине CRM — не участник и не ожидание: его убрал человек.
+//   сверка спросит их снова. Контакт в корзине CRM — не участник и не ожидание, если его
+//   убрал человек; убрала синхронизация — ожидание: контакт, живой в Pipedrive, возвращается (тикет 39).
 // - Запись — withSyncProject: «Час оновлення» сделки не сдвигается, событий и журнала нет.
 
 /** Единиц лимита на сделку. */
@@ -381,15 +382,16 @@ async function planOf(
   if (absent.length === 0) return plan
   const alive = await trx
     .selectFrom('contact')
-    .select(['id', 'deleted_at'])
+    .select(['id', 'deleted_at', trashedBySync('contact', 'contact').as('trashed_by_sync')])
     .where('id', 'in', absent)
     .execute()
   const removed = await removedByHand(trx, deal.id)
   for (const contactId of absent) {
     const person = wanted.get(contactId) ?? 0
     const contact = alive.find((row) => row.id === contactId)
-    // Контакт стёрла очистка корзины, а ссылка осталась.
-    if (!contact) plan.pending += 1
+    // Контакт стёрла очистка корзины, а ссылка осталась; или в корзину его убрала синхронизация — он
+    // может вернуться.
+    if (!contact || contact.trashed_by_sync) plan.pending += 1
     else if (contact.deleted_at === null && !removed.has(contactId)) {
       plan.add.push({ person, contactId })
     } else plan.same += 1

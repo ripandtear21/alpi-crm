@@ -32,6 +32,7 @@ import { isNewer, pdTime } from './pd-schema.ts'
 import { leftStubDeals } from './stub-contacts.ts'
 import { type PriorityVariant, taskPriorities } from './task-priority.ts'
 import { NO_OWNER } from './tasks.ts'
+import { trashedBySync } from './trash-links.ts'
 
 // Последняя сверка первичной загрузки (тикет crm-pipedrive-sync/31): у каждой записи архива есть
 // след — живая запись в CRM, открытая блокирующая проблема, причина в самой записи (удалена,
@@ -112,7 +113,7 @@ export const REASONS: Record<string, Reason> = {
     'loss',
     'review',
     'только вместе со связанной записью',
-    'связанной записи нет в CRM: у неё своя причина в этом списке, или её нет в Pipedrive',
+    'связанной записи нет в CRM: у неё своя причина в этом списке, или её нет в Pipedrive; открыта проблема INCOMPLETE_LIST — запись ждёт полного списка, повторите загрузку',
   ),
   [UNKNOWN_CURRENCY]: reason('loss', 'review', NO, 'смените валюту в Pipedrive'),
   [NO_ROUTE]: reason(
@@ -121,7 +122,12 @@ export const REASONS: Record<string, Reason> = {
     NO,
     'задайте маршрут воронки (route set) или решите её не переносить (route skip)',
   ),
-  UNKNOWN_USER: reason('loss', 'review', NO, 'у ответственного в Pipedrive нет email'),
+  UNKNOWN_USER: reason(
+    'loss',
+    'review',
+    NO,
+    'у ответственного в Pipedrive нет email — добавьте; email там сменили — поставьте человеку в CRM такой же, а если за ним теперь другой человек — заведите ему в Pipedrive отдельного пользователя',
+  ),
   [OWNER_UNLISTED]: reason(
     'loss',
     'review',
@@ -159,7 +165,12 @@ export const REASONS: Record<string, Reason> = {
     YES,
     'должна быть одна: новая загрузка уберёт лишнюю; не помогло — сообщите разработчику',
   ),
-  [SYNC_TRASHED]: reason('loss', 'loss', NO, 'верните запись из корзины CRM'),
+  [SYNC_TRASHED]: reason(
+    'loss',
+    'loss',
+    NO,
+    'контакт, организацию, сделку и лид вернёт ночная сверка; задачу и заметку верните из корзины CRM',
+  ),
   [USER_DELETED]: reason('note', 'note', NO, 'загрузка её не возвращает'),
   [PARENT_DELETED]: reason('note', 'note', NO, 'сначала верните запись из корзины CRM'),
   [STUB_LEFT]: reason(
@@ -362,17 +373,25 @@ const projectsOf = (ctx: LoadContext) => [...ctx.projects].sort()
 
 /**
  * Копии записей со ссылкой типа `link`: idKey → состояние; строки нет — нет и копии. Но заметка,
- * которую удалил пользователь, а корзина уже стёрла, помнит об этом в ссылке (removed_version, 0087).
+ * которую удалил пользователь, а корзина уже стёрла, помнит об этом в ссылке (removed_version, 0087):
+ * версии таких собирает `removed`.
  */
 async function copyStates(
   ctx: LoadContext,
   link: CopyLink,
+  removed = new Map<string | number, Date>(),
 ): Promise<Map<string | number, CopyState>> {
   const table = TABLES[link]
   const record =
     link === 'deal_product' || link === 'deal_participant'
       ? sql`left join ${sql.table(link)} p on p.id = l.entity_id::uuid left join deal t on t.id = p.deal_id`
       : sql`left join ${sql.table(table)} t on t.id = l.entity_id::uuid`
+  // Ключ API до миграции 0086 автора не оставлял: такое удаление выдаёт журнал (trashedBySync). У задач и
+  // заметок автор был и тогда.
+  const unsigned =
+    table === 'task' || table === 'note'
+      ? sql`false`
+      : sql`t.deleted_at is not null and not ${trashedBySync(table, 't')}`
   const found = new Map<string | number, CopyState>()
   for (const [at, projectId] of projectsOf(ctx).entries()) {
     const rows = byPages((after) =>
@@ -383,12 +402,13 @@ async function copyStates(
           live: boolean | null
           deleted_by: string | null
           deleted_by_api_key_id: string | null
-          purged: boolean
+          unsigned: boolean | null
+          purged: Date | null
         }>`
           select l.external_id as id,
             case when t.id is not null then t.deleted_at is null end as live,
-            t.deleted_by, t.deleted_by_api_key_id,
-            t.id is null and l.removed_version is not null as purged
+            t.deleted_by, t.deleted_by_api_key_id, ${unsigned} as unsigned,
+            case when t.id is null then l.removed_version end as purged
           from (
             select external_id, entity_id, removed_version from external_link
             where project_id = ${projectId} and source = ${PIPEDRIVE_SOURCE}
@@ -403,13 +423,15 @@ async function copyStates(
       }),
     )
     for await (const { id, live, purged, ...trash } of rows) {
-      if (live === null && !purged) continue
       const key = idKey(id)
+      const other = removed.get(key)
+      if (purged !== null && (other === undefined || purged > other)) removed.set(key, purged)
+      if (live === null) continue
       const known = found.get(key)
       if (live) found.set(key, isLive(known) ? SEVERAL : at)
       else {
-        const byUser = purged || trashedBySomeone(trash)
-        found.set(key, Math.max(known ?? BY_SYNC, byUser ? BY_USER : BY_SYNC))
+        const by = trashedBySomeone(trash) || trash.unsigned ? BY_USER : BY_SYNC
+        found.set(key, Math.max(known ?? BY_SYNC, by))
       }
     }
   }
@@ -517,8 +539,8 @@ export async function checkLists(
       .sort()[0]
   // Копии задач и заметок нужны только своим спискам: остальные ссылаются на прочие.
   const states = new Map<RecordLink, ReturnType<typeof copyStates>>()
-  const copies = (link: RecordLink) => {
-    const known = states.get(link) ?? copyStates(ctx, link)
+  const copies = (link: RecordLink, removed?: Map<string | number, Date>) => {
+    const known = states.get(link) ?? copyStates(ctx, link, removed)
     if (link !== 'task' && link !== 'note') states.set(link, known)
     return known
   }
@@ -573,7 +595,15 @@ export async function checkLists(
   ): Promise<(raw: Raw, id: string) => Verdict | Promise<Verdict>> {
     if (has(RECORDS, list)) {
       const { link, issue, entity } = RECORDS[list]
-      const own = await copies(link)
+      const removed = new Map<string | number, Date>()
+      const own = await copies(link, removed)
+      /** Стёртую заметку удалил пользователь: её версия не старше архива (как deletedByUser). */
+      const removedByUser = (raw: Raw, id: string) => {
+        const at = removed.get(idKey(id))
+        const time = raw.update_time ?? raw.add_time
+        const version = pdTime(typeof time === 'string' ? time : null)
+        return at !== undefined && !(version !== null && isNewer(version, at))
+      }
       const dependent = list === 'activities' || list === 'notes'
       const parents = new Map<RecordLink, Awaited<ReturnType<typeof copyStates>>>()
       if (dependent) {
@@ -626,7 +656,8 @@ export async function checkLists(
         if (copy !== undefined && alive) return placed(raw, copy)
         const why = ownReason(list, raw)
         if (why !== null) return { skipped: why }
-        if (copy !== undefined) return { skipped: copy === BY_USER ? USER_DELETED : SYNC_TRASHED }
+        if (copy === BY_USER || removedByUser(raw, id)) return { skipped: USER_DELETED }
+        if (copy !== undefined) return { skipped: SYNC_TRASHED }
         const deal = list === 'deals' ? recordId(raw) : dependent ? idField(raw, 'deal_id') : null
         if (skippedDeals.has(deal ?? 0)) return { skipped: PIPELINE_SKIPPED }
         // Без сопоставленного ответственного запись не пишется, а проблема — у пользователя.

@@ -318,4 +318,36 @@ describe('runViewSettings', () => {
     expect(text).toContain('Не перенесено:')
     for (const user of USERS) expect(text).not.toContain(user.email.toLowerCase())
   })
+
+  it('email в CRM сменили — настройки получает связанный человек, а не новый владелец этого email', async () => {
+    const [linked, other] = ['vs-linked', 'vs-other']
+    await sync.owner
+      .insertInto('user')
+      .values([
+        { id: linked, name: 'Звʼязаний', email: 'new.address@example.test' },
+        { id: other, name: 'Інший', email: 'old.address@example.test' },
+      ])
+      .execute()
+    await sync.owner
+      .insertInto('external_link')
+      .values({
+        project_id: sync.projects.a.id,
+        entity_type: 'user',
+        entity_id: linked,
+        source: 'pipedrive',
+        external_id: '8',
+        source_email: 'old.address@example.test',
+      })
+      .execute()
+    const { client } = fakeClient()
+    const user = { id: 8, email: 'old.address@example.test', locale: 'ru_RU', active_flag: true }
+    const result = await runViewSettings({
+      db: sync.appDb,
+      client: { ...client, get: async (path) => (path === '/users' ? [user] : client.get(path)) },
+    })
+    expect(result).toMatchObject({ preferencesSet: 1, unmatched: 0 })
+    const owners = (await preferences()).map((row) => row.user_id)
+    expect(owners).toContain(linked)
+    expect(owners).not.toContain(other)
+  })
 })

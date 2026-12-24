@@ -365,6 +365,9 @@ export async function refreshRecord(
     return 'merged'
   }
   if (recordId(raw) !== id) return 'skipped'
+  if (entity === 'organization' || entity === 'contact' || entity === 'deal') {
+    ctx.confirmed[entity].add(id)
+  }
   await writeRecords(opts, ctx, entity, [raw])
   return 'written'
 }

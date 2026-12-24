@@ -13,15 +13,21 @@ import {
   type DealIndex,
   dealIndexer,
   defaultProjectId,
-  homeProjects,
+  hasIncompleteList,
+  indexPlaces,
   neededProjects,
   type PartyEntity,
   type PartyHomes,
   type PartySyncContext,
+  partyHomes,
+  placesOf,
   projectTargets,
-  routeProjects,
+  raiseWaiting,
+  resolveWaiting,
+  unreadPlaces,
   upsertContact,
   upsertOrganization,
+  waitingParties,
 } from './contacts.ts'
 import {
   askParticipants,
@@ -270,11 +276,15 @@ export interface LoadContext {
    * через день, она вернула бы из корзины сделку, которую за это время удалили.
    */
   fresh: boolean
+  /** id записей, которые этот проход прочитал по id: они есть в Pipedrive сейчас (comesBack, trash-links.ts). */
+  confirmed: Record<'organization' | 'contact' | 'deal', Set<number>>
   /**
    * Списки сделок и персон — полные: архив загрузки, у сверки — когда она это проверила. Иначе по ним
    * нельзя судить, что у записи нет сделок: указатель помечен неполным.
    */
   complete: boolean
+  /** id записей CRM, которых Pipedrive не отдал ни в списке, ни по id: он отказал (unlistedRecords). */
+  unread: Record<'contact' | 'deal', Set<number>>
   /** Список целиком (пустой, если его нет); у загрузки — только короткий (LONG_LISTS). */
   list(name: ArchiveList): Promise<unknown[]>
   /** Записи списка по одной, без первых `skip`; у загрузки — из архива, в памяти не остаются. */
@@ -380,17 +390,20 @@ export function createLoadContext(
   const index = once(async () => {
     const indexer = dealIndexer()
     const homes = new Set<PartyEntity>()
+    const unread = await unreadPlaces(db, ctx.unread)
+    const complete = ctx.complete && !unread.lost
     for await (const raw of items('deals')) {
-      if (ctx.complete) homes.add('contact')
+      if (complete) homes.add('contact')
       indexer.addDeal(raw)
     }
     for await (const raw of items('persons')) {
       if (homes.has('contact')) homes.add('organization')
       indexer.addPerson(raw)
     }
+    for (const person of unread.persons) indexer.addPerson(person)
     for await (const raw of items('deal_participants')) indexer.addParticipants(raw)
     for await (const raw of items('leads')) indexer.addLead(raw)
-    return { ...indexer.index, complete: ctx.complete, homes }
+    return { ...indexer.index, complete, homes, short: await hasIncompleteList(db), unread }
   })
   const routes = once(async () => {
     const all: PipedriveRoute[] = await listRoutes(db)
@@ -417,7 +430,9 @@ export function createLoadContext(
     db,
     projects,
     fresh: false,
+    confirmed: { organization: new Set(), contact: new Set(), deal: new Set() },
     complete: archive !== null,
+    unread: { contact: new Set(), deal: new Set() },
     list,
     items,
     count: async (name) =>
@@ -698,22 +713,8 @@ export interface EntityDef {
 
 const noRefs = (): References => ({})
 
-/**
- * PartyHomes контекста `ctx`. Указатель этого не знает (опрос; организация без списка персон) — по сделкам
- * в CRM.
- */
-const homesOf =
-  (ctx: LoadContext): PartyHomes =>
-  async (entity, id) => {
-    const index = await ctx.index()
-    return homeProjects(ctx.db, entity, id, index.homes?.has(entity) ? index : null)
-  }
-
-/** Цели копии организации или контакта — только проекты загрузки (долг тикета 15). */
-async function partyTargets(ctx: LoadContext, entity: 'organization' | 'contact', id: number) {
-  const targets = await projectTargets(ctx.db, entity, id, await ctx.index())
-  return targets.filter((t) => ctx.projects.has(t.projectId))
-}
+/** Дома записей одной порции (partyHomes) по указателю контекста `ctx`. */
+const homesOf = (ctx: LoadContext): PartyHomes => partyHomes(ctx.db, () => ctx.index())
 
 function partyEntity(
   entity: 'organization' | 'contact',
@@ -751,14 +752,26 @@ function partyEntity(
         users: (await ctx.users()).map,
         fields: await ctx.fields(entity),
         labels: personLabels(entity === 'contact' ? await ctx.list('person_labels') : []),
+        fresh: ctx.fresh,
+        confirmed: ctx.confirmed[entity],
       }
+      const waiting = await waitingParties(ctx.db, entity)
       return writeInSteps(ctx, list, only, progress, async (part, result) => {
         for (const raw of part) {
           const id = recordId(raw) ?? 0
           await recordWrite(result, id, async () => {
-            const targets = await partyTargets(ctx, entity, id)
+            const all = await projectTargets(ctx.db, entity, id, await ctx.index())
+            // Копий нет, а сделок не видно, потому что список неполный: запись ждёт полного.
+            if (all.length === 0) {
+              await raiseWaiting(ctx.db, entity, id)
+              return ['blocked']
+            }
+            // Цели — только проекты загрузки (долг тикета 15).
+            const targets = all.filter((t) => ctx.projects.has(t.projectId))
             if (targets.length === 0) return ['outside']
-            return (await upsert(partyCtx, raw, targets)).map((w) => w.outcome)
+            const writes = await upsert(partyCtx, raw, targets)
+            if (waiting.has(id)) await resolveWaiting(ctx.db, entity, id)
+            return writes.map((w) => w.outcome)
           })
         }
       })
@@ -825,7 +838,8 @@ export const ENTITIES: readonly EntityDef[] = [
         activityTypes: await ctx.list('activity_types'),
         products: await ctx.list('products'),
         deals: ctx.items('deals'),
-        dealsComplete: ctx.complete,
+        // Воронка непрочитанной сделки не пустая.
+        dealsComplete: ctx.complete && ctx.unread.deal.size === 0,
         productProjectIds,
       })
       const result = emptyResult()
@@ -950,6 +964,7 @@ export const ENTITIES: readonly EntityDef[] = [
         projects: ctx.projects,
         skippedPipelines: await ctx.skippedPipelines(),
         fresh: ctx.fresh,
+        confirmed: ctx.confirmed.deal,
       }
       return writeInSteps(ctx, 'deals', only, progress, async (part, result) => {
         for (const raw of part) {
@@ -1154,13 +1169,13 @@ export const ENTITIES: readonly EntityDef[] = [
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
         priorities: taskPriorities(await ctx.list('activity_fields')),
         projects: ctx.projects,
-        homes: homesOf(ctx),
         skippedDeals: await ctx.skippedDeals(),
       }
       return writeInSteps(ctx, 'activities', only, progress, async (part, result) => {
+        const own = { ...taskCtx, homes: homesOf(ctx) }
         for (const raw of part) {
           await recordWrite(result, recordId(raw) ?? 0, async () =>
-            (await upsertTask(taskCtx, raw)).map((w) => w.outcome),
+            (await upsertTask(own, raw)).map((w) => w.outcome),
           )
         }
       })
@@ -1191,13 +1206,13 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         projects: ctx.projects,
-        homes: homesOf(ctx),
         skippedDeals: await ctx.skippedDeals(),
       }
       return writeInSteps(ctx, 'notes', only, progress, async (part, result) => {
+        const own = { ...noteCtx, homes: homesOf(ctx) }
         for (const raw of part) {
           await recordWrite(result, recordId(raw) ?? 0, async () =>
-            (await upsertNote(noteCtx, raw)).map((w) => w.outcome),
+            (await upsertNote(own, raw)).map((w) => w.outcome),
           )
         }
       })
@@ -1237,25 +1252,15 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
   for await (const raw of ctx.items('leads')) {
     fill(fallback, 'deal', { custom_fields: leadCustomFields(raw, dealFields) })
   }
-  const personProjects = (id: number) => {
-    const own = routeProjects(routes, index.persons.get(id))
-    if (own.size === 0) own.add(fallback)
-    for (const project of neededProjects('contact', id, index, routes, fallback)) own.add(project)
-    return own
-  }
-  for await (const raw of ctx.items('persons')) {
-    for (const project of personProjects(recordId(raw) ?? 0)) fill(project, 'contact', raw)
-  }
-  for await (const raw of ctx.items('organizations')) {
+  // Старые копии не спрашиваются (away пуст): лишнее поле в проекте по умолчанию безвредно.
+  const fillParty = (entity: PartyEntity, raw: unknown) => {
     const id = recordId(raw) ?? 0
-    const projects = routeProjects(routes, index.organizations.get(id))
-    for (const person of index.organizationPersons.get(id) ?? []) {
-      for (const project of personProjects(person)) projects.add(project)
-    }
-    if (projects.size === 0) projects.add(fallback)
-    for (const project of neededProjects('organization', id, index, routes, fallback))
-      projects.add(project)
-    for (const project of projects) fill(project, 'organization', raw)
+    const places = placesOf(indexPlaces(entity, id, index, routes), fallback, new Set())
+    if (places.size === 0) places.add(fallback)
+    const needed = neededProjects(entity, id, index, routes, fallback)
+    for (const project of new Set([...places, ...needed])) fill(project, entity, raw)
   }
+  for await (const raw of ctx.items('persons')) fillParty('contact', raw)
+  for await (const raw of ctx.items('organizations')) fillParty('organization', raw)
   return filled
 }

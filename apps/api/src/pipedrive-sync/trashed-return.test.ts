@@ -133,16 +133,72 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     expect(asked(base)).toBe(0)
   })
 
-  it('более старая версия не возвращает', async () => {
+  /** Запросы самой сделки по id. */
+  const askedDeal = (base: Base) =>
+    base.fake.paths().filter((path) => path === `/api/v2/deals/${PD}`).length
+
+  it('восстановили с более старым временем — ночью вернулась с товарами и участниками, спросили один раз', async () => {
     const base = await opened('older')
     await load(base)
     const { deals } = base.fake.state
     const record = { ...deals.get(PD) }
     deals.set(PD, { ...record, is_deleted: true, status: 'deleted', update_time: LATER })
     await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
+    // Список показал её прежней, а по id она удалена: список опоздал.
     deals.set(PD, record)
+    base.fake.state.byId.set(`deals/${PD}`, { ...record, is_deleted: true, status: 'deleted' })
     await runReconcile(syncOptions(base))
     expect(await copy(base)).toMatchObject(inTrash)
+
+    base.fake.state.byId.delete(`deals/${PD}`)
+    base.fake.mark()
+    await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(alive)
+    expect(askedDeal(base)).toBe(1)
+    expect(await dealIssues(base)).toEqual([])
+    base.fake.mark()
+    await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(alive)
+    expect([askedDeal(base), asked(base)]).toEqual([0, 0])
+  })
+
+  it('восстановили в воронке без маршрута — ни копии, ни запроса по id', async () => {
+    const base = await opened('no_route')
+    await load(base)
+    const { deals } = base.fake.state
+    const record = { ...deals.get(PD) }
+    deals.set(PD, { ...record, is_deleted: true, status: 'deleted', update_time: LATER })
+    await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
+    deals.set(PD, { ...record, pipeline_id: 99 })
+    base.fake.mark()
+    for (let night = 0; night < 2; night++) await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
+    expect(askedDeal(base)).toBe(0)
+  })
+
+  it('перенесли, удалили и восстановили с прежним временем и прежней воронкой — живая копия одна', async () => {
+    const base = await opened('moved_older')
+    await load(base)
+    const { deals } = base.fake.state
+    const record = { ...deals.get(PD) }
+    base.fake.change('deals', PD, { pipeline_id: 2, stage_id: 21, update_time: LATER })
+    await runPoll(syncOptions(base))
+    base.fake.remove('deals', PD)
+    await runReconcile(syncOptions(base))
+    const live = async () =>
+      (
+        await sql<{ code: string }>`
+          select p.code from external_link l join deal d on d.id::text = l.entity_id
+          join project p on p.id = d.project_id
+          where l.entity_type = 'deal' and l.external_id = ${String(PD)} and d.deleted_at is null
+        `.execute(base.owner)
+      ).rows.map((row) => row.code)
+    expect(await live()).toEqual([])
+    deals.set(PD, record)
+    await runReconcile(syncOptions(base))
+    expect(await live()).toEqual(['alpi'])
   })
 
   it('загрузка, продолженная из старого архива, не воскрешает удалённые позже сделку и лид', async () => {
@@ -238,6 +294,14 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
       await pass(syncOptions(base))
       expect(await copy(base)).toMatchObject(inTrash)
     }
+    // Её удалили и в Pipedrive, а потом восстановили с прежним временем.
+    const { deals } = base.fake.state
+    const record = { ...deals.get(PD) }
+    deals.set(PD, { ...record, is_deleted: true, status: 'deleted', update_time: LATER })
+    await runReconcile(syncOptions(base))
+    deals.set(PD, record)
+    await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
   })
 
   it('сделку и лид убрал ключ API, в журнале удаления нет — та же версия не возвращает', async () => {
