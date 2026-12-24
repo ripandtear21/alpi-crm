@@ -8,7 +8,7 @@ import {
   REASONS,
   reasonOf,
   SEVERAL_COPIES,
-  STUB_EDITED,
+  STUB_LEFT,
   USER_DELETED,
   WRONG_PROJECT,
 } from './load-check.ts'
@@ -312,12 +312,13 @@ describe('живая копия не в своём проекте', () => {
 describe('чего в Pipedrive нет, загрузка не придумывает (тикет 35)', () => {
   const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000035'
   const lost = { status: 'lost', lost_reason: null, lost_time: T3, close_time: T3 }
-  /** Сделки 1081–1083 и лид без персоны, 1083 проиграна без причины; задача 3081 без даты. */
+  /** Сделки 1081–1083, 1085 и лид без персоны, 1083 проиграна без причины; задача 3081 без даты. */
   const withGaps = (state: State) => {
     const none = { person_id: null, products_count: 0 }
     state.deals.set(1081, deal(81, { ...none, status: 'open' }))
     state.deals.set(1082, deal(82, { ...none, status: 'open' }))
     state.deals.set(1083, deal(83, { ...none, ...lost }))
+    state.deals.set(1085, deal(85, { ...none, status: 'open' }))
     state.leads.set(LEAD, lead(LEAD, { person_id: null }))
     state.activities.set(3081, {
       ...state.activities.get(3001),
@@ -331,7 +332,7 @@ describe('чего в Pipedrive нет, загрузка не придумыва
       select l.external_id as id, d.primary_contact_id as contact, d.lost_reason_id as reason
       from deal d join external_link l on l.entity_id = d.id::text
         and l.entity_type in ('deal', 'lead')
-      where l.external_id in ('1081', '1082', '1083', ${LEAD}) order by 1
+      where l.external_id in ('1081', '1082', '1083', '1085', ${LEAD}) order by 1
     `.execute(base.owner)
     return rows
   }
@@ -342,7 +343,11 @@ describe('чего в Pipedrive нет, загрузка не придумыва
     `.execute(base.owner)
     return rows.map((row) => row.start)
   }
-  const EMPTY = ['1081', '1082', '1083', LEAD].map((id) => ({ id, contact: null, reason: null }))
+  const EMPTY = ['1081', '1082', '1083', '1085', LEAD].map((id) => ({
+    id,
+    contact: null,
+    reason: null,
+  }))
   const project = (base: Base, code: string) => base.projects.find((p) => p.code === code)?.id ?? ''
 
   it('чистая база: сделки и лид без контакта, задача без даты; «без следа» — 0; повтор, опрос и сверка ничего не меняют', async () => {
@@ -350,7 +355,7 @@ describe('чего в Pipedrive нет, загрузка не придумыва
     const since = new Date()
     const first = await loaded(base)
     expect([loadFailures(first), loadReviews(first)]).toEqual([[], []])
-    expect(loadSummary(first).join('\n')).not.toContain(STUB_EDITED)
+    expect(loadSummary(first).join('\n')).not.toContain(STUB_LEFT)
     expect(first.checks.map((c) => [c.list, c.missing])).toEqual(
       first.checks.map((c) => [c.list, 0]),
     )
@@ -378,7 +383,7 @@ describe('чего в Pipedrive нет, загрузка не придумыва
     expect(await content()).toEqual(before)
   })
 
-  it('пробная база прежней загрузки: придуманное снято, правленая заглушка цела и названа; обрыв и продолжение — то же', async () => {
+  it('пробная база прежней загрузки: придуманное снято, правленая заглушка цела, она и ничья названы; обрыв и продолжение — то же', async () => {
     const base = await openBase('old_trial', withGaps)
     await loaded(base)
     const [alpi, franch] = [project(base, 'alpi'), project(base, 'franch')]
@@ -394,6 +399,13 @@ describe('чего в Pipedrive нет, загрузка не придумыва
       .values({ project_id: franch, contact_id: kept, text: 'Дзвонила', author_id: user })
       .execute()
     await oldNoReason(base.owner, alpi, 1083)
+    // Сделке 1085 заглушку сняли в CRM: она живая, нетронутая и ничья.
+    const orphan = await oldStub(base.owner, alpi, 1085)
+    await base.owner
+      .updateTable('deal')
+      .set({ primary_contact_id: null })
+      .where('primary_contact_id', '=', orphan)
+      .execute()
     await sql`
       update task set start_date = '2025-03-01', end_date = '2025-03-01'
       where id = (select entity_id::uuid from external_link
@@ -408,8 +420,9 @@ describe('чего в Pipedrive нет, загрузка не придумыва
     const result = await loaded(base)
     expect(result.resumed).toBe(true)
     expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
-    const named = `deals: ${STUB_EDITED} — 1 (id 1082)`
-    expect(loadSummary(result).join('\n')).toContain(named)
+    // Порядок проектов — по их случайным id.
+    const named = new RegExp(`deals: ${STUB_LEFT} — 2 \\(id (1082, 1085|1085, 1082)\\)`)
+    expect(loadSummary(result).join('\n')).toMatch(named)
     const cleaned = EMPTY.map((row) => (row.id === '1082' ? { ...row, contact: kept } : row))
     const check = async () => {
       expect(await gaps(base)).toEqual(cleaned)
@@ -424,7 +437,7 @@ describe('чего в Pipedrive нет, загрузка не придумыва
     }
     await check()
     // Повтор ничего не меняет и называет её снова.
-    expect(loadSummary(await loaded(base)).join('\n')).toContain(named)
+    expect(loadSummary(await loaded(base)).join('\n')).toMatch(named)
     await check()
   })
 })

@@ -17,6 +17,10 @@ import { STANDARD_FIELDS_KEY } from './fields.ts'
 //   загрузки. Итог показывает и все сопоставленные: вариант → важность CRM, сколько задач.
 // - Номер, который не понят, лежит в `pipedrive_unmapped` задачи: когда вариант станет понятен,
 //   важность допишет следующий проход, даже если версия задачи та же (fillPriority, tasks.ts).
+// - Справочник неизвестен (Pipedrive в нём отказал) — номера ничего не значат: у изменённой задачи
+//   остаётся стоящая важность, а номер новой версии ждёт в `pipedrive_unmapped`. Справочник вернулся —
+//   важность станет такой, как говорит номер, и пустой, если вариант чужой (settledPriority). Прежний
+//   понятый номер не хранится, поэтому «номер не сменился» без справочника не узнать.
 // - Важность, которую меняли в CRM (строка `priority` в change_log; синхронизация туда о задачах не
 //   пишет), синхронизация не трогает.
 
@@ -124,26 +128,45 @@ export const priorityEditedAt = (taskId: RawBuilder<string>) => sql<Date | null>
 )`
 
 /**
- * Непонятый номер важности задачи `t` (запись Pipedrive `pipedriveId`), который ждёт справочника:
- * важность пуста, и в CRM её не меняли; иначе null.
+ * Номер важности задачи `taskId` (запись Pipedrive `pipedriveId`), который ждёт справочника: в CRM
+ * важность не меняли; иначе null.
  */
 export const priorityLeft = (
-  t: { id: RawBuilder<string>; priority: RawBuilder<string | null> },
+  taskId: RawBuilder<string>,
   pipedriveId: RawBuilder<string>,
-) => sql<unknown>`case when ${t.priority} is null then (
+) => sql<unknown>`(
   select u.data -> ${sql.lit(STANDARD_FIELDS_KEY)} -> 'priority' from pipedrive_unmapped u
   where u.entity_type = 'task' and u.entity_id = ${pipedriveId}
-    and ${priorityEditedAt(t.id)} is null
-) end`
+    and ${priorityEditedAt(taskId)} is null
+)`
 
-/** Ставит важность задаче `taskId`: номер из `pipedrive_unmapped` понят и больше там не нужен. */
+/** Вариантов важности нет: Pipedrive в справочнике отказал или прислал его без них. */
+export const dictionaryUnknown = (rule: TaskPriorities) => rule.variants.length === 0
+
+/**
+ * Какой должна стать важность задачи по номеру `left`, который ждал справочника; `current` —
+ * стоящая. undefined — менять нечего.
+ */
+export function settledPriority(
+  rule: TaskPriorities,
+  left: unknown,
+  current: string | null,
+): TaskPriority | null | undefined {
+  if (left === null) return undefined
+  const priority = rule.find(left)?.priority ?? null
+  if (priority !== null) return priority
+  return current === null || dictionaryUnknown(rule) ? undefined : null
+}
+
+/** Ставит важность задаче `taskId`; понятый номер в `pipedrive_unmapped` больше не нужен. */
 export async function setLeftPriority(
   trx: Transaction<Database>,
   taskId: string,
   pipedriveId: number,
-  priority: TaskPriority,
+  priority: TaskPriority | null,
 ): Promise<void> {
   await trx.updateTable('task').set({ priority }).where('id', '=', taskId).execute()
+  if (priority === null) return
   const section = sql`${sql.lit(STANDARD_FIELDS_KEY)}::text`
   await sql`
     update pipedrive_unmapped set updated_at = now(), data = case

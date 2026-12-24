@@ -19,10 +19,12 @@ import {
   timeSchema,
 } from './pd-schema.ts'
 import {
+  dictionaryUnknown,
   PRIORITY_WORDS,
   priorityEditedAt,
   priorityLeft,
   setLeftPriority,
+  settledPriority,
   type TaskPriorities,
 } from './task-priority.ts'
 import { deletedByUser, projectIds, trashRow } from './trash-links.ts'
@@ -189,12 +191,10 @@ export function toTask(raw: unknown, priorities: TaskPriorities = PRIORITY_WORDS
   const dueDate = pd.due_date ? calendarDate(pd.due_date) : null
   if (pd.due_date && dueDate === null) unmapped.due_date = pd.due_date
   const dueTime = pd.due_time ? clockTime(pd.due_time) : null
-  if (pd.due_time && dueTime === null) unmapped.due_time = pd.due_time
   const durationMinutes = pd.duration ? minutesOf(pd.duration) : null
-  if (pd.duration && durationMinutes === null) unmapped.duration = pd.duration
-  // Срока без даты в CRM нет.
-  if (dueDate === null && pd.due_time) unmapped.due_time = pd.due_time
-  if (dueDate === null && pd.duration) unmapped.duration = pd.duration
+  // Времени и длительности без даты в CRM нет.
+  if (pd.due_time && (dueDate === null || dueTime === null)) unmapped.due_time = pd.due_time
+  if (pd.duration && (dueDate === null || durationMinutes === null)) unmapped.duration = pd.duration
 
   const variant = priorities.find(pd.priority)
   if (variant?.priority === null) unmapped.priority = pd.priority
@@ -366,10 +366,7 @@ async function taskRow(trx: Transaction<Database>, pipedriveId: number) {
       'start_date',
       'priority',
       priorityEditedAt(sql.ref('task.id')).as('priority_edited_at'),
-      priorityLeft(
-        { id: sql.ref('task.id'), priority: sql.ref('task.priority') },
-        sql`${String(pipedriveId)}`,
-      ).as('priority_left'),
+      priorityLeft(sql.ref('task.id'), sql`${String(pipedriveId)}`).as('priority_left'),
     ])
     .where('id', '=', id)
     .forUpdate()
@@ -554,10 +551,10 @@ async function fillPendingLinks(
   if (!parties.pending) issues.resolve.push(taskKey(projectId, pd.pipedriveId, PENDING_LINK))
 }
 
-/** Важность, которую ждёт живая задача: её непонятый номер теперь понят; иначе null. */
-function leftPriority({ priorities }: TaskSyncContext, row: TaskRow | null): TaskPriority | null {
-  if (row === null || row.deleted_at !== null || row.priority_left === null) return null
-  return priorities?.find(row.priority_left)?.priority ?? null
+/** Важность живой задачи по номеру, который ждал справочника; undefined — менять нечего. */
+function leftPriority({ priorities = PRIORITY_WORDS }: TaskSyncContext, row: TaskRow | null) {
+  if (row === null || row.deleted_at !== null) return undefined
+  return settledPriority(priorities, row.priority_left, row.priority)
 }
 
 /**
@@ -571,17 +568,21 @@ async function fillPriority(
   row: TaskRow | null,
 ): Promise<void> {
   const priority = leftPriority(ctx, row)
-  if (row !== null && priority !== null) await setLeftPriority(trx, row.id, pipedriveId, priority)
+  if (row !== null && priority !== undefined)
+    await setLeftPriority(trx, row.id, pipedriveId, priority)
 }
 
 /**
  * День создания, который прежняя загрузка поставила задаче без даты, — снять. Только живой задаче и
  * той же версией: правка в CRM сдвигает `updated_at`, и дату, которую поставил человек, она не тронет.
+ * Номер важности остаётся ждать, только если уже ждал: у понятого важность стоит.
  */
 async function clearInventedDate(trx: Transaction<Database>, pd: PdTask, row: TaskRow) {
   if (pd.dueDate !== null || row.start_date === null) return
   await trx.updateTable('task').set(NO_SCHEDULE).where('id', '=', row.id).execute()
-  await writeUnmappedSection(trx, 'task', String(pd.pipedriveId), STANDARD_FIELDS_KEY, pd.unmapped)
+  const { priority, ...rest } = pd.unmapped
+  const left = row.priority_left === null ? rest : pd.unmapped
+  await writeUnmappedSection(trx, 'task', String(pd.pipedriveId), STANDARD_FIELDS_KEY, left)
 }
 
 /** Копия задачи, важность которой меняли в CRM последней; не меняли ни у одной — undefined. */
@@ -667,12 +668,19 @@ async function writeTask(
     .select('timezone')
     .where('id', '=', projectId)
     .executeTakeFirstOrThrow()
-  const edited = lastEdited([row, ...elsewhere])
+  const copies = [row, ...elsewhere]
+  const edited = lastEdited(copies)
+  // Номер важности новой версии непонятен, потому что справочник неизвестен, — стоит прежняя.
+  const { priority: unread, ...unmapped } = pd.unmapped
+  const standing =
+    unread !== undefined && dictionaryUnknown(ctx.priorities ?? PRIORITY_WORDS)
+      ? (copies.find((copy) => copy?.deleted_at === null) ?? row)
+      : undefined
   const values = {
     type_id: type.id,
     subject: pd.subject ?? type.name,
     ...scheduleOf(pd, project.timezone),
-    priority: edited ? edited.priority : pd.priority,
+    priority: (edited ?? standing ?? pd).priority,
     busy: pd.busy,
     note: pd.note,
     owner_id: owner.ownerId,
@@ -706,7 +714,9 @@ async function writeTask(
     await relink(trx, 'task', id, pd.pipedriveId)
   }
   await replaceContacts(trx, projectId, id, parties.contactIds)
-  await writeUnmappedSection(trx, 'task', String(pd.pipedriveId), STANDARD_FIELDS_KEY, pd.unmapped)
+  // Важность из правки другой копии журнал этой не помнит: номер её не должен заменить.
+  const left = edited && edited !== row ? unmapped : pd.unmapped
+  await writeUnmappedSection(trx, 'task', String(pd.pipedriveId), STANDARD_FIELDS_KEY, left)
   await applySourceTimes(trx, 'task', id, { created_at: pd.createdAt, updated_at: pd.updatedAt })
 
   if (!parties.pending) issues.resolve.push(key(PENDING_LINK))
@@ -770,7 +780,7 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   const newer = seen.find((s) => s.row && isNewer(s.row.updated_at, pd.updatedAt))
   if (newer) {
     // Задачу правили в CRM, а важность её номера стала понятна только теперь.
-    if (leftPriority(ctx, newer.row) !== null) {
+    if (leftPriority(ctx, newer.row) !== undefined) {
       await withSyncProject(ctx.db, newer.projectId, async (trx) =>
         fillPriority(trx, ctx, pd.pipedriveId, await taskRow(trx, pd.pipedriveId)),
       )

@@ -231,6 +231,51 @@ describe('загрузка, опрос и сверка', () => {
     },
   )
 
+  const poll = async (base: Base) => (await runPoll(syncOptions(base))).status
+  const reconcile = async (base: Base) => (await runReconcile(syncOptions(base))).status
+  it.each([
+    ['опрос', 402, poll],
+    ['опрос', 403, poll],
+    ['сверка', 402, reconcile],
+    ['сверка', 403, reconcile],
+  ] as const)(
+    '%s без справочника (%i) и без прежнего списка: у изменённой задачи важность остаётся, а справочник вернулся — сверка ставит верную (тикет 35)',
+    async (name, code, run) => {
+      const base = await openBase(
+        `priority_unknown_${name === 'опрос' ? 'poll' : 'night'}_${code}`,
+        setPriorities,
+      )
+      await load(base)
+      // Тема изменена у всех; номер сменился у 3002 и 3006, а у 3004 стал непонятным.
+      const changed: typeof EXPECTED = [
+        [3001, 261, 'low'],
+        [3002, 263, 'high'],
+        [3003, 263, 'high'],
+        [3004, 264, null],
+        [3005, null, null],
+        [3006, 263, 'high'],
+      ]
+      setPriorities(base.fake.state, changed, '2026-12-14T08:59:00Z')
+      for (const [id] of changed) {
+        Object.assign(base.fake.state.activities.get(id) ?? {}, { subject: 'Нова тема' })
+      }
+      Object.assign(base.fake, { failPath: TASK_FIELDS_PATH, failStatus: code })
+      expect(await run(base)).toBe('done')
+      const { rows } = await sql`select 1 from task where subject = 'Нова тема'`.execute(base.owner)
+      expect(rows).toHaveLength(changed.length)
+      expect(await inCrm(base)).toEqual(priorities(EXPECTED))
+      expect(await left(base)).toMatchObject({ '3001': 261, '3002': 263, '3004': 264, '3006': 263 })
+      // Отказ и дальше — сверка ничего не меняет.
+      expect(await reconcile(base)).toBe('done')
+      expect(await inCrm(base)).toEqual(priorities(EXPECTED))
+
+      base.fake.failPath = null
+      expect(await reconcile(base)).toBe('done')
+      expect(await inCrm(base)).toEqual({ ...priorities(EXPECTED), ...priorities(changed) })
+      expect(await left(base)).toEqual({ '3004': 264, '3007': 264, '3008': 999 })
+    },
+  )
+
   it.each([401, 429, 500])(
     'сбой справочника (%s) — опрос прерывается, как раньше',
     async (code) => {

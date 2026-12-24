@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -745,6 +746,24 @@ describe('запись', () => {
     })
   })
 
+  /** Правки людей в журнале: id строк. */
+  const edits: string[] = []
+  const logEdit = async (type: 'deal' | 'contact', id: string, field: string, after: unknown) => {
+    const row = await sync.owner
+      .insertInto('change_log')
+      .values({
+        project_id: alpi,
+        actor_id: sync.userId,
+        entity_type: type,
+        entity_id: id,
+        field,
+        after: JSON.stringify(after),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    edits.push(row.id)
+  }
+
   describe('проигрыш без причины (тикет 35)', () => {
     const lost = (id: number, extra: Record<string, unknown> = {}) =>
       deal(id, { person_id: 919, status: 'lost', lost_time: T1, ...extra })
@@ -774,17 +793,7 @@ describe('запись', () => {
       ] as const
       for (const [field, after] of changes) {
         if (after === undefined) continue
-        await sync.owner
-          .insertInto('change_log')
-          .values({
-            project_id: alpi,
-            actor_id: sync.userId,
-            entity_type: 'deal',
-            entity_id: dealId,
-            field,
-            after: JSON.stringify(after),
-          })
-          .execute()
+        await logEdit('deal', dealId, field, after)
       }
     }
 
@@ -1123,17 +1132,7 @@ describe('запись', () => {
         .set({ first_name: 'Ірина' })
         .where('id', '=', contactId)
         .execute()
-      await sync.owner
-        .insertInto('change_log')
-        .values({
-          project_id: alpi,
-          actor_id: sync.userId,
-          entity_type: 'contact',
-          entity_id: contactId,
-          field: 'firstName',
-          after: JSON.stringify('Ірина'),
-        })
-        .execute()
+      await logEdit('contact', contactId, 'firstName', 'Ірина')
     }
 
     it('нетронутая — в корзину, сделка без контакта: и той же версией, и новой', async () => {
@@ -1173,6 +1172,17 @@ describe('запись', () => {
       expect(await isLive(kept)).toBe(false)
     })
 
+    it('сделку раньше убрал в корзину пользователь CRM, потом её удалили в Pipedrive — заглушка в корзине', async () => {
+      const stub = await withStub(1320)
+      await sync.owner
+        .updateTable('deal')
+        .set({ deleted_at: sql`now()` })
+        .where('id', '=', (await dealIn(1320)).id)
+        .execute()
+      await upsert(deal(1320, { person_id: null, status: 'deleted', update_time: T2 }))
+      expect(await isLive(stub)).toBe(false)
+    })
+
     it('правленую загрузка не трогает; персона появилась — контакт сделки её, заглушка цела', async () => {
       const stub = await withStub(1166)
       await rename(stub)
@@ -1184,29 +1194,127 @@ describe('запись', () => {
       expect(await isLive(stub)).toBe(true)
     })
 
-    it('к заглушке привязали заметку или свою сделку — она тоже правленая', async () => {
-      const [noted, sold] = [await withStub(1167), await withStub(1168)]
-      await sync.owner
-        .insertInto('note')
-        .values({ project_id: alpi, contact_id: noted, text: 'Дзвонила', author_id: sync.userId })
-        .execute()
-      await sync.owner
-        .insertInto('deal')
-        .values({
-          project_id: alpi,
-          title: 'Угода CRM',
-          pipeline_id: (await linked('pipeline', PIPELINE_ALPI, alpi)) ?? '',
-          stage_id: (await linked('stage', 11, alpi)) ?? '',
-          primary_contact_id: sold,
-        })
-        .execute()
-      for (const [id, stub] of [
-        [1167, noted],
-        [1168, sold],
-      ] as const) {
+    /** Что человек привязал к заглушке: `contact_id` — она. */
+    const attach: Record<string, (contact_id: string) => Promise<unknown>> = {
+      заметку: (contact_id) =>
+        sync.owner
+          .insertInto('note')
+          .values({ project_id: alpi, contact_id, text: 'Дзвонила', author_id: sync.userId })
+          .execute(),
+      файл: (contact_id) =>
+        sync.owner
+          .insertInto('file')
+          .values({
+            id: randomUUID(),
+            project_id: alpi,
+            contact_id,
+            name: 'договір.pdf',
+            content_type: 'application/pdf',
+            size: 10,
+            storage_key: `${alpi}/${contact_id}`,
+            author_id: sync.userId,
+          })
+          .execute(),
+      задачу: async (contact_id) => {
+        const type = await sync.owner
+          .insertInto('task_type')
+          .values({ project_id: alpi, name: 'Заглушка', icon: 'call' })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        const task = await sync.owner
+          .insertInto('task')
+          .values({
+            project_id: alpi,
+            type_id: type.id,
+            subject: 'Передзвонити',
+            owner_id: (await dealIn(1166)).owner_id ?? '',
+            busy: 'busy',
+            created_by: sync.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await sync.owner
+          .insertInto('task_contact')
+          .values({ project_id: alpi, task_id: task.id, contact_id })
+          .execute()
+      },
+      участие: async (contact_id) =>
+        sync.owner
+          .insertInto('deal_participant')
+          .values({ project_id: alpi, deal_id: (await dealIn(1166)).id, contact_id })
+          .execute(),
+      заявку: async (contact_id) => {
+        const source = await sync.owner
+          .insertInto('intake_source')
+          .values({
+            project_id: alpi,
+            name: 'Вебінари',
+            pipeline_id: (await linked('pipeline', PIPELINE_ALPI, alpi)) ?? '',
+            key_hash: 'e'.repeat(64),
+            key_prefix: 'alpi_src_s35',
+            created_by: sync.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        await sync.owner
+          .insertInto('registration')
+          .values({
+            project_id: alpi,
+            intake_source_id: source.id,
+            event_id: 'podiya-35',
+            contact_id,
+            deal_id: null,
+          })
+          .execute()
+      },
+      'сделку CRM': async (primary_contact_id) =>
+        sync.owner
+          .insertInto('deal')
+          .values({
+            project_id: alpi,
+            title: 'Угода CRM',
+            pipeline_id: (await linked('pipeline', PIPELINE_ALPI, alpi)) ?? '',
+            stage_id: (await linked('stage', 11, alpi)) ?? '',
+            primary_contact_id,
+          })
+          .execute(),
+    }
+    it.each(Object.keys(attach).map((what, i) => [what, 1400 + i] as const))(
+      'к заглушке привязали %s — она тоже правленая (сделка %i)',
+      async (what, id) => {
+        const stub = await withStub(id)
+        await attach[what]?.(stub)
         await upsert(deal(id, { person_id: null }))
         expect([(await dealIn(id)).primary_contact_id, await isLive(stub)]).toEqual([stub, true])
+      },
+    )
+
+    it('заглушку поставили контактом другой сделки из Pipedrive — ни одна не остаётся на удалённом контакте', async () => {
+      const stub = await withStub(1410)
+      await upsert(deal(1411, { person_id: null }))
+      const setContact = (id: string, primary_contact_id: string | null) =>
+        sync.owner.updateTable('deal').set({ primary_contact_id }).where('id', '=', id).execute()
+      const [own, other] = [(await dealIn(1410)).id, (await dealIn(1411)).id]
+      await setContact(other, stub)
+      const contacts = async () => [
+        (await dealIn(1410)).primary_contact_id,
+        (await dealIn(1411)).primary_contact_id,
+        await isLive(stub),
+      ]
+      for (const update_time of [T1, T2]) {
+        for (const id of [1410, 1411]) await upsert(deal(id, { person_id: null, update_time }))
+        expect(await contacts()).toEqual([stub, stub, true])
       }
+      // У своей сделки её сняли — у другой она остаётся: её поставил человек.
+      await setContact(own, null)
+      for (const id of [1410, 1411]) await upsert(deal(id, { person_id: null, update_time: T2 }))
+      expect(await contacts()).toEqual([null, stub, true])
+      // У другой появилась персона, а своя ещё держит нетронутую заглушку — заглушка жива до её записи.
+      await setContact(own, stub)
+      await upsert(deal(1411, { person_id: 928, update_time: T3 }))
+      expect(await contacts()).toEqual([stub, await linked('contact', 928, alpi), true])
+      await upsert(deal(1410, { person_id: null, update_time: T2 }))
+      expect(await contacts()).toEqual([null, await linked('contact', 928, alpi), false])
     })
   })
 
@@ -1476,7 +1584,7 @@ describe('запись', () => {
     expect(await openIssues(1500)).toEqual([])
   })
 
-  it('исходящих событий нет, журнал пуст; обязательные поля этапа не мешают записи', async () => {
+  it('исходящих событий нет, в журнал запись ничего не пишет; обязательные поля этапа не мешают записи', async () => {
     await sync.owner
       .updateTable('field_definition')
       .set({ required: 'always' })
@@ -1487,14 +1595,9 @@ describe('запись', () => {
     expect(write?.outcome).toBe('created')
     expect((await dealIn(1110)).custom).toEqual({})
     expect(await sync.owner.selectFrom('webhook_event').select('id').execute()).toEqual([])
-    // Строки с автором — правки людей из тестов выше.
-    expect(
-      await sync.owner
-        .selectFrom('change_log')
-        .select('id')
-        .where('actor_id', 'is', null)
-        .execute(),
-    ).toEqual([])
+    // В журнале — ровно правки людей из тестов выше.
+    const logged = await sync.owner.selectFrom('change_log').select('id').execute()
+    expect(logged.map((row) => row.id).sort()).toEqual([...edits].sort())
   })
 
   it('ожидаемая дата с годом 0000 — сделка пишется без даты, проход идёт дальше', async () => {

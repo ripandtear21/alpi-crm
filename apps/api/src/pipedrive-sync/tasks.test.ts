@@ -1023,6 +1023,48 @@ describe('запись', () => {
     })
   })
 
+  it.each([
+    [5120, null, 'high' as const],
+    [5121, 'low' as const, 'low' as const],
+  ])(
+    'сделку %i перенесли, когда справочник неизвестен: важность едет с задачей, правка менеджера — и после возвращения справочника (тикет 35)',
+    async (id, edit, expected) => {
+      const known = {
+        ...ctx,
+        priorities: taskPriorities([
+          { field_code: 'priority', options: [{ id: 263, label: 'High' }] },
+        ]),
+      }
+      const task = activity(id, { deal_id: id, person_id: 905, priority: 263 })
+      await upsertDeal(dealCtx, deal(id, { person_id: 905, update_time: T1 }))
+      await upsertTask(known, task)
+      if (edit !== null) {
+        const taskId = (await taskIn(id, alpi)).id
+        await sync.owner
+          .updateTable('task')
+          .set({ priority: edit })
+          .where('id', '=', taskId)
+          .execute()
+        await sync.owner
+          .insertInto('change_log')
+          .values({
+            project_id: alpi,
+            entity_type: 'task',
+            entity_id: taskId,
+            field: 'priority',
+            after: JSON.stringify(edit),
+          })
+          .execute()
+      }
+      const there = { person_id: 905, pipeline_id: PIPELINE_FRANCH, stage_id: 21 }
+      await upsertDeal(dealCtx, deal(id, { ...there, update_time: T3 }))
+      for (const rules of [ctx, known]) {
+        await upsertTask(rules, task)
+        expect((await taskIn(id, franch)).priority).toBe(expected)
+      }
+    },
+  )
+
   it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {
     // 5004 записана во «Франче» с T2; опоздавшая версия T1 с контактом ALPI — ничего.
     const [stale] = await upsertTask(ctx, activity(5004, { person_id: 903, update_time: T1 }))

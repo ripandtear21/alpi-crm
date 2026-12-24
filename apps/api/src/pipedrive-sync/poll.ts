@@ -373,7 +373,8 @@ export async function prepareContext(
       try {
         return await fetchTaskFields(client)
       } catch (error) {
-        // Справочник нужен только важности задач: без него опрос и сверка идут дальше (тикет 35).
+        // Справочник нужен только важности задач: без него опрос и сверка идут дальше (тикет 35), а
+        // стоящую важность не трогают (task-priority.ts).
         if (pipedriveEndsPass(error) || !refused(error)) throw error
         opts.log(`Справочник полей задач не прочитан: ${(error as Error).message}`)
         return known

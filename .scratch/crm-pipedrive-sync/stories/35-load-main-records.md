@@ -40,16 +40,16 @@ function toPhones(list: z.infer<typeof valueList>): { values: PdPhone[]; rejecte
 
 ## 3. Нет человека, нет контакта и «контакт ещё не записан» — разные случаи
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:492-503` · key lines: 492, 495, 498, 502
+Code: `apps/api/src/pipedrive-sync/deals.ts:493-504` · key lines: 493, 496, 499, 503
 ```ts
   if (personPipedriveId === null) {
     const current = row?.primary_contact_id ?? null
     const kept = (await stubState(trx, current)) === 'edited'
     return { contactId: kept ? current : null, trashedContactId: null }
   }
-  const linked = await findLinked(trx, 'contact', personPipedriveId)
-  if (linked !== null && linked === row?.trashed_contact_id) {
-    return { contactId: null, trashedContactId: linked }
+  const removed = row?.trashed_contact_id ?? null
+  if (removed !== null && removed === (await findLinked(trx, 'contact', personPipedriveId))) {
+    return { contactId: null, trashedContactId: removed }
   }
   const contactId = await linkedParty(trx, 'contact', personPipedriveId)
   return contactId === null ? null : { contactId, trashedContactId: null }
@@ -60,20 +60,24 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:492-503` · key lines: 492, 495, 498
 - Почему здесь: правило одно на сделки и лиды: `leads.ts` зовёт ту же функцию.
 - Без него: сделка, чей контакт ещё не записан, молча осталась бы без него, а удалённый пользователем контакт вернулся бы.
 - Требование: [Что сделать, п. 2–4](../issues/35-load-main-records.md#что-сделать)
-- Риски и пробелы test-ов: тесты проходят все случаи у сделок и у лидов. Когда очистка корзины сотрёт удалённый контакт (30 дней), новая версия сделки получит его снова.
+- Риски и пробелы test-ов: тесты проходят все случаи у сделок и у лидов. Удалённый контакт сделка помнит, пока он в корзине: через 30 дней или после «удалить окончательно» он вернётся со следующим изменением сделки.
 
 ## 4. Прежняя загрузка придумала — новая снимает
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:529-542` · key lines: 530, 539, 540
+Code: `apps/api/src/pipedrive-sync/deals.ts:530-547` · key lines: 534, 544, 545
 ```ts
   const contactId = row.primary_contact_id
-  if (pd.personPipedriveId === null && (await stubState(trx, contactId)) === 'untouched') {
+  if (
+    contactId !== null &&
+    pd.personPipedriveId === null &&
+    (await stubState(trx, contactId)) === 'untouched'
+  ) {
     await trx
       .updateTable('deal')
       .set({ primary_contact_id: null })
       .where('id', '=', row.id)
       .execute()
-    await trashStub(trx, contactId)
+    await trashRow(trx, 'contact', contactId)
   }
   if (row.lost_reason_id === null || pd.lostReason !== null) return
   if (row.lost_reason_id !== (await noLostReasonId(trx))) return
@@ -90,7 +94,7 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:529-542` · key lines: 530, 539, 540
 
 ## 5. Какую заглушку правил человек
 
-Code: `apps/api/src/pipedrive-sync/stub-contacts.ts:23-34` · key lines: 24, 30
+Code: `apps/api/src/pipedrive-sync/stub-contacts.ts:27-39` · key lines: 28, 34
 ```ts
 const edited = sql<boolean>`exists (
   select 1 from change_log where entity_type = 'contact' and entity_id = c.id
@@ -102,15 +106,16 @@ const edited = sql<boolean>`exists (
   union all select 1 from deal d where d.primary_contact_id = c.id and d.deleted_at is null and not exists (
     select 1 from external_link o
     where o.entity_type = 'deal' and o.source = ${PIPEDRIVE_SOURCE} and o.entity_id = d.id::text
+      and o.external_id = ${stubDeal}
   )
 )`
 ```
 
-- Что делает: ищет следы человека: строку журнала, заметку, файл, задачу, участие в сделке, регистрацию или живую сделку, заведённую в CRM.
+- Что делает: ищет следы человека: строку журнала, заметку, файл, задачу, участие в сделке, регистрацию или другую живую сделку с этим контактом.
 - Почему здесь: загрузка в журнал контактов не пишет, поэтому любая строка там — правка человека.
 - Без него: загрузка выбросила бы в корзину контакт, в который менеджер вписал имя и телефон.
 - Требование: [Что сделать, п. 7](../issues/35-load-main-records.md#что-сделать)
-- Риски и пробелы test-ов: тесты проверяют правку, заметку и свою сделку. Файл, задача, участие и регистрация тестом не покрыты.
+- Риски и пробелы test-ов: каждый признак проверяет свой тест.
 
 ## 6. Задача без даты — без срока
 
@@ -142,13 +147,14 @@ export function scheduleOf(
 
 ## 7. Отказ справочника не останавливает опрос
 
-Code: `apps/api/src/pipedrive-sync/poll.ts:372-381` · key lines: 377, 378, 379
+Code: `apps/api/src/pipedrive-sync/poll.ts:372-382` · key lines: 378, 379, 380
 ```ts
     cache.lists = await fetchFieldLists(opts.client, async (client) => {
       try {
         return await fetchTaskFields(client)
       } catch (error) {
-        // Справочник нужен только важности задач: без него опрос и сверка идут дальше (тикет 35).
+        // Справочник нужен только важности задач: без него опрос и сверка идут дальше (тикет 35), а
+        // стоящую важность не трогают (task-priority.ts).
         if (pipedriveEndsPass(error) || !refused(error)) throw error
         opts.log(`Справочник полей задач не прочитан: ${(error as Error).message}`)
         return known
@@ -162,7 +168,29 @@ Code: `apps/api/src/pipedrive-sync/poll.ts:372-381` · key lines: 377, 378, 379
 - Требование: [Что сделать, п. 12](../issues/35-load-main-records.md#что-сделать)
 - Риски и пробелы test-ов: тесты проверяют 402 и 403 (идёт дальше), 401, 429 и 500 (прерывается).
 
-## 8. Метка лида остаётся последней
+## 8. Справочник неизвестен — стоящая важность остаётся
+
+Code: `apps/api/src/pipedrive-sync/task-priority.ts:150-159` · key lines: 155, 157, 158, 159
+```ts
+export function settledPriority(
+  rule: TaskPriorities,
+  left: unknown,
+  current: string | null,
+): TaskPriority | null | undefined {
+  if (left === null) return undefined
+  const priority = rule.find(left)?.priority ?? null
+  if (priority !== null) return priority
+  return current === null || dictionaryUnknown(rule) ? undefined : null
+}
+```
+
+- Что делает: решает по номеру, который ждал справочника. Вариант понятен — ставит его важность. Вариант чужой — очищает. Справочника нет — ничего не меняет.
+- Почему здесь: прежний, уже понятый номер CRM не хранит, поэтому без справочника не узнать, сменилась ли важность. Запись задачи оставляет стоящую, а номер откладывает; когда справочник вернулся, верную ставит это правило.
+- Без него: опрос без справочника стирал бы верную важность у каждой изменённой задачи.
+- Требование: [Что сделать, п. 12](../issues/35-load-main-records.md#что-сделать)
+- Риски и пробелы test-ов: тесты: отказ 402 и 403 у опроса и у сверки, номер прежний, сменившийся и чужой, перенос сделки в другой проект, правка менеджера.
+
+## 9. Метка лида остаётся последней
 
 Code: `apps/api/src/pipedrive-sync/labels.ts:423-428` · key lines: 423, 427
 ```ts
@@ -180,13 +208,13 @@ Code: `apps/api/src/pipedrive-sync/labels.ts:423-428` · key lines: 423, 427
 - Требование: [Done when](../issues/35-load-main-records.md#done-when)
 - Риски и пробелы test-ов: случай проверяет перебор обрывов; отдельного теста нет. После первой записи справочника порядок не трогается.
 
-## 9. Что сознательно не меняли
+## 10. Что сознательно не меняли
 
 - Миграций нет, API и экраны прежние, событий и строк журнала загрузка не создаёт.
 - Предел перебора обрывов — 360 точек, как был; точек 300.
 - Товары, метки, заметки и новые поля контакта ждут тикета crm-pipedrive-sync/36.
 
-## 10. Как проверено
+## 11. Как проверено
 
 - `pnpm vitest run` по файлам модуля `pipedrive-sync` — код 0.
 - Перебор обрывов: девять файлов из двадцати на своём компьютере — код 0, остальные запускает CI.
@@ -196,10 +224,10 @@ Code: `apps/api/src/pipedrive-sync/labels.ts:423-428` · key lines: 423, 427
 
 1. В Pipedrive у сделки есть человек, а в CRM его контакта ещё нет. Почему загрузка не пишет сделку без контакта?
    - Ответ: Пустой контакт значит «в Pipedrive человека нет». Сделка ждёт с проблемой `PENDING_LINK` и видна в сверке, иначе потерю связи никто бы не заметил.
-   - Строки: `apps/api/src/pipedrive-sync/deals.ts:492-503`
+   - Строки: `apps/api/src/pipedrive-sync/deals.ts:493-504`
 2. Менеджер на пробной базе дописал заметку контакту-заглушке. Что с ним сделает новая загрузка?
    - Ответ: Оставит у сделки и назовёт в итоге: заметка — след человека, такой контакт правленый.
-   - Строки: `apps/api/src/pipedrive-sync/stub-contacts.ts:23-34`
+   - Строки: `apps/api/src/pipedrive-sync/stub-contacts.ts:27-39`
 3. Почему придуманное снимается и тогда, когда сделка в Pipedrive не менялась?
    - Ответ: Pipedrive новой версии не пришлёт, и ждать её можно вечно. Заглушку и «Без причини» придумала загрузка, поэтому версия тут не важна.
-   - Строки: `apps/api/src/pipedrive-sync/deals.ts:529-542`
+   - Строки: `apps/api/src/pipedrive-sync/deals.ts:530-547`

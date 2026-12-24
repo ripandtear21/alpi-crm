@@ -33,7 +33,7 @@ import {
   type SyncOptions,
   stopOnWrongRoutes,
 } from './poll.ts'
-import { priorityLeft, taskPriorities } from './task-priority.ts'
+import { priorityLeft, settledPriority, taskPriorities } from './task-priority.ts'
 import { projectIds } from './trash-links.ts'
 
 // Ночная полная сверка Pipedrive и CRM (тикет crm-pipedrive-sync/16; spec.md, «Поток
@@ -50,7 +50,7 @@ import { projectIds } from './trash-links.ts'
 //   ответственном в Pipedrive (тикет 09), задачи и заметки не в проекте своей сделки (перенос
 //   сделки) или на записи в корзине (объединение организации, контакта, сделки), сделки на
 //   контакте в корзине (объединение персон до тикета crm-deals/17 переносило не все открытые),
-//   задачи без важности, чей номер теперь понятен (task-priority.ts), и задачи с датой, которой в
+//   задачи, чей номер важности ждал справочника и теперь понятен (task-priority.ts), и задачи с датой, которой в
 //   Pipedrive нет: прежняя загрузка ставила вместо неё день создания (тикет 35).
 // - Живой копии в CRM нет записи в Pipedrive — запись перечитывается по id: нет (404, 410) —
 //   копии в корзину (не стираются), `merged_to_id` — объединение, есть — запись. Удаление без
@@ -102,7 +102,9 @@ interface Copy {
   attachedTrashed: boolean
   /** Задача с датой. */
   dated: boolean
-  /** Непонятый номер важности задачи, которая ждёт справочника (priorityLeft); иначе null. */
+  /** Важность задачи. */
+  priority: string | null
+  /** Номер важности задачи, который ждёт справочника (priorityLeft); иначе null. */
   priorityLeft: unknown
 }
 
@@ -252,11 +254,11 @@ async function compare(
   }
   const owners = await ownerProjects(ctx, entity)
   const priorities = taskPriorities(entity === 'task' ? await ctx.list('activity_fields') : [])
-  /** Номер важности, который раньше не поняли, теперь понятен: запись её допишет. */
+  /** Номер важности, который ждал справочника, теперь понятен: запись её исправит. */
   const understood = (c: Copy) =>
     c.live &&
     ctx.projects.has(c.projectId) &&
-    (priorities.find(c.priorityLeft)?.priority ?? null) !== null
+    settledPriority(priorities, c.priorityLeft, c.priority) !== undefined
   const toWrite = new Set<number>()
   for (const [id, raw] of pd) {
     const found = copies.get(id) ?? []
@@ -446,7 +448,7 @@ function needsWrite(
   }
   if (live.some((c) => c.attachedTrashed)) return true
   const due = typeof record.due_date === 'string' ? calendarDate(record.due_date) : null
-  if (entity === 'task' && due === null && live.some((c) => c.dated)) return true
+  if (due === null && live.some((c) => c.dated)) return true
   if (entity === 'task' || entity === 'note') {
     const dealProject =
       typeof record.deal_id === 'number' ? dealProjects.get(record.deal_id) : undefined
@@ -498,12 +500,7 @@ async function crmCopies(
   const copies = new Map<number, Copy[]>()
   const { owner, attached } = copyColumns(entity)
   const left =
-    entity === 'task'
-      ? priorityLeft(
-          { id: sql.ref('t.id'), priority: sql.ref('t.priority') },
-          sql.ref('l.external_id'),
-        )
-      : sql`null`
+    entity === 'task' ? priorityLeft(sql.ref('t.id'), sql.ref('l.external_id')) : sql`null`
   for (const projectId of await projectIds(db)) {
     const { rows } = await withProject(db, projectId, (trx) =>
       sql<{
@@ -515,6 +512,7 @@ async function crmCopies(
         owner_missing: boolean
         attached_trashed: boolean
         dated: boolean
+        priority: string | null
         priority_left: unknown
       }>`
         select l.external_id, l.entity_id, t.id is not null as exists,
@@ -522,7 +520,7 @@ async function crmCopies(
           coalesce(${owner}, false) as owner_missing,
           coalesce(${attached}, false) as attached_trashed,
           ${entity === 'task' ? sql`t.start_date is not null` : sql`false`} as dated,
-          ${left} as priority_left
+          ${entity === 'task' ? sql`t.priority` : sql`null`} as priority, ${left} as priority_left
         from external_link l
         left join ${sql.table(entity)} t on t.id::text = l.entity_id
         where l.entity_type = ${entity} and l.source = ${PIPEDRIVE_SOURCE}
@@ -540,6 +538,7 @@ async function crmCopies(
         ownerMissing: row.exists && row.owner_missing,
         attachedTrashed: row.exists && row.attached_trashed,
         dated: row.dated,
+        priority: row.priority,
         priorityLeft: row.priority_left,
       })
       copies.set(id, list)

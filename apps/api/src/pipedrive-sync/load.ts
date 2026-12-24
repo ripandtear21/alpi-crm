@@ -1633,8 +1633,12 @@ export function prioritySummary({ priorities }: LoadResult): string[] {
   const lost = used.filter((v) => v.priority === null)
   if (lost.length > 0) {
     const total = lost.reduce((sum, v) => sum + v.tasks, 0)
+    // Без вариантов важности загрузка стоящую важность не трогает (task-priority.ts).
+    const now = priorities.variants.every((v) => v.label === null)
+      ? 'У новых задач она в CRM пустая, у прежних осталась как была'
+      : 'В CRM она у них пустая'
     lines.push(
-      `Важность не перенесена, задач: ${total} (${lost.map((v) => `вариант ${variantName(v)} — ${v.tasks}`).join('; ')}). В CRM она у них пустая, номера сохранены`,
+      `Важность не перенесена, задач: ${total} (${lost.map((v) => `вариант ${variantName(v)} — ${v.tasks}`).join('; ')}). ${now}, номера сохранены`,
     )
   }
   if (!priorities.dictionary) {

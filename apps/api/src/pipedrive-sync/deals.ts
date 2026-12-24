@@ -480,9 +480,10 @@ export interface DealContact {
  * удалил пользователь CRM и оставил сделку — она остаётся без него. null — копии персоны нет или она в
  * корзине: PENDING_LINK, а не молча пустой контакт.
  *
- * shortcut: удалённый пользователем контакт помнит `deal.trashed_contact_id`. Очистка корзины через 30
- * дней стирает контакт и эту память, сверка заводит его заново, и новая версия сделки его получит;
- * понадобится помнить дольше — отдельный столбец.
+ * shortcut: удалённый пользователем контакт помнит `deal.trashed_contact_id`, пока он в корзине. Его
+ * стёрли — через 30 дней очисткой или раньше рукой, «удалить окончательно», — памяти нет: загрузка или
+ * сверка заводит контакт заново, и следующая новая версия сделки его получит. Понадобится помнить
+ * дольше — отдельный столбец.
  */
 export async function dealContact(
   trx: Transaction<Database>,
@@ -494,9 +495,9 @@ export async function dealContact(
     const kept = (await stubState(trx, current)) === 'edited'
     return { contactId: kept ? current : null, trashedContactId: null }
   }
-  const linked = await findLinked(trx, 'contact', personPipedriveId)
-  if (linked !== null && linked === row?.trashed_contact_id) {
-    return { contactId: null, trashedContactId: linked }
+  const removed = row?.trashed_contact_id ?? null
+  if (removed !== null && removed === (await findLinked(trx, 'contact', personPipedriveId))) {
+    return { contactId: null, trashedContactId: removed }
   }
   const contactId = await linkedParty(trx, 'contact', personPipedriveId)
   return contactId === null ? null : { contactId, trashedContactId: null }
@@ -527,13 +528,17 @@ async function lostByHuman(trx: Transaction<Database>, dealId: string): Promise<
  */
 async function clearInvented(trx: Transaction<Database>, row: DealRow, pd: PdDeal): Promise<void> {
   const contactId = row.primary_contact_id
-  if (pd.personPipedriveId === null && (await stubState(trx, contactId)) === 'untouched') {
+  if (
+    contactId !== null &&
+    pd.personPipedriveId === null &&
+    (await stubState(trx, contactId)) === 'untouched'
+  ) {
     await trx
       .updateTable('deal')
       .set({ primary_contact_id: null })
       .where('id', '=', row.id)
       .execute()
-    await trashStub(trx, contactId)
+    await trashRow(trx, 'contact', contactId)
   }
   if (row.lost_reason_id === null || pd.lostReason !== null) return
   if (row.lost_reason_id !== (await noLostReasonId(trx))) return
