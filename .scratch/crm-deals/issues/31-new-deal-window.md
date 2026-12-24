@@ -31,9 +31,12 @@ Source: пункт 17 и остаток пункта 18 решения влад�
 ## Done when
 
 - [ ] Тесты создания: все поля, товары, ошибка в товаре, повтор запроса, права и скрытые группы, ключ API.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/create-with-products.test.ts` exit 0; `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 · mac - · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
 - [ ] Тесты поиска в каждом окне: имя, телефон, email, чужой клиент.
+  - evidence: test-run pass · `pnpm vitest run <файл>` exit 0 для каждого: search/windows, duplicates/duplicates, new-deal-dialog, deal-card-page, duplicates-page · mac - · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
 - [ ] Таблица скорости поиска.
 - [ ] Снимки 390 и 1440 px, обе темы: окно свёрнуто и раскрыто, ошибка в товаре. Данные выдуманные.
+  - evidence: screenshot pass · 24 снимка .scratch/crm-deals/evidence/31-*.png, 390 и 1440 px, обе темы; настоящий интерфейс на подставных ответах API, данные выдуманные · mac dev · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза `correctness`, по снимкам — вид.

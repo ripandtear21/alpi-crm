@@ -179,8 +179,9 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:442-465` · key lines: 445,
 ## 8. Как проверено
 
 - API, по одному файлу `pnpm vitest run <файл>`: `create-with-products`, `lines`, `line-terms`, `lines-api-key`, `windows`, `search`, `phones-plan`, `duplicates` — exit 0.
-- Экран: `new-deal-dialog`, `deal-products`, `duplicates-page` — exit 0.
-- `pnpm lint`, `pnpm typecheck` — exit 0.
+- Экран: `new-deal-dialog`, `deal-products`, `duplicates-page`, `kanban-page`, `deal-card-page` — exit 0.
+- `gate fast` (lint и typecheck) — exit 0.
+- Намеренные поломки: снято право на товары, номер строки в отказе всегда ноль. Обе поймал test.
 - Снимки 390 и 1440 px, обе темы: `.scratch/crm-deals/evidence/31-*`, настоящий интерфейс на подставных ответах, данные выдуманные.
 - Не проверено: экран с живым сервером и e2e — их делает CI.
 
