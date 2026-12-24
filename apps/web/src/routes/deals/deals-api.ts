@@ -40,6 +40,8 @@ export type LoseInput = (
   | { lostReasonId?: never; lostReasonText?: never }
 ) & {
   lostComment?: string
+  /** Дата проигрыша, момент ISO (тикет crm-deals/28); нет поля — сейчас. */
+  lostAt?: string
 }
 
 /** Карточка сделки на канбане (apps/api/src/deals/board.ts, BoardDeal). */
@@ -180,6 +182,17 @@ export interface NewDealInput {
   expectedCloseDate?: string | null
   /** Метки сделки — id справочника `/v1/deal-labels`, до 100; нет поля — без меток. */
   labelIds?: string[]
+  /** Дата создания, момент ISO (тикет crm-deals/28); нет поля — сейчас. */
+  createdAt?: string
+  /** Сделка создаётся сразу закрытой; нет поля — открытая. */
+  status?: 'won' | 'lost'
+  /** Дата выигрыша, момент ISO; нет поля — сейчас. */
+  wonAt?: string
+  /** Проигрыш — как у LoseInput. */
+  lostAt?: string
+  lostReasonId?: string
+  lostReasonText?: string
+  lostComment?: string
 }
 
 export class DealsApiError extends Error {

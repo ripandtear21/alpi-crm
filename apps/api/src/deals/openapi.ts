@@ -147,6 +147,15 @@ const CloseDate = z.string().regex(DATE).nullable().openapi({
   format: 'date',
   description: 'Ожидаемая дата закрытия (YYYY-MM-DD, год от 1800 до 2999); null — снять',
 })
+/** Дата сделки в запросе: разбор и границы — deals/dates.ts. */
+const Moment = (what: string) =>
+  z.string().openapi({
+    format: 'date-time',
+    description: `${what} — ISO 8601 с часовым поясом, например \`2026-12-23T14:30:00+02:00\`; без пояса, null или год вне 1800–2999 — 400 INVALID_DEAL, позже «сейчас» (запас 5 минут) — 422 DEAL_DATE_IN_FUTURE`,
+  })
+const CreatedAt = Moment('Дата создания')
+const WonAt = Moment('Дата выигрыша')
+const LostAt = Moment('Дата проигрыша')
 const OwnerId = z.string().min(1).max(100).nullable().openapi({
   description: 'Ответственный — id действующего участника проекта; null — общая очередь',
 })
@@ -423,6 +432,32 @@ const NewContactSchema = z.record(z.string(), z.unknown()).openapi({
   example: { firstName: 'Олена', lastName: 'Тестова', phones: ['+380670000001'] },
 })
 
+/** Причина и комментарий проигрыша в запросе — «проиграть» и создание проигранной. */
+const LOSS_FIELDS = {
+  lostReasonId: Id.nullable().optional().openapi({
+    description:
+      'Причина из справочника проекта; вместе с `lostReasonText` — 422 LOST_REASON_CONFLICT',
+  }),
+  lostReasonText: z
+    .string()
+    .trim()
+    .max(MAX_LOST_REASON_TEXT_LENGTH)
+    .nullable()
+    .optional()
+    .openapi({
+      description: `Причина свободным вводом, до ${MAX_LOST_REASON_TEXT_LENGTH} символов без пробелов по краям (они обрезаются); пустая — 400 INVALID_DEAL`,
+    }),
+  lostComment: z
+    .string()
+    .trim()
+    .max(MAX_LOST_COMMENT_LENGTH)
+    .nullable()
+    .optional()
+    .openapi({
+      description: `Комментарий к проигрышу, до ${MAX_LOST_COMMENT_LENGTH} символов без пробелов по краям (они обрезаются); null или пустая строка — убрать`,
+    }),
+}
+
 const CreateBodySchema = z.strictObject({
   title: Title,
   pipelineId: Id,
@@ -447,6 +482,14 @@ const CreateBodySchema = z.strictObject({
     .openapi({
       description: `Метки новой сделки — id из справочника \`GET /v1/deal-labels\`, не больше ${MAX_LABELS_PER_DEAL} (больше — 422 DEAL_LABEL_LIMIT_REACHED); повтор id считается один раз. Метки нет в справочнике проекта — 404 LABEL_NOT_FOUND, сделка не создаётся`,
     }),
+  createdAt: CreatedAt.optional(),
+  status: z.enum(DEAL_STATUSES).optional().openapi({
+    description:
+      'По умолчанию open. won или lost — сделка создаётся и сразу выигрывается или проигрывается, с теми же проверками, что у действий',
+  }),
+  wonAt: WonAt.optional(),
+  lostAt: LostAt.optional(),
+  ...LOSS_FIELDS,
 })
 
 const PatchBodySchema = z.strictObject({
@@ -458,10 +501,11 @@ const PatchBodySchema = z.strictObject({
   primaryContactId: Id.nullable().optional().openapi({
     description: 'Основной контакт; null — убрать контакт из сделки',
   }),
+  createdAt: CreatedAt.optional(),
+  wonAt: WonAt.optional(),
+  lostAt: LostAt.optional(),
   custom: Custom.optional(),
 })
-
-const CustomOnlySchema = z.strictObject({ custom: Custom.optional() })
 
 // ---- Маршруты -------------------------------------------------------------------------------
 
@@ -574,7 +618,7 @@ export const createDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Создать сделку',
   description:
-    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса.',
+    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса. Сделку можно создать задним числом (`createdAt`) и сразу закрытой (`status` won или lost): `wonAt` и `lostAt` — дата, без неё — сейчас; дата не того статуса — 422 DEAL_DATE_STATUS_MISMATCH, причина не у проигранной — 400. Проверки те же, что у «выиграть» и «проиграть», события — deal.created, затем deal.won или deal.lost. Для `createdAt` и закрытого статуса нужно и право «сделки: изменять».',
   middleware: [create],
   request: body(
     CreateBodySchema,
@@ -599,7 +643,7 @@ export const patchDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Изменить поля сделки',
   description:
-    'Название, сумма, валюта, ожидаемая дата закрытия, организация, основной контакт, пользовательские поля. Контакт ставится из охвата изменения контактов роли (вне охвата чтения — 404 CONTACT_NOT_FOUND) и не может быть уже участником сделки (409 CONTACT_IS_PARTICIPANT); `primaryContactId: null` убирает его из сделки, сам контакт остаётся. Этап, статус, ответственного и архив этот запрос не меняет (у них свои действия), сумма ничего не двигает.',
+    'Название, сумма, валюта, ожидаемая дата закрытия, организация, основной контакт, даты создания, выигрыша и проигрыша, пользовательские поля. Контакт ставится из охвата изменения контактов роли (вне охвата чтения — 404 CONTACT_NOT_FOUND) и не может быть уже участником сделки (409 CONTACT_IS_PARTICIPANT); `primaryContactId: null` убирает его из сделки, сам контакт остаётся. Даты: `createdAt` — у любой сделки, `wonAt` — у выигранной, `lostAt` — у проигранной (иначе 422 DEAL_DATE_STATUS_MISMATCH); очистить их нельзя, событий правка даты не даёт, дни на этапах не меняет. Этап, статус, ответственного и архив этот запрос не меняет (у них свои действия), сумма ничего не двигает.',
   middleware: [edit],
   request: {
     params: IdParams,
@@ -661,40 +705,17 @@ export const ownerRoute = action(
 export const winRoute = action(
   'win',
   'Выиграть',
-  'Статус won; этап не меняется. Обязательные поля «при выигрыше» и «с этапа» — 422 со списком в `errors`.',
-  CustomOnlySchema,
-  { custom: { nomer_dohovoru: 'Д-0001' } },
+  'Статус won; этап не меняется. Обязательные поля «при выигрыше» и «с этапа» — 422 со списком в `errors`. `wonAt` — дата выигрыша, без неё — сейчас; у уже выигранной меняется только она.',
+  z.strictObject({ custom: Custom.optional(), wonAt: WonAt.optional() }),
+  { custom: { nomer_dohovoru: 'Д-0001' }, wonAt: '2026-11-20T12:30:00+02:00' },
   false,
 )
 
 export const loseRoute = action(
   'lose',
   'Проиграть',
-  'Причина необязательна: из справочника своего проекта, не архивная (`lostReasonId`), или свободным вводом (`lostReasonText`); обе — 422 LOST_REASON_CONFLICT. Проект может требовать причину (настройка в CRM, «Причины проигрыша»): тогда без неё — 422 LOST_REASON_REQUIRED; на уже проигранные без причины сделки требование не действует. Комментарий `lostComment` необязателен. Проигранной сделке можно сменить причину и комментарий: новая причина заменяет прежнюю, непереданное остаётся прежним, null снимает. Этап не меняется. Открыть заново и выиграть очищают причину и комментарий.',
-  z.strictObject({
-    lostReasonId: Id.nullable().optional().openapi({
-      description:
-        'Причина из справочника проекта; вместе с `lostReasonText` — 422 LOST_REASON_CONFLICT',
-    }),
-    lostReasonText: z
-      .string()
-      .trim()
-      .max(MAX_LOST_REASON_TEXT_LENGTH)
-      .nullable()
-      .optional()
-      .openapi({
-        description: `Причина свободным вводом, до ${MAX_LOST_REASON_TEXT_LENGTH} символов без пробелов по краям (они обрезаются); пустая — 400 INVALID_DEAL`,
-      }),
-    lostComment: z
-      .string()
-      .trim()
-      .max(MAX_LOST_COMMENT_LENGTH)
-      .nullable()
-      .optional()
-      .openapi({
-        description: `Комментарий к проигрышу, до ${MAX_LOST_COMMENT_LENGTH} символов без пробелов по краям (они обрезаются); null или пустая строка — убрать`,
-      }),
-  }),
+  'Причина необязательна: из справочника своего проекта, не архивная (`lostReasonId`), или свободным вводом (`lostReasonText`); обе — 422 LOST_REASON_CONFLICT. Проект может требовать причину (настройка в CRM, «Причины проигрыша»): тогда без неё — 422 LOST_REASON_REQUIRED; на уже проигранные без причины сделки требование не действует. Комментарий `lostComment` необязателен. Проигранной сделке можно сменить причину и комментарий: новая причина заменяет прежнюю, непереданное остаётся прежним, null снимает. `lostAt` — дата проигрыша, без неё — сейчас, а у уже проигранной — прежняя. Этап не меняется. Открыть заново и выиграть очищают причину и комментарий.',
+  z.strictObject({ ...LOSS_FIELDS, lostAt: LostAt.optional() }),
   { lostReasonId: EXAMPLE_IDS.lostReason, lostComment: 'Обрали курс у конкурента' },
   false,
 )

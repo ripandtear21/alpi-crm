@@ -8,14 +8,19 @@ import { projectQueryKey } from '../../components/project-switcher/current-proje
 export const lostReasonRequiredKey = (projectId: string) =>
   projectQueryKey(projectId, 'lost-reason-required')
 
-/** Настройка проекта; `load` — метод клиента экрана. Перечитывается при каждом открытии. */
+/**
+ * Настройка проекта; `load` — метод клиента экрана. Перечитывается при каждом открытии;
+ * `enabled: false` — пока не нужна, не спрашивать.
+ */
 export function useLostReasonRequired(
   projectId: string,
   load: (projectId: string) => Promise<boolean>,
+  enabled = true,
 ) {
   return useQuery({
     queryKey: lostReasonRequiredKey(projectId),
     queryFn: () => load(projectId),
+    enabled,
     retry: false,
   })
 }
