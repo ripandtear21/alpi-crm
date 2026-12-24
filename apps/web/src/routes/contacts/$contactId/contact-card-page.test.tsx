@@ -305,14 +305,33 @@ describe('карточка контакта: удаление', () => {
     })
   }
 
-  it('основной в двух сделках: обе в диалоге; без подтверждения ничего не удаляется', async () => {
-    const api = withTwoDeals()
-    await renderCard({ api })
-    await screen.findByRole('list', { name: 'Угоди' })
+  async function openDialog(api: FakeContactsApi) {
+    const { router } = await renderCard({ api })
     await chooseMore('Видалити')
-
     const dialog = await screen.findByRole('dialog', { name: 'Видалити контакт?' })
-    const deps = within(dialog).getByRole('list')
+    return { router, dialog }
+  }
+  const choiceOf = (dialog: HTMLElement) =>
+    within(dialog)
+      .getAllByRole('radio')
+      .map((radio) => [radio.closest('label')?.textContent, (radio as HTMLInputElement).checked])
+  const press = (dialog: HTMLElement, name: string) =>
+    fireEvent.click(within(dialog).getByRole('button', { name }))
+
+  it('основной в двух сделках: обе в диалоге, их число и выбор — по умолчанию «оставить»; «Скасувати» ничего не удаляет', async () => {
+    const api = withTwoDeals()
+    api.registrations = { [CONTACT_ID]: 3 }
+    const { dialog } = await openDialog(api)
+    const group = await within(dialog).findByRole('group', {
+      name: 'Угоди, де він основний контакт: 2. Що з ними зробити?',
+    })
+    expect(choiceOf(group)).toEqual([
+      ['Залишити угоди без контакту', true],
+      ['Видалити разом з угодами', false],
+    ])
+    expect(within(dialog).getByText(/зітруться і його заявки: 3\./)).toBeTruthy()
+    expect(await axeViolations(dialog)).toEqual([])
+    const deps = within(dialog).getByRole('list', { name: 'Угоди контакту' })
     expect(
       within(deps)
         .getAllByRole('listitem')
@@ -325,30 +344,103 @@ describe('карточка контакта: удаление', () => {
     expect(api.contacts.map((c) => c.id)).toEqual([CONTACT_ID])
   })
 
-  it('подтверждение удаляет контакт вместе с обеими сделками и уводит к контактам', async () => {
+  it('по умолчанию сделки остаются без контакта, экран уводит к контактам', async () => {
     const api = withTwoDeals()
-    const ids = api.deals.map((deal) => deal.id).sort()
-    const { router } = await renderCard({ api })
-    await screen.findByRole('list', { name: 'Угоди' })
-    await chooseMore('Видалити')
-    const dialog = await screen.findByRole('dialog', { name: 'Видалити контакт?' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити разом з угодами' }))
+    const { dialog, router } = await openDialog(api)
+    await within(dialog).findAllByRole('radio')
+    press(dialog, 'Видалити')
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/p/alpi/contacts'))
-    expect(api.calls).toEqual([`removeContact:${CONTACT_ID}:${ids.join(',')}`])
+    expect(api.calls).toEqual([`removeContact ${CONTACT_ID} keep`])
+    expect(api.deals.map((deal) => deal.primaryContactId)).toEqual([null, null])
+  })
+
+  it('«Видалити разом з угодами»: уходят обе сделки, подтверждён ровно их список', async () => {
+    const api = withTwoDeals()
+    const ids = api.deals.map((deal) => deal.id).sort()
+    const { dialog, router } = await openDialog(api)
+    fireEvent.click(await within(dialog).findByRole('radio', { name: 'Видалити разом з угодами' }))
+    press(dialog, 'Видалити разом з угодами')
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/p/alpi/contacts'))
+    expect(api.calls).toEqual([`removeContact ${CONTACT_ID} trash ${ids.join(' ')}`])
+    expect(api.deals).toEqual([])
+  })
+
+  it('сделок нет — выбора нет, контакт удаляется сразу', async () => {
+    const api = fakeContactsApi()
+    const { dialog, router } = await openDialog(api)
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('button', { name: 'Видалити' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    )
+    expect(within(dialog).queryByRole('radio')).toBeNull()
+    expect(within(dialog).queryByText(/заявки/)).toBeNull()
+    press(dialog, 'Видалити')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/p/alpi/contacts'))
+    expect(api.calls).toEqual([`removeContact ${CONTACT_ID} none`])
+  })
+
+  it('права на «оставить» нет — в окне один вариант, он и уходит', async () => {
+    const api = withTwoDeals()
+    api.dealsChoices = ['trash']
+    const { dialog } = await openDialog(api)
+    await within(dialog).findByRole('radio')
+    expect(choiceOf(dialog)).toEqual([['Видалити разом з угодами', true]])
+    press(dialog, 'Видалити разом з угодами')
+    await waitFor(() => expect(api.calls[0]).toContain(`${CONTACT_ID} trash`))
+  })
+
+  it('есть сделка вне доступа (403): причина в окне, удалить нельзя, сделки не названы', async () => {
+    const api = withTwoDeals()
+    api.dealsChoices = []
+    const { dialog } = await openDialog(api)
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('Немає права на цю дію.')
+    expect(within(dialog).queryByText('Ірина — курс')).toBeNull()
+    expect(
+      (within(dialog).getByRole('button', { name: 'Видалити' }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+  })
+
+  it('сервер отказал при удалении — причина в окне, контакт и сделки на месте', async () => {
+    const api = withTwoDeals()
+    api.removeContact = async () => {
+      throw new ContactsApiError(403, 'PERMISSION_DENIED')
+    }
+    const { dialog, router } = await openDialog(api)
+    await within(dialog).findAllByRole('radio')
+    press(dialog, 'Видалити')
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('Немає права на цю дію.')
+    expect(router.state.location.pathname).toBe(`/p/alpi/contacts/${CONTACT_ID}`)
   })
 
   it('список сменился между открытием и подтверждением — новый список и повторное подтверждение', async () => {
     const api = withTwoDeals()
-    await renderCard({ api })
-    await screen.findByRole('list', { name: 'Угоди' })
+    const { dialog } = await openDialog(api)
+    fireEvent.click(await within(dialog).findByRole('radio', { name: 'Видалити разом з угодами' }))
     api.deals.push(sampleDeal({ title: 'Ірина — нова' }))
-    await chooseMore('Видалити')
-    const dialog = await screen.findByRole('dialog', { name: 'Видалити контакт?' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити разом з угодами' }))
+    press(dialog, 'Видалити разом з угодами')
 
     expect(await within(dialog).findByText(/Список угод змінився/)).toBeTruthy()
     expect(within(dialog).getByText('Ірина — нова')).toBeTruthy()
+    expect(api.calls).toEqual([])
+    const ids = api.deals.map((deal) => deal.id).sort()
+    press(dialog, 'Видалити разом з угодами')
+    await waitFor(() =>
+      expect(api.calls).toEqual([`removeContact ${CONTACT_ID} trash ${ids.join(' ')}`]),
+    )
+  })
+
+  it('сделка появилась, пока окно без выбора было открыто, — окно спрашивает, что с ней сделать', async () => {
+    const api = fakeContactsApi()
+    const { dialog } = await openDialog(api)
+    const button = within(dialog).getByRole('button', { name: 'Видалити' }) as HTMLButtonElement
+    await waitFor(() => expect(button.disabled).toBe(false))
+    api.deals.push(sampleDeal({ title: 'Ірина — нова' }))
+    fireEvent.click(button)
+    await within(dialog).findAllByRole('radio')
+    expect(choiceOf(dialog)[0]).toEqual(['Залишити угоди без контакту', true])
     expect(api.calls).toEqual([])
   })
 })

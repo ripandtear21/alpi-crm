@@ -1372,13 +1372,11 @@ describe('форма «+ Угода»', () => {
     expect(api.deals.filter((deal) => deal.primaryContactId === markoId)).toHaveLength(2)
   })
 
-  it('без контакта не отправляется; отказ API — текстом в форме', async () => {
+  it('без названия не отправляется; отказ API — текстом в форме', async () => {
     const api = fakeDealsApi()
     const form = await openForm(api)
     fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
-    expect((await within(form).findByRole('alert')).textContent).toBe(
-      "Виберіть контакт або введіть ім'я нового.",
-    )
+    expect((await within(form).findByRole('alert')).textContent).toBe('Введіть назву угоди.')
     expect(api.calls).toEqual([])
 
     api.failNext = new DealsApiError(403, 'PERMISSION_DENIED')

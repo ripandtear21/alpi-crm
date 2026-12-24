@@ -166,12 +166,17 @@ function TrashTab({
   async function act(item: TrashItem, action: 'restore' | 'purge') {
     setNotice(null)
     try {
-      if (action === 'restore') await api.restore(projectId, item)
-      else await api.purge(projectId, item)
-      setNotice({
-        kind: 'status',
-        text: t(action === 'restore' ? 'trash.restored' : 'trash.purged', { title: item.title }),
-      })
+      let text: string
+      if (action === 'restore') {
+        const { returnedDeals } = await api.restore(projectId, item)
+        text = t('trash.restored', { title: item.title })
+        // Контакт вернулся в сделки, которые оставались без него (тикет crm-deals/21).
+        if (returnedDeals > 0) text += ` ${t('trash.returnedDeals', { count: returnedDeals })}`
+      } else {
+        await api.purge(projectId, item)
+        text = t('trash.purged', { title: item.title })
+      }
+      setNotice({ kind: 'status', text })
       // Восстановленная запись снова в списках и на канбане.
       void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId) })
     } catch (error) {
@@ -270,6 +275,10 @@ function TrashTab({
           }
         >
           <p>{t('trash.purgeConfirm', { title: purging.title })}</p>
+          {purging.type === 'contact' && <p>{t('trash.purgeContactDeals')}</p>}
+          {(purging.registrations ?? 0) > 0 && (
+            <p>{t('trash.purgeRegistrations', { count: purging.registrations })}</p>
+          )}
         </Dialog>
       )}
     </div>

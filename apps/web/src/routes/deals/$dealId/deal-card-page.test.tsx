@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -58,6 +58,7 @@ import { typeFast } from '../../../test/typing.ts'
 import { setViewportWidth } from '../../../test/viewport.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { type FakeDealsApi, fakeDeal, fakeDealsApi } from '../fake-deals-api.ts'
+import { DealCardApiError } from './deal-card-api.ts'
 import {
   CONTACT_ID,
   DEAL_ID,
@@ -419,15 +420,185 @@ describe('карточка сделки: товары', () => {
 })
 
 describe('карточка сделки: контакт и участники', () => {
-  it('сделка без контакта (тикет crm-deals/20): карточка открывается, «Контакт не вказано», запроса контакта нет', async () => {
-    const api = fakeDealCardApi({
-      deals: [sampleDeal({ primaryContactId: null, participants: [] })],
+  // Тикет crm-deals/21: поставить, заменить, убрать; скрытый контакт — не «контакта нет».
+  describe('основной контакт сделки', () => {
+    const withoutContact = (role: 'admin' | 'manager' = 'admin') =>
+      fakeDealCardApi({
+        role,
+        deals: [sampleDeal({ primaryContactId: null, participants: [] })],
+      })
+    const addButton = () => screen.findByRole('button', { name: 'Додати контакт' })
+    const search = () => screen.findByRole('combobox', { name: 'Знайти контакт' })
+    async function menu(item: string) {
+      await screen.findByRole('link', { name: 'Ірина Мельник' })
+      fireEvent.click(screen.getByRole('button', { name: 'Дії з контактом' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: item }))
+    }
+
+    it('без контакта: «Контакту немає», контакт не запрашивается, ошибок нет', async () => {
+      const api = withoutContact()
+      const contact = vi.spyOn(api, 'contact')
+      await renderCard({ api })
+      expect(await screen.findByText('Контакту немає.')).toBeTruthy()
+      expect(screen.queryByText('Контакт поза вашим доступом.')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Дії з контактом' })).toBeNull()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(contact).not.toHaveBeenCalled()
     })
-    const contact = vi.spyOn(api, 'contact')
-    await renderCard({ api })
-    expect(await screen.findByText('Контакт не вказано.')).toBeTruthy()
-    expect(screen.queryByText('Контакт поза вашим доступом.')).toBeNull()
-    expect(contact).not.toHaveBeenCalled()
+
+    it('«Додати контакт»: найти и выбрать; фокус — в поиске, потом на имени контакта', async () => {
+      const api = withoutContact()
+      await renderCard({ api })
+      fireEvent.click(await addButton())
+      const field = await search()
+      expect(document.activeElement).toBe(field)
+      fireEvent.change(field, { target: { value: 'Ірина' } })
+      fireEvent.mouseDown(await screen.findByRole('option', { name: /Ірина Мельник/ }))
+      const link = await screen.findByRole('link', { name: 'Ірина Мельник' })
+      expect(api.deals[0]?.primaryContactId).toBe(CONTACT_ID)
+      await waitFor(() => expect(document.activeElement).toBe(link))
+      expect(screen.queryByText('Контакту немає.')).toBeNull()
+      expect(screen.queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull()
+    })
+
+    it('Escape и «Скасувати» закрывают поиск, фокус — на «Додати контакт»', async () => {
+      const api = withoutContact()
+      await renderCard({ api })
+      fireEvent.click(await addButton())
+      fireEvent.keyDown(await search(), { key: 'Escape' })
+      await waitFor(async () => expect(document.activeElement).toBe(await addButton()))
+      fireEvent.click(await addButton())
+      const cancel = within(screen.getByRole('group', { name: 'Додати контакт' })).getByRole(
+        'button',
+        { name: 'Скасувати' },
+      )
+      cancel.focus()
+      fireEvent.click(cancel)
+      await waitFor(async () => expect(document.activeElement).toBe(await addButton()))
+      expect(api.calls).toEqual([])
+    })
+
+    async function createNew(api: FakeDealCardApi) {
+      const { contacts } = await renderCard({ api })
+      // Созданный клиентом контактов виден и карточке сделки — как на сервере.
+      const create = contacts.createContact
+      contacts.createContact = async (...args) => {
+        const created = await create(...args)
+        api.contacts.push({ ...created, custom: {} })
+        return created
+      }
+      fireEvent.click(await addButton())
+      await search()
+      fireEvent.click(screen.getByRole('button', { name: 'Новий контакт' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+      fireEvent.change(within(dialog).getByLabelText("Ім'я"), { target: { value: 'Оксана' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      return contacts
+    }
+
+    it('новый контакт: создаётся в окне и сразу становится контактом сделки', async () => {
+      const api = withoutContact()
+      const contacts = await createNew(api)
+      const link = await screen.findByRole('link', { name: 'Оксана' })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(contacts.calls).toEqual(['createContact'])
+      expect(api.deals[0]?.primaryContactId).toBe(api.contacts.at(-1)?.id)
+      await waitFor(() => expect(document.activeElement).toBe(link))
+    })
+
+    it('контакт создан, а в сделку не попал: сказано об этом, повтор второго не создаёт', async () => {
+      const api = withoutContact()
+      const update = api.update
+      api.update = async () => {
+        api.update = update
+        throw new DealCardApiError(409, 'RECORDS_BUSY')
+      }
+      const contacts = await createNew(api)
+      expect((await screen.findByRole('alert')).textContent).toContain('Записи саме змінював')
+      expect(
+        screen.getByText(/Контакт «Оксана» створено, але до угоди його не додано/),
+      ).toBeTruthy()
+      expect(api.deals[0]?.primaryContactId).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Додати до угоди' }))
+      await screen.findByRole('link', { name: 'Оксана' })
+      expect(contacts.calls).toEqual(['createContact'])
+    })
+
+    it('«Прибрати контакт» — после подтверждения; сделка остаётся, фокус — на «Додати контакт»', async () => {
+      const api = fakeDealCardApi()
+      await renderCard({ api })
+      await menu('Прибрати контакт')
+      const dialog = await screen.findByRole('dialog', { name: 'Прибрати контакт з угоди?' })
+      expect(api.calls).toEqual([])
+      expect(dialog.textContent).toContain('«Ірина Мельник» більше не буде контактом цієї угоди')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Прибрати' }))
+      expect(await screen.findByText('Контакту немає.')).toBeTruthy()
+      expect(api.deals[0]?.primaryContactId).toBeNull()
+      expect(api.contacts.some((contact) => contact.id === CONTACT_ID)).toBe(true)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      await waitFor(async () => expect(document.activeElement).toBe(await addButton()))
+    })
+
+    it('снять не вышло — причина в окне, контакт на месте', async () => {
+      const api = fakeDealCardApi()
+      api.update = async () => {
+        throw new DealCardApiError(403, 'PERMISSION_DENIED')
+      }
+      await renderCard({ api })
+      await menu('Прибрати контакт')
+      const dialog = await screen.findByRole('dialog', { name: 'Прибрати контакт з угоди?' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Прибрати' }))
+      expect((await within(dialog).findByRole('alert')).textContent).toBe('Немає права на цю дію.')
+      expect(screen.getByRole('link', { name: 'Ірина Мельник' })).toBeTruthy()
+    })
+
+    it('контакт есть, но скрыт от роли: «поза вашим доступом», а не «немає» и не прочерк', async () => {
+      const api = fakeDealCardApi({ deals: [sampleDeal({ participants: [] })] })
+      api.contacts = []
+      await renderCard({ api })
+      // Блок «Контакт» и строка «Підсумку».
+      await waitFor(() =>
+        expect(screen.getAllByText('Контакт поза вашим доступом.')).toHaveLength(2),
+      )
+      expect(screen.queryByText('Контакту немає.')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Додати контакт' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Дії з контактом' })).toBeNull()
+    })
+
+    it('без права менять сделку или видеть контакты «Додати контакт» нет; без права создавать — нет «Новий контакт»', async () => {
+      const reader = withoutContact()
+      reader.me.permissions.actions.deals = ['view']
+      await renderCard({ api: reader })
+      expect(await screen.findByText('Контакту немає.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Додати контакт' })).toBeNull()
+      cleanup()
+
+      const blind = withoutContact()
+      blind.me.permissions.actions.contacts = []
+      await renderCard({ api: blind })
+      expect(await screen.findByText('Контакту немає.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Додати контакт' })).toBeNull()
+      cleanup()
+
+      const viewer = withoutContact()
+      viewer.me.permissions.actions.contacts = ['view']
+      await renderCard({ api: viewer })
+      fireEvent.click(await addButton())
+      await search()
+      expect(screen.queryByRole('button', { name: 'Новий контакт' })).toBeNull()
+    })
+
+    it('axe: блок без контакта, с открытым поиском и окно снятия — без нарушений', async () => {
+      await renderCard({ api: withoutContact() })
+      fireEvent.click(await addButton())
+      const block = (await search()).closest('details') as HTMLElement
+      expect(await axeViolations(block)).toEqual([])
+      cleanup()
+
+      await renderCard()
+      await menu('Прибрати контакт')
+      expect(await axeViolations(await screen.findByRole('dialog'))).toEqual([])
+    })
   })
 
   it('основной контакт с телефоном tel: и пометкой «можливий дубль»; участник — добавить, сменить роль, убрать', async () => {
@@ -785,6 +956,12 @@ describe('карточка сделки: допродажа', () => {
     await renderCard({ api })
     fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
     const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    // Название — по организации, как у сервера (тикет crm-deals/21).
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('textbox', { name: 'Назва' }) as HTMLInputElement).value,
+      ).toBe('Студія Мельник — допродаж'),
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
     await waitFor(() => expect(api.deals).toHaveLength(2))
     expect(api.deals[1]?.primaryContactId).toBeNull()

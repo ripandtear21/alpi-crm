@@ -449,15 +449,21 @@ function DealsListBody({
     contact: {
       key: 'contact',
       cell: (row) =>
-        row.contactName && row.primaryContactId ? (
+        // Контакта нет — прочерк; контакт есть, но скрыт от роли — пояснение (тикет crm-deals/21).
+        row.primaryContactId === null ? (
+          <>
+            <span aria-hidden="true">—</span>
+            <span className="visually-hidden">{t('noContact')}</span>
+          </>
+        ) : row.contactName === null ? (
+          tDeals('card.contactHidden')
+        ) : (
           <Link
             to="/p/$code/contacts/$contactId"
             params={{ code, contactId: row.primaryContactId }}
           >
             {row.contactName}
           </Link>
-        ) : (
-          ''
         ),
     },
     organization: {

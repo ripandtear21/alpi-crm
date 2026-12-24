@@ -56,10 +56,9 @@ import { useFormat } from '../../../format/format-provider.tsx'
 import { ContactsIcon, OrganizationsIcon } from '../../../layout/nav-icons.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
-import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
+import type { ComboboxOption } from '../../../ui/combobox.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
-import { useSearchReady } from '../../../use-settled.ts'
 import {
   type ContactCard,
   DEAL_CURRENCIES,
@@ -69,6 +68,7 @@ import {
   type OrganizationCard,
 } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
+import { ContactPicker, DetachContactDialog, NoContact } from './deal-contact.tsx'
 import { ActionError, useCardErrorText } from './deal-errors.tsx'
 import { OrganizationForm, SummaryOrganization, useOrganizationEdit } from './deal-organization.tsx'
 import { DealSummaryLabels } from './deal-summary-labels.tsx'
@@ -630,7 +630,12 @@ function Summary({
     [
       t('fields.primaryContactId'),
       <>
-        {contact ? contactName(contact) : <span className="deal-card__empty">—</span>}
+        {contact ? (
+          contactName(contact)
+        ) : (
+          // Контакт есть, но скрыт от роли — не то же, что «контакта нет» (тикет crm-deals/21).
+          <span className="deal-card__empty">{card.contactHidden ? t('contact.hidden') : '—'}</span>
+        )}
         {deal.participants.length > 0 &&
           ` ${t('summary.participants', { count: deal.participants.length })}`}
       </>,
@@ -935,17 +940,35 @@ function ValueForm({ editor, onClose }: { editor: ValueEditor; onClose: () => vo
 /**
  * Блок «Контакт» (тикет crm-pipedrive-look/31, pipedrive-screens.md §3.3, пункт 5): аватар с
  * инициалами и имя-ссылка на карточку контакта, под ними — все поля контакта с правкой на месте
- * (components/record-fields/ в режиме сделки). «Змінити основний контакт» — в меню «⋯» шапки.
+ * (components/record-fields/ в режиме сделки). «Змінити основний контакт» и «Прибрати контакт» — в
+ * меню «⋯» шапки. Контакта нет — «Контакту немає» и «Додати контакт» (deal-contact.tsx).
  */
 function ContactBlock({ card }: { card: DealCardModel }) {
   const { t } = useTranslation('deal-card')
   const [changing, setChanging] = useState(false)
+  const [detaching, setDetaching] = useState(false)
+  // Поиск закрыт или контакт убран: кнопка, на которой стоял фокус, ушла — он переходит на имя
+  // контакта или «Додати контакт», когда они появятся (новый контакт ещё грузится).
+  const [refocus, setRefocus] = useState(false)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!refocus) return
+    const target = bodyRef.current?.querySelector<HTMLElement>(
+      '.deal-card__contact-name a, .deal-card__contact-add',
+    )
+    if (!target) return
+    setRefocus(false)
+    // Пользователь уже перешёл в другое место — не отбираем.
+    if (document.activeElement === null || document.activeElement === document.body) target.focus()
+  })
   // «Тільки заповнені» своих полей контакта — в заголовке блока рядом с «⋯», как у «Деталей»
   // (тикет crm-pipedrive-look/54).
   const [filledOnly, setFilledOnly] = useFilledOnly()
   const { contact } = card
   const shown = contact !== null && !card.contactHidden
-  const canChange = card.rights.edit && shown
+  const none = card.deal.primaryContactId === null
+  const canChange =
+    card.rights.edit && (shown || (none && can(card.permissions, 'contacts', 'view')))
   return (
     <Block
       title={t('contact.title')}
@@ -962,6 +985,7 @@ function ContactBlock({ card }: { card: DealCardModel }) {
                 align="end"
                 items={[
                   { id: 'change', label: t('contact.change'), onSelect: () => setChanging(true) },
+                  { id: 'detach', label: t('contact.detach'), onSelect: () => setDetaching(true) },
                 ]}
               />
             )}
@@ -969,14 +993,32 @@ function ContactBlock({ card }: { card: DealCardModel }) {
         ) : undefined
       }
     >
-      <PrimaryContact
-        card={card}
-        contact={contact}
-        hidden={card.contactHidden}
-        filledOnly={filledOnly}
-        changing={canChange && changing}
-        onChangingEnd={() => setChanging(false)}
-      />
+      <div ref={bodyRef}>
+        <PrimaryContact
+          card={card}
+          contact={contact}
+          hidden={card.contactHidden}
+          filledOnly={filledOnly}
+          canChange={canChange}
+          changing={canChange && changing}
+          onChanging={() => setChanging(true)}
+          onChangingEnd={() => {
+            setChanging(false)
+            setRefocus(true)
+          }}
+        />
+      </div>
+      {detaching && shown && (
+        <DetachContactDialog
+          card={card}
+          name={contactName(contact)}
+          onClose={() => setDetaching(false)}
+          onDetached={() => {
+            setDetaching(false)
+            setRefocus(true)
+          }}
+        />
+      )}
     </Block>
   )
 }
@@ -1002,7 +1044,9 @@ function PrimaryContact({
   contact,
   hidden,
   filledOnly,
+  canChange,
   changing,
+  onChanging,
   onChangingEnd,
 }: {
   card: DealCardModel
@@ -1010,34 +1054,30 @@ function PrimaryContact({
   hidden: boolean
   /** «Тільки заповнені» своих полей контакта: переключатель — в заголовке блока. */
   filledOnly: boolean
-  /** Открыт поиск нового основного контакта (пункт меню блока). */
+  /** Роль вправе поставить, заменить и убрать контакт. */
+  canChange: boolean
+  /** Открыт поиск нового основного контакта (пункт меню блока или «Додати контакт»). */
   changing: boolean
+  onChanging: () => void
   onChangingEnd: () => void
 }) {
   const { t } = useTranslation('deal-card')
   const code = useProjectCode()
   const contactsApi = useContactsApi()
   const queryClient = useQueryClient()
-  const [query, setQuery] = useState('')
-  const [error, setError] = useState<unknown>(null)
   const search = useContactSearch(card)
-  const text = query.trim()
-  const searchReady = useSearchReady(text)
-  const found = useQuery({
-    queryKey: projectQueryKey(card.projectId, 'contacts', 'search', 'primary', text),
-    queryFn: () => search(text),
-    enabled: searchReady && changing && text !== '',
-    retry: false,
-  })
-  const changeRef = useRef<HTMLDivElement>(null)
-
-  // Пункт меню возвращает фокус на кнопку «⋯» — переводим его в поиск контакта.
-  useEffect(() => {
-    if (changing) changeRef.current?.querySelector('input')?.focus()
-  }, [changing])
 
   if (card.deal.primaryContactId === null) {
-    return <p className="deal-card__stub">{t('contact.none')}</p>
+    return (
+      <NoContact
+        card={card}
+        search={search}
+        canAdd={canChange}
+        adding={changing}
+        onAdd={onChanging}
+        onDone={onChangingEnd}
+      />
+    )
   }
   if (hidden) return <p className="deal-card__stub">{t('contact.hidden')}</p>
   if (!contact) return <p className="deal-card__stub">{t('loading')}</p>
@@ -1057,39 +1097,7 @@ function PrimaryContact({
         </Link>
         {contact.possibleDuplicate && <Badge tone="ask">{t('contact.duplicate')}</Badge>}
       </h2>
-      {changing && (
-        <div className="deal-card__contact-change" ref={changeRef}>
-          <Combobox
-            records
-            label={t('contact.search')}
-            value={query}
-            onValueChange={setQuery}
-            options={(found.data ?? []).filter((option) => option.id !== contact.id)}
-            {...(found.isSuccess ? { emptyText: t('participants.notFound') } : {})}
-            onSelect={async (option) => {
-              const failure = await card.act(() =>
-                card.api.update(projectId, card.deal.id, { primaryContactId: option.id }),
-              )
-              setError(failure)
-              if (!failure) {
-                setQuery('')
-                onChangingEnd()
-              }
-            }}
-          />
-          <Button
-            size="sm"
-            variant="quiet"
-            onClick={() => {
-              setError(null)
-              onChangingEnd()
-            }}
-          >
-            {t('cancel')}
-          </Button>
-        </div>
-      )}
-      <ActionError error={error} />
+      {changing && <ContactPicker card={card} search={search} onDone={onChangingEnd} />}
       {/* key: смена основного контакта сбрасывает открытые правки и черновики строк — иначе
           «Зберегти» отправил бы черновик прежнего контакта в новый (он уже в кэше, заглушки
           загрузки между ними нет). */}

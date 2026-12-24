@@ -221,6 +221,21 @@
   gap: var(--s-3);
 }
 
+/* Окно удаления контакта: что станет со сделками (тикет crm-deals/21). */
+.record-card__choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: var(--s-3) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.record-card__choice > legend {
+  padding: 0;
+  margin-bottom: var(--s-2);
+}
+
 .record-card__deps {
   margin: var(--s-2) 0 0;
   padding-left: var(--s-5);

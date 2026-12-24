@@ -124,11 +124,26 @@ export interface RecordDeals {
 /** Сколько сделок и контактов загружает карточка за раз. */
 export const RECORD_LIST_LIMIT = 200
 
-/** Сделка, которая уйдёт в корзину вместе с контактом (409 CONTACT_HAS_DEALS). */
+/** Сделка, где удаляемый контакт основной. */
 export interface DependentDeal {
   id: string
   title: string
 }
+
+/** Что станет со сделками удаляемого контакта: останутся без него или уйдут в корзину вместе с ним. */
+export type DealsChoice = 'keep' | 'trash'
+
+/** Что спросить до удаления контакта (ContactRemoval в apps/api/src/contacts/contacts.ts). */
+export interface ContactRemoval {
+  deals: DependentDeal[]
+  /** Только то, на что у пользователя есть право. */
+  choices: DealsChoice[]
+  /** Сколько заявок сотрётся, когда контакт удалят из корзины окончательно. */
+  registrations: number
+}
+
+/** Выбор пользователя; `confirm` — id ровно тех сделок, удаление которых он подтвердил. */
+export type DealsDecision = { deals: 'keep' } | { deals: 'trash'; confirm: string[] }
 
 /** Отказ API: код ответа, код ошибки и `details` тела, если есть. */
 export class ContactsApiError extends Error {
@@ -171,11 +186,13 @@ export interface ContactsApi {
     idempotencyKey: string,
   ): Promise<ContactRecord>
   updateContact(projectId: string, contactId: string, input: ContactInput): Promise<ContactRecord>
+  /** Что спросить до удаления; нет права или есть сделка вне доступа — 403, сделки не названы. */
+  contactRemoval(projectId: string, contactId: string): Promise<ContactRemoval>
   /**
-   * В корзину. Контакт основной в сделках — нужен `confirm` с id ровно этих сделок, иначе
-   * 409 CONTACT_HAS_DEALS со списком `details.deals`.
+   * В корзину. `decision` null — сделок у контакта не было. Есть сделки без выбора или их список
+   * сменился — 409 CONTACT_HAS_DEALS с новыми `details.deals` и `details.choices`.
    */
-  removeContact(projectId: string, contactId: string, confirm: string[]): Promise<void>
+  removeContact(projectId: string, contactId: string, decision: DealsDecision | null): Promise<void>
   /** Сделки, где контакт основной или участник: все статусы, и архивные тоже. */
   contactDeals(projectId: string, contactId: string): Promise<RecordDeals>
   organization(projectId: string, organizationId: string): Promise<OrganizationRecord>
@@ -258,14 +275,15 @@ export function createContactsApi(
     createContact: (projectId, input, idempotencyKey) =>
       send(projectId, 'POST', '/v1/contacts', input, idempotencyKey),
     updateContact: (projectId, id, input) => send(projectId, 'PUT', contact(id), input),
-    removeContact: (projectId, id, confirm) =>
-      send(
-        projectId,
-        'DELETE',
-        confirm.length === 0
-          ? contact(id)
-          : `${contact(id)}?${query({ confirm: confirm.join(',') })}`,
-      ),
+    contactRemoval: (projectId, id) => send(projectId, 'GET', `${contact(id)}/removal`),
+    removeContact: (projectId, id, decision) => {
+      if (decision === null) return send(projectId, 'DELETE', contact(id))
+      const params: Record<string, string> =
+        decision.deals === 'keep'
+          ? { deals: 'keep' }
+          : { deals: 'trash', confirm: decision.confirm.join(',') }
+      return send(projectId, 'DELETE', `${contact(id)}?${query(params)}`)
+    },
     contactDeals: (projectId, id) => deals(projectId, { contact: id }),
     organization: (projectId, id) => send(projectId, 'GET', organization(id)),
     searchOrganizations: (projectId, text) =>

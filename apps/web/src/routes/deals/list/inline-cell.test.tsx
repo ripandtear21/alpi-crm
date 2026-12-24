@@ -12,7 +12,10 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
-import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
+import {
+  MENU_CONTACT,
+  MENU_ORGANIZATION,
+} from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import {
   fakeProjectsApi,
@@ -24,6 +27,7 @@ import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeDealsApi } from '../fake-deals-api.ts'
 import {
   type FakeListsApi,
+  fakeContactRow,
   fakeDealRow,
   fakeListsApi,
   fakeOrganizationRow,
@@ -637,6 +641,103 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(updates(api)).toEqual([
       { method: 'updateDeal', entity: deal.id, value: { organizationId: MENU_ORGANIZATION.id } },
     ])
+  })
+
+  // Тикет crm-deals/21.
+  describe('контакт сделки', () => {
+    const CONTACT_NAME = MENU_CONTACT.label
+    function withContact(fields: Partial<Parameters<typeof fakeDealRow>[0]> = {}) {
+      const deal = fakeDealRow({
+        title: 'Альфа',
+        primaryContactId: null,
+        contactName: null,
+        ...fields,
+      })
+      const api = fakeListsApi({
+        deals: [deal],
+        contacts: [
+          fakeContactRow({ id: MENU_CONTACT.id, firstName: 'Ірина', lastName: 'Тестова' }),
+        ],
+      })
+      api.savedColumns.deals = ['title', 'contact', 'contact.phone']
+      return { api, deal }
+    }
+    const openContact = async () => {
+      fireEvent.click(await pencil('Альфа', 'Контакт'))
+      return within(await rowOf('Альфа')).getByRole('group', { name: 'Контакт' })
+    }
+
+    it('пустой контакт ставится на месте; телефон без контакта не правится', async () => {
+      const { api, deal } = withContact()
+      await renderList(api)
+      const group = await openContact()
+      expect(
+        within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Телефон (Контакт)»' }),
+      ).toBeNull()
+      const search = within(group).getByRole('combobox')
+      fireEvent.change(search, { target: { value: 'Тест' } })
+      fireEvent.mouseDown(await screen.findByRole('option', { name: CONTACT_NAME }))
+      fireEvent.keyDown(search, { key: 'Enter' })
+      await waitFor(async () =>
+        expect(
+          within(await rowOf('Альфа'))
+            .getByRole('link', { name: CONTACT_NAME })
+            .getAttribute('href'),
+        ).toBe(`/p/alpi/contacts/${MENU_CONTACT.id}`),
+      )
+      expect(updates(api)).toEqual([
+        { method: 'updateDeal', entity: deal.id, value: { primaryContactId: MENU_CONTACT.id } },
+      ])
+    })
+
+    it('контакт убирается — в ячейке прочерк', async () => {
+      const { api, deal } = withContact({
+        primaryContactId: MENU_CONTACT.id,
+        contactName: CONTACT_NAME,
+      })
+      await renderList(api)
+      const group = await openContact()
+      fireEvent.click(
+        await within(group).findByRole('button', { name: `Прибрати «${CONTACT_NAME}»` }),
+      )
+      fireEvent.keyDown(within(group).getByRole('combobox'), { key: 'Enter' })
+      await waitFor(async () =>
+        expect(within(await rowOf('Альфа')).getByText('Контакту немає')).toBeTruthy(),
+      )
+      expect(updates(api)).toEqual([
+        { method: 'updateDeal', entity: deal.id, value: { primaryContactId: null } },
+      ])
+    })
+
+    it('скрытый от роли контакт и роль без права видеть контакты — ячейка не правится', async () => {
+      const { api } = withContact({ primaryContactId: MENU_CONTACT.id })
+      await renderList(api)
+      const noPencil = async () =>
+        expect(
+          within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Контакт»' }),
+        ).toBeNull()
+      await pencil('Альфа', 'Назва')
+      await noPencil()
+      cleanup()
+
+      const blind = withContact().api
+      blind.permissions.actions.contacts = []
+      await renderList(blind)
+      await pencil('Альфа', 'Назва')
+      await noPencil()
+    })
+
+    it('контакт уже участник сделки — причина в сообщении, прежнее значение на месте', async () => {
+      const { api } = withContact()
+      await renderList(api)
+      const search = within(await openContact()).getByRole('combobox')
+      fireEvent.change(search, { target: { value: 'Тест' } })
+      fireEvent.mouseDown(await screen.findByRole('option', { name: CONTACT_NAME }))
+      api.failNext = new ListsApiError(409, 'CONTACT_IS_PARTICIPANT')
+      fireEvent.keyDown(search, { key: 'Enter' })
+      expect(await screen.findByText(/цей контакт — учасник угоди/)).toBeTruthy()
+      expect(within(await rowOf('Альфа')).getByText('Контакту немає')).toBeTruthy()
+    })
   })
 
   it('колонка контакта правится как поле контакта: телефон основного контакта', async () => {
