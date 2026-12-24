@@ -234,6 +234,18 @@ describe('история сделки: подписи полей', () => {
     await expectRow('Не дубль сделки: другая сделка → —')
   })
 
+  // Копия и допродажа (тикет crm-deals/32): ссылка вместо «було → стало», без id и названия сделки.
+  it.each([
+    ['copiedFromDealId', 'uk', 'Копія угоди: відкрити вихідну угоду'],
+    ['copiedFromDealId', 'ru', 'Копия сделки: открыть исходную сделку'],
+    ['upsellOfDealId', 'uk', 'Допродаж з угоди: відкрити вихідну угоду'],
+    ['upsellOfDealId', 'ru', 'Допродажа из сделки: открыть исходную сделку'],
+  ] as const)('%s (%s) — ссылка на исходную сделку', async (field, language, text) => {
+    setup({ field, before: null, after: DELETED_ID }, { language })
+    await expectRow(text)
+    expect(screen.getByRole('link').getAttribute('href')).toBe(`/p/alpi/deals/${DELETED_ID}`)
+  })
+
   // Список полей — из исходников API: новое поле истории без подписи роняет этот тест.
   it.each(apiHistoryFields().deal)(
     'поле %s, которое пишет API, — не техническим именем',

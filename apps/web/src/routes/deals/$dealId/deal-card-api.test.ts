@@ -22,6 +22,17 @@ describe('клиент карточки сделки', () => {
     expect(sent).toEqual([{ url: '/api/v1/contacts', key: 'key-1' }])
   })
 
+  it('копия и допродажа уходят с Idempotency-Key (тикет crm-deals/32)', async () => {
+    const { sent, fetchImpl } = recording({ id: 'deal-2', notCopied: [] })
+    const api = createDealCardApi(fetchImpl)
+    await api.duplicate(PROJECT_ID, 'deal-1', 'key-1')
+    await api.upsell(PROJECT_ID, 'deal-1', { pipelineId: 'p', title: 'Курс' }, 'key-2')
+    expect(sent).toEqual([
+      { url: '/api/v1/deals/deal-1/duplicate', key: 'key-1' },
+      { url: '/api/v1/deals/deal-1/upsell', key: 'key-2' },
+    ])
+  })
+
   it('вторая сделка ищется и по клиенту', async () => {
     const { sent, fetchImpl } = recording({ deals: { items: [] } })
     await createDealMergesApi(fetchImpl).searchDeals(PROJECT_ID, '+380 67')
