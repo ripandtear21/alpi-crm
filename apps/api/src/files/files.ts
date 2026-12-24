@@ -19,7 +19,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
-import { emitFileEvent } from '../events/attached-events.ts'
+import { emitAttachedEvent } from '../events/attached-events.ts'
 import { decodePageCursor, encodePageCursor, isoMicros } from '../filters/page.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
@@ -321,7 +321,7 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
       ...authorValues(c),
     })
     .execute()
-  await emitFileEvent(authorOf(c), 'created', id, targetValues(entity.value))
+  await emitAttachedEvent(authorOf(c), 'file.created', id, targetValues(entity.value))
   const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
   uploadHashes.set(c, hash.digest('hex'))
   return c.json<FileView>(view(row), 201)
@@ -349,7 +349,7 @@ async function addLink(c: Ctx, type: EntityType): Promise<Result<FileView>> {
       ...authorValues(c),
     })
     .execute()
-  await emitFileEvent(authorOf(c), 'created', id, targetValues(entity.value))
+  await emitAttachedEvent(authorOf(c), 'file.created', id, targetValues(entity.value))
   const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
   return ok(view(row))
 }
@@ -443,7 +443,7 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
     .executeTakeFirst()
   deleteContentAfterCommit(c.get('db'), storage, file)
   // Одновременное второе удаление строки уже не нашло — второго события нет.
-  if (numDeletedRows > 0n) await emitFileEvent(authorOf(c), 'trashed', file.id, file)
+  if (numDeletedRows > 0n) await emitAttachedEvent(authorOf(c), 'file.trashed', file.id, file)
   return ok(null)
 }
 

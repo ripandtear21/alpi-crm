@@ -127,12 +127,7 @@ function currentBoss(): PgBoss {
   return boss
 }
 
-/** Ставит задачу рассылки события транзакцией `trx` — той же, что записала событие. */
-export async function enqueueFanout(trx: Kysely<Database>, message: FanoutMessage): Promise<void> {
-  await enqueueFanouts(trx, [message])
-}
-
-/** Ставит рассылку событий `messages` одним запросом транзакции `trx`. */
+/** Ставит рассылку событий `messages` одним запросом транзакции `trx` — той же, что их записала. */
 export async function enqueueFanouts(
   trx: Kysely<Database>,
   messages: readonly FanoutMessage[],

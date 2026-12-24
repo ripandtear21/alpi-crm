@@ -17,7 +17,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
-import { emitNoteEvent, emitNotePinned } from '../events/attached-events.ts'
+import { emitAttachedEvent } from '../events/attached-events.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -391,7 +391,7 @@ async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
     .returning('id')
     .executeTakeFirstOrThrow()
   if (pinned.value) await recordPin(c, entity.value, id, true)
-  await emitNoteEvent(authorOf(c), 'created', id, targetValues(entity.value))
+  await emitAttachedEvent(authorOf(c), 'note.created', id, targetValues(entity.value))
   return ok(
     view(await selectNotes(c, entity.value).where('note.id', '=', id).executeTakeFirstOrThrow()),
   )
@@ -550,7 +550,8 @@ async function pinNote(c: Ctx, type: EntityType, pinned: boolean): Promise<Resul
       .where('id', '=', note.id)
       .execute()
     await recordPin(c, entity.value, note.id, pinned)
-    await emitNotePinned(authorOf(c), note.id, targetValues(entity.value))
+    const to = targetValues(entity.value)
+    await emitAttachedEvent(authorOf(c), 'note.updated', note.id, to, ['pinnedAt'])
   }
   return ok(
     view(

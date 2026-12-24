@@ -4,7 +4,7 @@ import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DUPLICATE_SCAN_QUEUE, enqueueDuplicateScan } from '../duplicates/queue.ts'
 import {
-  enqueueFanout,
+  enqueueFanouts,
   type FanoutMessage,
   WEBHOOK_DELIVER_QUEUE,
   WEBHOOK_FANOUT_QUEUE,
@@ -76,9 +76,9 @@ describe('pnpm seed: свои фоновые задачи', () => {
         actor_id: adminId,
       })
       .execute()
-    await enqueueFanout(h.owner, { projectId, eventId })
+    await enqueueFanouts(h.owner, [{ projectId, eventId }])
     // Задача без eventId: обработчик рассылки падает на ней.
-    await enqueueFanout(h.owner, { projectId } as FanoutMessage)
+    await enqueueFanouts(h.owner, [{ projectId } as FanoutMessage])
     await enqueueDuplicateScan(h.owner, projectId, [{ entity: 'contact', id: randomUUID() }])
 
     const result = await drainSeedJobs(h.appUrl, h.appDb)

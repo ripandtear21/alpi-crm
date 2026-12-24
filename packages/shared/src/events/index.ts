@@ -95,6 +95,13 @@ export interface EventDefinition {
   facts: Readonly<Record<string, EventFactKind>>
 }
 
+/** Запись, к которой прикреплены заметка или файл: заполнен один id. */
+const ATTACHED_TO = {
+  deal_id: 'uuid_or_null',
+  contact_id: 'uuid_or_null',
+  organization_id: 'uuid_or_null',
+} as const
+
 export const EVENT_CATALOG = {
   'deal.created': {
     entity: 'deal',
@@ -232,75 +239,39 @@ export const EVENT_CATALOG = {
     entity: 'note',
     summary:
       'Добавлена заметка; deal_id, contact_id, organization_id — запись, к которой она прикреплена (заполнен один), текст читайте через API',
-    facts: {
-      note_id: 'uuid',
-      deal_id: 'uuid_or_null',
-      contact_id: 'uuid_or_null',
-      organization_id: 'uuid_or_null',
-    },
+    facts: { note_id: 'uuid', ...ATTACHED_TO },
   },
   'note.updated': {
     entity: 'note',
     summary:
       'Изменилась заметка: changed_fields — text (текст) или pinnedAt (закрепили или открепили), без значений',
-    facts: {
-      note_id: 'uuid',
-      deal_id: 'uuid_or_null',
-      contact_id: 'uuid_or_null',
-      organization_id: 'uuid_or_null',
-      changed_fields: 'note_fields',
-    },
+    facts: { note_id: 'uuid', ...ATTACHED_TO, changed_fields: 'note_fields' },
   },
   'note.trashed': {
     entity: 'note',
     summary: 'Заметка удалена: запрос по её id — 404',
-    facts: {
-      note_id: 'uuid',
-      deal_id: 'uuid_or_null',
-      contact_id: 'uuid_or_null',
-      organization_id: 'uuid_or_null',
-    },
+    facts: { note_id: 'uuid', ...ATTACHED_TO },
   },
   'note.restored': {
     entity: 'note',
     summary: 'Заметка возвращена из корзины; отмена могла вернуть ей и прежний текст',
-    facts: {
-      note_id: 'uuid',
-      deal_id: 'uuid_or_null',
-      contact_id: 'uuid_or_null',
-      organization_id: 'uuid_or_null',
-    },
+    facts: { note_id: 'uuid', ...ATTACHED_TO },
   },
   'file.created': {
     entity: 'file',
     summary:
       'Добавлен файл или ссылка на файл; deal_id, contact_id, organization_id — запись, к которой он прикреплён (заполнен один), название читайте через API',
-    facts: {
-      file_id: 'uuid',
-      deal_id: 'uuid_or_null',
-      contact_id: 'uuid_or_null',
-      organization_id: 'uuid_or_null',
-    },
+    facts: { file_id: 'uuid', ...ATTACHED_TO },
   },
   'file.trashed': {
     entity: 'file',
     summary: 'Файл удалён: через API он больше не доступен',
-    facts: {
-      file_id: 'uuid',
-      deal_id: 'uuid_or_null',
-      contact_id: 'uuid_or_null',
-      organization_id: 'uuid_or_null',
-    },
+    facts: { file_id: 'uuid', ...ATTACHED_TO },
   },
   'file.restored': {
     entity: 'file',
     summary: 'Файл возвращён из корзины и снова доступен через API',
-    facts: {
-      file_id: 'uuid',
-      deal_id: 'uuid_or_null',
-      contact_id: 'uuid_or_null',
-      organization_id: 'uuid_or_null',
-    },
+    facts: { file_id: 'uuid', ...ATTACHED_TO },
   },
   'registration.created': {
     entity: 'registration',

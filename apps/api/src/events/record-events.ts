@@ -8,6 +8,7 @@ import {
   type PendingEvents,
   pendingEvents,
   type RecordEdit,
+  type RecordEntity,
   takePendingEvents,
 } from './pending.ts'
 
@@ -28,40 +29,15 @@ import {
 // Запрос каждого вида — один на транзакцию, а не на запись: порция массовой операции из 100 записей
 // платит за события столько же запросов, сколько правка одной.
 
-const RECORDS = ['deal', 'contact', 'organization', 'note'] as const
-type RecordEntity = (typeof RECORDS)[number]
+const RECORDS: readonly ChangeLogEntity[] = ['deal', 'contact', 'organization', 'note']
 
-const isRecord = (type: ChangeLogEntity): type is RecordEntity =>
-  (RECORDS as readonly string[]).includes(type)
+const isRecord = (type: ChangeLogEntity): type is RecordEntity => RECORDS.includes(type)
 
 /** Начало имени пользовательского поля в истории: `custom.<код>` (fields/values.ts). */
 const CUSTOM = 'custom.'
 
 /** Как поле истории называется в ответе API, если иначе (deals/labels.ts). */
 const API_NAMES: Partial<Record<string, string>> = { labels: 'labelIds' }
-
-/**
- * Поля истории, которых в `changed_fields` нет: у них своё событие (events/deal-events.ts,
- * корзина, слияние) или это служебная отметка. Проверяет полноту record-events.test.ts: каждое
- * поле, которое пишет история записи, — либо здесь, либо в CHANGED_FIELDS.
- */
-export const OWN_EVENT_FIELDS: Record<RecordEntity, readonly string[]> = {
-  deal: [
-    'pipelineId',
-    'stageId',
-    'status',
-    'ownerId',
-    'archivedAt',
-    'deletedAt',
-    'mergedDealId',
-    'mergedIntoId',
-    'created',
-    'deleted',
-  ],
-  contact: ['deletedAt', 'mergedContactId', 'mergedIntoId', 'notDuplicateOf', 'deleted'],
-  organization: ['deletedAt', 'deleted'],
-  note: ['deletedAt', 'updatedAt', 'deleted'],
-}
 
 /** Меняются вместе с итогом сделки: рядом с won, lost и reopened не повторяются. */
 const STATUS_FIELDS = ['wonAt', 'lostAt', 'lostReasonId', 'lostReasonText', 'lostComment']
@@ -85,18 +61,19 @@ export function netChanges(edits: readonly Pick<RecordEdit, 'changes'>[]): NetCh
   return net
 }
 
+/** Имена полей записи как в ответе API и коды её пользовательских полей. */
+interface FieldNames {
+  names: string[]
+  codes: string[]
+}
+
 /**
- * Поля для `changed_fields`: имена как в ответе API, по порядку каталога, и коды пользовательских
- * полей. Поле со своим событием и неизвестное каталогу — нет.
+ * Поля для `changed_fields`: имена — по порядку каталога (CHANGED_FIELDS). Поля вне каталога нет и
+ * здесь: у него своё событие (events/deal-events.ts, корзина, слияние) или это служебная отметка.
+ * Что ни одно не забыто, проверяет record-events.test.ts.
  */
-export function changedFields(
-  entity: RecordEntity,
-  net: NetChanges,
-): { names: string[]; codes: string[] } {
-  const skipped = new Set(OWN_EVENT_FIELDS[entity])
-  if (entity === 'deal' && net.has('status')) {
-    for (const field of STATUS_FIELDS) skipped.add(field)
-  }
+export function changedFields(entity: RecordEntity, net: NetChanges): FieldNames {
+  const skipped = new Set(entity === 'deal' && net.has('status') ? STATUS_FIELDS : [])
   // Появление отметки «возможный дубль» — contact.possible_duplicate; снятие — изменение поля.
   if (net.get('possibleDuplicate')?.after === true) skipped.add('possibleDuplicate')
   const changed = [...net.keys()].filter((field) => !skipped.has(field))
@@ -135,7 +112,10 @@ export function collectChanges(
 }
 
 /** Правленая запись: что с ней случилось за транзакцию. */
-type Edited = EditedRecord<RecordEntity> & { net: NetChanges }
+type Edited = EditedRecord & { net: NetChanges }
+
+/** Запись, у которой изменились поля: будущее событие `<запись>.updated`. */
+type Updated = EditedRecord & FieldNames
 
 /**
  * Пишет события собранных изменений транзакции `db`: сама идёт перед фиксацией. Раньше её зовёт
@@ -146,47 +126,44 @@ export async function emitRecordEvents(db: Kysely<Database>): Promise<void> {
   if (pending.records.size === 0) return
   const edited = await survived(db, pending)
   const covered = await coveredIds(db, pending)
-  const events: { record: Edited; kind: 'trashed' | 'restored' | 'updated' }[] = []
-  for (const record of edited) {
+  const events: NewEvent[] = []
+  const updated: Updated[] = []
+  for (const { net, ...record } of edited) {
+    const { author, entity, id } = record
     // Корзину заметки пишет trash/attached.ts: откат кладёт туда и без строки истории.
-    const trash = record.entity === 'note' ? undefined : record.net.get('deletedAt')
-    if (trash && trash.before === null) events.push({ record, kind: 'trashed' })
-    else if (trash && trash.after === null) events.push({ record, kind: 'restored' })
-    else if (!covered.has(record.id)) events.push({ record, kind: 'updated' })
+    const trash = entity === 'note' ? undefined : net.get('deletedAt')
+    if (trash && (trash.before === null || trash.after === null)) {
+      const type = `${entity}.${trash.before === null ? 'trashed' : 'restored'}` as EventType
+      events.push({ author, type, facts: { [`${entity}_id`]: id } })
+    } else if (!covered.has(id)) {
+      const fields = changedFields(entity, net)
+      if (fields.names.length + fields.codes.length > 0) updated.push({ ...record, ...fields })
+    }
   }
-  const updated = events.flatMap(({ record, kind }) => (kind === 'updated' ? [record] : []))
   const visible = await visibleRecords(db, updated)
   const fieldIds = await customFieldIds(db, updated)
-  const rows = events.flatMap(({ record, kind }): NewEvent[] => {
-    const { author, entity, id, net } = record
-    if (kind !== 'updated') {
-      const type = `${entity}.${kind}` as EventType
-      return [{ author, type, facts: { [`${entity}_id`]: id } }]
-    }
+  for (const { author, entity, id, names, codes } of updated) {
     const targets = visible.get(id)
-    if (!targets) return []
-    const { names, codes } = changedFields(entity, net)
+    if (!targets) continue
     const custom = codes.flatMap((code) => fieldIds.get(`${entity}:${code}`) ?? [])
     const fields = [...names, ...custom]
-    if (fields.length === 0) return []
-    return [
-      {
-        author,
-        type: `${entity}.updated`,
-        facts: {
-          [`${entity}_id`]: id,
-          ...targets,
-          changed_fields: fields.length > MAX_CHANGED_FIELDS ? null : fields,
-        },
+    if (fields.length === 0) continue
+    events.push({
+      author,
+      type: `${entity}.updated`,
+      facts: {
+        [`${entity}_id`]: id,
+        ...targets,
+        changed_fields: fields.length > MAX_CHANGED_FIELDS ? null : fields,
       },
-    ]
-  })
-  await emitEvents(db, rows)
+    })
+  }
+  await emitEvents(db, events)
 }
 
 /** Записи с действительно оставшимися изменениями: строки истории на месте, значения другие. */
 async function survived(db: Kysely<Database>, { records }: PendingEvents): Promise<Edited[]> {
-  const all = [...records.values()] as EditedRecord<RecordEntity>[]
+  const all = [...records.values()]
   const logIds = all.flatMap(({ edits }) => edits.map(({ logId }) => logId))
   const { rows } = await sql<{ id: string }>`
     select id from change_log where id = any(${logIds}::uuid[])
@@ -215,13 +192,16 @@ async function coveredIds(
   )
 }
 
-const idsOf = (records: readonly Edited[], entity: RecordEntity) =>
+const idsOf = (records: readonly Updated[], entity: RecordEntity) =>
   records.flatMap((record) => (record.entity === entity ? [record.id] : []))
+
+/** Условие «id из списка `ids`»: список — одним параметром, их число у запроса ограничено. */
+const among = (ids: string[]) => sql<boolean>`id = any(${ids}::uuid[])`
 
 /** Записи, видимые сервису: не в корзине и не скрыты слиянием; у заметки — к чему прикреплена. */
 async function visibleRecords(
   db: Kysely<Database>,
-  records: readonly Edited[],
+  records: readonly Updated[],
 ): Promise<Map<string, Record<string, string | null>>> {
   const visible = new Map<string, Record<string, string | null>>()
   for (const entity of ['deal', 'contact'] as const) {
@@ -230,7 +210,7 @@ async function visibleRecords(
     const rows = await db
       .selectFrom(entity)
       .select('id')
-      .where('id', 'in', ids)
+      .where(among(ids))
       .where('deleted_at', 'is', null)
       .where('merged_into_id', 'is', null)
       .execute()
@@ -241,7 +221,7 @@ async function visibleRecords(
     const rows = await db
       .selectFrom('organization')
       .select('id')
-      .where('id', 'in', organizations)
+      .where(among(organizations))
       .where('deleted_at', 'is', null)
       .execute()
     for (const { id } of rows) visible.set(id, {})
@@ -251,7 +231,7 @@ async function visibleRecords(
     const rows = await db
       .selectFrom('note')
       .select(['id', 'deal_id', 'contact_id', 'organization_id'])
-      .where('id', 'in', notes)
+      .where(among(notes))
       .where('deleted_at', 'is', null)
       .execute()
     for (const { id, ...targets } of rows) visible.set(id, targets)
@@ -262,9 +242,9 @@ async function visibleRecords(
 /** id изменённых пользовательских полей: `<запись>:<код>` → id. Удалённого поля нет. */
 async function customFieldIds(
   db: Kysely<Database>,
-  records: readonly Edited[],
+  records: readonly Updated[],
 ): Promise<Map<string, string>> {
-  const codes = new Set(records.flatMap(({ entity, net }) => changedFields(entity, net).codes))
+  const codes = new Set(records.flatMap((record) => record.codes))
   if (codes.size === 0) return new Map()
   const rows = await db
     .selectFrom('field_definition')

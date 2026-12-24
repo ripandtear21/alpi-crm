@@ -58,6 +58,7 @@ import {
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
+import { detachOrganization } from './detach.ts'
 import { organizationListRows, readOrganizationListQuery } from './list.ts'
 
 // Организации проекта (тикет crm-deals/03; spec.md, раздел 3.2): маршруты `/v1/organizations`
@@ -65,9 +66,9 @@ import { organizationListRows, readOrganizationListQuery } from './list.ts'
 // организаций нет (в каталоге прав он только у сделок, контактов, задач и платежей).
 // Восстановить из корзины — «корзина: изменять», окончательно удалить — «корзина: удалять».
 //
-// Удаление (ответ владельца, пункт 35): организация уходит в корзину, а у её контактов связь
-// остаётся до окончательного удаления; окончательное удаление обнуляет связь у контактов (и
-// пишет это в их журнал изменений), историю самой организации стирает.
+// Удаление (ответ владельца, пункт 35): организация уходит в корзину, а у её контактов и сделок
+// связь остаётся до окончательного удаления; окончательное удаление обнуляет связь (и пишет это в
+// историю каждой записи — detach.ts), историю самой организации стирает.
 //
 // Ключ API (тикет crm-api/04) проходит на поиск по названию, чтение, создание и PATCH
 // (contacts/openapi.ts); удаление, восстановление и PUT — только сессия.
@@ -306,18 +307,7 @@ async function purgeOrganization(ctx: OrganizationContext, id: string): Promise<
   const row = await lockOrganization(ctx.db, id)
   if (!row) return refuse(404, 'ORGANIZATION_NOT_FOUND')
   if (row.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
-  // Связь у контактов обнуляет внешний ключ (ON DELETE SET NULL); в их историю — явно.
-  const linked = await ctx.db
-    .selectFrom('contact')
-    .select('id')
-    .where('organization_id', '=', id)
-    .forUpdate()
-    .execute()
-  for (const contact of linked) {
-    await recordChanges(ctx, { type: 'contact', id: contact.id }, [
-      { field: 'organizationId', before: id, after: null },
-    ])
-  }
+  await detachOrganization(ctx, row.id)
   await purgeFromTrash(ctx, { type: 'organization', id })
   await audit.record(ctx.db, ctx.projectId, {
     action: 'organization.purged',

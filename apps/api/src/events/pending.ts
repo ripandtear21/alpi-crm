@@ -11,6 +11,9 @@ import type { ChangeAuthor, FieldChange } from '../change-log/record.ts'
 // в ней — вместе с ней: поэтому у каждого изменения и события — id его строки в базе, а
 // record-events.ts перед записью событий проверяет, что строка осталась.
 
+/** Записи, события о которых выводятся из истории изменений. */
+export type RecordEntity = 'deal' | 'contact' | 'organization' | 'note'
+
 /** Правка записи: одна запись истории (recordChanges). */
 export interface RecordEdit {
   /** Строка change_log этой правки. */
@@ -19,8 +22,8 @@ export interface RecordEdit {
 }
 
 /** Правки одной записи за транзакцию, по порядку. */
-export interface EditedRecord<E extends string = string> {
-  entity: E
+export interface EditedRecord {
+  entity: RecordEntity
   id: string
   /** Автор последней правки. */
   author: ChangeAuthor

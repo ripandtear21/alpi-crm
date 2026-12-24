@@ -38,7 +38,8 @@ import { bulkOperations } from '../testing/bulk.ts'
 import { purgeProjectTrash, TRASH_RETENTION_DAYS } from '../trash/purge.ts'
 import { ORGANIZATION_PURGER } from '../trash/purgers.ts'
 import { fanoutEvent } from './fanout.ts'
-import { changedFields, netChanges, OWN_EVENT_FIELDS } from './record-events.ts'
+import type { RecordEntity } from './pending.ts'
+import { changedFields, netChanges } from './record-events.ts'
 
 // События об изменении записей (тикет crm-integrations-api/32): одна правка — одно событие со
 // списком полей без значений, каким бы путём правка ни пришла: карточка, ключ API, приём
@@ -65,6 +66,17 @@ const NEW_TYPES: EventType[] = [
   'file.trashed',
   'file.restored',
 ]
+
+/**
+ * Поля истории, которых в `changed_fields` нет: у них своё событие (events/deal-events.ts, корзина,
+ * слияние).
+ */
+const OWN_EVENT_FIELDS: Record<RecordEntity, readonly string[]> = {
+  deal: ['pipelineId', 'stageId', 'status', 'ownerId', 'archivedAt', 'deletedAt'],
+  contact: ['deletedAt'],
+  organization: ['deletedAt'],
+  note: ['deletedAt'],
+}
 
 /** Значения записей: ни одно не должно попасть в тело события. */
 const FAKE = {
@@ -173,6 +185,10 @@ describe('события об изменении записей', () => {
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_record_events')
+    // Порядок записи: время у событий одной транзакции одно, id случайный.
+    await sql`
+      alter table webhook_event add column written bigint generated always as identity
+    `.execute(h.owner)
     admin = await h.signIn('owner')
     manager = await h.signIn()
     project = (await h.createProject(admin, 'Зміни А')).id
@@ -296,12 +312,12 @@ describe('события об изменении записей', () => {
 
   // --- События ---
 
-  /** События с прошлого вызова, всех проектов, в порядке записи (ctid). */
+  /** События с прошлого вызова, всех проектов, в порядке записи. */
   async function fresh() {
     const rows = await h.owner
       .selectFrom('webhook_event')
       .selectAll()
-      .orderBy(sql`ctid`)
+      .orderBy(sql`written`)
       .execute()
     const added = rows.filter((row) => !seen.has(row.id))
     for (const row of added) {
@@ -485,6 +501,17 @@ describe('события об изменении записей', () => {
       )
     })
 
+    it('стёрт человеком — сделка теряет участника; сделка в корзине событий не даёт', async () => {
+      const person = await contact()
+      const trashed = await deal({ primary_contact_id: person })
+      const id = await deal()
+      await send(admin, 'POST', `/deals/${id}/participants`, { contactId: person })
+      await send(admin, 'DELETE', `/contacts/${person}?deals=trash&confirm=${trashed}`)
+      await check(user(admin), () => send(admin, 'DELETE', `/contacts/${person}/permanent`), [
+        ['deal.updated', id, ['participants']],
+      ])
+    })
+
     it('приём регистрации дописал email известному контакту — автор источник', async () => {
       const phone = '+380671230033'
       const { id } = await send<{ id: string }>(admin, 'POST', '/contacts', {
@@ -543,22 +570,66 @@ describe('события об изменении записей', () => {
       ])
     })
 
-    it('стёрта человеком — у её контакта меняется организация; очистка по сроку событий не даёт', async () => {
+    it('стёрта человеком — у её контакта и сделки меняется организация; очистка по сроку событий не даёт', async () => {
       const [byPerson, byTerm] = [await organization(), await organization()]
       const person = await contact({ organization_id: byPerson })
-      await contact({ organization_id: byTerm })
-      for (const id of [byPerson, byTerm]) await send(admin, 'DELETE', `/organizations/${id}`)
+      const id = await deal({ organization_id: byPerson })
+      const left = [
+        await contact({ organization_id: byTerm }),
+        await deal({ organization_id: byTerm }),
+      ]
+      for (const gone of [byPerson, byTerm]) await send(admin, 'DELETE', `/organizations/${gone}`)
       await check(
         user(admin),
         () => send(admin, 'DELETE', `/organizations/${byPerson}/permanent`),
-        [['contact.updated', person, ['organizationId']]],
+        [
+          ['contact.updated', person, ['organizationId']],
+          ['deal.updated', id, ['organizationId']],
+        ],
       )
+      expect(await send<DealView>(admin, 'GET', `/deals/${id}`)).toMatchObject({
+        organizationId: null,
+      })
       const later = new Date(Date.now() + (TRASH_RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000)
       const registry = new Map([['organization', ORGANIZATION_PURGER]])
       await fresh()
       const purged = await purgeProjectTrash(h.appDb, project, registry, later)
       expect(purged.organization).toBeGreaterThan(0)
       expect(await fresh()).toEqual([])
+      // В истории след есть у обеих записей — без автора.
+      const history = await h.owner
+        .selectFrom('change_log')
+        .select(['entity_id', 'field', 'before', 'after', 'actor_id'])
+        .where('entity_id', 'in', left)
+        .execute()
+      const lost = { field: 'organizationId', before: byTerm, after: null, actor_id: null }
+      expect(history).toHaveLength(left.length)
+      expect(history).toEqual(
+        expect.arrayContaining(left.map((entity_id) => ({ entity_id, ...lost }))),
+      )
+    })
+
+    it('стёрта, а сделок больше, чем пишет один запрос, — событие о каждой', async () => {
+      const company = await organization()
+      const rows = await h.owner
+        .insertInto('deal')
+        .values(
+          Array.from({ length: 501 }, () => ({
+            project_id: project,
+            title: FAKE.title,
+            pipeline_id: pipeline.id,
+            stage_id: pipeline.stages[0] as string,
+            organization_id: company,
+          })),
+        )
+        .returning('id')
+        .execute()
+      await send(admin, 'DELETE', `/organizations/${company}`)
+      await check(
+        user(admin),
+        () => send(admin, 'DELETE', `/organizations/${company}/permanent`),
+        rows.map(({ id }): Sent => ['deal.updated', id, ['organizationId']]),
+      )
     })
   })
 

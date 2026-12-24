@@ -1,7 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { UUID } from '../contacts/http.ts'
-import { emitFileEvent, emitNoteEvent } from '../events/attached-events.ts'
+import { emitAttachedEvent } from '../events/attached-events.ts'
 import { OUT_OF_TRASH, trashedBy } from './mark.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
@@ -40,8 +40,8 @@ export async function trashAttached(
     .executeTakeFirst()
   if (!row?.deleted_at) return null
   if (author.actorId || author.actorApiKeyId) {
-    const emit = type === 'note' ? emitNoteEvent : emitFileEvent
-    await emit({ ...author, db, projectId: row.project_id }, 'trashed', id.toLowerCase(), row)
+    const by = { ...author, db, projectId: row.project_id }
+    await emitAttachedEvent(by, `${type}.trashed`, id.toLowerCase(), row)
   }
   return new Date(row.deleted_at)
 }
@@ -65,6 +65,6 @@ export async function restoreAttached(
     .returning(['project_id', 'deal_id', 'contact_id', 'organization_id'])
     .executeTakeFirst()
   if (!row) return
-  const emit = type === 'note' ? emitNoteEvent : emitFileEvent
-  await emit({ ...author, db, projectId: row.project_id }, 'restored', id, row)
+  const by = { ...author, db, projectId: row.project_id }
+  await emitAttachedEvent(by, `${type}.restored`, id, row)
 }
