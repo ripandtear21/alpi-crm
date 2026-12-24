@@ -1,4 +1,4 @@
-import type { Page } from '@alpi/shared'
+import type { Page, RegistrationMark } from '@alpi/shared'
 import { createContext, type ReactNode, useContext, useState } from 'react'
 import { projectHeaders } from '../../../../components/project-switcher/projects-api.ts'
 
@@ -53,6 +53,8 @@ export interface Registration {
   fbc: string | null
   userAgent: string | null
   extra: Record<string, unknown>
+  /** Что проверить (тикет crm-intake/15); пусто, если контакт вне охвата. */
+  warnings: RegistrationMark[]
   view: RegistrationWatch | null
 }
 

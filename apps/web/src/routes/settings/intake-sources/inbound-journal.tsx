@@ -3,6 +3,8 @@ import {
   type InboundOutcome,
   type InboundRequestView,
   type IntakeSourceSummary,
+  REGISTRATION_WARNINGS,
+  type RegistrationWarning,
 } from '@alpi/shared'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -31,6 +33,10 @@ const OUTCOME_TONES: Partial<Record<InboundOutcome, BadgeTone>> = {
   repeat: 'neutral',
   error: 'danger',
 }
+
+/** Предупреждение, у которого есть текст; незнакомое (новее этой страницы) показывается кодом. */
+const isKnown = (warning: string): warning is RegistrationWarning =>
+  REGISTRATION_WARNINGS.some((known) => known === warning)
 
 /** id элемента строки журнала: на него ведёт ссылка «вихідний запит». */
 export const inboundAnchor = (id: string) => `inbound-${id}`
@@ -111,7 +117,7 @@ export function InboundJournal({
 }
 
 function InboundItem({ request }: { request: InboundRequestView }) {
-  const { t } = useTranslation('intake-sources')
+  const { t } = useTranslation(['intake-sources', 'common'])
   const date = useDateFormat('medium')
   const code = useProjectCode()
   const [open, setOpen] = useState(false)
@@ -162,9 +168,15 @@ function InboundItem({ request }: { request: InboundRequestView }) {
       {request.warnings.length > 0 && (
         <div className="intake-sources__request-meta">
           <span>{t('journal.warnings')}:</span>
-          {request.warnings.map((warning) => (
-            <code key={warning}>{warning}</code>
-          ))}
+          {request.warnings.map((warning) =>
+            isKnown(warning) ? (
+              <Badge key={warning} tone="ask">
+                {t(`common:registrationWarnings.${warning}`)}
+              </Badge>
+            ) : (
+              <code key={warning}>{warning}</code>
+            ),
+          )}
         </div>
       )}
       <div className="directory__row">

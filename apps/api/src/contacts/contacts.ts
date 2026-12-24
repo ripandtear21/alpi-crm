@@ -6,7 +6,7 @@ import {
   PAGE_LIMIT_MAX,
   type Page,
   phoneKey,
-  phoneLinks,
+  phoneLinkKey,
   phoneTail,
   phoneText,
   type ResourceScope,
@@ -1170,7 +1170,7 @@ async function searchContacts(
     next_cursor: null,
     outOfScope: await hiddenAmong(ctx, matched),
     possibleMatches:
-      key === undefined || !phoneLinks(key)
+      key === undefined || phoneLinkKey(key) === null
         ? []
         : await visible(
             others
