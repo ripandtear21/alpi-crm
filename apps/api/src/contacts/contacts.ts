@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ContactTable, Database } from '@alpi/db'
 import {
   type CustomFieldErrorCode,
+  can,
   formatPhone,
   isCalendarDay,
   isListValueCode,
@@ -916,31 +917,70 @@ function labelsOf(view: ContactView): Record<string, string> | undefined {
   return labels.length === 0 ? undefined : Object.fromEntries(labels)
 }
 
+/** `given` вместе с телефонами и email, которые у контакта уже есть: прежние остаются первыми. */
+async function withStoredKeys(
+  db: Kysely<Database>,
+  id: string,
+  given: ContactInput,
+): Promise<ContactInput> {
+  const stored = await keysOfContact(db, id)
+  const input = { ...given }
+  for (const field of ['phones', 'emails'] as const) {
+    if (given[field]) input[field] = [...new Set([...stored[field], ...given[field]])]
+  }
+  return input
+}
+
+/**
+ * Дописать контакту `id` телефон и email — форма обязательных полей сделки (тикет crm-fields/11,
+ * deals/deals.ts). Право «контакты: изменять» проверяется здесь: маршрут сделки его не требует.
+ */
+export async function addContactKeys(
+  ctx: ContactContext,
+  id: string,
+  { phone, email }: { phone?: string | undefined; email?: string | undefined },
+): Promise<Result<null>> {
+  if (!can(ctx.permissions, 'contacts', 'edit')) return refuse(403, 'PERMISSION_DENIED')
+  const input = parseInput(
+    {
+      ...(phone === undefined ? {} : { phones: [phone] }),
+      ...(email === undefined ? {} : { emails: [email] }),
+    },
+    false,
+  )
+  if (!input.ok) return input
+  const updated = await updateContact(ctx, id, input.value, { append: true })
+  return updated.ok ? ok(null) : updated
+}
+
 /**
  * Правка контакта. Зовут маршруты и отмена изменений ключа (history/key-undo/contact-keys.ts); у
  * отмены `leaving` — email, которые она сейчас уберёт у других контактов: «возможного дубля» с ними
  * нет; `phoneLabels` — подписи возвращаемых номеров; `inTrash` — и у контакта в корзине: «возможный
- * дубль» ему проверит восстановление.
+ * дубль» ему проверит восстановление. `append` — телефоны и email дописываются к имеющимся.
  */
 export async function updateContact(
   ctx: ContactContext,
   id: string,
-  input: ContactInput,
+  given: ContactInput,
   {
     leaving = [],
     phoneLabels,
     inTrash = false,
+    append = false,
   }: {
     leaving?: readonly LeavingEmail[]
     phoneLabels?: ReadonlyMap<string, string>
     inTrash?: boolean
+    append?: boolean
   } = {},
 ): Promise<Result<SavedContactView>> {
   // Ключи — до строки контакта: тот же порядок блокировок, что у приёма регистраций.
-  await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
+  await lockContactKeys(ctx, given.phones ?? [], given.emails ?? [])
   const found = await writableContact(ctx, id)
   if (!found.ok) return found
   const row = found.value
+  const input = append ? await withStoredKeys(ctx.db, id, given) : given
   const trashed = row.deleted_at !== null
   if (trashed && !inTrash) return refuse(404, 'CONTACT_NOT_FOUND')
   const language = await checkLanguage(ctx, input.language, row.language)
@@ -964,7 +1004,7 @@ export async function updateContact(
   if (!cleared.ok) return cleared
   const duplicateOf = trashed
     ? null
-    : await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
+    : await findEmailContact(ctx.db, given.emails ?? [], { excludeId: id, leaving })
   const before = await contactView(ctx, row)
   await ctx.db
     .updateTable('contact')

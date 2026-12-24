@@ -22,6 +22,7 @@ import {
 } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
 import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
+import type { DealWarnings } from '../owner-warning.ts'
 import {
   type BulkJob,
   type BulkStart,
@@ -204,7 +205,7 @@ export interface FakeListsApi extends ListsApi {
   /** Сколько записей массовая операция обрабатывает за один опрос. */
   bulkStep: number
   /** Следующий вызов, меняющий данные, отклоняется этим отказом. */
-  failNext: ListsApiError | null
+  failNext: Error | null
   /** `Idempotency-Key` запуска массовой операции: повторы и потерянный ответ. */
   idempotency: FakeIdempotency
   /**
@@ -418,6 +419,14 @@ export function fakeListsApi(
     const error = api.failNext
     api.failNext = null
     throw error
+  }
+  /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
+  const keyed = (key: string | undefined, body: unknown, run: () => void) => {
+    const answer = async (): Promise<DealWarnings> => {
+      run()
+      return {}
+    }
+    return key === undefined ? answer() : api.idempotency.run(key, body, answer)
   }
   /** Сделка, которую роль может менять (как сервер: право «угоди: змінювати»), иначе отказ. */
   const editableDeal = (dealId: string): DealRow => {
@@ -692,7 +701,7 @@ export function fakeListsApi(
       takeFailure()
       const deal = editableDeal(dealId)
       const { custom, ...fields } = change
-      Object.assign(deal, fields)
+      Object.assign(deal, fields, fields.amount === null ? { amount: 0 } : {})
       if (change.ownerId !== undefined) {
         deal.ownerName =
           [LIST_ME, LIST_COLLEAGUE].find((owner) => owner.id === change.ownerId)?.name ?? null
@@ -710,24 +719,29 @@ export function fakeListsApi(
       if (custom) deal.custom = withCustom(deal.custom, custom)
       return {}
     },
-    async changeDealStage(_projectId, dealId, stageId, custom) {
-      api.calls.push({ method: 'changeDealStage', entity: dealId, value: { stageId, custom } })
-      takeFailure()
-      const deal = editableDeal(dealId)
-      const values = withCustom(deal.custom, custom ?? {})
-      const missing = (api.stageRequirements[stageId] ?? []).filter(
-        (code) => values[code] === undefined,
-      )
-      if (missing.length > 0) {
-        throw new ListsApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
-          fields: missing,
-          names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
-          hiddenCount: 0,
+    changeDealStage: (_projectId, dealId, stageId, custom, fill, key) =>
+      keyed(key, { stageId, custom, fill }, () => {
+        api.calls.push({
+          method: 'changeDealStage',
+          entity: dealId,
+          value: { stageId, custom, ...(fill ? { fill } : {}) },
         })
-      }
-      deal.stageId = stageId
-      deal.custom = values
-    },
+        takeFailure()
+        const deal = editableDeal(dealId)
+        const values = withCustom(deal.custom, custom ?? {})
+        const missing = (api.stageRequirements[stageId] ?? []).filter(
+          (code) => values[code] === undefined,
+        )
+        if (missing.length > 0) {
+          throw new ListsApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
+            fields: missing,
+            names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
+            hiddenCount: 0,
+          })
+        }
+        deal.stageId = stageId
+        deal.custom = values
+      }),
     async updateRelated(_projectId, record, id, change) {
       api.calls.push({ method: 'updateRelated', entity: `${record}:${id}`, value: change })
       takeFailure()

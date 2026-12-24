@@ -506,8 +506,9 @@ export function NewDealDialog({
       refuse({ text: t('newDeal.titleRequired') })
       return
     }
-    const sum = amount.trim() === '' ? '0' : amount.trim()
-    if (!DEAL_AMOUNT_INPUT.test(sum)) {
+    // Пустая сумма не уходит: 0 — это «указали ноль» (тикет crm-fields/11).
+    const sum = amount.trim()
+    if (sum !== '' && !DEAL_AMOUNT_INPUT.test(sum)) {
       refuse({ text: t('newDeal.amountInvalid') })
       return
     }
@@ -568,7 +569,7 @@ export function NewDealDialog({
       title: savedTitle,
       pipelineId: pipeline.id,
       stageId,
-      amount: Number(sum.replace(',', '.')),
+      ...(sum === '' ? {} : { amount: Number(sum.replace(',', '.')) }),
       currency,
       ownerId,
       ...(createsContact

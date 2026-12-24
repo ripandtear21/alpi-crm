@@ -33,6 +33,7 @@ import type {
   SettingsPipeline,
   SettingsStage,
 } from './pipelines-api.ts'
+import { RequiredSystemFields } from './required-system-fields.tsx'
 import { RolesApiError } from './roles-api.ts'
 import { type AllowedActions, RightsFailed, useSectionRights } from './section-rights.tsx'
 
@@ -144,6 +145,14 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
               editable={allowed.edit}
             />
           }
+          requiredFields={
+            <RequiredSystemFields
+              api={api}
+              projectId={projectId}
+              pipeline={pipeline}
+              editable={allowed.edit}
+            />
+          }
         />
       ))}
       {allowed.create && (
@@ -170,6 +179,7 @@ function PipelineCard({
   onReorderStages,
   onDeleteStage,
   cardFields,
+  requiredFields,
 }: {
   pipeline: SettingsPipeline
   index: number
@@ -185,6 +195,8 @@ function PipelineCard({
   onDeleteStage: (stageId: string) => void
   /** Выбор полей карточки канбана воронки. */
   cardFields?: ReactNode
+  /** Обязательные системные поля сделки (required-system-fields.tsx). */
+  requiredFields?: ReactNode
 }) {
   const { t } = useTranslation('settings')
   const archived = pipeline.archivedAt !== null
@@ -269,6 +281,7 @@ function PipelineCard({
         />
       )}
       {cardFields}
+      {requiredFields}
     </article>
   )
 }

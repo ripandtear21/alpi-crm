@@ -3,20 +3,24 @@ import {
   type LostReasonGroupSummary,
   lineTotal,
   type MemberSummary,
+  type MissingSystemField,
   type PipelineSummary,
   type ProductSummary,
   type ProjectAccess,
+  type RequirableSystemField,
   ROLE_TEMPLATES,
   type RoleTemplateKey,
 } from '@alpi/shared'
 import { findsContact } from '../../../components/contact-form/fake-contact-search.ts'
 import type { ProjectOwner } from '../../../components/custom-fields/project-members.ts'
+import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'
 import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
 import {
   type ContactCard,
   type DealCard,
   type DealCardApi,
   DealCardApiError,
+  type DealChange,
   type OrganizationCard,
   type StageDays,
 } from './deal-card-api.ts'
@@ -85,6 +89,15 @@ export interface FakeDealCardApi extends DealCardApi {
    * смена этапа или выигрыш отвечают 422 STAGE_REQUIREMENTS_MISSING, как API.
    */
   required: Record<string, string[]>
+  /**
+   * Обязательные системные поля (тикет crm-fields/11): id этапа или 'win' → незаполненные поля, пока
+   * их нет в `fill`.
+   */
+  requiredSystem: Record<string, MissingSystemField[]>
+  /** Значения `fill`, ушедшие со сменой этапа, выигрышем и допродажей. */
+  sentFill: DealFill[]
+  /** Правки полей сделки, как ушли. */
+  sentUpdates: DealChange[]
   /** Значения `custom`, ушедшие со сменой этапа, выигрышем и допродажей. */
   sentCustom: Record<string, unknown>[]
   /**
@@ -179,19 +192,39 @@ export function fakeDealCardApi({
     return found
   }
   /** Как API: незаполненные обязательные поля — 422; переданные значения пишутся в сделку. */
-  function requireFilled(id: string, target: string, custom?: Record<string, unknown>) {
+  function requireFilled(
+    id: string,
+    target: string,
+    custom?: Record<string, unknown>,
+    fill?: DealFill,
+  ) {
     const found = deal(id)
-    if (custom) api.sentCustom.push(custom)
     const values = { ...found.custom, ...custom }
+    requireValues(target, values, custom, fill)
+    found.custom = values
+  }
+  function requireValues(
+    target: string,
+    values: Record<string, unknown>,
+    custom?: Record<string, unknown>,
+    fill?: DealFill,
+    /** Уже заполненное самим действием: перенесённые товары допродажи. */
+    done: readonly RequirableSystemField[] = [],
+  ) {
+    if (custom) api.sentCustom.push(custom)
+    if (fill) api.sentFill.push(fill)
     const missing = (api.required[target] ?? []).filter((code) => values[code] === undefined)
-    if (missing.length > 0) {
+    const system = (api.requiredSystem[target] ?? []).filter(
+      ({ code }) => fill?.[code] === undefined && !done.includes(code),
+    )
+    if (missing.length + system.length > 0) {
       throw new DealCardApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
         fields: missing,
         names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
         hiddenCount: 0,
+        ...(system.length > 0 ? { system } : {}),
       })
     }
-    found.custom = values
   }
   function change(id: string, name: string, apply: (found: DealCard) => void): DealCard {
     const found = deal(id)
@@ -200,6 +233,9 @@ export function fakeDealCardApi({
     found.updatedAt = new Date().toISOString()
     return structuredClone(found)
   }
+  /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
+  const keyed = (key: string | undefined, body: unknown, run: () => DealCard): Promise<DealCard> =>
+    key === undefined ? (async () => run())() : api.idempotency.run(key, body, async () => run())
   const total = (found: DealCard) =>
     Math.round(found.products.reduce((sum, line) => sum + line.total, 0) * 100) / 100
 
@@ -295,6 +331,9 @@ export function fakeDealCardApi({
     calls: [],
     notCopied: [],
     required: {},
+    requiredSystem: {},
+    sentFill: [],
+    sentUpdates: [],
     sentCustom: [],
     stageDaysOf: {
       [DEAL_ID]: [
@@ -314,32 +353,38 @@ export function fakeDealCardApi({
       return structuredClone(api.stageDaysOf[id] ?? [])
     },
     async update(_projectId, id, fields) {
-      return change(id, 'update', (found) => Object.assign(found, fields))
+      api.sentUpdates.push(fields)
+      return change(id, 'update', (found) =>
+        Object.assign(found, fields, fields.amount === null ? { amount: 0 } : {}),
+      )
     },
-    async changeStage(_projectId, id, stageId, custom) {
-      requireFilled(id, stageId, custom)
-      return change(id, 'stage', (found) => {
-        found.stageId = stageId
-        found.stageChangedAt = new Date().toISOString()
-      })
-    },
-    async move(_projectId, id, pipelineId, stageId, custom) {
-      const pipeline = api.pipelineList.find((item) => item.id === pipelineId)
-      requireFilled(id, stageId ?? pipeline?.stages[0]?.id ?? '', custom)
-      return change(id, 'move', (found) => {
-        found.pipelineId = pipelineId
-        found.stageId = stageId ?? pipeline?.stages[0]?.id ?? found.stageId
-      })
-    },
-    async win(_projectId, id, custom, wonAt) {
-      requireFilled(id, 'win', custom)
-      return change(id, 'win', (found) => {
-        found.status = 'won'
-        found.wonAt = wonAt ?? new Date().toISOString()
-        found.lostAt = null
-        Object.assign(found, LOST_CLEARED)
-      })
-    },
+    changeStage: (_projectId, id, stageId, custom, fill, key) =>
+      keyed(key, { stageId, custom, fill }, () => {
+        requireFilled(id, stageId, custom, fill)
+        return change(id, 'stage', (found) => {
+          found.stageId = stageId
+          found.stageChangedAt = new Date().toISOString()
+        })
+      }),
+    move: (_projectId, id, pipelineId, stageId, custom, fill, key) =>
+      keyed(key, { pipelineId, stageId, custom, fill }, () => {
+        const pipeline = api.pipelineList.find((item) => item.id === pipelineId)
+        requireFilled(id, stageId ?? pipeline?.stages[0]?.id ?? '', custom, fill)
+        return change(id, 'move', (found) => {
+          found.pipelineId = pipelineId
+          found.stageId = stageId ?? pipeline?.stages[0]?.id ?? found.stageId
+        })
+      }),
+    win: (_projectId, id, custom, wonAt, fill, key) =>
+      keyed(key, { custom, wonAt, fill }, () => {
+        requireFilled(id, 'win', custom, fill)
+        return change(id, 'win', (found) => {
+          found.status = 'won'
+          found.wonAt = wonAt ?? new Date().toISOString()
+          found.lostAt = null
+          Object.assign(found, LOST_CLEARED)
+        })
+      }),
     async lose(_projectId, id, input) {
       const reasonId = ('lostReasonId' in input && input.lostReasonId) || null
       const reasonText = ('lostReasonText' in input && input.lostReasonText) || null
@@ -390,17 +435,15 @@ export function fakeDealCardApi({
         api.calls.push('upsell')
         const pipeline = api.pipelineList.find((item) => item.id === input.pipelineId)
         // Обязательные поля первого этапа новой сделки — как у API (тикет crm-fields/04).
-        if (input.custom) api.sentCustom.push(input.custom)
-        const missing = (api.required[pipeline?.stages[0]?.id ?? ''] ?? []).filter(
-          (code) => input.custom?.[code] === undefined,
+        // Товары в архиве (`notCopied`) обязательных товаров не заполняют.
+        const copied = input.withProducts === true && !api.notCopied.includes('products')
+        requireValues(
+          pipeline?.stages[0]?.id ?? '',
+          input.custom ?? {},
+          input.custom,
+          input.fill,
+          copied ? ['products'] : [],
         )
-        if (missing.length > 0) {
-          throw new DealCardApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
-            fields: missing,
-            names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
-            hiddenCount: 0,
-          })
-        }
         const created = sampleDeal({
           id: fakeId(),
           title: input.title,

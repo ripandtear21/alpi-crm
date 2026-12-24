@@ -210,6 +210,8 @@
     "upsellOff": "знято позначку воронки допродажу",
     "archived": "в архіві",
     "restored": "повернуто з архіву",
+    "requiredFields": "обов’язкові поля угоди: {{fields}}",
+    "requiredFieldsNone": "обов’язкових полів угоди немає",
     "reordered": "новий порядок",
     "lostReasonRequired": "причина програшу обов'язкова",
     "lostReasonOptional": "причина програшу необов'язкова",

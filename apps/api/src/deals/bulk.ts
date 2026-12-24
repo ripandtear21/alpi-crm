@@ -9,14 +9,15 @@ import {
 } from '../bulk/registry.ts'
 import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-log/record.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
-import { anyMissing, missingDetails, missingRequired } from '../fields/requirements.ts'
+import { anyMissing, missingDetails } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
 import { roomForSets } from '../http/query-limit.ts'
 import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealsWhere } from './board.ts'
 import { dealColumns, dealInScope, personInScope, pipelineInAccess } from './scope.ts'
-import { dealTriggerCode } from './store.ts'
+import { STAGE_FIELD_REQUIREMENTS } from './stage-requirements.ts'
+import { dealContextOf, dealTriggerCode } from './store.ts'
 
 // Массовые действия списка сделок (тикет crm-deals/12) на каркасе тикета 04 (bulk/runner.ts:
 // порции, прогресс, журнал ошибок, права заново на каждой порции): архивировать, вернуть из
@@ -148,6 +149,10 @@ async function lockDeal(trx: Transaction<Database>, id: string) {
       'lost_reason_id',
       'owner_id',
       'primary_contact_id',
+      'organization_id',
+      'expected_close_date',
+      'amount',
+      'amount_entered',
       'archived_at',
       'deleted_at',
       'custom',
@@ -228,12 +233,13 @@ export const unarchiveDeals: BulkAction = {
 }
 
 /**
- * Текст ошибки записи о незаполненных обязательных полях: коды видимых роли, скрытые — числом
- * (`details` отказа, fields/requirements.ts). У других отказов текста нет: хватает кода.
+ * Текст ошибки записи о незаполненных обязательных полях: коды системных и видимых роли своих, скрытые
+ * — числом (`details` отказа, fields/requirements.ts). У других отказов текста нет: хватает кода.
  */
 export function requirementsText(code: string, details: unknown): string | undefined {
   if (code !== 'STAGE_REQUIREMENTS_MISSING' && code !== 'REQUIRED_FIELDS_MISSING') return undefined
-  const { fields, hiddenCount } = details as RequiredFieldsMissing
+  const { fields: custom, hiddenCount, system = [] } = details as RequiredFieldsMissing
+  const fields = [...system.map((field) => field.code), ...custom]
   const hidden = hiddenCount > 0 ? `скрытых полей: ${hiddenCount}` : ''
   return `не заполнены обязательные поля этапа: ${[fields.join(', '), hidden].filter(Boolean).join('; ')}`
 }
@@ -319,11 +325,12 @@ export const changeDealsStage: BulkAction = {
     }
     // Обязательные поля этапа (тикет crm-fields/04) — та же проверка, что у смены этапа в API:
     // сделка с незаполненным полем не меняется, а попадает в журнал ошибок операции. Поля
-    // скрытых от инициатора групп — только числом.
-    const missing = await missingRequired(
-      { db: trx, permissions: ctx.access.permissions },
-      { entity: 'deal', pipelineId: deal.pipeline_id, stageId },
+    // скрытых от инициатора групп — только числом. Системные поля (тикет crm-fields/11) — так же.
+    const missing = await STAGE_FIELD_REQUIREMENTS.missingFields(
+      dealContextOf(trx, { ...ctx, projectId: deal.project_id, actorId: ctx.initiatorId }),
+      { pipelineId: deal.pipeline_id, stageId },
       deal.custom,
+      deal,
     )
     if (anyMissing(missing)) {
       const code = 'STAGE_REQUIREMENTS_MISSING'

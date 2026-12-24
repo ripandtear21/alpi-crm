@@ -17,6 +17,7 @@ import type {
   MembersSource,
   ProjectOwner,
 } from '../../../components/custom-fields/project-members.ts'
+import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'
 import type { LineValues } from '../../../components/deal-products/deal-products.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
@@ -140,7 +141,8 @@ export interface StageDays {
 /** Изменение полей сделки: только названные поля. */
 export interface DealChange {
   title?: string
-  amount?: number
+  /** null — сумма не указана (0 — указанный ноль, тикет crm-fields/11). */
+  amount?: number | null
   currency?: DealCurrency
   expectedCloseDate?: string | null
   /** Даты сделки, моменты ISO (тикет crm-deals/28): выигрыша — у выигранной, проигрыша — у проигранной. */
@@ -196,6 +198,8 @@ export interface UpsellInput {
   pipelineId: string
   title: string
   custom?: Record<string, unknown>
+  /** Обязательные системные поля новой сделки (тикет crm-fields/11). */
+  fill?: DealFill
   /** Перенести строки товаров; валюта новой сделки тогда — как у исходной (тикет crm-deals/32). */
   withProducts?: true
 }
@@ -216,15 +220,18 @@ export interface DealCardApi extends MembersSource {
   stageDays(projectId: string, dealId: string): Promise<StageDays[]>
   update(projectId: string, dealId: string, change: DealChange): Promise<DealCard & DealWarnings>
   /**
-   * Смена этапа; `custom` — значения обязательных полей из формы заполнения (тикет
-   * crm-fields/04), уходят тем же запросом.
+   * Смена этапа; `custom` и `fill` — значения обязательных полей из формы заполнения (тикеты
+   * crm-fields/04 и 11), уходят тем же запросом.
    */
   changeStage(
     projectId: string,
     dealId: string,
     stageId: string,
     custom?: Record<string, unknown>,
-  ): Promise<DealCard>
+    fill?: DealFill,
+    /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
+    idempotencyKey?: string,
+  ): Promise<DealCard & DealWarnings>
   /** Другая воронка; этап не задан — первый этап воронки. */
   move(
     projectId: string,
@@ -232,14 +239,18 @@ export interface DealCardApi extends MembersSource {
     pipelineId: string,
     stageId?: string,
     custom?: Record<string, unknown>,
-  ): Promise<DealCard>
+    fill?: DealFill,
+    idempotencyKey?: string,
+  ): Promise<DealCard & DealWarnings>
   /** `wonAt` — дата выигрыша, момент ISO; нет — сейчас. */
   win(
     projectId: string,
     dealId: string,
     custom?: Record<string, unknown>,
     wonAt?: string,
-  ): Promise<DealCard>
+    fill?: DealFill,
+    idempotencyKey?: string,
+  ): Promise<DealCard & DealWarnings>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<DealCard>
   reopen(projectId: string, dealId: string): Promise<DealCard>
   archive(projectId: string, dealId: string): Promise<DealCard>
@@ -340,24 +351,47 @@ export function createDealCardApi(
   }
 
   const deal = (id: string) => `/v1/deals/${encodeURIComponent(id)}`
-  const action = (projectId: string, id: string, name: string, body: unknown = {}) =>
-    send<DealCard>(projectId, 'POST', `${deal(id)}/${name}`, body)
+  const action = (projectId: string, id: string, name: string, body: unknown = {}, key?: string) =>
+    send<DealCard>(projectId, 'POST', `${deal(id)}/${name}`, body, key)
 
   return {
     access: (projectId) => send(projectId, 'GET', '/project/access'),
     deal: (projectId, id) => send(projectId, 'GET', deal(id)),
     stageDays: (projectId, id) => send(projectId, 'GET', `${deal(id)}/stage-entries`),
     update: (projectId, id, change) => send(projectId, 'PUT', deal(id), change),
-    changeStage: (projectId, id, stageId, custom) =>
-      action(projectId, id, 'stage', custom ? { stageId, custom } : { stageId }),
-    move: (projectId, id, pipelineId, stageId, custom) =>
-      action(projectId, id, 'move', {
-        pipelineId,
-        ...(stageId === undefined ? {} : { stageId }),
-        ...(custom ? { custom } : {}),
-      }),
-    win: (projectId, id, custom, wonAt) =>
-      action(projectId, id, 'win', { ...(custom ? { custom } : {}), ...(wonAt ? { wonAt } : {}) }),
+    changeStage: (projectId, id, stageId, custom, fill, idempotencyKey) =>
+      action(
+        projectId,
+        id,
+        'stage',
+        { stageId, ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) },
+        idempotencyKey,
+      ),
+    move: (projectId, id, pipelineId, stageId, custom, fill, idempotencyKey) =>
+      action(
+        projectId,
+        id,
+        'move',
+        {
+          pipelineId,
+          ...(stageId === undefined ? {} : { stageId }),
+          ...(custom ? { custom } : {}),
+          ...(fill ? { fill } : {}),
+        },
+        idempotencyKey,
+      ),
+    win: (projectId, id, custom, wonAt, fill, idempotencyKey) =>
+      action(
+        projectId,
+        id,
+        'win',
+        {
+          ...(custom ? { custom } : {}),
+          ...(fill ? { fill } : {}),
+          ...(wonAt ? { wonAt } : {}),
+        },
+        idempotencyKey,
+      ),
     lose: (projectId, id, input) => action(projectId, id, 'lose', input),
     reopen: (projectId, id) => action(projectId, id, 'reopen'),
     archive: (projectId, id) => action(projectId, id, 'archive'),

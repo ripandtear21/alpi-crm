@@ -284,6 +284,7 @@ function selectDeals(db: Kysely<Database>) {
       'lost_reason_text',
       'lost_comment',
       'amount',
+      'amount_entered',
       'currency',
       'owner_id',
       'primary_contact_id',
@@ -540,7 +541,10 @@ function rowFields(row: DealRow) {
  */
 export function rowChanges(before: DealRow, after: DealRow): FieldChange[] {
   const fields = LOGGED_FIELDS.filter((field) => field !== 'participants')
-  return diffFields(rowFields(before), rowFields(after), fields)
+  // У суммы — ещё и прежняя отметка «указали явно»: отмена вернёт обе (тикет crm-fields/11).
+  return diffFields(rowFields(before), rowFields(after), fields).map((change) =>
+    change.field === 'amount' ? { ...change, amountEntered: before.amount_entered } : change,
+  )
 }
 
 /**

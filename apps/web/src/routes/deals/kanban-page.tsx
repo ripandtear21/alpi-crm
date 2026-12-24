@@ -30,12 +30,17 @@ import {
   CreateWindowPart,
   useCreateWindow,
 } from '../../components/create-window/create-window.tsx'
-import type { CustomValues } from '../../components/custom-fields/custom-fields-api.tsx'
+import {
+  AlreadyFilledError,
+  type FillAttempt,
+  type FilledValues,
+} from '../../components/custom-fields/fill-attempt.ts'
 import { readRequiredFieldsMissing } from '../../components/custom-fields/required-fields.ts'
 import {
   RequiredFieldsDialog,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
+import { useFillErrorText } from '../../components/custom-fields/system-fields-form.tsx'
 import { DealCard } from '../../components/deal-card/deal-card.tsx'
 import { useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
@@ -119,6 +124,7 @@ import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { useLostReasonRequired } from './lost-reason-required.ts'
 import { NewDealWindow } from './new-deal-dialog.tsx'
+import { type DealWarnings, useOwnerWarning } from './owner-warning.ts'
 import {
   type KanbanSelection,
   useViewSettingsApi,
@@ -167,7 +173,16 @@ interface Filling {
   title: string
   deal: BoardDeal
   missing: RequiredFieldsMissing
-  retry: (custom: CustomValues) => void
+  retry: (filled: Filled) => void
+  /** Повтор ушёл; отказ — текстом в форме, введённое остаётся. */
+  busy?: boolean
+  error?: string | null
+}
+
+/** Значения формы заполнения и её попытка: повтор после потерянного ответа ничего не пишет заново. */
+interface Filled {
+  values: FilledValues
+  attempt: FillAttempt
 }
 
 function readStoredPipeline(projectId: string): string | null {
@@ -554,6 +569,8 @@ function BoardView({
   const [dragged, setDragged] = useState<BoardDeal | null>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
   const missingText = useMissingFieldsText()
+  const fillErrorText = useFillErrorText()
+  const warnOwner = useOwnerWarning()
   const [editor, setEditor] = useState<EditorState | null>(null)
   // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
   const [quickKey, setQuickKey] = useState(0)
@@ -1146,6 +1163,8 @@ function BoardView({
     aggregates.data?.stages.find((s) => s.stageId === stageId)
 
   function errorText(error: unknown): string {
+    const badField = fillErrorText(error)
+    if (badField) return badField
     if (!(error instanceof DealsApiError)) return offlineText(error) ?? t('errors.unknown')
     const missing = readRequiredFieldsMissing(error.code, error.details)
     if (missing) {
@@ -1200,18 +1219,39 @@ function BoardView({
       const missing =
         error instanceof DealsApiError ? readRequiredFieldsMissing(error.code, error.details) : null
       if (missing && onMissing) onMissing(missing)
-      else onRefused(errorText(error))
+      else if (error instanceof AlreadyFilledError) {
+        setFilling(null)
+        setNotice({ kind: 'alert', text: errorText(error) })
+      } else onRefused(errorText(error))
     } finally {
       void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
     }
   }
 
-  function moveDeal(deal: BoardDeal, stage: StageSummary, custom?: CustomValues) {
+  /** Отказ повтора из формы заполнения — в ней же. */
+  const fillingRefused = (text: string) =>
+    setFilling((current) => current && { ...current, busy: false, error: text })
+
+  /** Ответственный из формы заполнения сделки не увидит (тикет crm-build/33) — уведомление. */
+  const warnFilledOwner = (answer: DealWarnings, { fill }: FilledValues) =>
+    warnOwner(answer, assignees.find((o) => o.id === fill?.ownerId)?.name ?? '')
+
+  function moveDeal(deal: BoardDeal, stage: StageSummary, filled?: Filled) {
     // Выигранную и проигранную открывают заново в карточке сделки, не на канбане.
     if (deal.stageId === stage.id || deal.status !== 'open') return
     const moved = { ...deal, stageId: stage.id }
     void perform(
-      () => api.changeStage(projectId, deal.id, stage.id, custom),
+      async () => {
+        if (!filled) {
+          await api.changeStage(projectId, deal.id, stage.id)
+          return
+        }
+        const answer = await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+          api.changeStage(projectId, deal.id, stage.id, custom, fill, key),
+        )
+        warnFilledOwner(answer, filled.values)
+        setFilling(null)
+      },
       () => {
         const remove = withoutDeal(deal.id)
         editColumns((page, stageId, index) => {
@@ -1229,12 +1269,23 @@ function BoardView({
           missing,
           retry: (values) => moveDeal(deal, stage, values),
         }),
+      filled ? fillingRefused : undefined,
     )
   }
 
-  function winDeal(deal: BoardDeal, custom?: CustomValues) {
+  function winDeal(deal: BoardDeal, filled?: Filled) {
     void perform(
-      () => api.win(projectId, deal.id, custom),
+      async () => {
+        if (!filled) {
+          await api.win(projectId, deal.id)
+          return
+        }
+        const answer = await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+          api.win(projectId, deal.id, custom, fill, key),
+        )
+        warnFilledOwner(answer, filled.values)
+        setFilling(null)
+      },
       () => editColumns(withoutDeal(deal.id)),
       t('kanban.won', { title: deal.title }),
       (missing) =>
@@ -1244,6 +1295,7 @@ function BoardView({
           missing,
           retry: (values) => winDeal(deal, values),
         }),
+      filled ? fillingRefused : undefined,
     )
   }
 
@@ -1363,22 +1415,27 @@ function BoardView({
       )}
       {filling && (
         <RequiredFieldsDialog
-          // Новый отказ — новая форма: черновики берутся из нового списка полей.
-          key={JSON.stringify(filling.missing)}
+          // Другое действие — новая форма; новый отказ на то же — та же, введённое остаётся.
+          key={`${filling.deal.id}:${filling.title}`}
+          projectId={projectId}
           title={filling.title}
           missing={filling.missing}
           fields={customFields}
           values={filling.deal.custom ?? {}}
+          deal={filling.deal}
+          userId={userId}
           permissions={access.data?.permissions ?? null}
           members={assignees.map((o) => ({
             userId: o.id,
             name: o.name,
             disabled: false,
           }))}
+          busy={filling.busy ?? false}
+          error={filling.error ?? null}
           onCancel={() => setFilling(null)}
-          onSubmit={(custom) => {
-            setFilling(null)
-            filling.retry(custom)
+          onSubmit={(values, attempt) => {
+            setFilling({ ...filling, busy: true, error: null })
+            filling.retry({ values, attempt })
           }}
         />
       )}

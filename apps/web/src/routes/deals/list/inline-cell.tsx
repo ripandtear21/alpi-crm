@@ -36,9 +36,15 @@ import {
   initialDraft,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
+import {
+  AlreadyFilledError,
+  type FillAttempt,
+  type FilledValues,
+} from '../../../components/custom-fields/fill-attempt.ts'
 import { useTransferOwners } from '../../../components/custom-fields/project-members.ts'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
+import { useFillErrorText } from '../../../components/custom-fields/system-fields-form.tsx'
 import { useUnfinishedText } from '../../../components/date-input/date-input.tsx'
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
@@ -356,6 +362,8 @@ interface Filling {
   stageId: string
   stageName: string
   missing: RequiredFieldsMissing
+  /** Отказ повтора — текстом в окне: оно остаётся открытым с введённым. */
+  error?: string | null
 }
 
 /** Стандартные поля сделки, которые правятся в ячейке тем же редактором, что в карточке. */
@@ -420,8 +428,9 @@ export function useDealInlineEdit({
   const queryClient = useQueryClient()
   const [filling, setFilling] = useState<Filling | null>(null)
   const [fillingBusy, setFillingBusy] = useState(false)
-  const failedText = useFailedText()
   const warnOwner = useOwnerWarning()
+  const offlineText = useOfflineText()
+  const fillErrorText = useFillErrorText()
   const members: FieldMember[] = owners.map((owner) => ({
     userId: owner.id,
     name: owner.name,
@@ -441,19 +450,34 @@ export function useDealInlineEdit({
       queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'deals') }),
     ])
 
+  /** Причина отказа своими словами — продолжение строки «не вдалося зберегти: …»; нет её — null. */
+  const problemText = (error: unknown): string | null => {
+    const code = error instanceof ListsApiError ? error.code : null
+    // Попытки сервера кончились (apps/api/src/http/busy-retry.ts): правку стоит повторить.
+    if (code === 'RECORDS_BUSY') return t('inline.busy')
+    if (code === 'CONTACT_IS_PARTICIPANT') return t('inline.contactIsParticipant')
+    if (code === 'CONTACT_NOT_FOUND') return t('inline.contactNotFound')
+    return offlineText(error)
+  }
+
+  const isDenied = (error: unknown) => error instanceof ListsApiError && error.status === 403
+
   const failText = (label: string, error: unknown) => {
     if (error instanceof CellInvalid) return error.message
-    if (error instanceof ListsApiError && error.status === 403) {
-      return t('inline.denied', { field: label })
-    }
-    // Попытки сервера кончились (apps/api/src/http/busy-retry.ts): правку стоит повторить.
-    if (error instanceof ListsApiError && error.code === 'RECORDS_BUSY') {
-      return t('inline.failedWith', { field: label, problem: t('inline.busy') })
-    }
-    if (error instanceof ListsApiError && error.code === 'CONTACT_IS_PARTICIPANT') {
-      return t('inline.failedWith', { field: label, problem: t('inline.contactIsParticipant') })
-    }
-    return failedText(label, error)
+    if (isDenied(error)) return t('inline.denied', { field: label })
+    const problem = problemText(error)
+    return problem
+      ? t('inline.failedWith', { field: label, problem })
+      : t('inline.failed', { field: label })
+  }
+
+  /** Отказ повтора из окна обязательных полей: введённое в нём осталось, «повернуто» — не о нём. */
+  const fillFailText = (error: unknown) => {
+    const badField = fillErrorText(error)
+    if (badField) return badField
+    if (isDenied(error)) return t('inline.fillDenied')
+    const problem = problemText(error)
+    return problem ? t('inline.fillFailedWith', { problem }) : t('inline.fillFailed')
   }
 
   const updateDeal = async (row: DealRow, change: DealCellChange) => {
@@ -461,16 +485,23 @@ export function useDealInlineEdit({
     await refresh()
   }
 
-  // Отказ из окна обязательных полей: новая смена этапа той же сделки снимает его сообщение.
-  const stageFailed = useRef<{ rowId: string; dismiss: () => void } | null>(null)
   /**
    * Смена этапа: отказ об обязательных полях открывает окно, его «Зберегти» повторяет смену со
    * значениями (как шапка карточки, тикет crm-fields/04); другой отказ — наружу.
    */
-  const changeStage = async (row: DealRow, stageId: string, custom?: Record<string, unknown>) => {
-    if (stageFailed.current?.rowId === row.id) stageFailed.current.dismiss()
+  const changeStage = async (
+    row: DealRow,
+    stageId: string,
+    filled?: { values: FilledValues; attempt: FillAttempt },
+  ) => {
     try {
-      await api.changeDealStage(projectId, row.id, stageId, custom)
+      if (filled) {
+        const answer = await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+          api.changeDealStage(projectId, row.id, stageId, custom, fill, key),
+        )
+        const ownerId = filled.values.fill?.ownerId
+        warnOwner(answer, owners.find((owner) => owner.id === ownerId)?.name ?? '')
+      } else await api.changeDealStage(projectId, row.id, stageId)
       await refresh()
       return null
     } catch (error) {
@@ -707,14 +738,24 @@ export function useDealInlineEdit({
     )
   }
 
-  async function submitFilling(current: Filling, custom: Record<string, unknown>) {
+  async function submitFilling(current: Filling, values: FilledValues, attempt: FillAttempt) {
     setFillingBusy(true)
+    setFilling({ ...current, error: null })
     try {
-      setFilling(await changeStage(current.row, current.stageId, custom))
+      setFilling(await changeStage(current.row, current.stageId, { values, attempt }))
     } catch (error) {
-      setFilling(null)
-      const dismiss = onFailed(failText(columnLabel('stage'), error))
-      stageFailed.current = { rowId: current.row.id, dismiss }
+      if (error instanceof AlreadyFilledError) {
+        setFilling(null)
+        onFailed(fillFailText(error))
+        await refresh()
+        return
+      }
+      // Окно закрыли, пока шёл ответ, или открыли для другой смены — отказ уже не о нём.
+      setFilling((now) =>
+        now?.row.id === current.row.id && now.stageId === current.stageId
+          ? { ...now, error: fillFailText(error) }
+          : now,
+      )
     } finally {
       setFillingBusy(false)
     }
@@ -723,17 +764,21 @@ export function useDealInlineEdit({
   const dialog =
     enabled && filling && access ? (
       <RequiredFieldsDialog
-        // Новый отказ — новая форма: черновики берутся из нового списка полей.
-        key={JSON.stringify(filling.missing)}
+        // Другая смена этапа — новая форма; новый отказ на ту же — та же, введённое остаётся.
+        key={`${filling.row.id}:${filling.stageId}`}
+        projectId={projectId}
         title={t('inline.fillStage', { stage: filling.stageName })}
         missing={filling.missing}
         fields={fields}
         values={filling.row.custom ?? {}}
+        deal={filling.row}
+        userId={access.userId}
+        error={filling.error ?? null}
         permissions={access.permissions}
         members={members}
         busy={fillingBusy}
         onCancel={() => setFilling(null)}
-        onSubmit={(custom) => void submitFilling(filling, custom)}
+        onSubmit={(values, attempt) => void submitFilling(filling, values, attempt)}
       />
     ) : null
 

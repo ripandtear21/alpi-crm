@@ -12,6 +12,12 @@ export interface DealWarnings {
   warnings?: (NonNullable<OwnerWarnings['warnings']>[number] | 'OWNER_PIPELINE_HIDDEN')[]
 }
 
+/** Все предупреждения вместе, каждое один раз; ни одного — без поля. */
+export function joinWarnings(...parts: readonly DealWarnings[]): DealWarnings {
+  const warnings = [...new Set(parts.flatMap((part) => part.warnings ?? []))]
+  return warnings.length === 0 ? {} : { warnings }
+}
+
 /**
  * Предупреждение о назначении `ownerId` ответственным сделки воронки `pipelineId`; никого (null) или
  * самого себя (`actorId`) — без него: автор сделку видит, раз её меняет.

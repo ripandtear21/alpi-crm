@@ -14,7 +14,7 @@ import { pipelineInAccess } from '../deals/scope.ts'
 import { moveRulesOffStage } from '../fields/stage-rules.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { inSavepoint } from '../roles/roles.ts'
-import { findPipeline } from './access.ts'
+import { routePipeline } from './access.ts'
 import { getCardFields, putCardFields } from './card-fields.ts'
 import {
   type Ctx,
@@ -30,6 +30,7 @@ import {
   uniqueRefusal,
 } from './directory.ts'
 import { listPipelinesRoute, listStagesRoute } from './openapi.ts'
+import { getRequiredFields, putRequiredFields } from './required-fields.ts'
 import type { StageDealsChecker } from './stage-deals.ts'
 
 // Воронки и этапы проекта (тикет crm-deals/02): `/api/v1/pipelines`. Читает каждый с правом
@@ -40,7 +41,8 @@ import type { StageDealsChecker } from './stage-deals.ts'
 // (migrations/0008_pipelines.ts). Каждое изменение пишется в журнал проекта той же транзакцией.
 // Ни один запрос не трогает сделки (ADR 0003): архив воронки и удаление этапа меняют только
 // отметку; удаление этапа ещё переводит правила обязательности полей на следующий этап
-// (fields/stage-rules.ts). Поля карточки канбана воронки — card-fields.ts (тикет crm-fields/07).
+// (fields/stage-rules.ts). Поля карточки канбана воронки — card-fields.ts (тикет crm-fields/07),
+// обязательные системные поля сделки — required-fields.ts (тикет crm-fields/11).
 // У этапа — срок неактивности «Неактивна (днів)» (тикет crm-filters/14): его читают фильтр
 // «час неактивності» и отметка застоявшейся сделки на канбане (deals/board.ts).
 
@@ -143,8 +145,7 @@ async function pipelineSummary(db: Kysely<Database>, id: string): Promise<Pipeli
 const accessOf = (c: Ctx) => c.get('access').permissions.pipelines
 
 /** Воронка `:id`, открытая роли, заблокированная до конца транзакции; undefined — нет такой. */
-const lockPipeline = (c: Ctx) =>
-  findPipeline(c.get('db'), accessOf(c), c.req.param('id') ?? '', { lock: true })
+const lockPipeline = (c: Ctx) => routePipeline(c, { lock: true })
 
 /** Действующий этап воронки, заблокированный до конца транзакции. */
 async function lockStage(
@@ -329,7 +330,7 @@ async function reorderPipelines(c: Ctx) {
 
 async function listStages(c: Ctx) {
   const db = c.get('db')
-  const pipeline = await findPipeline(db, accessOf(c), c.req.param('id') ?? '')
+  const pipeline = await routePipeline(c)
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
   return c.json<StageView[]>((await liveStages(db, [pipeline.id])).map(stageSummary))
 }
@@ -484,6 +485,8 @@ export function pipelinesRoutes({ stageDeals }: { stageDeals: StageDealsChecker 
       .put('/:id', requirePermission('pipelines', 'edit'), updatePipeline)
       .get('/:id/card-fields', requirePermission('deals', 'view'), getCardFields)
       .put('/:id/card-fields', requirePermission('pipelines', 'edit'), putCardFields)
+      .get('/:id/required-fields', requirePermission('deals', 'view'), getRequiredFields)
+      .put('/:id/required-fields', requirePermission('pipelines', 'edit'), putRequiredFields)
       .post('/:id/stages', requirePermission('pipelines', 'create'), createStage)
       .put('/:id/stages/order', requirePermission('pipelines', 'edit'), reorderStages)
       .put('/:id/stages/:stageId', requirePermission('pipelines', 'edit'), updateStage)

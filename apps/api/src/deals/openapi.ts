@@ -160,10 +160,9 @@ const Id = z.guid().openapi({ format: 'uuid' })
 const IsoTime = z.string().openapi({ format: 'date-time' })
 const Currency = z.enum(DEAL_CURRENCIES)
 const Title = z.string().trim().min(1).max(MAX_TITLE_LENGTH)
-const Amount = z.number().min(0).max(MAX_AMOUNT).openapi({
-  description:
-    'Сумма сделки числом JSON (например `1500.5`), не больше двух знаков после запятой. Строка, даже `"1500.00"`, не принимается — 400',
-})
+const AMOUNT_NUMBER =
+  'Сумма сделки числом JSON (например `1500.5`), не больше двух знаков после запятой. Строка, даже `"1500.00"`, не принимается — 400.'
+const Amount = z.number().min(0).max(MAX_AMOUNT)
 const CloseDate = z.string().regex(DATE).nullable().openapi({
   format: 'date',
   description: 'Ожидаемая дата закрытия (YYYY-MM-DD, год от 1800 до 2999); null — снять',
@@ -509,6 +508,41 @@ const LOSS_FIELDS = {
     }),
 }
 
+/** Отказ действий с `fill`: он держит контакт и сделку вместе (deals.ts, filling). */
+const FILL_BUSY =
+  'Сделку или её контакт из `fill` всё время меняет кто-то ещё — 503 RECORDS_BUSY: не изменилось ничего, повторите запрос с тем же Idempotency-Key.'
+
+/** Системные поля сделки, которые бывают обязательными (тикет crm-fields/11), вместе с действием. */
+const Fill = z
+  .strictObject({
+    amount: Amount.nullable()
+      .optional()
+      .openapi({
+        description: `${AMOUNT_NUMBER} 0 — тоже заполненная сумма. null — сумма не указана: поле не заполняется, прежняя сумма остаётся`,
+      }),
+    expectedCloseDate: z.string().optional().openapi({ format: 'date' }),
+    organizationId: Id.optional(),
+    primaryContactId: Id.optional(),
+    ownerId: z
+      .string()
+      .optional()
+      .openapi({ description: 'Права — как у действия «сменить ответственного»' }),
+    products: z.array(NewLineSchema).max(MAX_NEW_DEAL_LINES).optional().openapi({
+      description: 'Новые строки товаров; прежние остаются',
+    }),
+    contactPhone: z.string().optional().openapi({
+      description:
+        'Телефон основному контакту сделки, к имеющимся; нужно право «контакты: изменять»',
+    }),
+    contactEmail: z.string().optional().openapi({
+      description: 'Email основному контакту сделки, к имеющимся; то же право',
+    }),
+  })
+  .openapi({
+    description:
+      'Системные поля сделки, которых требует этап, — под теми же именами, что в `errors[].field`. Пишутся вместе с действием: отказ любой части не меняет ничего. Снять ими значение нельзя: null — 400, у `amount` — как не переданное поле',
+  })
+
 const CreateBodySchema = z.strictObject({
   title: Title,
   pipelineId: Id,
@@ -519,7 +553,11 @@ const CreateBodySchema = z.strictObject({
   }),
   contact: NewContactSchema.optional(),
   organizationId: Id.nullable().optional(),
-  amount: Amount.optional(),
+  amount: Amount.nullable()
+    .optional()
+    .openapi({
+      description: `${AMOUNT_NUMBER} Не передана или null — не указана: в ответе 0, но обязательную на этапе сумму она не заполняет; 0 — заполняет`,
+    }),
   currency: Currency.optional().openapi({ description: 'По умолчанию EUR' }),
   ownerId: OwnerId.optional().openapi({
     description:
@@ -552,7 +590,11 @@ const CreateBodySchema = z.strictObject({
 
 const PatchBodySchema = z.strictObject({
   title: Title.optional(),
-  amount: Amount.optional(),
+  amount: Amount.nullable()
+    .optional()
+    .openapi({
+      description: `${AMOUNT_NUMBER} null — стереть: в ответе 0, и обязательная на этапе сумма снова не заполнена; 0 — указанный ноль, он её заполняет`,
+    }),
   currency: Currency.optional(),
   expectedCloseDate: CloseDate.optional(),
   organizationId: Id.nullable().optional(),
@@ -676,7 +718,7 @@ export const createDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Создать сделку',
   description:
-    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса. Сделку можно создать задним числом (`createdAt`) и сразу закрытой (`status` won или lost): `wonAt` и `lostAt` — дата, без неё — сейчас; дата не того статуса — 422 DEAL_DATE_STATUS_MISMATCH, причина не у проигранной — 400. Проверки те же, что у «выиграть» и «проиграть», события — deal.created, затем deal.won или deal.lost. Сделка, новый контакт и строки товаров (`products`) пишутся вместе: не прошла одна часть — не создано ничего. Для `createdAt`, закрытого статуса и `products` нужно и право «сделки: изменять».',
+    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в том же запросе: свои поля — в `custom`, системные — в полях тела (`contactPhone` и `contactEmail` — телефон и email основного контакта). Сделку можно создать задним числом (`createdAt`) и сразу закрытой (`status` won или lost): `wonAt` и `lostAt` — дата, без неё — сейчас; дата не того статуса — 422 DEAL_DATE_STATUS_MISMATCH, причина не у проигранной — 400. Проверки те же, что у «выиграть» и «проиграть», события — deal.created, затем deal.won или deal.lost. Сделка, новый контакт и строки товаров (`products`) пишутся вместе: не прошла одна часть — не создано ничего. Для `createdAt`, закрытого статуса и `products` нужно и право «сделки: изменять».',
   middleware: [create],
   request: body(
     CreateBodySchema,
@@ -701,7 +743,7 @@ export const patchDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Изменить поля сделки',
   description:
-    'Название, сумма, валюта, ожидаемая дата закрытия, организация, основной контакт, даты создания, выигрыша и проигрыша, пользовательские поля. Контакт ставится из охвата изменения контактов роли (вне охвата чтения — 404 CONTACT_NOT_FOUND) и не может быть уже участником сделки (409 CONTACT_IS_PARTICIPANT); `primaryContactId: null` убирает его из сделки, сам контакт остаётся. Даты: `createdAt` — у любой сделки, `wonAt` — у выигранной, `lostAt` — у проигранной (иначе 422 DEAL_DATE_STATUS_MISMATCH); очистить их нельзя, правка даты даёт событие deal.updated, а не второй выигрыш или проигрыш, дни на этапах не меняет. Этап, статус, ответственного и архив этот запрос не меняет (у них свои действия), сумма ничего не двигает.',
+    'Название, сумма, валюта, ожидаемая дата закрытия, организация, основной контакт, даты создания, выигрыша и проигрыша, пользовательские поля. Контакт ставится из охвата изменения контактов роли (вне охвата чтения — 404 CONTACT_NOT_FOUND) и не может быть уже участником сделки (409 CONTACT_IS_PARTICIPANT); `primaryContactId: null` убирает его из сделки, сам контакт остаётся. Даты: `createdAt` — у любой сделки, `wonAt` — у выигранной, `lostAt` — у проигранной (иначе 422 DEAL_DATE_STATUS_MISMATCH); очистить их нельзя, правка даты даёт событие deal.updated, а не второй выигрыш или проигрыш, дни на этапах не меняет. Этап, статус, ответственного и архив этот запрос не меняет (у них свои действия), сумма ничего не двигает. `amount: null` стирает сумму; обязательные поля проверяет только переход, поэтому стереть её можно и на этапе, где она обязательна.',
   middleware: [edit],
   request: {
     params: IdParams,
@@ -745,8 +787,8 @@ export const deleteDealLabelRoute = keyRoute({
 export const stageRoute = action(
   'stage',
   'Сменить этап',
-  'Этап своей воронки. Статус и сумма не меняются. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`, сделка остаётся на месте.',
-  z.strictObject({ stageId: Id, custom: Custom.optional() }),
+  `Этап своей воронки. Статус не меняется, сумма — только из \`fill\`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в \`errors\`, сделка остаётся на месте. Недостающее передаётся тем же запросом: свои поля — в \`custom\` (\`errors[].field\` — \`custom.<код>\`), системные — в \`fill\` (\`errors[].field\` — имя поля, например \`amount\`). ${FILL_BUSY}`,
+  z.strictObject({ stageId: Id, custom: Custom.optional(), fill: Fill.optional() }),
   { stageId: EXAMPLE_IDS.nextStage, custom: { byudzhet: '15 000' } },
   true,
 )
@@ -763,8 +805,8 @@ export const ownerRoute = action(
 export const winRoute = action(
   'win',
   'Выиграть',
-  'Статус won; этап не меняется. Обязательные поля «при выигрыше» и «с этапа» — 422 со списком в `errors`. `wonAt` — дата выигрыша, без неё — сейчас; у уже выигранной меняется только она.',
-  z.strictObject({ custom: Custom.optional(), wonAt: WonAt.optional() }),
+  `Статус won; этап не меняется. Обязательные поля «при выигрыше» и «с этапа» — 422 со списком в \`errors\`; недостающее — в \`custom\` и \`fill\`, как у смены этапа. \`wonAt\` — дата выигрыша, без неё — сейчас; у уже выигранной меняется только она. ${FILL_BUSY}`,
+  z.strictObject({ custom: Custom.optional(), fill: Fill.optional(), wonAt: WonAt.optional() }),
   { custom: { nomer_dohovoru: 'Д-0001' }, wonAt: '2026-11-20T12:30:00+02:00' },
   false,
 )
@@ -808,8 +850,13 @@ export const unarchiveRoute = action(
 export const moveRoute = action(
   'move',
   'Перенести в другую воронку',
-  'Воронка своего проекта, её этап (по умолчанию первый). Обязательные поля этапа — 422 со списком в `errors`.',
-  z.strictObject({ pipelineId: Id, stageId: Id.optional(), custom: Custom.optional() }),
+  `Воронка своего проекта, её этап (по умолчанию первый). Обязательные поля этапа — 422 со списком в \`errors\`; недостающее — в \`custom\` и \`fill\`, как у смены этапа. ${FILL_BUSY}`,
+  z.strictObject({
+    pipelineId: Id,
+    stageId: Id.optional(),
+    custom: Custom.optional(),
+    fill: Fill.optional(),
+  }),
   { pipelineId: EXAMPLE_IDS.otherPipeline },
   true,
 )
@@ -819,8 +866,7 @@ export const upsellRoute = keyRoute({
   path: '/{id}/upsell',
   tags: ['Сделки'],
   summary: 'Создать допродажу',
-  description:
-    'Новая открытая сделка из любой — открытой, выигранной или проигранной: те же контакт и организация, воронка допродаж проекта (или `pipelineId`), её первый этап (или `stageId`), название по умолчанию — имя клиента и «допродаж». `withProducts: true` переносит строки товаров со скидкой, налогом и примечанием, валюта новой сделки тогда — как у исходной; нужно ещё право «сделки: изменять». Право — «сделки: создавать» и исходная сделка в охвате чтения; её контакт — в охвате изменения контактов, иначе 404 `CONTACT_NOT_FOUND` или 403. Организация в корзине — сделка создаётся без неё, это названо в `notCopied`. Сумма новой сделки — 0. Исходная сделка не меняется. Созданная ключом — без ответственного, в общей очереди. Воронки допродаж нет — 422 `UPSELL_PIPELINE_MISSING`.',
+  description: `Новая открытая сделка из любой — открытой, выигранной или проигранной: те же контакт и организация, воронка допродаж проекта (или \`pipelineId\`), её первый этап (или \`stageId\`), название по умолчанию — имя клиента и «допродаж». \`withProducts: true\` переносит строки товаров со скидкой, налогом и примечанием, валюта новой сделки тогда — как у исходной; нужно ещё право «сделки: изменять». Право — «сделки: создавать» и исходная сделка в охвате чтения; её контакт — в охвате изменения контактов, иначе 404 \`CONTACT_NOT_FOUND\` или 403. Организация в корзине — сделка создаётся без неё, это названо в \`notCopied\`. Сумма новой сделки — 0, если её нет в \`fill\`. Обязательные поля её этапа — в \`custom\` и \`fill\`, как у смены этапа. Исходная сделка не меняется. Созданная ключом — без ответственного, в общей очереди. Воронки допродаж нет — 422 \`UPSELL_PIPELINE_MISSING\`. ${FILL_BUSY}`,
   middleware: [create],
   request: {
     params: IdParams,
@@ -830,6 +876,7 @@ export const upsellRoute = keyRoute({
         stageId: Id.optional(),
         title: Title.optional(),
         custom: Custom.optional(),
+        fill: Fill.optional(),
         withProducts: z.boolean().optional().openapi({
           description: 'Перенести строки товаров исходной сделки; по умолчанию — нет',
         }),

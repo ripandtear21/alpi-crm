@@ -17,6 +17,7 @@ import { down as downStageEntries } from '../../../../packages/db/migrations/004
 import { down as downDealLabels } from '../../../../packages/db/migrations/0050_deal_labels.ts'
 import { down as downIntakeSourceSettings } from '../../../../packages/db/migrations/0081_intake_source_settings.ts'
 import { down as downWebinarViews } from '../../../../packages/db/migrations/0083_webinar_views_of_contact.ts'
+import { down as downSystemFields } from '../../../../packages/db/migrations/0089_required_system_fields.ts'
 import type { ContactView, SavedContactView } from '../contacts/contacts.ts'
 import {
   type ApiHarness,
@@ -1893,7 +1894,9 @@ describe('сделки', () => {
           // на deal и вешает на неё триггеры. А до неё — 0050_deal_labels: метки на сделках
           // ссылаются на deal составным ключом (тикет crm-pipedrive-look/41). Раньше всех —
           // 0081_intake_source_settings: соответствия источников ссылаются на поля и этапы; а до неё —
-          // 0083_webinar_views_of_contact: просмотры и уведомления ссылаются на регистрации.
+          // 0083_webinar_views_of_contact: просмотры и уведомления ссылаются на регистрации. Первой —
+          // 0089_required_system_fields: правила ссылаются на этапы составным ключом.
+          await downSystemFields(trx as unknown as Kysely<unknown>)
           await downWebinarViews(trx as unknown as Kysely<unknown>)
           await downIntakeSourceSettings(trx as unknown as Kysely<unknown>)
           await downDealLabels(trx as unknown as Kysely<unknown>)

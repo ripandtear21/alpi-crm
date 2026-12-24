@@ -9,7 +9,8 @@ import {
   isCalendarDay,
   NAMELESS,
   type PipelineAccess,
-  pipelineAllowed,
+  REQUIRABLE_SYSTEM_FIELDS,
+  type Scope,
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
@@ -22,7 +23,8 @@ import {
   purgeFromTrash,
   recordChanges,
 } from '../change-log/record.ts'
-import { createContactInRequest } from '../contacts/contacts.ts'
+import { addContactKeys, createContactInRequest } from '../contacts/contacts.ts'
+import { NO_CONTACT_DEPENDENTS } from '../contacts/dependents.ts'
 import {
   type Ctx,
   fail,
@@ -61,6 +63,7 @@ import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import { findPipeline } from '../pipelines/access.ts'
 import { readPrice } from '../products/products.ts'
 import { projectSettings } from '../projects/settings.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
@@ -77,6 +80,7 @@ import {
 } from './labels.ts'
 import {
   addLine,
+  addLines,
   insertNewLines,
   linesToCopy,
   type NewLine,
@@ -114,11 +118,11 @@ import {
   upsellRoute,
   winRoute,
 } from './openapi.ts'
-import { type DealWarnings, ownerAccessWarning } from './owner-access.ts'
+import { type DealWarnings, joinWarnings, ownerAccessWarning } from './owner-access.ts'
 import { historyLinksOpenDeal, personInScope, pipelineInAccess } from './scope.ts'
 import {
-  CUSTOM_FIELD_REQUIREMENTS,
   NO_STAGE_REQUIREMENTS,
+  STAGE_FIELD_REQUIREMENTS,
   type StageRequirements,
   type StageTarget,
 } from './stage-requirements.ts'
@@ -148,6 +152,7 @@ import {
   shareContacts,
   writableDeal,
 } from './store.ts'
+import type { PlacedDeal } from './system-requirements.ts'
 
 // Сделки проекта (тикет crm-deals/05; spec.md MVP, разделы 3.2 и 4; ADR 0003): маршруты
 // `/v1/deals` (снаружи — /api/v1/deals).
@@ -177,6 +182,10 @@ import {
 //   STAGE_REQUIREMENTS_MISSING. Очистка поля «всегда» — 422 REQUIRED_FIELDS_MISSING.
 //   Повторное открытие, проигрыш и архив обязательность не проверяют (решено без владельца,
 //   подтвердить).
+// - Обязательные системные поля (тикет crm-fields/11, system-requirements.ts) — теми же путями и тем
+//   же отказом. Их значения смена этапа, выигрыш, перенос и допродажа принимают в `fill` и пишут той
+//   же транзакцией: сделке — вместе с этапом, телефон и email — её основному контакту. Отказ любой
+//   части не оставляет ничего. `amount_entered` — «сумму указали»: иначе ноль нельзя отличить от пустой.
 // - Даты создания, выигрыша и проигрыша правятся (тикет crm-deals/28, deals/dates.ts): «выиграть» и
 //   «проиграть» принимают свою, создание — любую и сразу закрытый статус, `PATCH` и `PUT` меняют
 //   дату создания и дату того статуса, в котором сделка. Время смены этапа они не трогают, второго
@@ -218,7 +227,8 @@ function readCurrency(value: unknown): DealCurrency | undefined {
 /** Поля сделки, общие для создания и изменения; отсутствующее поле не меняется. */
 export interface DealFields {
   title?: string
-  amount?: number
+  /** null — сумма не указана: в базе 0, обязательную «Суму» такая сделка не проходит. */
+  amount?: number | null
   currency?: DealCurrency
   organizationId?: string | null
   expectedCloseDate?: string | null
@@ -258,7 +268,7 @@ export function readFields(
     fields.title = title
   }
   if (body.amount !== undefined) {
-    const amount = readPrice(body.amount)
+    const amount = body.amount === null ? null : readPrice(body.amount)
     if (amount === undefined) return invalid('amount')
     fields.amount = amount
   }
@@ -307,6 +317,50 @@ export function unknownKey(
   return Object.keys(body).find((key) => !allowed.includes(key)) ?? null
 }
 
+/** Системные поля, которые запрос заполняет вместе с действием (`fill`, тикет crm-fields/11). */
+interface DealFill {
+  fields: DealFields
+  products: readonly NewLine[]
+  phone?: string
+  email?: string
+}
+
+/** Отказ о поле из `fill` называет его вместе с ним: `fill.products.1.discount`. */
+function inFill<T>(result: Result<T>): Result<T> {
+  const path = result.ok ? undefined : result.details?.path
+  return result.ok || typeof path !== 'string'
+    ? result
+    : { ...result, details: { ...result.details, path: path === '' ? 'fill' : `fill.${path}` } }
+}
+
+/**
+ * `fill` тела: только поля, которые бывают обязательными; снять значение (null) им нельзя. Сумма
+ * null — «не указана», как у создания: она ничего не заполняет и прежнюю не стирает.
+ */
+function readFill(value: unknown): Result<DealFill | undefined> {
+  if (value === undefined) return ok(undefined)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return invalid('fill')
+  const body = { ...(value as Record<string, unknown>) }
+  if (body.amount === null) delete body.amount
+  const wrong =
+    unknownKey(body, REQUIRABLE_SYSTEM_FIELDS) ??
+    Object.keys(body).find((key) => body[key] === null)
+  if (wrong !== undefined) return invalid(`fill.${wrong}`)
+  const { products: lines, contactPhone: phone, contactEmail: email, ...rest } = body
+  const fields = inFill(readFields(rest))
+  if (!fields.ok) return fields
+  const products = inFill(readNewLines(lines))
+  if (!products.ok) return products
+  if (phone !== undefined && typeof phone !== 'string') return invalid('fill.contactPhone')
+  if (email !== undefined && typeof email !== 'string') return invalid('fill.contactEmail')
+  return ok({
+    fields: fields.value,
+    products: products.value,
+    ...(phone === undefined ? {} : { phone }),
+    ...(email === undefined ? {} : { email }),
+  })
+}
+
 // ---- Проверки ссылок ------------------------------------------------------------------------
 
 /** Воронка и этап сделки. */
@@ -327,14 +381,8 @@ export async function placement(
   pipelineId: string,
   stageId: string | undefined,
 ): Promise<Result<Placement>> {
-  const pipeline = await ctx.db
-    .selectFrom('pipeline')
-    .select(['id', 'archived_at'])
-    .where('id', '=', pipelineId)
-    .executeTakeFirst()
-  if (!pipeline || !pipelineAllowed(pipelines, pipeline.id)) {
-    return refuse(404, 'PIPELINE_NOT_FOUND')
-  }
+  const pipeline = await findPipeline(ctx.db, pipelines, pipelineId)
+  if (!pipeline) return refuse(404, 'PIPELINE_NOT_FOUND')
   if (pipeline.archived_at !== null) return refuse(422, 'PIPELINE_ARCHIVED')
   return liveStage(ctx, pipelineId, stageId)
 }
@@ -520,6 +568,10 @@ async function assigned(
   })
 }
 
+/** То же после действия с `fill`: ответственного могли назначить им (тикет crm-fields/11). */
+const placedView = (ctx: DealContext, changed: Result<DealRow>, fill: DealFill | undefined) =>
+  fill?.fields.ownerId === undefined ? viewed(ctx, changed) : assigned(ctx, changed)
+
 /**
  * Смена ответственного `attempt` с повтором после взаимной блокировки (http/busy-retry.ts). Свои
  * пути держат порядок «сделка, потом задача» (tasks/deal-transfer.ts), а перенос из Pipedrive
@@ -539,6 +591,8 @@ interface NewDeal {
   contactId: string | null
   organizationId: string | null
   amount: number
+  /** Сумму указали: 0 тогда — заполненная сумма (deal.amount_entered). */
+  amountEntered: boolean
   currency: DealCurrency
   ownerId: string | null
   expectedCloseDate: string | null
@@ -565,6 +619,8 @@ export interface NewDealRow {
   ownerId: string | null
   organizationId?: string | null
   amount?: number
+  /** Сумму указал человек или ключ; по умолчанию — нет. */
+  amountEntered?: boolean
   currency?: DealCurrency
   expectedCloseDate?: string | null
   /** Колонка `custom` (customInsert); по умолчанию — пусто. */
@@ -585,6 +641,7 @@ export function insertDealRow(author: ChangeAuthor, deal: NewDealRow): Promise<{
       pipeline_id: deal.placement.pipelineId,
       stage_id: deal.placement.stageId,
       amount: deal.amount ?? 0,
+      amount_entered: deal.amountEntered ?? false,
       currency: deal.currency ?? DEFAULT_CURRENCY,
       owner_id: deal.ownerId,
       primary_contact_id: deal.contactId,
@@ -620,13 +677,6 @@ async function insertDeal(
   if (!custom.ok) return custom
   const place = await placement(ctx, ctx.viewer.pipelines, deal.pipelineId, deal.stageId)
   if (!place.ok) return place
-  const required = await checkRequirements(
-    ctx,
-    requirements,
-    place.value,
-    customAfter({}, custom.value),
-  )
-  if (!required.ok) return required
   if (deal.contactId !== null) {
     const contact = await liveContact(ctx, deal.contactId, 'bind')
     if (!contact.ok) return contact
@@ -637,15 +687,34 @@ async function insertDeal(
   const owner = await newDealOwner(ctx, deal.ownerId)
   if (!owner.ok) return owner
   const { ownerId, ...disabled } = owner.value
-  const warnings: DealWarnings = {
-    ...disabled,
-    ...(await ownerAccessWarning(ctx, ownerId, place.value.pipelineId)),
-  }
+  const warnings = joinWarnings(
+    disabled,
+    await ownerAccessWarning(ctx, ownerId, place.value.pipelineId),
+  )
+  // После контакта: ответ «у контакта нет телефона» не говорит о контакте вне охвата.
+  const required = await checkRequirements(
+    ctx,
+    requirements,
+    place.value,
+    customAfter({}, custom.value),
+    {
+      id: null,
+      hasProducts: (deal.products ?? []).length > 0,
+      amount: String(deal.amount),
+      amount_entered: deal.amountEntered,
+      expected_close_date: deal.expectedCloseDate,
+      organization_id: deal.organizationId,
+      primary_contact_id: deal.contactId,
+      owner_id: ownerId,
+    },
+  )
+  if (!required.ok) return required
   const inserted = await guardedWrite(ctx, () =>
     insertDealRow(ctx, {
       title: deal.title,
       placement: place.value,
       amount: deal.amount,
+      amountEntered: deal.amountEntered,
       currency: deal.currency,
       ownerId,
       contactId: deal.contactId,
@@ -773,12 +842,12 @@ async function createDeal(
 
   return rollbackOnRefusal(ctx, async () => {
     let id = contactId
-    let warnings: DealWarnings = {}
+    let contactWarnings: DealWarnings = {}
     if (newContact !== undefined) {
       const created = await createContactInRequest(c, newContact as Record<string, unknown>)
       if (!created.ok) return created
       id = created.value.id
-      if (created.value.warnings) warnings = { warnings: created.value.warnings }
+      if (created.value.warnings) contactWarnings = { warnings: created.value.warnings }
     }
     const deal = await insertDeal(
       ctx,
@@ -789,6 +858,7 @@ async function createDeal(
         contactId: id,
         organizationId: fields.value.organizationId ?? null,
         amount: fields.value.amount ?? 0,
+        amountEntered: fields.value.amount != null,
         currency: fields.value.currency ?? DEFAULT_CURRENCY,
         ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
         expectedCloseDate: fields.value.expectedCloseDate ?? null,
@@ -800,7 +870,7 @@ async function createDeal(
       requirements,
     )
     if (!deal.ok) return deal
-    if (deal.value.warnings) warnings = { warnings: deal.value.warnings }
+    const warnings = joinWarnings(contactWarnings, deal.value)
     if (labels.length === 0) return ok({ ...deal.value, ...warnings })
     await insertDealLabels(ctx, deal.value.id, labels)
     return ok({ ...(await dealView(ctx, await reloadDeal(ctx, deal.value.id))), ...warnings })
@@ -814,10 +884,9 @@ async function rollbackOnRefusal<T>(
 ): Promise<Result<T>> {
   await sql`savepoint deal_action`.execute(ctx.db)
   const result = await fn()
-  await (result.ok
-    ? sql`release savepoint deal_action`
-    : sql`rollback to savepoint deal_action`
-  ).execute(ctx.db)
+  if (!result.ok) await sql`rollback to savepoint deal_action`.execute(ctx.db)
+  // И после отката: одноимённая точка внутри другой (допродажа с `fill`) иначе заслонила бы внешнюю.
+  await sql`release savepoint deal_action`.execute(ctx.db)
   return result
 }
 
@@ -1016,6 +1085,7 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
         contactId: contact.id,
         organizationId: organization.id,
         amount: Number(source.amount),
+        amountEntered: source.amount_entered,
         currency: source.currency as DealCurrency,
         ownerId: owner.ok ? owner.value : ctx.actorId,
         expectedCloseDate: source.expected_close_date,
@@ -1052,7 +1122,8 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
  * `withProducts` — со строками товаров исходной сделки и в её валюте: цены строк — в ней. Сумма новой
  * сделки и тогда 0 (ADR 0003, «Підставити» — отдельное действие). Право — «сделки: изменять», как у
  * товаров новой сделки. Архивных товаров и организации из корзины в допродаже нет, это названо в
- * `notCopied`.
+ * `notCopied`. `fill` — обязательные поля новой сделки (тикет crm-fields/11): её товары добавляются к
+ * перенесённым, телефон и email пишутся контакту.
  */
 async function createUpsell(
   c: Ctx,
@@ -1060,27 +1131,53 @@ async function createUpsell(
   id: string,
   requirements: StageRequirements,
 ): Promise<Result<CopiedDeal>> {
-  const body = (await readBody(c)) ?? {}
-  const extra = unknownKey(body, ['pipelineId', 'stageId', 'title', 'custom', 'withProducts'])
-  if (extra !== null) return invalid(extra)
+  const parsed = await actionBody(c, ['pipelineId', 'stageId', 'title', 'withProducts'])
+  if (!parsed.ok) return parsed
+  const { body, custom, fill } = parsed.value
   const pipelineId = body.pipelineId === undefined ? undefined : readUuid(body.pipelineId)
   if (body.pipelineId !== undefined && pipelineId === undefined) return invalid('pipelineId')
   const stageId = body.stageId === undefined ? undefined : readUuid(body.stageId)
   if (body.stageId !== undefined && stageId === undefined) return invalid('stageId')
   const title = body.title === undefined ? undefined : requiredText(body.title, MAX_TITLE_LENGTH)
   if (body.title !== undefined && title === undefined) return invalid('title')
-  // Обязательные поля новой сделки (тикет crm-fields/04) заполняются тем же запросом.
-  const custom = readCustomInput(body.custom)
-  if (custom === null) return invalid('custom')
   const { withProducts = false } = body
   if (typeof withProducts !== 'boolean') return invalid('withProducts')
-  if (withProducts && !can(ctx.permissions, 'deals', 'edit')) {
+  const addsProducts = withProducts || (fill !== undefined && fill.products.length > 0)
+  if (addsProducts && !can(ctx.permissions, 'deals', 'edit')) {
     return refuse(403, 'PERMISSION_DENIED')
   }
+  const input = { pipelineId, stageId, title, custom, fill, withProducts }
+  return filling(ctx, fill, () => upsellOf(ctx, id, input, requirements))
+}
 
+/** Допродажа из сделки `id` по разобранному телу (createUpsell). */
+async function upsellOf(
+  ctx: DealContext,
+  id: string,
+  {
+    pipelineId,
+    stageId,
+    title,
+    custom,
+    fill,
+    withProducts,
+  }: {
+    pipelineId: string | undefined
+    stageId: string | undefined
+    title: string | undefined
+    custom: CustomValues | undefined
+    fill: DealFill | undefined
+    withProducts: boolean
+  },
+  requirements: StageRequirements,
+): Promise<Result<CopiedDeal>> {
+  const filled = await fillContact(ctx, id, ctx.scope.read, fill)
+  if (!filled.ok) return filled
   const found = await sourceDeal(ctx, id)
   if (!found.ok) return found
   const source = found.value
+  const contactId = fill?.fields.primaryContactId ?? source.primary_contact_id
+  if (wroteElsewhere(fill, filled.value, contactId)) return refuse(503, 'RECORDS_BUSY')
   let target = pipelineId
   if (target === undefined) {
     const upsell = await ctx.db
@@ -1106,14 +1203,15 @@ async function createUpsell(
       {
         title: title ?? `${who} — допродаж`.slice(0, MAX_TITLE_LENGTH),
         ...place,
-        contactId: source.primary_contact_id,
-        organizationId: organization.id,
-        amount: 0,
+        contactId,
+        organizationId: fill?.fields.organizationId ?? organization.id,
+        amount: fill?.fields.amount ?? 0,
+        amountEntered: fill?.fields.amount !== undefined,
         currency: withProducts ? (source.currency as DealCurrency) : DEFAULT_CURRENCY,
-        ownerId: ctx.actorId,
-        expectedCloseDate: null,
+        ownerId: fill?.fields.ownerId ?? ctx.actorId,
+        expectedCloseDate: fill?.fields.expectedCloseDate ?? null,
         custom: custom ?? {},
-        products: products.lines,
+        products: [...products.lines, ...(fill?.products ?? [])],
       },
       requirements,
     )
@@ -1122,7 +1220,7 @@ async function createUpsell(
       { field: 'upsellOfDealId', before: null, after: source.id },
     ])
     const notCopied: DealCopyPart[] = []
-    if (organization.missed) notCopied.push('organization')
+    if (organization.missed && !fill?.fields.organizationId) notCopied.push('organization')
     if (products.dropped) notCopied.push('products')
     return ok({ ...deal.value, notCopied })
   })
@@ -1168,6 +1266,64 @@ async function updateDeal(
   return input.ownerId === undefined ? viewed(ctx, changed) : assigned(ctx, changed)
 }
 
+/**
+ * Что записать сделке `row`, чтобы её поля стали `input`, — с проверкой ссылок и прав: правка полей
+ * (editDeal) и `fill` (placeDeal). Число — указанная сумма, в том числе ноль поверх нуля; null
+ * стирает её вместе с отметкой.
+ */
+async function fieldsSet(
+  ctx: DealContext,
+  row: DealRow,
+  input: DealFields,
+): Promise<Result<DealSet>> {
+  const set: DealSet = {}
+  if (input.title !== undefined) set.title = input.title
+  if (input.amount !== undefined) {
+    set.amount = input.amount ?? 0
+    set.amount_entered = input.amount !== null
+  }
+  if (input.currency !== undefined) set.currency = input.currency
+  if (input.expectedCloseDate !== undefined) set.expected_close_date = input.expectedCloseDate
+  const problem = dateStatusProblem(row.status, input)
+  if (problem) return problem
+  for (const [key, column] of [
+    ['createdAt', 'created_at'],
+    ['wonAt', 'won_at'],
+    ['lostAt', 'lost_at'],
+  ] as const) {
+    const at = input[key]
+    if (at !== undefined && !sameMoment(row[column], at)) set[column] = at
+  }
+  if (input.organizationId !== undefined && input.organizationId !== row.organization_id) {
+    if (input.organizationId !== null && !(await organizationExists(ctx, input.organizationId))) {
+      return refuse(404, 'ORGANIZATION_NOT_FOUND')
+    }
+    set.organization_id = input.organizationId
+  }
+  if (input.ownerId !== undefined && input.ownerId !== row.owner_id) {
+    const owner = await resolveOwner(ctx, input.ownerId, row.owner_id)
+    if (!owner.ok) return owner
+    set.owner_id = owner.value
+  }
+  if (input.primaryContactId !== undefined && input.primaryContactId !== row.primary_contact_id) {
+    if (input.primaryContactId !== null) {
+      const contact = await liveContact(ctx, input.primaryContactId, 'bind')
+      if (!contact.ok) return contact
+      const participant = await ctx.db
+        .selectFrom('deal_participant')
+        .select('id')
+        .where('deal_id', '=', row.id)
+        .where('contact_id', '=', input.primaryContactId)
+        .executeTakeFirst()
+      if (participant) return refuse(409, 'CONTACT_IS_PARTICIPANT')
+    }
+    set.primary_contact_id = input.primaryContactId
+    // Контакт выбрали руками: прежний из корзины сюда уже не вернётся (deals/dependents.ts).
+    set.trashed_contact_id = null
+  }
+  return ok(set)
+}
+
 /** Записать разобранные поля сделки: `PUT`, `PATCH` и массовые действия (bulk-change.ts). */
 export async function editDeal(
   ctx: DealContext,
@@ -1177,7 +1333,6 @@ export async function editDeal(
 ): Promise<Result<DealRow>> {
   let custom: CustomWrite | undefined
   const change = async (row: DealRow): Promise<Result<DealSet | null>> => {
-    const set: DealSet = {}
     if (badCloseDate(input.expectedCloseDate ?? null, row.expected_close_date)) {
       return invalid('expectedCloseDate')
     }
@@ -1188,49 +1343,11 @@ export async function editDeal(
       await clearedRequired(ctx, 'deal', row.pipeline_id, prepared.value),
     )
     if (!cleared.ok) return cleared
+    const fields = await fieldsSet(ctx, row, input)
+    if (!fields.ok) return fields
     custom = prepared.value
+    const set = fields.value
     if (changesCustom(custom)) set.custom = customUpdate(custom)
-    if (input.title !== undefined) set.title = input.title
-    if (input.amount !== undefined) set.amount = input.amount
-    if (input.currency !== undefined) set.currency = input.currency
-    if (input.expectedCloseDate !== undefined) set.expected_close_date = input.expectedCloseDate
-    const problem = dateStatusProblem(row.status, input)
-    if (problem) return problem
-    for (const [key, column] of [
-      ['createdAt', 'created_at'],
-      ['wonAt', 'won_at'],
-      ['lostAt', 'lost_at'],
-    ] as const) {
-      const at = input[key]
-      if (at !== undefined && !sameMoment(row[column], at)) set[column] = at
-    }
-    if (input.organizationId !== undefined && input.organizationId !== row.organization_id) {
-      if (input.organizationId !== null && !(await organizationExists(ctx, input.organizationId))) {
-        return refuse(404, 'ORGANIZATION_NOT_FOUND')
-      }
-      set.organization_id = input.organizationId
-    }
-    if (input.ownerId !== undefined && input.ownerId !== row.owner_id) {
-      const owner = await resolveOwner(ctx, input.ownerId, row.owner_id)
-      if (!owner.ok) return owner
-      set.owner_id = owner.value
-    }
-    if (input.primaryContactId !== undefined && input.primaryContactId !== row.primary_contact_id) {
-      if (input.primaryContactId !== null) {
-        const contact = await liveContact(ctx, input.primaryContactId, 'bind')
-        if (!contact.ok) return contact
-        const participant = await ctx.db
-          .selectFrom('deal_participant')
-          .select('id')
-          .where('deal_id', '=', row.id)
-          .where('contact_id', '=', input.primaryContactId)
-          .executeTakeFirst()
-        if (participant) return refuse(409, 'CONTACT_IS_PARTICIPANT')
-      }
-      set.primary_contact_id = input.primaryContactId
-      // Контакт выбрали руками: прежний из корзины сюда уже не вернётся (deals/dependents.ts).
-      set.trashed_contact_id = null
-    }
     // Менять нечего (например, только `custom` с теми же значениями) — сделка не трогается.
     return ok(Object.keys(set).length === 0 ? null : set)
   }
@@ -1250,7 +1367,7 @@ export async function editDeal(
 // ---- Этап, статус, архив, перенос -----------------------------------------------------------
 
 /**
- * Требования этапа (`requirements`) к сделке со значениями `custom`, которую ставят в `target`:
+ * Требования этапа (`requirements`) к сделке `deal` со значениями `custom`, которую ставят в `target`:
  * не заполнены — 422 STAGE_REQUIREMENTS_MISSING со списком, сделка остаётся на месте.
  */
 async function checkRequirements(
@@ -1258,27 +1375,134 @@ async function checkRequirements(
   requirements: StageRequirements,
   target: StageTarget,
   custom: CustomValues,
+  deal: PlacedDeal,
 ): Promise<Result<null>> {
-  const missing = await requirements.missingFields(ctx, target, custom)
+  const missing = await requirements.missingFields(ctx, target, custom, deal)
   return anyMissing(missing)
     ? refuse(422, 'STAGE_REQUIREMENTS_MISSING', { ...missingDetails(missing) })
     : ok(null)
 }
 
 /**
- * Действие, которое ставит сделку на этап или выигрывает её, вместе со значениями
- * пользовательских полей из того же запроса (`customInput`): `place` получает сделку и её
- * значения после записи и решает, что поменять; значения пишутся той же записью, с историей.
- * `customInput` функцией — значения зависят от самой сделки (массовый перенос заполняет пустые).
+ * Действие с `fill`: отказ любой части откатывает и то, что уже записано (телефон контакта, строку
+ * товара), а запись, занятая одновременным изменением, — повтор (changeOwner). Без `fill` — как есть.
+ */
+const filling = <T>(
+  ctx: DealContext,
+  fill: DealFill | undefined,
+  act: () => Promise<Result<T>>,
+): Promise<Result<T>> =>
+  fill === undefined ? act() : retryBusy(ctx.db, () => rollbackOnRefusal(ctx, act))
+
+/**
+ * Телефон и email из `fill` — основному контакту сделки `id`: новому (`primaryContactId`) или нынешнему.
+ * До строки сделки (порядок «ключи, контакт, потом сделка», тикет crm-intake/12), поэтому нынешний
+ * читается без блокировки. Ответ — кому записано: вызывающий сверяет его с заблокированной сделкой
+ * (wroteElsewhere); undefined — никому. `scope` — охват сделки: вне его отказ даст само действие.
+ */
+async function fillContact(
+  ctx: DealContext,
+  id: string,
+  scope: Scope,
+  fill: DealFill | undefined,
+): Promise<Result<string | undefined>> {
+  if (!fill) return ok(undefined)
+  const { phone, email, fields } = fill
+  if (phone === undefined && email === undefined) {
+    if (fields.primaryContactId) await shareContacts(ctx.db, [fields.primaryContactId])
+    return ok(undefined)
+  }
+  const deal = UUID.test(id) ? await findDeal(ctx, id, scope) : undefined
+  if (!deal || deal.deleted_at !== null) return ok(undefined)
+  const contactId = fields.primaryContactId ?? deal.primary_contact_id
+  if (contactId === null) {
+    return invalid(phone === undefined ? 'fill.contactEmail' : 'fill.contactPhone')
+  }
+  const { permissions } = ctx
+  const written = await addContactKeys(
+    {
+      ...ctx,
+      ip: null,
+      scope: permissions.scopes.contacts,
+      dependents: NO_CONTACT_DEPENDENTS,
+    },
+    contactId,
+    { phone, email },
+  )
+  if (written.ok) return ok(contactId)
+  const path = written.details?.path
+  if (typeof path !== 'string') return written
+  const field = path.startsWith('phones') ? 'contactPhone' : 'contactEmail'
+  return { ...written, details: { path: `fill.${field}` } }
+}
+
+/** Телефон или email из `fill` записаны (`written`) не контакту `current`: он сменился, пока ждали сделку. */
+const wroteElsewhere = (
+  fill: DealFill | undefined,
+  written: string | undefined,
+  current: string | null,
+): boolean => (fill?.phone !== undefined || fill?.email !== undefined) && written !== current
+
+/** Что записать сделке вместе с постановкой на этап или выигрышем. */
+export interface PlacedValues {
+  /**
+   * Значения пользовательских полей; функцией — они зависят от самой сделки (массовый перенос
+   * заполняет пустые).
+   */
+  custom?: CustomValues | undefined | ((row: DealRow) => CustomValues)
+  /** Системные поля (тикет crm-fields/11). */
+  fill?: DealFill | undefined
+}
+
+/** Сделка `row` после записи полей `fields` — для проверки требований этапа. */
+const placedDeal = (row: DealRow, fields: DealFields): PlacedDeal => ({
+  id: row.id,
+  amount: row.amount,
+  amount_entered: row.amount_entered || fields.amount !== undefined,
+  expected_close_date: fields.expectedCloseDate ?? row.expected_close_date,
+  organization_id: fields.organizationId ?? row.organization_id,
+  primary_contact_id: fields.primaryContactId ?? row.primary_contact_id,
+  owner_id: fields.ownerId ?? row.owner_id,
+})
+
+/**
+ * Действие, которое ставит сделку на этап или выигрывает её, вместе со значениями полей из того же
+ * запроса (`values`): `place` получает сделку, её пользовательские значения и системные поля после
+ * записи и решает, что поменять; значения пишутся той же записью, с историей.
  */
 async function placeDeal(
   ctx: DealContext,
   id: string,
-  customInput: CustomValues | undefined | ((row: DealRow) => CustomValues),
-  place: (row: DealRow, custom: CustomValues) => Promise<Result<DealSet | null>>,
+  { custom: customInput, fill }: PlacedValues,
+  place: (
+    row: DealRow,
+    custom: CustomValues,
+    placed: PlacedDeal,
+  ) => Promise<Result<DealSet | null>>,
+): Promise<Result<DealRow>> {
+  return filling(ctx, fill, async () => {
+    const contact = await fillContact(ctx, id, ctx.scope.write, fill)
+    if (!contact.ok) return contact
+    return placeFilled(ctx, id, customInput, fill, contact.value, place)
+  })
+}
+
+/** Само действие placeDeal; `contactId` — кому записаны телефон и email из `fill`. */
+async function placeFilled(
+  ctx: DealContext,
+  id: string,
+  customInput: PlacedValues['custom'],
+  fill: DealFill | undefined,
+  contactId: string | undefined,
+  place: Parameters<typeof placeDeal>[3],
 ): Promise<Result<DealRow>> {
   let custom: CustomWrite | undefined
+  const fields = fill?.fields ?? {}
   const changed = await changeDeal(ctx, id, async (row) => {
+    const placed = placedDeal(row, fields)
+    if (wroteElsewhere(fill, contactId, placed.primary_contact_id)) {
+      return refuse(503, 'RECORDS_BUSY')
+    }
     const input = typeof customInput === 'function' ? customInput(row) : (customInput ?? {})
     const prepared = await prepareCustom(ctx, 'deal', row.custom, input)
     if (!prepared.ok) return prepared
@@ -1289,10 +1513,17 @@ async function placeDeal(
       await clearedRequired(ctx, 'deal', row.pipeline_id, prepared.value),
     )
     if (!cleared.ok) return cleared
-    const set = await place(row, customAfter(row.custom, prepared.value))
+    const filled = await fieldsSet(ctx, row, fields)
+    if (!filled.ok) return filled
+    if (fill && fill.products.length > 0) {
+      const lines = inFill(await addLines(ctx, row.id, fill.products))
+      if (!lines.ok) return lines
+    }
+    const set = await place(row, customAfter(row.custom, prepared.value), placed)
     if (!set.ok) return set
     custom = prepared.value
     const all: DealSet = {
+      ...filled.value,
       ...(set.value ?? {}),
       ...(changesCustom(custom) ? { custom: customUpdate(custom) } : {}),
     }
@@ -1304,23 +1535,30 @@ async function placeDeal(
   return changed
 }
 
-/** Тело действия: только ключи `keys` и `custom` (значения пользовательских полей). */
+/** Тело действия: только ключи `keys`, `custom` (пользовательские поля) и `fill` (системные). */
 async function actionBody(
   c: Ctx,
   keys: readonly string[],
-): Promise<Result<{ body: Record<string, unknown>; custom: CustomValues | undefined }>> {
+): Promise<
+  Result<{
+    body: Record<string, unknown>
+    custom: CustomValues | undefined
+    fill: DealFill | undefined
+  }>
+> {
   const body = (await readBody(c)) ?? {}
-  const extra = unknownKey(body, [...keys, 'custom'])
+  const extra = unknownKey(body, [...keys, 'custom', 'fill'])
   if (extra !== null) return invalid(extra)
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
-  return ok({ body, custom })
+  const fill = readFill(body.fill)
+  return fill.ok ? ok({ body, custom, fill: fill.value }) : fill
 }
 
 /**
  * Смена этапа в своей воронке: только этап и время смены этапа, статус и сумма — нет. Этап
  * может требовать заполненных полей (`requirements`): не заполнены — 422 со списком, сделка
- * остаётся на месте. `custom` того же запроса учитывается и записывается вместе со сменой.
+ * остаётся на месте. `custom` и `fill` того же запроса учитываются и пишутся вместе со сменой.
  */
 async function changeStage(
   c: Ctx,
@@ -1332,15 +1570,15 @@ async function changeStage(
   if (!parsed.ok) return parsed
   const stageId = readUuid(parsed.value.body.stageId)
   if (stageId === undefined) return invalid('stageId')
-  const changed = await placeDeal(ctx, id, parsed.value.custom, async (row, custom) => {
+  const changed = await placeDeal(ctx, id, parsed.value, async (row, custom, placed) => {
     if (row.stage_id === stageId) return ok(null)
     const stage = await liveStage(ctx, row.pipeline_id, stageId)
     if (!stage.ok) return stage
-    const required = await checkRequirements(ctx, requirements, stage.value, custom)
+    const required = await checkRequirements(ctx, requirements, stage.value, custom, placed)
     if (!required.ok) return required
     return ok({ stage_id: stageId, stage_changed_at: sql`now()` })
   })
-  return viewed(ctx, changed)
+  return placedView(ctx, changed, parsed.value.fill)
 }
 
 /**
@@ -1352,7 +1590,7 @@ const LOST_CLEARED = { lost_reason_id: null, lost_reason_text: null, lost_commen
 /**
  * Выиграть: статус, won_at; причина, комментарий проигрыша и lost_at снимаются. Этап не
  * меняется. Обязательные поля воронки — все правила «с этапа» (и «с выигрыша») и «всегда»;
- * `custom` — как у смены этапа. `wonAt` — дата выигрыша (тикет crm-deals/28), нет — сейчас; у уже
+ * `custom` и `placed` — как у смены этапа. `wonAt` — дата выигрыша (тикет crm-deals/28), нет — сейчас; у уже
  * выигранной меняется только она: присланная дата молча не пропадает.
  */
 async function winSet(
@@ -1361,12 +1599,13 @@ async function winSet(
   custom: CustomValues,
   requirements: StageRequirements,
   wonAt: string | undefined,
+  placed: PlacedDeal = row,
 ): Promise<Result<DealSet | null>> {
   if (row.status === 'won') {
     return ok(wonAt === undefined || sameMoment(row.won_at, wonAt) ? null : { won_at: wonAt })
   }
   const target = { pipelineId: row.pipeline_id, won: true } as const
-  const required = await checkRequirements(ctx, requirements, target, custom)
+  const required = await checkRequirements(ctx, requirements, target, custom, placed)
   if (!required.ok) return required
   return ok({ status: 'won', won_at: wonAt ?? sql`now()`, lost_at: null, ...LOST_CLEARED })
 }
@@ -1382,21 +1621,24 @@ async function win(
   if (!parsed.ok) return parsed
   const dates = readFields({ wonAt: parsed.value.body.wonAt })
   if (!dates.ok) return dates
-  const { custom } = parsed.value
-  return viewed(ctx, await winDeal(ctx, id, dates.value.wonAt, { custom, requirements }))
+  const { custom, fill } = parsed.value
+  const won = await winDeal(ctx, id, dates.value.wonAt, { custom, fill, requirements })
+  return placedView(ctx, won, fill)
 }
 
-/** Выиграть сделку (winSet) вместе со значениями своих полей: маршрут и массовое действие. */
+/** Выиграть сделку (winSet) вместе со значениями полей: маршрут и массовое действие. */
 export function winDeal(
   ctx: DealContext,
   id: string,
   wonAt: string | undefined,
   {
-    custom,
-    requirements = CUSTOM_FIELD_REQUIREMENTS,
-  }: { custom?: CustomValues | undefined; requirements?: StageRequirements } = {},
+    requirements = STAGE_FIELD_REQUIREMENTS,
+    ...values
+  }: PlacedValues & { requirements?: StageRequirements } = {},
 ): Promise<Result<DealRow>> {
-  return placeDeal(ctx, id, custom, (row, values) => winSet(ctx, row, values, requirements, wonAt))
+  return placeDeal(ctx, id, values, (row, custom, placed) =>
+    winSet(ctx, row, custom, requirements, wonAt, placed),
+  )
 }
 
 /** Причина и комментарий из тела проигрыша; поля нет — undefined, null — снять. */
@@ -1591,30 +1833,30 @@ async function moveDeal(
 ): Promise<Result<DealView>> {
   const parsed = await actionBody(c, ['pipelineId', 'stageId'])
   if (!parsed.ok) return parsed
-  const { body, custom } = parsed.value
-  const target = readMoveTarget(body)
+  const target = readMoveTarget(parsed.value.body)
   if (!target.ok) return target
-  return viewed(ctx, await placeInPipeline(ctx, id, target.value, custom, requirements))
+  const moved = await placeInPipeline(ctx, id, target.value, parsed.value, requirements)
+  return placedView(ctx, moved, parsed.value.fill)
 }
 
 /**
  * Перенос в другую воронку своего проекта: выбранный этап новой воронки или её первый.
- * Требования — этапа новой воронки, по полям, видимым в ней; `customInput` — как у placeDeal.
+ * Требования — этапа новой воронки, по полям, видимым в ней; `values` — как у placeDeal.
  */
 export function placeInPipeline(
   ctx: DealContext,
   id: string,
   { pipelineId, stageId }: MoveTarget,
-  customInput: CustomValues | undefined | ((row: DealRow) => CustomValues),
-  requirements: StageRequirements = CUSTOM_FIELD_REQUIREMENTS,
+  values: PlacedValues,
+  requirements: StageRequirements = STAGE_FIELD_REQUIREMENTS,
 ): Promise<Result<DealRow>> {
-  return placeDeal(ctx, id, customInput, async (row, custom) => {
+  return placeDeal(ctx, id, values, async (row, custom, placed) => {
     const place = await placement(ctx, ctx.viewer.pipelines, pipelineId, stageId)
     if (!place.ok) return place
     if (place.value.pipelineId === row.pipeline_id && place.value.stageId === row.stage_id) {
       return ok(null)
     }
-    const required = await checkRequirements(ctx, requirements, place.value, custom)
+    const required = await checkRequirements(ctx, requirements, place.value, custom, placed)
     if (!required.ok) return required
     return ok({
       pipeline_id: place.value.pipelineId,
@@ -1948,10 +2190,10 @@ const typed = (res: Response) => res as never
 
 /**
  * Маршруты сделок: `/v1/deals`. `stageRequirements` — какие поля нужны, чтобы поставить сделку
- * на этап или выиграть (по умолчанию — обязательные пользовательские поля).
+ * на этап или выиграть (по умолчанию — обязательные поля, свои и системные).
  */
 export function dealsRoutes({
-  stageRequirements = CUSTOM_FIELD_REQUIREMENTS,
+  stageRequirements = STAGE_FIELD_REQUIREMENTS,
 }: {
   stageRequirements?: StageRequirements
 } = {}) {
