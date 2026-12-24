@@ -19,6 +19,8 @@ import {
   parseAnyCustomRef,
   parseCustomRef,
   parseFilter,
+  phoneQuery,
+  phoneSearchDigits,
   type RelativeDate,
   relativeDayRange,
   type StageEntryValue,
@@ -424,6 +426,51 @@ function labelsCondition(condition: FilterCondition): RawBuilder<SqlBool> {
   }
 }
 
+// ---- Телефоны и email контакта (тикет crm-filters/43) -----------------------------------------
+//
+// Условие смотрит все номера (адреса) контакта строки `contact`, а не только основной. Охвата здесь
+// нет: в фильтре контактов его ставит сам список, в остальных — relatedRecordCondition.
+
+/** Номера или адреса контакта (строка k) и что в них ищет условие. */
+const CONTACT_KEYS = {
+  phone: {
+    table: sql.table('contact_phone'),
+    // Цифры номера хранит база (phone_digits, migrations/0075); от значения остаются тоже только
+    // цифры — экранировать для LIKE нечего.
+    matches: ({ value }: FilterCondition) => {
+      const typed = phoneSearchDigits(String(value))
+      const has = (digits: string) => sql<SqlBool>`k.phone_digits like ${CAST.text(`%${digits}%`)}`
+      // Полный номер — ещё и в международном виде, как в быстром поиске (phoneQuery): лишний ноль
+      // («+380 (067) …») не мешает. Введённые цифры ищутся всегда: «067 … доб. 12» и «8 (067) …»
+      // хранятся без кода страны. Когда они — часть полного номера, хватает их одних.
+      const phone = phoneQuery(String(value))
+      const full = 'full' in phone ? phone.full.replace('+', '') : typed
+      return full.includes(typed)
+        ? sql<SqlBool>`(${has(typed)})`
+        : sql<SqlBool>`(${has(typed)} or ${has(full)})`
+    },
+  },
+  email: {
+    table: sql.table('contact_email'),
+    matches: ({ op, value }: FilterCondition) =>
+      compileTextCondition(ref('k.email'), op, String(value)),
+  },
+}
+
+/** «Містить», «дорівнює» — у контакта есть такой номер (адрес), «є» / «немає» — есть хоть один. */
+function contactKeyCondition(kind: keyof typeof CONTACT_KEYS) {
+  const { table, matches } = CONTACT_KEYS[kind]
+  return (condition: FilterCondition): RawBuilder<SqlBool> => {
+    const any = rowExists(sql`from ${table} k where k.contact_id = contact.id`)
+    if (condition.op === 'not_empty') return any
+    if (condition.op === 'empty') return sql<SqlBool>`(not ${any})`
+    const found = matches(condition)
+    if (!found) throw new Error(`оператор ${condition.op} у ${kind} контакта`)
+    // Подходящие номера собираются один раз, а не ищутся у каждого контакта (crm-build/24).
+    return sql<SqlBool>`(contact.id in (select k.contact_id from ${table} k where ${found}) is true)`
+  }
+}
+
 /** Поля задачи `task.*` (строка t): у сделок, контактов и организаций — свои строки задач. */
 const TASK_LINK_SQL: Record<string, FieldSql> = {
   'task.type': { column: ref('t.type_id'), cast: 'uuid', via: 'task' },
@@ -534,6 +581,10 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       cast: 'text',
       via: 'registration',
     },
+    // Вебинар и две метки (тикет crm-filters/43) — у всех заявок сделки, как остальные метки.
+    'registration.webinar': { column: ref('r.webinar'), cast: 'text', via: 'registration' },
+    'registration.utmContent': { column: ref('r.utm_content'), cast: 'text', via: 'registration' },
+    'registration.utmTerm': { column: ref('r.utm_term'), cast: 'text', via: 'registration' },
   },
   // Поля `organization.*` и `deal.*` контакта, `contact.*` и `deal.*` организации — строки
   // FIELD_SQL их списков в подзапросе (relatedRecordCondition); задачи и товары — строки
@@ -546,6 +597,8 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       column: sql`concat_ws(' ', contact.first_name, contact.last_name)`,
       cast: 'text',
     },
+    phone: { lines: contactKeyCondition('phone') },
+    email: { lines: contactKeyCondition('email') },
     jobTitle: { column: ref('contact.job_title'), cast: 'text' },
     // День текстом ГГГГ-ММ-ДД (тип `day`): часовой пояс его не сдвигает.
     birthday: { column: sql`to_char(contact.birthday, 'YYYY-MM-DD')`, cast: 'text' },
@@ -620,8 +673,8 @@ export interface FilterViewer {
    *   проверяются только по задачам в этом охвате;
    * - контактов (contacts/scope.ts, `permissions.scopes.contacts.read`): условия `contact.*`
    *   смотрят основной контакт сделки (тикет crm-filters/16) или людей задачи (тикет 17), только
-   *   если контакт в этом охвате, и `registration.pageUrl` — только регистрации с контактом в нём
-   *   (контакт в корзине не смотрит ни одно из этих условий);
+   *   если контакт в этом охвате, и `registration.pageUrl`, `.webinar`, `.utmContent`, `.utmTerm` —
+   *   только регистрации с контактом в нём (контакт в корзине не смотрит ни одно из этих условий);
    *   условия `organization.*` — только с правом смотреть организации;
    * - сделок (deals/scope.ts): условия `deal.*` фильтра задач смотрят сделку задачи, только если
    *   она в этом охвате и роль может смотреть сделки (тикет crm-filters/17).

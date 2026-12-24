@@ -17,8 +17,8 @@ const quietNotifications: NotificationsApi = {
   list: async () => ({ data: [], next_cursor: null }),
   unreadCount: async () => 0,
   markRead: async () => {},
-  reminderMinutes: async () => 15,
-  saveReminderMinutes: async (_projectId, minutes) => minutes,
+  settings: async () => ({ reminderMinutes: 15, morningHour: 9 }),
+  saveSettings: async () => ({ reminderMinutes: 15, morningHour: 9 }),
 }
 
 // Настоящее дерево маршрутов в памяти; стартуем с раздела, а не с главной,

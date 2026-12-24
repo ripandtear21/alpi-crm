@@ -14,12 +14,13 @@ import {
   dealIndexer,
   defaultProjectId,
   hasIncompleteList,
+  indexPlaces,
   neededProjects,
-  ownDealProjects,
   type PartyEntity,
   type PartyHomes,
   type PartySyncContext,
   partyHomes,
+  placesOf,
   projectTargets,
   raiseWaiting,
   resolveWaiting,
@@ -1251,25 +1252,15 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
   for await (const raw of ctx.items('leads')) {
     fill(fallback, 'deal', { custom_fields: leadCustomFields(raw, dealFields) })
   }
-  const personProjects = (id: number) => {
-    const own = ownDealProjects('contact', id, index, routes)
-    if (own.size === 0) own.add(fallback)
-    for (const project of neededProjects('contact', id, index, routes, fallback)) own.add(project)
-    return own
-  }
-  for await (const raw of ctx.items('persons')) {
-    for (const project of personProjects(recordId(raw) ?? 0)) fill(project, 'contact', raw)
-  }
-  for await (const raw of ctx.items('organizations')) {
+  // Старые копии не спрашиваются (away пуст): лишнее поле в проекте по умолчанию безвредно.
+  const fillParty = (entity: PartyEntity, raw: unknown) => {
     const id = recordId(raw) ?? 0
-    const projects = ownDealProjects('organization', id, index, routes)
-    for (const person of index.organizationPersons.get(id) ?? []) {
-      for (const project of personProjects(person)) projects.add(project)
-    }
-    if (projects.size === 0) projects.add(fallback)
-    for (const project of neededProjects('organization', id, index, routes, fallback))
-      projects.add(project)
-    for (const project of projects) fill(project, 'organization', raw)
+    const places = placesOf(indexPlaces(entity, id, index, routes), fallback, new Set())
+    if (places.size === 0) places.add(fallback)
+    const needed = neededProjects(entity, id, index, routes, fallback)
+    for (const project of new Set([...places, ...needed])) fill(project, entity, raw)
   }
+  for await (const raw of ctx.items('persons')) fillParty('contact', raw)
+  for await (const raw of ctx.items('organizations')) fillParty('organization', raw)
   return filled
 }

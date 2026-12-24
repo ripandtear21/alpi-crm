@@ -4,6 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
+import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { lostReasonId, lostReasonKey, noLostReasonId } from './dictionaries.ts'
 import {
@@ -765,8 +766,7 @@ async function writeDeal(
         lost_reason_id: human.has('lostReasonId') ? undefined : resolved.lostReasonId,
         lost_reason_text: human.has('lostReasonText') ? undefined : null,
         lost_comment: human.has('lostComment') ? undefined : null,
-        deleted_at: null,
-        deleted_by: null,
+        ...OUT_OF_TRASH,
       })
       .where('id', '=', id)
       .execute()

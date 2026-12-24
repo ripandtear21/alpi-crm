@@ -15,6 +15,7 @@ import { emitTaskEvent } from '../events/task-events.ts'
 import { readTaskListFilter } from '../filters/tasks.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { listTasks, type TaskListQuery, taskOwners, withLinkNames } from './list.ts'
 import {
   completeTaskRoute,
@@ -452,11 +453,7 @@ export async function trashTask(ctx: TaskContext, id: string): Promise<Result<nu
   if (!found.ok) return found
   const { deleted_at } = await ctx.db
     .updateTable('task')
-    .set({
-      deleted_at: sql`now()`,
-      deleted_by: ctx.actorId,
-      deleted_by_api_key_id: ctx.actorApiKeyId,
-    })
+    .set({ deleted_at: sql`now()`, ...trashedBy(ctx) })
     .where('id', '=', found.value.id)
     .returning('deleted_at')
     .executeTakeFirstOrThrow()
@@ -475,12 +472,7 @@ async function restoreTask(ctx: TaskContext, id: string): Promise<Result<TaskVie
   if (row.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
   await ctx.db
     .updateTable('task')
-    .set({
-      deleted_at: null,
-      deleted_by: null,
-      deleted_by_api_key_id: null,
-      updated_at: sql`now()`,
-    })
+    .set({ ...OUT_OF_TRASH, updated_at: sql`now()` })
     .where('id', '=', row.id)
     .execute()
   await recordChanges(ctx, { type: 'task', id: row.id }, [deletedAtChange(row.deleted_at, null)])

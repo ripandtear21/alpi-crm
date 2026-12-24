@@ -11,18 +11,21 @@ import {
   pageSchema,
   pathParams,
 } from '../openapi/openapi.ts'
+import { DEALS_CHOICES } from './dependents.ts'
 
 // Контакты и организации, открытые ключу API (тикет crm-api/04), в описании OpenAPI. Как у
 // сделок (deals/openapi.ts): каждый маршрут — keyRoute, те же маршруты обслуживают и сессию
 // apps/web, схема ловит форму и типы, а последнее слово — за разбором тела в contacts.ts и
 // organizations.ts (тот же код ответа: 400 INVALID_CONTACT / INVALID_ORGANIZATION с путём).
-// Удаление и восстановление ключу не открыты (решение владельца: удаления через API нет).
+// Корзина (тикет crm-integrations-api/30): убрать и вернуть; окончательного удаления у ключа нет.
+// Прежнее «удаления через API нет» — отменено 2026-12-24, 13.0.5, тикет crm-integrations-api/30.
 // Примеры — только выдуманные данные.
 
 const EXAMPLE_IDS = {
   contact: '2e7c9a4b-5f1d-4c8e-a3b6-8d0f1e2c7a95',
   organization: '8c4f1b6e-3a7d-4e2b-b9c5-0a6d2f8e1c37',
   owner: 'Xq7tR2mK9vLp4sWb',
+  deal: '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42',
 } as const
 
 const CONTACT_EXAMPLE = {
@@ -425,6 +428,85 @@ export const patchContactRoute = keyRoute({
   responses: savedContactResponse(200, 'Контакт после изменения'),
 })
 
+export const contactRemovalRoute = keyRoute({
+  method: 'get',
+  path: '/{id}/removal',
+  tags: ['Контакты'],
+  summary: 'Что спросить до удаления контакта',
+  description:
+    'Сделки, где контакт основной, и что роль вправе с ними сделать: `keep` — оставить без контакта, `trash` — убрать вместе с ним. Ничего не меняет.',
+  middleware: [requirePermission('contacts', 'delete')],
+  request: { params: ContactParams },
+  responses: {
+    200: {
+      description: 'Сделки контакта и варианты',
+      content: jsonContent(
+        z.object({
+          deals: z.array(z.object({ id: IdSchema, title: z.string() })),
+          choices: z.array(z.enum(DEALS_CHOICES)),
+          registrations: z.number().int().openapi({
+            description: 'Сколько заявок сотрётся, если потом удалить контакт окончательно',
+          }),
+        }),
+        {
+          deals: [{ id: EXAMPLE_IDS.deal, title: 'Літній табір — Тестова Олена' }],
+          choices: ['keep', 'trash'],
+          registrations: 1,
+        },
+      ),
+    },
+  },
+})
+
+export const trashContactRoute = keyRoute({
+  method: 'delete',
+  path: '/{id}',
+  tags: ['Контакты'],
+  summary: 'Убрать контакт в корзину',
+  description:
+    'Если контакт основной в сделках, запрос говорит, что с ними сделать: `?deals=keep` — остаются без контакта (право «сделки: изменять»), `?deals=trash&confirm=<id сделок через запятую>` — уходят в корзину вместе с ним (право «сделки: удалять»). Без выбора или если список сделок уже другой — 409 `CONTACT_HAS_DEALS` со сделками и вариантами в `details`, ничего не меняется. Из корзины контакт возвращает `…/restore`; через 30 дней корзина стирает его.',
+  middleware: [requirePermission('contacts', 'delete')],
+  request: {
+    params: ContactParams,
+    // Значения проверяет readDealsDecision: код отказа — INVALID_CONTACT.
+    query: z.object({
+      deals: z
+        .string()
+        .optional()
+        .openapi({ enum: [...DEALS_CHOICES], example: 'keep' }),
+      confirm: z.string().optional().openapi({
+        description: 'Только с `deals=trash`: ровно те сделки, что уйдут в корзину',
+        example: EXAMPLE_IDS.deal,
+      }),
+    }),
+  },
+  responses: { 204: { description: 'Контакт в корзине' } },
+})
+
+export const restoreContactRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/restore',
+  tags: ['Контакты'],
+  summary: 'Вернуть контакт из корзины',
+  description:
+    'Вместе с контактом возвращаются сделки, убранные с ним, а сделки, оставленные без него, снова получают его основным, если им не поставили другой. Право «корзина: изменять». Контакт не в корзине — 409 `NOT_IN_TRASH`.',
+  middleware: [requirePermission('trash', 'edit')],
+  request: { params: ContactParams },
+  responses: {
+    200: {
+      description: 'Контакт после возврата',
+      content: jsonContent(
+        SavedContactSchema.extend({
+          returnedDeals: z.number().int().openapi({
+            description: 'Скольким сделкам, оставленным без контакта, он вернулся',
+          }),
+        }),
+        { ...SAVED_CONTACT_EXAMPLE, returnedDeals: 1 },
+      ),
+    },
+  },
+})
+
 // ---- Организации ----------------------------------------------------------------------------
 
 export const listOrganizationsRoute = keyRoute({
@@ -491,4 +573,27 @@ export const patchOrganizationRoute = keyRoute({
     ...jsonBody(PatchOrganizationBody, { address: 'м. Львів, вул. Вигадана, 2' }),
   },
   responses: organizationResponse(200, 'Организация после изменения'),
+})
+
+export const trashOrganizationRoute = keyRoute({
+  method: 'delete',
+  path: '/{id}',
+  tags: ['Организации'],
+  summary: 'Убрать организацию в корзину',
+  description:
+    'Контакты и сделки организации остаются. Из корзины её возвращает `…/restore`; через 30 дней корзина стирает её.',
+  middleware: [requirePermission('organizations', 'delete')],
+  request: { params: OrganizationParams },
+  responses: { 204: { description: 'Организация в корзине' } },
+})
+
+export const restoreOrganizationRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/restore',
+  tags: ['Организации'],
+  summary: 'Вернуть организацию из корзины',
+  description: 'Право «корзина: изменять». Организация не в корзине — 409 `NOT_IN_TRASH`.',
+  middleware: [requirePermission('trash', 'edit')],
+  request: { params: OrganizationParams },
+  responses: organizationResponse(200, 'Организация после возврата'),
 })

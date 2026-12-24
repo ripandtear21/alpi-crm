@@ -274,6 +274,23 @@ describe('фоновые задачи по расписанию', () => {
         returning id
       `.execute(h.owner)
       const taskId = rows[0]?.id ?? ''
+      // Та же фоновая задача разбирает утро (тикет crm-tasks/18): час 0 уже наступил в любое время суток.
+      await h.owner
+        .insertInto('notification_setting')
+        .values({ project_id: projectB, user_id: owner.id, morning_hour: 0 })
+        .execute()
+      await sql`
+        insert into task (project_id, type_id, subject, start_date, end_date, owner_id, created_by)
+        select ${projectB}, ${type.id}, 'Сьогодні', d.day, d.day, ${owner.id}, ${owner.id}
+        from (select (now() at time zone 'Europe/Kyiv')::date as day) d
+      `.execute(h.owner)
+      const mornings = () =>
+        h.owner
+          .selectFrom('notification')
+          .select(['project_id', 'count'])
+          .where('user_id', '=', owner.id)
+          .where('kind', '=', 'task_morning')
+          .execute()
       const reminders = async () =>
         (
           await h.owner
@@ -285,7 +302,10 @@ describe('фоновые задачи по расписанию', () => {
 
       await jobs.boss.send(QUEUES.taskReminders)
       await vi.waitFor(
-        async () => expect(await reminders()).toEqual([[true, true, 'task_reminder']]),
+        async () => {
+          expect(await reminders()).toEqual([[true, true, 'task_reminder']])
+          expect(await mornings()).toEqual([{ project_id: projectB, count: 1 }])
+        },
         {
           timeout: 20_000,
           interval: 200,

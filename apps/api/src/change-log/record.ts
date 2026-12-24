@@ -17,10 +17,18 @@ import { purgeRecordUnmapped } from '../trash/unmapped.ts'
  * (тикет crm-intake/08); удаляется вместе с регистрацией (триггер миграции 0030). 'note' — правка
  * текста (`text`, с прежним текстом) и удаление в корзину ключом API, возврат из корзины
  * (`deletedAt`; тикет crm-history/12, notes/notes.ts); удаляется вместе с заметкой (триггер
- * миграции 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05. 'task' —
+ * миграции 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05. 'file' —
+ * файл убран в корзину ключом API и возвращён (`deletedAt`; тикет crm-integrations-api/30). 'task' —
  * задача (тикет crm-tasks/04, tasks/tasks.ts); удаляется вместе с задачей (триггер миграции 0036).
  */
-export type ChangeLogEntity = 'contact' | 'organization' | 'deal' | 'registration' | 'note' | 'task'
+export type ChangeLogEntity =
+  | 'contact'
+  | 'organization'
+  | 'deal'
+  | 'registration'
+  | 'note'
+  | 'file'
+  | 'task'
 
 /**
  * Поле строки истории «запись удалена окончательно» (`false → true`): после такого удаления

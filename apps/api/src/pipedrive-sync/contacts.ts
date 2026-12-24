@@ -6,6 +6,7 @@ import { lockContactKeys } from '../contacts/contacts.ts'
 import { MAX_KEYS, phoneRow } from '../contacts/phones.ts'
 import { CONTACT_INFO_KEY, type ContactPipedriveInfo } from '../contacts/pipedrive-info.ts'
 import { linkWebinarViews } from '../intake/webinar-link.ts'
+import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { otherPersons, participantsOf } from './deal-participants.ts'
 import { calendarDate } from './deals.ts'
@@ -1211,7 +1212,7 @@ export async function upsertOrganization(
         id = row.id
         await trx
           .updateTable('organization')
-          .set({ ...values, deleted_at: null, deleted_by: null })
+          .set({ ...values, ...OUT_OF_TRASH })
           .where('id', '=', id)
           .execute()
       } else {
@@ -1415,7 +1416,7 @@ export async function upsertContact(
         id = row.id
         await trx
           .updateTable('contact')
-          .set({ ...values, deleted_at: null, deleted_by: null })
+          .set({ ...values, ...OUT_OF_TRASH })
           .where('id', '=', id)
           .execute()
       } else {

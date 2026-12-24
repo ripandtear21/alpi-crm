@@ -122,6 +122,37 @@ describe('строка условия: раскладка как в Pipedrive', 
     })
   })
 
+  it('телефон и email — своими словами; у телефона поле для номера (тикет crm-filters/43)', () => {
+    const phone = renderRow({ field: 'contact.phone', op: 'contains' }).row
+    expect(optionLabels(within(phone).getByRole('combobox', { name: 'Умова' }))).toEqual([
+      'містить цифри',
+      'немає',
+      'є',
+    ])
+    const value = within(phone).getByRole('textbox', { name: 'Значення' }) as HTMLInputElement
+    expect(value.type).toBe('tel')
+    cleanup()
+    const email = renderRow({ field: 'contact.email', op: 'contains' }).row
+    expect(optionLabels(within(email).getByRole('combobox', { name: 'Умова' }))).toEqual([
+      'містить',
+      'дорівнює',
+      'немає',
+      'є',
+    ])
+    cleanup()
+    // «Є» и «немає» значения не просят.
+    const has = renderRow({ field: 'contact.phone', op: 'not_empty' }).row
+    expect(within(has).queryByRole('textbox')).toBeNull()
+  })
+
+  it('поля заявки: вебінар и все пять меток UTM (тикет crm-filters/43)', () => {
+    const { row } = renderRow({ field: 'registration.webinar', op: 'contains' })
+    const labels = optionLabels(within(row).getByRole('combobox', { name: 'Поле' }))
+    for (const label of ['Вебінар', 'UTM source', 'UTM campaign', 'UTM content', 'UTM term']) {
+      expect(labels).toContain(label)
+    }
+  })
+
   it('несколько значений списка — чипами; × убирает чип', () => {
     const { row, onChange } = renderRow({
       field: 'stage',

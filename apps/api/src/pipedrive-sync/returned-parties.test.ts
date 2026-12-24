@@ -54,6 +54,17 @@ const asked = (base: Base, kind: Kind) =>
   base.fake.paths().filter((path) => path === `/api/v2/${kind}/${KINDS[kind].id}`).length
 const issues = async (base: Base) => (await openIssueLines(base.owner)).join('\n')
 
+/** Выдуманный ключ API проекта ALPI. */
+async function apiKey(base: Base): Promise<string> {
+  const { rows } = await sql<{ id: string }>`
+    insert into api_key (project_id, name, secret_hash, secret_prefix, created_by)
+    select p.id, 'Вигаданий ключ', ${'9'.repeat(64)}, 'vygadka3', (select id from "user" limit 1)
+    from project p where p.code = 'alpi' returning id
+  `.execute(base.owner)
+  if (!rows[0]) throw new Error('ключ не создан')
+  return rows[0].id
+}
+
 describe.each(['persons', 'organizations'] as const)(
   '%s: в корзине CRM, а в Pipedrive жива',
   (kind) => {
@@ -99,7 +110,9 @@ describe.each(['persons', 'organizations'] as const)(
 
     it.each([
       ['человек', 'by_user'],
+      // Только отметка, без журнала: её одной достаточно.
       ['ключ API', 'by_key'],
+      ['ключ API до миграции 0086 (автора нет, есть журнал)', 'by_old_key'],
     ])('удалил %s — не возвращают ни та же версия, ни более старая', async (_, who) => {
       const base = await opened(`${short}_${who}`)
       await load(base)
@@ -111,15 +124,16 @@ describe.each(['persons', 'organizations'] as const)(
         .select('id')
         .limit(1)
         .executeTakeFirstOrThrow()
-      // Что пишут trashContact и trashOrganization: корзина и строка журнала.
+      const keyId = who === 'by_key' ? await apiKey(base) : null
       await withProject(base.app, projectId, async (trx) => {
         const at = new Date()
         const author = who === 'by_user' ? userId : null
         await trx
           .updateTable(type)
-          .set({ deleted_at: at, deleted_by: author })
+          .set({ deleted_at: at, deleted_by: author, deleted_by_api_key_id: keyId })
           .where('id', '=', copyId)
           .execute()
+        if (keyId !== null) return
         await sql`
         insert into change_log (project_id, entity_type, entity_id, field, before, after, actor_id)
         values (${projectId}, ${type}, ${copyId}::uuid, 'deletedAt', null,
@@ -308,6 +322,53 @@ describe('что ещё возвращается с контактом', () => {
     await reconcile(base)
     expect(await attached()).toEqual([{ to: 'контакт' }])
     expect((await copy(base, 'persons')).links).toContain('deal_participant 1007:903')
+  })
+})
+
+describe('задача и заметка, которые убрал ключ API', () => {
+  it('та же версия не возвращает — ни на месте, ни в другом проекте после переезда сделки', async () => {
+    const base = await opened('records_by_key')
+    await load(base)
+    // Задача 3003 и заметка 4003 — на сделке 1003 (ALPI); 3005 и 4005 — на 1005, их никто не убирал.
+    const alive = async () =>
+      (
+        await sql<{ line: string }>`
+          select concat_ws(' ', l.entity_type, l.external_id, p.code) as line
+          from external_link l join project p on p.id = l.project_id
+          left join task t on t.id::text = l.entity_id left join note n on n.id::text = l.entity_id
+          where (l.entity_type, l.external_id) in
+              (('task', '3003'), ('note', '4003'), ('task', '3005'), ('note', '4005'))
+            and coalesce(t.id, n.id) is not null and coalesce(t.deleted_at, n.deleted_at) is null
+          order by 1
+        `.execute(base.owner)
+      ).rows.map((row) => row.line)
+    expect(await alive()).toEqual([
+      'note 4003 alpi',
+      'note 4005 alpi',
+      'task 3003 alpi',
+      'task 3005 alpi',
+    ])
+    const keyId = await apiKey(base)
+    for (const [table, id] of [
+      ['task', '3003'],
+      ['note', '4003'],
+    ] as const) {
+      await sql`
+        update ${sql.table(table)} set deleted_at = now(), deleted_by_api_key_id = ${keyId}
+        where id::text in (select entity_id from external_link
+          where entity_type = ${table} and external_id = ${id})
+      `.execute(base.owner)
+    }
+    for (const pass of [runReconcile, runReconcile, runPoll]) {
+      await pass(syncOptions(base))
+      expect(await alive()).toEqual(['note 4005 alpi', 'task 3005 alpi'])
+    }
+    for (const id of [1003, 1005]) {
+      base.fake.change('deals', id, { pipeline_id: 2, stage_id: 21, update_time: LATER })
+    }
+    await reconcile(base)
+    await reconcile(base)
+    expect(await alive()).toEqual(['note 4005 franch', 'task 3005 franch'])
   })
 })
 

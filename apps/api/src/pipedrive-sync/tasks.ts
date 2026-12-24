@@ -11,6 +11,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
+import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { defaultProjectId, homeProject, type PartyEntity, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { replaceUnmappedSection, STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
@@ -738,7 +739,7 @@ async function writeTask(
     id = row.id
     await trx
       .updateTable('task')
-      .set({ ...values, deleted_at: null, deleted_by: null, deleted_by_api_key_id: null })
+      .set({ ...values, ...OUT_OF_TRASH })
       .where('id', '=', id)
       .execute()
   } else {

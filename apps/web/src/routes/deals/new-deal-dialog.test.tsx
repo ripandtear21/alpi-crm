@@ -195,11 +195,12 @@ describe('окно «Нова угода»: организация, дата з�
 
   // Тикет crm-deals/19: клиент ищется по имени, телефону и email; телефон нового — как введён.
   it.each([
+    ['имя', 'вигад', '+380 67 123 4567'],
     ['часть номера', '123 45', '+380 67 123 4567'],
     ['номер в другой записи', '(067) 123-45-67', '+380 67 123 4567'],
     ['второй номер контакта', '212 34', '032 212 34 56'],
-    ['email', 'marko@', 'marko@example.test · +380 67 123 4567'],
-  ])('поиск контакта, %s: находится, в строке виден номер', async (_label, q, hint) => {
+    ['email', 'marko@', '+380 67 123 4567'],
+  ])('поиск контакта, %s: находится, в строке видны email и номер', async (_label, q, phone) => {
     const api = fakeDealsApi()
     const marko = api.contacts.find((item) => item.firstName === 'Марко')
     if (!marko) throw new Error('нет Марко')
@@ -210,7 +211,7 @@ describe('окно «Нова угода»: организация, дата з�
       target: { value: q },
     })
     const option = await within(form).findByRole('option', { name: /Марко/ })
-    expect(option.textContent).toBe(`Марко Вигаданий${hint}`)
+    expect(option.textContent).toBe(`Марко Вигаданийmarko@example.test · ${phone}`)
   })
 
   it('поиск контакта: один запрос на набор; ответ на прежний текст новый не затирает', async () => {
@@ -1080,5 +1081,309 @@ describe('«Стан і дати» (тикет crm-deals/28)', () => {
     const { form } = await openDialog({ api })
     await within(form).findByRole('button', { name: /^Мітки / })
     expect(within(form).queryByText('Стан і дати')).toBeNull()
+  })
+})
+
+describe('«Показати всі поля» (тикет crm-deals/31)', { timeout: 20_000 }, () => {
+  const sent = (api: FakeDealsApi) => api.calls.find((call) => call.action === 'create')?.value
+  const set = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } })
+  const more = (form: HTMLElement) =>
+    fireEvent.click(within(form).getByRole('button', { name: 'Показати всі поля' }))
+  const less = (form: HTMLElement) =>
+    fireEvent.click(within(form).getByRole('button', { name: 'Показати менше полів' }))
+
+  async function addProduct(form: HTMLElement, name = 'Курс') {
+    fireEvent.focus(await within(form).findByRole('combobox', { name: 'Додати товар' }))
+    fireEvent.mouseDown(await within(form).findByRole('option', { name: new RegExp(`^${name}`) }))
+    const lines = await within(form).findAllByRole('group', { name: `Рядок «${name}»` })
+    return lines.at(-1) as HTMLElement
+  }
+  const openTerms = (line: HTMLElement) =>
+    fireEvent.click(within(line).getByRole('button', { name: /^Знижка, податок, примітка/ }))
+
+  /** Окно с необязательными своими полями: сделки (в воронке, вне её, только чтение) и контакта. */
+  function apiWithFields(): FakeDealsApi {
+    const api = fakeDealsApi()
+    api.customFields = [
+      fieldDef({ groupId: 'g', code: 'source', nameUk: 'Джерело', required: { mode: 'always' } }),
+      fieldDef({ groupId: 'g', code: 'note', nameUk: 'Нотатка' }),
+      fieldDef({ groupId: 'g', code: 'budget', nameUk: 'Бюджет', type: 'number' }),
+      fieldDef({ groupId: 'g', code: 'other', nameUk: 'Інша воронка', pipelines: ['p-2'] }),
+      fieldDef({ groupId: 'g-read', code: 'contract', nameUk: 'Договір' }),
+    ]
+    api.contactCustomFields = [
+      fieldDef({ groupId: 'c', entity: 'contact', code: 'hobby', nameUk: 'Хобі' }),
+    ]
+    api.me.permissions.fieldGroups['g-read'] = 'read'
+    return api
+  }
+
+  it('свёрнуто: прежние поля и обязательные; раскрыто: email, телефоны, товары, свои поля роли', async () => {
+    const { form } = await openDialog({ api: apiWithFields() })
+    const toggle = await within(form).findByRole('button', { name: 'Показати всі поля' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(within(form).getByLabelText('Джерело *')).toBeTruthy()
+    expect(within(form).getByLabelText('Очікувана дата закриття')).toBeTruthy()
+    expect(within(form).queryByLabelText('Нотатка')).toBeNull()
+    expect(within(form).queryByRole('combobox', { name: 'Додати товар' })).toBeNull()
+
+    more(form)
+    expect(within(form).getByLabelText('Нотатка')).toBeTruthy()
+    expect(within(form).getByLabelText('Бюджет')).toBeTruthy()
+    expect(within(form).getAllByLabelText(/^Джерело/)).toHaveLength(1)
+    // Поле другой воронки и группы «только чтение»: заполнить их здесь нельзя.
+    expect(within(form).queryByLabelText('Інша воронка')).toBeNull()
+    expect(within(form).queryByLabelText('Договір')).toBeNull()
+    expect(within(form).getByRole('combobox', { name: 'Додати товар' })).toBeTruthy()
+    // Поля контакта — только у нового.
+    expect(within(form).queryByLabelText('Email')).toBeNull()
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    expect(within(form).getByLabelText('Email')).toBeTruthy()
+    expect(within(form).getByLabelText('Хобі')).toBeTruthy()
+    less(form)
+    expect(within(form).queryByLabelText('Нотатка')).toBeNull()
+  })
+
+  it('всё заполненное уходит одним запросом, в том числе после «Показати менше полів»', async () => {
+    const { api, form } = await openDialog({ api: apiWithFields() })
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    set(within(form).getByRole('textbox', { name: "Ім'я" }), 'Ірина')
+    set(within(form).getByLabelText('Телефон'), '067 555 44 33')
+    set(await within(form).findByLabelText('Джерело *'), 'Сайт')
+    more(form)
+    fireEvent.click(within(form).getByRole('button', { name: '+ Телефон' }))
+    set(within(form).getAllByLabelText('Телефон')[1] as HTMLElement, '032 212 34 56')
+    set(within(form).getByLabelText('Email'), 'iryna@example.com')
+    fireEvent.click(within(form).getByRole('button', { name: '+ Email' }))
+    set(within(form).getAllByLabelText('Email')[1] as HTMLElement, 'shkola@example.com')
+    set(within(form).getByLabelText('Хобі'), 'Шахи')
+    set(within(form).getByLabelText('Нотатка'), 'Передзвонити')
+
+    const line = await addProduct(form)
+    set(within(line).getByLabelText('Кількість'), '1,5')
+    openTerms(line)
+    set(within(line).getByLabelText('Знижка'), '10')
+    set(within(line).getByLabelText('Податок, %'), '20')
+    set(within(line).getByLabelText('Як рахувати податок'), 'exclusive')
+    set(within(line).getByLabelText('Примітка'), 'Подарунок')
+    // 1,5 × 100 − 10 % + 20 % = 162.
+    expect(within(form).getByTestId('products-total').textContent).toBe('162\u00a0€')
+    fireEvent.click(within(form).getByRole('button', { name: 'Підставити' }))
+    expect((within(form).getByLabelText('Сума') as HTMLInputElement).value).toBe('162')
+    expect(within(form).queryByRole('button', { name: 'Підставити' })).toBeNull()
+    set(within(await addProduct(form)).getByLabelText('Ціна'), '80')
+
+    less(form)
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(sent(api)).toMatchObject({
+      amount: 162,
+      contact: {
+        phones: ['067 555 44 33', '032 212 34 56'],
+        emails: ['iryna@example.com', 'shkola@example.com'],
+        custom: { hobby: 'Шахи' },
+      },
+      custom: { source: 'Сайт', note: 'Передзвонити' },
+      products: [
+        {
+          productId: api.catalogue[0]?.id,
+          quantity: 1.5,
+          discount: 10,
+          discountType: 'percentage',
+          tax: 20,
+          taxMethod: 'exclusive',
+          comment: 'Подарунок',
+        },
+        { productId: api.catalogue[0]?.id, quantity: 1, unitPrice: 80 },
+      ],
+    })
+    const [first] = (sent(api) as { products: object[] }).products
+    expect(first).not.toHaveProperty('unitPrice')
+  })
+
+  it('пустые необязательные поля не отправляются', async () => {
+    const { api, form } = await openDialog()
+    await within(form).findByRole('button', { name: 'Показати всі поля' })
+    more(form)
+    set(within(form).getByLabelText('Назва'), 'Лише назва')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    for (const key of ['products', 'custom', 'contact']) {
+      expect(sent(api)).not.toHaveProperty(key)
+    }
+  })
+
+  it('отказ по строке товара — у неё; введённое остаётся, исправленная сделка создаётся', async () => {
+    const { api, form } = await openDialog()
+    await within(form).findByRole('button', { name: 'Показати всі поля' })
+    more(form)
+    set(within(form).getByLabelText('Назва'), 'З товарами')
+    await addProduct(form)
+    const second = await addProduct(form)
+    openTerms(second)
+    set(within(second).getByLabelText('Знижка'), '5')
+    less(form)
+    api.failNext = new DealsApiError(422, 'DISCOUNT_TOO_LARGE', { path: 'products.1.discount' })
+    submit()
+    // Блок раскрылся сам, фокус — на поле с ошибкой.
+    const lines = await within(form).findAllByRole('group', { name: 'Рядок «Курс»' })
+    expect(within(lines[0] as HTMLElement).queryByRole('alert')).toBeNull()
+    expect(within(lines[1] as HTMLElement).getByRole('alert').textContent).toBe(
+      'Знижка більша за суму рядка.',
+    )
+    const discount = within(lines[1] as HTMLElement).getByLabelText('Знижка') as HTMLInputElement
+    expect(discount.value).toBe('5')
+    await waitFor(() => expect(document.activeElement).toBe(discount))
+    expect((within(form).getByLabelText('Назва') as HTMLInputElement).value).toBe('З товарами')
+
+    set(discount, '4')
+    expect(within(form).queryByRole('alert')).toBeNull()
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals).toHaveLength(1 + fakeDealsApi().deals.length)
+  })
+
+  it('ошибка в поле товара, email, телефоне и своём поле видна до запроса', async () => {
+    const { api, form } = await openDialog({ api: apiWithFields() })
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    set(within(form).getByRole('textbox', { name: "Ім'я" }), 'Ірина')
+    set(await within(form).findByLabelText('Джерело *'), 'Сайт')
+    more(form)
+    set(within(form).getByLabelText('Email'), 'iryna')
+    less(form)
+    submit()
+    const email = await within(form).findByLabelText('Email')
+    await waitFor(() => expect(document.activeElement).toBe(email))
+    expect(within(form).getByRole('alert').textContent).toBe('Не схоже на email.')
+    set(email, 'iryna@example.com')
+
+    // Цены в долларах в каталоге нет.
+    set(within(form).getByLabelText('Валюта'), 'USD')
+    const line = await addProduct(form)
+    set(within(form).getByLabelText('Бюджет'), 'багато')
+    submit()
+    expect(within(line).getByRole('alert').textContent).toBe(
+      'У каталозі немає ціни в USD — введіть ціну.',
+    )
+    expect(within(form).getByLabelText('Бюджет').getAttribute('aria-invalid')).toBe('true')
+    expect(within(form).getByText('Перевірте позначені поля.')).toBeTruthy()
+    expect(sent(api)).toBeUndefined()
+
+    set(within(line).getByLabelText('Ціна'), '110')
+    set(within(form).getByLabelText('Бюджет'), '500')
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(sent(api)).toMatchObject({
+      contact: { emails: ['iryna@example.com'] },
+      custom: { source: 'Сайт', budget: 500 },
+      products: [{ quantity: 1, unitPrice: 110 }],
+    })
+  })
+
+  it.each([
+    [
+      'uk',
+      'Показати всі поля',
+      'Показати менше полів',
+      'Додати товар',
+      'Назва',
+      'Оберіть товар зі',
+    ],
+    [
+      'ru',
+      'Показать все поля',
+      'Показать меньше полей',
+      'Добавить товар',
+      'Заголовок',
+      'Выберите товар из',
+    ],
+  ] as const)(
+    'товар набран, но не выбран: сделка не создаётся, подсказка — у поля (%s)',
+    async (language, open, close, add, title, hint) => {
+      const { api, form } = await openDialog({ language })
+      fireEvent.click(await within(form).findByRole('button', { name: open }))
+      set(within(form).getByLabelText(title), 'З товаром')
+      set(await within(form).findByRole('combobox', { name: add }), 'Кур')
+      // Свёрнутый блок набранное не теряет: отказ его раскрывает.
+      fireEvent.click(within(form).getByRole('button', { name: close }))
+      fireEvent.submit(form)
+      const picker = (await within(form).findByRole('combobox', { name: add })) as HTMLInputElement
+      expect(picker.value).toBe('Кур')
+      expect(picker.getAttribute('aria-invalid')).toBe('true')
+      const note = document.getElementById(picker.getAttribute('aria-describedby') ?? '')
+      expect(note?.textContent).toContain(hint)
+      await waitFor(() => expect(document.activeElement).toBe(picker))
+      expect(sent(api)).toBeUndefined()
+
+      fireEvent.mouseDown(await within(form).findByRole('option', { name: /^Курс/ }))
+      expect(picker.value).toBe('')
+      expect(picker.getAttribute('aria-invalid')).toBeNull()
+      fireEvent.submit(form)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(sent(api)).toMatchObject({ products: [{ productId: api.catalogue[0]?.id }] })
+    },
+  )
+
+  it('набранный товар стёрли — сделка создаётся без товаров', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.click(await within(form).findByRole('button', { name: 'Показати всі поля' }))
+    set(within(form).getByLabelText('Назва'), 'Без товару')
+    const picker = await within(form).findByRole('combobox', { name: 'Додати товар' })
+    set(picker, 'немає такого')
+    submit()
+    expect(picker.getAttribute('aria-invalid')).toBe('true')
+    set(picker, ' ')
+    expect(picker.getAttribute('aria-invalid')).toBeNull()
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(sent(api)).not.toHaveProperty('products')
+  })
+
+  it('отказ API по второму телефону — у него', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    set(within(form).getByRole('textbox', { name: "Ім'я" }), 'Ірина')
+    more(form)
+    fireEvent.click(within(form).getByRole('button', { name: '+ Телефон' }))
+    const phones = within(form).getAllByLabelText('Телефон')
+    set(phones[1] as HTMLElement, '032 212 34 56')
+    api.failNext = new DealsApiError(422, 'INVALID_PHONE', { path: 'phones.0' })
+    submit()
+    // Первое поле пустое и не уходило: `phones.0` запроса — вторая строка окна.
+    await waitFor(() => expect(phones[1]?.getAttribute('aria-invalid')).toBe('true'))
+    expect(phones[0]?.getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it('без права менять сделки товаров нет', async () => {
+    const api = fakeDealsApi()
+    api.me.permissions.actions.deals = ['view', 'create']
+    const { form } = await openDialog({ api })
+    await within(form).findByRole('button', { name: /^Мітки / })
+    // Показать нечего: ни прав на товары, ни своих полей, ни нового контакта.
+    expect(within(form).queryByRole('button', { name: 'Показати всі поля' })).toBeNull()
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    more(form)
+    expect(within(form).getByLabelText('Email')).toBeTruthy()
+    expect(within(form).queryByRole('combobox', { name: 'Додати товар' })).toBeNull()
+  })
+
+  it('архивного товара в списке нет; строка убирается; тексты ru, нарушений axe нет', async () => {
+    const api = fakeDealsApi()
+    const [course] = api.catalogue
+    if (!course) throw new Error('нет товара')
+    api.catalogue.push({ ...course, id: 'old', name: 'Старий', archivedAt: '2026-11-02T00:00:00Z' })
+    const { form } = await openDialog({ api, language: 'ru' })
+    fireEvent.click(await within(form).findByRole('button', { name: 'Показать все поля' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Новый контакт' }))
+    const picker = await within(form).findByRole('combobox', { name: 'Добавить товар' })
+    fireEvent.focus(picker)
+    await within(form).findByRole('option', { name: /^Курс/ })
+    expect(within(form).queryByRole('option', { name: /Старий/ })).toBeNull()
+    fireEvent.keyDown(picker, { key: 'ArrowDown' })
+    fireEvent.keyDown(picker, { key: 'Enter' })
+    expect(within(form).getAllByRole('group', { name: 'Строка «Курс»' })).toHaveLength(1)
+    expect(await axeViolations(form)).toEqual([])
+    fireEvent.click(within(form).getByRole('button', { name: 'Убрать Курс' }))
+    expect(within(form).queryByRole('group', { name: 'Строка «Курс»' })).toBeNull()
   })
 })

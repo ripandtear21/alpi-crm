@@ -2,7 +2,6 @@ import type { Database } from '@alpi/db'
 import { can, isCalendarDay } from '@alpi/shared'
 import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
-import { contactScopePredicate } from '../../contacts/scope.ts'
 import { LOSS_KEYS, lostReasonUsable } from '../../deals/deals.ts'
 import {
   DEAL_CURRENCIES,
@@ -25,15 +24,17 @@ import {
   type UndoInspectRecord,
   UndoRefusal,
 } from '../undo/registry.ts'
+import { returningFromTrash } from '../undo/returning.ts'
 import { CONTACT_KEYS_UNDO_PART } from './contact-keys.ts'
 import { CUSTOM_FIELDS_UNDO_PARTS } from './custom.ts'
+import { DEAL_PEOPLE_UNDO_PART } from './deal-people.ts'
 import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 
 // Поля записей, которые возвращает отмена изменений ключа API: название, сумма и валюта сделки, имя
 // и фамилия контакта (тикет crm-history/15, ответ владельца от 2026-12-23), дата закрытия и
-// организация сделки, поля организации (тикет 16), основной контакт сделки (тикет crm-deals/20) —
-// здесь, как и даты создания, выигрыша и проигрыша сделки (тикет crm-deals/28); телефоны и email
-// контакта — contact-keys.ts, свои поля — custom.ts. Теми же правилами
+// организация сделки, поля организации (тикет 16) — здесь, как и даты создания, выигрыша и
+// проигрыша сделки (тикет crm-deals/28); основной контакт и участники сделки — deal-people.ts,
+// телефоны и email контакта — contact-keys.ts, свои поля — custom.ts. Теми же правилами
 // отменяются массовые действия с суммой, датой закрытия, статусом и своим полем сделки (тикет
 // crm-deals/29; прежнее «массовые операции этих полей не меняют» — отменено 2026-12-24, 13.0.5).
 //
@@ -58,10 +59,6 @@ import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 // - Организация сделки возвращается, если она есть, не в корзине и у откатывающего есть право
 //   «организации: смотреть»; иначе один отказ на все случаи — ORGANIZATION_NOT_FOUND: ответ не
 //   говорит, есть ли она. Строку организации держит блокировка порции (undo/locks.ts).
-// - Основной контакт сделки возвращается по правилам правки сделки (deals/deals.ts, updateDeal): он
-//   не в корзине, не слит и в охвате изменения контактов откатывающего — иначе один отказ на все
-//   случаи, CONTACT_NOT_FOUND; уже участник сделки — CONTACT_IS_PARTICIPANT. Прежнее «контакта нет»
-//   возвращается всегда. Строку контакта тоже держит блокировка порции.
 // - Производное (поиск, порядок списков, суммы колонок) считается по столбцам записи; возможные
 //   дубли пересчитывает та же задача, что после правки контакта. Названия сделок от имени контакта
 //   после создания не зависят: возврат имени их не трогает. Событий у этих полей нет и при обычной
@@ -338,73 +335,36 @@ async function moneyRefusals(
 
 const seesOrganizations = (ctx: UndoContext) => can(ctx.access.permissions, 'organizations', 'view')
 
-/** Каким сделкам прежнюю организацию не вернуть: удалена, в корзине или не видна. */
+/**
+ * Каким сделкам прежнюю организацию не вернуть: удалена, в корзине или не видна. Ту, что вернёт из
+ * корзины сама отмена, предпросмотр считает живой.
+ */
 async function organizationRefusals(
   trx: Transaction<Database>,
   records: readonly UndoInspectRecord[],
   ctx: UndoContext,
+  operationIds: readonly string[],
+  { lock }: { lock: boolean },
   refusals: Refusals,
 ): Promise<void> {
   const wanted = wantedValues(records, 'organizationId').filter(({ value }) => UUID.test(value))
   if (wanted.length === 0) return
+  const ids = wanted.map(({ value }) => value)
   const live = seesOrganizations(ctx)
     ? await trx
         .selectFrom('organization')
         .select('id')
-        .where(
-          'id',
-          'in',
-          wanted.map(({ value }) => value),
-        )
-        .where('deleted_at', 'is', null)
-        .execute()
-    : []
-  const found = new Set(live.map((row) => row.id))
-  for (const { id, value } of wanted) {
-    if (!found.has(value)) refuseField(refusals, id, 'organizationId', 'ORGANIZATION_NOT_FOUND')
-  }
-}
-
-const seesContacts = (ctx: UndoContext) => can(ctx.access.permissions, 'contacts', 'view')
-
-/** Каким сделкам прежний основной контакт не вернуть. */
-async function contactRefusals(
-  trx: Transaction<Database>,
-  records: readonly UndoInspectRecord[],
-  ctx: UndoContext,
-  refusals: Refusals,
-): Promise<void> {
-  const wanted = wantedValues(records, 'primaryContactId').filter(({ value }) => UUID.test(value))
-  if (wanted.length === 0) return
-  const ids = wanted.map(({ value }) => value)
-  const { read, write } = ctx.access.permissions.scopes.contacts
-  const allowed = seesContacts(ctx)
-    ? await trx
-        .selectFrom('contact')
-        .select('id')
         .where('id', 'in', ids)
         .where('deleted_at', 'is', null)
-        .where((eb) => contactScopePredicate(eb, read, ctx.viewer))
-        .where((eb) => contactScopePredicate(eb, write, ctx.viewer))
         .execute()
     : []
-  const live = new Set(allowed.map((row) => row.id))
-  const participation = await trx
-    .selectFrom('deal_participant')
-    .select(['deal_id', 'contact_id'])
-    .where(
-      'deal_id',
-      'in',
-      wanted.map(({ id }) => id),
-    )
-    .where('contact_id', 'in', ids)
-    .execute()
-  const participants = new Set(participation.map((p) => `${p.deal_id}/${p.contact_id}`))
+  const returning =
+    lock || !seesOrganizations(ctx)
+      ? []
+      : await returningFromTrash(trx, 'organization', ids, operationIds)
+  const found = new Set([...live.map((row) => row.id), ...returning])
   for (const { id, value } of wanted) {
-    if (!live.has(value)) refuseField(refusals, id, 'primaryContactId', 'CONTACT_NOT_FOUND')
-    else if (participants.has(`${id}/${value}`)) {
-      refuseField(refusals, id, 'primaryContactId', 'CONTACT_IS_PARTICIPANT')
-    }
+    if (!found.has(value)) refuseField(refusals, id, 'organizationId', 'ORGANIZATION_NOT_FOUND')
   }
 }
 
@@ -451,7 +411,7 @@ const closingDate = (column: string): ColumnField => ({
   withStatus: true,
 })
 
-/** Название, сумма, валюта, даты, организация и основной контакт сделки. */
+/** Название, сумма, валюта, даты и организация сделки. */
 export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'deal',
   fields: {
@@ -476,7 +436,6 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
       column: 'organization_id',
       valid: isIdOrNull,
     },
-    primaryContactId: { column: 'primary_contact_id', valid: isIdOrNull },
     createdAt: { column: 'created_at', read: isoOrNull, valid: isMoment },
     wonAt: closingDate('won_at'),
     lostAt: closingDate('lost_at'),
@@ -500,15 +459,11 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   async refusals(trx, records, ctx, operationIds, options) {
     const refusals: Refusals = new Map()
     await moneyRefusals(trx, records, operationIds, options, refusals)
-    await organizationRefusals(trx, records, ctx, refusals)
-    await contactRefusals(trx, records, ctx, refusals)
+    await organizationRefusals(trx, records, ctx, operationIds, options, refusals)
     await closingRefusals(trx, records, refusals)
     return refusals
   },
-  hidden: (ctx) => [
-    ...(seesOrganizations(ctx) ? [] : ['organizationId']),
-    ...(seesContacts(ctx) ? [] : ['primaryContactId']),
-  ],
+  hidden: (ctx) => (seesOrganizations(ctx) ? [] : ['organizationId']),
   async written(trx, id, ctx, changes) {
     const status = changes.find(({ field }) => field === 'status')
     if (!status) return
@@ -566,6 +521,7 @@ export const ORGANIZATION_FIELDS_UNDO_PART = columnFieldsPart({
 /** Поля отмены изменений ключа: в общий реестр приложения (bulk-undo/registry.ts). */
 export const KEY_FIELD_UNDO_PARTS: readonly UndoHandlerPart[] = [
   DEAL_FIELDS_UNDO_PART,
+  DEAL_PEOPLE_UNDO_PART,
   CONTACT_FIELDS_UNDO_PART,
   CONTACT_KEYS_UNDO_PART,
   ORGANIZATION_FIELDS_UNDO_PART,

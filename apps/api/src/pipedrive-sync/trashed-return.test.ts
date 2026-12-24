@@ -304,6 +304,40 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     expect(await copy(base)).toMatchObject(inTrash)
   })
 
+  it('сделку и лид убрал ключ API, в журнале удаления нет — та же версия не возвращает', async () => {
+    const base = await opened('key_mark')
+    const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000007'
+    base.fake.state.leads.set(LEAD, lead(LEAD, { person_id: 903 }))
+    await load(base)
+    const ids = [String(PD), LEAD]
+    const trashed = async () =>
+      (
+        await sql<{ key: string | null }>`
+          select k.name as key from external_link l join deal d on d.id::text = l.entity_id
+            left join api_key k on k.id = d.deleted_by_api_key_id
+          where l.external_id = any(${ids}) and l.entity_type in ('deal', 'lead')
+            and d.deleted_at is not null
+        `.execute(base.owner)
+      ).rows
+    expect(await trashed()).toEqual([])
+    await sql`
+      with k as (
+        insert into api_key (project_id, name, secret_hash, secret_prefix, created_by)
+        select p.id, 'Вигаданий ключ', ${'8'.repeat(64)}, 'vygadka2', (select id from "user" limit 1)
+        from project p where p.code = 'alpi' returning id
+      )
+      update deal set deleted_at = now(), deleted_by_api_key_id = (select id from k)
+      where id::text in (select entity_id from external_link
+        where external_id = any(${ids}) and entity_type in ('deal', 'lead'))
+    `.execute(base.owner)
+    const byKey = [{ key: 'Вигаданий ключ' }, { key: 'Вигаданий ключ' }]
+    expect(await trashed()).toEqual(byKey)
+    for (const pass of [runReconcile, runReconcile, runPoll]) {
+      await pass(syncOptions(base))
+      expect(await trashed()).toEqual(byKey)
+    }
+  })
+
   it('слитая в другую не возвращается', async () => {
     const base = await opened('merged')
     await load(base)

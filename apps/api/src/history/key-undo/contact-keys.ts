@@ -7,6 +7,7 @@ import type { LeavingEmail } from '../../contacts/match.ts'
 import type { RecordPlan } from '../undo/engine.ts'
 import { contactContext, refused } from '../undo/records.ts'
 import type { UndoFieldState, UndoHandlerPart } from '../undo/registry.ts'
+import { returningFromTrash } from '../undo/returning.ts'
 
 // Телефоны и email контакта, которые возвращает отмена изменений ключа API (тикет crm-history/16).
 //
@@ -28,6 +29,11 @@ import type { UndoFieldState, UndoHandlerPart } from '../undo/registry.ts'
 //   Email — ещё и если он теперь у кого-то третьего: email — признак одного человека. Иначе —
 //   CONTACT_KEY_NOT_RETURNED, и номер остаётся у нового. После отмены пропадают только номера,
 //   которые добавил сам ключ.
+// - Хозяин номера — живой контакт или тот, которого эта же отмена вернёт из корзины. Контакт,
+//   которого она в корзину кладёт (создал или вернул ключ), номер теряет: если его больше ни у
+//   кого не будет, контакт остаётся живым.
+// - Номера и email пишутся только живому контакту. Контакт, который и до отмены, и после неё в
+//   корзине (ключ вернул его, правил и снова убрал), остаётся с нынешними: CONTACT_NOT_FOUND.
 // - Порядка в группе нет: номер, который ещё не ушёл от другого контакта, записи не мешает. Правка
 //   знает, какие email сейчас уйдут от других контактов группы, и «возможного дубля» с ними не видит
 //   (contacts/match.ts, `leaving`).
@@ -141,26 +147,51 @@ async function keyMoves(
   return moves
 }
 
-/** У каких живых контактов сейчас есть телефоны и email `slots`. */
-async function holdersOf(trx: Transaction<Database>, slots: Iterable<string>): Promise<Slots> {
+/**
+ * У каких контактов сейчас есть телефоны и email `slots`: у живых и у тех, кого отмена операций
+ * `operationIds` вернёт из корзины.
+ */
+async function holdersOf(
+  trx: Transaction<Database>,
+  slots: Iterable<string>,
+  operationIds: readonly string[],
+): Promise<Slots> {
   const keys: Record<KeyField, string[]> = { phones: [], emails: [] }
   for (const slot of slots) {
     const at = slot.indexOf(':')
     keys[slot.slice(0, at) as KeyField].push(slot.slice(at + 1))
   }
-  const { rows } = await sql<{ field: KeyField; key: string; id: string }>`
-    select k.field, k.key, c.id
+  const { rows } = await sql<{ field: KeyField; key: string; id: string; live: boolean }>`
+    select k.field, k.key, c.id, c.deleted_at is null as live
     from (
       select 'phones' as field, phone_key as key, contact_id from contact_phone
       where phone_key = any(${keys.phones}::text[])
       union all
       select 'emails', email, contact_id from contact_email where email = any(${keys.emails}::text[])
     ) k
-    join contact c on c.id = k.contact_id and c.deleted_at is null and c.merged_into_id is null
+    join contact c on c.id = k.contact_id and c.merged_into_id is null
   `.execute(trx)
+  const trashed = rows.flatMap((row) => (row.live ? [] : [row.id]))
+  const returning = await returningFromTrash(trx, 'contact', trashed, operationIds)
   const holders: Slots = new Map()
-  for (const { field, key, id } of rows) add(holders, `${field}:${key}`, id)
+  for (const { field, key, id, live } of rows) {
+    if (live || returning.has(id)) add(holders, `${field}:${key}`, id)
+  }
   return holders
+}
+
+/** Какие из контактов `ids` сейчас в корзине и после отмены операций `operationIds` там останутся. */
+async function stayingInTrash(
+  trx: Transaction<Database>,
+  ids: readonly string[],
+  operationIds: readonly string[],
+): Promise<Set<string>> {
+  const { rows } = await sql<{ id: string }>`
+    select id from contact where id = any(${[...ids]}::uuid[]) and deleted_at is not null
+  `.execute(trx)
+  const trashed = rows.map((row) => row.id)
+  const returning = await returningFromTrash(trx, 'contact', trashed, operationIds)
+  return new Set(trashed.filter((id) => !returning.has(id)))
 }
 
 /** План контакта: что из телефонов и email к нему вернётся. */
@@ -168,23 +199,30 @@ interface Draft {
   plan: RecordPlan
   /** Телефоны и email (slotOf), которые вернёт план. */
   back: Map<KeyField, ReadonlySet<string>>
+  /**
+   * План кладёт контакт в корзину: созданный — целиком (null), возвращённый ключом — полем
+   * `deletedAt`; иначе — undefined.
+   */
+  leaves: null | 'deletedAt' | undefined
 }
 
 function draftOf(plan: RecordPlan): Draft {
   const back: Draft['back'] = new Map()
+  let leaves: Draft['leaves'] = plan.action.kind === 'trash' ? null : undefined
   if (plan.action.kind === 'revert') {
     for (const { field, value } of plan.action.values) {
       if (isKeyField(field)) back.set(field, slotsIn(field, value))
+      if (field === 'deletedAt' && value !== null) leaves = field
     }
   }
-  return { plan, back }
+  return { plan, back, leaves }
 }
 
 /**
- * Поле `field` (null — созданный контакт целиком) остаётся как есть: номера не вернуть прежнему
- * контакту.
+ * Поле `field` (null — созданный контакт целиком, `deletedAt` — контакт остаётся живым) остаётся
+ * как есть: номера не вернуть прежнему контакту.
  */
-function block(draft: Draft, field: KeyField | null): Draft {
+function block(draft: Draft, field: KeyField | 'deletedAt' | null): Draft {
   const { ref, items, action } = draft.plan
   const values = action.kind === 'revert' ? action.values.filter((v) => v.field !== field) : []
   return draftOf({
@@ -196,7 +234,7 @@ function block(draft: Draft, field: KeyField | null): Draft {
             outcome: 'skipped',
             reason: 'REFUSED',
             detail: 'CONTACT_KEY_NOT_RETURNED',
-            change: null,
+            ...(field === 'deletedAt' ? {} : { change: null }),
           }
         : item,
     ),
@@ -224,11 +262,14 @@ async function lostPhoneLabels(
 export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
   entityType: 'contact',
   fields: new Set<KeyField>(KEY_FIELDS),
-  async inspect(trx, records) {
-    const current = await keysOfContacts(
-      trx,
-      records.map((r) => r.id),
-    )
+  async inspect(trx, records, _ctx, operationIds) {
+    const ids = records.map((r) => r.id)
+    const current = await keysOfContacts(trx, ids)
+    const unwritable = await stayingInTrash(trx, ids, operationIds)
+    const refusalOf = (id: string, field: KeyField, value: unknown) => {
+      if (!validKeys(field, value)) return { refusal: 'INVALID_VALUE' }
+      return unwritable.has(id) ? { refusal: 'CONTACT_NOT_FOUND' } : {}
+    }
     return new Map(
       records.map(({ id, values }) => [
         id,
@@ -240,7 +281,7 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
                     field,
                     {
                       current: plainKeys(current.get(id))[field],
-                      ...(validKeys(field, value) ? {} : { refusal: 'INVALID_VALUE' }),
+                      ...refusalOf(id, field, value),
                     },
                   ],
                 ]
@@ -284,7 +325,7 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
   async settle(trx, plans, operationIds) {
     let drafts = new Map(plans.map((plan) => [plan.ref.entityId, draftOf(plan)]))
     const active = [...drafts.values()].some(
-      ({ plan, back }) => back.size > 0 || plan.action.kind === 'trash',
+      ({ back, leaves }) => back.size > 0 || leaves !== undefined,
     )
     if (!active) return [...plans]
 
@@ -294,7 +335,7 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     for (const [id, { back }] of drafts) {
       for (const slots of back.values()) for (const slot of slots) add(wanted, slot, id)
     }
-    const holders = await holdersOf(trx, taken.keys())
+    const holders = await holdersOf(trx, taken.keys(), operationIds)
     /** Контакт → забранные у других телефоны и email, которые сейчас у него. */
     const received = new Map<string, string[]>()
     for (const slot of taken.keys()) {
@@ -306,9 +347,9 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     /** Есть ли телефон или email у контакта после отмены по нынешним планам. */
     const keeps = (id: string, slot: string): boolean => {
       const draft = drafts.get(id)
-      if (draft?.plan.action.kind === 'trash') return false
       const back = draft?.back.get(slot.slice(0, slot.indexOf(':')) as KeyField)
-      return back ? back.has(slot) : (holders.get(slot)?.has(id) ?? false)
+      if (back) return back.has(slot)
+      return draft?.leaves === undefined && (holders.get(slot)?.has(id) ?? false)
     }
     const others = (id: string, slots: Slots, slot: string) =>
       [...(slots.get(slot) ?? [])].filter((other) => other !== id && keeps(other, slot))
@@ -321,16 +362,18 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     /** У прежних хозяев не вернулось: их строки «запись целиком» нужны и в предпросмотре. */
     const notReturned = new Set<string>()
     for (;;) {
-      const blocked: [id: string, field: KeyField | null][] = []
-      for (const [id, { plan, back }] of drafts) {
-        const leaves = plan.action.kind === 'trash' ? KEY_FIELDS : [...back.keys()]
-        for (const field of leaves) {
+      const blocked: [id: string, field: KeyField | 'deletedAt' | null][] = []
+      for (const [id, { back, leaves }] of drafts) {
+        for (const field of KEY_FIELDS) {
+          // Что отнимает номер: возврат прежнего списка, а без него — корзина.
+          const cause = back.has(field) ? field : leaves
+          if (cause === undefined) continue
           const lost = (received.get(id) ?? []).filter(
             (slot) => slot.startsWith(`${field}:`) && !keeps(id, slot) && lostFrom(id, field, slot),
           )
           if (lost.length === 0) continue
           for (const slot of lost) for (const giver of taken.get(slot) ?? []) notReturned.add(giver)
-          blocked.push([id, plan.action.kind === 'trash' ? null : field])
+          blocked.push([id, cause])
         }
       }
       if (blocked.length === 0) {
@@ -368,8 +411,9 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
 /** Какие из `emails` планы `pending` уберут у своих контактов. */
 function leavingEmails(emails: readonly string[], pending: readonly RecordPlan[]): LeavingEmail[] {
   return pending.flatMap((plan) => {
-    const back = draftOf(plan).back.get('emails')
-    if (back === undefined && plan.action.kind !== 'trash') return []
+    const { back: lists, leaves } = draftOf(plan)
+    const back = lists.get('emails')
+    if (back === undefined && leaves === undefined) return []
     return emails
       .filter((email) => !back?.has(slotOf('emails', email)))
       .map((email) => ({ contactId: plan.ref.entityId, email }))

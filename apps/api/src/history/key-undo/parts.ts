@@ -1,12 +1,14 @@
 import type { Database } from '@alpi/db'
 import { can, type UndoLaterEdit } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
-import { recordChanges } from '../../change-log/record.ts'
+import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import { dealContextOf } from '../../deals/store.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
+import { OUT_OF_TRASH } from '../../trash/mark.ts'
+import { skipWhole } from '../undo/engine.ts'
 import {
   CONTACT_UNDO_BASE,
   DEAL_UNDO_BASE,
@@ -21,6 +23,7 @@ import {
   type UndoRecordState,
   UndoRefusal,
 } from '../undo/registry.ts'
+import { trashedByOperations } from '../undo/returning.ts'
 
 // Части обработчиков движка отката для отката ключа за период (тикеты crm-history/05, 11;
 // .scratch/crm-history/spec.md, «Как идёт откат», «Откат изменений ключа за период»; пункты 2,
@@ -30,12 +33,15 @@ import {
 // от любого автора (человек, другой ключ, тот же ключ вне периода, источник регистраций, массовая
 // операция, другой откат), кроме откатываемых операций и самого отката:
 //
-// - заметка и файл — в корзину тикета 02 (trash/attached.ts); право — право на запись, к которой
-//   они прикреплены, для того же действия (убрать — «удалять», как удаление чужой заметки);
+// - заметка и файл — в корзину тикета 02 (trash/attached.ts); право — право на запись, к которой они
+//   прикреплены, для того же действия (убрать — «удалять», как удаление чужой заметки). Файл,
+//   который ключ убрал в корзину, возвращается, а возвращённый им уходит обратно (тикет
+//   crm-integrations-api/30);
 // - строка товаров — удаляется, как удаление строки руками (deals/lines.ts, removeLine): с
 //   историей `products` сделки от имени того, кто откатывает; право — «сделки: изменять» и
 //   охват сделки; правка — строка истории `products` этой сделки (решено без владельца —
-//   подтвердить);
+//   подтвердить). Сделку потом убрал в корзину сам ключ — строка уходит из неё ещё в корзине,
+//   раньше возврата суммы и самой сделки; убрал кто-то другой — TRASHED_AFTER;
 // - сделка, контакт, организация — заметка или файл, добавленные к ним после создания (строки
 //   товаров сделки — уже строки истории `products`); сделка и контакт — ещё регистрация,
 //   привязанная к ним: приём регистраций (intake/process.ts) пишет её без строки истории записи.
@@ -133,7 +139,7 @@ function attachedBase(table: AttachedType, notFound: string): UndoHandlerPart {
       return allowed
     },
     async trash(trx, id, ctx) {
-      if (!(await trashAttached(trx, table, id, ctx.actorId))) throw new UndoRefusal(notFound)
+      if (!(await trashAttached(trx, table, id, ctx))) throw new UndoRefusal(notFound)
     },
   }
 }
@@ -149,6 +155,22 @@ async function parentScope(
   const ids = [...new Set(rows.flatMap((r) => (r.parent ? [r.parent.id] : [])))]
   const inScope = PARENT_BASE[type].inScope as UndoEntityHandler['inScope']
   return ids.length === 0 ? new Set() : inScope(trx, ids, ctx, purpose)
+}
+
+/**
+ * Вернуть заметку или файл из корзины: право — «корзина: изменять», как у маршрута `…/restore`.
+ * Ответ — строка истории для вызывающего.
+ */
+async function untrashAttached(
+  trx: Transaction<Database>,
+  table: AttachedType,
+  id: string,
+  deletedAt: Date | string,
+  ctx: UndoContext,
+): Promise<FieldChange> {
+  if (!can(ctx.access.permissions, 'trash', 'edit')) throw new UndoRefusal('PERMISSION_DENIED')
+  await trx.updateTable(table).set(OUT_OF_TRASH).where('id', '=', id).execute()
+  return { field: 'deletedAt', before: new Date(deletedAt).toISOString(), after: null }
 }
 
 /**
@@ -195,16 +217,8 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
         // человек, а его правки откатом ключа не откатываются.
         if (value !== null) throw new UndoRefusal('INVALID_VALUE')
         if (note.deleted_at === null) continue
-        if (!can(ctx.access.permissions, 'trash', 'edit'))
-          throw new UndoRefusal('PERMISSION_DENIED')
-        await trx
-          .updateTable('note')
-          .set({ deleted_at: null, deleted_by: null, deleted_by_api_key_id: null })
-          .where('id', '=', id)
-          .execute()
-        await recordChanges(author, { type: 'note', id }, [
-          { field: 'deletedAt', before: new Date(note.deleted_at).toISOString(), after: null },
-        ])
+        const change = await untrashAttached(trx, 'note', id, note.deleted_at, ctx)
+        await recordChanges(author, { type: 'note', id }, [change])
       } else {
         throw new Error(`откат заметки: поле ${field} без обработчика`)
       }
@@ -212,14 +226,47 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
   },
 }
 
-export const FILE_UNDO_BASE: UndoHandlerPart = attachedBase('file', 'FILE_NOT_FOUND')
+const FILE_BASE = attachedBase('file', 'FILE_NOT_FOUND')
+
+/**
+ * Файл: основа вложения и `deletedAt` в обе стороны (тикет crm-integrations-api/30) — ключ и убирает
+ * файлы в корзину, и возвращает. Обратно в корзину — с правом «удалять» запись файла.
+ */
+export const FILE_UNDO_BASE: UndoHandlerPart = {
+  ...FILE_BASE,
+  fields: new Set(['deletedAt']),
+  async revert(trx, id, values, ctx) {
+    const author = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
+    for (const { value } of values) {
+      const file = await trx
+        .selectFrom('file')
+        .select('deleted_at')
+        .where('id', '=', id)
+        .executeTakeFirst()
+      if (!file) throw new UndoRefusal('FILE_NOT_FOUND')
+      if ((file.deleted_at === null) === (value === null)) continue
+      if (file.deleted_at !== null) {
+        const change = await untrashAttached(trx, 'file', id, file.deleted_at, ctx)
+        await recordChanges(author, { type: 'file', id }, [change])
+        continue
+      }
+      if (!(await FILE_BASE.inScope?.(trx, [id], ctx, 'trash'))?.has(id)) {
+        throw new UndoRefusal('PERMISSION_DENIED')
+      }
+      const deletedAt = await trashAttached(trx, 'file', id, ctx)
+      await recordChanges(author, { type: 'file', id }, [
+        { field: 'deletedAt', before: null, after: deletedAt?.toISOString() },
+      ])
+    }
+  },
+}
 
 /** Строки товаров `ids` и их сделки. */
 function lineRows(trx: Transaction<Database>, ids: readonly string[]) {
   return trx
     .selectFrom('deal_product')
-    .select(['id', 'deal_id'])
-    .where('id', 'in', [...ids])
+    .select(['deal_product.id', 'deal_product.deal_id'])
+    .where('deal_product.id', 'in', [...ids])
 }
 
 /** Правка из запроса: время и автор — пользователь, ключ API или источник регистраций. */
@@ -292,10 +339,34 @@ export const DEAL_PRODUCT_UNDO_BASE: UndoHandlerPart = {
     const deals = await inScope(trx, [...new Set(rows.map((r) => r.deal_id))], ctx, 'revert')
     return new Set(rows.filter((r) => deals.has(r.deal_id)).map((r) => r.id))
   },
+  async settle(trx, plans, operationIds) {
+    const ids = plans.flatMap((p) => (p.action.kind === 'trash' ? [p.ref.entityId] : []))
+    if (ids.length === 0) return [...plans]
+    const lines = await lineRows(trx, ids)
+      .innerJoin('deal', 'deal.id', 'deal_product.deal_id')
+      .where('deal.deleted_at', 'is not', null)
+      .execute()
+    const own = await trashedByOperations(
+      trx,
+      'deal',
+      lines.map((line) => line.deal_id),
+      operationIds,
+    )
+    const closed = new Set(lines.flatMap((line) => (own.has(line.deal_id) ? [] : [line.id])))
+    return plans.map((plan) =>
+      closed.has(plan.ref.entityId)
+        ? {
+            ref: plan.ref,
+            items: [skipWhole(plan.ref, 'TRASHED_AFTER')],
+            action: { kind: 'none' },
+          }
+        : plan,
+    )
+  },
   async trash(trx, id, ctx) {
     const line = await lineRows(trx, [id]).executeTakeFirst()
     if (!line) throw new UndoRefusal('LINE_NOT_FOUND')
-    refused(await removeLine(dealContextOf(trx, ctx), line.deal_id, id))
+    refused(await removeLine(dealContextOf(trx, ctx), line.deal_id, id, { inTrash: true }))
   },
   async editAfter(trx, id, since, operationIds) {
     const line = await lineRows(trx, [id]).executeTakeFirst()
@@ -337,7 +408,7 @@ function attachedEdits(type: EntityType): UndoHandlerPart {
           from note n
           where ${sql.ref(`n.${column}`)} = ${id} and ${notCreatedBy('note', 'n')}
           union all
-          select f.created_at, f.author_id::text, null, null
+          select f.created_at, f.author_id::text, f.author_api_key_id::text, null
           from file f
           where ${sql.ref(`f.${column}`)} = ${id} and ${notCreatedBy('file', 'f')}
           ${registrations}

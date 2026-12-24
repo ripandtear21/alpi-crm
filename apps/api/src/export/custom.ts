@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { type FieldMoney, hasOptions, parseCustomRef } from '@alpi/shared'
+import { customFieldOf, type FieldMoney, fieldName, hasOptions } from '@alpi/shared'
 import type { Kysely } from 'kysely'
 import type { CatalogField } from '../filters/custom.ts'
 import type { CsvValue, ExportLanguage } from './csv.ts'
@@ -7,7 +7,8 @@ import type { CsvValue, ExportLanguage } from './csv.ts'
 // Колонки пользовательских полей в выгрузке CSV (тикет crm-fields/07): заголовок — название
 // поля на языке выгрузки, значение — как в интерфейсе: варианты и пользователи — названиями,
 // деньги — «сумма валюта», интервал дат — «с — по», да/нет — словом. Колонки только из
-// каталога того, кто выгружает (filters/custom.ts): скрытое от роли поле в файл не попадает.
+// каталога того, кто выгружает (filters/custom.ts): скрытое от роли поле в файл не попадает. У
+// сделок — ещё колонки полей контакта и организации, `contact.custom.<id>` (тикет crm-filters/43).
 
 /** Названия вариантов и пользователей для значений выгрузки. */
 export interface CustomNames {
@@ -20,14 +21,17 @@ const BOOLEAN_LABELS: Record<ExportLanguage, [string, string]> = {
   ru: ['Да', 'Нет'],
 }
 
-/** Поле колонки `custom.<id>` из каталога; системная колонка — undefined. */
-export function customColumnField(
-  column: string,
-  custom: readonly CatalogField[],
-): CatalogField | undefined {
-  const ref = parseCustomRef(column)
-  return ref ? custom.find((field) => field.id === ref.key) : undefined
+const RECORD_LABELS: Record<ExportLanguage, Record<'contact' | 'organization', string>> = {
+  uk: { contact: 'Контакт', organization: 'Організація' },
+  ru: { contact: 'Контакт', organization: 'Организация' },
 }
+
+/** Заголовок поля контакта или организации сделки — как в списке: «Телефон (Контакт)». */
+export const relatedHeader = (
+  name: string,
+  record: 'contact' | 'organization',
+  language: ExportLanguage,
+): string => `${name} (${RECORD_LABELS[language][record]})`
 
 /** Заголовки колонок пользовательских полей: `custom.<id>` → название на языке выгрузки. */
 export function customHeaders(
@@ -37,8 +41,13 @@ export function customHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {}
   for (const column of columns) {
-    const field = customColumnField(column, custom)
-    if (field) headers[column] = language === 'ru' ? (field.nameRu ?? field.nameUk) : field.nameUk
+    const field = customFieldOf(custom, column)
+    if (!field) continue
+    const name = fieldName(field, language)
+    headers[column] =
+      field.via === 'contact' || field.via === 'organization'
+        ? relatedHeader(name, field.via, language)
+        : name
   }
   return headers
 }

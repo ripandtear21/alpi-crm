@@ -1,4 +1,6 @@
 import type {
+  DealProductSummary,
+  DealRegistrationField,
   FieldDefinitionSummary,
   FieldEntity,
   FilterEntity,
@@ -51,6 +53,9 @@ export interface DealRow {
   wonAt: string | null
   lostAt: string | null
   archivedAt: string | null
+  /** Ожидаемая дата закрытия, ГГГГ-ММ-ДД, и время последнего изменения (тикет crm-filters/43). */
+  expectedCloseDate: string | null
+  updatedAt: string
   /** Значения видимых пользователю пользовательских полей (тикет crm-fields/07). */
   custom?: CustomValues
   /** Метка следующей задачи (тикет crm-tasks/07); у выигранной и проигранной — null. */
@@ -67,6 +72,10 @@ export interface DealRow {
   organizationWebsite?: string | null
   /** Свои поля организации по коду — только запрошенные `organization.custom.<id>`. */
   organizationCustom?: CustomValues
+  /** Товары сделки — только с колонкой `products` в запросе (тикет crm-filters/43). */
+  productSummary?: DealProductSummary
+  /** Последняя заявка сделки — запрошенные поля; null — заявок нет. */
+  lastRegistration?: Partial<Record<DealRegistrationField, string | null>> | null
 }
 
 /**

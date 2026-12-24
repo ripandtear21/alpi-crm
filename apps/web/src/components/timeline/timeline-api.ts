@@ -24,7 +24,7 @@ export type TimelineEntity = 'deals' | 'contacts' | 'organizations'
 export const TIMELINE_KINDS = ['note', 'file', 'change', 'task', 'webinar_view'] as const
 export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 
-/** Наибольший файл — как в API (apps/api/src/files/files.ts, MAX_FILE_BYTES). */
+/** Наибольший файл — как в API (apps/api/src/files/openapi.ts, MAX_FILE_BYTES). */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024
 
 /**

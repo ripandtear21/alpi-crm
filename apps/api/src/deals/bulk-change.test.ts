@@ -750,6 +750,29 @@ describe('массовые действия карточки сделки', () =
     expect((await snapshot(id)).amount).toBe(70)
   })
 
+  it('дата, которую мимо истории уже вернули к прежней, отмене не мешает, другая — остаётся', async () => {
+    const ids = await seed(2)
+    const [back = '', other = ''] = ids
+    const before = await Promise.all(ids.map(snapshot))
+    const job = await bulk(head, 'deals.close_date', ids, { expectedCloseDate: '2027-02-01' })
+    // Как синхронизация с Pipedrive: без строки истории.
+    const write = (id: string, date: string | null) =>
+      h.owner.updateTable('deal').set({ expected_close_date: date }).where('id', '=', id).execute()
+    await write(back, before[0]?.expectedCloseDate ?? null)
+    await write(other, '2027-03-01')
+
+    const report = await undo(job.id)
+
+    expect(report.items.filter((i) => i.entityId === back)).toMatchObject([
+      { field: 'expectedCloseDate', outcome: 'reverted', reason: null },
+    ])
+    expect(await snapshot(back)).toEqual(before[0])
+    expect(report.items.filter((i) => i.entityId === other)).toMatchObject([
+      { field: 'expectedCloseDate', reason: 'CHANGED_AFTER', laterEdit: null },
+    ])
+    expect((await snapshot(other)).expectedCloseDate).toBe('2027-03-01')
+  })
+
   // ---- Перенос --------------------------------------------------------------------------------
 
   describe('перенос в другую воронку', () => {

@@ -4,6 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
+import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { defaultProjectId, ownerIn, type PartyHomes, partyHomes } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
@@ -531,8 +532,7 @@ async function writeLead(
         ...values,
         trashed_contact_id: contact.trashedContactId,
         archived_at: null,
-        deleted_at: null,
-        deleted_by: null,
+        ...OUT_OF_TRASH,
         updated_at: pd.updatedAt,
       })
       .where('id', '=', id)

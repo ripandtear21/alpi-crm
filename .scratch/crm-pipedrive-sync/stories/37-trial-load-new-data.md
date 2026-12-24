@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 37 · PR: - · Language: ru
 
 ## 2. Копия контакта там, где его лид
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:469-486` · key lines: 479, 484
+Code: `apps/api/src/pipedrive-sync/contacts.ts:470-487` · key lines: 480, 485
 ```ts
 export function neededProjects(
   entity: PartyEntity,
@@ -39,7 +39,7 @@ export function neededProjects(
 
 ## 3. Ответственный лида доступа не получает
 
-Code: `apps/api/src/pipedrive-sync/leads.ts:365-378` · key lines: 376, 377
+Code: `apps/api/src/pipedrive-sync/leads.ts:366-379` · key lines: 377, 378
 ```ts
 async function isVisiting(
   { db, homes = (entity, id) => homeProjects(db, entity, id, null) }: LeadSyncContext,
@@ -65,11 +65,12 @@ async function isVisiting(
 
 ## 4. Чья сделка в корзине
 
-Code: `apps/api/src/pipedrive-sync/trash-links.ts:96-106` · key lines: 98, 100
+Code: `apps/api/src/pipedrive-sync/trash-links.ts:98-109` · key lines: 101, 103
 ```ts
 export const dealTrashedBySync = (table: string) => {
   const column = (name: string) => sql.ref(`${table}.${name}`)
   return sql<boolean>`(${column('deleted_at')} is not null and ${column('deleted_by')} is null
+    and ${column('deleted_by_api_key_id')} is null
     and ${column('merged_into_id')} is null
     and not exists (
       select 1 from change_log c
@@ -80,15 +81,15 @@ export const dealTrashedBySync = (table: string) => {
 }
 ```
 
-- Что делает: отличает сделку, которую убрала в корзину синхронизация, от удалённой в CRM: удаление в CRM пишет в журнал `deletedAt`, синхронизация не пишет.
-- Почему здесь: пустой `deleted_by` бывает и у ключа API; признак без миграции — журнал. Решение управляющей сессии, вариант А.
+- Что делает: отличает сделку, которую убрала в корзину синхронизация, от удалённой в CRM: у той записан человек или ключ API, а в журнале есть `deletedAt`; синхронизация не пишет ни того, ни другого.
+- Почему здесь: ключ API у самой записи хранится только с миграции 0086 (main); у удалённых раньше признак один — журнал. Решение управляющей сессии, вариант А.
 - Без него: синхронизация вернула бы сделку, которую удалил человек или другая программа.
 - Требование: [Что сделать, пункт о найденных ошибках](../issues/37-trial-load-new-data.md#что-сделать)
-- Риски и пробелы test-ов: тесты: удаление человеком, ключом API, вместе с контактом и слияние — не возвращаются. Время сравнивается с запасом 2 мс: в журнале миллисекунды.
+- Риски и пробелы test-ов: тесты: удаление человеком, ключом API (и без записи в журнале), вместе с контактом и слияние — не возвращаются. Время сравнивается с запасом 2 мс: в журнале миллисекунды.
 
 ## 5. Та же версия возвращает сделку
 
-Code: `apps/api/src/pipedrive-sync/deals.ts:679-683` · key lines: 680, 682
+Code: `apps/api/src/pipedrive-sync/deals.ts:680-684` · key lines: 681, 683
 ```ts
   const comeBack =
     ctx.fresh === true &&
@@ -127,7 +128,7 @@ Code: `apps/api/src/pipedrive-sync/reconcile.ts:354-363` · key lines: 354, 356,
 
 ## 7. Один «дом» у загрузки, опроса и сверки
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:612-623` · key lines: 619, 621
+Code: `apps/api/src/pipedrive-sync/contacts.ts:613-624` · key lines: 620, 622
 ```ts
 export async function homeProjects(
   db: Kysely<Database>,
@@ -192,7 +193,7 @@ async function completeList(
 
 ## 9. Поиск по индексу под защитой строк
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:519-521` · key lines: 521
+Code: `apps/api/src/pipedrive-sync/contacts.ts:520-522` · key lines: 522
 ```ts
 const linksOf = (type: 'deal' | 'contact', ids: RawBuilder<unknown>) =>
   sql`select l.external_id, l.entity_id from external_link l where l.entity_type = ${type}
@@ -304,17 +305,17 @@ export async function* compareContent(
 
 ## 13. Как проверено
 
-- `pnpm vitest run` по файлам модуля `pipedrive-sync`, которых коснулась правка, — код 0; перебор обрывов — в CI.
+- `pnpm vitest run` по файлам модуля `pipedrive-sync`, которых коснулась правка, — код 0 до вливания main 5317feeb; после него и перебор обрывов — в CI.
 - Полный объём, обрывы, миграции и скорость — на GitHub, во временной ветке; числа и ссылка — в «Результате» тикета и в `docs/setup/pipedrive-sync.md`.
 
 ## Проверить себя
 
 1. Почему сделку той же версии возвращают опрос и сверка, но не повтор загрузки?
    - Ответ: Загрузка может читать старый архив, а в Pipedrive сделку уже удалили. Опрос и сверка только что прочитали её живой.
-   - Строки: `apps/api/src/pipedrive-sync/deals.ts:679-683`
+   - Строки: `apps/api/src/pipedrive-sync/deals.ts:680-684`
 2. У человека сделки во «Франче» и лид в ALPI. Куда попадёт его задача без сделки и почему?
    - Ответ: Во «Франч». Копия в ALPI заведена ради лида, своих сделок там нет, а «дом» считается только по своим сделкам.
-   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:612-623`
+   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:613-624`
 3. Почему нельзя узнать удаление в CRM по пустому полю «кто удалил»?
    - Ответ: У удаления ключом API оно тоже пустое. Различает журнал: удаление в CRM туда пишет, синхронизация нет.
-   - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:96-106`
+   - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:98-109`

@@ -25,6 +25,7 @@ import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 import type { EntityRef } from '../timeline/entity.ts'
 import type { AttachedType } from './attached.ts'
+import { deleterKeyName } from './mark.ts'
 import { TRASH_RETENTION_DAYS } from './purge.ts'
 
 // Корзина (тикет crm-deals/12; spec.md MVP, раздел 5.5): `GET /v1/trash?type=deal|contact|
@@ -35,7 +36,7 @@ import { TRASH_RETENTION_DAYS } from './purge.ts'
 // «корзина: изменять»), удалить окончательно — DELETE /v1/<раздел>/:id/permanent («корзина:
 // удалять»): маршруты разделов.
 //
-// Заметки и файлы (`type=note|file`, тикет crm-history/02; в корзину их кладёт только откат) видны
+// Заметки и файлы (`type=note|file`, тикет crm-history/02; в корзину их кладут откат и ключ API) видны
 // тому, кто видит их запись: право «смотреть» её часть системы, запись в охвате чтения и не в
 // корзине (вложения записи из корзины уходят и возвращаются вместе с ней). У каждого — ссылка на
 // запись (`record`). Восстановить и удалить — маршруты записи: `/v1/<раздел>/:id/notes/:noteId/
@@ -65,8 +66,8 @@ export interface TrashItem {
   title: string
   deletedAt: string
   /**
-   * Кто удалил: имя пользователя или название ключа API (заметку, тикет crm-history/12); null —
-   * неизвестно (удалена вместе с контактом системой и т. п.).
+   * Кто удалил: имя пользователя или название ключа API; null — неизвестно (удалена
+   * синхронизацией с Pipedrive и т. п.).
    */
   deletedByName: string | null
   /** Когда запись удалится окончательно. */
@@ -96,11 +97,8 @@ interface Row {
   title: string
   deleted_at: string
   deleted_by: string | null
-  /**
-   * Название ключа API, положившего заметку (тикет crm-history/12) или задачу (тикет
-   * crm-tasks/04) в корзину; у прочих нет.
-   */
-  deleted_by_key_name?: string | null
+  /** Название ключа API, положившего запись в корзину; null — не ключ. */
+  deleted_by_key_name: string | null
   /** Ссылки заметки и файла на запись; у записей их нет. */
   deal_id?: string | null
   contact_id?: string | null
@@ -143,12 +141,7 @@ async function attachedRows(
     .select(['a.id', 'a.deleted_by', 'a.deal_id', 'a.contact_id', 'a.organization_id'])
     .select((type === 'note' ? noteStartOf('a.text') : sql<string>`a.name`).as('title'))
     .select(key.text.as('deleted_at'))
-    .select(
-      (type === 'note'
-        ? sql<string | null>`(select k.name from api_key k where k.id = a.deleted_by_api_key_id)`
-        : sql<string | null>`null`
-      ).as('deleted_by_key_name'),
-    )
+    .select(deleterKeyName('a.deleted_by_api_key_id').as('deleted_by_key_name'))
     .where('a.deleted_at', 'is not', null)
     .where((eb) =>
       eb.or([
@@ -221,6 +214,7 @@ async function trashRows(
         .selectFrom('deal')
         .select(['deal.id', 'deal.title', 'deal.deleted_by'])
         .select(key.text.as('deleted_at'))
+        .select(deleterKeyName('deal.deleted_by_api_key_id').as('deleted_by_key_name'))
         .where('deal.deleted_at', 'is not', null)
         // Слитая сделка скрыта и в корзине (тикет crm-intake/02).
         .where('deal.merged_into_id', 'is', null)
@@ -239,6 +233,7 @@ async function trashRows(
         .select(['contact.id', 'contact.deleted_by'])
         .select(sql<string>`concat_ws(' ', contact.first_name, contact.last_name)`.as('title'))
         .select(key.text.as('deleted_at'))
+        .select(deleterKeyName('contact.deleted_by_api_key_id').as('deleted_by_key_name'))
         .select(
           sql<number>`(select count(*)::int from registration r where r.contact_id = contact.id)`.as(
             'registrations',
@@ -258,6 +253,7 @@ async function trashRows(
         .selectFrom('organization')
         .select(['organization.id', 'organization.name as title', 'organization.deleted_by'])
         .select(key.text.as('deleted_at'))
+        .select(deleterKeyName('organization.deleted_by_api_key_id').as('deleted_by_key_name'))
         .where('organization.deleted_at', 'is not', null)
         .orderBy('organization.deleted_at', 'desc')
         .orderBy('organization.id', 'desc')
@@ -272,13 +268,7 @@ async function trashRows(
         .selectFrom('task')
         .select(['task.id', 'task.subject as title', 'task.deleted_by'])
         .select(key.text.as('deleted_at'))
-        .select(
-          sql<
-            string | null
-          >`(select k.name from api_key k where k.id = task.deleted_by_api_key_id)`.as(
-            'deleted_by_key_name',
-          ),
-        )
+        .select(deleterKeyName('task.deleted_by_api_key_id').as('deleted_by_key_name'))
         .where('task.deleted_at', 'is not', null)
         .where(taskReadPredicate({ permissions, viewer }))
         .orderBy('task.deleted_at', 'desc')

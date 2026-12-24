@@ -1,13 +1,14 @@
 import type { Database } from '@alpi/db'
-import { internationalPhone, isPhoneLike, phoneSearchDigits, type Scope } from '@alpi/shared'
+import { isPhoneLike, phoneQuery, type Scope } from '@alpi/shared'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import { likePattern } from '../contacts/http.ts'
 import { withPhoneKey } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import type { Viewer } from '../roles/scope.ts'
 
-// Как строка поиска превращается в условия и кандидатов: общее у быстрого поиска (search.ts) и
-// выбора контакта в окнах, `GET /v1/contacts?q=` (contacts/contacts.ts, тикет crm-deals/19). Правила
+// Как строка поиска превращается в условия и кандидатов: общее у быстрого поиска (search.ts),
+// выбора контакта в окнах, `GET /v1/contacts?q=` (contacts/contacts.ts, тикет crm-deals/19), и
+// поиска на экране «Дублі» (duplicates/routes.ts, тикет crm-deals/31). Правила
 // и причины — в шапке search.ts.
 
 /** Короче — быстрый поиск не ищет. */
@@ -44,9 +45,9 @@ export type ContactMatch = { q: string } & (
 export function parseMatch(q: string): ContactMatch {
   if (q.includes('@')) return { q, kind: 'email', pattern: likePattern(q.toLowerCase()) }
   if (isPhoneLike(q)) {
-    const key = internationalPhone(q)
-    if (key !== null) return { q, kind: 'phone', key }
-    return { q, kind: 'phone-digits', pattern: likePattern(phoneSearchDigits(q)) }
+    const phone = phoneQuery(q)
+    if ('full' in phone) return { q, kind: 'phone', key: phone.full }
+    return { q, kind: 'phone-digits', pattern: likePattern(phone.part) }
   }
   return { q, kind: 'text', pattern: likePattern(q) }
 }
@@ -92,7 +93,8 @@ export async function rankedRows<T>(
   return build('all').execute()
 }
 
-const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
+/** Имя контакта одной строкой — столбцы таблицы `contact` запроса. */
+export const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
 
 /** Подзапрос id контактов, подходящих под запрос, — ещё без корзины и охвата. */
 export function contactCandidates(match: ContactMatch, matches: TextMatches = 'all') {
@@ -110,7 +112,62 @@ export function contactCandidates(match: ContactMatch, matches: TextMatches = 'a
   }
 }
 
-/** Контакты под запрос в охвате чтения, вне корзины: первые `limit`. */
+/**
+ * Какие из контактов `ids` подходят под запрос. Корзину и охват проверил вызывающий: сюда приходят
+ * только контакты, которые пользователь и так видит.
+ */
+export async function matchingAmong(
+  db: Kysely<Database>,
+  match: ContactMatch,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  if (match.kind === 'text') await setSimilarityThreshold(db, WORD_SIMILARITY_THRESHOLD)
+  const rows = await db
+    .selectFrom('contact')
+    .select('id')
+    .where('id', '=', sql<string>`any(${sql.val(ids)}::uuid[])`)
+    .where('id', 'in', contactCandidates(match))
+    .execute()
+  return new Set(rows.map((row) => row.id))
+}
+
+/** Со стольких совпадений номер или email — частый запрос: «380» есть почти у каждого клиента. */
+const FREQUENT_MATCHES = 5_000
+/** Среди скольких первых по порядку выдачи записей частый запрос ищется сначала. */
+export const NEAREST_ROWS = 3_000
+
+/** Частый ли запрос: часть номера или email, которая есть у тысяч клиентов. */
+async function isFrequent(db: Kysely<Database>, match: ContactMatch): Promise<boolean> {
+  if (match.kind !== 'phone-digits' && match.kind !== 'email') return false
+  const view = match.kind === 'email' ? 'contact_email_search' : 'contact_phone_search'
+  const { rows } = await sql<{ count: number }>`
+    select count(*)::int as count from (
+      select id from ${sql.table(view)} where text like ${match.pattern} limit ${FREQUENT_MATCHES}
+    ) found`.execute(db)
+  return (rows[0]?.count ?? 0) >= FREQUENT_MATCHES
+}
+
+/**
+ * Первые `count` строк поиска по телефону или email. У частого запроса охват пришлось бы проверить
+ * у каждого из ста с лишним тысяч совпавших клиентов, поэтому сначала он ищется среди первых
+ * NEAREST_ROWS записей в порядке выдачи (`build(true)`): набралось — остальные всё равно стояли бы
+ * ниже. Не набралось — полный поиск, выдача от этого шага не зависит (phones-plan.test.ts).
+ */
+export async function nearestRows<T>(
+  db: Kysely<Database>,
+  match: ContactMatch,
+  build: (nearest: boolean) => { execute(): Promise<T[]> },
+  count = GROUP_ROWS,
+): Promise<T[]> {
+  if (await isFrequent(db, match)) {
+    const rows = await build(true).execute()
+    if (rows.length >= count) return rows
+  }
+  return build(false).execute()
+}
+
+/** Контакты под запрос в охвате чтения, вне корзины: первые `limit`; `nearest` — nearestRows. */
 export function contactsQuery(
   db: Kysely<Database>,
   match: ContactMatch,
@@ -118,6 +175,7 @@ export function contactsQuery(
   viewer: Viewer,
   matches: TextMatches = 'all',
   limit = GROUP_ROWS,
+  nearest = false,
 ) {
   let ordered = db
     .selectFrom('contact')
@@ -125,6 +183,14 @@ export function contactsQuery(
     .where('id', 'in', contactCandidates(match, matches))
     .where('deleted_at', 'is', null)
     .where((eb) => contactScopePredicate(eb, scope, viewer))
+  if (nearest) {
+    ordered = ordered.where(
+      'id',
+      'in',
+      sql<string>`(select id from contact where deleted_at is null
+        order by first_name, last_name, id limit ${NEAREST_ROWS})`,
+    )
+  }
   // Телефон и email совпадают целиком или подстрокой — похожесть имени тут ни при чём.
   if (match.kind === 'text') {
     ordered = ordered.orderBy(sql`word_similarity(${match.q}, ${CONTACT_NAME})`, 'desc')

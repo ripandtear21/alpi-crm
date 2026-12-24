@@ -23,6 +23,7 @@ import { dealLabelsRoutes } from './deal-labels/deal-labels.ts'
 import { dealsRoutes, pipelineAggregatesRoutes } from './deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from './deals/dependents.ts'
 import { dealListRoutes } from './deals/list-routes.ts'
+import { isDealCreate, MAX_NEW_DEAL_BODY_BYTES } from './deals/openapi.ts'
 import { stageEntriesRoutes } from './deals/stage-entries.ts'
 import { CUSTOM_FIELD_REQUIREMENTS, type StageRequirements } from './deals/stage-requirements.ts'
 import { duplicatesRoutes } from './duplicates/routes.ts'
@@ -82,7 +83,8 @@ import { NO_WEBHOOKS, webhookEndpointsRoutes } from './webhook-endpoints/routes.
  * доходить до разбора JSON и до транзакции проекта. Загрузка файлов (files/files.ts) идёт мимо
  * этого предела: у неё свой, 25 МБ, на своём маршруте; у записи заметок и задач — тоже свой,
  * MAX_NOTE_BODY_BYTES (notes/openapi.ts), и у запуска массовой операции — MAX_BULK_BODY_BYTES
- * (bulk/routes.ts). Приём регистраций /intake — только с этим.
+ * (bulk/routes.ts), и у создания сделки с товарами — MAX_NEW_DEAL_BODY_BYTES (deals/openapi.ts).
+ * Приём регистраций /intake — только с этим.
  */
 export const MAX_BODY_BYTES = 100 * 1024
 
@@ -292,6 +294,7 @@ export function createApp({
   const usualBody = jsonBodyLimit(MAX_BODY_BYTES)
   const longTextBody = jsonBodyLimit(MAX_NOTE_BODY_BYTES)
   const bulkBody = jsonBodyLimit(MAX_BULK_BODY_BYTES)
+  const newDealBody = jsonBodyLimit(MAX_NEW_DEAL_BODY_BYTES)
   const sessionGuard = accessGuard(auth, watchAddress)
   const v1 = v1Routes({
     stageDeals,
@@ -318,6 +321,7 @@ export function createApp({
         const { method, path } = c.req
         if (isFileUpload(method, path)) return next()
         if (isBulkLaunch(method, path)) return bulkBody(c, next)
+        if (isDealCreate(method, path)) return newDealBody(c, next)
         return hasLongText(method, path) ? longTextBody(c, next) : usualBody(c, next)
       })
       // Приём регистраций (/api/intake, эпик crm-intake): только ключ источника — до проверки

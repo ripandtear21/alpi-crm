@@ -5,7 +5,7 @@ import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import { contactsQuery, rankedRows, setSimilarityThreshold, type TextMatches } from './match.ts'
-import { dealsQuery, parseQuery, type SearchResponse } from './search.ts'
+import { dealsByNameQuery, dealsQuery, parseQuery, type SearchResponse } from './search.ts'
 
 // Быстрый поиск (тикет crm-deals/08): телефон в любом формате, email, имя с опечаткой,
 // изоляция проектов, охват роли и признак «есть ещё», архив и корзина, план запроса на
@@ -507,6 +507,19 @@ describe('быстрый поиск', () => {
             for (const build of [
               (matches?: TextMatches) => dealsQuery(trx, query, scope, viewer, matches),
               (matches?: TextMatches) => contactsQuery(trx, query, scope, viewer, matches),
+              // Окно слияния сделок: название или имя основного контакта (тикет crm-deals/31).
+              ...(query.kind === 'text'
+                ? [
+                    (matches?: TextMatches) =>
+                      dealsByNameQuery(
+                        trx,
+                        query,
+                        { deals: scope, contacts: scope },
+                        viewer,
+                        matches,
+                      ),
+                  ]
+                : []),
             ]) {
               const found = await rankedRows<{ id: string }>(trx, (matches) => {
                 steps.push(matches)
@@ -516,7 +529,7 @@ describe('быстрый поиск', () => {
               const all = (await build().execute()) as { id: string }[]
               expect(found, `${q}, ${scope}`).toEqual(all)
             }
-            if (steps.length < 6) short += 1
+            if (steps.length < 9) short += 1
           })
         }
       }

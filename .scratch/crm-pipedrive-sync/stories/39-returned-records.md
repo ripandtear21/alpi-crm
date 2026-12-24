@@ -9,7 +9,7 @@ Pipedrive один раз не отдал контакт — синхрониз�
 
 ## 2. Какая версия возвращает копию
 
-Code: `apps/api/src/pipedrive-sync/trash-links.ts:136-145` · key lines: 142, 143, 144
+Code: `apps/api/src/pipedrive-sync/trash-links.ts:138-147` · key lines: 144, 145, 146
 ```ts
 export const comesBack = (
   { fresh, confirmed }: ReturnContext,
@@ -80,7 +80,7 @@ async function confirmReturned(
 
 ## 4. Правка в CRM переживает корзину
 
-Code: `apps/api/src/pipedrive-sync/trash-links.ts:152-172` · key lines: 160, 167
+Code: `apps/api/src/pipedrive-sync/trash-links.ts:154-170` · key lines: 162, 167
 ```ts
 export async function restoreEdited(
   trx: Transaction<Database>,
@@ -95,11 +95,7 @@ export async function restoreEdited(
   `.execute(trx)
   const at = rows[0]?.at
   if (!at) return false
-  await trx
-    .updateTable(entity)
-    .set({ deleted_at: null, deleted_by: null })
-    .where('id', '=', id)
-    .execute()
+  await trx.updateTable(entity).set(OUT_OF_TRASH).where('id', '=', id).execute()
   await applySourceTimes(trx, entity, id, { updated_at: at })
   return true
 }
@@ -113,7 +109,7 @@ export async function restoreEdited(
 
 ## 5. Не уверен — не переноси
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:827-844` · key lines: 834, 839, 841, 843
+Code: `apps/api/src/pipedrive-sync/contacts.ts:828-845` · key lines: 835, 840, 842, 844
 ```ts
 export async function homeProject(
   db: Kysely<Database>,
@@ -256,7 +252,7 @@ async function completeArchive(
 
 ## 8. Новый клиент ждёт полного списка
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:924-977` · key lines: 947, 957
+Code: `apps/api/src/pipedrive-sync/contacts.ts:925-978` · key lines: 948, 958
 ```ts
 export async function projectTargets(
   db: Kysely<Database>,
@@ -337,7 +333,7 @@ export async function projectTargets(
    - Строки: `apps/api/src/pipedrive-sync/reconcile.ts:487-523`
 2. Что будет с новой задачей из опроса, если её проект не подтверждён, а в CRM есть непринятая сделка?
    - Ответ: она не пишется и ждёт ночной сверки: в чужом проекте её ответственный получил бы участие.
-   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:827-844`
+   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:828-845`
 3. Почему продолженная загрузка не вернёт контакт, который за это время удалили, даже той же версией?
    - Ответ: её списки из архива, не свежие, а без этого условия копия не возвращается.
-   - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:136-145`
+   - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:138-147`

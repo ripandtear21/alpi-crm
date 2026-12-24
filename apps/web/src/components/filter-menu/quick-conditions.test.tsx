@@ -145,6 +145,28 @@ describe('строка «Додати умову»', () => {
   })
 
   // Тикет crm-deals/19: 201-я метка молча снимала условие, и список показывал все сделки.
+  it('телефон без цифр: прежнее условие действует, ошибка у поля; цифры — новое, пустое — снято (тикет crm-filters/43)', () => {
+    const phone: FilterCondition = { field: 'contact.phone', op: 'contains', value: '067' }
+    const { values } = setup({ kind: 'all' }, undefined, { quick: [phone] })
+    const input = screen.getByLabelText('Значення')
+    for (const text of ['олена', '+']) {
+      fireEvent.change(input, { target: { value: text } })
+      // Номер начинают и с «+»: пока поле не покинули, ошибки нет.
+      expect(screen.queryByText('Введіть хоча б одну цифру номера.')).toBeNull()
+      fireEvent.blur(input)
+      expect(screen.getByText('Введіть хоча б одну цифру номера.')).toBeTruthy()
+      // Условие не снято: иначе список и «вибрати всі за фільтром» взяли бы все сделки.
+      expect(values).toEqual([])
+      expect(screen.queryByRole('button', { name: 'Зберегти як фільтр' })).toBeNull()
+    }
+    fireEvent.change(input, { target: { value: '+38' } })
+    fireEvent.blur(input)
+    expect(screen.queryByText('Введіть хоча б одну цифру номера.')).toBeNull()
+    expect(values.at(-1)?.quick).toEqual([{ ...phone, value: '+38' }])
+    fireEvent.change(input, { target: { value: '' } })
+    expect(values.at(-1)?.quick).toEqual([])
+  })
+
   it('201-е значение: прежнее условие действует, причина видна; лишнее сняли — условие новое', () => {
     const ids = Array.from(
       { length: 201 },

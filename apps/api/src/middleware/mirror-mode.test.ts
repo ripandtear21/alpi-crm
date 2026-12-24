@@ -393,7 +393,7 @@ describe('режим зеркала Pipedrive', () => {
       expect(await snapshot(mirror)).toEqual(before)
     })
 
-    it('ключ API: изменение сделки, контакт и задача — 409; файл, массовая операция и корзина закрыты ключу при любой роли — 403; база не изменилась', async () => {
+    it('ключ API: изменение сделки, контакт и задача — 409; файл и корзина — тоже 409; массовая операция закрыта ключу при любой роли — 403; база не изменилась', async () => {
       const before = await snapshot(mirror)
       const answers: Record<string, unknown> = {}
       for (const w of writes(mirrorFixture)) {
@@ -408,9 +408,9 @@ describe('режим зеркала Pipedrive', () => {
         'PATCH /v1/deals/:id': mirrorRefusal,
         'POST /v1/contacts': mirrorRefusal,
         'DELETE /v1/tasks/:id': mirrorRefusal,
-        'файл сделки': keyRefusal,
+        'файл сделки': mirrorRefusal,
         'массовая операция': keyRefusal,
-        'восстановление из корзины': keyRefusal,
+        'восстановление из корзины': mirrorRefusal,
       })
       expect(await snapshot(mirror)).toEqual(before)
     })
@@ -608,16 +608,16 @@ describe('режим зеркала Pipedrive', () => {
       })
     })
 
-    it('ключ API: открытые ключу запросы проходят; файл, массовая операция и корзина закрыты ключу и вне зеркала', async () => {
+    it('ключ API: те же запросы проходят; массовая операция закрыта ключу и вне зеркала', async () => {
       const f = await createFixture(plain)
       const statuses = await runAll((w) => sendWrite(w, plainKey), f)
       expect(statuses).toEqual({
         'PATCH /v1/deals/:id': 200,
         'POST /v1/contacts': 201,
         'DELETE /v1/tasks/:id': 204,
-        'файл сделки': 403,
+        'файл сделки': 201,
         'массовая операция': 403,
-        'восстановление из корзины': 403,
+        'восстановление из корзины': 200,
       })
     })
   })

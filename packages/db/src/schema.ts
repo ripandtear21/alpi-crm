@@ -412,6 +412,8 @@ export interface OrganizationTable {
   /** Значения пользовательских полей по коду (migrations/0016_fields.ts): объект JSON. */
   custom: ColumnType<Record<string, unknown>, string | undefined, string>
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
   /**
    * Владелец организации (migrations/0053_record_owner.ts): участник проекта или null. На
    * видимость не влияет.
@@ -439,6 +441,8 @@ export interface ContactTable {
   /** Значения пользовательских полей по коду (migrations/0016_fields.ts): объект JSON. */
   custom: ColumnType<Record<string, unknown>, string | undefined, string>
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
   /** Ключ API, создавший контакт (migrations/0023); не вместе с `created_by`. */
   created_by_api_key_id: string | null
   /**
@@ -708,6 +712,8 @@ export interface DealTable {
   /** Значения пользовательских полей по коду (migrations/0016_fields.ts): объект JSON. */
   custom: ColumnType<Record<string, unknown>, string | undefined, string>
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
   /**
    * Сделка слита с этой (migrations/0026_merge.ts) и скрыта: нет в канбане, списке, поиске и
    * корзине; запрос по id — 404 DEAL_MERGED. Вместе с `merged_at`.
@@ -837,11 +843,15 @@ export interface FileTable {
   storage_key: string | null
   /** Адрес https файла на другом сайте (migrations/0079): содержимого в хранилище нет. */
   external_url: ColumnType<string | null, string | null | undefined, never>
-  author_id: string
+  /** Автор — пользователь или ключ API (migrations/0086): ровно одно из двух. */
+  author_id: string | null
+  author_api_key_id: ColumnType<string | null, string | null | undefined, never>
   created_at: Timestamp
   /** В корзине (migrations/0033), как у заметки. */
   deleted_at: Date | string | null
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
 }
 
 /**
@@ -1069,7 +1079,7 @@ export interface IdempotencyRecordTable {
   author_type: 'user' | 'api_key'
   author_id: string
   key: string
-  /** SHA-256 метода, пути и тела запроса, hex. */
+  /** SHA-256 метода, пути и тела запроса, hex; у загрузки файла вместо тела — его SHA-256. */
   fingerprint: string
   response_status: number | null
   response_content_type: string | null
@@ -1515,7 +1525,7 @@ export interface NotificationTable {
   user_id: string
   /** NotificationKind (apps/api/src/notifications). */
   kind: string
-  /** null — массовая передача «вам передали N задач» (`count` > 1) или повторная заявка. */
+  /** null — одна строка о нескольких задачах (`count` > 1: передача, утро) или вид без задачи. */
   task_id: string | null
   /** Повторная заявка (migrations/0083); у уведомлений о задачах — null. */
   registration_id: ColumnType<string | null, string | null | undefined, never>
@@ -1525,16 +1535,22 @@ export interface NotificationTable {
   actor_api_key_id: ColumnType<string | null, string | null | undefined, never>
   /** Начало задачи, о котором напомнили; только у напоминания. */
   task_start_at: ColumnType<Date | null, Date | string | null | undefined, never>
+  /** День утреннего напоминания (migrations/0085); у остальных — null. */
+  task_day: ColumnType<string | null, string | null | undefined, never>
   created_at: ColumnType<Date, Date | string | undefined, never>
   read_at: Date | string | null
 }
 
-/** Минуты напоминания пользователя в проекте; строки нет — по умолчанию (15). */
+/** Напоминания пользователя в проекте; строки нет — по умолчанию (за 15 минут, утром в 9). */
 export interface NotificationSettingTable {
   project_id: string
   user_id: string
   /** 0, 5, 10, 15, 30 или 60 (проверка в базе). */
-  reminder_minutes: number
+  reminder_minutes: Generated<number>
+  /** Час утреннего напоминания, 0–23 (migrations/0085); null — выключено. */
+  morning_hour: Generated<number | null>
+  /** Последний день, за который утреннее напоминание уже разобрано; пишет только фоновая задача. */
+  morning_sent_on: ColumnType<string | null, string | null | undefined, string | null>
   updated_at: Timestamp
 }
 

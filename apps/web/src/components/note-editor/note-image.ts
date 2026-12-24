@@ -8,7 +8,7 @@ import type { NoteImages } from './note-editor.tsx'
 // ни путь `/v1/…` страницы клиента, ни внешние адреса. Тип содержимого проверяется ещё раз:
 // превью — только картинки из NOTE_IMAGE_TYPES (JPEG, PNG, WebP, GIF; без SVG).
 
-/** Наибольший файл — как в API (apps/api/src/files/files.ts, MAX_FILE_BYTES). */
+/** Наибольший файл — как в API (apps/api/src/files/openapi.ts, MAX_FILE_BYTES). */
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024
 
 /**

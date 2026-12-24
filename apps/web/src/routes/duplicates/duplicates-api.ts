@@ -57,7 +57,8 @@ export type MergePreview = Omit<
 export interface DuplicatesApi {
   /** null — нет права «контакти: змінювати» (API ответил 403). */
   counts(projectId: string): Promise<DuplicateCounts | null>
-  groups(projectId: string, cursor?: string | null): Promise<DuplicateGroupsPage>
+  /** `q` — группы, где подходит хотя бы одна запись (тикет crm-deals/31); пусто — все. */
+  groups(projectId: string, cursor?: string | null, q?: string): Promise<DuplicateGroupsPage>
   notDuplicate(projectId: string, aId: string, bId: string): Promise<void>
   preview(projectId: string, survivorId: string, mergedId: string): Promise<MergePreview>
   /**
@@ -115,9 +116,10 @@ export function createDuplicatesApi(
         throw error
       }
     },
-    groups(projectId, cursor) {
+    groups(projectId, cursor, q) {
       const query = new URLSearchParams({ type: 'contact' })
       if (cursor) query.set('cursor', cursor)
+      if (q) query.set('q', q)
       return send(projectId, 'GET', `/v1/duplicates?${query}`)
     },
     async notDuplicate(projectId, aId, bId) {

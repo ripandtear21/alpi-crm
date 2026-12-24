@@ -307,21 +307,42 @@ describe('колонки полей контакта и организации �
     await rows(dealsOnly, 'organization.custom.galuz', 422)
   })
 
-  it('выгрузка CSV колонок контакта и организации не делает: такая колонка — 400 INVALID_DEAL с путём columns', async () => {
-    for (const columns of ['title,contact.phone', 'organization.address', 'contact.custom.misto']) {
-      const res = await admin.api(
+  it('выгрузка CSV: те же колонки контакта и организации, у чужого контакта и без права — пусто (тикет crm-filters/43)', async () => {
+    const columns = [
+      'title',
+      'contact.phone',
+      'contact.email',
+      'contact.custom.misto',
+      'organization.address',
+      'organization.custom.galuz',
+    ]
+    const file = async (user: SignedInUser, chosen: string[], status = 200) => {
+      const res = await user.api(
         'GET',
-        `/v1/deals/export.csv?columns=${encodeURIComponent(columns)}&lang=uk`,
+        `/v1/deals/export.csv?sort=title:asc&lang=uk&columns=${encodeURIComponent(chosen.join(','))}`,
         { project: projectA },
       )
-      expect(res.status, columns).toBe(400)
-      expect(await res.json()).toMatchObject({ code: 'INVALID_DEAL', details: { path: 'columns' } })
+      const text = await res.text()
+      expect(res.status, text).toBe(status)
+      return text.trimEnd().split('\r\n')
     }
-    const plain = await admin.api('GET', '/v1/deals/export.csv?columns=title&lang=uk', {
-      project: projectA,
-    })
-    expect(plain.status).toBe(200)
-    await plain.text()
+    const [header, mine, other] = await file(admin, columns)
+    expect(header).toBe(
+      'Назва,Телефон (Контакт),Email (Контакт),Місто (Контакт),Адреса (Організація),Галузь (Організація)',
+    )
+    expect(mine).toBe(
+      'Колонки 1,+380671112233,olena@example.com,Київ,"Київ, вул. Вигадана, 1",Освіта',
+    )
+    expect(other).toBe('Колонки 2,+380931112233,chuzhyi@example.com,Львів,,')
+    // Контакт вне охвата — пустые ячейки, как в списке.
+    const scoped = await file(limited, columns)
+    expect(scoped[1]).toBe(mine)
+    expect(scoped[2]).toBe('Колонки 2,,,,,')
+    // Поле скрытой группы — отказ, а не столбец; без права смотреть контакты — пусто.
+    await file(limited, ['title', 'contact.custom.sekret'], 422)
+    expect((await file(dealsOnly, ['title', 'contact.phone', 'organization.address']))[1]).toBe(
+      'Колонки 1,,',
+    )
   })
 
   it('незнакомая колонка — 400', async () => {

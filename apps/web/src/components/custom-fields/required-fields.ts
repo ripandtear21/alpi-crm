@@ -96,6 +96,27 @@ export function splitByAccess(
   return { editable, readOnly }
 }
 
+/**
+ * Остальные поля формы создания (тикет crm-deals/31): не из `required`, действующие, видимые в
+ * воронке и из групп, которые роль заполняет. Права ещё не загружены — пусто.
+ */
+export function optionalFields(
+  fields: readonly FieldDefinitionSummary[],
+  required: readonly FieldDefinitionSummary[],
+  permissions: RolePermissions | null,
+  pipelineId?: string,
+): FieldDefinitionSummary[] {
+  if (permissions === null) return []
+  const rest = fields.filter(
+    (field) =>
+      field.archivedAt === null &&
+      field.purgeRequestedAt === null &&
+      visibleInPipeline(field, pipelineId) &&
+      !required.includes(field),
+  )
+  return splitByAccess(rest, permissions).editable
+}
+
 /** Черновики полей формы: из значений записи (`values`) или пустые. */
 export function requiredDrafts(
   fields: readonly FieldDefinitionSummary[],
@@ -131,4 +152,22 @@ export function collectRequired(
     else custom[field.code] = checked.value
   }
   return Object.keys(problems).length > 0 ? { ok: false, problems } : { ok: true, custom }
+}
+
+/**
+ * Необязательные поля формы создания (тикет crm-deals/31): в `custom` идут только заполненные;
+ * значение не по типу — ошибка у поля, как у обязательных.
+ */
+export function collectOptional(
+  fields: readonly FieldDefinitionSummary[],
+  drafts: Readonly<Record<string, FieldDraft>>,
+): CollectedValues {
+  const isEmpty = (field: FieldDefinitionSummary) => {
+    const checked = checkDraft(field, drafts[field.code] ?? initialDraft(field.type, undefined))
+    return checked.ok && isEmptyFieldValue(checked.value)
+  }
+  return collectRequired(
+    fields.filter((field) => !isEmpty(field)),
+    drafts,
+  )
 }

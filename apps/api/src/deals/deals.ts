@@ -60,6 +60,7 @@ import { readPrice } from '../products/products.ts'
 import { projectSettings } from '../projects/settings.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { moveDealTasks } from '../tasks/deal-transfer.ts'
+import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
 import { dateStatusProblem, readMoment, sameMoment } from './dates.ts'
 import {
@@ -69,13 +70,22 @@ import {
   putDealLabel,
   readLabelIds,
 } from './labels.ts'
-import { addLine, productsTotalChange, removeLine, updateLine } from './lines.ts'
+import {
+  addLine,
+  insertNewLines,
+  type NewLine,
+  productsTotalChange,
+  readNewLines,
+  removeLine,
+  updateLine,
+} from './lines.ts'
 import {
   addDealProductRoute,
   deleteDealProductRoute,
   updateDealProductRoute,
 } from './lines-openapi.ts'
 import {
+  addParticipantRoute,
   archiveRoute,
   createDealRoute,
   dealInputHook,
@@ -87,9 +97,14 @@ import {
   ownerRoute,
   patchDealRoute,
   putDealLabelRoute,
+  removeParticipantRoute,
   reopenRoute,
+  restoreDealRoute,
   stageRoute,
+  trashDealRoute,
   unarchiveRoute,
+  updateParticipantRoute,
+  upsellRoute,
   winRoute,
 } from './openapi.ts'
 import { ownerAllowed } from './scope.ts'
@@ -114,6 +129,7 @@ import {
   lockDealContacts,
   MAX_LOST_COMMENT_LENGTH,
   MAX_LOST_REASON_TEXT_LENGTH,
+  MAX_ROLE_LENGTH,
   MAX_TITLE_LENGTH,
   mergedDealIds,
   type Result,
@@ -160,8 +176,6 @@ import {
 //   проигрыш, открыть заново, архив и перенос — теми же функциями, что сессия. У ключа нет
 //   «себя»: охват «свои» и «команда» дают только общую очередь, любое назначение ответственного —
 //   «передача сделок».
-
-const MAX_ROLE_LENGTH = 100
 
 /** Что меняет действие: столбцы сделки, значения или выражения SQL (now()). */
 type DealSet = UpdateObject<Database, 'deal'>
@@ -499,6 +513,8 @@ interface NewDeal {
   expectedCloseDate: string | null
   /** Значения пользовательских полей из тела запроса. */
   custom: CustomValues
+  /** Строки товаров; сумму сделки они не меняют. */
+  products?: readonly NewLine[]
   /** Дата создания задним числом; нет — сейчас. */
   createdAt?: string | undefined
   /** Сделка создаётся сразу закрытой: что поменять в новой, чтобы выиграть или проиграть её. */
@@ -609,6 +625,8 @@ async function insertDeal(
       .where('id', '=', id)
       .execute()
   }
+  const lines = await insertNewLines(ctx, { id, currency: deal.currency }, deal.products ?? [])
+  if (!lines.ok) return lines
   const row = await finishNewDeal(ctx, id, custom.value)
   if (!deal.close) return ok({ ...(await dealView(ctx, row)), ...warnings })
   // То же, что «выиграть» и «проиграть»: проверки, история и событие — после deal.created.
@@ -627,6 +645,7 @@ const CREATE_KEYS = [
   'contactId',
   'contact',
   'labelIds',
+  'products',
   'status',
   ...LOSS_KEYS,
 ]
@@ -663,7 +682,8 @@ function readClosing(
 /**
  * Создать сделку с существующим контактом (`contactId`), новым (`contact` — тело как у
  * `POST /v1/contacts`, нужно право «контакты: создавать») или без контакта. Ответственный по
- * умолчанию — сам пользователь. Отказ откатывает и созданный для сделки контакт.
+ * умолчанию — сам пользователь. Товары (`products`) требуют права менять сделки, как строка готовой
+ * сделки (lines.ts). Отказ откатывает и созданный для сделки контакт.
  */
 async function createDeal(
   c: Ctx,
@@ -697,6 +717,11 @@ async function createDeal(
   }
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
+  const products = readNewLines(body.products)
+  if (!products.ok) return products
+  if (products.value.length > 0 && !can(ctx.permissions, 'deals', 'edit')) {
+    return refuse(403, 'PERMISSION_DENIED')
+  }
   // Метки (тикет crm-pipedrive-look/42) — до новой сделки и нового контакта: чужая — 404.
   const labelIds = readLabelIds(body.labelIds)
   if (!labelIds.ok) return labelIds
@@ -729,6 +754,7 @@ async function createDeal(
         ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
         expectedCloseDate: fields.value.expectedCloseDate ?? null,
         custom: custom ?? {},
+        products: products.value,
         createdAt: fields.value.createdAt,
         close: close.value,
       },
@@ -1399,7 +1425,7 @@ export async function trashDeal(ctx: DealContext, id: string): Promise<Result<nu
   if (!found.ok) return found
   const { deleted_at } = await ctx.db
     .updateTable('deal')
-    .set({ deleted_at: sql`now()`, deleted_by: ctx.actorId })
+    .set({ deleted_at: sql`now()`, ...trashedBy(ctx) })
     .where('id', '=', id)
     .returning('deleted_at')
     .executeTakeFirstOrThrow()
@@ -1426,7 +1452,7 @@ export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<
   const written = await guardedWrite(ctx, () =>
     ctx.db
       .updateTable('deal')
-      .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
+      .set({ ...OUT_OF_TRASH, updated_at: sql`now()` })
       .where('id', '=', id)
       .execute(),
   )
@@ -1778,19 +1804,25 @@ export function dealsRoutes({
   app.post('/:id/take', edit, async (c) =>
     respond(c, await takeDeal(await dealContext(c), c.req.param('id'))),
   )
-  app.post('/:id/upsell', requirePermission('deals', 'create'), async (c) =>
-    respond(
-      c,
-      await createUpsell(c, await dealContext(c), c.req.param('id'), stageRequirements),
-      201,
-    ),
+  app.openapi(
+    upsellRoute,
+    async (c) =>
+      typed(respond(c, await createUpsell(c, await dealContext(c), id(c), stageRequirements), 201)),
+    dealInputHook,
   )
-  app.delete('/:id', requirePermission('deals', 'delete'), async (c) => {
-    const outcome = await trashDeal(await dealContext(c), c.req.param('id'))
-    return outcome.ok ? c.body(null, 204) : fail(c, outcome)
-  })
-  app.post('/:id/restore', requirePermission('trash', 'edit'), async (c) =>
-    respond(c, await restoreDeal(await dealContext(c), c.req.param('id'))),
+  // Корзина (тикет crm-integrations-api/30): убрать и вернуть может и ключ, стереть — только сессия.
+  app.openapi(
+    trashDealRoute,
+    async (c) => {
+      const outcome = await trashDeal(await dealContext(c), id(c))
+      return typed(outcome.ok ? c.body(null, 204) : fail(c, outcome))
+    },
+    dealInputHook,
+  )
+  app.openapi(
+    restoreDealRoute,
+    async (c) => typed(respond(c, await restoreDeal(await dealContext(c), id(c)))),
+    dealInputHook,
   )
   app.delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) => {
     const id = c.req.param('id')
@@ -1799,23 +1831,26 @@ export function dealsRoutes({
     await recordInRequest(c, { action: 'deal.purged', entity: { type: 'deal', id } })
     return c.body(null, 204)
   })
-  app.post('/:id/participants', edit, async (c) =>
-    respond(c, await addParticipant(c, await dealContext(c), c.req.param('id')), 201),
+  const contactId = (c: Ctx) => c.req.param('contactId') ?? ''
+  app.openapi(
+    addParticipantRoute,
+    async (c) => typed(respond(c, await addParticipant(c, await dealContext(c), id(c)), 201)),
+    dealInputHook,
   )
-  app.put('/:id/participants/:contactId', edit, async (c) =>
-    respond(
-      c,
-      await updateParticipant(c, await dealContext(c), c.req.param('id'), c.req.param('contactId')),
-    ),
+  app.openapi(
+    updateParticipantRoute,
+    async (c) =>
+      typed(respond(c, await updateParticipant(c, await dealContext(c), id(c), contactId(c)))),
+    dealInputHook,
   )
-  app.delete('/:id/participants/:contactId', edit, async (c) => {
-    const outcome = await removeParticipant(
-      await dealContext(c),
-      c.req.param('id'),
-      c.req.param('contactId'),
-    )
-    return outcome.ok ? c.body(null, 204) : fail(c, outcome)
-  })
+  app.openapi(
+    removeParticipantRoute,
+    async (c) => {
+      const outcome = await removeParticipant(await dealContext(c), id(c), contactId(c))
+      return typed(outcome.ok ? c.body(null, 204) : fail(c, outcome))
+    },
+    dealInputHook,
+  )
   const lineId = (c: Ctx) => c.req.param('lineId') ?? ''
   app.openapi(
     addDealProductRoute,

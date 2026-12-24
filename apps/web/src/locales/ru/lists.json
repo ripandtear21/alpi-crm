@@ -205,7 +205,10 @@
       "lostAt": "Время проигрыша",
       "lostReason": "Причина проигрыша",
       "archivedAt": "Архив",
-      "labels": "Метки"
+      "labels": "Метки",
+      "expectedCloseDate": "Ожидаемая дата закрытия",
+      "updatedAt": "Время обновления",
+      "products": "Товары"
     },
     "contacts": {
       "name": "Имя",
@@ -231,7 +234,8 @@
       "createdAt": "Создано",
       "updatedAt": "Изменено"
     },
-    "related": "{{name}} ({{record}})"
+    "related": "{{name}} ({{record}})",
+    "lastRegistration": "{{name}} (последняя регистрация)"
   },
   "queue": "Без владельца",
   "noContact": "Контакта нет",

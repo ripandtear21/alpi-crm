@@ -58,6 +58,12 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
   if (field === 'organizationId')
     return <OrganizationChange projectId={projectId} change={change} />
   const text = (value: unknown): string => {
+    // Имён участников предпросмотр не присылает: сколько их и какие у них роли.
+    if (field === 'participants' && Array.isArray(value)) {
+      const roles = value.flatMap((p: { role: string | null }) => (p.role ? [`«${p.role}»`] : []))
+      const total = t('dialog.participants', { total: value.length })
+      return roles.length === 0 ? total : `${total} (${roles.join(', ')})`
+    }
     if (Array.isArray(value)) {
       return value.map((key) => (field === 'phones' ? phone(key) : String(key))).join(', ')
     }

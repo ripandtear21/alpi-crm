@@ -3,6 +3,7 @@ import {
   DEFAULT_TASKS_MENU,
   hasTasksSearch,
   tasksMenuFromSearch,
+  tasksSearchDay,
   tasksSearchOf,
 } from './tasks-selection.ts'
 
@@ -21,6 +22,14 @@ describe('выбор экрана «Задачі» ↔ адрес', () => {
     const all = tasksMenuFromSearch({ owner: 'all' })
     expect(all.selection).toEqual({ kind: 'all' })
     expect(tasksSearchOf(all)).toEqual({ owner: 'all' })
+  })
+
+  it('день из ссылки — только настоящий день календаря', () => {
+    expect(tasksSearchDay({ day: '2028-02-29' })).toBe('2028-02-29')
+    for (const day of ['2026-02-30', '2026-13-01', '2026-2-3', 'tomorrow', '']) {
+      expect(tasksSearchDay({ day }), day).toBeNull()
+    }
+    expect(tasksSearchDay({})).toBeNull()
   })
 
   it('фильтр, команда и быстрые условия — туда и обратно', () => {

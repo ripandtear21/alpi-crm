@@ -1,6 +1,7 @@
 import { withProject } from '@alpi/db'
 import type { FieldEntity } from '@alpi/shared'
 import { sql } from 'kysely'
+import { trashedBySomeone } from '../trash/mark.ts'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
 import {
   otherPersons,
@@ -282,17 +283,17 @@ const RECORDS = {
   Record<ArchiveList, { link: PipedriveEntityType; issue: string; entity: LoadEntity }>
 >
 
-/** Таблица записей со ссылкой этого типа; `keys` — удалить мог и ключ API. */
+/** Таблица записей со ссылкой этого типа. */
 const TABLES = {
-  organization: { table: 'organization', keys: false },
-  contact: { table: 'contact', keys: false },
-  deal: { table: 'deal', keys: false },
-  lead: { table: 'deal', keys: false },
-  task: { table: 'task', keys: true },
-  note: { table: 'note', keys: true },
+  organization: 'organization',
+  contact: 'contact',
+  deal: 'deal',
+  lead: 'deal',
+  task: 'task',
+  note: 'note',
   // Своей корзины у строки товара и участника нет: они там же, где их сделка.
-  deal_product: { table: 'deal', keys: false },
-  deal_participant: { table: 'deal', keys: false },
+  deal_product: 'deal',
+  deal_participant: 'deal',
 } as const
 type CopyLink = keyof typeof TABLES
 type RecordLink = Exclude<CopyLink, 'deal_product' | 'deal_participant'>
@@ -375,27 +376,32 @@ async function copyStates(
   ctx: LoadContext,
   link: CopyLink,
 ): Promise<Map<string | number, CopyState>> {
-  const { table, keys } = TABLES[link]
+  const table = TABLES[link]
   const record =
     link === 'deal_product' || link === 'deal_participant'
       ? sql`left join ${sql.table(link)} p on p.id = l.entity_id::uuid left join deal t on t.id = p.deal_id`
       : sql`left join ${sql.table(table)} t on t.id = l.entity_id::uuid`
-  const byUser = keys
-    ? sql`t.deleted_by is not null or t.deleted_by_api_key_id is not null`
-    : sql`not ${trashedBySync(table, 't')}`
+  // Ключ API до миграции 0086 автора не оставлял: такое удаление выдаёт журнал (trashedBySync). У задач и
+  // заметок автор был и тогда.
+  const unsigned =
+    table === 'task' || table === 'note'
+      ? sql`false`
+      : sql`t.deleted_at is not null and not ${trashedBySync(table, 't')}`
   const found = new Map<string | number, CopyState>()
   for (const [at, projectId] of projectsOf(ctx).entries()) {
     const rows = byPages((after) =>
       withProject(ctx.db, projectId, async (trx) => {
         // Страница ссылок — до соединения: иначе каждая перечитывала бы всю таблицу записей.
-        const page = await sql<{ id: string; state: 'live' | 'user' | 'sync' | null }>`
+        const page = await sql<{
+          id: string
+          live: boolean | null
+          deleted_by: string | null
+          deleted_by_api_key_id: string | null
+          unsigned: boolean | null
+        }>`
           select l.external_id as id,
-            case
-              when t.id is null then null
-              when t.deleted_at is null then 'live'
-              when ${byUser} then 'user'
-              else 'sync'
-            end as state
+            case when t.id is not null then t.deleted_at is null end as live,
+            t.deleted_by, t.deleted_by_api_key_id, ${unsigned} as unsigned
           from (
             select external_id, entity_id from external_link
             where project_id = ${projectId} and source = ${PIPEDRIVE_SOURCE}
@@ -409,12 +415,15 @@ async function copyStates(
         return page.rows
       }),
     )
-    for await (const { id, state } of rows) {
-      if (state === null) continue
+    for await (const { id, live, ...trash } of rows) {
+      if (live === null) continue
       const key = idKey(id)
       const known = found.get(key)
-      if (state === 'live') found.set(key, isLive(known) ? SEVERAL : at)
-      else found.set(key, Math.max(known ?? BY_SYNC, state === 'user' ? BY_USER : BY_SYNC))
+      if (live) found.set(key, isLive(known) ? SEVERAL : at)
+      else {
+        const by = trashedBySomeone(trash) || trash.unsigned ? BY_USER : BY_SYNC
+        found.set(key, Math.max(known ?? BY_SYNC, by))
+      }
     }
   }
   return found
@@ -431,7 +440,7 @@ async function newerThanArchive(
   const { rows } = await withProject(ctx.db, projectId, (trx) =>
     sql<{ updated_at: Date }>`
       select t.updated_at from external_link l
-      join ${sql.table(TABLES[link].table)} t on t.id = l.entity_id::uuid
+      join ${sql.table(TABLES[link])} t on t.id = l.entity_id::uuid
       where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type = ${link}
         and l.external_id = ${String(raw.id)}
     `.execute(trx),

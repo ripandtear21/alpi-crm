@@ -30,6 +30,7 @@ import {
   targetValues,
 } from '../timeline/entity.ts'
 import { trashAttached } from '../trash/attached.ts'
+import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { readNoteText } from './note-text.ts'
 import { MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 import { noteStartOf } from './start.ts'
@@ -382,7 +383,7 @@ async function deleteNote(c: Ctx, type: EntityType): Promise<Result<null>> {
     return ok(null)
   }
   // Строка заблокирована в ownNote: заметка ещё жива.
-  const deletedAt = await trashAttached(c.get('db'), 'note', id, { apiKeyId: actor.apiKeyId })
+  const deletedAt = await trashAttached(c.get('db'), 'note', id, requestAuthor(actor))
   if (!deletedAt) return refuse(404, 'NOTE_NOT_FOUND')
   await recordNoteChange(c, id, { field: 'deletedAt', before: null, after: iso(deletedAt) })
   return ok(null)
@@ -397,12 +398,7 @@ async function restoreNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> 
   const found = await trashedNote(c, type)
   if (!found.ok) return found
   const { entity, id, deletedAt } = found.value
-  await c
-    .get('db')
-    .updateTable('note')
-    .set({ deleted_at: null, deleted_by: null, deleted_by_api_key_id: null })
-    .where('id', '=', id)
-    .execute()
+  await c.get('db').updateTable('note').set(OUT_OF_TRASH).where('id', '=', id).execute()
   await recordNoteChange(c, id, { field: 'deletedAt', before: iso(deletedAt), after: null })
   return ok(view(await selectNotes(c, entity).where('note.id', '=', id).executeTakeFirstOrThrow()))
 }

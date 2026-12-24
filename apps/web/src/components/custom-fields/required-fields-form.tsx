@@ -54,6 +54,7 @@ export function RequiredFieldInputs({
   members,
   values = {},
   autoFocus = false,
+  optional = false,
 }: {
   fields: readonly FieldDefinitionSummary[]
   readOnly?: readonly FieldDefinitionSummary[]
@@ -64,6 +65,8 @@ export function RequiredFieldInputs({
   values?: CustomValues
   /** Фокус на первое поле (форма заполнения); в форме создания — нет. */
   autoFocus?: boolean
+  /** Поля можно оставить пустыми: подпись без «*» (окно «Нова угода», тикет crm-deals/31). */
+  optional?: boolean
 }) {
   const { t } = useTranslation('custom-fields')
   const locale = useFieldLocale()
@@ -75,7 +78,7 @@ export function RequiredFieldInputs({
         return (
           <Field
             key={field.id}
-            label={t('fill.label', { field: label })}
+            label={optional ? label : t('fill.label', { field: label })}
             error={
               problem === undefined
                 ? undefined

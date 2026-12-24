@@ -80,6 +80,35 @@ describe('сборка реестра обработчиков отката', ()
     expect(bulkCalls).toHaveLength(1)
   })
 
+  it('порядок частей: из корзины запись выходит до своих полей, в корзину уходит после них', async () => {
+    const order: string[] = []
+    const part = (name: string, field: string, rest: Partial<UndoHandlerPart> = {}) => ({
+      entityType: 'deal',
+      fields: new Set([field]),
+      revert: async () => {
+        order.push(name)
+      },
+      ...rest,
+    })
+    const deal = buildUndoRegistry([
+      part('корзина', 'deletedAt', base),
+      part('название', 'title'),
+      part('люди', 'primaryContactId', { beforeBase: true }),
+    ]).get('deal')
+    const revert = async (deletedAt: string | null) => {
+      order.length = 0
+      const values = [
+        { field: 'deletedAt', value: deletedAt },
+        { field: 'title', value: 'Було' },
+        { field: 'primaryContactId', value: null },
+      ]
+      await deal?.revert?.(trx, 'id', values, ctx)
+      return [...order]
+    }
+    expect(await revert(null)).toEqual(['люди', 'корзина', 'название'])
+    expect(await revert('2026-01-01T00:00:00.000Z')).toEqual(['люди', 'название', 'корзина'])
+  })
+
   it('правка человеком — самая поздняя из частей', async () => {
     const registry = buildUndoRegistry([
       base,
