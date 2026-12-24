@@ -12,11 +12,13 @@ import type { Kysely } from 'kysely'
 //   — одним уведомлением «вам передали N задач». Себе — никогда. Задачи, которые перешли вместе со
 //   сделкой (тикет crm-pipedrive-look/85), — так же: одно на передачу сделки и одно на массовую
 //   операцию (tasks/deal-transfer.ts).
+// - «Ваш вхід скинуто» (тикет crm-build/31) — тому, чей вход сбросили (members/service.ts), той же
+//   транзакцией: кто сбросил. Временного пароля в нём нет.
 // - Напоминания пишет фоновая задача task-reminders (reminders.ts), очистку старше 30 дней —
 //   notification-purge (purge.ts); обе ставит apps/api/src/jobs/jobs.ts.
 
-/** Виды уведомлений; тот же список — проверка notification_kind_values в 0038_notifications. */
-export const NOTIFICATION_KINDS = ['task_reminder', 'task_assigned'] as const
+/** Виды уведомлений; тот же список — проверка notification_kind_values (0038, 0084). */
+export const NOTIFICATION_KINDS = ['task_reminder', 'task_assigned', 'sign_in_reset'] as const
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]
 
 /** За сколько минут до начала задачи напоминать; тот же список — проверка в 0038. */
@@ -68,5 +70,29 @@ export async function notifyTaskAssignment(
       actor_user_id: assignment.actorId,
       actor_api_key_id: assignment.actorApiKeyId,
     })
+    .execute()
+}
+
+/** Пишет «ваш вхід скинуто» участнику `recipientId`; отключённому в проекте — ничего. */
+export async function notifySignInReset(
+  db: Kysely<Database>,
+  input: { projectId: string; recipientId: string; actorId: string },
+): Promise<void> {
+  await db
+    .insertInto('notification')
+    .columns(['project_id', 'user_id', 'kind', 'actor_user_id'])
+    .expression((eb) =>
+      eb
+        .selectFrom('project_member')
+        .select((s) => [
+          'project_id',
+          'user_id',
+          s.val('sign_in_reset' satisfies NotificationKind).as('kind'),
+          s.val(input.actorId).as('actor_user_id'),
+        ])
+        .where('project_id', '=', input.projectId)
+        .where('user_id', '=', input.recipientId)
+        .where('disabled_at', 'is', null),
+    )
     .execute()
 }

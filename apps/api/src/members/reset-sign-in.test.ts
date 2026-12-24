@@ -111,6 +111,10 @@ async function loginState(userId: string) {
     twoFactor: (await table('two_factor')).length,
     sessions: (await table('session')).length,
     devices: (await table('known_device')).length,
+    /** Входы, которые ждут код. */
+    waiting: (
+      await h.owner.selectFrom('verification').selectAll().where('value', '=', userId).execute()
+    ).length,
   }
 }
 
@@ -175,6 +179,7 @@ describe('сброс входа', () => {
       twoFactor: 0,
       sessions: 0,
       devices: 0,
+      waiting: 0,
     })
     expect((await enterCode(started, user.totpSecret)).status).toBe(401)
     expect(
@@ -235,6 +240,41 @@ describe('сброс входа', () => {
     expect(stored).not.toContain(first)
     expect(stored).not.toContain(second)
     expect(stored).not.toContain(`"${code}"`)
+  })
+
+  it('уведомление — в каждом проекте, где человек включён: кто сбросил, без пароля; после отказа его нет', async () => {
+    const user = await newMember()
+    await h.addMember(franch, user.id, 'manager')
+    const third = (await h.createProject(owner, 'Третій')).id
+    await h.addMember(third, user.id, 'manager')
+    const off = await owner.api('POST', `/members/${user.id}/disable`, { project: third })
+    expect(off.status).toBe(200)
+    // Отказ (чужой проект) уведомления не оставляет.
+    expect((await reset(user.id)).status).toBe(403)
+    const temporary = await resetOk(user.id, owner)
+    const rows = await h.owner
+      .selectFrom('notification')
+      .selectAll()
+      .where('user_id', '=', user.id)
+      .execute()
+    expect(rows.map((row) => row.project_id).sort()).toEqual([projectId, franch].sort())
+    expect(JSON.stringify(rows)).not.toContain(temporary)
+
+    const b = h.browser()
+    await finishSignIn(b, user.email, temporary)
+    for (const project of [projectId, franch]) {
+      const res = await b.api('GET', '/v1/notifications', { project })
+      const { data } = (await res.json()) as { data: unknown[] }
+      expect(data).toEqual([
+        expect.objectContaining({
+          kind: 'sign_in_reset',
+          count: 1,
+          task: null,
+          readAt: null,
+          actor: { type: 'user', id: owner.id, name: expect.any(String) },
+        }),
+      ])
+    }
   })
 
   it('журнал не пишется — сброса нет (500)', async () => {
@@ -465,6 +505,18 @@ describe('код второго фактора того, кто действуе
     expect((await reset(user.id, acting)).status).toBe(200)
   })
 
+  it('неверный код сразу считается неудачей: после предела с адреса — отказ без ожидания', async () => {
+    const user = await newMember()
+    const acting = await newMember('admin')
+    for (let i = 0; i < CODE_RATE_LIMIT.max; i += 1) {
+      expect((await reset(user.id, acting, { code: wrongCode(acting) })).status).toBe(403)
+    }
+    const blocked = await reset(user.id, acting)
+    expect(blocked.status).toBe(429)
+    // 1 — «ещё проверяется, повторите»: так отвечает незакрытая попытка.
+    expect(Number(blocked.headers.get('Retry-After'))).toBeGreaterThan(1)
+  })
+
   it('верный код места не занимает: подряд больше предела — можно', async () => {
     const user = await newMember()
     for (let i = 0; i <= SESSION_CODE_LIMIT.max; i += 1) {
@@ -500,6 +552,7 @@ describe('имя и email', () => {
     const user = await newMember()
     const started = h.browser()
     expect((await signIn(started, user.email, user.password)).status).toBe(200)
+    expect(await loginState(user.id)).toMatchObject({ waiting: 1 })
     const email = `new-${randomUUID()}@example.test`
     const res = await edit(user.id, { email: ` ${email.toUpperCase()} `, code: codeOf(admin) })
     expect([res.status, await res.json()]).toEqual([200, expect.objectContaining({ email })])
@@ -510,6 +563,7 @@ describe('имя и email', () => {
       must_change_password: false,
       sessions: 0,
       devices: 0,
+      waiting: 0,
     })
     expect((await user.api('GET', '/me')).status).toBe(401)
     expect((await enterCode(started, user.totpSecret)).status).toBe(401)
@@ -785,6 +839,28 @@ describe('гонки: сброс посреди запроса самого че
     await expectOnlyTemporary(user, temporary, [user.password, next])
   })
 
+  it('вход создал сессию по прежнему паролю, пока сброс считал хеш временного, и оборвался: сессии нет', async () => {
+    const user = await newMember()
+    const { res } = await during(
+      passwords,
+      'hash',
+      'after',
+      () => reset(user.id),
+      () =>
+        h.owner
+          .insertInto('session')
+          .values({
+            id: randomUUID(),
+            user_id: user.id,
+            token: randomUUID(),
+            expires_at: new Date(Date.now() + 3_600_000),
+          })
+          .execute(),
+    )
+    expect(res.status).toBe(200)
+    expect(await loginState(user.id)).toMatchObject({ sessions: 0 })
+  })
+
   it('настройка второго фактора: секрет ещё не записан', async () => {
     const user = await withoutSecondFactor()
     const { res, temporary } = await resetDuring(user, passwords, 'verify', 'after', () =>
@@ -842,6 +918,26 @@ describe('гонки: сброс посреди запроса самого че
       expect((await signIn(h.browser(), email, user.password)).status).toBe(200)
     },
   )
+
+  it('смена пароля по сессии, которую закрыла смена email: запрос прочитал её раньше — отказ, новой сессии нет', async () => {
+    const user = await newMember()
+    const { res } = await during(
+      adapter,
+      'findSession',
+      'after',
+      () =>
+        user.api('POST', '/auth/change-password', {
+          body: { currentPassword: user.password, newPassword: newPassword() },
+        }),
+      async () => {
+        const email = `${randomUUID()}@example.test`
+        expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+      },
+    )
+    expect(res.status).toBe(401)
+    expect(await sessionOf(user)).toBeNull()
+    expect(await loginState(user.id)).toMatchObject({ sessions: 0 })
+  })
 
   it('администратора сбросили, пока он подтверждал свой код, — его действие отклонено', async () => {
     const acting = await newMember('admin')

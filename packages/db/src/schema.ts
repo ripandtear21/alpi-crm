@@ -1470,12 +1470,12 @@ export interface NotificationTable {
   project_id: string
   /** Получатель — участник проекта. */
   user_id: string
-  /** NotificationKind (apps/api/src/notifications): 'task_reminder' | 'task_assigned'. */
+  /** NotificationKind (apps/api/src/notifications); список держит notification_kind_values. */
   kind: string
   /** null — массовая передача «вам передали N задач» (`count` > 1). */
   task_id: string | null
   count: ColumnType<number, number | undefined, never>
-  /** Автор «призначили» — пользователь или ключ API; у напоминания — никого. */
+  /** Автор «призначили» — пользователь или ключ API; сброса входа — пользователь; у напоминания — никого. */
   actor_user_id: ColumnType<string | null, string | null | undefined, never>
   actor_api_key_id: ColumnType<string | null, string | null | undefined, never>
   /** Начало задачи, о котором напомнили; только у напоминания. */

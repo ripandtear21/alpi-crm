@@ -15,6 +15,7 @@ import { type Kysely, sql } from 'kysely'
 import { type AuditEvent, audit } from '../audit/record.ts'
 import type { Auth } from '../auth/auth.ts'
 import { type FieldGroupRef, loadFieldGroupRefs } from '../fields/access.ts'
+import { notifySignInReset } from '../notifications/notifications.ts'
 import { isSystemOwner } from '../projects/projects.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import { effectivePermissions, loadMemberAccess } from '../roles/access.ts'
@@ -618,6 +619,10 @@ export async function setTransactionProject(
   await sql`select set_config('app.project_id', ${projectId}, true)`.execute(db)
 }
 
+/** Проекты, кроме текущего. */
+const otherProjects = (ctx: MemberContext) =>
+  ctx.db.selectFrom('project').select('id').where('id', '<>', ctx.projectId).orderBy('id').execute()
+
 /**
  * Может ли тот, кто меняет, распоряжаться учётной записью `userId` (выдать пароль, сбросить вход,
  * сменить имя и email) с точки зрения других проектов: учётная запись общая для всех проектов
@@ -633,12 +638,7 @@ export async function setTransactionProject(
  * запроса (ответ 500), так что переключённый проект дальше не используется.
  */
 async function deniedInOtherProjects(ctx: MemberContext, userId: string): Promise<boolean> {
-  const projects = await ctx.db
-    .selectFrom('project')
-    .select('id')
-    .where('id', '<>', ctx.projectId)
-    .orderBy('id')
-    .execute()
+  const projects = await otherProjects(ctx)
   let denied = false
   for (const { id } of projects) {
     await setTransactionProject(ctx.db, id)
@@ -753,6 +753,21 @@ async function checkAccountChange(
   return ok(null)
 }
 
+/**
+ * «Ваш вхід скинуто» — в каждом проекте, где человек включён: колокольчик показывает уведомления
+ * текущего проекта, а какой он откроет первым, неизвестно. Права над ним в каждом уже проверены.
+ */
+async function notifyReset(ctx: MemberContext, userId: string): Promise<void> {
+  for (const projectId of [...(await otherProjects(ctx)).map(({ id }) => id), ctx.projectId]) {
+    await setTransactionProject(ctx.db, projectId)
+    await notifySignInReset(ctx.db, {
+      projectId,
+      recipientId: userId,
+      actorId: ctx.actor.userId,
+    })
+  }
+}
+
 const deleteSessions = (db: Kysely<Database>, userId: string) =>
   db.deleteFrom('session').where('user_id', '=', userId).execute()
 
@@ -795,6 +810,7 @@ export async function resetSignIn(
   await deleteSessions(ctx.db, userId)
   // Пароля в журнале нет: только факт сброса.
   await record(ctx, { action: 'member.sign_in_reset', entity: { type: 'user', id: userId } })
+  await notifyReset(ctx, userId)
   return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password })
 }
 

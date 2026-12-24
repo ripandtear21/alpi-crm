@@ -113,6 +113,24 @@ describe('колокольчик', () => {
     vi.useRealTimers()
   })
 
+  it('сброс входа: кто сбросил; «Задача недоступна» и ссылки нет (тикет crm-build/31)', async () => {
+    const server = fakeServer([
+      item({
+        id: 'n-1',
+        kind: 'sign_in_reset',
+        actor: { type: 'user', id: FAKE_TASK_IDS.olena, name: 'Олена Вигадана' },
+      }),
+    ])
+    renderBell(server)
+    fireEvent.click(bell())
+    const panel = await screen.findByRole('dialog', { name: 'Сповіщення' })
+    const row = await within(panel).findByRole('listitem')
+    expect(row.textContent).toContain('Ваш вхід скинуто')
+    expect(row.textContent).toContain('Хто скинув: Олена Вигадана')
+    expect(row.textContent).not.toContain('Задача недоступна')
+    expect(within(row).queryByRole('button')).toBeNull()
+  })
+
   it('показывает число непрочитанных, список и «Позначити все прочитаним»', async () => {
     const task = fakeTask({ subject: 'Дзвінок клієнту', startTime: '10:00' })
     const server = fakeServer([

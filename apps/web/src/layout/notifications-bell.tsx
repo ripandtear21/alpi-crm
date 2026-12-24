@@ -15,11 +15,13 @@ import './notifications-bell.css'
 // списке — отдельной страницы личных настроек нет. Запросы — `/api/v1/notifications`
 // (apps/api/src/notifications/routes.ts), по сессии, в контексте текущего проекта.
 //
+// «Ваш вхід скинуто» (тикет crm-build/31) — без ссылки: кто сбросил и когда.
+//
 // Клиент — из контекста, как клиент задач (task-form/tasks-api-context.tsx): по умолчанию
 // настоящий, тесты подставляют свой провайдером.
 
 /** Виды уведомлений — NotificationKind в apps/api/src/notifications/notifications.ts. */
-export type NotificationKind = 'task_reminder' | 'task_assigned'
+export type NotificationKind = 'task_reminder' | 'task_assigned' | 'sign_in_reset'
 
 /** За сколько минут напоминать — REMINDER_MINUTES там же. */
 export const REMINDER_MINUTES = [0, 5, 10, 15, 30, 60] as const
@@ -248,6 +250,7 @@ export function NotificationsBell({
 
   function text(item: NotificationItem): string {
     if (item.kind === 'task_reminder') return t('notifications.reminder')
+    if (item.kind === 'sign_in_reset') return t('notifications.signInReset')
     return item.count > 1
       ? t('notifications.assignedMany', { count: item.count })
       : t('notifications.assigned')
@@ -343,7 +346,12 @@ export function NotificationsBell({
                   <span className="notifications__text">{text(item)}</span>
                   {item.actor && (
                     <span className="notifications__meta">
-                      {t('notifications.by', { name: item.actor.name })}
+                      {t(
+                        item.kind === 'sign_in_reset'
+                          ? 'notifications.resetBy'
+                          : 'notifications.by',
+                        { name: item.actor.name },
+                      )}
                     </span>
                   )}
                   {item.task ? (
@@ -355,7 +363,8 @@ export function NotificationsBell({
                       {item.task.subject} · {taskStart(item.task) ?? t('notifications.undated')}
                     </button>
                   ) : (
-                    item.count === 1 && (
+                    item.count === 1 &&
+                    item.kind !== 'sign_in_reset' && (
                       <span className="notifications__meta">{t('notifications.taskHidden')}</span>
                     )
                   )}
