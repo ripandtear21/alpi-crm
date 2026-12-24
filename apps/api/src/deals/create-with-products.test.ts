@@ -3,6 +3,7 @@ import {
   type DealLabelSummary,
   type FieldGroupSummary,
   fullPermissions,
+  MAX_LINE_COMMENT_LENGTH,
   MAX_NEW_DEAL_LINES,
   type ProductSummary,
   type RolePermissions,
@@ -12,6 +13,7 @@ import type { ContactView } from '../contacts/contacts.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
+import { isDealCreate, MAX_NEW_DEAL_BODY_BYTES } from './openapi.ts'
 import type { DealView } from './store.ts'
 
 // Создание сделки со всеми полями окна «Нова угода» и товарами одним запросом (тикет crm-deals/31) —
@@ -289,6 +291,47 @@ describe('создание сделки с товарами', () => {
         201,
       )
       expect(deal.products).toHaveLength(MAX_NEW_DEAL_LINES)
+    })
+
+    it(`${MAX_NEW_DEAL_LINES} строк с самыми длинными примечаниями проходят, больше предела — 413`, async () => {
+      const comment = 'ї'.repeat(MAX_LINE_COMMENT_LENGTH)
+      const products = Array.from({ length: MAX_NEW_DEAL_LINES }, () => ({
+        ...good(),
+        unitPrice: 9_999_999.99,
+        discount: 12.5,
+        discountType: 'percentage',
+        tax: 20,
+        taxMethod: 'exclusive',
+        comment,
+      }))
+      // Ключом: каждая буква записана как \\uXXXX — самое длинное тело, какое бывает у такой сделки.
+      const body = JSON.stringify({ title: 'Довга', pipelineId: pipeline, products }).replaceAll(
+        'ї',
+        '\\u0457',
+      )
+      expect(body.length).toBeGreaterThan(MAX_NEW_DEAL_LINES * MAX_LINE_COMMENT_LENGTH * 6)
+      const post = (sent: string) =>
+        h.app.request('/v1/deals', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${key.secret}`,
+            'content-type': 'application/json',
+            'content-length': String(Buffer.byteLength(sent)),
+          },
+          body: sent,
+        })
+      const deal = await json<DealView>(await post(body), 201)
+      expect(deal.products).toHaveLength(MAX_NEW_DEAL_LINES)
+      expect(deal.products.every((row) => row.comment === comment)).toBe(true)
+
+      const before = await counts()
+      const over = await post(JSON.stringify({ title: 'x'.repeat(MAX_NEW_DEAL_BODY_BYTES) }))
+      expect(over.status).toBe(413)
+      expect(await problemOf(over)).toEqual({ code: 'PAYLOAD_TOO_LARGE' })
+      expect(await counts()).toEqual(before)
+      expect(isDealCreate('POST', '/v1/deals')).toBe(true)
+      expect(isDealCreate('PATCH', '/v1/deals')).toBe(false)
+      expect(isDealCreate('POST', '/v1/deals/x/products')).toBe(false)
     })
 
     it('строки верны, а обязательного нет — строк и клиента тоже нет', async () => {

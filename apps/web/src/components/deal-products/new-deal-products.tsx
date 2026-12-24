@@ -1,5 +1,4 @@
 import { lineTotal, MAX_NEW_DEAL_LINES, type ProductSummary, sumLineTotals } from '@alpi/shared'
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -18,8 +17,9 @@ import './deal-products.css'
 
 // Товары окна «Нова угода» (тикет crm-deals/31): строки ещё не записаны, их держит окно и шлёт вместе
 // со сделкой. Поля и проверки — как у строки в карточке (deal-products.tsx). Товар из списка сразу
-// становится строкой: недобавленного товара, о котором окно не знает, не бывает. Пустая цена — из
-// каталога. Сумму сделки строки не меняют: рядом «Сума по товарах» и «Підставити».
+// становится строкой. Набранный, но не выбранный текст держит окно: молча создать сделку без этого
+// товара оно не даст. Пустая цена — из каталога. Сумму сделки строки не меняют: рядом «Сума по
+// товарах» и «Підставити».
 
 type Currency = 'EUR' | 'UAH' | 'USD'
 
@@ -103,6 +103,9 @@ export function NewDealProducts({
   lines,
   onLines,
   errors,
+  search,
+  onSearch,
+  searchError,
   catalogue,
   currency,
   amount,
@@ -112,6 +115,11 @@ export function NewDealProducts({
   onLines: (lines: NewProductLine[]) => void
   /** Ошибки по `key` строки. */
   errors: Readonly<Record<number, LineError>>
+  /** Текст в поле «Додати товар». */
+  search: string
+  onSearch: (search: string) => void
+  /** Создать сделку пытались, а набранный товар из списка не выбран. */
+  searchError: boolean
   /** Каталог; undefined — ещё загружается. */
   catalogue: readonly ProductSummary[] | undefined
   currency: Currency
@@ -121,7 +129,6 @@ export function NewDealProducts({
 }) {
   const { t } = useTranslation('deal-card')
   const format = useFormat()
-  const [search, setSearch] = useState('')
   const money = (value: number) => format.formatMoney(value, currency)
   const needle = search.trim().toLocaleLowerCase()
   // Архивный товар в новую строку не ставится — его и не предлагаем.
@@ -173,7 +180,7 @@ export function NewDealProducts({
           label={t('products.addButton')}
           openOnFocus
           value={search}
-          onValueChange={setSearch}
+          onValueChange={onSearch}
           options={found.map((product) => {
             const price = product.prices[currency]
             return {
@@ -187,9 +194,10 @@ export function NewDealProducts({
             if (!product) return
             const key = Math.max(0, ...lines.map((line) => line.key)) + 1
             onLines([...lines, { key, product, draft: EMPTY_DRAFT, termsOpen: false }])
-            setSearch('')
+            onSearch('')
           }}
           placeholder={t('products.choose')}
+          {...(searchError ? { error: t('products.notChosen') } : {})}
           {...(catalogue === undefined ? {} : { emptyText: t('products.notFound') })}
         />
       )}

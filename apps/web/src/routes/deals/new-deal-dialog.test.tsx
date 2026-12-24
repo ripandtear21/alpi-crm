@@ -1280,6 +1280,65 @@ describe('«Показати всі поля» (тикет crm-deals/31)', { tim
     })
   })
 
+  it.each([
+    [
+      'uk',
+      'Показати всі поля',
+      'Показати менше полів',
+      'Додати товар',
+      'Назва',
+      'Оберіть товар зі',
+    ],
+    [
+      'ru',
+      'Показать все поля',
+      'Показать меньше полей',
+      'Добавить товар',
+      'Заголовок',
+      'Выберите товар из',
+    ],
+  ] as const)(
+    'товар набран, но не выбран: сделка не создаётся, подсказка — у поля (%s)',
+    async (language, open, close, add, title, hint) => {
+      const { api, form } = await openDialog({ language })
+      fireEvent.click(await within(form).findByRole('button', { name: open }))
+      set(within(form).getByLabelText(title), 'З товаром')
+      set(await within(form).findByRole('combobox', { name: add }), 'Кур')
+      // Свёрнутый блок набранное не теряет: отказ его раскрывает.
+      fireEvent.click(within(form).getByRole('button', { name: close }))
+      fireEvent.submit(form)
+      const picker = (await within(form).findByRole('combobox', { name: add })) as HTMLInputElement
+      expect(picker.value).toBe('Кур')
+      expect(picker.getAttribute('aria-invalid')).toBe('true')
+      const note = document.getElementById(picker.getAttribute('aria-describedby') ?? '')
+      expect(note?.textContent).toContain(hint)
+      await waitFor(() => expect(document.activeElement).toBe(picker))
+      expect(sent(api)).toBeUndefined()
+
+      fireEvent.mouseDown(await within(form).findByRole('option', { name: /^Курс/ }))
+      expect(picker.value).toBe('')
+      expect(picker.getAttribute('aria-invalid')).toBeNull()
+      fireEvent.submit(form)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(sent(api)).toMatchObject({ products: [{ productId: api.catalogue[0]?.id }] })
+    },
+  )
+
+  it('набранный товар стёрли — сделка создаётся без товаров', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.click(await within(form).findByRole('button', { name: 'Показати всі поля' }))
+    set(within(form).getByLabelText('Назва'), 'Без товару')
+    const picker = await within(form).findByRole('combobox', { name: 'Додати товар' })
+    set(picker, 'немає такого')
+    submit()
+    expect(picker.getAttribute('aria-invalid')).toBe('true')
+    set(picker, ' ')
+    expect(picker.getAttribute('aria-invalid')).toBeNull()
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(sent(api)).not.toHaveProperty('products')
+  })
+
   it('отказ API по второму телефону — у него', async () => {
     const { api, form } = await openDialog()
     fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))

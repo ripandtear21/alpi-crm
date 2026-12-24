@@ -13,6 +13,8 @@ type ComboboxProps = {
   placeholder?: string
   /** Текст, когда по введённому ничего нет. */
   emptyText?: string
+  /** Ошибка поля: текст под ним, поле помечено неверным. */
+  error?: string
   /** Подпись видна (по умолчанию) или только для читалки — например, поиск в шапке. */
   hideLabel?: boolean
   /**
@@ -59,6 +61,7 @@ export function Combobox({
   onSelect,
   placeholder,
   emptyText,
+  error,
   hideLabel = false,
   openOnFocus = false,
   records = false,
@@ -71,6 +74,7 @@ export function Combobox({
   const root = useRef<HTMLDivElement>(null)
   const baseId = useId()
   const listId = `${baseId}-list`
+  const errorId = `${baseId}-error`
   const optionId = (index: number) => `${baseId}-option-${index}`
 
   const showList = open && (value.trim() !== '' || (openOnFocus && options.length > 0))
@@ -154,6 +158,7 @@ export function Combobox({
           aria-expanded={showList}
           aria-controls={listId}
           aria-activedescendant={activeOption ? optionId(active) : undefined}
+          {...(error ? { 'aria-invalid': true, 'aria-describedby': errorId } : {})}
           onChange={(event) => {
             onValueChange(event.target.value)
             setOpen(true)
@@ -172,6 +177,11 @@ export function Combobox({
           }}
         />
       </label>
+      {error && (
+        <span id={errorId} className="ui-field__error" role="alert">
+          {error}
+        </span>
+      )}
       {showList && options.length > 0 && (
         <div
           id={listId}

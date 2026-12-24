@@ -198,6 +198,8 @@ export function NewDealDialog({
   const [expanded, setExpanded] = useState(false)
   const [lines, setLines] = useState<NewProductLine[]>([])
   const [lineErrors, setLineErrors] = useState<Record<number, LineError>>({})
+  const [productSearch, setProductSearch] = useState('')
+  const [productNotChosen, setProductNotChosen] = useState(false)
   const lineErrorOf = useNewLineErrors()
   const contactsApi = useContactsApi()
   const [pipelineId, setPipelineId] = useState(initialPipelineId)
@@ -539,7 +541,10 @@ export function NewDealDialog({
       else badLines[line.key] = lineErrorOf.ofProblem(read.problem, currency)
     }
     setLineErrors(badLines)
-    const badLine = Object.keys(badLines).length > 0
+    // Название товара набрали, а из списка его не выбрали — как у контакта: молча не теряем.
+    const notChosen = canEditDeals && productSearch.trim() !== ''
+    setProductNotChosen(notChosen)
+    const badLine = notChosen || Object.keys(badLines).length > 0
     if (!extra.ok || !contactExtra.ok || badLine) setExpanded(true)
     if (!collected.ok || !contactCollected.ok) {
       refuse({ text: t('newDeal.requiredFields') })
@@ -951,6 +956,12 @@ export function NewDealDialog({
                 setLineErrors({})
               }}
               errors={lineErrors}
+              search={productSearch}
+              onSearch={(next) => {
+                setProductSearch(next)
+                setProductNotChosen(false)
+              }}
+              searchError={productNotChosen}
               catalogue={products}
               currency={currency}
               amount={

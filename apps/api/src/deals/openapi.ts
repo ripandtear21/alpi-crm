@@ -1,4 +1,9 @@
-import { MAX_LABELS_PER_DEAL, MAX_NEW_DEAL_LINES, NEXT_TASK_STATES } from '@alpi/shared'
+import {
+  MAX_LABELS_PER_DEAL,
+  MAX_LINE_COMMENT_LENGTH,
+  MAX_NEW_DEAL_LINES,
+  NEXT_TASK_STATES,
+} from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -34,6 +39,18 @@ import {
 //   Схема ловит форму и типы, разбор тела — остальное, с тем же кодом ответа.
 // - Параметр `id` пути — строка: сделка с id не в формате UUID отвечает 404, как раньше.
 // - Примеры — только выдуманные данные.
+
+/**
+ * Наибольшее тело создания сделки (app.ts): MAX_NEW_DEAL_LINES строк с самыми длинными примечаниями,
+ * записанными в JSON как `\uXXXX` (6 байт на букву), до 500 байт на остальные поля строки и ещё 100 КБ
+ * на саму сделку, как у обычного запроса (app.ts, MAX_BODY_BYTES).
+ */
+export const MAX_NEW_DEAL_BODY_BYTES =
+  MAX_NEW_DEAL_LINES * (MAX_LINE_COMMENT_LENGTH * 6 + 500) + 100 * 1024
+
+/** Создание сделки — единственный её запрос, который несёт сразу много строк товаров (app.ts). */
+export const isDealCreate = (method: string, path: string): boolean =>
+  method === 'POST' && path === '/v1/deals'
 
 /** Ошибка схемы запроса сделки — 400 INVALID_DEAL с путём к полю, как у разбора тела. */
 // biome-ignore lint/suspicious/noExplicitAny: один обработчик для маршрутов с любыми схемами
