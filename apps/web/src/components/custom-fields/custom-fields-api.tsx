@@ -4,6 +4,7 @@ import type {
   FieldGroupSummary,
   FilterGroup,
   Page,
+  ProductSummary,
 } from '@alpi/shared'
 import { createContext, type ReactNode, use } from 'react'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
@@ -55,6 +56,8 @@ export interface CustomFieldsApi extends MembersSource {
     entity: 'contact' | 'organization',
     ownerId: string,
   ): Promise<string | null>
+  /** Каталог товаров вместе с архивными: товары в форме обязательных полей сделки. */
+  products(projectId: string): Promise<ProductSummary[]>
   /**
    * Меняет значения записи: только переданные коды, null — убрать. Ответ — запись целиком,
    * как её отдаёт API сущности (в ней новый `custom`).
@@ -122,6 +125,7 @@ export function createCustomFieldsApi(
       )
       return page.data[0]?.ownerName ?? null
     },
+    products: (projectId) => send(projectId, 'GET', '/v1/products?includeArchived=true'),
     save: (projectId, entity, recordId, custom) =>
       send(projectId, 'PUT', `/v1/${ENTITY_PATH[entity]}/${encodeURIComponent(recordId)}`, {
         custom,

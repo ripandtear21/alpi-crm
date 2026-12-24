@@ -12,6 +12,7 @@ import type {
   ProjectAccess,
 } from '@alpi/shared'
 import { CUSTOM_FIELD_VIAS, readPage } from '@alpi/shared'
+import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'
 import {
   createFilterMenuApi,
   type FilterMenuApi,
@@ -320,14 +321,17 @@ export interface ListsApi {
   /** Правка полей сделки из ячейки списка (тикет crm-pipedrive-look/17). */
   updateDeal(projectId: string, dealId: string, change: DealCellChange): Promise<void>
   /**
-   * Смена этапа из ячейки (`POST /v1/deals/:id/stage`); `custom` — значения окна обязательных
-   * полей. Этап с незаполненными обязательными полями — 422 STAGE_REQUIREMENTS_MISSING.
+   * Смена этапа из ячейки (`POST /v1/deals/:id/stage`); `custom` и `fill` — значения окна
+   * обязательных полей. Этап с незаполненными обязательными полями — 422 STAGE_REQUIREMENTS_MISSING.
    */
   changeDealStage(
     projectId: string,
     dealId: string,
     stageId: string,
     custom?: CustomValues,
+    fill?: DealFill,
+    /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
+    idempotencyKey?: string,
   ): Promise<void>
   /** Правка поля основного контакта или организации сделки из ячейки списка (тикет 17). */
   updateRelated(
@@ -551,12 +555,14 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     updateDeal: async (projectId, dealId, change) => {
       await request(projectId, 'PUT', `/deals/${encodeURIComponent(dealId)}`, change)
     },
-    changeDealStage: async (projectId, dealId, stageId, custom) => {
+    changeDealStage: async (projectId, dealId, stageId, custom, fill, idempotencyKey) => {
       await request(
         projectId,
         'POST',
         `/deals/${encodeURIComponent(dealId)}/stage`,
-        custom ? { stageId, custom } : { stageId },
+        { stageId, ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) },
+        undefined,
+        idempotencyKey,
       )
     },
     updateRelated: async (projectId, record, id, change) => {

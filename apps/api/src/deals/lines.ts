@@ -327,6 +327,16 @@ async function insertLines(
   return null
 }
 
+/** Дописать строки сделке с историей — форма обязательных полей этапа (deals.ts, `fill`). */
+export const addLines = (
+  ctx: DealContext,
+  id: string,
+  lines: readonly NewLine[],
+): Promise<Result<DealView>> =>
+  changeLines(ctx, id, (row) =>
+    insertNewLines(ctx, { id: row.id, currency: row.currency as DealCurrency }, lines),
+  )
+
 export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   const body = await readBody(c)
   const line = body ? parseNewLine(body) : invalid('')

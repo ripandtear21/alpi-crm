@@ -8,6 +8,7 @@ import { fakeProjectsApi } from '../../components/project-switcher/fake-projects
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
+import { accessOf } from './fake-access.ts'
 import { type FakePipelinesApi, fakePipelinesApi } from './fake-pipelines-api.ts'
 import { fakeFieldsApi } from './fields/fake-fields-api.ts'
 import { RolesApiError } from './roles-api.ts'
@@ -354,6 +355,67 @@ describe('поля на карточке канбана в настройках 
     expect((await within(form).findByRole('alert')).textContent).toBe(
       'Поле недоступне в цій воронці або приховане від вас.',
     )
+  })
+})
+
+// Тикет crm-fields/11: обязательные системные поля сделки.
+describe('обязательные поля угоди в настройке воронки', () => {
+  const NAME = 'Обов’язкові поля угоди: ALPI'
+  const formReady = () => screen.findByRole('form', { name: NAME })
+
+  it('по умолчанию ни одно не обязательно; этап и «лише при виграші» сохраняются', async () => {
+    const api = await renderAt('/settings/pipelines')
+    const pipeline = api.pipelines[0]
+    if (!pipeline) throw new Error('нет воронки')
+    const form = await formReady()
+    const lists = within(form).getAllByRole('combobox') as HTMLSelectElement[]
+    expect(lists).toHaveLength(8)
+    expect(lists.map((list) => list.value)).toEqual(lists.map(() => ''))
+    expect(
+      within(lists[0] as HTMLElement)
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual([
+      'не обов’язкове',
+      'з етапу «Новий лід»',
+      'з етапу «Передано в роботу»',
+      'з етапу «Був на вебінарі»',
+      'лише при виграші',
+    ])
+    const second = pipeline.stages[1]?.id ?? ''
+    fireEvent.change(within(form).getByLabelText('Сума'), { target: { value: second } })
+    fireEvent.change(within(form).getByLabelText('Телефон контакту'), { target: { value: 'won' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти обов’язкові поля' }))
+    await waitFor(() => expect(form.isConnected).toBe(false))
+    const saved = await formReady()
+    expect(await within(saved).findByText('Обов’язкові поля збережено.')).toBeTruthy()
+    expect(api.requiredFieldRules[pipeline.id]).toEqual([
+      { field: 'amount', stageId: second },
+      { field: 'contactPhone', stageId: null },
+    ])
+
+    fireEvent.change(within(saved).getByLabelText('Сума'), { target: { value: '' } })
+    api.failNextWith = 'INVALID_INPUT'
+    fireEvent.click(within(saved).getByRole('button', { name: 'Зберегти обов’язкові поля' }))
+    expect((await within(saved).findByRole('alert')).textContent).toContain('Не вдалося зберегти')
+    expect(api.requiredFieldRules[pipeline.id]).toHaveLength(2)
+  })
+
+  it('без права «воронки и этапы» — строкой, без формы', async () => {
+    const api = fakePipelinesApi({ access: accessOf('manager') })
+    const pipeline = api.pipelines[0]
+    if (!pipeline) throw new Error('нет воронки')
+    api.requiredFieldRules[pipeline.id] = [
+      { field: 'amount', stageId: pipeline.stages[2]?.id ?? '' },
+      { field: 'products', stageId: null },
+    ]
+    await renderAt('/settings/pipelines', { api })
+    expect(
+      await screen.findByText(
+        'Обов’язкові поля угоди: Сума (з етапу «Був на вебінарі»), Товари (лише при виграші)',
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByRole('form', { name: NAME })).toBeNull()
   })
 })
 

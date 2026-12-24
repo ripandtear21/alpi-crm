@@ -1624,6 +1624,57 @@ describe('запись', () => {
     expect(logged.map((row) => row.id).sort()).toEqual([...edits].sort())
   })
 
+  it('обязательные системные поля (тикет crm-fields/11) записи не мешают; отметки «сумму указали» синхронизация не ставит и не снимает', async () => {
+    const { pipeline_id, stage_id } = await dealIn(1110)
+    await sync.owner
+      .insertInto('system_field_required_stage')
+      .values(
+        ['amount', 'organizationId', 'products', 'contactPhone', 'contactEmail'].map((field) => ({
+          project_id: alpi,
+          pipeline_id,
+          field,
+          stage_id,
+        })),
+      )
+      .execute()
+    const [created] = await upsert(deal(1111, { person_id: 922, value: 0 }))
+    expect(created?.outcome).toBe('created')
+    const { id, amount_entered } = await dealIn(1111)
+    expect(amount_entered).toBe(false)
+
+    await sync.owner
+      .updateTable('deal')
+      .set({ amount_entered: true })
+      .where('id', '=', id)
+      .execute()
+    const [updated] = await upsert(
+      deal(1111, { person_id: 922, value: 0, title: 'Нова назва', update_time: T5 }),
+    )
+    expect(updated?.outcome).toBe('updated')
+    expect(await dealIn(1111)).toMatchObject({ title: 'Нова назва', amount_entered: true })
+    await sync.owner.deleteFrom('system_field_required_stage').execute()
+  })
+
+  it('переезд в другой проект и обратно: отметка «сумму указали» едет за сделкой', async () => {
+    const mark = async (projectId: string, entered: boolean) =>
+      sync.owner
+        .updateTable('deal')
+        .set({ amount_entered: entered })
+        .where('id', '=', (await dealIn(1112, projectId)).id)
+        .execute()
+    const alpiDeal = { person_id: 905, value: 0 }
+    const franchDeal = { ...alpiDeal, pipeline_id: PIPELINE_FRANCH, stage_id: 21 }
+    await upsert(deal(1112, alpiDeal))
+    await mark(alpi, true)
+    await upsert(deal(1112, { ...franchDeal, update_time: T3 }))
+    expect(await dealIn(1112, franch)).toMatchObject({ amount: '0.00', amount_entered: true })
+
+    // Во «Франче» сумму стёрли — в прежнюю копию ALPI возвращается это, а не её старая отметка.
+    await mark(franch, false)
+    await upsert(deal(1112, { ...alpiDeal, update_time: T5 }))
+    expect(await dealIn(1112)).toMatchObject({ deleted_at: null, amount_entered: false })
+  })
+
   it('ожидаемая дата с годом 0000 — сделка пишется без даты, проход идёт дальше', async () => {
     const won = { person_id: 905, status: 'won', won_time: T1 }
     const writes = [

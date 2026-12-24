@@ -77,6 +77,36 @@ async function rows(): Promise<string[]> {
 }
 
 describe('экран журнала', () => {
+  it('обязательные системные поля воронки (тикет crm-fields/11) — названиями', async () => {
+    const entry = (id: string, requiredFields: { field: string; stageId: string | null }[]) => ({
+      id: `00000000-0000-4000-8000-0000000000${id}`,
+      occurredAt: '2026-12-24T10:00:00.000Z',
+      actor: { id: 'u-1', name: 'Олена', email: 'olena@example.test' },
+      apiKey: null,
+      ip: null,
+      action: 'pipeline.updated' as const,
+      entityType: 'pipeline',
+      entityId: '00000000-0000-4000-8000-0000000000aa',
+      entityName: null,
+      details: { name: 'ALPI', before: { requiredFields: [] }, after: { requiredFields } },
+    })
+    await renderAudit(
+      'uk',
+      fakeAuditApi({
+        first: [
+          entry('a1', [
+            { field: 'amount', stageId: '00000000-0000-4000-8000-0000000000ab' },
+            { field: 'contactEmail', stageId: null },
+          ]),
+          entry('a2', []),
+        ],
+      }),
+    )
+    const texts = await rows()
+    expect(texts[0]).toContain('ALPI: обов’язкові поля угоди: Сума, Email контакту')
+    expect(texts[1]).toContain('ALPI: обов’язкових полів угоди немає')
+  })
+
   it("слияние сделок (тикет crm-intake/02): запись с «Скасувати об'єднання», откат из журнала", async () => {
     const survivorId = '00000000-0000-4000-8000-0000000000b1'
     const mergedId = '00000000-0000-4000-8000-0000000000b2'

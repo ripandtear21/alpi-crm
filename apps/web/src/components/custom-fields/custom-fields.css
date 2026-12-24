@@ -228,3 +228,26 @@
   display: grid;
   gap: var(--s-4);
 }
+
+/* Выбранная запись и товары в форме заполнения (тикет crm-fields/11): рамки и отступов fieldset нет. */
+.custom-fields__choice,
+.custom-fields__products {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.custom-fields__choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  overflow-wrap: anywhere;
+}
+
+.custom-fields__choice > legend,
+.custom-fields__products > legend {
+  padding: 0;
+  margin-bottom: 6px;
+}

@@ -11,7 +11,7 @@ import {
   hasOptions,
   normalizeFieldValue,
 } from '@alpi/shared'
-import { type Kysely, sql, type Transaction } from 'kysely'
+import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import type { CONTACT_INFO_KEY } from '../contacts/pipedrive-info.ts'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
@@ -45,6 +45,9 @@ import { emptyCopies } from './routes.ts'
 // - Чему нет места в CRM (неподдержанный тип, поле или вариант без ссылки, значение не по
 //   правилам CRM) — в `pipedrive_unmapped.data.custom_fields` записи и проблема UNMAPPED_FIELD
 //   (не блокирующая). Удалённое в Pipedrive поле в CRM не удаляется — проблема FIELD_DELETED.
+// - Описания опрос читает раз в час, а поле заводит по записям прохода, поэтому значение приходит
+//   и раньше своего поля или варианта. Оно ждёт в `pipedrive_unmapped`: проход полей заводит поле и
+//   ради него (waitingKeys) и в той же транзакции дописывает его в записи (fillWaiting; тикет 43).
 // - Неверная дата — та же проблема: своё поле, «Дата брони», ожидаемая дата сделки и лида
 //   (`deal_field`), срок задачи (`activity_field`). У года вне границ (DATE_YEAR_MIN–MAX) id
 //   проблемы — `<ключ>:<день Pipedrive>`: исходное значение видно в самой проблеме (тикет
@@ -248,7 +251,8 @@ const optionKey = (key: string, id: number) => `${key}:${id}`
 
 /**
  * Проход полей сущности `entity` в проекте `projectId`: заводит поля из `fields` (порядок
- * Pipedrive), у которых есть значения в проекте (`filled`), и обновляет уже связанные.
+ * Pipedrive), у которых есть значения в проекте (`filled` и waitingKeys), обновляет уже связанные и
+ * дописывает значения, которые ждали поля или варианта (fillWaiting).
  * Запись — одной транзакцией синхронизации; проблемы — после неё, своими транзакциями.
  */
 export async function syncProjectFields(
@@ -293,7 +297,16 @@ export async function syncProjectFields(
       ).map((r) => r.code),
     )
     const crmField = (pd: PdField) => crmById.get(fieldLinks.get(pd.key) ?? '')
-    const isNew = (pd: PdField) => !crmField(pd) && filled.has(pd.key) && becomesField(entity, pd)
+    const absent = fields.filter((pd) => !crmField(pd) && becomesField(entity, pd))
+    const waiting = await waitingKeys(
+      trx,
+      entity,
+      absent.flatMap((pd) => (filled.has(pd.key) ? [] : [pd.key])),
+    )
+    const isNew = (pd: PdField) =>
+      absent.includes(pd) && (filled.has(pd.key) || waiting.has(pd.key))
+    /** Поля, которые этот проход завёл или дополнил вариантами: ключ → чем записать их значения. */
+    const opened: OpenedFields = new Map()
     const { groupOf, restricted } = await groupsForNewFields(
       trx,
       projectId,
@@ -342,6 +355,7 @@ export async function syncProjectFields(
         fieldId = row.id
         await link(trx, 'field', fieldId, pd.key)
         report.created.push(pd.key)
+        opened.set(pd.key, { code, type, options: pd.options })
       } else {
         fieldId = existing.id
         if (existing.name_uk !== name) report.renamed.push(pd.key)
@@ -363,9 +377,14 @@ export async function syncProjectFields(
       if (seenIn) await writePipelines(trx, projectId, fieldId, seenIn(pd, code))
       if (hasOptions(type)) {
         const added = await syncOptions(trx, projectId, fieldId, pd, optionLinks)
-        if (added && existing) report.optionsAdded.push(pd.key)
+        if (added && existing) {
+          report.optionsAdded.push(pd.key)
+          // Тип в Pipedrive сменился — значения нового вида в CRM не пишутся (pairedField).
+          if (pdType === type) opened.set(pd.key, { code, type, options: pd.options })
+        }
       }
     }
+    if (opened.size > 0) await fillWaiting(trx, entity, opened)
 
     for (const [key, id] of fieldLinks) {
       if (!seen.has(key) && crmById.has(id)) report.deleted.push(key)
@@ -405,6 +424,135 @@ export async function syncProjectFields(
     })
   }
   return report
+}
+
+/** Типы записей `pipedrive_unmapped` с полями сущности: лид — сделка CRM. */
+const UNMAPPED_TYPES: Record<FieldEntity, readonly PipedriveEntityType[]> = {
+  deal: ['deal', 'lead'],
+  contact: ['contact'],
+  organization: ['organization'],
+}
+
+/** Строки `pipedrive_unmapped` (u) текущего проекта с их ссылкой (l) и записью CRM (t). */
+const unmappedRecords = (entity: FieldEntity) => sql`
+  pipedrive_unmapped u
+  join external_link l on l.project_id = u.project_id and l.source = 'pipedrive'
+    and l.entity_type = u.entity_type and l.external_id = u.entity_id
+  join ${sql.table(entity)} t
+    on t.id = case when l.entity_id ~ '^[0-9a-f-]{36}$' then l.entity_id::uuid end
+`
+
+/**
+ * Какие из полей `keys`, которых в проекте ещё нет, ждут в нём живые записи: значение пришло раньше поля.
+ * Ключи — из открытых проблем UNMAPPED_FIELD: без них `pipedrive_unmapped` не просматривается.
+ */
+async function waitingKeys(
+  trx: Transaction<Database>,
+  entity: FieldEntity,
+  keys: readonly string[],
+): Promise<Set<string>> {
+  if (keys.length === 0) return new Set()
+  const { rows } = await sql<{ key: string }>`
+    select i.pipedrive_id as key from pipedrive_issue i
+    where i.project_id = ${currentProject} and i.entity = ${ISSUE_ENTITY[entity]}
+      and i.code = ${UNMAPPED_FIELD} and i.resolved_at is null
+      and i.pipedrive_id = any(${keys}::text[])
+      and exists (
+        select 1 from ${unmappedRecords(entity)}
+        where u.project_id = i.project_id and u.entity_type = any(${UNMAPPED_TYPES[entity]}::text[])
+          and u.data -> ${CUSTOM_FIELDS_KEY}::text ? i.pipedrive_id and t.deleted_at is null
+      )
+  `.execute(trx)
+  return new Set(rows.map((row) => row.key))
+}
+
+type OpenedFields = Map<string, { code: string; type: FieldType; options: PdField['options'] }>
+
+/** Записей за один запрос fillWaiting. */
+const FILL_BATCH = 500
+
+/**
+ * Дописывает в записи проекта значения полей `opened`, которые пришли раньше поля или варианта, и закрывает
+ * проблемы UNMAPPED_FIELD, если больше ничего не ждёт. Версия и время записи не меняются. Значение, которое
+ * не легло и теперь, ждёт дальше. Не пишется и больше не ждёт то, что решено позже этой версии: поле уже
+ * заполнено или его правил человек (журнал CRM), либо номер Pipedrive слит в другую запись.
+ */
+async function fillWaiting(
+  trx: Transaction<Database>,
+  entity: FieldEntity,
+  opened: OpenedFields,
+): Promise<void> {
+  const keys = [...opened.keys()]
+  const optionLinks = await linkedIds(trx, 'field_option')
+  const table = sql.table(entity)
+  for (const type of UNMAPPED_TYPES[entity]) {
+    let last: string | null = ''
+    while (last !== null) {
+      // `updated_at` — когда записаны значения версии: правки человека до неё их не отменяют.
+      const { rows } = await sql<{
+        id: string
+        entity_id: string
+        waiting: Record<string, unknown>
+        record_id: string
+        custom: Record<string, unknown>
+        merged: boolean
+        edited: string[]
+      }>`
+        select u.id, u.entity_id, u.data -> ${CUSTOM_FIELDS_KEY}::text as waiting,
+          t.id as record_id, t.custom,
+          exists (
+            select 1 from external_link o
+            where o.project_id = l.project_id and o.entity_type = l.entity_type
+              and o.source = l.source and o.entity_id = l.entity_id and o.created_at < l.created_at
+          ) as merged,
+          array(
+            select c.field::text from change_log c
+            where c.project_id = u.project_id and c.entity_type = ${entity} and c.entity_id = t.id
+              and c.source is null and c.field like 'custom.%' and c.occurred_at > u.updated_at
+          ) as edited
+        from ${unmappedRecords(entity)}
+        where u.project_id = ${currentProject} and u.entity_type = ${type} and u.entity_id > ${last}
+          and u.data -> ${CUSTOM_FIELDS_KEY}::text ?| ${keys}::text[]
+        order by u.entity_id limit ${FILL_BATCH}
+      `.execute(trx)
+      const done: { id: string; rest: object; record: string; custom: object }[] = []
+      for (const row of rows) {
+        const custom: Record<string, FieldValue> = {}
+        const settled = new Set<string>()
+        for (const [key, field] of opened) {
+          if (!(key in row.waiting)) continue
+          const { code } = field
+          if (!row.merged && !(code in row.custom) && !row.edited.includes(`custom.${code}`)) {
+            const raw = row.waiting[key]
+            const value = await convert(trx, key, field.type, raw, optionLinks, field.options)
+            if (value === null) continue
+            custom[code] = value
+          }
+          settled.add(key)
+        }
+        if (settled.size === 0) continue
+        const rest = Object.entries(row.waiting).filter(([key]) => !settled.has(key))
+        done.push({ id: row.id, rest: Object.fromEntries(rest), record: row.record_id, custom })
+      }
+      if (done.length > 0) {
+        const values = JSON.stringify(done)
+        await sql`
+          update ${table} t set custom = v.custom || t.custom
+          from jsonb_to_recordset(${values}::jsonb) as v(record uuid, custom jsonb)
+          where t.id = v.record and v.custom <> '{}'::jsonb
+        `.execute(trx)
+        await sql`
+          update pipedrive_unmapped u set data = case when v.rest = '{}'::jsonb
+            then u.data - ${CUSTOM_FIELDS_KEY}::text
+            else jsonb_set(u.data, array[${CUSTOM_FIELDS_KEY}::text], v.rest) end
+          from jsonb_to_recordset(${values}::jsonb) as v(id uuid, rest jsonb)
+          where u.id = v.id
+        `.execute(trx)
+      }
+      last = rows.length < FILL_BATCH ? null : (rows.at(-1)?.entity_id ?? null)
+    }
+  }
+  await closeFilled(trx, sql`and i.pipedrive_id = any(${keys}::text[])`)
 }
 
 /** Код из названия, как у конструктора полей: первый свободный из base, base_2, base_3… */
@@ -770,10 +918,10 @@ export interface CustomCopy {
 }
 
 /**
- * Та же версия записи `raw`, а поле для её значения завели после записи (UNMAPPED_FIELD;
- * `load --entities contact`, затем полная загрузка): значения из `pipedrive_unmapped`
- * дописываются в `custom` копии (spec.md, «Новое поле или вариант в Pipedrive»). Значений,
- * которым теперь есть поле, нет — один запрос и ничего больше.
+ * Та же версия записи `raw`, а значение, которое раньше не легло в своё поле, теперь ложится:
+ * вернулся тип поля, появился пользователь (новое поле и вариант дописывает fillWaiting) — из
+ * `pipedrive_unmapped` в `custom` копии (spec.md, «Новое поле или вариант в Pipedrive»). Значений,
+ * которым есть поле, нет — один запрос и ничего больше.
  */
 export async function fillCustomValues(
   trx: Transaction<Database>,
@@ -809,23 +957,26 @@ export async function fillCustomValues(
  * `pipedrive_unmapped` проекта — раз за загрузку.
  */
 export async function closeFilledFields(db: Kysely<Database>, projectId: string): Promise<void> {
-  await withSyncProject(db, projectId, (trx) =>
-    sql`
-      update pipedrive_issue i set resolved_at = now()
-      where i.project_id = ${currentProject} and i.code = ${UNMAPPED_FIELD}
-        and i.resolved_at is null
-        and exists (
-          select 1 from external_link l
-          where l.project_id = i.project_id and l.source = 'pipedrive'
-            and l.entity_type = 'field' and l.external_id = i.pipedrive_id
-        )
-        and not exists (
-          select 1 from pipedrive_unmapped u
-          where u.project_id = i.project_id
-            and u.data -> ${CUSTOM_FIELDS_KEY}::text ? i.pipedrive_id
-        )
-    `.execute(trx),
-  )
+  await withSyncProject(db, projectId, (trx) => closeFilled(trx))
+}
+
+/** closeFilledFields в транзакции проекта; `only` — условие на проблему `i`: какие поля смотреть. */
+async function closeFilled(trx: Transaction<Database>, only: RawBuilder<unknown> = sql``) {
+  await sql`
+    update pipedrive_issue i set resolved_at = now()
+    where i.project_id = ${currentProject} and i.code = ${UNMAPPED_FIELD}
+      and i.resolved_at is null ${only}
+      and exists (
+        select 1 from external_link l
+        where l.project_id = i.project_id and l.source = 'pipedrive'
+          and l.entity_type = 'field' and l.external_id = i.pipedrive_id
+      )
+      and not exists (
+        select 1 from pipedrive_unmapped u
+        where u.project_id = i.project_id
+          and u.data -> ${CUSTOM_FIELDS_KEY}::text ? i.pipedrive_id
+      )
+  `.execute(trx)
 }
 
 /** Значение поля CRM типа `type` из значения Pipedrive; не ложится — null. */
@@ -909,10 +1060,18 @@ export async function writeUnmappedSection(
       data: JSON.stringify({ [key]: unmapped }),
     })
     .onConflict((oc) =>
-      oc.columns(['project_id', 'entity_type', 'entity_id']).doUpdateSet({
-        data: sql`pipedrive_unmapped.data || excluded.data`,
-        updated_at: sql`now()`,
-      }),
+      oc
+        .columns(['project_id', 'entity_type', 'entity_id'])
+        .doUpdateSet({
+          data: sql`pipedrive_unmapped.data || excluded.data`,
+          updated_at: sql`now()`,
+        })
+        // Время строки — запись значений полей (fillWaiting): прежний другой раздел (товары сделки
+        // пишутся каждую ночь) его не сдвигает.
+        .where(
+          sql<boolean>`${key === CUSTOM_FIELDS_KEY}::boolean
+            or pipedrive_unmapped.data || excluded.data <> pipedrive_unmapped.data`,
+        ),
     )
     .execute()
   if (key === STANDARD_FIELDS_KEY) await raiseStandardDate(trx, entity, unmapped)

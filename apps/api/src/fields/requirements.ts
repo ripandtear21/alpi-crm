@@ -1,6 +1,7 @@
 import {
   type FieldEntity,
   fieldGroupAccess,
+  type MissingSystemField,
   type RequiredFieldName,
   type RequiredFieldsMissing,
 } from '@alpi/shared'
@@ -37,12 +38,14 @@ export type RequirementTarget =
 export interface MissingFields {
   fields: RequiredFieldName[]
   hiddenCount: number
+  /** Системные поля сделки (deals/system-requirements.ts); у контакта и организации их нет. */
+  system?: MissingSystemField[]
 }
 
 export const NOTHING_MISSING: MissingFields = { fields: [], hiddenCount: 0 }
 
 export function anyMissing(missing: MissingFields): boolean {
-  return missing.fields.length > 0 || missing.hiddenCount > 0
+  return missing.fields.length > 0 || missing.hiddenCount > 0 || (missing.system?.length ?? 0) > 0
 }
 
 /** `details` ответа 422 (packages/shared, RequiredFieldsMissing). */
@@ -51,6 +54,7 @@ export function missingDetails(missing: MissingFields): RequiredFieldsMissing {
     fields: missing.fields.map((f) => f.code),
     names: missing.fields,
     hiddenCount: missing.hiddenCount,
+    ...(missing.system?.length ? { system: missing.system } : {}),
   }
 }
 

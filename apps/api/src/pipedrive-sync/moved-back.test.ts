@@ -375,6 +375,34 @@ describe('результат задачи и справочник другого
     expect(await resultOf(base, 'alpi')).toEqual([{ result: null, done: true, lost: null }])
   })
 
+  it('там поставили другой и очистили — прежний со сделкой не возвращается (тикет 43)', async () => {
+    const base = await opened('result_cleared')
+    await sql`
+      insert into task_result (project_id, code, name_uk, position)
+      values (${projectOf(base, 'alpi')}::uuid, 'svii', 'Свій результат', 90)
+    `.execute(base.owner)
+    await complete(base, 'alpi', EDITED, 'svii')
+    await go(base, 'franch', '2026-01-11T10:00:00Z')
+    expect(await resultOf(base, 'franch')).toEqual([{ result: null, done: true, lost: 'svii' }])
+    const task = await idOf(base, 'franch', 'task', 3001)
+    for (const [at, result] of [
+      ['2026-01-12T10:00:00Z', 'connected'],
+      ['2026-01-12T11:00:00Z', null],
+    ] as const) {
+      await sql`
+        update task set result = ${result}, updated_at = ${at}::timestamptz where id = ${task}::uuid
+      `.execute(base.owner)
+      await sql`
+        insert into change_log (project_id, entity_type, entity_id, field, after, occurred_at)
+        values (${projectOf(base, 'franch')}::uuid, 'task', ${task}::uuid, 'result',
+          to_jsonb(${result}::text), ${at}::timestamptz)
+      `.execute(base.owner)
+    }
+    await editedDeal(base, 'franch')
+    await go(base, 'alpi', '2026-01-14T10:00:00Z')
+    expect(await resultOf(base, 'alpi')).toEqual([{ result: null, done: true, lost: null }])
+  })
+
   it('в новом проекте такой в архиве — остаётся у задачи', async () => {
     const base = await opened('result_archived')
     await sql`

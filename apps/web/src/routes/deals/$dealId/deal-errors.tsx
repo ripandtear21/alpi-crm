@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { useMissingFieldsText } from '../../../components/custom-fields/required-fields-form.tsx'
+import { useFillErrorText } from '../../../components/custom-fields/system-fields-form.tsx'
 import { ParticipantAlreadyCreatedError } from '../../../components/participants/new-participant.ts'
 import { useOfflineText } from '../../../offline.ts'
 import { DealCardApiError } from './deal-card-api.ts'
@@ -14,6 +15,7 @@ import { DealCardApiError } from './deal-card-api.ts'
 export function useCardErrorText() {
   const { t } = useTranslation('deal-card')
   const missingText = useMissingFieldsText()
+  const fillErrorText = useFillErrorText()
   const offlineText = useOfflineText()
   return (error: unknown): string => {
     const offline = offlineText(error)
@@ -30,7 +32,7 @@ export function useCardErrorText() {
         defaultValue: t('errors.unknown'),
       })
     }
-    return t(`errors.${code}`, { defaultValue: t('errors.unknown') })
+    return fillErrorText(error) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') })
   }
 }
 

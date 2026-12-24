@@ -725,6 +725,8 @@ export function dealValueEditors(
       />
     ),
     onSave: (value) => {
+      // Стёртая сумма — «не указана», а не ноль: обязательную «Суму» она не заполняет.
+      if (value.trim() === '') return save({ amount: null })
       const parsed = Number(value.replace(',', '.'))
       return Number.isFinite(parsed) && parsed >= 0
         ? save({ amount: Math.round(parsed * 100) / 100 })

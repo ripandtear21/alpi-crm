@@ -205,13 +205,16 @@ async function inUse(trx: Transaction<Database>, kind: 'pipeline' | 'stage', id:
     .executeTakeFirst()
   if (deal) return true
   if (kind === 'pipeline') return false
-  const rule = await trx
-    .selectFrom('field_required_stage')
-    .select('stage_id')
-    .where('stage_id', '=', id)
-    .limit(1)
-    .executeTakeFirst()
-  return rule !== undefined
+  for (const table of ['field_required_stage', 'system_field_required_stage'] as const) {
+    const rule = await trx
+      .selectFrom(table)
+      .select('stage_id')
+      .where('stage_id', '=', id)
+      .limit(1)
+      .executeTakeFirst()
+    if (rule) return true
+  }
+  return false
 }
 
 /** Удалённая в Pipedrive воронка — в архив, этап — в корзину; нужна CRM — проблема. */
