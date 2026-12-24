@@ -1,7 +1,8 @@
 # Повторная заявка: уведомление ответственному; просмотры вебинара хранятся у клиента
 
 Type: task
-Status: open 2026-12-24T09:15Z
+Status: done 2026-12-24T12:16Z
+PR: #500
 Risk: high
 Blocked by: 16
 Source: пункт 23 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -39,17 +40,24 @@ Source: пункт 23 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты уведомления: открытая сделка, без ответственного, отключённый, повтор, получатель без доступа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/repeat-registration.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
+  - evidence: review pass · PR #500 · - - · d1608cbcd58147510311ee9d797f8dba48a0723d
 - [ ] Тесты просмотра: регистрация найдена с другим регистром и пробелами, не найдена, клиент неизвестен, клиент появился каждым из способов, общий номер.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/webinar-contact.test.ts apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
+  - evidence: review pass · PR #500 · - - · d1608cbcd58147510311ee9d797f8dba48a0723d
 - [ ] Тесты слияния, отмены слияния, корзины и окончательного удаления; ночное удаление непривязанных через год.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/webinar-contact.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
+  - evidence: review pass · PR #500 · - - · d1608cbcd58147510311ee9d797f8dba48a0723d
 - [ ] Тест события: одно на просмотр. Тесты прав и изоляции проектов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/webinar-contact.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
+  - evidence: review pass · PR #500 · - - · d1608cbcd58147510311ee9d797f8dba48a0723d
 - [ ] Миграция вперёд на базе с просмотрами и назад.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/webinar-views-of-contact.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
+  - evidence: review pass · PR #500 · - - · d1608cbcd58147510311ee9d797f8dba48a0723d
 - [ ] Снимки 390 и 1440 px, обе темы: уведомление, лента с просмотром. Данные выдуманные.
   - evidence: screenshot pass · 16 снимков .scratch/crm-intake/evidence/17-*.png, 1440 и 390 px, обе темы · mac dev · d4d0276e
+  - evidence: review pass · PR #500 · - - · d1608cbcd58147510311ee9d797f8dba48a0723d
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51567915786 · ci - · d1608cbcd58147510311ee9d797f8dba48a0723d
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: личные данные, миграция), по снимкам — вид.
 

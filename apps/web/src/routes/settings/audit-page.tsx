@@ -134,6 +134,7 @@ function useSummary() {
       case 'member.created':
       case 'member.enabled':
       case 'member.password_issued':
+      case 'member.sign_in_reset':
         return entry.entityName ?? entry.entityId ?? ''
       // Вёл команды — они остались без тимлида (тикет crm-build/28). `ledTeam` — записи до
       // crm-build/30, когда команда у человека была одна.
@@ -148,6 +149,14 @@ function useSummary() {
           ? t('summary.leadDisabled', { user, team: names[0] })
           : t('summary.leadsDisabled', { user, teams: names.join(', ') })
       }
+      case 'member.renamed':
+        return t('summary.renamed', { before: text(before.name), after: text(after.name) })
+      case 'member.email_changed':
+        return t('summary.emailChanged', {
+          user: entry.entityName ?? entry.entityId ?? '',
+          before: text(before.email),
+          after: text(after.email),
+        })
       case 'member.team_added':
         return t('summary.teamAdded', {
           user: entry.entityName ?? entry.entityId ?? '',

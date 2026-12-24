@@ -136,6 +136,21 @@ export function fakeMembersApi({
       member.hasPassword = true
       return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-7654321' }
     },
+    async resetSignIn(_projectId, userId, code) {
+      record('resetSignIn', userId, code)
+      const member = api.members.find((m) => m.userId === userId)
+      if (!member) throw new RolesApiError(404, 'MEMBER_NOT_FOUND')
+      member.hasPassword = true
+      return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-Reset-31' }
+    },
+    async updateProfile(_projectId, userId, input) {
+      record('updateProfile', userId, input)
+      const member = api.members.find((m) => m.userId === userId)
+      if (!member) throw new RolesApiError(404, 'MEMBER_NOT_FOUND')
+      if (input.name !== undefined) member.name = input.name
+      if (input.email !== undefined) member.email = input.email.toLowerCase()
+      return structuredClone(member)
+    },
     async transfer(_projectId, userId, input) {
       record('transfer', userId, input)
       const held = { ...NO_RECORDS, ...api.records[userId] }

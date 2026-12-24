@@ -40,7 +40,7 @@ import {
   type RecordFailure,
   readCursors,
 } from './poll.ts'
-import { ensureOwner, fetchUsers, type SyncedUser } from './users.ts'
+import { ensureOwner, fetchUsers, findAccounts, type SyncedUser } from './users.ts'
 
 // История сделок из changelog Pipedrive (тикет crm-pipedrive-sync/19; ADR 0008; spec.md, «Модель
 // данных», «Лимиты API»).
@@ -366,28 +366,21 @@ export async function mapChangelog(
 // ─── Запись истории сделки ───────────────────────────────────────────────────────────────────
 
 /**
- * Пользователи Pipedrive → учётные записи CRM по email без учёта регистра, как lockAccount (их
- * заводит проход пользователей).
+ * Пользователи Pipedrive → учётные записи CRM: так же, как upsertUser (их заводит проход
+ * пользователей), но ничего не меняя.
  */
 export async function syncedUsers(
   db: Kysely<Database>,
   client: PipedriveClient,
 ): Promise<Map<number, SyncedUser>> {
   const users = await fetchUsers(client)
-  const emails = users.flatMap((u) => (u.email === null ? [] : [u.email.toLowerCase()]))
-  const accounts =
-    emails.length === 0
-      ? []
-      : await db
-          .selectFrom('user')
-          .select(['id', sql<string>`lower(email)`.as('email')])
-          .where(sql<string>`lower(email)`, 'in', emails)
-          .execute()
-  const byEmail = new Map(accounts.map((a) => [a.email, a.id]))
+  const accounts = await db.transaction().execute((trx) => findAccounts(trx, users))
   const map = new Map<number, SyncedUser>()
-  for (const u of users) {
-    const userId = u.email === null ? undefined : byEmail.get(u.email.toLowerCase())
-    if (userId) map.set(u.id, { pipedriveId: u.id, userId, active: u.active, created: false })
+  for (const { id, email, active } of users) {
+    const userId = accounts.get(id)
+    if (userId && email !== null) {
+      map.set(id, { pipedriveId: id, userId, email, active, created: false })
+    }
   }
   return map
 }

@@ -53,6 +53,9 @@ const MIRROR_WRITABLE = new Set([
   'POST /members/:userId/enable',
   // Временный пароль перенесённому участнику — во время зеркала (тикет crm-pipedrive-sync/06, п. 6).
   'POST /members/:userId/temporary-password',
+  // Сброс входа, имя и email (тикет crm-build/31): учётная запись — не данные Pipedrive.
+  'POST /members/:userId/reset-sign-in',
+  'PATCH /members/:userId',
   'POST /teams',
   'PUT /teams/:id',
   'DELETE /teams/:id',

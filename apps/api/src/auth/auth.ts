@@ -1,11 +1,13 @@
 import type { Database } from '@alpi/db'
 import { betterAuth } from 'better-auth'
-import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api'
+import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
 import { admin, twoFactor } from 'better-auth/plugins'
 import type { Kysely } from 'kysely'
 import { authAuditHooks } from '../audit/auth-events.ts'
+import { acceptedCodes } from './accepted-codes.ts'
 import { ATTEMPT_LIMITED_PATHS, attemptLimit } from './attempt-limit.ts'
 import { pendingSignIns } from './pending-sign-in.ts'
+import { signInGuard } from './sign-in-guard.ts'
 
 export { SIGN_IN_RATE_LIMIT } from './attempt-limit.ts'
 
@@ -73,8 +75,8 @@ function snakeFields<const K extends string>(...names: K[]): Record<K, string> {
  * - изменение учётной записи и задание пароля другому пользователю (тикет crm-foundation/06):
  *   журнал их не пишет, а нужны они не были — пользователей заводят и меняют через API
  *   участников проекта (apps/api/src/members), пароль владельцу задаёт только create-owner.
- *   Сброс забытого пароля — отдельной задачей, с временным паролем (must_change_password) и
- *   записью в журнал.
+ *   Там же — сброс входа, имя и email (тикет crm-build/31): с проверкой прав, кодом второго фактора
+ *   и записью в журнал.
  */
 export const DISABLED_AUTH_PATHS = [
   '/admin/impersonate-user',
@@ -91,6 +93,10 @@ export function createAuth(config: AuthConfig) {
   const attempts = attemptLimit(config.db)
   // Начатые входы, которые отменяет смена пароля (тикет crm-build/23).
   const pending = pendingSignIns(config.db)
+  // Вход, смена пароля и настройка 2FA во время сброса входа (тикет crm-build/31).
+  const guard = signInGuard(config.db)
+  // Одним кодом второго фактора подтверждают одно действие (тикет crm-build/31).
+  const codes = acceptedCodes(config.db, config.secret)
   /** Есть ли у запроса действующая сессия: проверка по базе, срок сессии не продлевает. */
   async function hasSession(request: Request): Promise<boolean> {
     const { headers } = request
@@ -115,7 +121,7 @@ export function createAuth(config: AuthConfig) {
       additionalFields: {
         // Временный пароль (учётную запись создал администратор проекта): до смены пароля API
         // пускает только к смене пароля и выходу (access-guard.ts). Ставит флаг API
-        // (apps/api/src/members/service.ts), снимает хук после смены пароля ниже.
+        // (apps/api/src/members/service.ts), снимает смена пароля (sign-in-guard.ts).
         mustChangePassword: {
           type: 'boolean',
           required: false,
@@ -178,6 +184,7 @@ export function createAuth(config: AuthConfig) {
           },
         },
       },
+      account: { update: { before: guard.passwordChange } },
       verification: { create: { after: pending.started } },
     },
     // «Запомнить устройство» (вход без кода с этого браузера) не поддерживаем: такой вход
@@ -188,6 +195,7 @@ export function createAuth(config: AuthConfig) {
         await attempts.before(ctx)
         // Журнал: выход пишется до удаления сессии (audit/auth-events.ts).
         await auditHooks.before(ctx)
+        await guard.before(ctx)
         if (SECOND_FACTOR_PATHS.has(ctx.path)) {
           await pending.before(ctx)
           if (ctx.body?.trustDevice !== undefined) {
@@ -219,11 +227,10 @@ export function createAuth(config: AuthConfig) {
       // Сначала отменённый вход: журнал и счётчик должны увидеть отказ, а не удачу.
       // Журнал (audit/auth-events.ts), затем счётчик попыток: вход и отзыв сессий уже состоялись, и
       // отказ счётчика не должен оставить их без записи. А отказ журнала — удачу без возврата места
-      // и закрытые сессии с известным браузером, поэтому finally. Затем снятие флага временного
-      // пароля: пароль сменён — временного пароля больше нет. Отказ смены (неверный текущий пароль,
-      // короткий новый) приходит сюда ошибкой и флаг не снимает.
+      // и закрытые сессии с известным браузером, поэтому finally.
       after: createAuthMiddleware(async (ctx) => {
         if (SECOND_FACTOR_PATHS.has(ctx.path)) await pending.after(ctx)
+        await guard.after(ctx)
         try {
           // Хук журнала ничего не возвращает (только пишет или бросает ошибку); его ответ не
           // передаём дальше — он подменил бы ответ эндпоинта.
@@ -231,12 +238,7 @@ export function createAuth(config: AuthConfig) {
         } finally {
           await attempts.after(ctx)
         }
-        if (ctx.path === '/change-password' && !(ctx.context.returned instanceof APIError)) {
-          const userId = (ctx.context.session as SessionOfRequest | null | undefined)?.user.id
-          if (userId) {
-            await ctx.context.internalAdapter.updateUser(userId, { mustChangePassword: false })
-          }
-        }
+        await codes.after(ctx)
       }),
     },
     account: {
@@ -301,8 +303,43 @@ export function createAuth(config: AuthConfig) {
     ],
   })
   const { handler } = auth
+
+  /**
+   * Верен ли код второго фактора пользователя этой сессии (тикет crm-build/31): подтверждение опасного
+   * действия. Проверяет эндпоинт Better Auth `/two-factor/verify-totp`, для вошедшего он ничего не
+   * меняет; вместе с ним работают и пределы неверных кодов. `used` — код верен, но его уже приняли: при
+   * входе или для другого действия.
+   */
+  async function confirmCode(
+    request: Request,
+    userId: string,
+    code: string,
+  ): Promise<'ok' | 'invalid' | 'used' | { retryAfter: string }> {
+    try {
+      const { user } = await attempts.settle(request, () =>
+        auth.api.verifyTOTP({
+          request,
+          headers: request.headers,
+          body: { code },
+          asResponse: false,
+        }),
+      )
+      // Сессию закрыли, пока шёл запрос: тогда код мог относиться к начатому входу другого человека.
+      if (user.id !== userId) return 'invalid'
+      return codes.isFirst(request) ? 'ok' : 'used'
+    } catch (error) {
+      if (!isAPIError(error)) throw error
+      if (error.statusCode !== 429) return 'invalid'
+      return { retryAfter: new Headers(error.headers).get('Retry-After') ?? '1' }
+    }
+  }
+
   // Попытка входа закрывается на любом выходе, и там, где Better Auth не зовёт хук after.
-  return { ...auth, handler: (request: Request) => attempts.settle(request, handler) }
+  return {
+    ...auth,
+    confirmCode,
+    handler: (request: Request) => attempts.settle(request, handler),
+  }
 }
 
 export type Auth = ReturnType<typeof createAuth>

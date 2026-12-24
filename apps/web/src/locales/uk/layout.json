@@ -56,6 +56,8 @@
     "assigned": "Вам призначили задачу",
     "assignedMany": "Вам передали задачі: {{count}}",
     "by": "Від: {{name}}",
+    "signInReset": "Ваш вхід скинуто",
+    "resetBy": "Хто скинув: {{name}}",
     "taskHidden": "Задача недоступна",
     "undated": "Без дати",
     "repeatRegistration": "Повторна реєстрація клієнта",
