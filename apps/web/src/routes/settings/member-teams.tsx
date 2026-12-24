@@ -53,14 +53,15 @@ export function MemberTeamsDialog({
   onClose: () => void
 }) {
   const { t } = useTranslation('settings')
-  const [chosen, setChosen] = useState<readonly string[]>(member.teamIds)
+  // Команды на момент открытия: список участников может перечитаться, пока окно открыто, и команда,
+  // добавленная тем временем кем-то другим, не должна уйти в «вывести».
+  const [initial] = useState<readonly string[]>(member.teamIds)
+  const [chosen, setChosen] = useState<readonly string[]>(initial)
   const name = member.name || member.email
-  const added = teams.filter(
-    (team) => chosen.includes(team.id) && !member.teamIds.includes(team.id),
-  )
+  const added = teams.filter((team) => chosen.includes(team.id) && !initial.includes(team.id))
   const change = {
     add: added.map((team) => team.id),
-    remove: member.teamIds.filter((id) => !chosen.includes(id)),
+    remove: initial.filter((id) => !chosen.includes(id)),
   }
   const changed = change.add.length + change.remove.length > 0
   return (

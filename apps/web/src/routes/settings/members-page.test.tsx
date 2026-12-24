@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import {
   fakeProjectsApi,
   PROJECT_ALPI,
@@ -480,6 +481,31 @@ describe('несколько команд у сотрудника (тикет cr
         { method: 'changeTeams', args: ['user-3', { add: ['south'], remove: ['north'] }] },
       ]),
     )
+  })
+
+  it('пока окно открыто, команду добавил другой администратор — сохранение её не снимает', async () => {
+    const api = withTwoTeams()
+    api.teams.push({ id: 'west', name: 'Захід', leadUserId: null, memberUserIds: [] })
+    const queryClient = new QueryClient()
+    await renderAt('/settings/users', 'uk', api, fakeHistoryApi(), queryClient)
+    fireEvent.click(await screen.findByRole('button', { name: 'Команди користувача: Тарас' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Команди користувача: Тарас' }))
+    const taras = api.members[2] as MemberListEntry
+    taras.teamIds = ['north', 'west']
+    void queryClient.invalidateQueries({ queryKey: projectQueryKey(PROJECT_ALPI.id, 'members') })
+    await waitFor(() =>
+      expect(
+        screen.getByRole('list', { name: 'Команди: Тарас', hidden: true }).textContent,
+      ).toContain('Захід'),
+    )
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Південь' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() =>
+      expect(api.calls).toEqual([
+        { method: 'changeTeams', args: ['user-3', { add: ['south'], remove: [] }] },
+      ]),
+    )
+    expect(taras.teamIds).toEqual(['north', 'west', 'south'])
   })
 
   it('новый пользователь сразу в двух командах: предупреждение в форме, обе уходят в запрос', async () => {
