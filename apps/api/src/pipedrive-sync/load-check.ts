@@ -9,7 +9,7 @@ import {
   participantsOf,
   participantsSettled,
 } from './deal-participants.ts'
-import { checkLineSum, lineLeftovers, toDealProduct } from './deal-products.ts'
+import { checkLineSum, lineLeftovers, lineRemovedInCrm, toDealProduct } from './deal-products.ts'
 import { isOpenDeal, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   type EntityResult,
@@ -669,14 +669,15 @@ export async function checkLists(
     if (list === 'deal_products') {
       const lines = await copyStates(ctx, 'deal_product')
       const deals = await copies('deal')
-      return (raw, id) => {
+      return async (raw, id) => {
         if (isLive(lines.get(idKey(id)))) return 'written'
         const deal = idField(raw, 'deal_id') ?? 0
         if (deals.get(deal) === BY_USER) return { skipped: PARENT_DELETED }
         const code = blockingCode(`deal_product:${deal}`)
         if (code !== undefined) return { skipped: code }
         if (skippedDeals.has(deal)) return { skipped: PIPELINE_SKIPPED }
-        return deletedDeals.has(deal) ? { skipped: DEAL_DELETED } : 'missing'
+        if (deletedDeals.has(deal)) return { skipped: DEAL_DELETED }
+        return (await lineRemovedInCrm(ctx.db, raw)) ? { skipped: USER_DELETED } : 'missing'
       }
     }
     if (list === 'deal_participants') {

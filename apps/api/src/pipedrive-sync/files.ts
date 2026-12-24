@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { afterRollback, type Database, withProject } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
+import { pipedriveIds } from '../contacts/contacts.ts'
 import { readExternalUrl } from '../files/external-url.ts'
 import { readFileName } from '../files/files.ts'
 import { MAX_FILE_BYTES } from '../files/openapi.ts'
-import { contentTypeSniffer, type FileType } from '../files/sniff.ts'
+import { contentTypeSniffer } from '../files/sniff.ts'
 import { PipedriveRedirect, type PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
+import { OUT_OF_TRASH, trashedBySomeone } from '../trash/mark.ts'
 import { chooseProject } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { isNotFound } from './entities.ts'
@@ -39,15 +41,16 @@ import { flushIssues, newIssues } from './issues.ts'
 import {
   currentProject,
   findLinked,
-  link,
   PIPEDRIVE_SOURCE,
   type PipedriveIssueKey,
   raiseIssue,
+  relink,
   resolveIssue,
 } from './links.ts'
 import { convertNote, liveRecord, noteImageFileIds, noteRow } from './notes.ts'
 import { optionalIdSchema, pdTime, pipedriveIdSchema, timeSchema } from './pd-schema.ts'
 import { isPipedriveStop, mirrorProjects, readCursors } from './poll.ts'
+import { trashedBySync, trashRow } from './trash-links.ts'
 import type { SyncedUser } from './users.ts'
 
 // Файлы Pipedrive (тикет crm-pipedrive-sync/20; решение владельца 2026-12-04 по вопросу В3 —
@@ -101,6 +104,11 @@ import type { SyncedUser } from './users.ts'
 //   полстраницы, продолжение — на страницу раньше), место — в
 //   `pipedrive_cursor.backfill_state` строки FILES_STATE_ENTITY. Предел — доля суток
 //   (PIPEDRIVE_SYNC_BACKGROUND_SHARE) за вычетом расхода истории тех же суток.
+// - Файлы сделки, которая переехала в другой проект, переезжают за ней (moveFile; тикет 41): каждый
+//   запуск начинается с них, до счёта доли — Pipedrive не спрашивается. Содержимое копируется внутри
+//   хранилища под новый ключ, прежняя копия файла уходит в корзину. Файл, который удалили в CRM, не
+//   переезжает и заново не скачивается. Файлы, загруженные в CRM (без ссылки `file`), остаются у прежней
+//   копии сделки.
 // - Отказ по файлу (ответ Pipedrive, база, автор не сопоставлен) — в `failures` с кодом и числом
 //   попыток, повтор следующим запуском, не больше HISTORY_MAX_ATTEMPTS. Обрыв запуска — только
 //   остановка расхода, 401, 429, сеть, база (isFatal) и серия отказов «Pipedrive не отвечает»
@@ -487,7 +495,7 @@ class TooLarge extends Error {}
 interface Stored {
   id: string
   key: string
-  contentType: FileType
+  contentType: string
   size: number
 }
 
@@ -535,16 +543,18 @@ async function download(
 }
 
 /**
- * Строка `file` и ссылка `file` для скачанного объекта `content` или внешнего адреса — транзакция проекта записи с флагом
- * синхронизации. Перед записью — флаг зеркала проекта и живая запись (FOR SHARE: её не сольют и не
- * уберут в корзину до конца транзакции). Ссылка уже есть — `exists`.
+ * Строка `file` и ссылка `file` для объекта `content` в хранилище или внешнего адреса — транзакция проекта
+ * записи с флагом синхронизации. Перед записью — флаг зеркала проекта и живая запись (FOR SHARE: её не
+ * сольют и не уберут в корзину до конца транзакции). Ссылка уже есть — `exists`; `moving` — файл едет за
+ * сделкой: ссылка на строку, которую стёрла очистка корзины, ему не мешает.
  */
 async function writeFile(
   ctx: FilesContext,
-  target: FileTarget,
-  pd: PdFile,
+  target: Pick<FileTarget, 'projectId' | 'column' | 'recordId'>,
+  pd: Pick<PdFile, 'pipedriveId' | 'name' | 'createdAt'>,
   content: Stored | { externalUrl: string },
   authorId: string,
+  moving = false,
 ): Promise<'written' | 'exists' | 'no_target' | 'no_mirror'> {
   const stored = 'key' in content ? content : null
   const id = stored?.id ?? randomUUID()
@@ -560,7 +570,8 @@ async function writeFile(
       .forShare()
       .executeTakeFirst()
     if (!alive) return 'no_target'
-    if ((await findLinked(trx, 'file', pd.pipedriveId)) !== null) return 'exists'
+    const linked = await findLinked(trx, 'file', pd.pipedriveId)
+    if (linked !== null && !(moving && (await fileRow(trx, linked)) === null)) return 'exists'
     await trx
       .insertInto('file')
       .values({
@@ -577,7 +588,7 @@ async function writeFile(
         author_id: authorId,
       })
       .execute()
-    await link(trx, 'file', id, pd.pipedriveId)
+    await relink(trx, 'file', id, pd.pipedriveId)
     if (pd.createdAt !== null) {
       await applySourceTimes(trx, 'file', id, { created_at: pd.createdAt })
     }
@@ -650,6 +661,142 @@ export async function transferFile(
   await ctx.storage.delete(stored.key)
   if (outcome === 'no_target') throw waiting()
   return outcome
+}
+
+// ─── Переезд за сделкой ──────────────────────────────────────────────────────────────────────
+
+/** Файл Pipedrive у копии сделки, которую убрала в корзину синхронизация. */
+interface LeftFile {
+  projectId: string
+  id: string
+  pipedriveId: number
+  dealPipedriveId: number
+  name: string
+  authorId: string
+  createdAt: Date
+  content: Omit<Stored, 'id'> | { externalUrl: string }
+}
+
+/** Корзина файла `id` в проекте транзакции; строки нет — null. */
+async function fileRow(trx: Transaction<Database>, id: string) {
+  const row = await trx
+    .selectFrom('file')
+    .select(['deleted_at', 'deleted_by', 'deleted_by_api_key_id'])
+    .where('id', '=', id)
+    .executeTakeFirst()
+  return row ?? null
+}
+
+/** Живые файлы Pipedrive у копий сделок, которые убрала синхронизация, — в проекте транзакции. */
+async function leftFiles(trx: Transaction<Database>, projectId: string): Promise<LeftFile[]> {
+  const rows = await trx
+    .selectFrom('file as f')
+    .innerJoin('deal as d', 'd.id', 'f.deal_id')
+    .select([
+      'f.id as id',
+      'd.id as dealId',
+      'f.name as name',
+      'f.content_type as contentType',
+      'f.size as size',
+      'f.storage_key as key',
+      'f.external_url as externalUrl',
+      'f.author_id as authorId',
+      'f.created_at as createdAt',
+    ])
+    .where('f.deleted_at', 'is', null)
+    .where(trashedBySync('deal', 'd'))
+    .execute()
+  if (rows.length === 0) return []
+  const deals = await pipedriveIds(trx, 'deal', [...new Set(rows.map((row) => row.dealId))])
+  const links = await trx
+    .selectFrom('external_link')
+    .select(['external_id', 'entity_id'])
+    .where('entity_type', '=', 'file')
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where(
+      'entity_id',
+      'in',
+      rows.map((row) => row.id),
+    )
+    .execute()
+  const files = new Map(links.map((l) => [l.entity_id, Number(l.external_id)]))
+  return rows.flatMap((row) => {
+    const { id, name, authorId, key, contentType, externalUrl } = row
+    const pipedriveId = files.get(id)
+    const dealPipedriveId = deals.get(row.dealId)
+    const content =
+      externalUrl !== null
+        ? { externalUrl }
+        : key !== null && contentType !== null
+          ? { key, contentType, size: Number(row.size) }
+          : null
+    if (!pipedriveId || !dealPipedriveId || authorId === null || content === null) return []
+    const createdAt = new Date(row.createdAt)
+    return [{ projectId, id, pipedriveId, dealPipedriveId, name, authorId, createdAt, content }]
+  })
+}
+
+/** Содержимое файла — под новый ключ проекта; его нет в хранилище — отказ одного файла. */
+async function copyContent(
+  { storage }: FilesContext,
+  { projectId }: { projectId: string },
+  { key: from, contentType, size }: Omit<Stored, 'id'>,
+): Promise<Stored> {
+  const body = await storage.stream(from).catch(() => null)
+  if (body === null) throw new FileRefused('NO_CONTENT')
+  const id = randomUUID()
+  const key = objectKey(projectId, id)
+  await storage.put(key, body)
+  return { id, key, contentType, size }
+}
+
+/**
+ * Файл `left` — к живой копии его сделки в другом проекте; сделка нигде не живёт — null. Там файл уже есть
+ * (переезд оборвался или сделка вернулась) — из корзины синхронизации он выходит, а удалённый в CRM
+ * остаётся удалённым. Прежняя копия уходит в корзину последней: обрыв посередине повторит следующий
+ * запуск.
+ */
+async function moveFile(ctx: FilesContext, left: LeftFile): Promise<'moved' | null> {
+  const copies = await liveCopies(ctx, 'deal', left.dealPipedriveId)
+  const home = await chooseProject(
+    ctx.db,
+    copies.map((c) => c.projectId),
+  )
+  const copy = copies.find((c) => c.projectId === home)
+  if (!copy) return null
+  const there = await withSyncProject(ctx.db, copy.projectId, async (trx) => {
+    const id = await findLinked(trx, 'file', left.pipedriveId)
+    const row = id === null ? null : await fileRow(trx, id)
+    if (id === null || row === null) return false
+    if (row.deleted_at !== null && !trashedBySomeone(row)) {
+      await trx.updateTable('file').set(OUT_OF_TRASH).where('id', '=', id).execute()
+    }
+    return true
+  })
+  if (!there) {
+    const target = { ...copy, column: 'deal_id' as const }
+    const content =
+      'key' in left.content ? await copyContent(ctx, copy, left.content) : left.content
+    const outcome = await writeFile(ctx, target, left, content, left.authorId, true)
+    if (outcome !== 'written' && 'key' in content) await ctx.storage.delete(content.key)
+    if (outcome === 'no_target' || outcome === 'no_mirror') return null
+  }
+  await withSyncProject(ctx.db, left.projectId, (trx) => trashRow(trx, 'file', left.id))
+  return 'moved'
+}
+
+/** Файл `pdFileId` удалили в CRM в одном из проектов зеркала (он ещё в корзине). */
+async function removedInCrm(ctx: FilesContext, pdFileId: number): Promise<boolean> {
+  // shortcut: удаление помнит корзина; через 30 дней её стирает очистка, и файл, который Pipedrive
+  // снова покажет в списке, скачается. When это заметят — хранить удаление у ссылки файла.
+  for (const projectId of ctx.projects) {
+    const row = await withProject(ctx.db, projectId, async (trx) => {
+      const id = await findLinked(trx, 'file', pdFileId)
+      return id === null ? null : fileRow(trx, id)
+    })
+    if (row !== null && trashedBySomeone(row)) return true
+  }
+  return false
 }
 
 // ─── Состояние ───────────────────────────────────────────────────────────────────────────────
@@ -758,7 +905,7 @@ export async function updateFilesState(
 /**
  * Перенесено в проектах зеркала: файлы со ссылкой `file` и записи-ссылки (FILES_KEY) — `moved`;
  * из id Pipedrive `ids` — те, что среди перенесённых (`among`). Отказы и непройденные файлы сюда
- * не входят.
+ * не входят, прежние копии переехавших файлов (в корзине без автора) — тоже.
  */
 async function transferred(
   db: Kysely<Database>,
@@ -775,6 +922,7 @@ async function transferred(
           select l.external_id as id from external_link l
             join file f on f.id::text = l.entity_id and f.project_id = l.project_id
             where l.entity_type = 'file' and l.source = ${PIPEDRIVE_SOURCE}
+              and (f.deleted_at is null or num_nonnulls(f.deleted_by, f.deleted_by_api_key_id) > 0)
           union
           select k from pipedrive_unmapped u,
             jsonb_object_keys(case when jsonb_typeof(u.data -> ${FILES_KEY}::text) = 'object'
@@ -823,7 +971,10 @@ export interface FilesResult {
    * проектов в зеркале нет; `no-load` — первичной загрузки не было.
    */
   status: 'done' | 'budget' | 'redirect' | 'no-mirror' | 'no-load'
-  /** Исходы по файлам (FileOutcome) и `bad` — запись списка не той формы и без id. */
+  /**
+   * Исходы по файлам (FileOutcome), `moved` — переехал за сделкой в другой проект, `bad` — запись списка
+   * не той формы и без id.
+   */
   files: Record<string, number>
   /** Файлы, которые не удалось перенести: id Pipedrive и код. */
   failed: { id: number; code: string }[]
@@ -894,9 +1045,9 @@ async function* pendingNotes(db: Kysely<Database>, projectId: string): AsyncGene
 }
 
 /**
- * Фоновый перенос файлов: картинки заметок, повтор отказов, новые файлы (`/v1/recents`), затем
- * проход списка от новых к старым, пока не израсходована доля суток (за вычетом истории). Только
- * проекты зеркала и после первичной загрузки.
+ * Фоновый перенос файлов: файлы переехавших сделок (без Pipedrive и вне доли), картинки заметок, повтор
+ * отказов, новые файлы (`/v1/recents`), затем проход списка от новых к старым, пока не израсходована доля
+ * суток (за вычетом истории). Только проекты зеркала и после первичной загрузки.
  */
 export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   const { db, log } = opts
@@ -911,6 +1062,29 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   if (!(await readCursors(db)).has('deal')) {
     log('Файлы Pipedrive пропущены: первичной загрузки не было (pipedrive-sync load)')
     return { ...result, status: 'no-load' }
+  }
+  const ctx: FilesContext = {
+    db,
+    storage: opts.storage,
+    projects,
+    users: new Map(),
+    members: new Map(),
+  }
+  const count = (outcome: string) => {
+    result.files[outcome] = (result.files[outcome] ?? 0) + 1
+  }
+  for (const projectId of [...projects].sort()) {
+    for (const left of await withProject(db, projectId, (trx) => leftFiles(trx, projectId))) {
+      try {
+        // Проект мог выйти из зеркала за время запуска.
+        ctx.projects = await mirrorProjects(db)
+        if (!ctx.projects.has(projectId)) break
+        if ((await moveFile(ctx, left)) !== null) count('moved')
+      } catch (error) {
+        if (isFatal(error)) throw error
+        result.failed.push({ id: left.pipedriveId, code: fileFailureCode(error) })
+      }
+    }
   }
   const runAt = opts.now()
   const day = utcDay(runAt)
@@ -945,22 +1119,12 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     inFlight,
     spent: start.spent + spent(),
   })
-  const ctx: FilesContext = {
-    db,
-    storage: opts.storage,
-    projects,
-    users: new Map(),
-    members: new Map(),
-  }
   /**
    * Что этот запуск уже брал: картинка заметки — пара `<проект>:<id>` (заметка может быть в двух
    * проектах зеркала), остальное — id файла. Второй раз за запуск не берётся.
    */
   const tried = new Set<string>()
   const streak: StreakEntry<number>[] = []
-  const count = (outcome: string) => {
-    result.files[outcome] = (result.files[outcome] ?? 0) + 1
-  }
 
   /**
    * Один файл `id`: `fn` переносит его; исход — или null, если файл уже брали или отказ. Отказ —
@@ -1113,6 +1277,7 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     const where = await fileTarget(ctx, pd)
     if (where === null) return 'no_target'
     if (await alreadyDone(ctx, where.projectId, pd.pipedriveId)) return 'exists'
+    if (await removedInCrm(ctx, pd.pipedriveId)) return 'exists'
     const outcome = await transferFile(ctx, client, pd, where)
     if (outcome === 'downloaded' && pd.notePipedriveId !== null) {
       await rebuildNote(pd.notePipedriveId)

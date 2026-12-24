@@ -4,13 +4,16 @@ import {
   MAX_NOTE_INPUT_LENGTH,
   MAX_NOTE_LENGTH,
   type NoteImageRecord,
+  noteImageRefs,
   noteImageSrc,
+  parseNoteImageSrc,
   readNoteInput,
   sanitizeNoteInput,
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { recordChanges } from '../change-log/record.ts'
+import { pipedriveIds } from '../contacts/contacts.ts'
 import { NOT_EDITED } from '../notes/edited.ts'
 import { findNoteImages } from '../notes/images.ts'
 import { MAX_PINNED_NOTES } from '../notes/openapi.ts'
@@ -31,7 +34,7 @@ import {
   timeSchema,
 } from './pd-schema.ts'
 import { classifyImageUrl } from './probe.ts'
-import { currentProject, deletedByUser, projectIds, trashRow } from './trash-links.ts'
+import { currentProject, deletedByUser, latestCopy, projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Заметки из Pipedrive (тикет crm-pipedrive-sync/14; spec.md, «Запись»; ADR 0001, 0008).
@@ -68,7 +71,12 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   Смена организации или автора — у роли приложения нет права их менять: прежняя копия
 //   удаляется и вставляется новая (новый id; закрепление переносится в новую копию той же
 //   записью, а прежние тексты — moveTextHistory: историю удалённой строки стирает триггер
-//   note_history_purge). Версия старше копии в другом проекте ничего не пишет.
+//   note_history_purge).
+// - Живая копия новее этой версии (заметку правили в CRM или пришла опоздавшая версия) решает сама:
+//   сделка переехала в другой проект — туда едет текст этой копии со временем и автором правки и
+//   закреплением (crmVersion; тикет 41). Куда — по записи самой копии, а не по опоздавшей версии.
+//   Прежнее «версия старше копии в другом проекте ничего не пишет» отменено 2026-12-24, 13.0.5, тикет
+//   crm-pipedrive-sync/41. Прежние тексты (журнал) остаются у копии в корзине.
 // - Правка и удаление человеком (тикет crm-deals/30): правка в CRM ставит `updated_at` временем
 //   правки, поэтому прежняя версия Pipedrive её не перезаписывает, и convertNote такой текст не
 //   трогает. Более новая версия Pipedrive ложится поверх, а текст человека остаётся в истории
@@ -269,6 +277,7 @@ export async function noteRow(trx: Transaction<Database>, pipedriveId: number, l
       'text',
       'pinned_at',
       'edited_at',
+      'edited_by',
     ])
     .where('id', '=', id)
     .$if(lock, (qb) => qb.forUpdate())
@@ -629,18 +638,23 @@ async function lostTable(
  * записи-ссылки файлов заметки (раздел `files`, перенос файлов — тикет 20); строка удаляется, только
  * когда пуста. Не длиннее MAX_NOTE_INPUT_LENGTH: длиннее — не сохраняется, возвращает false
  * (NOTE_SOURCE_TOO_LONG). В транзакции записи копии, рядом с её ссылкой (очистка корзины стирает
- * строки без живой ссылки, тикет 28).
+ * строки без живой ссылки, тикет 28). `editedAt` — HTML не версии Pipedrive, а этой правки CRM,
+ * приехавшей из другого проекта: по отметке convertNote отличает его от HTML до правки.
  */
 async function writeSourceHtml(
   trx: Transaction<Database>,
   pipedriveId: number,
   content: string,
   pending: boolean,
+  editedAt: Date | string | null = null,
 ): Promise<boolean> {
   const pdId = String(pipedriveId)
   const kept = content.length <= MAX_NOTE_INPUT_LENGTH
   if (pending && kept) {
-    await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, { content })
+    await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, {
+      content,
+      ...(editedAt === null ? {} : { edited_at: isoTime(editedAt) }),
+    })
     return true
   }
   await writeUnmappedSection(trx, ENTITY, pdId, STANDARD_FIELDS_KEY, {})
@@ -653,18 +667,112 @@ async function writeSourceHtml(
   return !pending
 }
 
-/** Исходный HTML заметки, ждущий перенос картинок, в проекте транзакции; нет — null. */
+/** Время правки как в `pipedrive_unmapped`; не правили — null. */
+const isoTime = (value: Date | string | null) =>
+  value === null ? null : new Date(value).toISOString()
+
+/**
+ * Исходный HTML текущего текста копии `row`, ждущий перенос картинок, в проекте транзакции; нет — null,
+ * `stale` — он от текста, который с тех пор исправили в CRM.
+ */
 async function pendingSourceHtml(
   trx: Transaction<Database>,
   pipedriveId: number,
-): Promise<string | null> {
-  const row = await trx
+  row: NoteRow,
+): Promise<{ content: string; stale: boolean } | null> {
+  const section = sql`data -> ${STANDARD_FIELDS_KEY}::text`
+  const found = await trx
     .selectFrom('pipedrive_unmapped')
-    .select(sql<unknown>`data -> ${STANDARD_FIELDS_KEY}::text ->> 'content'`.as('content'))
+    .select([
+      sql<string | null>`${section} ->> 'content'`.as('content'),
+      sql<string | null>`${section} ->> 'edited_at'`.as('edited_at'),
+    ])
     .where('entity_type', '=', ENTITY)
     .where('entity_id', '=', String(pipedriveId))
     .executeTakeFirst()
-  return typeof row?.content === 'string' ? row.content : null
+  if (typeof found?.content !== 'string') return null
+  return { content: found.content, stale: found.edited_at !== isoTime(row.edited_at) }
+}
+
+/** Путь файла CRM в атрибуте `src`. */
+const SRC_PATH = /(\bsrc\s*=\s*["']?)(\/v1\/[^\s"'<>]+)/gi
+
+/**
+ * Текст заметки CRM, где картинки — снова адреса файлов Pipedrive (обратно к withCrmImages): в другом
+ * проекте у тех же файлов свои пути. Картинка, которую загрузили в CRM, остаётся путём своего проекта, и
+ * там её вырежет очистка.
+ */
+async function withPipedriveImages(trx: Transaction<Database>, text: string): Promise<string> {
+  const files = noteImageRefs(text).map((ref) => ref.fileId)
+  if (files.length === 0) return text
+  const links = await trx
+    .selectFrom('external_link')
+    .select(['entity_id', 'external_id'])
+    .where('entity_type', '=', 'file')
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('entity_id', 'in', files)
+    .execute()
+  const numbers = new Map(links.map((link) => [link.entity_id, link.external_id]))
+  return mapImgTags(text, (tag) =>
+    tag.replace(SRC_PATH, (whole, prefix: string, path: string) => {
+      const number = numbers.get(parseNoteImageSrc(path)?.fileId ?? '')
+      return number === undefined
+        ? whole
+        : `${prefix}https://app.pipedrive.com/v1/files/${number}/download`
+    }),
+  )
+}
+
+/** Состояние копии CRM, которое едет с заметкой, кроме текста. */
+interface CarriedNote {
+  /** Проект копии. */
+  projectId: string
+  /** Кто и когда исправил текст. Ключ API есть только в своём проекте: его правка едет без отметки. */
+  edited: Pick<NoteRow, 'edited_at' | 'edited_by'>
+  pinnedAt: NoteRow['pinned_at']
+}
+
+/**
+ * Живая копия `row` проекта транзакции (`projectId`) как версия заметки: её текст, время и запись, к
+ * которой она привязана. null — запись не из Pipedrive: ехать за ней некуда.
+ */
+async function crmVersion(
+  trx: Transaction<Database>,
+  projectId: string,
+  pd: PdNote,
+  row: NoteRow,
+): Promise<{ pd: PdNote; carried: CarriedNote } | null> {
+  const number = async (entity: TargetKind, id: string | null) =>
+    id === null ? null : ((await pipedriveIds(trx, entity, [id])).get(id) ?? null)
+  const deal = await number('deal', row.deal_id)
+  const lead =
+    deal === null &&
+    row.deal_id !== null &&
+    pd.leadPipedriveId !== null &&
+    (await findLinked(trx, 'lead', pd.leadPipedriveId)) === row.deal_id
+      ? pd.leadPipedriveId
+      : null
+  const source = await pendingSourceHtml(trx, pd.pipedriveId, row)
+  const version: PdNote = {
+    ...pd,
+    dealPipedriveId: deal,
+    leadPipedriveId: lead,
+    personPipedriveId: await number('contact', row.contact_id),
+    organizationPipedriveId: await number('organization', row.organization_id),
+    content:
+      source === null || source.stale ? await withPipedriveImages(trx, row.text) : source.content,
+    updatedAt: new Date(row.updated_at),
+  }
+  if (!attached(version)) return null
+  const edited = row.edited_by === null ? { edited_at: null, edited_by: null } : row
+  return {
+    pd: version,
+    carried: {
+      projectId,
+      edited: { edited_at: edited.edited_at, edited_by: edited.edited_by },
+      pinnedAt: row.pinned_at,
+    },
+  }
 }
 
 /** Есть ли открытые проблемы заметки (NOTE_ISSUE_CODES) в проекте транзакции. */
@@ -740,7 +848,7 @@ type ProjectWrite = Omit<NoteWrite, 'projectId'> & { current: boolean }
  * `kind`. `comeBack` — в другом проекте живая копия этой же версии: копия этого проекта в
  * корзине той же версии — не удаление, а заметка, которую увёл перенос сделки, и она
  * возвращается. Проверки — до первой записи: заблокированная заметка ничего не меняет (участие
- * автора тоже не заводится).
+ * автора тоже не заводится). `carried` — `pd` не из Pipedrive, а копия другого проекта (crmVersion).
  */
 async function writeNote(
   trx: Transaction<Database>,
@@ -750,6 +858,7 @@ async function writeNote(
   kind: TargetKind,
   comeBack: boolean,
   issues: PendingIssues,
+  carried: CarriedNote | null,
 ): Promise<ProjectWrite> {
   const row = await noteRow(trx, pd.pipedriveId, true)
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
@@ -783,7 +892,8 @@ async function writeNote(
 
   // Закрепление — флаг записи заметки в CRM; закреплённая и дальше хранит прежнее время, и в
   // новой копии тоже (смена организации или автора).
-  const pinnedAt = pinWanted(pd, kind) ? (row?.pinned_at ?? pd.updatedAt) : null
+  const pinned = pinWanted(pd, kind) ? (row?.pinned_at ?? pd.updatedAt) : null
+  const pinnedAt = carried === null ? pinned : carried.pinnedAt
 
   // Сделку и контакт заметки роль приложения меняет сама (0026, 0027); организацию и автора —
   // нет: тогда прежняя копия проекта уступает место новой.
@@ -834,14 +944,19 @@ async function writeNote(
       await trx.deleteFrom('note').where('id', '=', row.id).execute()
     }
   }
+  if (carried !== null) {
+    // Отметка правки — обновлением: вставлять её роль приложения не может (0087).
+    await trx.updateTable('note').set(carried.edited).where('id', '=', id).execute()
+  }
   if (row && row.edited_at !== null && row.text !== text) {
-    // Поверх правки в CRM легла новая версия Pipedrive: текст человека остаётся в истории.
+    // Поверх правки в CRM легла новая версия: текст человека остаётся в истории.
     await recordChanges({ db: trx, projectId, actorId: null }, { type: 'note', id }, [
       { field: 'text', before: row.text, after: text },
     ])
   }
   const sourceKey = noteKey(projectId, pd.pipedriveId, NOTE_SOURCE_TOO_LONG)
-  if (await writeSourceHtml(trx, pd.pipedriveId, pd.content, pending)) {
+  const editedAt = carried?.edited.edited_at ?? null
+  if (await writeSourceHtml(trx, pd.pipedriveId, pd.content, pending, editedAt)) {
     issues.resolve.push(sourceKey)
   } else {
     issues.raise.push({ ...sourceKey, blocking: false })
@@ -891,7 +1006,15 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   const pd = toNote(raw)
   if (pd.deleted) return deleteNote(ctx.db, pd.pipedriveId, pd.updatedAt, ctx.projects)
   if (!attached(pd)) return [{ projectId: null, id: null, outcome: 'skipped' }]
+  return placeNote(ctx, pd, null)
+}
 
+/** upsertNote живой заметки `pd`; `carried` — это не версия Pipedrive, а копия CRM (crmVersion). */
+async function placeNote(
+  ctx: NoteSyncContext,
+  pd: PdNote,
+  carried: CarriedNote | null,
+): Promise<NoteWrite[]> {
   // Один проход по проектам: копии заметки, её живые записи и открытые проблемы.
   const seen: {
     projectId: string
@@ -918,6 +1041,15 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     }))
     seen.push(state)
   }
+  const latest = carried === null ? latestCopy(seen, pd.updatedAt) : null
+  if (latest) {
+    const { projectId, row } = latest
+    const version = await withProject(ctx.db, projectId, (trx) =>
+      crmVersion(trx, projectId, pd, row),
+    )
+    if (version === null) return [{ projectId, id: row.id, outcome: 'unchanged' }]
+    return placeNote(ctx, version.pd, version.carried)
+  }
   const kind = targetKind(
     pd,
     seen.some((s) => s.records.contact !== null),
@@ -938,8 +1070,8 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     return [{ projectId: null, id: null, outcome: 'blocked' }]
   }
   const others = seen.filter((s) => s.projectId !== projectId)
-  // Копия в другом проекте новее этой версии — версия устаревшая: не пишется, иначе живых копий
-  // было бы две.
+  // Копия новее этой версии, которой в CRM больше нет (она в корзине), — версия устаревшая: не
+  // пишется.
   const ownState = seen.find((s) => s.projectId === projectId)
   const own = ownState?.row ?? null
   if (others.some((s) => s.row !== null && isNewer(s.row.updated_at, pd.updatedAt))) {
@@ -949,6 +1081,8 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
     const retired: NoteWrite[] = []
     for (const other of others) {
       if (other.row === null && !other.issues) continue
+      // Время удалённой человеком копии не поднимается до правки: иначе правка считалась бы удалённой.
+      if (carried !== null && other.row?.deleted_at !== null) continue
       const done = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt)
       if (done.id !== null) retired.push({ projectId: other.projectId, ...done })
     }
@@ -957,7 +1091,8 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   if (
     deletedByUser(
       own ?? ownState?.removed ?? null,
-      others.map((s) => s.row ?? s.removed),
+      // Сама уезжающая копия: перенос оборвался, а новую копию успели удалить.
+      others.flatMap((s) => (s.projectId === carried?.projectId ? [] : [s.row ?? s.removed])),
       pd.updatedAt,
     )
   ) {
@@ -977,7 +1112,9 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   if (waitsContact) issues.raise.push({ ...pendingKey, blocking: false })
   else issues.resolve.push(pendingKey)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
-    withIssues(trx, issues, () => writeNote(trx, ctx, projectId, pd, kind, comeBack, issues)),
+    withIssues(trx, issues, () =>
+      writeNote(trx, ctx, projectId, pd, kind, comeBack, issues, carried),
+    ),
   )
   if (!current) return [{ projectId, ...write }]
 
@@ -1044,9 +1181,10 @@ export async function convertNote(
     const write = await withSyncProject(db, projectId, async (trx) => {
       const row = await noteRow(trx, pipedriveId, true)
       if (row === null || row.deleted_at !== null) return null
-      const content = await pendingSourceHtml(trx, pipedriveId)
-      if (content === null) return { id: row.id, outcome: 'unchanged' as const }
-      if (row.edited_at !== null) {
+      const source = await pendingSourceHtml(trx, pipedriveId, row)
+      if (source === null) return { id: row.id, outcome: 'unchanged' as const }
+      const { content } = source
+      if (source.stale) {
         // Текст уже исправили в CRM: картинки прежней версии в него не возвращаются.
         await writeSourceHtml(trx, pipedriveId, content, false)
         return { id: row.id, outcome: 'unchanged' as const }
@@ -1058,7 +1196,7 @@ export async function convertNote(
       if (text !== row.text) {
         await trx.updateTable('note').set({ text }).where('id', '=', row.id).execute()
       }
-      await writeSourceHtml(trx, pipedriveId, content, pending)
+      await writeSourceHtml(trx, pipedriveId, content, pending, row.edited_at)
       return {
         id: row.id,
         outcome: text === row.text ? ('unchanged' as const) : ('updated' as const),

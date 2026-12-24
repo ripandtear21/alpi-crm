@@ -21,7 +21,7 @@ import {
   relink,
   resolveIssue,
 } from './links.ts'
-import { optionalIdSchema, parse, pipedriveIdSchema } from './pd-schema.ts'
+import { isNewer, optionalIdSchema, parse, pipedriveIdSchema } from './pd-schema.ts'
 import { projectIds, trashedBySync } from './trash-links.ts'
 
 // Участники сделок из Pipedrive (тикет crm-pipedrive-sync/36; прежнее «участники не переносятся»
@@ -40,7 +40,9 @@ import { projectIds, trashedBySync } from './trash-links.ts'
 // - Своя строка — та, на которую ведёт ссылка `deal_participant` (`<сделка>:<персона>`): Pipedrive
 //   участника убрал — уходит она и ссылка. Строка без ссылки добавлена в CRM и остаётся, даже если тот
 //   же человек потом появился и пропал в Pipedrive.
-// - Участника, которого убрали в CRM (change_log), синхронизация не возвращает.
+// - Участника, которого убрали в CRM (change_log), синхронизация не возвращает. Правка у любой копии
+//   сделки действует и там, куда сделка переехала: убранного там нет, роль — та, что задали в CRM;
+//   решает самая поздняя правка (HandEdit; тикет 41).
 // - Контакта участника в проекте сделки нет — блокирующая PENDING_LINK с id сделки; остальные
 //   участники пишутся. Ту же проблему открывает опрос, если Pipedrive не отдал участников сделки: ночная
 //   сверка спросит их снова. Контакт в корзине CRM — не участник и не ожидание, если его
@@ -158,6 +160,8 @@ interface ProjectView {
   live: Set<number>
   /** Копию в проекте убрал в корзину человек. */
   trashed: Set<number>
+  /** Копия в проекте есть — живая или в корзине. */
+  copies: Set<number>
   /** У копии есть свои участники (ссылка `deal_participant`). */
   linked: Set<number>
   /** Открыта PENDING_LINK участников. */
@@ -246,6 +250,7 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
   return {
     live: ids(deals),
     trashed: ids(copies.filter(trashedBySomeone)),
+    copies: ids(copies),
     linked: ids(deals.filter((d) => linkedDeals.has(d.id))),
     issues: ids(open),
   }
@@ -263,8 +268,8 @@ const pendingIssue = (projectId: string | null, dealPipedriveId: number): Pipedr
   blocking: true,
 })
 
-/** Что стало с участником: строка добавлена, убрана, та же или ждёт контакт. */
-export type ParticipantOutcome = 'created' | 'deleted' | 'unchanged' | 'pending'
+/** Что стало с участником: строка добавлена, получила роль, убрана, та же или ждёт контакт. */
+export type ParticipantOutcome = 'created' | 'updated' | 'deleted' | 'unchanged' | 'pending'
 
 /**
  * Приводит участников сделки к строке `record` — своя транзакция в каждом проекте её живой копии (из
@@ -301,10 +306,14 @@ export async function writeParticipants(
     copies += 1
     if (!projects.has(projectId)) continue
     if (wanted === 0 && !linked.has(id) && !issues.has(id)) continue
+    const others = [...view.projects].flatMap(([other, seen]) =>
+      wanted > 0 && other !== projectId && seen.copies.has(id) ? [other] : [],
+    )
+    const elsewhere = await editsElsewhere(db, others, id)
     const found = newIssues()
     outcomes.push(
       ...(await withSyncProject(db, projectId, (trx) =>
-        withIssues(trx, found, () => writeInProject(trx, projectId, record, found)),
+        withIssues(trx, found, () => writeInProject(trx, projectId, record, elsewhere, found)),
       )),
     )
   }
@@ -320,9 +329,11 @@ export async function writeParticipants(
 /** Чего участникам копии сделки не хватает и что в них лишнее. */
 interface Plan {
   dealId: string
-  /** Участники, у которых в проекте есть живой контакт, а строки нет: персона и контакт. */
-  add: { person: number; contactId: string }[]
-  /** Свои строки, которых в Pipedrive больше нет. */
+  /** Участники, у которых в проекте есть живой контакт, а строки нет: персона, контакт и роль. */
+  add: { person: number; contactId: string; role: string | null }[]
+  /** Строки с другой ролью: её задали у копии сделки в другом проекте. */
+  update: { id: string; role: string | null }[]
+  /** Свои строки, которых в Pipedrive больше нет или которые убрали у копии в другом проекте. */
   remove: string[]
   /** Персон без контакта в проекте. */
   pending: number
@@ -331,12 +342,13 @@ interface Plan {
 
 /**
  * Сравнивает участников копии сделки в проекте транзакции со строкой `record`; копии нет или это
- * копия сделки, в которую Pipedrive слил эту, — null. `lock` — перед записью: сделку не уведут в
- * корзину посреди неё.
+ * копия сделки, в которую Pipedrive слил эту, — null. `elsewhere` — правки у копий сделки в других
+ * проектах (editsElsewhere). `lock` — перед записью: сделку не уведут в корзину посреди неё.
  */
 async function planOf(
   trx: Transaction<Database>,
   record: DealParticipants,
+  elsewhere: ReadonlyMap<number, HandEdit>,
   lock: boolean,
 ): Promise<Plan | null> {
   const linkedDeal = await findLinked(trx, 'deal', record.id)
@@ -350,7 +362,7 @@ async function planOf(
     .executeTakeFirst()
   if (!deal || (await pipedriveIds(trx, 'deal', [deal.id])).get(deal.id) !== record.id) return null
 
-  const plan: Plan = { dealId: deal.id, add: [], remove: [], pending: 0, same: 0 }
+  const plan: Plan = { dealId: deal.id, add: [], update: [], remove: [], pending: 0, same: 0 }
   /** Контакты участников: слитых персон — один. */
   const wanted = new Map<string, number>()
   for (const person of otherPersons(record)) {
@@ -362,11 +374,29 @@ async function planOf(
   }
   const rows = await trx
     .selectFrom('deal_participant')
-    .select(['id', 'contact_id'])
+    .select(['id', 'contact_id', 'role'])
     .where('deal_id', '=', deal.id)
     .execute()
   const present = new Set(rows.map((row) => row.contact_id))
-  const extra = rows.filter((row) => !wanted.has(row.contact_id)).map((row) => row.id)
+  const absent = [...wanted.keys()].filter((contactId) => !present.has(contactId))
+  const own =
+    absent.length > 0 || elsewhere.size > 0
+      ? await handEdits(trx, deal.id)
+      : new Map<string, HandEdit>()
+
+  const extra: string[] = []
+  for (const row of rows) {
+    const person = wanted.get(row.contact_id)
+    if (person === undefined) {
+      extra.push(row.id)
+      continue
+    }
+    const there = elsewhere.get(person)
+    if (!there || latestEdit(own.get(row.contact_id), there) !== there) plan.same += 1
+    else if (!there.stays) extra.push(row.id)
+    else if (there.role !== row.role) plan.update.push({ id: row.id, role: there.role })
+    else plan.same += 1
+  }
   if (extra.length > 0) {
     const links = await trx
       .selectFrom('external_link')
@@ -377,52 +407,101 @@ async function planOf(
       .execute()
     plan.remove = [...new Set(links.map((link) => link.entity_id))]
   }
-  const absent = [...wanted.keys()].filter((contactId) => !present.has(contactId))
-  plan.same = wanted.size - absent.length
   if (absent.length === 0) return plan
   const alive = await trx
     .selectFrom('contact')
     .select(['id', 'deleted_at', trashedBySync('contact', 'contact').as('trashed_by_sync')])
     .where('id', 'in', absent)
     .execute()
-  const removed = await removedByHand(trx, deal.id)
   for (const contactId of absent) {
     const person = wanted.get(contactId) ?? 0
     const contact = alive.find((row) => row.id === contactId)
+    const edit = latestEdit(own.get(contactId), elsewhere.get(person))
     // Контакт стёрла очистка корзины, а ссылка осталась; или в корзину его убрала синхронизация — он
     // может вернуться.
     if (!contact || contact.trashed_by_sync) plan.pending += 1
-    else if (contact.deleted_at === null && !removed.has(contactId)) {
-      plan.add.push({ person, contactId })
+    else if (contact.deleted_at === null && edit?.stays !== false) {
+      plan.add.push({ person, contactId, role: edit?.role ?? null })
     } else plan.same += 1
   }
   return plan
 }
 
-/** Контакты, которых из участников сделки убрали в CRM: последняя такая правка их не вернула. */
-async function removedByHand(trx: Transaction<Database>, dealId: string): Promise<Set<string>> {
-  const { rows } = await sql<{ contact: string; stays: boolean }>`
-    select distinct on (contact) contact, stays from (
-      select c.occurred_at, c.id, b.value ->> 'contactId' as contact,
-        exists (
-          select 1 from jsonb_array_elements(c.after) a where a.value -> 'contactId' = b.value -> 'contactId'
-        ) as stays
-      from change_log c, jsonb_array_elements(c.before) b
+/** Последняя правка участника в CRM: остался ли он в сделке и с какой ролью. */
+interface HandEdit {
+  at: Date
+  stays: boolean
+  role: string | null
+}
+
+/** Более поздняя из правок; одновременно — `a`. */
+const latestEdit = (a: HandEdit | undefined, b: HandEdit | undefined): HandEdit | undefined =>
+  a && b ? (isNewer(b.at, a.at) ? b : a) : (a ?? b)
+
+/** Последние правки участников сделки в CRM (добавили, убрали, сменили роль): контакт → правка. */
+async function handEdits(
+  trx: Transaction<Database>,
+  dealId: string,
+): Promise<Map<string, HandEdit>> {
+  const list = (column: string) => sql`jsonb_array_elements(
+    case jsonb_typeof(${sql.ref(column)}) when 'array' then ${sql.ref(column)} else '[]'::jsonb end
+  )`
+  const { rows } = await sql<HandEdit & { contact: string }>`
+    select distinct on (contact) contact, at, stays, role from (
+      select c.occurred_at as at, c.id, e.contact, e.stays, e.role
+      from change_log c cross join lateral (
+        select coalesce(a.value, b.value) ->> 'contactId' as contact,
+          a.value is not null as stays, a.value ->> 'role' as role
+        from ${list('c.before')} b
+          full join ${list('c.after')} a on a.value ->> 'contactId' = b.value ->> 'contactId'
+        where a.value is distinct from b.value
+      ) e
       where c.entity_type = 'deal' and c.entity_id = ${dealId}::uuid and c.field = 'participants'
-        and jsonb_typeof(c.before) = 'array' and jsonb_typeof(c.after) = 'array'
     ) change
-    order by contact, occurred_at desc, id desc
+    order by contact, at desc, id desc
   `.execute(trx)
-  return new Set(rows.filter((row) => !row.stays).map((row) => row.contact))
+  return new Map(rows.map(({ contact, ...edit }) => [contact, { ...edit, at: new Date(edit.at) }]))
+}
+
+/** Последние правки участников сделки `deal` у её копий в `projects`: id персоны Pipedrive → правка. */
+async function editsElsewhere(
+  db: Kysely<Database>,
+  projects: readonly string[],
+  deal: number,
+): Promise<Map<number, HandEdit>> {
+  // shortcut: правки помнит история прежней копии; через 30 дней её стирает очистка корзины, и
+  // убранный участник появится снова. When это заметят — хранить удаление у новой копии.
+  const edits = new Map<number, HandEdit>()
+  for (const projectId of projects) {
+    await withProject(db, projectId, async (trx) => {
+      const dealId = await findLinked(trx, 'deal', deal)
+      const byContact = dealId === null ? new Map<string, HandEdit>() : await handEdits(trx, dealId)
+      if (byContact.size === 0) return
+      const links = await trx
+        .selectFrom('external_link')
+        .select(['external_id', 'entity_id'])
+        .where('entity_type', '=', 'contact')
+        .where('source', '=', PIPEDRIVE_SOURCE)
+        .where('entity_id', 'in', [...byContact.keys()])
+        .execute()
+      for (const link of links) {
+        const person = Number(link.external_id)
+        const edit = latestEdit(edits.get(person), byContact.get(link.entity_id))
+        if (edit) edits.set(person, edit)
+      }
+    })
+  }
+  return edits
 }
 
 async function writeInProject(
   trx: Transaction<Database>,
   projectId: string,
   record: DealParticipants,
+  elsewhere: ReadonlyMap<number, HandEdit>,
   issues: PendingIssues,
 ): Promise<ParticipantOutcome[]> {
-  const plan = await planOf(trx, record, true)
+  const plan = await planOf(trx, record, elsewhere, true)
   const key = pendingIssue(projectId, record.id)
   if (plan === null || plan.pending === 0) issues.resolve.push(key)
   else issues.raise.push(key)
@@ -436,10 +515,13 @@ async function writeInProject(
       .where('entity_id', 'in', plan.remove)
       .execute()
   }
-  for (const { person, contactId } of plan.add) {
+  for (const { id, role } of plan.update) {
+    await trx.updateTable('deal_participant').set({ role }).where('id', '=', id).execute()
+  }
+  for (const { person, contactId, role } of plan.add) {
     const row = await trx
       .insertInto('deal_participant')
-      .values({ project_id: projectId, deal_id: plan.dealId, contact_id: contactId })
+      .values({ project_id: projectId, deal_id: plan.dealId, contact_id: contactId, role })
       .returning('id')
       .executeTakeFirstOrThrow()
     // Ссылка могла остаться от строки, которой уже нет, — переводится.
@@ -448,6 +530,7 @@ async function writeInProject(
   const times = (outcome: ParticipantOutcome, n: number) => Array.from({ length: n }, () => outcome)
   return [
     ...times('created', plan.add.length),
+    ...times('updated', plan.update.length),
     ...times('deleted', plan.remove.length),
     ...times('unchanged', plan.same),
     ...times('pending', plan.pending),
@@ -463,6 +546,9 @@ export async function participantsSettled(
   projectId: string,
   record: DealParticipants,
 ): Promise<boolean> {
-  const plan = await withProject(db, projectId, (trx) => planOf(trx, record, false))
-  return plan === null || plan.add.length + plan.remove.length + plan.pending === 0
+  const others = (await projectIds(db)).filter((id) => id !== projectId)
+  const elsewhere = await editsElsewhere(db, others, record.id)
+  const plan = await withProject(db, projectId, (trx) => planOf(trx, record, elsewhere, false))
+  if (plan === null) return true
+  return plan.add.length + plan.update.length + plan.remove.length + plan.pending === 0
 }

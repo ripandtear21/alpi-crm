@@ -4,7 +4,7 @@ import { pipedriveIds } from '../contacts/contacts.ts'
 import { OUT_OF_TRASH, trashedBySomeone } from '../trash/mark.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
-import { sameTime } from './pd-schema.ts'
+import { isNewer, sameTime } from './pd-schema.ts'
 
 // Ссылки и корзина копий Pipedrive: удаление и объединение (тикет crm-pipedrive-sync/29; правила —
 // тикеты 09 и 11, spec.md, «Конфликты»). Общее у организаций, контактов и сделок; тикеты 12, 13,
@@ -121,6 +121,23 @@ export function currentProject(
   return (written.find((s) => s.row?.deleted_at === null) ?? written[0])?.projectId ?? null
 }
 
+/**
+ * Живая копия задачи или заметки новее версии `version` — самая поздняя из `seen`: её правили в CRM или
+ * версия опоздала. Место и содержимое записи решает она, а не версия (тикет 41); такой нет — null.
+ */
+export function latestCopy<Row extends Pick<CopyState, 'updated_at' | 'deleted_at'>>(
+  seen: readonly { projectId: string; row: Row | null }[],
+  version: Date,
+): { projectId: string; row: Row } | null {
+  let latest: { projectId: string; row: Row } | null = null
+  for (const { projectId, row } of seen) {
+    if (row === null || row.deleted_at !== null) continue
+    const than = latest?.row.updated_at ?? version
+    if (isNewer(new Date(row.updated_at), than)) latest = { projectId, row }
+  }
+  return latest
+}
+
 /** Что решает, вернёт ли запись Pipedrive копию из корзины (comesBack). */
 export interface ReturnContext {
   /** Списки прочитаны из Pipedrive только что (LoadContext.fresh). */
@@ -149,7 +166,9 @@ export const comesBack = (
 /**
  * Копия `id`, которую сейчас вернёт версия `version`, до корзины была правлена в CRM позже этой версии:
  * тогда из корзины она выходит как есть, со временем своей правки, — старая версия Pipedrive правку не
- * затирает, как не затёрла бы у живой копии. Возвращает, вышла ли.
+ * затирает, как не затёрла бы у живой копии. Возвращает, вышла ли. Правка — строка истории с автором:
+ * человек, ключ API или источник регистраций. Строка без автора — системная (стёрли организацию или
+ * контакт записи, trash/purgers.ts): данных версии Pipedrive она не отменяет (тикет 41).
  */
 export async function restoreEdited(
   trx: Transaction<Database>,
@@ -161,6 +180,7 @@ export async function restoreEdited(
     select max(occurred_at) as at from change_log
     where entity_type = ${entity} and entity_id = ${id}::uuid and source is null
       and field <> 'deletedAt' and occurred_at > ${version}
+      and num_nonnulls(actor_id, actor_api_key_id, actor_intake_source_id) > 0
   `.execute(trx)
   const at = rows[0]?.at
   if (!at) return false
@@ -242,12 +262,12 @@ export async function unlinkAbsorbed(
 
 /**
  * Копия — в корзину (без автора: удалила синхронизация). Уже в корзине — без изменений.
- * Возвращает, ушла ли копия в корзину сейчас. Задачи (тикет 13) и заметки (тикет 14) не
- * объединяются, но в корзину уходят так же.
+ * Возвращает, ушла ли копия в корзину сейчас. Задачи (тикет 13), заметки (тикет 14) и файлы
+ * (тикет 41) не объединяются, но в корзину уходят так же.
  */
 export async function trashRow(
   trx: Transaction<Database>,
-  entity: CopyEntity | 'task' | 'note',
+  entity: CopyEntity | 'task' | 'note' | 'file',
   id: string,
 ): Promise<boolean> {
   const result = await trx
