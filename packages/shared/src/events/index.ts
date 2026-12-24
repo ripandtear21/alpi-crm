@@ -261,6 +261,16 @@ export const EVENT_CATALOG = {
       organization_id: 'uuid_or_null',
     },
   },
+  'note.restored': {
+    entity: 'note',
+    summary: 'Заметка возвращена из корзины; отмена могла вернуть ей и прежний текст',
+    facts: {
+      note_id: 'uuid',
+      deal_id: 'uuid_or_null',
+      contact_id: 'uuid_or_null',
+      organization_id: 'uuid_or_null',
+    },
+  },
   'file.created': {
     entity: 'file',
     summary:
@@ -275,6 +285,16 @@ export const EVENT_CATALOG = {
   'file.trashed': {
     entity: 'file',
     summary: 'Файл удалён: через API он больше не доступен',
+    facts: {
+      file_id: 'uuid',
+      deal_id: 'uuid_or_null',
+      contact_id: 'uuid_or_null',
+      organization_id: 'uuid_or_null',
+    },
+  },
+  'file.restored': {
+    entity: 'file',
+    summary: 'Файл возвращён из корзины и снова доступен через API',
     facts: {
       file_id: 'uuid',
       deal_id: 'uuid_or_null',

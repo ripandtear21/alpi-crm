@@ -2,7 +2,7 @@ import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { UUID } from '../contacts/http.ts'
 import { emitFileEvent, emitNoteEvent } from '../events/attached-events.ts'
-import { trashedBy } from './mark.ts'
+import { OUT_OF_TRASH, trashedBy } from './mark.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
 // кладёт откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05), удаление ключом
@@ -44,4 +44,27 @@ export async function trashAttached(
     await emit({ ...author, db, projectId: row.project_id }, 'trashed', id.toLowerCase(), row)
   }
   return new Date(row.deleted_at)
+}
+
+/**
+ * Возвращает заметку или файл `id` из корзины от имени `author` — с событием `note.restored` или
+ * `file.restored` (тикет crm-integrations-api/32). Права, охват, блокировка и строка истории — у
+ * вызывающего: маршрута записи или отмены изменений ключа (history/key-undo/parts.ts).
+ */
+export async function restoreAttached(
+  db: Kysely<Database>,
+  type: AttachedType,
+  id: string,
+  author: Parameters<typeof trashedBy>[0],
+): Promise<void> {
+  const row = await db
+    .updateTable(type)
+    .set(OUT_OF_TRASH)
+    .where('id', '=', id)
+    .where('deleted_at', 'is not', null)
+    .returning(['project_id', 'deal_id', 'contact_id', 'organization_id'])
+    .executeTakeFirst()
+  if (!row) return
+  const emit = type === 'note' ? emitNoteEvent : emitFileEvent
+  await emit({ ...author, db, projectId: row.project_id }, 'restored', id, row)
 }

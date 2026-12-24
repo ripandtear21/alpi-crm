@@ -60,8 +60,10 @@ const NEW_TYPES: EventType[] = [
   'note.created',
   'note.updated',
   'note.trashed',
+  'note.restored',
   'file.created',
   'file.trashed',
+  'file.restored',
 ]
 
 /** Значения записей: ни одно не должно попасть в тело события. */
@@ -294,9 +296,13 @@ describe('события об изменении записей', () => {
 
   // --- События ---
 
-  /** События с прошлого вызова, всех проектов. */
+  /** События с прошлого вызова, всех проектов, в порядке записи (ctid). */
   async function fresh() {
-    const rows = await h.owner.selectFrom('webhook_event').selectAll().execute()
+    const rows = await h.owner
+      .selectFrom('webhook_event')
+      .selectAll()
+      .orderBy(sql`ctid`)
+      .execute()
     const added = rows.filter((row) => !seen.has(row.id))
     for (const row of added) {
       seen.add(row.id)
@@ -557,7 +563,7 @@ describe('события об изменении записей', () => {
   })
 
   describe('заметка и файл', () => {
-    it('заметка сделки: создание, правка, закрепление, удаление — с id сделки', async () => {
+    it('заметка сделки: создание, правка, закрепление, корзина и возврат — с id сделки', async () => {
       const id = await deal()
       await fresh()
       const note = await send<NoteView>(key, 'POST', `/deals/${id}/notes`, { text: FAKE.note })
@@ -581,7 +587,10 @@ describe('события об изменении записей', () => {
       const trashed = await check(user(admin), () => send(admin, 'DELETE', url), [
         ['note.trashed', note.id],
       ])
-      for (const row of [created, ...changed, ...trashed]) {
+      const restored = await check(user(admin), () => send(admin, 'POST', `${url}/restore`), [
+        ['note.restored', note.id],
+      ])
+      for (const row of [created, ...changed, ...trashed, ...restored]) {
         expect(factsOf(row as { body: unknown })).toMatchObject(parent)
       }
     })
@@ -595,7 +604,7 @@ describe('события об изменении записей', () => {
       expect(events.map(factsOf)[0]).toMatchObject({ deal_id: null, contact_id: id })
     })
 
-    it('файл и ссылка: добавление, удаление ключом и человеком', async () => {
+    it('файл и ссылка: добавление, корзина и возврат ключом, удаление человеком', async () => {
       const id = await deal()
       await fresh()
       const res = await files.request(`${ORIGIN}/v1/deals/${id}/files?name=${FAKE.file}`, {
@@ -623,6 +632,11 @@ describe('события об изменении записей', () => {
       await check(apiKey(key), () => send(key, 'DELETE', `/deals/${id}/files/${link.id}`), [
         ['file.trashed', link.id],
       ])
+      const restore = `/deals/${id}/files/${link.id}/restore`
+      const restored = await check(apiKey(key), () => send(key, 'POST', restore), [
+        ['file.restored', link.id],
+      ])
+      expect(restored.map(factsOf)[0]).toMatchObject({ deal_id: id, contact_id: null })
       await check(
         user(admin),
         () => send(admin, 'DELETE', `/deals/${id}/files/${uploaded.id}`, undefined, files),
@@ -731,9 +745,23 @@ describe('события об изменении записей', () => {
       const own = await createApiKey(h, admin, project, role)
       const id = await deal()
       const company = await organization()
+      const notes = `/deals/${id}/notes`
+      const links = `/deals/${id}/files/link`
+      // До отменяемого периода: ключ меняет только свои заметки.
+      const oldNote = await send<NoteView>(own, 'POST', notes, { text: FAKE.note })
+      const oldLink = await send<FileView>(admin, 'POST', links, {
+        name: FAKE.file,
+        url: FAKE.link,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const from = new Date()
+      // Заметку ключ переписал и убрал: вернутся и она, и текст — одним note.restored.
+      await send(own, 'PATCH', `${notes}/${oldNote.id}`, { text: `${FAKE.note} 3` })
+      await send(own, 'DELETE', `${notes}/${oldNote.id}`)
+      await send(own, 'DELETE', `/deals/${id}/files/${oldLink.id}`)
       await send(own, 'PATCH', `/deals/${id}`, { title: `${FAKE.title} 5`, amount: 12 })
-      const note = await send<NoteView>(own, 'POST', `/deals/${id}/notes`, { text: FAKE.note })
-      const link = await send<FileView>(own, 'POST', `/deals/${id}/files/link`, {
+      const note = await send<NoteView>(own, 'POST', notes, { text: FAKE.note })
+      const link = await send<FileView>(own, 'POST', links, {
         name: FAKE.file,
         url: FAKE.link,
       })
@@ -744,7 +772,7 @@ describe('события об изменении записей', () => {
           'POST',
           `/api-keys/${own.id}/undo`,
           {
-            from: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+            from: from.toISOString(),
             to: new Date(Date.now() + 60_000).toISOString(),
           },
           ops.app,
@@ -755,8 +783,12 @@ describe('события об изменении записей', () => {
         ['deal.updated', id, ['title', 'amount']],
         ['note.trashed', note.id],
         ['file.trashed', link.id],
+        ['note.restored', oldNote.id],
+        ['file.restored', oldLink.id],
         ['organization.restored', company],
       ])
+      // Итог отмены — последним: сервис узнаёт о нём, когда события о записях уже записаны.
+      expect(all.at(-1)?.type).toBe('operation.undone')
     })
   })
 

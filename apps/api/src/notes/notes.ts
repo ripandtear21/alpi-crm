@@ -36,8 +36,7 @@ import {
   entityFor,
   targetValues,
 } from '../timeline/entity.ts'
-import { trashAttached } from '../trash/attached.ts'
-import { OUT_OF_TRASH } from '../trash/mark.ts'
+import { restoreAttached, trashAttached } from '../trash/attached.ts'
 import { editedBy } from './edited.ts'
 import { noteTextFromInput, readNoteText } from './note-text.ts'
 import { MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
@@ -488,7 +487,7 @@ async function restoreNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> 
   const found = await trashedNote(c, type)
   if (!found.ok) return found
   const { entity, id, deletedAt } = found.value
-  await c.get('db').updateTable('note').set(OUT_OF_TRASH).where('id', '=', id).execute()
+  await restoreAttached(c.get('db'), 'note', id, requestAuthor(c.get('actor')))
   await recordNoteChange(c, id, { field: 'deletedAt', before: iso(deletedAt), after: null })
   return ok(view(await selectNotes(c, entity).where('note.id', '=', id).executeTakeFirstOrThrow()))
 }

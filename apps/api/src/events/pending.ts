@@ -52,7 +52,7 @@ export function takePendingEvents(trx: Kysely<Database>): PendingEvents {
   return found
 }
 
-/** Факты с id записей, которые событие описывает само: созданная или обе стороны слияния. */
+/** Факты с id записей, которые событие описывает само: созданная, возвращённая, стороны слияния. */
 const COVERED_BY: Partial<Record<EventType, readonly string[]>> = {
   'deal.created': ['deal_id'],
   'deal.merged': ['deal_id', 'merged_deal_id'],
@@ -61,6 +61,7 @@ const COVERED_BY: Partial<Record<EventType, readonly string[]>> = {
   'contact.merged': ['contact_id', 'merged_contact_id'],
   'contact.unmerged': ['contact_id', 'merged_contact_id'],
   'organization.created': ['organization_id'],
+  'note.restored': ['note_id'],
 }
 
 /** Записи, чьи поля, изменённые той же транзакцией, — часть события `type`. */

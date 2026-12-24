@@ -35,8 +35,7 @@ import {
   entityFor,
   targetValues,
 } from '../timeline/entity.ts'
-import { trashAttached } from '../trash/attached.ts'
-import { OUT_OF_TRASH } from '../trash/mark.ts'
+import { restoreAttached, trashAttached } from '../trash/attached.ts'
 import { deleteContentAfterCommit } from './content.ts'
 import { readExternalUrl } from './external-url.ts'
 import { fileRoutes, MAX_FILE_BYTES, MAX_FILE_NAME_LENGTH } from './openapi.ts'
@@ -457,7 +456,7 @@ async function restoreFile(c: Ctx, type: EntityType): Promise<Result<FileView>> 
   const found = await trashedFile(c, type)
   if (!found.ok) return found
   const { entity, file } = found.value
-  await c.get('db').updateTable('file').set(OUT_OF_TRASH).where('id', '=', file.id).execute()
+  await restoreAttached(c.get('db'), 'file', file.id, requestAuthor(c.get('actor')))
   await recordTrash(c, file.id, file.deleted_at, null)
   return ok(
     view(await selectFiles(c, entity).where('file.id', '=', file.id).executeTakeFirstOrThrow()),
