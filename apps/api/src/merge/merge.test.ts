@@ -411,6 +411,23 @@ describe('слияние контактов с откатом', () => {
       expect(hidden?.last_name).toBe('Друга')
     })
 
+    it('заметка в корзине: предпросмотр её не считает, но переходит и она (тикет crm-deals/30)', async () => {
+      const survivor = await createContact({})
+      const second = await createContact({})
+      const live = await addNote(second.id)
+      const trashed = await addNote(second.id, 'Видалена')
+      const path = `/v1/contacts/${second.id}/notes/${trashed}`
+      expect((await call(admin, 'DELETE', path)).status).toBe(204)
+      const preview = await ok<MergePreview>(
+        await call(admin, 'POST', `/v1/contacts/${survivor.id}/merge/preview`, {
+          merge_contact_id: second.id,
+        }),
+      )
+      expect(preview.notes).toBe(1)
+      await merged(survivor.id, second.id)
+      expect([await noteOwner(live), await noteOwner(trashed)]).toEqual([survivor.id, survivor.id])
+    })
+
     it('контакт с собой, слитый и в корзине — отказы', async () => {
       const a = await createContact({})
       const self = await merge(admin, a.id, a.id)

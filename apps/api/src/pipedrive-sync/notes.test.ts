@@ -3,7 +3,7 @@ import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { noteTextFromInput } from '../notes/note-text.ts'
-import type { NoteView } from '../notes/notes.ts'
+import type { NoteVersion, NoteView } from '../notes/notes.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { indexDeals, projectTargets, upsertContact, upsertOrganization } from './contacts.ts'
@@ -1057,6 +1057,138 @@ describe('запись', () => {
       await upsertNote(ctx(), { ...raw, update_time: T4 })
       const back = await noteIn(5132, alpi)
       expect([back.id === id, back.deleted_at, iso(back.updated_at)]).toEqual([false, null, at(T4)])
+    })
+
+    it('сохранили без правки — время прежнее, и правка из Pipedrive, сделанная раньше, ложится', async () => {
+      const raw = note(5133, { deal_id: 1001, content: '<p>Той самий</p>', update_time: T3 })
+      await upsertNote(ctx(), raw)
+      const { id } = await noteIn(5133, alpi)
+      expect(await edit(id, '<p>Той самий</p>')).toMatchObject({ updatedAt: at(T3) })
+      await upsertNote(ctx(), { ...raw, content: '<p>З Pipedrive</p>', update_time: T4 })
+      expect(await noteIn(5133, alpi)).toMatchObject({ id, text: '<p>З Pipedrive</p>' })
+    })
+
+    // Смена организации или автора в Pipedrive — новая строка заметки: история правок идёт за ней.
+    describe('новая строка заметки', () => {
+      const YEAR = (year: number) => `${year}-01-01 00:00:00`
+      const pathOf = async (type: 'deal' | 'organization', record: number, id: string) =>
+        `/v1/${type}s/${await linkedOrThrow(type, record, alpi)}/notes/${id}`
+      const save = async (user: SignedInUser, path: string, text: string) => {
+        const res = await user.api('PUT', path, { project: alpi, body: { text } })
+        expect(res.status, await res.clone().text()).toBe(200)
+      }
+      const versions = async (path: string) => {
+        const res = await admin.api('GET', `${path}/history`, { project: alpi })
+        expect(res.status, await res.clone().text()).toBe(200)
+        return ((await res.json()) as { data: NoteVersion[] }).data
+      }
+      const texts = async (path: string) =>
+        (await versions(path)).map(({ text, changedByName }) => [text, changedByName])
+
+      it('две правки людей, затем версия с другой организацией — все тексты, время и авторы на месте', async () => {
+        const raw = note(5140, { org_id: 801, content: '<p>Перший</p>' })
+        await upsertNote(ctx(), raw)
+        const { id } = await noteIn(5140, alpi)
+        const colleague = await h.signIn()
+        await h.addMember(alpi, colleague.id, 'head')
+        await h.owner
+          .updateTable('user')
+          .set({ name: 'Колега' })
+          .where('id', '=', colleague.id)
+          .execute()
+        const path = await pathOf('organization', 801, id)
+        await save(admin, path, '<p>Другий</p>')
+        await save(colleague, path, '<p>Третій</p>')
+        const before = await versions(path)
+        expect(before).toHaveLength(2)
+
+        await upsertNote(ctx(), {
+          ...raw,
+          org_id: 802,
+          content: '<p>З Pipedrive</p>',
+          update_time: YEAR(2099),
+        })
+        const moved = await noteIn(5140, alpi)
+        expect(moved.id).not.toBe(id)
+        const after = await versions(await pathOf('organization', 802, moved.id))
+        expect(after.map(({ text, changedByName }) => [text, changedByName])).toEqual([
+          ['<p>Третій</p>', null],
+          ['<p>Другий</p>', 'Колега'],
+          ['<p>Перший</p>', 'Власник'],
+        ])
+        expect(after.slice(1).map((version) => version.changedAt)).toEqual(
+          before.map((version) => version.changedAt),
+        )
+      })
+
+      it('правка, поверх неё новая версия, затем ещё одна с другой организацией — текст человека цел', async () => {
+        const raw = note(5141, { org_id: 801, content: '<p>Перший</p>' })
+        await upsertNote(ctx(), raw)
+        const { id } = await noteIn(5141, alpi)
+        await save(admin, await pathOf('organization', 801, id), '<p>Від людини</p>')
+        await upsertNote(ctx(), { ...raw, content: '<p>Нова</p>', update_time: YEAR(2099) })
+        expect(await noteIn(5141, alpi)).toMatchObject({ id, edited_at: null })
+
+        await upsertNote(ctx(), {
+          ...raw,
+          org_id: 802,
+          content: '<p>Ще новіша</p>',
+          update_time: YEAR(2100),
+        })
+        const moved = await noteIn(5141, alpi)
+        expect(moved.id).not.toBe(id)
+        expect(await texts(await pathOf('organization', 802, moved.id))).toEqual([
+          ['<p>Від людини</p>', null],
+          ['<p>Перший</p>', 'Власник'],
+        ])
+      })
+
+      it('заметка ушла в другой проект и вернулась от другого автора — тексты прежней копии целы', async () => {
+        const synced = await upsertUser(h.appDb, {
+          id: 704,
+          email: 'pd-704@example.test',
+          name: 'Менеджер 704',
+          active: true,
+        })
+        if (synced) users.set(synced.pipedriveId, synced)
+        const dealCtx = { db: h.appDb, users, fields: new Map<string, PdField>() }
+        await upsertDeal(dealCtx, deal(1014))
+        const raw = note(5142, { deal_id: 1014, content: '<p>Перший</p>' })
+        await upsertNote(ctx(), raw)
+        const { id } = await noteIn(5142, alpi)
+        await save(admin, await pathOf('deal', 1014, id), '<p>Від людини</p>')
+
+        await upsertDeal(
+          dealCtx,
+          deal(1014, {
+            pipeline_id: PIPELINE_FRANCH,
+            stage_id: 21,
+            update_time: '2025-02-01T08:00:00Z',
+          }),
+        )
+        const away = { ...raw, content: '<p>У Франчі</p>', update_time: YEAR(2099) }
+        expect((await upsertNote(ctx(), away)).map((w) => [w.projectId, w.outcome])).toEqual([
+          [franch, 'created'],
+          [alpi, 'trashed'],
+        ])
+        // Прежняя копия — в корзине целиком, вместе с историей.
+        expect((await noteById(id)).deleted_at).not.toBeNull()
+        expect(await history(id)).toHaveLength(1)
+
+        await upsertDeal(dealCtx, deal(1014, { update_time: '2025-03-01T08:00:00Z' }))
+        await upsertNote(ctx(), {
+          ...raw,
+          user_id: 704,
+          content: '<p>Повернулась</p>',
+          update_time: YEAR(2100),
+        })
+        const back = await noteIn(5142, alpi)
+        expect([back.id === id, back.deleted_at]).toEqual([false, null])
+        expect(await texts(await pathOf('deal', 1014, back.id))).toEqual([
+          ['<p>Від людини</p>', null],
+          ['<p>Перший</p>', 'Власник'],
+        ])
+      })
     })
   })
 

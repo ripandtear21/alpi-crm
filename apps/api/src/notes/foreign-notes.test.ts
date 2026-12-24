@@ -236,6 +236,37 @@ describe('чужая заметка', () => {
       })
     })
 
+    it('право «удалять» без «изменять»: свою заметку автор правит и удаляет, как чужую; ключу этого мало', async () => {
+      const permissions = fullPermissions()
+      permissions.actions.deals = ['view', 'delete']
+      const roleId = await createRole(h, projectA, permissions)
+      const remover = await h.signIn()
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: projectA, user_id: remover.id, role_id: roleId })
+        .execute()
+      const narrow = await createApiKey(h, admin, projectA, roleId, 'Без права змінювати')
+      const dealId = await deal(null)
+      // Добавить заметку без права «изменять» нельзя: свои они с тех пор, когда право ещё было.
+      const own = async (by: { author_id: string | null; author_api_key_id?: string }) => {
+        const { id } = await h.owner
+          .insertInto('note')
+          .values({ project_id: projectA, deal_id: dealId, text: 'Перший текст', ...by })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        return `/v1/deals/${dealId}/notes/${id}`
+      }
+      const foreign = await note(author, `deals/${dealId}`)
+      for (const path of [foreign.path, await own({ author_id: remover.id })]) {
+        const saved = await json<NoteView>(await call(remover, 'PUT', path, { text: 'Нове' }))
+        expect(saved.text).toBe('Нове')
+        expect((await call(remover, 'DELETE', path)).status).toBe(204)
+      }
+      const ofKey = await own({ author_id: null, author_api_key_id: narrow.id })
+      expect((await narrow.api('PATCH', ofKey, { body: { text: 'Нове' } })).status).toBe(403)
+      expect((await narrow.api('DELETE', ofKey)).status).toBe(403)
+    })
+
     it('другой проект заметки не видит', async () => {
       const { path } = await note(author, `deals/${await deal(null)}`)
       await call(author, 'PUT', path, { text: 'Другий' })
@@ -267,7 +298,6 @@ describe('чужая заметка', () => {
       expect(
         await json<NoteView>(await call(head, 'PUT', ownPath, { text: 'Від людини' })),
       ).toMatchObject({ authorApiKeyId: key.id, editedByName: 'Олена Керівна' })
-      expect((await key.api('GET', `${ownPath}/history`)).status).toBe(403)
     })
   })
 
@@ -300,6 +330,22 @@ describe('чужая заметка', () => {
       expect(rest.next_cursor).toBeNull()
       for (const query of ['?limit=0', '?cursor=x']) {
         expect((await history(author, path, query)).status, query).toBe(400)
+      }
+    })
+
+    it('ключу API история закрыта и у своей заметки: маршрут только для сессии', async () => {
+      const record = `deals/${await deal(null)}`
+      const own = await json<NoteView>(
+        await key.api('POST', `/v1/${record}/notes`, { body: { text: 'Від інтеграції' } }),
+        201,
+      )
+      const foreign = await note(author, record, 'Від людини')
+      for (const id of [own.id, foreign.id]) {
+        const path = `/v1/${record}/notes/${id}`
+        expect((await key.api('GET', path)).status).toBe(200)
+        const refused = await key.api('GET', `${path}/history`)
+        expect(refused.status).toBe(403)
+        expect((await problemOf(refused)).code).toBe('API_KEY_NOT_ALLOWED')
       }
     })
 

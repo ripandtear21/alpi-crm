@@ -233,6 +233,25 @@ describe('причины сверки', () => {
     await trash(1002, null, null)
     expect(loadFailures(await loaded(base))).toEqual([])
   })
+
+  it('заметку удалил пользователь, и корзина её уже стёрла — справка, а не запись без следа (тикет crm-deals/30)', async () => {
+    const base = await openBase('note_purged', () => {})
+    await loaded(base)
+    const id = sql`(select entity_id::uuid from external_link
+      where entity_type = 'note' and external_id = '4001')`
+    await sql`
+      update note set deleted_at = now(), deleted_by = (select id from "user" limit 1)
+      where id = ${id}
+    `.execute(base.owner)
+    await sql`delete from note where id = ${id}`.execute(base.owner)
+
+    const result = await loaded(base)
+    expect(result.checks.find((c) => c.list === 'notes')?.missing).toBe(0)
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
+    expect(loadSummary(result).join('\n')).toContain(`notes: ${USER_DELETED} — 1 (id 4001)`)
+    const { rows } = await sql`select 1 from note where id = ${id}`.execute(base.owner)
+    expect(rows).toEqual([])
+  })
 })
 
 describe('живая копия не в своём проекте', () => {
