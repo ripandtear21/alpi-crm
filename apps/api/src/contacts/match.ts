@@ -13,7 +13,7 @@ import { liveContacts, withPhoneTail } from './phones.ts'
 // берётся тот, у кого совпал и email, иначе последний изменённый; время равное — больший id, как
 // у открытых сделок приёма (intake/process.ts). Ни имя, ни сделки на выбор не влияют. Совпали
 // только последние 9 цифр — это другой контакт, «возможный дубль» (findTailContact); просмотру
-// вебинара такой контакт подходит, если он один с заявкой на этот вебинар (findWebinarContact).
+// вебинара такой контакт подходит (findPhoneOwners; правило просмотра — intake/webinar.ts).
 //
 // Ищет среди контактов текущего проекта (row-level security) вне корзины и не слитых с другим
 // (тикет crm-intake/01: скрытый контакт совпадением не считается), без учёта охвата: что
@@ -166,37 +166,48 @@ export async function findTailContact(db: Kysely<Database>, phone: string): Prom
 }
 
 /**
- * Контакт с заявкой на вебинар `webinar`, у номера которого с `phone` совпали последние 9 цифр: код
- * страны бывает только у заявки или только у просмотра. Спрашивать, когда по ключам никого нет или у
- * найденного нет заявки на этот вебинар.
- * null — такого нет или их несколько: чей просмотр, не угадывается. Обе страны названы — это разные
- * номера, такой контакт не подходит.
+ * Контакты, чей номер `phone` просмотра вебинара, в любой записи: ключ тот же или совпали последние
+ * 9 цифр. Одинаковые 9 цифр с разными названными странами («+34…» и «+380…») — разные номера.
+ * `email` просмотра есть у кого-то из них — остальные с этим номером другие люди (жена и муж) и не
+ * возвращаются. Нет ни у кого — email ничего не решает.
  */
-export async function findWebinarContact(
+export async function findPhoneOwners(
   db: Kysely<Database>,
   phone: string,
-  webinar: string,
-): Promise<string | null> {
+  email: string | null,
+): Promise<string[]> {
   const key = phoneLinkKey(phone)
-  if (key === null) return null
+  if (key === null) return []
   const rows = await liveContacts(db)
     .innerJoin('contact_phone as k', 'k.contact_id', 'contact.id')
-    .select(['contact.id', 'k.phone'])
-    .where('k.phone_tail', '=', phoneTail(key))
-    .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom('registration as r')
-          .select('r.id')
-          .whereRef('r.contact_id', '=', 'contact.id')
-          .where('r.webinar', '=', webinar),
-      ),
+    .select(['contact.id', 'k.phone', 'k.phone_key'])
+    .select(
+      sql<boolean>`exists (
+        select 1 from contact_email e where e.contact_id = contact.id and e.email = ${email}
+      )`.as('has_email'),
     )
+    .where('k.phone_tail', '=', phoneTail(key))
     .execute()
   const known = namesCountry(phone)
-  const ids = new Set(
-    rows.filter((row) => !(known && namesCountry(row.phone))).map((row) => row.id),
-  )
-  const [id] = ids
-  return id !== undefined && ids.size === 1 ? id : null
+  const owners = rows.filter((row) => row.phone_key === key || !(known && namesCountry(row.phone)))
+  const sameEmail = owners.filter((row) => row.has_email)
+  return [...new Set((sameEmail.length > 0 ? sameEmail : owners).map((row) => row.id))]
+}
+
+/** Единственный из контактов `ids` с заявкой на вебинар `webinar`; null — такого нет или их двое. */
+export async function findWebinarContact(
+  db: Kysely<Database>,
+  ids: readonly string[],
+  webinar: string,
+): Promise<string | null> {
+  if (ids.length === 0) return null
+  const rows = await db
+    .selectFrom('registration')
+    .select('contact_id')
+    .distinct()
+    .where('contact_id', 'in', ids)
+    .where('webinar', '=', webinar)
+    .limit(2)
+    .execute()
+  return rows.length === 1 ? (rows[0]?.contact_id ?? null) : null
 }

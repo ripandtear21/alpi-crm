@@ -658,6 +658,180 @@ describe('заявка принимается всегда', () => {
       expect(await watch({ phone: digits })).toEqual(none)
     })
 
+    // «Найденный» — контакт без заявки на этот вебинар, «другой» — с заявкой. N — номер без кода
+    // страны, +N — он же с «+380», «—» — номера нет. Email — тот, что в просмотре.
+    describe('найденный без заявки, другой с заявкой: решает номер, а email — между теми, у кого он есть', () => {
+      type Phone = 'N' | '+N' | '—'
+      const cases: [
+        found: { phone: Phone; email: boolean },
+        other: { phone: Phone; email: boolean },
+        view: { phone: Phone; email: boolean },
+        matched: boolean,
+      ][] = [
+        // Найден по номеру; email просмотра у другого, ни у кого, не прислан.
+        [
+          { phone: '+N', email: false },
+          { phone: '+N', email: true },
+          { phone: '+N', email: true },
+          true,
+        ],
+        [
+          { phone: '+N', email: false },
+          { phone: '+N', email: false },
+          { phone: '+N', email: true },
+          true,
+        ],
+        [
+          { phone: '+N', email: false },
+          { phone: '+N', email: false },
+          { phone: '+N', email: false },
+          true,
+        ],
+        [
+          { phone: 'N', email: false },
+          { phone: '+N', email: true },
+          { phone: 'N', email: true },
+          true,
+        ],
+        [
+          { phone: 'N', email: false },
+          { phone: '+N', email: false },
+          { phone: 'N', email: true },
+          true,
+        ],
+        [
+          { phone: 'N', email: false },
+          { phone: '+N', email: false },
+          { phone: 'N', email: false },
+          true,
+        ],
+        // Найден только по email: номера просмотра у него нет.
+        [
+          { phone: '—', email: true },
+          { phone: '+N', email: true },
+          { phone: '+N', email: true },
+          true,
+        ],
+        [
+          { phone: '—', email: true },
+          { phone: '+N', email: false },
+          { phone: '+N', email: true },
+          true,
+        ],
+        [
+          { phone: '—', email: true },
+          { phone: '+N', email: true },
+          { phone: 'N', email: true },
+          true,
+        ],
+        [
+          { phone: '—', email: true },
+          { phone: '+N', email: false },
+          { phone: 'N', email: true },
+          true,
+        ],
+        // По обоим; у другого тот же email — это запись того же человека.
+        [
+          { phone: '+N', email: true },
+          { phone: '+N', email: true },
+          { phone: '+N', email: true },
+          true,
+        ],
+        [
+          { phone: 'N', email: true },
+          { phone: '+N', email: true },
+          { phone: 'N', email: true },
+          true,
+        ],
+        // Жена и муж: email просмотра — у найденного, у другого его нет. Запись номера не важна.
+        [
+          { phone: '+N', email: true },
+          { phone: '+N', email: false },
+          { phone: '+N', email: true },
+          false,
+        ],
+        [
+          { phone: 'N', email: true },
+          { phone: 'N', email: false },
+          { phone: 'N', email: true },
+          false,
+        ],
+        [
+          { phone: 'N', email: true },
+          { phone: '+N', email: false },
+          { phone: 'N', email: true },
+          false,
+        ],
+        [
+          { phone: '+N', email: true },
+          { phone: 'N', email: false },
+          { phone: 'N', email: true },
+          false,
+        ],
+        [
+          { phone: '+N', email: true },
+          { phone: '+N', email: false },
+          { phone: 'N', email: true },
+          false,
+        ],
+        [
+          { phone: 'N', email: true },
+          { phone: 'N', email: false },
+          { phone: '+N', email: true },
+          false,
+        ],
+        [
+          { phone: '+N', email: true },
+          { phone: 'N', email: false },
+          { phone: '+N', email: true },
+          false,
+        ],
+        [
+          { phone: 'N', email: true },
+          { phone: '+N', email: false },
+          { phone: '+N', email: true },
+          false,
+        ],
+      ]
+
+      it.each(cases)(
+        'найденный %j, другой %j, просмотр %j — в заявку другого: %s',
+        async (found, other, view, matched) => {
+          const digits = nine('67')
+          const email = fakeEmail()
+          const keys = (who: { phone: Phone; email: boolean }) => ({
+            ...(who.phone === '—'
+              ? {}
+              : { phone: who.phone.replace('+', '+380').replace('N', digits) }),
+            ...(who.email ? { email } : {}),
+          })
+          // Другой заводится первым, найденный — последним изменённый.
+          const registered = await register({ ...keys(other), webinar: WEBINAR })
+          const { phone, email: own } = keys(found)
+          await createContact({ phones: phone ? [phone] : [], emails: own ? [own] : [] })
+          expect(await watch({ ...keys(view), minutes: 7 })).toEqual(
+            matched ? { registration_id: registered.registration_id, matched: true } : none,
+          )
+          const { view_minutes } = await h.owner
+            .selectFrom('registration')
+            .select('view_minutes')
+            .where('id', '=', registered.registration_id)
+            .executeTakeFirstOrThrow()
+          expect(view_minutes).toBe(matched ? 7 : null)
+        },
+      )
+    })
+
+    it('заявки есть у жены и у мужа — просмотр в заявку того, чей email, хотя номер в просмотре записан как у другого', async () => {
+      const digits = nine('67')
+      const email = fakeEmail()
+      const wife = await register({ phone: `+380${digits}`, email, webinar: WEBINAR })
+      const husband = await register({ phone: digits, email: fakeEmail(), webinar: WEBINAR })
+      expect(husband.contact_id).not.toBe(wife.contact_id)
+      expect((await watch({ phone: digits, email })).registration_id).toBe(wife.registration_id)
+      expect((await watch({ phone: digits })).registration_id).toBe(husband.registration_id)
+    })
+
     it('слитый контакт — не в счёт: ни вторым, ни единственным', async () => {
       const digits = nine('67')
       const live = await register({ phone: digits, dial_code: '+380', webinar: WEBINAR })
