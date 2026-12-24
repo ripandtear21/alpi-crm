@@ -252,6 +252,35 @@ describe('окно «Позначити як програну»', () => {
     expect(onSubmit).toHaveBeenCalledWith({ lostReasonText: 'Переїхали в інше місто' })
   })
 
+  describe('дата проигрыша', () => {
+    const field = (dialog: HTMLElement) =>
+      within(dialog).getByLabelText<HTMLInputElement>('Дата програшу')
+
+    it('стоит «сейчас»; нетронутая и очищенная не уходит, введённая уходит моментом', () => {
+      const { dialog, onSubmit } = renderDialog({ reasonRequired: false })
+      expect(Math.abs(Date.now() - new Date(field(dialog).value).getTime())).toBeLessThan(120_000)
+      const submit = () => fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
+      submit()
+      fireEvent.change(field(dialog), { target: { value: '' } })
+      submit()
+      fireEvent.change(field(dialog), { target: { value: '2026-11-02T12:30' } })
+      submit()
+      expect(onSubmit.mock.calls.map(([input]) => input)).toEqual([
+        {},
+        {},
+        { lostAt: new Date('2026-11-02T12:30').toISOString() },
+      ])
+    })
+
+    it('год вне границ — ошибка у поля, запрос не уходит', () => {
+      const { dialog, onSubmit } = renderDialog({ reasonRequired: false })
+      fireEvent.change(field(dialog), { target: { value: '0026-11-02T12:30' } })
+      fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
+      expect(within(dialog).getByText(/1800/)).toBeTruthy()
+      expect(onSubmit).not.toHaveBeenCalled()
+    })
+  })
+
   it('стрелки и Enter выбирают пункт с клавиатуры', () => {
     const { dialog, onSubmit } = renderDialog()
     type(dialog, 'дорого')

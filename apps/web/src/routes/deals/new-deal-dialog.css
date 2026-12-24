@@ -54,8 +54,27 @@
 
 /* Поле даты в Chrome на 2 px выше остальных (своя высота строки и кнопка календаря): высота —
    как у остальных полей; на сенсорном экране min-height из ui.css всё равно больше. */
-.new-deal input[type="date"] {
+.new-deal input[type="date"],
+.new-deal input[type="datetime-local"] {
   height: var(--control-h);
+}
+
+/* «Стан і дати»: заголовок — как подпись поля, поля — под ним с тем же шагом. */
+.new-deal__dates > summary {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.new-deal__dates[open] > summary {
+  margin-bottom: var(--s-4);
+}
+
+@media (pointer: coarse) {
+  .new-deal__dates > summary {
+    line-height: var(--touch-min);
+  }
 }
 
 /* Выбранная организация — строкой высотой с поле: шаг до следующего поля тот же. */

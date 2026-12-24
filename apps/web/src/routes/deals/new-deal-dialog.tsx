@@ -13,7 +13,7 @@ import {
   readRequiredFieldsMissing,
   requiredAlways,
   requiredDrafts,
-  requiredOnStage,
+  requiredFor,
   splitByAccess,
 } from '../../components/custom-fields/required-fields.ts'
 import {
@@ -48,6 +48,9 @@ import {
   type NewDealInput,
   type OrganizationOption,
 } from './deals-api.ts'
+import { LossFields, useLossForm } from './lost-dialog.tsx'
+import { useLostReasonRequired } from './lost-reason-required.ts'
+import { MomentInput, useMomentField } from './moment-field.tsx'
 import { OpenDealsHint } from './open-deals-hint.tsx'
 import './new-deal-dialog.css'
 
@@ -71,6 +74,8 @@ import './new-deal-dialog.css'
 // Сетка полей (тикет crm-pipedrive-look/58): подпись над полем, все поля обычной высоты, шаг
 // один; «Новий контакт» — справа в строке подписи «Контакт» (и «назад к поиску» — в строке
 // «Ім'я»), метки — закрытым выбором с чипами (LabelSelect), список открывается под ним.
+// «Стан і дати» (тикет crm-deals/28) — внизу, свёрнуто, только с правом менять сделки, которого для
+// них требует и API: дата создания, сразу выигранная или проигранная сделка, её дата и причина.
 
 const AMOUNT = /^\d{1,12}([.,]\d{1,2})?$/
 
@@ -92,6 +97,8 @@ function LabelRow({ label, action }: { label: ReactNode; action: ReactNode }) {
 
 /** Поля окна, у которых показывается отказ API; без поля — общим сообщением внизу формы. */
 type ErrorField = 'phone' | 'organization' | 'labels' | 'expectedCloseDate'
+
+type NewDealStatus = 'open' | 'won' | 'lost'
 
 interface FormError {
   text: string
@@ -170,6 +177,9 @@ export function NewDealDialog({
   const [organizationSearch, setOrganizationSearch] = useState('')
   const [expectedCloseDate, setExpectedCloseDate] = useState('')
   const [labelIds, setLabelIds] = useState<string[]>([])
+  const [chosenStatus, setStatus] = useState<NewDealStatus>('open')
+  const createdAt = useMomentField()
+  const wonAt = useMomentField()
   const dealLabels = useDealLabels(projectId)
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
@@ -201,10 +211,21 @@ export function NewDealDialog({
   const contactFieldList = useHeld(contactFields.data)
   const owners = useHeld(loadedOwners) ?? []
   const canCreateOrganization = permissions !== null && can(permissions, 'organizations', 'create')
-  const { editable: required, readOnly } = splitByAccess(
-    pipeline ? requiredOnStage(dealFieldList, pipeline, stageId) : [],
-    permissions,
-  )
+  const canEditDeals = permissions !== null && can(permissions, 'deals', 'edit')
+  const status = canEditDeals ? chosenStatus : 'open'
+  const lostReasons = useQuery({
+    queryKey: projectQueryKey(projectId, 'lost-reasons'),
+    queryFn: () => api.lostReasons(projectId),
+    enabled: status === 'lost',
+    retry: false,
+  })
+  const reasonRequired =
+    useLostReasonRequired(projectId, api.lostReasonRequired, status === 'lost').data === true
+  const loss = useLossForm(reasonRequired)
+  const requiredHere = pipeline
+    ? requiredFor(dealFieldList, pipeline, status === 'won' ? { won: true } : { stageId })
+    : []
+  const { editable: required, readOnly } = splitByAccess(requiredHere, permissions)
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
@@ -379,6 +400,15 @@ export function NewDealDialog({
       setError({ text: badDate, field: 'expectedCloseDate' })
       return
     }
+    // Ошибку даты показывает её поле и берёт фокус: дата создания — последней, она первая в форме.
+    const lossInput = status === 'lost' ? loss.read() : {}
+    const won = status === 'won' ? wonAt.read() : ''
+    const since = canEditDeals ? createdAt.read() : ''
+    if (lossInput === null || won === null || since === null) return
+    if (status === 'lost' && loss.blocked) {
+      setError({ text: t('newDeal.reasonRequired') })
+      return
+    }
     if (!pipeline) return
     // Описания полей нового контакта ещё грузятся — его поля «всегда» неизвестны: ждём.
     if (createsContact && !contactFieldList && contactFields.isPending) return
@@ -420,6 +450,11 @@ export function NewDealDialog({
       ...(organization ? { organizationId: organization.id } : {}),
       ...(expectedCloseDate !== '' ? { expectedCloseDate } : {}),
       ...(chosenLabelIds.length > 0 ? { labelIds: chosenLabelIds } : {}),
+      ...(status === 'open' ? {} : { status }),
+      ...lossInput,
+      // Пустая дата — «сейчас»: её ставит API.
+      ...(won === '' ? {} : { wonAt: won }),
+      ...(since === '' ? {} : { createdAt: since }),
     }
     setSending(true)
     try {
@@ -712,6 +747,23 @@ export function NewDealDialog({
             ))}
           </Select>
         </Field>
+        {canEditDeals && (
+          <details className="new-deal__dates">
+            <summary>{t('newDeal.dates')}</summary>
+            <div className="kanban-form">
+              <MomentInput label={t('newDeal.createdAt')} field={createdAt} />
+              <Field label={t('newDeal.status')}>
+                <Select value={status} onChange={(e) => setStatus(e.target.value as NewDealStatus)}>
+                  <option value="open">{t('newDeal.statusOpen')}</option>
+                  <option value="won">{t('newDeal.statusWon')}</option>
+                  <option value="lost">{t('newDeal.statusLost')}</option>
+                </Select>
+              </Field>
+              {status === 'won' && <MomentInput label={t('newDeal.wonAt')} field={wonAt} />}
+              {status === 'lost' && <LossFields form={loss} groups={lostReasons.data ?? []} />}
+            </div>
+          </details>
+        )}
         {error?.created && <DealAlreadyCreated deal={error.created} />}
         {error && !error.field && !error.created && (
           <p className="ui-notice" role="alert">

@@ -558,6 +558,26 @@ describe('запись', () => {
     expect(await copies(1003)).toHaveLength(1)
   })
 
+  it('даты, правленые в CRM, — как другие поля: старая версия Pipedrive их не трогает, новая перезаписывает (тикет crm-deals/28)', async () => {
+    const won = { person_id: 938, status: 'won', won_time: T1, close_time: T1 }
+    await upsert(deal(1190, { ...won, update_time: T2 }))
+    const { id } = await dealIn(1190)
+    // Правка в CRM: название и даты, `updated_at` — позже версии T3.
+    await sync.owner
+      .updateTable('deal')
+      .set({ title: 'Правка CRM', created_at: T2, won_at: T3, updated_at: T4 })
+      .where('id', '=', id)
+      .execute()
+    const now = async () => {
+      const row = await dealIn(1190)
+      return [row.title, iso(row.created_at), iso(row.won_at)]
+    }
+    await upsert(deal(1190, { ...won, update_time: T3 }))
+    expect(await now()).toEqual(['Правка CRM', at(T2), at(T3)])
+    await upsert(deal(1190, { ...won, update_time: T5 }))
+    expect(await now()).toEqual(['Угода 1190', at(T1), at(T1)])
+  })
+
   it('открытые сделки контакта в воронке пишутся открытыми все, в любом порядке версий и рядом со сделкой CRM; проблем нет (тикет crm-deals/17)', async () => {
     const { id: crmDeal } = await sync.owner
       .insertInto('deal')

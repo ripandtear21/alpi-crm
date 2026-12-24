@@ -398,7 +398,7 @@ describe('сделки', () => {
         [{ amount: 1.234 }, 'amount'],
         [{ currency: 'GBP' }, 'currency'],
         [{ title: ' ' }, 'title'],
-        [{ status: 'won' }, 'status'],
+        [{ status: 'closed' }, 'status'],
         [{ expectedCloseDate: '2026-02-30' }, 'expectedCloseDate'],
       ] as const) {
         const res = await call(admin, 'POST', '/v1/deals', { ...base, ...patch })

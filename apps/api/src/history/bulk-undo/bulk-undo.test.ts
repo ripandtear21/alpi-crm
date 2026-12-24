@@ -28,14 +28,17 @@ it('общий реестр отката знает поля всех массо
   expect([...(UNDO_REGISTRY.get('deal')?.fields ?? [])].sort()).toEqual([
     'amount',
     'archivedAt',
+    'createdAt',
     'currency',
     'deletedAt',
     'expectedCloseDate',
+    'lostAt',
     'organizationId',
     'ownerId',
     'primaryContactId',
     'stageId',
     'title',
+    'wonAt',
   ])
   // Свои поля — по началу имени (тикет crm-history/16).
   expect(UNDO_REGISTRY.get('deal')?.fields.has('custom.city')).toBe(true)
