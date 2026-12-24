@@ -91,7 +91,8 @@ describe('колонки списка контактов: сделки, след
   async function task(seed: {
     contacts: string[]
     owner: string
-    date: string
+    /** null — задача без даты. */
+    date: string | null
     time?: string
     done?: boolean
     deleted?: boolean
@@ -257,6 +258,30 @@ describe('колонки списка контактов: сделки, след
       // Открытые: своя и общей очереди; закрытые: своя выигранная.
       expect(first).toMatchObject({ id: target, closedDeals: 1, openDeals: 2 })
       expect(first?.nextTaskDate).toBe('2026-12-08')
+    })
+
+    it('только задача без даты: дата пуста, но признак и выгрузка говорят «без даты»', async () => {
+      const lonely = await contact({ name: 'Бездатний' })
+      await task({ contacts: [lonely], owner: admin.id, date: null })
+      // Рядом с датой задача без даты ближайшей не становится.
+      await task({ contacts: [target], owner: admin.id, date: null })
+      const [row] = await rows(admin, 'Бездатний')
+      expect(row).toMatchObject({ id: lonely, nextTaskDate: null, nextTaskUndated: true })
+      const [first] = await rows(admin, 'Числа Перший')
+      expect(first?.nextTaskDate).toBe('2026-12-05')
+      expect(first).not.toHaveProperty('nextTaskUndated')
+
+      const filter = q({ and: [{ field: 'name', op: 'starts_with', value: 'Бездатний' }] })
+      for (const [lang, cell] of [
+        ['uk', 'Без дати'],
+        ['ru', 'Без даты'],
+      ]) {
+        const res = await get(
+          admin,
+          `/v1/contacts/export.csv?columns=nextTaskDate&lang=${lang}&filter=${filter}`,
+        )
+        expect((await res.text()).trim().split(/\r?\n/)[1]).toBe(cell)
+      }
     })
 
     it('без права смотреть сделки и задачи: ни одной сделки и задачи', async () => {

@@ -13,8 +13,8 @@ interface Pipeline {
 }
 
 interface SeedTask {
-  /** YYYY-MM-DD в часовом поясе проекта. */
-  date: string
+  /** YYYY-MM-DD в часовом поясе проекта; null — задача без даты. */
+  date: string | null
   /** HH:MM; нет — задача на день. */
   time?: string
   owner?: string
@@ -167,6 +167,15 @@ describe('метка следующей задачи сделки', () => {
     return new Map(body.data.map((deal) => [deal.id, deal]))
   }
 
+  /** id сделок воронки, у которых фильтр «Наступна задача» — `value`. */
+  async function foundBy(pipeline: Pipeline, value: string, now = NOON): Promise<string[]> {
+    const filter = encodeURIComponent(
+      JSON.stringify({ and: [{ field: 'nextTask', op: 'eq', value }] }),
+    )
+    const path = `/v1/deals?pipeline=${pipeline.id}&status=any&filter=${filter}`
+    return (await page(admin, path, now)).data.map((d) => d.id).sort()
+  }
+
   const stateOf = (deals: Map<string, BoardDeal>, id: string | undefined) =>
     deals.get(id ?? '')?.nextTask?.state ?? deals.get(id ?? '')?.nextTask
 
@@ -221,6 +230,48 @@ describe('метка следующей задачи сделки', () => {
     expect(deals.get(none?.id ?? '')?.nextTask).toEqual({ state: 'none' })
   })
 
+  it('только задачи без даты — «є задача без дати», а не «немає задач»; есть с датой — ближайшая она', async () => {
+    const pipeline = await createPipeline()
+    const [none, undated, both, doneOnly, won] = await seed(pipeline, [
+      {},
+      { tasks: [{ date: null }] },
+      { tasks: [{ date: null }, { date: '2026-12-20' }] },
+      {
+        tasks: [
+          { date: null, done: true },
+          { date: null, deleted: true },
+        ],
+      },
+      { status: 'won', tasks: [{ date: null }] },
+    ])
+    const deals = await byId(admin, pipeline)
+    expect(deals.get(none?.id ?? '')?.nextTask).toEqual({ state: 'none' })
+    expect(deals.get(undated?.id ?? '')?.nextTask).toEqual({
+      state: 'undated',
+      taskId: undated?.tasks[0],
+      startDate: null,
+      startTime: null,
+      typeId,
+    })
+    expect(deals.get(both?.id ?? '')?.nextTask).toMatchObject({
+      state: 'future',
+      taskId: both?.tasks[1],
+    })
+    expect(deals.get(doneOnly?.id ?? '')?.nextTask).toEqual({ state: 'none' })
+    expect(deals.get(won?.id ?? '')?.nextTask).toBeNull()
+
+    const found = (value: string) => foundBy(pipeline, value)
+    expect(await found('none')).toEqual([none?.id, doneOnly?.id].sort())
+    expect(await found('undated')).toEqual([undated?.id])
+    expect(await found('future')).toEqual([both?.id])
+    // Задача без даты вне охвата задач: метка есть, подробностей нет.
+    const [foreign] = await seed(pipeline, [
+      { owner: manager.id, tasks: [{ date: null, owner: colleague.id }] },
+    ])
+    const seen = await byId(manager, pipeline)
+    expect(seen.get(foreign?.id ?? '')?.nextTask).toEqual({ state: 'undated', hidden: true })
+  })
+
   it('выдача канбана (view=kanban) отдаёт ту же метку', async () => {
     const pipeline = await createPipeline()
     const [overdue] = await seed(pipeline, [{ tasks: [{ date: '2026-11-30', time: '08:00' }] }])
@@ -248,6 +299,10 @@ describe('метка следующей задачи сделки', () => {
     const after = await byId(admin, pipeline, '2026-03-10T22:01:00Z')
     expect(stateOf(after, dayTask?.id)).toBe('overdue')
     expect(stateOf(after, earlyNext?.id)).toBe('today')
+    // Фильтр берёт пояс параметром, а не из проекта: он сходится с меткой по обе стороны полуночи.
+    expect(await foundBy(pipeline, 'overdue', '2026-03-10T21:59:00Z')).toEqual([])
+    expect(await foundBy(pipeline, 'overdue', '2026-03-10T22:01:00Z')).toEqual([dayTask?.id])
+    expect(await foundBy(pipeline, 'today', '2026-03-10T22:01:00Z')).toEqual([earlyNext?.id])
   })
 
   describe('сортировка «Наступна задача» и курсор', () => {
@@ -267,8 +322,10 @@ describe('метка следующей задачи сделки', () => {
         // Выигранная с задачей: метки нет — в конце, как без задач.
         { status: 'won', tasks: [{ date: '2026-11-01' }] },
         { tasks: [{ date: '2026-12-20' }, { date: '2026-12-02', time: '08:00', done: true }] },
+        // Только задача без даты: ближайшей даты нет — тоже в конце.
+        { tasks: [{ date: null }] },
       ])
-      const names = ['d04', 'd01', 'd03a', 'd03b', 'none1', 'none2', 'won', 'd20']
+      const names = ['d04', 'd01', 'd03a', 'd03b', 'none1', 'none2', 'won', 'd20', 'undated']
       ids = Object.fromEntries(names.map((name, index) => [name, deals[index]?.id ?? '']))
     })
 
@@ -292,13 +349,13 @@ describe('метка следующей задачи сделки', () => {
       return seen
     }
 
-    const tail = () => new Set([ids.none1, ids.none2, ids.won])
+    const tail = () => new Set([ids.none1, ids.none2, ids.won, ids.undated])
     const sameStart = () => [ids.d03a, ids.d03b].sort() as string[]
 
     it('по возрастанию: ближайшие сверху, без задач — в конце; страницы без потерь и повторов', async () => {
       const seen = await walk('nextTask:asc')
-      expect(seen).toHaveLength(8)
-      expect(new Set(seen).size).toBe(8)
+      expect(seen).toHaveLength(9)
+      expect(new Set(seen).size).toBe(9)
       expect(seen.slice(0, 4)).toEqual([ids.d01, ...sameStart(), ids.d04])
       expect(seen[4]).toBe(ids.d20)
       expect(new Set(seen.slice(5))).toEqual(tail())
@@ -306,8 +363,8 @@ describe('метка следующей задачи сделки', () => {
 
     it('по убыванию: дальние сверху, без задач — всё равно в конце', async () => {
       const seen = await walk('nextTask:desc')
-      expect(seen).toHaveLength(8)
-      expect(new Set(seen).size).toBe(8)
+      expect(seen).toHaveLength(9)
+      expect(new Set(seen).size).toBe(9)
       expect(seen.slice(0, 5)).toEqual([ids.d20, ids.d04, ...sameStart().reverse(), ids.d01])
       expect(new Set(seen.slice(5))).toEqual(tail())
     })

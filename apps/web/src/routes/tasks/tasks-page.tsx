@@ -10,7 +10,7 @@ import {
   type TaskColumn,
 } from '@alpi/shared'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   type ColumnOption,
@@ -102,6 +102,8 @@ import './tasks-page.css'
 //
 // - «Сьогодні», «Тиждень», «Прострочено» считает API в часовом поясе проекта (`period`,
 //   `overdue`): пояс проекта у клиента — только для показа дат (тикет crm-pipedrive-look/48).
+// - Задачи без даты (тикет crm-tasks/16) при сортировке по дате — всегда последней группой «Без дати»,
+//   в обе стороны; кнопка «Без дати» показывает только их.
 // - Экран загружает все задачи отбора (до MAX_SCREEN_TASKS) и сортирует их сам: по началу, теме
 //   или имени ответственного.
 // - Подписи сделок, людей и организаций приходят вместе с задачами (`include=names`, тикет
@@ -137,11 +139,12 @@ const QUICK_FILTERS = [
   'tomorrow',
   'this_week',
   'next_week',
+  'undated',
   'period',
 ] as const
 type QuickFilter = (typeof QUICK_FILTERS)[number]
 
-const PERIODS: readonly string[] = ['today', 'tomorrow', 'this_week', 'next_week']
+const PERIODS: readonly string[] = ['today', 'tomorrow', 'this_week', 'next_week', 'undated']
 const isPeriod = (filter: QuickFilter): filter is QuickFilter & TaskPeriod =>
   PERIODS.includes(filter)
 
@@ -179,7 +182,8 @@ const PREVIEW_ROWS = 10
 /** Задача «новая» — создана меньше суток назад (метка «Нове»). */
 const NEW_TASK_MS = 24 * 60 * 60_000
 
-const startKey = (task: Task) => `${task.startDate}T${task.startTime ?? '00:00'}`
+/** Начало задачи для сравнения; без даты — позже любой даты. */
+const startKey = (task: Task) => `${task.startDate ?? '9999-99-99'}T${task.startTime ?? '00:00'}`
 
 /** Минуты между началом и концом задачи со временем; иначе null. */
 function durationMinutes(task: Task): number | null {
@@ -448,7 +452,12 @@ export function TasksPage({
   const typeIcons = new Map((taskTypes.data ?? []).map((type) => [type.id, type.icon] as const))
 
   const collator = format.createCollator()
+  const byStart = sort.column === 'start'
   const sorted = [...rows].sort((a, b) => {
+    // Без даты — в конце и при сортировке от дальних к ближним.
+    if (byStart && (a.startDate === null) !== (b.startDate === null)) {
+      return a.startDate === null ? 1 : -1
+    }
     const by =
       sort.column === 'subject'
         ? collator.compare(a.subject, b.subject)
@@ -458,6 +467,9 @@ export function TasksPage({
     const tie = by === 0 ? startKey(a).localeCompare(startKey(b)) || a.id.localeCompare(b.id) : by
     return sort.direction === 'asc' ? tie : -tie
   })
+
+  /** С этой строки начинается группа «Без дати»; -1 — группы нет. */
+  const undatedFrom = byStart ? sorted.findIndex((task) => task.startDate === null) : -1
 
   const bulk = useMutation({
     mutationFn: (request: BulkTaskRequest) => api.bulk(projectId, request),
@@ -574,6 +586,7 @@ export function TasksPage({
         : '',
     organization: (task) => clip(task.organizationId ? linkName(task.names.organization) : ''),
     start: (task) => {
+      if (task.startDate === null || task.endDate === null) return t('screen.undated')
       // Дата — календарный день проекта, время — на часах: модуль формата не сдвигает их поясом
       // (тикет crm-pipedrive-look/39). Между ними — как в formatDateTime: «08.12.2026 15:13»,
       // «Dec 8, 2026, 3:13 PM».
@@ -887,30 +900,38 @@ export function TasksPage({
                   <td colSpan={columns.length + 1}>{t('screen.empty')}</td>
                 </tr>
               ) : (
-                sorted.map((task) => (
-                  <tr
-                    key={task.id}
-                    data-subject={task.subject}
-                    className={cx(
-                      task.doneAt !== null && 'tasks-row--done',
-                      task.overdue && 'tasks-row--overdue',
+                sorted.map((task, index) => (
+                  <Fragment key={task.id}>
+                    {index === undatedFrom && (
+                      <tr className="tasks-group">
+                        <th scope="rowgroup" colSpan={columns.length + 1}>
+                          <span>{t('screen.undated')}</span>
+                        </th>
+                      </tr>
                     )}
-                  >
-                    <td className="list-table__check">
-                      <Checkbox
-                        label={
-                          <span className="visually-hidden">
-                            {t('screen.select.row', { subject: task.subject })}
-                          </span>
-                        }
-                        checked={selected.has(task.id)}
-                        onChange={() => toggle(task.id)}
-                      />
-                    </td>
-                    {columns.map((column) => (
-                      <td key={column}>{cells[column](task)}</td>
-                    ))}
-                  </tr>
+                    <tr
+                      data-subject={task.subject}
+                      className={cx(
+                        task.doneAt !== null && 'tasks-row--done',
+                        task.overdue && 'tasks-row--overdue',
+                      )}
+                    >
+                      <td className="list-table__check">
+                        <Checkbox
+                          label={
+                            <span className="visually-hidden">
+                              {t('screen.select.row', { subject: task.subject })}
+                            </span>
+                          }
+                          checked={selected.has(task.id)}
+                          onChange={() => toggle(task.id)}
+                        />
+                      </td>
+                      {columns.map((column) => (
+                        <td key={column}>{cells[column](task)}</td>
+                      ))}
+                    </tr>
+                  </Fragment>
                 ))
               )}
             </tbody>

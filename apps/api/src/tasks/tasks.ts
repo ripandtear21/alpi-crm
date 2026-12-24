@@ -77,9 +77,9 @@ const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 interface TaskInput {
   typeId?: string
   subject?: string | null
-  startDate?: string
+  startDate?: string | null
   startTime?: string | null
-  endDate?: string
+  endDate?: string | null
   endTime?: string | null
   priority?: TaskPriority | null
   busy?: TaskBusy
@@ -94,9 +94,9 @@ interface TaskInput {
 interface TaskValues {
   type_id: string
   subject: string
-  start_date: string
+  start_date: string | null
   start_time: string | null
-  end_date: string
+  end_date: string | null
   end_time: string | null
   priority: string | null
   busy: string
@@ -112,20 +112,42 @@ function shiftDate(date: string, from: string, to: string): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + delta).toISOString().slice(0, 10)
 }
 
+type Period = Pick<TaskValues, 'start_date' | 'start_time' | 'end_date' | 'end_time'>
+
 /**
- * Конец и время задачи (начало проверено раньше, prepare): конец — существующий день с годом в
- * границах, не раньше начала, время конца — только с временем начала. Иначе 400 с полем. Дата,
- * которая уже лежит в задаче (`before`), заново не проверяется: границы года появились позже неё
+ * Дата и время задачи после изменения. Начало и конец — существующие дни с годом в границах, конец
+ * не раньше начала, время конца — только с временем начала. Иначе 400 с полем. Дата, которая уже
+ * лежит в задаче (`before`), заново не проверяется: границы года появились позже неё
  * (crm-pipedrive-look/87).
+ *
+ * Задача без даты (тикет crm-tasks/16): `startDate: null` снимает дату вместе с концом и временем;
+ * присланные с ним дата конца или время — отказ, как и пустая дата конца при заданном начале. Отказ
+ * называет пустую дату из двух (`endDate` без начала — `startDate`) или само лишнее время.
  */
-function checkPeriod(v: TaskValues, before: TaskRow | undefined): Result<null> {
-  if (v.end_date !== before?.end_date && !isCalendarDay(v.end_date)) return invalid('endDate')
-  if (v.end_time !== null && v.start_time === null) return invalid('endTime')
-  if (v.end_date < v.start_date) return invalid('endDate')
-  if (v.end_date === v.start_date && v.end_time !== null && v.end_time < (v.start_time ?? '')) {
-    return invalid('endTime')
+function periodOf(input: TaskInput, before: TaskRow | undefined): Result<Period> {
+  const start = input.startDate === undefined ? (before?.start_date ?? null) : input.startDate
+  if (start === null) {
+    if (input.endDate) return invalid('startDate')
+    if (input.startTime) return invalid('startTime')
+    if (input.endTime) return invalid('endTime')
+    return ok({ start_date: null, start_time: null, end_date: null, end_time: null })
   }
-  return ok(null)
+  // Начало проверяется до сдвига конца: сдвиг на несуществующий день посчитать нельзя.
+  if (start !== before?.start_date && !isCalendarDay(start)) return invalid('startDate')
+  if (input.endDate === null) return invalid('endDate')
+  // Сдвиг начала без конца двигает и конец: длительность задачи сохраняется.
+  const end =
+    input.endDate ??
+    (before && before.start_date !== null && before.end_date !== null
+      ? shiftDate(before.end_date, before.start_date, start)
+      : start)
+  const startTime = input.startTime === undefined ? (before?.start_time ?? null) : input.startTime
+  const endTime = input.endTime === undefined ? (before?.end_time ?? null) : input.endTime
+  if (end !== before?.end_date && !isCalendarDay(end)) return invalid('endDate')
+  if (endTime !== null && startTime === null) return invalid('endTime')
+  if (end < start) return invalid('endDate')
+  if (end === start && endTime !== null && endTime < (startTime ?? '')) return invalid('endTime')
+  return ok({ start_date: start, start_time: startTime, end_date: end, end_time: endTime })
 }
 
 /** Тип задачи проекта: название; архивный — только если он уже стоит у задачи (`current`). */
@@ -198,31 +220,21 @@ async function prepare(
   input: TaskInput,
   before: TaskRow | undefined,
 ): Promise<Result<{ values: TaskValues; contactIds: string[] | undefined }>> {
-  const startDate = input.startDate ?? before?.start_date
   const ownerId = input.ownerId ?? before?.owner_id ?? ctx.actorId
   // id записей — строчными, как их хранит и отдаёт база: иначе «A» и «a» сравнились бы как разные.
   const typeId = input.typeId?.toLowerCase() ?? before?.type_id
   const dealId = input.dealId === undefined ? undefined : (input.dealId?.toLowerCase() ?? null)
   const organizationId =
     input.organizationId === undefined ? undefined : (input.organizationId?.toLowerCase() ?? null)
-  // Начало проверяется до сдвига конца: сдвиг на несуществующий день посчитать нельзя.
-  if (startDate === undefined || (startDate !== before?.start_date && !isCalendarDay(startDate))) {
-    return invalid('startDate')
-  }
+  const period = periodOf(input, before)
+  if (!period.ok) return period
   if (typeId === undefined) return invalid('typeId')
   // У ключа API «себя» нет: ответственного он называет сам.
   if (ownerId === null) return invalid('ownerId')
-  // Сдвиг начала без конца двигает и конец: длительность задачи сохраняется.
-  const endDate =
-    input.endDate ??
-    (before === undefined ? startDate : shiftDate(before.end_date, before.start_date, startDate))
   const values: TaskValues = {
     type_id: typeId,
     subject: '',
-    start_date: startDate,
-    start_time: input.startTime === undefined ? (before?.start_time ?? null) : input.startTime,
-    end_date: endDate,
-    end_time: input.endTime === undefined ? (before?.end_time ?? null) : input.endTime,
+    ...period.value,
     priority: input.priority === undefined ? (before?.priority ?? null) : input.priority,
     busy: input.busy ?? before?.busy ?? DEFAULT_TASK_BUSY,
     note: input.note === undefined ? (before?.note ?? null) : input.note === '' ? null : input.note,
@@ -231,8 +243,6 @@ async function prepare(
     organization_id:
       organizationId === undefined ? (before?.organization_id ?? null) : organizationId,
   }
-  const period = checkPeriod(values, before)
-  if (!period.ok) return period
   const typeName = await checkType(ctx, typeId, before?.type_id)
   if (!typeName.ok) return typeName
   const subject = input.subject === undefined ? before?.subject : input.subject?.trim()

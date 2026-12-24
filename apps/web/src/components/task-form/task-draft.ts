@@ -4,7 +4,8 @@ import type { Task, TaskChange, TaskInput, TaskLinkRef, TaskLinks } from './task
 // Черновик формы задачи и его перевод в тело запроса. Дата — YYYY-MM-DD, время — HH:MM в часовом
 // поясе проекта, как в API: считаем их «наивными» (через UTC), без поясов браузера — иначе
 // переход на летнее время сдвигал бы конец задачи на час. Пустое время — задача на день:
-// в запрос уходит null, а не 00:00.
+// в запрос уходит null, а не 00:00. Пустая дата начала — задача без даты (тикет crm-tasks/16): в
+// запрос уходят null и конец, и время, а в черновике они остаются — вернули дату, вернулись и они.
 
 /** Длительность по умолчанию, когда у задачи появляется время начала. */
 export const DEFAULT_DURATION_MINUTES = 30
@@ -15,6 +16,7 @@ export const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240, 480] as cons
 export interface TaskDraft {
   typeId: string
   subject: string
+  /** '' — задача без даты. */
   startDate: string
   /** '' — задача на день. */
   startTime: string
@@ -151,13 +153,14 @@ const textOrNull = (value: string) => (value.trim() === '' ? null : value.trim()
 
 /** Тело запроса из черновика. */
 export function toInput(draft: TaskDraft): TaskInput {
-  const startTime = draft.startTime === '' ? null : draft.startTime
+  const startDate = draft.startDate === '' ? null : draft.startDate
+  const startTime = startDate === null || draft.startTime === '' ? null : draft.startTime
   return {
     typeId: draft.typeId,
     subject: textOrNull(draft.subject),
-    startDate: draft.startDate,
+    startDate,
     startTime,
-    endDate: draft.endDate === '' ? draft.startDate : draft.endDate,
+    endDate: startDate === null || draft.endDate === '' ? startDate : draft.endDate,
     endTime: startTime !== null && draft.endTime !== '' ? draft.endTime : null,
     priority: draft.priority === '' ? null : draft.priority,
     busy: draft.busy,
@@ -202,9 +205,9 @@ export function draftOf(task: Task, links: TaskLinks): TaskDraft {
   return {
     typeId: task.typeId,
     subject: task.subject,
-    startDate: task.startDate,
+    startDate: task.startDate ?? '',
     startTime: task.startTime ?? '',
-    endDate: task.endDate,
+    endDate: task.endDate ?? '',
     endTime: task.endTime ?? '',
     priority: task.priority ?? '',
     busy: task.busy,

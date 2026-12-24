@@ -55,6 +55,10 @@ describe('фильтр задач: поля и операторы (crm-filters/1
     expect(ops('done')).toEqual(['eq', 'neq'])
     expect(ops('busy')).toEqual(['eq', 'neq', 'in', 'not_in'])
     expect(ops('createdBy')).toContain('empty')
+    // Задача может быть без даты (crm-tasks/16).
+    for (const field of ['startDate', 'endDate']) {
+      expect(ops(field), field).toEqual(expect.arrayContaining(['empty', 'not_empty']))
+    }
   })
 
   it('поля сделки задачи — все поля самой сделки, без условий по задачам и вложенных префиксов', () => {

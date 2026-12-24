@@ -29,6 +29,10 @@ import {
 // - Сортировка — по началу: дата и время, задача на день — как 00:00 того же дня, при равном
 //   начале — по id. Курсор — начало и id последней строки (filters/page.ts): следующая страница
 //   строго после этой пары, поэтому строки с равным началом не теряются и не повторяются.
+// - Задача без даты (тикет crm-tasks/16) — в конце, после всех дат: её начало в сортировке и в
+//   курсоре — `infinity`, поэтому граница «с датой — без даты» — обычная граница страницы. В
+//   периоды `from`–`to` и `period` она не попадает и просрочена не бывает; `period=undated` —
+//   только такие задачи.
 // - Период `from`–`to` — пересечение: задача на несколько дней попадает в каждый день периода.
 // - «Просрочена» — по времени проекта (`project.timezone`): открытая задача, чей конец прошёл;
 //   конец — дата конца и время конца (нет — время начала); задача без времени просрочена со
@@ -53,7 +57,10 @@ import {
 //   карточек (history/titles.ts): без доступа, в корзине или слита — null.
 
 /** Период как сдвиг в днях от «сегодня» (`today`, `tomorrow`) или от понедельника недели. */
-const PERIOD_DAYS: Record<(typeof TASK_PERIODS)[number], readonly [number, number]> = {
+const PERIOD_DAYS: Record<
+  Exclude<(typeof TASK_PERIODS)[number], 'undated'>,
+  readonly [number, number]
+> = {
   today: [0, 0],
   tomorrow: [1, 1],
   this_week: [0, 6],
@@ -120,12 +127,13 @@ export type TaskListPage = Page<TaskListItem> & { unavailableConditions?: number
 
 const SORT = 'start:asc'
 
-/** Начало задачи — `timestamptz` в UTC «как есть», чтобы курсор был тем же значением. */
+/** Начало задачи — время без пояса, как в курсоре; без даты — `infinity`: после всех дат. */
 const START = sql`task.start_date + coalesce(task.start_time, time '00:00')`
 const START_KEY: SortKey = {
-  order: sql`((${START}) at time zone 'UTC')`,
-  text: sql<string>`to_char(${START}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-  cast: 'timestamptz',
+  order: sql`coalesce(${START}, timestamp 'infinity')`,
+  // to_char пустого значения — null: бесконечность подставляется отдельно, без форматирования.
+  text: sql<string>`coalesce(to_char(${START}, 'YYYY-MM-DD"T"HH24:MI:SS.US'), 'infinity')`,
+  cast: 'timestamp',
 }
 
 /** Существующий день YYYY-MM-DD (схема проверяет только вид); года 0000 у PostgreSQL нет. */
@@ -140,8 +148,10 @@ const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 /**
  * Просрочена: открыта и её конец прошёл по «сейчас» проекта `now`; конец — дата конца и время
  * конца (нет — время начала), задача без времени просрочена со следующего дня после даты конца.
+ * Задача без даты не просрочена никогда: ответ — false, а не null, иначе `not` её потерял бы.
  */
-const overdueAt = (now: RawBuilder<unknown>) => sql<boolean>`(task.done_at is null and case
+const overdueAt = (now: RawBuilder<unknown>) => sql<boolean>`(task.done_at is null
+    and task.end_date is not null and case
       when coalesce(task.end_time, task.start_time) is null then task.end_date < (${now})::date
       else task.end_date + coalesce(task.end_time, task.start_time) < ${now}
     end)`
@@ -255,7 +265,9 @@ export async function listTasks(
   // Без `done` — все задачи (решение владельца 2026-12-05); явный `done` — всегда.
   const done = query.done ?? 'all'
   if (done !== 'all') rows = rows.where('task.done_at', done === 'true' ? 'is not' : 'is', null)
-  if (query.period !== undefined) {
+  if (query.period === 'undated') {
+    rows = rows.where('task.start_date', 'is', null)
+  } else if (query.period !== undefined) {
     const [from, to] = PERIOD_DAYS[query.period]
     const today = sql`(${localNow})::date`
     // Неделя — с понедельника: date_trunc('week') в PostgreSQL — понедельник (ISO 8601).

@@ -17,9 +17,10 @@ export interface KeyTask {
   id: string
   typeId: string
   subject: string
-  startDate: string
+  /** null — задача без даты (тогда пусты конец и время). */
+  startDate: string | null
   startTime: string | null
-  endDate: string
+  endDate: string | null
   endTime: string | null
   ownerId: string
   dealId: string | null
@@ -33,9 +34,10 @@ export interface KeyTask {
 export interface KeyTaskInput {
   typeId: string
   subject: string
-  startDate: string
+  /** Нет или null — задача без даты. */
+  startDate?: string | null
   startTime?: string | null
-  endDate?: string
+  endDate?: string | null
   endTime?: string | null
   priority?: 'low' | 'medium' | 'high' | null
   note?: string | null

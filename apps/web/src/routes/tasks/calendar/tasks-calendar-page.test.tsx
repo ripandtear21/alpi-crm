@@ -121,6 +121,9 @@ function drag(item: HTMLElement, target: HTMLElement, carried: Record<string, st
   fireEvent.dragEnd(item, { dataTransfer })
 }
 
+/** Последний запрос задач периода (список «Без дати» — отдельный запрос). */
+const lastPeriod = () => calendarApi.calls.list.filter((query) => query.period !== 'undated').at(-1)
+
 const viewButton = (name: string) =>
   within(screen.getByRole('group', { name: 'Вигляд календаря' })).getByRole('button', { name })
 
@@ -171,7 +174,7 @@ describe('календарь «Задачі»: виды', () => {
 
     const tuesday = await day('вівторок, 8 грудня 2026')
     await waitFor(() =>
-      expect(calendarApi.calls.list.at(-1)).toEqual({
+      expect(lastPeriod()).toEqual({
         from: '2026-12-07',
         to: '2026-12-13',
         owners: [ids.me],
@@ -329,19 +332,19 @@ describe('календарь «Задачі»: виды', () => {
     await day('вівторок, 8 грудня 2026')
     await userEvent.click(screen.getByRole('button', { name: 'Вперед' }))
     await day('понеділок, 14 грудня 2026')
-    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-14', to: '2026-12-20' })
+    expect(lastPeriod()).toMatchObject({ from: '2026-12-14', to: '2026-12-20' })
     await userEvent.click(screen.getByRole('button', { name: 'Сьогодні' }))
     await day('вівторок, 8 грудня 2026')
-    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-07', to: '2026-12-13' })
+    expect(lastPeriod()).toMatchObject({ from: '2026-12-07', to: '2026-12-13' })
 
     await userEvent.click(viewButton('День'))
     expect(viewButton('День').getAttribute('aria-pressed')).toBe('true')
     await day('четвер, 10 грудня 2026')
     expect(screen.queryByRole('region', { name: 'вівторок, 8 грудня 2026' })).toBeNull()
-    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: TODAY, to: TODAY })
+    expect(lastPeriod()).toMatchObject({ from: TODAY, to: TODAY })
     await userEvent.click(screen.getByRole('button', { name: 'Назад' }))
     await day('середа, 9 грудня 2026')
-    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-12-09', to: '2026-12-09' })
+    expect(lastPeriod()).toMatchObject({ from: '2026-12-09', to: '2026-12-09' })
   })
 
   it('месяц: задачи списком в клетке дня, при переполнении — «ще N»; «ще N» открывает день', async () => {
@@ -353,7 +356,7 @@ describe('календарь «Задачі»: виды', () => {
     await userEvent.click(viewButton('Місяць'))
     // Сетка месяца — полные недели: с понедельника 30 листопада по неділю 3 січня.
     const cell = await day('вівторок, 15 грудня 2026')
-    expect(calendarApi.calls.list.at(-1)).toMatchObject({ from: '2026-11-30', to: '2027-01-03' })
+    expect(lastPeriod()).toMatchObject({ from: '2026-11-30', to: '2027-01-03' })
     expect(within(cell).getAllByRole('listitem')).toHaveLength(3)
     const more = within(cell).getByRole('button', { name: /ще 2/i })
     expect(more.textContent).toBe('ще 2')
@@ -495,6 +498,82 @@ describe('календарь «Задачі»: панель (тикет crm-pipe
   }, 15_000)
 })
 
+describe('календарь «Задачі»: список «Без дати» (тикет crm-tasks/16)', () => {
+  const NO_DATE = { startDate: null, startTime: null, endDate: null, endTime: null }
+  const aside = () => screen.findByRole('complementary', { name: 'Без дати' })
+
+  it('невыполненные задачи без даты — сбоку, а не в днях; фильтры — те же; перетащили на час или день — дата поставлена', async () => {
+    const first = add('Колись подзвонити', NO_DATE)
+    const second = add('Переглянути шаблони', NO_DATE)
+    add('Зроблено без дати', { ...NO_DATE, doneAt: '2026-12-09T10:00:00.000Z' })
+    add('Чужа без дати', { ...NO_DATE, ownerId: ids.olena })
+    renderPage()
+    const wednesday = await day('середа, 9 грудня 2026')
+    expect(subjectsIn(await aside())).toEqual(['Колись подзвонити', 'Переглянути шаблони'])
+    expect(document.querySelector('.tasks-calendar__week')?.textContent).not.toContain('Колись')
+    expect(calendarApi.calls.list).toContainEqual({
+      period: 'undated',
+      owners: [ids.me],
+      types: [],
+      withDone: false,
+    })
+
+    drag(taskItem(await aside(), 'Колись подзвонити'), slot(wednesday, '15:00'))
+    await waitFor(() => expect(tasks.calls.update).toHaveLength(1))
+    expect(tasks.calls.update[0]).toEqual({
+      taskId: first.id,
+      change: {
+        startDate: '2026-12-09',
+        startTime: '15:00',
+        endDate: '2026-12-09',
+        endTime: '15:30',
+      },
+    })
+    // Из списка задача ушла в день.
+    await waitFor(async () => expect(subjectsIn(await aside())).toEqual(['Переглянути шаблони']))
+    await waitFor(() =>
+      expect(subjectsIn(timedOf(wednesday)).join()).toContain('Колись подзвонити'),
+    )
+
+    await userEvent.click(viewButton('Місяць'))
+    drag(taskItem(await aside(), 'Переглянути шаблони'), await day('вівторок, 15 грудня 2026'))
+    await waitFor(() => expect(tasks.calls.update).toHaveLength(2))
+    expect(tasks.calls.update[1]).toEqual({
+      taskId: second.id,
+      change: { startDate: '2026-12-15', startTime: null, endDate: '2026-12-15', endTime: null },
+    })
+    await waitFor(() =>
+      expect(screen.queryByRole('complementary', { name: 'Без дати' })).toBeNull(),
+    )
+  })
+
+  it('клик открывает задачу; без права «змінювати» её не перетащить', async () => {
+    add('Колись подзвонити', NO_DATE)
+    calendarApi.permissions.actions.tasks = ['view']
+    renderPage()
+    const wednesday = await day('середа, 9 грудня 2026')
+    const item = taskItem(await aside(), 'Колись подзвонити')
+    expect(item.getAttribute('draggable')).toBe('false')
+    drag(item, slot(wednesday, '15:00'))
+    expect(tasks.calls.update).toEqual([])
+    await userEvent.click(within(item).getByRole('button'))
+    expect(await screen.findByRole('dialog', { name: 'Змінити задачу' })).toBeTruthy()
+  })
+
+  it('телефон: список открывает кнопка с числом задач', async () => {
+    setViewportWidth(390)
+    add('Колись подзвонити', NO_DATE)
+    renderPage()
+    await day('четвер, 10 грудня 2026')
+    const toggle = await screen.findByRole('button', { name: /Без дати: 1/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(within(await aside()).queryByRole('listitem')).toBeNull()
+    await userEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(subjectsIn(await aside())).toEqual(['Колись подзвонити'])
+  })
+})
+
 describe('календарь «Задачі»: перетаскивание', () => {
   it('перенос на 15:00 другого дня — PATCH с новым началом и тем же концом через длительность', async () => {
     renderPage()
@@ -616,15 +695,13 @@ describe('календарь «Задачі»: фильтры', () => {
 
     await userEvent.click(chip('Зустріч'))
     await userEvent.click(chip('Дзвінок'))
-    await waitFor(() =>
-      expect(calendarApi.calls.list.at(-1)).toMatchObject({ types: [ids.meeting, ids.call] }),
-    )
+    await waitFor(() => expect(lastPeriod()).toMatchObject({ types: [ids.meeting, ids.call] }))
     // Задачи обоих типов на месте, «Дожим» третьего типа — нет.
     await waitFor(() => expect(shown()).toEqual(['Підготувати договір', 'Зустріч з батьками']))
     expect(chip('Зустріч').getAttribute('aria-pressed')).toBe('true')
 
     await userEvent.click(chip('Усі'))
-    await waitFor(() => expect(calendarApi.calls.list.at(-1)).toMatchObject({ types: [] }))
+    await waitFor(() => expect(lastPeriod()).toMatchObject({ types: [] }))
     await waitFor(() =>
       expect(shown()).toEqual(['Підготувати договір', 'Зустріч з батьками', 'Дожати оплату']),
     )
@@ -638,7 +715,7 @@ describe('календарь «Задачі»: фильтры', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Відповідальний:/ }))
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Олена Колега' }))
     await waitFor(() => expect(calendarApi.calls.list.length).toBeGreaterThan(before))
-    expect(calendarApi.calls.list.at(-1)).toEqual({
+    expect(lastPeriod()).toEqual({
       from: '2026-12-07',
       to: '2026-12-13',
       owners: [ids.me, ids.olena],

@@ -333,5 +333,6 @@
     "invalidWith": "«{{field}}»: {{problem}} Значення не збережено.",
     "transferred": "Угоду «{{title}}» передано. Новий відповідальний — {{name}}.",
     "fillStage": "Заповніть поля для етапу «{{stage}}»"
-  }
+  },
+  "nextTaskUndated": "Без дати"
 }

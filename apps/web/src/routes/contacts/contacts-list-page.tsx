@@ -171,6 +171,8 @@ function ContactsListBody({
       cell: (row) =>
         row.nextTaskDate ? (
           <time dateTime={row.nextTaskDate}>{format.formatDate(row.nextTaskDate)}</time>
+        ) : row.nextTaskUndated ? (
+          t('nextTaskUndated')
         ) : (
           ''
         ),

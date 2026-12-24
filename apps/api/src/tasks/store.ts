@@ -19,9 +19,10 @@ export interface TaskView {
   id: string
   typeId: string
   subject: string
-  startDate: string
+  /** null — задача без даты: тогда пусты и дата конца, и оба времени. */
+  startDate: string | null
   startTime: string | null
-  endDate: string
+  endDate: string | null
   endTime: string | null
   priority: TaskPriority | null
   busy: TaskBusy
@@ -99,9 +100,9 @@ export interface TaskRow {
   id: string
   type_id: string
   subject: string
-  start_date: string
+  start_date: string | null
   start_time: string | null
-  end_date: string
+  end_date: string | null
   end_time: string | null
   priority: string | null
   busy: string
@@ -149,9 +150,9 @@ export function selectTasks(db: Kysely<Database>, { noteStart = false } = {}) {
       (noteStart ? textStartOf<string | null>('task.note') : sql<string | null>`task.note`).as(
         'note',
       ),
-      sql<string>`to_char(task.start_date, 'YYYY-MM-DD')`.as('start_date'),
+      sql<string | null>`to_char(task.start_date, 'YYYY-MM-DD')`.as('start_date'),
       sql<string | null>`to_char(task.start_time, 'HH24:MI')`.as('start_time'),
-      sql<string>`to_char(task.end_date, 'YYYY-MM-DD')`.as('end_date'),
+      sql<string | null>`to_char(task.end_date, 'YYYY-MM-DD')`.as('end_date'),
       sql<string | null>`to_char(task.end_time, 'HH24:MI')`.as('end_time'),
       sql<string[]>`array(
         select tc.contact_id::text from task_contact tc

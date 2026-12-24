@@ -1282,19 +1282,20 @@ export interface TaskTypeTable {
 /**
  * Задача (migrations/0036_tasks.ts). Видна только в контексте своего проекта. Тип, ответственный,
  * сделка, организация и ключ API — того же проекта (составные внешние ключи). Дата и время — в
- * часовом поясе проекта; без `start_time` — задача на день. `deleted_at` — в корзине.
+ * часовом поясе проекта; без `start_time` — задача на день; без `start_date` — задача без даты
+ * (0072_task_without_date): тогда пусты и `end_date`, и оба времени. `deleted_at` — в корзине.
  */
 export interface TaskTable {
   id: Generated<string>
   project_id: string
   type_id: string
   subject: string
-  /** date: читать как текст (to_char), иначе драйвер сдвинет её часовым поясом. */
-  start_date: string
-  /** time без пояса, 'HH:MM:SS'; null — задача на день. */
+  /** date: читать как текст (to_char), иначе драйвер сдвинет её часовым поясом; null — без даты. */
+  start_date: string | null
+  /** time без пояса, 'HH:MM:SS'; null — задача на день или без даты. */
   start_time: string | null
-  /** date, не раньше start_date. */
-  end_date: string
+  /** date, не раньше start_date; пуста только вместе с ней. */
+  end_date: string | null
   /** time без пояса; только вместе с `start_time`. */
   end_time: string | null
   /** TaskPriority (@alpi/shared); null — не задана. */

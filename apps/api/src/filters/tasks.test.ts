@@ -28,7 +28,7 @@ interface SeedTask {
   organization?: string | null
   contacts?: string[]
   /** Начало YYYY-MM-DD; по умолчанию 2026-12-10. */
-  date?: string
+  date?: string | null
   doneAt?: string
   busy?: 'busy' | 'free'
   projectId?: string
@@ -141,7 +141,7 @@ describe('условия фильтра задач (crm-filters/17)', () => {
     counter += 1
     const projectId = seed.projectId ?? projectA
     const owner = seed.owner ?? admin.id
-    const date = seed.date ?? '2026-12-10'
+    const date = seed.date === undefined ? '2026-12-10' : seed.date
     const row = await h.owner
       .insertInto('task')
       .values({
@@ -278,6 +278,22 @@ describe('условия фильтра задач (crm-filters/17)', () => {
     expect(await matching(all, { and: [{ field: 'organization', op: 'empty' }] })).toEqual([
       without,
     ])
+  })
+
+  it('дата «порожня» и «не порожня»; «раніше» и «пізніше» задачу без даты не находят (crm-tasks/16)', async () => {
+    const early = await task({ date: '2026-12-01' })
+    const late = await task({ date: '2026-12-20' })
+    const undated = await task({ date: null })
+    const all = [early, late, undated]
+    for (const field of ['startDate', 'endDate']) {
+      const run = (condition: object) =>
+        matching(all, { and: [{ field, ...condition }] } as FilterGroup)
+      expect(await run({ op: 'empty' }), field).toEqual([undated])
+      expect(await run({ op: 'not_empty' }), field).toEqual(sorted(early, late))
+      const day = '2026-12-10T00:00:00+02:00'
+      expect(await run({ op: 'lt', value: day }), field).toEqual([early])
+      expect(await run({ op: 'gt', value: day }), field).toEqual([late])
+    }
   })
 
   it('«Дата виконання — минулий тиждень» — в поясе проекта', async () => {
