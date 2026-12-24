@@ -52,6 +52,8 @@ export interface ProjectUser {
   teamIds: string[]
   /** Участие не отключено. */
   active: boolean
+  /** Галочка «Приймає нові угоди»: для внешних сервисов, CRM по ней ничего не решает. */
+  acceptsNewDeals: boolean
   /** Только если у роли есть «пользователи и роли: смотреть» (персональные данные). */
   email?: string
 }

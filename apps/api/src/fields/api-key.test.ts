@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { setPipedriveMirror } from '@alpi/db'
 import {
   type FieldDefinitionSummary,
   type FieldEntity,
   type FieldGroupSummary,
+  type FieldOptionSummary,
   fullPermissions,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENT_REPLAYED_HEADER,
   type RolePermissions,
 } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -16,9 +20,10 @@ import {
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemFields } from '../testing/problem.ts'
 
-// Описания полей и групп по ключу API (тикет crm-integrations-api/01) на настоящем PostgreSQL,
-// API ходит ролью приложения: что видит роль ключа, скрытые группы, изоляция проектов, закрытые
-// для ключа маршруты изменения, описание OpenAPI. Названия — выдуманные.
+// Описания полей и групп по ключу API (тикет crm-integrations-api/01) и варианты списков (тикет 31) на
+// настоящем PostgreSQL, API ходит ролью приложения: что видит роль ключа, скрытые группы, изоляция
+// проектов, режим зеркала, закрытые для ключа маршруты изменения, описание OpenAPI. Названия —
+// выдуманные.
 
 const ENTITIES = ['deal', 'contact', 'organization'] as const satisfies FieldEntity[]
 
@@ -364,7 +369,159 @@ describe('описания полей по ключу API', () => {
     expect(await refusal(await full.api('GET', `/v1/fields/${fieldB.id}`))).toEqual(NOT_FOUND)
   })
 
-  it('изменение полей, вариантов и групп ключом со всеми правами — 403 API_KEY_NOT_ALLOWED, ничего не меняется', async () => {
+  describe('варианты списка', () => {
+    /** Проект для правок: поля `projectA` сверяют другие тесты. */
+    let project: string
+    let writer: KeyClient
+    let group: FieldGroupSummary
+    let secretGroup: FieldGroupSummary
+    let field: FieldDefinitionSummary
+    let counter = 0
+
+    const newField = (inGroup: FieldGroupSummary, type = 'single_option') =>
+      createField(
+        inGroup,
+        `opt_${++counter}`,
+        type === 'text' ? { type } : { type, options: [{ nameUk: 'Групові' }] },
+        project,
+      )
+    const keyWith = async (change: (p: RolePermissions) => void = () => {}) =>
+      createApiKey(h, admin, project, await createRole(h, project, permissions(change)))
+
+    beforeAll(async () => {
+      project = (await h.createProject(admin, 'Варіанти')).id
+      group = await createGroup('deal', 'Група варіантів', project)
+      secretGroup = await createGroup('deal', 'Таємна варіантів', project)
+      field = await newField(group)
+      writer = await keyWith()
+    })
+
+    const url = (of: FieldDefinitionSummary, option?: string) =>
+      `/v1/fields/${of.id}/options${option === undefined ? '' : `/${option}`}`
+    const add = async (body: object) =>
+      json<FieldOptionSummary>(await writer.api('POST', url(field), { body }), 201)
+    const optionsOf = async (of: FieldDefinitionSummary) =>
+      (
+        await json<FieldDefinitionSummary>(
+          await admin.api('GET', `/v1/fields/${of.id}`, { project }),
+        )
+      ).options
+
+    it('ключ добавляет вариант, переименовывает, убирает в архив и возвращает; автор в истории и журнале — ключ', async () => {
+      const last = (await optionsOf(field)).length
+      const created = await add({ nameUk: 'Від ключа', nameRu: 'От ключа' })
+      expect(created).toEqual({
+        id: expect.any(String),
+        nameUk: 'Від ключа',
+        nameRu: 'От ключа',
+        position: last + 1,
+        archivedAt: null,
+      })
+      const change = async (body: object) =>
+        json<FieldOptionSummary>(await writer.api('PUT', url(field, created.id), { body }))
+      const renamed = await change({ nameUk: 'Нова назва', nameRu: null })
+      expect(renamed).toEqual({ ...created, nameUk: 'Нова назва', nameRu: null })
+      const inArchive = await change({ archived: true })
+      expect(inArchive.archivedAt).toEqual(expect.any(String))
+      expect(await change({ archived: false })).toEqual(renamed)
+      expect((await optionsOf(field)).find((o) => o.id === created.id)).toEqual(renamed)
+
+      const author = { actor_id: null, actor_api_key_id: writer.id }
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select(['actor_id', 'actor_api_key_id', 'field', 'before', 'after'])
+        .where('entity_type', '=', 'field_option')
+        .where('entity_id', '=', created.id)
+        .orderBy('occurred_at')
+        .orderBy('field')
+        .execute()
+      expect(rows).toEqual([
+        { ...author, field: 'created', before: false, after: true },
+        { ...author, field: 'nameRu', before: 'От ключа', after: null },
+        { ...author, field: 'nameUk', before: 'Від ключа', after: 'Нова назва' },
+        { ...author, field: 'archivedAt', before: null, after: inArchive.archivedAt },
+        { ...author, field: 'archivedAt', before: inArchive.archivedAt, after: null },
+      ])
+      const audit = await h.owner
+        .selectFrom('audit_log')
+        .select(['action', 'actor_id', 'actor_api_key_id'])
+        .where('entity_type', '=', 'field_option')
+        .where('entity_id', '=', created.id)
+        .execute()
+      expect(audit.map((row) => row.action).sort()).toEqual([
+        'field_option.created',
+        'field_option.updated',
+        'field_option.updated',
+        'field_option.updated',
+      ])
+      expect(
+        audit.every((row) => row.actor_id === null && row.actor_api_key_id === writer.id),
+      ).toBe(true)
+    })
+
+    it('без права «поля: змінювати» — 403; поле скрытой группы, чужое и без списка — отказ, варианты прежние', async () => {
+      const secret = await newField(secretGroup)
+      const text = await newField(group, 'text')
+      const closed = await keyWith((p) => {
+        p.actions.fields = ['view', 'create']
+      })
+      const blind = await keyWith((p) => {
+        p.fieldGroups = { [secretGroup.id]: 'hidden' }
+      })
+      const foreign = openField.deal
+      const optionOf = (of: FieldDefinitionSummary) => of.options[0]?.id ?? ''
+      const before = [await optionsOf(field), await optionsOf(secret)]
+      const body = { nameUk: 'Не з’явиться' }
+      for (const [key, of, expected] of [
+        [closed, field, DENIED],
+        [blind, secret, NOT_FOUND],
+        [writer, foreign, NOT_FOUND],
+      ] as const) {
+        expect(await refusal(await key.api('POST', url(of), { body }))).toEqual(expected)
+        const change = await key.api('PUT', url(of, optionOf(of)), { body })
+        expect(await refusal(change)).toEqual(expected)
+      }
+      expect(await refusal(await writer.api('POST', url(text), { body }))).toEqual({
+        status: 422,
+        body: { code: 'FIELD_OPTIONS_NOT_ALLOWED' },
+      })
+      // Вариант другого поля того же проекта по адресу этого поля не находится.
+      const stray = await writer.api('PUT', url(field, optionOf(secret)), { body })
+      expect(await refusal(stray)).toEqual(NOT_FOUND)
+      expect([await optionsOf(field), await optionsOf(secret)]).toEqual(before)
+    })
+
+    it('повтор с тем же Idempotency-Key — тот же вариант, второго нет', async () => {
+      const options = {
+        body: { nameUk: 'Один раз' },
+        headers: { [IDEMPOTENCY_KEY_HEADER]: randomUUID() },
+      }
+      const first = await json(await writer.api('POST', url(field), options), 201)
+      const again = await writer.api('POST', url(field), options)
+      expect(again.headers.get(IDEMPOTENT_REPLAYED_HEADER)).toBe('true')
+      expect(await json(again, 201)).toEqual(first)
+      const all = await optionsOf(field)
+      expect(all.filter((option) => option.nameUk === 'Один раз')).toEqual([first])
+    })
+
+    it('проект в зеркале: читать можно, добавить и изменить — 409', async () => {
+      const before = await optionsOf(field)
+      await setPipedriveMirror(h.owner, project, true)
+      try {
+        const mirror = { status: 409, body: { code: 'PROJECT_MIRROR_READ_ONLY' } }
+        const body = { nameUk: 'Не пройде' }
+        expect(await refusal(await writer.api('POST', url(field), { body }))).toEqual(mirror)
+        const change = await writer.api('PUT', url(field, before[0]?.id), { body })
+        expect(await refusal(change)).toEqual(mirror)
+        expect((await writer.api('GET', `/v1/fields/${field.id}`)).status).toBe(200)
+      } finally {
+        await setPipedriveMirror(h.owner, project, false)
+      }
+      expect(await optionsOf(field)).toEqual(before)
+    })
+  })
+
+  it('изменение полей и групп и порядок вариантов ключом со всеми правами — 403 API_KEY_NOT_ALLOWED, ничего не меняется', async () => {
     const state = async () => [
       await json(await asAdmin('GET', '/fields?entity=deal&includeArchived=true')),
       await json(await asAdmin('GET', '/field-groups?entity=deal')),
@@ -384,9 +541,7 @@ describe('описания полей по ключу API', () => {
       ['POST', `${field}/archive`],
       ['POST', `/fields/${archivedField.id}/restore`],
       ['DELETE', field],
-      ['POST', `${field}/options`, { nameUk: 'Новий' }],
       ['PUT', `${field}/options/order`, { ids: [...optionIds].reverse() }],
-      ['PUT', `${field}/options/${optionIds[0]}`, { nameUk: 'Інший' }],
       ['POST', '/field-groups', { entity: 'deal', nameUk: 'Нова' }],
       [
         'PUT',
@@ -404,7 +559,7 @@ describe('описания полей по ключу API', () => {
     expect(await state()).toEqual(before)
   })
 
-  it('описание OpenAPI: ровно три маршрута чтения с примерами', async () => {
+  it('описание OpenAPI: чтение и варианты списка с примерами, остальных правок нет', async () => {
     type Operation = {
       parameters?: { name: string; required?: boolean }[]
       responses: Record<string, { content?: Record<string, { example?: unknown }> }>
@@ -418,7 +573,9 @@ describe('описания полей по ключу API', () => {
         Object.entries(methods).map(([method, operation]) => ({
           route: `${method} ${path}`,
           parameters: operation.parameters?.map((p) => [p.name, p.required ?? false]),
-          example: operation.responses['200']?.content?.['application/json']?.example,
+          example: (operation.responses['200'] ?? operation.responses['201'])?.content?.[
+            'application/json'
+          ]?.example,
         })),
       )
     expect(described.sort((a, b) => (a.route < b.route ? -1 : 1))).toEqual([
@@ -432,6 +589,22 @@ describe('описания полей по ключу API', () => {
         example: expect.anything(),
       },
       { route: 'get /fields/{id}', parameters: [['id', true]], example: expect.anything() },
+      {
+        route: 'post /fields/{id}/options',
+        parameters: [
+          ['id', true],
+          ['idempotency-key', false],
+        ],
+        example: expect.anything(),
+      },
+      {
+        route: 'put /fields/{id}/options/{optionId}',
+        parameters: [
+          ['id', true],
+          ['optionId', true],
+        ],
+        example: expect.anything(),
+      },
     ])
   })
 })

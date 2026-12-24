@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto'
-import { fullPermissions, type ProductSummary, type RolePermissions } from '@alpi/shared'
+import { setPipedriveMirror } from '@alpi/db'
+import {
+  fullPermissions,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENT_REPLAYED_HEADER,
+  type ProductSummary,
+  type RolePermissions,
+} from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 
-// Каталог товаров по ключу API (тикет crm-integrations-api/02) на настоящем PostgreSQL, API ходит
-// ролью приложения: чтение с архивными и без, право роли, изоляция проектов, закрытые для ключа
-// создание и изменение, описание OpenAPI. Названия — выдуманные.
+// Каталог товаров по ключу API (тикеты crm-integrations-api/02, 31) на настоящем PostgreSQL, API ходит
+// ролью приложения: чтение с архивными и без, создание и изменение, право роли, изоляция проектов,
+// режим зеркала, повтор запроса, описание OpenAPI. Названия — выдуманные.
 
 /** Роль, где есть только право «смотреть» товары — или нет никаких. */
 function onlyProducts(view: boolean): RolePermissions {
@@ -49,7 +56,6 @@ describe('каталог товаров по ключу API', () => {
 
   const NOT_FOUND = { status: 404, body: { code: 'PRODUCT_NOT_FOUND' } }
   const DENIED = { status: 403, body: { code: 'PERMISSION_DENIED' } }
-  const NOT_ALLOWED = { status: 403, body: { code: 'API_KEY_NOT_ALLOWED' } }
 
   const createProduct = async (body: Record<string, unknown>, project = projectA) =>
     json<ProductSummary>(await admin.api('POST', '/v1/products', { project, body }), 201)
@@ -139,12 +145,154 @@ describe('каталог товаров по ключу API', () => {
     }
   })
 
-  it('создание и изменение товара ключом со всеми правами — 403 API_KEY_NOT_ALLOWED, каталог прежний', async () => {
-    const create = await full.api('POST', '/v1/products', { body: { name: 'Від ключа' } })
-    expect(await refusal(create)).toEqual(NOT_ALLOWED)
-    const update = await full.api('PUT', `/v1/products/${course.id}`, { body: { name: 'Злам' } })
-    expect(await refusal(update)).toEqual(NOT_ALLOWED)
-    expect(await products(full, '?includeArchived=true')).toEqual([archived, booking, course])
+  describe('создание и изменение', () => {
+    /** Проект для правок: каталог `projectA` сверяют другие тесты. */
+    let project: string
+    let writer: KeyClient
+
+    beforeAll(async () => {
+      project = (await h.createProject(admin, 'Каталог правок')).id
+      writer = await createApiKey(
+        h,
+        admin,
+        project,
+        await createRole(h, project, fullPermissions()),
+      )
+    })
+
+    const create = async (body: object) =>
+      json<ProductSummary>(await writer.api('POST', '/v1/products', { body }), 201)
+
+    /** История товара: автор-ключ, поле, было и стало. */
+    const history = (id: string) =>
+      h.owner
+        .selectFrom('change_log')
+        .select(['actor_id', 'actor_api_key_id', 'field', 'before', 'after'])
+        .where('entity_type', '=', 'product')
+        .where('entity_id', '=', id)
+        .orderBy('occurred_at')
+        .orderBy('field')
+        .execute()
+
+    it('ключ создаёт товар, меняет цены и название, убирает в архив и возвращает; автор в истории — ключ', async () => {
+      const created = await create({ name: 'Від ключа', prices: { EUR: 50, UAH: 2100.5 } })
+      expect(created).toEqual({
+        id: expect.any(String),
+        name: 'Від ключа',
+        prices: { EUR: 50, UAH: 2100.5, USD: null },
+        archivedAt: null,
+        createdAt: expect.any(String),
+      })
+      const url = `/v1/products/${created.id}`
+      const change = async (body: object) =>
+        json<ProductSummary>(await writer.api('PUT', url, { body }))
+      const changed = await change({ name: 'Нова назва', prices: { EUR: null } })
+      expect(changed).toEqual({
+        ...created,
+        name: 'Нова назва',
+        prices: { ...created.prices, EUR: null },
+      })
+      const inArchive = await change({ archived: true })
+      expect(inArchive.archivedAt).toEqual(expect.any(String))
+      expect(await change({ archived: false })).toEqual(changed)
+      const author = { actor_id: null, actor_api_key_id: writer.id }
+      expect(await history(created.id)).toEqual([
+        { ...author, field: 'created', before: false, after: true },
+        { ...author, field: 'name', before: null, after: 'Від ключа' },
+        { ...author, field: 'priceEur', before: null, after: 50 },
+        { ...author, field: 'priceUah', before: null, after: 2100.5 },
+        { ...author, field: 'name', before: 'Від ключа', after: 'Нова назва' },
+        { ...author, field: 'priceEur', before: 50, after: null },
+        { ...author, field: 'archivedAt', before: null, after: inArchive.archivedAt },
+        { ...author, field: 'archivedAt', before: inArchive.archivedAt, after: null },
+      ])
+    })
+
+    it('правку человека история пишет так же, создание — нет; без изменений — ни строки', async () => {
+      const product = await createProduct({ name: 'Людський' }, project)
+      const change = (body: object) =>
+        admin.api('PUT', `/v1/products/${product.id}`, { project, body })
+      expect((await change({ name: 'Людський' })).status).toBe(200)
+      expect(await history(product.id)).toEqual([])
+      expect((await change({ prices: { USD: 5 } })).status).toBe(200)
+      expect(await history(product.id)).toEqual([
+        { actor_id: admin.id, actor_api_key_id: null, field: 'priceUsd', before: null, after: 5 },
+      ])
+    })
+
+    it('нужны права «товари: створювати» и «змінювати», каждое своё', async () => {
+      const only = async (action: 'create' | 'edit') => {
+        const p = fullPermissions()
+        p.actions.products = ['view', action]
+        return createApiKey(h, admin, project, await createRole(h, project, p))
+      }
+      const creator = await only('create')
+      const editor = await only('edit')
+      const product = await create({ name: 'Правами' })
+      const url = `/v1/products/${product.id}`
+      const body = { name: 'Іншими правами' }
+      expect(await refusal(await editor.api('POST', '/v1/products', { body }))).toEqual(DENIED)
+      expect(await refusal(await creator.api('PUT', url, { body }))).toEqual(DENIED)
+      expect(await json(await editor.api('GET', url))).toEqual(product)
+      expect((await creator.api('POST', '/v1/products', { body })).status).toBe(201)
+      expect((await editor.api('PUT', url, { body })).status).toBe(200)
+      expect(await refusal(await viewer.api('POST', '/v1/products', { body }))).toEqual(DENIED)
+    })
+
+    it('товар чужого проекта — 404, и он не меняется; такое же название — второй товар', async () => {
+      const update = { body: { name: 'Захоплено', archived: true } }
+      const res = await writer.api('PUT', `/v1/products/${productB.id}`, update)
+      expect(await refusal(res)).toEqual(NOT_FOUND)
+      expect(await json(await keyB.api('GET', `/v1/products/${productB.id}`))).toEqual(productB)
+      const same = [await create({ name: 'Двійник' }), await create({ name: 'Двійник' })]
+      expect(same[0]?.id).not.toBe(same[1]?.id)
+    })
+
+    it('неверное тело — 400 INVALID_PRODUCT с путём, одинаково ключу и сессии', async () => {
+      const product = await create({ name: 'Перевірка' })
+      for (const [method, url, body, path] of [
+        ['POST', '/v1/products', { prices: { EUR: 1 } }, 'name'],
+        ['POST', '/v1/products', { name: 'А', prices: { EUR: -1 } }, 'prices.EUR'],
+        ['POST', '/v1/products', { name: 'А', color: 'red' }, 'color'],
+        ['PUT', `/v1/products/${product.id}`, { prices: { EUR: 1.234 } }, 'prices.EUR'],
+        ['PUT', `/v1/products/${product.id}`, { archived: 'yes' }, 'archived'],
+      ] as const) {
+        const expected = { status: 400, body: pathError('INVALID_PRODUCT', path) }
+        expect(await refusal(await writer.api(method, url, { body }))).toEqual(expected)
+        expect(await refusal(await admin.api(method, url, { project, body }))).toEqual(expected)
+      }
+    })
+
+    it('повтор с тем же Idempotency-Key — тот же товар, второго нет', async () => {
+      const options = {
+        body: { name: 'Один раз' },
+        headers: { [IDEMPOTENCY_KEY_HEADER]: randomUUID() },
+      }
+      const first = await json<ProductSummary>(
+        await writer.api('POST', '/v1/products', options),
+        201,
+      )
+      const again = await writer.api('POST', '/v1/products', options)
+      expect(again.headers.get(IDEMPOTENT_REPLAYED_HEADER)).toBe('true')
+      expect(await json(again, 201)).toEqual(first)
+      const all = await products(writer)
+      expect(all.filter((product) => product.name === 'Один раз')).toEqual([first])
+    })
+
+    it('проект в зеркале: читать можно, создать и изменить — 409', async () => {
+      const product = await create({ name: 'Дзеркало' })
+      await setPipedriveMirror(h.owner, project, true)
+      try {
+        const mirror = { status: 409, body: { code: 'PROJECT_MIRROR_READ_ONLY' } }
+        const url = `/v1/products/${product.id}`
+        const body = { name: 'Не пройде' }
+        expect(await refusal(await writer.api('POST', '/v1/products', { body }))).toEqual(mirror)
+        expect(await refusal(await writer.api('PUT', url, { body }))).toEqual(mirror)
+        expect(await json(await writer.api('GET', url))).toEqual(product)
+      } finally {
+        await setPipedriveMirror(h.owner, project, false)
+      }
+    })
   })
 
   it('изоляция: ключ проекта B видит только свой каталог; товар проекта A — 404', async () => {
@@ -156,7 +304,7 @@ describe('каталог товаров по ключу API', () => {
     expect(await refusal(await full.api('GET', `/v1/products/${productB.id}`))).toEqual(NOT_FOUND)
   })
 
-  it('описание OpenAPI: ровно два маршрута чтения каталога с примерами', async () => {
+  it('описание OpenAPI: маршруты каталога с примерами, удаления нет', async () => {
     type Operation = {
       parameters?: { name: string; required?: boolean }[]
       responses: Record<string, { content?: Record<string, { example?: unknown }> }>
@@ -170,7 +318,9 @@ describe('каталог товаров по ключу API', () => {
         Object.entries(methods).map(([method, operation]) => ({
           route: `${method} ${path}`,
           parameters: operation.parameters?.map((p) => [p.name, p.required ?? false]),
-          example: operation.responses['200']?.content?.['application/json']?.example,
+          example: (operation.responses['200'] ?? operation.responses['201'])?.content?.[
+            'application/json'
+          ]?.example,
         })),
       )
     expect(described.sort((a, b) => (a.route < b.route ? -1 : 1))).toEqual([
@@ -180,6 +330,12 @@ describe('каталог товаров по ключу API', () => {
         example: expect.anything(),
       },
       { route: 'get /products/{id}', parameters: [['id', true]], example: expect.anything() },
+      {
+        route: 'post /products',
+        parameters: [['idempotency-key', false]],
+        example: expect.anything(),
+      },
+      { route: 'put /products/{id}', parameters: [['id', true]], example: expect.anything() },
     ])
   })
 })

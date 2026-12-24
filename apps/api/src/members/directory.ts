@@ -17,9 +17,10 @@ import { listMembers } from './service.ts'
 //   команды (тимлид, участники) — только с «пользователи и роли: смотреть»: это данные управления
 //   участниками, меню нужны только названия (решено без владельца — подтвердить).
 //
-// - Пользователь: id, имя, команды, активен ли. Email — только если у роли есть «пользователи и
-//   роли: смотреть» (персональные данные; решено без владельца — подтвердить). Пароли, 2FA и роли
-//   не отдаются.
+// - Пользователь: id, имя, команды, активен ли, «приймає нові угоди» (тикет crm-integrations-api/31:
+//   отметку читают внешние сервисы, сама CRM по ней ничего не решает). Email — только если у роли
+//   есть «пользователи и роли: смотреть» (персональные данные; решено без владельца —
+//   подтвердить). Пароли, 2FA и роли не отдаются.
 // - Справочник отдаётся целиком, массивом (как воронки и причины проигрыша).
 // - Только участники и команды своего проекта: транзакция проекта и row-level security.
 // - Примеры — выдуманные.
@@ -42,6 +43,10 @@ const UserSchema = z
       description: 'Все команды пользователя, в порядке добавления; порядок постоянный',
     }),
     active: z.boolean().openapi({ description: 'false — участие в проекте отключено' }),
+    acceptsNewDeals: z.boolean().openapi({
+      description:
+        'Галочка «Приймає нові угоди» в настройках. CRM по ней ничего не решает: распределяет сделки ваш сервис',
+    }),
     email: z.string().optional().openapi({
       description: 'Только если у роли есть «пользователи и роли: смотреть»',
     }),
@@ -118,6 +123,7 @@ export const listUsersRoute = keyRoute({
           teamId: EXAMPLE_IDS.team,
           teamIds: [EXAMPLE_IDS.team],
           active: true,
+          acceptsNewDeals: true,
           email: 'manager@example.test',
         },
       ]),
@@ -160,6 +166,7 @@ export function usersRoutes() {
         teamId: member.teamId,
         teamIds: member.teamIds,
         active: !member.disabled,
+        acceptsNewDeals: member.acceptsNewDeals,
         ...(withEmail ? { email: member.email } : {}),
       }),
     )
