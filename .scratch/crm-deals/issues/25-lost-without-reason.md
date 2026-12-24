@@ -31,11 +31,11 @@ Source: пункт 12 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тесты API: проигрыш без причины проходит; с включённой настройкой — отказ человеку и ключу; причина из справочника и текстом — как раньше; обе сразу — отказ.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lost-without-reason.test.ts --maxWorkers 1` exit 0 · mac - · 88cd1d29cb7a67d9a7c797702c506503ba602041
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lost-without-reason.test.ts --maxWorkers 1` exit 0 · mac - · 4a8e0f63d9c74b3d9f2077c6baf6a155725c096e
 - [ ] Тесты: отбор «причина пуста», слияние, отмена проигрыша, выгрузка, событие с пустой причиной.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lost-without-reason.test.ts --maxWorkers 1` exit 0 · mac - · 88cd1d29cb7a67d9a7c797702c506503ba602041
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lost-without-reason.test.ts --maxWorkers 1` exit 0 · mac - · 4a8e0f63d9c74b3d9f2077c6baf6a155725c096e
 - [ ] Миграция вперёд и назад, отказ отката; тест изоляции проектов.
-  - evidence: test-run pass · `pnpm vitest run packages/db/src/lost-without-reason.test.ts packages/db/src/project-isolation.test.ts --maxWorkers 1` exit 0 · mac - · 88cd1d29cb7a67d9a7c797702c506503ba602041
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/lost-without-reason.test.ts packages/db/src/project-isolation.test.ts --maxWorkers 1` exit 0 · mac - · 4a8e0f63d9c74b3d9f2077c6baf6a155725c096e
 - [ ] Снимки 390 и 1440 px, обе темы: окно проигрыша в двух состояниях настройки, сама настройка, карточка без причины. Данные выдуманные.
 - [ ] `pnpm verify` зелёный (CI).
 

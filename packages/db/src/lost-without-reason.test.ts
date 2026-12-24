@@ -11,7 +11,7 @@ import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 // ничего не меняет; настройки проекта (project_setting) — только своего проекта. Названия —
 // выдуманные.
 
-// Последняя миграция перед 0074 в этой ветке: номера 0071–0073 заняты соседними тикетами.
+// Последняя миграция перед 0074 в этой ветке: номера соседних тикетов сливаются отдельно.
 const MIGRATION = '0074_lost_without_reason'
 const APP_USER = 'alpi_test_lost_without_reason'
 const CHECK_VIOLATION = '23514'
