@@ -198,12 +198,11 @@ describe('источники регистраций', () => {
       ).rejects.toThrow(/foreign key/)
     })
 
-    it('ключ источника проекта A даёт проект A и воронку источника', async () => {
+    it('ключ источника проекта A даёт источник и проект A', async () => {
       const { source, key } = await createSource()
       expect(await intakeSourceByKey(h.appDb, key)).toEqual({
         id: source.id,
         projectId: projectA,
-        pipelineId: pipelineA,
       })
       const { source: sourceB, key: keyB } = await createSource({
         project: projectB,
@@ -212,7 +211,6 @@ describe('источники регистраций', () => {
       expect(await intakeSourceByKey(h.appDb, keyB)).toEqual({
         id: sourceB.id,
         projectId: projectB,
-        pipelineId: pipelineB,
       })
     })
   })
@@ -404,7 +402,7 @@ describe('источники регистраций', () => {
       expect(stored.rows[0]?.key_hash).toBe(createHash('sha256').update(second).digest('hex'))
     })
 
-    it('роль приложения не читает отпечаток ключа и не меняет название и воронку', async () => {
+    it('роль приложения не читает отпечаток ключа и не меняет, кто создал источник', async () => {
       const { source } = await createSource()
       await expect(
         withProject(h.appDb, projectA, (trx) =>
@@ -413,7 +411,7 @@ describe('источники регистраций', () => {
       ).rejects.toThrow(/permission denied/)
       await expect(
         withProject(h.appDb, projectA, (trx) =>
-          sql`update intake_source set name = 'Інша назва' where id = ${source.id}`.execute(trx),
+          sql`update intake_source set created_by = 'x' where id = ${source.id}`.execute(trx),
         ),
       ).rejects.toThrow(/permission denied/)
       await expect(
@@ -438,7 +436,6 @@ describe('источники регистраций', () => {
       expect(await intakeSourceByKey(h.appDb, newKey)).toEqual({
         id: rotated.source.id,
         projectId: projectA,
-        pipelineId: pipelineA,
       })
       // Принятый ключ проходит проверку: неизвестный путь приёма — 404, а не 401.
       const passed = await intake(newKey, '/intake/unknown')
@@ -689,7 +686,9 @@ describe('источники регистраций', () => {
       expect(rows[0]?.details).toEqual({
         name: 'Під журнал',
         pipeline: { id: pipelineA, name: expect.any(String) },
+        stage: null,
         dealMode: 'open_deal',
+        fields: [],
       })
       const text = JSON.stringify(rows)
       expect(text).not.toContain(key.slice(12))
@@ -724,7 +723,7 @@ describe('источники регистраций', () => {
         .where('entity_id', '=', source.id)
         .where('action', '=', 'intake_source.updated')
         .execute()
-      const details = { name: source.name, pipeline: source.pipeline }
+      const details = { name: source.name, pipeline: source.pipeline, stage: null, fields: [] }
       expect(rows).toEqual([
         {
           project_id: projectA,
@@ -738,14 +737,16 @@ describe('источники регистраций', () => {
       ])
     })
 
-    it('другое значение, пустое тело, название и воронка в теле — 400, источник прежний; неизвестный источник — 404', async () => {
+    it('неверное значение, пустое тело и лишний ключ — 400, источник прежний; неизвестный источник — 404', async () => {
       const { source } = await createSource()
       const cases: [unknown, string][] = [
         [{ dealMode: 'product' }, 'dealMode'],
         [{ dealMode: null }, 'dealMode'],
-        [{}, 'dealMode'],
-        [{ dealMode: 'new_deal', name: 'Інша назва' }, 'name'],
-        [{ dealMode: 'new_deal', pipelineId: pipelineA }, 'pipelineId'],
+        [{}, ''],
+        [{ dealMode: 'new_deal', name: '  ' }, 'name'],
+        [{ dealMode: 'new_deal', pipelineId: 'not-uuid' }, 'pipelineId'],
+        [{ dealMode: 'new_deal', stageId: 'not-uuid' }, 'stageId'],
+        [{ dealMode: 'new_deal', key: 'свій ключ' }, 'key'],
       ]
       for (const [body, path] of cases) {
         const res = await patch(admin, source.id, body)

@@ -191,7 +191,7 @@ describe('журнал входящих', () => {
 
         const again = await handleRegistration(
           h.appDb,
-          { id: own.source.id, projectId: projectA, pipelineId },
+          { id: own.source.id, projectId: projectA },
           row.body,
           { replayOf: row.id },
         )

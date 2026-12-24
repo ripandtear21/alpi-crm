@@ -202,6 +202,7 @@
       "open_deal": "{{name}}: в открытую сделку клиента",
       "new_deal": "{{name}}: всегда новая сделка"
     },
+    "sourceSettings": "{{name}}: изменена настройка",
     "caughtUp": "{{url}}: события с {{since}}, в очереди: {{n}}",
     "replayStarted": "входящие с {{since}}",
     "replayFinished": "входящие с {{since}}: принято {{accepted}}, повторов {{repeats}}, ошибок {{errors}}, без регистрации {{unmatched}}",

@@ -100,6 +100,7 @@ const migrationNames = [
   '0078_line_discount_tax_comment',
   '0079_fields_from_pipedrive',
   '0080_deal_created_at_editable',
+  '0081_intake_source_settings',
   '0082_several_teams',
 ]
 
@@ -259,6 +260,8 @@ const tablesOfMigration = [
   'pipedrive_pipeline_skip',
   // 0073_lost_without_reason
   'project_setting',
+  // 0081_intake_source_settings
+  'intake_source_field',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -472,7 +475,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0080–0024 (правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0081–0024 (настройка источника заявок, правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -482,6 +485,7 @@ describe('схема и изоляция проектов', () => {
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
           ['0082_several_teams', 'Down', 'Success'],
+          ['0081_intake_source_settings', 'Down', 'Success'],
           ['0080_deal_created_at_editable', 'Down', 'Success'],
           ['0079_fields_from_pipedrive', 'Down', 'Success'],
           ['0078_line_discount_tax_comment', 'Down', 'Success'],
@@ -608,6 +612,7 @@ describe('схема и изоляция проектов', () => {
           ['0078_line_discount_tax_comment', 'Success'],
           ['0079_fields_from_pipedrive', 'Success'],
           ['0080_deal_created_at_editable', 'Success'],
+          ['0081_intake_source_settings', 'Success'],
           ['0082_several_teams', 'Success'],
         ])
       } finally {
@@ -756,6 +761,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'inbound_request', rls: true, policies: 1 },
         { table: 'intake_event', rls: true, policies: 1 },
         { table: 'intake_source', rls: true, policies: 1 },
+        { table: 'intake_source_field', rls: true, policies: 1 },
         { table: 'lost_reason', rls: true, policies: 1 },
         { table: 'lost_reason_group', rls: true, policies: 1 },
         { table: 'merge_moved_item', rls: true, policies: 1 },
@@ -3495,6 +3501,7 @@ describe('схема и изоляция проектов', () => {
           ['0078_line_discount_tax_comment', 'Success'],
           ['0079_fields_from_pipedrive', 'Success'],
           ['0080_deal_created_at_editable', 'Success'],
+          ['0081_intake_source_settings', 'Success'],
           ['0082_several_teams', 'Success'],
         ])
         const { rows } = await sql<{

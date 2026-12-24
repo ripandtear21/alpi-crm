@@ -332,8 +332,11 @@ function useSummary() {
       case 'intake_source.disabled':
       case 'intake_source.enabled':
         return text(entry.details.name)
-      // Тикет crm-intake/13: куда теперь идёт регистрация источника.
+      // Тикеты crm-intake/13 и 16: куда теперь идёт регистрация источника; остальное — общими словами.
       case 'intake_source.updated':
+        if (after.dealMode === before.dealMode) {
+          return t('summary.sourceSettings', { name: text(after.name) })
+        }
         return t(`summary.sourceDeal.${text(after.dealMode)}`, {
           name: text(after.name),
           defaultValue: text(after.name),

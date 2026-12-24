@@ -10,7 +10,7 @@ import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 // бывает; откат возвращает столбец, а с двумя командами у кого-то отказывает и ничего не меняет.
 // Имена — выдуманные.
 
-const BEFORE = '0080_deal_created_at_editable'
+const BEFORE = '0081_intake_source_settings'
 const MIGRATION = '0082_several_teams'
 const PEOPLE = ['admin', 'lead', 'manager', 'gone', 'loner']
 

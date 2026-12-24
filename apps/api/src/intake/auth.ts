@@ -36,11 +36,13 @@ import { handleWebinarView } from './webinar.ts'
 // - Источник проекта в зеркале Pipedrive — 409 PROJECT_MIRROR_READ_ONLY после проверки ключа и
 //   лимита (тикет crm-pipedrive-sync/04): неверный ключ не узнаёт, в зеркале ли проект.
 
-/** Источник запроса приёма: кто прислал, в какой проект и какую воронку. */
+/**
+ * Источник запроса приёма: кто прислал и в какой проект. Воронку и этап приём читает сам в своей
+ * транзакции (process.ts, sourceSettings): после проверки ключа их могли сменить.
+ */
 export interface IntakeSource {
   id: string
   projectId: string
-  pipelineId: string
 }
 
 /** Переменные контекста Hono для запроса приёма. */
@@ -61,11 +63,11 @@ export async function intakeSourceByKey(
 ): Promise<IntakeSource | null> {
   if (key === null || !isIntakeKey(key)) return null
   const row = (
-    await sql<{ id: string; project_id: string; pipeline_id: string }>`
-      select id, project_id, pipeline_id from intake_source_by_key_hash(${hashIntakeKey(key)})
+    await sql<{ id: string; project_id: string }>`
+      select id, project_id from intake_source_by_key_hash(${hashIntakeKey(key)})
     `.execute(db)
   ).rows[0]
-  return row ? { id: row.id, projectId: row.project_id, pipelineId: row.pipeline_id } : null
+  return row ? { id: row.id, projectId: row.project_id } : null
 }
 
 /** Источник по заголовку `Authorization: Bearer <ключ>` запроса (тикеты 06 и 08). */
