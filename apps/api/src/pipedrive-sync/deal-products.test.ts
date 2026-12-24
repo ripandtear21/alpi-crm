@@ -162,7 +162,8 @@ async function dealId(pipedriveId: number, projectId = alpi) {
 async function lines(id: string) {
   return sync.owner
     .selectFrom('deal_product')
-    .select(['id', 'product_id', 'quantity', 'unit_price', 'created_at', 'updated_at'])
+    .select(['id', 'product_id', 'unit_price', 'created_at', 'updated_at'])
+    .select(sql<number>`quantity::float8`.as('quantity'))
     .where('deal_id', '=', id)
     .orderBy('product_id')
     .orderBy('quantity')

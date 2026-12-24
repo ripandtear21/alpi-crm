@@ -224,6 +224,8 @@ export interface TrashItem {
   purgeAt: string
   /** Заметка и файл: запись, к которой они относятся. У записей — null. */
   record: { type: TrashRecordType; id: string } | null
+  /** Контакт: сколько его заявок сотрётся с окончательным удалением. У остальных — null или нет. */
+  registrations?: number | null
 }
 
 export class ListsApiError extends Error {
@@ -303,7 +305,8 @@ export interface ListsApi {
   startBulk(projectId: string, input: BulkStart): Promise<BulkJob>
   bulkJob(projectId: string, id: string): Promise<BulkJob>
   trash(projectId: string, type: TrashType, cursor?: string): Promise<ListPage<TrashItem>>
-  restore(projectId: string, item: TrashItem): Promise<void>
+  /** `returnedDeals` — скольким сделкам вернулся восстановленный контакт; у остальных записей 0. */
+  restore(projectId: string, item: TrashItem): Promise<{ returnedDeals: number }>
   purge(projectId: string, item: TrashItem): Promise<void>
 }
 
@@ -544,7 +547,13 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         ),
       ),
     restore: async (projectId, item) => {
-      await request(projectId, 'POST', `${trashItemPath(item)}/restore`, {})
+      const path = `${trashItemPath(item)}/restore`
+      if (item.type !== 'contact') {
+        await request(projectId, 'POST', path, {})
+        return { returnedDeals: 0 }
+      }
+      const { returnedDeals } = await json<{ returnedDeals: number }>(projectId, 'POST', path, {})
+      return { returnedDeals }
     },
     purge: async (projectId, item) => {
       await request(projectId, 'DELETE', `${trashItemPath(item)}/permanent`)

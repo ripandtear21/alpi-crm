@@ -1,6 +1,14 @@
 import type { Database } from '@alpi/db'
-import type { ResourceScope, RolePermissions, Scope } from '@alpi/shared'
-import { type Kysely, sql } from 'kysely'
+import {
+  type DiscountType,
+  lineTotal,
+  type ResourceScope,
+  type RolePermissions,
+  type Scope,
+  sumLineTotals,
+  type TaxMethod,
+} from '@alpi/shared'
+import { type Kysely, type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type ContactsErrorCode, pipedriveIds } from '../contacts/contacts.ts'
@@ -88,6 +96,10 @@ export type DealsErrorCode =
   | 'DEAL_HAS_NO_PRODUCTS'
   /** «Підставити»: сумма строк больше наибольшей суммы сделки. */
   | 'PRODUCTS_TOTAL_TOO_LARGE'
+  /** «Підставити»: сумма строк меньше нуля — перенос снизил цену под скидкой суммой. */
+  | 'PRODUCTS_TOTAL_NEGATIVE'
+  /** Скидка суммой больше суммы строки. */
+  | 'DISCOUNT_TOO_LARGE'
   /**
    * Создание, смена этапа, перенос или выигрыш: не заполнены поля, которых требует этап
    * (deals/stage-requirements.ts); `details` — RequiredFieldsMissing (packages/shared): коды и
@@ -144,7 +156,14 @@ export interface DealProductView {
   name: string
   quantity: number
   unitPrice: number
-  /** Количество × цена за единицу. */
+  /** Процент или сумма в валюте сделки — `discountType`; 0 — без скидки. */
+  discount: number
+  discountType: DiscountType
+  /** Ставка налога в процентах; прибавляется к сумме только при `taxMethod` `exclusive`. */
+  tax: number
+  taxMethod: TaxMethod
+  comment: string | null
+  /** Сумма строки: со скидкой и налогом «сверху» (`lineTotal`, packages/shared). */
   total: number
   /** Когда строку добавили; у брони — дата брони (тикет crm-integrations-api/02). */
   createdAt: string
@@ -434,6 +453,30 @@ export async function dealLabelIds(
 const iso = (value: Date | string) => new Date(value).toISOString()
 const isoOrNull = (value: Date | string | null) => (value === null ? null : iso(value))
 
+/** Столбцы, от которых зависит сумма строки товара: их читает `lineAmounts`. */
+export const LINE_AMOUNT_COLUMNS = [
+  'quantity',
+  'unit_price',
+  'discount',
+  'discount_type',
+  'tax',
+  'tax_method',
+] as const
+
+/** Числа строки товара из базы: numeric приходит строкой. */
+export function lineAmounts(
+  line: Pick<Selectable<Database['deal_product']>, (typeof LINE_AMOUNT_COLUMNS)[number]>,
+) {
+  return {
+    quantity: Number(line.quantity),
+    unitPrice: Number(line.unit_price),
+    discount: Number(line.discount),
+    discountType: line.discount_type,
+    tax: Number(line.tax),
+    taxMethod: line.tax_method,
+  }
+}
+
 /**
  * Ответ API для строк сделок: участники, строки товаров, метки и id Pipedrive — одним запросом на
  * всех.
@@ -456,41 +499,30 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
       { contactId: p.contact_id, role: p.role },
     ])
   }
-  // Суммы — в базе (numeric): без ошибок округления дробей двоичных чисел.
   const lines = await db
     .selectFrom('deal_product as l')
     .innerJoin('product as p', 'p.id', 'l.product_id')
-    .select([
-      'l.id',
-      'l.deal_id',
-      'l.product_id',
-      'p.name',
-      'l.quantity',
-      'l.unit_price',
-      'l.created_at',
-    ])
-    .select(sql<string>`l.quantity * l.unit_price`.as('total'))
-    .select(sql<string>`sum(l.quantity * l.unit_price) over (partition by l.deal_id)`.as('sum'))
+    .select(['l.id', 'l.deal_id', 'l.product_id', 'p.name', 'l.comment', 'l.created_at'])
+    .select(LINE_AMOUNT_COLUMNS)
     .where('l.deal_id', 'in', ids)
     .orderBy('l.created_at')
     .orderBy('l.id')
     .execute()
   const linesByDeal = new Map<string, DealProductView[]>()
-  const totals = new Map<string, number>()
   for (const line of lines) {
+    const amounts = lineAmounts(line)
     linesByDeal.set(line.deal_id, [
       ...(linesByDeal.get(line.deal_id) ?? []),
       {
         id: line.id,
         productId: line.product_id,
         name: line.name,
-        quantity: line.quantity,
-        unitPrice: Number(line.unit_price),
-        total: Number(line.total),
+        ...amounts,
+        comment: line.comment,
+        total: lineTotal(amounts),
         createdAt: iso(line.created_at),
       },
     ])
-    totals.set(line.deal_id, Number(line.sum))
   }
   const custom = await visibleCustom(
     viewer,
@@ -524,7 +556,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
     updatedAt: iso(row.updated_at),
     participants: byDeal.get(row.id) ?? [],
     products: linesByDeal.get(row.id) ?? [],
-    productsTotal: totals.get(row.id) ?? 0,
+    productsTotal: sumLineTotals((linesByDeal.get(row.id) ?? []).map((line) => line.total)),
     custom: custom[index] ?? {},
     labelIds: labels.get(row.id) ?? [],
     pipedriveId: pipedrive.get(row.id) ?? null,

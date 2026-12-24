@@ -14,7 +14,10 @@ import {
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldInputs } from '../../../components/custom-fields/required-fields-form.tsx'
-import { useProjectCode } from '../../../components/project-switcher/current-project.tsx'
+import {
+  projectQueryKey,
+  useProjectCode,
+} from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
@@ -91,11 +94,20 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
-  // Как название допродажи по умолчанию в API: «Ім'я Прізвище — допродаж»; пока контакт
-  // не загружен — по названию сделки. Введённое пользователем не подменяется. Телефон и email в
+  // Как название допродажи по умолчанию в API: «Ім'я Прізвище — допродаж», у сделки без контакта —
+  // по организации (тикет crm-deals/21); их нет или не видно — по названию сделки. Введённое пользователем не подменяется. Телефон и email в
   // название не попадают (тикет crm-integrations-api/21): в старых сделках они бывают и в названии.
   const [typed, setTitle] = useState<string | null>(null)
-  const who = card.contact ? contactName(card.contact) : card.deal.title
+  const { organizationId, primaryContactId } = card.deal
+  // Ключ — как у запроса организации в DealSidebar.
+  const organization = useQuery({
+    queryKey: projectQueryKey(card.projectId, 'organization', organizationId),
+    queryFn: () => card.api.organization(card.projectId, organizationId ?? ''),
+    enabled: primaryContactId === null && organizationId !== null,
+    retry: false,
+  })
+  const company = primaryContactId === null ? organization.data?.name : undefined
+  const who = card.contact ? contactName(card.contact) : (company ?? card.deal.title)
   const title =
     typed ??
     t('upsell.defaultTitle', { title: hasPhoneOrEmail(who) ? NAMELESS : who }).slice(
@@ -161,11 +173,11 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             ))}
           </Select>
         </Field>
-        {pipelineId !== '' && card.deal.primaryContactId !== null && (
+        {pipelineId !== '' && primaryContactId !== null && (
           <OpenDealsHint
             api={card.api}
             projectId={card.projectId}
-            contactId={card.deal.primaryContactId}
+            contactId={primaryContactId}
             pipelineId={pipelineId}
           />
         )}

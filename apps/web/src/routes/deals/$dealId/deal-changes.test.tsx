@@ -332,6 +332,12 @@ describe('история сделки: организация и основно�
   /** Все запросы завершены: названий больше не прибавится. */
   const settled = (cache: QueryClient) => waitFor(() => expect(cache.isFetching()).toBe(0))
 
+  it('контакт поставлен и убран (тикет crm-deals/21): пустая сторона — прочерк', async () => {
+    const { api } = fakeRecords()
+    show([contact(null, IRYNA), contact(IRYNA, null)], { api })
+    await expectLines(['Контакт: — → Ірина Вигадана', 'Контакт: Ірина Вигадана → —'])
+  })
+
   it('видимая организация — названием, удалённая или закрытая — «інший запис»', async () => {
     const { api } = fakeRecords()
     const cache = show([organization(null, STUDIO), organization(STUDIO, GONE)], { api })
@@ -492,6 +498,44 @@ describe('история сделки: изменение товаров', () =>
   it('количество и цена сразу, по-русски', async () => {
     setup(products([line(1)], [line(1, { quantity: 2, unitPrice: 90 })]), { language: 'ru' })
     await expectText('Товары: изменено Курс 1: количество 1 → 2, цена 100 € → 90 €')
+  })
+
+  // Тикет crm-deals/22: у прежних записей (line) скидки, налога и примечания нет.
+  it('скидка, налог, примечание и дробь — было и стало', async () => {
+    const terms = {
+      quantity: 2.5,
+      discount: 12.5,
+      discountType: 'percentage',
+      tax: 20,
+      taxMethod: 'exclusive',
+      comment: 'Рання оплата',
+    }
+    setup(products([line(1)], [line(1, terms)]))
+    await expectText(
+      'Товари: змінено Курс 1: кількість 1 → 2,5, знижка — → 12,5 %, податок — → 20 % (зверху), примітка — → Рання оплата',
+    )
+    cleanup()
+    const next = { ...terms, discount: 10, discountType: 'amount', taxMethod: 'inclusive' }
+    setup(products([line(1, terms)], [line(1, { ...next, comment: null })]), { language: 'ru' })
+    await expectText(
+      'Товары: изменено Курс 1: скидка 12,5 % → 10 €, налог 20 % (сверху) → 20 % (в цене), примечание Рання оплата → —',
+    )
+    cleanup()
+    setup(products([], [line(1, terms)]))
+    await expectText(
+      'Товари: додано Курс 1, 2,5 × 100 €, знижка 12,5 %, податок 20 % (зверху), примітка Рання оплата',
+    )
+  })
+
+  it('примечание «—» — это примечание, а не пустое место', async () => {
+    setup(products([], [line(1, { comment: '—' })]))
+    await expectText('Товари: додано Курс 1, 1 × 100 €, примітка —')
+  })
+
+  it('прежняя запись без новых полей и новая с пустыми — не изменение; мелкая дробь не округляется', async () => {
+    const empty = { discount: 0, discountType: 'amount', tax: 0, taxMethod: 'none', comment: null }
+    setup(products([line(1), line(2)], [line(1, empty), line(2, { quantity: 0.333333 })]))
+    await expectText('Товари: змінено Курс 2: кількість 1 → 0,333333')
   })
 
   it('валюта сменилась тем же действием — у каждой цены своя', async () => {

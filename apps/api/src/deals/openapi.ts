@@ -1,4 +1,4 @@
-import { MAX_LABELS_PER_DEAL, NEXT_TASK_STATES } from '@alpi/shared'
+import { DISCOUNT_TYPES, MAX_LABELS_PER_DEAL, NEXT_TASK_STATES, TAX_METHODS } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -156,6 +156,15 @@ const Custom = z.record(z.string(), z.unknown()).openapi({
   example: { dzherelo: 'Сайт' },
 })
 
+export const DiscountTypeSchema = z.enum(DISCOUNT_TYPES).openapi({
+  description: 'Вид скидки: `percentage` — процент, `amount` — сумма в валюте сделки',
+})
+
+export const TaxMethodSchema = z.enum(TAX_METHODS).openapi({
+  description:
+    '`none` — без налога, `inclusive` — налог уже в цене, `exclusive` — налог сверху; сумму меняет только `exclusive`',
+})
+
 const LabelIds = z.array(Id).openapi({
   description:
     'Метки сделки — id из справочника `GET /v1/deal-labels`, в порядке справочника; пусто — меток нет',
@@ -215,14 +224,26 @@ export const DealSchema = z
         name: z.string(),
         quantity: z.number(),
         unitPrice: z.number(),
-        total: z.number(),
+        discount: z.number().openapi({
+          description: 'Скидка: процент или сумма в валюте сделки, по `discountType`; 0 — нет',
+        }),
+        discountType: DiscountTypeSchema,
+        tax: z.number().openapi({ description: 'Ставка налога в процентах; 0 — нет' }),
+        taxMethod: TaxMethodSchema,
+        comment: z.string().nullable().openapi({ description: 'Примечание строки' }),
+        total: z.number().openapi({
+          description:
+            'Сумма строки: цена × количество, минус скидка, плюс налог при `taxMethod: exclusive`; округлена до копейки',
+        }),
         createdAt: IsoTime.openapi({
           description:
             'Когда строку добавили; у брони это и есть дата брони. Изменение строки его не сдвигает',
         }),
       }),
     ),
-    productsTotal: z.number(),
+    productsTotal: z.number().openapi({
+      description: 'Сумма `total` всех строк, со скидками и налогом; `amount` она не меняет',
+    }),
     custom: z.record(z.string(), z.unknown()).openapi({
       description: 'Значения пользовательских полей по коду; полей скрытых групп нет',
     }),
