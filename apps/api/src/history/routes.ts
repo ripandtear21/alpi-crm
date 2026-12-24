@@ -342,7 +342,10 @@ async function reportCounts(
   return counts
 }
 
-/** Сколько сделок воронок, закрытых роли, уже в отчёте: из чисел хода они вычитаются. */
+/**
+ * Сколько сделок воронок, закрытых роли, уже в отчёте: из чисел хода они вычитаются. Раздела
+ * слияний в этих числах нет.
+ */
 async function closedDealCount(
   db: Kysely<Database>,
   undoId: string,
@@ -351,7 +354,8 @@ async function closedDealCount(
   if (pipelines === 'all') return 0
   const { rows } = await sql<{ n: number }>`
     select count(distinct entity_id)::int as n from history_undo_item
-    where undo_id = ${undoId} and ${aboutClosedDeal(pipelines)}
+    where undo_id = ${undoId} and entity_type <> ${MERGE_SECTION_ENTITY}
+      and ${aboutClosedDeal(pipelines)}
   `.execute(db)
   return rows[0]?.n ?? 0
 }

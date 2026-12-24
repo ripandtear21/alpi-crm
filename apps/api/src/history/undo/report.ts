@@ -32,26 +32,31 @@ export const MERGE_SECTION_ENTITY = 'merge'
 
 /**
  * Строки отчёта без сделок воронок, закрытых роли (тикет crm-build/33): откат их не меняет, а отчёт о
- * них не говорит — ни строкой, ни числом. Сделка могла уйти в такую воронку после операции.
+ * них не говорит — ни строкой, ни числом. Сделка могла уйти в такую воронку после операции. Строки
+ * о записи, слитой в такую сделку (`mergedIntoId`), тоже нет.
  */
-export async function withoutClosedDeals<T extends { entityType: string; entityId: string }>(
-  db: Kysely<Database>,
-  access: PipelineAccess,
-  items: readonly T[],
-): Promise<T[]> {
-  const isDeal = (item: T) => item.entityType === 'deal'
-  const closed = await closedDealIds(
-    db,
-    access,
-    items.filter(isDeal).map((item) => item.entityId),
-  )
-  return items.filter((item) => !(isDeal(item) && closed.has(item.entityId)))
+export async function withoutClosedDeals<
+  T extends { entityType: string; entityId: string; mergedIntoId: string | null },
+>(db: Kysely<Database>, access: PipelineAccess, items: readonly T[]): Promise<T[]> {
+  const dealsOf = (item: T) => [
+    item.entityType === 'deal' ? item.entityId : null,
+    item.mergedIntoId,
+  ]
+  const closed = await closedDealIds(db, access, items.flatMap(dealsOf))
+  return items.filter((item) => !dealsOf(item).some((id) => id !== null && closed.has(id)))
 }
 
-/** То же условием на строку `history_undo_item`: строка — о сделке закрытой воронки. */
+/**
+ * То же условием на строку `history_undo_item`: строка — о сделке закрытой воронки, о записи, слитой в
+ * неё, или, в разделе слияний, о слиянии такой сделки с другой.
+ */
 export const aboutClosedDeal = (access: PipelineAccess) =>
-  sql<SqlBool>`(history_undo_item.entity_type = 'deal'
-    and ${dealInClosedPipeline(sql.ref('history_undo_item.entity_id'), access)})`
+  sql<SqlBool>`((history_undo_item.entity_type = 'deal'
+      and ${dealInClosedPipeline(sql.ref('history_undo_item.entity_id'), access)})
+    or ${dealInClosedPipeline(sql.ref('history_undo_item.merged_into_id'), access)}
+    or (history_undo_item.entity_type = ${MERGE_SECTION_ENTITY} and exists (
+      select 1 from merge_record m where m.id = history_undo_item.entity_id
+        and ${dealInClosedPipeline(sql.ref('m.merged_id'), access)})))`
 
 /** Числа по строкам отчёта (одной функцией — предпросмотр и итог считаются одинаково). */
 export function countItems(items: readonly UndoReportItem[]): UndoCounts {

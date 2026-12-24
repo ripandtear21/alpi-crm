@@ -1037,8 +1037,9 @@ describe('воронка, закрытая роли, не видна ни в о�
       body: { amount: SECRET_AMOUNT + 1 },
     })
     expect(byKey.status).toBe(200)
-    // Отчёт отмены, где скрытая сделка вернулась: операция — того, кто смотрит.
-    const undo = await undoReport(chief.id, hidden.deal)
+    // Отчёт отмены, где скрытая сделка вернулась, а открытая и слияние ссылаются на неё: операция —
+    // того, кто смотрит.
+    const undo = await undoReport(chief.id, hidden.deal, openDeal.id)
     // Открытая сделка ссылается на скрытую всеми связями «сделка → сделка».
     await h.owner
       .insertInto('change_log')
@@ -1070,8 +1071,8 @@ describe('воронка, закрытая роли, не видна ни в о�
     world = { ...base, hidden, undo, filter: filter.id }
   })
 
-  /** Отмена от имени `actorId`, в отчёте которой — сделка `dealId`. */
-  async function undoReport(actorId: string, dealId: string): Promise<string> {
+  /** Отмена от имени `actorId`: сделка `dealId` вернулась, `mergedId` слита в неё. */
+  async function undoReport(actorId: string, dealId: string, mergedId: string): Promise<string> {
     const job = await h.owner
       .insertInto('bulk_job')
       .values({
@@ -1081,8 +1082,8 @@ describe('воронка, закрытая роли, не видна ни в о�
         selection: JSON.stringify({ ids: [`deal:${dealId}`] }),
         params: '{}',
         status: 'done',
-        total: 1,
-        processed: 1,
+        total: 2,
+        processed: 2,
       })
       .returning('id')
       .executeTakeFirstOrThrow()
@@ -1110,6 +1111,23 @@ describe('воронка, закрытая роли, не видна ни в о�
         field: 'amount',
         outcome: 'reverted',
       })
+      .execute()
+    await h.owner
+      .insertInto('history_undo_item')
+      .values(
+        [
+          { entity_type: 'deal', entity_id: mergedId },
+          { entity_type: 'merge', entity_id: randomUUID() },
+        ].map((row) => ({
+          ...row,
+          project_id: project,
+          undo_id: undo.id,
+          field: null,
+          outcome: 'skipped' as const,
+          reason: 'MERGED',
+          merged_into_id: dealId,
+        })),
+      )
       .execute()
     return undo.id
   }
