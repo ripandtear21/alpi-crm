@@ -279,7 +279,7 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
         actorApiKeyId: byUser ? null : keyId,
         permissions,
         scope: permissions.scopes.deals,
-        viewer: { userId: byUser ? userId : null, teamUserIds: [] },
+        viewer: { userId: byUser ? userId : null, teamUserIds: [], pipelines: 'all' },
       }
       if (name === 'with_contact') {
         const { primary_contact_id: contact } = await trx

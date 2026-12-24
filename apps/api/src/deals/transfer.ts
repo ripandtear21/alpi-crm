@@ -6,7 +6,7 @@ import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
 import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
-import { dealInScope, ownerAllowed } from './scope.ts'
+import { dealColumns, dealInScope, personInScope } from './scope.ts'
 
 // Передача открытых сделок участника одному менеджеру или в общую очередь (тикет crm-deals/09;
 // spec.md MVP, раздел 4, «Уход сотрудника»). Действие массовой операции тикета 04: каркас
@@ -72,13 +72,15 @@ export const transferDeals: BulkAction = {
     // запись падает с OUT_OF_SCOPE, а GET /v1/bulk-jobs/:id показал бы число и id чужих
     // открытых сделок. Здесь, а не в validate: у validate нет ни роли, ни охвата инициатора, а
     // select разворачивается правами на момент старта операции (runner.ts, prepare).
-    if (!ownerAllowed(fromUserId, ctx.access.permissions.scopes.deals.write, ctx.viewer)) {
-      return []
-    }
+    const scope = ctx.access.permissions.scopes.deals.write
+    if (!personInScope(fromUserId, scope, ctx.viewer)) return []
     const rows = await trx
       .selectFrom('deal')
       .select('id')
       .where('owner_id', '=', fromUserId)
+      // Сделки в воронках, закрытых инициатору, остаются у участника и в счёт не идут (тикет
+      // crm-build/33).
+      .where(dealInScope(dealColumns(), scope, ctx.viewer))
       .where(openDeal('deal'))
       .orderBy('id')
       .execute()
@@ -89,13 +91,13 @@ export const transferDeals: BulkAction = {
     const { toUserId } = params(ctx)
     const scope = ctx.access.permissions.scopes.deals.write
     // Получатель — тоже в охвате изменения: тимлид передаёт только внутри своей команды.
-    if (!ownerAllowed(toUserId, scope, ctx.viewer)) return new Set()
+    if (!personInScope(toUserId, scope, ctx.viewer)) return new Set()
     // Сделки порции — под блокировкой по порядку id до первой записи, как в deals/bulk.ts.
     const rows = await trx
       .selectFrom('deal')
       .select('id')
       .where('id', 'in', [...ids])
-      .where(dealInScope(sql.ref('deal.owner_id'), scope, ctx.viewer))
+      .where(dealInScope(dealColumns(), scope, ctx.viewer))
       .orderBy('id')
       .forUpdate()
       .execute()

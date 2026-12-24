@@ -25,6 +25,7 @@ import { cx } from '../../../ui/cx.ts'
 import { Input } from '../../../ui/field.tsx'
 import { initials } from '../../../ui/initials.ts'
 import { Menu, type MenuItem } from '../../../ui/menu.tsx'
+import { type DealWarnings, useOwnerWarning } from '../owner-warning.ts'
 import { type DealCard, DealCardApiError } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import {
@@ -62,7 +63,7 @@ export type Placing = (
   custom?: CustomValues,
   fill?: DealFill,
   idempotencyKey?: string,
-) => Promise<DealCard>
+) => Promise<DealCard & DealWarnings>
 
 /** Открытая форма заполнения. */
 interface Filling {
@@ -80,6 +81,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const [error, setError] = useState<unknown>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
   const errorText = useCardErrorText()
+  const warnOwner = useOwnerWarning()
   /** Дата выигрыша в этой карточке: подсказка «задача через 3 місяці» (тикет crm-tasks/08). */
   const [justWonAt, setJustWonAt] = useState<string | null>(null)
   const close = () => setOpened(null)
@@ -130,9 +132,12 @@ export function DealHeader({ card }: { card: DealCardModel }) {
     const failure = await card.act(async () => {
       if (!filled) return action()
       let changed: DealCard | undefined
-      await filled.attempt.create(filled.values, async ({ custom, fill }, key) => {
-        changed = await action(custom, fill, key)
+      const answer = await filled.attempt.create(filled.values, async ({ custom, fill }, key) => {
+        const done = await action(custom, fill, key)
+        changed = done
+        return done
       })
+      warnOwner(answer, card.ownerName(filled.values.fill?.ownerId ?? null))
       return changed
     })
     const missing =

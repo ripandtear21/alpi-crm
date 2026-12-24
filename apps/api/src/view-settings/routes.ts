@@ -9,8 +9,10 @@ import {
 import { Hono } from 'hono'
 import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
+import { pipelineInAccess } from '../deals/scope.ts'
 import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
-import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
+import { type PermissionsEnv, requestAccess, requestPipelines } from '../middleware/permissions.ts'
+import { findActivePipeline } from '../pipelines/access.ts'
 
 // Настройки вида пользователя в проекте (тикеты crm-filters/24, crm-pipedrive-look/13):
 // `/v1/view-settings` (снаружи — /api/v1/view-settings). Хранятся на сервере за пользователем в
@@ -147,15 +149,18 @@ function settingsOf(row: SettingsRow | undefined): ViewSettings {
 }
 
 async function readSettings(c: Ctx): Promise<ViewSettings> {
+  const pipelines = await requestPipelines(c)
   const row = await c
     .get('db')
     .selectFrom('view_setting as v')
-    // Только действующая воронка проекта: архивная читается как отсутствие значения.
+    // Только действующая и открытая роли воронка проекта: архивная и закрытая (тикет crm-build/33)
+    // читаются как отсутствие значения.
     .leftJoin('pipeline as p', (join) =>
       join
         .onRef('p.project_id', '=', 'v.project_id')
         .onRef('p.id', '=', 'v.deal_kanban_pipeline_id')
-        .on('p.archived_at', 'is', null),
+        .on('p.archived_at', 'is', null)
+        .on(pipelineInAccess(sql.ref('p.id'), pipelines)),
     )
     .select([
       'v.deal_kanban_sort_column',
@@ -201,24 +206,14 @@ function parseChange(body: Record<string, unknown> | null): Result<Change> {
   return Object.keys(change).length === 0 ? invalid('') : ok(change)
 }
 
-/** Воронка проекта и не в архиве (RLS и условие проекта: чужую не видно). */
-async function activePipeline(c: Ctx, id: string): Promise<boolean> {
-  const row = await c
-    .get('db')
-    .selectFrom('pipeline')
-    .select('id')
-    .where('project_id', '=', c.get('projectId'))
-    .where('id', '=', id)
-    .where('archived_at', 'is', null)
-    .executeTakeFirst()
-  return row !== undefined
-}
-
 async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
   const parsed = parseChange(await readBody(c))
   if (!parsed.ok) return parsed
   const change = parsed.value
-  if (typeof change.pipelineId === 'string' && !(await activePipeline(c, change.pipelineId))) {
+  if (
+    typeof change.pipelineId === 'string' &&
+    !(await findActivePipeline(c.get('db'), await requestPipelines(c), change.pipelineId))
+  ) {
     return invalid('kanbanPipelineId')
   }
   const selection =

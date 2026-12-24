@@ -1,7 +1,7 @@
 import type { Database } from '@alpi/db'
 import type { Scope } from '@alpi/shared'
 import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { scopePredicate, type Viewer } from '../roles/scope.ts'
 
 // Охват контактов (spec.md, раздел 4; ответ владельца, пункт 13; 13.0.5, пункт 27 — тикет
@@ -18,7 +18,8 @@ import { scopePredicate, type Viewer } from '../roles/scope.ts'
 //
 // Доступная сделка — не в корзине (или ушла в корзину вместе с контактом; контакт в корзине
 // открывает и сделка, оставшаяся без него, — DEAL_RULE), её ответственный в том же охвате (свои /
-// команда) или его нет (общая очередь видна всем, deals/scope.ts). Привязать контакт к сделке можно
+// команда) или его нет (общая очередь видна всем, deals/scope.ts), а воронка открыта роли (тикет
+// crm-build/33): сделка в скрытой воронке контакта не открывает. Привязать контакт к сделке можно
 // только из охвата изменения контактов (deals/deals.ts, liveContact). Контакт без владельца, без
 // создателя и без сделок (придёт из приёма регистраций) виден только в «все».
 
@@ -70,17 +71,17 @@ export const DEAL_RULE: ContactScopeRule = (eb, scope, viewer) => {
   const primary = (state: RawBuilder<SqlBool>) => sql<SqlBool>`exists (
     select 1 from deal d
     where d.primary_contact_id = contact.id and ${state}
-      and d.merged_into_id is null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
+      and d.merged_into_id is null and ${dealInScope(dealColumns('d'), scope, viewer)}
   )`
   const participant = (state: RawBuilder<SqlBool>) => sql<SqlBool>`exists (
     select 1 from deal_participant p join deal d on d.id = p.deal_id
     where p.contact_id = contact.id and ${state}
-      and d.merged_into_id is null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
+      and d.merged_into_id is null and ${dealInScope(dealColumns('d'), scope, viewer)}
   )`
   const kept = sql<SqlBool>`exists (
     select 1 from deal d
     where d.trashed_contact_id = contact.id and d.primary_contact_id is null
-      and d.merged_into_id is null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
+      and d.merged_into_id is null and ${dealInScope(dealColumns('d'), scope, viewer)}
   )`
   const live = sql<SqlBool>`d.deleted_at is null`
   const together = sql<SqlBool>`d.deleted_at = contact.deleted_at`
@@ -97,12 +98,12 @@ export const DEAL_RULE: ContactScopeRule = (eb, scope, viewer) => {
  * уже прочитанной сделки. Верно — остальные сделки контакта искать не нужно; неверно — контакт
  * ещё может быть виден иначе, решает contactScopePredicate (фильтр сделок по контакту,
  * filters/compile.ts). Слитый контакт скрыт при любом охвате: его отсекает вызывающий. Охват «все»
- * видит контакт при любой сделке.
+ * видит контакт при любой сделке, и в скрытой от роли воронке тоже.
  */
 export function dealShowsPrimaryContact(scope: Scope, viewer: Viewer): RawBuilder<SqlBool> {
   if (scope === 'all') return sql<SqlBool>`true`
   return sql<SqlBool>`(deal.deleted_at is null and deal.merged_into_id is null
-    and ${dealInScope(sql.ref('deal.owner_id'), scope, viewer)})`
+    and ${dealInScope(dealColumns(), scope, viewer)})`
 }
 
 /** Правила охвата контактов: контакт виден, если подходит хотя бы одно. */

@@ -20,6 +20,7 @@ import {
 import type { NextTaskLabel } from '../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { type OpenDeals, openDealsPath } from './open-deals-hint.tsx'
+import type { DealWarnings } from './owner-warning.ts'
 
 // Запросы канбана к API (apps/api/src/deals): `/api/v1/...` в контексте проекта. Отказ —
 // DealsApiError с кодом и подробностями ответа (список полей этапа, «клиент уже в работе у …»).
@@ -261,18 +262,22 @@ export interface DealsApi {
     fill?: DealFill,
     /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
     idempotencyKey?: string,
-  ): Promise<void>
+  ): Promise<DealWarnings>
   win(
     projectId: string,
     dealId: string,
     custom?: Record<string, unknown>,
     fill?: DealFill,
     idempotencyKey?: string,
-  ): Promise<void>
+  ): Promise<DealWarnings>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<void>
   take(projectId: string, dealId: string): Promise<void>
   /** `idempotencyKey` — один на попытку: повтор с ним второй сделки не создаёт (create-attempt.tsx). */
-  create(projectId: string, input: NewDealInput, idempotencyKey: string): Promise<{ id: string }>
+  create(
+    projectId: string,
+    input: NewDealInput,
+    idempotencyKey: string,
+  ): Promise<{ id: string } & DealWarnings>
   /** Каталог товаров вместе с архивными, как у карточки сделки: выбор в окне «Нова угода». */
   products(projectId: string): Promise<ProductSummary[]>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>
@@ -345,14 +350,14 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     body: unknown = {},
     idempotencyKey?: string,
   ) =>
-    send<unknown>(
+    send<DealWarnings>(
       projectId,
       'POST',
       `/deals/${dealId}/${name}`,
       body,
       undefined,
       idempotencyKey,
-    ).then(() => undefined)
+    )
 
   return {
     pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),
@@ -396,8 +401,12 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         { ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) },
         idempotencyKey,
       ),
-    lose: (projectId, dealId, input) => action(projectId, dealId, 'lose', input),
-    take: (projectId, dealId) => action(projectId, dealId, 'take'),
+    lose: async (projectId, dealId, input) => {
+      await action(projectId, dealId, 'lose', input)
+    },
+    take: async (projectId, dealId) => {
+      await action(projectId, dealId, 'take')
+    },
     create: (projectId, input, idempotencyKey) =>
       send(projectId, 'POST', '/deals', input, undefined, idempotencyKey),
     products: (projectId) => send(projectId, 'GET', '/products?includeArchived=true'),

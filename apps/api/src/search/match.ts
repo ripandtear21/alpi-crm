@@ -78,11 +78,13 @@ export async function setSimilarityThreshold(db: Kysely<Database>, threshold: nu
 /**
  * Первые `count` строк поиска по тексту: ступенями, от сильно похожих ко всем. `build` строит
  * запрос — он упорядочен по похожести и ограничен `count` строками. Набралось на ступени — ответ.
+ * `few` — другой путь полного поиска с той же выдачей (visible-deals.ts); null — он не подошёл.
  */
 export async function rankedRows<T>(
   db: Kysely<Database>,
   build: (matches: TextMatches) => { execute(): Promise<T[]> },
   count = GROUP_ROWS,
+  few?: () => Promise<T[] | null>,
 ): Promise<T[]> {
   for (const threshold of STRONG_SIMILARITIES) {
     await setSimilarityThreshold(db, threshold)
@@ -90,7 +92,7 @@ export async function rankedRows<T>(
     if (rows.length >= count) return rows
   }
   await setSimilarityThreshold(db, WORD_SIMILARITY_THRESHOLD)
-  return build('all').execute()
+  return (await few?.()) ?? build('all').execute()
 }
 
 /** Имя контакта одной строкой — столбцы таблицы `contact` запроса. */

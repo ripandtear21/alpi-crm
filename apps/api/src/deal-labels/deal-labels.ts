@@ -7,6 +7,7 @@ import {
   dealLabelColor,
   MAX_DEAL_LABEL_NAME_LENGTH,
   MAX_DEAL_LABELS_PER_PROJECT,
+  type PipelineAccess,
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
@@ -19,6 +20,7 @@ import {
   recordChanges,
 } from '../change-log/record.ts'
 import { refusalHook, typed } from '../contacts/http.ts'
+import { dealInClosedPipeline } from '../deals/scope.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { type Ctx, readBody, readIds, UUID } from '../pipelines/directory.ts'
@@ -298,10 +300,30 @@ export async function removeDealLabel(author: RequestAuthor, label: DealLabelRow
   return dealCount
 }
 
+/** Сколько сделок с меткой `labelId` стоят в воронках, закрытых роли. */
+async function closedDealsLabelled(
+  db: Kysely<Database>,
+  pipelines: PipelineAccess,
+  labelId: string,
+): Promise<number> {
+  if (pipelines === 'all') return 0
+  const row = await db
+    .selectFrom('deal_label_link')
+    .select((eb) => eb.fn.countAll<string>().as('count'))
+    .where('label_id', '=', labelId)
+    .where(dealInClosedPipeline(sql.ref('deal_label_link.deal_id'), pipelines))
+    .executeTakeFirst()
+  return Number(row?.count ?? 0)
+}
+
 async function deleteLabel(c: Ctx) {
   const label = await lockLabel(c, c.req.param('id') ?? '')
   if (!label) return fail(c, 404, 'LABEL_NOT_FOUND')
-  return c.json<DealLabelDeleteResult>({ dealCount: await removeDealLabel(authorOf(c), label) })
+  // Сделки воронок, закрытых роли, ответ не считает (тикет crm-build/33).
+  const { pipelines } = c.get('access').permissions
+  const closed = await closedDealsLabelled(c.get('db'), pipelines, label.id)
+  const removed = await removeDealLabel(authorOf(c), label)
+  return c.json<DealLabelDeleteResult>({ dealCount: removed - closed })
 }
 
 /** Маршруты справочника меток: `/api/v1/deal-labels`. Ключу API открыты список, создание и правка. */

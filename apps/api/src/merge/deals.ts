@@ -1,7 +1,8 @@
 import { can } from '@alpi/shared'
 import { Hono } from 'hono'
+import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
-import { ownerAllowed } from '../deals/scope.ts'
+import { dealAllowed, pipelineInAccess } from '../deals/scope.ts'
 import { type DealView, dealView } from '../deals/store.ts'
 import { type PermissionsEnv, requestAccess, requirePermission } from '../middleware/permissions.ts'
 import { undoContactMerge } from './contacts.ts'
@@ -133,10 +134,10 @@ async function dealMerges(ctx: DealMergeContext, id: string): Promise<Result<Dea
   if (!UUID.test(id)) return refuse(404, 'DEAL_NOT_FOUND')
   const deal = await ctx.db
     .selectFrom('deal')
-    .select(['id', 'owner_id', 'deleted_at', 'merged_into_id'])
+    .select(['id', 'owner_id', 'pipeline_id', 'deleted_at', 'merged_into_id'])
     .where('id', '=', id.toLowerCase())
     .executeTakeFirst()
-  if (!deal || !ownerAllowed(deal.owner_id, ctx.scope.read, ctx.viewer)) {
+  if (!deal || !dealAllowed(deal, ctx.scope.read, ctx.viewer)) {
     return refuse(404, 'DEAL_NOT_FOUND')
   }
   if (deal.merged_into_id !== null) {
@@ -158,6 +159,8 @@ async function dealMerges(ctx: DealMergeContext, id: string): Promise<Result<Dea
             'in',
             rows.map((row) => row.merged_id),
           )
+          // Слитая из закрытой воронки не называется (тикет crm-build/33).
+          .where(pipelineInAccess(sql.ref('deal.pipeline_id'), ctx.viewer.pipelines))
           .execute()
   const byId = new Map(titles.map((row) => [row.id, row.title]))
   return ok(

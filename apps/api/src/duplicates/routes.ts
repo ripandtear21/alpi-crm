@@ -199,10 +199,11 @@ function readType(value: unknown): DuplicateEntity | null {
 
 async function reader(c: Ctx): Promise<Reader> {
   const db = c.get('db')
+  const { permissions } = c.get('access')
   return {
     db,
-    scope: c.get('access').permissions.scopes.contacts,
-    viewer: await requestViewer(db, c.get('actor')),
+    scope: permissions.scopes.contacts,
+    viewer: await requestViewer(db, c.get('actor'), permissions.pipelines),
   }
 }
 

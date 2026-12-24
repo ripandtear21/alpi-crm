@@ -1,10 +1,10 @@
 import type { Database } from '@alpi/db'
-import { hasStandalone } from '@alpi/shared'
+import { hasStandalone, pipelineAllowed } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import type { ChangeAuthor, FieldChange } from '../../change-log/record.ts'
 import { recordChanges } from '../../change-log/record.ts'
 import { changeDealLabels, LABELS_HISTORY_FIELD } from '../../deals/labels.ts'
-import { ownerAllowed } from '../../deals/scope.ts'
+import { personInScope } from '../../deals/scope.ts'
 import { dealContextOf, dealLabelIds, dealTriggerCode } from '../../deals/store.ts'
 import { emitDealChanges } from '../../events/deal-events.ts'
 import { CUSTOM_HISTORY_PREFIX } from '../../fields/access.ts'
@@ -106,12 +106,16 @@ function revertArchive(deal: DealRow, value: unknown): Step {
   } satisfies Step
 }
 
-/** Этап `value` воронки `pipelineId` — вместе с самой воронкой, если перенос её сменил. */
+/**
+ * Этап `value` воронки `pipelineId` — вместе с самой воронкой, если перенос её сменил. В воронку,
+ * закрытую роли откатывающего, сделка не возвращается, как и переносится (тикет crm-build/33).
+ */
 async function revertStage(
   trx: Transaction<Database>,
   deal: DealRow,
   value: unknown,
   pipelineId: unknown,
+  { viewer }: UndoContext,
 ): Promise<{ next: DealRow; changes: FieldChange[] } | null> {
   if (typeof value !== 'string' || !UUID.test(value)) throw new UndoRefusal('INVALID_VALUE')
   const stageId = value.toLowerCase()
@@ -122,6 +126,9 @@ async function revertStage(
     .where('id', '=', stageId)
     .executeTakeFirst()
   if (!stage || stage.deleted_at !== null) throw new UndoRefusal('STAGE_DELETED')
+  if (!pipelineAllowed(viewer.pipelines, stage.pipeline_id)) {
+    throw new UndoRefusal('PERMISSION_DENIED')
+  }
   if (stage.pipeline_id !== pipelineId) throw new UndoRefusal('STAGE_NOT_IN_PIPELINE')
   return {
     next: { ...deal, pipeline_id: stage.pipeline_id, stage_id: stageId },
@@ -136,7 +143,7 @@ async function revertStage(
 
 /** Может ли откатывающий вернуть сделку или её задачу человеку `ownerId`: его охват изменения. */
 const inWriteScope = (ownerId: string | null, { access, viewer }: UndoContext) =>
-  ownerAllowed(ownerId, access.permissions.scopes.deals.write, viewer)
+  personInScope(ownerId, access.permissions.scopes.deals.write, viewer)
 
 async function revertOwner(
   trx: Transaction<Database>,
@@ -190,7 +197,7 @@ async function revertDeal(
     // Воронка — вместе с этапом: движок отдаёт их только парой (bulkLinked).
     if (field === 'pipelineId') continue
     if (field === 'stageId') {
-      const place = await revertStage(trx, deal, value, pipeline?.value ?? deal.pipeline_id)
+      const place = await revertStage(trx, deal, value, pipeline?.value ?? deal.pipeline_id, ctx)
       deal = place?.next ?? deal
       changes.push(...(place?.changes ?? []))
       continue

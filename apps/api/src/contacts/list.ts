@@ -19,7 +19,7 @@ import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import {
   type CsvValue,
   csvHeader,
@@ -36,6 +36,7 @@ import {
 import { type CustomNames, customCell, customHeaders, loadCustomNames } from '../export/custom.ts'
 import { exportPortions } from '../export/portion.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
+import { closedRefs } from '../filters/closed-refs.ts'
 import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
@@ -78,7 +79,7 @@ import { contactScopePredicate } from './scope.ts'
 // тикет crm-filters/17): `filter_id` — id сохранённого фильтра (saved-filters/store.ts). Фильтр должен быть виден тому, кто спрашивает
 // (пользователь или ключ API), иначе 404 FILTER_NOT_FOUND — как несуществующий; фильтр другой
 // сущности — 422 FILTER_TYPE_MISMATCH; не UUID — 400. Условия по пользовательским полям,
-// недоступным роли, не применяются, их число — `unavailableConditions` ответа (как у экрана,
+// недоступным роли, и о закрытых ей воронках не применяются, их число — `unavailableConditions` ответа (как у экрана,
 // withoutUnavailable); «я» у ключа — 400. С `filter=` — оба условия через «І». Охват роли
 // применяет сам список: фильтр его не расширяет.
 
@@ -92,6 +93,11 @@ export interface SavedListFilter {
   unavailableConditions: number
 }
 
+/** Сохранённый фильтр и id из его условий, закрытые роли автора запроса (filters/closed-refs.ts). */
+export interface ReadFilter extends SavedFilterRow {
+  closed: ReadonlySet<string>
+}
+
 /**
  * Сохранённый фильтр сущности `entity` из параметра `filter_id`, видимый автору запроса; нет
  * параметра — undefined. `invalid` — 400 своего списка (путь `filter_id`).
@@ -100,7 +106,7 @@ export async function readFilterId<C extends string>(
   c: Ctx,
   entity: ConditionEntity,
   invalid: (path: string, message?: string) => Refusal<C>,
-): Promise<Outcome<SavedFilterRow | undefined, C | FilterIdErrorCode>> {
+): Promise<Outcome<ReadFilter | undefined, C | FilterIdErrorCode>> {
   const raw = c.req.query('filter_id')
   if (raw === undefined) return ok(undefined)
   if (!UUID.test(raw)) return invalid('filter_id')
@@ -108,7 +114,7 @@ export async function readFilterId<C extends string>(
   const row = await findVisibleFilter(db, await savedFilterViewer(db, c.get('actor')), raw)
   if (!row) return refuse(404, 'FILTER_NOT_FOUND')
   if (row.entity !== entity) return refuse(422, 'FILTER_TYPE_MISMATCH')
-  return ok(row)
+  return ok({ ...row, closed: await closedRefs(c, [row.filter as FilterGroup]) })
 }
 
 /**
@@ -118,12 +124,12 @@ export async function readFilterId<C extends string>(
  */
 export function savedListFilter<C extends string>(
   entity: ConditionEntity,
-  row: Pick<SavedFilterRow, 'filter'>,
+  row: Pick<ReadFilter, 'filter' | 'closed'>,
   custom: readonly CatalogField[],
   me: boolean,
   invalid: (path: string, message?: string) => Refusal<C>,
 ): Outcome<SavedListFilter, C> {
-  const applied = withoutUnavailable(row.filter as FilterGroup, custom)
+  const applied = withoutUnavailable(row.filter as FilterGroup, custom, row.closed)
   // Фильтр проверен при сохранении, но поля, их варианты и сами проверки с тех пор могли измениться.
   const parsed = parseFilter(entity, applied.filter, custom)
   if (!parsed.ok) {
@@ -269,13 +275,14 @@ const sortKey = (sort: ContactSort, custom: readonly CatalogField[]) =>
 export async function contactListContext(c: Ctx): Promise<ContactListContext> {
   const db = c.get('db')
   const actor = c.get('actor')
+  const { permissions } = c.get('access')
   return {
     db,
     projectId: c.get('projectId'),
     actorId: requestAuthor(actor).actorId,
-    scope: c.get('access').permissions.scopes.contacts.read,
-    viewer: await requestViewer(db, actor),
-    permissions: c.get('access').permissions,
+    scope: permissions.scopes.contacts.read,
+    viewer: await requestViewer(db, actor, permissions.pipelines),
+    permissions,
   }
 }
 
@@ -463,7 +470,7 @@ async function countDeals(
     .where('deal.deleted_at', 'is', null)
     .where('deal.merged_into_id', 'is', null)
     .where('deal.archived_at', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), ctx.permissions.scopes.deals.read, ctx.viewer))
+    .where(dealInScope(dealColumns(), ctx.permissions.scopes.deals.read, ctx.viewer))
     .groupBy('deal.primary_contact_id')
     .execute()
   return new Map(rows.map((row) => [row.contact_id, { open: row.open, closed: row.closed }]))

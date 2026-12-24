@@ -136,6 +136,26 @@ describe('ответственный сделки без права «корис
     expect(ownerName).not.toHaveBeenCalled()
   })
 
+  it('роли нового ответственного воронка закрыта — уведомление, сделка передана', async () => {
+    const api = teamlead(OTHER_USER_ID)
+    const update = api.update.bind(api)
+    api.update = async (...args) => ({
+      ...(await update(...args)),
+      warnings: ['OWNER_PIPELINE_HIDDEN'],
+    })
+    await renderCard(api, { language: 'ru' })
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Олена Коваль — передать право собственности' }),
+    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Богдана Вигадана' }))
+    expect(
+      await screen.findByText(
+        'Ответственный — Богдана Вигадана. Воронка закрыта для роли этого участника: сделки он не увидит.',
+      ),
+    ).toBeTruthy()
+    expect(api.deals[0]?.ownerId).toBe(THIRD_USER_ID)
+  })
+
   it('отключённый ответственный: имя — из списка сделок, передачу ему не предлагает', async () => {
     const api = teamlead(GONE_USER_ID)
     api.ownerNames = { [GONE_USER_ID]: 'Колишня Учасниця' }
