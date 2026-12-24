@@ -72,8 +72,11 @@ describe('роли и права проекта', () => {
           key: role.templateKey,
           permissions: ROLE_TEMPLATES.find((t) => t.key === role.templateKey)?.permissions,
         })
+        // Ключа `pipelines` в базе нет: без него роли открыты все воронки (тикет crm-build/33).
+        const stored = (await storedRole(role.id)).permissions
+        expect(stored).not.toHaveProperty('pipelines')
         expect(
-          (await storedRole(role.id)).permissions,
+          { ...(stored as object), pipelines: 'all' },
           `хранимые права ${role.templateKey}`,
         ).toEqual(ROLE_TEMPLATES.find((t) => t.key === role.templateKey)?.permissions)
       }

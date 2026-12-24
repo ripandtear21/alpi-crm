@@ -63,6 +63,11 @@ describe('доступ роли к воронкам: настройка и де�
   const make = <T = { id: string }>(path: string, body: unknown, projectId = project) =>
     json<T>(call(admin, 'POST', path, body, projectId), 201)
   const refusal = async (res: Response) => [res.status, (await problemOf(res)).code]
+  /** Маршруты вне `/v1` отвечают одним `code`, без общей части RFC 9457. */
+  const roleRefusal = async (res: Response) => [
+    res.status,
+    ((await res.json()) as { code: string }).code,
+  ]
 
   const managerPermissions = () => {
     const template = ROLE_TEMPLATES.find((t) => t.key === 'manager')
@@ -183,12 +188,12 @@ describe('доступ роли к воронкам: настройка и де�
     it('список — хотя бы одна воронка этого проекта; запрос без него прежний не меняет', async () => {
       const put = (permissions: unknown) =>
         call(admin, 'PUT', `/roles/${roles.manager}`, { permissions })
-      expect(await refusal(await put({ ...managerPermissions(), pipelines: [] }))).toEqual([
+      expect(await roleRefusal(await put({ ...managerPermissions(), pipelines: [] }))).toEqual([
         400,
         'INVALID_ROLE',
       ])
       expect(
-        await refusal(await put({ ...managerPermissions(), pipelines: [randomUUID()] })),
+        await roleRefusal(await put({ ...managerPermissions(), pipelines: [randomUUID()] })),
       ).toEqual([422, 'PIPELINE_NOT_FOUND'])
       const { pipelines: _none, ...rest } = managerPermissions()
       const saved = await json<RoleSummary>(put(rest))
@@ -200,10 +205,10 @@ describe('доступ роли к воронкам: настройка и де�
         call(chief, 'PUT', `/roles/${roleId}`, {
           permissions: { ...managerPermissions(), pipelines },
         })
-      expect(await refusal(await put(roles.chief, 'all'))).toEqual([403, 'OWN_ROLE'])
+      expect(await roleRefusal(await put(roles.chief, 'all'))).toEqual([403, 'OWN_ROLE'])
       for (const wider of ['all', [open.id, closed.id]] as const) {
         expect(
-          await refusal(await put(roles.manager, wider === 'all' ? 'all' : [...wider])),
+          await roleRefusal(await put(roles.manager, wider === 'all' ? 'all' : [...wider])),
         ).toEqual([403, 'EXCEEDS_OWN_PERMISSIONS'])
       }
       await setPipelines([open.id], [open.id, closed.id])
@@ -283,7 +288,11 @@ describe('доступ роли к воронкам: настройка и де�
     expect(rest).toEqual([])
     expect([first?.recordId, second?.recordId].sort()).toEqual([hidden, none].sort())
     expect(first?.title).toBeNull()
-    expect({ ...first, recordId: '', position: 0 }).toEqual({ ...second, recordId: '', position: 0 })
+    expect({ ...first, recordId: '', position: 0 }).toEqual({
+      ...second,
+      recordId: '',
+      position: 0,
+    })
     expect((await dealRow(visible)).archived_at).not.toBeNull()
     expect((await dealRow(hidden)).archived_at).toBeNull()
 
@@ -296,12 +305,18 @@ describe('доступ роли к воронкам: настройка и де�
 
     // По фильтру: в операции только видимые сделки.
     const started = await json<{ id: string }>(
-      bulk.launch(chief, DEAL_BULK_ACTIONS.archive, [], {}, {
-        body: {
-          action: DEAL_BULK_ACTIONS.archive,
-          selection: { filter: { and: [{ field: 'owner', op: 'eq', value: manager.id }] } },
+      bulk.launch(
+        chief,
+        DEAL_BULK_ACTIONS.archive,
+        [],
+        {},
+        {
+          body: {
+            action: DEAL_BULK_ACTIONS.archive,
+            selection: { filter: { and: [{ field: 'owner', op: 'eq', value: manager.id }] } },
+          },
         },
-      }),
+      ),
       202,
     )
     await bulk.run(started.id)

@@ -18,9 +18,9 @@ import type {
 } from '../../../components/custom-fields/project-members.ts'
 import type { LineValues } from '../../../components/deal-products/deal-products.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
-import type { DealWarnings } from '../owner-warning.ts'
 import type { LoseInput } from '../deals-api.ts'
 import { type OpenDeals, openDealsPath } from '../open-deals-hint.tsx'
+import type { DealWarnings } from '../owner-warning.ts'
 
 // Запросы карточки сделки к API (тикет crm-deals/13): сделка и её действия
 // (apps/api/src/deals/deals.ts), воронки и причины проигрыша, контакты и организация сделки,

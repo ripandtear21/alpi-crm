@@ -6,6 +6,7 @@ import {
   ROLE_TEMPLATES,
   type RolePermissions,
 } from '@alpi/shared'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import {
@@ -313,8 +314,9 @@ const READS: Checks = {
     { path: '/v1/contacts/export.csv?columns=name,openDeals,closedDeals' },
   ],
   'GET /v1/contacts/:id': (w) => [{ path: `/v1/contacts/${w.contact}`, status: 200 }],
+  // Основной контакт недоступной сделки не удалить — как и до ролей с воронками.
   'GET /v1/contacts/:id/removal': (w) => [
-    { path: `/v1/contacts/${w.contact}/removal`, status: 200 },
+    { path: `/v1/contacts/${w.contact}/removal`, status: 403 },
   ],
   'GET /v1/contacts/:id/merges': (w) => [{ path: `/v1/contacts/${w.contact}/merges` }],
   'GET /v1/contacts/:id/registrations': (w) => [
@@ -865,7 +867,7 @@ describe('воронка, закрытая роли, не видна ни в о�
     app = createApp({
       auth: h.auth,
       db: h.appDb,
-      bulk: { actions: DEAL_BULK_REGISTRY, enqueue: async () => {} },
+      bulk: { actions: new Map(DEAL_BULK_REGISTRY), enqueue: async () => {} },
     })
     admin = await h.signIn('owner')
     chief = await h.signIn()
@@ -990,6 +992,22 @@ describe('воронка, закрытая роли, не видна ни в о�
         startDate: '2030-01-11',
       })
     ).id
+    // Доставки пишет фоновая задача, в тесте её нет: события обеих сделок стоят в журнале адреса.
+    await h.owner
+      .insertInto('webhook_delivery')
+      .columns(['project_id', 'event_id', 'endpoint_id', 'next_attempt_at'])
+      .expression(
+        h.owner
+          .selectFrom('webhook_event as e')
+          .where('e.entity_id', 'in', [openDeal.id, hidden.deal])
+          .select([
+            'e.project_id',
+            'e.id',
+            sql<string>`${endpoint.id}::uuid`.as('endpoint_id'),
+            sql<Date>`now()`.as('next_attempt_at'),
+          ]),
+      )
+      .execute()
     // Правка скрытой сделки ключом API: её видят отмена изменений ключа и журнал.
     const byKey = await key.call(app, 'PATCH', `/v1/deals/${hidden.deal}`, {
       body: { amount: SECRET_AMOUNT + 1 },

@@ -26,8 +26,8 @@ import { type PermissionsEnv, requireStandalone } from '../middleware/permission
 // - GET /system-audit — системный журнал (входы, 2FA), только владельцу системы: читает его
 //   функция базы system_audit_events, она же проверяет владельца.
 // - Роли, которой открыты не все воронки (тикет crm-build/33), журнал проекта не показывает записи о
-//   закрытых воронках, их этапах, источниках и сделках (visibleRow): право на журнал воронку не
-//   открывает. Общие числа операций (выгрузка, массовая операция) остаются: они о самой операции.
+//   закрытых воронках, их этапах, источниках и сделках и записи, где такая воронка или этап названы в
+//   подробностях (visibleRow): право на журнал воронку не открывает. Общие числа операций (выгрузка, массовая операция) остаются: они о самой операции.
 // Страницы: новые сверху, курсор — (occurred_at, id) последней записи страницы.
 
 const DEFAULT_LIMIT = 50
@@ -189,12 +189,14 @@ const ROW_DEAL = sql`(case
 
 /**
  * Строка журнала `l` — не о закрытом роли: воронка, этап, источник приёма или сделка. Стёртой сделки
- * воронку уже не узнать, поэтому строк о ней такой роли нет. Набор проекта назвал бы все воронки.
+ * воронку уже не узнать, поэтому строк о ней такой роли нет. Подробности называют воронки и этапы по
+ * id где угодно — видимость поля, список роли, фильтр выгрузки, порядок, — поэтому ищем id во всём
+ * тексте. Набор проекта называет воронки кодами, без id.
  */
 function visibleRow(access: PipelineAccess) {
   if (access === 'all') return sql<SqlBool>`true`
   const open = (column: string) => pipelineInAccess(sql.ref(column), access)
-  return sql<SqlBool>`(l.action not in ('project.preset_applied', 'pipeline.reordered')
+  return sql<SqlBool>`(l.action <> 'project.preset_applied'
     and case l.entity_type
       when 'pipeline' then ${pipelineInAccess(sql`l.entity_id::uuid`, access)}
       when 'stage' then exists (select 1 from stage s
@@ -204,7 +206,11 @@ function visibleRow(access: PipelineAccess) {
       else true end
     and (${ROW_DEAL} is null
       or exists (select 1 from deal d where d.id = ${ROW_DEAL} and ${open('d.pipeline_id')}))
-    and not ${dealInClosedPipeline(sql`(l.details ->> 'mergedDealId')::uuid`, access)})`
+    and not ${dealInClosedPipeline(sql`(l.details ->> 'mergedDealId')::uuid`, access)}
+    and not exists (select 1 from pipeline p left join stage s on s.pipeline_id = p.id
+      where not ${open('p.id')}
+        and (strpos(lower(l.details::text), p.id::text) > 0
+          or strpos(lower(l.details::text), s.id::text) > 0)))`
 }
 
 /** Подробности отмены слияния без id сделок, закрытых от роли: `skipped` — что не вернулось. */

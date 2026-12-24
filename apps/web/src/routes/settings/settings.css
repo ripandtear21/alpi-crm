@@ -135,6 +135,11 @@
   font-size: var(--fs-small);
 }
 
+/* Подсказка внутри формы — своей строкой, а не рядом с кнопкой. */
+.directory__hint--line {
+  flex-basis: 100%;
+}
+
 .directory__mark {
   color: var(--ink-3);
   font: 400 var(--fs-meta) / var(--lh-meta) var(--ff-text);
