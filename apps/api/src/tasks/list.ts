@@ -267,8 +267,8 @@ function ownDays({ from, to }: { from?: string; to?: string }, zones: TimeZones)
 
 /**
  * Пояса списка для запроса `c`: следующая страница — в поясе первой. null — нужен только пояс
- * проекта (личного нет или он тот же): его читает сам запрос списка, как прежде, без отдельного
- * обращения к базе. Фильтру (`filtered`) пояса нужны всегда.
+ * проекта: его читает сам запрос списка, как прежде, без отдельного обращения к базе. С личным
+ * поясом пояс проекта уже прочитан вместе с участием. Фильтру (`filtered`) пояса нужны всегда.
  */
 export async function taskListZones(
   c: Ctx,
@@ -276,10 +276,10 @@ export async function taskListZones(
   filtered: boolean,
 ): Promise<Result<TimeZones | null>> {
   const project = c.get('projectTimeZone')
-  const known = filtered || project === null ? null : zonesOf(project, c.get('timeZone'))
-  const own = known !== null && ownDay(known)
-  if (!filtered && !own && !hasOwnZone(cursor)) return ok(null)
-  const zones = await pageZones(c.get('db'), known ?? (await requestZones(c)), cursor)
+  if (!filtered && project === null && !hasOwnZone(cursor)) return ok(null)
+  const current =
+    filtered || project === null ? await requestZones(c) : zonesOf(project, c.get('timeZone'))
+  const zones = await pageZones(c.get('db'), current, cursor)
   return zones ? ok(zones) : invalid('cursor')
 }
 
