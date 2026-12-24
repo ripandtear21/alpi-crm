@@ -36,6 +36,8 @@ export const LINE_QUANTITY_DECIMALS = 6
 export const LINE_PERCENT_DECIMALS = 4
 /** Наибольшая длина примечания строки. */
 export const MAX_LINE_COMMENT_LENGTH = 5_000
+/** Сколько строк принимает создание сделки (`products`); остальные добавляются к готовой сделке. */
+export const MAX_NEW_DEAL_LINES = 100
 
 /** То, что в строке правит человек; товар и id строки не меняются. */
 export const LINE_VALUE_FIELDS = [

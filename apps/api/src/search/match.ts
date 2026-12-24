@@ -6,8 +6,9 @@ import { withPhoneKey } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import type { Viewer } from '../roles/scope.ts'
 
-// Как строка поиска превращается в условия и кандидатов: общее у быстрого поиска (search.ts) и
-// выбора контакта в окнах, `GET /v1/contacts?q=` (contacts/contacts.ts, тикет crm-deals/19). Правила
+// Как строка поиска превращается в условия и кандидатов: общее у быстрого поиска (search.ts),
+// выбора контакта в окнах, `GET /v1/contacts?q=` (contacts/contacts.ts, тикет crm-deals/19), и
+// поиска на экране «Дублі» (duplicates/routes.ts, тикет crm-deals/31). Правила
 // и причины — в шапке search.ts.
 
 /** Короче — быстрый поиск не ищет. */
@@ -92,7 +93,8 @@ export async function rankedRows<T>(
   return build('all').execute()
 }
 
-const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
+/** Имя контакта одной строкой — столбцы таблицы `contact` запроса. */
+export const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
 
 /** Подзапрос id контактов, подходящих под запрос, — ещё без корзины и охвата. */
 export function contactCandidates(match: ContactMatch, matches: TextMatches = 'all') {
@@ -108,6 +110,26 @@ export function contactCandidates(match: ContactMatch, matches: TextMatches = 'a
       // политикой.
       return withPhoneKey(match.key)
   }
+}
+
+/**
+ * Какие из контактов `ids` подходят под запрос. Корзину и охват проверил вызывающий: сюда приходят
+ * только контакты, которые пользователь и так видит.
+ */
+export async function matchingAmong(
+  db: Kysely<Database>,
+  match: ContactMatch,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  if (match.kind === 'text') await setSimilarityThreshold(db, WORD_SIMILARITY_THRESHOLD)
+  const rows = await db
+    .selectFrom('contact')
+    .select('id')
+    .where('id', '=', sql<string>`any(${sql.val(ids)}::uuid[])`)
+    .where('id', 'in', contactCandidates(match))
+    .execute()
+  return new Set(rows.map((row) => row.id))
 }
 
 /** Контакты под запрос в охвате чтения, вне корзины: первые `limit`. */

@@ -15,13 +15,16 @@ import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../con
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
+import { MAX_QUERY_LENGTH, MIN_QUERY_LENGTH, matchingAmong, parseMatch } from '../search/match.ts'
 import type { DuplicateEntity } from './finder.ts'
 import { buildGroups, type DuplicateGroup, type PairRow } from './groups.ts'
 
 // Экран «Дублі» (тикет crm-intake/05; пункт 33): `/v1/duplicates` (снаружи — /api/v1/duplicates).
 //
-// - GET /?type=contact&cursor=&limit= — группы похожих записей (groups.ts) с причинами и
-//   записями; новые находки сверху. GET /count — число групп: счётчик в шапке. Тип один: дублей у
+// - GET /?type=contact&cursor=&limit=&q= — группы похожих записей (groups.ts) с причинами и
+//   записями; новые находки сверху. `q` (тикет crm-deals/31) — группы, где хотя бы одна запись
+//   подходит по имени, телефону или email, по правилам быстрого поиска (search/match.ts); ищется
+//   только среди групп, которые пользователь видит. Короче двух знаков — без отбора. GET /count — число групп: счётчик в шапке. Тип один: дублей у
 //   сделок не бывает (тикет crm-deals/17).
 // - POST /not-duplicate { type, a_id, b_id } — отметка «не дубль»: пара пропадает и больше не
 //   предлагается ни по одной причине; отметка «возможный дубль», связывающая эти два контакта,
@@ -112,6 +115,18 @@ async function visibleGroups(reader: Reader): Promise<DuplicateGroup[]> {
   const ids = groups.flatMap((group) => group.recordIds)
   const writable = await idsInScope(reader, ids, reader.scope.write)
   return groups.filter((group) => group.recordIds.every((id) => writable.has(id)))
+}
+
+/** Группы, где хотя бы одна запись подходит под строку поиска `q`. */
+async function groupsMatching(
+  db: Kysely<Database>,
+  groups: DuplicateGroup[],
+  q: string,
+): Promise<DuplicateGroup[]> {
+  if (q.length < MIN_QUERY_LENGTH) return groups
+  const ids = groups.flatMap((group) => group.recordIds)
+  const matching = await matchingAmong(db, parseMatch(q), ids)
+  return groups.filter((group) => group.recordIds.some((id) => matching.has(id)))
 }
 
 async function contactRecords(
@@ -210,9 +225,11 @@ async function listGroups(c: Ctx): Promise<Result<Page<DuplicateGroupView>>> {
   if (rawCursor !== undefined && cursor === null) {
     return refuse(400, 'INVALID_DUPLICATES', { path: 'cursor' })
   }
+  const q = c.req.query('q')?.trim() ?? ''
+  if (q.length > MAX_QUERY_LENGTH) return refuse(400, 'INVALID_DUPLICATES', { path: 'q' })
   if (!(await allowed(c))) return refuse(403, 'PERMISSION_DENIED')
   const r = await reader(c)
-  const groups = await visibleGroups(r)
+  const groups = await groupsMatching(r.db, await visibleGroups(r), q)
   const rest = cursor === null ? groups : groups.filter((group) => after(group, cursor))
   const page = rest.slice(0, limit)
   const ids = page.flatMap((group) => group.recordIds)
