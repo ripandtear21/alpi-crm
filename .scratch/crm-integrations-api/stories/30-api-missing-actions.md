@@ -91,7 +91,7 @@ Code: `apps/api/src/http/idempotency.ts:264-281` · key lines: 265, 266, 278
 
 ## 5. Контакт со сделками ключ удаляет только с явным выбором
 
-Code: `apps/api/src/contacts/contacts.ts:1304-1314` · key lines: 1306, 1307, 1310
+Code: `apps/api/src/contacts/contacts.ts:1307-1317` · key lines: 1309, 1310, 1313
 ```ts
 function readDealsDecision(c: Ctx): Result<DealsDecision | null> {
   const confirm = c.req.query('confirm')
