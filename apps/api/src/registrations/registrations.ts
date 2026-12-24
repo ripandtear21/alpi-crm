@@ -6,8 +6,8 @@ import {
   type Page,
   phoneLinkKey,
   type RegistrationMark,
-  registrationPhone,
   type RolePermissions,
+  registrationPhone,
   type Scope,
 } from '@alpi/shared'
 import type { z } from '@hono/zod-openapi'
