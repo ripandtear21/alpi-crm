@@ -6,6 +6,7 @@ import {
   type Page,
   phoneLinkKey,
   type RegistrationMark,
+  type RolePermissions,
   registrationPhone,
   type Scope,
 } from '@alpi/shared'
@@ -47,7 +48,7 @@ import {
   type RegistrationSchema,
   SCOPED_PERIOD_DAYS,
 } from './openapi.ts'
-import { registrationInScope } from './scope.ts'
+import { registrationReadPredicate } from './scope.ts'
 
 // Чтение регистраций (тикет crm-intake/09): `/v1/registrations/:id`, `/v1/deals/:id/registrations`
 // и `/v1/contacts/:id/registrations`; открыты ключу API и карточкам apps/web. Выгрузка за период —
@@ -93,7 +94,7 @@ const REGISTRATIONS_SORT = 'createdAt:desc'
 export interface Reader {
   db: Kysely<Database>
   viewer: Viewer
-  dealScope: Scope
+  permissions: RolePermissions
   /** Охват чтения контактов; null — у роли нет права «контакты: смотреть». */
   contactScope: Scope | null
 }
@@ -104,21 +105,21 @@ async function readerOf(c: Ctx): Promise<Reader> {
   return {
     db,
     viewer: await requestViewer(db, c.get('actor')),
-    dealScope: permissions.scopes.deals.read,
+    permissions,
     contactScope: can(permissions, 'contacts', 'view') ? permissions.scopes.contacts.read : null,
   }
 }
 
 /** Строки регистраций, видимые читателю, с названием источника и сделки. */
-function selectVisible({ db, dealScope, viewer }: Reader) {
-  return db
+function selectVisible(reader: Reader) {
+  return reader.db
     .selectFrom('registration as r')
     .innerJoin('intake_source as s', 's.id', 'r.intake_source_id')
     .leftJoin('deal as d', 'd.id', 'r.deal_id')
     .selectAll('r')
     .select(['s.name as source_name', 'd.title as deal_title'])
     .select(isoMicros('r.created_at').as('cursor_at'))
-    .where(registrationInScope(dealScope, viewer))
+    .where(registrationReadPredicate(reader))
 }
 
 type Row = Awaited<ReturnType<ReturnType<typeof selectVisible>['executeTakeFirstOrThrow']>>

@@ -14,7 +14,7 @@ import {
 } from './deal-core.ts'
 import { DEAL_MERGE_REGISTRY, type MovedAmount } from './deal-registry.ts'
 import { mergedRefusal } from './merged.ts'
-import { planAll } from './registry.ts'
+import { liveNotes, planAll } from './registry.ts'
 import {
   deadlockRefusal,
   type MergeView,
@@ -122,7 +122,7 @@ async function preview(
     labels: of('deal_label').length,
     overLimitLabelIds: of('deal_label_over_limit').map((item) => item.itemId ?? ''),
     primaryContactId: primary ? (primary.value as { contactId: string }).contactId : null,
-    notes: of('note').length,
+    notes: await liveNotes(ctx, items),
     files: of('file').length,
     ...(await taskCounts(ctx, items)),
   })

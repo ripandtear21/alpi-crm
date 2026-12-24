@@ -570,6 +570,21 @@ describe('слияние сделок', () => {
       })
     })
 
+    it('заметка в корзине: предпросмотр её не считает, но переходит и она (тикет crm-deals/30)', async () => {
+      const { survivor, merged } = await pair()
+      const notes = [await addNote(merged.id, 'Жива'), await addNote(merged.id, 'Видалена')]
+      const path = `/v1/deals/${merged.id}/notes/${notes[1]?.id}`
+      expect((await call(admin, 'DELETE', path)).status).toBe(204)
+      const preview = await json<DealMergePreview>(
+        await call(admin, 'POST', `/v1/deals/${survivor.id}/merge/preview`, {
+          merge_deal_id: merged.id,
+        }),
+      )
+      expect(preview.notes).toBe(1)
+      await json(await merge(survivor.id, merged.id))
+      expect(await rowsOf('note', survivor.id)).toEqual(notes.map((note) => note.id).sort())
+    })
+
     it('пустая сумма (0): сумма и валюта — из второй; строки второй в той же валюте не меняются', async () => {
       const { survivor, merged } = await pair({ merged: { amount: 250, currency: 'USD' } })
       await json(

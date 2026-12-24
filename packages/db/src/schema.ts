@@ -191,6 +191,11 @@ export interface ExternalLinkTable {
    * null — не ссылка `user` или неизвестен.
    */
   source_email: Generated<string | null>
+  /**
+   * Только у ссылок `note` (migrations/0087_note_edited.ts): версия заметки, которую убрал человек или
+   * ключ API и которой в базе уже нет. Ставит триггер базы; null — такой не было.
+   */
+  removed_version: Generated<Date | string | null>
 }
 
 // Таблицы Better Auth: глобальные, без row-level security. Пишет в них Better Auth
@@ -422,8 +427,9 @@ export interface OrganizationTable {
 }
 
 /**
- * Контакт — человек в проекте. Организация не больше одной; ответственного нет, охват
- * считается от `created_by`. `deleted_at` — в корзине. Владелец (`owner_id`) на охват не влияет.
+ * Контакт — человек в проекте. Организация не больше одной. Охват считается от владельца
+ * (`owner_id`), создателя (`created_by`) и доступных сделок (apps/api/src/contacts/scope.ts, тикет
+ * crm-deals/30). `deleted_at` — в корзине.
  */
 export interface ContactTable {
   id: Generated<string>
@@ -805,8 +811,8 @@ export interface NoteTable {
   created_at: Timestamp
   updated_at: Timestamp
   /**
-   * В корзине (migrations/0033): кладут откат операции и удаление заметки ключом
-   * (migrations/0034); через 30 дней — стирается.
+   * В корзине (migrations/0033): кладут удаление заметки человеком (тикет crm-deals/30) и ключом
+   * (migrations/0034), откат операции и загрузка из Pipedrive; через 30 дней — стирается.
    */
   deleted_at: Date | string | null
   /** Кто положил в корзину: пользователь… */
@@ -822,6 +828,12 @@ export interface NoteTable {
     Date | string | null | undefined,
     Date | string | null
   >
+  /** Последняя правка текста (migrations/0087); null — не меняли. Автор заметки прежний. */
+  edited_at: Generated<Date | string | null>
+  /** Кто изменил: пользователь… */
+  edited_by: Generated<string | null>
+  /** …или ключ API; ровно один и только вместе с `edited_at`. */
+  edited_by_api_key_id: Generated<string | null>
 }
 
 /**

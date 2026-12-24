@@ -542,6 +542,7 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
         deals: [{ id: deal.id, title: deal.title }],
         choices: ['keep', 'trash'],
         registrations: 2,
+        registrationsHidden: false,
       })
       await refused(await call(manager, 'GET', `/v1/contacts/${contact.id}/removal`), 403, {
         code: 'PERMISSION_DENIED',
@@ -950,6 +951,7 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       deals: [{ id: deal.id, title: deal.title }],
       choices: ['keep'],
       registrations: 0,
+      registrationsHidden: false,
     })
     // Сделку в корзину — нельзя: права «сделки: удалять» у роли ключа нет.
     const trash = `${url}?deals=trash&confirm=${deal.id}`

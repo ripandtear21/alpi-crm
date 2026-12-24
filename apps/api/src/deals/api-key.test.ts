@@ -1361,7 +1361,7 @@ describe('запросы сделок по ключу API', () => {
       expect(created.operation_id).not.toBe(rows[0]?.operation_id)
     })
 
-    it('правка заметки по сессии строку истории не пишет', async () => {
+    it('правка заметки человеком — тоже в истории, автор — человек, операции ключа нет (тикет crm-deals/30)', async () => {
       const deal = await seedDeal()
       const note = await json<{ id: string }>(
         await admin.api('POST', `/v1/deals/${deal}/notes`, {
@@ -1377,7 +1377,20 @@ describe('запросы сделок по ключу API', () => {
         })
         expect(res.status, await res.text()).toBe(200)
       }
-      expect(await noteHistory(note.id)).toEqual([])
+      const byAdmin = {
+        field: 'text',
+        actor_id: admin.id,
+        actor_api_key_id: null,
+        operation_id: null,
+      }
+      const rows = await noteHistory(note.id)
+      expect(rows).toHaveLength(2)
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          { ...byAdmin, before: 'Від людини', after: 'Переписано PATCH' },
+          { ...byAdmin, before: 'Переписано PATCH', after: 'Переписано PUT' },
+        ]),
+      )
     })
   })
 

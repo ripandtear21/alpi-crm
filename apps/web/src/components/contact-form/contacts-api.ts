@@ -69,6 +69,8 @@ export interface ContactRecord {
     labels: string[]
     messengers: { label: string | null; value: string }[]
   } | null
+  /** Есть сделки, задачи или заявки контакта, закрытые от пользователя (тикет crm-deals/30). */
+  hasHiddenRecords?: boolean
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -149,8 +151,10 @@ export interface ContactRemoval {
   deals: DependentDeal[]
   /** Только то, на что у пользователя есть право. */
   choices: DealsChoice[]
-  /** Сколько заявок сотрётся, когда контакт удалят из корзины окончательно. */
+  /** Сколько заявок сотрётся, когда контакт удалят из корзины окончательно, — из видимых роли. */
   registrations: number
+  /** Сотрутся и закрытые от пользователя; сколько их, ответ не говорит. */
+  registrationsHidden: boolean
 }
 
 /** Выбор пользователя; `confirm` — id ровно тех сделок, удаление которых он подтвердил. */

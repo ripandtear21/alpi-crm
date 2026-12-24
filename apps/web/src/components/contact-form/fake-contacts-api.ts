@@ -48,6 +48,8 @@ export interface FakeContactsApi extends ContactsApi {
   dealsChoices: DealsChoice[]
   /** Заявки контакта: id контакта → сколько. */
   registrations: Record<string, number>
+  /** Контакты, у которых есть и заявки, закрытые от роли. */
+  registrationsHidden: Set<string>
   /** Телефоны контактов вне охвата: ключ номера → имя менеджера (null — не в работе). */
   foreignPhones: Record<string, string | null>
   /** Подписи номеров: номер, как введён, → подпись. */
@@ -195,6 +197,7 @@ export function fakeContactsApi({
     dealOrganizations: {},
     dealsChoices: ['keep', 'trash'],
     registrations: {},
+    registrationsHidden: new Set(),
     foreignPhones: {},
     phoneLabels: {},
     pipelineList: [
@@ -270,7 +273,11 @@ export function fakeContactsApi({
       return saved(found)
     },
     async contactRemoval(_projectId, id) {
-      return { ...removal(id), registrations: api.registrations[id] ?? 0 }
+      return {
+        ...removal(id),
+        registrations: api.registrations[id] ?? 0,
+        registrationsHidden: api.registrationsHidden.has(id),
+      }
     },
     async removeContact(_projectId, id, decision) {
       const { deals: asked, choices } = removal(id)

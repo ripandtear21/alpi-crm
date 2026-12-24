@@ -245,8 +245,13 @@ export interface TrashItem {
   purgeAt: string
   /** Заметка и файл: запись, к которой они относятся. У записей — null. */
   record: { type: TrashRecordType; id: string } | null
-  /** Контакт: сколько его заявок сотрётся с окончательным удалением. У остальных — null или нет. */
+  /**
+   * Контакт: сколько его заявок, видимых роли, сотрётся с окончательным удалением. У остальных —
+   * null или нет.
+   */
   registrations?: number | null
+  /** Контакт: сотрутся и заявки, закрытые от роли, — без числа (тикет crm-deals/30). */
+  registrationsHidden?: boolean | null
 }
 
 export class ListsApiError extends Error {
