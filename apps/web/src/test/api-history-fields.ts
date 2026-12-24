@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url'
 // ленты требует для него подпись, а не техническое имя.
 //
 // Что читается: списки LOGGED_FIELDS, поля строк (`field: '…'` или `field: КОНСТАНТА`) и списки
-// diffFields(…, ['…']) в файлах, которые зовут recordChanges, и поля переноса истории Pipedrive.
+// diffFields(…, ['…']) в файлах, которые зовут recordChanges или recordChangeOfEach, и поля
+// переноса истории Pipedrive.
 // Поля относятся к видам записей, для которых файл пишет историю. Пользовательские поля
 // (`custom.<код>`) подписывает описание поля (custom-change.tsx) — их здесь нет.
 //
 // Поля не должны теряться молча: список, который разбор не может прочитать целиком, файл из
-// WRITERS без вызовов recordChanges и пропавшее поле из REQUIRED — ошибка, а не короткий список.
+// WRITERS без этих вызовов, recordChangeOfEach без понятного вида записи или поля и пропавшее поле
+// из REQUIRED — ошибка, а не короткий список.
 
 export type HistoryEntity = 'deal' | 'contact' | 'organization'
 const ENTITIES: readonly HistoryEntity[] = ['deal', 'contact', 'organization']
@@ -30,7 +32,7 @@ const LOGGED_FIELDS_OF: Record<HistoryEntity, string> = {
 /** Перенос истории сделок Pipedrive пишет функцией базы, а не recordChanges. */
 const PIPEDRIVE_HISTORY = 'pipedrive-sync/history.ts'
 
-/** Файлы, которые пишут историю сделок, контактов и организаций: без recordChanges — ошибка. */
+/** Файлы, которые пишут историю сделок, контактов и организаций: без её вызовов — ошибка. */
 const WRITERS = [
   'contacts/contacts.ts',
   'deals/bulk.ts',
@@ -46,8 +48,8 @@ const WRITERS = [
   'merge/contact-registry.ts',
   'merge/contacts.ts',
   'merge/deal-core.ts',
+  'organizations/detach.ts',
   'organizations/organizations.ts',
-  'trash/purgers.ts',
 ]
 
 /** Поля, которые API точно пишет: нет хотя бы одного — разбор разошёлся с исходниками. */
@@ -106,6 +108,20 @@ function callsOf(text: string, name: string): string[] {
   })
 }
 
+/**
+ * Виды записей вызова recordChangeOfEach(author, вид, ids, изменение): вид — строка или переменная
+ * цикла `for (const type of ['…'] as const)`; прочитать нельзя — ошибка.
+ */
+function typesOfEach(call: string, text: string, where: string): string[] {
+  const type = call.split(',')[1]?.trim() ?? ''
+  if (/^'\w+'$/.test(type)) return namesOf(type, where)
+  const loop = /^\w+$/.test(type)
+    ? text.match(new RegExp(`for \\(const ${type} of \\[([^\\]]*)\\]`))?.[1]
+    : undefined
+  if (loop === undefined) throw new Error(`${where}: не прочитан вид записи: ${type}`)
+  return namesOf(loop, where)
+}
+
 /** Поля истории записи каждого вида, которые пишет API, по алфавиту. */
 export function apiHistoryFields(): Record<HistoryEntity, string[]> {
   const files = readdirSync(API_SRC, { recursive: true, encoding: 'utf8' })
@@ -140,15 +156,23 @@ export function apiHistoryFields(): Record<HistoryEntity, string[]> {
     if (!texts.has(file)) throw new Error(`нет файла ${file}, который пишет историю`)
   }
   for (const [file, text] of texts) {
-    const calls = file === 'change-log/record.ts' ? [] : callsOf(text, 'recordChanges')
-    if (calls.length === 0 && WRITERS.includes(file)) {
-      throw new Error(`${file}: нет вызовов recordChanges`)
+    if (file === 'change-log/record.ts') continue
+    const calls = callsOf(text, 'recordChanges')
+    const each = callsOf(text, 'recordChangeOfEach')
+    if (calls.length + each.length === 0 && WRITERS.includes(file)) {
+      throw new Error(`${file}: нет вызовов recordChanges и recordChangeOfEach`)
     }
     const entities = new Set<HistoryEntity>(file === PIPEDRIVE_HISTORY ? ['deal'] : [])
     for (const call of calls) {
       const type = call.match(/\btype: '(\w+)'/)?.[1]
       // Вид записи — переменная (`{ type, id }`): история может быть любой записи.
       for (const entity of ENTITIES) if (!type || type === entity) entities.add(entity)
+    }
+    for (const call of each) {
+      const where = `${file}, recordChangeOfEach`
+      if (rowFields(call).length === 0) throw new Error(`${where}: не прочитано поле истории`)
+      const types = typesOfEach(call, text, where)
+      for (const entity of ENTITIES) if (types.includes(entity)) entities.add(entity)
     }
     if (entities.size === 0) continue
     const compared = callsOf(text, 'diffFields').flatMap((call) => {

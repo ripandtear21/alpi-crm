@@ -48,6 +48,9 @@
     "entity": {
       "deal": "Угоди",
       "contact": "Контакти",
+      "organization": "Організації",
+      "note": "Нотатки",
+      "file": "Файли",
       "registration": "Реєстрації",
       "operation": "Операції",
       "task": "Задачі",

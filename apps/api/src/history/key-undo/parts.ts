@@ -7,8 +7,7 @@ import { dealContextOf } from '../../deals/store.ts'
 import { editedBy } from '../../notes/edited.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
-import { type AttachedType, trashAttached } from '../../trash/attached.ts'
-import { OUT_OF_TRASH } from '../../trash/mark.ts'
+import { type AttachedType, restoreAttached, trashAttached } from '../../trash/attached.ts'
 import { skipWhole } from '../undo/engine.ts'
 import {
   CONTACT_UNDO_BASE,
@@ -170,7 +169,7 @@ async function untrashAttached(
   ctx: UndoContext,
 ): Promise<FieldChange> {
   if (!can(ctx.access.permissions, 'trash', 'edit')) throw new UndoRefusal('PERMISSION_DENIED')
-  await trx.updateTable(table).set(OUT_OF_TRASH).where('id', '=', id).execute()
+  await restoreAttached(trx, table, id, ctx)
   return { field: 'deletedAt', before: new Date(deletedAt).toISOString(), after: null }
 }
 

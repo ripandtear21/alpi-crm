@@ -1,7 +1,8 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { UUID } from '../contacts/http.ts'
-import { trashedBy } from './mark.ts'
+import { emitAttachedEvent } from '../events/attached-events.ts'
+import { OUT_OF_TRASH, trashedBy } from './mark.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
 // кладёт откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05), удаление ключом
@@ -20,7 +21,8 @@ export type AttachedType = (typeof ATTACHED_TYPES)[number]
  * Кладёт заметку или файл `id` в корзину от имени `author`: пользователь или ключ API. `db` —
  * транзакция проекта: RLS показывает только его строки. Охват и права проверяет вызывающий (движок
  * отката, маршрут записи), он же блокирует запись до вложения. Время корзины — положено; null —
- * такой живой заметки или файла нет (уже в корзине, стёрта, другой проект).
+ * такой живой заметки или файла нет (уже в корзине, стёрта, другой проект). Здесь же — событие
+ * `note.trashed` или `file.trashed` (тикет crm-integrations-api/32); без автора его нет.
  */
 export async function trashAttached(
   db: Kysely<Database>,
@@ -34,7 +36,35 @@ export async function trashAttached(
     .set({ deleted_at: sql`now()`, ...trashedBy(author) })
     .where('id', '=', id.toLowerCase())
     .where('deleted_at', 'is', null)
-    .returning('deleted_at')
+    .returning(['deleted_at', 'project_id', 'deal_id', 'contact_id', 'organization_id'])
     .executeTakeFirst()
-  return row?.deleted_at ? new Date(row.deleted_at) : null
+  if (!row?.deleted_at) return null
+  if (author.actorId || author.actorApiKeyId) {
+    const by = { ...author, db, projectId: row.project_id }
+    await emitAttachedEvent(by, `${type}.trashed`, id.toLowerCase(), row)
+  }
+  return new Date(row.deleted_at)
+}
+
+/**
+ * Возвращает заметку или файл `id` из корзины от имени `author` — с событием `note.restored` или
+ * `file.restored` (тикет crm-integrations-api/32). Права, охват, блокировка и строка истории — у
+ * вызывающего: маршрута записи или отмены изменений ключа (history/key-undo/parts.ts).
+ */
+export async function restoreAttached(
+  db: Kysely<Database>,
+  type: AttachedType,
+  id: string,
+  author: Parameters<typeof trashedBy>[0],
+): Promise<void> {
+  const row = await db
+    .updateTable(type)
+    .set(OUT_OF_TRASH)
+    .where('id', '=', id)
+    .where('deleted_at', 'is not', null)
+    .returning(['project_id', 'deal_id', 'contact_id', 'organization_id'])
+    .executeTakeFirst()
+  if (!row) return
+  const by = { ...author, db, projectId: row.project_id }
+  await emitAttachedEvent(by, `${type}.restored`, id, row)
 }

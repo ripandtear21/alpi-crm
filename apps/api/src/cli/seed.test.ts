@@ -23,7 +23,7 @@ import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from '../deals/transfer.ts'
 import { DUPLICATE_REASONS } from '../duplicates/finder.ts'
 import { DUPLICATE_SCAN_QUEUE } from '../duplicates/queue.ts'
-import { enqueueFanout, type FanoutMessage, WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
+import { enqueueFanouts, type FanoutMessage, WEBHOOK_FANOUT_QUEUE } from '../events/queue.ts'
 import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
 import type { HistoryOperationItem, UndoProgress } from '../history/routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
@@ -2166,7 +2166,7 @@ describe('pnpm seed', () => {
     // Пауза здесь нулевая, чтобы не ждать; предел попыток — настоящий, очереди рассылки (5 повторов).
     const projectId = randomUUID()
     // Задача без eventId: обработчик рассылки падает на ней.
-    await enqueueFanout(h.owner, { projectId } as FanoutMessage)
+    await enqueueFanouts(h.owner, [{ projectId } as FanoutMessage])
     const job = sql<{ id: string; state: string; retry_count: number; retry_limit: number }>`
       select id, state::text as state, retry_count, retry_limit from pgboss.job
       where name = ${WEBHOOK_FANOUT_QUEUE} and data->>'projectId' = ${projectId}
@@ -2182,7 +2182,7 @@ describe('pnpm seed', () => {
     const freshProjectId = randomUUID()
     const FRESH = 450
     for (let i = 0; i < FRESH; i++) {
-      await enqueueFanout(h.owner, { projectId: freshProjectId, eventId: randomUUID() })
+      await enqueueFanouts(h.owner, [{ projectId: freshProjectId, eventId: randomUUID() }])
     }
     const fresh = sql<{ state: string; n: number }>`
       select state::text as state, count(*)::int as n from pgboss.job

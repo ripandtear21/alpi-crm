@@ -315,7 +315,10 @@ async function handOverTask(
   await reassign({ db: trx, projectId: task.project_id, actorId: initiatorId }, [task], toUserId)
 }
 
-/** Новый владелец контакта или организации: запись и история; событий у этой смены нет. */
+/**
+ * Новый владелец контакта или организации: запись и история; событие — `.updated` с полем ownerId —
+ * выводится из истории (events/record-events.ts).
+ */
 async function changeOwner(
   trx: Transaction<Database>,
   table: 'contact' | 'organization',

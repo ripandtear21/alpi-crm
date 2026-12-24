@@ -1,10 +1,11 @@
 import { withProject } from '@alpi/db'
 import { fullPermissions } from '@alpi/shared'
 import { sql } from 'kysely'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { trashDeal } from '../deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from '../deals/dependents.ts'
 import type { DealContext } from '../deals/store.ts'
+import { startEventQueue } from '../jobs/jobs.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { lead } from './sync-fake.ts'
@@ -266,6 +267,9 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
       .executeTakeFirstOrThrow()
     const permissions = fullPermissions()
     const { id } = await copy(base)
+    // Удаление человеком или ключом шлёт событие: очередь — как у процесса API (index.ts).
+    const queue = await startEventQueue(base.appUrl)
+    onTestFinished(() => queue.stop())
     await withProject(base.app, projectId, async (trx) => {
       const byUser = name === 'by_user'
       const ctx: DealContext = {
