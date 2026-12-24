@@ -7,7 +7,7 @@ import type {
   TeamSummary,
 } from '@alpi/shared'
 import { accessOf } from './fake-access.ts'
-import { type MembersApi, MembersApiError } from './members-api.ts'
+import type { MembersApi } from './members-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
 // Подставной клиент участников и команд для тестов: данные в памяти, вызовы записываются.
@@ -24,12 +24,12 @@ export interface FakeMembersApi extends MembersApi {
   members: MemberListEntry[]
   teams: TeamSummary[]
   /** Сколько записей числится за участниками (нет в карте — ничего). */
-  records: Record<string, Partial<MemberRecords>>
+  records: Record<string, MemberRecords>
   /** Массовые операции передачи: id → ход, который вернёт bulkJob (сразу законченный). */
   jobs: Map<string, BulkJobProgress>
 }
 
-const NO_RECORDS: MemberRecords = { deals: 0, tasks: 0, contacts: 0, organizations: 0 }
+const NO_RECORDS = { deals: 0, tasks: 0, contacts: 0, organizations: 0 }
 
 export function fakeMembersApi({
   access = accessOf('admin'),
@@ -66,7 +66,8 @@ export function fakeMembersApi({
     teams: [],
     records: {},
     jobs: new Map(),
-    async list() {
+    list: async () => structuredClone(api.members),
+    async listWithRecords() {
       return structuredClone(
         api.members.map((m) => ({
           transferJobId: null,
@@ -123,8 +124,8 @@ export function fakeMembersApi({
     async issueTemporaryPassword(_projectId, userId) {
       record('issueTemporaryPassword', userId)
       const member = api.members.find((m) => m.userId === userId)
-      if (!member || member.disabled) throw new MembersApiError(404, 'MEMBER_NOT_FOUND')
-      if (member.hasPassword) throw new MembersApiError(409, 'MEMBER_HAS_PASSWORD')
+      if (!member || member.disabled) throw new RolesApiError(404, 'MEMBER_NOT_FOUND')
+      if (member.hasPassword) throw new RolesApiError(409, 'MEMBER_HAS_PASSWORD')
       member.hasPassword = true
       return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-7654321' }
     },

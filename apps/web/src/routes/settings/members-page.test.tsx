@@ -443,6 +443,14 @@ describe('экран команд', () => {
     expect(screen.queryByRole('button', { name: 'Прибрати Олена' })).toBeNull()
   })
 
+  it('число записей экран не просит: счёт нужен только «Користувачам» (тикет crm-build/28)', async () => {
+    const api = fakeMembersApi()
+    const counted = vi.spyOn(api, 'listWithRecords')
+    await renderAt('/settings/teams', 'uk', api)
+    expect(await screen.findByText('Команд ще немає.')).toBeTruthy()
+    expect(counted).not.toHaveBeenCalled()
+  })
+
   it('отключённый участник в составе команды помечен', async () => {
     const api = fakeMembersApi()
     api.teams = [

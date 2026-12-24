@@ -34,8 +34,8 @@ export interface MemberListEntry extends MemberSummary {
 export const TRANSFER_KINDS = ['deals', 'tasks', 'contacts', 'organizations'] as const
 export type TransferKind = (typeof TRANSFER_KINDS)[number]
 
-/** Число записей каждого вида, которые ещё за участником. */
-export type MemberRecords = Record<TransferKind, number>
+/** Число записей, которые ещё за участником; вида, который роль не смотрит, здесь нет. */
+export type MemberRecords = Partial<Record<TransferKind, number>>
 
 /**
  * Участник проекта в справочнике `GET /api/v1/users` (тикет crm-api/04): для ключа API и

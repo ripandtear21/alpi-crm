@@ -4,7 +4,7 @@ import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { DEAL_CURRENCIES, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../../deals/store.ts'
 import { enqueueDuplicateScan } from '../../duplicates/queue.ts'
-import { lockAnyMember } from '../../members/active-member.ts'
+import { lockActiveMember } from '../../members/active-member.ts'
 import {
   type UndoContext,
   type UndoFieldState,
@@ -241,7 +241,7 @@ export async function ownerRefusals(
   const wanted = wantedValues(records, 'ownerId')
   for (const owner of [...new Set(wanted.map(({ value }) => value))].sort()) {
     const member = lock
-      ? await lockAnyMember(trx, owner)
+      ? await lockActiveMember(trx, owner, { allowDisabled: true })
       : await trx
           .selectFrom('project_member')
           .select('user_id')

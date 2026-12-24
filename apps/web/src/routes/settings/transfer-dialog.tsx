@@ -39,7 +39,7 @@ const POLL_MS = 1000
 
 /** Сколько записей всех видов. */
 export const recordsTotal = (records: MemberRecords | undefined): number =>
-  records ? TRANSFER_KINDS.reduce((sum, kind) => sum + records[kind], 0) : 0
+  TRANSFER_KINDS.reduce((sum, kind) => sum + (records?.[kind] ?? 0), 0)
 
 type Step =
   | { kind: 'choose' }

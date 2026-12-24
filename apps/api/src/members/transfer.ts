@@ -11,7 +11,6 @@ import {
   MEMBER_TRANSFER_ACTION,
   mayTransfer,
   memberRecords,
-  NO_RECORDS,
   readMemberTransfer,
 } from './transfer-records.ts'
 
@@ -74,7 +73,8 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
         if (recipients.length < toUserIds.length) return fail(422, 'OWNER_NOT_MEMBER')
       }
 
-      const records = (await memberRecords(db, fromUserId)).get(fromUserId) ?? NO_RECORDS
+      const recordsOf = await memberRecords(db, { permissions, viewer }, fromUserId)
+      const records = recordsOf(fromUserId)
       const row = await db
         .insertInto('bulk_job')
         .values({

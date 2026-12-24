@@ -25,6 +25,7 @@ import {
   type GuardTarget,
 } from '../roles/guard.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
+import { lockActiveMember } from './active-member.ts'
 
 // Все изменения участников проекта — здесь (тикет crm-foundation/06): добавить существующего
 // пользователя, завести нового с временным паролем, назначить роль и команду, флаг «принимает
@@ -38,6 +39,8 @@ import { inSavepoint, sqlState } from '../roles/roles.ts'
 // команде, тимлид не отключён, последний администратор), держит база
 // (packages/db/migrations/0004_roles.ts, 0006_teams.ts, 0076_team_without_lead.ts); её отказы
 // становятся 409.
+//
+// Порядок блокировок у всех: учётная запись, роль, команда, участники по id (lockTarget).
 
 /** Тот, кто меняет: роль в текущем проекте и id учётной записи. */
 export interface MemberActor extends MemberAccess {
@@ -326,6 +329,19 @@ export async function lockMember(
   }
 }
 
+/**
+ * lockMember для того, кого меняют, вместе со строкой того, кто меняет: её запрос всё равно
+ * заблокирует перед фиксацией (middleware/project-context.ts, stillMember). Обе — здесь и по
+ * порядку id: иначе два администратора, меняющие друг друга, ждали бы друг друга.
+ */
+export async function lockTarget(ctx: MemberContext, userId: string): Promise<LockedMember | null> {
+  const actorId = ctx.actor.userId
+  if (actorId < userId) await lockActiveMember(ctx.db, actorId)
+  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  if (actorId > userId) await lockActiveMember(ctx.db, actorId)
+  return target
+}
+
 /** Команда, которую ведёт `userId`; null — не тимлид. */
 export async function ledTeam(db: Kysely<Database>, userId: string): Promise<string | null> {
   const row = await db
@@ -359,12 +375,13 @@ async function teamExists(db: Kysely<Database>, teamId: string): Promise<boolean
   return row !== undefined
 }
 
-async function loadRole(db: Kysely<Database>, roleId: string) {
-  const role = await db
+/** `lock` — роль не изменят и не удалят до конца транзакции (roles/roles.ts, FOR UPDATE). */
+async function loadRole(db: Kysely<Database>, roleId: string, lock = false) {
+  const query = db
     .selectFrom('role')
     .select(['id', 'name', 'is_admin', 'permissions'])
     .where('id', '=', roleId)
-    .executeTakeFirst()
+  const role = await (lock ? query.forKeyShare() : query).executeTakeFirst()
   return role
     ? { name: role.name, isAdmin: role.is_admin, permissions: effectivePermissions(role) }
     : null
@@ -390,9 +407,9 @@ export async function assignRole(
   userId: string,
   roleId: string,
 ): Promise<Outcome<MemberSummary>> {
-  const role = await loadRole(ctx.db, roleId)
+  const role = await loadRole(ctx.db, roleId, true)
   if (!role) return refuse(404, 'ROLE_NOT_FOUND')
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkAssignment(ctx.actor, target, role, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -657,7 +674,7 @@ export async function issueTemporaryPassword(
   // участие синхронизации (pipedrive-sync/users.ts) идут по очереди, а не крест-накрест через
   // строки участия; пароль и блокировку lockAccount читает уже после блокировки.
   const account = await lockAccount(ctx.db, { id: userId })
-  const target = account ? await lockMember(ctx.db, ctx.projectId, userId) : null
+  const target = account ? await lockTarget(ctx, userId) : null
   if (!account || !target || target.disabled) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -697,7 +714,18 @@ export async function setMemberTeam(
   userId: string,
   teamId: string | null,
 ): Promise<Outcome<MemberSummary>> {
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  // Обе команды — новая и та, которую он ведёт, — до строки участия, как у отключения (lockLedTeam)
+  // и у правки команды. Без этого строку команды взяла бы проверка ссылки уже после участника.
+  await ctx.db
+    .selectFrom('team')
+    .select('id')
+    .where((eb) =>
+      eb.or([eb('lead_user_id', '=', userId), ...(teamId === null ? [] : [eb('id', '=', teamId)])]),
+    )
+    .orderBy('id')
+    .forKeyShare()
+    .execute()
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   if (teamId !== null && !(await teamExists(ctx.db, teamId))) return refuse(404, 'TEAM_NOT_FOUND')
   const failure = checkTeamChange(ctx.actor)
@@ -722,7 +750,7 @@ export async function setAcceptsNewDeals(
   userId: string,
   value: boolean,
 ): Promise<Outcome<MemberSummary>> {
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -744,9 +772,12 @@ export async function disableMember(
   ctx: MemberContext,
   userId: string,
 ): Promise<Outcome<MemberSummary>> {
+  // Чужую учётную запись не блокируем: сначала — есть ли человек в проекте (строка участия не удаляется).
+  const [member] = await listMembers(ctx.db, userId)
+  if (!member) return refuse(404, 'MEMBER_NOT_FOUND')
   await lockAccount(ctx.db, { id: userId })
   const team = await lockLedTeam(ctx.db, userId)
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -785,7 +816,7 @@ export async function enableMember(
   ctx: MemberContext,
   userId: string,
 ): Promise<Outcome<MemberSummary>> {
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)

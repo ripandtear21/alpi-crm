@@ -491,6 +491,42 @@ describe('передача записей участника', () => {
       await json(await start(hr, from.id, ['contacts'], [to.id]), 202)
     })
 
+    it('число записей — только то, что смотрящий видит: вида без права нет, вне охвата — не в счёт', async () => {
+      const seen = async (who: SignedInUser, userId: string) =>
+        (await json<MemberListEntry[]>(await call(who, 'GET', '/members?include=records'))).find(
+          (m) => m.userId === userId,
+        )?.records
+      const from = await newUser()
+      for (const [, , make] of MAKERS) await make(from.id)
+
+      const rolesOnly = await userWith('head', (permissions) => {
+        for (const kind of ALL) permissions.actions[kind] = []
+        permissions.actions.users_roles = ['view']
+      })
+      expect(await seen(rolesOnly, from.id)).toEqual({})
+
+      const lead = await userWith('teamlead', (permissions) => {
+        Object.assign(permissions.actions, {
+          users_roles: ['view'],
+          tasks: ['view'],
+          organizations: [],
+        })
+        permissions.scopes.deals.read = 'team'
+        permissions.scopes.tasks.read = 'team'
+        permissions.scopes.contacts.read = 'own'
+      })
+      expect(await seen(lead, from.id)).toEqual({ deals: 0, tasks: 0, contacts: 0 })
+      const team = await insert('team', { name: `Команда ${++counter}`, lead_user_id: null })
+      await h.owner
+        .updateTable('project_member')
+        .set({ team_id: team })
+        .where('project_id', '=', project)
+        .where('user_id', 'in', [lead.id, from.id])
+        .execute()
+      expect(await seen(lead, from.id)).toEqual({ deals: 1, tasks: 1, contacts: 0 })
+      expect(await recordsOf(from.id)).toEqual(allOnes())
+    })
+
     it('охват «команда»: ни чужих сделок, ни получателя вне команды', async () => {
       const lead = await userWith('teamlead', (permissions) => {
         Object.assign(permissions.actions, { users_roles: ['view', 'edit'] })

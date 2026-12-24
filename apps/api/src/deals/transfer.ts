@@ -1,10 +1,10 @@
 import type { Database } from '@alpi/db'
-import { type Kysely, sql, type Transaction } from 'kysely'
+import { type RawBuilder, type SqlBool, sql, type Transaction } from 'kysely'
 import type { BulkAction } from '../bulk/registry.ts'
 import { BulkRecordError } from '../bulk/registry.ts'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
-import { lockActiveMember } from '../members/active-member.ts'
+import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
 
@@ -28,12 +28,6 @@ export interface TransferParams {
   toUserId: string | null
 }
 
-/** Наибольшая длина id пользователя в параметрах (id Better Auth — 32 символа). */
-const MAX_USER_ID = 100
-
-const isUserId = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID
-
 /** Параметры из запроса; null — не годятся. */
 export function readTransferParams(params: Record<string, unknown>): TransferParams | null {
   const { fromUserId, toUserId } = params
@@ -44,18 +38,13 @@ export function readTransferParams(params: Record<string, unknown>): TransferPar
 }
 
 /**
- * Открытые сделки ответственного `ownerId` в текущем проекте (`db` — транзакция проекта):
- * статус open, в том числе архивные (архив — отметка, а не статус), без удалённых в корзину и
- * слитых с другой сделкой (тикет crm-intake/02: скрытая сделка не мешает отключить участника).
+ * Открытая сделка `alias` — та, что передаётся: статус open, в том числе архивная (архив — отметка, а
+ * не статус), не в корзине и не слитая с другой сделкой.
  */
-export function openDealsOf(db: Kysely<Database>, ownerId: string) {
-  return db
-    .selectFrom('deal')
-    .where('owner_id', '=', ownerId)
-    .where('status', '=', 'open')
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
-}
+export const openDeal = (alias: 'deal' | 'd'): RawBuilder<SqlBool> =>
+  sql.raw(
+    `${alias}.status = 'open' and ${alias}.deleted_at is null and ${alias}.merged_into_id is null`,
+  )
 
 function params(ctx: { params: Record<string, unknown> }): TransferParams {
   const read = readTransferParams(ctx.params)
@@ -86,7 +75,13 @@ export const transferDeals: BulkAction = {
     if (!ownerAllowed(fromUserId, ctx.access.permissions.scopes.deals.write, ctx.viewer)) {
       return []
     }
-    const rows = await openDealsOf(trx, fromUserId).select('id').orderBy('id').execute()
+    const rows = await trx
+      .selectFrom('deal')
+      .select('id')
+      .where('owner_id', '=', fromUserId)
+      .where(openDeal('deal'))
+      .orderBy('id')
+      .execute()
     return rows.map((r) => r.id)
   },
 

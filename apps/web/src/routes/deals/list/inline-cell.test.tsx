@@ -9,7 +9,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../../components/filter-menu/fake-filter-menu-api.ts'
@@ -448,6 +448,28 @@ describe('правка в ячейке списка сделок (тикет crm
     await renderList(lead.api)
     fireEvent.click(await pencil('Альфа', 'Відповідальний'))
     expect(await optionsOf('Альфа')).toEqual(['Без відповідального', LIST_COLLEAGUE.name])
+  })
+
+  it('людей список берёт одним запросом: отключённый — в фильтре, но не среди «кому назначить» (crm-build/28)', async () => {
+    const { api, deal } = setup()
+    // Чужая сделка: свою передают всем участникам, это другой запрос.
+    Object.assign(deal, { ownerId: LIST_COLLEAGUE.id, ownerName: LIST_COLLEAGUE.name })
+    api.ownerList = [LIST_ME, LIST_COLLEAGUE, { id: 'user-gone', name: 'Колишній', disabled: true }]
+    const people = vi.spyOn(api.menu, 'dealOwners')
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Відповідальний'))
+    expect(await optionsOf('Альфа')).toEqual([
+      'Без відповідального',
+      LIST_ME.name,
+      LIST_COLLEAGUE.name,
+    ])
+    fireEvent.click(screen.getByRole('button', { name: /^Фільтр: / }))
+    const popup = await screen.findByRole('dialog', { name: 'Фільтр' })
+    fireEvent.click(within(popup).getByRole('tab', { name: 'Власники' }))
+    expect(
+      await within(popup).findByRole('menuitemradio', { name: 'Колишній (вимкнений)' }),
+    ).toBeTruthy()
+    expect(people).toHaveBeenCalledTimes(1)
   })
 
   it('массового меню у менеджера нет, «Власники» фильтра прежние', async () => {

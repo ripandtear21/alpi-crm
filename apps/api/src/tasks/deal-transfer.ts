@@ -3,7 +3,7 @@ import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { lockDeals } from '../deals/store.ts'
 import { emitTaskEvent, type TaskEventState } from '../events/task-events.ts'
-import { lockActiveMember, lockAnyMember } from '../members/active-member.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 
 // Открытые задачи идут за сделкой (тикет crm-pipedrive-look/85): ответственный сделки сменился —
@@ -154,7 +154,7 @@ const dealAtMove = sql<string | null>`(
  * dealAtMove; без этого отбора отмена проходила бы историю всех задач операции на каждую сделку, и
  * 20 тыс. сделок возвращались бы сутками (тикет crm-build/28).
  */
-const maybeMovedWith = (dealIds: readonly string[]): RawBuilder<unknown> => sql`
+export const maybeMovedWith = (dealIds: readonly string[]): RawBuilder<unknown> => sql`
   c.entity_id = any(array(
     with recursive kept as (
       select d.project_id, d.id from deal d
@@ -167,7 +167,7 @@ const maybeMovedWith = (dealIds: readonly string[]): RawBuilder<unknown> => sql`
       where t.deleted_at is null
     union
     select l.entity_id from kept join change_log l on l.project_id = kept.project_id
-      and l.entity_type = 'task' and l.field = 'dealId' and l.before #>> '{}' = kept.id::text
+      and l.task_deal_before = kept.id
   ))`
 
 /**
@@ -181,7 +181,7 @@ export async function lockReturningTasks(
   trx: Transaction<Database>,
   undoId: string,
   dealIds: readonly string[],
-  own: { owners: readonly string[]; tasks: readonly string[] } = { owners: [], tasks: [] },
+  own: { owners: readonly string[]; tasks: readonly string[] },
 ): Promise<void> {
   if (dealIds.length > 0) await lockDeals(trx, dealIds)
   const { rows } = await sql<{ id: string; previous: string }>`
@@ -205,7 +205,7 @@ export async function lockReturningTasks(
     ...ofDeals.rows.map((row) => row.id),
     ...rows.map((row) => row.previous),
   ])
-  for (const id of [...previous].sort()) await lockAnyMember(trx, id)
+  for (const id of [...previous].sort()) await lockActiveMember(trx, id, { allowDisabled: true })
   const tasks = new Set([...own.tasks, ...rows.map((row) => row.id)])
   if (tasks.size > 0) await lockRows(trx, 'task', [...tasks])
 }

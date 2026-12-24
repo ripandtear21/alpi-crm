@@ -1,6 +1,13 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, type SqlBool, sql } from 'kysely'
 
+/** Больше символов в id пользователя не бывает (id Better Auth — 32 символа). */
+const MAX_USER_ID = 100
+
+/** Похоже ли значение из запроса на id пользователя. */
+export const isUserId = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID
+
 /**
  * Действующий ли участник `userId` текущего проекта (`db` — транзакция проекта, чужой проект
  * закрывает row-level security). Зовут перед тем, как сделать его ответственным за сделку.
@@ -9,28 +16,21 @@ import { type Kysely, type SqlBool, sql } from 'kysely'
  * disableMember — FOR UPDATE) подождёт, и новая запись попадёт в счётчик отключённого, а уже
  * отключённый — false: назначить на него новое нельзя. Порядок блокировок общий: сделка, потом
  * участник; отключение сделок не блокирует, поэтому взаимной блокировки нет.
+ *
+ * `allowDisabled` — годится и отключённый. Только для отмены (history/): она возвращает запись
+ * прежнему ответственному, а не назначает нового, и отключить человека не значит запретить отмену
+ * (тикет crm-build/28).
  */
-export async function lockActiveMember(db: Kysely<Database>, userId: string): Promise<boolean> {
+export async function lockActiveMember(
+  db: Kysely<Database>,
+  userId: string,
+  { allowDisabled = false } = {},
+): Promise<boolean> {
   const member = await db
     .selectFrom('project_member')
     .select('user_id')
     .where('user_id', '=', userId)
-    .where('disabled_at', 'is', null)
-    .forShare()
-    .executeTakeFirst()
-  return member !== undefined
-}
-
-/**
- * Участник ли `userId` текущего проекта, в том числе отключённый; строка участия — под той же
- * блокировкой. Только для отмены (history/): она возвращает запись прежнему ответственному, а не
- * назначает нового, и отключить человека не значит запретить отмену (тикет crm-build/28).
- */
-export async function lockAnyMember(db: Kysely<Database>, userId: string): Promise<boolean> {
-  const member = await db
-    .selectFrom('project_member')
-    .select('user_id')
-    .where('user_id', '=', userId)
+    .$if(!allowDisabled, (qb) => qb.where('disabled_at', 'is', null))
     .forShare()
     .executeTakeFirst()
   return member !== undefined

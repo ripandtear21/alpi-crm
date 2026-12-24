@@ -3,6 +3,7 @@ import type { Context } from 'hono'
 import { Hono } from 'hono'
 import type { Auth } from '../auth/auth.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import {
   addExistingMember,
   assignRole,
@@ -20,7 +21,7 @@ import {
   setAcceptsNewDeals,
   setMemberTeam,
 } from './service.ts'
-import { memberRecords, NO_RECORDS, runningTransfers } from './transfer-records.ts'
+import { memberRecords, runningTransfers } from './transfer-records.ts'
 
 // Участники проекта (тикет crm-foundation/06): маршруты `/members`, все — в контексте проекта
 // (после projectContext) и под правом «пользователи и роли» на соответствующее действие.
@@ -86,15 +87,18 @@ export function membersRoutes({ auth }: MembersDeps) {
       .get('/', requirePermission('users_roles', 'view'), async (c) => {
         const db = c.get('db')
         const members = await listMembers(db)
-        // Число записей — только экрану «Користувачі»: карточки берут тот же список ради имён, а
-        // счёт проходит все сделки, задачи, контакты и организации проекта.
+        // Число записей — только экрану «Користувачі»: карточки и «Команди» берут тот же список
+        // ради имён, а счёт проходит все сделки, задачи, контакты и организации проекта. Число
+        // нужно и у действующих: передать записи можно до отключения.
         if (c.req.query('include') !== 'records') return c.json<MemberListEntry[]>(members)
-        const records = await memberRecords(db)
-        const jobs = await runningTransfers(memberContext(c))
+        const ctx = memberContext(c)
+        const viewer = await resolveViewer(db, ctx.actor.userId, PROJECT_TEAMS)
+        const recordsOf = await memberRecords(db, { permissions: ctx.actor.permissions, viewer })
+        const jobs = await runningTransfers(ctx)
         return c.json<MemberListEntry[]>(
           members.map((member) => ({
             ...member,
-            records: records.get(member.userId) ?? NO_RECORDS,
+            records: recordsOf(member.userId),
             transferJobId: jobs.get(member.userId) ?? null,
           })),
         )

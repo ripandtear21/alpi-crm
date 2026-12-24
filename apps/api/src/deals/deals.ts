@@ -30,7 +30,7 @@ import {
   requiredText,
   UUID,
 } from '../contacts/http.ts'
-import { type NewOwner, type OwnerWarnings, WITHOUT_DISABLED_OWNER } from '../contacts/owner.ts'
+import { type NewOwner, newOwner, type OwnerWarnings } from '../contacts/owner.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { emitDealChanges, emitDealCreated } from '../events/deal-events.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
@@ -52,7 +52,7 @@ import {
   readCustomInput,
 } from '../fields/values.ts'
 import { retryBusy } from '../http/busy-retry.ts'
-import { isDisabledMember, lockActiveMember } from '../members/active-member.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
@@ -395,19 +395,9 @@ async function resolveOwner(
     : refuse(422, 'OWNER_NOT_MEMBER')
 }
 
-/**
- * Ответственный новой сделки. Ключ API назвал отключённого — сделка создаётся без ответственного, а
- * в ответе предупреждение (contacts/owner.ts, тикет crm-build/28): заявка не теряется.
- */
+/** Ответственный новой сделки; ключ API назвал отключённого — без него (contacts/owner.ts). */
 async function newDealOwner(ctx: DealContext, requested: string | null): Promise<Result<NewOwner>> {
-  const owner = await resolveOwner(ctx, requested, undefined)
-  if (owner.ok) return ok({ ownerId: owner.value })
-  const disabled =
-    owner.code === 'OWNER_NOT_MEMBER' &&
-    ctx.actorId === null &&
-    requested !== null &&
-    (await isDisabledMember(ctx.db, requested))
-  return disabled ? ok(WITHOUT_DISABLED_OWNER) : owner
+  return newOwner(ctx.db, await resolveOwner(ctx, requested, undefined), requested, ctx.actorId)
 }
 
 // ---- Изменение и история --------------------------------------------------------------------

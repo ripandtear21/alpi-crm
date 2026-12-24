@@ -506,6 +506,11 @@ export interface ChangeLogTable {
    * pipedrive_replace_deal_history), null — своя строка CRM. Роль приложения столбец не пишет.
    */
   source: ColumnType<'pipedrive' | null, never, never>
+  /**
+   * Сделка, от которой отвязали задачу (`before` поля `dealId`), — для поиска по индексу
+   * (migrations/0076_team_without_lead.ts); у остальных строк null. Ставит триггер.
+   */
+  task_deal_before: ColumnType<string | null, never, never>
 }
 
 /** Вид операции: массовая операция, изменяющий запрос ключа API, откат. */

@@ -83,7 +83,7 @@ function MembersEditor({
   const members = useQuery({
     // Свой ключ под общим `members`: карточки берут тот же список без числа записей.
     queryKey: [...membersKey, 'records'],
-    queryFn: () => api.list(projectId),
+    queryFn: () => api.listWithRecords(projectId),
     retry: false,
   })
   const teams = useQuery({

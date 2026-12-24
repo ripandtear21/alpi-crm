@@ -43,7 +43,12 @@ import {
   filterMenuKeys,
   useSavedFilters,
 } from '../../components/filter-menu/filter-menu-queries.ts'
-import { useFilterOwners, useOwnerOptions } from '../../components/filter-menu/filter-owners.ts'
+import {
+  filterOwnersQuery,
+  useAssignees,
+  useFilterOwners,
+  useOwnerOptions,
+} from '../../components/filter-menu/filter-owners.ts'
 import { PinnedFilters } from '../../components/filter-menu/pinned-filters.tsx'
 import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
 import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
@@ -558,11 +563,8 @@ function BoardView({
     queryFn: () => api.pipelines(projectId),
     retry: false,
   })
-  const owners = useQuery({
-    queryKey: boardKey(projectId, 'owners'),
-    queryFn: () => api.owners(projectId),
-    retry: false,
-  })
+  const ownersQuery = filterOwnersQuery(api.menu, projectId)
+  const assignees = useAssignees(ownersQuery) ?? []
   const teams = useQuery({
     queryKey: boardKey(projectId, 'teams'),
     queryFn: () => api.menu.teams(projectId),
@@ -688,7 +690,7 @@ function BoardView({
   const cardFormat: CustomFormat = {
     language: i18n.language,
     formatter: format,
-    users: new Map((owners.data ?? []).map((o) => [o.id, o.name] as const)),
+    users: new Map(assignees.map((o) => [o.id, o.name] as const)),
     yes: t('card.yes'),
     no: t('card.no'),
   }
@@ -854,7 +856,7 @@ function BoardView({
                         projectId={projectId}
                         pipelines={active}
                         pipelineId={pipeline.id}
-                        ownersKey={boardKey(projectId, 'owners')}
+                        ownersQuery={ownersQuery}
                         userId={userId}
                         onClose={() => showWindow(null)}
                         onCreated={() => {
@@ -1366,7 +1368,7 @@ function BoardView({
           fields={customFields}
           values={filling.deal.custom ?? {}}
           permissions={access.data?.permissions ?? null}
-          members={(owners.data ?? []).map((o) => ({
+          members={assignees.map((o) => ({
             userId: o.id,
             name: o.name,
             disabled: false,

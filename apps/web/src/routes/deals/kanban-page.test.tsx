@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
 import {
@@ -1228,6 +1228,22 @@ describe('форма «+ Угода»', () => {
     fireEvent.click(await screen.findByRole('button', { name: '+ Угода' }))
     return screen.findByRole('form', { name: 'Нова угода' })
   }
+
+  it('ответственные — люди доски без отключённых, своего запроса за ними нет (crm-build/28)', async () => {
+    const api = fakeDealsApi()
+    const people = vi
+      .spyOn(api.menu, 'dealOwners')
+      .mockResolvedValue([FAKE_ME, { id: 'user-gone', name: 'Колишній', disabled: true }])
+    const own = vi.spyOn(api, 'owners')
+    await renderKanban({ api })
+    const open = await screen.findByRole('button', { name: '+ Угода' })
+    expect(people).toHaveBeenCalledTimes(1)
+    fireEvent.click(open)
+    const form = await screen.findByRole('form', { name: 'Нова угода' })
+    const owner = within(form).getByRole('combobox', { name: 'Відповідальний' })
+    expect(within(owner).queryByRole('option', { name: /Колишній/ })).toBeNull()
+    expect(own).not.toHaveBeenCalled()
+  })
 
   it("новый контакт: название предзаполнено «Ім'я Прізвище — », ответственный по умолчанию я", async () => {
     const api = fakeDealsApi()

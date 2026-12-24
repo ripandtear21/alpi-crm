@@ -10,7 +10,7 @@ import type { UndoHandlerPart } from '../undo/registry.ts'
 //
 // - Правила общие с остальными сверяемыми полями: кто-то потом сменил ответственного сам — его
 //   правка остаётся. Отключённому запись возвращается тоже (members/active-member.ts,
-//   lockAnyMember).
+//   lockActiveMember, allowDisabled).
 // - Выполненная задача остаётся у нового ответственного: TASK_DONE, как у задач сделки.
 // - Задачи, которые менял ключ API, по-прежнему не откатываются (`bulkOnly`;
 //   .scratch/crm-tasks/spec.md).

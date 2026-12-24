@@ -390,6 +390,8 @@ export async function ensureMember(
       .where('user_id', '=', user.userId)
       .forUpdate()
       .executeTakeFirst()
+  // Отключение снимает тимлида с команды: её строка — раньше участника, как у members/service.ts.
+  if (!user.active) await lockLedTeam(trx, user.userId)
   let member = await findMember()
   let problem: PipedriveIssue | null = null
   if (!member) {
@@ -425,7 +427,6 @@ export async function ensureMember(
     }
   }
   if (member && !user.active && member.disabled_at === null && !(await bannedBySync(trx, user))) {
-    await lockLedTeam(trx, user.userId)
     try {
       await inSavepoint(trx, () =>
         trx

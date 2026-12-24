@@ -8,7 +8,7 @@ import {
   checkTeamLeads,
   dbRefusal,
   ledTeam,
-  lockMember,
+  lockTarget,
   type MemberContext,
   type MemberErrorCode,
   type Outcome,
@@ -90,7 +90,7 @@ async function checkNewLead(
   userId: string,
   teamId: string | null,
 ): Promise<Outcome<{ previousTeam: string | null; name: string }>> {
-  const lead = await lockMember(ctx.db, ctx.projectId, userId)
+  const lead = await lockTarget(ctx, userId)
   if (!lead) return refuse(404, 'MEMBER_NOT_FOUND')
   if (lead.disabled) return refuse(409, 'TEAM_LEAD_DISABLED')
   const led = await ledTeam(ctx.db, userId)
@@ -243,12 +243,16 @@ async function deleteTeam(ctx: MemberContext, teamId: string): Promise<Outcome<n
     .forUpdate()
     .executeTakeFirst()
   if (!team) return refuse(404, 'TEAM_NOT_FOUND')
-  const members = await ctx.db
+  // Удаление меняет строки всей команды, а запрос перед фиксацией блокирует свою: все — сразу и по
+  // порядку id, как у members/service.ts, lockTarget.
+  const locked = await ctx.db
     .selectFrom('project_member')
-    .select('user_id')
-    .where('team_id', '=', teamId)
-    .orderBy('user_id')
+    .select(['user_id', 'team_id'])
+    .where((eb) => eb.or([eb('team_id', '=', teamId), eb('user_id', '=', ctx.actor.userId)]))
+    .orderBy(sql`user_id collate "C"`)
+    .forUpdate()
     .execute()
+  const members = locked.filter((m) => m.team_id === teamId)
   // Удаление выводит из команды всех её участников (ON DELETE SET NULL в базе).
   try {
     await inSavepoint(ctx.db, () => ctx.db.deleteFrom('team').where('id', '=', teamId).execute())

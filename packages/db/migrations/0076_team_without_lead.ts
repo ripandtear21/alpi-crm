@@ -10,8 +10,13 @@ import { type Kysely, sql } from 'kysely'
 //   сотрудников и загрузки из Pipedrive (pipedrive-sync/users.ts). Правило «отключённый — не
 //   тимлид» остаётся: назначить его по-прежнему нельзя (TM001).
 // - Последнего администратора отключить по-прежнему нельзя (AR002, 0004_roles).
-// - Индекс change_log_task_deal_idx: «от какой сделки отвязали задачу» — отмена передачи ищет по нему
-//   задачи своей сделки, а не проходит историю всей операции (tasks/deal-transfer.ts).
+// - change_log.task_deal_before и индекс по нему: «от какой сделки отвязали задачу» — отмена передачи
+//   ищет задачи своей сделки, а не проходит историю всей операции (tasks/deal-transfer.ts). Столбец
+//   uuid, а не выражение before #>> '{}': под row-level security база ищет по индексу только
+//   условием LEAKPROOF, #>> им не является, и под ролью приложения индекс по выражению не работал
+//   бы. Пишет столбец триггер; роль приложения его читает, но не пишет (права на вставку — по
+//   столбцам, 0061). Обычный столбец, а не generated: тот переписал бы всю таблицу под
+//   исключительной блокировкой. Прежние строки «задача сменила сделку» дополняются здесь же.
 // - Политика проекта и права роли приложения на team прежние (0006_teams): новых таблиц нет.
 // - Откат: пока есть команда без тимлида, отказ с их числом, данные не меняются.
 
@@ -54,9 +59,32 @@ async function leadTrigger(db: Kysely<unknown>, body: string) {
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`alter table team alter column lead_user_id drop not null`.execute(db)
   await leadTrigger(db, LEAD_TRIGGER_BODY.drop)
+  await sql`alter table change_log add column task_deal_before uuid`.execute(db)
   await sql`
-    create index change_log_task_deal_idx on change_log (project_id, (before #>> '{}'))
-      where entity_type = 'task' and field = 'dealId'
+    create function public.change_log_task_deal()
+      returns trigger
+      language plpgsql
+      set search_path = pg_catalog, pg_temp
+    as $$
+    begin
+      new.task_deal_before := (new.before #>> '{}')::uuid;
+      return new;
+    end
+    $$
+  `.execute(db)
+  await sql`revoke all on function public.change_log_task_deal() from public`.execute(db)
+  await sql`
+    create trigger change_log_task_deal before insert on change_log
+      for each row when (new.entity_type = 'task' and new.field = 'dealId')
+      execute function public.change_log_task_deal()
+  `.execute(db)
+  await sql`
+    update change_log set task_deal_before = (before #>> '{}')::uuid
+      where entity_type = 'task' and field = 'dealId' and before #>> '{}' is not null
+  `.execute(db)
+  await sql`
+    create index change_log_task_deal_idx on change_log (project_id, task_deal_before)
+      where task_deal_before is not null
   `.execute(db)
 }
 
@@ -73,7 +101,9 @@ export async function down(db: Kysely<unknown>): Promise<void> {
       `откат 0076_team_without_lead невозможен: команд без тимлида — ${without}. Назначьте им тимлида или удалите команды; данные не изменены.`,
     )
   }
-  await sql`drop index change_log_task_deal_idx`.execute(db)
+  await sql`drop trigger change_log_task_deal on change_log`.execute(db)
+  await sql`drop function public.change_log_task_deal()`.execute(db)
+  await sql`alter table change_log drop column task_deal_before`.execute(db)
   await leadTrigger(db, LEAD_TRIGGER_BODY.refuse)
   await sql`alter table team alter column lead_user_id set not null`.execute(db)
 }

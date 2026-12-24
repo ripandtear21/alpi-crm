@@ -5,7 +5,7 @@ import type { ChangeAuthor, FieldChange } from '../../change-log/record.ts'
 import { recordChanges } from '../../change-log/record.ts'
 import { ownerAllowed } from '../../deals/scope.ts'
 import { emitDealChanges } from '../../events/deal-events.ts'
-import { lockAnyMember } from '../../members/active-member.ts'
+import { lockActiveMember } from '../../members/active-member.ts'
 import { returnDealTasks } from '../../tasks/deal-transfer.ts'
 import {
   type UndoContext,
@@ -126,7 +126,7 @@ async function revertOwner(
   if (!inWriteScope(value, ctx)) {
     throw new UndoRefusal('PERMISSION_DENIED')
   }
-  if (value !== null && !(await lockAnyMember(trx, value))) {
+  if (value !== null && !(await lockActiveMember(trx, value, { allowDisabled: true }))) {
     throw new UndoRefusal('OWNER_NOT_MEMBER')
   }
   return {
@@ -195,7 +195,9 @@ async function revertDeal(
       author,
       ctx.undoId,
       id,
-      async (ownerId) => inWriteScope(ownerId, ctx) && (await lockAnyMember(trx, ownerId)),
+      async (ownerId) =>
+        inWriteScope(ownerId, ctx) &&
+        (await lockActiveMember(trx, ownerId, { allowDisabled: true })),
     )
   }
 }

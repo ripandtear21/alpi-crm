@@ -1,5 +1,5 @@
 import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary } from '@alpi/shared'
-import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { FieldDraft } from '../../components/custom-fields/field-values.ts'
@@ -21,6 +21,7 @@ import { LABEL_LIMITS } from '../../components/deal-labels/deal-label-errors.ts'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
+import { type OwnersQuery, useAssignees } from '../../components/filter-menu/filter-owners.ts'
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
@@ -100,18 +101,13 @@ function fieldOfPath(path: string): ErrorField | undefined {
 
 /** «Нова угода», которая сама берёт ответственных: для окна вне экрана (create-window.tsx). */
 export function NewDealWindow({
-  ownersKey,
+  ownersQuery,
   ...props
 }: Omit<Parameters<typeof NewDealDialog>[0], 'owners'> & {
-  /** Ключ кэша, под которым ответственных держит экран. */
-  ownersKey: QueryKey
+  /** Запрос, которым людей держит экран: второго за ними нет. */
+  ownersQuery: OwnersQuery
 }) {
-  const owners = useQuery({
-    queryKey: ownersKey,
-    queryFn: () => props.api.owners(props.projectId),
-    retry: false,
-  })
-  return <NewDealDialog {...props} owners={owners.data} />
+  return <NewDealDialog {...props} owners={useAssignees(ownersQuery)} />
 }
 
 export function NewDealDialog({

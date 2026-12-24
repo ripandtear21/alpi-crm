@@ -42,8 +42,7 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
   const membersKey = projectQueryKey(projectId, 'members')
   const teamsKey = projectQueryKey(projectId, 'teams')
   const members = useQuery({
-    // Свой ключ под общим `members`: карточки берут тот же список без числа записей.
-    queryKey: [...membersKey, 'records'],
+    queryKey: membersKey,
     queryFn: () => api.list(projectId),
     retry: false,
   })

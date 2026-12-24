@@ -112,13 +112,18 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
 /** Участие отключили, пока шёл изменяющий запрос: его транзакция откатывается. */
 class MembershipEnded extends Error {}
 
-/** Участие ещё действует — или его отключил сам же этот запрос (человек отключил себя). */
+/**
+ * Участие ещё действует — или его отключил сам же этот запрос (человек отключил себя; now() —
+ * время начала транзакции, у каждой своё). Строка — FOR SHARE до фиксации: отключение
+ * (members/service.ts) дождётся этой записи, и после его ответа новых записей человека не появится.
+ */
 async function stillMember(trx: Transaction<Database>, userId: string): Promise<boolean> {
   const row = await trx
     .selectFrom('project_member')
     .select('id')
     .where('user_id', '=', userId)
-    .where((eb) => eb.or([eb('disabled_at', 'is', null), eb('disabled_by', '=', userId)]))
+    .where((eb) => eb.or([eb('disabled_at', 'is', null), eb('disabled_at', '=', sql<Date>`now()`)]))
+    .forShare()
     .executeTakeFirst()
   return row !== undefined
 }

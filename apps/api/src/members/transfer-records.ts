@@ -20,11 +20,11 @@ import { type BulkAction, type BulkContext, BulkRecordError } from '../bulk/regi
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope, ownerAllowed } from '../deals/scope.ts'
-import { handOverDeal } from '../deals/transfer.ts'
+import { handOverDeal, openDeal } from '../deals/transfer.ts'
 import type { Viewer } from '../roles/scope.ts'
 import { reassign } from '../tasks/deal-transfer.ts'
-import { taskWritePredicate } from '../tasks/scope.ts'
-import { lockActiveMember } from './active-member.ts'
+import { taskReadPredicate, taskWritePredicate } from '../tasks/scope.ts'
+import { isUserId, lockActiveMember } from './active-member.ts'
 import type { MemberContext } from './service.ts'
 
 // Записи, которые числятся за участником, и их передача другим (тикет crm-build/28; решение
@@ -47,7 +47,6 @@ export const MEMBER_TRANSFER_ACTION = 'members.transfer'
 
 /** Больше получателей за одну передачу не бывает (защита от огромного тела запроса). */
 const MAX_RECIPIENTS = 100
-const MAX_USER_ID = 100
 
 /** Вид передачи → таблица; она же — вид записи в истории. */
 const TABLES = {
@@ -56,12 +55,6 @@ const TABLES = {
   contacts: 'contact',
   organizations: 'organization',
 } as const satisfies Record<TransferKind, string>
-
-/** Открытая сделка `alias`: архив — отметка, а не статус; корзина и слитые — нет. */
-const openDeal = (alias: 'deal' | 'd'): RawBuilder<SqlBool> =>
-  sql.raw(
-    `${alias}.status = 'open' and ${alias}.deleted_at is null and ${alias}.merged_into_id is null`,
-  )
 
 /** Какие строки таблицы числятся за своим ответственным и ждут передачи. */
 const HELD: Record<TransferKind, RawBuilder<SqlBool>> = {
@@ -75,33 +68,32 @@ const HELD: Record<TransferKind, RawBuilder<SqlBool>> = {
 }
 
 /**
- * Сколько записей каждого вида за участниками проекта (или за одним — `userId`): id участника →
- * числа; за кем ничего нет, в ответе нет. Считаются все записи, а не только видимые смотрящему: это
- * число про участника.
+ * Сколько записей каждого вида за участниками проекта (или за одним — `userId`): функция «id
+ * участника → числа». Только то, что `actor` видит в списках: вида без права «смотреть» в числах
+ * нет, записи вне охвата чтения не считаются.
  */
 export async function memberRecords(
   db: Kysely<Database>,
+  actor: Actor,
   userId?: string,
-): Promise<Map<string, MemberRecords>> {
+): Promise<(memberId: string) => MemberRecords> {
+  const kinds = TRANSFER_KINDS.filter((kind) => can(actor.permissions, kind, 'view'))
+  const none: MemberRecords = Object.fromEntries(kinds.map((kind) => [kind, 0]))
   const found = new Map<string, MemberRecords>()
-  for (const kind of TRANSFER_KINDS) {
+  for (const kind of kinds) {
     const owner = sql.ref(`${TABLES[kind]}.owner_id`)
     const { rows } = await sql<{ owner_id: string; count: number }>`
       select ${owner} as owner_id, count(*)::int as count from ${sql.table(TABLES[kind])}
       where ${userId === undefined ? sql`${owner} is not null` : sql`${owner} = ${userId}`}
-        and ${HELD[kind]}
+        and ${HELD[kind]} and ${accessible(kind, actor, 'read')}
       group by 1
     `.execute(db)
     for (const row of rows) {
-      const records = found.get(row.owner_id) ?? NO_RECORDS
-      found.set(row.owner_id, { ...records, [kind]: row.count })
+      found.set(row.owner_id, { ...(found.get(row.owner_id) ?? none), [kind]: row.count })
     }
   }
-  return found
+  return (memberId) => found.get(memberId) ?? none
 }
-
-/** За участником ничего не числится. */
-export const NO_RECORDS: MemberRecords = { deals: 0, tasks: 0, contacts: 0, organizations: 0 }
 
 /**
  * Идущие передачи: id участника → id операции. Свои; администратору — все: ход чужой операции
@@ -126,9 +118,6 @@ export interface MemberTransferParams {
   kinds: TransferKind[]
   toUserIds: string[]
 }
-
-const isUserId = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID
 
 /** Параметры из запроса; строка — какое поле не годится. */
 export function readMemberTransfer(
@@ -173,18 +162,22 @@ export function mayTransfer(
   )
 }
 
-/** Записи вида, которые `actor` вправе менять. */
-function writable(kind: TransferKind, { permissions, viewer }: Actor): Expression<SqlBool> {
+/** Записи вида в охвате чтения или изменения `actor`; само право на вид проверяет вызывающий. */
+function accessible(
+  kind: TransferKind,
+  { permissions, viewer }: Actor,
+  access: 'read' | 'write',
+): Expression<SqlBool> {
   const { scopes } = permissions
   switch (kind) {
     case 'deals':
-      return dealInScope(sql.ref('deal.owner_id'), scopes.deals.write, viewer)
+      return dealInScope(sql.ref('deal.owner_id'), scopes.deals[access], viewer)
     case 'tasks':
-      return taskWritePredicate({ permissions, viewer })
+      return (access === 'read' ? taskReadPredicate : taskWritePredicate)({ permissions, viewer })
     case 'contacts':
       return contactScopePredicate(
         expressionBuilder<Database, 'contact'>(),
-        scopes.contacts.write,
+        scopes.contacts[access],
         viewer,
       )
     // У организаций нет охвата: право части системы на все.
@@ -236,7 +229,7 @@ export const transferMemberRecords: BulkAction = {
       const { rows } = await sql<{ id: string }>`
         select id from ${sql.table(table)}
         where ${sql.ref(`${table}.owner_id`)} = ${fromUserId} and ${HELD[kind]}
-          and ${writable(kind, actor)}
+          and ${accessible(kind, actor, 'write')}
         order by id
       `.execute(trx)
       for (const { id } of rows) {
@@ -262,7 +255,7 @@ export const transferMemberRecords: BulkAction = {
       if (ids.length === 0 || !mayTransfer(actor, kind, toUserIds)) return []
       const { rows } = await sql<{ id: string }>`
         select id from ${sql.table(TABLES[kind])}
-        where id = any(${ids}::uuid[]) and ${writable(kind, actor)}
+        where id = any(${ids}::uuid[]) and ${accessible(kind, actor, 'write')}
         order by id
         ${sql.raw(kind === 'organizations' ? 'for no key update' : 'for update')}
       `.execute(trx)
