@@ -866,6 +866,12 @@ describe('pnpm seed', () => {
         expect(new Set(outcomes('accepted').flatMap((r) => r.warnings))).toEqual(
           new Set(REGISTRATION_MARKS),
         )
+        // Заявки сида — не сегодняшние: e2e/acceptance.spec.ts ждёт, что новых сделок сегодня нет.
+        expect(
+          outcomes('accepted')
+            .filter((r) => r.warnings.length > 0)
+            .every((r) => new Date(r.received_at).getTime() < now - 86_400_000),
+        ).toBe(true)
         expect(outcomes('unmatched').length).toBeGreaterThan(0)
         expect(outcomes('unmatched').every((r) => r.channel === 'intake.webinar_view')).toBe(true)
         const times = inbound.map((r) => new Date(r.received_at).getTime())

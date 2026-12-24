@@ -425,7 +425,7 @@ describe('экран источников: журнал входящих', () =>
     expect(accepted.textContent).toContain('прийнято')
     expect(accepted.textContent).toContain('код 201')
     expect(accepted.textContent).toContain('form-0001')
-    expect(accepted.textContent).toContain('OWNER_NOT_FOUND')
+    expect(accepted.textContent).toContain('відповідального не знайдено')
     expect(accepted.textContent).toContain('Реєстрація 00000000')
     expect(within(accepted).getByRole('link', { name: 'Контакт' }).getAttribute('href')).toMatch(
       /\/contacts\/00000000-0000-4000-9a00-000000000002$/,
@@ -438,10 +438,12 @@ describe('экран источников: журнал входящих', () =>
     expect(error.textContent).toContain('помилка')
     expect(error.textContent).toContain('код 400')
     expect(error.textContent).toContain('INVALID_EVENT_ID')
-    // Пометки заявки — словами, прочие предупреждения — кодом (тикет crm-intake/15).
+    // Предупреждения заявки — словами, незнакомое странице — кодом (тикет crm-intake/15).
     expect(marked.textContent).toContain('номер неповний')
     expect(marked.textContent).toContain('без контактів')
-    expect(marked.textContent).not.toContain('PHONE_INVALID')
+    expect(marked.textContent).toContain('email з помилкою')
+    expect(marked.textContent).not.toMatch(/PHONE_INVALID|EMAIL_INVALID/)
+    expect(marked.textContent).toContain('NEWER_WARNING')
     // Проведённая заново строка ссылается на исходную.
     expect(replayed.textContent).toContain('Проведено заново')
     const link = within(replayed).getByRole('link', { name: 'вихідний запит' })

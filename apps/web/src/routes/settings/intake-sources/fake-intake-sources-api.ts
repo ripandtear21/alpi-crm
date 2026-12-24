@@ -135,7 +135,7 @@ function sampleJournal(sourceId: string): InboundRequestView[] {
       contact_id: '00000000-0000-4000-9a00-000000000005',
       deal_id: '00000000-0000-4000-9a00-000000000006',
     },
-    warnings: ['PHONE_INVALID', 'CONTACT_KEYS_MISSING'],
+    warnings: ['PHONE_INVALID', 'CONTACT_KEYS_MISSING', 'EMAIL_INVALID', 'NEWER_WARNING'],
   })
   const replayed = request(sourceId, ago(10 * 60 * 1000), {
     outcome: 'repeat',

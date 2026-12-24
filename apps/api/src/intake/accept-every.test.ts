@@ -255,7 +255,7 @@ describe('заявка принимается всегда', () => {
       {
         what: 'email с опечаткой и без телефона',
         body: { name: 'Марія', email: 'maria@example,com' },
-        warnings: ['EMAIL_INVALID', 'CONTACT_KEYS_MISSING'],
+        warnings: ['CONTACT_KEYS_MISSING', 'EMAIL_INVALID'],
         marks: ['CONTACT_KEYS_MISSING'],
         name: 'Марія',
         phones: [],
@@ -299,6 +299,44 @@ describe('заявка принимается всегда', () => {
       const id = await createContact({ firstName: 'Без імені', phones: [phone] })
       expect((await register({ phone, name: 'Олена' })).contact_id).toBe(id)
       expect((await contactOf(id)).name).toBe('Олена')
+    })
+
+    it('имя, поставленное из номера, остаётся «из номера», когда номер записали иначе; имя с номером внутри — имя человека', async () => {
+      const digits = mobile()
+      const first = await register({ phone: `0${digits}` })
+      const id = first.contact_id
+      expect((await contactOf(id)).name).toBe(`0${digits}`)
+      await json(
+        await admin.api('PATCH', `/v1/contacts/${id}`, {
+          project,
+          body: { phones: [`+380 ${digits}`] },
+        }),
+        200,
+      )
+      expect((await register({ phone: `0${digits}`, name: 'Олена' })).contact_id).toBe(id)
+      expect((await contactOf(id)).name).toBe('Олена')
+
+      const other = `0${mobile()}`
+      const typed = await createContact({ firstName: `Мама ${other}`, phones: [other] })
+      await register({ phone: other, name: 'Олена' })
+      expect((await contactOf(typed)).name).toBe(`Мама ${other}`)
+    })
+
+    it('эмодзи на границе обрезки — в имени, в названии сделки и в поле — заявку не теряет', async () => {
+      // Сто первый знак имени — вторая половина эмодзи: jsonb истории такую строку не примет.
+      const name = `${'о'.repeat(99)}😀 та ще`
+      const phone = `+380${mobile()}`
+      const nameless = await createContact({ firstName: 'Без імені', phones: [phone] })
+      expect((await register({ phone, name })).contact_id).toBe(nameless)
+      expect((await contactOf(nameless)).name).toBe('о'.repeat(99))
+      expect((await contactOf((await register({ name })).contact_id)).name).toBe('о'.repeat(99))
+
+      // «Ім’я · » — 7 знаков, название сделки — до 200.
+      const deal = await register({ name: 'Анна', form: `${'ф'.repeat(192)}😀` })
+      expect(await titleOf(deal.deal_id)).toBe(`Анна · ${'ф'.repeat(192)}`)
+
+      const field = await register({ name: 'Анна', form: `${'ф'.repeat(1999)}😀` })
+      expect((await registrationView(field.registration_id)).form).toBe('ф'.repeat(1999))
     })
 
     it('пустая заявка: повтор event_id, в том числе одновременный, второго контакта и сделки не создаёт', async () => {
@@ -526,6 +564,68 @@ describe('заявка принимается всегда', () => {
         const body = await json<{ code: string }>(refused, 400)
         expect(body.code).toBe('CONTACT_KEYS_REQUIRED')
       }
+    })
+  })
+
+  describe('просмотр вебинара: код страны есть только у заявки или только у просмотра', () => {
+    const watch = async (body: Record<string, unknown>) =>
+      json<WebinarViewAccepted>(
+        await post('webinar-views', { event_id: eventId(), webinar: WEBINAR, ...body }),
+        200,
+      )
+    const none = { registration_id: null, matched: false }
+    /** Девять случайных цифр: первые две — `start`. */
+    const nine = (start: string) => `${start}${randomInt(1_000_000, 9_999_999)}`
+
+    it.each([
+      ['671234567', '67', ''],
+      ['0441234567', '44', '0'],
+      ['0701234567', '70', '0'],
+    ])('заявка с dial_code, просмотр «%s» без него — в эту заявку', async (_, start, zero) => {
+      const digits = nine(start)
+      const registered = await register({
+        phone: digits,
+        dial_code: '+380',
+        webinar: WEBINAR,
+      })
+      const matched = { registration_id: registered.registration_id, matched: true }
+      expect(await watch({ phone: `${zero}${digits}` })).toEqual(matched)
+      // Тот же код у просмотра — по ключу номера.
+      expect(await watch({ phone: `${zero}${digits}`, dial_code: '380' })).toEqual(matched)
+    })
+
+    it('заявка без кода, просмотр с кодом — в эту заявку', async () => {
+      const digits = nine('44')
+      const registered = await register({ phone: digits, webinar: WEBINAR })
+      const matched = { registration_id: registered.registration_id, matched: true }
+      expect(await watch({ phone: digits, dial_code: '+380' })).toEqual(matched)
+      expect(await watch({ phone: `+380${digits}` })).toEqual(matched)
+    })
+
+    it('двое с такими цифрами на этом вебинаре — не угадывается: matched false; на другом вебинаре второй не мешает', async () => {
+      const digits = nine('67')
+      const one = await register({ phone: digits, dial_code: '+380', webinar: WEBINAR })
+      await register({ phone: digits, dial_code: '+34', webinar: 'Інший вебінар' })
+      expect(await watch({ phone: digits })).toEqual({
+        registration_id: one.registration_id,
+        matched: true,
+      })
+      await register({ phone: digits, dial_code: '+34', webinar: WEBINAR })
+      expect(await watch({ phone: digits })).toEqual(none)
+    })
+
+    it('нет заявки на этот вебинар, клиент в корзине или страна у обоих названа и разная — matched false', async () => {
+      const digits = nine('67')
+      const registered = await register({ phone: digits, dial_code: '+34', webinar: WEBINAR })
+      expect(await watch({ phone: digits, webinar: 'Інший вебінар' })).toEqual(none)
+      expect(await watch({ phone: `+380${digits}` })).toEqual(none)
+      expect(await watch({ phone: digits, dial_code: '+380' })).toEqual(none)
+      await h.owner
+        .updateTable('contact')
+        .set({ deleted_at: sql`now()` })
+        .where('id', '=', registered.contact_id)
+        .execute()
+      expect(await watch({ phone: digits })).toEqual(none)
     })
   })
 

@@ -83,13 +83,16 @@ export type RegistrationErrorCode =
  *   и регистрация) — все id null; удалена только сделка — deal_id null, регистрация и контакт
  *   на месте. Ничего не создано.
  */
-export type RegistrationWarning =
-  | 'PHONE_INVALID'
-  | 'EMAIL_INVALID'
-  | 'PHONE_SHARED'
-  | 'CONTACT_KEYS_MISSING'
-  | 'OWNER_NOT_FOUND'
-  | 'RECORDS_DELETED'
+export const REGISTRATION_WARNINGS = [
+  'PHONE_INVALID',
+  'EMAIL_INVALID',
+  'PHONE_SHARED',
+  'CONTACT_KEYS_MISSING',
+  'OWNER_NOT_FOUND',
+  'RECORDS_DELETED',
+] as const
+
+export type RegistrationWarning = (typeof REGISTRATION_WARNINGS)[number]
 
 /** Предупреждения, которые видны у самой регистрации в карточках: менеджеру — что проверить. */
 export const REGISTRATION_MARKS = [
@@ -160,6 +163,14 @@ function storableText(value: string): string {
 }
 
 /**
+ * Первые `max` знаков строки (как считает JavaScript). Символ, который занимает два знака
+ * (эмодзи), на границе не делится, а отбрасывается: половинку jsonb отвергает (22P02).
+ */
+export function cutText(text: string, max: number): string {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+}
+
+/**
  * Значение JSON для `extra`: строки и ключи — storableText. Объекты — без прототипа: ключ
  * `__proto__` из тела остаётся обычным ключом, и JSON.stringify его выводит.
  */
@@ -181,7 +192,7 @@ function storableJson(value: unknown): unknown {
 function scalarText(value: unknown): string | null | undefined {
   if (typeof value === 'string') {
     const text = storableText(value).trim()
-    return text === '' ? null : text.slice(0, MAX_REGISTRATION_TEXT_LENGTH)
+    return text === '' ? null : cutText(text, MAX_REGISTRATION_TEXT_LENGTH)
   }
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   if (typeof value === 'boolean') return String(value)
@@ -212,29 +223,40 @@ function registeredAtOf(raw: string | null): string | null {
 }
 
 /**
+ * Код страны из `dial_code` цифрами; «» — не прислан. Нули в начале («00380») — набор, а не код.
+ * «+38» — не код страны: так пишут украинский, когда его ноль остался в номере («+38» и «067…»).
+ */
+function dialDigits(dialCode: string | null): string {
+  const code = dialCode?.replace(/\D/g, '').replace(/^0+/, '') ?? ''
+  return code === '38' ? '380' : code
+}
+
+/**
  * Номер заявки для контакта: как прислан, страна не угадывается (решение владельца 2026-12-24,
  * 13.0.5). Код страны из `dial_code` — слова источника, а не догадка: с ним номер без «+» и «00»
  * становится международным (`0671234567` и `380`, `380671234567` и `+380` — `+380671234567`), если
- * такой номер бывает. Номер с добавочным остаётся как прислан: цифры добавочного слились бы с ним.
+ * такой номер бывает и он этой страны. Сначала номер берётся с нулём в начале: у Италии ноль — часть
+ * номера, а лишний ноль других стран убирает разбор. Номер с добавочным остаётся как прислан: цифры
+ * добавочного слились бы с ним. По тем же правилам разбирается просмотр вебинара (webinar-view.ts).
  * null — нет цифр или длиннее PHONE_MAX_LENGTH.
  */
 export function registrationPhone(raw: string, dialCode: string | null): string | null {
   const text = phoneText(raw)
   if (text === null) return null
-  const code = dialCode?.replace(/\D/g, '') ?? ''
+  const code = dialDigits(dialCode)
   const plain = text.normalize('NFKC')
-  // «030/1234567» — разделитель, как и раньше, а не второй номер.
-  if (code === '' || /^\D*(\+|00)/.test(plain) || hasExtension(plain.replaceAll('/', ' '))) {
-    return text
-  }
   const digits = plain.replace(/\D/g, '')
+  const abroad = /^\D*\+/.test(plain) || digits.startsWith('00')
+  // «030/1234567» — разделитель, как и раньше, а не второй номер.
+  if (code === '' || abroad || hasExtension(plain.replaceAll('/', ' '))) return text
   const candidates = [
     ...(digits.startsWith(code) ? [`+${digits}`] : []),
-    `+${code}${digits.replace(/^0+/, '')}`,
+    `+${code}${digits}`,
+    `+${code}${digits.replace(/^0/, '')}`,
   ]
   for (const candidate of candidates) {
     const parsed = parsePhoneNumberFromString(candidate)
-    if (parsed?.isValid()) return parsed.number
+    if (parsed?.isValid() && code.startsWith(parsed.countryCallingCode)) return parsed.number
   }
   return text
 }
@@ -246,6 +268,22 @@ export function registrationPhone(raw: string, dialCode: string | null): string 
 export function registrationE164(phone: string | null): string | null {
   const e164 = phone === null ? null : internationalPhone(phone)
   return e164 !== null && /^\+[1-9]\d{6,14}$/.test(e164) ? e164 : null
+}
+
+/**
+ * Пометки заявки, которые видны из неё самой, — одно правило для ответа, журнала входящих и
+ * карточки заявки: `phone` — номер для контакта (registrationPhone), `phoneRaw` — как прислан,
+ * `email` — разобранный.
+ */
+export function contactMarks(sent: {
+  phone: string | null
+  phoneRaw: string | null
+  email: string | null
+}): RegistrationMark[] {
+  const marks: RegistrationMark[] = []
+  if (sent.phoneRaw !== null && registrationE164(sent.phone) === null) marks.push('PHONE_INVALID')
+  if (sent.phone === null && sent.email === null) marks.push('CONTACT_KEYS_MISSING')
+  return marks
 }
 
 /** Тело регистрации (уже разобранный JSON): значения или код ошибки 400. */
@@ -275,10 +313,8 @@ export function parseRegistration(body: unknown): RegistrationParse {
   const emailRaw = field('email')
   const phone = phoneRaw === null ? null : registrationPhone(phoneRaw, text.dial_code)
   const email = emailRaw === null ? null : normalizeEmail(emailRaw)
-  const warnings: RegistrationWarning[] = []
-  if (phoneRaw !== null && registrationE164(phone) === null) warnings.push('PHONE_INVALID')
+  const warnings: RegistrationWarning[] = contactMarks({ phone, phoneRaw, email })
   if (emailRaw !== null && email === null) warnings.push('EMAIL_INVALID')
-  if (phone === null && email === null) warnings.push('CONTACT_KEYS_MISSING')
 
   const registeredRaw = field('registered_at')
   const registeredAt = registeredAtOf(registeredRaw)

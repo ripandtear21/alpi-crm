@@ -95,7 +95,7 @@ function Watch({ view }: { view: RegistrationWatch | null }) {
 }
 
 function Item({ registration, showDeal }: { registration: Registration; showDeal: boolean }) {
-  const { t } = useTranslation('deal-card')
+  const { t } = useTranslation(['deal-card', 'common'])
   const code = useProjectCode()
   const dateTime = useDateTime()
   const r = registration
@@ -107,7 +107,7 @@ function Item({ registration, showDeal }: { registration: Registration; showDeal
         <div className="registrations__marks">
           {r.warnings.map((mark) => (
             <Badge key={mark} tone="ask">
-              {t(`registrations.marks.${mark}`)}
+              {t(`common:registrationWarnings.${mark}`)}
             </Badge>
           ))}
         </div>

@@ -670,7 +670,8 @@ function journal(
       sourceKey: webinarSource.key,
       channel: 'registration',
       body: { event_id: `seed-in-${key}`, ...fields, form: 'Форма з помилкою' },
-      receivedAt: new Date(now.getTime() - (i + 1) * HOUR),
+      // Раньше сегодняшнего дня: e2e/acceptance.spec.ts ждёт, что новых сделок сегодня нет.
+      receivedAt: new Date(now.getTime() - (i + 2) * DAY),
       expected: { status: 201, outcome: 'accepted' },
     })
   }

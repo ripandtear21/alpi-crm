@@ -1,11 +1,12 @@
 import type { Database } from '@alpi/db'
 import {
+  cutText,
   formatPhone,
   hasPhoneOrEmail,
   NAMELESS,
   type ParsedRegistration,
   phoneKey,
-  phoneLinks,
+  phoneLinkKey,
   type RegistrationAccepted,
   type RegistrationWarning,
   registrationE164,
@@ -87,16 +88,23 @@ const INTAKE_EVENT_KEY = ['project_id', 'intake_source_id', 'kind', 'event_id'] 
  * его — «Без імені».
  */
 function keyName(phone: string | null, email: string | null): string {
-  return (phone === null ? (email ?? NAMELESS) : formatPhone(phone)).slice(0, MAX_NAME_LENGTH)
+  return cutText(phone === null ? (email ?? NAMELESS) : formatPhone(phone), MAX_NAME_LENGTH)
 }
+
+/** Имя из заявки, как его хранит контакт; null — не прислано. */
+const sentName = (text: ParsedRegistration['text']) =>
+  text.name === null ? null : cutText(text.name, MAX_NAME_LENGTH)
 
 /** Имя поставил приём (keyName) — из телефона или email контакта или «Без імені», — а не человек. */
 function isKeyName(name: string, keys: { phones: string[]; emails: string[] }): boolean {
   return (
     name === NAMELESS ||
-    // Номер могли записать иначе: имя из него бывает и в международном виде.
-    keys.phones.some((phone) =>
-      [phone, phoneKey(phone) ?? phone].some((form) => keyName(form, null) === name),
+    // Номер с тех пор могли записать иначе, поэтому сравниваются ключи. Есть буквы («Мама 067…») —
+    // имя писал человек, если это не сам номер со словами («067… доб. 12»).
+    keys.phones.some(
+      (phone) =>
+        keyName(phone, null) === name ||
+        (!/\p{L}/u.test(name) && phoneKey(name) !== null && phoneKey(name) === phoneKey(phone)),
     ) ||
     keys.emails.some((email) => keyName(null, email) === name)
   )
@@ -189,7 +197,7 @@ async function fillContact(
     emails: keys.emails,
   }
   const named = row.last_name !== null || !isKeyName(row.first_name, keys)
-  const name = reg.text.name?.slice(0, MAX_NAME_LENGTH) ?? null
+  const name = sentName(reg.text)
   const firstName = !named && name !== null ? name : row.first_name
 
   const phone = reg.phone
@@ -244,12 +252,12 @@ async function resolveContact(
 ): Promise<{ row: ContactRow; created: boolean; shared: boolean }> {
   const phones = reg.phone === null ? [] : [reg.phone]
   const emails = reg.email === null ? [] : [reg.email]
-  const phoneFinds = reg.phone !== null && phoneLinks(phoneKey(reg.phone) ?? '')
+  const phoneFinds = reg.phone !== null && phoneLinkKey(reg.phone) !== null
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
     const match = await findContactMatch(author.db, { phones, emails })
     if (match === null || (match.by === 'email' && phoneFinds)) {
       const row = await insertContact(author, {
-        firstName: reg.text.name?.slice(0, MAX_NAME_LENGTH) ?? keyName(reg.phone, reg.email),
+        firstName: sentName(reg.text) ?? keyName(reg.phone, reg.email),
         phones,
         emails,
         duplicateOf:
@@ -325,7 +333,7 @@ async function dealTitle(
     .filter((part) => part && !isKeyName(part, keys))
     .join(' ')
   // Имя из заявки проверяется целиком, а у контакта оно обрезано: по остатку email не узнать.
-  const typed = text.name?.slice(0, MAX_NAME_LENGTH) ?? ''
+  const typed = sentName(text) ?? ''
   const typedIsName = typed !== '' && !hasPhoneOrEmail(text.name ?? '')
   // Имя-телефон (isKeyName) из name уже убрано: осталась фамилия, проверять полное имя незачем.
   const whole = typedIsName || contact.first_name !== typed || isKeyName(typed, keys)
@@ -341,7 +349,7 @@ async function dealTitle(
         .where('id', '=', source.id)
         .executeTakeFirstOrThrow()
     ).name
-  return `${who} · ${what}`.slice(0, MAX_TITLE_LENGTH)
+  return cutText(`${who} · ${what}`, MAX_TITLE_LENGTH)
 }
 
 /**

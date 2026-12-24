@@ -12,7 +12,7 @@ import {
   registrationEventId,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
-import { ok, refuse } from '../contacts/http.ts'
+import { ok } from '../contacts/http.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { retryBusy } from '../http/busy-retry.ts'
 import { problemBody } from '../http/problem.ts'
@@ -87,15 +87,15 @@ export interface IntakeAnswer {
   journalId: string
 }
 
-type ProcessRefusalCode = Extract<ProcessResult, { ok: false }>['code']
+type ProcessRefusal = Extract<ProcessResult, { ok: false }>
 
-/** Отказ обработки (422): бросается из транзакции, чтобы откатить всё, что она успела записать. */
+/** Отказ обработки: бросается из транзакции, чтобы откатить всё, что она успела записать. */
 class ProcessingRefusal extends Error {
-  readonly code: ProcessRefusalCode
+  readonly refusal: ProcessRefusal
 
-  constructor(code: ProcessRefusalCode) {
-    super(code)
-    this.code = code
+  constructor(refusal: ProcessRefusal) {
+    super(refusal.code)
+    this.refusal = refusal
   }
 }
 
@@ -147,12 +147,10 @@ export async function handleRegistration(
     return await withProject(db, source.projectId, async (trx) => {
       const done = await retryBusy(trx, async () => {
         const processed = await processRegistration(trx, source, parsed.value)
-        return processed.ok ? ok(processed) : refuse(processed.status, processed.code)
+        if (!processed.ok) throw new ProcessingRefusal(processed)
+        return ok(processed)
       })
-      if (!done.ok) {
-        if (done.code === 'RECORDS_BUSY') throw new Error('записи заняты: попытки кончились')
-        throw new ProcessingRefusal(done.code)
-      }
+      if (!done.ok) throw new Error('записи заняты: попытки кончились')
       const result = done.value
       const journalId = await writeInbound(trx, source.projectId, {
         ...entry,
@@ -169,7 +167,9 @@ export async function handleRegistration(
       return { status: result.status, outcome: result.outcome, body: result.body, journalId }
     })
   } catch (error) {
-    if (error instanceof ProcessingRefusal) return failed(422, error.code)
+    if (error instanceof ProcessingRefusal) {
+      return failed(error.refusal.status, error.refusal.code)
+    }
     console.error(`приём регистрации источника ${source.id}: сбой обработки`, error)
     return failed(500, 'INTERNAL')
   }

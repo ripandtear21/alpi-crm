@@ -19,6 +19,14 @@
   "errors": {
     "offline": "Нет сети. Повторите, когда связь появится."
   },
+  "registrationWarnings": {
+    "PHONE_INVALID": "номер неполный",
+    "EMAIL_INVALID": "email с ошибкой",
+    "PHONE_SHARED": "номер у нескольких клиентов",
+    "CONTACT_KEYS_MISSING": "без контактов",
+    "OWNER_NOT_FOUND": "ответственный не найден",
+    "RECORDS_DELETED": "записи уже удалены"
+  },
   "stale": {
     "text": "Данные не обновлены: показаны прежние, последних изменений здесь может не быть.",
     "retry": "Обновить"

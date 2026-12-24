@@ -11,7 +11,7 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { type ChangeAuthor, diffFields, recordChanges } from '../change-log/record.ts'
-import { findContactMatch } from '../contacts/match.ts'
+import { findContactMatch, findWebinarContact } from '../contacts/match.ts'
 import { problemBody } from '../http/problem.ts'
 import type { IntakeSource } from './auth.ts'
 import { parseJson, writeInbound } from './journal.ts'
@@ -26,9 +26,10 @@ import { parseJson, writeInbound } from './journal.ts'
 //    поверх новых.
 // 2. Контакт — findContactMatch (телефон, затем email); номер у нескольких контактов — правило
 //    приёма, но раньше остальных те, у кого есть регистрация на этот вебинар (тикет 15). Номер
-//    короче 9 цифр контакт не находит: без email такой просмотр — 400, как и без номера.
-//    Найденный блокируется FOR SHARE и
-//    перечитывается: слияние не перенесёт его регистрации, пока просмотр пишется; слитый или
+//    короче 9 цифр контакт не находит: без email такой просмотр — 400, как и без номера. По ключам
+//    никого нет — контакт с теми же последними 9 цифрами, если он один с заявкой на этот вебинар
+//    (findWebinarContact): `dial_code` бывает только у заявки или только у просмотра.
+//    Найденный блокируется FOR SHARE и перечитывается: слияние не перенесёт его регистрации, пока просмотр пишется; слитый или
 //    удалённый за это время — поиск заново. Порядок блокировок — контакт, регистрация, как у
 //    слияния (тикет 12).
 // 3. Регистрация — последняя по времени создания регистрация контакта с тем же `webinar`
@@ -122,12 +123,15 @@ async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) 
   }
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
     const match = await findContactMatch(trx, keys, { webinar: view.webinar })
-    if (match === null) return null
+    const contactId =
+      match?.contactId ??
+      (view.phone === null ? null : await findWebinarContact(trx, view.phone, view.webinar))
+    if (contactId === null) return null
     // Слияние и корзина ключей не блокируют: найденный мог уйти до блокировки строки.
     const live = await trx
       .selectFrom('contact')
       .select('id')
-      .where('id', '=', match.contactId)
+      .where('id', '=', contactId)
       .where('deleted_at', 'is', null)
       .where('merged_into_id', 'is', null)
       .forShare()

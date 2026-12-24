@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { phoneKey, phoneLinks, phoneTail } from '@alpi/shared'
+import { namesCountry, phoneLinkKey, phoneTail } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { liveContacts, withPhoneTail } from './phones.ts'
 
@@ -12,7 +12,8 @@ import { liveContacts, withPhoneTail } from './phones.ts'
 // Номер короче 9 цифр контакт не находит. Номер у нескольких контактов (тикет crm-intake/15):
 // берётся тот, у кого совпал и email, иначе последний изменённый; время равное — больший id, как
 // у открытых сделок приёма (intake/process.ts). Ни имя, ни сделки на выбор не влияют. Совпали
-// только последние 9 цифр — это другой контакт, «возможный дубль» (findTailContact).
+// только последние 9 цифр — это другой контакт, «возможный дубль» (findTailContact); просмотру
+// вебинара такой контакт подходит, если он один с заявкой на этот вебинар (findWebinarContact).
 //
 // Ищет среди контактов текущего проекта (row-level security) вне корзины и не слитых с другим
 // (тикет crm-intake/01: скрытый контакт совпадением не считается), без учёта охвата: что
@@ -76,10 +77,7 @@ export async function findContactMatch(
   const exclude = options.excludeId ?? NO_CONTACT
   const leaving = options.leaving ?? []
   const { webinar } = options
-  const phoneKeys = keys.phones.flatMap((phone) => {
-    const key = phoneKey(phone)
-    return key !== null && phoneLinks(key) ? [key] : []
-  })
+  const phoneKeys = keys.phones.flatMap((phone) => phoneLinkKey(phone) ?? [])
   const byPhone =
     phoneKeys.length === 0
       ? undefined
@@ -155,8 +153,8 @@ export async function findContactMatch(
  * номера никого нет. Из нескольких — последний изменённый. null — таких нет.
  */
 export async function findTailContact(db: Kysely<Database>, phone: string): Promise<string | null> {
-  const key = phoneKey(phone)
-  if (key === null || !phoneLinks(key)) return null
+  const key = phoneLinkKey(phone)
+  if (key === null) return null
   const row = await liveContacts(db)
     .select('contact.id')
     .where('contact.id', 'in', withPhoneTail(phoneTail(key)))
@@ -165,4 +163,39 @@ export async function findTailContact(db: Kysely<Database>, phone: string): Prom
     .limit(1)
     .executeTakeFirst()
   return row?.id ?? null
+}
+
+/**
+ * Контакт с заявкой на вебинар `webinar`, у номера которого с `phone` совпали последние 9 цифр: код
+ * страны бывает только у заявки или только у просмотра. Спрашивать, когда по ключам никого нет.
+ * null — такого нет или их несколько: чей просмотр, не угадывается. Обе страны названы — это разные
+ * номера, такой контакт не подходит.
+ */
+export async function findWebinarContact(
+  db: Kysely<Database>,
+  phone: string,
+  webinar: string,
+): Promise<string | null> {
+  const key = phoneLinkKey(phone)
+  if (key === null) return null
+  const rows = await liveContacts(db)
+    .innerJoin('contact_phone as k', 'k.contact_id', 'contact.id')
+    .select(['contact.id', 'k.phone'])
+    .where('k.phone_tail', '=', phoneTail(key))
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('registration as r')
+          .select('r.id')
+          .whereRef('r.contact_id', '=', 'contact.id')
+          .where('r.webinar', '=', webinar),
+      ),
+    )
+    .execute()
+  const known = namesCountry(phone)
+  const ids = new Set(
+    rows.filter((row) => !(known && namesCountry(row.phone))).map((row) => row.id),
+  )
+  const [id] = ids
+  return id !== undefined && ids.size === 1 ? id : null
 }

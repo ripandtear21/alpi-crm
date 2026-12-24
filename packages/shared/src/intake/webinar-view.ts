@@ -1,4 +1,4 @@
-import { normalizeEmail, phoneKey, phoneLinks } from '../phone.ts'
+import { normalizeEmail, phoneLinkKey } from '../phone.ts'
 import {
   intakeScalarText,
   intakeTimeOf,
@@ -23,6 +23,7 @@ export const MAX_VIEW_MINUTES = 100_000
 export const WEBINAR_VIEW_BODY_FIELDS = [
   'event_id',
   'phone',
+  'dial_code',
   'email',
   'webinar',
   'started_at',
@@ -59,7 +60,10 @@ export interface WebinarViewAccepted {
 /** Разобранное тело просмотра. */
 export interface ParsedWebinarView {
   eventId: string
-  /** Номер как прислан, не короче 9 цифр; null — не прислан или по нему не найти контакт. */
+  /**
+   * Номер по правилам заявки (registrationPhone, с `dial_code`), не короче 9 цифр; null — не
+   * прислан или по нему не найти контакт.
+   */
   phone: string | null
   /** Email в нижнем регистре; null — не прислан или не разобран. */
   email: string | null
@@ -117,8 +121,9 @@ export function parseWebinarView(body: unknown): WebinarViewParse {
   const phoneRaw = field('phone')
   const emailRaw = field('email')
   // Номер короче 9 цифр контакт не находит (contacts/match.ts): просмотр не к кому привязать.
-  const sent = phoneRaw === null ? null : registrationPhone(phoneRaw, null)
-  const phone = sent !== null && phoneLinks(phoneKey(sent) ?? '') ? sent : null
+  const dialCode = field('dial_code')
+  const sent = phoneRaw === null ? null : registrationPhone(phoneRaw, dialCode)
+  const phone = sent !== null && phoneLinkKey(sent) !== null ? sent : null
   const email = emailRaw === null ? null : normalizeEmail(emailRaw)
   if (phone === null && email === null) return { ok: false, code: 'CONTACT_KEYS_REQUIRED' }
   const webinar = field('webinar')

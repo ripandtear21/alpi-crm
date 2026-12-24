@@ -108,8 +108,18 @@ export function phoneText(input: string): string | null {
 /** Последние 9 цифр ключа (PHONE_LINK_DIGITS); у короткого номера — все. */
 export const phoneTail = (key: string): string => key.replace('+', '').slice(-PHONE_LINK_DIGITS)
 
-/** Может ли номер с ключом `key` связать двух клиентов: в нём не меньше 9 цифр. */
-export const phoneLinks = (key: string): boolean => phoneTail(key).length === PHONE_LINK_DIGITS
+/** Ключ номера, который может связать двух клиентов; null — в номере меньше 9 цифр. */
+export function phoneLinkKey(input: string): string | null {
+  const key = phoneKey(input)
+  return key !== null && phoneTail(key).length === PHONE_LINK_DIGITS ? key : null
+}
+
+/**
+ * Страна названа в самом номере: «+34…», «0034…», «34…». Ноль в начале — запись внутри страны:
+ * «067…» ключ считает украинским, но это правило CRM, а не слова того, кто ввёл номер.
+ */
+export const namesCountry = (input: string): boolean =>
+  phoneKey(input)?.startsWith('+') === true && !/^\D*0\D*[1-9]/.test(plain(input))
 
 /**
  * Номер в международном виде E.164 (`+380671234567`) или null — страна не известна, номер

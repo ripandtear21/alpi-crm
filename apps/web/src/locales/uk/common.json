@@ -19,6 +19,14 @@
   "errors": {
     "offline": "Немає мережі. Повторіть, коли зв’язок з’явиться."
   },
+  "registrationWarnings": {
+    "PHONE_INVALID": "номер неповний",
+    "EMAIL_INVALID": "email з помилкою",
+    "PHONE_SHARED": "номер у кількох клієнтів",
+    "CONTACT_KEYS_MISSING": "без контактів",
+    "OWNER_NOT_FOUND": "відповідального не знайдено",
+    "RECORDS_DELETED": "записи вже видалено"
+  },
   "stale": {
     "text": "Дані не оновлено: показано попередні, останніх змін тут може не бути.",
     "retry": "Оновити"

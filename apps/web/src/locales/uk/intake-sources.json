@@ -114,11 +114,6 @@
     "contact": "Контакт",
     "deal": "Угода",
     "warnings": "Попередження",
-    "marks": {
-      "PHONE_INVALID": "номер неповний",
-      "PHONE_SHARED": "номер у кількох клієнтів",
-      "CONTACT_KEYS_MISSING": "без контактів"
-    },
     "replayed": "Проведено заново",
     "original": "вихідний запит",
     "body": "Тіло запиту",

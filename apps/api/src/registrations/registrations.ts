@@ -1,10 +1,10 @@
 import type { Database } from '@alpi/db'
 import {
   can,
+  contactMarks,
   normalizeEmail,
   type Page,
-  phoneKey,
-  phoneLinks,
+  phoneLinkKey,
   type RegistrationMark,
   registrationPhone,
   type Scope,
@@ -23,6 +23,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
+import { sharedPhoneKeys } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
 import {
@@ -68,7 +69,7 @@ import {
 //   crm-integrations-api/16). Имя, телефон и email — решение владельца 2026-12-21; остальные —
 //   подтверждено владельцем 2026-12-22.
 // - Пометки `warnings` (тикет crm-intake/15) в базе не хранятся: «номер неполный» и «без контактов»
-//   видны из самой регистрации, «номер у нескольких» — как сейчас в контактах (sharedPhones):
+//   видны из самой регистрации, «номер у нескольких» — как сейчас в контактах (sharedPhoneKeys):
 //   объединили контакты — пометка ушла. Предупреждения на момент приёма — в журнале входящих,
 //   30 дней. Скрыты вместе с персональными данными.
 // - Выгрузка за период — в порядке прихода (created_at, id), курсор — до микросекунд. created_at —
@@ -143,40 +144,18 @@ async function visibleContacts(reader: Reader, ids: string[]): Promise<Set<strin
   return new Set(rows.map((row) => row.id))
 }
 
-/** Ключ номера регистрации, по которому приём искал контакт; null — номера нет. */
-function phoneKeyOf(row: Row): string | null {
-  const phone =
-    row.phone ?? (row.phone_raw === null ? null : registrationPhone(row.phone_raw, row.dial_code))
-  return phone === null ? null : phoneKey(phone)
-}
+/** Номер регистрации, по которому приём искал контакт; null — его нет. */
+const phoneOf = (row: Row): string | null =>
+  row.phone ?? (row.phone_raw === null ? null : registrationPhone(row.phone_raw, row.dial_code))
 
-/** Какие из ключей номеров `keys` есть у нескольких контактов (вне корзины и не слитых). */
-async function sharedPhones(db: Kysely<Database>, keys: string[]): Promise<Set<string>> {
-  // Короткий номер двух клиентов не связывает (crm-deals/18).
-  const links = [...new Set(keys.filter(phoneLinks))]
-  if (links.length === 0) return new Set()
-  const rows = await db
-    .selectFrom('contact_phone as k')
-    .innerJoin('contact as c', 'c.id', 'k.contact_id')
-    .select('k.phone_key')
-    .where('k.phone_key', 'in', links)
-    .where('c.deleted_at', 'is', null)
-    .where('c.merged_into_id', 'is', null)
-    .groupBy('k.phone_key')
-    .having(sql<boolean>`count(distinct k.contact_id) > 1`)
-    .execute()
-  return new Set(rows.map((row) => row.phone_key))
-}
-
-/** Пометки регистрации: что проверить менеджеру. */
+/** Пометки регистрации: что проверить менеджеру; `shared` — ответ sharedPhoneKeys. */
 function marksOf(row: Row, shared: ReadonlySet<string>): RegistrationMark[] {
-  const key = phoneKeyOf(row)
-  const marks: RegistrationMark[] = []
-  if (row.phone === null && row.phone_raw !== null) marks.push('PHONE_INVALID')
-  if (key !== null && shared.has(key)) marks.push('PHONE_SHARED')
+  const phone = phoneOf(row)
   // Неразобранный email лежит в столбце как прислан.
-  if (key === null && normalizeEmail(row.email ?? '') === null) marks.push('CONTACT_KEYS_MISSING')
-  return marks
+  const email = row.email === null ? null : normalizeEmail(row.email)
+  const marks = contactMarks({ phone, phoneRaw: row.phone_raw, email })
+  const key = phone === null ? null : phoneLinkKey(phone)
+  return key !== null && shared.has(key) ? [...marks, 'PHONE_SHARED'] : marks
 }
 
 const iso = (value: Date | null) => (value === null ? null : new Date(value).toISOString())
@@ -238,9 +217,9 @@ async function toViews(reader: Reader, rows: Row[]): Promise<RegistrationView[]>
     reader,
     rows.map((row) => row.contact_id),
   )
-  const shared = await sharedPhones(
+  const shared = await sharedPhoneKeys(
     reader.db,
-    rows.flatMap((row) => (contacts.has(row.contact_id) ? (phoneKeyOf(row) ?? []) : [])),
+    rows.flatMap((row) => (contacts.has(row.contact_id) ? (phoneOf(row) ?? []) : [])),
   )
   return rows.map((row) => toView(row, contacts.has(row.contact_id), shared))
 }

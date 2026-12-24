@@ -209,11 +209,6 @@
     "details": "Усі дані",
     "extra": "Інші поля",
     "noDeal": "Угоду видалено",
-    "marks": {
-      "PHONE_INVALID": "номер неповний",
-      "PHONE_SHARED": "номер у кількох клієнтів",
-      "CONTACT_KEYS_MISSING": "без контактів"
-    },
     "fields": {
       "time": "Час",
       "source": "Джерело",
