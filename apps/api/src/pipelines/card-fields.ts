@@ -61,7 +61,6 @@ async function visibleCardFields(c: Ctx, pipelineId: string): Promise<CardField[
   return fields.filter((f) => fieldVisible(permissions, { groupId: f.groupId, entity: 'deal' }))
 }
 
-
 export async function getCardFields(c: Ctx) {
   const pipeline = await routePipeline(c)
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')

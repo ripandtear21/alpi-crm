@@ -244,7 +244,11 @@ describe('доступ роли к воронкам: настройка и де�
   it('поле: те же воронки в другом порядке — не правка чужого', async () => {
     const second = await pipelineOf('Відкрита друга')
     await setPipelines([open.id, second.id])
-    const group = await make('/v1/field-groups', { entity: 'deal', nameUk: 'Група', nameRu: 'Группа' })
+    const group = await make('/v1/field-groups', {
+      entity: 'deal',
+      nameUk: 'Група',
+      nameRu: 'Группа',
+    })
     const field = await make('/v1/fields', {
       groupId: group.id,
       type: 'text',
@@ -275,11 +279,18 @@ describe('доступ роли к воронкам: настройка и де�
 
   it('журнал: запрос ключа о закрытой сделке скрыт, как бы ни прислали её id', async () => {
     const deal = await dealOf(closed.id)
-    const key = await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
+    const key = await createApiKey(
+      h,
+      admin,
+      project,
+      await createRole(h, project, fullPermissions()),
+    )
     const sent = await key.api('PATCH', `/v1/deals/${deal.toUpperCase()}`, { body: { amount: 7 } })
     expect(sent.status).toBe(200)
     const log = async (user: SignedInUser) =>
-      (await (await call(user, 'GET', '/audit?limit=100&action=api_key.request')).text()).toLowerCase()
+      (
+        await (await call(user, 'GET', '/audit?limit=100&action=api_key.request')).text()
+      ).toLowerCase()
     expect(await log(admin)).toContain(deal)
     expect(await log(chief)).not.toContain(deal)
   })
@@ -340,8 +351,10 @@ describe('доступ роли к воронкам: настройка и де�
       ['stage', { stageId: closed.stage, fill }, 'DEAL_NOT_FOUND'],
       ['win', { fill }, 'DEAL_NOT_FOUND'],
     ] as const) {
-      expect([path, await refusal(await call(chief, 'POST', `/v1/deals/${hidden}/${path}`, body))])
-        .toEqual([path, [404, code]])
+      expect([
+        path,
+        await refusal(await call(chief, 'POST', `/v1/deals/${hidden}/${path}`, body)),
+      ]).toEqual([path, [404, code]])
     }
     const move = await call(chief, 'POST', `/v1/deals/${deal}/move`, {
       pipelineId: closed.id,
@@ -697,7 +710,12 @@ describe('доступ роли к воронкам: настройка и де�
       .where('project_id', '=', project)
       .where('user_id', '=', gone.id)
       .execute()
-    const key = await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
+    const key = await createApiKey(
+      h,
+      admin,
+      project,
+      await createRole(h, project, fullPermissions()),
+    )
     const answer = await json<DealAnswer>(
       key.api('POST', '/v1/deals', {
         body: {

@@ -491,9 +491,7 @@ describe('канбан воронки', () => {
       warnings: ['OWNER_PIPELINE_HIDDEN'],
     })
     await renderKanban({ api })
-    fireEvent.click(
-      within(await cardIn('Новий лід', 'Черга')).getByRole('button', { name: /Дії/ }),
-    )
+    fireEvent.click(within(await cardIn('Новий лід', 'Черга')).getByRole('button', { name: /Дії/ }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'На етап «Контакт»' }))
     const dialog = await screen.findByRole('dialog', { name: 'Заповніть поля для етапу «Контакт»' })
     const owner = within(dialog).getByLabelText(/^Відповідальний \*/) as HTMLSelectElement

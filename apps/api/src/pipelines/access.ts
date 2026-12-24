@@ -34,11 +34,7 @@ export const routePipeline = (c: Ctx, { lock = false }: { lock?: boolean } = {})
   })
 
 /** Действующая воронка `id`, открытая `access`; в архиве — как несуществующая. */
-export async function findActivePipeline(
-  db: Kysely<Database>,
-  access: PipelineAccess,
-  id: string,
-) {
+export async function findActivePipeline(db: Kysely<Database>, access: PipelineAccess, id: string) {
   const pipeline = await findPipeline(db, access, id)
   return pipeline?.archived_at === null ? pipeline : undefined
 }

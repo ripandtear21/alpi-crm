@@ -523,13 +523,10 @@ const Fill = z
     expectedCloseDate: z.string().optional().openapi({ format: 'date' }),
     organizationId: Id.optional(),
     primaryContactId: Id.optional(),
-    ownerId: z
-      .string()
-      .optional()
-      .openapi({
-        description:
-          'Права — как у действия «сменить ответственного», предупреждение в `warnings` тоже',
-      }),
+    ownerId: z.string().optional().openapi({
+      description:
+        'Права — как у действия «сменить ответственного», предупреждение в `warnings` тоже',
+    }),
     products: z.array(NewLineSchema).max(MAX_NEW_DEAL_LINES).optional().openapi({
       description: 'Новые строки товаров; прежние остаются',
     }),

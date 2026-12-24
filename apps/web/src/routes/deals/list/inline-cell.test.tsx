@@ -733,7 +733,9 @@ describe('правка в ячейке списка сделок (тикет crm
     await waitFor(() => expect(owner.options.length).toBeGreaterThan(1))
     fireEvent.change(owner, { target: { value: LIST_COLLEAGUE.id } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    expect(await screen.findByText(/Відповідальний — Остап Тестовий\. Воронку закрито/)).toBeTruthy()
+    expect(
+      await screen.findByText(/Відповідальний — Остап Тестовий\. Воронку закрито/),
+    ).toBeTruthy()
   })
 
   it('с клавиатуры: Tab до ячейки суммы, Enter, ввод, Enter', async () => {

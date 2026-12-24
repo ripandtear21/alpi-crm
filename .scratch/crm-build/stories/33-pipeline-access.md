@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-build · Ticket: 33 · PR: - · Language: ru
 
 ## 2. Охват сделки спрашивает и воронку
 
-Code: `apps/api/src/deals/scope.ts:111-119` · key lines: 116, 117, 118
+Code: `apps/api/src/deals/scope.ts:112-120` · key lines: 117, 118, 119
 ```ts
 export function dealInScope(deal: DealColumns, scope: Scope, viewer: Viewer): RawBuilder<SqlBool> {
   const owner =
@@ -52,7 +52,7 @@ Code: `packages/shared/src/permissions.ts:213-224` · key lines: 213, 217, 223
 
 ## 4. Закрытая воронка — как несуществующая
 
-Code: `apps/api/src/pipelines/access.ts:14-27` · key lines: 25
+Code: `apps/api/src/pipelines/access.ts:15-28` · key lines: 26
 ```ts
 export async function findPipeline(
   db: Kysely<Database>,
@@ -93,7 +93,7 @@ function opensPipelines(actor: PipelineAccess, before: PipelineAccess, after: Pi
 
 ## 6. Строка остаётся, закрытая сделка в ней — нет
 
-Code: `apps/api/src/deals/scope.ts:54-61` · key lines: 58, 59
+Code: `apps/api/src/deals/scope.ts:55-62` · key lines: 59, 60
 ```ts
 export function dealInClosedPipeline(
   dealId: RawBuilder<unknown>,
@@ -118,7 +118,7 @@ export async function closedRefs(
   c: Ctx,
   filters: readonly FilterGroup[],
 ): Promise<ReadonlySet<string>> {
-  const pipelines = (await requestAccess(c))?.permissions.pipelines ?? 'all'
+  const pipelines = await requestPipelines(c)
   if (pipelines === 'all') return new Set()
   const named = [...new Set(JSON.stringify(filters).toLowerCase().match(UUIDS) ?? [])]
   if (named.length === 0) return new Set()
@@ -141,7 +141,7 @@ export async function closedRefs(
 
 ## 8. Журнал проекта ищет закрытое и в подробностях
 
-Code: `apps/api/src/audit/routes.ts:196-214` · key lines: 200, 210, 212
+Code: `apps/api/src/audit/routes.ts:199-217` · key lines: 203, 213, 215
 ```ts
 function visibleRow(access: PipelineAccess) {
   if (access === 'all') return sql<SqlBool>`true`
@@ -197,7 +197,7 @@ Code: `apps/api/src/search/visible-deals.ts:83-97` · key lines: 84, 88, 97
 
 ## 10. Ответственный вне доступа — предупреждение
 
-Code: `apps/api/src/deals/owner-access.ts:19-29` · key lines: 24, 27
+Code: `apps/api/src/deals/owner-access.ts:25-35` · key lines: 30, 33
 ```ts
 export async function ownerAccessWarning(
   { db, actorId }: { db: Kysely<Database>; actorId: string | null },
@@ -215,11 +215,11 @@ export async function ownerAccessWarning(
 - Почему здесь: пункт 9 тикета: назначение не запрещается.
 - Без него: сделка ушла бы человеку, который её не увидит, и никто бы об этом не узнал.
 - Требование: [Что сделать](../issues/33-pipeline-access.md#что-сделать)
-- Риски и пробелы test-ов: перенос в другую воронку и массовая передача не предупреждают.
+- Риски и пробелы test-ов: перенос в другую воронку, если ответственного не меняют, и массовая передача не предупреждают.
 
 ## 11. Новый маршрут не пройдёт мимо проверки
 
-Code: `apps/api/src/deals/pipeline-access.test.ts:781-796` · key lines: 786, 788
+Code: `apps/api/src/deals/pipeline-access.test.ts:822-837` · key lines: 827, 829
 ```ts
   it('маршрут с прямым чтением сделок не остаётся без проверки', () => {
     const app = createApp({ auth: {} as never, db: {} as never })
@@ -252,8 +252,9 @@ Code: `apps/api/src/deals/pipeline-access.test.ts:781-796` · key lines: 786, 78
 ## 13. Как проверено
 
 - Локально тесты не запускались: их, lint и typecheck прогоняет GitHub.
-- Временная ветка `bench/crm-build-33-checks`, прогон 51668530480, код с #520 и миграцией 0090: `pnpm typecheck` — exit 0, формат без правок, `pnpm vitest run` по 24 путям — exit 0, 3853 test-а прошли, 1 пропущен. После прогона добавились слияние #523 и предел 5000: их проверяет CI этого PR.
-- Временная ветка `bench/crm-build-33-mutants`: намеренные поломки по одной правке. Прогоны 51651772804 и 51652101675 — пойманы 10, прогон 51665243462 — ещё 7: предел и охват в поиске от видимых, правило контакта, связи сделок в истории, отчёте отмены и списке слияний.
+- Временная ветка `bench/crm-build-33-checks`, прогон 51668530480, код с #520 и миграцией 0090: `pnpm typecheck` — exit 0, формат без правок, `pnpm vitest run` по 24 путям — exit 0, 3853 test-а прошли, 1 пропущен. Дальше добавились слияние #523 и предел 5000: их проверил CI на `72fd424b`.
+- После замечаний проверки PR, код с #522: прогон 51677008545 — `pnpm typecheck` — exit 0, `pnpm vitest run` — exit 0, 274 файла, 5183 test-а прошли, 2 пропущены. Потом менялись только документы и переносы строк от форматтера.
+- Временная ветка `bench/crm-build-33-mutants`: намеренные поломки по одной правке. Прогоны 51651772804 и 51652101675 — пойманы 10, прогон 51665243462 — ещё 7: предел и охват в поиске от видимых, правило контакта, связи сделок в истории, отчёте отмены и списке слияний. Прогон 51677009039 — ещё 12, все пойманы: «Позначити все прочитаним», роль пропала, id заглавными буквами в журнале, предупреждения, числа отмены, доставки за сутки, порядок воронок поля, маршруты воронки.
 - Замер на 220 тысячах выдуманных сделок, прогон 51664885160, — в «Результате» тикета. Ровно с пределом 5000 полные запросы не гонялись.
 - 8 снимков роли и создания воронки: `.scratch/crm-build/evidence/33-*.png`, 390 и 1440 px, светлая и тёмная тема, выдуманные данные, без сервера.
 
@@ -261,10 +262,10 @@ Code: `apps/api/src/deals/pipeline-access.test.ts:781-796` · key lines: 786, 78
 
 1. Менеджер отвечает за сделку в воронке, закрытой его роли. Что он увидит?
    - Ответ: саму сделку — нет, даже по ссылке; задачу к ней — да, без названия сделки. Охват «свои» воронку не открывает.
-   - Строки: `apps/api/src/deals/scope.ts:134-143`
+   - Строки: `apps/api/src/deals/scope.ts:135-144`
 2. Почему у роли «все воронки» запросы к базе не изменились?
    - Ответ: условие о воронке добавляется только роли со списком; у остальных возвращается прежнее условие об ответственном.
-   - Строки: `apps/api/src/deals/scope.ts:111-119`
+   - Строки: `apps/api/src/deals/scope.ts:112-120`
 3. Руководитель видит одну воронку из двух и меняет роль менеджера. Что ему запрещено?
    - Ответ: открыть менеджеру воронку, закрытую ему самому, или все сразу. Убрать воронку он может.
    - Строки: `apps/api/src/roles/guard.ts:101-105`
