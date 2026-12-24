@@ -129,11 +129,15 @@ describe('уборка папок прерванных прогонов', () => 
     const stopped = await folder('alpi-pg-ended1', { owner })
     // Сервер работал долго и только что остановлен: прогон ещё убирает за собой сам.
     await utimes(path.join(stopped, 'data'), new Date(), new Date())
+    // Папку прямо сейчас убирает соседний запуск: новое время — только у неё самой.
+    const removing = await folder('alpi-pg-ended2-removing-7', { owner })
+    await utimes(removing, new Date(), new Date())
 
     await clean()
 
     expect(await left()).toEqual([
       'alpi-pg-ended1',
+      'alpi-pg-ended2-removing-7',
       'alpi-pg-young1',
       'alpi-pg-young2',
       'alpi-pg-young3',
@@ -354,6 +358,13 @@ describe('уборка папок прерванных прогонов', () => 
     } finally {
       await chmod(path.join(claimed, 'data'), 0o700).catch(() => chmod(stuck, 0o700))
     }
+
+    // Причина ушла, папка постарела — следующая уборка доводит дело до конца.
+    warn.mockClear()
+    await setAge(claimed, OLD)
+    await clean()
+    expect(await left()).not.toContain(path.basename(claimed))
+    expect(warnings()).toEqual([])
   }, 120_000)
 
   it('нет старых папок — ps не запускается; временной папки нет — только предупреждение', async () => {
