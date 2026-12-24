@@ -375,6 +375,21 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       })
     })
 
+    it('восстановление: контакт стал участником сделки (слили с другой) — основным не становится', async () => {
+      const contact = await createContact()
+      const deal = await createDeal({ contactId: contact.id })
+      const second = await createDeal()
+      const person = { contactId: contact.id }
+      await json(await call(admin, 'POST', `/v1/deals/${second.id}/participants`, person), 201)
+      expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
+      await json(
+        await call(admin, 'POST', `/v1/deals/${deal.id}/merge`, { merge_deal_id: second.id }),
+      )
+      expect((await json<RestoredContactView>(await restore(contact.id))).returnedDeals).toBe(0)
+      expect(await stored(deal.id)).toEqual({ primary: null, remembered: null, trashed: false })
+      expect((await getDeal(deal.id)).participants.map((p) => p.contactId)).toEqual([contact.id])
+    })
+
     it('право: вариант — тот, что пользователь сделал бы со сделкой сам; иначе 403', async () => {
       const cases = [
         { user: keeper, allowed: 'keep', denied: 'trash' },

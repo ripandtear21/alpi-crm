@@ -297,8 +297,44 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
   addRecordOwners(franch)
   addNotes(alpi, { authorKey: 'manager-02', now })
   addNotes(franch, { authorKey: null, now })
+  addDealsWithoutContact(franch, now)
 
   return { users, adminKey, projects: [alpi, franch] }
+}
+
+/**
+ * Сделки без контакта (тикет crm-deals/20): на компанию и только с названием. Без генератора и
+ * последними: всё, что выше, при том же зерне не меняется. Ключ — не `deal-…`: объёмы сделок плана в
+ * тестах seed прежние.
+ */
+function addDealsWithoutContact(project: ProjectPlan, now: Date): void {
+  const [company] = project.organizations
+  const createdAt = new Date(now.getTime() - 3 * DAY)
+  for (const [key, title, organizationKey] of [
+    ['no-contact-company', `${company?.name.split(',')[0]} — без контакту`, company?.key ?? null],
+    ['no-contact-title', 'Заявка з виставки — без контакту', null],
+  ] as const) {
+    project.deals.push({
+      key,
+      title,
+      pipelineCode: 'franch',
+      stageIndex: 0,
+      status: 'open',
+      lostReasonIndex: null,
+      amount: 0,
+      lines: [],
+      currency: 'EUR',
+      ownerKey: project.members[0]?.userKey ?? null,
+      contactKey: null,
+      organizationKey,
+      createdAt,
+      stageChangedAt: createdAt,
+      closedAt: null,
+      archived: false,
+      participants: [],
+      custom: {},
+    })
+  }
 }
 
 interface DealDates {
@@ -737,36 +773,6 @@ function franchPlan(
       ...dealDates(random, now, status, 365),
       archived: random.chance(0.03),
       participants,
-      custom: {},
-    })
-  }
-
-  // Сделки без контакта (тикет crm-deals/20): на компанию и только с названием. Ключ — не `deal-…`:
-  // объёмы сделок плана в тестах seed не меняются.
-  const [company] = organizations
-  for (const [key, title, organizationKey] of [
-    ['no-contact-company', `${company?.name.split(',')[0]} — без контакту`, company?.key ?? null],
-    ['no-contact-title', 'Заявка з виставки — без контакту', null],
-  ] as const) {
-    const createdAt = new Date(now.getTime() - 3 * DAY)
-    deals.push({
-      key,
-      title,
-      pipelineCode: 'franch',
-      stageIndex: 0,
-      status: 'open',
-      lostReasonIndex: null,
-      amount: 0,
-      lines: [],
-      currency: 'EUR',
-      ownerKey: volume.managerKeys[0] ?? null,
-      contactKey: null,
-      organizationKey,
-      createdAt,
-      stageChangedAt: createdAt,
-      closedAt: null,
-      archived: false,
-      participants: [],
       custom: {},
     })
   }
