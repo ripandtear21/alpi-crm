@@ -190,11 +190,7 @@ describe('phoneSpellings', () => {
     )
     expect(phoneSpellings('+34612345678')).not.toContain('0612345678')
     expect(phoneSpellings('612345678')).toEqual(['612345678'])
-    expect(phoneSpellings('88005553535')).toEqual([
-      '88005553535',
-      '+88005553535',
-      '0088005553535',
-    ])
+    expect(phoneSpellings('88005553535')).toEqual(['88005553535', '+88005553535', '0088005553535'])
     // Без «+» такой номер — другой: страна не известна.
     expect(phoneSpellings('+84951234567')).not.toContain('84951234567')
   })
