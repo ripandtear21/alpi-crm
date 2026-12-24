@@ -40,10 +40,15 @@ Source: пункт 32 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тест проходит по всем маршрутам API, где есть сделка, двумя ролями: скрытой сделки, её суммы, названия, id и числа нет ни в одном ответе. Новый маршрут, не внесённый в список, делает тест красным.
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51668530480, 24 пути, среди них apps/api/src/deals/pipeline-access.test.ts · linux - · d5d703becb280c08612ab329c28c2cc90a6a9f83
 - [ ] Тесты: 404 по прямой ссылке, перенос, копия, массовые действия, задача без названия сделки, контакт, ключ API, уведомления, несколько проектов с разными ролями.
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51668530480, 24 пути, среди них apps/api/src/deals/pipeline-access.test.ts, apps/api/src/deals/pipeline-access-actions.test.ts · linux - · d5d703becb280c08612ab329c28c2cc90a6a9f83
 - [ ] Роль со старыми данными (без нового ключа) видит все воронки.
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51668530480, 24 пути, среди них packages/shared, apps/api/src/deals/pipeline-access-actions.test.ts · linux - · d5d703becb280c08612ab329c28c2cc90a6a9f83
 - [ ] Таблица скорости до и после.
+  - evidence: commit pass · crm-build/33: индекс сделок по воронке (0090), предел поиска 5000 видимых, таблица скорости · - - · 5859db21
 - [ ] Снимки роли и создания воронки: 390 и 1440 px, обе темы. Данные выдуманные.
+  - evidence: screenshot pass · .scratch/crm-build/evidence/33-*.png, 8 файлов, экраны собраны Vite на GitHub Actions · linux dev · 2cb8110acbf295c832c6bb26f04f6b41663854f9
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: доступ к данным).
