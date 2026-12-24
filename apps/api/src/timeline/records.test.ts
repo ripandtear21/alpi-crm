@@ -340,8 +340,8 @@ describe('заметки, файлы и лента', () => {
       expect(await storedFiles()).toEqual([...before, path.join(projectA, big.id)].sort())
       const list = (await (
         await call(manager1, 'GET', `/v1/deals/${deal}/files`, projectA)
-      ).json()) as FileView[]
-      expect(list.map((f) => f.id)).toEqual([big.id])
+      ).json()) as { data: FileView[] }
+      expect(list.data.map((f) => f.id)).toEqual([big.id])
     })
 
     it('PDF — application/pdf при любом имени; пустой файл и файл без имени — отказ', async () => {

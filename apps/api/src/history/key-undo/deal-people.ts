@@ -200,11 +200,14 @@ export const DEAL_PEOPLE_UNDO_PART: UndoHandlerPart = {
       .where('deal_id', '=', id)
       .$if(staying.length > 0, (query) => query.where('contact_id', 'not in', staying))
       .execute()
-    await trx
-      .updateTable('deal')
-      .set({ primary_contact_id: after.primaryContactId, updated_at: sql`now()` })
-      .where('id', '=', id)
-      .execute()
+    // Участники «Час оновлення» не сдвигают — как и на экране (deals.ts, changeParticipants).
+    if (after.primaryContactId !== now.primaryContactId) {
+      await trx
+        .updateTable('deal')
+        .set({ primary_contact_id: after.primaryContactId, updated_at: sql`now()` })
+        .where('id', '=', id)
+        .execute()
+    }
     for (const { contactId, role } of after.participants) {
       const known = now.participants.find((p) => p.contactId === contactId)
       if (known?.role === role) continue
@@ -224,11 +227,12 @@ export const DEAL_PEOPLE_UNDO_PART: UndoHandlerPart = {
       await query.execute()
     }
     const written = (await peopleOf(trx, [id])).get(id) ?? after
-    // Автор — тот, кто откатывает; операцию отката ставит триггер базы.
+    // Автор — тот, кто откатывает; операцию отката ставит триггер базы. Поля — списком на месте: его
+    // читает проверка названий полей (apps/web/src/test/api-history-fields.ts).
     await recordChanges(
       { db: trx, projectId: ctx.projectId, actorId: ctx.actorId },
       { type: 'deal', id },
-      diffFields(now, written, FIELDS),
+      diffFields(now, written, ['primaryContactId', 'participants']),
     )
   },
 }

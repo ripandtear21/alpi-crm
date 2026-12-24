@@ -1,7 +1,7 @@
 import type { Database } from '@alpi/db'
 import { can, type UndoLaterEdit } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
-import { recordChanges } from '../../change-log/record.ts'
+import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import { dealContextOf } from '../../deals/store.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
@@ -31,9 +31,10 @@ import {
 // от любого автора (человек, другой ключ, тот же ключ вне периода, источник регистраций, массовая
 // операция, другой откат), кроме откатываемых операций и самого отката:
 //
-// - заметка и файл — в корзину тикета 02 (trash/attached.ts); файл ключа — так же, а убранный ключом
-//   в корзину возвращается, возвращённый — уходит обратно (тикет crm-integrations-api/30); право — право на запись, к которой
-//   они прикреплены, для того же действия (убрать — «удалять», как удаление чужой заметки);
+// - заметка и файл — в корзину тикета 02 (trash/attached.ts); право — право на запись, к которой они
+//   прикреплены, для того же действия (убрать — «удалять», как удаление чужой заметки). Файл,
+//   который ключ убрал в корзину, возвращается, а возвращённый им уходит обратно (тикет
+//   crm-integrations-api/30);
 // - строка товаров — удаляется, как удаление строки руками (deals/lines.ts, removeLine): с
 //   историей `products` сделки от имени того, кто откатывает; право — «сделки: изменять» и
 //   охват сделки; правка — строка истории `products` этой сделки (решено без владельца —
@@ -153,21 +154,20 @@ async function parentScope(
   return ids.length === 0 ? new Set() : inScope(trx, ids, ctx, purpose)
 }
 
-/** Вернуть заметку или файл из корзины: право — «корзина: изменять», как у маршрута `…/restore`. */
+/**
+ * Вернуть заметку или файл из корзины: право — «корзина: изменять», как у маршрута `…/restore`.
+ * Ответ — строка истории для вызывающего.
+ */
 async function untrashAttached(
   trx: Transaction<Database>,
   table: AttachedType,
   id: string,
   deletedAt: Date | string,
   ctx: UndoContext,
-): Promise<void> {
+): Promise<FieldChange> {
   if (!can(ctx.access.permissions, 'trash', 'edit')) throw new UndoRefusal('PERMISSION_DENIED')
   await trx.updateTable(table).set(OUT_OF_TRASH).where('id', '=', id).execute()
-  await recordChanges(
-    { db: trx, projectId: ctx.projectId, actorId: ctx.actorId },
-    { type: table, id },
-    [{ field: 'deletedAt', before: new Date(deletedAt).toISOString(), after: null }],
-  )
+  return { field: 'deletedAt', before: new Date(deletedAt).toISOString(), after: null }
 }
 
 /**
@@ -213,7 +213,9 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
         // Ключ заметку только кладёт в корзину (null → время); вернуть из корзины может лишь
         // человек, а его правки откатом ключа не откатываются.
         if (value !== null) throw new UndoRefusal('INVALID_VALUE')
-        if (note.deleted_at !== null) await untrashAttached(trx, 'note', id, note.deleted_at, ctx)
+        if (note.deleted_at === null) continue
+        const change = await untrashAttached(trx, 'note', id, note.deleted_at, ctx)
+        await recordChanges(author, { type: 'note', id }, [change])
       } else {
         throw new Error(`откат заметки: поле ${field} без обработчика`)
       }
@@ -231,6 +233,7 @@ export const FILE_UNDO_BASE: UndoHandlerPart = {
   ...FILE_BASE,
   fields: new Set(['deletedAt']),
   async revert(trx, id, values, ctx) {
+    const author = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
     for (const { value } of values) {
       const file = await trx
         .selectFrom('file')
@@ -240,18 +243,17 @@ export const FILE_UNDO_BASE: UndoHandlerPart = {
       if (!file) throw new UndoRefusal('FILE_NOT_FOUND')
       if ((file.deleted_at === null) === (value === null)) continue
       if (file.deleted_at !== null) {
-        await untrashAttached(trx, 'file', id, file.deleted_at, ctx)
+        const change = await untrashAttached(trx, 'file', id, file.deleted_at, ctx)
+        await recordChanges(author, { type: 'file', id }, [change])
         continue
       }
       if (!(await FILE_BASE.inScope?.(trx, [id], ctx, 'trash'))?.has(id)) {
         throw new UndoRefusal('PERMISSION_DENIED')
       }
       const deletedAt = await trashAttached(trx, 'file', id, ctx.actorId)
-      await recordChanges(
-        { db: trx, projectId: ctx.projectId, actorId: ctx.actorId },
-        { type: 'file', id },
-        [{ field: 'deletedAt', before: null, after: deletedAt?.toISOString() }],
-      )
+      await recordChanges(author, { type: 'file', id }, [
+        { field: 'deletedAt', before: null, after: deletedAt?.toISOString() },
+      ])
     }
   },
 }

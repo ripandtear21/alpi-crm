@@ -61,6 +61,8 @@ describe('файл-ссылка', () => {
     (await send<{ id: string }>('POST', '/v1/contacts', { firstName: `Клієнт ${++counter}` }, 201))
       .id
   const files = () => `/v1/contacts/${contactId}/files`
+  /** Список файлов записи по адресу `path`. */
+  const listed = async (path = files()) => (await send<{ data: FileView[] }>('GET', path)).data
   const addLink = (name = 'Програма курсу', url = LINK) =>
     send<FileView>('POST', `${files()}/link`, { name, url }, 201)
   const toTrash = (id: string) =>
@@ -104,7 +106,7 @@ describe('файл-ссылка', () => {
       size: null,
       authorId: admin.id,
     })
-    expect(await send<FileView[]>('GET', files())).toEqual([file])
+    expect(await listed()).toEqual([file])
     const timeline = await send<TimelinePage>('GET', `/v1/contacts/${contactId}/timeline?type=file`)
     expect(timeline.data.map((item) => item.file)).toEqual([
       { name: 'Програма курсу', url: LINK, contentType: null, size: null },
@@ -138,7 +140,7 @@ describe('файл-ссылка', () => {
       expect(res.status, String(name)).toBe(400)
       expect(await problemOf(res)).toEqual(pathError('INVALID_FILE', 'name'))
     }
-    expect(await send<FileView[]>('GET', files())).toEqual([])
+    expect(await listed()).toEqual([])
   })
 
   it('скачать через CRM нельзя: 409, хранилище не тронуто', async () => {
@@ -150,7 +152,7 @@ describe('файл-ссылка', () => {
     expect(storageCalls).toEqual([])
   })
 
-  it('права: чужой контакт — 404, другой проект — 404, ключ API — отказ', async () => {
+  it('права: чужой контакт — 404, другой проект — 404; ключ API прикладывает ссылку от своего имени', async () => {
     const file = await addLink()
     for (const [method, path, body] of [
       ['GET', files(), undefined],
@@ -166,8 +168,10 @@ describe('файл-ссылка', () => {
     const byKey = await key.call(app, 'POST', `${files()}/link`, {
       body: { name: 'Файл', url: LINK },
     })
-    expect(byKey.status).toBe(403)
-    expect(await send<FileView[]>('GET', files())).toEqual([file])
+    expect(byKey.status).toBe(201)
+    const added = (await byKey.json()) as FileView
+    expect(added).toMatchObject({ url: LINK, authorId: null, authorApiKeyId: key.id })
+    expect(new Set((await listed()).map((f) => f.id))).toEqual(new Set([file.id, added.id]))
   })
 
   it('удаление, корзина с возвратом, окончательное стирание и очистка через 30 дней не обращаются к хранилищу', async () => {
@@ -179,7 +183,7 @@ describe('файл-ссылка', () => {
     ]
     await send('DELETE', `${files()}/${removed.id}`, undefined, 204)
     for (const file of [returned, purged, expired]) await toTrash(file.id)
-    expect(await send<FileView[]>('GET', files())).toEqual([])
+    expect(await listed()).toEqual([])
     expect(await send<FileView>('POST', `${files()}/${returned.id}/restore`)).toEqual(returned)
     await send('DELETE', `${files()}/${purged.id}/permanent`, undefined, 204)
     await sql`
@@ -203,10 +207,10 @@ describe('файл-ссылка', () => {
       `/v1/contacts/${survivor}/merge`,
       { merge_contact_id: contactId },
     )
-    expect(await send<FileView[]>('GET', `/v1/contacts/${survivor}/files`)).toEqual([file])
+    expect(await listed(`/v1/contacts/${survivor}/files`)).toEqual([file])
     await send('POST', `/v1/merges/${merge.id}/undo`)
-    expect(await send<FileView[]>('GET', `/v1/contacts/${survivor}/files`)).toEqual([])
-    expect(await send<FileView[]>('GET', files())).toEqual([file])
+    expect(await listed(`/v1/contacts/${survivor}/files`)).toEqual([])
+    expect(await listed()).toEqual([file])
 
     await send('DELETE', `/v1/contacts/${contactId}`, undefined, 204)
     await send('DELETE', `/v1/contacts/${contactId}/permanent`, undefined, 204)
