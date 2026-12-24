@@ -127,6 +127,7 @@ describe('картинка с разметкой страницы внутри',
       ['после пикселей', bytes(jpeg, pixels, page)],
       ['короткий тег в начале', bytes(jpeg, '<svg/onload=alert(1)>', pixels)],
       ['WebP', bytes('RIFF', [0, 0, 0, 0], 'WEBPVP8 ', '<!DOCTYPE html>')],
+      ['пробелы в doctype', bytes(jpeg, '<!DOCTYPE \n html>')],
     ] as const) {
       expect(detectContentType(content, 'фото.jpg'), where).toBe(OCTET_STREAM)
     }

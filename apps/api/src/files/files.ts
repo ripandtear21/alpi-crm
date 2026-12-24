@@ -252,7 +252,8 @@ async function downloadFile(c: Ctx, type: EntityType, storage: FileStorage): Pro
   const { file } = found.value
   const content = await storage.stream(file.storage_key)
   return c.body(content, 200, {
-    // Тип в базе не из опознаваемых (прежняя запись, перенос) в заголовок не попадает.
+    // Второй рубеж: других видов загрузка и перенос не пишут, но если вид в базе окажется
+    // посторонним, в заголовок он не попадёт.
     'Content-Type': isRecognizedFileType(file.content_type) ? file.content_type : OCTET_STREAM,
     'Content-Length': String(file.size),
     'Content-Disposition': attachmentDisposition(file.name),

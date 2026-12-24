@@ -9,16 +9,16 @@ CRM принимала файлы только 13 видов, остальным
 
 ## 2. Вид файла: картинка со страницей внутри картинкой не считается
 
-Code: `apps/api/src/files/sniff.ts:127-140` · key lines: 131, 133, 139
+Code: `apps/api/src/files/sniff.ts:129-142` · key lines: 133, 135, 141
 ```ts
     push(chunk: Uint8Array): void {
       const part = chunk.subarray(0, SNIFF_BYTES - length)
       buffer.set(part, length)
       length += part.length
-      if (page || (length >= IMAGE_HEAD_BYTES && !imageType(buffer))) return
+      if (page || !imageType(buffer)) return
       const text = tail + latin1(chunk)
       page = PAGE.test(text)
-      tail = text.slice(-PAGE_TAG_LENGTH)
+      tail = text.slice(-TAIL_LENGTH)
     },
     type(): FileType {
       const head = buffer.subarray(0, length)
@@ -34,7 +34,7 @@ Code: `apps/api/src/files/sniff.ts:127-140` · key lines: 131, 133, 139
 
 ## 3. Сценарий не становится простым текстом
 
-Code: `apps/api/src/files/sniff.ts:145-150` · key lines: 148
+Code: `apps/api/src/files/sniff.ts:147-152` · key lines: 150
 ```ts
 function documentType(head: Uint8Array, name: string): RecognizedFileType | undefined {
   if (startsWith(head, PDF)) return 'application/pdf'
@@ -68,12 +68,13 @@ Code: `apps/api/src/files/files.ts:182-189` · key lines: 182, 187
 - Требование: [Что сделать](../issues/26-any-files.md#что-сделать)
 - Риски и пробелы test-ов: пустой файл теперь ненадолго появляется в хранилище; тест проверяет, что после отказа его там нет.
 
-## 5. Скачивание: заголовки прежние, неверный вид в них не попадает
+## 5. Скачивание: заголовки прежние, посторонний вид в них не попадает
 
-Code: `apps/api/src/files/files.ts:254-263` · key lines: 256, 258, 259, 261
+Code: `apps/api/src/files/files.ts:254-264` · key lines: 257, 259, 260, 262
 ```ts
   return c.body(content, 200, {
-    // Тип в базе не из опознаваемых (прежняя запись, перенос) в заголовок не попадает.
+    // Второй рубеж: других видов загрузка и перенос не пишут, но если вид в базе окажется
+    // посторонним, в заголовок он не попадёт.
     'Content-Type': isRecognizedFileType(file.content_type) ? file.content_type : OCTET_STREAM,
     'Content-Length': String(file.size),
     'Content-Disposition': attachmentDisposition(file.name),
@@ -85,13 +86,13 @@ Code: `apps/api/src/files/files.ts:254-263` · key lines: 256, 258, 259, 261
 ```
 - Что делает: любой файл отдаётся вложением, с запретом угадывать вид и с CSP `sandbox`. Вид из базы идёт в заголовок, только если он из опознаваемых.
 - Почему здесь: это единственный маршрут, который отдаёт содержимое файлов. Тикет просит заголовки не менять и закрепить тестами.
-- Без него: старая строка с видом `text/html` ушла бы в заголовке как есть, и от показа страницей защищали бы только остальные заголовки.
+- Без него: без проверки вида посторонний вид из базы ушёл бы в заголовке как есть, и от показа страницей защищали бы только остальные заголовки. Это второй рубеж: других видов загрузка и перенос не пишут.
 - Требование: [Что сделать](../issues/26-any-files.md#что-сделать)
-- Риски и пробелы test-ов: тесты сверяют заголовки у HTML, SVG, PDF со страницей внутри и у строк с неверным видом. В Chromium те же заголовки проверены отдельным скриптом, в репозиторий он не вошёл; Safari и Firefox не проверялись.
+- Риски и пробелы test-ов: тесты сверяют заголовки у HTML, SVG, PDF со страницей внутри и у строк с посторонним видом, записанным в базу тестом. В Chromium те же заголовки проверены отдельным скриптом, в репозиторий он не вошёл; Safari и Firefox не проверялись.
 
 ## 6. Картинка заметки: решает ответ сервера, а не браузер
 
-Code: `apps/web/src/components/note-editor/note-image.ts:28-33` · key lines: 29, 30
+Code: `apps/web/src/components/note-editor/note-image.ts:25-30` · key lines: 26, 27
 ```ts
   const { id: fileId, contentType } = await api.uploadFile(projectId, record, recordId, file)
   if (!isNoteImageType(contentType)) {
@@ -108,16 +109,18 @@ Code: `apps/web/src/components/note-editor/note-image.ts:28-33` · key lines: 29
 
 ## 7. Предупреждение под названием
 
-Code: `packages/shared/src/files.ts:63-66` · key lines: 64, 65
+Code: `packages/shared/src/files.ts:60-65` · key lines: 61, 63, 64
 ```ts
 export function needsFileWarning(file: { name: string; contentType: string }): boolean {
   if (hasRiskyExtension(file.name)) return true
-  return !isRecognizedFileType(file.contentType) && !ORDINARY_EXTENSIONS.has(extension(file.name))
+  const promised = extension(file.name)
+  if (promised === 'pdf') return file.contentType !== 'application/pdf'
+  return IMAGE_EXTENSIONS.has(promised) && !isNoteImageType(file.contentType)
 }
 ```
-- Что делает: предупреждение нужно, если файл открывается страницей или запускается, либо сервер его не опознал, а имя не похоже на обычный звук, видео, фото, архив или старый документ.
-- Почему здесь: тикет просит предупреждение у опасного вида. `application/octet-stream` получают и архив, и программа, поэтому одного вида мало: решение исполнителя — смотреть ещё и на имя.
-- Без него: предупреждение стояло бы у каждой записи звонка и каждого архива, и на него перестали бы смотреть.
+- Что делает: предупреждение нужно, если файл открывается страницей или запускается либо если имя обещает картинку или PDF, а содержимое другое. Точки, пробелы и невидимые знаки в конце имени расширение не прячут.
+- Почему здесь: тикет просит предупреждение у опасного вида. `application/octet-stream` получают и архив, и программа, поэтому одного вида мало: смотреть надо ещё и на имя. Правило уточнено по проверке PR.
+- Без него: предупреждение по одному виду стояло бы у каждой записи звонка, архива и чертежа, и на него перестали бы смотреть.
 - Требование: [Что сделать](../issues/26-any-files.md#что-сделать)
 - Риски и пробелы test-ов: предупреждение ничего не говорит о вирусах: архив с программой внутри и старый документ с макросом его не получают.
 
@@ -130,7 +133,7 @@ export function needsFileWarning(file: { name: string; contentType: string }): b
 
 - `pnpm vitest run apps/api/src/files apps/api/src/timeline/records.test.ts apps/api/src/pipedrive-sync/files.test.ts` — exit 0.
 - `pnpm vitest run apps/api/src/files apps/api/src/timeline/records.test.ts apps/api/src/notes/formatted.test.ts` — exit 0.
-- `gate fast` — exit 0. Восемь намеренных поломок правил, по одной: каждую поймал хотя бы один тест.
+- `gate fast` — exit 0. Восемь намеренных поломок правил, по одной, и ещё шесть после правок по проверке PR: каждую поймал хотя бы один тест.
 - Снимки 390 и 1440 px, обе темы: `.scratch/crm-deals/evidence/26-*`.
 - Требование: [Done when](../issues/26-any-files.md#done-when)
 
@@ -138,10 +141,10 @@ export function needsFileWarning(file: { name: string; contentType: string }): b
 
 1. Почему вид файла определяется, пока он пишется в хранилище, а не по первым 64 КБ до записи?
    - Ответ: Разметка страницы может лежать в конце картинки. Вид нужен только при записи строки в базу, а отказа за вид больше нет, поэтому до записи узнавать его незачем.
-   - Строки: `apps/api/src/files/sniff.ts:127-140`, `apps/api/src/files/files.ts:182-189`
-2. В базе у старого файла записан вид `text/html`. Что получит браузер по ссылке на него?
+   - Строки: `apps/api/src/files/sniff.ts:129-142`, `apps/api/src/files/files.ts:182-189`
+2. В базе у файла оказался вид `text/html`. Что получит браузер по ссылке на него?
    - Ответ: Вложение с видом `application/octet-stream`: вид не из опознаваемых в заголовок не попадает. Страницей файл не откроется.
-   - Строки: `apps/api/src/files/files.ts:254-263`
+   - Строки: `apps/api/src/files/files.ts:254-264`
 3. Почему у архива нет предупреждения, а у «фото.jpg» с видом `application/octet-stream` есть?
-   - Ответ: Архив сервер не опознаёт никогда, и имя это объясняет. Настоящее фото он бы опознал, значит, содержимое не то, что обещает имя.
-   - Строки: `packages/shared/src/files.ts:63-66`
+   - Ответ: Архив сервер не опознаёт никогда, это обычный файл. Настоящее фото он бы опознал, значит, содержимое не то, что обещает имя.
+   - Строки: `packages/shared/src/files.ts:60-65`

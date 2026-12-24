@@ -9,6 +9,9 @@ export const OCTET_STREAM = 'application/octet-stream'
 /** Картинки, которые можно вставить в заметку. SVG здесь нет: в нём может быть сценарий. */
 export const NOTE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const
 
+export const isNoteImageType = (type: string): boolean =>
+  (NOTE_IMAGE_TYPES as readonly string[]).includes(type)
+
 /** Виды, которые сервер опознаёт по содержимому; остальное хранится как OCTET_STREAM. */
 export const RECOGNIZED_FILE_TYPES = [
   ...NOTE_IMAGE_TYPES,
@@ -38,29 +41,25 @@ const RISKY_EXTENSIONS = words(`
   docm dotm xlsm xltm xlam xll pptm potm ppam ppsm sldm slk iqy
 `)
 
-/** Обычные виды, которые сервер не опознаёт: звук, видео, фото, архивы, старые документы. */
-const ORDINARY_EXTENSIONS = words(`
-  mp3 m4a aac wav ogg oga opus flac amr wma aiff mid
-  mp4 m4v mov avi mkv webm mpg mpeg 3gp wmv
-  heic heif avif bmp tif tiff ico psd ai eps cdr raw cr2 nef dng
-  zip rar 7z gz tgz tar bz2 xz
-  doc xls ppt rtf pages numbers key odg epub fb2 djvu msg p7s sig
-`)
+/** Расширения, которые обещают картинку из NOTE_IMAGE_TYPES. */
+const IMAGE_EXTENSIONS = words('jpg jpeg png webp gif')
 
-/** Расширение имени без точки, строчными; точки и пробелы в конце Windows отбрасывает. */
+/** Расширение без точки, строчными; точки, пробелы и невидимые знаки в конце имени — не в счёт. */
 function extension(name: string): string {
-  return /\.([^.]+)$/.exec(name.replace(/[.\s]+$/, ''))?.[1]?.toLowerCase() ?? ''
+  return /\.([^.]+)$/.exec(name.replace(/[.\s\p{Cf}]+$/u, ''))?.[1]?.toLowerCase() ?? ''
 }
 
 /** Имя файла, который открывается страницей или запускается. */
 export const hasRiskyExtension = (name: string): boolean => RISKY_EXTENSIONS.has(extension(name))
 
 /**
- * Нужно ли предупреждение рядом с названием: расширение опасное, либо сервер не опознал
- * содержимое, а по имени это не обычный звук, видео, архив и подобное (например, страница HTML
- * с именем «фото.jpg»). Скачать файл предупреждение не мешает.
+ * Нужно ли предупреждение рядом с названием: расширение опасное либо имя обещает картинку или PDF,
+ * а содержимое — другое (страница HTML с именем «фото.jpg»). Остальное неопознанное — обычные
+ * файлы: чертежи, письма, архивы, звук. Скачать файл предупреждение не мешает.
  */
 export function needsFileWarning(file: { name: string; contentType: string }): boolean {
   if (hasRiskyExtension(file.name)) return true
-  return !isRecognizedFileType(file.contentType) && !ORDINARY_EXTENSIONS.has(extension(file.name))
+  const promised = extension(file.name)
+  if (promised === 'pdf') return file.contentType !== 'application/pdf'
+  return IMAGE_EXTENSIONS.has(promised) && !isNoteImageType(file.contentType)
 }

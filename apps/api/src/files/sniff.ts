@@ -75,8 +75,11 @@ function zipDocumentType(head: Uint8Array): RecognizedFileType | undefined {
   return undefined
 }
 
+/** Теги, по которым узнаётся страница HTML, — в тексте и внутри картинки. */
+const PAGE_TAGS = 'html|head|body|script|iframe'
+
 /** Разметка: страница или картинка SVG, которую браузер мог бы показать как документ. */
-const MARKUP = /<(!doctype|html|head|body|script|iframe|svg|\?xml)[\s>/]/i
+const MARKUP = new RegExp(`<(?:!doctype|${PAGE_TAGS}|svg|\\?xml)[\\s>/]`, 'i')
 
 /**
  * Простой текст (любая однобайтная кодировка или UTF-8): без управляющих байт, кроме табуляции,
@@ -93,9 +96,6 @@ function isPlainText(head: Uint8Array): boolean {
   return !/^(\s*<|#!)/.test(text) && !MARKUP.test(text)
 }
 
-/** Сколько байт нужно, чтобы узнать любую картинку: у WebP — самая длинная сигнатура. */
-const IMAGE_HEAD_BYTES = 12
-
 function imageType(head: Uint8Array): RecognizedFileType | undefined {
   if (startsWith(head, RIFF) && startsWith(head, WEBP, 8)) return 'image/webp'
   return IMAGE_SIGNATURES.find(({ bytes }) => startsWith(head, bytes))?.type
@@ -105,8 +105,10 @@ function imageType(head: Uint8Array): RecognizedFileType | undefined {
  * Страница HTML внутри картинки — ищется во всём файле. XML здесь нет: описание снимка (XMP) и
  * настройки печати macOS в обычных фотографиях — тоже XML.
  */
-const PAGE = /<(?:!doctype\shtml|html|head|body|script|iframe)[\s/>]/i
-const PAGE_TAG_LENGTH = '<!doctype html>'.length
+const PAGE = new RegExp(`<(?:!doctype\\s+html|${PAGE_TAGS})[\\s>/]`, 'i')
+
+/** Конец куска, который смотрится вместе со следующим: длиннее тега, с запасом на пробелы в нём. */
+const TAIL_LENGTH = 64
 
 /** Короткие теги — только в начале файла: в сжатых данных большой картинки они бывают случайно. */
 const SHORT_TAGS = /<(?:svg|img)[\s/>]/i
@@ -128,10 +130,10 @@ export function contentTypeSniffer(name: string) {
       const part = chunk.subarray(0, SNIFF_BYTES - length)
       buffer.set(part, length)
       length += part.length
-      if (page || (length >= IMAGE_HEAD_BYTES && !imageType(buffer))) return
+      if (page || !imageType(buffer)) return
       const text = tail + latin1(chunk)
       page = PAGE.test(text)
-      tail = text.slice(-PAGE_TAG_LENGTH)
+      tail = text.slice(-TAIL_LENGTH)
     },
     type(): FileType {
       const head = buffer.subarray(0, length)

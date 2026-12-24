@@ -1,4 +1,4 @@
-import { NOTE_IMAGE_TYPES, type NoteImageRef, noteImageSrc } from '@alpi/shared'
+import { isNoteImageType, type NoteImageRef, noteImageSrc } from '@alpi/shared'
 import { useEffect, useState } from 'react'
 import type { TimelineApi, TimelineEntity } from '../timeline/timeline-api.ts'
 import type { NoteImages } from './note-editor.tsx'
@@ -10,9 +10,6 @@ import type { NoteImages } from './note-editor.tsx'
 
 /** Наибольший файл — как в API (apps/api/src/files/files.ts, MAX_FILE_BYTES). */
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024
-
-export const isNoteImageType = (type: string) =>
-  (NOTE_IMAGE_TYPES as readonly string[]).includes(type)
 
 /**
  * Картинка заметки — файлом записи; ответ — путь для `img`. Сервер не признал содержимое картинкой

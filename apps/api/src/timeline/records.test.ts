@@ -486,7 +486,7 @@ describe('заметки, файлы и лента', () => {
       expectNeverPage(download, file.name)
     })
 
-    it('прежняя запись с неверным видом: в заголовок он не попадает, в заметку файл не встаёт', async () => {
+    it('посторонний вид в базе: в заголовок он не попадает, в заметку файл не встаёт', async () => {
       const { deal } = await createDeal(projectA, manager1.id)
       const { file } = await roundTrip(deal, 'стара.jpg', text('<html></html>'))
       for (const type of ['text/html', 'image/svg+xml', 'application/xhtml+xml', 'image/png; x']) {

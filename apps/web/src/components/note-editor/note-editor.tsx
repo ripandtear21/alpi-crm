@@ -1,4 +1,5 @@
 import {
+  isNoteImageType,
   isSafeNoteLink,
   MAX_NOTE_LENGTH,
   NOTE_IMAGE_TYPES,
@@ -22,7 +23,7 @@ import { cx } from '../../ui/cx.ts'
 import { Input } from '../../ui/field.tsx'
 import { noteImageNode, noteNodes, previewImages, readNoteHtml } from './note-dom.ts'
 import { ImageIcon, LinkIcon } from './note-editor-icons.tsx'
-import { isNoteImageType, MAX_IMAGE_BYTES } from './note-image.ts'
+import { MAX_IMAGE_BYTES } from './note-image.ts'
 import { useLengthLimit } from './use-length-limit.ts'
 import './note-editor.css'
 
