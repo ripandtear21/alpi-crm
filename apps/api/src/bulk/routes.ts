@@ -3,6 +3,7 @@ import { hasStandalone } from '@alpi/shared'
 import { Hono } from 'hono'
 import type { Transaction } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
+import { recordTitles, titleKey } from '../history/titles.ts'
 import { problem } from '../http/problem.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import type { ProjectEnv } from '../middleware/project-context.ts'
@@ -49,7 +50,9 @@ export interface BulkJobRecordError {
   /** Место записи в порядке обработки, с нуля. */
   position: number
   recordId: string
-  /** OUT_OF_SCOPE — вне охвата инициатора, PERMISSION_DENIED — нет права, FAILED — сбой. */
+  /** Название записи, если автор запроса её видит (history/titles.ts); иначе null. */
+  title: string | null
+  /** Код из BULK_RECORD_CODES (@alpi/shared): по нему экран показывает причину. */
   code: string
   message: string | null
 }
@@ -134,6 +137,17 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * Какая это запись: у выбора из записей разных видов вид — в самом ключе (`contact:<id>:…`, передача
+ * записей участника), у остальных действий — в их коде. Не разобралась — null.
+ */
+function recordOf(action: string, key: string): { entityType: string; entityId: string } | null {
+  const [entityType = '', entityId = ''] = key.includes(':')
+    ? key.split(':')
+    : [action.startsWith('tasks.') ? 'task' : 'deal', key]
+  return UUID.test(entityId) ? { entityType, entityId } : null
+}
+
 type Selection = { ids: string[] } | { filter: Record<string, unknown> }
 
 function parseSelection(value: unknown): Selection | null {
@@ -190,14 +204,23 @@ export function bulkRoutes({ actions, enqueue }: BulkDeps) {
         .orderBy('position')
         .limit(MAX_ERRORS_IN_RESPONSE)
         .execute()
+      const refs = errors.map((e) => recordOf(row.action, e.record_id))
+      const titles = await recordTitles(
+        c,
+        refs.filter((ref) => ref !== null),
+      )
       return c.json<BulkJobDetails>({
         ...summary(row),
-        errors: errors.map((e) => ({
-          position: e.position,
-          recordId: e.record_id,
-          code: e.code,
-          message: e.message,
-        })),
+        errors: errors.map((e, i) => {
+          const ref = refs[i]
+          return {
+            position: e.position,
+            recordId: e.record_id,
+            title: (ref && titles.get(titleKey(ref.entityType, ref.entityId))) ?? null,
+            code: e.code,
+            message: e.message,
+          }
+        }),
       })
     })
     .post('/', async (c) => {

@@ -5,16 +5,18 @@ import {
 } from '../../components/filter-menu/filter-menu-api.ts'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { type Task, type TaskOwner, TasksApiError } from '../../components/task-form/tasks-api.ts'
+import type { BulkApi } from '../deals/list/bulk-window.tsx'
+import { createListsApi } from '../deals/list/lists-api.ts'
 
 // Запросы экрана «Задачі» (тикет crm-tasks/09) к API задач (apps/api/src/tasks): список по
 // быстрым фильтрам (`GET /v1/tasks`: `period`, `overdue`, `from`/`to`, несколько ответственных и
 // типов через запятую), участники для фильтра (`GET /v1/tasks/owners?for=filter`) и массовые
-// действия (`POST /v1/tasks/bulk`). Меню «Фільтр» (тикет crm-filters/18): сохранённый фильтр
+// действия (`/v1/bulk-jobs` — клиент списков). Меню «Фільтр» (тикет crm-filters/18): сохранённый фильтр
 // задач (`filter_id`) и условия меню (`filter=`) в том же запросе списка, фильтры и «Обране» —
 // клиент меню (`/v1/filters`), воронки — для условий по сделке задачи, права — для видимостей
 // «Зберегти як фільтр». Остальное — форма, окно, «виконано» одной задачи, типы и
 // кого можно назначить — общий клиент задач (components/task-form/tasks-api.ts) из контекста.
-// Отказ — TasksApiError, как у общего клиента; у отказа массового действия — ещё `ids`.
+// Отказ — TasksApiError, как у общего клиента; у массового действия — ListsApiError.
 
 /**
  * Быстрый период списка — в часовом поясе проекта, неделя с понедельника (API); `undated` — задачи
@@ -51,13 +53,6 @@ export interface TasksScreenQuery {
 export const MAX_SCREEN_TASKS = 1000
 
 /**
- * Наибольшее число задач в массовом действии. То же число — MAX_BULK_TASKS в
- * apps/api/src/tasks/bulk.ts: общего пакета @alpi/shared тикет не меняет, поэтому копия; API
- * сверх него отвечает 400, экран не даёт выбрать больше.
- */
-export const MAX_BULK_TASKS = 500
-
-/**
  * Строка списка экрана (тикет crm-pipedrive-look/36): задача и то, что API считает для списка, —
  * основные телефон и email одного человека задачи — первого по порядку contactIds, которого роль
  * видит и у которого они есть (тикет crm-pipedrive-look/48; null — нет), — и просрочка по времени
@@ -88,32 +83,13 @@ export interface TasksScreenPage<Row = TaskListRow> {
   truncated: boolean
 }
 
-export type BulkTaskRequest =
-  | { action: 'complete'; ids: string[] }
-  | { action: 'assign'; ids: string[]; ownerId: string }
-
-export interface BulkTaskResponse {
-  /** Задачи, которые действие изменило. */
-  changed: string[]
-}
-
-/** Отказ массового действия: `ids` — задачи вне охвата записи (403). */
-export class BulkTasksError extends TasksApiError {
-  readonly ids: string[]
-
-  constructor(status: number, code: string, path: string | null, ids: string[]) {
-    super(status, code, path)
-    this.name = 'BulkTasksError'
-    this.ids = ids
-  }
-}
-
 export interface TasksScreenApi {
   /** Задачи по отбору, по началу; не больше MAX_SCREEN_TASKS. */
   list(projectId: string, query: TasksScreenQuery): Promise<TasksScreenPage>
   /** Чьи задачи роль видит — для фильтра «Відповідальний»; и отключённые, за которыми есть записи. */
   filterOwners(projectId: string): Promise<TaskOwner[]>
-  bulk(projectId: string, request: BulkTaskRequest): Promise<BulkTaskResponse>
+  /** Массовые действия: запуск и ход (окно — tasks-bulk.tsx). */
+  bulk: BulkApi
   /** Воронки и этапы — варианты условий по сделке задачи. */
   pipelines(projectId: string): Promise<PipelineSummary[]>
   /** Права пользователя в проекте — видимости при сохранении фильтра. */
@@ -166,7 +142,7 @@ export function screenQueryParams(query: TasksScreenQuery): URLSearchParams {
 
 interface ProblemBody {
   code?: unknown
-  details?: { path?: unknown; ids?: unknown } | null
+  details?: { path?: unknown } | null
 }
 
 export function createTasksScreenApi(
@@ -191,13 +167,7 @@ export function createTasksScreenApi(
       const payload = (await res.json().catch(() => null)) as ProblemBody | null
       const code = typeof payload?.code === 'string' ? payload.code : ''
       const path = typeof payload?.details?.path === 'string' ? payload.details.path : null
-      const ids = payload?.details?.ids
-      throw new BulkTasksError(
-        res.status,
-        code,
-        path,
-        Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
-      )
+      throw new TasksApiError(res.status, code, path)
     }
     return (await res.json()) as T
   }
@@ -234,7 +204,7 @@ export function createTasksScreenApi(
     listForCalendar: (projectId, query) => load(projectId, query),
     filterOwners: (projectId) =>
       send(projectId, 'GET', '/tasks/owners?for=filter&withDisabled=true'),
-    bulk: (projectId, request) => send(projectId, 'POST', '/tasks/bulk', request),
+    bulk: createListsApi(fetchImpl),
     pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),
     access: (projectId) => send(projectId, 'GET', '/project/access', undefined, '/api'),
     menu: createFilterMenuApi(fetchImpl),

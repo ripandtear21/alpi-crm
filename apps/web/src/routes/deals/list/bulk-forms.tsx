@@ -23,6 +23,7 @@ import {
 } from '../../../components/custom-fields/field-values.ts'
 import {
   type RequiredFieldProblem,
+  requiredDrafts,
   requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
@@ -30,6 +31,7 @@ import { RequiredFieldInputs } from '../../../components/custom-fields/required-
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import { newDraft, todayIso, toInput } from '../../../components/task-form/task-draft.ts'
+import type { TaskOwner, TaskTypeSummary } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -37,17 +39,27 @@ import { Checkbox } from '../../../ui/checkbox.tsx'
 import { DialogActions } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../../ui/field.tsx'
-import { DEAL_CURRENCIES } from '../deals-api.ts'
+import { DEAL_AMOUNT_INPUT, DEAL_CURRENCIES } from '../deals-api.ts'
 import { LossFields, useLossForm } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
+import { liveFields } from './custom-values.ts'
 import type { ListOwner } from './lists-api.ts'
 
 // Данные массового действия (тикет crm-deals/29): у каждого действия своя форма, поля — те же, что
 // в карточке сделки. Форма отдаёт параметры операции (`params` запроса `POST /v1/bulk-jobs`),
-// запускает её окно (bulk-dialog.tsx). Кнопки формы — в подвале окна.
+// запускает её окно (bulk-window.tsx). Кнопки формы — в подвале окна. Каркас формы, дата и
+// справочник с «повторить» — общие с действиями над задачами (routes/tasks/tasks-bulk.tsx).
 
 export type BulkParams = Record<string, unknown>
+
+/** Справочник, без которого форму не показать, — ответ useQuery. */
+export interface Directory<T> {
+  data: T | undefined
+  isError: boolean
+  isFetching: boolean
+  refetch: () => unknown
+}
 
 /** Что формам нужно от экрана списка. */
 export interface BulkSources {
@@ -57,15 +69,14 @@ export interface BulkSources {
   pipelines: PipelineSummary[]
   /** Кому можно передать сделку. */
   owners: ListOwner[]
-  /** undefined — справочник ещё загружается. */
-  lostReasons: LostReasonGroupSummary[] | undefined
+  lostReasons: Directory<LostReasonGroupSummary[]>
   lostReasonRequired: (projectId: string) => Promise<boolean>
-  /** Поля сделки, видимые роли; undefined — ещё загружаются. */
-  fields: FieldDefinitionSummary[] | undefined
+  /** Поля сделки, видимые роли. */
+  fields: Directory<FieldDefinitionSummary[]>
 }
 
-export interface BulkFormProps {
-  sources: BulkSources
+export interface BulkFormProps<Sources = BulkSources> {
+  sources: Sources
   busy: boolean
   /** Отказ в запуске. */
   error: string | null
@@ -73,8 +84,34 @@ export interface BulkFormProps {
   onStart: (params?: BulkParams) => void
 }
 
+/** Форма со справочником: пока он не прочитан — ход загрузки, а при отказе — ошибка и «повторить». */
+export function WithDirectory<T>({
+  directory,
+  loading,
+  children,
+}: {
+  directory: Directory<T>
+  /** Подпись хода загрузки. */
+  loading: string
+  children: (data: T) => ReactNode
+}) {
+  const { t } = useTranslation('lists')
+  if (directory.data !== undefined) return children(directory.data)
+  if (!directory.isError) return <Progress label={loading} />
+  return (
+    <div className="bulk-form">
+      <Notice kind="alert">{t('bulk.directoryFailed')}</Notice>
+      <div>
+        <Button busy={directory.isFetching} onClick={() => void directory.refetch()}>
+          {t('bulk.retry')}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /** Каркас формы: поля, отказ и кнопки. `read` — параметры; null — ошибка, она уже у поля. */
-function BulkForm({
+export function BulkForm({
   busy,
   error,
   onCancel,
@@ -82,7 +119,7 @@ function BulkForm({
   blocked = false,
   read,
   children,
-}: Omit<BulkFormProps, 'sources'> & {
+}: Omit<BulkFormProps<unknown>, 'sources'> & {
   /** Обязательное ещё не выбрано. */
   blocked?: boolean
   read: () => BulkParams | undefined | null
@@ -117,7 +154,7 @@ function BulkForm({
 }
 
 /** Действие без данных. */
-export function PlainForm({ sources: _, ...form }: BulkFormProps) {
+export function PlainForm({ sources: _, ...form }: BulkFormProps<unknown>) {
   return <BulkForm {...form} read={() => undefined} />
 }
 
@@ -186,11 +223,14 @@ export function LoseForm({ sources, ...form }: BulkFormProps) {
   const { t } = useTranslation('deals')
   const required = useLostReasonRequired(sources.projectId, sources.lostReasonRequired)
   const loss = useLossForm(required.data === true)
-  if (sources.lostReasons === undefined) return <Progress label={t('lost.loading')} />
   return (
-    <BulkForm {...form} blocked={loss.blocked} read={() => loss.read() as BulkParams | null}>
-      <LossFields form={loss} groups={sources.lostReasons} />
-    </BulkForm>
+    <WithDirectory directory={sources.lostReasons} loading={t('lost.loading')}>
+      {(groups) => (
+        <BulkForm {...form} blocked={loss.blocked} read={() => loss.read() as BulkParams | null}>
+          <LossFields form={loss} groups={groups} />
+        </BulkForm>
+      )}
+    </WithDirectory>
   )
 }
 
@@ -199,29 +239,41 @@ export function LabelForm({ sources, ...form }: BulkFormProps) {
   const labels = useDealLabels(sources.projectId)
   const [labelId, setLabelId] = useState('')
   return (
-    <BulkForm {...form} blocked={labelId === ''} read={() => ({ labelId })}>
-      <Field label={t('bulk.label')}>
-        <Select value={labelId} onChange={(event) => setLabelId(event.target.value)}>
-          <option value="">—</option>
-          {labels.data?.map((label) => (
-            <option key={label.id} value={label.id}>
-              {label.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
-    </BulkForm>
+    <WithDirectory directory={labels} loading={t('bulk.labelsLoading')}>
+      {(items) => (
+        <BulkForm {...form} blocked={labelId === ''} read={() => ({ labelId })}>
+          <Field label={t('bulk.label')}>
+            <Select value={labelId} onChange={(event) => setLabelId(event.target.value)}>
+              <option value="">—</option>
+              {items.map((label) => (
+                <option key={label.id} value={label.id}>
+                  {label.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </BulkForm>
+      )}
+    </WithDirectory>
   )
 }
 
 const membersOf = (owners: readonly ListOwner[]): FieldMember[] =>
   owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false }))
 
-const live = (fields: readonly FieldDefinitionSummary[]) =>
-  fields.filter((field) => field.archivedAt === null && field.purgeRequestedAt === null)
-
 /** Своё поле: значение или «очистить». Поля групп «только чтение» не предлагаются. */
-export function FieldForm({ sources, ...form }: BulkFormProps) {
+export function FieldForm(props: BulkFormProps) {
+  const { t } = useTranslation('lists')
+  return (
+    <WithDirectory directory={props.sources.fields} loading={t('bulk.fieldsLoading')}>
+      {(fields) => <FieldInputs {...props} fields={fields} />}
+    </WithDirectory>
+  )
+}
+
+type WithFields = BulkFormProps & { fields: FieldDefinitionSummary[] }
+
+function FieldInputs({ sources, fields, ...form }: WithFields) {
   const { t } = useTranslation('lists')
   const { t: tFields } = useTranslation('custom-fields')
   const locale = useFieldLocale()
@@ -229,7 +281,7 @@ export function FieldForm({ sources, ...form }: BulkFormProps) {
   const [draft, setDraft] = useState<FieldDraft>('')
   const [clear, setClear] = useState(false)
   const [problem, setProblem] = useState<RequiredFieldProblem | null>(null)
-  const { editable } = splitByAccess(live(sources.fields ?? []), sources.permissions)
+  const { editable } = splitByAccess(liveFields(fields), sources.permissions)
   const field = editable.find((item) => item.code === code)
 
   const read = () => {
@@ -244,7 +296,6 @@ export function FieldForm({ sources, ...form }: BulkFormProps) {
     setProblem(found)
     return checked.ok && found === null ? { custom: { [code]: checked.value } } : null
   }
-  if (sources.fields === undefined) return <Progress label={t('bulk.fieldsLoading')} />
   const name = field ? fieldName(field, locale) : ''
   return (
     <BulkForm {...form} blocked={!field} read={read}>
@@ -302,9 +353,6 @@ export function FieldForm({ sources, ...form }: BulkFormProps) {
   )
 }
 
-/** Сумма API: до 12 цифр и две после запятой (new-deal-dialog.tsx). */
-const AMOUNT = /^\d{1,12}([.,]\d{1,2})?$/
-
 export function AmountForm({ sources: _, ...form }: BulkFormProps) {
   const { t } = useTranslation('lists')
   const { t: tDeals } = useTranslation('deals')
@@ -313,7 +361,7 @@ export function AmountForm({ sources: _, ...form }: BulkFormProps) {
   const [invalid, setInvalid] = useState(false)
   const read = () => {
     const sum = amount.trim()
-    const valid = AMOUNT.test(sum)
+    const valid = DEAL_AMOUNT_INPUT.test(sum)
     setInvalid(!valid)
     return valid ? { amount: Number(sum.replace(',', '.')), currency } : null
   }
@@ -347,22 +395,39 @@ export function AmountForm({ sources: _, ...form }: BulkFormProps) {
 }
 
 export function CloseDateForm({ sources: _, ...form }: BulkFormProps) {
+  const { t } = useTranslation('deals')
+  return <DateForm {...form} param="expectedCloseDate" label={t('newDeal.expectedCloseDate')} />
+}
+
+/** Дата или «убрать дату» (null) — параметром `param`. */
+export function DateForm({
+  param,
+  label,
+  hint,
+  clearHint,
+  ...form
+}: Omit<BulkFormProps<unknown>, 'sources'> & {
+  param: string
+  label: string
+  hint?: string
+  /** Что будет, когда дату убирают. */
+  clearHint?: string
+}) {
   const { t } = useTranslation('lists')
-  const { t: tDeals } = useTranslation('deals')
   const dateProblem = useDateProblem()
   const [date, setDate] = useState('')
   const [clear, setClear] = useState(false)
   const [error, setError] = useState<string>()
   const read = () => {
-    if (clear) return { expectedCloseDate: null }
+    if (clear) return { [param]: null }
     const problem = dateProblem('date', date)
     setError(problem ?? undefined)
-    return problem === null ? { expectedCloseDate: date } : null
+    return problem === null ? { [param]: date } : null
   }
   return (
     <BulkForm {...form} blocked={!clear && date === ''} read={read}>
       {!clear && (
-        <Field label={tDeals('newDeal.expectedCloseDate')} error={error}>
+        <Field label={label} hint={hint} error={error}>
           <DateInput
             type="date"
             value={date}
@@ -378,16 +443,15 @@ export function CloseDateForm({ sources: _, ...form }: BulkFormProps) {
         checked={clear}
         onChange={(event) => setClear(event.target.checked)}
       />
+      {clear && clearHint && <p className="ui-field__hint">{clearHint}</p>}
     </BulkForm>
   )
 }
 
 /** Задача каждой сделке: короткая форма — тип, тема, начало, заметка, ответственный. */
-export function TaskTemplateForm({ sources, ...form }: BulkFormProps) {
-  const { t } = useTranslation('lists')
-  const { t: tTasks } = useTranslation('tasks')
+export function TaskTemplateForm({ sources: { projectId }, ...form }: BulkFormProps) {
+  const { t } = useTranslation('tasks')
   const api = useTasksApi()
-  const { projectId } = sources
   const types = useQuery({
     queryKey: tasksQueryKey(projectId, 'types'),
     queryFn: () => api.types(projectId),
@@ -396,6 +460,24 @@ export function TaskTemplateForm({ sources, ...form }: BulkFormProps) {
     queryKey: tasksQueryKey(projectId, 'owners'),
     queryFn: () => api.owners(projectId),
   })
+  return (
+    <WithDirectory directory={types} loading={t('form.loading')}>
+      {(all) => (
+        <WithDirectory directory={owners} loading={t('form.loading')}>
+          {(people) => <TaskTemplateInputs {...form} types={all} owners={people} />}
+        </WithDirectory>
+      )}
+    </WithDirectory>
+  )
+}
+
+function TaskTemplateInputs({
+  types,
+  owners,
+  ...form
+}: Omit<BulkFormProps, 'sources'> & { types: TaskTypeSummary[]; owners: TaskOwner[] }) {
+  const { t } = useTranslation('lists')
+  const { t: tTasks } = useTranslation('tasks')
   const dateProblem = useDateProblem()
   const [chosenType, setChosenType] = useState<string | null>(null)
   const [subject, setSubject] = useState('')
@@ -404,10 +486,8 @@ export function TaskTemplateForm({ sources, ...form }: BulkFormProps) {
   const [note, setNote] = useState('')
   const [owner, setOwner] = useState('')
   const [problems, setProblems] = useState<{ date?: string; time?: string }>({})
-  if (types.isError || owners.isError) return <Notice kind="alert">{tTasks('errors.load')}</Notice>
-  if (!types.data || !owners.data) return <Progress label={tTasks('form.loading')} />
 
-  const offered = types.data.filter((type) => type.archivedAt === null)
+  const offered = types.filter((type) => type.archivedAt === null)
   const typeId = chosenType ?? offered[0]?.id ?? ''
   const read = () => {
     const wrongDate = dateProblem('date', date)
@@ -475,7 +555,7 @@ export function TaskTemplateForm({ sources, ...form }: BulkFormProps) {
       <Field label={tTasks('form.owner')}>
         <Select value={owner} onChange={(event) => setOwner(event.target.value)}>
           <option value="">{t('bulk.taskOwner')}</option>
-          {owners.data.map((item) => (
+          {owners.map((item) => (
             <option key={item.id} value={item.id}>
               {item.name}
             </option>
@@ -490,27 +570,35 @@ export function TaskTemplateForm({ sources, ...form }: BulkFormProps) {
  * Перенос в воронку. Обязательные поля нового этапа — в форме: значение получат сделки, у которых
  * поле пустое; оставили пустым — такие сделки попадут в журнал ошибок, остальные перенесутся.
  */
-export function MoveForm({ sources, ...form }: BulkFormProps) {
+export function MoveForm(props: BulkFormProps) {
+  const { t } = useTranslation('lists')
+  return (
+    <WithDirectory directory={props.sources.fields} loading={t('bulk.fieldsLoading')}>
+      {(fields) => <MoveInputs {...props} fields={fields} />}
+    </WithDirectory>
+  )
+}
+
+function MoveInputs({ sources, fields, ...form }: WithFields) {
   const { t } = useTranslation('lists')
   const { t: tCard } = useTranslation('deal-card')
   const { pipelines, permissions } = sources
   const [pipelineId, setPipelineId] = useState('')
   const [stageId, setStageId] = useState('')
-  const [drafts, setDrafts] = useState<Record<string, FieldDraft>>({})
+  const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
   const pipeline = pipelines.find((item) => item.id === pipelineId)
   const { editable, readOnly } = splitByAccess(
-    pipeline ? requiredFor(sources.fields ?? [], pipeline, { stageId }) : [],
+    pipeline ? requiredFor(fields, pipeline, { stageId }) : [],
     permissions,
   )
-  const draftOf = (field: FieldDefinitionSummary) =>
-    drafts[field.code] ?? initialDraft(field.type, undefined)
+  const drafts = { ...requiredDrafts(editable), ...edited }
 
   const read = () => {
     const custom: Record<string, unknown> = {}
     const wrong: Record<string, RequiredFieldProblem> = {}
     for (const field of editable) {
-      const checked = checkDraft(field, draftOf(field))
+      const checked = checkDraft(field, drafts[field.code] ?? '')
       if (!checked.ok) wrong[field.code] = checked.problem
       else if (!isEmptyFieldValue(checked.value)) custom[field.code] = checked.value
     }
@@ -518,7 +606,6 @@ export function MoveForm({ sources, ...form }: BulkFormProps) {
     if (Object.keys(wrong).length > 0) return null
     return { pipelineId, stageId, ...(Object.keys(custom).length > 0 ? { custom } : {}) }
   }
-  if (sources.fields === undefined) return <Progress label={t('bulk.fieldsLoading')} />
   return (
     <BulkForm {...form} blocked={stageId === ''} read={read}>
       <Field label={tCard('move.pipeline')}>
@@ -563,9 +650,9 @@ export function MoveForm({ sources, ...form }: BulkFormProps) {
           <RequiredFieldInputs
             fields={editable}
             readOnly={readOnly}
-            drafts={Object.fromEntries(editable.map((field) => [field.code, draftOf(field)]))}
+            drafts={drafts}
             onDraft={(code, draft) => {
-              setDrafts((current) => ({ ...current, [code]: draft }))
+              setEdited((current) => ({ ...current, [code]: draft }))
               setProblems({})
             }}
             problems={problems}

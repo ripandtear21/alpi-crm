@@ -9,7 +9,7 @@ import {
   TASK_COLUMNS,
   type TaskColumn,
 } from '@alpi/shared'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -65,15 +65,13 @@ import {
   type TaskSortColumn,
   useTaskColumns,
 } from './task-columns.ts'
-import { AssignDialog, TasksToolbarStart } from './tasks-page-parts.tsx'
-import {
-  type BulkTaskRequest,
-  BulkTasksError,
-  MAX_BULK_TASKS,
-  type TaskListRow,
-  type TaskPeriod,
-  type TasksScreenApi,
-  type TasksScreenQuery,
+import { TasksBulkDialog } from './tasks-bulk.tsx'
+import { TasksToolbarStart } from './tasks-page-parts.tsx'
+import type {
+  TaskListRow,
+  TaskPeriod,
+  TasksScreenApi,
+  TasksScreenQuery,
 } from './tasks-screen-api.ts'
 import {
   hasTasksSearch,
@@ -88,7 +86,7 @@ import './tasks-page.css'
 
 // Экран «Задачі» (тикет crm-tasks/09; .scratch/crm-tasks/spec.md, пункт 8): переключатель
 // «Список / Календар» (календарь — отдельный экран тикета 10, ссылкой), быстрые фильтры, фильтры по типу и ответственному,
-// «показати виконані», настраиваемые колонки, сортировка, массовые «Виконано» и «Передати».
+// «показати виконані», настраиваемые колонки, сортировка, массовые действия.
 // Ответственного выбирает меню «Фільтр» в режиме задач (тикет crm-filters/18): «Обране»,
 // «Власники» (`GET /v1/tasks/owners?for=filter`), «Фільтри» задач, «+ Новий фільтр», строка
 // «Додати умову» и счётчик; выбор меню складывается с быстрыми фильтрами и типом через «І»
@@ -110,8 +108,8 @@ import './tasks-page.css'
 //   или имени ответственного.
 // - Подписи сделок, людей и организаций приходят вместе с задачами (`include=names`, тикет
 //   crm-build/24); запись вне охвата — «Немає доступу», как в форме задачи.
-// - «Виконано» одной задачи — только через useCompleteTask; массовые действия — одним запросом
-//   `POST /v1/tasks/bulk`: все или ничего, до MAX_BULK_TASKS задач.
+// - «Виконано» одной задачи — только через useCompleteTask; массовые действия над выбранными — окно
+//   «Масова дія» (tasks-bulk.tsx, тикет crm-tasks/17), при праве «задачі: змінювати».
 
 export interface TasksPageProps {
   api: TasksScreenApi
@@ -238,7 +236,8 @@ export function TasksPage({
   useAutoHide(notice?.autoHide ? notice : null, setNotice)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
-  const [assignOpen, setAssignOpen] = useState(false)
+  /** Массовое действие: задачи, выбранные при открытии окна, и закончилось ли оно. */
+  const [bulk, setBulk] = useState<{ ids: string[]; finished: boolean } | null>(null)
 
   const saved = useSavedFilters(api.menu, projectId, 'tasks')
   const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null
@@ -308,6 +307,7 @@ export function TasksPage({
     ? allowedVisibilities(access.data)
     : ['personal']
   const canCreate = access.data !== undefined && can(access.data.permissions, 'tasks', 'create')
+  const canEdit = access.data !== undefined && can(access.data.permissions, 'tasks', 'edit')
 
   // Адрес, который экран записал сам: другой адрес на том же экране — переход по ссылке.
   const written = useRef<string | null>(null)
@@ -474,37 +474,6 @@ export function TasksPage({
   /** С этой строки начинается группа «Без дати»; -1 — группы нет. */
   const undatedFrom = byStart ? sorted.findIndex((task) => task.startDate === null) : -1
 
-  const bulk = useMutation({
-    mutationFn: (request: BulkTaskRequest) => api.bulk(projectId, request),
-    onSuccess: (result, request) => {
-      setSelected(new Set())
-      setAssignOpen(false)
-      setNotice({
-        kind: 'status',
-        text: t(request.action === 'assign' ? 'screen.bulk.assigned' : 'screen.bulk.completed', {
-          count: result.changed.length,
-        }),
-      })
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId) }),
-        queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'timeline') }),
-      ])
-    },
-    onError: (error) => {
-      if (error instanceof BulkTasksError && error.status === 403 && error.ids.length > 0) {
-        const subjects = error.ids.map((id) => rows.find((row) => row.id === id)?.subject ?? id)
-        setAssignOpen(false)
-        setNotice({
-          kind: 'alert',
-          text: t('screen.bulk.denied', { subjects: subjects.join(', ') }),
-        })
-        return
-      }
-      // Отказ по новому ответственному показывает окно «Передати» у своего поля.
-      if (!assignOpen) setNotice({ kind: 'alert', text: errorText(error) })
-    },
-  })
-
   /** Название связи; записи не видно — «Немає доступу». */
   const linkName = (name: string | null) => name ?? t('screen.hidden')
 
@@ -637,7 +606,6 @@ export function TasksPage({
   const unsaved = conditionCount(menu.tree)
   const visibleIds = sorted.map((task) => task.id)
   const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.has(id))
-  const overLimit = selected.size > MAX_BULK_TASKS
   const toggle = (id: string) =>
     setSelected((current) => {
       const next = new Set(current)
@@ -786,33 +754,18 @@ export function TasksPage({
               {selected.size > 0 && (
                 <section className="list-selection" aria-label={t('screen.select.actions')}>
                   <span>{t('screen.select.count', { count: selected.size })}</span>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={overLimit}
-                    busy={bulk.isPending && !assignOpen}
-                    onClick={() => bulk.mutate({ action: 'complete', ids: [...selected] })}
-                  >
-                    {t('screen.bulk.complete')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={overLimit}
-                    onClick={() => {
-                      bulk.reset()
-                      setAssignOpen(true)
-                    }}
-                  >
-                    {t('screen.bulk.assign')}
-                  </Button>
+                  {canEdit && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setBulk({ ids: [...selected], finished: false })}
+                    >
+                      {tLists('bulk.title')}
+                    </Button>
+                  )}
                   <Button size="sm" variant="quiet" onClick={() => setSelected(new Set())}>
                     {t('screen.select.clear')}
                   </Button>
-                  {overLimit && (
-                    <span className="tasks-limit" role="status">
-                      {t('screen.select.limit', { max: MAX_BULK_TASKS })}
-                    </span>
-                  )}
                 </section>
               )}
               <Checkbox
@@ -971,20 +924,19 @@ export function TasksPage({
           onClose={() => setColumnsOpen(false)}
         />
       )}
-      {assignOpen && (
-        <AssignDialog
+      {bulk && (
+        <TasksBulkDialog
+          api={api.bulk}
           projectId={projectId}
-          count={selected.size}
-          busy={bulk.isPending}
-          error={
-            bulk.isError && !(bulk.error instanceof BulkTasksError && bulk.error.ids.length > 0)
-              ? errorText(bulk.error)
-              : null
-          }
-          onSubmit={(ownerId) => bulk.mutate({ action: 'assign', ids: [...selected], ownerId })}
+          ids={bulk.ids}
+          onFinished={() => {
+            setBulk((current) => current && { ...current, finished: true })
+            void queryClient.invalidateQueries({ queryKey: tasksQueryKey(projectId) })
+            void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'timeline') })
+          }}
           onClose={() => {
-            setAssignOpen(false)
-            bulk.reset()
+            if (bulk.finished) setSelected(new Set())
+            setBulk(null)
           }}
         />
       )}

@@ -3,7 +3,7 @@ import { can, isCalendarDay } from '@alpi/shared'
 import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { contactScopePredicate } from '../../contacts/scope.ts'
-import { lostReasonUsable } from '../../deals/deals.ts'
+import { LOSS_KEYS, lostReasonUsable } from '../../deals/deals.ts'
 import {
   DEAL_CURRENCIES,
   DEAL_STATUSES,
@@ -85,6 +85,8 @@ interface ColumnField {
    * любое.
    */
   withStatus?: true
+  /** Что ещё записать вместе с полем: столбец, который без него не бывает заполнен. */
+  alongside?: RawBuilder<unknown>
 }
 
 interface ColumnFields {
@@ -197,6 +199,7 @@ export function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
         const before = current.get(field)
         if (before === value) continue
         sets.push(sql`${sql.ref(spec.column)} = ${value}`)
+        if (spec.alongside) sets.push(spec.alongside)
         changes.push({ field, before, after: value })
       }
       if (changes.length === 0) return
@@ -408,8 +411,7 @@ async function contactRefusals(
 const isMoment = (value: unknown) => typeof value === 'string' && !Number.isNaN(Date.parse(value))
 
 /** Поля, которые меняются только вместе: статус сделки, его дата, причина и комментарий проигрыша. */
-const LOSS_FIELDS = ['lostReasonId', 'lostReasonText', 'lostComment'] as const
-const CLOSING_FIELDS = ['status', 'wonAt', 'lostAt', ...LOSS_FIELDS] as const
+const CLOSING_FIELDS = ['status', 'wonAt', 'lostAt', ...LOSS_KEYS] as const
 
 /** Каким сделкам не вернуть прежний итог: причины больше нет или этап открытой сделки удалён. */
 async function closingRefusals(
@@ -493,7 +495,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
     },
   },
   linked: [MONEY_FIELDS],
-  bulkFields: ['status', ...LOSS_FIELDS],
+  bulkFields: ['status', ...LOSS_KEYS],
   bulkLinked: [CLOSING_FIELDS],
   async refusals(trx, records, ctx, operationIds, options) {
     const refusals: Refusals = new Map()

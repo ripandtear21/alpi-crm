@@ -53,6 +53,9 @@ export type TaskTypeIcon = (typeof TASK_TYPE_ICONS)[number]
 /** Наибольшая длина названия типа задачи (не пустое). */
 export const MAX_TASK_TYPE_NAME_LENGTH = 80
 
+/** На сколько дней самое большее сдвигает срок массовое действие (тикет crm-tasks/17): 10 лет. */
+export const MAX_TASK_SHIFT_DAYS = 3650
+
 /** Наибольшая длина темы задачи (не пустая). */
 export const MAX_TASK_SUBJECT_LENGTH = 255
 

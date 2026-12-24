@@ -684,7 +684,14 @@ describe('массовые действия карточки сделки', () =
       const [empty = ''] = await seed(1, { pipeline: other })
       const [filled = ''] = await seed(1, { pipeline: other, custom: { contract: 'Д-2' } })
       const job = await bulk(head, 'deals.win', [empty, filled])
-      expect(job.errors).toMatchObject([{ recordId: empty, code: 'STAGE_REQUIREMENTS_MISSING' }])
+      // Журнал называет сделку её названием (тикет crm-tasks/17).
+      const { title } = await json<{ title: string }>(
+        await head.call(app, 'GET', `/v1/deals/${empty}`, { project }),
+        200,
+      )
+      expect(job.errors).toMatchObject([
+        { recordId: empty, title, code: 'STAGE_REQUIREMENTS_MISSING' },
+      ])
       expect(job.errors[0]?.message).toContain('contract')
       expect((await snapshot(empty)).status).toBe('open')
       expect((await snapshot(filled)).status).toBe('won')
@@ -885,6 +892,28 @@ describe('массовые действия карточки сделки', () =
       expect((await undo(removal.id)).items).toMatchObject([
         { reason: 'REFUSED', detail: 'LABEL_NOT_FOUND' },
       ])
+    })
+
+    it('метку, которую поставила операция, уже удалили из справочника — отмена проходит', async () => {
+      const doomed = await createLabel(project)
+      const ids = await seed(2, { labelIds: [labels[0] ?? ''] })
+      const job = await bulk(head, 'deals.label_add', ids, { labelId: doomed })
+      await h.owner.deleteFrom('deal_label').where('id', '=', doomed).execute()
+
+      expect((await undo(job.id)).counts.records).toEqual({ reverted: 2, skipped: 0 })
+      for (const id of ids) expect((await snapshot(id)).labelIds).toEqual([labels[0]])
+    })
+
+    it('поле итога, которого операция не меняла, сменили до неё мимо истории — отмена проходит', async () => {
+      const [id = ''] = await seed(1)
+      await bulk(head, 'deals.lose', [id], { lostReasonId: reasonId })
+      // Так пишет перенос из Pipedrive: в истории осталась прежняя причина.
+      await h.owner.updateTable('deal').set({ lost_reason_id: null }).where('id', '=', id).execute()
+      const before = await snapshot(id)
+      const job = await bulk(head, 'deals.win', [id])
+
+      expect((await undo(job.id)).counts.records).toEqual({ reverted: 1, skipped: 0 })
+      expect(await snapshot(id)).toEqual(before)
     })
 
     it('право на сделки отняли до отмены — NO_PERMISSION, сделка не меняется', async () => {

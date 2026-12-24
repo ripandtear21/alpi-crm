@@ -5,6 +5,7 @@ import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
 import { textStartOf } from '../notes/start.ts'
+import type { MemberAccess } from '../roles/access.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import { taskInScope, taskOwnerAllowed, taskWritePredicate } from './scope.ts'
 
@@ -73,6 +74,8 @@ export type TasksErrorCode =
    * повторить (http/busy-retry.ts).
    */
   | 'RECORDS_BUSY'
+  /** Массовый сдвиг срока: у задачи нет даты (bulk.ts). */
+  | 'TASK_HAS_NO_DATE'
 
 export type Result<T> = Outcome<T, TasksErrorCode>
 
@@ -94,6 +97,21 @@ export async function taskContext(c: Ctx): Promise<TaskContext> {
     ...requestAuthor(actor),
     permissions: c.get('access').permissions,
     viewer: await requestViewer(db, actor),
+  }
+}
+
+/** Контекст функций задач от имени пользователя вне запроса: порция массовой операции, её отмена. */
+export function taskContextOf(
+  db: Kysely<Database>,
+  who: { projectId: string; actorId: string; access: MemberAccess; viewer: Viewer },
+): TaskContext {
+  return {
+    db,
+    projectId: who.projectId,
+    actorId: who.actorId,
+    actorApiKeyId: null,
+    permissions: who.access.permissions,
+    viewer: who.viewer,
   }
 }
 
@@ -325,7 +343,10 @@ export const TASK_LOGGED_FIELDS = [
  * записи задач здесь ни при чём (taskOwnerAllowed, тикет crm-tasks/14); роль без права «задачи:
  * смотреть» — 403 по `ownerId`. Создание, изменение и массовая передача.
  */
-export async function checkTaskOwner(ctx: TaskContext, ownerId: string): Promise<Result<null>> {
+export async function checkTaskOwner(
+  ctx: Pick<TaskContext, 'db' | 'projectId' | 'permissions'>,
+  ownerId: string,
+): Promise<Result<null>> {
   if (!taskOwnerAllowed(ctx)) return refuse(403, 'PERMISSION_DENIED', { path: 'ownerId' })
   const member = await ctx.db
     .selectFrom('project_member')

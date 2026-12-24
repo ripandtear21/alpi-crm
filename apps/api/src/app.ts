@@ -145,11 +145,6 @@ export interface AppDeps {
   watchAddress?: ((ip: string | null) => void) | undefined
   /** Предел команды SQL у чтения, мс (http/query-limit.ts); меньше — только в тестах. */
   readTimeoutMs?: number
-  /**
-   * Предел повторов массового действия с задачами после взаимной блокировки, мс
-   * (http/busy-retry.ts); другой — только в тестах.
-   */
-  busyRetryForMs?: number
 }
 
 /** Код ошибки ответа на HTTPException (её бросают промежуточные слои Hono и @hono/zod-openapi). */
@@ -175,7 +170,6 @@ function v1Routes({
   fields,
   db,
   webhooks,
-  busyRetryForMs,
 }: {
   stageDeals: StageDealsChecker
   contactDependents: ContactDependents
@@ -185,7 +179,6 @@ function v1Routes({
   /** Подключение ролью приложения: порции выгрузки CSV — в своих транзакциях проекта. */
   db: Kysely<Database>
   webhooks: WebhookDeliveryOptions
-  busyRetryForMs: number | undefined
 }) {
   return (
     // OpenAPIHono (@hono/zod-openapi): маршруты, объявленные через keyRoute (openapi/openapi.ts),
@@ -220,7 +213,7 @@ function v1Routes({
       .route('/task-types', taskTypesRoutes())
       // Задачи (тикет crm-tasks/04): и сессией, и ключом API; восстановление и окончательное
       // удаление из корзины — только сессией.
-      .route('/tasks', tasksRoutes({ busyRetryForMs }))
+      .route('/tasks', tasksRoutes())
       // Колокольчик (тикет crm-tasks/11): свои уведомления и минуты напоминания; только сессией.
       .route('/notifications', notificationsRoutes())
       // Настройки вида (тикет crm-filters/24): «Сортувати за» канбана за пользователем в
@@ -286,7 +279,6 @@ export function createApp({
   keyUndoMaxOperations,
   watchAddress,
   readTimeoutMs,
-  busyRetryForMs,
 }: AppDeps) {
   const jsonBodyLimit = (maxSize: number) =>
     bodyLimit({ maxSize, onError: (c) => problem(c, 413, 'PAYLOAD_TOO_LARGE') })
@@ -294,7 +286,6 @@ export function createApp({
   const longTextBody = jsonBodyLimit(MAX_NOTE_BODY_BYTES)
   const sessionGuard = accessGuard(auth, watchAddress)
   const v1 = v1Routes({
-    busyRetryForMs,
     stageDeals,
     contactDependents,
     storage,

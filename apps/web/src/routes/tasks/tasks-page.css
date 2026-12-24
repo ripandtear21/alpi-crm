@@ -334,8 +334,3 @@
   white-space: nowrap;
   vertical-align: bottom;
 }
-
-.tasks-limit {
-  color: var(--danger);
-  font-size: var(--fs-small);
-}

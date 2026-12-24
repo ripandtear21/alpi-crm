@@ -13,11 +13,15 @@ import {
   fakeFilterMenuApi,
 } from '../../components/filter-menu/fake-filter-menu-api.ts'
 import type { FakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
-import type { Task } from '../../components/task-form/tasks-api.ts'
+import { type Task, TasksApiError } from '../../components/task-form/tasks-api.ts'
+import { type FakeIdempotency, fakeIdempotency } from '../deals/fake-idempotency.ts'
 import {
-  type BulkTaskRequest,
-  BulkTasksError,
-  MAX_BULK_TASKS,
+  type BulkJob,
+  type BulkJobError,
+  type BulkStart,
+  ListsApiError,
+} from '../deals/list/lists-api.ts'
+import {
   screenQueryParams,
   type TaskListRow,
   type TasksScreenApi,
@@ -27,8 +31,9 @@ import {
 // Подставной клиент экрана «Задачі» для тестов: те же задачи в памяти, что у подставного общего
 // клиента (fakeTasksApi), — «виконано» одной задачи из строки и массовые действия меняют одно и
 // то же. «Сегодня» — фиксированная дата `today` (YYYY-MM-DD), как её считает API в часовом поясе
-// проекта; неделя — с понедельника. `denied` — задачи вне охвата записи: массовое действие с
-// ними отвечает 403 со списком, как API. `calls` — запросы клиента.
+// проекта; неделя — с понедельника. `denied` — задачи вне охвата записи: массовое действие их не
+// меняет и называет в журнале ошибок (OUT_OF_SCOPE), как API; оно выполнено с первого же вопроса о
+// ходе. `calls` — запросы клиента.
 // Меню «Фільтр» (тикет crm-filters/18): `menu` — подставной клиент меню, его фильтры задач
 // применяются по `filterId`; условия `filter=` и сохранённых фильтров подставной клиент считает
 // сам — только поля `owner` («я» — `me`, команды — `teams`), `type`, `done` и `deal.stage` (этап
@@ -42,7 +47,7 @@ export interface FakeTasksScreenApi extends TasksScreenApi {
   denied: Set<string>
   calls: {
     list: TasksScreenQuery[]
-    bulk: BulkTaskRequest[]
+    bulk: BulkStart[]
     /** Записи колонок экрана по порядку, и отклонённые тоже (тикет crm-pipedrive-look/14). */
     saveColumns: (string[] | null)[]
   }
@@ -51,6 +56,8 @@ export interface FakeTasksScreenApi extends TasksScreenApi {
    * рендерами — другой браузер того же пользователя; null — по умолчанию.
    */
   savedColumns: string[] | null
+  /** `Idempotency-Key` запуска массового действия: повторы и потерянный ответ. */
+  idempotency: FakeIdempotency
   /** Запись колонок отклоняется этим отказом (после проверки ключей). */
   failColumnSaves: Error | null
   menu: FakeFilterMenuApi
@@ -75,6 +82,8 @@ function addDays(date: string, days: number): string {
   d.setUTCDate(d.getUTCDate() + days)
   return d.toISOString().slice(0, 10)
 }
+
+const daysBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000
 
 /** Понедельник недели дня `date`. */
 function monday(date: string): string {
@@ -176,10 +185,33 @@ export function fakeTasksScreenApi(
     dealStages: options.dealStages ?? {},
   }
   const menu = options.menu ?? fakeFilterMenuApi()
+  const jobs = new Map<string, BulkJob>()
+
+  /** Изменить одну задачу; код отказа — для журнала ошибок, null — изменена. */
+  function change(task: Task, { action, params = {} }: BulkStart): string | null {
+    if (api.denied.has(task.id)) return 'OUT_OF_SCOPE'
+    /** Начало переносится, конец — на столько же дней; null — без даты. */
+    const move = (startDate: string | null) => {
+      const length = task.startDate && task.endDate ? daysBetween(task.startDate, task.endDate) : 0
+      task.startDate = startDate
+      task.endDate = startDate === null ? null : addDays(startDate, length)
+      if (startDate === null) Object.assign(task, { startTime: null, endTime: null })
+    }
+    if (action === 'tasks.complete') task.doneAt ??= '2026-12-04T10:00:00.000Z'
+    if (action === 'tasks.assign') task.ownerId = String(params.ownerId)
+    if (action === 'tasks.date') move(params.startDate as string | null)
+    if (action === 'tasks.shift') {
+      if (task.startDate === null) return 'TASK_HAS_NO_DATE'
+      move(addDays(task.startDate, Number(params.days)))
+    }
+    return null
+  }
+
   const api: FakeTasksScreenApi = {
     denied: new Set(),
     calls: { list: [], bulk: [], saveColumns: [] },
     savedColumns: null,
+    idempotency: fakeIdempotency(ListsApiError),
     failColumnSaves: null,
     menu,
     permissions: fullPermissions(),
@@ -188,7 +220,7 @@ export function fakeTasksScreenApi(
       let saved: FilterGroup | null = null
       if (query.filterId !== undefined) {
         const found = menu.saved.find((f) => f.id === query.filterId && f.type === 'tasks')
-        if (!found) throw new BulkTasksError(404, 'FILTER_NOT_FOUND', null, [])
+        if (!found) throw new TasksApiError(404, 'FILTER_NOT_FOUND', null)
         saved = found.conditions
       }
       const found = tasks.tasks
@@ -222,28 +254,38 @@ export function fakeTasksScreenApi(
     async filterOwners() {
       return structuredClone(tasks.taskOwners)
     },
-    async bulk(_projectId, request) {
-      api.calls.bulk.push(structuredClone(request))
-      if (request.ids.length > MAX_BULK_TASKS) {
-        throw new BulkTasksError(400, 'INVALID_TASK', 'ids', [])
-      }
-      const denied = request.ids.filter(
-        (id) => api.denied.has(id) || !tasks.tasks.some((t) => t.id === id),
-      )
-      if (denied.length > 0) throw new BulkTasksError(403, 'PERMISSION_DENIED', null, denied)
-      const changed: string[] = []
-      for (const task of tasks.tasks) {
-        if (!request.ids.includes(task.id)) continue
-        if (request.action === 'complete' && task.doneAt === null) {
-          task.doneAt = '2026-12-04T10:00:00.000Z'
-          changed.push(task.id)
-        }
-        if (request.action === 'assign' && task.ownerId !== request.ownerId) {
-          task.ownerId = request.ownerId
-          changed.push(task.id)
-        }
-      }
-      return { changed }
+    bulk: {
+      startBulk: (_projectId, request, key) =>
+        api.idempotency.run(key, request, async () => {
+          api.calls.bulk.push(structuredClone(request))
+          const ids = 'ids' in request.selection ? request.selection.ids : []
+          const errors: BulkJobError[] = []
+          for (const [position, recordId] of ids.entries()) {
+            const task = tasks.tasks.find((t) => t.id === recordId)
+            const code = task ? change(task, request) : 'OUT_OF_SCOPE'
+            if (code !== null) {
+              const title = task?.subject ?? null
+              errors.push({ position, recordId, title, code, message: null })
+            }
+          }
+          const job: BulkJob = {
+            id: `bulk-${jobs.size + 1}`,
+            action: request.action,
+            status: 'done',
+            total: ids.length,
+            processed: ids.length,
+            failed: errors.length,
+            failure: null,
+            errors,
+          }
+          jobs.set(job.id, job)
+          return { ...job, status: 'queued', processed: 0, failed: 0, errors: [] }
+        }),
+      async bulkJob(_projectId, id) {
+        const job = jobs.get(id)
+        if (!job) throw new ListsApiError(404, 'BULK_JOB_NOT_FOUND')
+        return structuredClone(job)
+      },
     },
     async pipelines() {
       return structuredClone(options.pipelines ?? [])
@@ -266,14 +308,14 @@ export function fakeTasksScreenApi(
       // колонки TASK_COLUMNS без повторов, от 1 до 100; иначе — 400 с путём неверной части.
       if (columns !== null) {
         if (columns.length === 0 || columns.length > 100) {
-          throw new BulkTasksError(400, 'INVALID_VIEW_SETTING', 'columns', [])
+          throw new TasksApiError(400, 'INVALID_VIEW_SETTING', 'columns')
         }
         const known: readonly string[] = TASK_COLUMNS
         const bad = columns.findIndex(
           (key, i) => !known.includes(key) || columns.indexOf(key) !== i,
         )
         if (bad !== -1) {
-          throw new BulkTasksError(400, 'INVALID_VIEW_SETTING', `columns.${bad}`, [])
+          throw new TasksApiError(400, 'INVALID_VIEW_SETTING', `columns.${bad}`)
         }
       }
       if (api.failColumnSaves) throw api.failColumnSaves

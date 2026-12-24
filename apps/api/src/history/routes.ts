@@ -185,7 +185,8 @@ function unavailable(
   userId: string,
 ): UndoUnavailableReason | null {
   if (row.action === HISTORY_UNDO_ACTION) return 'UNDO_NOT_UNDOABLE'
-  if (!mayUndo(access, userId, { kind: 'bulk', initiatorId: row.initiator_id })) {
+  const { action, initiator_id: initiatorId } = row
+  if (!mayUndo(access, userId, { kind: 'bulk', initiatorId, action })) {
     return 'UNDO_FORBIDDEN'
   }
   if (row.operation_id === null) {

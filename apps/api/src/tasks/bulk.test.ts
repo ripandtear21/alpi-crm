@@ -1,121 +1,52 @@
-import type { Database } from '@alpi/db'
-import { fullPermissions, ROLE_TEMPLATES, type RolePermissions } from '@alpi/shared'
-import { type Kysely, sql } from 'kysely'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp } from '../app.ts'
+import {
+  fullPermissions,
+  MAX_TASK_SHIFT_DAYS,
+  ROLE_TEMPLATES,
+  type RolePermissions,
+  type UndoReportItem,
+} from '@alpi/shared'
+import { sql } from 'kysely'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { BulkAction } from '../bulk/registry.ts'
+import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
+import type { HistoryOperationsPage } from '../history/routes.ts'
+import { sendTaskReminders } from '../notifications/reminders.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
-import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
-import { deadlockOnEvents } from '../testing/deadlock.ts'
-import { pathError, problemOf } from '../testing/problem.ts'
-import { MAX_BULK_TASKS } from './bulk.ts'
+import { createApiKey, createRole } from '../testing/api-key.ts'
+import { bulkOperations } from '../testing/bulk.ts'
+import { TASK_BULK_REGISTRY } from './bulk.ts'
 
-// Массовые «виконано» и «передати» экрана «Задачі» (тикет crm-tasks/09) на настоящем
-// PostgreSQL: `POST /v1/tasks/bulk` меняет все выбранные задачи одной транзакцией, пишет историю
-// и событие по каждой; хотя бы одна задача вне охвата записи — 403 со списком id, и не меняется
-// ни одна; больше 500 — 400. Новому ответственному — одно уведомление «вам передали N задач».
-// Имена и темы — выдуманные.
+// Массовые действия с задачами и их отмена (тикет crm-tasks/17) на настоящем PostgreSQL: операция
+// запускается маршрутом /v1/bulk-jobs, отмена — маршрутами /v1/history, обе задачи выполняет
+// исполнитель массовых операций. Имена и темы — выдуманные.
 
 const MANAGER = ROLE_TEMPLATES.find((t) => t.key === 'manager')?.permissions as RolePermissions
 
-interface BulkResult {
-  changed: string[]
+interface Row {
+  owner: string
+  start: string | null
+  startTime: string | null
+  end: string | null
+  endTime: string | null
+  done: boolean
+  doneBy: string | null
 }
 
-describe('POST /v1/tasks/bulk', () => {
+describe('массовые действия с задачами', () => {
   let h: ApiHarness
+  let ops: ReturnType<typeof bulkOperations>
   let admin: SignedInUser
-  /** Менеджер: охват задач «свои» (шаблон manager). */
+  /** Менеджер: охват задач «свои», «массовых операций» нет (шаблон manager). */
   let mate: SignedInUser
   /** Второй менеджер — новый ответственный при передаче. */
   let other: SignedInUser
   /** Видит все задачи, меняет только свои. */
   let watcher: SignedInUser
-  let projectA: string
-  let projectB: string
-  let typeA: string
-  let key: KeyClient
-
-  async function json<T>(res: Response, status = 200): Promise<T> {
-    const text = await res.text()
-    expect(res.status, text).toBe(status)
-    return text === '' ? (undefined as T) : (JSON.parse(text) as T)
-  }
-
-  const bulk = (user: SignedInUser, body: unknown, project = projectA) =>
-    user.api('POST', '/v1/tasks/bulk', { project, body })
-
+  let project: string
+  let foreign: string
+  let typeId: string
+  let foreignType: string
   let counter = 0
-  async function insertTask(
-    ownerId: string,
-    fields: { project?: string; type?: string; done?: boolean; deleted?: boolean } = {},
-  ): Promise<string> {
-    counter += 1
-    const { id } = await h.owner
-      .insertInto('task')
-      .values({
-        project_id: fields.project ?? projectA,
-        type_id: fields.type ?? typeA,
-        subject: `Масова задача ${counter}`,
-        start_date: '2026-12-10',
-        end_date: '2026-12-10',
-        owner_id: ownerId,
-        created_by: ownerId,
-        ...(fields.done ? { done_at: new Date('2026-12-01T10:00:00Z'), done_by: ownerId } : {}),
-        ...(fields.deleted ? { deleted_at: new Date('2026-12-01T10:00:00Z') } : {}),
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow()
-    return id
-  }
-
-  async function taskRows(ids: string[]) {
-    return h.owner
-      .selectFrom('task')
-      .select(['id', 'owner_id', 'done_at', 'done_by'])
-      .where('id', 'in', ids)
-      .orderBy('id')
-      .execute()
-  }
-
-  async function historyOf(taskId: string) {
-    return h.owner
-      .selectFrom('change_log')
-      .select(['field', 'actor_id'])
-      .where('entity_type', '=', 'task')
-      .where('entity_id', '=', taskId)
-      .orderBy('id')
-      .execute()
-  }
-
-  async function eventsOf(taskId: string) {
-    return (
-      await h.owner
-        .selectFrom('webhook_event')
-        .select(['type'])
-        .where('entity_type', '=', 'task')
-        .where('entity_id', '=', taskId)
-        .execute()
-    ).map((e) => e.type)
-  }
-
-  async function notificationsOf(userId: string) {
-    return h.owner
-      .selectFrom('notification')
-      .select(['kind', 'task_id', 'count', 'actor_user_id'])
-      .where('project_id', '=', projectA)
-      .where('user_id', '=', userId)
-      .orderBy('created_at')
-      .execute()
-  }
-
-  async function typeOf(projectId: string, name: string) {
-    const { id } = await h.owner
-      .insertInto('task_type')
-      .values({ project_id: projectId, name, icon: 'call', sort: 100 })
-      .returning('id')
-      .executeTakeFirstOrThrow()
-    return id
-  }
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_task_bulk')
@@ -123,368 +54,584 @@ describe('POST /v1/tasks/bulk', () => {
     mate = await h.signIn()
     other = await h.signIn()
     watcher = await h.signIn()
-    projectA = (await h.createProject(admin, 'Масові дії')).id
-    projectB = (await h.createProject(admin, 'Інший проєкт')).id
-    await h.addMember(projectA, mate.id, 'manager')
-    await h.addMember(projectA, other.id, 'manager')
-    await h.addMember(projectA, watcher.id, 'manager')
-    const watcherRole = await createRole(h, projectA, {
+    project = (await h.createProject(admin, 'Масові дії')).id
+    foreign = (await h.createProject(admin, 'Інший проєкт')).id
+    for (const user of [mate, other, watcher]) await h.addMember(project, user.id, 'manager')
+    await setRole(watcher.id, {
       ...MANAGER,
       scopes: { ...MANAGER.scopes, tasks: { read: 'all', write: 'own' } },
     })
-    await h.owner
-      .updateTable('project_member')
-      .set({ role_id: watcherRole })
-      .where('project_id', '=', projectA)
-      .where('user_id', '=', watcher.id)
-      .execute()
-    typeA = await typeOf(projectA, 'Дзвінок (масово)')
-    key = await createApiKey(
-      h,
-      admin,
-      projectA,
-      await createRole(h, projectA, fullPermissions()),
-      'Автоматизація масових дій',
-    )
+    typeId = await typeOf(project)
+    foreignType = await typeOf(foreign)
+    ops = bulkOperations(h, TASK_BULK_REGISTRY, project)
   })
 
   beforeEach(async () => {
-    await h.owner.deleteFrom('notification').where('project_id', '=', projectA).execute()
+    await h.owner.deleteFrom('notification').where('project_id', '=', project).execute()
   })
 
   afterAll(async () => {
     await h?.stop()
   })
 
-  it('«виконано» отмечает все выбранные, по каждой — история и событие task.completed', async () => {
-    const ids = [await insertTask(admin.id), await insertTask(mate.id), await insertTask(other.id)]
-    const result = await json<BulkResult>(await bulk(admin, { ids, action: 'complete' }))
-    expect([...result.changed].sort()).toEqual([...ids].sort())
-    for (const row of await taskRows(ids)) {
-      expect(row.done_at).not.toBeNull()
-      expect(row.done_by).toBe(admin.id)
-    }
-    for (const id of ids) {
-      expect(await historyOf(id)).toEqual([{ field: 'doneAt', actor_id: admin.id }])
-      expect(await eventsOf(id)).toEqual(['task.completed'])
-    }
-  })
+  // ---- Данные ---------------------------------------------------------------------------------
 
-  it('уже выполненная задача не меняется: без истории и без события', async () => {
-    const done = await insertTask(admin.id, { done: true })
-    const open = await insertTask(admin.id)
-    const result = await json<BulkResult>(
-      await bulk(admin, { ids: [done, open], action: 'complete' }),
-    )
-    expect(result.changed).toEqual([open])
-    expect(await historyOf(done)).toEqual([])
-    expect(await eventsOf(done)).toEqual([])
-    const [row] = await taskRows([done])
-    expect(row?.done_at).toEqual(new Date('2026-12-01T10:00:00Z'))
-  })
+  async function json<T>(res: Response, status = 200): Promise<T> {
+    const text = await res.text()
+    expect(res.status, text).toBe(status)
+    return JSON.parse(text) as T
+  }
 
-  it('«передати» меняет ответственного у всех, по каждой — история ownerId и task.updated', async () => {
-    const ids = [await insertTask(admin.id), await insertTask(mate.id)]
-    const result = await json<BulkResult>(
-      await bulk(admin, { ids, action: 'assign', ownerId: other.id }),
-    )
-    expect([...result.changed].sort()).toEqual([...ids].sort())
-    for (const row of await taskRows(ids)) expect(row.owner_id).toBe(other.id)
-    for (const id of ids) {
-      expect(await historyOf(id)).toEqual([{ field: 'ownerId', actor_id: admin.id }])
-      expect(await eventsOf(id)).toEqual(['task.updated'])
-    }
-  })
+  async function typeOf(projectId: string) {
+    const { id } = await h.owner
+      .insertInto('task_type')
+      .values({ project_id: projectId, name: 'Дзвінок (масово)', icon: 'call', sort: 100 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return id
+  }
 
-  it('«передати» трёх задач — у нового ответственного одно уведомление «вам передали 3 задачі»', async () => {
-    const ids = [await insertTask(admin.id), await insertTask(admin.id), await insertTask(mate.id)]
-    await json<BulkResult>(await bulk(admin, { ids, action: 'assign', ownerId: other.id }))
-    expect(await notificationsOf(other.id)).toEqual([
-      { kind: 'task_assigned', task_id: null, count: 3, actor_user_id: admin.id },
-    ])
-    // Прежним ответственным и автору — ничего.
-    expect(await notificationsOf(admin.id)).toEqual([])
-    expect(await notificationsOf(mate.id)).toEqual([])
-  })
-
-  it('часть задач уже у нового ответственного — в уведомлении число реально переданных', async () => {
-    const mine = await insertTask(other.id)
-    const ids = [await insertTask(admin.id), mine, await insertTask(mate.id)]
-    const result = await json<BulkResult>(
-      await bulk(admin, { ids, action: 'assign', ownerId: other.id }),
-    )
-    expect([...result.changed].sort()).toEqual(ids.filter((id) => id !== mine).sort())
-    expect(await historyOf(mine)).toEqual([])
-    expect(await eventsOf(mine)).toEqual([])
-    expect(await notificationsOf(other.id)).toEqual([
-      { kind: 'task_assigned', task_id: null, count: 2, actor_user_id: admin.id },
-    ])
-  })
-
-  it('повторяющиеся id — одна задача: одна запись истории и одно событие', async () => {
-    const one = await insertTask(admin.id)
-    const two = await insertTask(admin.id)
-    const result = await json<BulkResult>(
-      await bulk(admin, { ids: [one, two, one, one.toUpperCase()], action: 'complete' }),
-    )
-    expect([...result.changed].sort()).toEqual([one, two].sort())
-    expect(await historyOf(one)).toEqual([{ field: 'doneAt', actor_id: admin.id }])
-    expect(await eventsOf(one)).toEqual(['task.completed'])
-  })
-
-  it('новый ответственный не участник проекта — 422 OWNER_NOT_MEMBER, как одиночная передача', async () => {
-    const stranger = await h.signIn()
-    const own = await insertTask(admin.id)
-    const res = await bulk(admin, { ids: [own], action: 'assign', ownerId: stranger.id })
-    expect(res.status).toBe(422)
-    expect(await problemOf(res)).toEqual({ code: 'OWNER_NOT_MEMBER' })
-    const [row] = await taskRows([own])
-    expect(row?.owner_id).toBe(admin.id)
-    expect(await historyOf(own)).toEqual([])
-  })
-
-  it('задача вне охвата записи — 403 со списком id, ни одна задача не изменена', async () => {
-    // Менеджер «свои»: своя задача и задача администратора (вне охвата чтения и записи).
-    const own = await insertTask(mate.id)
-    const foreign = await insertTask(admin.id)
-    const res = await bulk(mate, { ids: [own, foreign], action: 'complete' })
-    expect(res.status).toBe(403)
-    expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED', details: { ids: [foreign] } })
-    for (const row of await taskRows([own, foreign])) expect(row.done_at).toBeNull()
-    expect(await historyOf(own)).toEqual([])
-    expect(await eventsOf(own)).toEqual([])
-
-    const assign = await bulk(mate, { ids: [own, foreign], action: 'assign', ownerId: mate.id })
-    expect(assign.status).toBe(403)
-    expect(await problemOf(assign)).toEqual({
-      code: 'PERMISSION_DENIED',
-      details: { ids: [foreign] },
-    })
-    const [first, second] = await taskRows([own, foreign].sort())
-    expect([first?.owner_id, second?.owner_id].sort()).toEqual([admin.id, mate.id].sort())
-  })
-
-  it('видна, но не своя (охват чтения «все», записи «свои») — тоже 403, ничего не изменено', async () => {
-    const own = await insertTask(watcher.id)
-    const seen = await insertTask(other.id)
-    const res = await bulk(watcher, { ids: [own, seen], action: 'complete' })
-    expect(res.status).toBe(403)
-    expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED', details: { ids: [seen] } })
-    for (const row of await taskRows([own, seen])) expect(row.done_at).toBeNull()
-  })
-
-  it('несуществующая, в корзине и из другого проекта — в том же списке 403, без различий', async () => {
-    const own = await insertTask(admin.id)
-    const trashed = await insertTask(admin.id, { deleted: true })
-    const alien = await insertTask(admin.id, {
-      project: projectB,
-      type: await typeOf(projectB, 'Чужий тип'),
-    })
-    const missing = '00000000-0000-4000-8000-000000000009'
-    const res = await bulk(admin, { ids: [own, trashed, alien, missing], action: 'complete' })
-    expect(res.status).toBe(403)
-    const body = (await problemOf(res)) as { details: { ids: string[] } }
-    expect([...body.details.ids].sort()).toEqual([trashed, alien, missing].sort())
-    const [row] = await taskRows([own])
-    expect(row?.done_at).toBeNull()
-  })
-
-  it('менеджер «свои» передаёт свои задачи коллеге — уведомление ему, задачи менеджеру больше не видны', async () => {
-    // Тикет crm-tasks/14: ответственный — любой действующий участник проекта, охват записи
-    // решает только, какие задачи можно выбрать.
-    const ids = [await insertTask(mate.id), await insertTask(mate.id)]
-    const res = await json<BulkResult>(
-      await bulk(mate, { ids, action: 'assign', ownerId: other.id }),
-    )
-    expect([...res.changed].sort()).toEqual([...ids].sort())
-    for (const row of await taskRows(ids)) expect(row.owner_id).toBe(other.id)
-    expect(await notificationsOf(other.id)).toEqual([
-      { kind: 'task_assigned', task_id: null, count: 2, actor_user_id: mate.id },
-    ])
-    for (const id of ids) {
-      const card = await mate.api('GET', `/v1/tasks/${id}`, { project: projectA })
-      expect(card.status).toBe(404)
-    }
-    const back = await bulk(mate, { ids, action: 'assign', ownerId: mate.id })
-    expect(back.status).toBe(403)
-    expect(await problemOf(back)).toEqual({ code: 'PERMISSION_DENIED', details: { ids } })
-  })
-
-  it('отключённого участника не назначить и массово — 422 OWNER_NOT_MEMBER, задачи не изменены', async () => {
-    const gone = await h.signIn()
-    await h.addMember(projectA, gone.id, 'manager')
-    await h.owner
+  const setRole = async (userId: string, permissions: RolePermissions) =>
+    h.owner
       .updateTable('project_member')
-      .set({ disabled_at: new Date() })
-      .where('project_id', '=', projectA)
-      .where('user_id', '=', gone.id)
+      .set({ role_id: await createRole(h, project, permissions) })
+      .where('project_id', '=', project)
+      .where('user_id', '=', userId)
       .execute()
-    const own = await insertTask(mate.id)
-    const res = await bulk(mate, { ids: [own], action: 'assign', ownerId: gone.id })
-    expect(res.status).toBe(422)
-    expect(await problemOf(res)).toEqual({ code: 'OWNER_NOT_MEMBER' })
-    const [row] = await taskRows([own])
-    expect(row?.owner_id).toBe(mate.id)
-    expect(await historyOf(own)).toEqual([])
-  })
 
-  it('больше 500 задач — 400 по ids; пусто, без ownerId у «передати», чужое действие — 400', async () => {
-    const many = Array.from(
-      { length: MAX_BULK_TASKS + 1 },
-      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-    )
-    expect(MAX_BULK_TASKS).toBe(500)
-    const tooMany = await bulk(admin, { ids: many, action: 'complete' })
-    expect(tooMany.status).toBe(400)
-    expect(await problemOf(tooMany)).toEqual(pathError('INVALID_TASK', 'ids'))
-
-    const empty = await bulk(admin, { ids: [], action: 'complete' })
-    expect(empty.status).toBe(400)
-    expect(await problemOf(empty)).toEqual(pathError('INVALID_TASK', 'ids'))
-
-    const own = await insertTask(admin.id)
-    const noOwner = await bulk(admin, { ids: [own], action: 'assign' })
-    expect(noOwner.status).toBe(400)
-    expect(await problemOf(noOwner)).toEqual(pathError('INVALID_TASK', 'ownerId'))
-
-    const wrong = await bulk(admin, { ids: [own], action: 'delete' })
-    expect(wrong.status).toBe(400)
-    const [row] = await taskRows([own])
-    expect(row?.done_at).toBeNull()
-  })
-
-  it.each([
-    ['complete', 'doneAt', 'task.completed'],
-    ['assign', 'ownerId', 'task.updated'],
-  ] as const)(
-    'взаимная блокировка на «%s»: вторая попытка, все задачи изменены один раз (тикет crm-build/25)',
-    async (action, field, event) => {
-      const ids = [await insertTask(admin.id), await insertTask(admin.id)].sort()
-      let changing: Promise<Response> | undefined
-      await h.owner.transaction().execute(async (trx) => {
-        // Взаимную блокировку замечает запрос, а не эта транзакция.
-        await sql`set local deadlock_timeout = '30s'`.execute(trx)
-        const lock = (id = '') =>
-          trx.selectFrom('task').select('id').where('id', '=', id).forUpdate().execute()
-        await lock(ids[1])
-        changing = bulk(admin, {
-          ids,
-          action,
-          ...(action === 'assign' ? { ownerId: other.id } : {}),
-        })
-        await vi.waitFor(
-          async () => {
-            const { rows } = await sql<{ waiting: number }>`
-              select count(*)::int as waiting from pg_stat_activity
-              where datname = current_database() and wait_event_type = 'Lock'
-            `.execute(h.owner)
-            expect(rows[0]?.waiting).toBe(1)
-          },
-          { timeout: 10_000, interval: 10 },
-        )
-        await lock(ids[0])
+  /** Задача служебным подключением: операций и истории не оставляет. */
+  async function insertTask(
+    owner = admin.id,
+    fields: {
+      start?: string | null
+      end?: string
+      time?: [string, string]
+      done?: boolean
+      deleted?: boolean
+      project?: string
+    } = {},
+  ): Promise<string> {
+    const { start = '2026-12-10', end = start, time, done, deleted } = fields
+    const at = new Date('2026-12-01T10:00:00Z')
+    const { id } = await h.owner
+      .insertInto('task')
+      .values({
+        project_id: fields.project ?? project,
+        type_id: fields.project === foreign ? foreignType : typeId,
+        subject: `Масова задача ${++counter}`,
+        start_date: start,
+        end_date: end,
+        ...(time ? { start_time: time[0], end_time: time[1] } : {}),
+        owner_id: owner,
+        created_by: owner,
+        ...(done ? { done_at: at, done_by: owner } : {}),
+        ...(deleted ? { deleted_at: at } : {}),
       })
-      const result = await json<BulkResult>((await changing) as Response)
-      expect([...result.changed].sort()).toEqual(ids)
-      for (const id of ids) {
-        expect(await historyOf(id)).toEqual([{ field, actor_id: admin.id }])
-        expect(await eventsOf(id)).toEqual([event])
-      }
-    },
-  )
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return id
+  }
 
-  // Двое ждут запрос по очереди, каждый держит свою задачу: сцепляется и первая попытка, и повтор.
-  it.each([
-    ['complete', 'doneAt', 'task.completed'],
-    ['assign', 'ownerId', 'task.updated'],
-  ] as const)(
-    'повтор «%s» сцепился с другой транзакцией: третья попытка, всё записано один раз (тикет crm-build/27)',
-    async (action, field, event) => {
-      const ids = [
-        await insertTask(admin.id),
-        await insertTask(admin.id),
-        await insertTask(admin.id),
-      ].sort()
-      const before = await notificationsOf(other.id)
-      const holders = [
-        await h.owner.startTransaction().execute(),
-        await h.owner.startTransaction().execute(),
-      ]
-      try {
-        const lock = (trx: Kysely<Database>, id = '') =>
-          trx.selectFrom('task').select('id').where('id', '=', id).forUpdate().execute()
-        for (const [i, trx] of holders.entries()) {
-          // Взаимную блокировку замечает запрос, а не эта транзакция.
-          await sql`set local deadlock_timeout = '30s'`.execute(trx)
-          await lock(trx, ids[i + 1])
+  async function rowOf(id: string): Promise<Row> {
+    const { rows } = await sql<Row>`
+      select owner_id as owner, to_char(start_date, 'YYYY-MM-DD') as start,
+        to_char(start_time, 'HH24:MI') as "startTime", to_char(end_date, 'YYYY-MM-DD') as "end",
+        to_char(end_time, 'HH24:MI') as "endTime", done_at is not null as done, done_by as "doneBy"
+      from task where id = ${id}
+    `.execute(h.owner)
+    return rows[0] as Row
+  }
+
+  /** Изменённые поля по алфавиту: порядок строк одной правки не важен. */
+  const historyOf = async (id: string) =>
+    (
+      await h.owner
+        .selectFrom('change_log')
+        .select(['field', 'actor_id'])
+        .where('entity_type', '=', 'task')
+        .where('entity_id', '=', id)
+        .orderBy('id')
+        .execute()
+    )
+      .map((row) => {
+        expect(row.actor_id).toBe(admin.id)
+        return row.field
+      })
+      .sort()
+
+  const eventsOf = async (id: string) =>
+    (
+      await h.owner
+        .selectFrom('webhook_event')
+        .select(['type'])
+        .where('entity_type', '=', 'task')
+        .where('entity_id', '=', id)
+        .orderBy('id')
+        .execute()
+    ).map((e) => e.type)
+
+  /** «Вам призначили»: сколько задач и от кого — по уведомлению на элемент. */
+  const assigned = async (userId: string) =>
+    (
+      await h.owner
+        .selectFrom('notification')
+        .select(['count', 'actor_user_id'])
+        .where('project_id', '=', project)
+        .where('user_id', '=', userId)
+        .where('kind', '=', 'task_assigned')
+        .execute()
+    ).map((row) => [row.count, row.actor_user_id])
+
+  const codes = (job: BulkJobDetails) => job.errors.map((e) => [e.recordId, e.code])
+  const skipped = (items: readonly UndoReportItem[]) =>
+    items.filter((i) => i.outcome === 'skipped').map((i) => `${i.field}:${i.reason}`)
+
+  const edit = (id: string, body: Record<string, unknown>) =>
+    admin.api('PATCH', `/v1/tasks/${id}`, { project, body })
+
+  const DAY = { start: '2026-12-10', end: '2026-12-12' }
+  const TIMED = { ...DAY, time: ['10:00', '10:30'] as [string, string] }
+
+  // ---- Действия -------------------------------------------------------------------------------
+
+  /** Каждое действие: задача TIMED администратора и то, что в ней меняется. */
+  const CASES: {
+    action: string
+    params(): Record<string, unknown>
+    after(): Partial<Row>
+    fields: string[]
+    event?: string
+    /** Правка человека после операции, из-за которой отмена не трогает поля операции. */
+    later: Record<string, unknown> | 'reopen'
+  }[] = [
+    {
+      action: 'tasks.date',
+      params: () => ({ startDate: '2027-01-15' }),
+      after: () => ({ start: '2027-01-15', end: '2027-01-17' }),
+      fields: ['startDate', 'endDate'],
+      later: { startTime: '11:00', endTime: '11:30' },
+    },
+    {
+      action: 'tasks.date',
+      params: () => ({ startDate: null }),
+      after: () => ({ start: null, startTime: null, end: null, endTime: null }),
+      fields: ['startDate', 'startTime', 'endDate', 'endTime'],
+      later: { startDate: '2027-02-01' },
+    },
+    {
+      action: 'tasks.shift',
+      params: () => ({ days: 30 }),
+      after: () => ({ start: '2027-01-09', end: '2027-01-11' }),
+      fields: ['startDate', 'endDate'],
+      later: { startDate: '2027-02-01' },
+    },
+    {
+      action: 'tasks.shift',
+      params: () => ({ days: -10 }),
+      after: () => ({ start: '2026-11-30', end: '2026-12-02' }),
+      fields: ['startDate', 'endDate'],
+      later: { endDate: '2026-12-05' },
+    },
+    {
+      action: 'tasks.complete',
+      params: () => ({}),
+      after: () => ({ done: true, doneBy: admin.id }),
+      fields: ['doneAt'],
+      event: 'task.completed',
+      later: 'reopen',
+    },
+    {
+      action: 'tasks.assign',
+      params: () => ({ ownerId: other.id }),
+      after: () => ({ owner: other.id }),
+      fields: ['ownerId'],
+      later: { ownerId: 'watcher' },
+    },
+  ]
+
+  describe.each(CASES.map((c) => [`${c.action} ${c.fields.length} полей`, c] as const))(
+    '%s',
+    (_name, c) => {
+      const seed = () => Promise.all([1, 2, 3].map(() => insertTask(admin.id, TIMED)))
+
+      it('меняет каждую задачу с историей и событием, как карточка; отмена возвращает всё', async () => {
+        const ids = await seed()
+        const before = await Promise.all(ids.map(rowOf))
+
+        const job = await ops.bulk(admin, c.action, ids, c.params())
+
+        expect(job).toMatchObject({ status: 'done', total: 3, processed: 3, failed: 0 })
+        for (const [i, id] of ids.entries()) {
+          expect(await rowOf(id)).toEqual({ ...before[i], ...c.after() })
+          expect(await historyOf(id)).toEqual([...c.fields].sort())
+          expect(await eventsOf(id)).toEqual([c.event ?? 'task.updated'])
         }
-        // Две блокировки база замечает за две секунды — почти весь рабочий предел повторов: на
-        // медленном компьютере третьей попытки не было бы.
-        const app = createApp({ auth: h.auth, db: h.appDb, busyRetryForMs: 60_000 })
-        const changing = admin.call(app, 'POST', '/v1/tasks/bulk', {
-          project: projectA,
-          body: { ids, action, ...(action === 'assign' ? { ownerId: other.id } : {}) },
+
+        const report = await ops.undo(admin, job.id)
+
+        expect(report.counts.records).toEqual({ reverted: 3, skipped: 0 })
+        expect(report.items.every((item) => item.title?.startsWith('Масова задача'))).toBe(true)
+        for (const [i, id] of ids.entries()) {
+          expect(await rowOf(id)).toEqual(before[i])
+          expect((await eventsOf(id)).sort()).toEqual([c.event ?? 'task.updated', 'task.updated'])
+        }
+      })
+
+      it('задачу, изменённую после операции, отмена не трогает, остальные возвращает', async () => {
+        const [edited = '', ...plain] = await seed()
+        const before = await rowOf(plain[0] ?? '')
+        const job = await ops.bulk(admin, c.action, [edited, ...plain], c.params())
+        const { later } = c
+        const changed =
+          later === 'reopen'
+            ? await admin.api('POST', `/v1/tasks/${edited}/reopen`, { project })
+            : await edit(edited, later.ownerId ? { ownerId: watcher.id } : later)
+        await json(changed)
+        const mine = await rowOf(edited)
+
+        const report = await ops.undo(admin, job.id)
+
+        expect(await rowOf(edited)).toEqual(mine)
+        for (const id of plain) expect(await rowOf(id)).toEqual(before)
+        expect(skipped(report.items).sort()).toEqual(
+          c.fields.map((field) => `${field}:CHANGED_AFTER`).sort(),
+        )
+      })
+
+      it('без права «задачи: изменять» — 403; вне охвата, в корзине и чужая — в журнал с причиной', async () => {
+        const reader = await h.signIn()
+        await h.addMember(project, reader.id, 'manager')
+        await setRole(reader.id, {
+          ...MANAGER,
+          actions: { ...MANAGER.actions, tasks: ['view'] },
         })
-        for (const trx of holders) {
-          const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(trx)
-          // Запрос держит первую задачу и ждёт задачу именно этой транзакции.
-          await vi.waitFor(
-            async () => {
-              const waiting = await sql`
-                select pid from pg_stat_activity where ${rows[0]?.pid} = any(pg_blocking_pids(pid))
-              `.execute(h.owner)
-              expect(waiting.rows).toHaveLength(1)
-            },
-            { timeout: 10_000, interval: 10 },
-          )
-          await lock(trx, ids[0])
-          await trx.commit().execute()
-        }
-        const result = await json<BulkResult>(await changing)
-        expect([...result.changed].sort()).toEqual(ids)
-      } finally {
-        for (const trx of holders) if (!trx.isCommitted) await trx.rollback().execute()
-      }
-      for (const id of ids) {
-        expect(await historyOf(id)).toEqual([{ field, actor_id: admin.id }])
-        expect(await eventsOf(id)).toEqual([event])
-      }
-      expect((await notificationsOf(other.id)).slice(before.length)).toEqual(
-        action === 'assign'
-          ? [{ kind: 'task_assigned', task_id: null, count: 3, actor_user_id: admin.id }]
-          : [],
-      )
+        const own = await insertTask(watcher.id, TIMED)
+        const seen = await insertTask(other.id, TIMED)
+        const trashed = await insertTask(watcher.id, { ...TIMED, deleted: true })
+        const alien = await insertTask(admin.id, { ...TIMED, project: foreign })
+        expect((await ops.launch(reader, c.action, [own], c.params())).status).toBe(403)
+
+        const before = await rowOf(seen)
+        const job = await ops.bulk(watcher, c.action, [own, seen, trashed, alien], c.params())
+
+        expect(codes(job)).toEqual([seen, trashed, alien].map((id) => [id, 'OUT_OF_SCOPE']))
+        // Свою видно с названием; чужого проекта — нет, и ответ не говорит, есть ли она.
+        expect(job.errors.map((e) => e.title !== null)).toEqual([true, true, false])
+        expect(await rowOf(seen)).toEqual(before)
+        expect((await rowOf(own)).owner).toBe((c.after().owner ?? watcher.id) as string)
+      })
+
+      it('право отняли между порциями — остальные задачи не меняются', async () => {
+        const who = await h.signIn()
+        await h.addMember(project, who.id, 'manager')
+        await setRole(who.id, fullPermissions())
+        const ids = [...(await seed()), await insertTask(admin.id, TIMED)]
+        const before = await rowOf(ids[3] ?? '')
+        const { id } = await json<BulkJobSummary>(
+          await ops.launch(who, c.action, ids, c.params()),
+          202,
+        )
+        const stop = { batchSize: 2, signal: AbortSignal.abort() }
+        await expect(ops.run(id, stop)).rejects.toThrow('остановлен')
+        await setRole(who.id, { ...MANAGER, actions: { ...MANAGER.actions, tasks: ['view'] } })
+
+        await ops.run(id, { batchSize: 2 })
+
+        const job = await ops.details(admin, id)
+        expect(job.errors.map((e) => e.code)).toEqual(['PERMISSION_DENIED', 'PERMISSION_DENIED'])
+        expect(await rowOf(ids[0] ?? '')).not.toEqual(before)
+        expect(await rowOf(ids[3] ?? '')).toEqual(before)
+      })
     },
   )
 
-  it.each(['complete', 'assign'] as const)(
-    '«%s» сцепляется на каждой попытке: 503 RECORDS_BUSY, не записано ничего (тикет crm-build/27)',
-    async (action) => {
-      const ids = [await insertTask(admin.id), await insertTask(admin.id)]
-      const before = await notificationsOf(other.id)
-      // Событие пишется после задач и истории: отказ на нём застаёт их уже записанными.
-      const res = await deadlockOnEvents(h.owner, () =>
-        bulk(admin, { ids, action, ...(action === 'assign' ? { ownerId: other.id } : {}) }),
-      )
-      expect(res.status).toBe(503)
-      expect(await problemOf(res)).toEqual({ code: 'RECORDS_BUSY' })
-      for (const row of await taskRows(ids)) {
-        expect(row).toMatchObject({ owner_id: admin.id, done_at: null, done_by: null })
-      }
-      for (const id of ids) {
+  it('ключ API массовые действия не запускает — 403', async () => {
+    const key = await createApiKey(
+      h,
+      admin,
+      project,
+      await createRole(h, project, fullPermissions()),
+    )
+    const res = await key.call(ops.app, 'POST', '/v1/bulk-jobs', {
+      body: { action: 'tasks.complete', selection: { ids: [await insertTask()] } },
+    })
+    expect(await json<{ code: string }>(res, 403)).toMatchObject({ code: 'API_KEY_NOT_ALLOWED' })
+  })
+
+  // ---- Срок -----------------------------------------------------------------------------------
+
+  describe('срок', () => {
+    it('задача без даты: сдвиг не меняет и называет её в журнале; дату на день получает', async () => {
+      const undated = await insertTask(admin.id, { start: null })
+      const dated = await insertTask()
+      const shifted = await ops.bulk(admin, 'tasks.shift', [undated, dated], { days: 1 })
+      expect(shifted).toMatchObject({ processed: 2, failed: 1 })
+      expect(shifted.errors).toMatchObject([
+        { recordId: undated, code: 'TASK_HAS_NO_DATE', title: expect.stringMatching(/^Масова/) },
+      ])
+      expect(await rowOf(undated)).toMatchObject({ start: null, end: null })
+      expect(await historyOf(undated)).toEqual([])
+      expect(await rowOf(dated)).toMatchObject({ start: '2026-12-11', end: '2026-12-11' })
+
+      const job = await ops.bulk(admin, 'tasks.date', [undated], { startDate: '2026-12-24' })
+      expect(job.failed).toBe(0)
+      const day = { start: '2026-12-24', startTime: null, end: '2026-12-24', endTime: null }
+      expect(await rowOf(undated)).toMatchObject(day)
+      await ops.undo(admin, job.id)
+      expect(await rowOf(undated)).toMatchObject({ start: null, end: null })
+    })
+
+    it('дата, что уже стоит, и снятая у задачи без даты — без истории и события', async () => {
+      const same = await insertTask(admin.id, { start: '2026-12-24' })
+      const undated = await insertTask(admin.id, { start: null })
+      await ops.bulk(admin, 'tasks.date', [same], { startDate: '2026-12-24' })
+      await ops.bulk(admin, 'tasks.date', [undated], { startDate: null })
+      for (const id of [same, undated]) {
         expect(await historyOf(id)).toEqual([])
         expect(await eventsOf(id)).toEqual([])
       }
-      expect(await notificationsOf(other.id)).toEqual(before)
-    },
-  )
-
-  it('ключ API — 403 API_KEY_NOT_ALLOWED: массовые действия только сессией', async () => {
-    const own = await insertTask(admin.id)
-    const res = await key.api('POST', '/v1/tasks/bulk', {
-      body: { ids: [own], action: 'complete' },
     })
-    expect(res.status).toBe(403)
-    expect(await problemOf(res)).toEqual({ code: 'API_KEY_NOT_ALLOWED' })
+
+    it('через переход на летнее время местное время то же, а напоминание приходит к нему', async () => {
+      // В Киеве часы переводят ночью на 28 марта 2027: до — UTC+2, после — UTC+3.
+      const id = await insertTask(admin.id, { start: '2027-03-26', time: ['10:00', '10:30'] })
+      await ops.bulk(admin, 'tasks.shift', [id], { days: 3 })
+      expect(await rowOf(id)).toMatchObject({
+        ...{ start: '2027-03-29', startTime: '10:00' },
+        ...{ end: '2027-03-29', endTime: '10:30' },
+      })
+      const reminders = async () =>
+        (
+          await h.owner
+            .selectFrom('notification')
+            .select('task_start_at')
+            .where('task_id', '=', id)
+            .where('kind', '=', 'task_reminder')
+            .execute()
+        ).map((row) => new Date(row.task_start_at as Date | string).toISOString())
+      // Прежний день: напоминания нет. Новый: начало — 07:00 UTC, а не 08:00.
+      await sendTaskReminders(h.appDb, new Date('2027-03-26T07:59:00Z'))
+      expect(await reminders()).toEqual([])
+      await sendTaskReminders(h.appDb, new Date('2027-03-29T06:59:00Z'))
+      expect(await reminders()).toEqual(['2027-03-29T07:00:00.000Z'])
+    })
+
+    it('дальше границ календаря — INVALID_TASK у этой задачи, остальные сдвинуты', async () => {
+      const edge = await insertTask(admin.id, { start: '9999-12-31' })
+      const near = await insertTask()
+      const job = await ops.bulk(admin, 'tasks.shift', [edge, near], { days: MAX_TASK_SHIFT_DAYS })
+      expect(codes(job)).toEqual([[edge, 'INVALID_TASK']])
+      expect((await rowOf(near)).start).toBe('2036-12-07')
+    })
+  })
+
+  // ---- Выполнить и передать -------------------------------------------------------------------
+
+  it('выполненная раньше остаётся как была, в журнале её нет', async () => {
+    const done = await insertTask(mate.id, { done: true })
+    const open = await insertTask()
+    const job = await ops.bulk(admin, 'tasks.complete', [done, open])
+    expect(job.failed).toBe(0)
+    expect(await rowOf(done)).toMatchObject({ done: true, doneBy: mate.id })
+    expect(await historyOf(done)).toEqual([])
+    await ops.undo(admin, job.id)
+    expect((await rowOf(done)).done).toBe(true)
+    expect((await rowOf(open)).done).toBe(false)
+  })
+
+  it('передача в несколько порций — одно уведомление с числом перешедших; автору и прежним — ничего', async () => {
+    const mine = await insertTask(other.id)
+    const ids = [mine, ...(await Promise.all([1, 2, 3, 4].map(() => insertTask(mate.id))))]
+    const job = await ops.bulk(admin, 'tasks.assign', ids, { ownerId: other.id })
+    expect(job.failed).toBe(0)
+    expect(await historyOf(mine)).toEqual([])
+    expect(await assigned(other.id)).toEqual([[4, admin.id]])
+    expect(await assigned(mate.id)).toEqual([])
+    expect(await assigned(admin.id)).toEqual([])
+    // Отмена возвращает задачи — прежнему ответственному тоже одно.
+    await ops.undo(admin, job.id)
+    expect(await assigned(mate.id)).toEqual([[4, admin.id]])
+  })
+
+  it('менеджер передаёт свою задачу коллеге: она уходит из его охвата, и в журнале её названия нет', async () => {
+    const id = await insertTask(mate.id)
+    expect((await ops.bulk(mate, 'tasks.assign', [id], { ownerId: other.id })).failed).toBe(0)
+    expect((await rowOf(id)).owner).toBe(other.id)
+    const back = await ops.bulk(mate, 'tasks.assign', [id], { ownerId: mate.id })
+    expect(back.errors).toMatchObject([{ recordId: id, code: 'OUT_OF_SCOPE', title: null }])
+  })
+
+  it('отмена передачи: выполненная после неё остаётся (TASK_DONE), выполненная до — возвращается', async () => {
+    const before = await insertTask(mate.id, { done: true })
+    const after = await insertTask(mate.id)
+    const job = await ops.bulk(admin, 'tasks.assign', [before, after], { ownerId: other.id })
+    await json(await admin.api('POST', `/v1/tasks/${after}/complete`, { project }))
+    const report = await ops.undo(admin, job.id)
+    expect(report.items.filter((i) => i.outcome === 'skipped')).toMatchObject([
+      { entityId: after, field: 'ownerId', reason: 'REFUSED', detail: 'TASK_DONE' },
+    ])
+    expect((await rowOf(before)).owner).toBe(mate.id)
+    expect((await rowOf(after)).owner).toBe(other.id)
+  })
+
+  // ---- Отказ до запуска -----------------------------------------------------------------------
+
+  describe('отказ до запуска: 400 INVALID_PARAMS с кодом причины', () => {
+    it.each([
+      ['tasks.complete', { result: 'completed' }, 'INVALID_TASK'],
+      ['tasks.assign', {}, 'INVALID_TASK'],
+      ['tasks.assign', { ownerId: null }, 'INVALID_TASK'],
+      ['tasks.assign', { ownerId: 'stranger' }, 'OWNER_NOT_MEMBER'],
+      ['tasks.date', {}, 'INVALID_TASK'],
+      ['tasks.date', { startDate: '2026-02-31' }, 'INVALID_TASK'],
+      ['tasks.date', { startDate: '2026-12-24', startTime: '10:00' }, 'INVALID_TASK'],
+      ['tasks.shift', { days: 0 }, 'INVALID_TASK'],
+      ['tasks.shift', { days: 1.5 }, 'INVALID_TASK'],
+      ['tasks.shift', { days: MAX_TASK_SHIFT_DAYS + 1 }, 'INVALID_TASK'],
+    ])('%s %j → %s', async (action, params, code) => {
+      const res = await ops.launch(admin, action, [await insertTask()], params)
+      expect(await json<unknown>(res, 400)).toMatchObject({
+        code: 'INVALID_PARAMS',
+        details: { code },
+      })
+    })
+
+    it('отключённый участник ответственным не станет; выбор по фильтру не принимается', async () => {
+      const gone = await h.signIn()
+      await h.addMember(project, gone.id, 'manager')
+      await h.owner
+        .updateTable('project_member')
+        .set({ disabled_at: new Date() })
+        .where('user_id', '=', gone.id)
+        .execute()
+      const res = await ops.launch(admin, 'tasks.assign', [await insertTask()], {
+        ownerId: gone.id,
+      })
+      expect(await json<unknown>(res, 400)).toMatchObject({ details: { code: 'OWNER_NOT_MEMBER' } })
+      const byFilter = await ops.launch(admin, 'tasks.complete', [], undefined, {
+        body: { action: 'tasks.complete', selection: { filter: {} } },
+      })
+      expect(byFilter.status).toBe(400)
+    })
+  })
+
+  // ---- Кто отменяет ---------------------------------------------------------------------------
+
+  it('автор без «массовых операций» отменяет свою операцию, чужую — нет; администратор — любую', async () => {
+    const id = await insertTask(mate.id)
+    const job = await ops.bulk(mate, 'tasks.shift', [id], { days: 1 })
+    const operation = await ops.operationOf(job.id)
+    const listed = async (who: SignedInUser) =>
+      (
+        await json<HistoryOperationsPage>(
+          await who.call(ops.app, 'GET', '/v1/history/operations', { project }),
+        )
+      ).data.find((item) => item.bulkJobId === job.id)
+    expect(await listed(mate)).toMatchObject({ undoable: true })
+    expect(await listed(admin)).toMatchObject({ undoable: true })
+    const denied = await other.call(ops.app, 'POST', `/v1/history/operations/${operation}/undo`, {
+      project,
+    })
+    expect(await json<unknown>(denied, 403)).toMatchObject({ code: 'UNDO_FORBIDDEN' })
+
+    const report = await ops.undo(mate, job.id)
+
+    expect(report.counts.records).toEqual({ reverted: 1, skipped: 0 })
+    expect((await rowOf(id)).start).toBe('2026-12-10')
+  })
+
+  it('задача ушла из охвата автора — отмена её не трогает: NO_PERMISSION', async () => {
+    const id = await insertTask(mate.id)
+    const job = await ops.bulk(mate, 'tasks.assign', [id], { ownerId: other.id })
+    const report = await ops.undo(mate, job.id)
+    expect(report.items).toMatchObject([{ reason: 'NO_PERMISSION', title: null }])
+    expect((await rowOf(id)).owner).toBe(other.id)
+    expect((await rowOf(id)).start).toBe('2026-12-10')
+  })
+
+  it('две операции подряд отменяются по очереди, начиная с последней', async () => {
+    const id = await insertTask()
+    const first = await ops.bulk(admin, 'tasks.shift', [id], { days: 1 })
+    const second = await ops.bulk(admin, 'tasks.shift', [id], { days: 1 })
+    await ops.undo(admin, second.id)
+    expect((await rowOf(id)).start).toBe('2026-12-11')
+    expect((await ops.undo(admin, first.id)).counts.records.reverted).toBe(0)
+    expect((await rowOf(id)).start).toBe('2026-12-11')
+  })
+
+  // ---- Обрыв и повтор -------------------------------------------------------------------------
+
+  describe('обрыв и повтор', () => {
+    it.each([
+      ['tasks.shift', () => ({ days: 7 }), 'startDate', 'task.updated'],
+      ['tasks.complete', () => ({}), 'doneAt', 'task.completed'],
+      ['tasks.assign', () => ({ ownerId: other.id }), 'ownerId', 'task.updated'],
+    ] as const)(
+      '%s: порция откатилась, процесс остановился — каждая задача изменена один раз',
+      async (action, params, field, event) => {
+        const ids = await Promise.all([1, 2, 3, 4, 5].map(() => insertTask()))
+        const { id } = await json<BulkJobSummary>(
+          await ops.launch(admin, action, ids, params()),
+          202,
+        )
+        // Четвёртая задача один раз падает взаимной блокировкой — уже после записи.
+        const original = ops.actions.get(action) as BulkAction
+        let failed = false
+        const broken = new Map([
+          ...ops.actions,
+          [
+            action,
+            {
+              ...original,
+              async apply(trx, taskId, ctx) {
+                await original.apply(trx, taskId, ctx)
+                if (taskId === ids[3] && !failed) {
+                  failed = true
+                  throw Object.assign(new Error('deadlock detected'), { code: '40P01' })
+                }
+              },
+            } satisfies BulkAction,
+          ],
+        ])
+        const stop = { batchSize: 2, signal: AbortSignal.abort() }
+        await expect(ops.run(id, stop, broken)).rejects.toThrow('остановлен')
+        await expect(ops.run(id, { batchSize: 2 }, broken)).rejects.toThrow('deadlock')
+        expect(await ops.details(admin, id)).toMatchObject({ status: 'running', processed: 2 })
+        expect(await assigned(other.id)).toEqual([])
+        await ops.run(id, { batchSize: 2 }, broken)
+        // Повтор законченной операции ничего не делает.
+        await ops.run(id, { batchSize: 2 }, broken)
+
+        const done = { status: 'done', processed: 5, failed: 0 }
+        expect(await ops.details(admin, id)).toMatchObject(done)
+        for (const taskId of ids) {
+          expect((await historyOf(taskId)).filter((f) => f === field)).toEqual([field])
+          expect(await eventsOf(taskId)).toEqual([event])
+          if (action === 'tasks.shift') expect((await rowOf(taskId)).start).toBe('2026-12-17')
+        }
+        expect(await assigned(other.id)).toEqual(action === 'tasks.assign' ? [[5, admin.id]] : [])
+      },
+    )
+
+    it('повтор запроса запуска с тем же Idempotency-Key — та же операция: сдвиг один', async () => {
+      const id = await insertTask()
+      const start = async () =>
+        json<BulkJobSummary>(
+          await ops.launch(
+            admin,
+            'tasks.shift',
+            [id],
+            { days: 1 },
+            {
+              headers: { 'idempotency-key': 'bulk-shift-1' },
+            },
+          ),
+          202,
+        )
+      const first = await start()
+      expect((await start()).id).toBe(first.id)
+      await ops.run(first.id)
+      expect((await rowOf(id)).start).toBe('2026-12-11')
+    })
   })
 })

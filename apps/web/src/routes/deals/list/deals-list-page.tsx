@@ -43,6 +43,7 @@ import { dropMovedTasks } from '../$dealId/handed-over.tsx'
 import type { DealsApi } from '../deals-api.ts'
 import { NewDealDialog } from '../new-deal-dialog.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
+import type { Directory } from './bulk-forms.tsx'
 import { dealFilterOptions, nextTaskFilter, useConditionDirectories } from './filter-options.ts'
 import {
   EMPTY_MENU_STATE,
@@ -603,7 +604,7 @@ function DealsListBody({
             access={access}
             pipelines={pipelines.data ?? []}
             owners={assignees ?? []}
-            lostReasons={lostReasons.data}
+            lostReasons={lostReasons}
             lostReasonRequired={dealsApi.lostReasonRequired}
             closed={opened.closed}
           />
@@ -686,7 +687,7 @@ function DealBulk({
   access: ProjectAccess
   pipelines: PipelineSummary[]
   owners: ListOwner[]
-  lostReasons: LostReasonGroupSummary[] | undefined
+  lostReasons: Directory<LostReasonGroupSummary[]>
   lostReasonRequired: DealsApi['lostReasonRequired']
   closed: boolean
 }) {
@@ -726,7 +727,7 @@ function DealBulk({
             owners,
             lostReasons,
             lostReasonRequired,
-            fields: fields.data,
+            fields,
           }}
           onFinished={() => {
             setFinished(true)

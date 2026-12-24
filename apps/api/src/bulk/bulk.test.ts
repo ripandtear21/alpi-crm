@@ -70,7 +70,7 @@ const increment: BulkAction = {
       .returning('value')
       .executeTakeFirstOrThrow()
     // Запись со значением < 0 «сломана»: изменение до ошибки откатывается вместе с ней.
-    if (row.value <= 0) throw new BulkRecordError('BROKEN', 'запись сломана')
+    if (row.value <= 0) throw new BulkRecordError('BROKEN' as never, 'запись сломана')
   },
 }
 
@@ -89,7 +89,7 @@ const malformed: BulkAction = {
   select: async () => [LONG_ID],
   inScope: async (_trx, ids) => new Set(ids),
   async apply() {
-    throw new BulkRecordError('bad code!', 'текст')
+    throw new BulkRecordError('bad code!' as never, 'текст')
   },
 }
 
@@ -280,7 +280,7 @@ describe('массовые операции', () => {
 
     expect(job).toMatchObject({ status: 'done', total: 10, processed: 10, failed: 1 })
     expect(job.errors).toEqual([
-      { position: 4, recordId: broken, code: 'BROKEN', message: 'запись сломана' },
+      { position: 4, recordId: broken, title: null, code: 'BROKEN', message: 'запись сломана' },
     ])
     const after = await values(ids)
     expect(good.map((id) => after.get(id))).toEqual(Array(9).fill(1))
@@ -387,7 +387,7 @@ describe('массовые операции', () => {
 
       expect(job).toMatchObject({ status: 'done', processed: 3, failed: 1 })
       expect(job.errors).toEqual([
-        { position: 1, recordId: foreign, code: 'OUT_OF_SCOPE', message: null },
+        { position: 1, recordId: foreign, title: null, code: 'OUT_OF_SCOPE', message: null },
       ])
       const after = await values(ids)
       expect([after.get(own[0] ?? ''), after.get(foreign), after.get(own[1] ?? '')]).toEqual([
@@ -541,7 +541,10 @@ describe('массовые операции', () => {
     const job = await waitFinished(admin, projectA, ((await res.json()) as BulkJobSummary).id)
     expect(job).toMatchObject({ status: 'done', total: 1, processed: 1, failed: 1 })
     expect(job.errors).toEqual([
-      { position: 0, recordId: 'x'.repeat(100), code: 'FAILED', message: 'bad code!: текст' },
+      {
+        ...{ position: 0, recordId: 'x'.repeat(100), title: null },
+        ...{ code: 'FAILED', message: 'bad code!: текст' },
+      },
     ])
   })
 

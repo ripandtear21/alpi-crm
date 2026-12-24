@@ -1,6 +1,9 @@
 import { can } from '@alpi/shared'
+import { sql } from 'kysely'
 import { emitTaskEvent } from '../../events/task-events.ts'
+import { isoOrNull } from '../../pipelines/directory.ts'
 import { taskWritePredicate } from '../../tasks/scope.ts'
+import { taskContextOf } from '../../tasks/store.ts'
 import { trashTask } from '../../tasks/tasks.ts'
 import { columnFieldsPart, ownerRefusals, refuseField } from '../key-undo/fields.ts'
 import { actionFor, refused } from '../undo/records.ts'
@@ -8,12 +11,16 @@ import type { UndoHandlerPart } from '../undo/registry.ts'
 
 // Отмена передачи записей участника (тикет crm-build/28, members/transfer-records.ts): прежний
 // ответственный контактов и отдельных задач. Сделки с их задачами возвращает deal-fields.ts,
-// организации — та же часть, что у отмены изменений ключа (key-undo/fields.ts).
+// организации — та же часть, что у отмены изменений ключа (key-undo/fields.ts). Здесь же — отмена
+// массовых действий с задачами (тикет crm-tasks/17, tasks/bulk.ts): срок, «виконано», ответственный.
 //
 // - Правила общие с остальными сверяемыми полями: кто-то потом сменил ответственного сам — его
 //   правка остаётся. Отключённому запись возвращается тоже (members/active-member.ts,
 //   lockActiveMember, allowDisabled).
-// - Выполненная задача остаётся у нового ответственного: TASK_DONE, как у задач сделки.
+// - Задача, выполненная после передачи, остаётся у нового ответственного: TASK_DONE, как у задач
+//   сделки. Передали уже выполненную — возвращается.
+// - Срок (начало и конец с временем) — одна группа, «виконано» с результатом — другая: правка любого
+//   поля группы после операции — конфликт всей группы, остальное возвращается, как у полей сделки.
 // - Задачи, которые менял ключ API, по-прежнему не откатываются (`bulkOnly`;
 //   .scratch/crm-tasks/spec.md).
 // - Задача, которую массовое действие создало сделке (тикет crm-deals/29), уходит в корзину; кто-то
@@ -59,31 +66,53 @@ const TASK_UNDO_BASE: UndoHandlerPart = {
       .execute()
     return new Set(rows.map((row) => row.id))
   },
-  async trash(trx, id, { projectId, actorId, access, viewer }) {
-    const { permissions } = access
-    const task = { db: trx, projectId, actorId, actorApiKeyId: null, permissions, viewer }
-    refused(await trashTask(task, id))
+  async trash(trx, id, ctx) {
+    refused(await trashTask(taskContextOf(trx, ctx), id))
   },
 }
 
-const TASK_OWNER_UNDO_PART = columnFieldsPart({
+/** Столбец текстом, как в tasks/store.ts: драйвер сдвинул бы дату часовым поясом процесса. */
+const asText = (column: string, format: string, pattern: RegExp) => ({
+  column,
+  select: sql`to_char(${sql.ref(column)}, ${format})`,
+  // Год не проверяется: у задачи мог стоять срок старше границ (crm-pipedrive-look/87).
+  valid: (value: unknown) => value === null || (typeof value === 'string' && pattern.test(value)),
+})
+const dateField = (column: string) => asText(column, 'YYYY-MM-DD', /^\d{4}-\d{2}-\d{2}$/)
+const timeField = (column: string) => asText(column, 'HH24:MI', /^\d{2}:\d{2}$/)
+
+const TASK_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'task',
   fields: {
     ownerId: { column: 'owner_id', valid: (value) => typeof value === 'string' },
+    startDate: dateField('start_date'),
+    startTime: timeField('start_time'),
+    endDate: dateField('end_date'),
+    endTime: timeField('end_time'),
+    // Операция только отмечала выполненной: прежде отметки, её автора и результата не было.
+    doneAt: {
+      column: 'done_at',
+      read: isoOrNull,
+      valid: (value) => value === null,
+      alongside: sql`done_by = null`,
+    },
+    result: { column: 'result', valid: (value) => value === null },
   },
-  async refusals(trx, records, _ctx, _operationIds, { lock }) {
+  bulkLinked: [
+    ['startDate', 'startTime', 'endDate', 'endTime'],
+    ['doneAt', 'result'],
+  ],
+  async refusals(trx, records, _ctx, operationIds, { lock }) {
     const refusals = await ownerRefusals(trx, records, lock)
-    const done = await trx
-      .selectFrom('task')
-      .select('id')
-      .where(
-        'id',
-        'in',
-        records.map((record) => record.id),
-      )
-      .where('done_at', 'is not', null)
-      .execute()
-    for (const { id } of done) refuseField(refusals, id, 'ownerId', 'TASK_DONE')
+    const { rows } = await sql<{ id: string }>`
+      select t.id from task t
+      join change_log c on c.project_id = t.project_id and c.entity_type = 'task'
+        and c.entity_id = t.id and c.field = 'ownerId'
+        and c.operation_id = any(${[...operationIds]}::uuid[])
+      where t.id = any(${records.map((record) => record.id)}::uuid[])
+        and t.done_at >= coalesce(c.recorded_at, c.occurred_at)
+    `.execute(trx)
+    for (const { id } of rows) refuseField(refusals, id, 'ownerId', 'TASK_DONE')
     return refusals
   },
   async written(trx, id, ctx) {
@@ -104,5 +133,5 @@ const TASK_OWNER_UNDO_PART = columnFieldsPart({
 export const MEMBER_TRANSFER_UNDO_PARTS: readonly UndoHandlerPart[] = [
   CONTACT_OWNER_UNDO_PART,
   TASK_UNDO_BASE,
-  TASK_OWNER_UNDO_PART,
+  TASK_FIELDS_UNDO_PART,
 ]

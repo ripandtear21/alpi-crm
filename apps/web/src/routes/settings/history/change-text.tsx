@@ -62,9 +62,10 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
       return value.map((key) => (field === 'phones' ? phone(key) : String(key))).join(', ')
     }
     if (typeof value === 'number') return format.formatNumber(value, { maximumFractionDigits: 2 })
-    if (field === 'expectedCloseDate' || field === 'birthday')
+    if (['expectedCloseDate', 'birthday', 'startDate', 'endDate'].includes(field))
       return format.formatDate(String(value))
-    if (['createdAt', 'wonAt', 'lostAt'].includes(field))
+    if (field === 'startTime' || field === 'endTime') return format.formatTime(String(value))
+    if (['createdAt', 'wonAt', 'lostAt', 'doneAt'].includes(field))
       return format.formatDateTime(String(value))
     // Название причины проигрыша предпросмотр не присылает.
     if (field === 'lostReasonId') return t('timeline:values.lostReason')

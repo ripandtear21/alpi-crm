@@ -15,6 +15,7 @@ import { type ContactsErrorCode, pipedriveIds } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
+import type { MemberAccess } from '../roles/access.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
@@ -143,6 +144,22 @@ export async function dealContext(c: Ctx): Promise<DealContext> {
     permissions,
     scope: permissions.scopes.deals,
     viewer: await requestViewer(db, actor),
+  }
+}
+
+/** Контекст функций сделок от имени пользователя вне запроса: порция массовой операции, её отмена. */
+export function dealContextOf(
+  db: Kysely<Database>,
+  who: { projectId: string; actorId: string; access: MemberAccess; viewer: Viewer },
+): DealContext {
+  const { permissions } = who.access
+  return {
+    db,
+    projectId: who.projectId,
+    actorId: who.actorId,
+    permissions,
+    scope: permissions.scopes.deals,
+    viewer: who.viewer,
   }
 }
 
@@ -590,9 +607,14 @@ export async function dealView(viewer: FieldViewer, row: DealRow): Promise<DealV
   return view
 }
 
-/** SQLSTATE триггеров migrations/0010_deals.ts. */
-const STAGE_DELETED = 'DL001'
-const LOST_REASON_ARCHIVED = 'DL002'
+/** SQLSTATE триггеров сделки (migrations/0010_deals.ts) → код отказа. */
+const DEAL_TRIGGER_CODES = { DL001: 'STAGE_DELETED', DL002: 'LOST_REASON_ARCHIVED' } as const
+
+/** Код отказа, если запись сделки отклонил её триггер. */
+export function dealTriggerCode(error: unknown) {
+  const state = sqlState(error)
+  return state === 'DL001' || state === 'DL002' ? DEAL_TRIGGER_CODES[state] : undefined
+}
 
 /**
  * Запись сделки в точке сохранения: отказ базы откатывает только её и становится ответом.
@@ -607,12 +629,8 @@ export async function guardedWrite<T>(
   try {
     return ok(await inSavepoint(ctx.db, write))
   } catch (error) {
-    switch (sqlState(error)) {
-      case STAGE_DELETED:
-        return refuse(409, 'STAGE_DELETED')
-      case LOST_REASON_ARCHIVED:
-        return refuse(422, 'LOST_REASON_ARCHIVED')
-    }
-    throw error
+    const code = dealTriggerCode(error)
+    if (code === undefined) throw error
+    return refuse(code === 'STAGE_DELETED' ? 409 : 422, code)
   }
 }
