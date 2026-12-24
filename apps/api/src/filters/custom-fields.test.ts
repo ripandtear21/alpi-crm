@@ -1102,6 +1102,7 @@ describe('пользовательские поля в списках и фил�
           { and: [{ field: 'custom.num', op: 'eq', value: 9 }] },
           {
             bulkJobId: randomUUID(),
+            projectId: projectA,
             initiatorId: admin.id,
             access,
             viewer: await resolveViewer(trx, admin.id, PROJECT_TEAMS),

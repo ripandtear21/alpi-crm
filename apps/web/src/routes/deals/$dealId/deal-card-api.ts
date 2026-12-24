@@ -219,7 +219,13 @@ export interface DealCardApi extends MembersSource {
     custom?: Record<string, unknown>,
   ): Promise<DealCard>
   /** Другая воронка; этап не задан — первый этап воронки. */
-  move(projectId: string, dealId: string, pipelineId: string, stageId?: string): Promise<DealCard>
+  move(
+    projectId: string,
+    dealId: string,
+    pipelineId: string,
+    stageId?: string,
+    custom?: Record<string, unknown>,
+  ): Promise<DealCard>
   /** `wonAt` — дата выигрыша, момент ISO; нет — сейчас. */
   win(
     projectId: string,
@@ -335,13 +341,12 @@ export function createDealCardApi(
     update: (projectId, id, change) => send(projectId, 'PUT', deal(id), change),
     changeStage: (projectId, id, stageId, custom) =>
       action(projectId, id, 'stage', custom ? { stageId, custom } : { stageId }),
-    move: (projectId, id, pipelineId, stageId) =>
-      action(
-        projectId,
-        id,
-        'move',
-        stageId === undefined ? { pipelineId } : { pipelineId, stageId },
-      ),
+    move: (projectId, id, pipelineId, stageId, custom) =>
+      action(projectId, id, 'move', {
+        pipelineId,
+        ...(stageId === undefined ? {} : { stageId }),
+        ...(custom ? { custom } : {}),
+      }),
     win: (projectId, id, custom, wonAt) =>
       action(projectId, id, 'win', { ...(custom ? { custom } : {}), ...(wonAt ? { wonAt } : {}) }),
     lose: (projectId, id, input) => action(projectId, id, 'lose', input),

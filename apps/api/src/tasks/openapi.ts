@@ -327,6 +327,16 @@ const CreateBodySchema = z.strictObject({
   contactIds: ContactIds.optional(),
 })
 
+/**
+ * Данные задачи без её связей: одна и та же задача на каждую сделку массового действия (тикет
+ * crm-deals/29, deals/bulk-change.ts) — сделку подставляет оно.
+ */
+export const TaskTemplateSchema = CreateBodySchema.omit({
+  dealId: true,
+  organizationId: true,
+  contactIds: true,
+})
+
 const PatchBodySchema = z.strictObject({
   typeId: IdSchema.optional(),
   subject: Subject.nullable().optional(),

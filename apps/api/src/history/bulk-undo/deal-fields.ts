@@ -3,10 +3,14 @@ import { hasStandalone } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import type { ChangeAuthor, FieldChange } from '../../change-log/record.ts'
 import { recordChanges } from '../../change-log/record.ts'
+import { changeDealLabels, LABELS_HISTORY_FIELD } from '../../deals/labels.ts'
 import { ownerAllowed } from '../../deals/scope.ts'
 import { emitDealChanges } from '../../events/deal-events.ts'
+import { CUSTOM_HISTORY_PREFIX } from '../../fields/access.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
 import { returnDealTasks } from '../../tasks/deal-transfer.ts'
+import { isBulk, type RecordPlan } from '../undo/engine.ts'
+import { dealContext, refused } from '../undo/records.ts'
 import {
   type UndoContext,
   type UndoFieldValue,
@@ -23,8 +27,15 @@ import {
 // |--------------------------------|--------------|---------------------------------|
 // | deals.archive, deals.unarchive | archivedAt   | снять архив / поставить обратно |
 // | deals.stage                    | stageId      | вернуть прежний этап            |
+// | deals.move (bulk-change.ts)    | pipelineId,  | вернуть воронку и этап вместе   |
+// |                                | stageId      |                                 |
+// | deals.label_add, label_remove  | labels       | снять поставленную, поставить   |
+// |                                |              | снятую                          |
 // | deals.assign, deals.transfer   | ownerId      | вернуть прежнего ответственного |
 // | deals.trash                    | deletedAt    | основа сделки (undo/records.ts) |
+//
+// Остальные массовые действия (статус, сумма, дата закрытия, своё поле; тикет crm-deals/29) возвращают
+// части key-undo/fields.ts и custom.ts, созданные задачи — owners.ts.
 //
 // Какие поля вернуть и к какому значению, решает движок; часть только меняет сделку, пишет
 // историю «было → стало» и события сделки (events/deal-events.ts) от имени того, кто откатывает.
@@ -40,7 +51,11 @@ import {
 // Решено без владельца — подтвердить:
 // - архив ставится обратно с прежним временем архивации (значение «было» из истории);
 // - этап возвращается без проверки обязательных полей этапа: это возврат прежнего состояния,
-//   а не переход; удалённый этап — STAGE_DELETED, этап другой воронки — STAGE_NOT_IN_PIPELINE;
+//   а не переход; удалённый этап — STAGE_DELETED, этап другой воронки — STAGE_NOT_IN_PIPELINE. Так же
+//   возвращается и перенос, в том числе в архивную воронку; поля, которые он заполнил, пустеют только
+//   вместе с возвратом: сделка осталась в новой воронке — остаются и они (keepFilled);
+// - метка возвращается сама по себе, а не весь прежний набор: остальные метки сделки могла поменять
+//   синхронизация Pipedrive, у неё строк истории нет; метки в справочнике уже нет — LABEL_NOT_FOUND;
 // - прежний ответственный возвращается, только если у откатывающего есть право «передача
 //   сделок» и прежний ответственный в его охвате изменения (иначе NO_PERMISSION), и если тот
 //   участник проекта (иначе OWNER_NOT_MEMBER). Отключённому сделка возвращается тоже: отмена
@@ -49,7 +64,7 @@ import {
 //   прежний ответственный null — сделка возвращается в общую очередь.
 
 /** Поля сделки, которые возвращает эта часть (имена API, как `change_log.field`). */
-export const DEAL_BULK_UNDO_FIELDS = ['archivedAt', 'stageId', 'ownerId'] as const
+export const DEAL_BULK_UNDO_FIELDS = ['archivedAt', 'pipelineId', 'stageId', 'ownerId'] as const
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** SQLSTATE триггера deal_stage_live (migrations/0010_deals.ts). */
@@ -90,7 +105,13 @@ function revertArchive(deal: DealRow, value: unknown): Step {
   } satisfies Step
 }
 
-async function revertStage(trx: Transaction<Database>, deal: DealRow, value: unknown) {
+/** Этап `value` воронки `pipelineId` — вместе с самой воронкой, если перенос её сменил. */
+async function revertStage(
+  trx: Transaction<Database>,
+  deal: DealRow,
+  value: unknown,
+  pipelineId: unknown,
+): Promise<{ next: DealRow; changes: FieldChange[] } | null> {
   if (typeof value !== 'string' || !UUID.test(value)) throw new UndoRefusal('INVALID_VALUE')
   const stageId = value.toLowerCase()
   if (deal.stage_id === stageId) return null
@@ -100,11 +121,16 @@ async function revertStage(trx: Transaction<Database>, deal: DealRow, value: unk
     .where('id', '=', stageId)
     .executeTakeFirst()
   if (!stage || stage.deleted_at !== null) throw new UndoRefusal('STAGE_DELETED')
-  if (stage.pipeline_id !== deal.pipeline_id) throw new UndoRefusal('STAGE_NOT_IN_PIPELINE')
+  if (stage.pipeline_id !== pipelineId) throw new UndoRefusal('STAGE_NOT_IN_PIPELINE')
   return {
-    next: { ...deal, stage_id: stageId },
-    change: { field: 'stageId', before: deal.stage_id, after: stageId },
-  } satisfies Step
+    next: { ...deal, pipeline_id: stage.pipeline_id, stage_id: stageId },
+    changes: [
+      ...(stage.pipeline_id === deal.pipeline_id
+        ? []
+        : [{ field: 'pipelineId', before: deal.pipeline_id, after: stage.pipeline_id }]),
+      { field: 'stageId', before: deal.stage_id, after: stageId },
+    ],
+  }
 }
 
 /** Может ли откатывающий вернуть сделку или её задачу человеку `ownerId`: его охват изменения. */
@@ -157,10 +183,18 @@ async function revertDeal(
     .executeTakeFirstOrThrow()
   let deal = before
   const changes: FieldChange[] = []
+  const pipeline = values.find(({ field }) => field === 'pipelineId')
   for (const { field, value } of values) {
     let step: Step
+    // Воронка — вместе с этапом: движок отдаёт их только парой (bulkLinked).
+    if (field === 'pipelineId') continue
+    if (field === 'stageId') {
+      const place = await revertStage(trx, deal, value, pipeline?.value ?? deal.pipeline_id)
+      deal = place?.next ?? deal
+      changes.push(...(place?.changes ?? []))
+      continue
+    }
     if (field === 'archivedAt') step = revertArchive(deal, value)
-    else if (field === 'stageId') step = await revertStage(trx, deal, value)
     else if (field === 'ownerId') step = await revertOwner(trx, deal, value, ctx)
     else throw new Error(`откат сделки: поле ${field} не из массовых действий`)
     if (step) {
@@ -176,7 +210,13 @@ async function revertDeal(
       .updateTable('deal')
       .set({
         ...(fields.has('archivedAt') ? { archived_at: deal.archived_at } : {}),
-        ...(fields.has('stageId') ? { stage_id: deal.stage_id, stage_changed_at: sql`now()` } : {}),
+        ...(fields.has('stageId')
+          ? {
+              pipeline_id: deal.pipeline_id,
+              stage_id: deal.stage_id,
+              stage_changed_at: sql`now()`,
+            }
+          : {}),
         ...(fields.has('ownerId') ? { owner_id: deal.owner_id } : {}),
         updated_at: sql`now()`,
       })
@@ -202,12 +242,63 @@ async function revertDeal(
   }
 }
 
+/**
+ * Перенос не возвращается (сделку потом передвинул человек) — остаются и поля, которые он заполнил:
+ * без них сделка стояла бы на этапе с пустым обязательным полем.
+ */
+function keepFilled(plan: RecordPlan): RecordPlan {
+  const { action } = plan
+  const stays = plan.items.find((i) => i.field === 'stageId' && i.outcome === 'skipped')
+  if (!stays || action.kind !== 'revert') return plan
+  const filled = (field: string | null) => field?.startsWith(CUSTOM_HISTORY_PREFIX) ?? false
+  const values = action.values.filter(({ field }) => !filled(field))
+  return {
+    ...plan,
+    items: plan.items.map((i) =>
+      filled(i.field) && i.outcome === 'reverted' ? { ...stays, field: i.field, change: null } : i,
+    ),
+    action: values.length > 0 ? { kind: 'revert', values } : { kind: 'none' },
+  }
+}
+
 /** Часть обработчика сделки: поля массовых действий. */
 export const DEAL_BULK_UNDO_PART: UndoHandlerPart = {
   entityType: 'deal',
   fields: new Set(DEAL_BULK_UNDO_FIELDS),
+  bulkFields: new Set(['pipelineId']),
+  bulkLinked: [['pipelineId', 'stageId']],
+  async settle(trx, plans, operationIds) {
+    return (await isBulk(trx, operationIds)) ? plans.map(keepFilled) : [...plans]
+  },
   revert: revertDeal,
 }
 
+/** Метка, которую поставило или сняло массовое действие. */
+const DEAL_LABELS_UNDO_PART: UndoHandlerPart = {
+  entityType: 'deal',
+  fields: new Set([LABELS_HISTORY_FIELD]),
+  bulkFields: new Set([LABELS_HISTORY_FIELD]),
+  async revert(trx, id, _values, ctx) {
+    const { rows } = await sql<{ before: string[]; after: string[] }>`
+      select c.before, c.after from change_log c
+      join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
+        and o.undone_by = ${ctx.undoId}
+      where c.entity_type = 'deal' and c.entity_id = ${id} and c.field = ${LABELS_HISTORY_FIELD}
+    `.execute(trx)
+    const [change] = rows
+    if (!change) throw new UndoRefusal('INVALID_VALUE')
+    const { before, after } = change
+    refused(
+      await changeDealLabels(dealContext(trx, ctx), id, {
+        add: before.filter((label) => !after.includes(label)),
+        remove: after.filter((label) => !before.includes(label)),
+      }),
+    )
+  },
+}
+
 /** Части реестра отката тикета 04: после основ записей с корзиной (undo/records.ts). */
-export const DEAL_BULK_UNDO_PARTS: readonly UndoHandlerPart[] = [DEAL_BULK_UNDO_PART]
+export const DEAL_BULK_UNDO_PARTS: readonly UndoHandlerPart[] = [
+  DEAL_BULK_UNDO_PART,
+  DEAL_LABELS_UNDO_PART,
+]

@@ -319,9 +319,10 @@ export function fakeDealCardApi({
         found.stageChangedAt = new Date().toISOString()
       })
     },
-    async move(_projectId, id, pipelineId, stageId) {
+    async move(_projectId, id, pipelineId, stageId, custom) {
+      const pipeline = api.pipelineList.find((item) => item.id === pipelineId)
+      requireFilled(id, stageId ?? pipeline?.stages[0]?.id ?? '', custom)
       return change(id, 'move', (found) => {
-        const pipeline = api.pipelineList.find((item) => item.id === pipelineId)
         found.pipelineId = pipelineId
         found.stageId = stageId ?? pipeline?.stages[0]?.id ?? found.stageId
       })

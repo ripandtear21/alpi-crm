@@ -583,6 +583,7 @@ describe('ответственный передаёт свою сделку', ()
         if (!access) throw new Error('администратор не участник проекта')
         const ctx = {
           bulkJobId: randomUUID(),
+          projectId: project,
           initiatorId: admin.id,
           access,
           viewer: { userId: admin.id, teamUserIds: [] },
@@ -615,6 +616,7 @@ describe('ответственный передаёт свою сделку', ()
         if (!access) throw new Error('администратор не участник проекта')
         await action.apply(trx, deal.id, {
           bulkJobId: randomUUID(),
+          projectId: project,
           initiatorId: admin.id,
           access,
           viewer: { userId: admin.id, teamUserIds: [] },
@@ -636,6 +638,7 @@ describe('ответственный передаёт свою сделку', ()
         if (!access) throw new Error('администратор не участник проекта')
         const ctx = {
           bulkJobId: randomUUID(),
+          projectId: project,
           initiatorId: admin.id,
           access,
           viewer: { userId: admin.id, teamUserIds: [] },

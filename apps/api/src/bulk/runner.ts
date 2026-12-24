@@ -151,7 +151,8 @@ async function prepare(
 ): Promise<BulkAction | null> {
   const job = await trx
     .selectFrom('bulk_job')
-    .select(['id', 'initiator_id', 'action', 'selection', 'params', 'record_ids', 'status'])
+    .select(['id', 'project_id', 'initiator_id', 'action', 'selection', 'params'])
+    .select(['record_ids', 'status'])
     .where('id', '=', bulkJobId)
     .forUpdate()
     .executeTakeFirst()
@@ -349,11 +350,17 @@ function allowed(access: MemberAccess, action: BulkAction): boolean {
 
 async function context(
   trx: Transaction<Database>,
-  job: { id: string; initiator_id: string; params: Record<string, unknown> },
+  job: {
+    id: string
+    project_id: string
+    initiator_id: string
+    params: Record<string, unknown>
+  },
   access: MemberAccess,
 ): Promise<BulkContext> {
   return {
     bulkJobId: job.id,
+    projectId: job.project_id,
     initiatorId: job.initiator_id,
     access,
     viewer: await resolveViewer(trx, job.initiator_id, PROJECT_TEAMS),
