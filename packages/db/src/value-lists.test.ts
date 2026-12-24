@@ -83,6 +83,7 @@ describe('справочники результатов и языков (0088_va
         subject: 'Передзвонити',
         start_date: '2026-12-10',
         end_date: '2026-12-10',
+        owner_id: 'author',
         done_at: '2026-12-11T10:00:00Z',
         result,
         created_by: 'author',

@@ -319,13 +319,10 @@ const ContactBody = {
       'День рождения ГГГГ-ММ-ДД, год от 1800 до 2999; иначе 400 INVALID_CONTACT. null — очистить',
     example: '1990-03-25',
   }),
-  language: listValueCode('Язык общения', 'contact-languages')
-    .nullable()
-    .optional()
-    .openapi({
-      description:
-        'Язык общения: код из справочника `GET /v1/contact-languages`; null — очистить. Кода нет — 400 INVALID_CONTACT, значение в архиве — 422 CONTACT_LANGUAGE_ARCHIVED',
-    }),
+  language: listValueCode('Язык общения', 'contact-languages').nullable().optional().openapi({
+    description:
+      'Язык общения: код из справочника `GET /v1/contact-languages`; null — очистить. Кода нет — 400 INVALID_CONTACT, значение в архиве — 422 CONTACT_LANGUAGE_ARCHIVED',
+  }),
   organizationId: z.string().nullable().optional().openapi({
     format: 'uuid',
     description: 'Организация своего проекта; null — снять',

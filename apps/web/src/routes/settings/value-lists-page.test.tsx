@@ -31,7 +31,10 @@ const languages = () => [
 async function open({
   permissions = fullPermissions(),
   language = 'uk',
-}: { permissions?: RolePermissions; language?: Language } = {}): Promise<FakeValueListsApi> {
+}: {
+  permissions?: RolePermissions
+  language?: Language
+} = {}): Promise<FakeValueListsApi> {
   const api = fakeValueListsApi({ contactLanguages: languages() })
   const queryClient = new QueryClient()
   const router = createAppRouter({

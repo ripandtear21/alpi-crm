@@ -341,6 +341,30 @@ describe('отмена правок справочников ключом', () =
       expect(outcomes(report, created.id)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
       expect((await value(created.id))?.archivedAt).toBeNull()
     })
+
+    it('у откатывающего уже нет права «настройки проекта» — ничего не меняется, в отчёте NO_PERMISSION', async () => {
+      const key = await newKey()
+      const created = await add(key)
+      const second = await h.signIn('user')
+      await h.addMember(project, second.id, 'admin')
+      const job = await answer<UndoStarted>(await request(key, 'undo', second), 202)
+      const limited = await createRole(h, project, { ...fullPermissions(), standalone: [] })
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: limited })
+        .where('project_id', '=', project)
+        .where('user_id', '=', second.id)
+        .execute()
+      const message = queued.find((m) => m.bulkJobId === job.bulkJobId)
+      await runBulkJob(h.appDb, actions, message as BulkJobMessage, { batchSize: 10 })
+
+      expect(await value(created.id)).toEqual(created)
+      const report = await answer<UndoProgress>(
+        await second.call(app, 'GET', `/v1/history/undos/${job.undoId}?limit=200`, { project }),
+        200,
+      )
+      expect(outcomes(report, created.id)).toEqual({ запись: 'NO_PERMISSION' })
+    })
   })
 
   describe('метка', () => {

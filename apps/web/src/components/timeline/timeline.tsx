@@ -40,7 +40,7 @@ import { NoteHtml } from '../note-editor/note-html.tsx'
 import { uploadNoteImage } from '../note-editor/note-image.ts'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
-import { ValueName, useValueList } from '../value-lists/value-lists-api.tsx'
+import { useValueList, ValueName } from '../value-lists/value-lists-api.tsx'
 import { rawValue } from './raw-value.ts'
 import {
   MAX_FILE_BYTES,
@@ -558,9 +558,7 @@ function TaskBody({
 function TaskResult({ projectId, code }: { projectId: string; code: string }) {
   const { t } = useTranslation('timeline')
   const results = useValueList(projectId, 'taskResults')
-  return (
-    <p className="timeline__task-result">{t('task.result', { result: results.name(code) })}</p>
-  )
+  return <p className="timeline__task-result">{t('task.result', { result: results.name(code) })}</p>
 }
 
 /** Просмотр вебинара: название, когда и сколько смотрел, остальные поля — под «Усі дані». */
