@@ -38,11 +38,17 @@ Source: пункт 23 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тесты уведомления: открытая сделка, без ответственного, отключённый, повтор, получатель без доступа.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/repeat-registration.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
 - [ ] Тесты просмотра: регистрация найдена с другим регистром и пробелами, не найдена, клиент неизвестен, клиент появился каждым из способов, общий номер.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/webinar-contact.test.ts apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
 - [ ] Тесты слияния, отмены слияния, корзины и окончательного удаления; ночное удаление непривязанных через год.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/webinar-contact.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
 - [ ] Тест события: одно на просмотр. Тесты прав и изоляции проектов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/webinar-contact.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
 - [ ] Миграция вперёд на базе с просмотрами и назад.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/webinar-views-of-contact.test.ts` exit 0 · mac - · d4d302a77477ad8153116e34cf1ea1a8a8f4d83d
 - [ ] Снимки 390 и 1440 px, обе темы: уведомление, лента с просмотром. Данные выдуманные.
+  - evidence: screenshot pass · 16 снимков .scratch/crm-intake/evidence/17-*.png, 1440 и 390 px, обе темы · mac dev · d4d0276e
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: личные данные, миграция), по снимкам — вид.

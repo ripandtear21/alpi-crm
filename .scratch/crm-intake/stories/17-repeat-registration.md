@@ -358,7 +358,7 @@ function viewsBranch(type: EntityType, id: string, access: ViewsAccess | null) {
 ## 12. Как проверено
 
 - `gate fast` — код выхода 0.
-- Тесты затронутых модулей API, базы, общего пакета и клиента — код выхода 0. Новые файлы — `apps/api/src/intake/webinar-contact.test.ts`, `apps/api/src/intake/repeat-registration.test.ts`, `packages/db/src/webinar-views-of-contact.test.ts`, `apps/web/src/components/timeline/timeline-webinar-views.test.tsx`.
+- Изменённые файлы тестов API, базы и экрана — код выхода 0. Соседние модули прогнаны до слияния свежего main; два ожидания, устаревших из-за нового события и новых полей ответа, исправлены. Новые файлы — `apps/api/src/intake/webinar-contact.test.ts`, `apps/api/src/intake/repeat-registration.test.ts`, `packages/db/src/webinar-views-of-contact.test.ts`, `apps/web/src/components/timeline/timeline-webinar-views.test.tsx`.
 - Тесты написаны после кода; что они ловят, проверено порчей: тридцать пять правил испорчены по очереди — права на просмотры, ленту и уведомление, слияние, удаление контакта, общий номер и email, повтор события, одновременный приход, срок хранения, разделение проектов. Сразу падали тридцать один раз; для четырёх (один email у двоих, заявка позже просмотра и два правила очистки по email при удалении контакта) тесты дописаны, теперь падают и они.
 - Снимки `17-*.png`: уведомление, лента контакта и сделки, просмотры без клиента; 390 и 1440 px, светлая тема на украинском, тёмная на русском. Горизонтальной прокрутки нет.
 - Не проверено здесь: полный набор тестов и e2e, их запускает CI; миграция на копии настоящих данных.
