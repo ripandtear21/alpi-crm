@@ -275,17 +275,21 @@ describe('отмена правок справочников ключом', () =
       expect((await option(created.id))?.archivedAt).toBeNull()
     })
 
-    it('поле ждёт окончательного удаления — вариант не меняется, причина названа', async () => {
+    it('поле ждёт окончательного удаления — варианты не меняются, созданный ключом — тоже, причина названа', async () => {
       const key = await newKey()
       const doomed = await listField('doomed')
       const renamed = await newOption(admin, doomed)
       await edit.option(key, renamed.id, { nameUk: 'Від ключа' }, doomed)
+      const created = await newOption(key, doomed)
       await h.owner
         .updateTable('field_definition')
         .set({ archived_at: new Date(), purge_requested_at: new Date() })
         .where('id', '=', doomed.id)
         .execute()
-      expect(outcomes(await undo(key), renamed.id)).toEqual({ nameUk: 'FIELD_PURGE_PENDING' })
+      const report = await undo(key)
+      expect(outcomes(report, renamed.id)).toEqual({ nameUk: 'FIELD_PURGE_PENDING' })
+      expect(outcomes(report, created.id)).toEqual({ запись: 'FIELD_PURGE_PENDING' })
+      expect((await option(created.id, doomed))?.archivedAt).toBeNull()
     })
   })
 
@@ -334,6 +338,58 @@ describe('отмена правок справочников ключом', () =
       const report = await undo(key)
       expect(outcomes(report, id)).toEqual({ name: 'LABEL_NAME_TAKEN', color: 'reverted' })
       expect(await label(id)).toMatchObject({ name: 'Від ключа 3', color: 'green' })
+    })
+
+    describe.each([
+      { order: 'раньше', digit: '0' },
+      { order: 'позже', digit: 'f' },
+    ])('id прежней метки $order остальных', ({ digit }) => {
+      /** Метка с id в начале или в конце порядка отмены. */
+      async function placedLabel(): Promise<{ id: string; name: string }> {
+        const n = String(++counter)
+        const id = `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${n.padStart(12, digit)}`
+        const name = `Мітка ${n}`
+        await h.owner
+          .insertInto('deal_label')
+          .values({ id, project_id: project, name, color: 'green', position: 1000 + counter })
+          .execute()
+        return { id, name }
+      }
+
+      it.each([{ used: false }, { used: true }])(
+        'ключ переименовал метку и создал новую с её названием (стоит у сделки: $used)',
+        async ({ used }) => {
+          const key = await newKey()
+          const { id, name } = await placedLabel()
+          await edit.label(key, id, { name: `${name} від ключа` })
+          const created = await send<DealLabelSummary>(key, 'POST', '/deal-labels', {
+            name: name.toUpperCase(),
+            color: 'red',
+          })
+          if (used) await labelled(created.id)
+
+          const report = await undo(key)
+          expect(outcomes(report, id)).toEqual({ name: used ? 'LABEL_NAME_TAKEN' : 'reverted' })
+          expect(outcomes(report, created.id)).toEqual({
+            запись: used ? 'LABEL_IN_USE' : 'reverted',
+          })
+          expect(await label(id)).toMatchObject({ name: used ? `${name} від ключа` : name })
+          expect(await label(created.id)).toEqual(used ? created : undefined)
+        },
+      )
+
+      it('ключ передал название другой метке: предпросмотр равен итогу', async () => {
+        const key = await newKey()
+        const { id, name } = await placedLabel()
+        const other = await newLabel(admin)
+        await edit.label(key, id, { name: `${name} від ключа` })
+        await edit.label(key, other.id, { name })
+        const report = await undo(key)
+        expect(outcomes(report, other.id)).toEqual({ name: 'reverted' })
+        expect(outcomes(report, id)).toEqual({
+          name: digit === '0' ? 'LABEL_NAME_TAKEN' : 'reverted',
+        })
+      })
     })
 
     it('метку удалил человек — отчёт говорит, что её нет', async () => {

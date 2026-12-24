@@ -1,15 +1,30 @@
 import type { Database } from '@alpi/db'
 import { type Action, can, type FieldEntity, type Resource } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
+import { CREATED_FIELD } from '../../change-log/record.ts'
 import {
   changeDealLabel,
   type DealLabelChange,
   type DealLabelRow,
+  LABEL_COLUMNS,
+  LABEL_FIELDS,
   removeDealLabel,
 } from '../../deal-labels/deal-labels.ts'
 import { fieldVisible } from '../../fields/access.ts'
-import { changeOption, OPTION_COLUMNS, type OptionRow, optionHistory } from '../../fields/fields.ts'
-import { changeProduct, productHistory, selectProducts } from '../../products/products.ts'
+import {
+  changeOption,
+  OPTION_COLUMNS,
+  OPTION_FIELDS,
+  type OptionChange,
+  type OptionRow,
+  optionHistory,
+} from '../../fields/fields.ts'
+import {
+  changeProduct,
+  PRODUCT_FIELDS,
+  productHistory,
+  selectProducts,
+} from '../../products/products.ts'
 import type { RecordPlan } from '../undo/engine.ts'
 import { skipWhole } from '../undo/engine.ts'
 import {
@@ -31,6 +46,8 @@ import {
 //   записей, где их уже поставили, остаются.
 // - Созданная метка удаляется, только если её нет ни у одной сделки: удаление сняло бы её со всех
 //   сделок без возврата. Иначе — отказ LABEL_IN_USE, уже в предпросмотре.
+// - Созданные метки уходят раньше, чем остальным возвращаются названия: прежнее название могла занять
+//   как раз созданная. Занято тем, кто остаётся, — LABEL_NAME_TAKEN.
 
 const authorOf = (trx: Transaction<Database>, ctx: UndoContext) => ({
   db: trx,
@@ -49,14 +66,14 @@ const allowed = (ctx: UndoContext, resource: Resource, action: Action, ids: read
 function inspection(
   records: readonly UndoInspectRecord[],
   current: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
-  refusalOf: (id: string, value: UndoFieldValue) => string | null = () => null,
+  refusalOf: (id: string) => string | null = () => null,
 ) {
   return new Map(
     records.map(({ id, values }) => [
       id,
       new Map(
         values.map((value): [string, UndoFieldState] => {
-          const refusal = refusalOf(id, value)
+          const refusal = refusalOf(id)
           return [
             value.field,
             { current: current.get(id)?.[value.field], ...(refusal ? { refusal } : {}) },
@@ -66,6 +83,23 @@ function inspection(
     ]),
   )
 }
+
+/** Созданные ключом записи, которые по планам `plans` уходят. */
+const leavingIds = (plans: readonly RecordPlan[]) =>
+  plans.flatMap((plan) => (plan.action.kind === 'trash' ? [plan.ref.entityId] : []))
+
+/** Созданные записи `kept` остаются: отказ `detail` вместо ухода. */
+const keepCreated = (plans: readonly RecordPlan[], kept: ReadonlySet<string>, detail: string) =>
+  plans.map(
+    (plan): RecordPlan =>
+      plan.action.kind === 'trash' && kept.has(plan.ref.entityId)
+        ? {
+            ref: plan.ref,
+            items: [skipWhole(plan.ref, 'REFUSED', { detail })],
+            action: { kind: 'none' },
+          }
+        : plan,
+  )
 
 /** Прежние значения полей — столбцами таблицы. */
 function columnsOf(
@@ -80,14 +114,6 @@ function columnsOf(
     }),
   )
 }
-
-const PRODUCT_FIELDS = {
-  name: 'name',
-  priceEur: 'price_eur',
-  priceUah: 'price_uah',
-  priceUsd: 'price_usd',
-  archivedAt: 'archived_at',
-} as const
 
 const PRODUCT_UNDO: UndoHandlerPart = {
   entityType: 'product',
@@ -117,8 +143,6 @@ const PRODUCT_UNDO: UndoHandlerPart = {
   },
 }
 
-const OPTION_FIELDS = { nameUk: 'name_uk', nameRu: 'name_ru', archivedAt: 'archived_at' } as const
-
 interface OptionField {
   id: string
   name_uk: string
@@ -130,6 +154,7 @@ interface OptionField {
 
 /** Варианты `ids` с их полями. */
 async function optionsOf(trx: Transaction<Database>, ids: readonly string[]) {
+  if (ids.length === 0) return []
   const options: OptionRow[] = await trx
     .selectFrom('field_option')
     .select(OPTION_COLUMNS)
@@ -155,7 +180,7 @@ async function writeOption(
   trx: Transaction<Database>,
   id: string,
   ctx: UndoContext,
-  set: (option: OptionRow) => Parameters<typeof changeOption>[3] | null,
+  set: (option: OptionRow) => OptionChange | null,
 ): Promise<void> {
   const [found] = await optionsOf(trx, [id])
   if (!found) throw new UndoRefusal('NOT_FOUND')
@@ -219,6 +244,12 @@ const OPTION_UNDO: UndoHandlerPart = {
       },
     )
   },
+  async settle(trx, plans) {
+    const kept = (await optionsOf(trx, leavingIds(plans))).flatMap(({ option, field }) =>
+      purgePending(field) ? [option.id] : [],
+    )
+    return keepCreated(plans, new Set(kept), 'FIELD_PURGE_PENDING')
+  },
   revert: (trx, id, values, ctx) =>
     writeOption(trx, id, ctx, () => columnsOf(values, OPTION_FIELDS)),
   trash: (trx, id, ctx) =>
@@ -227,12 +258,10 @@ const OPTION_UNDO: UndoHandlerPart = {
     ),
 }
 
-const LABEL_FIELDS = { name: 'name', color: 'color' } as const
-
 const labelRows = (trx: Transaction<Database>, ids: readonly string[]) =>
   trx
     .selectFrom('deal_label')
-    .select(['id', 'name', 'color', 'position'])
+    .select(LABEL_COLUMNS)
     .where('id', 'in', [...ids])
     .orderBy('id')
 
@@ -254,6 +283,66 @@ async function usedLabels(trx: Transaction<Database>, ids: readonly string[]) {
   return new Set(rows.map((row) => row.label_id))
 }
 
+/** План метки без возврата названия: оно занято. */
+function withoutName(plan: RecordPlan, values: readonly UndoFieldValue[]): RecordPlan {
+  const rest = values.filter(({ field }) => field !== 'name')
+  return {
+    ref: plan.ref,
+    items: plan.items.map((item) =>
+      item.field === 'name'
+        ? {
+            ...item,
+            outcome: 'skipped',
+            reason: 'REFUSED',
+            detail: 'LABEL_NAME_TAKEN',
+            change: null,
+          }
+        : item,
+    ),
+    action: rest.length > 0 ? { kind: 'revert', values: rest } : { kind: 'none' },
+  }
+}
+
+/**
+ * Прежнее название занимает другая метка — оно не возвращается. Планы идут в порядке выполнения:
+ * ушедшая или переименованная раньше метка своё название освобождает. Регистр сравнивает база — как
+ * уникальный индекс deal_label_name_key.
+ */
+async function settleNames(
+  trx: Transaction<Database>,
+  plans: readonly RecordPlan[],
+): Promise<RecordPlan[]> {
+  const names = plans.flatMap(({ action }) =>
+    action.kind === 'revert'
+      ? action.values.flatMap(({ field, value }) => (field === 'name' ? [String(value)] : []))
+      : [],
+  )
+  if (names.length === 0) return [...plans]
+  const { rows } = await sql<{ name: string; key: string; id: string | null }>`
+    select t.name, lower(t.name) as key, l.id
+    from unnest(${names}::text[]) as t (name)
+    left join deal_label l on lower(l.name) = lower(t.name)
+  `.execute(trx)
+  const keys = new Map(rows.map(({ name, key }) => [name, key]))
+  /** Название → id метки, которая его держит к этому шагу. */
+  const holders = new Map(rows.flatMap(({ key, id }) => (id === null ? [] : [[key, id] as const])))
+  const release = (id: string) => {
+    for (const [key, holder] of holders) if (holder === id) holders.delete(key)
+  }
+  return plans.map((plan) => {
+    const { action, ref } = plan
+    if (action.kind === 'trash') release(ref.entityId)
+    if (action.kind !== 'revert') return plan
+    const name = action.values.find(({ field }) => field === 'name')
+    const key = name && keys.get(String(name.value))
+    if (key === undefined) return plan
+    if ((holders.get(key) ?? ref.entityId) !== ref.entityId) return withoutName(plan, action.values)
+    release(ref.entityId)
+    holders.set(key, ref.entityId)
+    return plan
+  })
+}
+
 const LABEL_UNDO: UndoHandlerPart = {
   entityType: 'deal_label',
   fields: new Set(Object.keys(LABEL_FIELDS)),
@@ -268,44 +357,26 @@ const LABEL_UNDO: UndoHandlerPart = {
   async inspect(trx, records) {
     const ids = records.map((record) => record.id)
     const rows = await labelRows(trx, ids).execute()
-    const names = records.flatMap(({ values }) =>
-      values.flatMap(({ field, value }) => (field === 'name' ? [String(value)] : [])),
-    )
-    const taken = await trx
-      .selectFrom('deal_label')
-      .select(['id', sql<string>`lower(name)`.as('key')])
-      .where(sql<boolean>`lower(name) in (select lower(n) from unnest(${names}::text[]) as t (n))`)
-      .execute()
-    // Прежнее название занимает другая метка: сверяются обе — на случай обмена названиями.
-    const keyOf = await sql<{ name: string; key: string }>`
-      select n as name, lower(n) as key from unnest(${names}::text[]) as t (n)
-    `.execute(trx)
-    const keys = new Map(keyOf.rows.map((row) => [row.name, row.key]))
     return inspection(
       records,
       new Map(rows.map((row) => [row.id, { name: row.name, color: row.color }])),
-      (id, { field, value }) =>
-        field === 'name' &&
-        taken.some((label) => label.id !== id && label.key === keys.get(String(value)))
-          ? 'LABEL_NAME_TAKEN'
-          : null,
+    )
+  },
+  /** Каждая метка сама по себе; созданные этими операциями — первыми. */
+  async units(trx, ids, operationIds) {
+    const { rows } = await sql<{ id: string }>`
+      select distinct entity_id as id from change_log
+      where entity_type = 'deal_label' and field = ${CREATED_FIELD}
+        and entity_id = any(${[...ids]}::uuid[]) and operation_id = any(${[...operationIds]}::uuid[])
+    `.execute(trx)
+    const created = new Set(rows.map((row) => row.id))
+    return [...ids.filter((id) => created.has(id)), ...ids.filter((id) => !created.has(id))].map(
+      (id) => [id],
     )
   },
   async settle(trx, plans) {
-    const created = plans.flatMap((plan) =>
-      plan.action.kind === 'trash' ? [plan.ref.entityId] : [],
-    )
-    const used = await usedLabels(trx, created)
-    return plans.map(
-      (plan): RecordPlan =>
-        plan.action.kind === 'trash' && used.has(plan.ref.entityId)
-          ? {
-              ref: plan.ref,
-              items: [skipWhole(plan.ref, 'REFUSED', { detail: 'LABEL_IN_USE' })],
-              action: { kind: 'none' },
-            }
-          : plan,
-    )
+    const used = await usedLabels(trx, leavingIds(plans))
+    return settleNames(trx, keepCreated(plans, used, 'LABEL_IN_USE'))
   },
   async revert(trx, id, values, ctx) {
     const change = columnsOf(values, LABEL_FIELDS) as DealLabelChange

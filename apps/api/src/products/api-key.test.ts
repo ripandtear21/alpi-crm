@@ -198,6 +198,9 @@ describe('каталог товаров по ключу API', () => {
       const author = { actor_id: null, actor_api_key_id: writer.id }
       expect(await history(created.id)).toEqual([
         { ...author, field: 'created', before: false, after: true },
+        { ...author, field: 'name', before: null, after: 'Від ключа' },
+        { ...author, field: 'priceEur', before: null, after: 50 },
+        { ...author, field: 'priceUah', before: null, after: 2100.5 },
         { ...author, field: 'name', before: 'Від ключа', after: 'Нова назва' },
         { ...author, field: 'priceEur', before: 50, after: null },
         { ...author, field: 'archivedAt', before: null, after: inArchive.archivedAt },

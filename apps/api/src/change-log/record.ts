@@ -1,5 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
+import { requestAuthor } from '../api-keys/actor.ts'
+import type { ProjectEnv } from '../middleware/project-context.ts'
 import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 
 // Журнал изменений «сущность, id, кто, когда, поле, было → стало» (тикет crm-deals/03;
@@ -62,13 +64,13 @@ export interface FieldChange {
 }
 
 /**
- * Поля `fields`, значения которых в `before` и `after` различаются. Сравнение по JSON:
- * списки телефонов сравниваются по составу и порядку (основной — первым).
+ * Поля `fields` (не названы — все), значения которых в `before` и `after` различаются. Сравнение по
+ * JSON: списки телефонов сравниваются по составу и порядку (основной — первым).
  */
 export function diffFields<T extends object>(
   before: T,
   after: T,
-  fields: readonly (keyof T & string)[],
+  fields: readonly (keyof T & string)[] = Object.keys(before) as (keyof T & string)[],
 ): FieldChange[] {
   const changes: FieldChange[] = []
   for (const field of fields) {
@@ -94,9 +96,29 @@ export interface ChangeAuthor {
   actorIntakeSourceId?: string | null
 }
 
-/** Автор — ключ API: созданное им в справочнике отмечает строка CREATED_FIELD. */
-export function createdByKey(author: ChangeAuthor): FieldChange[] {
-  return author.actorApiKeyId ? [{ field: CREATED_FIELD, before: false, after: true }] : []
+/** Автор запроса; адрес клиента — для журнала (audit/record.ts). */
+export type RequestAuthor = ChangeAuthor & { ip?: string | null }
+
+/** Кто меняет в этом запросе: пользователь или ключ API. */
+export const authorOf = (c: { var: ProjectEnv['Variables'] }): RequestAuthor => ({
+  db: c.var.db,
+  projectId: c.var.projectId,
+  ...requestAuthor(c.var.actor),
+  ip: c.var.clientIp,
+})
+
+/**
+ * Автор — ключ API: созданное им в справочнике отмечает строка CREATED_FIELD, а за ней —
+ * заполненные начальные значения `initial`.
+ */
+export function createdByKey(author: ChangeAuthor, initial: object = {}): FieldChange[] {
+  if (!author.actorApiKeyId) return []
+  return [
+    { field: CREATED_FIELD, before: false, after: true },
+    ...Object.entries(initial).flatMap(([field, after]) =>
+      after === null ? [] : [{ field, before: null, after }],
+    ),
+  ]
 }
 
 /**

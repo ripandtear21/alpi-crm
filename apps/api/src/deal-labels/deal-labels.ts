@@ -10,12 +10,12 @@ import {
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
-import { requestAuthor } from '../api-keys/actor.ts'
 import { audit, recordInRequest } from '../audit/record.ts'
 import {
-  type ChangeAuthor,
+  authorOf,
   createdByKey,
   type FieldChange,
+  type RequestAuthor,
   recordChanges,
 } from '../change-log/record.ts'
 import { refusalHook, typed } from '../contacts/http.ts'
@@ -48,7 +48,7 @@ export interface DealLabelRow {
   position: number
 }
 
-const COLUMNS = ['id', 'name', 'color', 'position'] as const
+export const LABEL_COLUMNS = ['id', 'name', 'color', 'position'] as const
 
 const UNIQUE_VIOLATION = '23505'
 const NAME_INDEX = 'deal_label_name_key'
@@ -69,7 +69,7 @@ export async function listDealLabels(
 ): Promise<DealLabelSummary[]> {
   const rows = await db
     .selectFrom('deal_label')
-    .select(COLUMNS)
+    .select(LABEL_COLUMNS)
     .where('project_id', '=', projectId)
     .orderBy('position')
     .orderBy('created_at')
@@ -88,7 +88,7 @@ async function lockLabel(c: Ctx, id: string): Promise<DealLabelRow | undefined> 
   return c
     .get('db')
     .selectFrom('deal_label')
-    .select(COLUMNS)
+    .select(LABEL_COLUMNS)
     .where('id', '=', id)
     .where('project_id', '=', c.get('projectId'))
     .forUpdate()
@@ -132,27 +132,20 @@ function nameTaken(error: unknown): boolean {
   )
 }
 
-/** Кто меняет справочник: адрес клиента — для журнала. */
-type LabelAuthor = ChangeAuthor & { ip?: string | null }
-
-const authorOf = (c: Ctx): LabelAuthor => ({
-  db: c.get('db'),
-  projectId: c.get('projectId'),
-  ...requestAuthor(c.get('actor')),
-  ip: c.get('clientIp'),
-})
+/** Поле метки в истории → столбец; по ним же отмена возвращает прежнее (history/key-undo). */
+export const LABEL_FIELDS = { name: 'name', color: 'color' } as const
 
 /**
  * Меняет название и цвет заблокированной метки `label`, с журналом и историей. Название занято
  * другой меткой — null, ничего не изменилось.
  */
 export async function changeDealLabel(
-  author: LabelAuthor,
+  author: RequestAuthor,
   label: DealLabelRow,
   change: DealLabelChange,
 ): Promise<DealLabelRow | null> {
   const changes: FieldChange[] = []
-  for (const key of ['name', 'color'] as const) {
+  for (const key of Object.values(LABEL_FIELDS)) {
     const after = change[key]
     if (after !== undefined && after !== label[key]) {
       changes.push({ field: key, before: label[key], after })
@@ -168,7 +161,7 @@ export async function changeDealLabel(
         .set({ ...change, updated_at: sql`now()` })
         .where('id', '=', label.id)
         .where('project_id', '=', projectId)
-        .returning(COLUMNS)
+        .returning(LABEL_COLUMNS)
         .executeTakeFirstOrThrow(),
     )
   } catch (error) {
@@ -222,7 +215,7 @@ async function createLabel(c: Ctx) {
           position: Number(stats?.max ?? 0) + 1,
           created_by: author.actorId,
         })
-        .returning(COLUMNS)
+        .returning(LABEL_COLUMNS)
         .executeTakeFirstOrThrow(),
     )
   } catch (error) {
@@ -279,7 +272,7 @@ async function reorderLabels(c: Ctx) {
  * Удаляет заблокированную метку `label` насовсем, с журналом: связи со сделками уходят каскадом;
  * ответ — со скольких сделок снята.
  */
-export async function removeDealLabel(author: LabelAuthor, label: DealLabelRow): Promise<number> {
+export async function removeDealLabel(author: RequestAuthor, label: DealLabelRow): Promise<number> {
   const { db, projectId } = author
   // Метка заблокирована (FOR UPDATE): новая связь с ней ждёт конца транзакции, счёт точен.
   const links = await db

@@ -19,9 +19,14 @@ import {
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
-import { requestAuthor } from '../api-keys/actor.ts'
 import { audit, recordInRequest } from '../audit/record.ts'
-import { type ChangeAuthor, createdByKey, diffFields, recordChanges } from '../change-log/record.ts'
+import {
+  authorOf,
+  createdByKey,
+  diffFields,
+  type RequestAuthor,
+  recordChanges,
+} from '../change-log/record.ts'
 import { type Ctx, fail, readBody, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { isoOrNull, readIds, reorder } from '../pipelines/directory.ts'
@@ -891,43 +896,51 @@ async function lockOptionField(c: Ctx): Promise<FieldRow | FieldsRefusal> {
 const isRefusal = (value: FieldRow | FieldsRefusal): value is FieldsRefusal =>
   'ok' in value && value.ok === false
 
+/** Поле варианта в истории → столбец; по ним же отмена возвращает прежнее (history/key-undo). */
+export const OPTION_FIELDS = {
+  nameUk: 'name_uk',
+  nameRu: 'name_ru',
+  archivedAt: 'archived_at',
+} as const
+
 /** Поля варианта в истории. */
 export function optionHistory(row: OptionRow) {
-  return { nameUk: row.name_uk, nameRu: row.name_ru, archivedAt: isoOrNull(row.archived_at) }
+  return {
+    nameUk: row.name_uk,
+    nameRu: row.name_ru,
+    archivedAt: isoOrNull(row.archived_at),
+  } satisfies Record<keyof typeof OPTION_FIELDS, unknown>
 }
 
-/** Кто меняет вариант: адрес клиента — для журнала. */
-type OptionAuthor = ChangeAuthor & { ip?: string | null }
-
-const authorOf = (c: Ctx): OptionAuthor => ({
-  db: c.get('db'),
-  projectId: c.get('projectId'),
-  ...requestAuthor(c.get('actor')),
-  ip: c.get('clientIp'),
-})
+/** Что меняется у варианта: столбцы. */
+export type OptionChange = {
+  name_uk?: string
+  name_ru?: string | null
+  archived_at?: Date | string | null
+}
 
 /**
  * Меняет заблокированный вариант `option` поля `field`, с журналом и историей. Значения записей не
- * меняются: они хранят id варианта.
+ * меняются: они хранят id варианта. Всё уже как в `set` — ничего не пишет.
  */
 export async function changeOption(
-  author: OptionAuthor,
+  author: RequestAuthor,
   field: { name_uk: string; code: string },
   option: OptionRow,
-  set: { name_uk?: string; name_ru?: string | null; archived_at?: Date | string | null },
+  set: OptionChange,
 ): Promise<OptionRow> {
+  const changed = Object.fromEntries(
+    Object.entries(set).filter(([column, value]) => value !== option[column as keyof OptionChange]),
+  ) as OptionChange
+  if (Object.keys(changed).length === 0) return option
   const { db, projectId } = author
   const row = await db
     .updateTable('field_option')
-    .set({ ...set, updated_at: sql`now()` })
+    .set({ ...changed, updated_at: sql`now()` })
     .where('id', '=', option.id)
     .returning(OPTION_COLUMNS)
     .executeTakeFirstOrThrow()
-  const changes = diffFields(optionHistory(option), optionHistory(row), [
-    'nameUk',
-    'nameRu',
-    'archivedAt',
-  ])
+  const changes = diffFields(optionHistory(option), optionHistory(row))
   // В журнале архив — «да» или «нет», как в теле запроса.
   const valuesOf = (side: 'before' | 'after') =>
     Object.fromEntries(
@@ -1011,13 +1024,13 @@ async function updateOption(c: Ctx, deps: FieldsDeps) {
     : undefined
   if (!option) return fail(c, notFound())
 
-  const set: Parameters<typeof changeOption>[3] = {}
-  if (names.nameUk !== undefined && names.nameUk !== option.name_uk) set.name_uk = names.nameUk
-  if (names.nameRu !== undefined && names.nameRu !== option.name_ru) set.name_ru = names.nameRu
+  const set: OptionChange = {}
+  if (names.nameUk !== undefined) set.name_uk = names.nameUk
+  if (names.nameRu !== undefined) set.name_ru = names.nameRu
+  // Повторная архивация не сдвигает отметку.
   if (archived !== undefined && archived !== (option.archived_at !== null)) {
     set.archived_at = archived ? deps.now() : null
   }
-  if (Object.keys(set).length === 0) return c.json<FieldOptionSummary>(optionSummary(option))
   const row = await changeOption(authorOf(c), field, option, set)
   return c.json<FieldOptionSummary>(optionSummary(row))
 }

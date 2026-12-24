@@ -9,8 +9,13 @@ import {
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql, type UpdateObject } from 'kysely'
-import { requestAuthor } from '../api-keys/actor.ts'
-import { type ChangeAuthor, createdByKey, diffFields, recordChanges } from '../change-log/record.ts'
+import {
+  authorOf,
+  type ChangeAuthor,
+  createdByKey,
+  diffFields,
+  recordChanges,
+} from '../change-log/record.ts'
 import {
   type Ctx,
   fail,
@@ -101,6 +106,15 @@ function productSummary(row: ProductRow): ProductSummary {
   }
 }
 
+/** Поле товара в истории → столбец; по ним же отмена возвращает прежнее (history/key-undo). */
+export const PRODUCT_FIELDS = {
+  name: 'name',
+  priceEur: PRICE_COLUMN.EUR,
+  priceUah: PRICE_COLUMN.UAH,
+  priceUsd: PRICE_COLUMN.USD,
+  archivedAt: 'archived_at',
+} as const
+
 /** Поля товара в истории: цена каждой валюты — отдельно. */
 export function productHistory(row: ProductRow) {
   const { name, prices, archivedAt } = productSummary(row)
@@ -110,7 +124,7 @@ export function productHistory(row: ProductRow) {
     priceUah: prices.UAH,
     priceUsd: prices.USD,
     archivedAt,
-  }
+  } satisfies Record<keyof typeof PRODUCT_FIELDS, unknown>
 }
 
 /** Цены из тела: только названные валюты; null — убрать цену. */
@@ -172,15 +186,10 @@ async function createProduct(c: Ctx): Promise<Result<ProductSummary>> {
     })
     .returning(PRODUCT_COLUMNS)
     .executeTakeFirstOrThrow()
-  await recordChanges(author, { type: 'product', id: row.id }, createdByKey(author))
+  const created = createdByKey(author, productHistory(row))
+  await recordChanges(author, { type: 'product', id: row.id }, created)
   return ok(productSummary(row))
 }
-
-const authorOf = (c: Ctx): ChangeAuthor => ({
-  db: c.get('db'),
-  projectId: c.get('projectId'),
-  ...requestAuthor(c.get('actor')),
-})
 
 /** Меняет товар `id` и пишет историю; товара нет — undefined. */
 export async function changeProduct(
@@ -197,13 +206,7 @@ export async function changeProduct(
     .where('id', '=', id)
     .returning(PRODUCT_COLUMNS)
     .executeTakeFirstOrThrow()
-  const changes = diffFields(productHistory(before), productHistory(after), [
-    'name',
-    'priceEur',
-    'priceUah',
-    'priceUsd',
-    'archivedAt',
-  ])
+  const changes = diffFields(productHistory(before), productHistory(after))
   await recordChanges(author, { type: 'product', id }, changes)
   return productSummary(after)
 }
