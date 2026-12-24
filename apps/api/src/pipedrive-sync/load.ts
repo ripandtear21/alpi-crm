@@ -965,8 +965,9 @@ function duration(seconds: number): string {
 const PARTICIPANT_ROWS = 20
 
 /**
- * Дополняет список `deal_participants` сделками, которых в нём нет: в архиве по строке на живую сделку,
- * запрос — только где участников больше одного (deal-participants.ts). Ответы дописываются в архив
+ * Дополняет список `deal_participants` сделками, которых в нём нет: в архиве по строке на живую сделку
+ * воронки с маршрутом (остальные не пишутся), запрос — только где участников больше одного
+ * (deal-participants.ts). Ответы дописываются в архив
  * каждые `step` запросов и при ошибке: повторно не спрашиваются.
  */
 async function fillParticipants(
@@ -980,11 +981,13 @@ async function fillParticipants(
   const step = options.placeStep ?? PLACE_STEP
   const known = new Set<number>()
   for await (const raw of ctx.items(list)) known.add(recordId(raw) ?? 0)
+  const routes = await ctx.routes()
   async function* absent() {
     const seen = new Set(known)
     for await (const raw of ctx.items('deals')) {
       const found = participantsAsk(raw)
       if (!found || seen.has(found.record.id)) continue
+      if (!routes.has(found.record.pipeline_id ?? 0)) continue
       seen.add(found.record.id)
       yield found
     }

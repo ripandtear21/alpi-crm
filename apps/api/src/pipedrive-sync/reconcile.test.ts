@@ -209,6 +209,7 @@ describe('ночная сверка Pipedrive', () => {
       ['deal', 0],
       ['lead', 0],
       ['deal_product', 0],
+      ['deal_participant', 0],
       ['task', 0],
       ['note', 0],
     ])

@@ -46,7 +46,7 @@ async function readAll(c: ReturnType<typeof client>) {
 }
 
 describe('реестр сущностей', () => {
-  it('порядок зависимостей: пользователи, справочники, поля, организации, контакты, сделки, лиды, товары сделок, задачи, заметки', () => {
+  it('порядок зависимостей: пользователи, справочники, поля, организации, контакты, сделки, лиды, товары и участники сделок, задачи, заметки', () => {
     expect(ENTITIES.map((e) => e.name)).toEqual([...LOAD_ENTITIES])
     expect(LOAD_ENTITIES).toEqual([
       'user',
@@ -57,6 +57,7 @@ describe('реестр сущностей', () => {
       'deal',
       'lead',
       'deal_product',
+      'deal_participant',
       'task',
       'note',
     ])
@@ -72,7 +73,9 @@ describe('реестр сущностей', () => {
     const ctx = {} as never
     await entityDef('deal').fetchChanged(c, since, ctx)
     expect(requests[0]?.searchParams.get('updated_since')).toBe('2026-12-14T08:15:30Z')
-    expect(requests[0]?.searchParams.get('include_fields')).toBe('products_count')
+    expect(requests[0]?.searchParams.get('include_fields')).toBe(
+      'products_count,participants_count',
+    )
     requests.length = 0
     await entityDef('note').fetchChanged(c, since, ctx)
     expect(requests[0]?.pathname).toBe('/v1/notes')

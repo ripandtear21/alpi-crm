@@ -1027,7 +1027,7 @@ describe('обрыв, затем запуск с другим набором с�
     const partial = await command(base, ['--entities', 'note'])
     expect(partial.exit).toBe(1)
     expect(partial.output).toContain(
-      'Прерванная загрузка не дописана (deal, lead, deal_product, task)',
+      'Прерванная загрузка не дописана (deal, lead, deal_product, deal_participant, task)',
     )
     expect(await savedPlace(base)).toMatchObject({ entity: 'deal' })
 
@@ -1038,6 +1038,7 @@ describe('обрыв, затем запуск с другим набором с�
     expect(full.result?.entities.filter((e) => !e.skipped).map((e) => e.name)).toEqual([
       'deal',
       'deal_product',
+      'deal_participant',
       'task',
       'note',
       'lead',

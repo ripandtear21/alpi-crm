@@ -33,6 +33,7 @@ import {
   otherPersons,
   type ParticipantsAsk,
   participantsAsk,
+  participantsOf,
   participantsView,
   readParticipants,
   writeParticipants,
@@ -1064,30 +1065,23 @@ export const ENTITIES: readonly EntityDef[] = [
     // Номер строки списка — сделка: по ней же проблема и досвязывание.
     cursorList: 'deal_participants',
     issueEntity: 'deal_participant',
-    // Загрузка выгружает список сама, частями (load.ts, fillParticipants).
-    fetchAll: async (client, ctx) => ({
-      deal_participants: await fetchParticipants(client, ctx.items('deals')),
-    }),
-    async fetchChanged(client, since) {
-      const query = { include_fields: DEAL_INCLUDE_FIELDS, ...v2Since(since) }
-      return { deal_participants: await fetchParticipants(client, await fetchDeals(client, query)) }
-    },
+    // Запрос на сделку: кого спрашивать, решают загрузка (load.ts, fillParticipants), опрос и сверка.
+    fetchAll: async () => ({}),
+    fetchChanged: async () => ({}),
     fetchOne: null,
     references: (raw) => {
-      const record = readParticipants(raw)
-      return { deal: [record.id], contact: otherPersons(record) }
+      const record = participantsOf(raw)
+      return record ? { deal: [record.id], contact: otherPersons(record) } : {}
     },
     async write(ctx, only, progress) {
       const skipped = await ctx.skippedDeals()
       return writeInSteps(ctx, 'deal_participants', only, progress, async (part, result) => {
-        const records = part.map(readParticipants)
-        const view = await participantsView(
-          ctx.db,
-          records.map((record) => record.id),
-        )
-        for (const record of records) {
-          await recordWrite(result, record.id, () =>
-            writeParticipants(ctx.db, record, view, ctx.projects, skipped.has(record.id)),
+        const ids = part.map((raw) => recordId(raw) ?? 0)
+        const view = await participantsView(ctx.db, ids)
+        for (const [i, raw] of part.entries()) {
+          const id = ids[i] ?? 0
+          await recordWrite(result, id, () =>
+            writeParticipants(ctx.db, readParticipants(raw), view, ctx.projects, skipped.has(id)),
           )
         }
       })

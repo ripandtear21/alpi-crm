@@ -35,7 +35,8 @@ import { projectIds } from './trash-links.ts'
 //   же человек потом появился и пропал в Pipedrive.
 // - Участника, которого убрали в CRM (change_log), синхронизация не возвращает.
 // - Контакта участника в проекте сделки нет — блокирующая PENDING_LINK с id сделки; остальные
-//   участники пишутся. Контакт в корзине CRM — не участник и не ожидание: его убрал человек.
+//   участники пишутся. Ту же проблему открывает опрос, если Pipedrive не отдал участников сделки: ночная
+//   сверка спросит их снова. Контакт в корзине CRM — не участник и не ожидание: его убрал человек.
 // - Запись — withSyncProject: «Час оновлення» сделки не сдвигается, событий и журнала нет.
 
 /** Сущность проблем (`pipedrive_id` — id сделки) и тип ссылки строки участника. */
@@ -230,6 +231,10 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
     issues: ids(open),
   }
 }
+
+/** Участников сделки прочитать не удалось: открытая проблема напомнит о ней ночной сверке. */
+export const participantsUnread = (db: Kysely<Database>, deal: number): Promise<void> =>
+  raiseIssue(db, pendingIssue(null, deal))
 
 const pendingIssue = (projectId: string | null, dealPipedriveId: number): PipedriveIssue => ({
   entity: PARTICIPANT_ENTITY,
