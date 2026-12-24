@@ -52,6 +52,7 @@ import {
 } from '../../../components/timeline/fake-timeline-api.ts'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import { createFormat, DEFAULT_FORMAT_SETTINGS } from '../../../format/format.ts'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
@@ -2977,9 +2978,9 @@ describe('карточка сделки: подсказки задач (тике
 
   /** День YYYY-MM-DD в поясе проекта, `days` дней назад. */
   const projectDay = (days = 0) =>
-    new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(
-      Date.now() - days * 86_400_000,
-    )
+    createFormat({ ...DEFAULT_FORMAT_SETTINGS, timeZone: 'Europe/Kyiv' })
+      .toLocalInput(Date.now() - days * 86_400_000)
+      .slice(0, 10)
 
   /** «Виграно з датою…» с датой `value` в поясе проекта. */
   async function winOn(value: string) {
