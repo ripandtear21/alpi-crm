@@ -3,26 +3,16 @@ import type {
   CreatedMemberResponse,
   MemberListEntry,
   MemberSummary,
+  MemberTransferRequest,
   ProjectAccess,
   TeamSummary,
-  TransferDealsRequest,
 } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { projectAccess, RolesApiError } from './roles-api.ts'
 
 // Запросы участников и команд проекта к API (apps/api/src/members, apps/api/src/teams). Все — в
 // контексте проекта. Отказ — RolesApiError с кодом ответа, как у API ролей: экраны разбирают
-// коды одинаково; подробности отказа (число открытых сделок) — в MembersApiError.
-
-/** Отказ API участников с подробностями ответа (`details`), если они есть. */
-export class MembersApiError extends RolesApiError {
-  readonly details: Record<string, unknown> | null
-
-  constructor(status: number, code: string, details: Record<string, unknown> | null = null) {
-    super(status, code)
-    this.details = details
-  }
-}
+// коды одинаково.
 
 export interface NewMemberInput {
   email: string
@@ -34,6 +24,8 @@ export interface MembersApi {
   /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
   access(projectId: string): Promise<ProjectAccess>
   list(projectId: string): Promise<MemberListEntry[]>
+  /** Участники с числом записей, которые за ними числятся: счёт проходит все записи проекта. */
+  listWithRecords(projectId: string): Promise<MemberListEntry[]>
   /** Добавить существующую учётную запись по email. */
   addExisting(projectId: string, input: NewMemberInput): Promise<MemberSummary>
   /** Завести учётную запись с временным паролем: он в ответе, один раз. */
@@ -51,11 +43,11 @@ export interface MembersApi {
    * crm-pipedrive-sync/06): он в ответе, один раз.
    */
   issueTemporaryPassword(projectId: string, userId: string): Promise<CreatedMemberResponse>
-  /** Передать открытые сделки участника массовой операцией; toUserId null — в общую очередь. */
-  transferDeals(
+  /** Передать записи участника массовой операцией; toUserIds пуст — без ответственного. */
+  transfer(
     projectId: string,
     userId: string,
-    input: TransferDealsRequest,
+    input: MemberTransferRequest,
   ): Promise<BulkJobProgress>
   /** Ход массовой операции. */
   bulkJob(projectId: string, jobId: string): Promise<BulkJobProgress>
@@ -87,18 +79,8 @@ export function createMembersApi(
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
     if (!res.ok) {
-      const payload = (await res.json().catch(() => null)) as {
-        code?: unknown
-        details?: unknown
-      } | null
-      const details = payload?.details
-      throw new MembersApiError(
-        res.status,
-        typeof payload?.code === 'string' ? payload.code : '',
-        typeof details === 'object' && details !== null && !Array.isArray(details)
-          ? (details as Record<string, unknown>)
-          : null,
-      )
+      const payload = (await res.json().catch(() => null)) as { code?: unknown } | null
+      throw new RolesApiError(res.status, typeof payload?.code === 'string' ? payload.code : '')
     }
     return (res.status === 204 ? undefined : await res.json()) as T
   }
@@ -108,6 +90,7 @@ export function createMembersApi(
   return {
     access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/members'),
+    listWithRecords: (projectId) => send(projectId, 'GET', '/members?include=records'),
     addExisting: (projectId, input) => send(projectId, 'POST', '/members', input),
     create: (projectId, input) => send(projectId, 'POST', '/members/new', input),
     setRole: (projectId, userId, roleId) =>
@@ -120,8 +103,8 @@ export function createMembersApi(
     enable: (projectId, userId) => send(projectId, 'POST', `${member(userId)}/enable`),
     issueTemporaryPassword: (projectId, userId) =>
       send(projectId, 'POST', `${member(userId)}/temporary-password`),
-    transferDeals: (projectId, userId, input) =>
-      send(projectId, 'POST', `/v1${member(userId)}/transfer-deals`, input),
+    transfer: (projectId, userId, input) =>
+      send(projectId, 'POST', `/v1${member(userId)}/transfer`, input),
     bulkJob: (projectId, jobId) =>
       send(projectId, 'GET', `/v1/bulk-jobs/${encodeURIComponent(jobId)}`),
     listTeams: (projectId) => send(projectId, 'GET', '/teams'),

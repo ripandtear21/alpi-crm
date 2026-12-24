@@ -21,7 +21,13 @@ export {
   type ProjectPreset,
   presetCreatedAnything,
 } from './presets/project-preset.ts'
-export { createProject, setPipedriveMirror, withProject } from './project.ts'
+export {
+  afterCommit,
+  afterRollback,
+  createProject,
+  setPipedriveMirror,
+  withProject,
+} from './project.ts'
 export type {
   AccountTable,
   AuditLogTable,

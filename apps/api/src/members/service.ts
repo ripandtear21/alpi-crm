@@ -25,7 +25,7 @@ import {
   type GuardTarget,
 } from '../roles/guard.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
-import type { OpenDealsChecker } from './open-deals.ts'
+import { lockActiveMember } from './active-member.ts'
 
 // Все изменения участников проекта — здесь (тикет crm-foundation/06): добавить существующего
 // пользователя, завести нового с временным паролем, назначить роль и команду, флаг «принимает
@@ -37,7 +37,10 @@ import type { OpenDealsChecker } from './open-deals.ts'
 // Каждая функция: блокирует строку участия цели, проверяет правила guard.ts (кто кого может
 // менять), пишет в точке сохранения. Правила, не зависящие от того, кто меняет (тимлид в своей
 // команде, тимлид не отключён, последний администратор), держит база
-// (packages/db/migrations/0004_roles.ts, 0006_teams.ts); её отказы становятся 409.
+// (packages/db/migrations/0004_roles.ts, 0006_teams.ts, 0076_team_without_lead.ts); её отказы
+// становятся 409.
+//
+// Порядок блокировок у всех: учётная запись, роль, команда, участники по id (lockTarget).
 
 /** Тот, кто меняет: роль в текущем проекте и id учётной записи. */
 export interface MemberActor extends MemberAccess {
@@ -102,7 +105,7 @@ export type Outcome<T> =
       ok: false
       status: 400 | 403 | 404 | 409
       code: MemberErrorCode
-      /** Подробности отказа в ответе (`details`), например число открытых сделок. */
+      /** Подробности отказа в ответе (`details`), например какое поле не годится. */
       details?: Record<string, unknown>
     }
 
@@ -123,7 +126,6 @@ const UNIQUE_VIOLATION = '23505'
 const FOREIGN_KEY_VIOLATION = '23503'
 export const LAST_ADMIN = 'AR002'
 const TEAM_LEAD_DISABLED = 'TM001'
-export const MEMBER_IS_TEAM_LEAD = 'TM002'
 
 /** Права участника без роли: у нового участника прав ещё нет. */
 function noPermissions(): RolePermissions {
@@ -143,8 +145,6 @@ export function dbRefusal(error: unknown): Outcome<never> {
       return refuse(409, 'LAST_ADMIN')
     case TEAM_LEAD_DISABLED:
       return refuse(409, 'TEAM_LEAD_DISABLED')
-    case MEMBER_IS_TEAM_LEAD:
-      return refuse(409, 'MEMBER_IS_TEAM_LEAD')
     case FOREIGN_KEY_VIOLATION:
       if (constraint === 'team_lead_in_team') return refuse(409, 'MEMBER_IS_TEAM_LEAD')
       if (constraint === 'project_member_team_fkey') return refuse(404, 'TEAM_NOT_FOUND')
@@ -329,6 +329,19 @@ export async function lockMember(
   }
 }
 
+/**
+ * lockMember для того, кого меняют, вместе со строкой того, кто меняет: её запрос всё равно
+ * заблокирует перед фиксацией (middleware/project-context.ts, stillMember). Обе — здесь и по
+ * порядку id: иначе два администратора, меняющие друг друга, ждали бы друг друга.
+ */
+export async function lockTarget(ctx: MemberContext, userId: string): Promise<LockedMember | null> {
+  const actorId = ctx.actor.userId
+  if (actorId < userId) await lockActiveMember(ctx.db, actorId)
+  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  if (actorId > userId) await lockActiveMember(ctx.db, actorId)
+  return target
+}
+
 /** Команда, которую ведёт `userId`; null — не тимлид. */
 export async function ledTeam(db: Kysely<Database>, userId: string): Promise<string | null> {
   const row = await db
@@ -339,17 +352,36 @@ export async function ledTeam(db: Kysely<Database>, userId: string): Promise<str
   return row?.id ?? null
 }
 
+/**
+ * Блокирует команду, которую ведёт `userId`, до его строки участия: отключение снимает его с
+ * команды (триггер 0076_team_without_lead), а правка и удаление команды (teams/teams.ts) берут
+ * блокировки в этом же порядке — команда, потом участник. null — не тимлид.
+ */
+export async function lockLedTeam(
+  db: Kysely<Database>,
+  userId: string,
+): Promise<{ id: string; name: string } | null> {
+  const row = await db
+    .selectFrom('team')
+    .select(['id', 'name'])
+    .where('lead_user_id', '=', userId)
+    .forUpdate()
+    .executeTakeFirst()
+  return row ?? null
+}
+
 async function teamExists(db: Kysely<Database>, teamId: string): Promise<boolean> {
   const row = await db.selectFrom('team').select('id').where('id', '=', teamId).executeTakeFirst()
   return row !== undefined
 }
 
-async function loadRole(db: Kysely<Database>, roleId: string) {
-  const role = await db
+/** `lock` — роль не изменят и не удалят до конца транзакции (roles/roles.ts, FOR UPDATE). */
+async function loadRole(db: Kysely<Database>, roleId: string, lock = false) {
+  const query = db
     .selectFrom('role')
     .select(['id', 'name', 'is_admin', 'permissions'])
     .where('id', '=', roleId)
-    .executeTakeFirst()
+  const role = await (lock ? query.forKeyShare() : query).executeTakeFirst()
   return role
     ? { name: role.name, isAdmin: role.is_admin, permissions: effectivePermissions(role) }
     : null
@@ -375,9 +407,9 @@ export async function assignRole(
   userId: string,
   roleId: string,
 ): Promise<Outcome<MemberSummary>> {
-  const role = await loadRole(ctx.db, roleId)
+  const role = await loadRole(ctx.db, roleId, true)
   if (!role) return refuse(404, 'ROLE_NOT_FOUND')
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkAssignment(ctx.actor, target, role, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -642,7 +674,7 @@ export async function issueTemporaryPassword(
   // участие синхронизации (pipedrive-sync/users.ts) идут по очереди, а не крест-накрест через
   // строки участия; пароль и блокировку lockAccount читает уже после блокировки.
   const account = await lockAccount(ctx.db, { id: userId })
-  const target = account ? await lockMember(ctx.db, ctx.projectId, userId) : null
+  const target = account ? await lockTarget(ctx, userId) : null
   if (!account || !target || target.disabled) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -682,7 +714,18 @@ export async function setMemberTeam(
   userId: string,
   teamId: string | null,
 ): Promise<Outcome<MemberSummary>> {
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  // Обе команды — новая и та, которую он ведёт, — до строки участия, как у отключения (lockLedTeam)
+  // и у правки команды. Без этого строку команды взяла бы проверка ссылки уже после участника.
+  await ctx.db
+    .selectFrom('team')
+    .select('id')
+    .where((eb) =>
+      eb.or([eb('lead_user_id', '=', userId), ...(teamId === null ? [] : [eb('id', '=', teamId)])]),
+    )
+    .orderBy('id')
+    .forKeyShare()
+    .execute()
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   if (teamId !== null && !(await teamExists(ctx.db, teamId))) return refuse(404, 'TEAM_NOT_FOUND')
   const failure = checkTeamChange(ctx.actor)
@@ -707,7 +750,7 @@ export async function setAcceptsNewDeals(
   userId: string,
   value: boolean,
 ): Promise<Outcome<MemberSummary>> {
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -722,23 +765,23 @@ export async function setAcceptsNewDeals(
 
 /**
  * Отключить участие: пользователь больше не входит в проект, но остаётся в истории (строки
- * участия и учётные записи не удаляются). Отказ, если у участника открытые сделки
- * (`openDeals`), если он ведёт команду или если это последний администратор.
+ * участия и учётные записи не удаляются). Его записи остаются за ним, пока их не передадут
+ * (transfer.ts), команда, которую он вёл, — без тимлида. Отказ — последний администратор.
  */
 export async function disableMember(
   ctx: MemberContext,
-  openDeals: OpenDealsChecker,
   userId: string,
 ): Promise<Outcome<MemberSummary>> {
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  // Чужую учётную запись не блокируем: сначала — есть ли человек в проекте (строка участия не удаляется).
+  const [member] = await listMembers(ctx.db, userId)
+  if (!member) return refuse(404, 'MEMBER_NOT_FOUND')
+  await lockAccount(ctx.db, { id: userId })
+  const team = await lockLedTeam(ctx.db, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
   if (target.disabled) return ok(await memberSummary(ctx.db, userId))
-  // Проверка — заново при каждом отключении: сделки, полученные участником, пока шла передача,
-  // попадают в это число, и отказ сообщает его.
-  const count = await openDeals.countOpenDeals(ctx.db, userId)
-  if (count > 0) return refuse(409, 'HAS_OPEN_DEALS', { count })
   try {
     await inSavepoint(ctx.db, () =>
       ctx.db
@@ -753,10 +796,18 @@ export async function disableMember(
         .execute(),
     )
   } catch (error) {
-    // Тимлид (TM002) и последний администратор (AR002) — отказ базы.
+    // Последний администратор (AR002) — отказ базы.
     return dbRefusal(error)
   }
-  await record(ctx, { action: 'member.disabled', entity: { type: 'user', id: userId } })
+  await sql`
+    delete from session where user_id = ${userId}
+      and not exists (select 1 from public.user_projects(${userId}))
+  `.execute(ctx.db)
+  await record(ctx, {
+    action: 'member.disabled',
+    entity: { type: 'user', id: userId },
+    ...(team ? { details: { ledTeam: team } } : {}),
+  })
   return ok(await memberSummary(ctx.db, userId))
 }
 
@@ -765,7 +816,7 @@ export async function enableMember(
   ctx: MemberContext,
   userId: string,
 ): Promise<Outcome<MemberSummary>> {
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)

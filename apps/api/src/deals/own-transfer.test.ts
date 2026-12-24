@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
-import type { TeamSummary } from '@alpi/shared'
+import type { MemberListEntry, TeamSummary } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { loadMemberAccess } from '../roles/access.ts'
@@ -287,8 +287,9 @@ describe('ответственный передаёт свою сделку', ()
       params: { ownerId: colleague.id },
     })
     expect(await refusal(bulk)).toEqual([403, 'PERMISSION_DENIED'])
-    const all = await call(manager, 'POST', `/v1/members/${manager.id}/transfer-deals`, {
-      toUserId: colleague.id,
+    const all = await call(manager, 'POST', `/v1/members/${manager.id}/transfer`, {
+      kinds: ['deals'],
+      toUserIds: [colleague.id],
     })
     expect(await refusal(all)).toEqual([403, 'PERMISSION_DENIED'])
     expect(await ownerOf(deal.id)).toBe(manager.id)
@@ -424,8 +425,8 @@ describe('ответственный передаёт свою сделку', ()
       },
     )
 
-    // Отключение нового ответственного в ту же секунду (HAS_OPEN_DEALS: у отключённого участника
-    // открытых сделок нет). Порядок запросов задаёт блокировка таблицы, а не случай.
+    // Отключение нового ответственного в ту же секунду: сделка либо не достаётся отключённому, либо
+    // досталась до отключения и видна в числе его записей (тикет crm-build/28). Порядок запросов задаёт блокировка таблицы, а не случай.
     const disable = (userId: string) => call(admin, 'POST', `/members/${userId}/disable`)
     const added: string[] = []
     async function newManager() {
@@ -442,15 +443,15 @@ describe('ответственный передаёт свою сделку', ()
         .where('user_id', 'in', added)
         .execute()
     })
-    const isDisabled = async (userId: string) =>
-      (
-        await h.owner
-          .selectFrom('project_member')
-          .select('disabled_at')
-          .where('project_id', '=', project)
-          .where('user_id', '=', userId)
-          .executeTakeFirstOrThrow()
-      ).disabled_at !== null
+    /** Открытых сделок за отключённым в списке участников. */
+    const heldDeals = async (userId: string) => {
+      const list = await json<MemberListEntry[]>(
+        await call(admin, 'GET', '/members?include=records'),
+      )
+      const member = list.find((m) => m.userId === userId)
+      expect(member?.disabled).toBe(true)
+      return member?.records?.deals
+    }
 
     it.each(PATHS)(
       'участника отключают раньше (%s /v1/deals/:id%s): передача ждёт и отвечает 422',
@@ -490,11 +491,8 @@ describe('ответственный передаёт свою сделку', ()
           await Promise.race([lockWaiters(2), disabling])
         })
         expect((await giving)?.status).toBe(200)
-        expect(await json((await disabling) as Response, 409)).toEqual({
-          code: 'HAS_OPEN_DEALS',
-          details: { count: 1 },
-        })
-        expect(await isDisabled(receiver.id)).toBe(false)
+        expect((await disabling)?.status).toBe(200)
+        expect(await heldDeals(receiver.id)).toBe(1)
         expect(await ownerOf(deal.id)).toBe(receiver.id)
       },
     )
@@ -569,11 +567,8 @@ describe('ответственный передаёт свою сделку', ()
           await Promise.race([lockWaiters(2), disabling])
         })
         expect([200, 201]).toContain((await gaining)?.status)
-        expect(await json((await disabling) as Response, 409)).toEqual({
-          code: 'HAS_OPEN_DEALS',
-          details: { count: 1 },
-        })
-        expect(await isDisabled(taker.id)).toBe(false)
+        expect((await disabling)?.status).toBe(200)
+        expect(await heldDeals(taker.id)).toBe(1)
         expect(await openDealsOfUser(taker.id)).toBe(1)
       },
     )
@@ -601,10 +596,8 @@ describe('ответственный передаёт свою сделку', ()
         expect(res.status).toBe(200)
         await assignDeals.apply(trx, queued.id, ctx)
       })
-      expect(await json((await disabling) as Response, 409)).toEqual({
-        code: 'HAS_OPEN_DEALS',
-        details: { count: 2 },
-      })
+      expect((await disabling)?.status).toBe(200)
+      expect(await heldDeals(taker.id)).toBe(2)
     })
 
     // Получателя отключили после запуска операции: её порция проверяет его ещё раз.
@@ -657,10 +650,8 @@ describe('ответственный передаёт свою сделку', ()
         expect(res.status).toBe(200)
         await assignDeals.apply(trx, second.id, ctx)
       })
-      expect(await json((await disabling) as Response, 409)).toEqual({
-        code: 'HAS_OPEN_DEALS',
-        details: { count: 2 },
-      })
+      expect((await disabling)?.status).toBe(200)
+      expect(await heldDeals(receiver.id)).toBe(2)
     })
   })
 

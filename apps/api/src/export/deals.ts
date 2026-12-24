@@ -1,4 +1,4 @@
-import { type Database, withProject } from '@alpi/db'
+import type { Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, fail, refuse } from '../contacts/http.ts'
@@ -27,6 +27,7 @@ import {
   customHeaders,
   loadCustomNames,
 } from './custom.ts'
+import { exportPortions } from './portion.ts'
 
 // Выгрузка списка сделок: `GET /v1/deals/export.csv` с теми же параметрами, что у списка
 // (filter, sort, pipeline, status, archived…), плюс columns=a,b,c и lang=uk|ru. Строки берёт
@@ -118,9 +119,7 @@ function dealCell(
 }
 
 /**
- * `GET /v1/deals/export.csv`. `rootDb` — подключение ролью приложения: порции читаются каждая
- * в своей транзакции проекта (withProject), потому что транзакция запроса закрывается, как
- * только обработчик вернул ответ, а файл ещё идёт.
+ * `GET /v1/deals/export.csv`. `rootDb` — подключение ролью приложения для порций (portion.ts).
  */
 export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Response> {
   const ctx = await dealContext(c)
@@ -155,7 +154,7 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
     },
   })
 
-  const { projectId } = ctx
+  const portion = exportPortions(c, rootDb)
   const cells = fileColumns(columns)
   async function* rows(): AsyncGenerator<string> {
     yield UTF8_BOM +
@@ -165,7 +164,7 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
       })
     let cursor = start
     while (true) {
-      const { page, customNames } = await withProject(rootDb, projectId, async (trx) => {
+      const { page, customNames } = await portion(async (trx) => {
         await roomForSets(trx)
         const page = await listDealsPage({ ...ctx, db: trx }, filters, {
           limit: EXPORT_BATCH,

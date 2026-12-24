@@ -106,18 +106,11 @@ describe('команды проекта', () => {
   })
 
   describe('у команды один тимлид, и он в своей команде', () => {
-    it('команда без тимлида не создаётся — ни через API, ни в базе', async () => {
+    it('команда без тимлида через API не создаётся', async () => {
       expect(await body(await asAdmin('POST', '/teams', { name: 'Без тімліда' }))).toEqual({
         status: 400,
         body: { code: 'INVALID_TEAM', details: { path: 'leadUserId' } },
       })
-      await expect(
-        inProject((trx) =>
-          sql`insert into team (project_id, name) values (${projectId}, 'Без тімліда')`.execute(
-            trx,
-          ),
-        ),
-      ).rejects.toMatchObject({ code: '23502' })
     })
 
     it('тимлид при создании входит в команду; смена тимлида — прежний остаётся участником', async () => {
@@ -154,18 +147,26 @@ describe('команды проекта', () => {
       ).rejects.toMatchObject({ code: '23505', constraint: 'team_project_id_lead_user_id_key' })
     })
 
-    it('тимлида не вывести из его команды и не отключить — 409', async () => {
+    it('тимлида не вывести из его команды — 409; отключили — команда без тимлида, состав прежний', async () => {
       const lead = await newMember('teamlead')
       const team = await createTeam('Тета', lead)
       expect(await body(await asAdmin('PUT', `/members/${lead}/team`, { teamId: null }))).toEqual({
         status: 409,
         body: { code: 'MEMBER_IS_TEAM_LEAD' },
       })
-      expect(await body(await asAdmin('POST', `/members/${lead}/disable`))).toEqual({
-        status: 409,
-        body: { code: 'MEMBER_IS_TEAM_LEAD' },
-      })
+      const mate = await newMember()
+      await asAdmin('PUT', `/members/${mate}/team`, { teamId: team.id })
+      expect((await asAdmin('POST', `/members/${lead}/disable`)).status).toBe(200)
       expect(await teamOf(lead)).toBe(team.id)
+      expect(await teamOf(mate)).toBe(team.id)
+      const teams = (await (await asAdmin('GET', '/teams')).json()) as TeamSummary[]
+      expect(teams.find((t) => t.id === team.id)?.leadUserId).toBeNull()
+
+      // Включение обратно тимлидом не делает; нового назначает администратор.
+      expect((await asAdmin('POST', `/members/${lead}/enable`)).status).toBe(200)
+      const assigned = await asAdmin('PUT', `/teams/${team.id}`, { leadUserId: mate })
+      expect(assigned.status).toBe(200)
+      expect(((await assigned.json()) as TeamSummary).leadUserId).toBe(mate)
     })
 
     it('база: тимлид вне своей команды и отключённый тимлид не записываются', async () => {
@@ -183,12 +184,6 @@ describe('команды проекта', () => {
           sql`update project_member set team_id = null where user_id = ${lead}`.execute(trx),
         ),
       ).rejects.toMatchObject({ code: '23503', constraint: 'team_lead_in_team' })
-      await expect(
-        inProject((trx) =>
-          sql`update project_member set disabled_at = now() where user_id = ${lead}`.execute(trx),
-        ),
-      ).rejects.toMatchObject({ code: 'TM002' })
-
       await asAdmin('POST', `/members/${outsider}/disable`)
       expect(
         await body(await asAdmin('PUT', `/teams/${team.id}`, { leadUserId: outsider })),

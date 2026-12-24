@@ -222,7 +222,13 @@ function CommaList(item: z.ZodType<string>) {
 }
 
 const TaskOwnerSchema = z
-  .object({ id: z.string(), name: z.string() })
+  .object({
+    id: z.string(),
+    name: z.string(),
+    disabled: z.literal(true).optional().openapi({
+      description: 'Участие отключено; бывает только с withDisabled=true',
+    }),
+  })
   .openapi('TaskOwner', { description: 'Участник проекта' })
 
 const ListQuerySchema = PageQuerySchema.extend({
@@ -272,6 +278,10 @@ const OwnersQuerySchema = z.object({
   for: z.enum(OWNERS_MODES).openapi({
     description:
       'write — кого можно назначить ответственным (все действующие участники проекта); filter — чьи задачи видны (охват чтения задач)',
+  }),
+  withDisabled: z.enum(['true', 'false']).optional().openapi({
+    description:
+      'true — вместе с отключёнными участниками, за которыми ещё есть записи (отметка disabled); только с for=filter',
   }),
 })
 
