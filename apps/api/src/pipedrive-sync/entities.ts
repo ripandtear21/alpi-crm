@@ -31,7 +31,7 @@ import { dealPages, fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
 import { REJECTED_ISSUES } from './issues.ts'
-import { labelFieldList, syncLabelDictionary, writeDealLabels } from './labels.ts'
+import { labelFieldList, personLabels, syncLabelDictionary, writeDealLabels } from './labels.ts'
 import {
   ARCHIVED_LEADS_PATH,
   fetchLeads,
@@ -526,11 +526,13 @@ export const fetchTaskFields = (client: LoadClient) =>
 export async function fetchFieldLists(client: LoadClient, taskFields = fetchTaskFields) {
   // Поле меток (тикет 24) — системное поле того же ответа dealFields: второй раз не читается.
   const dealSystem: unknown[] = []
+  const personSystem: unknown[] = []
   return {
     deal_fields: await fetchPdFields(client, 'deal', dealSystem),
-    person_fields: await fetchPdFields(client, 'contact'),
+    person_fields: await fetchPdFields(client, 'contact', personSystem),
     organization_fields: await fetchPdFields(client, 'organization'),
     deal_labels: labelFieldList(dealSystem),
+    person_labels: labelFieldList(personSystem),
     activity_fields: await taskFields(client),
   }
 }
@@ -672,7 +674,14 @@ function partyEntity(
     name: entity,
     linkTypes: [entity],
     lists: [list],
-    needs: ['users', FIELD_LISTS[entity], 'organizations', 'persons', 'deals'],
+    needs: [
+      'users',
+      FIELD_LISTS[entity],
+      ...(entity === 'contact' ? (['person_labels'] as const) : []),
+      'organizations',
+      'persons',
+      'deals',
+    ],
     cursorList: list,
     issueEntity: entity === 'organization' ? 'organization' : 'person',
     ...fetchBoth({ [list]: (client: LoadClient) => client.getAllCursor(path) }),
@@ -689,6 +698,7 @@ function partyEntity(
         db: ctx.db,
         users: (await ctx.users()).map,
         fields: await ctx.fields(entity),
+        labels: personLabels(entity === 'contact' ? await ctx.list('person_labels') : []),
       }
       return writeInSteps(ctx, list, only, progress, async (part, result) => {
         for (const raw of part) {
@@ -785,6 +795,7 @@ export const ENTITIES: readonly EntityDef[] = [
       'person_fields',
       'organization_fields',
       'deal_labels',
+      'person_labels',
       'activity_fields',
     ],
     needs: [
@@ -800,8 +811,15 @@ export const ENTITIES: readonly EntityDef[] = [
     ],
     cursorList: null,
     issueEntity: null,
-    // Отдельно от остальных: архиву, снятому раньше, не хватает только этого списка.
-    pages: { activity_fields: (client) => client.getAllCursor(TASK_FIELDS_PATH) },
+    // Отдельно от остальных: архиву, снятому раньше, не хватает только этих списков.
+    pages: {
+      activity_fields: (client) => client.getAllCursor(TASK_FIELDS_PATH),
+      person_labels: async function* (client) {
+        const system: unknown[] = []
+        await fetchPdFields(client, 'contact', system)
+        yield labelFieldList(system)
+      },
+    },
     fetchAll: (client) => fetchFieldLists(client),
     // Описания полей опрос читает целиком раз в час (тикет 16).
     fetchChanged(client, _since, ctx) {

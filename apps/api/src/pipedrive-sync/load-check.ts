@@ -74,8 +74,8 @@ export const NO_PRODUCT_LINES = 'товаров сделки нет в архи�
 const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
 const OWNER_UNLISTED = 'ответственного нет в списке пользователей'
 const PIPELINE_MISSING = 'воронка не записана'
-/** Поле задачи: из справочника берутся только названия вариантов важности. */
-const TASK_FIELD = 'только справочник'
+/** Поле задачи, метки персон: из справочника берутся только названия вариантов. */
+const DICTIONARY_ONLY = 'только справочник'
 export const WRONG_PROJECT = 'в CRM не в своём проекте'
 export const SEVERAL_COPIES = 'в CRM живые копии в нескольких проектах'
 
@@ -162,7 +162,7 @@ export const REASONS: Record<string, Reason> = {
   'архивный лид': plain,
   'ни к чему не привязана': plain,
   'нет значений': plain,
-  [TASK_FIELD]: plain,
+  [DICTIONARY_ONLY]: plain,
   'пишется товарами сделки': plain,
   'у сделок нет товаров': plain,
 }
@@ -633,7 +633,9 @@ export async function checkLists(
         return known ? { skipped: UNMAPPED_FIELD } : 'missing'
       }
     }
-    if (list === 'activity_fields') return () => ({ skipped: TASK_FIELD })
+    if (list === 'activity_fields' || list === 'person_labels') {
+      return () => ({ skipped: DICTIONARY_ONLY })
+    }
     if (list === 'activity_types') {
       const links = await linked(ctx, 'task_type')
       return (_raw, id) => (links.has(idKey(id)) ? 'written' : 'missing')

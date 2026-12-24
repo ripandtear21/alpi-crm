@@ -1,5 +1,7 @@
 import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { contactPipedriveInfo } from '../contacts/pipedrive-info.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import {
   type DealIndex,
@@ -516,6 +518,49 @@ describe('преобразование', () => {
   it('только фамилия — она в имени, фамилия не повторяется', () => {
     const person = toPerson({ id: 2, last_name: 'Прізвище', update_time: T1 })
     expect([person.firstName, person.lastName]).toEqual(['Прізвище', null])
+  })
+
+  it('должность, день рождения, метки названиями и мессенджеры; негодное контакту не мешает', () => {
+    const labels = new Map([
+      [31, 'Постійний'],
+      [32, ' VIP '],
+    ])
+    const raw = {
+      ...persons[0],
+      job_title: ' Директор ',
+      birthday: '1990-02-28 00:00:00',
+      label_ids: [31, 32, 31, 99],
+      im: [
+        { value: ' osoba_test ', primary: false, label: 'telegram' },
+        { value: '', primary: true, label: 'skype' },
+        'не об’єкт',
+        { value: 'osoba.test', primary: true, label: null },
+      ],
+    }
+    const person = toPerson(raw, labels)
+    expect(person).toMatchObject({ jobTitle: 'Директор', birthday: '1990-02-28' })
+    expect(person.info).toEqual({
+      labels: ['Постійний', 'VIP'],
+      messengers: [
+        { label: null, value: 'osoba.test' },
+        { label: 'telegram', value: 'osoba_test' },
+      ],
+    })
+    // Метка, которой нет в справочнике, ждёт его под номером и не показывается.
+    expect(person.unmapped).toMatchObject({ label_ids: [99] })
+    for (const birthday of ['1990-02-30', '0001-01-01', 'вчора', 19900228]) {
+      expect(toPerson({ ...raw, birthday })).toMatchObject({
+        birthday: null,
+        unmapped: { birthday },
+      })
+    }
+    const long = 'я'.repeat(256)
+    expect(toPerson({ ...raw, job_title: long })).toMatchObject({
+      jobTitle: 'я'.repeat(255),
+      unmapped: { job_title: long },
+    })
+    // Нет синхронизации контактов — полей в ответе нет.
+    expect(toPerson(persons[0])).toMatchObject({ jobTitle: null, birthday: null, info: {} })
   })
 
   it('удалённая персона не тянет организацию в свои проекты', () => {
@@ -1281,6 +1326,73 @@ describe('запись', () => {
       expect(await open()).toEqual([])
     })
   }
+
+  it('должность, день рождения, метки и мессенджеры: блок карточки их читает, повтор ничего не меняет', async () => {
+    const own = { ...ctxContacts, labels: new Map([[31, 'Постійний']]) }
+    const list = targets(alpi)
+    const raw = {
+      ...persons[0],
+      id: 960,
+      org_id: null,
+      update_time: T2,
+      job_title: 'Директор',
+      birthday: '1990-02-28',
+      label_ids: [31],
+      im: [{ value: 'osoba_test', primary: true, label: 'telegram' }],
+    }
+    // Прежняя загрузка этих полей не читала: та же версия дописывает их.
+    const { job_title: _, birthday: __, label_ids: ___, im: ____, ...before } = raw
+    const [first] = await upsertContact(own, before, list)
+    const id = first?.id ?? ''
+    const card = () =>
+      withProject(sync.appDb, first?.projectId ?? '', async (trx) => ({
+        info: await contactPipedriveInfo(trx, id),
+        contact: await trx
+          .selectFrom('contact')
+          .select(['job_title', 'updated_at'])
+          .select(sql<string>`birthday::text`.as('birthday'))
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow(),
+        section: await trx
+          .selectFrom('pipedrive_unmapped')
+          .select(['data', 'updated_at'])
+          .where('entity_type', '=', 'contact')
+          .where('entity_id', '=', '960')
+          .executeTakeFirst(),
+      }))
+    expect((await card()).info).toBeNull()
+    expect(await upsertContact(own, raw, list)).toMatchObject([{ outcome: 'unchanged' }])
+    const filled = await card()
+    expect(filled.contact).toMatchObject({ job_title: 'Директор', birthday: '1990-02-28' })
+    expect(filled.info).toEqual({
+      labels: ['Постійний'],
+      messengers: [{ label: 'telegram', value: 'osoba_test' }],
+    })
+    await upsertContact(own, raw, list)
+    expect(await card()).toEqual(filled)
+
+    // Правка человека в CRM новее версии Pipedrive: та же версия её не трогает.
+    await sync.owner
+      .updateTable('contact')
+      .set({ job_title: 'Власниця', updated_at: new Date() })
+      .where('id', '=', id)
+      .execute()
+    await upsertContact(own, raw, list)
+    expect((await card()).contact.job_title).toBe('Власниця')
+  })
+
+  it('неверный день рождения — проблема без самой даты, контакт записан', async () => {
+    const list = targets(alpi)
+    const raw = { ...persons[0], id: 961, org_id: null, birthday: '0190-02-28' }
+    expect(await upsertContact(ctxContacts, raw, list)).toMatchObject([{ outcome: 'created' }])
+    const issues = await sync.owner
+      .selectFrom('pipedrive_issue')
+      .select(['pipedrive_id', 'code', 'blocking'])
+      .where('entity', '=', 'person_field')
+      .where('pipedrive_id', 'like', 'birthday%')
+      .execute()
+    expect(issues).toEqual([{ pipedrive_id: 'birthday', code: 'UNMAPPED_FIELD', blocking: false }])
+  })
 
   it('исходящих событий нет, change_log пуст, пометок «возможный дубль» нет', async () => {
     const events = await sync.owner.selectFrom('webhook_event').select('id').execute()

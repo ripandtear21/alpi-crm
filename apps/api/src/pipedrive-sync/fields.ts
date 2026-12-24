@@ -914,11 +914,41 @@ export async function writeUnmappedSection(
   if (key === STANDARD_FIELDS_KEY) await raiseStandardDate(trx, entity, unmapped)
 }
 
-/** Стандартные даты записей Pipedrive: ключ поля и сущность его проблемы. */
-const STANDARD_DATES: Partial<Record<PipedriveEntityType, { key: string; entity: string }>> = {
+/**
+ * writeUnmappedSection, если раздел стал другим: повтор той же версии записи раздел не переписывает.
+ */
+export async function replaceUnmappedSection(
+  trx: Transaction<Database>,
+  entity: PipedriveEntityType,
+  pdId: string,
+  key: UnmappedSection,
+  unmapped: Record<string, unknown>,
+): Promise<void> {
+  const row = await trx
+    .selectFrom('pipedrive_unmapped')
+    .select(
+      sql<boolean>`coalesce(data -> ${key}::text, '{}'::jsonb) = ${JSON.stringify(unmapped)}::jsonb`.as(
+        'same',
+      ),
+    )
+    .where('entity_type', '=', entity)
+    .where('entity_id', '=', pdId)
+    .executeTakeFirst()
+  if (row?.same ?? Object.keys(unmapped).length === 0) return
+  await writeUnmappedSection(trx, entity, pdId, key, unmapped)
+}
+
+/**
+ * Стандартные даты записей Pipedrive: ключ поля и сущность его проблемы. `personal` — сама дата в
+ * проблему не идёт, только ключ: проблемы — без данных людей.
+ */
+const STANDARD_DATES: Partial<
+  Record<PipedriveEntityType, { key: string; entity: string; personal?: true }>
+> = {
   deal: { key: 'expected_close_date', entity: ISSUE_ENTITY.deal },
   lead: { key: 'expected_close_date', entity: ISSUE_ENTITY.deal },
   task: { key: 'due_date', entity: 'activity_field' },
+  contact: { key: 'birthday', entity: ISSUE_ENTITY.contact, personal: true },
 }
 
 /**
@@ -937,7 +967,7 @@ async function raiseStandardDate(
     .values({
       project_id: currentProject,
       entity: date.entity,
-      pipedrive_id: dateIssueId(date.key, unmapped[date.key]),
+      pipedrive_id: date.personal ? date.key : dateIssueId(date.key, unmapped[date.key]),
       code: UNMAPPED_FIELD,
       blocking: false,
     })

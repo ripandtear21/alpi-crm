@@ -439,6 +439,15 @@ const WRITE_ORDER: readonly EntityDef[] = [
   entityDef('lead'),
 ]
 
+/**
+ * Справочники, которых нет в архивах, снятых до тикетов 36 и 38, и чьи записи без них неполны.
+ * Без них загрузка идёт дальше.
+ */
+const LATE_LISTS: Partial<Record<ArchiveList, LoadEntity>> = {
+  activity_fields: 'task',
+  person_labels: 'contact',
+}
+
 /** Место внутри сущности, на которой запись остановилась. */
 interface LoadPlace extends WritePlace {
   /** Пройденное писать заново: переписано то, что идёт раньше сущности (restartAfter). */
@@ -1259,12 +1268,16 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     const lists = def.lists.filter((l) => needed.has(l))
     const missing: ArchiveList[] = []
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
-    // Записанные без справочника задачи — ещё раз: важность в них пуста. Из записанных они уходят до
-    // выгрузки (обрыв после неё их не потеряет) и возвращаются, если Pipedrive снова отказал.
-    const again = missing.includes('activity_fields') && written.delete('task')
-    if (again) await save()
-    // Нет только справочника полей задач — так в архивах, снятых до тикета 38: загрузка идёт и без него.
-    const optional = missing.join() === 'activity_fields'
+    // Записанные без своего справочника (LATE_LISTS) — ещё раз: важность задач и метки контактов в
+    // них пусты. Из записанных они уходят до выгрузки (обрыв после неё их не потеряет) и
+    // возвращаются, если Pipedrive снова отказал.
+    const again = missing.flatMap((l) => {
+      const entity = LATE_LISTS[l]
+      return entity && written.delete(entity) ? [entity] : []
+    })
+    if (again.length > 0) await save()
+    // Нет только этих справочников — так в архивах, снятых раньше: загрузка идёт и без них.
+    const optional = missing.every((l) => LATE_LISTS[l])
     if (missing.length > 0) {
       try {
         await sameAccount()
@@ -1272,12 +1285,15 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
         for (const l of missing) await archive.fetch(l, def, options.client, ctx)
       } catch (error) {
         if (!optional || !refused(error)) throw error
-        options.log(`Справочник полей задач не выгружен: ${(error as Error).message}`)
-        missing.length = 0
-        if (again) {
-          written.add('task')
-          await save()
+        options.log(`Справочник не выгружен (${missing.join(', ')}): ${(error as Error).message}`)
+        // Что успело выгрузиться, остаётся, и его записи пишутся ещё раз.
+        for (const l of [...missing]) {
+          if (await hasList(root, run, l)) continue
+          missing.splice(missing.indexOf(l), 1)
+          const entity = LATE_LISTS[l]
+          if (entity && again.includes(entity)) written.add(entity)
         }
+        if (again.length > 0) await save()
       }
     }
     for (const l of lists) {
