@@ -1,9 +1,15 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDb, type Database, migrateToLatest } from '@alpi/db'
-import { startTestDatabase, type TestDatabase } from '@alpi/db/testing'
+import {
+  createTempDir,
+  removeLeftovers,
+  startTestDatabase,
+  type TempDirKind,
+  type TestDatabase,
+} from '@alpi/db/testing'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll } from 'vitest'
 import { createPipedriveClient } from '../../pipedrive-filters/client.ts'
@@ -30,10 +36,17 @@ export interface Base {
   fake: FakePipedrive
 }
 
+/** Временные папки выгрузок. До crm-build/32 папки запусков (имя — дата) лежали прямо в них. */
+const ARCHIVE_DIRS: TempDirKind = {
+  prefix: 'pipedrive-bench-',
+  contents: /^(archive|\d{4}-\d{2}-\d{2}(-\d{1,3})?)$/,
+}
+
 let testDb: TestDatabase
 let admin: Kysely<Database>
 const password = randomBytes(16).toString('hex')
 const opened: Base[] = []
+const folders: string[] = []
 
 const baseUrl = (name: string, app = false) => {
   const url = new URL(testDb.connectionString)
@@ -45,6 +58,7 @@ const baseUrl = (name: string, app = false) => {
 /** База-шаблон до тестов файла, уборка — после: вызвать в начале файла. */
 export function loadBench(): void {
   beforeAll(async () => {
+    await removeLeftovers(tmpdir(), ARCHIVE_DIRS)
     testDb = await startTestDatabase()
     admin = createDb(testDb.connectionString)
     await sql`create database bench_template`.execute(admin)
@@ -72,8 +86,8 @@ export function loadBench(): void {
     for (const base of opened) {
       await base.app.destroy()
       await base.owner.destroy()
-      rmSync(base.archive, { recursive: true, force: true })
     }
+    for (const folder of folders) rmSync(folder, { recursive: true, force: true })
     await admin?.destroy()
     await testDb?.stop()
   })
@@ -86,11 +100,16 @@ export async function openBase(name: string, change: (state: State) => void): Pr
   const fake = fakePipedrive()
   fake.state.leads.clear()
   change(fake.state)
+  const folder = await createTempDir(tmpdir(), ARCHIVE_DIRS)
+  folders.push(folder)
+  // Отдельно от записи о прогоне: загрузка и тесты читают папку выгрузки целиком.
+  const archive = join(folder, 'archive')
+  mkdirSync(archive, { mode: 0o700 })
   const base = {
     owner,
     app: createDb(baseUrl(name, true)),
     appUrl: baseUrl(name, true),
-    archive: mkdtempSync(join(tmpdir(), 'pipedrive-bench-')),
+    archive,
     projects: await owner.selectFrom('project').select(['id', 'code']).execute(),
     fake,
   }

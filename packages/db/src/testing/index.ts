@@ -1,10 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import EmbeddedPostgres from 'embedded-postgres'
+import { createTempDir, DATABASE_DIRS, removeLeftovers } from './leftovers.ts'
 import { INITDB_FLAGS, LOOPBACK_FLAGS, withTimeout } from './server.ts'
 
+export { createTempDir, removeLeftovers, type TempDirKind } from './leftovers.ts'
 export { migrationsAfter } from './migrations.ts'
 export { type PersistentDatabase, startPersistentDatabase } from './persistent.ts'
 
@@ -33,17 +35,21 @@ export interface StartTestDatabaseOptions {
  *
  * Найденный порт освобождается до запуска PostgreSQL, и его может занять другой процесс. Тогда —
  * и только тогда — запуск повторяется с новой папкой на новом порту.
+ *
+ * Перед запуском убирает там же папки `alpi-pg-*` прерванных прогонов (leftovers.ts).
  */
 export async function startTestDatabase(
   options: StartTestDatabaseOptions = {},
 ): Promise<TestDatabase> {
   const findPort = options.findPort ?? findFreePort
+  const parentDir = options.parentDir ?? tmpdir()
+  await removeLeftovers(parentDir, DATABASE_DIRS)
   /** Журналы попыток, после которых запуск повторили. */
   const retried: string[] = []
   for (;;) {
     // Порт — до создания папки: если его не получить, удалять будет нечего.
     const port = options.port ?? (await findPort())
-    const root = await mkdtemp(path.join(options.parentDir ?? tmpdir(), 'alpi-pg-'))
+    const root = await createTempDir(parentDir, DATABASE_DIRS)
     const log: string[] = []
     try {
       return await launch(root, port, log)

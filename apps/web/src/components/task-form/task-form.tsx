@@ -85,6 +85,8 @@ export interface TaskFormProps {
   onCancel?: () => void
   /** Подпись кнопки отмены вместо «Скасувати» («Пропустити» окна следующей задачи). */
   cancelLabel?: string
+  /** Человек начал: набирает текст, изменил любое поле или отправил форму как есть. */
+  onEdited?: () => void
 }
 
 /** Дата и время задачи: порядок проверки перед сохранением. */
@@ -151,6 +153,7 @@ function TaskFormBody({
   onSaved,
   onCancel,
   cancelLabel,
+  onEdited,
   types,
   owners,
   links,
@@ -228,6 +231,7 @@ function TaskFormBody({
     setInvalid(null)
     setBadDate(null)
     setDraft(next)
+    onEdited?.()
   }
   const set = <K extends keyof TaskDraft>(key: K, value: TaskDraft[K]) =>
     update({ ...draft, [key]: value })
@@ -256,6 +260,7 @@ function TaskFormBody({
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    onEdited?.()
     if (draft.typeId === '') return setInvalid(t('errors.typeRequired'))
     for (const field of undated ? [] : DATE_FIELDS) {
       const type = field === 'startDate' || field === 'endDate' ? 'date' : 'time'
@@ -297,6 +302,8 @@ function TaskFormBody({
         className="task-form__fields"
         aria-label={title}
         onSubmit={submit}
+        // Недописанная дата и текст поиска привязки в черновик не попадают, но уже введены.
+        onInput={onEdited}
         noValidate
       >
         <Field label={t('form.subject')}>

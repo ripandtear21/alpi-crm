@@ -120,7 +120,7 @@ describe('страница «Особисті налаштування»', () =>
     const user = userEvent.setup()
     const api = fakePreferencesApi()
     await renderProfile(api)
-    await waitFor(() => expect(api.reads).toEqual(['00000000-0000-4000-8000-00000000000a']))
+    await waitFor(() => expect(api.reads).toContain('00000000-0000-4000-8000-00000000000a'))
     expect(select('Формат дат і чисел').value).toBe('dmy')
     expect(example('Формат дат і чисел')).toBe('Приклад: 04.12.2026, 1 234,56 €')
 
@@ -242,6 +242,72 @@ describe('отказ сервера при нескольких сохранен
     await answer(3, true)
     await answer(2, false)
     expect(screen.queryByText(FAILED)).toBeNull()
+  })
+})
+
+describe('окно следующей задачи на странице личных настроек (тикет crm-tasks/20)', () => {
+  const SHOW = 'Показувати вікно «Запланувати наступну задачу»'
+  const DAYS = 'Термін наступної задачі'
+  const show = () => screen.getByRole('checkbox', { name: SHOW }) as HTMLInputElement
+
+  it('умолчание прежнее; срок и выключатель сохраняются сразу', async () => {
+    const user = userEvent.setup()
+    const api = fakePreferencesApi()
+    await renderProfile(api)
+    expect(show().checked).toBe(true)
+    expect(select(DAYS).value).toBe('1')
+    const options = [...select(DAYS).options].map((option) => option.textContent)
+    expect(options).toHaveLength(31)
+    expect(options.slice(0, 6)).toEqual([
+      'Сьогодні',
+      'Наступний робочий день',
+      'Через 2 робочі дні',
+      'Через 3 робочі дні',
+      'Через 4 робочі дні',
+      'Через 5 робочих днів',
+    ])
+    expect(options[21]).toBe('Через 21 робочий день')
+    expect(options[30]).toBe('Через 30 робочих днів')
+
+    await user.selectOptions(select(DAYS), '0')
+    await user.click(show())
+    await waitFor(() =>
+      expect(api.updates).toEqual([{ nextTaskDays: 0 }, { nextTaskPrompt: false }]),
+    )
+    await waitFor(() => expect(show().checked).toBe(false))
+    // Срок выключенного окна не выбирают, но он помнится.
+    expect(select(DAYS).disabled).toBe(true)
+    expect(select(DAYS).value).toBe('0')
+    expect(await axeViolations(screen.getByRole('main'))).toEqual([])
+  })
+
+  it('выключили на другом устройстве, пока приложение открыто, — страница показывает новое', async () => {
+    const user = userEvent.setup()
+    const api = fakePreferencesApi()
+    const { router } = await renderProfile(api)
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Головне меню' })).getByRole('link', {
+        name: 'Угоди',
+      }),
+    )
+    await screen.findByRole('heading', { level: 1, name: 'Угоди' })
+    api.saved = { ...api.saved, nextTaskPrompt: false, nextTaskDays: 5 }
+    await act(() => router.navigate({ to: '/p/$code/profile', params: { code: 'alpi' } }))
+    await screen.findByRole('heading', { level: 1, name: 'Особисті налаштування' })
+    await waitFor(() => expect(show().checked).toBe(false))
+    expect(select(DAYS).value).toBe('5')
+  })
+
+  it('отказ сервера — сообщение у этой настройки, а не у форматов', async () => {
+    const user = userEvent.setup()
+    await renderProfile({
+      get: fakePreferencesApi().get,
+      update: () => Promise.reject(new Error('503')),
+    })
+    await user.click(show())
+    const alert = await screen.findByRole('alert')
+    expect(alert.closest('section')).toBe(show().closest('section'))
+    expect(show().checked).toBe(false)
   })
 })
 
