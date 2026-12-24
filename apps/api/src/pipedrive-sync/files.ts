@@ -471,11 +471,14 @@ async function remoteLinks(trx: Transaction<Database>): Promise<number[]> {
   return rows.map((row) => Number(row.id)).sort((a, b) => b - a)
 }
 
-/** Убирает прежнюю запись-ссылку `remote` файла: он перенесён. */
+/**
+ * Убирает прежнюю запись-ссылку `remote` файла: он перенесён. `updated_at` строки — время значений
+ * полей (writeUnmappedSection, fields.ts), раздел файлов его не сдвигает.
+ */
 async function dropRemoteLink(trx: Transaction<Database>, pdFileId: number): Promise<void> {
   const id = sql`${String(pdFileId)}::text`
   await sql`
-    update pipedrive_unmapped set updated_at = now(), data = case
+    update pipedrive_unmapped set data = case
       when (data -> ${FILES_KEY}::text) - ${id} = '{}'::jsonb then data - ${FILES_KEY}::text
       else data #- array[${FILES_KEY}::text, ${id}]
     end
@@ -510,8 +513,7 @@ async function writeLink(
       on conflict (project_id, entity_type, entity_id) do update set
         data = pipedrive_unmapped.data || jsonb_build_object(${FILES_KEY}::text,
           coalesce(pipedrive_unmapped.data -> ${FILES_KEY}::text, '{}'::jsonb)
-            || (excluded.data -> ${FILES_KEY}::text)),
-        updated_at = now()
+            || (excluded.data -> ${FILES_KEY}::text))
     `.execute(trx)
     return true
   })

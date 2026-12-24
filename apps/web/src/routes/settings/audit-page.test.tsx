@@ -485,6 +485,27 @@ describe('экран журнала', () => {
     expect(created).toMatch(/\| Створено збережений фільтр \| Теплі$/)
   })
 
+  it('закрытая строка о прежней копии сделки (тикет crm-pipedrive-sync/42): номер или что его нет', async () => {
+    const entry = (n: number, pipedriveId: string | null) => ({
+      id: `00000000-0000-4000-8000-00000000009${n}`,
+      occurredAt: '2026-12-24T12:00:00.000Z',
+      actor: null,
+      apiKey: null,
+      ip: null,
+      action: 'pipedrive_issue.closed' as const,
+      entityType: 'deal',
+      entityId: '00000000-0000-4000-8000-000000000090',
+      entityName: null,
+      details: { pipedriveId, left: null },
+    })
+    await renderAudit('uk', fakeAuditApi({ first: [entry(2, '1001'), entry(1, null)] }))
+    const [numbered, bare] = await rows()
+    const closed = (deal: string) =>
+      `Закрито проблему синхронізації | у попередньої копії угоди ${deal} залишилося створене в CRM`
+    expect(numbered).toContain(closed('№ 1001'))
+    expect(bare).toContain(closed('без номера'))
+  })
+
   it("слияние контактов (тикет crm-intake/01): запись с «Скасувати об'єднання», откат из журнала", async () => {
     const survivorId = '00000000-0000-4000-8000-0000000000a1'
     const mergedId = '00000000-0000-4000-8000-0000000000a2'

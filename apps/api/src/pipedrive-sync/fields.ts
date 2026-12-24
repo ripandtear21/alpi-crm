@@ -520,9 +520,10 @@ async function fillWaiting(
         const custom: Record<string, FieldValue> = {}
         const settled = new Set<string>()
         for (const [key, field] of opened) {
-          if (!(key in row.waiting)) continue
+          if (!Object.hasOwn(row.waiting, key)) continue
           const { code } = field
-          if (!row.merged && !(code in row.custom) && !row.edited.includes(`custom.${code}`)) {
+          const filled = Object.hasOwn(row.custom, code) || row.edited.includes(`custom.${code}`)
+          if (!row.merged && !filled) {
             const raw = row.waiting[key]
             const value = await convert(trx, key, field.type, raw, optionLinks, field.options)
             if (value === null) continue
@@ -1044,7 +1045,7 @@ export async function writeUnmappedSection(
   if (Object.keys(unmapped).length === 0) {
     await trx
       .updateTable('pipedrive_unmapped')
-      .set({ data: sql`data - ${key}::text`, updated_at: sql`now()` })
+      .set({ data: sql`data - ${key}::text` })
       .where('entity_type', '=', entity)
       .where('entity_id', '=', pdId)
       .where(sql<boolean>`data ? ${key}::text`)
@@ -1064,10 +1065,12 @@ export async function writeUnmappedSection(
         .columns(['project_id', 'entity_type', 'entity_id'])
         .doUpdateSet({
           data: sql`pipedrive_unmapped.data || excluded.data`,
-          updated_at: sql`now()`,
+          // Время строки — запись значений полей (fillWaiting): другой раздел его не сдвигает, иначе
+          // правка человека покажется старше их.
+          updated_at: sql`case when ${key === CUSTOM_FIELDS_KEY}::boolean then now()
+            else pipedrive_unmapped.updated_at end`,
         })
-        // Время строки — запись значений полей (fillWaiting): прежний другой раздел (товары сделки
-        // пишутся каждую ночь) его не сдвигает.
+        // Прежний другой раздел (товары сделки пишутся каждую ночь) строку не переписывает.
         .where(
           sql<boolean>`${key === CUSTOM_FIELDS_KEY}::boolean
             or pipedrive_unmapped.data || excluded.data <> pipedrive_unmapped.data`,
