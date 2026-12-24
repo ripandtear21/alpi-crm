@@ -1,12 +1,14 @@
 import { sql } from 'kysely'
 import { describe, expect, it, vi } from 'vitest'
 import { createPipedriveClient, PipedriveTimeout } from '../pipedrive-filters/client.ts'
+import { withSyncProject } from './context.ts'
+import { DEAL_PRODUCTS_KEY, writeUnmappedSection } from './fields.ts'
 import { CITY_KEY, LOAD_TOKEN, SOURCE_KEY, TASK_FIELDS } from './load-fake.ts'
 import { type FieldCache, newFieldCache, runPoll, runRefresh } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { lead } from './sync-fake.ts'
 import { type Base, load, loadBench, NOW, openBase, syncOptions } from './testing/load-bench.ts'
-import { idOf } from './testing/moved-deal.ts'
+import { idOf, projectOf } from './testing/moved-deal.ts'
 import { openIssueLines } from './testing/record-sets.ts'
 
 // Поле или вариант появились в Pipedrive между чтениями описаний, а их значение пришло раньше (тикет
@@ -449,9 +451,16 @@ describe('чего дописывание не трогает', () => {
     const second = { [WAY]: 2 }
     setDeals(base, { 1003: second, 1005: second, 1007: second, 1009: second })
     await pollWithin(base, cache)
+    // Раздел товаров сделки пишется и после правки: тот же, он её не отменяет.
+    const products = () =>
+      withSyncProject(base.app, projectOf(base, 'alpi'), (trx) =>
+        writeUnmappedSection(trx, 'deal', '1005', DEAL_PRODUCTS_KEY, { '7005': { tax: 1 } }),
+      )
+    await products()
     await edit(base, 1003, 'Спосіб', 'Перший')
     await edit(base, 1005, 'Спосіб', 'Перший')
     await edit(base, 1005, 'Спосіб', null)
+    await products()
     // Правка другого поля дописыванию не мешает.
     await edit(base, 1007, 'Місто', 'Київ')
     // Значение без строки журнала — тоже не чужое.

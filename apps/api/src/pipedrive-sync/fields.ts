@@ -488,7 +488,7 @@ async function fillWaiting(
   for (const type of UNMAPPED_TYPES[entity]) {
     let last: string | null = ''
     while (last !== null) {
-      // `updated_at` раздела — время записи версии: правки человека до неё значение не отменяют.
+      // `updated_at` — когда записаны значения версии: правки человека до неё их не отменяют.
       const { rows } = await sql<{
         id: string
         entity_id: string
@@ -1060,10 +1060,18 @@ export async function writeUnmappedSection(
       data: JSON.stringify({ [key]: unmapped }),
     })
     .onConflict((oc) =>
-      oc.columns(['project_id', 'entity_type', 'entity_id']).doUpdateSet({
-        data: sql`pipedrive_unmapped.data || excluded.data`,
-        updated_at: sql`now()`,
-      }),
+      oc
+        .columns(['project_id', 'entity_type', 'entity_id'])
+        .doUpdateSet({
+          data: sql`pipedrive_unmapped.data || excluded.data`,
+          updated_at: sql`now()`,
+        })
+        // Время строки — запись значений полей (fillWaiting): прежний другой раздел (товары сделки
+        // пишутся каждую ночь) его не сдвигает.
+        .where(
+          sql<boolean>`${key === CUSTOM_FIELDS_KEY}::boolean
+            or pipedrive_unmapped.data || excluded.data <> pipedrive_unmapped.data`,
+        ),
     )
     .execute()
   if (key === STANDARD_FIELDS_KEY) await raiseStandardDate(trx, entity, unmapped)
