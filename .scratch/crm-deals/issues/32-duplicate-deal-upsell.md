@@ -35,12 +35,17 @@ Source: пункт 16 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тест копии: каждый вид данных из пунктов 1 и 2.
+  - evidence: test-run pass · apps/api/src/deals/duplicate.test.ts, 31 тест, «что копируется» и «что не копируется»; CI run 51645816875, job vitest 1/6 success · linux - · f4ca82a3b7b0e94d88e3a0033245ca4bd6b3abc0
 - [ ] Тесты прав: скрытая группа полей, чужой ответственный, охват «свои», чужой проект, роль без права «создавать», ключ API.
+  - evidence: test-run pass · duplicate.test.ts «права того, кто копирует» и «ключ API», deals.test.ts «допродажа: права», api-key.test.ts; CI run 51645816875, jobs vitest 1/6 и 4/6 success · linux - · f4ca82a3b7b0e94d88e3a0033245ca4bd6b3abc0
 - [ ] Тест архивного и удалённого из пункта 5; повтор запроса не создаёт второй сделки.
+  - evidence: test-run pass · duplicate.test.ts «архивное и удалённое» и «повтор запроса»; CI run 51645816875, job vitest 1/6 success · linux - · f4ca82a3b7b0e94d88e3a0033245ca4bd6b3abc0
 - [ ] Тесты допродажи из открытой и проигранной сделки, с товарами и без; прежние проверки `DEAL_NOT_WON` заменены.
+  - evidence: test-run pass · duplicate.test.ts «допродажа из любой сделки», deal-card-page.test.tsx; CI run 51645816875, jobs vitest 1/6 и 4/6 success · linux - · f4ca82a3b7b0e94d88e3a0033245ca4bd6b3abc0
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 20 снимков .scratch/crm-deals/evidence/32-*.png, 390 и 1440 px, обе темы; настоящий интерфейс на подставных ответах API, данные выдуманные; GitHub run 51644718971, job «снимки» success · linux dev · f9853cf94eb4d4d3dba15490c9a07df3ba41dacb · scrub: 2026-12-24
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51645816875 · ci - · f4ca82a3b7b0e94d88e3a0033245ca4bd6b3abc0
 
 Проверка: линза `correctness`, по снимкам — вид.
 
