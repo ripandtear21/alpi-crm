@@ -753,13 +753,11 @@ describe('приёмка crm-integrations-api: сервис работает с 
         [PETRO, [], []],
       ] as const) {
         const q = encodeURIComponent(person.phone)
-        const { status, body } = await ask('GET', `/v1/search?q=${q}&deals_by_contact=true`)
-        const found = body as Record<'contacts' | 'deals', { items: { id: string }[] }>
-        expect({
-          status,
-          contacts: ids(found.contacts.items),
-          deals: ids(found.deals.items),
-        }).toEqual({ status: 200, contacts, deals })
+        type Found = Record<'contacts' | 'deals', { items: { id: string }[] }>
+        const plain = (await ask('GET', `/v1/search?q=${q}`)).body as Found
+        const linked = (await ask('GET', `/v1/search?q=${q}&deals_by_contact=true`)).body as Found
+        expect(ids(plain.contacts.items)).toEqual(contacts)
+        expect(ids(linked.deals.items)).toEqual(deals)
       }
       const count = await ask('GET', `/v1/deals/count?primary_contact=${olena.contact}`)
       expect((count.body as ListCount).count).toBe(0)

@@ -62,10 +62,14 @@ export const searchRoute = keyRoute({
           description: `Что искать. Короче ${MIN_QUERY_LENGTH} символов — пустой ответ, длиннее ${MAX_QUERY_LENGTH} — 400 \`INVALID_SEARCH\``,
           example: 'Тестова',
         }),
-      deals_by_contact: z.string().optional().openapi({
-        description:
-          '`true` — телефон и email ищут ещё и сделки по их основному контакту, а у сделки приходит `contact`',
-      }),
+      deals_by_contact: z
+        .string()
+        .optional()
+        .openapi({
+          description:
+            '`true` — искать только сделки, в том числе по имени, телефону и email основного контакта; у ' +
+            'сделки приходит `contact`, группы контактов и организаций пустые',
+        }),
     }),
   },
   responses: {

@@ -875,7 +875,8 @@ function labelsOf(view: ContactView): Record<string, string> | undefined {
 /**
  * Правка контакта. Зовут маршруты и отмена изменений ключа (history/key-undo/contact-keys.ts); у
  * отмены `leaving` — email, которые она сейчас уберёт у других контактов: «возможного дубля» с ними
- * нет; `phoneLabels` — подписи возвращаемых номеров.
+ * нет; `phoneLabels` — подписи возвращаемых номеров; `inTrash` — и у контакта в корзине: «возможный
+ * дубль» ему проверит восстановление.
  */
 export async function updateContact(
   ctx: ContactContext,
@@ -884,14 +885,20 @@ export async function updateContact(
   {
     leaving = [],
     phoneLabels,
-  }: { leaving?: readonly LeavingEmail[]; phoneLabels?: ReadonlyMap<string, string> } = {},
+    inTrash = false,
+  }: {
+    leaving?: readonly LeavingEmail[]
+    phoneLabels?: ReadonlyMap<string, string>
+    inTrash?: boolean
+  } = {},
 ): Promise<Result<SavedContactView>> {
   // Ключи — до строки контакта: тот же порядок блокировок, что у приёма регистраций.
   await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
   const found = await writableContact(ctx, id)
   if (!found.ok) return found
   const row = found.value
-  if (row.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
+  const trashed = row.deleted_at !== null
+  if (trashed && !inTrash) return refuse(404, 'CONTACT_NOT_FOUND')
   if (
     input.organizationId &&
     input.organizationId !== row.organization_id &&
@@ -909,7 +916,9 @@ export async function updateContact(
   // Поле «всегда» не очищается; правка других полей старого контакта с пустым полем проходит.
   const cleared = requiredFieldsOutcome(await clearedRequired(ctx, 'contact', null, custom.value))
   if (!cleared.ok) return cleared
-  const duplicateOf = await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
+  const duplicateOf = trashed
+    ? null
+    : await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
   const before = await contactView(ctx, row)
   await ctx.db
     .updateTable('contact')

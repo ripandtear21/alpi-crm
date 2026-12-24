@@ -11,7 +11,7 @@ Kind: pr · Epic: crm-integrations-api · Ticket: 31 · PR: - · Language: ru
 
 ## 2. Поиск — с правами ключа, а не человека
 
-Code: `apps/api/src/search/search.ts:254-260` · key lines: 254, 258
+Code: `apps/api/src/search/search.ts:323-329` · key lines: 323, 327
 ```ts
   const access = await requestAccess(c)
   // projectContext уже проверил участие или ключ; пропасть они могли только в этой же транзакции.
@@ -168,4 +168,4 @@ Code: `apps/web/src/routes/settings/members-page.tsx:252-257` · key lines: 254,
    - Строки: `apps/api/src/history/key-undo/directories.ts:294-309`
 3. У роли ключа нет права смотреть контакты. Что вернёт ему поиск по телефону клиента?
    - Ответ: пустой раздел контактов без отказа: права проверяются у каждого раздела отдельно.
-   - Строки: `apps/api/src/search/search.ts:254-260`
+   - Строки: `apps/api/src/search/search.ts:323-329`
