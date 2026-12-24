@@ -410,21 +410,24 @@ describe('карточка сделки: статусы', () => {
       target: { value: '700' },
     })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    // Ушёл только бюджет; договор по-прежнему пуст — снова форма, в ней нечего заполнять.
+    // Ушёл только бюджет; договор по-прежнему пуст — та же форма, введённый бюджет на месте:
+    // отказ его не записал.
     await waitFor(() => expect(api.sentCustom).toEqual([{ budget: '700' }]))
-    const again = await screen.findByRole('dialog', {
-      name: 'Заповніть поля для етапу «Рішення»',
-    })
-    await waitFor(() => expect(within(again).queryByRole('textbox', { name: 'Бюджет' })).toBeNull())
-    expect(within(again).getByText(readOnlyNote)).toBeTruthy()
-    expect(within(again).queryByRole('button', { name: 'Зберегти' })).toBeNull()
+    const save = within(dialog).getByRole('button', { name: 'Зберегти' })
+    await waitFor(() => expect(save.getAttribute('aria-busy')).not.toBe('true'))
+    const budget = within(dialog).getByRole('textbox', { name: 'Бюджет' }) as HTMLInputElement
+    expect(budget.value).toBe('700')
+    expect(within(dialog).getByText(readOnlyNote)).toBeTruthy()
     expect(api.deals[0]?.stageId).toBe(STAGES.contact)
   })
 
   // Обязательные системные поля (тикет crm-fields/11): в той же форме, одним запросом со сменой этапа.
   describe('обязательные системные поля', () => {
-    const toDecision = async (api: FakeDealCardApi) => {
-      await renderCard({ api })
+    const toDecision = async (
+      api: FakeDealCardApi,
+      fields?: ReturnType<typeof fakeCustomFieldsApi>,
+    ) => {
+      await renderCard({ api, ...(fields ? { fields } : {}) })
       const path = screen.getByRole('list', { name: 'Етапи воронки' })
       fireEvent.click(within(path).getByRole('button', { name: 'Рішення' }))
       return screen.findByRole('dialog', { name: 'Заповніть поля для етапу «Рішення»' })
@@ -467,6 +470,63 @@ describe('карточка сделки: статусы', () => {
         { amount: 0, contactPhone: '+380 50 000 00 11', contactEmail: 'pokupets@example.com' },
       ])
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it('повтору отказали с новым полем — форма та же: введённое на месте и уходит снова', async () => {
+      const api = fakeDealCardApi()
+      api.required = { [STAGES.decision]: ['budget'] }
+      api.requiredSystem = { [STAGES.decision]: [{ code: 'amount', fillable: true }] }
+      const group = fieldGroup()
+      const fields = fakeCustomFieldsApi({
+        groups: [group],
+        fields: [
+          fieldDef({ groupId: group.id, code: 'budget', nameUk: 'Бюджет' }),
+          fieldDef({ groupId: group.id, code: 'offer', nameUk: 'Що пропонуємо' }),
+        ],
+      })
+      const dialog = await toDecision(api, fields)
+      const amount = within(dialog).getByLabelText('Сума * (EUR)') as HTMLInputElement
+      fireEvent.change(amount, { target: { value: '250' } })
+      const budget = within(dialog).getByRole('textbox', { name: 'Бюджет' }) as HTMLInputElement
+      fireEvent.change(budget, { target: { value: '700' } })
+
+      // Пока форму заполняли, администратор потребовал на этапе ещё телефон и своё поле.
+      api.required[STAGES.decision]?.push('offer')
+      api.requiredSystem[STAGES.decision]?.push({ code: 'contactPhone', fillable: true })
+      save(dialog)
+      const phone = await within(dialog).findByLabelText('Телефон контакту *')
+      expect(amount.isConnected).toBe(true)
+      expect(amount.value).toBe('250')
+      expect(budget.isConnected).toBe(true)
+      expect(budget.value).toBe('700')
+      fireEvent.change(phone, { target: { value: '+380 50 000 00 12' } })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Що пропонуємо' }), {
+        target: { value: 'Курс 2' },
+      })
+      save(dialog)
+      await waitFor(() => expect(api.deals[0]?.stageId).toBe(STAGES.decision))
+      expect(api.sentFill.at(-1)).toEqual({ amount: 250, contactPhone: '+380 50 000 00 12' })
+      expect(api.sentCustom.at(-1)).toEqual({ budget: '700', offer: 'Курс 2' })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it.each([
+      ['стёртая сумма — «не указана»', '', null],
+      ['введённый 0 — указанный ноль', '0', 0],
+    ])('правка суммы в карточке: %s', async (_name, typed, sent) => {
+      const { api } = await renderCard()
+      fireEvent.click(await screen.findByRole('button', { name: 'Змінити: Сума' }))
+      const input = screen.getByRole('spinbutton', { name: 'Сума' })
+      fireEvent.change(input, { target: { value: typed } })
+      fireEvent.click(
+        within(screen.getByRole('form', { name: 'Сума' })).getByRole('button', {
+          name: 'Зберегти',
+        }),
+      )
+      await waitFor(() => expect(api.sentUpdates).toEqual([{ amount: sent }]))
+      await waitFor(() =>
+        expect(screen.getByTestId('deal-amount').textContent).toBe('0\u00a0€'),
+      )
     })
 
     it('заполнить не может — названия полей и просьба к администратору, без «Зберегти»', async () => {
@@ -1319,6 +1379,43 @@ describe('карточка сделки: допродажа', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
     await waitFor(() => expect(api.deals).toHaveLength(2))
     expect(api.sentFill).toEqual([{ amount: 450.5 }])
+  })
+
+  // Тикет crm-fields/11: «Перенести товари» сам заполняет обязательные товары.
+  describe('обязательные товары первого этапа', () => {
+    async function refusedUpsell(api: FakeDealCardApi) {
+      api.requiredSystem = { [STAGES.upsellFirst]: [{ code: 'products', fillable: true }] }
+      await renderCard({ api })
+      fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+      return screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    }
+    const create = (dialog: HTMLElement) =>
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    const withProducts = (dialog: HTMLElement) =>
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Перенести товари' }))
+
+    it('с «Перенести товари» форма строку не требует', async () => {
+      const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+      const dialog = await refusedUpsell(api)
+      create(dialog)
+      expect(await within(dialog).findByRole('group', { name: 'Товари *' })).toBeTruthy()
+      withProducts(dialog)
+      expect(within(dialog).queryByRole('group', { name: 'Товари *' })).toBeNull()
+      create(dialog)
+      await waitFor(() => expect(api.deals).toHaveLength(2))
+      expect(api.deals[1]?.products).toHaveLength(1)
+      expect(api.sentFill).toEqual([])
+    })
+
+    it('перенести нечего (товары в архиве) — отказ, и строка набирается в форме', async () => {
+      const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+      api.notCopied = ['products']
+      const dialog = await refusedUpsell(api)
+      withProducts(dialog)
+      create(dialog)
+      expect(await within(dialog).findByRole('group', { name: 'Товари *' })).toBeTruthy()
+      expect(api.deals).toHaveLength(1)
+    })
   })
 
   // Тикет crm-deals/32: допродажа — из сделки в любом статусе, у открытой и проигранной — в «⋯».

@@ -366,6 +366,43 @@ describe('обязательные системные поля сделки', ()
       await json(await toStage(id, at.stages[1]))
     })
 
+    it('стёртая сумма (null) — не указана: 0 в ответе, этап её снова требует; введённый 0 — заполнена', async () => {
+      const at = await place('amount')
+      const id = await deal(at, { amount: 40, amount_entered: true })
+      const patch = async (amount: number | null) =>
+        json<DealView>(await call('PATCH', `/deals/${id}`, { amount }))
+      expect((await patch(null)).amount).toBe(0)
+      expect(await stored(id)).toMatchObject({ amount: '0.00', amount_entered: false })
+      expect(await historyOf(id)).toEqual(['amount'])
+      expect(await eventsOf(id)).toEqual(['deal.updated'])
+      await refused(toStage(id, at.stages[1]), can('amount'))
+
+      expect((await patch(0)).amount).toBe(0)
+      await json(await toStage(id, at.stages[1]))
+
+      // На самом этапе стереть можно: проверяет переход. Отметка ушла, а сумма та же — ни строки
+      // истории, ни события.
+      const [history, events] = [await historyOf(id), await eventsOf(id)]
+      await patch(null)
+      expect(await stored(id)).toMatchObject({ stage_id: at.stages[1], amount_entered: false })
+      expect(await historyOf(id)).toEqual(history)
+      expect(await eventsOf(id)).toEqual(events)
+      await refused(toStage(id, at.stages[2]), can('amount'))
+    })
+
+    it('сумма null в `fill` ничего не заполняет и прежнюю сумму не стирает', async () => {
+      const at = await place('amount')
+      const empty = await deal(at)
+      await refused(toStage(empty, at.stages[1], { fill: { amount: null } }), can('amount'))
+      const known = await deal(at, { amount: 40, amount_entered: true })
+      await json(await toStage(known, at.stages[1], { fill: { amount: null } }))
+      expect(await stored(known)).toMatchObject({
+        stage_id: at.stages[1],
+        amount: '40.00',
+        amount_entered: true,
+      })
+    })
+
     it('«лише при виграші» на этапах не требуется; «с этапа X» требуется и при выигрыше', async () => {
       const at = await place()
       await setRules(at, [
@@ -435,6 +472,11 @@ describe('обязательные системные поля сделки', ()
       expect(job.errors).toEqual([])
       expect((await stored(id)).amount_entered).toBe(true)
       await json(await toStage(id, at.stages[1]))
+
+      const erased = await ops.bulk(admin, 'deals.amount', [id], { amount: null, currency: 'EUR' })
+      expect(erased.errors).toEqual([])
+      expect((await stored(id)).amount_entered).toBe(false)
+      await refused(toStage(id, at.stages[2]), can('amount'))
     })
 
     it('создание сразу на этапе: поля — в самом теле, новый контакт с телефоном считается', async () => {
@@ -462,6 +504,11 @@ describe('обязательные системные поля сделки', ()
       const { amount: _amount, ...noAmount } = filled
       await refused(
         create({ ...noAmount, contact: { firstName: 'Зайва', phones: [phone()] } }),
+        can('amount'),
+      )
+      // Сумма null — как не переданная.
+      await refused(
+        create({ ...filled, amount: null, contact: { firstName: 'Зайва', phones: [phone()] } }),
         can('amount'),
       )
       expect(await people()).toHaveLength(before)
@@ -511,6 +558,37 @@ describe('обязательные системные поля сделки', ()
         }),
       )
       expect(await stored(id)).toMatchObject({ stage_id: at.stages[1], amount: '12.50' })
+    })
+
+    it('ключ API: повтор с тем же Idempotency-Key после успеха — тот же ответ, строки не задваиваются', async () => {
+      const at = await place('products')
+      const key = await createApiKey(
+        h,
+        admin,
+        project,
+        await createRole(h, project, fullPermissions()),
+      )
+      const id = await deal(at)
+      const headers = { 'Idempotency-Key': randomUUID() }
+      const send = async () =>
+        json<DealView>(
+          await key.call(ops.app, 'POST', `/v1/deals/${id}/stage`, {
+            headers,
+            body: {
+              stageId: at.stages[1],
+              fill: { products: [{ productId: product, quantity: 2, unitPrice: 5 }] },
+            },
+          }),
+        )
+      const first = await send()
+      expect(first.products).toHaveLength(1)
+      expect(await send()).toEqual(first)
+      const lines = await h.owner
+        .selectFrom('deal_product')
+        .select('quantity')
+        .where('deal_id', '=', id)
+        .execute()
+      expect(lines).toHaveLength(1)
     })
   })
 
@@ -631,6 +709,18 @@ describe('обязательные системные поля сделки', ()
       expect([403, 404]).toContain(forced.status)
       expect(await phonesOf(client)).toEqual([])
       expect((await stored(id)).stage_id).toBe(at.stages[0])
+    })
+
+    it('товары без права их видеть: заполнить нельзя — выбрать их не из чего', async () => {
+      const at = await place('products')
+      const user = await member((permissions) => {
+        permissions.actions.products = []
+      })
+      const id = await deal(at, { owner_id: user.id })
+      await refused(
+        as(user)('POST', `/deals/${id}/stage`, { stageId: at.stages[1] }),
+        cannot('products'),
+      )
     })
 
     it('ключ без «передачи сделок» ответственного не ставит; человек ставит себя', async () => {
@@ -779,7 +869,11 @@ describe('обязательные системные поля сделки', ()
         }),
       )
       await json(await as(key)('PATCH', `/deals/${entered}`, { amount: 5 }))
+      const erased = await deal(at, { amount: 40, amount_entered: true })
+      await json(await as(key)('PATCH', `/deals/${erased}`, { amount: null }))
+      expect(await stored(erased)).toMatchObject({ amount: '0.00', amount_entered: false })
       await undoKey(key, from)
+      expect(await stored(erased)).toMatchObject({ amount: '40.00', amount_entered: true })
       expect(await stored(empty)).toMatchObject({
         stage_id: at.stages[0],
         amount: '0.00',

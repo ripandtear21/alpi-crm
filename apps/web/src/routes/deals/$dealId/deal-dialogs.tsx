@@ -8,6 +8,7 @@ import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fie
 import type { FieldDraft } from '../../../components/custom-fields/field-values.ts'
 import {
   collectRequired,
+  mergeSystemMissing,
   type RequiredFieldProblem,
   readRequiredFieldsMissing,
   requiredDrafts,
@@ -251,9 +252,14 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   // Обязательные системные поля этапа (тикет crm-fields/11) — из отказа сервера; отвеченные раньше
   // остаются: их значения уходят и со следующей попыткой.
   const [missing, setMissing] = useState<readonly MissingSystemField[]>([])
+  // «Перенести товари» сам заполняет обязательные товары. Отказали и с ним — в новую сделку не
+  // перешло ни строки (все товары в архиве): тогда строки нужны из формы.
+  const [nothingCopied, setNothingCopied] = useState(false)
+  const asked =
+    withProducts && !nothingCopied ? missing.filter((field) => field.code !== 'products') : missing
   const system = useSystemFieldsForm({
     projectId: card.projectId,
-    missing,
+    missing: asked,
     deal: {
       currency: withProducts ? card.deal.currency : 'EUR',
       primaryContactId: card.deal.primaryContactId,
@@ -316,10 +322,10 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
           ? readRequiredFieldsMissing(failure.code, failure.details)?.system
           : undefined
       if (refused) {
-        setMissing((current) => [
-          ...current.filter((field) => !refused.some((next) => next.code === field.code)),
-          ...refused,
-        ])
+        setMissing((current) => mergeSystemMissing(current, refused))
+        if (withProducts && refused.some((field) => field.code === 'products')) {
+          setNothingCopied(true)
+        }
       }
     } else if (created.deal.notCopied.length > 0) setPartial(created.deal)
     else await open(created.deal.id)
@@ -349,6 +355,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             onChange={(event) => {
               setPipelineId(event.target.value)
               setMissing([])
+              setNothingCopied(false)
             }}
           >
             {pipelines.map((item) => (
@@ -381,7 +388,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             onChange={(event) => setWithProducts(event.target.checked)}
           />
         )}
-        {required.length + readOnly.length + missing.length > 0 && (
+        {required.length + readOnly.length + asked.length > 0 && (
           <fieldset className="deal-card__required">
             <legend>{t('upsell.required')}</legend>
             {system.inputs}

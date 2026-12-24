@@ -440,6 +440,21 @@ describe('канбан воронки', () => {
       expect(amount.value).toBe('99')
       expect(api.deals[0]?.stageId).toBe(STAGE_NEW)
 
+      for (const [status, code, text] of [
+        [503, 'RECORDS_BUSY', 'Записи саме змінював хтось інший. Спробуйте ще раз.'],
+        [
+          409,
+          'CONTACT_IS_PARTICIPANT',
+          'Цей контакт — учасник угоди; спершу приберіть його з учасників.',
+        ],
+        [404, 'CONTACT_NOT_FOUND', 'Контакт не знайдено.'],
+      ] as const) {
+        api.failNext = new DealsApiError(status, code)
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+        expect(await within(dialog).findByText(text)).toBeTruthy()
+        expect(amount.value).toBe('99')
+      }
+
       fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       await cardIn('Контакт', 'Без суми')
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

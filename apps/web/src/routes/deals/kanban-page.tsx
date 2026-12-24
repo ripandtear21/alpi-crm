@@ -1391,8 +1391,8 @@ function BoardView({
       )}
       {filling && (
         <RequiredFieldsDialog
-          // Новый отказ — новая форма: черновики берутся из нового списка полей.
-          key={JSON.stringify(filling.missing)}
+          // Другое действие — новая форма; новый отказ на то же — та же, введённое остаётся.
+          key={`${filling.deal.id}:${filling.title}`}
           projectId={projectId}
           title={filling.title}
           missing={filling.missing}

@@ -140,7 +140,8 @@ export interface StageDays {
 /** Изменение полей сделки: только названные поля. */
 export interface DealChange {
   title?: string
-  amount?: number
+  /** null — сумма не указана (0 — указанный ноль, тикет crm-fields/11). */
+  amount?: number | null
   currency?: DealCurrency
   expectedCloseDate?: string | null
   /** Даты сделки, моменты ISO (тикет crm-deals/28): выигрыша — у выигранной, проигрыша — у проигранной. */

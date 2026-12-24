@@ -154,6 +154,7 @@ const updates = (api: FakeListsApi, method = 'updateDeal') =>
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   window.localStorage.clear()
 })
 
@@ -330,32 +331,53 @@ describe('правка в ячейке списка сделок (тикет crm
       expect(alert()).toBeNull()
     })
 
-    it('отказ из окна обязательных полей снимает новая смена этапа той же сделки', async () => {
-      const { api } = setup()
-      api.stageRequirements[LIST_STAGE_CALL] = ['budget']
-      await renderList(api)
-      const change = async () => {
-        fireEvent.click(await pencil('Альфа', 'Етап'))
-        const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
-        fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
-        fireEvent.keyDown(stage, { key: 'Enter' })
-        const dialog = await screen.findByRole('dialog', { name: /Заповніть поля/ })
-        fireEvent.change(within(dialog).getByRole('textbox', { name: /Поле budget/ }), {
-          target: { value: '15 000' },
-        })
-        return dialog
-      }
-      const first = await change()
-      api.failNext = new ListsApiError(500, 'INTERNAL')
-      fireEvent.click(within(first).getByRole('button', { name: 'Зберегти' }))
-      await waitFor(() => expect(alert()).toMatch(/Етап/))
+  })
 
-      const second = await change()
-      expect(alert()).toBeNull()
-      fireEvent.click(within(second).getByRole('button', { name: 'Зберегти' }))
-      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
-      expect(alert()).toBeNull()
-    })
+  // Тикет crm-fields/11: любой отказ повтора — в самом окне, введённое в нём остаётся.
+  it.each([
+    [
+      'контакт уже участник',
+      new ListsApiError(409, 'CONTACT_IS_PARTICIPANT'),
+      'Етап не змінено: цей контакт — учасник угоди, спершу приберіть його з учасників.',
+    ],
+    [
+      'нет права',
+      new ListsApiError(403, 'PERMISSION_DENIED'),
+      'Етап не змінено: немає права на цю дію.',
+    ],
+    [
+      'записи заняты',
+      new ListsApiError(503, 'RECORDS_BUSY'),
+      'Етап не змінено: записи саме змінював хтось інший, спробуйте ще раз.',
+    ],
+    ['отказ без своего текста', new ListsApiError(500, 'INTERNAL'), 'Етап не змінено. Спробуйте'],
+    ['обрыв сети', new TypeError('Failed to fetch'), 'Етап не змінено: Немає мережі.'],
+  ])('отказ повтора из окна обязательных полей: %s — окно открыто, введённое на месте', async (_name, failure, message) => {
+    const online = vi
+      .spyOn(window.navigator, 'onLine', 'get')
+      .mockReturnValue(failure instanceof ListsApiError)
+    const { api } = setup()
+    api.stageRequirements[LIST_STAGE_CALL] = ['budget']
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Етап'))
+    const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
+    fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
+    fireEvent.keyDown(stage, { key: 'Enter' })
+    const dialog = await screen.findByRole('dialog', { name: /Заповніть поля/ })
+    const budget = within(dialog).getByRole('textbox', { name: /Поле budget/ }) as HTMLInputElement
+    fireEvent.change(budget, { target: { value: '15 000' } })
+    api.failNext = failure
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    expect((await within(dialog).findByRole('alert')).textContent).toContain(message)
+    expect(budget.isConnected).toBe(true)
+    expect(budget.value).toBe('15 000')
+    expect(api.rows.deals.find((d) => d.title === 'Альфа')?.stageId).not.toBe(LIST_STAGE_CALL)
+
+    online.mockRestore()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('своё текстовое поле: Enter сохраняет; ответственный — выбор из списка', async () => {
@@ -539,6 +561,26 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(
       within(await rowOf('Альфа')).queryByRole('button', { name: 'Змінити «Поле locked»' }),
     ).toBeNull()
+  })
+
+  // Тикет crm-fields/11: пустое поле — «сумма не указана», а не ноль.
+  it.each([
+    ['стёртая — null', '', null],
+    ['введённый 0 — ноль', '0', 0],
+  ])('сумма: %s', async (_name, typed, sent) => {
+    const { api, deal } = setup()
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Сума'))
+    const input = within(await rowOf('Альфа')).getByRole('spinbutton', { name: 'Сума' })
+    fireEvent.change(input, { target: { value: typed } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(updates(api)).toEqual([
+        { method: 'updateDeal', entity: deal.id, value: { amount: sent } },
+      ]),
+    )
+    await waitFor(async () => expect(text(await rowOf('Альфа'))).not.toMatch(/1 000/))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('отказ сохранения: значение возвращается, сообщение — в live-области', async () => {

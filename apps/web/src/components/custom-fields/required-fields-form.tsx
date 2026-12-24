@@ -14,6 +14,7 @@ import { FieldEditor, type FieldMember, useFieldLocale } from './field-editor.ts
 import { type FieldDraft, problemKey } from './field-values.ts'
 import {
   collectRequired,
+  mergeMissing,
   type RequiredFieldProblem,
   requiredDrafts,
   splitByAccess,
@@ -125,12 +126,13 @@ export function RequiredFieldInputs({
  * пользователь видит: по ним — редакторы. Поле из ответа без описания (описания устарели), поля
  * групп «только чтение» (по `permissions`) и поля скрытых от роли групп заполнить здесь нельзя —
  * о них только строка; их значения форма не отправляет. Системные поля отдаются отдельно, `fill`;
- * `deal` и `userId` нужны им.
+ * `deal` и `userId` нужны им. Повтору отказали с другим списком (новый `missing`) — форма та же:
+ * введённое на месте, новые поля добавлены (mergeMissing). Другое действие — другой `key`.
  */
 export function RequiredFieldsDialog({
   projectId,
   title,
-  missing,
+  missing: refused,
   fields,
   values = {},
   deal,
@@ -162,9 +164,22 @@ export function RequiredFieldsDialog({
   const { t } = useTranslation('custom-fields')
   const locale = useFieldLocale()
   const formId = useId()
-  const described = missing.fields.flatMap((code) => fields.filter((f) => f.code === code))
-  const { editable: shown, readOnly } = splitByAccess(described, permissions)
-  const unknown = missing.names.filter((name) => !described.some((f) => f.code === name.code))
+  const describe = (codes: readonly string[]) =>
+    splitByAccess(
+      codes.flatMap((code) => fields.filter((f) => f.code === code)),
+      permissions,
+    )
+  // Последний отказ и всё, о чём форма уже спрашивала: обновляются при отрисовке, а не эффектом, —
+  // ни одного кадра без введённого.
+  const [asked, setAsked] = useState({ refused, missing: refused })
+  let { missing } = asked
+  if (asked.refused !== refused) {
+    const editable = describe(missing.fields).editable.map((field) => field.code)
+    missing = mergeMissing(missing, refused, editable)
+    setAsked({ refused, missing })
+  }
+  const { editable: shown, readOnly } = describe(missing.fields)
+  const unknown = missing.names.filter((name) => !fields.some((f) => f.code === name.code))
   // Описания полей могут прийти позже формы: черновика поля нет — он из значения записи.
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(shown, values), ...edited }

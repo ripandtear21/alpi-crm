@@ -143,8 +143,9 @@ function isFillable(
     // Себя на сделку очереди ставит каждый, у ключа API «себя» нет (deals.ts, resolveOwner).
     case 'ownerId':
       return ctx.actorId !== null || hasStandalone(permissions, 'transfer_deals')
+    // Без права видеть товары выбрать их в форме не из чего.
     case 'products':
-      return can(permissions, 'deals', 'edit')
+      return can(permissions, 'deals', 'edit') && can(permissions, 'products', 'view')
     case 'contactPhone':
     case 'contactEmail':
       if (!can(permissions, 'contacts', 'edit')) return false

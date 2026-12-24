@@ -224,7 +224,8 @@ function readCurrency(value: unknown): DealCurrency | undefined {
 /** Поля сделки, общие для создания и изменения; отсутствующее поле не меняется. */
 export interface DealFields {
   title?: string
-  amount?: number
+  /** null — сумма не указана: в базе 0, обязательную «Суму» такая сделка не проходит. */
+  amount?: number | null
   currency?: DealCurrency
   organizationId?: string | null
   expectedCloseDate?: string | null
@@ -264,7 +265,7 @@ export function readFields(
     fields.title = title
   }
   if (body.amount !== undefined) {
-    const amount = readPrice(body.amount)
+    const amount = body.amount === null ? null : readPrice(body.amount)
     if (amount === undefined) return invalid('amount')
     fields.amount = amount
   }
@@ -329,11 +330,15 @@ function inFill<T>(result: Result<T>): Result<T> {
     : { ...result, details: { ...result.details, path: path === '' ? 'fill' : `fill.${path}` } }
 }
 
-/** `fill` тела: только поля, которые бывают обязательными; снять значение (null) им нельзя. */
+/**
+ * `fill` тела: только поля, которые бывают обязательными; снять значение (null) им нельзя. Сумма
+ * null — «не указана», как у создания: она ничего не заполняет и прежнюю не стирает.
+ */
 function readFill(value: unknown): Result<DealFill | undefined> {
   if (value === undefined) return ok(undefined)
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return invalid('fill')
-  const body = value as Record<string, unknown>
+  const body = { ...(value as Record<string, unknown>) }
+  if (body.amount === null) delete body.amount
   const wrong =
     unknownKey(body, REQUIRABLE_SYSTEM_FIELDS) ??
     Object.keys(body).find((key) => body[key] === null)
@@ -831,7 +836,7 @@ async function createDeal(
         contactId: id,
         organizationId: fields.value.organizationId ?? null,
         amount: fields.value.amount ?? 0,
-        amountEntered: fields.value.amount !== undefined,
+        amountEntered: fields.value.amount != null,
         currency: fields.value.currency ?? DEFAULT_CURRENCY,
         ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
         expectedCloseDate: fields.value.expectedCloseDate ?? null,
@@ -1231,7 +1236,8 @@ async function updateDeal(
 
 /**
  * Что записать сделке `row`, чтобы её поля стали `input`, — с проверкой ссылок и прав: правка полей
- * (editDeal) и `fill` (placeDeal). Названная сумма — указанная, в том числе ноль поверх нуля.
+ * (editDeal) и `fill` (placeDeal). Число — указанная сумма, в том числе ноль поверх нуля; null
+ * стирает её вместе с отметкой.
  */
 async function fieldsSet(
   ctx: DealContext,
@@ -1241,8 +1247,8 @@ async function fieldsSet(
   const set: DealSet = {}
   if (input.title !== undefined) set.title = input.title
   if (input.amount !== undefined) {
-    set.amount = input.amount
-    set.amount_entered = true
+    set.amount = input.amount ?? 0
+    set.amount_entered = input.amount !== null
   }
   if (input.currency !== undefined) set.currency = input.currency
   if (input.expectedCloseDate !== undefined) set.expected_close_date = input.expectedCloseDate

@@ -51,6 +51,43 @@ export function readRequiredFieldsMissing(
 }
 
 /**
+ * Недостающие системные поля после нового отказа `next`: спрошенные раньше (`asked`) остаются.
+ * Отказ ничего не записал, поэтому их значения нужны и следующей попытке, а в новом отказе этих
+ * полей уже нет. Поле из нового отказа — как в нём; «заповнити не можна» из прежнего — уже не ответ.
+ */
+export function mergeSystemMissing(
+  asked: readonly MissingSystemField[],
+  next: readonly MissingSystemField[],
+): MissingSystemField[] {
+  const answered = asked.filter(
+    (field) => field.fillable && !next.some((item) => item.code === field.code),
+  )
+  return [...answered, ...next]
+}
+
+/**
+ * То же для всего отказа: из своих полей остаются `editable` — те, что человек заполнял в форме.
+ * Прежние поля — на своих местах, новые — после них.
+ */
+export function mergeMissing(
+  asked: RequiredFieldsMissing,
+  next: RequiredFieldsMissing,
+  editable: readonly string[],
+): RequiredFieldsMissing {
+  const kept = asked.fields.filter((code) => editable.includes(code) || next.fields.includes(code))
+  const named = asked.names.filter(
+    (name) => kept.includes(name.code) && !next.names.some((item) => item.code === name.code),
+  )
+  const system = mergeSystemMissing(asked.system ?? [], next.system ?? [])
+  return {
+    fields: [...kept, ...next.fields.filter((code) => !kept.includes(code))],
+    names: [...named, ...next.names],
+    hiddenCount: next.hiddenCount,
+    ...(system.length > 0 ? { system } : {}),
+  }
+}
+
+/**
  * Поля сделки, обязательные в воронке `pipeline`, чтобы поставить её на этап `stageId` («всегда» и
  * «с этапа X», где X не позже выбранного) или выиграть («всегда» и любое правило воронки) — как
  * StageTarget сервера (apps/api/src/deals/stage-requirements.ts). Только видимые в воронке и не

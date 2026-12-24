@@ -204,7 +204,7 @@ export interface FakeListsApi extends ListsApi {
   /** Сколько записей массовая операция обрабатывает за один опрос. */
   bulkStep: number
   /** Следующий вызов, меняющий данные, отклоняется этим отказом. */
-  failNext: ListsApiError | null
+  failNext: Error | null
   /** `Idempotency-Key` запуска массовой операции: повторы и потерянный ответ. */
   idempotency: FakeIdempotency
   /**
@@ -692,7 +692,7 @@ export function fakeListsApi(
       takeFailure()
       const deal = editableDeal(dealId)
       const { custom, ...fields } = change
-      Object.assign(deal, fields)
+      Object.assign(deal, fields, fields.amount === null ? { amount: 0 } : {})
       if (change.ownerId !== undefined) {
         deal.ownerName =
           [LIST_ME, LIST_COLLEAGUE].find((owner) => owner.id === change.ownerId)?.name ?? null
