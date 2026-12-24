@@ -1,6 +1,6 @@
 import { fullPermissions } from '@alpi/shared'
 import { sql } from 'kysely'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
 import { sendMorningReminders } from './reminders.ts'
@@ -270,11 +270,28 @@ describe('утреннее напоминание о задачах без вр�
     expect(await mornings(nextDay)).toEqual([])
   })
 
-  it('одновременные запуски — одно напоминание', async () => {
-    const [one, many] = [await member(), await member()]
+  it('два запуска одновременно: второй ждёт строку настройки и второго напоминания не пишет', async () => {
+    const [one, many] = [await member(9), await member()]
     const id = await task(one, '2026-12-15')
     await tasks(many, '2026-12-15', 6)
-    await Promise.all(Array.from({ length: 6 }, () => run('2026-12-15T07:00:00Z')))
+    /** Сколько запросов ждут чужую блокировку. */
+    const waiting = async () =>
+      Number(
+        (
+          await sql<{ n: string }>`
+            select count(*) as n from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+          `.execute(h.owner)
+        ).rows[0]?.n,
+      )
+    // Пока строка занята, оба запуска успевают прочитать «день ещё не отмечен».
+    const runs = await h.owner.transaction().execute(async (trx) => {
+      await sql`select from notification_setting where user_id = ${one} for update`.execute(trx)
+      const started = [run('2026-12-15T07:00:00Z'), run('2026-12-15T07:00:00Z')]
+      await vi.waitFor(async () => expect(await waiting()).toBe(2), { timeout: 20_000 })
+      return started
+    })
+    await Promise.all(runs)
     expect(await mornings(one)).toEqual(each('2026-12-15', [id]))
     expect(await mornings(many)).toEqual([['2026-12-15', null, 6]])
   })
@@ -314,6 +331,7 @@ describe('утреннее напоминание о задачах без вр�
     const inB = await task(user, '2027-04-05', {}, projectB)
     await run('2027-04-05T05:00:00Z') // Киев — 08:00, Нью-Йорк — 01:00
     expect(await mornings(user)).toEqual(each('2027-04-05', [inA]))
+    await run('2027-04-05T12:59:00Z') // Киев — 15:59, Нью-Йорк — 08:59
     expect(await mornings(user, projectB)).toEqual([])
     await run('2027-04-05T13:00:00Z') // Нью-Йорк — 09:00
     expect(await mornings(user, projectB)).toEqual(each('2027-04-05', [inB]))

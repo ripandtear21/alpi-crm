@@ -128,9 +128,13 @@ export async function sendMorningReminders(
           and extract(hour from l.at) >= case when ns.user_id is null
             then ${DEFAULT_MORNING_HOUR}::integer else ns.morning_hour end
           and (ns.morning_sent_on is null or ns.morning_sent_on < l.at::date)
+        -- Участников уведомления блокируют ссылкой; порядок — как у lockTarget (members/service.ts),
+        -- иначе запуск и правка двух участников ждали бы друг друга.
+        order by m.user_id collate "C"
+        for key share of m
       ), claimed as (
         insert into notification_setting as s (project_id, user_id, morning_sent_on)
-        select ${id}::uuid, user_id, day from due order by user_id
+        select ${id}::uuid, user_id, day from due
         on conflict (project_id, user_id) do update set morning_sent_on = excluded.morning_sent_on
           where s.morning_sent_on is null or s.morning_sent_on < excluded.morning_sent_on
         returning s.user_id, s.morning_sent_on as day

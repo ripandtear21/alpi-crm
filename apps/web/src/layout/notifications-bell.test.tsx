@@ -305,7 +305,7 @@ describe('колокольчик', () => {
     const first = renderBell(server)
     const hour = async () =>
       (await screen.findByRole('combobox', {
-        name: 'Задачі без часу — нагадувати о',
+        name: 'Задачі без часу — нагадувати\u00a0о',
       })) as HTMLSelectElement
     fireEvent.click(bell())
     const select = await hour()

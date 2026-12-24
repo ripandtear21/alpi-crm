@@ -72,7 +72,7 @@
     "morningTasks_other": "На сегодня {{count}} задачи",
     "untimed": "Без времени",
     "morningList": "Открыть задачи за {{date}}",
-    "morningAt": "Задачи без времени — напоминать в",
+    "morningAt": "Задачи без времени — напоминать в",
     "morningOff": "Не напоминать"
   },
   "profile": "Профиль",
