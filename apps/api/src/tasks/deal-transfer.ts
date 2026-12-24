@@ -1,6 +1,6 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
-import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import { type ChangeAuthor, CREATED_FIELD, recordChanges } from '../change-log/record.ts'
 import { lockDeals } from '../deals/store.ts'
 import { emitTaskEvent, type TaskEventState } from '../events/task-events.ts'
 import { lockActiveMember } from '../members/active-member.ts'
@@ -246,9 +246,9 @@ export async function returnDealTasks(
 }
 
 /**
- * Массовая операция `bulkJobId` закончилась (передача или её отмена): каждому, кому перешли
- * задачи, — одно уведомление на операцию с их числом; себе — нет. Кому и сколько — по истории
- * операции: порций и повторов порций может быть много.
+ * Массовая операция `bulkJobId` закончилась (передача, её отмена или создание задач сделкам, тикет
+ * crm-deals/29): каждому, кому перешли или созданы задачи, — одно уведомление на операцию с их
+ * числом; себе — нет. Кому и сколько — по истории операции: порций и повторов порций может быть много.
  */
 export async function notifyMovedTasks(db: Kysely<Database>, bulkJobId: string): Promise<void> {
   const { rows } = await sql<{
@@ -257,12 +257,15 @@ export async function notifyMovedTasks(db: Kysely<Database>, bulkJobId: string):
     owner_id: string
     task_ids: string[]
   }>`
-    select c.project_id, c.actor_id, c.after #>> '{}' as owner_id,
+    select c.project_id, c.actor_id, coalesce(t.owner_id, c.after #>> '{}') as owner_id,
       array_agg(c.entity_id::text) as task_ids
     from history_operation o
     join change_log c on c.project_id = o.project_id and c.operation_id = o.id
-    where o.bulk_job_id = ${bulkJobId} and c.entity_type = 'task' and c.field = 'ownerId'
-    group by c.project_id, c.actor_id, c.after
+    left join task t on c.field = ${CREATED_FIELD} and t.project_id = c.project_id
+      and t.id = c.entity_id
+    where o.bulk_job_id = ${bulkJobId} and c.entity_type = 'task'
+      and c.field in ('ownerId', ${CREATED_FIELD})
+    group by 1, 2, 3
   `.execute(db)
   for (const row of rows) {
     await notifyTaskAssignment(db, {

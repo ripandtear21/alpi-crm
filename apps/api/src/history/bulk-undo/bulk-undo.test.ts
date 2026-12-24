@@ -32,13 +32,28 @@ it('общий реестр отката знает поля всех массо
     'currency',
     'deletedAt',
     'expectedCloseDate',
+    'labels',
     'lostAt',
+    'lostComment',
+    'lostReasonId',
+    'lostReasonText',
     'organizationId',
     'ownerId',
+    'pipelineId',
     'primaryContactId',
     'stageId',
+    'status',
     'title',
     'wonAt',
+  ])
+  // Только у массовых операций: ключу итог сделки, воронку и метки отмена не возвращает (crm-deals/29).
+  expect([...(UNDO_REGISTRY.get('deal')?.bulkFields ?? [])].sort()).toEqual([
+    'labels',
+    'lostComment',
+    'lostReasonId',
+    'lostReasonText',
+    'pipelineId',
+    'status',
   ])
   // Свои поля — по началу имени (тикет crm-history/16).
   expect(UNDO_REGISTRY.get('deal')?.fields.has('custom.city')).toBe(true)

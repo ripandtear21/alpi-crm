@@ -2,6 +2,7 @@ import {
   CUSTOM_FIELD_PREFIX,
   can,
   type FilterGroup,
+  type LostReasonGroupSummary,
   mentionsField,
   type PipelineSummary,
   type ProjectAccess,
@@ -17,6 +18,7 @@ import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CreateWindowHost } from '../../../components/create-window/create-window.tsx'
+import { fieldsQueryKey } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import { LabelChips } from '../../../components/deal-labels/label-chips.tsx'
 import { labelsOf } from '../../../components/deal-labels/label-stripe.tsx'
@@ -601,6 +603,8 @@ function DealsListBody({
             access={access}
             pipelines={pipelines.data ?? []}
             owners={assignees ?? []}
+            lostReasons={lostReasons.data}
+            lostReasonRequired={dealsApi.lostReasonRequired}
             closed={opened.closed}
           />
         )}
@@ -672,6 +676,8 @@ function DealBulk({
   access,
   pipelines,
   owners,
+  lostReasons,
+  lostReasonRequired,
   closed,
 }: {
   api: ListsApi
@@ -680,12 +686,21 @@ function DealBulk({
   access: ProjectAccess
   pipelines: PipelineSummary[]
   owners: ListOwner[]
+  lostReasons: LostReasonGroupSummary[] | undefined
+  lostReasonRequired: DealsApi['lostReasonRequired']
   closed: boolean
 }) {
   const { t } = useTranslation('lists')
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [finished, setFinished] = useState(false)
+  // Поля сделки — формам «своё поле» и «перенос»; тот же кэш, что у карточки сделки.
+  const fields = useQuery({
+    queryKey: fieldsQueryKey(projectId, 'deal'),
+    queryFn: () => api.fields(projectId, 'deal'),
+    enabled: open,
+    retry: false,
+  })
   const actions = allowedBulkActions(access.permissions)
   if (actions.length === 0) return null
   return (
@@ -704,8 +719,15 @@ function DealBulk({
           }
           total={selection.total}
           actions={actions}
-          pipelines={pipelines.filter((p) => p.archivedAt === null)}
-          owners={owners}
+          sources={{
+            projectId,
+            permissions: access.permissions,
+            pipelines: pipelines.filter((p) => p.archivedAt === null),
+            owners,
+            lostReasons,
+            lostReasonRequired,
+            fields: fields.data,
+          }}
           onFinished={() => {
             setFinished(true)
             // Массовая передача уносит и открытые задачи сделок.

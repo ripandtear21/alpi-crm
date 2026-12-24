@@ -21,6 +21,7 @@ import {
   fakeFilterMenuApi,
 } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
+import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
 import {
   type BulkJob,
   type BulkStart,
@@ -202,6 +203,8 @@ export interface FakeListsApi extends ListsApi {
   bulkStep: number
   /** Следующий вызов, меняющий данные, отклоняется этим отказом. */
   failNext: ListsApiError | null
+  /** `Idempotency-Key` запуска массовой операции: повторы и потерянный ответ. */
+  idempotency: FakeIdempotency
   /**
    * Обязательные поля этапов (тикет crm-pipedrive-look/17): id этапа → коды своих полей сделки.
    * Смена этапа без них — 422 STAGE_REQUIREMENTS_MISSING, как у API (deals/stage-requirements.ts).
@@ -439,6 +442,7 @@ export function fakeListsApi(
     pageSize: 50,
     bulkStep: 1000,
     failNext: null,
+    idempotency: fakeIdempotency(ListsApiError),
     stageRequirements: {},
 
     async access() {
@@ -623,43 +627,44 @@ export function fakeListsApi(
       api.calls.push({ method: 'exportCsv', entity, value: query })
       return new Blob(['\uFEFF'])
     },
-    async startBulk(projectId, input: BulkStart) {
-      api.calls.push({ method: 'startBulk', value: input })
-      if (api.failNext) {
-        const error = api.failNext
-        api.failNext = null
-        throw error
-      }
-      let ids: string[]
-      if ('ids' in input.selection) ids = input.selection.ids
-      else {
-        const size = api.pageSize
-        api.pageSize = Number.MAX_SAFE_INTEGER
-        // Массовая операция по фильтру берёт все статусы, как сервер (deals/bulk.ts).
-        const all = await api.page(projectId, 'deals', {
-          filter: input.selection.filter,
-          closed: true,
-          sort: 'id:asc',
-        })
-        api.pageSize = size
-        api.calls.pop()
-        ids = all.items.map((d) => d.id)
-      }
-      const job = {
-        id: nextId('9a00'),
-        action: input.action,
-        status: 'queued' as const,
-        total: ids.length,
-        processed: 0,
-        failed: 0,
-        failure: null,
-        errors: [],
-        ids,
-        params: input.params ?? {},
-      }
-      jobs.set(job.id, job)
-      return job
-    },
+    startBulk: (projectId, input: BulkStart, key) =>
+      api.idempotency.run(key, input, async () => {
+        api.calls.push({ method: 'startBulk', value: input })
+        if (api.failNext) {
+          const error = api.failNext
+          api.failNext = null
+          throw error
+        }
+        let ids: string[]
+        if ('ids' in input.selection) ids = input.selection.ids
+        else {
+          const size = api.pageSize
+          api.pageSize = Number.MAX_SAFE_INTEGER
+          // Массовая операция по фильтру берёт все статусы, как сервер (deals/bulk.ts).
+          const all = await api.page(projectId, 'deals', {
+            filter: input.selection.filter,
+            closed: true,
+            sort: 'id:asc',
+          })
+          api.pageSize = size
+          api.calls.pop()
+          ids = all.items.map((d) => d.id)
+        }
+        const job = {
+          id: nextId('9a00'),
+          action: input.action,
+          status: 'queued' as const,
+          total: ids.length,
+          processed: 0,
+          failed: 0,
+          failure: null,
+          errors: [],
+          ids,
+          params: input.params ?? {},
+        }
+        jobs.set(job.id, job)
+        return job
+      }),
     async bulkJob(_projectId, id) {
       const job = jobs.get(id)
       if (!job) throw new ListsApiError(404, 'BULK_JOB_NOT_FOUND')

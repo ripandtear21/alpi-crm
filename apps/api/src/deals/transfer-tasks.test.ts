@@ -760,6 +760,7 @@ describe('открытые задачи идут за сделкой', () => {
       if (!access) throw new Error('инициатор не участник проекта')
       return {
         bulkJobId: randomUUID(),
+        projectId: project,
         initiatorId: who.id,
         access,
         viewer: { userId: who.id, teamUserIds: [] },
