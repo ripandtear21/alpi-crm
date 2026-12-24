@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   type FakeContactsApi,
   fakeContactsApi,
@@ -54,6 +54,7 @@ import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { typeFast } from '../../../test/typing.ts'
 import { setViewportWidth } from '../../../test/viewport.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { type FakeDealsApi, fakeDeal, fakeDealsApi } from '../fake-deals-api.ts'
@@ -1552,6 +1553,20 @@ describe('карточка сделки: блок «Контакт» — все 
     )
   })
 
+  it('новый основной контакт: один запрос на набор', async () => {
+    const api = cardApi()
+    const search = vi.spyOn(api, 'searchContacts')
+    await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+    fireEvent.click(await within(block).findByRole('button', { name: 'Дії з контактом' }))
+    fireEvent.click(
+      await within(block).findByRole('menuitem', { name: 'Змінити основний контакт' }),
+    )
+    typeFast(await within(block).findByRole('combobox', { name: 'Знайти контакт' }), 'Петро')
+    await within(block).findByRole('option', { name: /Петро Мельник/ })
+    expect(search.mock.calls.map(([, text]) => text)).toEqual(['Петро'])
+  })
+
   // Находка проверки PR #224: новый основной контакт уже в кэше — заглушки загрузки нет, и без
   // сброса полей открытая правка прежнего контакта сохранялась бы в новый.
   it('смена основного контакта закрывает открытую правку поля: черновик не уходит в новый контакт', async () => {
@@ -2013,6 +2028,19 @@ describe('карточка сделки: слияние (тикет crm-intake/0
       const dialog = await searchDeal(query)
       const option = await within(dialog).findByRole('option', { name: /Петро/ })
       expect(option.textContent).toBe(`${SECOND}Марко Вигаданий · ${hint} · Відкрита`)
+    })
+
+    it('один запрос на набор', async () => {
+      const api = twoDeals()
+      const merges = fakeDealMergesApi({ cards: api })
+      const search = vi.spyOn(merges, 'searchDeals')
+      await renderCard({ api, merges })
+      fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: "Об'єднати з…" }))
+      const dialog = await screen.findByRole('dialog', { name: "Об'єднати угоди" })
+      typeFast(within(dialog).getByRole('combobox', { name: 'Друга угода' }), 'Петро')
+      await within(dialog).findByRole('option', { name: /Петро/ })
+      expect(search.mock.calls.map(([, text]) => text)).toEqual(['Петро'])
     })
 
     it('клиент вне доступа: по номеру сделка не находится, по названию — без клиента', async () => {

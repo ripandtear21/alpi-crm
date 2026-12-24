@@ -35,6 +35,7 @@ import {
 } from '../../../components/timeline/fake-timeline-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { typeFast } from '../../../test/typing.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { accessOf } from '../../deals/$dealId/fake-deal-card-api.ts'
 import { fakeDealsApi } from '../../deals/fake-deals-api.ts'
@@ -157,6 +158,16 @@ describe('карточка организации: контакты и сдел�
     fireEvent.change(search, { target: { value: 'Ірина' } })
     const option = await screen.findByRole('option', { name: /Ірина Мельник/ })
     expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
+  })
+
+  it('поиск контакта: один запрос на набор; «не найдено» — только после ответа', async () => {
+    const { api } = await renderCard({ api: withContacts() })
+    const search = vi.spyOn(api, 'searchContacts')
+    const field = await screen.findByRole('combobox', { name: 'Додати існуючий контакт' })
+    typeFast(field, 'Немає такого')
+    expect(screen.queryByText('Нічого не знайдено')).toBeNull()
+    expect(await screen.findByText('Нічого не знайдено')).toBeTruthy()
+    expect(search.mock.calls.map(([, text]) => text)).toEqual(['Немає такого'])
   })
 
   it('убрать контакт из организации и добавить существующий', async () => {

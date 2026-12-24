@@ -28,6 +28,7 @@ import { TasksApiProvider } from '../../components/task-form/tasks-api-context.t
 import { fakeTimelineApi } from '../../components/timeline/fake-timeline-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
+import { typeFast } from '../../test/typing.ts'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeMergesApi } from '../contacts/merge/fake-merges-api.ts'
 import { MergesApiProvider } from '../contacts/merge/merges-api.tsx'
@@ -165,7 +166,7 @@ describe('окно «Нова угода»: организация, дата з�
       const api = fakeDealsApi()
       api.me.permissions.actions.organizations = []
       const { form } = await openDialog({ api })
-      let answer = () => {}
+      let answer: (() => void) | undefined
       const search = () =>
         new Promise<never[]>((resolve) => {
           answer = () => resolve([])
@@ -175,9 +176,10 @@ describe('окно «Нова угода»: организация, дата з�
       fireEvent.change(within(form).getByRole('combobox', { name: label }), {
         target: { value: 'Щось' },
       })
-      await new Promise((done) => setTimeout(done, 50))
+      // Запрос уходит после паузы в наборе (тикет crm-deals/19).
+      await waitFor(() => expect(answer).toBeDefined())
       expect(within(form).queryByText('Нічого не знайдено')).toBeNull()
-      answer()
+      answer?.()
       expect(await within(form).findByText('Нічого не знайдено')).toBeTruthy()
     },
   )
@@ -200,6 +202,33 @@ describe('окно «Нова угода»: организация, дата з�
     })
     const option = await within(form).findByRole('option', { name: /Марко/ })
     expect(option.textContent).toBe(`Марко Вигаданий${hint}`)
+  })
+
+  it('поиск контакта: один запрос на набор; ответ на прежний текст новый не затирает', async () => {
+    const api = fakeDealsApi()
+    const [marko] = api.contacts
+    if (!marko) throw new Error('нет контакта')
+    const asked: { text: string; answer: (firstName: string) => void }[] = []
+    api.searchContacts = (_projectId, text) =>
+      new Promise((resolve) => {
+        asked.push({
+          text,
+          answer: (firstName) => resolve([{ ...marko, id: firstName, firstName }]),
+        })
+      })
+    const { form } = await openDialog({ api })
+    const search = within(form).getByRole('combobox', { name: 'Контакт' })
+    typeFast(search, 'Марк')
+    await waitFor(() => expect(asked).toHaveLength(1))
+    fireEvent.change(search, { target: { value: 'Марко' } })
+    await waitFor(() => expect(asked.map(({ text }) => text)).toEqual(['Марк', 'Марко']))
+
+    asked[1]?.answer('Свіжий')
+    await within(form).findByRole('option', { name: /Свіжий/ })
+    asked[0]?.answer('Старий')
+    await new Promise((done) => setTimeout(done, 50))
+    expect(within(form).getByRole('option', { name: /Свіжий/ })).toBeTruthy()
+    expect(within(form).queryByRole('option', { name: /Старий/ })).toBeNull()
   })
 
   async function newContact(form: HTMLElement, phone: string) {

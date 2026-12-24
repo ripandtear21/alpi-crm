@@ -59,6 +59,7 @@ import { Button } from '../../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../../ui/combobox.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
+import { useSearchReady } from '../../../use-settled.ts'
 import {
   type ContactCard,
   DEAL_CURRENCIES,
@@ -90,7 +91,7 @@ export const contactName = (contact: ContactCard) =>
 const contactOption = (contact: ContactCard, query: string): ComboboxOption => ({
   id: contact.id,
   label: contactName(contact),
-  hint: contactHint(contact, query),
+  ...contactHint(contact, query),
 })
 
 export function DealSidebar({ card }: { card: DealCardModel }) {
@@ -1020,7 +1021,14 @@ function PrimaryContact({
   const [query, setQuery] = useState('')
   const [error, setError] = useState<unknown>(null)
   const search = useContactSearch(card)
-  const [options, setOptions] = useState<ComboboxOption[]>([])
+  const text = query.trim()
+  const searchReady = useSearchReady(text)
+  const found = useQuery({
+    queryKey: projectQueryKey(card.projectId, 'contacts', 'search', 'primary', text),
+    queryFn: () => search(text),
+    enabled: searchReady && changing && text !== '',
+    retry: false,
+  })
   const changeRef = useRef<HTMLDivElement>(null)
 
   // Пункт меню возвращает фокус на кнопку «⋯» — переводим его в поиск контакта.
@@ -1051,17 +1059,9 @@ function PrimaryContact({
           <Combobox
             label={t('contact.search')}
             value={query}
-            onValueChange={(value) => {
-              setQuery(value)
-              if (value.trim() === '') setOptions([])
-              else
-                search(value.trim()).then(
-                  (found) => setOptions(found.filter((option) => option.id !== contact.id)),
-                  () => setOptions([]),
-                )
-            }}
-            options={options}
-            emptyText={t('participants.notFound')}
+            onValueChange={setQuery}
+            options={(found.data ?? []).filter((option) => option.id !== contact.id)}
+            {...(found.isSuccess ? { emptyText: t('participants.notFound') } : {})}
             onSelect={async (option) => {
               const failure = await card.act(() =>
                 card.api.update(projectId, card.deal.id, { primaryContactId: option.id }),
@@ -1069,7 +1069,6 @@ function PrimaryContact({
               setError(failure)
               if (!failure) {
                 setQuery('')
-                setOptions([])
                 onChangingEnd()
               }
             }}

@@ -31,6 +31,7 @@ import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
+import { useSearchReady } from '../../use-settled.ts'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './create-attempt.tsx'
 import {
   type ContactOption,
@@ -216,10 +217,11 @@ export function NewDealDialog({
   const [contactProblems, setContactProblems] = useState<Record<string, RequiredFieldProblem>>({})
 
   const text = search.trim()
+  const searchReady = useSearchReady(text)
   const suggestions = useQuery({
     queryKey: projectQueryKey(projectId, 'deals', 'contact-search', text),
     queryFn: () => api.searchContacts(projectId, text),
-    enabled: !isNewContact && chosen === null && text.length >= 2,
+    enabled: searchReady && !isNewContact && chosen === null && text.length >= 2,
     retry: false,
   })
 
@@ -505,7 +507,7 @@ export function NewDealDialog({
           options={(suggestions.data ?? []).map((c) => ({
             id: c.id,
             label: contactName(c),
-            hint: contactHint(c, text),
+            ...contactHint(c, text),
           }))}
           onSelect={(option) => {
             const contact = suggestions.data?.find((c) => c.id === option.id) ?? null

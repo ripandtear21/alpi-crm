@@ -50,6 +50,7 @@ import {
 } from '../../../components/timeline/fake-timeline-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { typeFast } from '../../../test/typing.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { accessOf } from '../../deals/$dealId/fake-deal-card-api.ts'
 import {
@@ -579,6 +580,20 @@ describe('карточка контакта: слияние (тикет crm-inta
       expect(option.textContent).toBe(`Олег Коваль${hint}`)
     },
   )
+
+  it('поиск второго контакта: один запрос на набор', async () => {
+    const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
+    const search = vi.spyOn(api, 'searchContacts')
+    await renderCard({ api })
+    await chooseMore("Об'єднати з…")
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати контакти" })
+    typeFast(
+      within(dialog).getByRole('combobox', { name: "З яким контактом об'єднати" }),
+      'Олег Коваль',
+    )
+    await within(dialog).findByRole('option', { name: /Олег Коваль/ })
+    expect(search.mock.calls.map(([, text]) => text)).toEqual(['Олег Коваль'])
+  })
 
   // Тикет crm-pipedrive-look/81: строки «Нотатки: 0», «Файли: 0» не показываем.
   it.each([

@@ -9,11 +9,11 @@ Kind: pr · Epic: crm-deals · Ticket: 19 · PR: - · Language: ru
 
 ## 2. Подсказка под номером: говорит, но не мешает
 
-Code: `apps/web/src/components/phone-field/phone-field.tsx:108-125` · key lines: 112, 119, 121
+Code: `apps/web/src/components/phone-field/phone-field.tsx:100-117` · key lines: 104, 111, 113
 ```tsx
   const incomplete = useIncompleteText(value)
   const key = phoneKey(value) ?? ''
-  const settled = useSettled(value)
+  const settled = useSettled(value, HINT_DELAY_MS)
   // Короткий номер двух клиентов не связывает — то же правило, что у сервера.
   const known = phoneLinks(key) && phoneKey(settled) === key
   const holders = useQuery({
@@ -129,7 +129,9 @@ Code: `apps/web/src/components/filter-menu/quick-conditions.tsx:109-117` · key 
 
 - `pnpm vitest run apps/web/src packages/shared/src/phone.test.ts apps/api/src/search --maxWorkers 1 --testTimeout 60000` — exit 0, 2779 test-ов.
 - `pnpm vitest run apps/api/src/contacts apps/api/src/search apps/api/src/merge/merge.test.ts packages/shared/src/phone.test.ts --maxWorkers 1 --testTimeout 60000` — exit 0, 385 test-ов.
+- После доработки поиска — тесты затронутых экранов по файлам, exit 0.
 - gate fast — exit 0.
+- Высота варианта в пяти окнах поиска клиента измерена в браузере: 36 px на 390 и 1440 px, с длинными именами, названиями и номерами с добавочным.
 - Восемь правил сломаны по одному, каждый раз test краснел.
 - Снимки 390 и 1440 px, обе темы: `.scratch/crm-deals/evidence/19-*`.
 
@@ -143,4 +145,4 @@ Code: `apps/web/src/components/filter-menu/quick-conditions.tsx:109-117` · key 
    - Строки: `apps/web/src/components/participants/new-participant.ts:37-45`
 3. Почему у номера «12-34» есть подсказка «неполный», но нет «такой номер уже есть»?
    - Ответ: короткий номер двух клиентов не связывает, и сервер о нём не спрашивают.
-   - Строки: `apps/web/src/components/phone-field/phone-field.tsx:108-125`
+   - Строки: `apps/web/src/components/phone-field/phone-field.tsx:100-117`

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Field, Input } from '../../ui/field.tsx'
+import { SEARCH_DELAY_MS } from '../../use-settled.ts'
 import { PhoneField, type PhoneHoldersApi } from '../phone-field/phone-field.tsx'
 import { NewParticipantAttempt } from './new-participant.ts'
 import './participants.css'
@@ -15,7 +16,6 @@ import './participants.css'
 /** Наибольшая длина роли — как в API (MAX_ROLE_LENGTH в apps/api/src/deals/deals.ts). */
 const MAX_ROLE_LENGTH = 100
 /** Пауза перед поиском контакта: не запрос на каждую букву. */
-const SEARCH_DELAY_MS = 250
 
 export interface ParticipantRow {
   contactId: string

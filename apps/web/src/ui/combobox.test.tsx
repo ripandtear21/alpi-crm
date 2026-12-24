@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HintLine } from '../components/phone-field/contact-hint.tsx'
 import { Combobox, type ComboboxOption } from './combobox.tsx'
 
 // Выдуманные контакты для теста.
@@ -52,6 +53,41 @@ describe('поиск с подсказками', () => {
     expect(onSelect).toHaveBeenCalledWith(PEOPLE[1])
     expect(input.getAttribute('aria-expanded')).toBe('false')
     expect((input as HTMLInputElement).value).toBe('Олеся Коваль')
+  })
+
+  // Тикет crm-deals/19: обрезается только вид. Высота строки измерена в браузере.
+  it('вариант в одну строку: для читалки текст целый', async () => {
+    const long = 'Дуже довга назва угоди про курс англійської мови для дорослих'
+    render(
+      <Combobox
+        label="Угода"
+        value="курс"
+        onValueChange={() => {}}
+        onSelect={() => {}}
+        options={[
+          {
+            id: '1',
+            label: long,
+            hint: (
+              <HintLine
+                parts={[
+                  { key: 'name', content: 'Олександра Вигадана', cut: true },
+                  { key: 'phone', content: '032 212 34 56 доб. 12' },
+                ]}
+              />
+            ),
+            oneLine: true,
+          },
+        ]}
+      />,
+    )
+    await userEvent.setup().type(screen.getByRole('combobox', { name: 'Угода' }), 'и')
+    const option = screen.getByRole('option')
+    expect(option.textContent).toBe(`${long}Олександра Вигадана · 032 212 34 56 доб. 12`)
+    expect(option.classList.contains('ui-popup__item--line')).toBe(true)
+    expect([...option.querySelectorAll('.ui-popup__keep')].map((n) => n.textContent)).toEqual([
+      ' · 032 212 34 56 доб. 12',
+    ])
   })
 
   it('Esc закрывает подсказки, без совпадений виден текст «ничего не найдено»', async () => {

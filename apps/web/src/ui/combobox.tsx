@@ -1,7 +1,16 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { cx } from './cx.ts'
 
-export type ComboboxOption = { id: string; label: string; hint?: ReactNode }
+export type ComboboxOption = {
+  id: string
+  label: string
+  hint?: ReactNode
+  /**
+   * Строка не переносится: подпись и части подсказки `ui-popup__cut` обрезаются многоточием,
+   * `ui-popup__keep` видны. Для читалки текст целый.
+   */
+  oneLine?: boolean
+}
 
 type ComboboxProps = {
   label: string
@@ -166,14 +175,18 @@ export function Combobox({
               role="option"
               tabIndex={-1}
               aria-selected={index === active}
-              className="ui-popup__item"
+              className={cx('ui-popup__item', option.oneLine && 'ui-popup__item--line')}
               // mousedown, а не click: поле не теряет фокус до выбора.
               onMouseDown={(event) => {
                 event.preventDefault()
                 choose(option)
               }}
             >
-              {option.label}
+              {option.oneLine ? (
+                <span className="ui-popup__cut">{option.label}</span>
+              ) : (
+                option.label
+              )}
               {option.hint && <span className="ui-popup__hint">{option.hint}</span>}
             </div>
           ))}

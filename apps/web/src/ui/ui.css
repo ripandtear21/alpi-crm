@@ -493,6 +493,32 @@
   color: var(--ink-3);
   font-size: var(--fs-meta);
 }
+/* Вариант в одну строку (ComboboxOption.oneLine, тикет crm-deals/19): высота списка в окне считана
+ * по строкам --popup-row, поэтому длинное не переносится, а обрезается многоточием. Подпись, имя и
+ * email уступают место номеру и состоянию; номером бывает и текст до 100 знаков — у него предел. */
+.ui-popup__item--line {
+  gap: 6px;
+  white-space: nowrap;
+}
+.ui-popup__item--line .ui-popup__hint {
+  display: contents;
+}
+.ui-popup__item--line :is(.ui-popup__cut, .ui-popup__keep) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-popup__item--line .ui-popup__cut {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.ui-popup__item--line > .ui-popup__cut {
+  flex-grow: 1;
+  min-width: 3em;
+}
+.ui-popup__item--line .ui-popup__keep {
+  flex: none;
+  max-width: min(55%, calc(100% - 140px));
+}
 .ui-popup__empty {
   padding: 9px 10px;
   color: var(--ink-3);

@@ -1,8 +1,9 @@
 import { isPhoneIncomplete, phoneKey, phoneLinks } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Field, Input } from '../../ui/field.tsx'
+import { useSettled } from '../../use-settled.ts'
 import type { ContactsApi, PhoneMatch } from '../contact-form/contacts-api.ts'
 import {
   projectHref,
@@ -63,20 +64,11 @@ export function PhoneMatchText({ match }: { match: Omit<PhoneMatch, 'phone'> }) 
   )
 }
 
-/** `value` после паузы; пока ждём — прежнее. */
-function useSettled(value: string): string {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), HINT_DELAY_MS)
-    return () => clearTimeout(timer)
-  }, [value])
-  return settled
-}
-
 /** «Схоже, номер неповний»; номер ещё набирают или он полный — null. */
 function useIncompleteText(value: string): string | null {
   const { t } = useTranslation('contact-card')
-  return useSettled(value) === value && isPhoneIncomplete(value) ? t('phoneHint.incomplete') : null
+  const settled = useSettled(value, HINT_DELAY_MS)
+  return settled === value && isPhoneIncomplete(value) ? t('phoneHint.incomplete') : null
 }
 
 /** Та же подсказка у своего поля типа «телефон». */
@@ -107,7 +99,7 @@ function usePhoneHint({
 }): ReactNode {
   const incomplete = useIncompleteText(value)
   const key = phoneKey(value) ?? ''
-  const settled = useSettled(value)
+  const settled = useSettled(value, HINT_DELAY_MS)
   // Короткий номер двух клиентов не связывает — то же правило, что у сервера.
   const known = phoneLinks(key) && phoneKey(settled) === key
   const holders = useQuery({
