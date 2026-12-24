@@ -1,7 +1,8 @@
 # События об изменении записей для внешних сервисов
 
 Type: task
-Status: open 2026-12-24T19:00Z
+Status: done 2026-12-24T19:42Z
+PR: #517
 Risk: high
 Blocked by: 31
 Source: пункт 24 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); тонкие события — решение владельца 2026-11-04, остаётся; устройство — умолчания управляющей сессии, не слова владельца
@@ -35,15 +36,21 @@ CRM сообщает внешним сервисам о новой сделке,
 
 - [ ] Тест на каждое событие и на каждый путь из пункта 4: ровно одно событие, верный список полей, автор.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events apps/api/src/merge apps/api/src/history apps/api/src/notes apps/api/src/files …` exit 0, GitHub run 51650017509; deals/bulk-change.test.ts — CI 51647474241 на c842e1c4 · linux - · 4a696b4ee42a0ca8d32219dc8d9496eab26e4773
+  - evidence: review pass · PR #517 · - - · 29d99da6af9822f2c4356eca05635037e938eb12
 - [ ] Тест, который проходит по всем новым событиям и ищет в теле значения записи: имени, телефона, email, суммы, текста, названия файла нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events …` exit 0, GitHub run 51650017509: последняя проверка record-events.test.ts ищет значения записей во всех телах · linux - · 4a696b4ee42a0ca8d32219dc8d9496eab26e4773
+  - evidence: review pass · PR #517 · - - · 29d99da6af9822f2c4356eca05635037e938eb12
 - [ ] Тесты: загрузка Pipedrive не шлёт; отказ и откат не оставляют события; чужой проект не получает; прежний адрес получает прежний набор.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/events …` exit 0, GitHub run 51650017509: отказ, откат, чужой проект, прежний адрес; загрузка Pipedrive — тесты pipedrive-sync, CI 51647474241 на c842e1c4 · linux - · 4a696b4ee42a0ca8d32219dc8d9496eab26e4773
+  - evidence: review pass · PR #517 · - - · 29d99da6af9822f2c4356eca05635037e938eb12
 - [ ] Замер массового действия на 10 000 сделок до и после.
   - evidence: test-run pass · GitHub run 51646965172 success, таблица в «Результат»: по два прогона до и после на 10 000 сделок; замер до упрощений второго круга · linux - · 4be094a867a09a4b6268d9591618da65476b6356
+  - evidence: review pass · PR #517 · - - · 29d99da6af9822f2c4356eca05635037e938eb12
 - [ ] Снимки 390 и 1440 px, обе темы, если меняется экран адресов.
   - evidence: screenshot pass · 8 снимков .scratch/crm-integrations-api/evidence/32-event-types-*.png, 390 и 1440 px, обе темы, экран на выдуманных данных без сервера, GitHub runs 51650017509 и 51650218003, job «снимки» exit 0 · linux dev · 4a696b4ee42a0ca8d32219dc8d9496eab26e4773 · scrub: 2026-12-24
+  - evidence: review pass · PR #517 · - - · 29d99da6af9822f2c4356eca05635037e938eb12
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51653514973 · ci - · 29d99da6af9822f2c4356eca05635037e938eb12
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: данные уходят наружу).
 
