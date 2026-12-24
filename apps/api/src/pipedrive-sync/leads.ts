@@ -1,4 +1,5 @@
 import type { Database } from '@alpi/db'
+import { cutText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
@@ -18,8 +19,8 @@ import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issue
 import { findLinked, linkedIds, relink } from './links.ts'
 import { isNewer, optionalIdSchema, parse, pdTime, sameTime, timeSchema } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
-import { projectIds, trashRow } from './trash-links.ts'
-import { ensureOwner, type SyncedUser } from './users.ts'
+import { projectIds, projectsWithLink, trashRow } from './trash-links.ts'
+import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 
 // Лиды Pipedrive, Leads Inbox (тикет crm-pipedrive-sync/17; spec.md, решение владельца по В2 —
 // вариант а; «Воронка лидов»). Сущности «лид» в CRM нет (GLOSSARY.md, «Сделка»): лид — сделка.
@@ -33,6 +34,9 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   превращённый в сделку: Pipedrive переносит в сделку заметки и задачи и удаляет лид) — в
 //   корзину функцией trashLinked (вызывает сверка или вебхук, тикет 16); сделка, ставшая из
 //   лида, — обычная сделка deals.ts.
+// - Копию контакта и организации в проекте лида заводит neededProjects (contacts.ts), даже если все их
+//   сделки — в другом проекте. Такой лид ответственному участия в проекте не заводит (тикет 37): тот
+//   уже участник — ставится, иначе лид без ответственного, как у копии контакта.
 // - Правила как у сделок (тикет 11): валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY; нет живой
 //   копии контакта — PENDING_LINK (блокирующая), организации — PENDING_LINK (не блокирующая);
 //   лид без персоны — сделка без контакта (тикет 35). Другие открытые сделки контакта в воронке лиду
@@ -133,7 +137,7 @@ export function toLead(raw: unknown): PdLead {
   let title = rawTitle === '' ? `Pipedrive ${pd.id}` : rawTitle
   if (title.length > MAX_TITLE_LENGTH) {
     unmapped.title = pd.title
-    title = title.slice(0, MAX_TITLE_LENGTH).trimEnd()
+    title = cutText(title, MAX_TITLE_LENGTH).trimEnd()
   }
 
   let amount = Math.round((pd.value?.amount ?? 0) * 100) / 100
@@ -350,6 +354,34 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
     .execute()
 }
 
+/** Проекты, где у клиента лида `pd` — персоны, а без неё организации — есть копия. */
+const clientProjects = (db: Kysely<Database>, pd: PdLead): Promise<string[]> => {
+  const [entity, id] =
+    pd.personPipedriveId !== null
+      ? (['contact', pd.personPipedriveId] as const)
+      : (['organization', pd.organizationPipedriveId] as const)
+  return id === null ? Promise.resolve([]) : projectsWithLink(db, entity, id)
+}
+
+/** Есть ли в проекте транзакции сделка Pipedrive (не лид) этого контакта или этой организации. */
+async function hasOwnDeals(
+  trx: Transaction<Database>,
+  contactId: string | null,
+  organizationId: string | null,
+): Promise<boolean> {
+  const { rows } = await sql<{ found: boolean }>`
+    select exists (
+      select 1 from deal d
+      join external_link l on l.entity_type = 'deal' and l.entity_id = d.id::text
+      left join contact c on c.id = d.primary_contact_id
+      where d.deleted_at is null and case when ${contactId}::uuid is not null
+        then d.primary_contact_id = ${contactId}::uuid
+        else d.organization_id = ${organizationId}::uuid or c.organization_id = ${organizationId}::uuid end
+    ) as found
+  `.execute(trx)
+  return rows[0]?.found === true
+}
+
 /**
  * Лид `pd` в проекте `projectId` (транзакция `withSyncProject`). Проверки — до первой записи:
  * заблокированный лид ничего не меняет (и участие ответственному не заводит). Активный лид той же
@@ -365,6 +397,7 @@ async function writeLead(
   pd: PdLead,
   raw: unknown,
   issues: PendingIssues,
+  clientAt: string[],
 ): Promise<Omit<LeadWrite, 'projectId'>> {
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
@@ -441,7 +474,16 @@ async function writeLead(
   if (blocked || target === null || contact === null) {
     return { id: row?.id ?? null, outcome: 'blocked' }
   }
-  const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
+  // Клиент другого проекта: его сделки — там, а здесь — только лид.
+  const visiting =
+    clientAt.some((id) => id !== projectId) &&
+    !(await hasOwnDeals(trx, contact.contactId, organizationId))
+  const owner = visiting
+    ? {
+        ownerId: await existingOwner(trx, projectId, pd.ownerPipedriveId, ctx.users),
+        blocked: false,
+      }
+    : await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
   if (owner.blocked) return { id: row?.id ?? null, outcome: 'blocked' }
 
   const mapped = await mapCustomValues(
@@ -504,7 +546,7 @@ async function writeLead(
     await relink(trx, 'lead', id, pd.pipedriveId)
     await trx.updateTable('deal').set({ updated_at: pd.updatedAt }).where('id', '=', id).execute()
   }
-  await attachLeadLabel(trx, projectId, id, owner.ownerId)
+  await attachLeadLabel(trx, projectId, id, owner.ownerId ?? null)
   await writeUnmappedSection(trx, ENTITY, pd.pipedriveId, STANDARD_FIELDS_KEY, pd.unmapped)
   return { id, outcome: row ? 'updated' : 'created' }
 }
@@ -553,8 +595,9 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
     return [await retireIn(ctx.db, projectId, pd.pipedriveId, pd.updatedAt)]
   }
   const issues = newIssues()
+  const clientAt = await clientProjects(ctx.db, pd)
   const write = await withSyncProject(ctx.db, projectId, (trx) =>
-    withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues)),
+    withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues, clientAt)),
   )
   return [{ projectId, ...write }]
 }

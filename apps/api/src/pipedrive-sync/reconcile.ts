@@ -1,7 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import type { ArchiveList } from './archive.ts'
-import { participantProjects } from './contacts.ts'
+import { neededProjects } from './contacts.ts'
 import { trySyncLock } from './context.ts'
 import { calendarDate } from './deals.ts'
 import {
@@ -37,7 +37,7 @@ import {
   stopOnWrongRoutes,
 } from './poll.ts'
 import { priorityLeft, settledPriority, taskPriorities } from './task-priority.ts'
-import { projectIds } from './trash-links.ts'
+import { dealTrashedBySync, projectIds } from './trash-links.ts'
 
 // Ночная полная сверка Pipedrive и CRM (тикет crm-pipedrive-sync/16; spec.md, «Поток
 // изменений», «Конфликты»; решение владельца по В4 — удалённое в Pipedrive в корзину CRM).
@@ -117,6 +117,8 @@ interface Copy {
   priority: string | null
   /** Номер важности задачи, который ждёт справочника (priorityLeft); иначе null. */
   priorityLeft: unknown
+  /** Сделку убрала в корзину синхронизация: её вернёт и та же версия (deals.ts, writeDeal). */
+  trashedBySync: boolean
 }
 
 export interface ReconcileEntity {
@@ -243,7 +245,8 @@ async function reconcile(
 
 /**
  * Сделки, чьих участников перечитать: спрашивать всех — до 2,2 млн единиц лимита за ночь.
- * Обязательно — с открытой проблемой участников, без копии и с версией Pipedrive новее самой новой копии.
+ * Обязательно — с открытой проблемой участников, без копии, с версией Pipedrive новее самой новой копии
+ * и сделки, которые эта сверка вернёт из корзины.
  * Копия новее Pipedrive — её правил человек; копия в корзине — тоже копия: ни та, ни другая не повод
  * спрашивать каждую ночь. Ещё не больше PARTICIPANTS_SAMPLE сделок, где у живой копии другое число
  * участников: Pipedrive мог поменять их, не тронув время сделки. Участника, которого добавили или убрали
@@ -273,7 +276,11 @@ async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<u
     const times = found.flatMap((c) => (c.updatedAt ? [c.updatedAt.getTime()] : []))
     const time = updateTime(raw)
     const changed = time !== null && isNewer(time, new Date(Math.max(...times)))
-    if (issues.has(id) || times.length === 0 || changed) {
+    const comesBack = found.some(
+      (c) =>
+        c.trashedBySync && time !== null && c.updatedAt !== null && sameTime(time, c.updatedAt),
+    )
+    if (issues.has(id) || times.length === 0 || changed || comesBack) {
       stale.push(raw)
       continue
     }
@@ -425,8 +432,9 @@ async function ownerProjects(
 }
 
 /**
- * Нет ли у контакта или организации копии в проекте сделки, где он (у организации — её персона) —
- * участник, по перечитанным сделкам: она нужна, даже если версия записи не менялась.
+ * Нет ли у контакта или организации копии там, где она нужна чужим записям (neededProjects):
+ * сделке с таким участником (по перечитанным сделкам) или лиду. Она нужна, даже если версия записи не
+ * менялась.
  */
 async function missingProjects(
   ctx: LoadContext,
@@ -435,8 +443,9 @@ async function missingProjects(
   if (entity !== 'contact' && entity !== 'organization') return () => false
   const index = await ctx.index()
   const routes = await ctx.routes()
+  const fallback = await ctx.defaultProject()
   return (id, copies) =>
-    [...participantProjects(entity, id, index, routes)].some(
+    [...neededProjects(entity, id, index, routes, fallback)].some(
       (project) => ctx.projects.has(project) && !copies.some((c) => c.projectId === project),
     )
 }
@@ -612,13 +621,15 @@ async function crmCopies(
         dated: boolean
         priority: string | null
         priority_left: unknown
+        trashed_by_sync: boolean
       }>`
         select l.external_id, l.entity_id, t.id is not null as exists,
           (t.id is not null and t.deleted_at is null) as live, t.updated_at,
           coalesce(${owner}, false) as owner_missing,
           coalesce(${attached}, false) as attached_trashed,
           ${entity === 'task' ? sql`t.start_date is not null` : sql`false`} as dated,
-          ${entity === 'task' ? sql`t.priority` : sql`null`} as priority, ${left} as priority_left
+          ${entity === 'task' ? sql`t.priority` : sql`null`} as priority, ${left} as priority_left,
+          ${entity === 'deal' ? sql`coalesce(${dealTrashedBySync('t')}, false)` : sql`false`} as trashed_by_sync
         from external_link l
         left join ${sql.table(entity)} t on t.id::text = l.entity_id
         where l.entity_type = ${entity} and l.source = ${PIPEDRIVE_SOURCE}
@@ -638,6 +649,7 @@ async function crmCopies(
         dated: row.dated,
         priority: row.priority,
         priorityLeft: row.priority_left,
+        trashedBySync: row.trashed_by_sync,
       })
       copies.set(id, list)
     }

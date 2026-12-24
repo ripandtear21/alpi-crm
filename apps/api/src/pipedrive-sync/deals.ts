@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { isCalendarDay } from '@alpi/shared'
+import { cutText, isCalendarDay } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
@@ -42,6 +42,7 @@ import {
 import { findRoute } from './routes.ts'
 import { stubState, trashStub } from './stub-contacts.ts'
 import {
+  dealTrashedBySync,
   mergeLinkedCopies,
   projectIds,
   trashRow,
@@ -178,7 +179,7 @@ export function toDeal(raw: unknown): PdDeal {
   let title = rawTitle === '' ? `Pipedrive ${pd.id}` : rawTitle
   if (title.length > MAX_TITLE_LENGTH) {
     unmapped.title = pd.title
-    title = title.slice(0, MAX_TITLE_LENGTH).trimEnd()
+    title = cutText(title, MAX_TITLE_LENGTH).trimEnd()
   }
 
   let amount = Math.round((pd.value ?? 0) * 100) / 100
@@ -264,6 +265,8 @@ export interface DealSyncContext {
   skippedPipelines?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
+  /** Записи прочитаны из Pipedrive только что (LoadContext.fresh): могут вернуть копию из корзины. */
+  fresh?: boolean
 }
 
 /**
@@ -317,6 +320,7 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
       'trashed_contact_id',
       'organization_id',
       'lost_reason_id',
+      dealTrashedBySync('deal').as('trashed_by_sync'),
     ])
     .where('id', '=', id)
     .forUpdate()
@@ -669,8 +673,17 @@ async function writeDeal(
 ): Promise<RouteWrite> {
   const row = await dealRow(trx, pd.pipedriveId)
   const contactTrashed = row !== null && (await onTrashedContact(trx, row))
+  // Копию убрала синхронизация (одну ночь Pipedrive сделку не отдавал, её удалили и восстановили), а
+  // Pipedrive отдаёт её той же версией — возвращается, как лид (leads.ts). Более старая версия не
+  // возвращает: это может быть опоздавшее чтение.
+  const comeBack =
+    ctx.fresh === true &&
+    row !== null &&
+    row.trashed_by_sync &&
+    sameTime(pd.updatedAt, row.updated_at)
   if (
     row &&
+    !comeBack &&
     !isNewer(pd.updatedAt, row.updated_at) &&
     !(contactTrashed && sameTime(pd.updatedAt, row.updated_at))
   ) {

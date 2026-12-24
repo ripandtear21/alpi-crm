@@ -1,0 +1,202 @@
+import { withProject } from '@alpi/db'
+import { fullPermissions } from '@alpi/shared'
+import { sql } from 'kysely'
+import { describe, expect, it } from 'vitest'
+import { trashDeal } from '../deals/deals.ts'
+import { DEAL_CONTACT_DEPENDENTS } from '../deals/dependents.ts'
+import type { DealContext } from '../deals/store.ts'
+import { runPoll } from './poll.ts'
+import { runReconcile } from './reconcile.ts'
+import { type Base, load, loadBench, openBase, stopAt, syncOptions } from './testing/load-bench.ts'
+import { openIssueLines } from './testing/record-sets.ts'
+
+// Сделка в корзине CRM, живая в Pipedrive (тикет crm-pipedrive-sync/37): ту, что убрала сама
+// синхронизация, возвращает и та же версия; удалённую в CRM и слитую — нет. Настоящий PostgreSQL
+// против поддельного Pipedrive, данные выдуманные. Сделка 1003 — ALPI, контакт 903.
+
+const PD = 1003
+/** Время новее загруженного, в прошлом. */
+const LATER = '2026-01-11T10:00:00Z'
+
+loadBench()
+
+const opened = (name: string) =>
+  openBase(name, (state) => {
+    state.participants.set(PD, [903, 901, 904])
+  })
+
+/** Копия сделки в CRM: в корзине ли, сколько у неё строк товаров и участников. */
+async function copy(base: Base, pd = PD) {
+  const { rows } = await sql<{ id: string; trashed: boolean; lines: number; people: number }>`
+    select d.id, d.deleted_at is not null as trashed,
+      (select count(*)::int from deal_product p where p.deal_id = d.id) as lines,
+      (select count(*)::int from deal_participant p where p.deal_id = d.id) as people
+    from external_link l join deal d on d.id::text = l.entity_id
+    where l.entity_type = 'deal' and l.external_id = ${String(pd)}
+  `.execute(base.owner)
+  if (rows.length !== 1 || !rows[0]) throw new Error(`копий сделки ${pd}: ${rows.length}`)
+  return rows[0]
+}
+const dealIssues = async (base: Base) =>
+  (await openIssueLines(base.owner)).filter((line) => line.startsWith('deal'))
+const asked = (base: Base) =>
+  base.fake.paths().filter((path) => path === `/v1/deals/${PD}/participants`).length
+
+const alive = { trashed: false, lines: 1, people: 2 }
+const inTrash = { trashed: true, lines: 1, people: 2 }
+
+describe('сделка в корзине CRM, а в Pipedrive жива', () => {
+  it.each([
+    ['Pipedrive одну ночь не отдавал её ни списком, ни по id', 'gone', runReconcile],
+    ['то же, а возвращает опрос', 'gone_poll', runPoll],
+    ['удалена и восстановлена с тем же временем', 'deleted', runReconcile],
+  ])(
+    'убрала синхронизация, вернулась той же версией — снова с товарами и участниками: %s',
+    async (_, name, pass) => {
+      const base = await opened(name)
+      expect(await load(base)).not.toBeNull()
+      const { deals } = base.fake.state
+      let record = { ...deals.get(PD) }
+      if (name === 'deleted') {
+        record = { ...record, update_time: LATER }
+        deals.set(PD, { ...record, is_deleted: true, status: 'deleted' })
+      } else {
+        // Опрос спрашивает изменённые с последней версии: 1003 должна быть среди них.
+        if (pass === runPoll) base.fake.change('deals', PD, { update_time: LATER })
+        record = { ...deals.get(PD) }
+        await runPoll(syncOptions(base))
+        base.fake.remove('deals', PD)
+      }
+      await runReconcile(syncOptions(base))
+      expect(await copy(base)).toMatchObject(inTrash)
+
+      deals.set(PD, record)
+      await pass(syncOptions(base))
+      expect(await copy(base)).toMatchObject(alive)
+      expect(await dealIssues(base)).toEqual([])
+      base.fake.mark()
+      await runReconcile(syncOptions(base))
+      expect(await copy(base)).toMatchObject(alive)
+      expect(asked(base)).toBe(0)
+    },
+  )
+
+  it('пока её не было, у неё сменился участник без новой версии — возвращается с новым', async () => {
+    const base = await opened('people')
+    await load(base)
+    const record = { ...base.fake.state.deals.get(PD) }
+    base.fake.remove('deals', PD)
+    await runReconcile(syncOptions(base))
+    base.fake.state.deals.set(PD, record)
+    base.fake.state.participants.set(PD, [903, 904, 905])
+    await runReconcile(syncOptions(base))
+    const { rows } = await sql<{ pd: string }>`
+      select l.external_id as pd from external_link l
+      where l.entity_type = 'deal_participant' and l.external_id like ${`${PD}:%`} order by pd
+    `.execute(base.owner)
+    expect(rows.map((row) => row.pd)).toEqual([`${PD}:904`, `${PD}:905`])
+  })
+
+  it('более старая версия не возвращает', async () => {
+    const base = await opened('older')
+    await load(base)
+    const { deals } = base.fake.state
+    const record = { ...deals.get(PD) }
+    deals.set(PD, { ...record, is_deleted: true, status: 'deleted', update_time: LATER })
+    await runReconcile(syncOptions(base))
+    deals.set(PD, record)
+    await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
+  })
+
+  it('загрузка, продолженная из старого архива, не воскрешает удалённую позже сделку', async () => {
+    const base = await opened('archive')
+    await load(base)
+    // Вторая загрузка скачала списки и оборвалась; пока она стояла, сделку в Pipedrive стёрли.
+    base.fake.state.deals.set(1999, { ...base.fake.state.deals.get(1005), id: 1999 })
+    const go = await stopAt(base, 'deal', 1999)
+    expect(await load(base)).toBeNull()
+    await go()
+    base.fake.remove('deals', PD)
+    await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
+    base.fake.mark()
+    expect(await load(base)).not.toBeNull()
+    // Списки — из архива, не заново.
+    expect(base.fake.paths()).not.toContain('/api/v2/deals')
+    expect(await copy(base)).toMatchObject(inTrash)
+  })
+
+  it.each([
+    ['человек', 'by_user'],
+    ['ключ API', 'by_key'],
+    ['ключ API вместе с контактом', 'with_contact'],
+  ])('удалил %s — та же версия не возвращает', async (_, name) => {
+    const base = await opened(name)
+    await load(base)
+    const projectId = base.projects.find((p) => p.code === 'alpi')?.id ?? ''
+    const { id: userId } = await base.owner
+      .selectFrom('user')
+      .select('id')
+      .limit(1)
+      .executeTakeFirstOrThrow()
+    const { id: keyId } = await base.owner
+      .insertInto('api_key')
+      .values({
+        project_id: projectId,
+        name: 'Вигаданий ключ',
+        secret_hash: '7'.repeat(64),
+        secret_prefix: 'vygadka1',
+        created_by: userId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const permissions = fullPermissions()
+    const { id } = await copy(base)
+    await withProject(base.app, projectId, async (trx) => {
+      const byUser = name === 'by_user'
+      const ctx: DealContext = {
+        db: trx,
+        projectId,
+        actorId: byUser ? userId : null,
+        actorApiKeyId: byUser ? null : keyId,
+        permissions,
+        scope: permissions.scopes.deals,
+        viewer: { userId: byUser ? userId : null, teamUserIds: [] },
+      }
+      if (name === 'with_contact') {
+        const { primary_contact_id: contact } = await trx
+          .selectFrom('deal')
+          .select('primary_contact_id')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow()
+        const at = new Date()
+        await trx.updateTable('contact').set({ deleted_at: at }).where('id', '=', contact).execute()
+        await DEAL_CONTACT_DEPENDENTS.trash(ctx, contact ?? '', at)
+      } else expect((await trashDeal(ctx, id)).ok).toBe(true)
+    })
+    expect(await copy(base)).toMatchObject(inTrash)
+    // Дважды: ни первая сверка, ни следующая.
+    for (const pass of [runReconcile, runReconcile, runPoll]) {
+      await pass(syncOptions(base))
+      expect(await copy(base)).toMatchObject(inTrash)
+    }
+  })
+
+  it('слитая в другую не возвращается', async () => {
+    const base = await opened('merged')
+    await load(base)
+    const { id } = await copy(base)
+    const record = { ...base.fake.state.deals.get(PD) }
+    base.fake.merge('deals', PD, 1005)
+    await runReconcile(syncOptions(base))
+    const loser = () =>
+      base.owner.selectFrom('deal').select('deleted_at').where('id', '=', id).executeTakeFirst()
+    expect((await loser())?.deleted_at).toBeInstanceOf(Date)
+    // И когда список Pipedrive ещё показывает её прежней версией.
+    base.fake.state.deals.set(PD, record)
+    await runReconcile(syncOptions(base))
+    expect((await loser())?.deleted_at).toBeInstanceOf(Date)
+    expect((await copy(base)).id).toBe((await copy(base, 1005)).id)
+  })
+})

@@ -383,6 +383,7 @@ export async function prepareContext(
   completeLists = false,
 ): Promise<{ ctx: LoadContext; fieldsFetched: boolean }> {
   const ctx = createLoadContext(opts.db, projects, async () => null)
+  ctx.fresh = true
   if (!completeLists) {
     // Указатель воронок — по изменённым сделкам и персонам, а не по всем (contacts.ts).
     const index = ctx.index
@@ -527,7 +528,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     ctx.setList('deal_participants', await fetchDealParticipants(opts, ctx, deals, failed))
   }
   if (polled.has('deal') && polled.has('contact') && polled.has('organization')) {
-    // Контакты и организации изменённых сделок, у которых нет копии в проекте маршрута сделки
+    // Контакты и организации изменённых сделок и лидов, у которых нет копии в проекте маршрута сделки
     // (сделку перенесли в другой проект): их версия не менялась, но без копии там сделка ждала
     // бы досвязывания (PENDING_LINK) до ночной сверки. Курсор они не двигают.
     await addMissingParties(opts, ctx, failed)
@@ -667,9 +668,9 @@ async function writeDictionaries(ctx: LoadContext): Promise<EntityResult> {
 }
 
 /**
- * Дописывает в списки персон и организаций контекста те, на которые ссылаются изменённые сделки
- * и их участники (и организации этих персон), если в проекте маршрута сделки у них нет копии. Нет в Pipedrive
- * или отказ по записи (в `failed`) — пропуск: удаление найдёт сверка, отказ — следующий проход.
+ * Дописывает в списки персон и организаций контекста те, на которые ссылаются изменённые сделки,
+ * их участники и изменённые лиды (и организации этих персон), если в проекте маршрута сделки (у
+ * лида — в проекте по умолчанию) у них нет копии. Нет в Pipedrive или отказ по записи (в `failed`) — пропуск: удаление найдёт сверка, отказ — следующий проход.
  */
 async function addMissingParties(
   opts: SyncOptions,
@@ -714,6 +715,12 @@ async function addMissingParties(
       if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
     }
     await ensure('organization', idField(raw, 'org_id'), project)
+  }
+  const leadProject = await ctx.defaultProject()
+  for (const raw of ctx.projects.has(leadProject) ? await ctx.list('leads') : []) {
+    const person = await ensure('contact', idField(raw, 'person_id'), leadProject)
+    if (person !== null) await ensure('organization', idField(person, 'org_id'), leadProject)
+    await ensure('organization', idField(raw, 'organization_id'), leadProject)
   }
   if (added.contact.length > 0) ctx.setList('persons', [...lists.contact, ...added.contact])
   if (added.organization.length > 0) {

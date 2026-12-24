@@ -146,6 +146,10 @@ const dealSchema = z.object({
   is_deleted: z.boolean().nullish(),
 })
 
+const leadPartiesSchema = z.object({
+  person_id: pipedriveIdSchema.nullish(),
+  organization_id: pipedriveIdSchema.nullish(),
+})
 const personOrgSchema = z.object({
   id: pipedriveIdSchema,
   org_id: pipedriveIdSchema.nullish(),
@@ -344,6 +348,9 @@ export interface DealIndex {
   participants: Map<number, ReadonlySet<number>>
   /** id организации → id её персон. */
   organizationPersons: Map<number, Set<number>>
+  /** id персон и организаций активных лидов: сами лиды — в проекте по умолчанию (leads.ts). */
+  leadPersons: Set<number>
+  leadOrganizations: Set<number>
   /**
    * Указатель построен по всем сделкам и персонам Pipedrive (загрузка, ночная сверка), а не по
    * изменённым (опрос, тикет 16). Не задан — неполный.
@@ -358,6 +365,8 @@ export function dealIndexer() {
     organizations: new Map(),
     participants: new Map(),
     organizationPersons: new Map(),
+    leadPersons: new Set(),
+    leadOrganizations: new Set(),
   }
   // Разных наборов воронок — единицы, а персон — 150 тысяч: набор хранится один на всех.
   const shared = new Map<string, ReadonlySet<number>>()
@@ -392,6 +401,12 @@ export function dealIndexer() {
       const persons = index.organizationPersons.get(person.org_id)
       if (persons) persons.add(person.id)
       else index.organizationPersons.set(person.org_id, new Set([person.id]))
+    },
+    /** Строка списка `leads`: нужны `person_id`, `organization_id`. */
+    addLead(raw: unknown): void {
+      const lead = parse(leadPartiesSchema, 'lead', raw)
+      if (lead.person_id) index.leadPersons.add(lead.person_id)
+      if (lead.organization_id) index.leadOrganizations.add(lead.organization_id)
     },
   }
 }
@@ -439,18 +454,27 @@ export function routeProjects(
   return found
 }
 
-/** Проекты сделок, где персона — участник; у организации — где участвуют её персоны. */
-export function participantProjects(
+/**
+ * Проекты, где копия нужна чужим записям: сделкам, где персона — участник, и активному лиду персоны или
+ * организации (`fallback` — проект по умолчанию: лиды там). У организации — и те, где нужны её персоны.
+ */
+export function neededProjects(
   entity: PartyEntity,
   pipedriveId: number,
   index: DealIndex,
   routes: ReadonlyMap<number, string>,
+  fallback: string,
 ): Set<string> {
   const persons =
-    entity === 'contact' ? [pipedriveId] : (index.organizationPersons.get(pipedriveId) ?? [])
-  return new Set(
-    [...persons].flatMap((id) => [...routeProjects(routes, index.participants.get(id))]),
+    entity === 'contact' ? [pipedriveId] : [...(index.organizationPersons.get(pipedriveId) ?? [])]
+  const projects = new Set(
+    persons.flatMap((id) => [...routeProjects(routes, index.participants.get(id))]),
   )
+  const ofLead =
+    persons.some((id) => index.leadPersons.has(id)) ||
+    (entity === 'organization' && index.leadOrganizations.has(pipedriveId))
+  if (ofLead) projects.add(fallback)
+  return projects
 }
 
 const routesOf = async (db: Kysely<Database>) =>
@@ -525,6 +549,8 @@ export async function atHome(
  *   нет: организация попала туда только ради копии контакта;
  * - проекты сделок, где персона — участник, а не основной контакт, — нет; у организации — проекты
  *   сделок, где участвуют её персоны, — тоже нет. На остальные проекты записи они не влияют;
+ * - запись активного лида (у организации — и лида её персоны) — ещё и проект по умолчанию, где лид, —
+ *   нет: без копии там лид не записался бы (тикет 37);
  * - проекты, где копия уже есть (её поставили прежние проходы), — нет;
  * - запись больше никуда не попала — проект по умолчанию, да.
  * Порядок — по нему копии и пишутся, каждая своей транзакцией: сначала проект, куда попали бы задачи и
@@ -572,9 +598,10 @@ export async function projectTargets(
   ) {
     put(await defaultProject(), true)
   }
-  if (index && index.participants.size > 0) {
-    const projects = participantProjects(entity, pipedriveId, index, await routesOf(db))
-    for (const projectId of projects) put(projectId, false)
+  if (index) {
+    const routes = await routesOf(db)
+    const needed = neededProjects(entity, pipedriveId, index, routes, await defaultProject())
+    for (const projectId of needed) put(projectId, false)
   }
   const main = targets.size > 1 ? await defaultProject() : null
   const rank = (projectId: string) => {

@@ -2,11 +2,18 @@
 // объёмом около нашего. Записи вычисляются по номеру страницы, а не лежат в памяти, — иначе замер
 // памяти загрузки считал бы и сам фейк. Данные выдуманные, сеть не ходит.
 //
+// Записи похожи на жизнь (тикет crm-pipedrive-sync/37): номера не только украинские, сделки без
+// человека, задачи без даты, скидки, участники, поля в группах. Доли — в EVERY: настоящих мы не знаем,
+// их назовёт пробный прогон, и подгонять — там. Что должно получиться в CRM, считает по этим же
+// записям volume-content.ts.
+//
 // Замер — та же команда стенда с этим фейком вместо настоящего Pipedrive (стенд должен работать):
 //   node --max-old-space-size=4096 apps/api/src/pipedrive-sync/testing/volume-fake.ts <доля> load --dry-run
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { MAX_NOTE_LENGTH } from '@alpi/shared'
 import { runLocalStand } from '../../cli/local-stand.ts'
+import { FIELD_GROUPS } from '../field-groups.ts'
 import {
   ACTIVITY_TYPES,
   PIPELINES,
@@ -36,8 +43,54 @@ const FULL = {
   notes: 250_000,
   leads: 1_000,
   archivedLeads: 8_700,
+  /** Ссылки на Google Drive; сколько их у нас, не известно. */
+  files: 5_000,
 }
 export type Volume = typeof FULL
+
+/**
+ * Доли видов данных: `[каждая, остаток]` — запись № n такая, когда n % каждая === остаток. Настоящих
+ * долей мы не знаем. Виды накладываются: у одной записи их бывает несколько.
+ */
+export const EVERY = {
+  // Контакты: у одного — один вид номера, первый подходящий (phonesOf).
+  phoneOfThree: [300, 6],
+  foreignPhone: [10, 1],
+  shortPhone: [40, 2],
+  localPhone: [5, 3],
+  extensionPhone: [25, 4],
+  noPhone: [15, 5],
+  jobTitle: [6, 0],
+  birthday: [9, 0],
+  labels: [5, 0],
+  messenger: [7, 0],
+  // Сделки и лиды.
+  dealWithoutPerson: [8, 5],
+  titleOnly: [40, 7],
+  lostWithoutReason: [9, 4],
+  /** Участников двое вместе с основным контактом; у части из них — пятеро. */
+  participants: [20, 0],
+  fiveParticipants: [100, 0],
+  leadWithoutPerson: [10, 4],
+  /** Человек лида — из воронки «Франч»: своих сделок в проекте лидов у него нет. */
+  leadOtherProject: [10, 6],
+  // У прочих сделок с товаром строка одна.
+  threeLines: [150, 0],
+  // Задачи.
+  taskWithoutDate: [7, 3],
+  taskTime: [4, 0],
+  taskPlace: [9, 4],
+  taskPriority: [5, 1],
+  // Заметки: с таблицей; ровно предельной длины; длиннее предела — таких CRM не хранит.
+  noteTable: [50, 10],
+  noteLongest: [1000, 7],
+  noteTooLong: [5000, 8],
+} as const satisfies Record<string, readonly [number, number]>
+export const is = (kind: keyof typeof EVERY, n: number) => n % EVERY[kind][0] === EVERY[kind][1]
+
+/** Контактов с одним и тем же номером (телефон школы или офиса). */
+export const SHARED_BY_MANY = 500
+export const MANY_PHONE = '+380445550000'
 
 export function volumeAt(scale: number): Volume {
   return Object.fromEntries(
@@ -55,24 +108,84 @@ const DEAL_FILLED = 20
 const PERSON_FIELDS = 17
 const PERSON_FILLED = 4
 
-const fieldKey = (entity: string, n: number) => `${entity}${String(n).padStart(39, '0')}`
-const fieldDefs = (entity: string, count: number) =>
-  Array.from({ length: count }, (_, n) => ({
-    field_name: `Поле ${entity} ${n}`,
-    field_code: fieldKey(entity, n),
-    field_type: 'varchar',
-    options: null,
-    is_custom_field: true,
-    ui_visibility: {},
-    important_fields: { enabled: false },
-  }))
+/** Записи с таким номером и дальше в Pipedrive нет ни в списке, ни по id. */
+const NOWHERE = 900_000_000
+
+const fieldKey = (letter: string, n: number) => `${letter}${String(n).padStart(39, '0')}`
+
+/**
+ * Поля записи: сперва с названиями и типами из таблицы групп (field-groups.ts) — они ложатся в разные
+ * группы, — затем безымянные текстовые: им группы не найдётся.
+ */
+function fieldDefs(entity: 'deal' | 'contact', letter: string, count: number) {
+  const named = Object.values(FIELD_GROUPS[entity]).flatMap((types) =>
+    Object.entries(types).flatMap(([type, names]) => names.map((name) => ({ type, name }))),
+  )
+  return Array.from({ length: count }, (_, n) => {
+    const { type, name } = named[n] ?? { type: 'varchar', name: `Поле ${letter} ${n}` }
+    return {
+      field_name: name,
+      field_code: fieldKey(letter, n),
+      field_type: type,
+      options:
+        type === 'enum' || type === 'set'
+          ? [1, 2, 3].map((k) => ({ id: 10_000 + n * 10 + k, label: `Варіант ${n}-${k}` }))
+          : null,
+      is_custom_field: true,
+      ui_visibility: {},
+      important_fields: { enabled: false },
+    }
+  })
+}
+type FieldDef = ReturnType<typeof fieldDefs>[number]
+export const VOLUME_DEAL_FIELDS = fieldDefs('deal', 'd', DEAL_FIELDS)
+export const VOLUME_PERSON_FIELDS = fieldDefs('contact', 'p', PERSON_FIELDS)
+
+/** Метки контакта — тоже поле персоны, но не пользовательское. */
+export const PERSON_LABELS = [
+  { id: 41, label: 'VIP' },
+  { id: 42, label: 'Партнер' },
+  { id: 43, label: 'Випускник' },
+]
+const PERSON_LABEL_FIELD = {
+  field_name: 'Мітка',
+  field_code: 'label_ids',
+  field_type: 'set',
+  options: PERSON_LABELS,
+  is_custom_field: false,
+}
+
+/** Значение поля № `n` у записи `id` в том виде, в каком его отдаёт v2. */
+function fieldValue({ field_type: type, options }: FieldDef, n: number, id: number): unknown {
+  const option = (k: number) => options?.[(id + k) % 3]?.id
+  switch (type) {
+    case 'double':
+      return ((id * 7 + n) % 10_000) / 4
+    case 'monetary':
+      return { value: ((id + n) % 5000) + 0.5, currency: id % 2 === 0 ? 'EUR' : 'UAH' }
+    case 'date':
+      return `2025-${month(id + n)}-${day(id)}`
+    case 'daterange':
+      return { value: `2025-${month(id)}-01`, until: `2025-${month(id)}-${day(id)}` }
+    case 'time':
+      return { value: `${String(id % 24).padStart(2, '0')}:30:00`, timezone_id: 1 }
+    case 'address':
+      return { value: `Київ, вул. Вигадана, ${id}` }
+    case 'enum':
+      return option(n)
+    case 'set':
+      return id % 2 === 0 ? [option(0), option(1)] : [option(0)]
+    default:
+      return `значення ${id}-${n} ${'x'.repeat((id + n) % 60)}`.trim()
+  }
+}
 
 /** Заполненные поля у разных записей разные: поля заводятся в проекте, где у них есть значения. */
-function customFields(entity: string, count: number, filled: number, id: number) {
-  const values: Record<string, string | null> = {}
-  for (let n = 0; n < count; n++) {
-    const on = (n + id) % count < filled
-    values[fieldKey(entity, n)] = on ? `значення ${id}-${n} ${'x'.repeat((id + n) % 60)}` : null
+function customFields(defs: readonly FieldDef[], filled: number, id: number) {
+  const values: Record<string, unknown> = {}
+  for (const [n, def] of defs.entries()) {
+    const on = (n + id) % defs.length < filled
+    values[def.field_code] = on ? fieldValue(def, n, id) : null
   }
   return values
 }
@@ -93,27 +206,36 @@ function records(volume: Volume) {
     const paired = id % 50 === 1 && id < volume.openDeals
     return paired ? id + 1 : ((id - 1) % volume.persons) + 1
   }
-  /** Доля сделок с несколькими участниками неизвестна: здесь — каждая двадцатая, с ещё двумя. */
+  const dealPerson = (id: number) =>
+    is('dealWithoutPerson', id) || is('titleOnly', id) ? null : personOf(id)
+  /** Все участники сделки, основной контакт — первым. */
   const participantsOf = (id: number) => {
-    const main = personOf(id)
-    const other = (n: number) => ((main - 1 + n) % volume.persons) + 1
-    return id % 20 === 0 ? [...new Set([main, other(7), other(9)])] : [main]
+    const main = dealPerson(id)
+    if (main === null) return []
+    const others = is('fiveParticipants', id) ? [7, 9, 11, 13] : is('participants', id) ? [7] : []
+    return [...new Set([main, ...others.map((n) => ((main - 1 + n) % volume.persons) + 1)])]
   }
   /** Лид — третья открытая сделка такого контакта, пока контакты с парой есть. */
-  const leadPerson = (n: number) => (((n - 1) * 50 + 1) % volume.persons) + 1
+  const leadPerson = (n: number) =>
+    // Персоны с номером, кратным десяти, — у сделок с таким же номером, а те — во «Франче».
+    is('leadOtherProject', n)
+      ? ((n * 10 - 1) % volume.persons) + 1
+      : (((n - 1) * 50 + 1) % volume.persons) + 1
   const deal = (id: number) => {
     const alpi = id % 10 !== 0
     const status = id <= volume.openDeals ? 'open' : id % 8 === 0 ? 'won' : 'lost'
+    // Только название: ни человека, ни компании, ни суммы, ни полей.
+    const bare = is('titleOnly', id)
     return {
       id,
       title: `Угода ${id}`,
       owner_id: OWNER,
       creator_user_id: CREATOR,
-      person_id: personOf(id),
-      org_id: alpi ? null : (id % volume.organizations) + 1,
+      person_id: dealPerson(id),
+      org_id: alpi || bare ? null : (id % volume.organizations) + 1,
       pipeline_id: alpi ? 1 : 2,
       stage_id: (alpi ? 11 : 21) + (id % 2),
-      value: id % 5000,
+      value: bare ? null : id % 5000,
       currency: id % 3 === 0 ? 'EUR' : 'UAH',
       status,
       is_deleted: false,
@@ -126,11 +248,11 @@ function records(volume: Volume) {
       lost_time: status === 'lost' ? updated(id) : null,
       close_time: status === 'open' ? null : updated(id),
       expected_close_date: null,
-      lost_reason: status === 'lost' ? `Причина ${id % 70}` : null,
-      products_count: id <= volume.dealsWithProducts ? 1 : 0,
+      lost_reason: status === 'lost' && !is('lostWithoutReason', id) ? `Причина ${id % 70}` : null,
+      products_count: dealProducts(volume, id).length,
       participants_count: participantsOf(id).length,
       label_ids: [],
-      custom_fields: customFields('d', DEAL_FIELDS, DEAL_FILLED, id),
+      custom_fields: customFields(VOLUME_DEAL_FIELDS, bare ? 0 : DEAL_FILLED, id),
     }
   }
   return {
@@ -146,14 +268,23 @@ function records(volume: Volume) {
         last_name: String(id),
         owner_id: OWNER,
         org_id: id % 30 === 0 ? (id % volume.organizations) + 1 : null,
-        phones: [
-          { value: `+38050${String(id).padStart(7, '0')}`, primary: true, label: 'work' },
-        ] as unknown[],
-        emails: [{ value: `osoba${id}@example.com`, primary: true, label: 'work' }] as unknown[],
+        phones: phonesOf(id, volume),
+        emails: [{ value: `osoba${id}@example.com`, primary: true, label: 'work' }],
+        job_title: is('jobTitle', id) ? `Керівник відділу ${id % 50}` : null,
+        birthday: is('birthday', id) ? `${1960 + (id % 45)}-${month(id)}-${day(id)}` : null,
+        label_ids: is('labels', id)
+          ? PERSON_LABELS.slice(0, (id % 3) + 1).map((label) => label.id)
+          : [],
+        im: is('messenger', id)
+          ? [
+              { value: `@osoba${id}`, label: 'telegram', primary: true },
+              { value: `osoba${id}.example`, label: 'skype', primary: false },
+            ]
+          : [],
         add_time: added(id),
         update_time: updated(id),
         is_deleted: false,
-        custom_fields: customFields('p', PERSON_FIELDS, PERSON_FILLED, id),
+        custom_fields: customFields(VOLUME_PERSON_FIELDS, PERSON_FILLED, id),
       }),
     },
     organizations: {
@@ -179,16 +310,17 @@ function records(volume: Volume) {
         creator_user_id: CREATOR,
         deal_id: (id % deals) + 1,
         lead_id: null,
-        person_id: personOf((id % deals) + 1),
+        person_id: dealPerson((id % deals) + 1),
         org_id: null,
-        participants: [{ person_id: personOf((id % deals) + 1), primary: true }],
-        due_date: `2025-${month(id)}-${day(id)}`,
-        due_time: null,
-        duration: null,
+        participants: participantsOf((id % deals) + 1)
+          .slice(0, 1)
+          .map((person_id) => ({ person_id, primary: true })),
+        ...taskWhen(id),
+        location: is('taskPlace', id) ? { value: `Київ, вул. Вигадана, ${id % 300}` } : null,
         busy: true,
         done: id % 10 !== 0,
         marked_as_done_time: id % 10 !== 0 ? updated(id) : null,
-        priority: null,
+        priority: is('taskPriority', id) ? PRIORITY_IDS[Math.floor(id / 5) % 4] : null,
         note: id % 3 === 0 ? `<p>Коментар ${id} ${'о'.repeat(id % 200)}</p>` : null,
         is_deleted: false,
         add_time: added(id),
@@ -204,14 +336,17 @@ function records(volume: Volume) {
         person_id: null,
         org_id: null,
         lead_id: null,
-        content: `<p>Нотатка ${id} ${'текст '.repeat(id % 80)}</p>`,
+        content: noteHtml(id),
         add_time: v1Time(added(id)),
         update_time: v1Time(updated(id)),
         active_flag: true,
         pinned_to_deal_flag: false,
       }),
     },
-    leads: { count: volume.leads, make: (n: number) => lead(n, false, leadPerson(n)) },
+    leads: {
+      count: volume.leads,
+      make: (n: number) => lead(n, false, is('leadWithoutPerson', n) ? null : leadPerson(n)),
+    },
     archivedLeads: {
       count: volume.archivedLeads,
       make: (n: number) => lead(volume.leads + n, true, personOf(n)),
@@ -219,14 +354,61 @@ function records(volume: Volume) {
   }
 }
 
-function lead(id: number, archived: boolean, person: number) {
+/** Номера вариантов важности (TASK_FIELDS, load-fake.ts); последнего CRM не знает. */
+const PRIORITY_IDS = [261, 262, 263, 264]
+
+/** Срок задачи: без даты; день; день, время (UTC) и длительность. */
+function taskWhen(id: number) {
+  if (is('taskWithoutDate', id)) return { due_date: null, due_time: null, duration: null }
+  const due_date = `2025-${month(id)}-${day(id)}`
+  return is('taskTime', id)
+    ? { due_date, due_time: '08:30:00', duration: '00:45' }
+    : { due_date, due_time: null, duration: null }
+}
+
+/** Номер контакта: у каждого свой, кроме короткого и двух общих. */
+function phonesOf(id: number, volume: Volume) {
+  const own = String(id).padStart(7, '0')
+  const phone = (value: string, label = 'work') => [{ value, primary: true, label }]
+  // Номер пятисот — у контактов с середины списка.
+  const many = Math.min(SHARED_BY_MANY, Math.floor(volume.persons / 4))
+  const middle = Math.floor(volume.persons / 2)
+  if (id > middle && id <= middle + many) return phone(MANY_PHONE, 'office')
+  const first = id - ((id - EVERY.phoneOfThree[1]) % EVERY.phoneOfThree[0])
+  if (id >= first && id < first + 3) return phone(`+38063${String(first).padStart(7, '0')}`)
+  if (is('foreignPhone', id)) return phone(`+44 7700 ${own.slice(0, 3)} ${own.slice(3)}`, 'mobile')
+  if (is('shortPhone', id)) return phone(String(100 + (id % 900)), 'внутрішній')
+  if (is('localPhone', id))
+    return phone(`067 ${own.slice(0, 3)} ${own.slice(3, 5)} ${own.slice(5)}`)
+  if (is('extensionPhone', id)) return phone(`+38044${own} доб. ${id % 90}`)
+  return is('noPhone', id) ? [] : phone(`+38050${own}`)
+}
+
+function noteHtml(id: number): string {
+  /** Абзац длиной `length` знаков вместе с тегами. */
+  const filled = (length: number) => {
+    const start = `<p>Нотатка ${id} `
+    return `${start}${'д'.repeat(length - start.length - '</p>'.length)}</p>`
+  }
+  if (is('noteLongest', id)) return filled(MAX_NOTE_LENGTH)
+  if (is('noteTooLong', id)) return filled(MAX_NOTE_LENGTH + 1)
+  if (is('noteTable', id)) {
+    const row = (...cells: string[]) =>
+      `<tr>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`
+    return `<p>Нотатка ${id}</p><table><tbody>${row('Етап', 'Сума')}${row('Аванс', String(id))}</tbody></table>`
+  }
+  return `<p>Нотатка ${id} ${'текст '.repeat(id % 80)}</p>`
+}
+
+function lead(id: number, archived: boolean, person: number | null) {
   return {
     id: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
     title: `Лід ${id}`,
     owner_id: OWNER,
     creator_id: CREATOR,
     person_id: person,
-    organization_id: null,
+    // У лида Pipedrive есть человек или компания.
+    organization_id: person === null ? 1 : null,
     value: null,
     expected_close_date: null,
     is_archived: archived,
@@ -237,26 +419,78 @@ function lead(id: number, archived: boolean, person: number) {
   }
 }
 
-/** Товар сделки с id `deal`. */
-const dealProduct = (deal: number) => ({
-  id: deal,
-  deal_id: deal,
-  product_id: PRODUCTS[0]?.id,
+/** Товары каталога; в load-fake.ts он один. */
+const VOLUME_PRODUCTS = [
+  ...PRODUCTS,
+  { id: 502, name: 'Пакет PRO', is_deleted: false, prices: [{ currency: 'EUR', price: 250 }] },
+  { id: 503, name: 'Консультація', is_deleted: false, prices: [{ currency: 'UAH', price: 700 }] },
+]
+
+const LINE = {
   item_price: 1000,
   quantity: 1,
   discount: 0,
   discount_type: 'percentage',
   tax: 0,
   tax_method: 'none',
-  comments: null,
-  product_variation_id: null,
-  is_enabled: true,
-  add_time: added(deal),
-  update_time: updated(deal),
-})
+  comments: null as string | null,
+  /** Сумма строки, посчитанная здесь руками. */
+  sum: 1000,
+}
+/**
+ * Виды строк товаров — по кругу. Скидка суммой — со всей строки: так ли считает её Pipedrive, проверит
+ * пробный прогон.
+ */
+const LINES = [
+  LINE,
+  { ...LINE, discount: 10, sum: 900 },
+  { ...LINE, quantity: 3, item_price: 100, discount: 25, discount_type: 'amount', sum: 275 },
+  { ...LINE, tax: 20, tax_method: 'exclusive', sum: 1200 },
+  { ...LINE, tax: 20, tax_method: 'inclusive' },
+  { ...LINE, quantity: 2.5, item_price: 99.9, discount: 12.5, comments: 'Зі знижкою', sum: 218.53 },
+  { ...LINE, item_price: -50, sum: -50 },
+  { ...LINE, quantity: 0.25, item_price: 480, comments: 'Чверть години', sum: 120 },
+]
 
-/** Запись, которой в Pipedrive нет ни в списке, ни по id. */
-const NOWHERE = 900_000_000
+/** Строки товаров сделки с id `deal`. */
+function dealProducts(volume: Volume, deal: number) {
+  if (deal > volume.dealsWithProducts) return []
+  return Array.from({ length: is('threeLines', deal) ? 3 : 1 }, (_, n) => ({
+    // Номер первой строки — номер сделки, остальных — дальше всех сделок.
+    id: n === 0 ? deal : NOWHERE + deal * 10 + n,
+    deal_id: deal,
+    product_id: VOLUME_PRODUCTS[(deal + n) % VOLUME_PRODUCTS.length]?.id,
+    ...(LINES[(deal + n) % LINES.length] ?? LINE),
+    currency: deal % 3 === 0 ? 'EUR' : 'UAH',
+    product_variation_id: null,
+    is_enabled: true,
+    add_time: added(deal),
+    update_time: updated(deal),
+  }))
+}
+
+/** Ссылка на Google Drive (`/v1/files`): у сделки, а каждая пятая — у контакта. */
+function driveFile(id: number, volume: Volume) {
+  const record = ((id - 1) % Math.min(volume.deals, volume.persons)) + 1
+  const ofPerson = id % 5 === 0
+  return {
+    id,
+    user_id: OWNER,
+    deal_id: ofPerson ? null : record,
+    person_id: ofPerson ? record : null,
+    org_id: null,
+    lead_id: null,
+    note_id: null,
+    file_name: `Документ ${id}`,
+    file_size: 0,
+    remote_location: 'googledocs',
+    remote_id: `vygadka-${id}`,
+    url: `https://vygadka.pipedrive.com/v1/files/${id}/download`,
+    add_time: v1Time(added(id)),
+    update_time: v1Time(added(id)),
+    active_flag: true,
+  }
+}
 
 /**
  * Выгрузка с изъянами: у каждой `every`-й записи списка — связь, которой нет в списках (по id есть
@@ -287,6 +521,17 @@ function flawed(all: ReturnType<typeof records>, volume: Volume, every: number) 
   }
 }
 
+/** Записи поддельного Pipedrive, какими их отдают списки; номера — с 1. */
+export function volumeRecords(volume: Volume, every = 0) {
+  const whole = records(volume)
+  return {
+    ...(every > 0 ? flawed(whole, volume, every) : whole),
+    participantsOf: whole.participantsOf,
+    productsOf: (deal: number) => dealProducts(volume, deal),
+    files: { count: volume.files, make: (id: number) => driveFile(id, volume) },
+  }
+}
+
 /**
  * `fetch` поддельного Pipedrive: v2 — курсор (номер записи), v1 — `start`/`limit`. `every` —
  * изъян у каждой `every`-й записи (flawed), `page` — записей в ответе самое большее.
@@ -296,7 +541,7 @@ export function volumeFake(
   { every = 0, page = 500 }: { every?: number; page?: number } = {},
 ): typeof globalThis.fetch {
   const whole = records(volume)
-  const all = every > 0 ? flawed(whole, volume, every) : whole
+  const all = volumeRecords(volume, every)
   type Source = { count: number; make: (n: number) => unknown }
   const byId: Record<string, (id: number) => unknown> = {
     deals: (id) => ({ ...whole.deals.make(id), is_archived: false, archive_time: null }),
@@ -311,15 +556,17 @@ export function volumeFake(
     '/v1/notes': all.notes,
     '/v1/leads': all.leads,
     '/v1/leads/archived': all.archivedLeads,
+    '/v1/files': all.files,
   }
   const short: Record<string, unknown[]> = {
+    '/v1/recents': [],
     '/v1/users': USERS,
     '/v1/activityTypes': ACTIVITY_TYPES,
     '/api/v2/pipelines': PIPELINES,
     '/api/v2/stages': STAGES,
-    '/api/v2/products': PRODUCTS,
-    '/api/v2/dealFields': fieldDefs('d', DEAL_FIELDS),
-    '/api/v2/personFields': fieldDefs('p', PERSON_FIELDS),
+    '/api/v2/products': VOLUME_PRODUCTS,
+    '/api/v2/dealFields': VOLUME_DEAL_FIELDS,
+    '/api/v2/personFields': [...VOLUME_PERSON_FIELDS, PERSON_LABEL_FIELD],
     '/api/v2/organizationFields': [],
     '/api/v2/activityFields': TASK_FIELDS,
   }
@@ -347,7 +594,7 @@ export function volumeFake(
     }
     if (url.pathname === '/api/v2/deals/products') {
       const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
-      return json(ids.filter((id) => id <= volume.dealsWithProducts).map(dealProduct))
+      return json(ids.flatMap(all.productsOf))
     }
     const asked = /^\/v1\/deals\/(\d+)\/participants$/.exec(url.pathname)
     if (asked) return json(participantItems(whole.participantsOf(Number(asked[1]))))
