@@ -760,6 +760,23 @@ describe('writeDealProducts', () => {
     expect(rows.find((l) => l.id === edited)).toMatchObject({ quantity: 2, discount: 33 })
     expect(await section(1012)).toEqual({ 7521: old })
     expect(await pass([raw])).toEqual([expect.objectContaining({ updated: 0, unchanged: 2 })])
+
+    // Разница в любом одном поле — уже не «та же строка».
+    for (const other of [
+      { quantity: 2 },
+      { unit_price: 99 },
+      { discount: 0 },
+      { discount_type: 'amount' as const },
+      { tax: 0, tax_method: 'none' as const },
+      { tax_method: 'exclusive' as const },
+      { comment: null },
+    ]) {
+      const first = await linked('deal_product', 7520)
+      await sync.owner.updateTable('deal_product').set(other).where('id', '=', first).execute()
+      expect(await pass([raw]), JSON.stringify(other)).toEqual([
+        expect.objectContaining({ updated: 1, unchanged: 1 }),
+      ])
+    }
   })
 
   it('те же числа в более новой версии сдвигают время строки: опоздавшая версия между ними ничего не пишет', async () => {

@@ -322,7 +322,8 @@ describe('участники сделок', () => {
       return fetch(input, init)
     }) as typeof globalThis.fetch
     base.fake.mark()
-    await expect(load(base, { placeStep: 2 })).rejects.toThrow(/дневной|лимит/i)
+    // Ни одной записи в архив до отказа: спрошенное сохраняет сам отказ.
+    await expect(load(base, { placeStep: 500 })).rejects.toThrow(/дневной|лимит/i)
     expect(asked(base)).toEqual([1003, 1005, 1007])
     // Записи ещё не было: зеркало не включено.
     expect(await base.owner.selectFrom('deal').select('id').execute()).toEqual([])
