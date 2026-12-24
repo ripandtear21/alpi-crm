@@ -3,6 +3,7 @@ import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { collectChanges } from '../events/record-events.ts'
 import type { ProjectEnv } from '../middleware/project-context.ts'
+import { resolveLeft } from '../pipedrive-sync/left-records.ts'
 import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 
 // Журнал изменений «сущность, id, кто, когда, поле, было → стало» (тикет crm-deals/03;
@@ -197,7 +198,8 @@ export async function recordChangeOfEach(
  * её строки pipedrive_unmapped (значения Pipedrive без места в CRM, тикет
  * crm-pipedrive-sync/28) и слитых в неё записей: они стираются вместе с ней, а метки и мессенджеры
  * слитого контакта — личные данные (тикет crm-deals/23). `chain` — запись и все слитые в неё
- * (contactChains, mergedDealIds), прочитанные до вызова.
+ * (contactChains, mergedDealIds), прочитанные до вызова. У сделки закрывается и проблема о созданном
+ * в CRM, что осталось у неё после переезда (pipedrive-sync/left-records.ts).
  */
 export async function purgeFromTrash(
   author: ChangeAuthor,
@@ -206,4 +208,5 @@ export async function purgeFromTrash(
 ): Promise<void> {
   await sql`select purge_from_trash(${entity.type}, ${entity.id}::uuid)`.execute(author.db)
   await purgeRecordUnmapped(author.db, entity.type, chain)
+  if (entity.type === 'deal') await resolveLeft(author.db, chain)
 }

@@ -230,6 +230,54 @@ describe('экран синхронизации с Pipedrive', () => {
     },
   )
 
+  it.each([
+    [
+      'uk',
+      'нотаток: 2, файлів: 1',
+      'Закрити',
+      'Закрити рядок про угоду № 1001?',
+      'Не вдалося закрити рядок. Спробуйте ще раз.',
+    ],
+    [
+      'ru',
+      'заметок: 2, файлов: 1',
+      'Закрыть',
+      'Закрыть строку о сделке № 1001?',
+      'Не удалось закрыть строку. Попробуйте ещё раз.',
+    ],
+  ] as const)(
+    'созданное в CRM осталось у прежней копии (%s) — сколько чего; закрывается после подтверждения',
+    async (language, text, action, question, failure) => {
+      const issue = {
+        id: '00000000-0000-4000-8000-000000001001',
+        entity: 'deal',
+        pipedriveId: '1001',
+        code: 'CRM_RECORDS_LEFT',
+        blocking: false,
+        account: false,
+        left: { notes: 2, tasks: 0, files: 1, products: 0, participants: 0, fields: 0 },
+        firstSeenAt: minutesAgo(100),
+        lastSeenAt: minutesAgo(100),
+      }
+      const api = fakePipedriveSyncApi({ issues: [...sampleIssues(), issue] })
+      await renderSync(api, { language })
+      expect(await screen.findByText(text)).toBeTruthy()
+      api.failClose = true
+      // У остальных проблем кнопки нет.
+      fireEvent.click(screen.getByRole('button', { name: action }))
+      const dialog = await screen.findByRole('dialog', { name: question })
+      const confirm = within(dialog).getByRole('button', { name: action })
+      fireEvent.click(confirm)
+      expect(await within(dialog).findByText(failure)).toBeTruthy()
+      expect(api.issueList).toHaveLength(3)
+      api.failClose = false
+      fireEvent.click(confirm)
+      await waitFor(() => expect(screen.queryByText(text)).toBeNull())
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(api.issueList.map((i) => i.code)).toEqual(['NO_CONTACT', 'MEMBER_NEEDS_REVIEW'])
+    },
+  )
+
   it('не администратор проекта — сообщение без данных', async () => {
     await renderSync(fakePipedriveSyncApi({ deny: true }))
     expect((await screen.findByRole('alert')).textContent).toBe(

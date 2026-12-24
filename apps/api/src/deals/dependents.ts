@@ -8,6 +8,7 @@ import {
   type DealsChoice,
   type DependentsActor,
 } from '../contacts/dependents.ts'
+import { resolveLeft } from '../pipedrive-sync/left-records.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { ownerAllowed } from './scope.ts'
 
@@ -243,6 +244,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
         .set({ ...OUT_OF_TRASH, updated_at: sql`now()` })
         .where('id', 'in', ids)
         .execute()
+      await resolveLeft(actor.db, ids)
       for (const deal of together) {
         await recordChanges(actor, { type: 'deal', id: deal.id }, [
           { field: 'deletedAt', before: deal.deleted_at && iso(deal.deleted_at), after: null },

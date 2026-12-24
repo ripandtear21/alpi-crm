@@ -29,6 +29,7 @@ import {
   withIssues,
   withRejectedIssue,
 } from './issues.ts'
+import { raiseLeft, resolveLeft } from './left-records.ts'
 import { findLinked, notNewerThan, raiseIssue, relink, resolveIssue } from './links.ts'
 import {
   isNewer,
@@ -398,10 +399,12 @@ async function hasDealIssues(trx: Transaction<Database>, pipedriveId: number): P
  * корзины не вернёт. Та же версия кладёт в корзину и копию, которую вернули из корзины мимо
  * синхронизации: повтор переноса доделывает прерванный. При удалении снимаются и ссылки
  * перенесённых в копию id (unlinkAbsorbed); при переносе они остаются. `trashed` — копия ушла в
- * корзину сейчас.
+ * корзину сейчас; при переносе тогда же открывается проблема о созданном в CRM, что осталось у неё
+ * (raiseLeft, left-records.ts): повтор переноса закрытую человеком не открывает.
  */
 async function retireCopy(
   trx: Transaction<Database>,
+  projectId: string,
   row: DealRow,
   pipedriveId: number,
   updatedAt: Date | null,
@@ -413,6 +416,7 @@ async function retireCopy(
   // И когда копию раньше убрал в корзину пользователь CRM: сделки в Pipedrive здесь больше нет.
   await trashStub(trx, row.primary_contact_id)
   if (deletion) await unlinkAbsorbed(trx, ENTITY, row.id, pipedriveId)
+  else if (moved) await raiseLeft(trx, projectId, row.id)
   if (updatedAt !== null && isNewer(updatedAt, row.updated_at)) {
     await applySourceTimes(trx, 'deal', row.id, { updated_at: updatedAt })
   }
@@ -435,7 +439,9 @@ async function retireIn(
 ): Promise<Omit<DealWrite, 'projectId'>> {
   return withSyncProject(db, projectId, async (trx) => {
     const row = await dealRow(trx, pipedriveId)
-    const outcome = row ? await retireCopy(trx, row, pipedriveId, updatedAt, deletion) : 'skipped'
+    const outcome = row
+      ? await retireCopy(trx, projectId, row, pipedriveId, updatedAt, deletion)
+      : 'skipped'
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
     if (!newer) {
       await resolveDealIssues(trx, pipedriveId, updatedAt)
@@ -678,6 +684,7 @@ async function writeDeal(
   // Одну ночь Pipedrive сделку не отдавал или её удалили и восстановили — копия возвращается.
   const returns = comesBack(ctx, row, pd.pipedriveId, pd.updatedAt)
   if (row && returns && (await restoreEdited(trx, 'deal', row.id, pd.updatedAt))) {
+    await resolveLeft(trx, [row.id])
     return { id: row.id, outcome: 'updated', current: true }
   }
   if (
@@ -771,6 +778,7 @@ async function writeDeal(
       .where('id', '=', id)
       .execute()
     if (row.primary_contact_id !== contactId) await trashStub(trx, row.primary_contact_id)
+    if (row.deleted_at !== null) await resolveLeft(trx, [id])
   } else {
     // `archived_at` роль приложения при вставке не пишет (0010_deals, DEAL_INSERTABLE).
     const inserted = await trx

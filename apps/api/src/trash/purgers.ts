@@ -6,6 +6,7 @@ import { lockDealChains } from '../deals/store.ts'
 import { deleteContentAfterCommit, rememberRemoved } from '../files/content.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
 import { detachOrganization } from '../organizations/detach.ts'
+import { heldInTrash } from '../pipedrive-sync/left-records.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { trashedBySomeone } from './mark.ts'
@@ -121,6 +122,9 @@ export const DEAL_PURGER: TrashPurger = {
       .where('deleted_at', '<', cutoff)
       // Скрытые сделки уходят вместе с оставшейся (purge_from_trash, migrations/0026_merge.ts).
       .where('merged_into_id', 'is', null)
+      // У копии, которую Pipedrive перенёс в другой проект, осталось созданное в CRM: ждёт решения
+      // человека (тикет crm-pipedrive-sync/42).
+      .where(sql<boolean>`not ${heldInTrash}`)
       .orderBy('id')
       .execute()
     // Сделки со слитыми в них — одним списком по id, как у отката слияния сделок (lockDeals):

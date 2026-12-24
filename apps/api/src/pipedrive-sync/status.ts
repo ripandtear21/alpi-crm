@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import { z } from 'zod'
+import { pipedriveIds } from '../contacts/contacts.ts'
 import {
   decodePageCursor,
   encodePageCursor,
@@ -11,6 +12,7 @@ import { LOAD_ENTITIES } from './entities.ts'
 import { FILES_STATE_ENTITY } from './files.ts'
 import { HISTORY_STATE_ENTITY } from './history-state.ts'
 import { INCOMPLETE_LIST, LIST_ENTITY } from './issues.ts'
+import { DEAL_COPY, type LeftRecords, leftRecords } from './left-records.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
 import { RECONCILE_STATE_ENTITY } from './reconcile.ts'
 import { listSkippedPipelines } from './routes.ts'
@@ -333,6 +335,8 @@ export interface IssueItem {
   account: boolean
   /** Неполный список (INCOMPLETE_LIST): скольких записей с живой копией в CRM в нём не было; иначе null. */
   missing: number | null
+  /** Созданное в CRM осталось у прежней копии сделки (CRM_RECORDS_LEFT): сколько чего; иначе null. */
+  left: LeftRecords | null
   firstSeenAt: string
   lastSeenAt: string
 }
@@ -404,15 +408,20 @@ export async function listIssues(
   `.execute(db)
   const items = rows.slice(0, opts.limit)
   const last = items.at(-1)
+  // Проблема прежней копии стоит под id сделки CRM: показываются номер сделки и что у неё сейчас.
+  const copies = items.filter((r) => r.entity === DEAL_COPY).map((r) => r.pipedrive_id)
+  const numbers = await pipedriveIds(db, 'deal', copies)
+  const left = await leftRecords(db, copies)
   return {
     data: items.map((r) => ({
       id: r.id,
-      entity: r.entity,
-      pipedriveId: r.pipedrive_id,
+      entity: r.entity === DEAL_COPY ? 'deal' : r.entity,
+      pipedriveId: String(numbers.get(r.pipedrive_id) ?? r.pipedrive_id),
       code: r.code,
       blocking: r.blocking,
       account: r.account,
       missing: r.missing,
+      left: left.get(r.pipedrive_id) ?? null,
       firstSeenAt: r.first_seen_at.toISOString(),
       lastSeenAt: r.last_seen_at.toISOString(),
     })),

@@ -1,7 +1,9 @@
 import { PROBLEM_CONTENT_TYPE } from '@alpi/shared'
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
 import { createMiddleware } from 'hono/factory'
-import { typed } from '../contacts/http.ts'
+import { recordInRequest } from '../audit/record.ts'
+import { pipedriveIds } from '../contacts/contacts.ts'
+import { typed, UUID } from '../contacts/http.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import {
@@ -11,16 +13,20 @@ import {
   PageQuerySchema,
   ProblemSchema,
   pageSchema,
+  pathParams,
   validationHook,
 } from '../openapi/openapi.ts'
 import { isSystemOwner } from '../projects/projects.ts'
+import { closeLeft, leftRecords } from './left-records.ts'
 import { decodeIssueCursor, ISSUE_CODE, listIssues, readSyncStatus } from './status.ts'
 
 // Состояние синхронизации с Pipedrive и её проблемы (тикет crm-pipedrive-sync/21; spec.md,
 // «API»), монтируется на `/v1/pipedrive-sync`:
 // - `GET /status` — зеркало, времена опроса, сверки и вебхука, предупреждения, проблемы по кодам,
 //   отчёт сверки по воронкам и этапам проекта, ход загрузки истории и файлов (status.ts);
-// - `GET /issues?code=&cursor=&limit=` — открытые проблемы проекта, страницы курсором.
+// - `GET /issues?code=&cursor=&limit=` — открытые проблемы проекта, страницы курсором;
+// - `POST /issues/:id/close` — человек закрывает проблему CRM_RECORDS_LEFT (тикет 42, left-records.ts).
+//   Остальные закрывает сама синхронизация. Работает и в зеркале: сделку закрытие не меняет.
 // Только администратору проекта (`is_admin` роли) и только сессией: маршруты без отметки
 // apiKeyRoute, ключ API получает 403 API_KEY_NOT_ALLOWED (middleware/api-key.ts) при любой роли.
 // Проблемы и строки аккаунта (без проекта) — только администратору системы. В описании OpenAPI —
@@ -171,6 +177,20 @@ const IssueSchema = z
       description:
         'INCOMPLETE_LIST — скольких записей с живой копией в CRM не было в списке Pipedrive; у остальных проблем null',
     }),
+    left: z
+      .object({
+        notes: z.number().int(),
+        tasks: z.number().int(),
+        files: z.number().int(),
+        products: z.number().int(),
+        participants: z.number().int(),
+        fields: z.number().int(),
+      })
+      .nullable()
+      .openapi({
+        description:
+          'CRM_RECORDS_LEFT — сделка ушла в другой проект, а созданное в CRM осталось у прежней копии в корзине: сколько заметок, задач, файлов, строк товаров, участников и значений своих полей; у остальных проблем null',
+      }),
     firstSeenAt: IsoTimeSchema,
     lastSeenAt: IsoTimeSchema,
   })
@@ -179,6 +199,8 @@ const IssueSchema = z
 const IssuesQuerySchema = PageQuerySchema.extend({
   code: z.string().regex(ISSUE_CODE).optional().openapi({ example: 'UNKNOWN_CURRENCY' }),
 })
+
+const ISSUE_ID = '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42'
 
 export const syncIssuesRoute = createRoute({
   method: 'get',
@@ -196,13 +218,14 @@ export const syncIssuesRoute = createRoute({
       content: jsonContent(pageSchema(IssueSchema), {
         data: [
           {
-            id: '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42',
+            id: ISSUE_ID,
             entity: 'deal',
             pipedriveId: '4815',
             code: 'UNKNOWN_CURRENCY',
             blocking: true,
             account: false,
             missing: null,
+            left: null,
             firstSeenAt: '2026-12-10T08:00:00.000Z',
             lastSeenAt: '2026-12-14T09:50:00.000Z',
           },
@@ -210,6 +233,22 @@ export const syncIssuesRoute = createRoute({
         next_cursor: null,
       }),
     },
+  },
+})
+
+export const closeIssueRoute = createRoute({
+  method: 'post',
+  path: '/issues/{id}/close',
+  tags: ['Синхронизация с Pipedrive'],
+  summary: 'Закрыть проблему «созданное в CRM осталось у прежней копии сделки»',
+  description: `Только проблема CRM_RECORDS_LEFT этого проекта, другая — 404. Пока она открыта, очистка корзины не стирает прежнюю копию сделки; после закрытия копия стирается по сроку корзины вместе со всем, что у неё осталось. Закрытую закрывает ещё раз без изменений. ${ACCESS_NOTE}`,
+  security: [{ [SESSION]: [] }],
+  middleware: [requireProjectAdmin],
+  request: { params: pathParams({ id: ISSUE_ID }) },
+  responses: {
+    ...SESSION_RESPONSES,
+    204: { description: 'Проблема закрыта' },
+    404: { description: 'Такой проблемы в проекте нет', content: problemContent },
   },
 })
 
@@ -247,6 +286,25 @@ export function pipedriveSyncStatusRoutes() {
       limit: query.limit,
     })
     return c.json(page, 200)
+  })
+  app.openapi(closeIssueRoute, async (c) => {
+    const { id } = c.req.valid('param')
+    const db = c.get('db')
+    const issue = UUID.test(id) ? await closeLeft(db, c.get('projectId'), id) : null
+    if (issue === null) return typed(problem(c, 404, 'ISSUE_NOT_FOUND'))
+    if (issue.closed) {
+      const { dealId } = issue
+      const number = (await pipedriveIds(db, 'deal', [dealId])).get(dealId)
+      await recordInRequest(c, {
+        action: 'pipedrive_issue.closed',
+        entity: { type: 'deal', id: dealId },
+        details: {
+          pipedriveId: String(number ?? dealId),
+          left: (await leftRecords(db, [dealId])).get(dealId) ?? null,
+        },
+      })
+    }
+    return c.body(null, 204)
   })
   return app
 }
