@@ -1250,6 +1250,64 @@ describe('воронка, закрытая роли, не видна ни в о�
     }
   })
 
+  it('лента открытой сделки: ни имени человека другого проекта, ни ссылки на скрытую сделку', async () => {
+    const stranger = `stranger-${randomUUID()}`
+    await sql`
+      insert into "user" (id, name, email)
+      values (${stranger}, 'Людина іншого проєкту', ${`${stranger}@example.test`})
+    `.execute(h.owner)
+    const deal = world.open.deal
+    const file = await create(`/v1/deals/${deal}/files/link`, {
+      name: 'Переїхав.pdf',
+      url: 'https://example.com/b.pdf',
+    })
+    await h.owner
+      .updateTable('file')
+      .set({ author_id: stranger })
+      .where('id', '=', file.id)
+      .execute()
+    await h.owner
+      .insertInto('change_log')
+      .values(
+        [
+          { field: 'title', after: 'Переїхала' },
+          { field: 'mergedDealId', after: world.hidden.deal },
+        ].map(({ field, after }) => ({
+          project_id: project,
+          entity_type: 'deal',
+          entity_id: deal,
+          actor_id: stranger,
+          field,
+          before: JSON.stringify(null),
+          after: JSON.stringify(after),
+        })),
+      )
+      .execute()
+    /** Строки этого человека в ленте: что показано и чьим именем подписано. */
+    const shown = async (user: SignedInUser) => {
+      const path = `/v1/deals/${deal}/timeline?limit=100`
+      const page = await json<{
+        data: {
+          kind: string
+          actorId: string | null
+          actorName: string | null
+          change?: { field: string }
+        }[]
+      }>(send(user, 'GET', path), 200)
+      return page.data
+        .filter((row) => row.actorId === stranger)
+        .map((row) => [row.change?.field ?? row.kind, row.actorName])
+        .sort()
+    }
+    const open = [
+      ['file', null],
+      ['title', null],
+    ]
+    expect(await shown(admin)).toEqual([open[0], ['mergedDealId', null], open[1]])
+    expect(await shown(chief)).toEqual(open)
+    expect(await shown(manager)).toEqual(open)
+  })
+
   it('чтение: примет нет, прямая ссылка — 404; ещё скрытые сделки не меняют ни одного ответа', async () => {
     const both = async () => ({
       chief: await probe(chief, READS, true),
