@@ -428,10 +428,16 @@ function MemberRow({
         )}
         <div className="members__actions">
           {editable && (
-            <Button size="sm" type="button" disabled={pending} onClick={onToggle}>
-              {member.disabled
-                ? t('members.enable', { name: who })
-                : t('members.disable', { name: who })}
+            <Button
+              size="sm"
+              type="button"
+              disabled={pending}
+              aria-label={t(member.disabled ? 'members.enableOf' : 'members.disableOf', {
+                name: who,
+              })}
+              onClick={onToggle}
+            >
+              {t(member.disabled ? 'members.enable' : 'members.disable')}
             </Button>
           )}
           {transferable && (

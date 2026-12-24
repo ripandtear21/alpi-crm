@@ -184,7 +184,7 @@ export function FilterEditor({
   onClose,
   saved = null,
   visibilities = ['personal'],
-  ownTeams = [],
+  ownTeams,
   onSave,
   onDelete,
   columns,
@@ -213,7 +213,7 @@ export function FilterEditor({
   /** Видимости, доступные по правам (allowedVisibilities); по умолчанию — «Тільки я». */
   visibilities?: readonly SavedFilterVisibility[]
   /** Свои команды: которой из них показать фильтр. */
-  ownTeams?: readonly OwnTeam[]
+  ownTeams: readonly OwnTeam[]
   /** «Зберегти» и «Зберегти як новий»: название, видимость и условия окна. */
   onSave: (request: SaveFilterRequest) => Promise<void>
   /** «Видалити» открытого фильтра (окончательно). */
@@ -329,8 +329,12 @@ export function FilterEditor({
     const tree = conditions()
     if (trimmed === '' || !tree) return
     // Копия фильтра проекта у неадминистратора: «Увесь проєкт» ему недоступен — копия личная.
+    // Копия фильтра чужой команды, когда своих несколько, — тоже: команда для неё не выбрана.
     const share = shareOf(visibility)
-    const allowed = target !== null || ['personal', ...visibilities].includes(share.visibility)
+    const allowed =
+      target !== null ||
+      (['personal', ...visibilities].includes(share.visibility) &&
+        !(visibility === 'team' && ownTeams.length > 1))
     setFailed(null)
     setBusy(true)
     try {

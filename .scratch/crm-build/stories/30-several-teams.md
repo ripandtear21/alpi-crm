@@ -67,7 +67,7 @@ export const PROJECT_TEAMS: TeamResolver = {
 
 ## 4. Прежний запрос с одной командой не выводит из остальных
 
-Code: `apps/api/src/members/service.ts:801-813` · key lines: 807, 808, 809
+Code: `apps/api/src/members/service.ts:802-814` · key lines: 808, 809, 810
 
 ```ts
 export function setMemberTeam(
@@ -93,7 +93,7 @@ export function setMemberTeam(
 
 ## 5. Новый тимлид остаётся в прежних командах
 
-Code: `apps/api/src/members/service.ts:401-407` · key lines: 406
+Code: `apps/api/src/members/service.ts:402-408` · key lines: 407
 
 ```ts
 export async function joinTeamAsLead(

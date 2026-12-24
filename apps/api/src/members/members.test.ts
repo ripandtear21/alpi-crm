@@ -763,6 +763,10 @@ describe('участники проекта', () => {
           await asX('PUT', `/members/${userId}/team`, { teamId: team.id }),
           'TEAMS_ADMIN_ONLY',
         )
+        await expectDenied(
+          await asX('POST', `/members/${userId}/teams`, { add: [team.id], remove: [] }),
+          'TEAMS_ADMIN_ONLY',
+        )
       }
       await expectDenied(
         await asX('PUT', `/teams/${team.id}`, { name: 'Інша' }),
@@ -1398,6 +1402,7 @@ describe('участники проекта', () => {
       ['POST', '/members/new', { email: 'a@example.test', name: 'A', roleId: roleId('manager') }],
       ['PUT', `/members/${manager.id}/role`, { roleId: roleId('manager') }],
       ['PUT', `/members/${manager.id}/team`, { teamId: null }],
+      ['POST', `/members/${manager.id}/teams`, { add: [], remove: [crypto.randomUUID()] }],
       ['PUT', `/members/${manager.id}/accepts-new-deals`, { acceptsNewDeals: false }],
       ['POST', `/members/${manager.id}/disable`, undefined],
       ['POST', `/members/${manager.id}/enable`, undefined],

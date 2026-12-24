@@ -18,7 +18,7 @@ export interface SaveFilterFormProps {
   /** Видимости, которые можно выбрать; «Тільки я» есть всегда. */
   visibilities: readonly SavedFilterVisibility[]
   /** Свои команды (`teams` из `GET /project/access`). */
-  ownTeams?: readonly OwnTeam[]
+  ownTeams: readonly OwnTeam[]
   /**
    * Галочка «Зберегти вибрані стовпці з фільтром» (тикет crm-filters/23): есть — показана, значение
    * — как она стоит при открытии формы. Нет — галочки нет, `saveColumns` в ответе не бывает.
@@ -55,7 +55,7 @@ export interface SaveFilterInput {
 export function visibilityChoices(
   visibilities: readonly SavedFilterVisibility[],
   initial: SavedFilterVisibility,
-  ownTeams: readonly OwnTeam[] = [],
+  ownTeams: readonly OwnTeam[],
   /** Команда открытого фильтра. */
   initialTeamId: string | null = null,
 ): { offered: VisibilityChoice[]; initialChoice: VisibilityChoice; locked: boolean } {
@@ -88,7 +88,7 @@ export function choiceLabel(
   choice: VisibilityChoice,
   t: TFunction<'filters'>,
   labels: 'visibility' | 'editor.visibilities',
-  ownTeams: readonly OwnTeam[] = [],
+  ownTeams: readonly OwnTeam[],
 ): string {
   const { visibility, teamId } = shareOf(choice)
   const team = ownTeams.find(({ id }) => id === teamId)

@@ -384,7 +384,8 @@ async function insertIntoTeams(
   const rows = await ctx.db
     .insertInto('team_member')
     .values(
-      teamIds.map((teamId) => ({
+      // По id: в том же порядке команды блокирует lockLedTeams, иначе два запроса ждут друг друга.
+      [...teamIds].sort().map((teamId) => ({
         project_id: ctx.projectId,
         team_id: teamId,
         user_id: userId,

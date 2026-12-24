@@ -46,7 +46,7 @@ export interface QuickConditionsProps {
   /** Видимости для «Зберегти як фільтр» (allowedVisibilities). */
   visibilities: readonly SavedFilterVisibility[]
   /** Свои команды: которой из них показать фильтр. */
-  ownTeams?: readonly OwnTeam[]
+  ownTeams: readonly OwnTeam[]
   /** Фильтр сохранён: экран выбирает его и снимает быстрые условия. */
   onSaved: (filter: SavedFilterResponse) => void
   /**
@@ -81,7 +81,7 @@ export function QuickConditions({
   customFields = [],
   fieldLabels = {},
   visibilities,
-  ownTeams = [],
+  ownTeams,
   onSaved,
   aside,
 }: QuickConditionsProps) {

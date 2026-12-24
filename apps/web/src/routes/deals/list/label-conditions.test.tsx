@@ -233,6 +233,7 @@ describe('поле «Мітки» в редакторе фильтра (crm-pipe
               throw new Error('фильтр сверх предела применён')
             }}
             onClose={() => {}}
+            ownTeams={[]}
             onSave={async () => {}}
           />
         </I18nextProvider>,
