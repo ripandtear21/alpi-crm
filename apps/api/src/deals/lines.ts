@@ -1,8 +1,24 @@
 import type { Database } from '@alpi/db'
+import {
+  DISCOUNT_TYPES,
+  type DiscountType,
+  discountFits,
+  LINE_DISCOUNT_FIELDS,
+  LINE_PERCENT_DECIMALS,
+  LINE_QUANTITY_DECIMALS,
+  LINE_VALUE_FIELDS,
+  lineTotal,
+  MAX_LINE_COMMENT_LENGTH,
+  MAX_LINE_QUANTITY,
+  roundDecimal,
+  sumLineTotals,
+  TAX_METHODS,
+  type TaxMethod,
+} from '@alpi/shared'
 import type { UpdateObject } from 'kysely'
 import { sql } from 'kysely'
 import { diffFields, recordChanges } from '../change-log/record.ts'
-import { type Ctx, ok, readBody, refuse, UUID } from '../contacts/http.ts'
+import { type Ctx, ok, optionalText, readBody, refuse, UUID } from '../contacts/http.ts'
 import { PRICE_COLUMN, readPrice } from '../products/products.ts'
 import {
   type DealContext,
@@ -10,6 +26,8 @@ import {
   type DealRow,
   type DealView,
   dealView,
+  LINE_AMOUNT_COLUMNS,
+  lineAmounts,
   MAX_AMOUNT,
   type Result,
   writableDeal,
@@ -24,6 +42,9 @@ import {
 //   (deals.ts, changeDeal). Ничего не пересчитывается само (ADR 0003): смена валюты сделки цены
 //   строк не пересчитывает (решено без владельца — подтвердить).
 // - Цена новой строки — введённая, иначе из каталога в валюте сделки; нет и её — 422.
+// - Скидка, налог, примечание и дробное количество — тикет crm-deals/22. Сумму строки считает
+//   lineTotal (packages/shared/src/deal-lines.ts), SQL её не считает. Скидка суммой больше строки —
+//   422, в том числе когда меняют только количество или цену.
 // - Архивный товар в новую строку — 422; старые строки с ним остаются и меняются.
 // - Каждое изменение строк пишется в историю сделки полем products: «было → стало» всем списком.
 // - Оно же сдвигает «Час оновлення» сделки (`updated_at`, тикет crm-integrations-api/20), как
@@ -31,27 +52,37 @@ import {
 //   триггером: не нужна миграция, и виден запрос, который ничего не изменил, — он время не
 //   сдвигает. Перенос из Pipedrive пишет строки мимо этого файла: время там — из Pipedrive.
 
-/** Наибольшее количество в строке. */
-export const MAX_QUANTITY = 1_000_000
-
 const invalid = (path: string) => refuse(400, 'INVALID_DEAL', { path })
 
-function readQuantity(value: unknown): number | undefined {
-  return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= MAX_QUANTITY
-    ? (value as number)
-    : undefined
+/**
+ * Число от нуля до `max`, не больше `decimals` знаков после запятой; иначе undefined. Допуск — на
+ * погрешность двоичных дробей вида 0.1 + 0.2, лишние знаки при этом отбрасываются.
+ */
+function readDecimal(value: unknown, max: number, decimals: number): number | undefined {
+  if (typeof value !== 'number' || !(value >= 0 && value <= max)) return undefined
+  const rounded = roundDecimal(value, decimals)
+  return Math.abs(rounded - value) <= value * 4 * Number.EPSILON ? rounded : undefined
 }
 
-/** Тело строки: только `allowed` ключи; строка — какое поле неверно. */
-async function readLine(
-  c: Ctx,
-  allowed: readonly string[],
-): Promise<Result<{ productId?: string; quantity?: number; unitPrice?: number }>> {
+/** Что запрос меняет в строке. */
+interface LineInput {
+  productId?: string
+  quantity?: number
+  unitPrice?: number
+  discount?: number
+  discountType?: DiscountType
+  tax?: number
+  taxMethod?: TaxMethod
+  comment?: string | null
+}
+
+/** Тело строки: только `allowed` ключи; ошибка называет поле. */
+async function readLine(c: Ctx, allowed: readonly string[]): Promise<Result<LineInput>> {
   const body = await readBody(c)
   if (!body) return invalid('')
   const extra = Object.keys(body).find((key) => !allowed.includes(key))
   if (extra !== undefined) return invalid(extra)
-  const line: { productId?: string; quantity?: number; unitPrice?: number } = {}
+  const line: LineInput = {}
   if (body.productId !== undefined) {
     if (typeof body.productId !== 'string' || !UUID.test(body.productId)) {
       return invalid('productId')
@@ -59,17 +90,68 @@ async function readLine(
     line.productId = body.productId.toLowerCase()
   }
   if (body.quantity !== undefined) {
-    const quantity = readQuantity(body.quantity)
-    if (quantity === undefined) return invalid('quantity')
+    const quantity = readDecimal(body.quantity, MAX_LINE_QUANTITY, LINE_QUANTITY_DECIMALS)
+    if (!quantity) return invalid('quantity')
     line.quantity = quantity
   }
   if (body.unitPrice !== undefined) {
     const unitPrice = readPrice(body.unitPrice)
     if (unitPrice === undefined) return invalid('unitPrice')
-    line.unitPrice = unitPrice
+    line.unitPrice = roundDecimal(unitPrice, 2)
+  }
+  if (body.discount !== undefined) {
+    // Предел процента и копейки суммы зависят от вида скидки: checkDiscount.
+    const discount = readDecimal(body.discount, MAX_AMOUNT, LINE_PERCENT_DECIMALS)
+    if (discount === undefined) return invalid('discount')
+    line.discount = discount
+  }
+  if (body.discountType !== undefined) {
+    const discountType = DISCOUNT_TYPES.find((type) => type === body.discountType)
+    if (!discountType) return invalid('discountType')
+    line.discountType = discountType
+  }
+  if (body.tax !== undefined) {
+    const tax = readDecimal(body.tax, 100, LINE_PERCENT_DECIMALS)
+    if (tax === undefined) return invalid('tax')
+    line.tax = tax
+  }
+  if (body.taxMethod !== undefined) {
+    const taxMethod = TAX_METHODS.find((method) => method === body.taxMethod)
+    if (!taxMethod) return invalid('taxMethod')
+    line.taxMethod = taxMethod
+  }
+  if (body.comment !== undefined) {
+    const comment = optionalText(body.comment, MAX_LINE_COMMENT_LENGTH)
+    if (comment === undefined) return invalid('comment')
+    line.comment = comment
   }
   return ok(line)
 }
+
+/** Скидка строки, какой её запишет запрос: процент — до 100, сумма — с копейками и не больше строки. */
+function checkDiscount(line: {
+  quantity: number
+  unitPrice: number
+  discount: number
+  discountType: DiscountType
+}): Result<null> {
+  if (line.discountType === 'percentage') {
+    return line.discount <= 100 ? ok(null) : invalid('discount')
+  }
+  if (roundDecimal(line.discount, 2) !== line.discount) return invalid('discount')
+  return discountFits(line) ? ok(null) : refuse(422, 'DISCOUNT_TOO_LARGE')
+}
+
+/** Столбцы строки для того, что назвал запрос. */
+const lineColumns = (line: LineInput) => ({
+  ...(line.quantity === undefined ? {} : { quantity: line.quantity }),
+  ...(line.unitPrice === undefined ? {} : { unit_price: line.unitPrice }),
+  ...(line.discount === undefined ? {} : { discount: line.discount }),
+  ...(line.discountType === undefined ? {} : { discount_type: line.discountType }),
+  ...(line.tax === undefined ? {} : { tax: line.tax }),
+  ...(line.taxMethod === undefined ? {} : { tax_method: line.taxMethod }),
+  ...(line.comment === undefined ? {} : { comment: line.comment }),
+})
 
 /** Изменение строк сделки: «Час оновлення» и история «было → стало» всем списком (поле products). */
 async function changeLines(
@@ -96,9 +178,9 @@ async function changeLines(
 }
 
 export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
-  const line = await readLine(c, ['productId', 'quantity', 'unitPrice'])
+  const line = await readLine(c, ['productId', ...LINE_VALUE_FIELDS])
   if (!line.ok) return line
-  const { productId, quantity, unitPrice } = line.value
+  const { productId, quantity, unitPrice, ...terms } = line.value
   if (productId === undefined) return invalid('productId')
   if (quantity === undefined) return invalid('quantity')
   return changeLines(ctx, id, async (row) => {
@@ -114,6 +196,13 @@ export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Res
     if (product.archived_at !== null) return refuse(422, 'PRODUCT_ARCHIVED')
     const price = unitPrice ?? product[PRICE_COLUMN[row.currency as DealCurrency]]
     if (price === null) return refuse(422, 'PRICE_REQUIRED')
+    const checked = checkDiscount({
+      quantity,
+      unitPrice: Number(price),
+      discount: terms.discount ?? 0,
+      discountType: terms.discountType ?? 'percentage',
+    })
+    if (!checked.ok) return checked
     await ctx.db
       .insertInto('deal_product')
       .values({
@@ -122,6 +211,7 @@ export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Res
         product_id: productId,
         quantity,
         unit_price: price,
+        ...lineColumns(terms),
         created_by: ctx.actorId,
       })
       .execute()
@@ -135,24 +225,38 @@ export async function updateLine(
   id: string,
   lineId: string,
 ): Promise<Result<DealView>> {
-  const line = await readLine(c, ['quantity', 'unitPrice'])
+  const line = await readLine(c, LINE_VALUE_FIELDS)
   if (!line.ok) return line
-  const { quantity, unitPrice } = line.value
-  if (quantity === undefined && unitPrice === undefined) return invalid('')
+  const input = line.value
+  if (LINE_VALUE_FIELDS.every((field) => input[field] === undefined)) return invalid('')
   return changeLines(ctx, id, async (row) => {
-    const updated = UUID.test(lineId)
+    const current = UUID.test(lineId)
       ? await ctx.db
-          .updateTable('deal_product')
-          .set({
-            ...(quantity === undefined ? {} : { quantity }),
-            ...(unitPrice === undefined ? {} : { unit_price: unitPrice }),
-            updated_at: sql`now()`,
-          })
+          .selectFrom('deal_product')
+          .select(LINE_AMOUNT_COLUMNS)
           .where('id', '=', lineId)
           .where('deal_id', '=', row.id)
+          .forUpdate()
           .executeTakeFirst()
       : undefined
-    return updated && updated.numUpdatedRows > 0n ? ok(null) : refuse(404, 'LINE_NOT_FOUND')
+    if (!current) return refuse(404, 'LINE_NOT_FOUND')
+    // Примечание и налог правятся и у строки, где скидка уже не помещается (цену снизил перенос).
+    if (LINE_DISCOUNT_FIELDS.some((field) => input[field] !== undefined)) {
+      const was = lineAmounts(current)
+      const checked = checkDiscount({
+        quantity: input.quantity ?? was.quantity,
+        unitPrice: input.unitPrice ?? was.unitPrice,
+        discount: input.discount ?? was.discount,
+        discountType: input.discountType ?? was.discountType,
+      })
+      if (!checked.ok) return checked
+    }
+    await ctx.db
+      .updateTable('deal_product')
+      .set({ ...lineColumns(input), updated_at: sql`now()` })
+      .where('id', '=', lineId)
+      .execute()
+    return ok(null)
   })
 }
 
@@ -181,12 +285,14 @@ export async function productsTotalChange(
   ctx: DealContext,
   row: DealRow,
 ): Promise<Result<UpdateObject<Database, 'deal'> | null>> {
-  const { total } = await ctx.db
+  const lines = await ctx.db
     .selectFrom('deal_product')
-    .select(sql<string | null>`sum(quantity * unit_price)`.as('total'))
+    .select(LINE_AMOUNT_COLUMNS)
     .where('deal_id', '=', row.id)
-    .executeTakeFirstOrThrow()
-  if (total === null) return refuse(422, 'DEAL_HAS_NO_PRODUCTS')
-  if (Number(total) > MAX_AMOUNT) return refuse(422, 'PRODUCTS_TOTAL_TOO_LARGE')
-  return Number(total) === Number(row.amount) ? ok(null) : ok({ amount: total })
+    .execute()
+  if (lines.length === 0) return refuse(422, 'DEAL_HAS_NO_PRODUCTS')
+  const total = sumLineTotals(lines.map((line) => lineTotal(lineAmounts(line))))
+  if (total > MAX_AMOUNT) return refuse(422, 'PRODUCTS_TOTAL_TOO_LARGE')
+  if (total < 0) return refuse(422, 'PRODUCTS_TOTAL_NEGATIVE')
+  return total === Number(row.amount) ? ok(null) : ok({ amount: total })
 }

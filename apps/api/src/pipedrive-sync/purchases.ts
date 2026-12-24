@@ -302,7 +302,7 @@ async function writePurchases(
       existing.productId === product.id &&
       (bookedAt === null || sameTime(bookedAt, existing.createdAt))
     if (existing && sameLine) {
-      if (existing.quantity === 1 && Number(existing.unitPrice) === price) {
+      if (Number(existing.quantity) === 1 && Number(existing.unitPrice) === price) {
         counts.unchanged += 1
         continue
       }
