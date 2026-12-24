@@ -31,6 +31,7 @@ import { isNewer, pdTime } from './pd-schema.ts'
 import { leftStubDeals } from './stub-contacts.ts'
 import { type PriorityVariant, taskPriorities } from './task-priority.ts'
 import { NO_OWNER } from './tasks.ts'
+import { trashedBySync } from './trash-links.ts'
 
 // Последняя сверка первичной загрузки (тикет crm-pipedrive-sync/31): у каждой записи архива есть
 // след — живая запись в CRM, открытая блокирующая проблема, причина в самой записи (удалена,
@@ -120,7 +121,12 @@ export const REASONS: Record<string, Reason> = {
     NO,
     'задайте маршрут воронки (route set) или решите её не переносить (route skip)',
   ),
-  UNKNOWN_USER: reason('loss', 'review', NO, 'у ответственного в Pipedrive нет email'),
+  UNKNOWN_USER: reason(
+    'loss',
+    'review',
+    NO,
+    'у ответственного в Pipedrive нет email — добавьте; email там сменили — поставьте человеку в CRM такой же, а если за ним теперь другой человек — заведите ему в Pipedrive отдельного пользователя',
+  ),
   [OWNER_UNLISTED]: reason(
     'loss',
     'review',
@@ -158,7 +164,12 @@ export const REASONS: Record<string, Reason> = {
     YES,
     'должна быть одна: новая загрузка уберёт лишнюю; не помогло — сообщите разработчику',
   ),
-  [SYNC_TRASHED]: reason('loss', 'loss', NO, 'верните запись из корзины CRM'),
+  [SYNC_TRASHED]: reason(
+    'loss',
+    'loss',
+    NO,
+    'контакт, организацию, сделку и лид вернёт ночная сверка; задачу и заметку верните из корзины CRM',
+  ),
   [USER_DELETED]: reason('note', 'note', NO, 'загрузка её не возвращает'),
   [PARENT_DELETED]: reason('note', 'note', NO, 'сначала верните запись из корзины CRM'),
   [STUB_LEFT]: reason(
@@ -371,7 +382,7 @@ async function copyStates(
       : sql`left join ${sql.table(table)} t on t.id = l.entity_id::uuid`
   const byUser = keys
     ? sql`t.deleted_by is not null or t.deleted_by_api_key_id is not null`
-    : sql`t.deleted_by is not null`
+    : sql`not ${trashedBySync(table, 't')}`
   const found = new Map<string | number, CopyState>()
   for (const [at, projectId] of projectsOf(ctx).entries()) {
     const rows = byPages((after) =>

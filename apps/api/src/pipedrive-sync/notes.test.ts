@@ -6,12 +6,17 @@ import { noteTextFromInput } from '../notes/note-text.ts'
 import type { NoteView } from '../notes/notes.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
-import { indexDeals, projectTargets, upsertContact, upsertOrganization } from './contacts.ts'
+import {
+  chooseProject,
+  indexDeals,
+  projectTargets,
+  upsertContact,
+  upsertOrganization,
+} from './contacts.ts'
 import { mergeLinked, upsertDeal } from './deals.ts'
 import { syncDictionaries } from './dictionaries.ts'
 import type { PdField } from './fields.ts'
 import {
-  chooseProject,
   convertNote,
   fetchNotes,
   NOTE_PIN_LIMIT,

@@ -20,6 +20,7 @@ import {
 } from './fields.ts'
 import {
   flushIssues,
+  INCOMPLETE_LIST,
   newIssues,
   PENDING_LABEL,
   PENDING_LINK,
@@ -38,9 +39,13 @@ import {
 } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
 import {
-  dealTrashedBySync,
+  comesBack,
   mergeLinkedCopies,
+  projectIds,
   projectsWithLink,
+  type ReturnContext,
+  restoreEdited,
+  trashedBySync,
   trashOrUnlink,
   trashRow,
   unlinkAbsorbed,
@@ -58,7 +63,9 @@ import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 // - Копию, которая уже есть, синхронизация обновляет, даже если сделок в её проекте больше нет:
 //   запись CRM не теряется и не устаревает; в корзину её переводят только удаление и
 //   объединение в Pipedrive (trashLinked, mergeLinked).
-// - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` копии.
+// - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` копии. Копию, которую
+//   убрала в корзину сама синхронизация, возвращает и та же версия, а прочитанная по id — и более старая
+//   (comesBack, trash-links.ts; тикет 39). Удалённую в CRM и слитую — нет.
 // - Ответственный Pipedrive (`owner_id`) — владелец копии (`owner_id`): участник этого проекта
 //   (ensureMember, users.ts), отключённый в Pipedrive — отключённым участником. Участие
 //   заводят только сделки записи и проект по умолчанию записи, которая больше никуда не
@@ -522,7 +529,7 @@ const linksOf = (type: 'deal' | 'contact', ids: RawBuilder<unknown>) =>
 
 /** Сделка `d` в Pipedrive есть: в CRM она не удалена или удалена только здесь (crmPlaces). */
 const inPipedrive = sql`(d.deleted_at is null
-  or (d.merged_into_id is null and not ${dealTrashedBySync('d')}))`
+  or (d.merged_into_id is null and not ${trashedBySync('deal', 'd')}))`
 
 /** id контактов из `contacts` (подзапрос), у которых есть сделки Pipedrive, в проекте транзакции. */
 async function withDeals(trx: Transaction<Database>, contacts: RawBuilder<unknown>) {
@@ -598,12 +605,22 @@ async function dealProjects(
   return new Map([...targets].map((projectId) => [projectId, own.has(projectId)]))
 }
 
+/** Где быть записи по её сделкам. */
+export interface PartyHome {
+  projects: ReadonlySet<string>
+  /**
+   * null — сделки известны все. Иначе они взяты из CRM, и подтверждены только эти проекты: в них сделки
+   * видны. Проект по умолчанию мог быть назван лишь потому, что CRM сделку не приняла.
+   */
+  proven: ReadonlySet<string> | null
+}
+
 /**
  * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копия
  * в другом проекте осталась с тех пор, как у записи не было там своих сделок (воронке ещё не задали
  * маршрут), или заведена ради участия и лида: задачу и заметку записи она к себе не уводит.
  */
-export type PartyHomes = (entity: PartyEntity, pipedriveId: number) => Promise<ReadonlySet<string>>
+export type PartyHomes = (entity: PartyEntity, pipedriveId: number) => Promise<PartyHome>
 
 /**
  * PartyHomes: правило одно у загрузки, опроса и сверки, разный только источник сделок — полный указатель
@@ -614,25 +631,74 @@ export async function homeProjects(
   entity: PartyEntity,
   pipedriveId: number,
   index: DealIndex | null,
-): Promise<ReadonlySet<string>> {
+): Promise<PartyHome> {
   const places = index
     ? await indexPlaces(db, entity, pipedriveId, index)
     : await crmPlaces(db, entity, pipedriveId)
   const homes = await placesOf(db, places)
-  return homes.size > 0 ? homes : new Set([await defaultProjectId(db)])
+  return {
+    projects: homes.size > 0 ? homes : new Set([await defaultProjectId(db)]),
+    proven: index ? null : new Set([places.own, ...places.persons].flatMap((own) => [...own])),
+  }
 }
 
-/** Проекты `copies` с живой копией записи — только её собственные; ни одного такого нет — все. */
-export async function atHome(
-  copies: string[],
+/**
+ * Проект из `candidates`: один — он; несколько — проект по умолчанию (ALPI, defaultProjectId), если он
+ * среди них, иначе первый; нет — null.
+ */
+export async function chooseProject(
+  db: Kysely<Database>,
+  candidates: readonly string[],
+): Promise<string | null> {
+  if (candidates.length <= 1) return candidates[0] ?? null
+  const alpi = await defaultProjectId(db)
+  return candidates.includes(alpi) ? alpi : (candidates[0] ?? null)
+}
+
+/**
+ * Проект задачи или заметки контакта (организации) среди проектов `copies` с его живой копией: из
+ * собственных проектов записи, а ни одного такого нет — из всех. Не подтверждён сделками (PartyHome) —
+ * записанная остаётся в своём проекте `current`, а новая, пока CRM держит непринятые сделки, ждёт ночной
+ * сверки (null): уведённая в чужой проект завела бы там участие ответственному (тикет 39).
+ */
+export async function homeProject(
+  db: Kysely<Database>,
+  copies: readonly string[],
   homes: PartyHomes | undefined,
-  entity: PartyEntity,
-  pipedriveId: number,
-): Promise<string[]> {
-  if (copies.length < 2 || !homes) return copies
-  const known = await homes(entity, pipedriveId)
-  const own = copies.filter((projectId) => known.has(projectId))
-  return own.length > 0 ? own : copies
+  [entity, pipedriveId]: readonly [PartyEntity, number],
+  current: string | null,
+): Promise<string | null> {
+  if (copies.length < 2 || !homes) return chooseProject(db, copies)
+  const { projects, proven } = await homes(entity, pipedriveId)
+  const own = copies.filter((projectId) => projects.has(projectId))
+  const chosen = await chooseProject(db, own.length > 0 ? own : copies)
+  if (proven === null || chosen === null || proven.has(chosen)) return chosen
+  if (current !== null && copies.includes(current)) return current
+  return (await hasUnacceptedDeals(db)) ? null : chosen
+}
+
+/**
+ * Есть ли сделки, которых CRM не приняла: открытая блокирующая проблема сделки или неизвестный
+ * ответственный. Чьи они, проблема не помнит. NO_ROUTE не в счёт: проекта у такой сделки нет. Неполный
+ * список сделок (INCOMPLETE_LIST) — тоже: непринятые могут быть среди тех, что не пришли.
+ *
+ * shortcut: сделка с ошибкой записи (EntityResult.failed) проблемы не оставляет и здесь не видна, when
+ * такие ошибки начнут попадать в pipedrive_issue — считать и их.
+ */
+export async function hasUnacceptedDeals(db: Kysely<Database>): Promise<boolean> {
+  const unaccepted = sql`resolved_at is null and (
+    blocking and entity = 'deal' and code <> 'NO_ROUTE'
+    or blocking and entity = 'user' and code = 'UNKNOWN_USER' or code = ${INCOMPLETE_LIST})`
+  for (const projectId of await projectIds(db)) {
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql`select 1 from pipedrive_issue where ${unaccepted} limit 1`.execute(trx),
+    )
+    if (rows.length > 0) return true
+  }
+  const { rows } = await sql`
+    select 1 from pipedrive_account_issues() where ${unaccepted} limit 1
+  `.execute(db)
+  return rows.length > 0
 }
 
 /**
@@ -717,7 +783,7 @@ export async function projectsOf(
 }
 
 /** Пользователи и поля, которые нужны записи организаций и контактов. */
-export interface PartySyncContext {
+export interface PartySyncContext extends ReturnContext {
   db: Kysely<Database>
   /** Пользователи Pipedrive после `upsertUser` (users.ts): id Pipedrive → учётная запись. */
   users: ReadonlyMap<number, SyncedUser>
@@ -757,7 +823,14 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
     entity === 'contact'
       ? await trx
           .selectFrom('contact')
-          .select(['id', 'updated_at', 'deleted_at', 'owner_id', 'organization_id'])
+          .select([
+            'id',
+            'updated_at',
+            'deleted_at',
+            'owner_id',
+            'organization_id',
+            trashedBySync('contact', 'contact').as('trashed_by_sync'),
+          ])
           .where('id', '=', linkedId)
           .forUpdate()
           .executeTakeFirst()
@@ -769,6 +842,7 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
             'deleted_at',
             'owner_id',
             sql<null>`null`.as('organization_id'),
+            trashedBySync('organization', 'organization').as('trashed_by_sync'),
           ])
           .where('id', '=', linkedId)
           .forUpdate()
@@ -810,7 +884,7 @@ type CopyWrite = Omit<PartyWrite, 'projectId'>
  * Запись удалена в Pipedrive (`is_deleted`) — в проекте транзакции. Удалён перенесённый id
  * копии (проигравший при объединении) — снимается только его ссылка (`unlinkMerged`). Иначе,
  * если удаление новее копии, — копия в корзину, и её `updated_at` = `update_time` удаления:
- * более старая живая версия её из корзины не вернёт.
+ * более старая живая версия её из корзины не вернёт, пока запись не прочитали по id (comesBack).
  */
 async function deletedInPipedrive(
   trx: Transaction<Database>,
@@ -906,7 +980,11 @@ export async function upsertOrganization(
       if (pd.deleted) {
         return deletedInPipedrive(trx, 'organization', projectId, pd, row, issues)
       }
-      if (row && !isNewer(pd.updatedAt, row.updated_at)) {
+      const returns = comesBack(ctx, row, pd.pipedriveId, pd.updatedAt)
+      if (row && returns && (await restoreEdited(trx, 'organization', row.id, pd.updatedAt))) {
+        return { id: row.id, outcome: 'updated' }
+      }
+      if (row && !returns && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'organization', target, row, pd, ctx.users, issues)
         if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
           const own = { projectId, id: row.id, entity: 'organization' } as const
@@ -1085,7 +1163,11 @@ export async function upsertContact(
       }
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
-      if (row && !isNewer(pd.updatedAt, row.updated_at)) {
+      const returns = comesBack(ctx, row, pd.pipedriveId, pd.updatedAt)
+      if (row && returns && (await restoreEdited(trx, 'contact', row.id, pd.updatedAt))) {
+        return { id: row.id, outcome: 'updated' }
+      }
+      if (row && !returns && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'contact', target, row, pd, ctx.users, issues)
         if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
           const own = { projectId, id: row.id, entity: 'contact' } as const

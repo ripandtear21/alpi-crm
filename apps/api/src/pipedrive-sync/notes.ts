@@ -13,7 +13,7 @@ import { z } from 'zod'
 import { findNoteImages } from '../notes/images.ts'
 import { MAX_PINNED_NOTES } from '../notes/openapi.ts'
 import type { PipedriveClient, Query } from '../pipedrive-filters/client.ts'
-import { atHome, defaultProjectId, type PartyHomes } from './contacts.ts'
+import { chooseProject, homeProject, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
 import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
@@ -783,19 +783,6 @@ async function writeNote(
 }
 
 /**
- * Проект заметки из проектов `candidates`, где жива её запись: один — он; несколько — проект по
- * умолчанию (ALPI, defaultProjectId), если он среди них, иначе первый; нет — null.
- */
-export async function chooseProject(
-  db: Kysely<Database>,
-  candidates: readonly string[],
-): Promise<string | null> {
-  if (candidates.length <= 1) return candidates[0] ?? null
-  const alpi = await defaultProjectId(db)
-  return candidates.includes(alpi) ? alpi : (candidates[0] ?? null)
-}
-
-/**
  * К записи какого вида привязать заметку: сделка (и лид); иначе контакт, если его живая копия
  * есть хоть в одном проекте (`contactSomewhere`) или организации у заметки нет; иначе
  * организация. Заметку ни к чему не привязанную отсекает attached.
@@ -857,10 +844,12 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   )
   const copies = seen.filter((s) => s.records[kind] !== null).map((s) => s.projectId)
   const party = kind === 'contact' ? pd.personPipedriveId : pd.organizationPipedriveId
-  const projectId = await chooseProject(
-    ctx.db,
-    kind === 'deal' ? copies : await atHome(copies, ctx.homes, kind, party ?? 0),
-  )
+  const written = seen.filter((s) => s.row !== null)
+  const place = written.find((s) => s.row?.deleted_at === null) ?? written[0]
+  const projectId =
+    kind === 'deal'
+      ? await chooseProject(ctx.db, copies)
+      : await homeProject(ctx.db, copies, ctx.homes, [kind, party ?? 0], place?.projectId ?? null)
   const pendingKey = noteKey(null, pd.pipedriveId, PENDING_LINK)
   if (projectId === null) {
     if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {

@@ -7,6 +7,7 @@ import { MAX_FILE_BYTES, readFileName } from '../files/files.ts'
 import { contentTypeSniffer, type FileType } from '../files/sniff.ts'
 import { PipedriveRedirect, type PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
+import { chooseProject } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { isNotFound } from './entities.ts'
 import { STANDARD_FIELDS_KEY } from './fields.ts'
@@ -43,7 +44,7 @@ import {
   raiseIssue,
   resolveIssue,
 } from './links.ts'
-import { chooseProject, convertNote, liveRecord, noteImageFileIds, noteRow } from './notes.ts'
+import { convertNote, liveRecord, noteImageFileIds, noteRow } from './notes.ts'
 import { optionalIdSchema, pdTime, pipedriveIdSchema, timeSchema } from './pd-schema.ts'
 import { isPipedriveStop, mirrorProjects, readCursors } from './poll.ts'
 import type { SyncedUser } from './users.ts'

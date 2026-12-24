@@ -126,7 +126,8 @@
       "LOST_REASON_ARCHIVED": "Причина програшу в архіві CRM",
       "PRODUCT_ARCHIVED": "Товар в архіві CRM",
       "FIELD_TYPE_CHANGED": "Тип поля змінено в Pipedrive",
-      "FIELD_DELETED": "Поле видалено в Pipedrive"
+      "FIELD_DELETED": "Поле видалено в Pipedrive",
+      "INCOMPLETE_LIST": "Pipedrive віддав не весь список"
     }
   },
   "roles": {

@@ -11,7 +11,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
-import { atHome, defaultProjectId, type PartyEntity, type PartyHomes } from './contacts.ts'
+import { defaultProjectId, homeProject, type PartyEntity, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { replaceUnmappedSection, STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
 import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
@@ -447,9 +447,14 @@ async function projectsWithLiveCopy(
  * Проект задачи по её данным; null — не определить (сделки, или ни контакта, ни организации
  * задачи нет живыми ни в одном проекте). Живых копий сделки несколько (перенос сделки не
  * доделан) — проект более новой. Без сделки — проект живой копии основной персоны, её нет
- * (персону удалили в Pipedrive или она ещё не пришла) — организации.
+ * (персону удалили в Pipedrive или она ещё не пришла) — организации; `current` — проект, где задача
+ * записана: без сделок, которые его подтвердят, она остаётся там (homeProject).
  */
-async function targetProject({ db, homes }: TaskSyncContext, pd: PdTask): Promise<string | null> {
+async function targetProject(
+  { db, homes }: TaskSyncContext,
+  pd: PdTask,
+  current: string | null,
+): Promise<string | null> {
   if (pd.dealPipedriveId !== null) {
     const copies = await projectsWithLiveCopy(db, 'deal', pd.dealPipedriveId)
     let best: (typeof copies)[number] | undefined
@@ -464,13 +469,10 @@ async function targetProject({ db, homes }: TaskSyncContext, pd: PdTask): Promis
   if (pd.organizationPipedriveId !== null) {
     parties.push(['organization', pd.organizationPipedriveId])
   }
-  const fallback = await defaultProjectId(db)
-  if (parties.length === 0) return fallback
+  if (parties.length === 0) return defaultProjectId(db)
   for (const party of parties) {
     const copies = (await projectsWithLiveCopy(db, ...party)).map((c) => c.projectId)
-    const projects = await atHome(copies, homes, ...party)
-    if (projects.length === 1) return projects[0] ?? null
-    if (projects.length > 1) return projects.includes(fallback) ? fallback : (projects[0] ?? null)
+    if (copies.length > 0) return homeProject(db, copies, homes, party, current)
   }
   return null
 }
@@ -827,7 +829,9 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   }
 
   const accountKey = taskKey(null, pd.pipedriveId, PENDING_LINK)
-  const projectId = await targetProject(ctx, pd)
+  const written = seen.filter((s) => s.row !== null)
+  const current = written.find((s) => s.row?.deleted_at === null) ?? written[0]
+  const projectId = await targetProject(ctx, pd, current?.projectId ?? null)
   if (projectId === null) {
     if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {
       await resolveIssue(ctx.db, accountKey)
@@ -853,20 +857,20 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
     return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers(true))]
   }
   const issues = newIssues(pd.updatedAt)
-  const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
+  const { current: live, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, async () => {
       const done = await writeTask(trx, ctx, projectId, pd, elsewhere, issues)
       if (done.current) issues.resolve.push(accountKey)
       return done
     }),
   )
-  const written = write.outcome === 'created' || write.outcome === 'updated'
-  if (!current) return [{ projectId, ...write }]
+  if (!live) return [{ projectId, ...write }]
 
   // В проекте задачи живая копия этой версии — копии в других проектах в корзину, и при повторе
   // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает только
   // состоявшаяся запись; проект без копии и без проблем задачи не трогается.
-  return [{ projectId, ...write }, ...(await retireOthers(written))]
+  const done = write.outcome === 'created' || write.outcome === 'updated'
+  return [{ projectId, ...write }, ...(await retireOthers(done))]
 }
 
 /**

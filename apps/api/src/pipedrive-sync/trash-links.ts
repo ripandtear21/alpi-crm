@@ -1,8 +1,9 @@
 import { type Database, withProject } from '@alpi/db'
 import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely'
 import { pipedriveIds } from '../contacts/contacts.ts'
-import { withSyncProject } from './context.ts'
+import { applySourceTimes, withSyncProject } from './context.ts'
 import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
+import { sameTime } from './pd-schema.ts'
 
 // Ссылки и корзина копий Pipedrive: удаление и объединение (тикет crm-pipedrive-sync/29; правила —
 // тикеты 09 и 11, spec.md, «Конфликты»). Общее у организаций, контактов и сделок; тикеты 12, 13,
@@ -88,21 +89,73 @@ export function deletedByUser(
 }
 
 /**
- * Сделку `table` убрала в корзину сама синхронизация. Пустого `deleted_by` мало: он такой и у
+ * Копию `entity` из `table` убрала в корзину сама синхронизация. Пустого `deleted_by` мало: он такой и у
  * удаления ключом API. Но любое удаление в CRM — своё, массовое, вместе с контактом — пишет в журнал
  * `deletedAt` со временем корзины, а синхронизация в журнал не пишет (withSyncProject). В журнале —
- * миллисекунды, поэтому время сравнивается с запасом. Слитая с другой в CRM — не она.
+ * миллисекунды, поэтому время сравнивается с запасом. Слитая с другой в CRM — не она (организации в CRM
+ * не сливаются).
  */
-export const dealTrashedBySync = (table: string) => {
+export const trashedBySync = (entity: CopyEntity, table: string) => {
   const column = (name: string) => sql.ref(`${table}.${name}`)
+  const merged = entity === 'organization' ? sql`` : sql`and ${column('merged_into_id')} is null`
   return sql<boolean>`(${column('deleted_at')} is not null and ${column('deleted_by')} is null
-    and ${column('merged_into_id')} is null
+    ${merged}
     and not exists (
       select 1 from change_log c
-      where c.project_id = ${column('project_id')} and c.entity_type = 'deal'
+      where c.project_id = ${column('project_id')} and c.entity_type = ${entity}
         and c.entity_id = ${column('id')} and c.field = 'deletedAt' and c.source is null
         and abs(extract(epoch from (c.after #>> '{}')::timestamptz - ${column('deleted_at')})) < 0.002
     ))`
+}
+
+/** Что решает, вернёт ли запись Pipedrive копию из корзины (comesBack). */
+export interface ReturnContext {
+  /** Списки прочитаны из Pipedrive только что (LoadContext.fresh). */
+  fresh?: boolean
+  /** id записей, которые этот проход прочитал по id (LoadContext.confirmed). */
+  confirmed?: ReadonlySet<number | string>
+}
+
+/**
+ * Возвращает ли запись `pipedriveId` версии `version` копию `row` из корзины: её убрала синхронизация, а
+ * Pipedrive отдаёт запись той же версией. Более старой версией — только прочитанная сейчас по id: в
+ * списке это могло быть опоздавшее чтение, а архив загрузки не возвращает никакой (`fresh`).
+ */
+export const comesBack = (
+  { fresh, confirmed }: ReturnContext,
+  row: { trashed_by_sync: boolean; updated_at: Date | string } | null,
+  pipedriveId: number | string,
+  version: Date,
+): boolean =>
+  fresh === true &&
+  row?.trashed_by_sync === true &&
+  (sameTime(version, row.updated_at) || confirmed?.has(pipedriveId) === true)
+
+/**
+ * Копия `id`, которую сейчас вернёт версия `version`, до корзины была правлена в CRM позже этой версии:
+ * тогда из корзины она выходит как есть, со временем своей правки, — старая версия Pipedrive правку не
+ * затирает, как не затёрла бы у живой копии. Возвращает, вышла ли.
+ */
+export async function restoreEdited(
+  trx: Transaction<Database>,
+  entity: CopyEntity,
+  id: string,
+  version: Date,
+): Promise<boolean> {
+  const { rows } = await sql<{ at: Date | null }>`
+    select max(occurred_at) as at from change_log
+    where entity_type = ${entity} and entity_id = ${id}::uuid and source is null
+      and field <> 'deletedAt' and occurred_at > ${version}
+  `.execute(trx)
+  const at = rows[0]?.at
+  if (!at) return false
+  await trx
+    .updateTable(entity)
+    .set({ deleted_at: null, deleted_by: null })
+    .where('id', '=', id)
+    .execute()
+  await applySourceTimes(trx, entity, id, { updated_at: at })
+  return true
 }
 
 /** Ссылки Pipedrive копии `id`, кроме ссылки `pipedriveId`: отбор `external_link`. */

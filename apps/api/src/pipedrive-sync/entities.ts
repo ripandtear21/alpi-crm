@@ -270,6 +270,8 @@ export interface LoadContext {
    * через день, она вернула бы из корзины сделку, которую за это время удалили.
    */
   fresh: boolean
+  /** id записей, которые этот проход прочитал по id: они есть в Pipedrive сейчас (comesBack, trash-links.ts). */
+  confirmed: Record<'organization' | 'contact' | 'deal', Set<number>>
   /**
    * Списки сделок и персон — полные: архив загрузки, у сверки — когда она это проверила. Иначе по ним
    * нельзя судить, что у записи нет сделок: указатель помечен неполным.
@@ -417,6 +419,7 @@ export function createLoadContext(
     db,
     projects,
     fresh: false,
+    confirmed: { organization: new Set(), contact: new Set(), deal: new Set() },
     complete: archive !== null,
     list,
     items,
@@ -751,6 +754,8 @@ function partyEntity(
         users: (await ctx.users()).map,
         fields: await ctx.fields(entity),
         labels: personLabels(entity === 'contact' ? await ctx.list('person_labels') : []),
+        fresh: ctx.fresh,
+        confirmed: ctx.confirmed[entity],
       }
       return writeInSteps(ctx, list, only, progress, async (part, result) => {
         for (const raw of part) {
@@ -950,6 +955,7 @@ export const ENTITIES: readonly EntityDef[] = [
         projects: ctx.projects,
         skippedPipelines: await ctx.skippedPipelines(),
         fresh: ctx.fresh,
+        confirmed: ctx.confirmed.deal,
       }
       return writeInSteps(ctx, 'deals', only, progress, async (part, result) => {
         for (const raw of part) {

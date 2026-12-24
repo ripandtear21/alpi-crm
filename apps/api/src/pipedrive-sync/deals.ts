@@ -42,9 +42,12 @@ import {
 import { findRoute } from './routes.ts'
 import { stubState, trashStub } from './stub-contacts.ts'
 import {
-  dealTrashedBySync,
+  comesBack,
   mergeLinkedCopies,
   projectIds,
+  type ReturnContext,
+  restoreEdited,
+  trashedBySync,
   trashRow,
   unlinkAbsorbed,
   unlinkMerged,
@@ -255,7 +258,7 @@ export function isOpenDeal(raw: Record<string, unknown>): boolean {
 }
 
 /** Пользователи и поля, которые нужны записи сделок. */
-export interface DealSyncContext {
+export interface DealSyncContext extends ReturnContext {
   db: Kysely<Database>
   /** Пользователи Pipedrive после `upsertUser` (users.ts): id Pipedrive → учётная запись. */
   users: ReadonlyMap<number, SyncedUser>
@@ -265,8 +268,6 @@ export interface DealSyncContext {
   skippedPipelines?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
   projects?: ReadonlySet<string>
-  /** Записи прочитаны из Pipedrive только что (LoadContext.fresh): могут вернуть копию из корзины. */
-  fresh?: boolean
 }
 
 /**
@@ -320,7 +321,7 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
       'trashed_contact_id',
       'organization_id',
       'lost_reason_id',
-      dealTrashedBySync('deal').as('trashed_by_sync'),
+      trashedBySync('deal', 'deal').as('trashed_by_sync'),
     ])
     .where('id', '=', id)
     .forUpdate()
@@ -673,17 +674,14 @@ async function writeDeal(
 ): Promise<RouteWrite> {
   const row = await dealRow(trx, pd.pipedriveId)
   const contactTrashed = row !== null && (await onTrashedContact(trx, row))
-  // Копию убрала синхронизация (одну ночь Pipedrive сделку не отдавал, её удалили и восстановили), а
-  // Pipedrive отдаёт её той же версией — возвращается, как лид (leads.ts). Более старая версия не
-  // возвращает: это может быть опоздавшее чтение.
-  const comeBack =
-    ctx.fresh === true &&
-    row !== null &&
-    row.trashed_by_sync &&
-    sameTime(pd.updatedAt, row.updated_at)
+  // Одну ночь Pipedrive сделку не отдавал или её удалили и восстановили — копия возвращается.
+  const returns = comesBack(ctx, row, pd.pipedriveId, pd.updatedAt)
+  if (row && returns && (await restoreEdited(trx, 'deal', row.id, pd.updatedAt))) {
+    return { id: row.id, outcome: 'updated', current: true }
+  }
   if (
     row &&
-    !comeBack &&
+    !returns &&
     !isNewer(pd.updatedAt, row.updated_at) &&
     !(contactTrashed && sameTime(pd.updatedAt, row.updated_at))
   ) {
@@ -708,6 +706,10 @@ async function writeDeal(
       }
     }
     if (live && sameTime(pd.updatedAt, row.updated_at)) {
+      // Все связи на месте — ждать больше нечего: иначе сверка перечитывала бы сделку каждую ночь.
+      if (row.organization_id !== null || pd.organizationPipedriveId === null) {
+        issues.resolve.push(dealKey(projectId, pd.pipedriveId, PENDING_LINK))
+      }
       await fillCustomValues(
         trx,
         { projectId, id: row.id, entity: 'deal' },
@@ -851,7 +853,8 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
 
   // Один проход по проектам: копии сделки и её открытые проблемы. Копия в другом проекте новее
   // этой версии — версия устаревшая (сделку с тех пор перенесли): в проекте маршрута не пишется,
-  // иначе живых копий было бы две.
+  // иначе живых копий было бы две. Кроме копии, которую убрала синхронизация, когда сделку прочитали
+  // по id: её восстановили в Pipedrive с прежним временем (comesBack).
   const others: { projectId: string; copy: boolean; issues: boolean }[] = []
   let own: DealRow | null = null
   let stale = false
@@ -865,7 +868,8 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
       continue
     }
     others.push({ projectId: id, copy: seen.row !== null, issues: seen.issues })
-    if (seen.row && isNewer(seen.row.updated_at, pd.updatedAt)) stale = true
+    const restored = seen.row?.trashed_by_sync === true && ctx.confirmed?.has(pd.pipedriveId)
+    if (seen.row && isNewer(seen.row.updated_at, pd.updatedAt) && !restored) stale = true
   }
   if (stale) return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
 

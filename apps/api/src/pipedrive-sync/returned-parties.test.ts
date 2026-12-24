@@ -1,0 +1,327 @@
+import { withProject } from '@alpi/db'
+import { fullPermissions } from '@alpi/shared'
+import { sql } from 'kysely'
+import { describe, expect, it } from 'vitest'
+import { DEAL_CONTACT_DEPENDENTS } from '../deals/dependents.ts'
+import { runPoll, runRefresh } from './poll.ts'
+import { runReconcile } from './reconcile.ts'
+import { type Base, load, loadBench, openBase, stopAt, syncOptions } from './testing/load-bench.ts'
+import { openIssueLines } from './testing/record-sets.ts'
+
+// Контакт и организация в корзине CRM, живые в Pipedrive (тикет crm-pipedrive-sync/39): копию, которую
+// убрала синхронизация, возвращают та же версия и — после чтения по id — более старая; удалённую в CRM и
+// слитую — ничто. Настоящий PostgreSQL против поддельного Pipedrive, данные выдуманные. Персона 903 —
+// контакт сделки 1003 (ALPI) и участник 1005, её организация — 803.
+
+const LATER = '2026-01-11T10:00:00Z'
+
+loadBench()
+
+type Kind = 'persons' | 'organizations'
+const KINDS: Record<Kind, { id: number; type: 'contact' | 'organization' }> = {
+  persons: { id: 903, type: 'contact' },
+  organizations: { id: 803, type: 'organization' },
+}
+
+const opened = (name: string) =>
+  openBase(name, (state) => {
+    state.participants.set(1005, [905, 903])
+    state.deals.set(1003, { ...state.deals.get(1003), org_id: 803 })
+  })
+const reconcile = (base: Base) => runReconcile(syncOptions(base))
+
+/** Копия в CRM: в корзине ли и что к ней привязано. */
+async function copy(base: Base, kind: Kind) {
+  const { id, type } = KINDS[kind]
+  const { rows } = await sql<{ id: string; trashed: boolean; links: string }>`
+    select t.id, t.deleted_at is not null as trashed, (
+      select string_agg(l.entity_type || ' ' || l.external_id, ', ' order by l.entity_type, l.external_id)
+      from external_link l where l.entity_type in ('deal', 'deal_participant', 'contact') and (
+        l.entity_id in (select d.id::text from deal d where d.deleted_at is null
+          and (d.primary_contact_id = t.id or d.organization_id = t.id))
+        or l.entity_id in (select p.id::text from deal_participant p where p.contact_id = t.id)
+        or l.entity_id in (select c.id::text from contact c where c.organization_id = t.id
+          and c.deleted_at is null))
+    ) as links
+    from external_link x join ${sql.table(type)} t on t.id::text = x.entity_id
+    where x.entity_type = ${type} and x.external_id = ${String(id)}
+  `.execute(base.owner)
+  if (rows.length !== 1 || !rows[0]) throw new Error(`копий ${kind}/${id}: ${rows.length}`)
+  return rows[0]
+}
+/** Запросы по id этой сущности. */
+const asked = (base: Base, kind: Kind) =>
+  base.fake.paths().filter((path) => path === `/api/v2/${kind}/${KINDS[kind].id}`).length
+const issues = async (base: Base) => (await openIssueLines(base.owner)).join('\n')
+
+describe.each(['persons', 'organizations'] as const)(
+  '%s: в корзине CRM, а в Pipedrive жива',
+  (kind) => {
+    const { id } = KINDS[kind]
+    const short = kind === 'persons' ? 'person' : 'org'
+
+    it.each([
+      ['одну ночь её не было ни в списке, ни по id', 'gone'],
+      ['удалена и восстановлена с тем же временем', 'same'],
+      ['удалена и восстановлена с более старым временем', 'older'],
+    ])(
+      'убрала синхронизация — вернулась со связями, ночью больше не спрашивается: %s',
+      async (_, how) => {
+        const base = await opened(`${short}_${how}`)
+        expect(await load(base)).not.toBeNull()
+        const before = await copy(base, kind)
+        const quiet = await issues(base)
+        expect(before.links).toContain('deal 1003')
+        const list = base.fake.state[kind]
+        const record = { ...list.get(id) }
+        if (how === 'gone') base.fake.remove(kind, id)
+        else list.set(id, { ...record, is_deleted: true, update_time: LATER })
+        await reconcile(base)
+        expect((await copy(base, kind)).trashed).toBe(true)
+        // Сделку правили, пока её контакта и организации не было: она ждёт их.
+        base.fake.change('deals', 1003, { update_time: LATER, title: 'Правка' })
+        await runPoll(syncOptions(base))
+
+        list.set(id, how === 'same' ? { ...record, update_time: LATER } : record)
+        base.fake.mark()
+        await reconcile(base)
+        expect(await copy(base, kind)).toEqual(before)
+        expect(asked(base, kind)).toBe(how === 'older' ? 1 : 0)
+        // Ожидание сделки снимает та же ночь.
+        expect(await issues(base)).toBe(quiet)
+
+        base.fake.mark()
+        await reconcile(base)
+        expect(await copy(base, kind)).toEqual(before)
+        expect(base.fake.paths().filter((path) => /\/\d+(\/participants)?$/.test(path))).toEqual([])
+      },
+    )
+
+    it.each([
+      ['человек', 'by_user'],
+      ['ключ API', 'by_key'],
+    ])('удалил %s — не возвращают ни та же версия, ни более старая', async (_, who) => {
+      const base = await opened(`${short}_${who}`)
+      await load(base)
+      const { type } = KINDS[kind]
+      const { id: copyId } = await copy(base, kind)
+      const projectId = base.projects.find((p) => p.code === 'alpi')?.id ?? ''
+      const { id: userId } = await base.owner
+        .selectFrom('user')
+        .select('id')
+        .limit(1)
+        .executeTakeFirstOrThrow()
+      // Что пишут trashContact и trashOrganization: корзина и строка журнала.
+      await withProject(base.app, projectId, async (trx) => {
+        const at = new Date()
+        const author = who === 'by_user' ? userId : null
+        await trx
+          .updateTable(type)
+          .set({ deleted_at: at, deleted_by: author })
+          .where('id', '=', copyId)
+          .execute()
+        await sql`
+        insert into change_log (project_id, entity_type, entity_id, field, before, after, actor_id)
+        values (${projectId}, ${type}, ${copyId}::uuid, 'deletedAt', null,
+          to_jsonb(${at.toISOString()}::text), ${author})
+      `.execute(trx)
+      })
+      const list = base.fake.state[kind]
+      await reconcile(base)
+      expect((await copy(base, kind)).trashed).toBe(true)
+      // Удалена и в Pipedrive, затем восстановлена с прежним временем.
+      const record = { ...list.get(id) }
+      list.set(id, { ...record, is_deleted: true, update_time: LATER })
+      await reconcile(base)
+      list.set(id, record)
+      base.fake.mark()
+      await reconcile(base)
+      await runPoll(syncOptions(base))
+      expect((await copy(base, kind)).trashed).toBe(true)
+      expect(asked(base, kind)).toBe(0)
+    })
+
+    it('слитая в Pipedrive не возвращается', async () => {
+      const base = await opened(`${short}_merged`)
+      await load(base)
+      const { id: loser } = await copy(base, kind)
+      const record = { ...base.fake.state[kind].get(id) }
+      base.fake.merge(kind, id, id + 2)
+      await reconcile(base)
+      // И когда список ещё показывает её прежней версией.
+      base.fake.state[kind].set(id, record)
+      await reconcile(base)
+      const row = await base.owner
+        .selectFrom(KINDS[kind].type)
+        .select('deleted_at')
+        .where('id', '=', loser)
+        .executeTakeFirst()
+      expect(row?.deleted_at).toBeInstanceOf(Date)
+    })
+
+    it('загрузка из старого архива не возвращает удалённую позже', async () => {
+      const base = await opened(`${short}_archive`)
+      await load(base)
+      // Вторая загрузка скачала списки и оборвалась на новой записи; пока она стояла, эту удалили.
+      const list = base.fake.state[kind]
+      const before = [...list]
+      list.clear()
+      list.set(9990, { ...before[0]?.[1], id: 9990 })
+      for (const [key, raw] of before) list.set(key, raw)
+      const go = await stopAt(base, KINDS[kind].type, 9990)
+      expect(await load(base)).toBeNull()
+      await go()
+      base.fake.remove(kind, id)
+      await reconcile(base)
+      expect((await copy(base, kind)).trashed).toBe(true)
+      base.fake.mark()
+      expect(await load(base)).not.toBeNull()
+      expect(base.fake.paths()).not.toContain(`/api/v2/${kind}`)
+      expect((await copy(base, kind)).trashed).toBe(true)
+    })
+
+    it('перечитывание записи по id возвращает и более старую версию', async () => {
+      const base = await opened(`${short}_refresh`)
+      await load(base)
+      const list = base.fake.state[kind]
+      const record = { ...list.get(id) }
+      list.set(id, { ...record, is_deleted: true, update_time: LATER })
+      await reconcile(base)
+      list.set(id, record)
+      const message = { entity: KINDS[kind].type, pipedriveId: id }
+      expect(await runRefresh(syncOptions(base), message)).toBe('written')
+      expect((await copy(base, kind)).trashed).toBe(false)
+    })
+  },
+)
+
+describe('что ещё возвращается с контактом', () => {
+  it('слитый в CRM контакт не возвращается', async () => {
+    const base = await opened('merged_crm')
+    await load(base)
+    const { id } = await copy(base, 'persons')
+    await sql`
+      update contact set deleted_at = now(), merged_at = now(), merged_into_id = (
+        select c.id from contact c where c.id <> ${id}::uuid and c.project_id = contact.project_id limit 1)
+      where id = ${id}::uuid
+    `.execute(base.owner)
+    await reconcile(base)
+    expect((await copy(base, 'persons')).trashed).toBe(true)
+  })
+
+  it('удалённый человеком контакт сделки не тянет за собой — сделка остаётся без него', async () => {
+    const base = await opened('kept_deal')
+    await load(base)
+    const { id } = await copy(base, 'persons')
+    const projectId = base.projects.find((p) => p.code === 'alpi')?.id ?? ''
+    const permissions = fullPermissions()
+    await withProject(base.app, projectId, async (trx) => {
+      const ctx = {
+        db: trx,
+        projectId,
+        actorId: null,
+        permissions,
+        scope: permissions.scopes.deals,
+        viewer: { userId: null, teamUserIds: [] },
+      }
+      const at = new Date()
+      await trx.updateTable('contact').set({ deleted_at: at }).where('id', '=', id).execute()
+      await sql`
+        insert into change_log (project_id, entity_type, entity_id, field, before, after)
+        values (${projectId}, 'contact', ${id}::uuid, 'deletedAt', null, to_jsonb(${at.toISOString()}::text))
+      `.execute(trx)
+      const { rows } = await sql<{ id: string }>`
+        select id from deal where primary_contact_id = ${id}::uuid
+      `.execute(trx)
+      await DEAL_CONTACT_DEPENDENTS.keep(
+        ctx,
+        id,
+        rows.map((row) => row.id),
+      )
+    })
+    await reconcile(base)
+    await reconcile(base)
+    expect((await copy(base, 'persons')).trashed).toBe(true)
+  })
+
+  it('правка контакта в CRM переживает корзину: старая версия Pipedrive её не затирает', async () => {
+    for (const how of ['gone', 'deleted'] as const) {
+      const base = await opened(`edited_${how}`)
+      await load(base)
+      const { id } = await copy(base, 'persons')
+      const { rows } = await sql<{ at: Date }>`
+        with edited as (
+          update contact set first_name = 'Правка CRM', updated_at = '2026-01-10T10:00:00Z'
+          where id = ${id}::uuid returning *)
+        insert into change_log (project_id, entity_type, entity_id, field, before, after, occurred_at)
+        select project_id, 'contact', id, 'firstName', null, '"Правка CRM"', updated_at from edited
+        returning occurred_at as at
+      `.execute(base.owner)
+      const list = base.fake.state.persons
+      const record = { ...list.get(903) }
+      if (how === 'gone') list.delete(903)
+      else list.set(903, { ...record, is_deleted: true, update_time: LATER })
+      await reconcile(base)
+      expect((await copy(base, 'persons')).trashed).toBe(true)
+      list.set(903, record)
+      await reconcile(base)
+      const row = await base.owner
+        .selectFrom('contact')
+        .select(['first_name', 'updated_at', 'deleted_at'])
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow()
+      expect(row).toEqual({
+        first_name: 'Правка CRM',
+        updated_at: rows[0]?.at,
+        deleted_at: null,
+      })
+    }
+  })
+
+  it('заметка, ушедшая к организации, возвращается к контакту; новый участник — тоже', async () => {
+    const base = await opened('note')
+    const note = { ...base.fake.state.notes.get(4011), person_id: 903, org_id: 803 }
+    base.fake.state.notes.set(4900, { ...note, id: 4900 })
+    await load(base)
+    const attached = async () =>
+      (
+        await sql<{ to: string }>`
+          select case when n.contact_id is not null then 'контакт' else 'организация' end as to
+          from external_link l join note n on n.id::text = l.entity_id
+          where l.entity_type = 'note' and l.external_id = '4900' and n.deleted_at is null
+        `.execute(base.owner)
+      ).rows
+    expect(await attached()).toEqual([{ to: 'контакт' }])
+    const record = { ...base.fake.state.persons.get(903) }
+    base.fake.remove('persons', 903)
+    await reconcile(base)
+    // Пока контакта нет, его добавили участником ещё одной сделки.
+    base.fake.state.participants.set(1007, [
+      Number(base.fake.state.deals.get(1007)?.person_id),
+      903,
+    ])
+    base.fake.change('deals', 1007, { update_time: LATER })
+    await reconcile(base)
+    expect(await attached()).toEqual([{ to: 'организация' }])
+
+    base.fake.state.persons.set(903, record)
+    await reconcile(base)
+    expect(await attached()).toEqual([{ to: 'контакт' }])
+    expect((await copy(base, 'persons')).links).toContain('deal_participant 1007:903')
+  })
+})
+
+describe('расход: копии в корзине', () => {
+  it('удалённые в Pipedrive по id каждую ночь не спрашиваются', async () => {
+    const base = await opened('dead')
+    await load(base)
+    for (const id of [903, 911, 913]) base.fake.remove('persons', id)
+    base.fake.mark()
+    await reconcile(base)
+    const byId = () => base.fake.paths().filter((path) => /\/api\/v2\/persons\/\d+$/.test(path))
+    expect(byId()).toHaveLength(3)
+    base.fake.mark()
+    await reconcile(base)
+    expect(byId()).toEqual([])
+  })
+})
