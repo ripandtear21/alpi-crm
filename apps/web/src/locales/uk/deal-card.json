@@ -129,6 +129,7 @@
     "deal": "інша угода",
     "fromMerged": "зі злитої угоди",
     "deletedLabel": "видалена мітка",
+    "labelsSame": "без змін: {{n}}",
     "products": {
       "added": "додано",
       "removed": "прибрано",

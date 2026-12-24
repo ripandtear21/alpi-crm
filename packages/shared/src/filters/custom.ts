@@ -3,7 +3,7 @@ import { isCalendarDay } from '../fields/values.ts'
 import { hasNul } from '../nul.ts'
 import { normalizeEmail, phoneText } from '../phone.ts'
 import type { ConditionEntity, FilterEntity, FilterOperator } from './index.ts'
-import { FILTER_LIMITS } from './limits.ts'
+import { FILTER_LIMITS, LIST_TOO_LONG } from './limits.ts'
 
 // Пользовательские поля в фильтрах, колонках и сортировке списков (тикет crm-fields/07).
 //
@@ -261,7 +261,7 @@ function readCustomScalar(
 
 export type CustomValueRead =
   | { ok: true; value?: string | number | boolean | readonly string[] | readonly number[] }
-  | { ok: false; message: string }
+  | { ok: false; message: string; listLimit?: number }
 
 /** Операторы «несколько вариантов», у которых значение — набор вариантов. */
 const OPTION_SET_OPERATORS: readonly FilterOperator[] = ['eq', 'neq', 'contains', 'not_contains']
@@ -290,9 +290,10 @@ export function readCustomValue(
   }
   const optionSet = type === 'multi_option' && OPTION_SET_OPERATORS.includes(op)
   if (op === 'in' || op === 'not_in' || optionSet) {
-    if (!Array.isArray(value) || value.length === 0 || value.length > FILTER_LIMITS.listValues) {
+    if (!Array.isArray(value) || value.length === 0) {
       return { ok: false, message: 'ожидается непустой список значений' }
     }
+    if (value.length > FILTER_LIMITS.listValues) return { ok: false, ...LIST_TOO_LONG }
     const read: string[] = []
     for (const item of value) {
       const scalar = readCustomScalar(type, op, item)

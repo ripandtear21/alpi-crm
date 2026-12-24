@@ -303,11 +303,11 @@ test.describe
       await expect(row).toContainText("обов'язкове")
       await expect(row).toContainText('часто фільтрують')
 
-      // Настройки воронки: поле — на карточке канбана (свободное место из трёх).
+      // Настройки воронки: поле — на карточке канбана (свободное место из семи).
       await page.goto('/p/alpi/settings/pipelines')
       const cardFields = page.getByRole('form', { name: `Поля на картці канбану: ${PIPELINE}` })
       const slots = cardFields.locator('select')
-      await expect(slots).toHaveCount(3)
+      await expect(slots).toHaveCount(7)
       let slot = slots.last()
       for (const candidate of await slots.all()) {
         if ((await candidate.inputValue()) === '') {

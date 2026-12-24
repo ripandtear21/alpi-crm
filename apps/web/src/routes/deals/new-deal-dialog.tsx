@@ -17,6 +17,7 @@ import {
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
+import { LABEL_LIMITS } from '../../components/deal-labels/deal-label-errors.ts'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
@@ -321,7 +322,7 @@ export function NewDealDialog({
         return { text: t('errors.ORGANIZATION_NOT_FOUND'), field: 'organization' }
       case 'DEAL_LABEL_LIMIT_REACHED':
       case 'LABEL_NOT_FOUND':
-        return { text: t(`errors.${failure.code}`), field: 'labels' }
+        return { text: t(`errors.${failure.code}`, LABEL_LIMITS), field: 'labels' }
       case 'INVALID_DEAL':
       case 'INVALID_CONTACT': {
         const path = typeof failure.details.path === 'string' ? failure.details.path : ''

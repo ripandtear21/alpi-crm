@@ -428,7 +428,8 @@ describe('pnpm seed', () => {
       expect(main.some((d) => d.status === 'won')).toBe(true)
       const lost = alpiDeals.filter((d) => d.status === 'lost')
       expect(lost.length).toBeGreaterThan(0)
-      expect(lost.every((d) => d.lost_reason_id !== null)).toBe(true)
+      // Одна — без причины (тикет crm-deals/25).
+      expect(lost.filter((d) => d.lost_reason_id === null)).toHaveLength(1)
       expect(alpiDeals.some((d) => d.archived_at !== null)).toBe(true)
       expect(alpiDeals.some((d) => d.owner_id === null && d.status === 'open')).toBe(true)
       expect(new Set(alpiDeals.map((d) => d.currency))).toEqual(new Set(['EUR', 'UAH', 'USD']))

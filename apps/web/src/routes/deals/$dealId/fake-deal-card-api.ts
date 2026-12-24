@@ -48,6 +48,8 @@ export interface FakeDealCardApi extends DealCardApi {
   organizations: OrganizationCard[]
   pipelineList: PipelineSummary[]
   reasonGroups: LostReasonGroupSummary[]
+  /** Настройка проекта «Вимагати причину програшу» (тикет crm-deals/25). */
+  reasonRequired: boolean
   catalogue: ProductSummary[]
   /** null — список участников проекта отвечает 403 (нет права «пользователи и роли»). */
   memberList: MemberSummary[] | null
@@ -321,9 +323,11 @@ export function fakeDealCardApi({
       })
     },
     async lose(_projectId, id, input) {
-      const reasonId = 'lostReasonId' in input ? input.lostReasonId : null
-      const reasonText = 'lostReasonText' in input ? input.lostReasonText : null
-      if (!reasonId && !reasonText) throw new DealCardApiError(422, 'LOST_REASON_REQUIRED')
+      const reasonId = ('lostReasonId' in input && input.lostReasonId) || null
+      const reasonText = ('lostReasonText' in input && input.lostReasonText) || null
+      if (api.reasonRequired && !reasonId && !reasonText) {
+        throw new DealCardApiError(422, 'LOST_REASON_REQUIRED')
+      }
       if (reasonId && reasonText) throw new DealCardApiError(422, 'LOST_REASON_CONFLICT')
       return change(id, 'lose', (found) => {
         found.status = 'lost'
@@ -451,6 +455,10 @@ export function fakeDealCardApi({
     },
     async lostReasons() {
       return structuredClone(api.reasonGroups)
+    },
+    reasonRequired: false,
+    async lostReasonRequired() {
+      return api.reasonRequired
     },
     async contact(_projectId, contactId) {
       const found = api.contacts.find((item) => item.id === contactId)

@@ -23,6 +23,15 @@
   margin: 0;
 }
 
+.labels__search,
+.labels__more {
+  grid-column: 1 / -1;
+}
+
+.labels__more {
+  justify-self: start;
+}
+
 .labels__list,
 .labels__list li,
 .labels__rename,

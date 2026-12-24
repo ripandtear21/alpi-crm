@@ -92,6 +92,8 @@ const migrationNames = [
   '0070_pipedrive_pipeline_skip',
   '0071_task_note_length',
   '0072_task_without_date',
+  '0073_lost_without_reason',
+  '0074_seven_card_fields',
   '0075_phones_as_entered',
 ]
 
@@ -247,6 +249,8 @@ const tablesOfMigration = [
   'known_device',
   // 0070_pipedrive_pipeline_skip
   'pipedrive_pipeline_skip',
+  // 0073_lost_without_reason
+  'project_setting',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -470,6 +474,8 @@ describe('схема и изоляция проектов', () => {
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
           ['0075_phones_as_entered', 'Down', 'Success'],
+          ['0074_seven_card_fields', 'Down', 'Success'],
+          ['0073_lost_without_reason', 'Down', 'Success'],
           ['0072_task_without_date', 'Down', 'Success'],
           ['0071_task_note_length', 'Down', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Down', 'Success'],
@@ -580,6 +586,8 @@ describe('схема и изоляция проектов', () => {
           ['0070_pipedrive_pipeline_skip', 'Success'],
           ['0071_task_note_length', 'Success'],
           ['0072_task_without_date', 'Success'],
+          ['0073_lost_without_reason', 'Success'],
+          ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
         ])
       } finally {
@@ -746,6 +754,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'pipeline_card_field', rls: true, policies: 1 },
         { table: 'product', rls: true, policies: 1 },
         { table: 'project_member', rls: true, policies: 1 },
+        { table: 'project_setting', rls: true, policies: 1 },
         { table: 'registration', rls: true, policies: 1 },
         { table: 'role', rls: true, policies: 1 },
         { table: 'saved_filter', rls: true, policies: 1 },
@@ -3457,6 +3466,8 @@ describe('схема и изоляция проектов', () => {
           ['0070_pipedrive_pipeline_skip', 'Success'],
           ['0071_task_note_length', 'Success'],
           ['0072_task_without_date', 'Success'],
+          ['0073_lost_without_reason', 'Success'],
+          ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
         ])
         const { rows } = await sql<{

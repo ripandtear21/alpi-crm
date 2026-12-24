@@ -208,7 +208,7 @@ const DEALS_PAGE_1 = [
     products_count: 1,
     participants_count: 2,
     followers_count: 2,
-    label_ids: labels(21),
+    label_ids: labels(101),
     custom_fields: {
       [FIELD_KEYS.package]: 101,
       [FIELD_KEYS.bookingDate]: '2026-11-01',
@@ -225,7 +225,7 @@ const DEALS_PAGE_1 = [
     currency: 'EUR',
     add_time: '2021-06-01T10:00:00Z',
     products_count: 1,
-    label_ids: labels(20),
+    label_ids: labels(100),
     custom_fields: { [FIELD_KEYS.package]: 102, [FIELD_KEYS.city]: '' },
   }),
   deal({

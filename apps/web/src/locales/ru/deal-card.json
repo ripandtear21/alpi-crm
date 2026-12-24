@@ -129,6 +129,7 @@
     "deal": "другая сделка",
     "fromMerged": "из слитой сделки",
     "deletedLabel": "удалённая метка",
+    "labelsSame": "без изменений: {{n}}",
     "products": {
       "added": "добавлено",
       "removed": "убрано",

@@ -21,6 +21,7 @@ import { Field, Input, Select } from '../../../ui/field.tsx'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from '../create-attempt.tsx'
 import type { LoseInput } from '../deals-api.ts'
 import { LostDialog } from '../lost-dialog.tsx'
+import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { OpenDealsHint } from '../open-deals-hint.tsx'
 import type { DealCard, UpsellInput } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
@@ -38,6 +39,7 @@ const MAX_TITLE_LENGTH = 200
  */
 export function LoseDialog({ card, onClose }: { card: DealCardModel; onClose: () => void }) {
   const [error, setError] = useState<unknown>(null)
+  const required = useLostReasonRequired(card.projectId, card.api.lostReasonRequired)
 
   const submit = async (input: LoseInput) => {
     setError(null)
@@ -49,6 +51,7 @@ export function LoseDialog({ card, onClose }: { card: DealCardModel; onClose: ()
   return (
     <LostDialog
       groups={card.reasons}
+      reasonRequired={required.data === true}
       busy={card.busy}
       error={<ActionError error={error} />}
       onClose={onClose}

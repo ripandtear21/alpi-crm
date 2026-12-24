@@ -248,13 +248,33 @@ async function renderCard({
 const historyList = () => screen.findByRole('list', { name: 'Історія' })
 
 describe('карточка сделки: статусы', () => {
-  it('«Програно» без причины не отправляется; после проигрыша видны причина и «Відкрити знову»', async () => {
+  it('«Програно» без причины (тикет crm-deals/25): в шапке — «Програно», возврат в открытые', async () => {
     const { api } = await renderCard()
+    fireEvent.click(screen.getByRole('button', { name: 'Програно' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Позначити як програну' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals[0]).toMatchObject({
+      status: 'lost',
+      lostReasonId: null,
+      lostReasonText: null,
+    })
+    expect(screen.getByText('Програно')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Відкрити знову' }))
+    await screen.findByRole('button', { name: 'Програно' })
+    expect(api.calls).toEqual(['lose', 'reopen'])
+  })
+
+  it('проект требует причину: «Програно» без неё не отправляется; после проигрыша видны причина и «Відкрити знову»', async () => {
+    const required = fakeDealCardApi()
+    required.reasonRequired = true
+    const { api } = await renderCard({ api: required })
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(TITLE)
 
     fireEvent.click(screen.getByRole('button', { name: 'Програно' }))
     // Общее с канбаном окно (тикет crm-pipedrive-look/24, проверки — routes/deals/lost-dialog.test.tsx).
     const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    await within(dialog).findByRole('combobox', { name: 'Причина програшу' })
     const submit = within(dialog).getByRole('button', { name: 'Позначити як програну' })
     expect((submit as HTMLButtonElement).disabled).toBe(true)
     fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
@@ -1615,28 +1635,38 @@ describe('карточка сделки: метки в «Підсумку» (т�
     expect(document.activeElement).toBe(toggle)
   })
 
-  it('предел 20 меток: 21-я — сообщение DEAL_LABEL_LIMIT_REACHED, флажок снят, чипов 20', async () => {
-    const many = Array.from({ length: 21 }, (_, index) =>
+  it('предел 100 меток: 101-я — сообщение DEAL_LABEL_LIMIT_REACHED, флажок снят; чипы — первые 10 и «ще 90» с раскрытием', async () => {
+    const many = Array.from({ length: 101 }, (_, index) =>
       dealLabel({ name: `Мітка ${index + 1}`, position: index + 1 }),
     )
     const api = fakeDealCardApi({
-      deals: [sampleDeal({ labelIds: many.slice(0, 20).map((label) => label.id) })],
+      deals: [sampleDeal({ labelIds: many.slice(0, 100).map((label) => label.id) })],
     })
     const labels = labelsOver(api, many)
     await renderCard({ api, labels })
     const block = summaryBlock()
-    await waitFor(() => expect(chipNames(block)).toHaveLength(20))
+    await waitFor(() => expect(chipNames(block)).toHaveLength(11))
+    expect(chipNames(block).slice(-2)).toEqual(['Мітка 10', 'ще 90'])
+    fireEvent.click(within(block).getByRole('button', { name: 'ще 90' }))
+    expect(chipNames(block)).toHaveLength(101)
+    fireEvent.click(within(block).getByRole('button', { name: 'Згорнути' }))
+    expect(chipNames(block)).toHaveLength(11)
     fireEvent.click(within(block).getByRole('button', { name: 'Змінити мітки' }))
     const picker = await within(block).findByRole('group', { name: 'Мітки' })
-    fireEvent.click(checkbox(picker, 'Мітка 21'))
+    // Поиском: доступные имена сотни флажков happy-dom считает долго.
+    fireEvent.change(within(block).getByRole('searchbox', { name: 'Пошук мітки' }), {
+      target: { value: 'Мітка 101' },
+    })
+    await waitFor(() => expect(within(picker).getAllByRole('checkbox')).toHaveLength(1))
+    fireEvent.click(checkbox(picker, 'Мітка 101'))
     expect((await within(block).findByRole('alert')).textContent).toBe(
-      'В угоди вже 20 міток — більше поставити не можна.',
+      'В угоди вже 100 міток — більше поставити не можна.',
     )
-    await waitFor(() => expect(checkbox(picker, 'Мітка 21').disabled).toBe(false))
-    expect(checkbox(picker, 'Мітка 21').checked).toBe(false)
-    expect(chipNames(block)).toHaveLength(20)
+    await waitFor(() => expect(checkbox(picker, 'Мітка 101').disabled).toBe(false))
+    expect(checkbox(picker, 'Мітка 101').checked).toBe(false)
+    expect(chipNames(block)).toHaveLength(11)
     expect(labels.calls.filter((call) => call.method !== 'list')).toEqual([
-      { method: 'addToDeal', dealId: DEAL_ID, labelId: many[20]?.id },
+      { method: 'addToDeal', dealId: DEAL_ID, labelId: many[100]?.id },
     ])
   })
 

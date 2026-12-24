@@ -84,7 +84,8 @@
       "unpinned": "Відкріплено нотатку"
     },
     "project": {
-      "preset_applied": "Застосовано стартове налаштування"
+      "preset_applied": "Застосовано стартове налаштування",
+      "settings_updated": "Змінено налаштування проєкту"
     },
     "contact": {
       "purged": "Контакт видалено остаточно",
@@ -187,6 +188,8 @@
     "archived": "в архіві",
     "restored": "повернуто з архіву",
     "reordered": "новий порядок",
+    "lostReasonRequired": "причина програшу обов'язкова",
+    "lostReasonOptional": "причина програшу необов'язкова",
     "presetApplied": "налаштування {{preset}}",
     "sourceDeal": {
       "open_deal": "{{name}}: у відкриту угоду клієнта",

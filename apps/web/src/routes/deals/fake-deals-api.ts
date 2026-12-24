@@ -70,6 +70,8 @@ export interface FakeDealsApi extends DealsApi {
   contactCustomFields: FieldDefinitionSummary[]
   /** Права пользователя в проекте; по умолчанию — администратор (все группы «изменять»). */
   me: ProjectAccess
+  /** Настройка проекта «Вимагати причину програшу» (тикет crm-deals/25). */
+  reasonRequired: boolean
   /** Поля карточки канбана по воронкам. */
   cardFieldIds: Record<string, string[]>
   calls: FakeDealsCall[]
@@ -266,6 +268,10 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
     },
     async lostReasons() {
       return structuredClone(LOST_REASONS)
+    },
+    reasonRequired: false,
+    async lostReasonRequired() {
+      return api.reasonRequired
     },
     async owners() {
       return [FAKE_ME, FAKE_COLLEAGUE]

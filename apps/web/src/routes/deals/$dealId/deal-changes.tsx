@@ -124,10 +124,11 @@ export function useDescribeChange({
 
   return (change, currencies) => {
     if (change.field === 'labels') {
+      const { before, after, same } = labelsChange(change.before, change.after)
       return (
         <>
-          {t('fields.labels')}: <LabelNames value={change.before} /> →{' '}
-          <LabelNames value={change.after} />
+          {t('fields.labels')}: <LabelNames value={before} /> → <LabelNames value={after} />
+          {same > 0 && ` (${t('changes.labelsSame', { n: same })})`}
         </>
       )
     }
@@ -154,6 +155,26 @@ export function useDescribeChange({
         <b>{value(change.field, change.after)}</b>
       </>
     )
+  }
+}
+
+/** Длиннее этого списка меток строка истории называет только то, что изменилось. */
+const LABELS_IN_FULL = 10
+
+/**
+ * Что показать в строке изменения меток: списки «было» и «стало» целиком, а если меток больше
+ * LABELS_IN_FULL (у сделки их до 100, тикет crm-fields/10) — только снятые и поставленные и число
+ * остальных `same`: иначе одна снятая метка занимала бы весь экран.
+ */
+function labelsChange(before: unknown, after: unknown) {
+  if (!Array.isArray(before) || !Array.isArray(after)) return { before, after, same: 0 }
+  if (Math.max(before.length, after.length) <= LABELS_IN_FULL) return { before, after, same: 0 }
+  const was = new Set(before)
+  const now = new Set(after)
+  return {
+    before: before.filter((id) => !now.has(id)),
+    after: after.filter((id) => !was.has(id)),
+    same: before.filter((id) => now.has(id)).length,
   }
 }
 

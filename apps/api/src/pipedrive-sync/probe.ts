@@ -26,7 +26,7 @@
 // предел расхода `maxTokens`. Заголовки лимита снимает обёртка над fetch — клиент хранит только
 // четыре известных.
 
-import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
+import { MAX_LABELS_PER_DEAL } from '@alpi/shared'
 import {
   createPipedriveClient,
   PipedriveBlocked,

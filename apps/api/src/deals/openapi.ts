@@ -1,4 +1,4 @@
-import { NEXT_TASK_STATES } from '@alpi/shared'
+import { MAX_LABELS_PER_DEAL, NEXT_TASK_STATES } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -10,7 +10,6 @@ import {
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
-import { MAX_LABELS_PER_DEAL } from './labels.ts'
 import {
   DATE,
   DEAL_CURRENCIES,
@@ -171,7 +170,7 @@ const IdParams = z.object({
 
 const LostReasonText = z.string().nullable().openapi({
   description:
-    'Причина проигрыша свободным вводом, до 200 символов («Інша причина: …»). У проигранной сделки ровно одно из `lostReasonId` и `lostReasonText`; у открытой и выигранной оба null',
+    'Причина проигрыша свободным вводом, до 200 символов («Інша причина: …»). У проигранной сделки не больше одного из `lostReasonId` и `lostReasonText`: оба null — причина не указана; у открытой и выигранной оба null',
 })
 
 const LostComment = z.string().nullable().openapi({
@@ -368,7 +367,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   }),
   filter: z.string().optional().openapi({
     description:
-      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит',
+      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит. «Пусто» — причины нет: проигранные без причины и все открытые и выигранные, поэтому добавляйте условие `status`',
   }),
   filter_id: Id.optional().openapi({
     description:
@@ -640,7 +639,7 @@ export const winRoute = action(
 export const loseRoute = action(
   'lose',
   'Проиграть',
-  'Причина обязательна, ровно одна: из справочника своего проекта, не архивная (`lostReasonId`), или свободным вводом (`lostReasonText`). Ни одной — 422 LOST_REASON_REQUIRED, обе — 422 LOST_REASON_CONFLICT. Комментарий `lostComment` необязателен; не прислан — у проигранной сделки остаётся прежний. Проигранной сделке можно сменить причину и комментарий: новая причина заменяет прежнюю. Этап не меняется. Открыть заново и выиграть очищают причину и комментарий.',
+  'Причина необязательна: из справочника своего проекта, не архивная (`lostReasonId`), или свободным вводом (`lostReasonText`); обе — 422 LOST_REASON_CONFLICT. Проект может требовать причину (настройка в CRM, «Причины проигрыша»): тогда без неё — 422 LOST_REASON_REQUIRED; на уже проигранные без причины сделки требование не действует. Комментарий `lostComment` необязателен. Проигранной сделке можно сменить причину и комментарий: новая причина заменяет прежнюю, непереданное остаётся прежним, null снимает. Этап не меняется. Открыть заново и выиграть очищают причину и комментарий.',
   z.strictObject({
     lostReasonId: Id.nullable().optional().openapi({
       description:
@@ -666,7 +665,7 @@ export const loseRoute = action(
       }),
   }),
   { lostReasonId: EXAMPLE_IDS.lostReason, lostComment: 'Обрали курс у конкурента' },
-  true,
+  false,
 )
 
 export const reopenRoute = action(

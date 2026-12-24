@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { MAX_LABELS_PER_DEAL } from '@alpi/shared'
 import { sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
-import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
 import { type DealCurrency, dealLabelIds } from '../deals/store.ts'
 import { PRICE_COLUMN } from '../products/products.ts'
 import {

@@ -125,7 +125,10 @@ export interface PlannedDeal {
   /** Номер этапа в воронке по порядку (с 0). */
   stageIndex: number
   status: DealStatus
-  /** Номер причины проигрыша по порядку справочника проекта (группы, затем причины). */
+  /**
+   * Номер причины проигрыша по порядку справочника проекта (группы, затем причины); null —
+   * сделка не проиграна или проиграна без причины.
+   */
   lostReasonIndex: number | null
   amount: number
   currency: ProductCurrency
@@ -522,6 +525,10 @@ function alpiPlan(
       custom: {},
     })
   }
+
+  // Одна проигранная сделка без причины (тикет crm-deals/25): остальной план тот же.
+  const withoutReason = deals.find((d) => d.status === 'lost' && !d.archived)
+  if (withoutReason) withoutReason.lostReasonIndex = null
 
   return {
     code: 'alpi',

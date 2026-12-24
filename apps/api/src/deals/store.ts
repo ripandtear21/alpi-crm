@@ -61,8 +61,9 @@ export type DealsErrorCode =
   | 'ORGANIZATION_NOT_FOUND'
   /** Ответственный — не действующий участник проекта. */
   | 'OWNER_NOT_MEMBER'
+  /** Проигрыш без причины в проекте, который её требует (тикет crm-deals/25). */
   | 'LOST_REASON_REQUIRED'
-  /** Проигрыш: прислана и причина из справочника, и свободная причина — нужна ровно одна. */
+  /** Проигрыш: прислана и причина из справочника, и свободная причина — нужна одна. */
   | 'LOST_REASON_CONFLICT'
   | 'LOST_REASON_NOT_FOUND'
   | 'LOST_REASON_ARCHIVED'
@@ -100,7 +101,7 @@ export type DealsErrorCode =
   | 'RECORDS_BUSY'
   /** Метки нет в справочнике проекта (тикет crm-pipedrive-look/42): чужая, удалённая, не uuid. */
   | 'LABEL_NOT_FOUND'
-  /** У сделки уже MAX_LABELS_PER_DEAL меток (deals/labels.ts): новая не ставится. */
+  /** У сделки уже MAX_LABELS_PER_DEAL меток (@alpi/shared): новая не ставится. */
   | 'DEAL_LABEL_LIMIT_REACHED'
 
 export type Result<T> = Outcome<T, DealsErrorCode | ContactsErrorCode>
@@ -158,8 +159,9 @@ export interface DealView {
   status: DealStatus
   lostReasonId: string | null
   /**
-   * Причина проигрыша свободным вводом («Інша причина: …»); у проигранной сделки ровно одно из
-   * `lostReasonId` и `lostReasonText` (тикет crm-pipedrive-look/23).
+   * Причина проигрыша свободным вводом («Інша причина: …»); у проигранной сделки не больше
+   * одного из `lostReasonId` и `lostReasonText` (тикет crm-pipedrive-look/23), оба null — причина
+   * не указана (тикет crm-deals/25).
    */
   lostReasonText: string | null
   /** Комментарий к проигрышу; у открытой и выигранной — null. */

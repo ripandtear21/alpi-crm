@@ -33,6 +33,7 @@ import { Checkbox } from '../../ui/checkbox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import { DateInput, UNFINISHED, useDateProblem } from '../date-input/date-input.tsx'
 import { LabelChip } from '../deal-labels/label-chip.tsx'
+import { useLabelSearch } from '../deal-labels/label-search.ts'
 import './filter-menu.css'
 import { ObjectIcon, TrashIcon } from './filter-menu-icons.tsx'
 import { RecordPicker, recordKindOf, ValueChips } from './record-picker.tsx'
@@ -460,6 +461,80 @@ function DateControl({
   )
 }
 
+const choiceLabel = (choice: FilterOption) => choice.label
+
+/**
+ * Набор меток («Мітки»): флажок с чипом на каждую метку справочника в его порядке; выбранный id,
+ * которого в справочнике нет (метку удалили после сохранения фильтра), — «видалена мітка». У
+ * длинного справочника (до 1000 меток, тикет crm-fields/10) над флажками — поиск по названию.
+ */
+function LabelSetControl({
+  choices,
+  value,
+  readOnly,
+  onChange,
+}: {
+  choices: readonly FilterOption[]
+  value: FilterValue | undefined
+  readOnly: boolean
+  onChange: (value: FilterValue | undefined) => void
+}) {
+  const { t } = useTranslation('filters')
+  const { t: tl } = useTranslation('deal-labels')
+  const selected = new Set(Array.isArray(value) ? value.map(String) : [])
+  const known = new Set(choices.map((choice) => choice.value))
+  const items: FilterOption[] = [
+    ...choices,
+    ...[...selected]
+      .filter((id) => !known.has(id))
+      .map((id) => ({ value: id, label: t('editor.deletedLabel') })),
+  ]
+  const { query, setQuery, found, offered } = useLabelSearch(items, choiceLabel)
+  const toggle = (id: string, on: boolean) => {
+    const next = items
+      .map((item) => item.value)
+      .filter((other) => (other === id ? on : selected.has(other)))
+    onChange(next.length === 0 ? undefined : next)
+  }
+  return (
+    <fieldset className="ui-field condition-values__item deal-label-picker__list">
+      <legend className="ui-field__label">{t('editor.value')}</legend>
+      {offered && (
+        <Input
+          type="search"
+          size="sm"
+          className="deal-label-picker__search"
+          value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+          aria-label={tl('picker.search')}
+          placeholder={tl('picker.search')}
+        />
+      )}
+      {items.length === 0 ? (
+        <p className="deal-label-picker__empty">{t('editor.noLabels')}</p>
+      ) : found.length === 0 ? (
+        <p className="deal-label-picker__empty">{tl('picker.nothingFound')}</p>
+      ) : (
+        found.map((item) => (
+          <Checkbox
+            key={item.value}
+            label={
+              item.color ? (
+                <LabelChip label={{ name: item.label, color: item.color }} variant="dot" />
+              ) : (
+                item.label
+              )
+            }
+            checked={selected.has(item.value)}
+            disabled={readOnly}
+            onChange={(event) => toggle(item.value, event.currentTarget.checked)}
+          />
+        ))
+      )}
+    </fieldset>
+  )
+}
+
 // ---- Строка -------------------------------------------------------------------------------------
 
 export function ConditionRow({
@@ -613,49 +688,6 @@ export function ConditionRow({
         : []
     const unknown = chosen.filter((id) => !choices.some((choice) => choice.value === id))
     return [...choices, ...unknown.map((id) => ({ value: id, label: t('record.unavailable') }))]
-  }
-
-  /**
-   * Набор меток («Мітки»): флажок с чипом на каждую метку справочника в его порядке; выбранный id,
-   * которого в справочнике нет (метку удалили после сохранения фильтра), — «видалена мітка».
-   */
-  function labelSetControl(choices: FilterOption[]) {
-    const selected = Array.isArray(condition.value) ? condition.value.map(String) : []
-    const gone = selected.filter((id) => !choices.some((choice) => choice.value === id))
-    const items: FilterOption[] = [
-      ...choices,
-      ...gone.map((id) => ({ value: id, label: t('editor.deletedLabel') })),
-    ]
-    const toggle = (id: string, on: boolean) => {
-      const next = items
-        .map((item) => item.value)
-        .filter((value) => (value === id ? on : selected.includes(value)))
-      set(next.length === 0 ? undefined : next)
-    }
-    return (
-      <fieldset className="ui-field condition-values__item deal-label-picker__list">
-        <legend className="ui-field__label">{t('editor.value')}</legend>
-        {items.length === 0 ? (
-          <p className="deal-label-picker__empty">{t('editor.noLabels')}</p>
-        ) : (
-          items.map((item) => (
-            <Checkbox
-              key={item.value}
-              label={
-                item.color ? (
-                  <LabelChip label={{ name: item.label, color: item.color }} variant="dot" />
-                ) : (
-                  item.label
-                )
-              }
-              checked={selected.includes(item.value)}
-              disabled={readOnly}
-              onChange={(event) => toggle(item.value, event.currentTarget.checked)}
-            />
-          ))
-        )}
-      </fieldset>
-    )
   }
 
   function booleanControl() {
@@ -834,7 +866,16 @@ export function ConditionRow({
     const { field, op } = condition
     const spec = specOf(entity, field)
     if (spec.type === 'stage_entry') return stageEntryControl()
-    if (spec.type === 'id_set') return labelSetControl(options[field] ?? [])
+    if (spec.type === 'id_set') {
+      return (
+        <LabelSetControl
+          choices={options[field] ?? []}
+          value={condition.value}
+          readOnly={readOnly}
+          onChange={set}
+        />
+      )
+    }
     if (op === 'in_team') return choiceControl(teams, false)
     if (op === 'was') return choiceControl(options.stage ?? [], true)
     if (spec.type === 'boolean') return booleanControl()
