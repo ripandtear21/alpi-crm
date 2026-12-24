@@ -374,7 +374,7 @@ export interface FieldLines {
 interface ProjectView {
   /** id Pipedrive сделки с живой копией в проекте. */
   live: Set<number>
-  /** id Pipedrive сделки с копией в корзине. */
+  /** id Pipedrive сделки, чью копию убрал в корзину человек. */
   trashed: Set<number>
   /** id Pipedrive сделки, у копии которой есть строки со ссылкой `deal_product` или FIELD_LINE. */
   lined: Set<number>
@@ -398,7 +398,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
   if (links.length > 0) {
     const copies = await trx
       .selectFrom('deal')
-      .select(['id', 'deleted_at'])
+      .select(['id', 'deleted_at', 'deleted_by'])
       .where(
         'id',
         'in',
@@ -406,7 +406,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
       )
       .execute()
     const liveSet = new Set(copies.filter((r) => r.deleted_at === null).map((r) => r.id))
-    const trashedSet = new Set(copies.filter((r) => r.deleted_at !== null).map((r) => r.id))
+    const trashedSet = new Set(copies.filter((r) => r.deleted_by !== null).map((r) => r.id))
     const withLines = new Set(
       liveSet.size === 0
         ? []
@@ -553,7 +553,7 @@ async function settleDeal(
       ),
     )
   }
-  // Копию убрали в корзину — её строк никто не ждёт.
+  // Копию убрал в корзину человек — её строк никто не ждёт; синхронизация — потеря, её видно.
   if (copies === 0 && !inTrash && !deal.deleted && !skipped && wanted > 0) {
     issues.raise.push({ ...issueKey(null, pdId), blocking: true })
     writes.push({ ...emptyWrite(pdId, null), pending: wanted })

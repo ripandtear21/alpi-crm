@@ -673,7 +673,7 @@ describe('writeDealProducts', () => {
     await upsertDeal(ctx, raw)
     await sync.owner
       .updateTable('deal')
-      .set({ deleted_at: sql`now()` })
+      .set({ deleted_at: sql`now()`, deleted_by: sql`(select id from "user" limit 1)` })
       .where('id', '=', await dealId(3014))
       .execute()
     expect(await pass([raw])).toEqual([])

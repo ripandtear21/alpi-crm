@@ -154,7 +154,7 @@ export async function askParticipants(
 interface ProjectView {
   /** Копия в проекте живая. */
   live: Set<number>
-  /** Копия в проекте в корзине. */
+  /** Копию в проекте убрал в корзину человек. */
   trashed: Set<number>
   /** У копии есть свои участники (ссылка `deal_participant`). */
   linked: Set<number>
@@ -188,8 +188,14 @@ export async function participantsView(
 
 async function projectView(trx: Transaction<Database>, keys: string[]): Promise<ProjectView> {
   const wanted = sql`cast(${keys} as text[])`
-  const { rows: copies } = await sql<{ id: string; pipedrive_id: string; live: boolean }>`
-    select d.id, l.external_id as pipedrive_id, d.deleted_at is null as live
+  const { rows: copies } = await sql<{
+    id: string
+    pipedrive_id: string
+    live: boolean
+    by_user: boolean
+  }>`
+    select d.id, l.external_id as pipedrive_id, d.deleted_at is null as live,
+      d.deleted_by is not null as by_user
     from external_link l join deal d on d.id = l.entity_id::uuid
     where l.entity_type = 'deal' and l.source = ${PIPEDRIVE_SOURCE}
       and l.external_id = any(${wanted})
@@ -236,7 +242,7 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
     new Set(list.map((row) => Number(row.pipedrive_id)))
   return {
     live: ids(deals),
-    trashed: ids(copies.filter((copy) => !copy.live)),
+    trashed: ids(copies.filter((copy) => !copy.live && copy.by_user)),
     linked: ids(deals.filter((d) => linkedDeals.has(d.id))),
     issues: ids(open),
   }
@@ -299,7 +305,7 @@ export async function writeParticipants(
       )),
     )
   }
-  // Копию убрали в корзину — ждать участников некому.
+  // Копию убрал в корзину человек — участников никто не ждёт; синхронизация — потеря, её видно.
   if (copies === 0 && !inTrash && wanted > 0 && !skipped) {
     await raiseIssue(db, pendingIssue(null, id))
     return ['pending']

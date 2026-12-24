@@ -9,7 +9,6 @@ import {
   loadSummary,
   renderLoadReport,
 } from './load.ts'
-import { SYNC_TRASHED } from './load-check.ts'
 import { deal, person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
@@ -179,23 +178,4 @@ it('метки контакта — названиями из справочни
   base.fake.change('persons', 901, { label_ids: [], im: [], update_time: '2026-01-11T10:00:00Z' })
   await runReconcile(syncOptions(base))
   expect(await info()).toBeNull()
-})
-
-it('сделка в корзине, хотя в Pipedrive жива: её строки и участники названы, а не «без следа»', async () => {
-  const base = await openBase('binned', (state) => {
-    const [line] = state.dealProducts.values()
-    state.dealProducts.set(7001, { ...line, id: 7001, deal_id: 1001 })
-    state.participants.set(1001, [901, 903])
-  })
-  finished(await load(base))
-  await sql`
-    update deal set deleted_at = now() where id = (
-      select entity_id::uuid from external_link where entity_type = 'deal' and external_id = '1001'
-    )
-  `.execute(base.owner)
-  const again = finished(await load(base))
-  for (const list of ['deal_products', 'deal_participants']) {
-    const check = again.checks.find((c) => c.list === list)
-    expect(check, list).toMatchObject({ missing: 0, skipped: { [SYNC_TRASHED]: 1 } })
-  }
 })

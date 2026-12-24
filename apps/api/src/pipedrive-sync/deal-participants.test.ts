@@ -437,8 +437,12 @@ describe('участники сделок', () => {
       // Этапа нет: сделка в CRM не записана, её проблема — без проекта.
       state.deals.set(1011, deal(11, { stage_id: 99_999 }))
       state.participants.set(1011, [911, 901])
+      // Воронка без маршрута — проблема самой сделки, тоже без проекта.
+      state.deals.set(1015, deal(15, { pipeline_id: 77 }))
     })
     await loaded(base)
+    const unrouted = 'deal 1015 NO_ROUTE блокирует'
+    expect(await openIssueLines(base.owner)).toContain(unrouted)
     const open = (id: number) => `deal_participant ${id} PENDING_LINK блокирует`
     expect(await issues(base)).toEqual([1003, 1005, 1007, 1009, 1011].map(open))
     // У 1009 и проблема без проекта: участников не удалось прочитать.
@@ -455,8 +459,10 @@ describe('участники сделок', () => {
     base.fake.remove('deals', 1007)
     base.fake.remove('deals', 1009)
     base.fake.remove('deals', 1011)
+    base.fake.remove('deals', 1015)
     await runReconcile(syncOptions(base))
     expect(await issues(base)).toEqual([])
+    expect(await openIssueLines(base.owner)).not.toContain(unrouted)
   })
 
   it('Pipedrive не знает участников сделки (404) — прежняя проблема закрыта', async () => {

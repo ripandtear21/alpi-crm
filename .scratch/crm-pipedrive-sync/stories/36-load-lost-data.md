@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 36 · PR: - · Language: ru
 
 ## 2. Скидка строки товара
 
-Code: `apps/api/src/pipedrive-sync/deal-products.ts:175-192` · key lines: 187, 189
+Code: `apps/api/src/pipedrive-sync/deal-products.ts:177-195` · key lines: 189, 192
 ```ts
   const discountType = DISCOUNT_TYPES.find((type) => type === (pd.discount_type ?? 'percentage'))
   const discount =
@@ -23,15 +23,16 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:175-192` · key lines: 187, 
   if (pd.discount) {
     const own = discountType && discount !== null ? { discount, discountType } : null
     // Скидка больше самой строки (в том числе у цены, которую CRM не хранит) суммы не имеет.
-    if (own && discountFits({ quantity, unitPrice, ...own })) terms = own
-    else {
+    const fits = own && discountFits({ quantity, unitPrice, ...own })
+    if (fits) terms = own
+    if (!fits || own.discount !== pd.discount) {
       unmapped.discount = pd.discount
       unmapped.discount_type = pd.discount_type ?? null
     }
   }
 ```
 
-- Что делает: читает скидку Pipedrive: процент или сумму. Скидка, которую CRM не примет или с которой строка ушла бы в минус, в строку не пишется, а остаётся в служебной таблице.
+- Что делает: читает скидку Pipedrive: процент или сумму. Скидка, которую CRM не примет или с которой строка ушла бы в минус, в строку не пишется, а остаётся в служебной таблице. Туда же идёт исходное число, если его пришлось округлить.
 - Почему здесь: файл назван в тикете; помещается ли скидка, решает общая `discountFits`, та же, что у ручного ввода.
 - Без него: строка показывала бы цену до скидки, и сумма товаров не сходилась бы с суммой сделки.
 - Требование: [Что сделать, п. 1](../issues/36-load-lost-data.md#что-сделать)
@@ -39,7 +40,7 @@ Code: `apps/api/src/pipedrive-sync/deal-products.ts:175-192` · key lines: 187, 
 
 ## 3. Сумма строки сверяется с Pipedrive
 
-Code: `apps/api/src/pipedrive-sync/deal-products.ts:259-279` · key lines: 261, 271, 275
+Code: `apps/api/src/pipedrive-sync/deal-products.ts:272-287` · key lines: 274, 279, 283
 ```ts
 export function checkLineSum(
   raw: unknown,
@@ -48,23 +49,18 @@ export function checkLineSum(
   const sum = (raw as { sum?: unknown } | null)?.sum
   if (typeof sum !== 'number') return null
   const line = toDealProduct(raw)
-  const pipedrive = Math.round(roundDecimal(sum, 2) * 100)
-  const differs = (total: number) => {
-    const cents = Math.round(total * 100) - pipedrive
-    return Math.abs(cents) <= 1 ? null : cents
-  }
-  const cents = differs(lineTotal(line, rule))
+  const cents = sumDiff(line, sum, rule)
   if (cents === null) return { cents, hint: null }
   const other = rule === 'line' ? 'unit' : 'line'
-  if (line.discountType === 'amount' && differs(lineTotal(line, other)) === null) {
+  if (line.discountType === 'amount' && sumDiff(line, sum, other) === null) {
     return { cents, hint: 'discount' }
   }
-  const untaxed = differs(lineTotal({ ...line, taxMethod: 'none' }, rule)) === null
+  const untaxed = sumDiff({ ...line, taxMethod: 'none' }, sum, rule) === null
   return { cents, hint: untaxed ? 'tax' : null }
 }
 ```
 
-- Что делает: считает сумму строки так, как её покажет CRM, и сравнивает с полем `sum`. Не сошлась — проверяет, сошлась бы она по другому правилу скидки или без налога, и подсказывает это отчёту.
+- Что делает: считает сумму строки так, как её покажет CRM, и сравнивает с полем `sum`. Не сошлась — проверяет, сошлась бы она по другому правилу скидки или без налога, и подсказывает это отчёту. Само сравнение — в `sumDiff`: им же пользуется пробный прогон.
 - Почему здесь: формулы `sum` в документации Pipedrive нет. Правило одно, `AMOUNT_DISCOUNT_RULE` из общего пакета; сверка берёт его оттуда, а не заводит своё.
 - Без него: если Pipedrive снимает скидку с каждой единицы, а не со всей строки, ошибку в деньгах никто бы не заметил.
 - Требование: [Что сделать, п. 1](../issues/36-load-lost-data.md#что-сделать)
@@ -72,31 +68,35 @@ export function checkLineSum(
 
 ## 4. У каких сделок спрашивать участников
 
-Code: `apps/api/src/pipedrive-sync/deal-participants.ts:85-92` · key lines: 89
+Code: `apps/api/src/pipedrive-sync/deal-participants.ts:83-94` · key lines: 90, 92
 ```ts
-export function participantsAsk(raw: unknown): ParticipantsAsk | null {
+export function participantsAsk(
+  raw: unknown,
+  routes: ReadonlyMap<number, string>,
+): DealParticipants | null {
   const deal = dealSchema.safeParse(raw).data
   if (!deal || deal.is_deleted === true || deal.status === 'deleted') return null
-  const count = deal.participants_count ?? null
-  const ask = count === null || count > (deal.person_id === null ? 0 : 1)
   const { id, person_id, pipeline_id } = deal
-  return { record: { id, person_id, pipeline_id, asked: ask, participants: [] }, ask }
+  if (!routes.has(pipeline_id ?? 0)) return null
+  const count = deal.participants_count ?? null
+  const asked = count === null || count > (person_id === null ? 0 : 1)
+  return { id, person_id, pipeline_id, asked, participants: [] }
 }
 ```
 
-- Что делает: решает по числу участников в самой сделке. Один участник — это основной контакт, запрос не нужен. Числа нет — запрос нужен.
+- Что делает: решает по числу участников в самой сделке. Один участник — это основной контакт, запрос не нужен. Числа нет — запрос нужен. Воронка без маршрута — сделки в CRM не будет, спрашивать незачем.
 - Почему здесь: участников Pipedrive отдаёт отдельным запросом на сделку, 10 единиц лимита. Одно правило на загрузку, опрос и сверку.
 - Без него: загрузка спрашивала бы все 220 тыс. сделок: 2,2 млн единиц и больше шести часов.
 - Требование: [Что сделать, п. 3](../issues/36-load-lost-data.md#что-сделать)
-- Риски и пробелы test-ов: тесты: один участник (запроса нет), трое, числа нет, сделка без основного контакта. Сколько таких сделок на самом деле, скажет пробный прогон.
+- Риски и пробелы test-ов: тесты: один участник (запроса нет), трое, числа нет, сделка без основного контакта, воронка без маршрута. Сколько таких сделок на самом деле, скажет пробный прогон.
 
 ## 5. Ответы сразу ложатся в архив
 
-Code: `apps/api/src/pipedrive-sync/load.ts:1016-1027` · key lines: 1017, 1022, 1025
+Code: `apps/api/src/pipedrive-sync/load.ts:1015-1026` · key lines: 1016, 1021, 1024
 ```ts
-    for await (const found of absent()) {
-      gathered.push(found.ask ? await askParticipants(options.client, found) : found.record)
-      if (found.ask) {
+    for await (const record of absent()) {
+      gathered.push(await askParticipants(options.client, record))
+      if (record.asked) {
         now += 1
         asked += 1
       }
@@ -116,7 +116,7 @@ Code: `apps/api/src/pipedrive-sync/load.ts:1016-1027` · key lines: 1017, 1022, 
 
 ## 6. Убирается только своё
 
-Code: `apps/api/src/pipedrive-sync/deal-participants.ts:340-350` · key lines: 340, 343, 349
+Code: `apps/api/src/pipedrive-sync/deal-participants.ts:366-376` · key lines: 366, 369, 375
 ```ts
   const extra = rows.filter((row) => !wanted.has(row.contact_id)).map((row) => row.id)
   if (extra.length > 0) {
@@ -139,7 +139,7 @@ Code: `apps/api/src/pipedrive-sync/deal-participants.ts:340-350` · key lines: 3
 
 ## 7. Убранного человеком не возвращаем
 
-Code: `apps/api/src/pipedrive-sync/deal-participants.ts:373-387` · key lines: 375, 386
+Code: `apps/api/src/pipedrive-sync/deal-participants.ts:399-413` · key lines: 401, 412
 ```ts
 async function removedByHand(trx: Transaction<Database>, dealId: string): Promise<Set<string>> {
   const { rows } = await sql<{ contact: string; stays: boolean }>`
@@ -166,16 +166,14 @@ async function removedByHand(trx: Transaction<Database>, dealId: string): Promis
 
 ## 8. День рождения, метки и мессенджеры контакта
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:298-310` · key lines: 301, 302, 306, 309
+Code: `apps/api/src/pipedrive-sync/contacts.ts:307-317` · key lines: 308, 309, 313, 316
 ```ts
   const day = typeof pd.birthday === 'string' ? pd.birthday.trim() : pd.birthday
-  // Время после дня (`2000-12-31 00:00:00`) к дню рождения не относится.
-  const birthday = typeof day === 'string' ? day.slice(0, 10) : null
-  const born = isCalendarDay(birthday) ? birthday : null
-  if (day && born === null) unmapped.birthday = pd.birthday
+  const birthday = typeof day === 'string' ? calendarDate(day) : null
+  if (day && birthday === null) unmapped.birthday = pd.birthday
   const labelIds: unknown[] = Array.isArray(pd.label_ids) ? [...new Set(pd.label_ids)] : []
   const names = labelIds.map((id) => labels.get(Number(id))?.trim() ?? '')
-  // Метка без названия в справочнике: номер ждёт его и показан не будет.
+  // Метка без названия в справочнике: номер ждёт его (PENDING_LABEL) и показан не будет.
   const unnamed = labelIds.filter((_, i) => names[i] === '')
   if (unnamed.length > 0) unmapped.label_ids = unnamed
   const named = names.filter((name) => name !== '')
@@ -183,7 +181,7 @@ Code: `apps/api/src/pipedrive-sync/contacts.ts:298-310` · key lines: 301, 302, 
   return {
 ```
 
-- Что делает: проверяет дату, заменяет номера меток названиями, собирает мессенджеры. Неверная дата и метка без названия остаются в служебной таблице.
+- Что делает: проверяет дату, заменяет номера меток названиями, собирает мессенджеры. Неверная дата и метка без названия остаются в служебной таблице; у такой метки открывается проблема, и ночная сверка допишет название.
 - Почему здесь: раздел пишется в том виде, который читает блок «З Pipedrive» карточки контакта.
 - Без него: метки в карточке были бы номерами, а одна неверная дата оставила бы контакт незаписанным.
 - Требование: [Что сделать, п. 4](../issues/36-load-lost-data.md#что-сделать)
@@ -191,7 +189,7 @@ Code: `apps/api/src/pipedrive-sync/contacts.ts:298-310` · key lines: 301, 302, 
 
 ## 9. Порядок копий контакта
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:559-567` · key lines: 561, 562
+Code: `apps/api/src/pipedrive-sync/contacts.ts:579-587` · key lines: 581, 582
 ```ts
   const main = targets.size > 1 ? await defaultProject() : null
   const rank = (projectId: string) => {
@@ -233,7 +231,47 @@ function externalLink(
 - Требование: [Что сделать, п. 6](../issues/36-load-lost-data.md#что-сделать)
 - Риски и пробелы test-ов: тесты: Google Drive, чужое хранилище, `http`, адрес Pipedrive без номера. Вид номера взят из описания API.
 
-## 11. Таблица, которую вырезала прежняя загрузка
+## 11. Кого ночная сверка спрашивает заново
+
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:272-280` · key lines: 275, 276
+```ts
+    // Ссылка могла пережить запись (очистка корзины): копии нет — нет и времени.
+    const times = found.flatMap((c) => (c.updatedAt ? [c.updatedAt.getTime()] : []))
+    const time = updateTime(raw)
+    const changed = time !== null && isNewer(time, new Date(Math.max(...times)))
+    if (issues.has(id) || times.length === 0 || changed) {
+      stale.push(raw)
+      continue
+    }
+    const live = found.filter((c) => c.live)
+```
+
+- Что делает: выбирает сделки, чьих участников спросить обязательно: открыта проблема, копии в CRM нет или версия Pipedrive новее самой новой копии.
+- Почему здесь: запрос стоит 10 единиц лимита. Копия новее Pipedrive значит, что её правил человек; копия в корзине — тоже копия.
+- Без него: сделки, которые человек правил или убрал в корзину, спрашивались бы каждую ночь, и их становилось бы только больше.
+- Требование: [Что сделать, п. 3](../issues/36-load-lost-data.md#что-сделать)
+- Риски и пробелы test-ов: тест правит одну сделку, другую убирает в корзину: вторая сверка не спрашивает ни одной. Участников, сменённых без правки сделки, находит случайная выборка, до 500 за ночь.
+
+## 12. Проблемы сделки, которой больше нет
+
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:376-382` · key lines: 378, 381
+```ts
+  // Сделка с открытой проблемой, которой нет ни в списке, ни среди живых копий (в CRM её так и не
+  // записали или убрали в корзину): удалённую и слитую перечитывание узнаёт и закрывает её проблемы.
+  const waiting = new Set(entity === 'deal' ? await dealIssueIds(opts.db, issues) : [])
+  for (const id of [...pd.keys(), ...gone]) waiting.delete(id)
+  for (const id of waiting) {
+    await oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id))
+  }
+```
+
+- Что делает: перечитывает по номеру сделки с открытой проблемой, которых нет в списке Pipedrive. Удалена или слита — проблемы закрывает обычное удаление или объединение.
+- Почему здесь: день перехода требует, чтобы блокирующих проблем не осталось, а сделку, не записанную в CRM, по копиям не найти.
+- Без него: проблема удалённой сделки висела бы всегда.
+- Требование: [Что сделать, п. 9](../issues/36-load-lost-data.md#что-сделать)
+- Риски и пробелы test-ов: тест: сделка удалена, слита, исчезла, исчезла не записанной. По одному запросу на сделку с проблемой.
+
+## 13. Таблица, которую вырезала прежняя загрузка
 
 Code: `apps/api/src/pipedrive-sync/notes.ts:546-554` · key lines: 552
 ```ts
@@ -254,7 +292,7 @@ async function lostTable(
 - Требование: [Что сделать, п. 7 и 8](../issues/36-load-lost-data.md#что-сделать)
 - Риски и пробелы test-ов: тест: таблица вернулась, повтор ничего не меняет.
 
-## 12. Что сознательно не меняли
+## 14. Что сознательно не меняли
 
 - Миграций нет, API и экраны прежние. Событий и строк журнала загрузка не создаёт.
 - Сумма сделки — из Pipedrive: товары её не меняют.
@@ -262,20 +300,20 @@ async function lostTable(
 - Важность задачи сделана в crm-pipedrive-sync/38, второй раз не делалась.
 - Предел перебора обрывов — 360 точек, как был; точек 358.
 
-## 13. Как проверено
+## 15. Как проверено
 
-- `pnpm vitest run` по файлам модуля `pipedrive-sync` — код 0.
-- Перебор обрывов, все двадцать файлов — код 0.
-- `gate fast` — код 0.
+- `pnpm vitest run` по изменённым файлам модуля `pipedrive-sync` — код 0; остальные — в CI.
+- Перебор обрывов, все двадцать файлов: до доработки по ревью — код 0, после неё — в CI.
+- `pnpm lint` и `pnpm typecheck` — код 0.
 
 ## Проверить себя
 
 1. Почему список участников в архиве хранит строку и для сделки, у которой их не спрашивали?
    - Ответ: По нему видно, что сделка пройдена. Продолжение после обрыва спрашивает только те, которых в списке нет.
-   - Строки: `apps/api/src/pipedrive-sync/load.ts:1016-1027`
+   - Строки: `apps/api/src/pipedrive-sync/load.ts:1015-1026`
 2. Менеджер добавил в CRM участника, а потом того же человека добавили и убрали в Pipedrive. Что будет в CRM?
    - Ответ: Участник останется. Ссылки на Pipedrive у его строки нет, поэтому синхронизация её не удаляет.
-   - Строки: `apps/api/src/pipedrive-sync/deal-participants.ts:340-350`
+   - Строки: `apps/api/src/pipedrive-sync/deal-participants.ts:366-376`
 3. Отчёт говорит, что у многих строк сумма сошлась бы по другому правилу скидки. Что это значит?
    - Ответ: Pipedrive, видимо, снимает скидку суммой с каждой единицы. Менять надо одну общую константу, а не сверку: сверка берёт правило оттуда же.
-   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:259-279`
+   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:272-287`

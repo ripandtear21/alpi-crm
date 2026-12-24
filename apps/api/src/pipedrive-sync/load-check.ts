@@ -638,8 +638,7 @@ export async function checkLists(
         const code = blockingCode(`deal_product:${deal}`)
         if (code !== undefined) return { skipped: code }
         if (skippedDeals.has(deal)) return { skipped: PIPELINE_SKIPPED }
-        if (deletedDeals.has(deal)) return { skipped: DEAL_DELETED }
-        return deals.get(deal) === BY_SYNC ? { skipped: SYNC_TRASHED } : 'missing'
+        return deletedDeals.has(deal) ? { skipped: DEAL_DELETED } : 'missing'
       }
     }
     if (list === 'deal_participants') {
@@ -658,7 +657,6 @@ export async function checkLists(
         if (code !== undefined) return { skipped: code }
         if (skippedDeals.has(record.id)) return { skipped: PIPELINE_SKIPPED }
         if (deletedDeals.has(record.id)) return { skipped: DEAL_DELETED }
-        if (deal === BY_SYNC) return { skipped: SYNC_TRASHED }
         if (persons.every((person) => isLive(rows.get(participantKey(record.id, person))))) {
           return 'written'
         }
