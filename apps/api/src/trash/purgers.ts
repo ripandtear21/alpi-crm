@@ -1,6 +1,7 @@
 import { afterCommit, type Database } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
+import { contactChains, lockContactChains } from '../contacts/chains.ts'
 import { detachContact } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
@@ -38,7 +39,7 @@ const NOT_IN_TRASH = 'CL001'
  */
 function lockExpired(
   trx: Transaction<Database>,
-  table: 'note' | 'file' | 'task' | 'contact' | 'organization',
+  table: 'contact' | 'organization',
   cutoff: Date,
 ): Promise<{ id: string; project_id: string }[]> {
   return trx
@@ -80,24 +81,6 @@ async function purgeRecord(
   id: string,
 ): Promise<void> {
   await sql`select purge_from_trash(${type}, ${id}::uuid)`.execute(trx)
-}
-
-/** Контакты `ids` со всеми слитыми в них по цепочке: id → он сам и его цепочка. */
-async function contactChains(
-  trx: Transaction<Database>,
-  ids: readonly string[],
-): Promise<Map<string, string[]>> {
-  const { rows } = await sql<{ root: string; id: string }>`
-    with recursive chain(root, id) as (
-      select c.id, c.id from contact c where c.id = any (${ids}::uuid[])
-      union
-      select chain.root, c.id from contact c join chain on c.merged_into_id = chain.id
-    )
-    select root, id from chain
-  `.execute(trx)
-  const chains = new Map<string, string[]>()
-  for (const { root, id } of rows) chains.set(root, [...(chains.get(root) ?? []), id])
-  return chains
 }
 
 export const DEAL_PURGER: TrashPurger = {
@@ -160,10 +143,20 @@ export const CONTACT_PURGER: TrashPurger = {
     //
     // Контакты — до их сделок (порядок выше). Восстановленный, стёртый вручную и получивший от
     // отката слияния новые 30 дней (merge/contacts.ts; тикет crm-pipedrive-look/82) сюда не входит.
-    const expired = await lockExpired(trx, 'contact', cutoff)
-    if (expired.length === 0) return 0
+    //
     // Контакт уносит слитые в него (purge_from_trash), а они бывают просрочены и сами: их удалила
-    // синхронизация с Pipedrive (тикет crm-deals/27).
+    // синхронизация с Pipedrive (тикет crm-deals/27). Блокируются и они, вместе с просроченными.
+    const found = await trx
+      .selectFrom('contact')
+      .select('id')
+      .where('deleted_at', '<', cutoff)
+      .execute()
+    if (found.length === 0) return 0
+    await lockContactChains(
+      trx,
+      found.map((row) => row.id),
+    )
+    const expired = await lockExpired(trx, 'contact', cutoff)
     const chains = await contactChains(
       trx,
       expired.map((row) => row.id),
@@ -171,15 +164,19 @@ export const CONTACT_PURGER: TrashPurger = {
     const ids = [...new Set([...chains.values()].flat())]
     // Сделки блокируются по id одним запросом, как в deals/dependents.ts (purge): и те, что
     // контакт помнят, — их обновит внешний ключ.
-    const deals = await trx
-      .selectFrom('deal')
-      .select(['id', 'primary_contact_id'])
-      .where((eb) =>
-        eb.or([eb('primary_contact_id', 'in', ids), eb('trashed_contact_id', 'in', ids)]),
-      )
-      .orderBy('id')
-      .forUpdate()
-      .execute()
+    const { rows: deals } = await sql<{ id: string; primary_contact_id: string | null }>`
+      select id, primary_contact_id from deal
+      where primary_contact_id = any (${ids}::uuid[]) or trashed_contact_id = any (${ids}::uuid[])
+      order by id
+      for update
+    `.execute(trx)
+    const dealsOf = new Map<string, string[]>()
+    for (const { id, primary_contact_id: contactId } of deals) {
+      if (contactId === null) continue
+      const known = dealsOf.get(contactId)
+      if (known) known.push(id)
+      else dealsOf.set(contactId, [id])
+    }
     const expiredIds = new Set(expired.map((row) => row.id))
     const gone = new Set<string>()
     return purgeEach(trx, expired, failed, async (contact) => {
@@ -190,7 +187,7 @@ export const CONTACT_PURGER: TrashPurger = {
         await detachContact(
           { db: trx, projectId: contact.project_id, actorId: null },
           id,
-          deals.filter((deal) => deal.primary_contact_id === id).map((deal) => deal.id),
+          dealsOf.get(id) ?? [],
         )
       }
       await purgeRecord(trx, 'contact', contact.id)
@@ -224,15 +221,37 @@ export const ORGANIZATION_PURGER: TrashPurger = {
   },
 }
 
+/**
+ * Просроченные строки таблицы — одним DELETE роли приложения (`remove`; возвращает их число) в одной
+ * точке сохранения: отказ оставляет весь вид, остальная корзина стирается. Точка на каждую строку
+ * не нужна: отдельная заметка, файл или задача отказать не может, а таких строк — десятки тысяч.
+ */
+async function purgeRows(
+  trx: Transaction<Database>,
+  failed: PurgeFailed | undefined,
+  remove: () => Promise<number>,
+): Promise<number> {
+  try {
+    return await inSavepoint(trx, remove)
+  } catch (error) {
+    if (!failed) throw error
+    failed('— все просроченные', error)
+    return 0
+  }
+}
+
 /** Очистка таблицы, строки которой стираются обычным DELETE роли приложения. */
 function rowPurger(table: 'note' | 'task'): TrashPurger {
   return {
-    async purgeExpired(trx, cutoff, failed) {
-      return purgeEach(trx, await lockExpired(trx, table, cutoff), failed, async ({ id }) => {
-        await trx.deleteFrom(table).where('id', '=', id).execute()
-        return 1
-      })
-    },
+    purgeExpired: (trx, cutoff, failed) =>
+      purgeRows(trx, failed, async () => {
+        const rows = await trx
+          .deleteFrom(table)
+          .where('deleted_at', '<', cutoff)
+          .returning('id')
+          .execute()
+        return rows.length
+      }),
   }
 }
 
@@ -245,18 +264,17 @@ export const NOTE_PURGER: TrashPurger = rowPurger('note')
  */
 export function filePurger(storage: FileStorage): TrashPurger {
   return {
-    async purgeExpired(trx, cutoff, failed) {
-      return purgeEach(trx, await lockExpired(trx, 'file', cutoff), failed, async ({ id }) => {
-        const { storage_key } = await trx
+    purgeExpired: (trx, cutoff, failed) =>
+      purgeRows(trx, failed, async () => {
+        const rows = await trx
           .deleteFrom('file')
-          .where('id', '=', id)
+          .where('deleted_at', '<', cutoff)
           .returning('storage_key')
-          .executeTakeFirstOrThrow()
+          .execute()
         // После фиксации, как у files.ts, deleteFile: очистка откатится — файлы останутся целыми.
-        afterCommit(trx, () => storage.delete(storage_key))
-        return 1
-      })
-    },
+        for (const row of rows) afterCommit(trx, () => storage.delete(row.storage_key))
+        return rows.length
+      }),
     sweep: (db, projectId, cutoff, failed) =>
       removeOrphanObjects(db, storage, projectId, cutoff, failed),
   }

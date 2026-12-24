@@ -8,9 +8,10 @@ import type { Kysely, Transaction } from 'kysely'
 // удаления»; контакты, организации и сделки добавляет тикет 12 эпика crm-deals.
 // Задача трогает только корзину и никогда не меняет живые сделки (ADR 0003).
 //
-// Корзина проекта — одна транзакция, но каждая запись стирается в своей точке сохранения (тикет
-// crm-deals/27, purgers.ts): отказ одной откатывает только её. Ошибка пишется в журнал процесса, а
-// запуск после обхода завершается отказом — pg-boss хранит его в задаче и повторяет её.
+// Корзина проекта — одна транзакция, но контакты, сделки и организации стираются каждая в своей точке
+// сохранения, а заметки, файлы и задачи — одной на вид (тикет crm-deals/27, purgers.ts): отказ
+// откатывает только её. Ошибка пишется в журнал процесса, а запуск после обхода завершается отказом —
+// pg-boss хранит его в задаче и повторяет её.
 
 /** Сколько дней запись лежит в корзине до окончательного удаления. */
 export const TRASH_RETENTION_DAYS = 30
@@ -29,6 +30,9 @@ export interface TrashPurger {
   sweep?(db: Kysely<Database>, projectId: string, cutoff: Date, failed: PurgeFailed): Promise<void>
 }
 
+/** Корзина проекта стёрта не вся; каждый отказ (`errors`) уже в журнале процесса. */
+class PartialPurgeError extends AggregateError {}
+
 /** Тип сущности → функция окончательного удаления. */
 export type TrashRegistry = ReadonlyMap<string, TrashPurger>
 
@@ -41,7 +45,8 @@ function cutoffOf(now: Date): Date {
 
 /**
  * Корзина одного проекта, одной транзакцией, потом уборка вне базы; результат — сколько удалено
- * по типам. Что-то не стёрлось — AggregateError с перечнем: остальное уже стёрто и зафиксировано.
+ * по типам. Что-то не стёрлось — PartialPurgeError с перечнем: остальное уже стёрто и
+ * зафиксировано. Другая ошибка — транзакция сорвалась, и не стёрто ничего.
  */
 export async function purgeProjectTrash(
   db: Kysely<Database>,
@@ -55,6 +60,7 @@ export async function purgeProjectTrash(
     (entityType: string): PurgeFailed =>
     (id, error) => {
       const message = `корзина проекта ${projectId}: не стёрто: ${entityType} ${id}`
+      // Сразу, а не в конце: сорвётся вся транзакция — ранние отказы останутся в журнале.
       console.error(message, error)
       failures.push(new Error(message, { cause: error }))
     }
@@ -69,7 +75,10 @@ export async function purgeProjectTrash(
     await purger.sweep?.(db, projectId, cutoff, failedOf(entityType))
   }
   if (failures.length > 0) {
-    throw new AggregateError(failures, `корзина проекта ${projectId}: не стёрто ${failures.length}`)
+    throw new PartialPurgeError(
+      failures,
+      `корзина проекта ${projectId}: не стёрто ${failures.length}`,
+    )
   }
   return deleted
 }
@@ -90,7 +99,9 @@ export async function purgeTrash(
     try {
       await purgeProjectTrash(db, id, registry, now)
     } catch (error) {
-      console.error(`корзина проекта ${id} очищена не полностью или не очищена`, error)
+      if (!(error instanceof PartialPurgeError)) {
+        console.error(`корзина проекта ${id} не очищена`, error)
+      }
       failures.push(error)
     }
   }

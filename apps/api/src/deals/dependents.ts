@@ -1,6 +1,7 @@
 import { can } from '@alpi/shared'
 import { sql } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import { contactChains } from '../contacts/chains.ts'
 import {
   type ContactDependents,
   DEALS_CHOICES,
@@ -251,8 +252,14 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
   },
 
   async purge(actor, contactId) {
-    // Все сделки контакта — где он основной, где участник и что его помнят (память очистит внешний
-    // ключ) — блокируются одним запросом по id, до первого изменения: двумя заходами два
+    // Слитые в контакт стираются вместе с ним (purge_from_trash): со сделок снимаются и они, тем же
+    // правилом, что в ночной очистке (trash/purgers.ts; тикет crm-deals/27). Цепочка заблокирована
+    // вызывающим (contacts/contacts.ts, purgeContact).
+    const chain = (await contactChains(actor.db, [contactId])).get(contactId.toLowerCase()) ?? [
+      contactId,
+    ]
+    // Все сделки этих контактов — где они основные, где участники и что их помнят (память очистит
+    // внешний ключ) — блокируются одним запросом по id, до первого изменения: двумя заходами два
     // одновременных «стереть» контактов, участников сделок друг друга, взяли бы сделки в разном
     // порядке — взаимоблокировка.
     await actor.db
@@ -260,14 +267,14 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       .select('id')
       .where((eb) =>
         eb.or([
-          eb('primary_contact_id', '=', contactId),
-          eb('trashed_contact_id', '=', contactId),
+          eb('primary_contact_id', 'in', chain),
+          eb('trashed_contact_id', 'in', chain),
           eb.exists(
             eb
               .selectFrom('deal_participant as p')
               .select('p.id')
               .whereRef('p.deal_id', '=', 'deal.id')
-              .where('p.contact_id', '=', contactId),
+              .where('p.contact_id', 'in', chain),
           ),
         ]),
       )
@@ -276,18 +283,20 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       .execute()
     const deals = await actor.db
       .selectFrom('deal')
-      .select(['id', 'owner_id'])
-      .where('primary_contact_id', '=', contactId)
+      .select(['id', 'owner_id', 'primary_contact_id'])
+      .where('primary_contact_id', 'in', chain)
       .orderBy('id')
       .execute()
     // Хватает права на любой из двух исходов: до тикета crm-deals/20 здесь спрашивали «удалять».
     if (dealsChoices(actor, deals).length === 0) return { code: 'PERMISSION_DENIED' }
-    await detachContact(
-      actor,
-      contactId,
-      deals.map((d) => d.id),
-    )
-    // Сделки, где контакт участник: строки сделок блокируются (как при изменении участников в
+    for (const id of chain) {
+      await detachContact(
+        actor,
+        id,
+        deals.filter((d) => d.primary_contact_id === id).map((d) => d.id),
+      )
+    }
+    // Сделки, где эти контакты участники: строки сделок блокируются (как при изменении участников в
     // deals.ts), чтобы «было» в истории не устарело до записи.
     const involved = await actor.db
       .selectFrom('deal')
@@ -298,7 +307,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
             .selectFrom('deal_participant as p')
             .select('p.id')
             .whereRef('p.deal_id', '=', 'deal.id')
-            .where('p.contact_id', '=', contactId),
+            .where('p.contact_id', 'in', chain),
         ),
       )
       .orderBy('id')
@@ -309,7 +318,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       await actor.db
         .deleteFrom('deal_participant')
         .where('deal_id', '=', id)
-        .where('contact_id', '=', contactId)
+        .where('contact_id', 'in', chain)
         .execute()
       const after = await participantsOf(actor, id)
       await recordChanges(actor, { type: 'deal', id }, [{ field: 'participants', before, after }])

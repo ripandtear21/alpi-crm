@@ -1,6 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import type { FileStorage } from '../storage/storage.ts'
+import type { PurgeFailed } from '../trash/purge.ts'
 
 // Объекты хранилища без строки `file` (тикет crm-deals/27). Содержимое файла стирается после
 // фиксации транзакции (files.ts, trash/purgers.ts): хранилище отказало или процесс упал — строки
@@ -60,7 +61,7 @@ export async function removeOrphanObjects(
   storage: FileStorage,
   projectId: string,
   cutoff: Date,
-  failed: (id: string, error: unknown) => void,
+  failed: PurgeFailed,
 ): Promise<void> {
   let orphans: string[] | null
   try {

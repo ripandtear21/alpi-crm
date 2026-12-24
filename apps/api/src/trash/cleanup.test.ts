@@ -15,13 +15,15 @@ import { TRASH_PURGERS, trashPurgers } from './purgers.ts'
 // строки `file`. Настоящий PostgreSQL (очистка ходит ролью приложения) и настоящий каталог
 // хранилища. Имена — вымышленные.
 
-type Entity = 'contact' | 'organization' | 'deal'
+type Entity = 'contact' | 'organization' | 'deal' | 'note' | 'file'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS)
 /** Срок корзины — 30 дней: эта отметка просрочена, а FRESH — нет. */
 const EXPIRED = daysAgo(40)
 const FRESH = daysAgo(5)
+/** Весь реестр API; файлов в хранилище у этих проверок нет. */
+const ALL_PURGERS = trashPurgers(localDiskStorage(path.join(tmpdir(), randomUUID())))
 
 describe('ночная очистка корзины', () => {
   let h: ApiHarness
@@ -109,8 +111,23 @@ describe('ночная очистка корзины', () => {
     return id
   }
 
+  async function createNote(project: string, deleted_at: Date): Promise<string> {
+    const { id } = await h.owner
+      .insertInto('note')
+      .values({
+        project_id: project,
+        deal_id: await createDeal(project),
+        text: 'Вигадана нотатка',
+        author_id: admin.id,
+        deleted_at,
+      } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return id
+  }
+
   /** Какие из записей `ids` ещё есть в базе. */
-  async function left(entity: Entity | 'file', ids: string[]): Promise<string[]> {
+  async function left(entity: Entity, ids: string[]): Promise<string[]> {
     const { rows } = await sql<{ id: string }>`
       select id from ${sql.table(entity)} where id = any (${ids}::uuid[])
     `.execute(h.owner)
@@ -140,7 +157,7 @@ describe('ночная очистка корзины', () => {
     let purging: ReturnType<typeof purgeProjectTrash> | undefined
     await h.owner.transaction().execute(async (trx) => {
       await change(trx)
-      purging = purgeProjectTrash(h.appDb, project, TRASH_PURGERS)
+      purging = purgeProjectTrash(h.appDb, project, ALL_PURGERS)
       // Отказ ждёт ниже, после фиксации: без обработчика он упал бы раньше проверки.
       purging.catch(() => undefined)
       await expect
@@ -167,6 +184,22 @@ describe('ночная очистка корзины', () => {
     } finally {
       spy.mockRestore()
     }
+  }
+
+  /** База отказывает стирать запись `id` таблицы `table`; возвращает снятие отказа. */
+  async function refuseDelete(table: string, id: string, code = 'P0001') {
+    const name = `refuse_${table}_${++counter}`
+    await sql
+      .raw(`
+          create function ${name}() returns trigger language plpgsql as $$
+          begin
+            raise exception 'вигадана відмова' using errcode = '${code}';
+          end $$;
+          create trigger ${name} before delete on ${table} for each row
+            when (old.id = '${id}') execute function ${name}();
+        `)
+      .execute(h.owner)
+    return () => sql.raw(`drop function ${name}() cascade`).execute(h.owner)
   }
 
   describe('цепочка слитых', () => {
@@ -243,9 +276,10 @@ describe('ночная очистка корзины', () => {
     const create = {
       deal: (project: string) => createDeal(project, { deleted_at: EXPIRED }),
       organization: (project: string) => createOrganization(project, EXPIRED),
+      note: (project: string) => createNote(project, EXPIRED),
     }
 
-    describe.each(['deal', 'organization'] as const)('%s', (entity) => {
+    describe.each(['deal', 'organization', 'note'] as const)('%s', (entity) => {
       it('восстановили — цела, остальные просроченные стёрты', async () => {
         const project = await createProject()
         const restored = await create[entity](project)
@@ -278,23 +312,56 @@ describe('ночная очистка корзины', () => {
     })
   })
 
-  describe('отказ одной записи', () => {
-    /** База отказывает стирать запись `id` таблицы `table`; возвращает снятие отказа. */
-    async function refuseDelete(table: string, id: string, code = 'P0001') {
-      const name = `refuse_${table}_${++counter}`
-      await sql
-        .raw(`
-          create function ${name}() returns trigger language plpgsql as $$
-          begin
-            raise exception 'вигадана відмова' using errcode = '${code}';
-          end $$;
-          create trigger ${name} before delete on ${table} for each row
-            when (old.id = '${id}') execute function ${name}();
-        `)
-        .execute(h.owner)
-      return () => sql.raw(`drop function ${name}() cascade`).execute(h.owner)
-    }
+  // Слитый контакт сам не удалён, но уходит с оставшимся: его строка блокируется вместе с
+  // просроченными, по id и до сделок, — иначе взаимоблокировка (40P01).
+  describe('человек держит слитый контакт', () => {
+    it.each([
+      ['очистка', 'сделку'],
+      ['очистка', 'оставшегося'],
+      ['удаление вручную', 'сделку'],
+      ['удаление вручную', 'оставшегося'],
+    ])('%s ждёт его, а он берёт %s — без взаимоблокировки', async (who, next) => {
+      const project = await createProject()
+      const [merged, survivor] = [randomUUID(), randomUUID()].sort() as [string, string]
+      await createContact(project, { id: survivor, deleted_at: EXPIRED })
+      await createContact(project, {
+        id: merged,
+        merged_into_id: survivor,
+        merged_at: daysAgo(50),
+      })
+      const deal = await createDeal(project, { primary_contact_id: merged })
+      const start = async () => {
+        if (who === 'очистка') {
+          return (await purgeProjectTrash(h.appDb, project, TRASH_PURGERS)).contact
+        }
+        return (await admin.api('DELETE', `/v1/contacts/${survivor}/permanent`, { project })).status
+      }
+      let purging: ReturnType<typeof start> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`select id from contact where id = ${merged} for update`.execute(trx)
+        purging = start()
+        purging.catch(() => undefined)
+        await expect
+          .poll(async () => {
+            const { rows } = await sql<{ n: number }>`
+              select count(*)::int as n from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`.execute(h.owner)
+            return rows[0]?.n
+          })
+          .toBe(1)
+        const second =
+          next === 'сделку'
+            ? sql`select id from deal where id = ${deal} for update`
+            : sql`select id from contact where id = ${survivor} for update`
+        await second.execute(trx)
+      })
+      expect(await purging).toBe(who === 'очистка' ? 1 : 204)
+      expect(await left('contact', [merged, survivor])).toEqual([])
+      expect(await contactHistory(deal)).toEqual([[merged, null]])
+    })
+  })
 
+  describe('отказ одной записи', () => {
     it('записи: остальные стёрты, отказавшая цела вместе со связями, ошибка — в журнале и в итоге запуска', async () => {
       const project = await createProject()
       const contacts = [
@@ -333,6 +400,8 @@ describe('ночная очистка корзины', () => {
           expect(lines).toContainEqual(expect.stringMatching(`${id}.*вигадана відмова`))
         }
         expect(messages).toHaveLength(3)
+        // Каждый отказ — в журнале один раз.
+        expect(lines).toHaveLength(3)
       } finally {
         for (const drop of allow) await drop()
       }
@@ -355,40 +424,58 @@ describe('ночная очистка корзины', () => {
       expect(await left('organization', organizations)).toEqual([])
     })
 
-    it('заметки: отказ одной не останавливает ни остальные заметки, ни другие виды', async () => {
+    it('заметки и файлы стираются одним запросом на вид: отказ оставляет весь вид, остальное стёрто', async () => {
       const project = await createProject()
-      const deal = await createDeal(project)
-      const notes = await h.owner
-        .insertInto('note')
-        .values(
-          ['перша', 'друга'].map((text) => ({
-            project_id: project,
-            deal_id: deal,
-            text,
-            author_id: admin.id,
-            deleted_at: EXPIRED,
-          })) as never,
-        )
-        .returning('id')
-        .execute()
+      const notes = [await createNote(project, EXPIRED), await createNote(project, EXPIRED)]
       const organization = await createOrganization(project, EXPIRED)
-      const refused = notes[0]?.id as string
-      const allow = await refuseDelete('note', refused)
+      const allow = await refuseDelete('note', notes[0] as string)
       try {
-        const { error } = await logged(() =>
-          purgeProjectTrash(h.appDb, project, trashPurgers(localDiskStorage(tmpdir()))),
+        const { error, lines } = await logged(() =>
+          purgeProjectTrash(h.appDb, project, ALL_PURGERS),
         )
-        expect(error).toBeInstanceOf(AggregateError)
+        expect((error as AggregateError).errors).toHaveLength(1)
+        expect(lines).toEqual([expect.stringMatching(`${project}.*note.*вигадана відмова`)])
       } finally {
         await allow()
       }
-      const kept = await h.owner
-        .selectFrom('note')
-        .select('id')
-        .where('project_id', '=', project)
-        .execute()
-      expect(kept).toEqual([{ id: refused }])
+      expect(await left('note', notes)).toEqual([...notes].sort())
       expect(await left('organization', [organization])).toEqual([])
+    })
+
+    it('сорвалась вся транзакция: и ранний отказ записи, и причина срыва — в журнале, по одному разу', async () => {
+      const project = await createProject()
+      const organizations = [
+        await createOrganization(project, EXPIRED),
+        await createOrganization(project, EXPIRED),
+      ]
+      const refused = organizations[0] as string
+      const allow = await refuseDelete('organization', refused)
+      const purgers = new Map([
+        ...TRASH_PURGERS,
+        [
+          'сбой',
+          {
+            purgeExpired: async (trx: Transaction<Database>) => {
+              const { rows } = await sql<{ id: string }>`
+                select current_setting('app.project_id') as id`.execute(trx)
+              if (rows[0]?.id === project) throw new Error('сбой очистки')
+              return 0
+            },
+          },
+        ] as const,
+      ])
+      try {
+        const { error, lines } = await logged(() => purgeTrash(h.appDb, purgers))
+        expect(error).toBeInstanceOf(AggregateError)
+        expect(lines).toEqual([
+          expect.stringMatching(`${refused}.*вигадана відмова`),
+          expect.stringMatching(`${project}.*сбой очистки`),
+        ])
+      } finally {
+        await allow()
+      }
+      expect(await left('organization', organizations)).toEqual([...organizations].sort())
+      await purgeTrash(h.appDb, TRASH_PURGERS)
     })
 
     it('«записи нет в корзине» (CL001) — пропуск без ошибки: остальные стёрты, в счёт не идёт', async () => {
@@ -554,6 +641,28 @@ describe('ночная очистка корзины', () => {
         warned.mockRestore()
       }
       expect(await objects(project)).toEqual([lost])
+    })
+
+    it('база отказала стирать файлы — строки и содержимое на месте, остальная корзина стёрта', async () => {
+      const project = await createProject()
+      const deal = await createDeal(project)
+      const files = [
+        await createFile(project, deal, EXPIRED),
+        await createFile(project, deal, EXPIRED),
+      ]
+      const organization = await createOrganization(project, EXPIRED)
+      const allow = await refuseDelete('file', files[0] as string)
+      try {
+        const { error } = await logged(() =>
+          purgeProjectTrash(h.appDb, project, trashPurgers(storage)),
+        )
+        expect(error).toBeInstanceOf(AggregateError)
+      } finally {
+        await allow()
+      }
+      expect(await left('file', files)).toEqual([...files].sort())
+      expect(await objects(project)).toEqual([...files].sort())
+      expect(await left('organization', [organization])).toEqual([])
     })
 
     it('файл стёрт вместе со сделкой — его объект убран в тот же запуск', async () => {

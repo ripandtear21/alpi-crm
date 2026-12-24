@@ -569,6 +569,32 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       expect(registrations).toEqual([])
     })
 
+    it('окончательное удаление: со сделок снимаются и слитые в контакт — основной и участник, с записью в истории', async () => {
+      const [survivor, merged] = [await createContact(keeper), await createContact(keeper)]
+      const main = await createDeal({ contactId: (await createContact(keeper)).id }, keeper)
+      const joined = await createDeal({}, keeper)
+      await mergeContacts(survivor.id, merged.id, main.id, joined.id)
+      expect((await remove(survivor.id, '', keeper)).status).toBe(204)
+      const purge = () => call(keeper, 'DELETE', `/v1/contacts/${survivor.id}/permanent`)
+
+      // Сделка слитого контакта вне доступа — отказ без изменений, как у сделки самого контакта.
+      await json(await call(admin, 'PUT', `/v1/deals/${main.id}`, { ownerId: other.id }))
+      await refused(await purge(), 403, { code: 'PERMISSION_DENIED' })
+      expect((await stored(main.id))?.primary).toBe(merged.id)
+      await json(await call(admin, 'PUT', `/v1/deals/${main.id}`, { ownerId: keeper.id }))
+
+      expect((await purge()).status).toBe(204)
+      expect(await stored(main.id)).toEqual({ primary: null, remembered: null, trashed: false })
+      expect((await contactHistory(main.id)).at(-1)).toEqual([merged.id, null])
+      const participants = await h.owner
+        .selectFrom('change_log')
+        .select(['before', 'after'])
+        .where('entity_id', '=', joined.id)
+        .where('field', '=', 'participants')
+        .execute()
+      expect(participants).toEqual([{ before: [{ contactId: merged.id, role: null }], after: [] }])
+    })
+
     it('очистка корзины не ждёт сделок: контакт стёрт, живая сделка и сделка, удалённая позже, остались без него', async () => {
       const own = (await h.createProject(admin, 'Без контакту В')).id
       const place = (await createPipeline(own)).id
@@ -604,6 +630,25 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       expect(await stored(later)).toEqual({ primary: null, remembered: null, trashed: true })
     })
   })
+
+  /**
+   * `merged` слит в `survivor`, но остаётся основным в сделке `main` и участником `joined` — как
+   * запись, сделанная в обход переноса сделок слиянием.
+   */
+  async function mergeContacts(survivor: string, merged: string, main: string, joined: string) {
+    await json(
+      await call(admin, 'POST', `/v1/contacts/${survivor}/merge`, { merge_contact_id: merged }),
+    )
+    await h.owner
+      .updateTable('deal')
+      .set({ primary_contact_id: merged })
+      .where('id', '=', main)
+      .execute()
+    await h.owner
+      .insertInto('deal_participant')
+      .values({ project_id: project, deal_id: joined, contact_id: merged })
+      .execute()
+  }
 
   let source: string | undefined
   /** `count` заявок контакта, привязанных к сделке. */
