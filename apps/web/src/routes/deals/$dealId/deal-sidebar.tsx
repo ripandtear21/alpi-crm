@@ -1058,7 +1058,15 @@ function ContactBlock({ card }: { card: DealCardModel }) {
  * которые читала сделка. Недостающие в типе поля берутся из ответа; без них — пустые.
  */
 function asContactRecord(contact: ContactCard): ContactRecord {
-  return { language: null, createdBy: null, createdAt: '', updatedAt: '', ...contact }
+  return {
+    jobTitle: null,
+    birthday: null,
+    language: null,
+    createdBy: null,
+    createdAt: '',
+    updatedAt: '',
+    ...contact,
+  }
 }
 
 /** Инициалы аватара: первые буквы имени и фамилии. */

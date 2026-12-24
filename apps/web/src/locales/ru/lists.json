@@ -158,6 +158,8 @@
     "contacts": {
       "name": "Имя",
       "language": "Язык",
+      "jobTitle": "Должность",
+      "birthday": "День рождения",
       "organization": "Организация",
       "possibleDuplicate": "Возможный дубль",
       "owner": "Владелец",
@@ -211,6 +213,8 @@
       "email": "Адрес электронной почты",
       "organization": "Организация",
       "language": "Язык",
+      "jobTitle": "Должность",
+      "birthday": "День рождения",
       "possibleDuplicate": "Возможный дубль",
       "createdAt": "Создано",
       "updatedAt": "Изменено",

@@ -26,6 +26,7 @@ export interface TaskDraft {
   priority: TaskPriority | ''
   busy: TaskBusy
   note: string
+  location: string
   ownerId: string
   deal: TaskLinkRef | null
   contacts: TaskLinkRef[]
@@ -165,6 +166,7 @@ export function toInput(draft: TaskDraft): TaskInput {
     priority: draft.priority === '' ? null : draft.priority,
     busy: draft.busy,
     note: textOrNull(draft.note),
+    location: textOrNull(draft.location),
     ownerId: draft.ownerId,
     dealId: draft.deal?.id ?? null,
     organizationId: draft.organization?.id ?? null,
@@ -184,6 +186,7 @@ export function inputOf(task: Task): TaskInput {
     priority: task.priority,
     busy: task.busy,
     note: task.note,
+    location: task.location,
     ownerId: task.ownerId,
     dealId: task.dealId,
     organizationId: task.organizationId,
@@ -212,6 +215,7 @@ export function draftOf(task: Task, links: TaskLinks): TaskDraft {
     priority: task.priority ?? '',
     busy: task.busy,
     note: task.note ?? '',
+    location: task.location ?? '',
     ownerId: task.ownerId,
     deal: links.deal,
     contacts: links.contacts,
@@ -242,6 +246,7 @@ export function newDraft(fields: {
     priority: '',
     busy: 'busy',
     note: '',
+    location: '',
     ownerId: fields.ownerId,
     deal: fields.links.deal,
     contacts: fields.links.contacts,

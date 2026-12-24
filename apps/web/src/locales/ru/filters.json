@@ -175,6 +175,8 @@
     "contacts": {
       "name": "Имя",
       "language": "Язык",
+      "jobTitle": "Должность",
+      "birthday": "День рождения",
       "organization": "Организация",
       "possibleDuplicate": "Возможный дубль",
       "owner": "Владелец",
@@ -200,6 +202,7 @@
       "startDate": "Дата начала",
       "endDate": "Конец",
       "priority": "Важность",
+      "location": "Место",
       "done": "Задача выполнена",
       "doneAt": "Время выполнения",
       "result": "Результат",

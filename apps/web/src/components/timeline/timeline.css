@@ -159,6 +159,11 @@
   overflow-wrap: anywhere;
 }
 
+/* На телефоне сайт файла-ссылки — строкой ниже, а не обрывком у края. */
+.timeline__file--link {
+  flex-wrap: wrap;
+}
+
 /* Длинное имя файла переносится: одной строкой оно растягивало страницу телефона. */
 .timeline__file > .ui-button--quiet {
   text-align: start;
@@ -176,6 +181,7 @@
 }
 
 .timeline__file-size,
+.timeline__file-site,
 .timeline__meta {
   color: var(--ink-3);
   font-size: 12px;

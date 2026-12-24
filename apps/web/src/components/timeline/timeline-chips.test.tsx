@@ -38,7 +38,7 @@ const file: TimelineItem = {
   occurredAt: '2026-11-05T10:00:00.000Z',
   actorId: ids.me,
   actorName: 'Я Менеджер',
-  file: { name: 'договір.pdf', contentType: 'application/pdf', size: 2048 },
+  file: { name: 'договір.pdf', url: null, contentType: 'application/pdf', size: 2048 },
 }
 
 const change: TimelineItem = {

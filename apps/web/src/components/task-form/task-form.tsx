@@ -1,4 +1,5 @@
 import {
+  MAX_TASK_LOCATION_LENGTH,
   MAX_TASK_NOTE_LENGTH,
   MAX_TASK_SUBJECT_LENGTH,
   TASK_PRIORITIES,
@@ -12,6 +13,7 @@ import { useHeld } from '../../held-data.ts'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { DialogActions } from '../../ui/dialog.tsx'
+import { ExternalLink, httpsUrl } from '../../ui/external-link.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
 import { DateInput, finishedOnly, UNFINISHED, useDateProblem } from '../date-input/date-input.tsx'
@@ -245,6 +247,13 @@ function TaskFormBody({
   // Без maxLength у поля: оно молча обрезает вставленный текст (тикет crm-deals/24).
   const noteLimit = useLengthLimit(draft.note.trim().length, MAX_TASK_NOTE_LENGTH, 'text')
 
+  const locationLimit = useLengthLimit(
+    draft.location.trim().length,
+    MAX_TASK_LOCATION_LENGTH,
+    'text',
+  )
+  const locationUrl = httpsUrl(draft.location)
+
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (draft.typeId === '') return setInvalid(t('errors.typeRequired'))
@@ -258,6 +267,7 @@ function TaskFormBody({
     }
     if (endsBeforeStart(draft)) return setInvalid(t('errors.endBeforeStart'))
     if (noteLimit.error) return setInvalid(`${t('form.note')}: ${noteLimit.error}`)
+    if (locationLimit.error) return setInvalid(`${t('form.location')}: ${locationLimit.error}`)
     save.mutate(draft)
   }
 
@@ -401,6 +411,19 @@ function TaskFormBody({
               ))}
             </Select>
           </Field>
+        </div>
+        <div className="task-form__location">
+          <Field label={t('form.location')} {...locationLimit}>
+            <Input
+              value={draft.location}
+              onChange={(event) => set('location', event.target.value)}
+            />
+          </Field>
+          {locationUrl && (
+            <ExternalLink href={locationUrl.href}>
+              {t('form.openLocation', { site: locationUrl.hostname })}
+            </ExternalLink>
+          )}
         </div>
         <Field label={t('form.note')} {...noteLimit}>
           <Textarea

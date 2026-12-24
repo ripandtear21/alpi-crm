@@ -5,6 +5,7 @@ import { type Kysely, type SqlBool, sql, type Transaction } from 'kysely'
 import { phoneRow } from '../contacts/phones.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
+import { contactExtra } from './extra-fields.ts'
 import { resetFilters } from './filters-store.ts'
 import { resetLabels, writeLabels } from './labels-store.ts'
 import { type NotesCounts, resetNotes, writeNotes } from './notes-store.ts'
@@ -356,6 +357,7 @@ export async function writeProject(
             project_id: pid,
             first_name: item.firstName,
             last_name: item.lastName,
+            ...contactExtra(item.key),
             language: item.language,
             organization_id: orgId(item.organizationKey),
             owner_id: item.ownerKey ? userId(item.ownerKey) : null,

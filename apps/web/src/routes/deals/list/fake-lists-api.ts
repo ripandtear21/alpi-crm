@@ -106,6 +106,8 @@ export function fakeContactRow(fields: Partial<ContactRow> = {}): ContactRow {
     email: null,
     organizationId: null,
     organizationName: null,
+    jobTitle: null,
+    birthday: null,
     language: null,
     possibleDuplicate: false,
     ownerId: null,

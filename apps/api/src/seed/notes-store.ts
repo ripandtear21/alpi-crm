@@ -174,8 +174,9 @@ export async function resetNotes(db: Trx, pid: string): Promise<string[]> {
     where l.project_id = ${pid} and l.source = ${SEED_SOURCE} and l.entity_type = ${table}
   )`
   await sql`delete from note where project_id = ${pid} and id in ${marked('note')}`.execute(db)
-  const files = await sql<{ storage_key: string }>`
+  const files = await sql<{ storage_key: string | null }>`
     delete from file where project_id = ${pid} and id in ${marked('file')} returning storage_key
   `.execute(db)
-  return files.rows.map((r) => r.storage_key)
+  // У файла-ссылки содержимого в хранилище нет.
+  return files.rows.flatMap((r) => r.storage_key ?? [])
 }

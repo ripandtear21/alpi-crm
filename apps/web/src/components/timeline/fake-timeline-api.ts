@@ -190,7 +190,7 @@ export function fakeTimelineApi(
         occurredAt: nextTime(api.items),
         actorId: api.actor.id,
         actorName: api.actor.name,
-        file: { name: file.name, contentType: file.type, size: file.size },
+        file: { name: file.name, url: null, contentType: file.type, size: file.size },
       })
       return { id, contentType: file.type }
     },

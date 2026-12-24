@@ -61,6 +61,14 @@ export interface ContactRecord {
    * отдаёт всегда; нет поля — как null (записи старых фейков тестов).
    */
   ownerId?: string | null
+  /** Должность и день рождения ГГГГ-ММ-ДД (тикет crm-deals/23). */
+  jobTitle: string | null
+  birthday: string | null
+  /** Метки и мессенджеры из Pipedrive — только для показа; null — нечего показать. */
+  fromPipedrive?: {
+    labels: string[]
+    messengers: { label: string | null; value: string }[]
+  } | null
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -86,6 +94,9 @@ export interface ContactInput {
   emails?: string[]
   /** Владелец — участник проекта; null — снять (тикет crm-pipedrive-look/46). */
   ownerId?: string | null
+  jobTitle?: string | null
+  /** ГГГГ-ММ-ДД, без времени и пояса. */
+  birthday?: string | null
   /** Значения пользовательских полей: поля «всегда» при создании (тикет crm-fields/04). */
   custom?: Record<string, unknown>
 }

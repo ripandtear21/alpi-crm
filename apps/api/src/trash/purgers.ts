@@ -1,9 +1,10 @@
-import { afterCommit, type Database } from '@alpi/db'
+import type { Database } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
 import { contactChains, lockContactChains } from '../contacts/chains.ts'
 import { detachContact } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
+import { deleteContentAfterCommit } from '../files/content.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { FileStorage } from '../storage/storage.ts'
@@ -274,8 +275,7 @@ export function filePurger(storage: FileStorage): TrashPurger {
           .where('deleted_at', '<', cutoff)
           .returning('storage_key')
           .execute()
-        // После фиксации, как у files.ts, deleteFile: очистка откатится — файлы останутся целыми.
-        for (const row of rows) afterCommit(trx, () => storage.delete(row.storage_key))
+        for (const row of rows) deleteContentAfterCommit(trx, storage, row)
         return rows.length
       }),
     sweep: (db, projectId, cutoff, failed) =>

@@ -175,6 +175,8 @@
     "contacts": {
       "name": "Ім'я",
       "language": "Мова",
+      "jobTitle": "Посада",
+      "birthday": "День народження",
       "organization": "Організація",
       "possibleDuplicate": "Можливий дубль",
       "owner": "Власник",
@@ -200,6 +202,7 @@
       "startDate": "Початок",
       "endDate": "Кінець",
       "priority": "Важливість",
+      "location": "Місце",
       "done": "Задача виконана",
       "doneAt": "Дата виконання",
       "result": "Результат",

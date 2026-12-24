@@ -31,6 +31,7 @@ import {
   fieldDef,
   fieldGroup,
 } from '../custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import { CurrentProjectProvider } from '../project-switcher/current-project.tsx'
 import { PROJECT_ALPI } from '../project-switcher/fake-projects-api.ts'
@@ -423,6 +424,47 @@ describe('поля контакта: Escape отменяет', () => {
 
     expect(within(form).queryByRole('option')).toBeNull()
     expect(screen.getByRole('form', { name: 'Організація' })).toBeTruthy()
+  })
+})
+
+// Тикет crm-deals/23: должность и день рождения — рядом с основными полями, и в блоке сделки тоже.
+describe('поля контакта: должность и день рождения', () => {
+  const filled = () =>
+    fakeContactsApi({
+      contacts: [sampleContact({ jobTitle: 'Директорка школи', birthday: '1990-03-05' })],
+    })
+
+  it.each(['contact', 'deal'] as const)('видны в режиме «%s», день — без сдвига', async (mode) => {
+    setup({ api: filled(), mode })
+    expect((await pencil('Посада')).textContent).toContain('Директорка школи')
+    expect((await pencil('День народження')).textContent).toContain('05.03.1990')
+  })
+
+  it('пустые — как остальные пустые; записываются и очищаются по одному полю', async () => {
+    const { inputs, user } = setup()
+    expect((await pencil('Посада')).textContent).toContain('—')
+    await user.click(await pencil('Посада'))
+    await user.type(screen.getByRole('textbox', { name: 'Посада' }), ' Методистка {Enter}')
+    await waitFor(() => expect(inputs).toEqual([{ jobTitle: 'Методистка' }]))
+    await user.click(await pencil('День народження'))
+    typeWhole(screen.getByLabelText('День народження', { selector: 'input' }), '1988-02-29')
+    await user.click(screen.getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(inputs.at(-1)).toEqual({ birthday: '1988-02-29' }))
+    expect((await pencil('День народження')).textContent).toContain('29.02.1988')
+    await user.click(await pencil('День народження'))
+    typeWhole(screen.getByLabelText('День народження', { selector: 'input' }), '')
+    await user.click(screen.getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(inputs.at(-1)).toEqual({ birthday: null }))
+  })
+
+  it('недописанная дата прежнюю не стирает: ошибка у поля, запроса нет', async () => {
+    const { inputs, user } = setup({ api: filled() })
+    await user.click(await pencil('День народження'))
+    const input = screen.getByLabelText('День народження', { selector: 'input' })
+    typePart(input)
+    await user.click(screen.getByRole('button', { name: 'Зберегти' }))
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(inputs).toEqual([])
   })
 })
 

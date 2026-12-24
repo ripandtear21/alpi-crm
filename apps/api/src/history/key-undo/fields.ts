@@ -194,8 +194,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const isIdOrNull = (value: unknown) =>
   value === null || (typeof value === 'string' && UUID.test(value))
 
-/** Пределы столбцов contact и organization — migrations/0009_contacts.ts. */
+/** Пределы столбцов contact и organization — migrations/0009_contacts.ts, должность — 0079. */
 const MAX_NAME_LENGTH = 100
+const MAX_JOB_TITLE_LENGTH = 255
 const MAX_ORGANIZATION_NAME_LENGTH = 200
 const MAX_ORGANIZATION_TEXT_LENGTH = 500
 
@@ -429,7 +430,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   ],
 })
 
-/** Имя и фамилия контакта. */
+/** Имя, фамилия, должность и день рождения контакта. */
 export const CONTACT_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'contact',
   fields: {
@@ -437,6 +438,16 @@ export const CONTACT_FIELDS_UNDO_PART = columnFieldsPart({
     lastName: {
       column: 'last_name',
       valid: (value) => value === null || isText(value, MAX_NAME_LENGTH),
+    },
+    jobTitle: {
+      column: 'job_title',
+      valid: (value) => value === null || isText(value, MAX_JOB_TITLE_LENGTH),
+    },
+    birthday: {
+      column: 'birthday',
+      // Текстом: драйвер сдвинул бы дату часовым поясом.
+      select: sql`to_char(birthday, 'YYYY-MM-DD')`,
+      valid: (value) => value === null || isCalendarDay(value),
     },
   },
   // Пары дублей зависят и от имени (contacts/contacts.ts, replaceContactKeys).

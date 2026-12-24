@@ -25,7 +25,7 @@ function file(name: string, contentType: string): TimelineItem {
     occurredAt: `2026-12-${String(n).padStart(2, '0')}T10:00:00.000Z`,
     actorId: 'user-1',
     actorName: 'Власник',
-    file: { name, contentType, size: 2048 },
+    file: { name, url: null, contentType, size: 2048 },
   }
 }
 
@@ -78,6 +78,34 @@ describe('файлы записи', () => {
     await waitFor(() => expect(click).toHaveBeenCalledTimes(1))
     expect(download).toHaveBeenCalledTimes(1)
     expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('сторінка.html')
+    expect(await axeViolations(document.body)).toEqual([])
+  })
+
+  // Тикет crm-deals/23: файл-ссылка открывается на своём сайте, CRM его не скачивает.
+  it('ссылка на внешний файл: название, сайт, новая вкладка; удаляется как файл', async () => {
+    const link = {
+      ...file('Програма курсу', ''),
+      file: {
+        name: 'Програма курсу',
+        url: 'https://files.example.com/program.html?tab=1',
+        contentType: null,
+        size: null,
+      },
+    }
+    const api = fakeTimelineApi([link])
+    const download = vi.spyOn(api, 'downloadFile')
+    renderTimeline(api)
+    const list = await screen.findByRole('list', { name: 'Історія' })
+    const shown = within(list).getByRole('link', { name: 'Програма курсу' })
+    expect(shown.getAttribute('href')).toBe('https://files.example.com/program.html?tab=1')
+    expect(shown.getAttribute('target')).toBe('_blank')
+    expect(shown.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(within(list).getByText('files.example.com')).toBeTruthy()
+    expect(within(list).queryByText(/KB|MB|NaN/)).toBeNull()
+    expect(within(list).queryByText(WARNING)).toBeNull()
+    expect(within(list).queryByRole('button', { name: 'Програма курсу' })).toBeNull()
+    expect(within(list).getByRole('button', { name: 'Видалити файл' })).toBeTruthy()
+    expect(download).not.toHaveBeenCalled()
     expect(await axeViolations(document.body)).toEqual([])
   })
 

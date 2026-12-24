@@ -38,6 +38,7 @@ export const TASK_COLUMNS = [
   'doneAt',
   'priority',
   'note',
+  'location',
   'createdAt',
 ] as const
 

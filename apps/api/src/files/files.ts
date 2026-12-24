@@ -1,9 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { afterCommit, afterRollback, type Database } from '@alpi/db'
+import { afterRollback, type Database } from '@alpi/db'
 import { isRecognizedFileType, OCTET_STREAM } from '@alpi/shared'
 import { Hono } from 'hono'
 import type { Selectable } from 'kysely'
-import { type Ctx, fail, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
+import {
+  type Ctx,
+  fail,
+  type Outcome,
+  ok,
+  readBody,
+  readLimit,
+  refuse,
+  requiredText,
+  UUID,
+} from '../contacts/http.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
@@ -19,6 +29,8 @@ import {
   entityFor,
   targetValues,
 } from '../timeline/entity.ts'
+import { deleteContentAfterCommit } from './content.ts'
+import { readExternalUrl } from './external-url.ts'
 import { contentTypeSniffer } from './sniff.ts'
 
 // Файлы к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
@@ -36,6 +48,10 @@ import { contentTypeSniffer } from './sniff.ts'
 // - Имя файла — только для показа и Content-Disposition; ключ объекта — id проекта и id файла.
 // Скачивание — всегда вложением, с nosniff и запретом исполнять содержимое (CSP sandbox): страницей
 // на адресе CRM файл не открывается. Другого маршрута с содержимым файлов нет.
+//
+// Файл-ссылка (тикет crm-deals/23): POST `/:id/files/link` с `{ name, url }` — название и адрес https
+// файла на другом сайте (Google Drive). Содержимого у CRM нет: сервер по адресу не ходит, скачивание
+// такого файла — 409 FILE_IS_LINK, а удаление, корзина и окончательное стирание хранилище не трогают.
 
 /** Наибольший файл: 25 МБ (тот же предел — в таблице file). */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -43,10 +59,12 @@ const MAX_NAME_LENGTH = 255
 
 export type FilesErrorCode =
   | EntityErrorCode
-  /** Нет имени файла (`?name=`) или оно не годится: `details.path`. */
+  /** Нет имени файла (`?name=`) или адреса ссылки, или они не годятся: `details.path`. */
   | 'INVALID_FILE'
   | 'FILE_EMPTY'
   | 'FILE_NOT_FOUND'
+  /** Файл — ссылка на другой сайт: содержимого в CRM нет, скачать его нельзя. */
+  | 'FILE_IS_LINK'
   /** 413: больше MAX_FILE_BYTES; `details.maxBytes`. */
   | 'FILE_TOO_LARGE'
 
@@ -56,8 +74,13 @@ type Result<T> = Outcome<T, FilesErrorCode>
 export interface FileView {
   id: string
   name: string
-  contentType: string
-  size: number
+  /** Внешняя ссылка: содержимое на другом сайте, через CRM не скачивается. */
+  external: boolean
+  /** Адрес https внешней ссылки; у файла CRM — null. */
+  url: string | null
+  /** Тип и размер содержимого; у внешней ссылки — null. */
+  contentType: string | null
+  size: number | null
   authorId: string
   authorName: string | null
   createdAt: string
@@ -69,8 +92,10 @@ function view(row: FileRow): FileView {
   return {
     id: row.id,
     name: row.name,
+    external: row.external_url !== null,
+    url: row.external_url,
     contentType: row.content_type,
-    size: Number(row.size),
+    size: row.size === null ? null : Number(row.size),
     authorId: row.author_id,
     authorName: row.author_name,
     createdAt: new Date(row.created_at).toISOString(),
@@ -217,6 +242,32 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   return c.json<FileView>(view(row), 201)
 }
 
+/** Файл-ссылка: название и адрес; содержимое остаётся на другом сайте. */
+async function addLink(c: Ctx, type: EntityType): Promise<Result<FileView>> {
+  const body = await readBody(c)
+  const name = requiredText(body?.name, MAX_NAME_LENGTH)
+  if (!name) return refuse(400, 'INVALID_FILE', { path: 'name' })
+  const url = readExternalUrl(body?.url)
+  if (!url) return refuse(400, 'INVALID_FILE', { path: 'url' })
+  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write')
+  if (!entity.ok) return entity
+  const id = randomUUID()
+  await c
+    .get('db')
+    .insertInto('file')
+    .values({
+      id,
+      project_id: c.get('projectId'),
+      ...targetValues(entity.value),
+      name,
+      external_url: url,
+      author_id: c.get('session').user.id,
+    })
+    .execute()
+  const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
+  return ok(view(row))
+}
+
 async function listFiles(c: Ctx, type: EntityType): Promise<Result<FileView[]>> {
   const limit = readLimit(c.req.query('limit'))
   if (limit === undefined) return refuse(400, 'INVALID_FILE', { path: 'limit' })
@@ -247,11 +298,13 @@ async function downloadFile(c: Ctx, type: EntityType, storage: FileStorage): Pro
   const found = await findFile(c, type)
   if (!found.ok) return fail(c, found)
   const { file } = found.value
+  if (file.storage_key === null) return fail(c, refuse(409, 'FILE_IS_LINK'))
+  const stored = file.content_type ?? OCTET_STREAM
   const content = await storage.stream(file.storage_key)
   return c.body(content, 200, {
     // Второй рубеж: других видов загрузка и перенос не пишут, но если вид в базе окажется
     // посторонним, в заголовок он не попадёт.
-    'Content-Type': isRecognizedFileType(file.content_type) ? file.content_type : OCTET_STREAM,
+    'Content-Type': isRecognizedFileType(stored) ? stored : OCTET_STREAM,
     'Content-Length': String(file.size),
     'Content-Disposition': attachmentDisposition(file.name),
     'X-Content-Type-Options': 'nosniff',
@@ -275,8 +328,7 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   const writable = await entityFor(c, type, entity.id, 'write')
   if (!writable.ok) return writable
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
-  // Содержимое — только после фиксации: запрос откатится — строка вернётся, а файл нет.
-  afterCommit(c.get('db'), () => storage.delete(file.storage_key))
+  deleteContentAfterCommit(c.get('db'), storage, file)
   return ok(null)
 }
 
@@ -308,7 +360,7 @@ async function purgeFile(c: Ctx, type: EntityType, storage: FileStorage): Promis
   if (!found.ok) return found
   const { file } = found.value
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
-  afterCommit(c.get('db'), () => storage.delete(file.storage_key))
+  deleteContentAfterCommit(c.get('db'), storage, file)
   return ok(null)
 }
 
@@ -342,6 +394,10 @@ export function filesRoutes(type: EntityType, storage: FileStorage) {
         return outcome.ok ? c.json<FileView[]>(outcome.value) : fail(c, outcome)
       })
       .post('/:id/files', requirePermission(resource, 'edit'), (c) => uploadFile(c, type, storage))
+      .post('/:id/files/link', requirePermission(resource, 'edit'), async (c) => {
+        const outcome = await addLink(c, type)
+        return outcome.ok ? c.json<FileView>(outcome.value, 201) : fail(c, outcome)
+      })
       .get('/:id/files/:fileId', requirePermission(resource, 'view'), (c) =>
         downloadFile(c, type, storage),
       )

@@ -182,6 +182,30 @@ describe('строка условия: раскладка как в Pipedrive', 
     expect(parseFilter('deals', { and: [conditionOf(next)] }, []).ok).toBe(false)
   })
 
+  it('день рождения контакта: поле даты, «между» — пара дней, без времени и пояса', () => {
+    const { row, onChange } = renderRow({ field: 'contact.birthday', op: 'eq' })
+    fireEvent.change(row.querySelector('input[type="date"]') as HTMLElement, {
+      target: { value: '1990-03-05' },
+    })
+    const next = onChange.mock.lastCall?.[0] as ConditionDraft
+    expect(next.value).toBe('1990-03-05')
+    expect(parseFilter('deals', { and: [conditionOf(next)] }, []).ok).toBe(true)
+    // «Дата та час» у дня не предлагается.
+    expect(row.querySelector('input[type="time"]')).toBeNull()
+    expect(optionLabels(within(row).getByRole('combobox', { name: 'Умова' }))).toContain('до')
+    cleanup()
+
+    const pair = renderRow({
+      field: 'contact.birthday',
+      op: 'between',
+      value: ['1990-03-01', '1990-03-31'],
+    })
+    const days = pair.row.querySelectorAll<HTMLInputElement>('input[type="date"]')
+    expect([...days].map((day) => day.value)).toEqual(['1990-03-01', '1990-03-31'])
+    fireEvent.change(days[1] as HTMLElement, { target: { value: '1990-04-30' } })
+    expect(pair.onChange.mock.lastCall?.[0].value).toEqual(['1990-03-01', '1990-04-30'])
+  })
+
   it('удаление условия — кнопкой «Видалити умову»', () => {
     const { row, onRemove } = renderRow({ field: 'title', op: 'contains' })
     fireEvent.click(within(row).getByRole('button', { name: 'Видалити умову' }))

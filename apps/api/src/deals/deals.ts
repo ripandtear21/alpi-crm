@@ -1375,7 +1375,8 @@ async function purgeDeal(ctx: DealContext, id: string): Promise<Result<null>> {
   const found = await writableDeal(ctx, id, { inTrash: true })
   if (!found.ok) return found
   if (found.value.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
-  await purgeFromTrash(ctx, { type: 'deal', id })
+  const chain = [found.value.id, ...(await mergedDealIds(ctx.db, id))]
+  await purgeFromTrash(ctx, { type: 'deal', id }, chain)
   return ok(null)
 }
 

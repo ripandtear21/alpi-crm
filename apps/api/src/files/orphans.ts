@@ -18,7 +18,8 @@ import type { PurgeFailed } from '../trash/purge.ts'
 //   восстановили на прошлый момент или каталог по ошибке общий у двух баз — есть 30 дней, чтобы
 //   это заметить. Файл, который сейчас загружают (содержимое пишется раньше строки), тоже новее.
 // - Стирание начинается, только когда прочитано всё: перечисление или база отказали — не стёрто
-//   ничего. В проекте нет ни одной строки `file` — база похожа на пустую, и не стёрто ничего.
+//   ничего. В проекте нет ни одной строки `file` с содержимым (файлы-ссылки, тикет crm-deals/23, не в
+//   счёт) — база похожа на пустую, и не стёрто ничего.
 //
 // shortcut: каждую ночь читаются имена и время всех объектов проекта и сверяются с базой порциями,
 // переделать, когда очистка перестанет укладываться в срок задачи pg-boss (15 минут).
@@ -28,7 +29,7 @@ const BATCH_SIZE = 500
 
 /**
  * Ключи из `keys`, для которых в проекте `projectId` нет строки `file` (в корзине — есть). В
- * проекте нет ни одной строки — null: сверять не с чем.
+ * проекте нет ни одной строки с содержимым — null: сверять не с чем.
  */
 function withoutRow(
   db: Kysely<Database>,
@@ -36,7 +37,8 @@ function withoutRow(
   keys: readonly string[],
 ): Promise<string[] | null> {
   return withProject(db, projectId, async (trx) => {
-    if (!(await trx.selectFrom('file').select('id').limit(1).executeTakeFirst())) return null
+    const stored = trx.selectFrom('file').select('id').where('storage_key', 'is not', null)
+    if (!(await stored.limit(1).executeTakeFirst())) return null
     const found: string[] = []
     for (let i = 0; i < keys.length; i += BATCH_SIZE) {
       const { rows } = await sql<{ key: string }>`
