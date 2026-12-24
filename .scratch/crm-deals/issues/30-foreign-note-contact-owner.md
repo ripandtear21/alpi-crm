@@ -37,9 +37,13 @@ Source: пункт 27 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тесты заметки: чужая с правом и без, автор прежний, история, корзина, восстановление, Pipedrive.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209; pipedrive-sync/notes.test.ts (36 tests) — job vitest 1/6, run 51637311362 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
 - [ ] Тест на каждое место из пункта 5: владелец видит контакт и не видит чужих сделок; посторонний не видит ничего.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
 - [ ] Тесты смены владельца, нескольких команд, изоляции проектов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
 - [ ] Миграция вперёд и назад.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
 - [ ] Таблица скорости до и после.
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
 - [ ] `pnpm verify` зелёный (CI).
