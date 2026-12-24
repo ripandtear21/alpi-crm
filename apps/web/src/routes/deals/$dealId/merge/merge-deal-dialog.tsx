@@ -49,17 +49,32 @@ function useFieldLabel(projectId: string) {
   }
 }
 
-/** Чья сделка (имя и номер клиента) и её состояние: сделки одного названия иначе не различить. */
+/** Начинается ли название с имени клиента целиком: «Іван» — не начало «Іванна — курс». */
+function startsWithName(title: string, name: string): boolean {
+  const text = title.trim().toLocaleLowerCase()
+  const start = name.trim().toLocaleLowerCase()
+  return start !== '' && text.startsWith(start) && !/^[\p{L}\p{N}]/u.test(text.slice(start.length))
+}
+
+/**
+ * Чья сделка (имя и номер клиента) и её состояние: сделки одного названия иначе не различить. Имя,
+ * с которого начинается название, не повторяется.
+ */
 function DealHitHint({ hit, query }: { hit: DealHit; query: string }) {
   const { t } = useTranslation('deal-card')
   const status = hit.archivedAt === null ? t(`status.${hit.status}`) : t('status.archived')
-  const client = hit.contact
-    ? [
-        { key: 'name', content: contactName(hit.contact), cut: true },
-        ...contactParts(hit.contact, query),
-      ]
-    : []
-  return <HintLine parts={[...client, { key: 'status', content: status }]} />
+  const name = hit.contact ? contactName(hit.contact) : ''
+  return (
+    <HintLine
+      parts={[
+        ...(name === '' || startsWithName(hit.title, name)
+          ? []
+          : [{ key: 'name', content: name, cut: true }]),
+        ...(hit.contact ? contactParts(hit.contact, query) : []),
+        { key: 'status', content: status },
+      ]}
+    />
+  )
 }
 
 export function MergeDealDialog({
@@ -142,6 +157,7 @@ export function MergeDealDialog({
     >
       {chosen === null ? (
         <Combobox
+          records
           label={t('merge.search')}
           placeholder={t('merge.searchPlaceholder')}
           value={search}
@@ -152,7 +168,6 @@ export function MergeDealDialog({
               id: hit.id,
               label: hit.title,
               hint: <DealHitHint hit={hit} query={text} />,
-              oneLine: true,
             }))}
           onSelect={(option) => {
             setChosen(suggestions.data?.find((hit) => hit.id === option.id) ?? null)

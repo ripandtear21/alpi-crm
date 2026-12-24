@@ -2030,6 +2030,54 @@ describe('карточка сделки: слияние (тикет crm-intake/0
       expect(option.textContent).toBe(`${SECOND}Марко Вигаданий · ${hint} · Відкрита`)
     })
 
+    // Две сделки одного клиента: названия начинаются одинаково, различает их конец.
+    it('пара сделок одного клиента: имя не повторяется, конец названия не обрезается', async () => {
+      const contact = {
+        id: MARKO_ID,
+        firstName: 'Світлана',
+        lastName: 'Вигадана',
+        organizationId: null,
+        possibleDuplicate: false,
+        phones: ['+380671112233'],
+        emails: [],
+        custom: {},
+      }
+      const titles = [
+        'Світлана Вигадана — вебінар',
+        'Світлана Вигадана — заявка з сайту',
+        // Название начинается не с имени клиента, а с похожего слова.
+        'Світлана Вигаданаська — курс',
+      ]
+      const api = fakeDealCardApi({
+        deals: [
+          sampleDeal(),
+          ...titles.map((title, n) =>
+            sampleDeal({
+              id: `00000000-0000-4000-9200-0000000000e${n}`,
+              title,
+              primaryContactId: MARKO_ID,
+            }),
+          ),
+        ],
+      })
+      api.contacts.push(contact)
+      await renderCard({ api })
+      fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: "Об'єднати з…" }))
+      const dialog = await screen.findByRole('dialog', { name: "Об'єднати угоди" })
+      fireEvent.change(within(dialog).getByRole('combobox', { name: 'Друга угода' }), {
+        target: { value: '111 22' },
+      })
+      const options = await within(dialog).findAllByRole('option')
+      expect(options.map((option) => option.textContent)).toEqual([
+        `${titles[0]}+380 67 111 2233 · Відкрита`,
+        `${titles[1]}+380 67 111 2233 · Відкрита`,
+        `${titles[2]}Світлана Вигадана · +380 67 111 2233 · Відкрита`,
+      ])
+      const tails = options.map((option) => option.querySelector('.ui-popup__tail')?.textContent)
+      expect(tails.slice(0, 2)).toEqual([' Вигадана — вебінар', ' — заявка з сайту'])
+    })
+
     it('один запрос на набор', async () => {
       const api = twoDeals()
       const merges = fakeDealMergesApi({ cards: api })

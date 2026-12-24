@@ -15,7 +15,6 @@ import './participants.css'
 
 /** Наибольшая длина роли — как в API (MAX_ROLE_LENGTH в apps/api/src/deals/deals.ts). */
 const MAX_ROLE_LENGTH = 100
-/** Пауза перед поиском контакта: не запрос на каждую букву. */
 
 export interface ParticipantRow {
   contactId: string
@@ -284,6 +283,7 @@ function AddParticipant({
       ) : (
         <>
           <Combobox
+            records
             label={t('participants.search')}
             value={query}
             onValueChange={setQuery}

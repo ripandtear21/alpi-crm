@@ -516,6 +516,7 @@ function OrganizationContacts({
       )}
       {rights.contactEdit && (
         <Combobox
+          records
           label={t('contacts.add')}
           value={search}
           onValueChange={setSearch}
@@ -524,7 +525,7 @@ function OrganizationContacts({
             .map((contact) => ({
               id: contact.id,
               label: contactName(contact),
-              ...contactHint(contact, text),
+              hint: contactHint(contact, text),
             }))}
           onSelect={(option) => {
             setSearch('')

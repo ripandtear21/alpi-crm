@@ -56,10 +56,11 @@ describe('поиск с подсказками', () => {
   })
 
   // Тикет crm-deals/19: обрезается только вид. Высота строки измерена в браузере.
-  it('вариант в одну строку: для читалки текст целый', async () => {
+  it('варианты-записи: для читалки текст целый, конец подписи не обрезается', async () => {
     const long = 'Дуже довга назва угоди про курс англійської мови для дорослих'
     render(
       <Combobox
+        records
         label="Угода"
         value="курс"
         onValueChange={() => {}}
@@ -76,7 +77,6 @@ describe('поиск с подсказками', () => {
                 ]}
               />
             ),
-            oneLine: true,
           },
         ]}
       />,
@@ -84,7 +84,7 @@ describe('поиск с подсказками', () => {
     await userEvent.setup().type(screen.getByRole('combobox', { name: 'Угода' }), 'и')
     const option = screen.getByRole('option')
     expect(option.textContent).toBe(`${long}Олександра Вигадана · 032 212 34 56 доб. 12`)
-    expect(option.classList.contains('ui-popup__item--line')).toBe(true)
+    expect(option.querySelector('.ui-popup__tail')?.textContent).toBe(' мови для дорослих')
     expect([...option.querySelectorAll('.ui-popup__keep')].map((n) => n.textContent)).toEqual([
       ' · 032 212 34 56 доб. 12',
     ])

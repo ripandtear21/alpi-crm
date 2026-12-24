@@ -497,6 +497,7 @@ export function NewDealDialog({
           }
         />
         <Combobox
+          records
           label={t('newDeal.contactSearch')}
           hideLabel
           value={search}
@@ -507,7 +508,7 @@ export function NewDealDialog({
           options={(suggestions.data ?? []).map((c) => ({
             id: c.id,
             label: contactName(c),
-            ...contactHint(c, text),
+            hint: contactHint(c, text),
           }))}
           onSelect={(option) => {
             const contact = suggestions.data?.find((c) => c.id === option.id) ?? null

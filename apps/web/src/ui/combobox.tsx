@@ -1,16 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { cx } from './cx.ts'
 
-export type ComboboxOption = {
-  id: string
-  label: string
-  hint?: ReactNode
-  /**
-   * Строка не переносится: подпись и части подсказки `ui-popup__cut` обрезаются многоточием,
-   * `ui-popup__keep` видны. Для читалки текст целый.
-   */
-  oneLine?: boolean
-}
+export type ComboboxOption = { id: string; label: string; hint?: ReactNode }
 
 type ComboboxProps = {
   label: string
@@ -29,7 +20,31 @@ type ComboboxProps = {
    * с клавиатуры, стрелкой. Полю с поиском на сервере не включать: без запроса показать нечего.
    */
   openOnFocus?: boolean
+  /**
+   * Варианты — записи с подсказкой (номер, email, состояние): в одну строку, на узком экране — в две,
+   * подпись и под ней подсказка. Текст не переносится: части подсказки `ui-popup__cut` и начало
+   * подписи обрезаются многоточием, `ui-popup__keep` и конец подписи видны. Для читалки всё целиком.
+   */
+  records?: boolean
   className?: string
+}
+
+/** Сколько знаков в конце подписи не обрезается. */
+const LABEL_TAIL = 20
+
+/**
+ * Подпись записи: обрезается начало, а конец остаётся — по нему различаются «Ім'я Прізвище —
+ * вебінар» и «Ім'я Прізвище — заявка з сайту». Делится по пробелу: читалка слова не разрывает.
+ */
+function RecordLabel({ label }: { label: string }) {
+  const split = label.indexOf(' ', Math.max(1, label.length - LABEL_TAIL))
+  const at = split === -1 ? label.length : split
+  return (
+    <span className="ui-popup__label">
+      <span className="ui-popup__cut">{label.slice(0, at)}</span>
+      {at < label.length && <span className="ui-popup__tail">{label.slice(at)}</span>}
+    </span>
+  )
 }
 
 /**
@@ -46,6 +61,7 @@ export function Combobox({
   emptyText,
   hideLabel = false,
   openOnFocus = false,
+  records = false,
   className,
 }: ComboboxProps) {
   const [open, setOpen] = useState(false)
@@ -123,7 +139,7 @@ export function Combobox({
   }
 
   return (
-    <div ref={root} className={cx('ui-combobox', className)}>
+    <div ref={root} className={cx('ui-combobox', records && 'ui-combobox--records', className)}>
       {roomKept && <div className="ui-combobox__room" aria-hidden="true" />}
       <label className="ui-field__label">
         <span className={hideLabel ? 'vh' : undefined}>{label}</span>
@@ -175,18 +191,14 @@ export function Combobox({
               role="option"
               tabIndex={-1}
               aria-selected={index === active}
-              className={cx('ui-popup__item', option.oneLine && 'ui-popup__item--line')}
+              className="ui-popup__item"
               // mousedown, а не click: поле не теряет фокус до выбора.
               onMouseDown={(event) => {
                 event.preventDefault()
                 choose(option)
               }}
             >
-              {option.oneLine ? (
-                <span className="ui-popup__cut">{option.label}</span>
-              ) : (
-                option.label
-              )}
+              {records ? <RecordLabel label={option.label} /> : option.label}
               {option.hint && <span className="ui-popup__hint">{option.hint}</span>}
             </div>
           ))}

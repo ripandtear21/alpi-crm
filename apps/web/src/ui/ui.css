@@ -493,32 +493,6 @@
   color: var(--ink-3);
   font-size: var(--fs-meta);
 }
-/* Вариант в одну строку (ComboboxOption.oneLine, тикет crm-deals/19): высота списка в окне считана
- * по строкам --popup-row, поэтому длинное не переносится, а обрезается многоточием. Подпись, имя и
- * email уступают место номеру и состоянию; номером бывает и текст до 100 знаков — у него предел. */
-.ui-popup__item--line {
-  gap: 6px;
-  white-space: nowrap;
-}
-.ui-popup__item--line .ui-popup__hint {
-  display: contents;
-}
-.ui-popup__item--line :is(.ui-popup__cut, .ui-popup__keep) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ui-popup__item--line .ui-popup__cut {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.ui-popup__item--line > .ui-popup__cut {
-  flex-grow: 1;
-  min-width: 3em;
-}
-.ui-popup__item--line .ui-popup__keep {
-  flex: none;
-  max-width: min(55%, calc(100% - 140px));
-}
 .ui-popup__empty {
   padding: 9px 10px;
   color: var(--ink-3);
@@ -534,6 +508,47 @@
 /* Вне окна место под список не нужно: страницу он прокручивает сам. */
 .ui-combobox__room {
   display: none;
+}
+/* Варианты — записи (Combobox records, тикет crm-deals/19): высота списка в окне считана по строкам
+ * --popup-row, поэтому длинное не переносится, а обрезается многоточием. Имя и email в подсказке
+ * уступают место первыми, потом начало подписи; её конец, номер и состояние видны. Номером бывает и
+ * текст до 100 знаков — у него предел. */
+.ui-combobox--records .ui-popup__item {
+  gap: 6px;
+  white-space: nowrap;
+}
+.ui-combobox--records .ui-popup__label {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.ui-combobox--records .ui-popup__tail {
+  flex: none;
+  white-space: pre;
+}
+.ui-combobox--records .ui-popup__hint {
+  display: contents;
+}
+.ui-combobox--records :is(.ui-popup__cut, .ui-popup__keep) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-combobox--records .ui-popup__cut {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* Доля так велика, чтобы подпись не потеряла и части пикселя: от неё уже ставится многоточие. */
+.ui-combobox--records .ui-popup__hint .ui-popup__cut {
+  flex-shrink: 100000;
+}
+/* В окне строка шире, чем в колонке карточки: начало имени клиента остаётся и рядом с длинным названием. */
+.ui-dialog .ui-combobox--records .ui-popup__hint .ui-popup__cut:first-child {
+  min-width: 4em;
+}
+.ui-combobox--records .ui-popup__keep {
+  flex: none;
+  max-width: min(55%, calc(100% - 140px));
 }
 
 /* ---------- диалог и боковая панель (нативный <dialog>) ---------- */
@@ -638,6 +653,36 @@
   height: var(--dialog-list-h);
   visibility: hidden;
   pointer-events: none;
+}
+/* Узкий экран: запись — в две строчки, подпись и под ней подсказка. Высота строки больше, чем у
+ * прочих списков, поэтому высота списка в окне считается заново — у самого поля. */
+@media (max-width: 640px) {
+  .ui-combobox--records,
+  .ui-combobox--records .ui-popup {
+    --popup-row: 52px;
+  }
+  .ui-dialog .ui-combobox--records {
+    --dialog-list-h: min(
+      calc(var(--popup-row) * var(--popup-rows, 8) + 12px),
+      max(calc(100dvh - 300px), calc(var(--popup-row) * 2))
+    );
+  }
+  .ui-combobox--records .ui-popup__item {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 0;
+    padding: 7px 10px;
+  }
+  .ui-combobox--records .ui-popup__label {
+    flex: none;
+  }
+  .ui-combobox--records .ui-popup__hint {
+    display: flex;
+    gap: 6px;
+    margin-left: 0;
+    line-height: 18px;
+  }
 }
 .ui-dialog__foot {
   flex: none;

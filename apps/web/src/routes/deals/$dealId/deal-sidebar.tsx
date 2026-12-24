@@ -91,7 +91,7 @@ export const contactName = (contact: ContactCard) =>
 const contactOption = (contact: ContactCard, query: string): ComboboxOption => ({
   id: contact.id,
   label: contactName(contact),
-  ...contactHint(contact, query),
+  hint: contactHint(contact, query),
 })
 
 export function DealSidebar({ card }: { card: DealCardModel }) {
@@ -1057,6 +1057,7 @@ function PrimaryContact({
       {changing && (
         <div className="deal-card__contact-change" ref={changeRef}>
           <Combobox
+            records
             label={t('contact.search')}
             value={query}
             onValueChange={setQuery}

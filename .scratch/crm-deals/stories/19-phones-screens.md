@@ -131,7 +131,7 @@ Code: `apps/web/src/components/filter-menu/quick-conditions.tsx:109-117` · key 
 - `pnpm vitest run apps/api/src/contacts apps/api/src/search apps/api/src/merge/merge.test.ts packages/shared/src/phone.test.ts --maxWorkers 1 --testTimeout 60000` — exit 0, 385 test-ов.
 - После доработки поиска — тесты затронутых экранов по файлам, exit 0.
 - gate fast — exit 0.
-- Высота варианта в пяти окнах поиска клиента измерена в браузере: 36 px на 390 и 1440 px, с длинными именами, названиями и номерами с добавочным.
+- Высота варианта в пяти окнах поиска клиента измерена в браузере: 52 px (две строчки) на 390 px, 36 px на 1440 px, на сенсорном 1440 px — 44 px; с длинными именами, названиями и номерами с добавочным.
 - Восемь правил сломаны по одному, каждый раз test краснел.
 - Снимки 390 и 1440 px, обе темы: `.scratch/crm-deals/evidence/19-*`.
 

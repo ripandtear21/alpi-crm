@@ -10,7 +10,7 @@ export interface HintPart {
 }
 
 /**
- * Подсказка варианта в одну строку (ComboboxOption.oneLine): части через « · ». Обрезается только
+ * Подсказка варианта-записи (Combobox records) в одну строку: части через « · ». Обрезается только
  * вид: в тексте варианта — для читалки — всё целиком.
  */
 export function HintLine({ parts }: { parts: readonly HintPart[] }) {
@@ -40,13 +40,10 @@ export function contactParts(
   ]
 }
 
-/** Подсказка варианта-контакта и её строка — для ComboboxOption. */
-export function contactHint(
-  contact: Parameters<typeof contactParts>[0],
-  query: string,
-): { hint: ReactNode; oneLine: true } {
+/** Подсказка варианта-контакта; подсказать нечего — undefined. */
+export function contactHint(contact: Parameters<typeof contactParts>[0], query: string): ReactNode {
   const parts = contactParts(contact, query)
-  return { hint: parts.length > 0 && <HintLine parts={parts} />, oneLine: true }
+  return parts.length > 0 ? <HintLine parts={parts} /> : undefined
 }
 
 function matchingPhone(phones: readonly string[], query: string): string | undefined {

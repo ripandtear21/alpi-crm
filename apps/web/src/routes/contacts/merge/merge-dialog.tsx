@@ -158,6 +158,7 @@ export function MergeContactDialog({
     >
       {chosen === null ? (
         <Combobox
+          records
           label={t('merge.search')}
           placeholder={t('merge.searchPlaceholder')}
           value={search}
@@ -167,7 +168,7 @@ export function MergeContactDialog({
             .map((c) => ({
               id: c.id,
               label: contactName(c),
-              ...contactHint(c, text),
+              hint: contactHint(c, text),
             }))}
           onSelect={(option) => {
             setChosen(suggestions.data?.find((c) => c.id === option.id) ?? null)
