@@ -828,6 +828,44 @@ describe('копия сделки и допродажа', () => {
       expect(copy.products).toHaveLength(1)
     })
 
+    it('старые значения полей, которые сейчас не ввести, копируются как записаны', async () => {
+      const group = await send<FieldGroupSummary>('/field-groups', {
+        entity: 'deal',
+        nameUk: 'Дати',
+      })
+      await field(group.id, 'start_day', 'date')
+      await field(group.id, 'period', 'date_range')
+      const source = await deal()
+      const stranger = await h.signIn()
+      const old = {
+        lead_source: 'я'.repeat(600),
+        start_day: '0026-05-01',
+        period: { from: '0026-05-01', to: '0026-05-09' },
+        // Порядок вариантов — как записан, не как в справочнике.
+        days: [multi.options[2]?.id, multi.options[0]?.id],
+      }
+      await h.owner
+        .updateTable('deal')
+        .set({
+          expected_close_date: '0026-06-01',
+          custom: JSON.stringify({ ...old, curator: stranger.id }),
+        })
+        .where('id', '=', source.id)
+        .execute()
+      const entered = await admin.api('POST', '/v1/deals', {
+        project,
+        body: { title: 'Нова', pipelineId: main.id, custom: { start_day: old.start_day } },
+      })
+      expect(entered.status).toBe(422)
+
+      const copy = await duplicate(source.id)
+      // Чужой участник в поле — единственное, чего в копии нет.
+      expect(copy.notCopied).toEqual(['fieldValues'])
+      expect(copy.expectedCloseDate).toBe('0026-06-01')
+      expect(copy.custom).toEqual(old)
+      expect((await row(copy.id)).custom).toEqual(old)
+    })
+
     it('архивное поле в копию не попадает', async () => {
       const group = await send<FieldGroupSummary>('/field-groups', {
         entity: 'deal',
@@ -1054,6 +1092,52 @@ describe('копия сделки и допродажа', () => {
       expect(bad.status).toBe(400)
       expect(await problemOf(bad)).toEqual(pathError('INVALID_DEAL', 'withProducts'))
     })
+
+    it.each(['open', 'won', 'lost'] as const)(
+      'организация сделки «%s» в корзине: допродажа без неё, и это названо',
+      async (status) => {
+        const [contactId, organizationId] = [await contact(), await organization()]
+        const [live, old] = [await product(), await product()]
+        const source = await deal({
+          contactId,
+          organizationId,
+          products: [
+            { productId: live.id, quantity: 1 },
+            { productId: old.id, quantity: 1 },
+          ],
+        })
+        // Без контакта название допродажи берётся у организации, а её нет — у самой сделки.
+        const alone = await deal({ title: 'Навчання команди', organizationId })
+        if (status !== 'open') {
+          await setStatus(source.id, status)
+          await setStatus(alone.id, status)
+        }
+        await archiveProduct(old.id)
+        await h.owner
+          .updateTable('organization')
+          .set({ deleted_at: new Date() })
+          .where('id', '=', organizationId)
+          .execute()
+
+        expect(await json<Copy>(await act(admin, source.id, 'upsell'), 201)).toMatchObject({
+          primaryContactId: contactId,
+          organizationId: null,
+          notCopied: ['organization'],
+        })
+        const full = await act(admin, source.id, 'upsell', { withProducts: true })
+        expect(await json<Copy>(full, 201)).toMatchObject({
+          organizationId: null,
+          products: [{ productId: live.id }],
+          notCopied: ['organization', 'products'],
+        })
+        expect(await json<Copy>(await act(admin, alone.id, 'upsell'), 201)).toMatchObject({
+          title: 'Навчання команди — допродаж',
+          organizationId: null,
+          notCopied: ['organization'],
+        })
+        expect((await row(source.id)).organization_id).toBe(organizationId)
+      },
+    )
 
     it('без права «изменять» с товарами — 403, без них — создаётся', async () => {
       const createOnly = await member((p) => {

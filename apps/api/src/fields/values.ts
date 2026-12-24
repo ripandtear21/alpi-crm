@@ -241,18 +241,36 @@ export function checkCustom(
 
 /** Значения одной записи, которые встанут в новую (copyableCustom), и чего в них нет. */
 export interface CopyableCustom {
-  input: CustomValues
+  write: CustomWrite
   /** Поле скрыто от роли или только для чтения, в архиве, удаляется, меняет тип. */
   fieldsDropped: boolean
-  /** Значение больше не ставится: вариант в архиве, участник отключён. */
+  /** Значение больше не ставится: вариант в архиве, участник отключён или не из проекта. */
   valuesDropped: boolean
 }
 
+/** Что от записанного значения `value` поля ещё ставится: действующие варианты и участник. */
+function usableValue(
+  { options, users }: CustomRules,
+  field: CustomRules['fields'][number],
+  value: unknown,
+): unknown {
+  if (field.type === 'user') {
+    return users.get(String(value))?.disabled === false ? value : null
+  }
+  if (!hasOptions(field.type as FieldType)) return value
+  const usable = (id: unknown) =>
+    options.some((o) => o.field_id === field.id && o.id === id && o.archived_at === null)
+  if (!Array.isArray(value)) return usable(value) ? value : null
+  const rest = value.filter(usable)
+  return rest.length > 0 ? rest : null
+}
+
 /**
- * Значения `source` записи для новой записи той же сущности (копия сделки, тикет crm-deals/32):
- * остаётся то, что автор запроса мог бы ввести сам, — по одному коду, теми же правилами checkCustom.
- * У поля со списком остаются варианты, которые ещё ставятся. Что именно не вошло, ответ не называет:
- * поле могло быть скрыто от роли.
+ * Значения `source` записи для новой записи той же сущности (копия сделки, тикет crm-deals/32).
+ * Нет полей, которые автор запроса не вправе менять, архивных вариантов и отключённых участников.
+ * Остальное — как записано: правила ввода могли стать строже (год даты), и старое значение копии не
+ * мешает, как и правке записи (checkCustom). Поэтому `write` готов к записи, prepareCustom ему не
+ * нужен. Что именно не вошло, ответ не называет: поле могло быть скрыто от роли.
  */
 export async function copyableCustom(
   viewer: FieldViewer,
@@ -260,26 +278,26 @@ export async function copyableCustom(
   source: CustomValues,
 ): Promise<CopyableCustom> {
   const rules = await loadCustomRules(viewer, entity, [source])
-  const input: CustomValues = {}
+  const write: CustomWrite = { set: {}, removed: [], changes: [], firstValueFieldIds: [] }
   let fieldsDropped = false
   let valuesDropped = false
   for (const [code, value] of Object.entries(source)) {
-    const checked = checkCustom(rules, {}, { [code]: value })
-    if (checked.ok) {
-      input[code] = value
-      continue
-    }
-    if (checked.code !== 'CUSTOM_FIELD_INVALID') {
+    if (value === null) continue
+    // Значение то же, что записано, — checkCustom проверяет только само поле и право его менять.
+    const allowed = checkCustom(rules, { [code]: value }, { [code]: value })
+    const field = rules.fields.find((f) => f.code === code)
+    if (!allowed.ok || !field) {
       fieldsDropped = true
       continue
     }
-    valuesDropped = true
-    const rest = Array.isArray(value)
-      ? value.filter((item) => checkCustom(rules, {}, { [code]: [item] }).ok)
-      : []
-    if (rest.length > 0) input[code] = rest
+    const usable = usableValue(rules, field, value)
+    if (canonical(usable) !== canonical(value)) valuesDropped = true
+    if (usable === null) continue
+    write.set[code] = usable as FieldValue
+    write.changes.push({ field: `custom.${code}`, before: null, after: usable })
+    if (field.first_value_at === null) write.firstValueFieldIds.push(field.id)
   }
-  return { input, fieldsDropped, valuesDropped }
+  return { write, fieldsDropped, valuesDropped }
 }
 
 /** Есть ли что писать в `custom`. */

@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-deals · Ticket: 32 · PR: - · Language: ru
 
 ## 2. Копия создаётся тем же путём, что новая сделка
 
-Code: `apps/api/src/deals/deals.ts:973-1000` · key lines: 974, 984, 989, 995, 999
+Code: `apps/api/src/deals/deals.ts:983-1011` · key lines: 984, 994, 1000, 1006, 1010
 ```ts
   return rollbackOnRefusal(ctx, async () => {
     const deal = await insertDeal(
@@ -19,12 +19,13 @@ Code: `apps/api/src/deals/deals.ts:973-1000` · key lines: 974, 984, 989, 995, 9
         pipelineId: place.pipelineId,
         stageId: place.stageId,
         contactId: contact.id,
-        organizationId,
+        organizationId: organization.id,
         amount: Number(source.amount),
         currency: source.currency as DealCurrency,
         ownerId: owner.ok ? owner.value : ctx.actorId,
         expectedCloseDate: source.expected_close_date,
-        custom: custom.input,
+        custom: {},
+        copiedCustom: custom.write,
         products,
       },
       NO_STAGE_REQUIREMENTS,
@@ -46,9 +47,9 @@ Code: `apps/api/src/deals/deals.ts:973-1000` · key lines: 974, 984, 989, 995, 9
 - Требование: [Что сделать](../issues/32-duplicate-deal-upsell.md#что-сделать)
 - Риски и пробелы test-ов: копия по умолчанию повторяет и сумму. Перечень того, что не копируется, держит test со всеми видами записей; новый вид записи сделки в копию сам не попадёт.
 
-## 3. Поле, которое копирующий не мог бы ввести, в копию не попадает
+## 3. Закрытое поле в копию не попадает, остальное — как записано
 
-Code: `apps/api/src/fields/values.ts:257-283` · key lines: 267, 272, 278
+Code: `apps/api/src/fields/values.ts:275-301` · key lines: 287, 289, 293, 296
 ```ts
 export async function copyableCustom(
   viewer: FieldViewer,
@@ -56,30 +57,30 @@ export async function copyableCustom(
   source: CustomValues,
 ): Promise<CopyableCustom> {
   const rules = await loadCustomRules(viewer, entity, [source])
-  const input: CustomValues = {}
+  const write: CustomWrite = { set: {}, removed: [], changes: [], firstValueFieldIds: [] }
   let fieldsDropped = false
   let valuesDropped = false
   for (const [code, value] of Object.entries(source)) {
-    const checked = checkCustom(rules, {}, { [code]: value })
-    if (checked.ok) {
-      input[code] = value
-      continue
-    }
-    if (checked.code !== 'CUSTOM_FIELD_INVALID') {
+    if (value === null) continue
+    // Значение то же, что записано, — checkCustom проверяет только само поле и право его менять.
+    const allowed = checkCustom(rules, { [code]: value }, { [code]: value })
+    const field = rules.fields.find((f) => f.code === code)
+    if (!allowed.ok || !field) {
       fieldsDropped = true
       continue
     }
-    valuesDropped = true
-    const rest = Array.isArray(value)
-      ? value.filter((item) => checkCustom(rules, {}, { [code]: [item] }).ok)
-      : []
-    if (rest.length > 0) input[code] = rest
+    const usable = usableValue(rules, field, value)
+    if (canonical(usable) !== canonical(value)) valuesDropped = true
+    if (usable === null) continue
+    write.set[code] = usable as FieldValue
+    write.changes.push({ field: `custom.${code}`, before: null, after: usable })
+    if (field.first_value_at === null) write.firstValueFieldIds.push(field.id)
   }
-  return { input, fieldsDropped, valuesDropped }
+  return { write, fieldsDropped, valuesDropped }
 }
 ```
-- Что делает: проверяет каждое значение исходной сделки теми же правилами, что ввод человека. Скрытое поле, поле «только чтение» и архивное отбрасываются целиком; из списка вариантов остаются те, что ещё можно выбрать.
-- Почему здесь: пункты 3 и 5 тикета. Правила ввода уже живут в `checkCustom`, второй раз они не описаны.
+- Что делает: отбрасывает скрытое поле, поле «только чтение» и архивное целиком. `usableValue` убирает архивные варианты и отключённого или чужого участника. Остальное переходит как записано, даже если сейчас такое значение не ввести: дата `0026-05-01` остаётся.
+- Почему здесь: пункты 3 и 5 тикета. Право на поле проверяет `checkCustom` — тот же, что у правки сделки; старое значение он тоже терпит.
 - Без него: одно закрытое поле останавливало бы всю копию отказом, а без проверки прав его значение попало бы в новую сделку.
 - Требование: [Что сделать](../issues/32-duplicate-deal-upsell.md#что-сделать)
 - Риски и пробелы test-ов: ответ говорит только «есть поля, которых нет в копии». Человек из этого узнаёт, что закрытое от него поле заполнено, но не какое и чем: так просит пункт 3.
@@ -166,16 +167,17 @@ Code: `apps/web/src/routes/deals/$dealId/deal-dialogs.tsx:177-190` · key lines:
 - Локально тесты, lint и typecheck не запускались: по поручению они идут на GitHub.
 - Тесты написаны: `duplicate.test.ts`, правки в `deals.test.ts`, `api-key.test.ts`, `actions.test.ts`, `deal-card-page.test.tsx`, `deal-changes.test.tsx`, `deal-card-api.test.ts`.
 - Запуск GitHub 51644718971 временной ветки `bench/crm-deals-32-checks`, до правки прав: семь намеренных поломок пойманы, снимки сняты, тесты экрана, ключа API и отмены прошли. В тестах сделок 637 прошли, два упали — оба из-за неверных тестовых данных.
-- После этого запуска исправлены данные двух тестов, право копии и допродажи (создавать и видеть исходную, а не менять её) и влит PR #514. Итог этого кода — в CI самого PR.
+- После этого запуска исправлены данные двух тестов, право копии и допродажи (создавать и видеть исходную, а не менять её) и влит PR #514. CI этого кода, запуск 51645816875 на f4ca82a3, зелёный.
+- Позже, по проверке PR: старые значения полей копируются как записаны, а допродажа из сделки с организацией в корзине создаётся без неё. Тесты на это в запуск 51645816875 не входят, их итог — в следующем CI этого PR.
 
 ## Проверить себя
 
 1. Менеджер без «передачі угод» копирует сделку коллеги, которую видит, но менять не вправе. Кто будет ответственным в копии?
    - Ответ: сам менеджер, и ответ назовёт `owner`: назначить коллегу он не вправе. По ключу API сделка встала бы в общую очередь.
-   - Строки: `apps/api/src/deals/deals.ts:973-1000`
+   - Строки: `apps/api/src/deals/deals.ts:983-1011`
 2. У поля «Дни» выбраны два варианта, один уже в архиве. Что будет в копии?
    - Ответ: останется действующий вариант, а ответ скажет `fieldValues`. Поле целиком пропало бы, только если оно закрыто от роли или само в архиве.
-   - Строки: `apps/api/src/fields/values.ts:257-283`
+   - Строки: `apps/api/src/fields/values.ts:275-301`
 3. Почему скидка больше цены строки не останавливает копию, хотя новую такую строку создать нельзя?
    - Ответ: строка уже записана в исходной сделке, и копия повторяет её как есть; это говорит метка `stored`.
    - Строки: `apps/api/src/deals/lines.ts:195-228`

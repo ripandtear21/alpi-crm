@@ -1237,9 +1237,9 @@ describe('карточка сделки: допродажа', () => {
     expect(within(dialog).queryByRole('checkbox')).toBeNull()
   })
 
-  it('перенесены не все товары — окно называет это, «Відкрити нову угоду» открывает допродажу', async () => {
+  it('нет организации и части товаров — окно называет это, «Відкрити нову угоду» открывает допродажу', async () => {
     const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
-    api.notCopied = ['products']
+    api.notCopied = ['organization', 'products']
     const { router } = await renderCard({ api })
     fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
     const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })

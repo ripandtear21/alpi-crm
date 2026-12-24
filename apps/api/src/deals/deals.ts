@@ -524,6 +524,8 @@ interface NewDeal {
   expectedCloseDate: string | null
   /** Значения пользовательских полей из тела запроса. */
   custom: CustomValues
+  /** Вместо `custom` — уже отобранные значения другой сделки (copyableCustom): они не ввод. */
+  copiedCustom?: CustomWrite
   /** Строки товаров; сумму сделки они не меняют. */
   products?: readonly NewLine[]
   /** Дата создания задним числом; нет — сейчас. */
@@ -592,7 +594,9 @@ async function insertDeal(
   deal: NewDeal,
   requirements: StageRequirements,
 ): Promise<Result<DealView & OwnerWarnings>> {
-  const custom = await prepareCustom(ctx, 'deal', {}, deal.custom)
+  const custom = deal.copiedCustom
+    ? ok(deal.copiedCustom)
+    : await prepareCustom(ctx, 'deal', {}, deal.custom)
   if (!custom.ok) return custom
   const place = await placement(ctx, deal.pipelineId, deal.stageId)
   if (!place.ok) return place
@@ -892,6 +896,15 @@ async function copyContact(
   return { id: null, missed: remembered.trashed_contact_id !== null }
 }
 
+/** Организация для копии и допродажи; null и `missed` — она в корзине. */
+async function copyOrganization(
+  ctx: DealContext,
+  { organization_id: id }: DealRow,
+): Promise<{ id: string | null; missed: boolean }> {
+  const missed = id !== null && !(await organizationExists(ctx, id))
+  return { id: missed ? null : id, missed }
+}
+
 /**
  * Участники сделки `from` с ролями — сделке `to`, в том же порядке. Правила — как у добавления
  * (addParticipant): право менять сделки и контакт в охвате изменения. false — кого-то нет.
@@ -953,11 +966,8 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
   if (target.value.missed) missed.add(target.value.missed)
   const contact = await copyContact(ctx, source)
   if (contact.missed) missed.add('contact')
-  let organizationId = source.organization_id
-  if (organizationId !== null && !(await organizationExists(ctx, organizationId))) {
-    organizationId = null
-    missed.add('organization')
-  }
+  const organization = await copyOrganization(ctx, source)
+  if (organization.missed) missed.add('organization')
   const owner = await resolveOwner(ctx, source.owner_id, undefined)
   if (!owner.ok) missed.add('owner')
   const stored = await linesToCopy(ctx, source.id)
@@ -978,12 +988,13 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
         pipelineId: place.pipelineId,
         stageId: place.stageId,
         contactId: contact.id,
-        organizationId,
+        organizationId: organization.id,
         amount: Number(source.amount),
         currency: source.currency as DealCurrency,
         ownerId: owner.ok ? owner.value : ctx.actorId,
         expectedCloseDate: source.expected_close_date,
-        custom: custom.input,
+        custom: {},
+        copiedCustom: custom.write,
         products,
       },
       NO_STAGE_REQUIREMENTS,
@@ -1009,7 +1020,8 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
  *
  * `withProducts` — со строками товаров исходной сделки и в её валюте: цены строк — в ней. Сумма новой
  * сделки и тогда 0 (ADR 0003, «Підставити» — отдельное действие). Право — «сделки: изменять», как у
- * товаров новой сделки. Архивных товаров в допродаже нет, это названо в `notCopied`.
+ * товаров новой сделки. Архивных товаров и организации из корзины в допродаже нет, это названо в
+ * `notCopied`.
  */
 async function createUpsell(
   c: Ctx,
@@ -1053,6 +1065,7 @@ async function createUpsell(
   if (!subject.ok) return subject
   // Телефон и email в название не попадают (тикет crm-integrations-api/21).
   const who = hasPhoneOrEmail(subject.value) ? NAMELESS : subject.value
+  const organization = await copyOrganization(ctx, source)
   const products = withProducts ? await linesToCopy(ctx, source.id) : { lines: [], dropped: false }
   return rollbackOnRefusal(ctx, async () => {
     const deal = await insertDeal(
@@ -1061,7 +1074,7 @@ async function createUpsell(
         title: title ?? `${who} — допродаж`.slice(0, MAX_TITLE_LENGTH),
         ...place,
         contactId: source.primary_contact_id,
-        organizationId: source.organization_id,
+        organizationId: organization.id,
         amount: 0,
         currency: withProducts ? (source.currency as DealCurrency) : DEFAULT_CURRENCY,
         ownerId: ctx.actorId,
@@ -1075,7 +1088,9 @@ async function createUpsell(
     await recordChanges(ctx, { type: 'deal', id: deal.value.id }, [
       { field: 'upsellOfDealId', before: null, after: source.id },
     ])
-    const notCopied: DealCopyPart[] = products.dropped ? ['products'] : []
+    const notCopied: DealCopyPart[] = []
+    if (organization.missed) notCopied.push('organization')
+    if (products.dropped) notCopied.push('products')
     return ok({ ...deal.value, notCopied })
   })
 }
