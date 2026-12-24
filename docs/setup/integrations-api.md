@@ -209,7 +209,7 @@ curl -H "$AUTH" "$CRM/api/v1/deals?primary_contact=$CONTACT&status=open"
 | С5 | `PUT /v1/deals/{id}` `{stage_id}` | `POST /v1/deals/{id}/stage` | Этап той же воронки. Обязательные поля этапа — в `custom` этого же запроса |
 | С6 | `PUT /v1/deals/{id}` `{pipeline_id}` | `POST /v1/deals/{id}/move` | Без `stageId` — первый этап новой воронки |
 | С7 | `PUT /v1/deals/{id}` `{status: "won"}` | `POST /v1/deals/{id}/win` | Обязательные поля передайте в `custom` этого же запроса или заполните заранее через С4. Не заполнены — `422 STAGE_REQUIREMENTS_MISSING`, сделка остаётся открытой |
-| С8 | `PUT /v1/deals/{id}` `{status: "lost"}` | `POST /v1/deals/{id}/lose` | Причина обязательна: `lostReasonId` из `GET /v1/lost-reasons` или свой текст `lostReasonText` |
+| С8 | `PUT /v1/deals/{id}` `{status: "lost"}` | `POST /v1/deals/{id}/lose` | Причина — `lostReasonId` из `GET /v1/lost-reasons` или свой текст `lostReasonText`. Её можно не передавать. Проект включил «Вимагати причину програшу» — без причины `422 LOST_REASON_REQUIRED`, сделка остаётся открытой. Ключом настройку не прочитать: спросите администратора («Налаштування → Причини програшу») или обработайте этот отказ. В событии `deal.lost` поле `lost_reason_id: null` значит, что причина введена текстом или её нет: различает `lostReasonText` сделки |
 | С9 | `PUT /v1/deals/{id}` `{status: "open"}` | `POST /v1/deals/{id}/reopen` | Другие открытые сделки контакта не мешают |
 | С10 | `PUT /v1/deals/{id}` `{user_id}` | `POST /v1/deals/{id}/owner` | Нужно право передачи сделок. `null` — в общую очередь |
 | С11 | `PUT /v1/deals/{id}` `{label}` | `PUT` и `DELETE /v1/deals/{id}/labels/{labelId}` | По одной метке, остальные не трогаются (рецепт 4) |
