@@ -108,6 +108,8 @@ const MIRROR_WRITABLE = new Set([
   'POST /v1/intake-sources/:id/reissue-key',
   'POST /v1/intake-sources/:id/disable',
   'POST /v1/intake-sources/:id/enable',
+  // Проблема синхронизации (тикет crm-pipedrive-sync/42): саму сделку закрытие не меняет.
+  'POST /v1/pipedrive-sync/issues/:id/close',
 ])
 
 /** Приём регистраций: вне контекста проекта, отказ зеркала — в intake/auth.ts. */

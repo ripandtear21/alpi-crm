@@ -183,6 +183,11 @@ export const PROJECT_AUDIT_ACTIONS = [
   /** Название, видимость или команда; conditionsChanged — изменились условия. */
   'saved_filter.updated',
   'saved_filter.deleted',
+  /**
+   * Тикет crm-pipedrive-sync/42: закрыта проблема «созданное в CRM осталось у прежней копии сделки»
+   * (entity — deal; details — pipedriveId и сколько чего осталось): корзина сотрёт копию по сроку.
+   */
+  'pipedrive_issue.closed',
 ] as const
 export type ProjectAuditAction = (typeof PROJECT_AUDIT_ACTIONS)[number]
 

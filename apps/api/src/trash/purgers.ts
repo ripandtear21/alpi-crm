@@ -6,6 +6,7 @@ import { lockDealChains } from '../deals/store.ts'
 import { deleteContentAfterCommit, rememberRemoved } from '../files/content.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
 import { detachOrganization } from '../organizations/detach.ts'
+import { heldInTrash } from '../pipedrive-sync/left-records.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { trashedBySomeone } from './mark.ts'
@@ -129,9 +130,17 @@ export const DEAL_PURGER: TrashPurger = {
       trx,
       rows.map((row) => row.id),
     )
+    // У копии, которую Pipedrive перенёс в другой проект, или у слитой в неё осталось созданное в
+    // CRM: ждёт решения человека (тикет crm-pipedrive-sync/42). После блокировки: проблему открывает
+    // переезд, который держал эти сделки.
+    const held = await heldInTrash(trx)
     // Отметка — у заблокированной строки: пока ждали, сделку могли восстановить (crm-deals/27).
     const expired = locked.filter(
-      (row) => row.merged_into_id === null && row.deleted_at !== null && row.deleted_at < cutoff,
+      (row) =>
+        row.merged_into_id === null &&
+        row.deleted_at !== null &&
+        row.deleted_at < cutoff &&
+        !held.has(row.id),
     )
     return purgeEach(trx, expired, failed, async ({ id }) => {
       await purgeRecord(trx, 'deal', id)
