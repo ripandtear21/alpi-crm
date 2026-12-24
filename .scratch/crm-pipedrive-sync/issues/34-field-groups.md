@@ -41,13 +41,17 @@ Source: пункт 9 решения владельца 2026-12-24 (`.scratch/crm
 
 - [ ] Тесты: поле каждой записи в своей группе; одно название с разными типами; неоднозначное и неизвестное — в «Pipedrive» и в итоге; пустая группа не создана.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/<field-groups, load-groups, fields, probe>.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 8783a5edef3986b784d670986ef4bcdde47097be
 - [ ] Тесты повтора и опроса: ручной перенос поля цел, переименованная группа цела, второй группы нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/<field-groups, load-groups, fields, probe>.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 8783a5edef3986b784d670986ef4bcdde47097be
 - [ ] Тест прав: роль со скрытой группой не видит её полей.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/<field-groups, load-groups, fields, probe>.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 8783a5edef3986b784d670986ef4bcdde47097be
 - [ ] Перебор обрывов загрузки (20 файлов `load-crash-*`) зелёный, в подставных данных не меньше трёх групп; число точек не выше предела 360, предел не поднят.
 - [ ] Сверка архива с CRM: «без следа» — 0.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/<field-groups, load-groups, fields, probe>.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 8783a5edef3986b784d670986ef4bcdde47097be
 - [ ] Снимки 390 и 1440 px: карточка сделки с группами после загрузки выдуманных данных.
   - evidence: screenshot pass · `.scratch/crm-pipedrive-sync/evidence/34-card-{390,1440}-{light-uk,dark-ru}.png` · mac dev · beed6bbf2d14c3ac261307352fd93c9d3c0cc57f · scrub: 2026-12-24
 - [ ] `pnpm verify` зелёный (CI).
