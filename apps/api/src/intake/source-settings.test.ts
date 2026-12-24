@@ -20,7 +20,6 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { problemOf } from '../testing/problem.ts'
-import { handleRegistration } from './journal.ts'
 
 // Настройка источника заявок (тикет crm-intake/16): название, воронка и этап меняются; значения
 // заявки идут в поля сделки по соответствиям; из-за соответствий приём не отказывает. Настоящий
@@ -86,12 +85,31 @@ describe('настройка источника заявок', () => {
     return { ...created, source: await update(created, settings, inside) }
   }
 
-  const change = (
+  /** Правка источника; к списку соответствий добавляются id нынешних, если тест их не назвал. */
+  async function change(
     { source }: Pick<IntakeSourceWithKey, 'source'>,
-    body: unknown,
+    body: Record<string, unknown> | IntakeSourceUpdateInput,
     inside = project,
     user = admin,
-  ) => call('PATCH', `/intake-sources/${source.id}`, body, inside, user)
+  ) {
+    const now =
+      body.fields === undefined
+        ? undefined
+        : await h.owner
+            .selectFrom('intake_source_field')
+            .select('id')
+            .where('intake_source_id', '=', source.id)
+            .orderBy('position')
+            .orderBy('id')
+            .execute()
+    return call(
+      'PATCH',
+      `/intake-sources/${source.id}`,
+      { ...(now && { fieldsBefore: now.map(({ id }) => id) }), ...body },
+      inside,
+      user,
+    )
+  }
 
   const update = async (
     source: Pick<IntakeSourceWithKey, 'source'>,
@@ -264,19 +282,6 @@ describe('настройка источника заявок', () => {
       ).rejects.toThrow(/intake_source_stage_fkey/)
     })
 
-    it('воронку сменили после проверки ключа — заявка идёт в открытую сделку новой воронки', async () => {
-      const source = await createSource({ pipelineId: second.id })
-      const phone = `+38067${randomInt(1_000_000, 9_999_999)}`
-      const { deal_id } = await register(source, {}, phone)
-      const stale = { id: source.source.id, projectId: project, pipelineId: pipeline.id }
-      const answer = await handleRegistration(
-        h.appDb,
-        stale,
-        JSON.stringify({ event_id: `set-${++counter}`, phone }),
-      )
-      expect(answer.body).toMatchObject({ deal_id, deal_created: false })
-    })
-
     it('этап удалён — заявка принята на первый этап с предупреждением; воронка в архиве — отказ, как раньше', async () => {
       const own = await createPipeline()
       const source = await createSource({ stageId: own.stages[2] as string }, own.id)
@@ -349,12 +354,19 @@ describe('настройка источника заявок', () => {
       ['number', '1 500,50', { value: 1500.5 }],
       ['number', '-3.5', { value: -3.5 }],
       ['number', '1,500', 'type'],
+      ['number', '1.500', { value: 1.5 }],
       ['number', '12345678901234567890', 'type'],
       ['number', 'багато', 'type'],
       ['number', `1${' '.repeat(50_000)}x`, 'type'],
       ['money', '1500 UAH', { value: { amount: 1500, currency: 'UAH' } }],
       ['money', '€ 20,50', { value: { amount: 20.5, currency: 'EUR' } }],
       ['money', '300 грн.', { value: { amount: 300, currency: 'UAH' } }],
+      ['money', '1500.50 EUR', { value: { amount: 1500.5, currency: 'EUR' } }],
+      ['money', '1 500,00 грн', { value: { amount: 1500, currency: 'UAH' } }],
+      ['money', '0.5 EUR', { value: { amount: 0.5, currency: 'EUR' } }],
+      ['money', '1.500 EUR', 'type'],
+      ['money', '1,500 EUR', 'type'],
+      ['money', '€ -12.500', 'type'],
       ['money', { amount: 10, currency: 'USD' }, { value: { amount: 10, currency: 'USD' } }],
       ['money', 1500, 'currency'],
       ['money', '-5 EUR', 'range'],
@@ -477,6 +489,51 @@ describe('настройка источника заявок', () => {
         'deal_id',
         'registration_id',
         'warnings',
+      ])
+    })
+
+    it('event_id и owner_email — тоже ключи; негодный owner_email виден в журнале причиной', async () => {
+      const [event, owner, note] = [
+        await createField('text'),
+        await createField('user'),
+        await createField('email'),
+      ]
+      const source = await createSource({
+        fields: [
+          { key: 'event_id', fieldId: event.id },
+          { key: 'owner_email', fieldId: owner.id },
+          { key: 'owner_email', fieldId: note.id },
+        ],
+      })
+      const id = `set-${++counter}`
+      const answer = await register(source, { event_id: id, owner_email: 'не пошта' })
+      expect(answer.warnings).toEqual(['DEAL_FIELDS_SKIPPED', 'OWNER_NOT_FOUND'])
+      expect((await dealOf(answer.deal_id)).custom).toEqual({ [event.code]: id })
+      const [row] = await journal(source)
+      expect(row?.fieldIssues.map((issue) => [issue.key, issue.reason])).toEqual([
+        ['owner_email', 'unknown_user'],
+        ['owner_email', 'format'],
+      ])
+    })
+
+    it('код поля как у свойства объекта: пустое поле открытой сделки заполняется, в истории «было» пусто', async () => {
+      const field = await json<FieldDefinitionSummary>(
+        await call('POST', '/fields', {
+          groupId: group,
+          nameUk: 'Конструктор',
+          code: 'constructor',
+          type: 'text',
+        }),
+        201,
+      )
+      const source = await createSource({ fields: [{ key: 'builder', fieldId: field.id }] })
+      const phone = `+38067${randomInt(1_000_000, 9_999_999)}`
+      const { deal_id } = await register(source, {}, phone)
+      const again = await register(source, { builder: 'Дім' }, phone)
+      expect(again).toMatchObject({ deal_id, deal_created: false, warnings: [] })
+      expect(Object.entries((await dealOf(deal_id)).custom)).toEqual([['constructor', 'Дім']])
+      expect(await historyOf(deal_id)).toEqual([
+        expect.objectContaining({ field: 'custom.constructor', before: null, after: 'Дім' }),
       ])
     })
 
@@ -625,6 +682,7 @@ describe('настройка источника заявок', () => {
     async function memberWith(
       actions: ('view' | 'create' | 'edit')[],
       fieldGroups: Record<string, 'hidden' | 'read'> = {},
+      deals: ('view' | 'edit')[] = ['view', 'edit'],
     ): Promise<SignedInUser> {
       const user = await h.signIn()
       const role = await h.owner
@@ -633,7 +691,7 @@ describe('настройка источника заявок', () => {
           project_id: project,
           name: `Роль ${++counter}`,
           permissions: JSON.stringify({
-            actions: { integrations: actions, deals: ['view', 'edit'] },
+            actions: { integrations: actions, deals },
             scopes: { deals: { read: 'all', write: 'all' } },
             fieldGroups,
           }),
@@ -722,6 +780,25 @@ describe('настройка источника заявок', () => {
       )
       expect(readOnly.status).toBe(403)
 
+      // Роль без «сделки: изменять» и без записи о группе полей менять не может — и здесь тоже.
+      const looker = await memberWith(['view', 'edit'], {}, ['view'])
+      const lookOnly = await change(
+        source,
+        { fields: [{ key: 'x', fieldId: open.id }] },
+        project,
+        looker,
+      )
+      expect(lookOnly.status).toBe(403)
+      // Скрытая группа отвечает ей как всем: такого поля нет.
+      const blind = await memberWith(['view', 'edit'], { [hidden]: 'hidden' }, ['view'])
+      const unseen = await change(
+        source,
+        { fields: [{ key: 'x', fieldId: secret.id }] },
+        project,
+        blind,
+      )
+      expect(unseen.status).toBe(422)
+
       // Журнал проекта: ключи и id полей, без названий.
       const details = await h.owner
         .selectFrom('audit_log')
@@ -782,6 +859,38 @@ describe('настройка источника заявок', () => {
       expect((await sourceOf(mine.source.id))?.fields).toEqual(mine.source.fields)
     })
 
+    it('соответствия успел изменить другой — 409, его правка цела; без прежнего списка — отказ', async () => {
+      const [first, theirs, mine] = [
+        await createField('text'),
+        await createField('text'),
+        await createField('text'),
+      ]
+      const source = await createSource({ fields: [{ key: 'a', fieldId: first.id }] })
+      const own = source.source.fields[0]?.id as string
+      const opened = [own]
+      const changed = await update(source, {
+        fields: [{ id: own }, { key: 'b', fieldId: theirs.id }],
+      })
+      const late = await change(source, {
+        name: 'Запізніла назва',
+        fieldsBefore: opened,
+        fields: [{ id: own }, { key: 'c', fieldId: mine.id }],
+      })
+      expect(late.status).toBe(409)
+      expect(await problemOf(late)).toMatchObject({ code: 'INTAKE_SOURCE_FIELDS_CHANGED' })
+      expect(await sourceOf(source.source.id)).toEqual(changed)
+
+      for (const body of [
+        { fields: [{ id: own }] },
+        { fieldsBefore: opened },
+        { fields: [], fieldsBefore: ['не id'] },
+      ]) {
+        const res = await call('PATCH', `/intake-sources/${source.source.id}`, body)
+        expect(res.status, JSON.stringify(body)).toBe(400)
+      }
+      expect(await sourceOf(source.source.id)).toEqual(changed)
+    })
+
     it('другой проект не видит источник, его ключи и не ставит его поле', async () => {
       const field = await createField('text')
       const source = await createSource({ fields: [{ key: 'a', fieldId: field.id }] })
@@ -806,7 +915,7 @@ describe('настройка источника заявок', () => {
     const answer = await json<IntakeSourceKeys>(
       await call('GET', `/intake-sources/${source.source.id}/keys`),
     )
-    expect([...answer.keys].sort()).toEqual(['city', 'phone', 'utm_source', 'Ваш курс'])
+    expect([...answer.keys].sort()).toEqual(['city', 'event_id', 'phone', 'utm_source', 'Ваш курс'])
     expect(JSON.stringify(answer)).not.toContain(SECRET)
   })
 })

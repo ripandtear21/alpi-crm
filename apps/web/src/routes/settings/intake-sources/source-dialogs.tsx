@@ -1,5 +1,5 @@
 import {
-  type FieldDefinitionSummary,
+  fieldGroupAccess,
   INTAKE_DEAL_MODES,
   INTAKE_FIELD_KEYS,
   type IntakeDealMode,
@@ -18,8 +18,9 @@ import { projectQueryKey } from '../../../components/project-switcher/current-pr
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
+import { useLocalName } from '../fields/fields-data.ts'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
-import { useErrorText, useFieldName } from './intake-sources-format.ts'
+import { useErrorText } from './intake-sources-format.ts'
 
 // Окна настройки источника (тикет crm-intake/16): название, воронка, этап и куда идёт регистрация —
 // в одном окне, соответствия «ключ заявки → поле сделки» — в другом. Отказ API остаётся в окне вместе
@@ -50,8 +51,9 @@ export function DealModeField({
 }
 
 /** Окно с формой: кнопки внизу, отказ API — над полями. `input` null — форма не заполнена. */
-function FormDialog({
+export function FormDialog<T extends object>({
   title,
+  submitLabel,
   pending,
   onClose,
   onSubmit,
@@ -59,10 +61,12 @@ function FormDialog({
   children,
 }: {
   title: string
+  /** Подпись кнопки; не передана — «Зберегти». */
+  submitLabel?: string
   pending: boolean
   onClose: () => void
-  onSubmit: Submit
-  input: () => IntakeSourceUpdateInput | null
+  onSubmit: (input: T) => Promise<void>
+  input: () => T | null
   children: ReactNode
 }) {
   const { t } = useTranslation('intake-sources')
@@ -95,7 +99,7 @@ function FormDialog({
             {t('form.cancel')}
           </Button>
           <Button type="submit" form={formId} variant="primary" busy={pending}>
-            {t('settings.submit')}
+            {submitLabel ?? t('settings.submit')}
           </Button>
         </>
       }
@@ -258,12 +262,6 @@ interface Row {
   fieldId: string
 }
 
-/** Можно ли роли направить значения в поле: своё право смотреть его и не «только чтение» группы. */
-const offered = (field: FieldDefinitionSummary, permissions: RolePermissions) =>
-  field.archivedAt === null &&
-  field.purgeRequestedAt === null &&
-  permissions.fieldGroups[field.groupId] !== 'read'
-
 /**
  * Соответствия «ключ заявки → поле сделки». Нетронутая строка уходит в API по id: так сохраняются и
  * соответствие с полем, которого роль не видит, и неработающее. Неработающему поле выбирают заново.
@@ -286,7 +284,7 @@ export function FieldsDialog({
   onSubmit: Submit
 }) {
   const { t } = useTranslation('intake-sources')
-  const fieldName = useFieldName()
+  const fieldName = useLocalName()
   const listId = useId()
   const fields = useQuery({
     queryKey: [...projectQueryKey(projectId, 'intake-sources'), 'deal-fields'],
@@ -309,7 +307,8 @@ export function FieldsDialog({
   )
   const [missing, setMissing] = useState(false)
   const choices = (fields.data ?? [])
-    .filter((field) => offered(field, permissions))
+    // Поле, которое роль сама менять не может, API не примет.
+    .filter((f) => fieldGroupAccess(permissions, { id: f.groupId, entity: f.entity }) === 'edit')
     .map((field) => ({ field, name: fieldName(field) }))
     .sort((a, b) => a.name.localeCompare(b.name))
   // Ключи этого источника — первыми, дальше постоянные поля заявки.
@@ -327,6 +326,7 @@ export function FieldsDialog({
       rows.every((row, i) => row.saved !== null && row.saved.id === source.fields[i]?.id)
     if (same) return {}
     return {
+      fieldsBefore: source.fields.map((field) => field.id),
       fields: rows.map(({ saved, key, fieldId }) => (saved ? { id: saved.id } : { key, fieldId })),
     }
   }

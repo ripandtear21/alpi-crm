@@ -1,12 +1,13 @@
 import type { Database } from '@alpi/db'
 import {
+  fieldGroupAccess,
   INTAKE_FIELD_KEYS,
-  type IntakeDealMode,
   type IntakeSourceField,
   type IntakeSourceFieldInput,
   type IntakeSourceKeys,
   type IntakeSourceSummary,
   type IntakeSourcesErrorCode,
+  type IntakeSourceUpdateInput,
   type IntakeSourceWithKey,
   isIntakeDealMode,
   MAX_INTAKE_FIELD_KEY_LENGTH,
@@ -54,8 +55,9 @@ import { issueIntakeKey } from './key.ts'
 //   момент, без смены ключа, и действует на следующие регистрации: прежние сделки остаются, где
 //   были. Тот же выбор ещё раз — 200 без записи в журнал проекта.
 // - Соответствие с полем, группа которого скрыта от роли, показано без названия поля (field-view.ts)
-//   и сохраняется, пока его не уберут; новое — только с полем, которое роль видит и группа которого
-//   не «только чтение»: иначе источником можно было бы писать туда, куда самому нельзя.
+//   и сохраняется, пока его не уберут; новое — только с полем, которое роль видит и
+//   сама может менять: иначе источником можно было бы писать туда, куда самому нельзя. Список заменяется
+//   целиком, поэтому с ним приходят id прежних: в базе уже другие — 409, чужая правка не пропадает.
 
 type Result<T> = Outcome<T, IntakeSourcesErrorCode>
 
@@ -176,6 +178,19 @@ function sessionUser(c: Ctx): string {
   return actor.userId
 }
 
+const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)
+
+/** Есть ли в проекте действующая воронка `id`. */
+async function pipelineActive(db: Kysely<Database>, id: string): Promise<boolean> {
+  const pipeline = await db
+    .selectFrom('pipeline')
+    .select('id')
+    .where('id', '=', id)
+    .where('archived_at', 'is', null)
+    .executeTakeFirst()
+  return pipeline !== undefined
+}
+
 async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   const body = await readBody(c)
   if (!body) return invalid('')
@@ -183,22 +198,15 @@ async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   if (extra !== undefined) return invalid(extra)
   const name = requiredText(body.name, MAX_INTAKE_SOURCE_NAME_LENGTH)
   if (name === undefined) return invalid('name')
-  if (typeof body.pipelineId !== 'string' || !UUID.test(body.pipelineId)) {
-    return invalid('pipelineId')
-  }
+  if (!isUuid(body.pipelineId)) return invalid('pipelineId')
+  const pipelineId = body.pipelineId
   const dealMode = body.dealMode === undefined ? 'open_deal' : body.dealMode
   if (!isIntakeDealMode(dealMode)) return invalid('dealMode')
 
   const db = c.get('db')
   // Воронка — своего проекта (row-level security) и не в архиве: в архивную воронку новые
   // сделки приёма не ставятся (решено без владельца — подтвердить).
-  const pipeline = await db
-    .selectFrom('pipeline')
-    .select('id')
-    .where('id', '=', body.pipelineId)
-    .where('archived_at', 'is', null)
-    .executeTakeFirst()
-  if (!pipeline) return refuse(422, 'PIPELINE_NOT_FOUND')
+  if (!(await pipelineActive(db, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
 
   const userId = sessionUser(c)
   const issued = issueIntakeKey()
@@ -210,7 +218,7 @@ async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
         .values({
           project_id: c.get('projectId'),
           name,
-          pipeline_id: pipeline.id,
+          pipeline_id: pipelineId,
           deal_mode: dealMode,
           key_hash: issued.hash,
           key_prefix: issued.shownPrefix,
@@ -264,17 +272,6 @@ async function reissueKey(c: Ctx, id: string): Promise<Result<IntakeSourceWithKe
   return ok({ source, key: issued.key })
 }
 
-/** Что меняет `PATCH`: только переданное. */
-interface SourceChange {
-  name?: string
-  pipelineId?: string
-  stageId?: string | null
-  dealMode?: IntakeDealMode
-  fields?: IntakeSourceFieldInput[]
-}
-
-const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)
-
 /** Соответствия из тела; null — не та форма. Ключ не обрезается: у ключей `extra` бывает пробел. */
 function readFields(value: unknown): IntakeSourceFieldInput[] | null {
   if (!Array.isArray(value) || value.length > MAX_INTAKE_SOURCE_FIELDS) return null
@@ -295,12 +292,12 @@ function readFields(value: unknown): IntakeSourceFieldInput[] | null {
   return fields
 }
 
-function readChange(body: Record<string, unknown>): Result<SourceChange> {
-  const known = ['name', 'pipelineId', 'stageId', 'dealMode', 'fields']
+function readChange(body: Record<string, unknown>): Result<IntakeSourceUpdateInput> {
+  const known = ['name', 'pipelineId', 'stageId', 'dealMode', 'fields', 'fieldsBefore']
   const extra = Object.keys(body).find((key) => !known.includes(key))
   if (extra !== undefined) return invalid(extra)
   if (Object.keys(body).length === 0) return invalid('')
-  const change: SourceChange = {}
+  const change: IntakeSourceUpdateInput = {}
   if (body.name !== undefined) {
     const name = requiredText(body.name, MAX_INTAKE_SOURCE_NAME_LENGTH)
     if (name === undefined) return invalid('name')
@@ -323,6 +320,16 @@ function readChange(body: Record<string, unknown>): Result<SourceChange> {
     if (fields === null) return invalid('fields')
     change.fields = fields
   }
+  // Список заменяется целиком, поэтому без прежнего списка он не принимается.
+  if ((body.fields === undefined) !== (body.fieldsBefore === undefined)) {
+    return invalid('fieldsBefore')
+  }
+  if (body.fieldsBefore !== undefined) {
+    if (!Array.isArray(body.fieldsBefore) || !body.fieldsBefore.every(isUuid)) {
+      return invalid('fieldsBefore')
+    }
+    change.fieldsBefore = body.fieldsBefore.map((id) => id.toLowerCase())
+  }
   return ok(change)
 }
 
@@ -333,19 +340,11 @@ function readChange(body: Record<string, unknown>): Result<SourceChange> {
 async function nextPlace(
   db: Kysely<Database>,
   before: IntakeSourceSummary,
-  change: SourceChange,
+  change: IntakeSourceUpdateInput,
 ): Promise<Result<{ pipelineId: string; stageId: string | null }>> {
   const pipelineId = change.pipelineId ?? before.pipeline.id
   const moved = pipelineId !== before.pipeline.id
-  if (moved) {
-    const pipeline = await db
-      .selectFrom('pipeline')
-      .select('id')
-      .where('id', '=', pipelineId)
-      .where('archived_at', 'is', null)
-      .executeTakeFirst()
-    if (!pipeline) return refuse(422, 'PIPELINE_NOT_FOUND')
-  }
+  if (moved && !(await pipelineActive(db, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
   const current = moved ? null : (before.stage?.id ?? null)
   const stageId = change.stageId === undefined ? current : change.stageId
   if (stageId !== null && stageId !== current) {
@@ -389,8 +388,8 @@ async function checkFields(
   for (const field of fields) {
     const group = { id: field.group_id, entity: 'deal' } as const
     if (!seesDealFields(permissions) || !groupVisible(permissions, group)) continue
-    // Группа, которую роли прямо сделали «только чтение»: писать в неё через источник нельзя тоже.
-    if (permissions.fieldGroups[group.id] === 'read') return refuse(403, 'PERMISSION_DENIED')
+    // Поле, которое роль сама менять не может, через источник заполнять нельзя тоже.
+    if (fieldGroupAccess(permissions, group) !== 'edit') return refuse(403, 'PERMISSION_DENIED')
     types.set(field.id, field.type)
   }
   const unknown = fieldIds.find((id) => !types.has(id))
@@ -450,7 +449,10 @@ async function updateSource(c: Ctx, id: string): Promise<Result<IntakeSourceSumm
   const beforeDetails = await auditDetails(c, before)
   const place = await nextPlace(db, before, change.value)
   if (!place.ok) return place
-  const { name = before.name, dealMode = before.dealMode, fields } = change.value
+  const { name = before.name, dealMode = before.dealMode, fields, fieldsBefore } = change.value
+  if (fieldsBefore && fieldsBefore.join() !== before.fields.map((field) => field.id).join()) {
+    return refuse(409, 'INTAKE_SOURCE_FIELDS_CHANGED')
+  }
   const types = await checkFields(c, before.fields, fields ?? [])
   if (!types.ok) return types
   try {

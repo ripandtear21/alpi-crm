@@ -229,7 +229,8 @@ export function fakeIntakeSourcesApi({
     access: async () => ({ userId: AUTHOR.id, teamId: null, isAdmin, permissions }),
     list: async () => sources.map((s) => ({ ...s })),
     pipelines: async () => pipelineList,
-    dealFields: async () => structuredClone(fields),
+    // Как API: без архивных.
+    dealFields: async () => structuredClone(fields.filter((field) => field.archivedAt === null)),
     keys: async () => [...keyNames],
     create: async (_projectId, input) => {
       calls.push({ method: 'create', input })
@@ -248,6 +249,12 @@ export function fakeIntakeSourcesApi({
     update: async (_projectId, id, input) => {
       calls.push({ method: 'update', sourceId: id, input })
       const target = find(id)
+      if (
+        input.fieldsBefore &&
+        input.fieldsBefore.join() !== target.fields.map((field) => field.id).join()
+      ) {
+        throw new RolesApiError(409, 'INTAKE_SOURCE_FIELDS_CHANGED')
+      }
       if (input.name !== undefined) target.name = input.name
       if (input.dealMode !== undefined) target.dealMode = input.dealMode
       if (input.pipelineId !== undefined) {

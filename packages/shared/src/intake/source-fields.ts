@@ -4,10 +4,8 @@ import { REGISTRATION_BODY_FIELDS } from './registration.ts'
 // Соответствия «ключ заявки → поле сделки» источника (тикет crm-intake/16): общие типы API
 // `/api/v1/intake-sources`, журнала входящих и экрана «Налаштування → Джерела».
 
-/** Постоянные ключи заявки, которые можно записать в поле; остальные — ключи `extra`. */
-export const INTAKE_FIELD_KEYS: readonly string[] = REGISTRATION_BODY_FIELDS.filter(
-  (key) => key !== 'event_id',
-)
+/** Постоянные ключи заявки; остальные — ключи `extra`. */
+export const INTAKE_FIELD_KEYS: readonly string[] = REGISTRATION_BODY_FIELDS
 
 /** Наибольшая длина ключа в соответствии. */
 export const MAX_INTAKE_FIELD_KEY_LENGTH = 200

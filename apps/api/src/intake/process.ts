@@ -33,7 +33,7 @@ import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
 import { changesCustom, customInsert, customUpdate, finishCustom } from '../fields/values.ts'
-import { lockActiveMember } from '../members/active-member.ts'
+import { lockActiveMember, memberIdByEmail } from '../members/active-member.ts'
 import type { IntakeSource } from './auth.ts'
 import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 
@@ -316,13 +316,8 @@ function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: stri
  * до конца транзакции (lockActiveMember); нет — null.
  */
 async function memberByEmail(trx: Kysely<Database>, email: string): Promise<string | null> {
-  const row = await trx
-    .selectFrom('user as u')
-    .innerJoin('project_member as m', 'm.user_id', 'u.id')
-    .select('u.id')
-    .where(sql<string>`lower(u.email)`, '=', email)
-    .executeTakeFirst()
-  return row && (await lockActiveMember(trx, row.id)) ? row.id : null
+  const id = await memberIdByEmail(trx, email)
+  return id !== null && (await lockActiveMember(trx, id)) ? id : null
 }
 
 /**

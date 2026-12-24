@@ -136,6 +136,8 @@ export interface ParsedRegistration {
   registeredAt: string | null
   /** Email ответственного новой сделки, в нижнем регистре; null — не прислан или не email. */
   ownerEmail: string | null
+  /** `owner_email` как прислан (обрезанный по краям). */
+  ownerEmailRaw: string | null
   /** `owner_email` прислан (любой): не найден участник — предупреждение OWNER_NOT_FOUND. */
   ownerGiven: boolean
   text: Record<TextField, string | null>
@@ -337,6 +339,7 @@ export function parseRegistration(body: unknown): RegistrationParse {
       emailRaw,
       registeredAt,
       ownerEmail: ownerRaw === null ? null : normalizeEmail(ownerRaw),
+      ownerEmailRaw: ownerRaw,
       ownerGiven: body.owner_email !== undefined && body.owner_email !== null,
       text,
       extra: storableJson(extra) as Record<string, unknown>,

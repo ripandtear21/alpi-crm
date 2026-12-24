@@ -17,6 +17,7 @@ import {
   loadCustomRules,
 } from '../fields/values.ts'
 import { projectTimezone } from '../filters/compile.ts'
+import { memberIdByEmail } from '../members/active-member.ts'
 import type { IntakeSource } from './auth.ts'
 
 // Значения заявки — в поля сделки (тикет crm-intake/16) по соответствиям источника
@@ -88,10 +89,11 @@ const isBlank = (value: unknown) =>
 function sentValue(reg: ParsedRegistration, key: string): unknown {
   const fixed: Record<string, string | null> = {
     ...reg.text,
+    event_id: reg.eventId,
     phone: reg.phone ?? reg.phoneRaw,
     email: reg.email ?? reg.emailRaw,
     registered_at: reg.registeredAt,
-    owner_email: reg.ownerEmail,
+    owner_email: reg.ownerEmail ?? reg.ownerEmailRaw,
   }
   // hasOwn: ключ `constructor` — это ключ заявки, а не свойство объекта.
   const own = Object.hasOwn(fixed, key) ? fixed[key] : null
@@ -133,10 +135,14 @@ const CURRENCY_SIGNS: Record<string, string> = {
   $: 'USD',
 }
 
-/** Деньги: «1500 UAH», «€ 20,50». Валюта не названа — пустая: проверка поля ответит `currency`. */
+/**
+ * Деньги: «1500 UAH», «€ 20,50». Валюта не названа — пустая: проверка поля ответит `currency`.
+ * «1.500» и «1,500» не угадываются: в одних странах это полторы тысячи, в других — полтора.
+ */
 function moneyOf(text: string): unknown {
   const parts = /^([^\d-]*)(-?\d[\d\s.,]*)(\D*)$/.exec(text.trim())
-  const amount = parts?.[2] === undefined ? null : numberOf(parts[2])
+  const sum = parts?.[2]?.trim()
+  const amount = sum === undefined || /^-?[1-9]\d{0,2}[.,]\d{3}$/.test(sum) ? null : numberOf(sum)
   if (amount === null) return text
   const sign = `${parts?.[1] ?? ''}${parts?.[3] ?? ''}`.trim().toLowerCase().replace(/\.$/, '')
   return { amount, currency: CURRENCY_SIGNS[sign] ?? '' }
@@ -260,13 +266,7 @@ async function userOf(db: Kysely<Database>, value: unknown): Promise<unknown> {
   const text = asText(value)
   const email = text === undefined ? null : normalizeEmail(text)
   if (email === null) return value
-  const row = await db
-    .selectFrom('user as u')
-    .innerJoin('project_member as m', 'm.user_id', 'u.id')
-    .select('u.id')
-    .where((eb) => eb(eb.fn<string>('lower', ['u.email']), '=', email))
-    .executeTakeFirst()
-  return row?.id ?? text
+  return (await memberIdByEmail(db, email)) ?? text
 }
 
 // ---- Поля сделки ------------------------------------------------------------------------------
@@ -281,6 +281,8 @@ export async function prepareDealFields(
   reg: ParsedRegistration,
   current: CustomValues,
 ): Promise<DealFieldsFill> {
+  // Без прототипа: у поля с кодом `constructor` значения нет, а не «свойство объекта».
+  const filled: CustomValues = Object.assign(Object.create(null), current)
   const write: CustomWrite = { set: {}, removed: [], changes: [], firstValueFieldIds: [] }
   const issues: StoredFieldIssue[] = []
   const sent = (await selectMappings(trx, [source.id]))
@@ -322,7 +324,7 @@ export async function prepareDealFields(
       continue
     }
     // Заполненное поле открытой сделки остаётся: новое значение видно в самой заявке.
-    if (current[code] !== undefined && current[code] !== null) continue
+    if (filled[code] !== undefined && filled[code] !== null) continue
     const input =
       type === 'user'
         ? await userOf(trx, value)
@@ -342,7 +344,7 @@ export async function prepareDealFields(
   )
   for (const { key, fieldId, code, input } of candidates) {
     if (Object.hasOwn(write.set, code)) continue
-    const checked = checkCustom(rules, current, input)
+    const checked = checkCustom(rules, filled, input)
     if (checked.ok) {
       Object.assign(write.set, checked.value.set)
       write.changes.push(...checked.value.changes)

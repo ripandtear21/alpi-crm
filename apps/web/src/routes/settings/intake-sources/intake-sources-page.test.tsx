@@ -492,7 +492,9 @@ describe('экран источников: настройка (тикет crm-in
     save(dialog)
     const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
     await waitFor(() => expect(card.textContent).toContain('budget  → Бюджет'))
-    expect(updates(api)).toEqual([{ fields: [{ key: 'budget ', fieldId: api.fields[1]?.id }] }])
+    expect(updates(api)).toEqual([
+      { fieldsBefore: [], fields: [{ key: 'budget ', fieldId: api.fields[1]?.id }] },
+    ])
   })
 
   it('сломанное и скрытое соответствия: отмечены, нетронутые уходят по id, убранного нет', async () => {
@@ -518,7 +520,9 @@ describe('экран источников: настройка (тикет crm-in
     fireEvent.click(within(dialog).getByRole('button', { name: 'Прибрати «city»' }))
     save(dialog)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(updates(api)).toEqual([{ fields: [{ id: 'map-1' }, { id: 'map-2' }] }])
+    expect(updates(api)).toEqual([
+      { fieldsBefore: ['map-1', 'map-2', 'map-3'], fields: [{ id: 'map-1' }, { id: 'map-2' }] },
+    ])
   })
 
   it('у поля сменился тип — поле надо выбрать ещё раз, тогда соответствие уходит новым', async () => {
@@ -538,7 +542,47 @@ describe('экран источников: настройка (тикет crm-in
     pick(field, 'Місто')
     save(dialog)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(updates(api)).toEqual([{ fields: [{ key: 'city', fieldId: city.id }] }])
+    expect(updates(api)).toEqual([
+      { fieldsBefore: ['map-1'], fields: [{ key: 'city', fieldId: city.id }] },
+    ])
+  })
+
+  it('соответствия успел изменить другой — причина в окне, введённое на месте, чужая правка цела', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [city] = api.fields
+    if (!source || !city) throw new Error('нет поля')
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Поля угоди')
+    const theirs = { id: 'map-9', key: 'theirs', field: city, hidden: false, problem: null }
+    source.fields = [theirs]
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+    const key = within(dialog).getByRole('combobox', { name: /Ключ у реєстрації/ })
+    fireEvent.change(key, { target: { value: 'mine' } })
+    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    await within(field).findByRole('option', { name: 'Місто' })
+    pick(field, 'Місто')
+    save(dialog)
+    expect(await within(dialog).findByText(/тим часом змінив хтось інший/)).toBeTruthy()
+    expect((key as HTMLInputElement).value).toBe('mine')
+    expect((field as HTMLSelectElement).value).toBe(city.id)
+    expect(source.fields).toEqual([theirs])
+  })
+
+  it('поле, которое роль сама менять не может, не предлагается: «только чтение» группы и нет «сделки: изменять»', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.deals = ['view']
+    const api = fakeIntakeSourcesApi({ permissions })
+    const [city, budget] = api.fields
+    if (!city || !budget) throw new Error('нет полей')
+    budget.groupId = '00000000-0000-4000-9704-000000000001'
+    permissions.fieldGroups[budget.groupId] = 'edit'
+    await renderAt('/settings/intake-sources', { permissions, api })
+    const { dialog } = await openDialog('Поля угоди')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    await within(field).findByRole('option', { name: 'Бюджет' })
+    expect(within(field).queryByRole('option', { name: 'Місто' })).toBeNull()
   })
 
   it('журнал: каждое незаполненное поле — с причиной, скрытое — без названия', async () => {

@@ -9,7 +9,7 @@ import {
   type RolePermissions,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, type ReactNode, useId, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   projectQueryKey,
@@ -24,11 +24,12 @@ import { Dialog } from '../../../ui/dialog.tsx'
 import { Skeleton } from '../../../ui/feedback.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
 import { type Notice, NoticeLine } from '../directory-controls.tsx'
+import { useLocalName } from '../fields/fields-data.ts'
 import { InboundJournal } from './inbound-journal.tsx'
 import { InboundReplay } from './inbound-replay.tsx'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
-import { useDateFormat, useErrorText, useFieldName } from './intake-sources-format.ts'
-import { DealModeField, FieldsDialog, SettingsDialog } from './source-dialogs.tsx'
+import { useDateFormat, useErrorText } from './intake-sources-format.ts'
+import { DealModeField, FieldsDialog, FormDialog, SettingsDialog } from './source-dialogs.tsx'
 import '../directory.css'
 import './intake-sources.css'
 
@@ -283,7 +284,7 @@ function SourceCard({
 }) {
   const { t } = useTranslation('intake-sources')
   const date = useDateFormat()
-  const fieldName = useFieldName()
+  const fieldName = useLocalName()
   const enabled = source.disabledAt === null
   const logId = useId()
   return (
@@ -406,7 +407,6 @@ function CreateDialog({
   onSubmit: (input: IntakeSourceCreateInput) => Promise<void>
 }) {
   const { t } = useTranslation('intake-sources')
-  const errorText = useErrorText()
   const pipelines = useQuery({
     queryKey: projectQueryKey(projectId, 'pipelines'),
     queryFn: () => api.pipelines(projectId),
@@ -416,79 +416,52 @@ function CreateDialog({
   const [pipelineId, setPipelineId] = useState('')
   const [dealMode, setDealMode] = useState<IntakeDealMode>('open_deal')
   const [missing, setMissing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   // Новые сделки приёма в архивную воронку не ставятся: API ответил бы PIPELINE_NOT_FOUND.
   const options = (pipelines.data ?? []).filter((pipeline) => pipeline.archivedAt === null)
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
+  const input = (): IntakeSourceCreateInput | null => {
     if (name.trim() === '' || pipelineId === '') {
       setMissing(true)
-      return
+      return null
     }
-    setError(null)
-    try {
-      await onSubmit({ name: name.trim(), pipelineId, dealMode })
-    } catch (failure) {
-      setError(errorText(failure))
-    }
+    return { name: name.trim(), pipelineId, dealMode }
   }
 
   return (
-    <Dialog
-      open
-      onClose={onClose}
+    <FormDialog
       title={t('form.title')}
-      footer={
-        <>
-          <Button variant="quiet" onClick={onClose}>
-            {t('form.cancel')}
-          </Button>
-          <Button type="submit" form="intake-source-form" variant="primary" busy={pending}>
-            {t('form.submit')}
-          </Button>
-        </>
-      }
+      submitLabel={t('form.submit')}
+      pending={pending}
+      onClose={onClose}
+      onSubmit={onSubmit}
+      input={input}
     >
-      <form
-        id="intake-source-form"
-        className="intake-sources__form"
-        aria-label={t('form.title')}
-        onSubmit={submit}
-        noValidate
+      <Field
+        label={t('form.name')}
+        hint={t('form.nameHint')}
+        error={missing && name.trim() === '' ? t('form.required') : undefined}
       >
-        {error && (
-          <p className="ui-notice" role="alert">
-            {error}
-          </p>
-        )}
-        <Field
-          label={t('form.name')}
-          hint={t('form.nameHint')}
-          error={missing && name.trim() === '' ? t('form.required') : undefined}
-        >
-          <Input
-            value={name}
-            maxLength={MAX_INTAKE_SOURCE_NAME_LENGTH}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </Field>
-        <Field
-          label={t('form.pipeline')}
-          error={missing && pipelineId === '' ? t('form.required') : undefined}
-        >
-          <Select value={pipelineId} onChange={(event) => setPipelineId(event.target.value)}>
-            <option value="">{t('form.pipelinePlaceholder')}</option>
-            {options.map((pipeline) => (
-              <option key={pipeline.id} value={pipeline.id}>
-                {pipeline.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <DealModeField value={dealMode} onChange={setDealMode} />
-      </form>
-    </Dialog>
+        <Input
+          value={name}
+          maxLength={MAX_INTAKE_SOURCE_NAME_LENGTH}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </Field>
+      <Field
+        label={t('form.pipeline')}
+        error={missing && pipelineId === '' ? t('form.required') : undefined}
+      >
+        <Select value={pipelineId} onChange={(event) => setPipelineId(event.target.value)}>
+          <option value="">{t('form.pipelinePlaceholder')}</option>
+          {options.map((pipeline) => (
+            <option key={pipeline.id} value={pipeline.id}>
+              {pipeline.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <DealModeField value={dealMode} onChange={setDealMode} />
+    </FormDialog>
   )
 }
 

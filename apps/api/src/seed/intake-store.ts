@@ -183,7 +183,7 @@ async function writeSources(
   const sources = new Map<string, IntakeSource>()
   for (const item of plan.intake.sources) {
     const id = ensured.ids.get(item.key)
-    if (id) sources.set(item.key, { id, projectId: pid, pipelineId: pipelineOf(item.pipelineCode) })
+    if (id) sources.set(item.key, { id, projectId: pid })
   }
   return { sources, keys, created: ensured.created }
 }

@@ -198,12 +198,11 @@ describe('источники регистраций', () => {
       ).rejects.toThrow(/foreign key/)
     })
 
-    it('ключ источника проекта A даёт проект A и воронку источника', async () => {
+    it('ключ источника проекта A даёт источник и проект A', async () => {
       const { source, key } = await createSource()
       expect(await intakeSourceByKey(h.appDb, key)).toEqual({
         id: source.id,
         projectId: projectA,
-        pipelineId: pipelineA,
       })
       const { source: sourceB, key: keyB } = await createSource({
         project: projectB,
@@ -212,7 +211,6 @@ describe('источники регистраций', () => {
       expect(await intakeSourceByKey(h.appDb, keyB)).toEqual({
         id: sourceB.id,
         projectId: projectB,
-        pipelineId: pipelineB,
       })
     })
   })
@@ -438,7 +436,6 @@ describe('источники регистраций', () => {
       expect(await intakeSourceByKey(h.appDb, newKey)).toEqual({
         id: rotated.source.id,
         projectId: projectA,
-        pipelineId: pipelineA,
       })
       // Принятый ключ проходит проверку: неизвестный путь приёма — 404, а не 401.
       const passed = await intake(newKey, '/intake/unknown')

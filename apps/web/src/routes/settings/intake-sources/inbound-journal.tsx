@@ -18,8 +18,9 @@ import { Badge, type BadgeTone } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Skeleton } from '../../../ui/feedback.tsx'
 import { Field, Select } from '../../../ui/field.tsx'
+import { useLocalName } from '../fields/fields-data.ts'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
-import { useDateFormat, useErrorText, useFieldName } from './intake-sources-format.ts'
+import { useDateFormat, useErrorText } from './intake-sources-format.ts'
 
 // Журнал входящих источника (тикет crm-intake/07) внутри его карточки: запросы за 30 дней,
 // новые сверху, фильтр по итогу, подгрузка курсором. Строка раскрывается с сырым телом — в нём
@@ -120,7 +121,7 @@ function InboundItem({ request }: { request: InboundRequestView }) {
   const { t } = useTranslation(['intake-sources', 'common'])
   const date = useDateFormat('medium')
   const code = useProjectCode()
-  const fieldName = useFieldName()
+  const fieldName = useLocalName()
   const [open, setOpen] = useState(false)
   const bodyId = useId()
   const titleId = useId()

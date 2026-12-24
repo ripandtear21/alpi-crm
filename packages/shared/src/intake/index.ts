@@ -90,8 +90,13 @@ export interface IntakeSourceUpdateInput {
   /** Этап воронки источника; null — первый. */
   stageId?: string | null
   dealMode?: IntakeDealMode
-  /** Все соответствия источника: чего в списке нет, удаляется. */
+  /** Все соответствия источника: чего в списке нет, удаляется. Только вместе с `fieldsBefore`. */
   fields?: IntakeSourceFieldInput[]
+  /**
+   * id соответствий по порядку, какими их видел тот, кто правит. В базе уже другие —
+   * INTAKE_SOURCE_FIELDS_CHANGED: иначе чужая правка пропала бы молча.
+   */
+  fieldsBefore?: string[]
 }
 
 /** Ответ `GET /api/v1/intake-sources/:id/keys`: ключи из последних заявок источника, без значений. */
@@ -104,6 +109,7 @@ export interface IntakeSourceKeys {
  * запроса не той формы, `details.path` — какое поле; PIPELINE_NOT_FOUND — воронки нет в
  * проекте или она в архиве; STAGE_NOT_FOUND — этапа нет в воронке источника или он удалён;
  * FIELD_NOT_FOUND — действующего поля сделки с таким id нет или роль его не видит;
+ * INTAKE_SOURCE_FIELDS_CHANGED — соответствия с тех пор изменил другой человек;
  * INTAKE_SOURCE_NAME_TAKEN — название занято другим источником
  * проекта; INTAKE_SOURCE_DISABLED — источник уже отключён; INTAKE_SOURCE_ENABLED — источник
  * уже включён.
@@ -112,6 +118,7 @@ export type IntakeSourcesErrorCode =
   | 'INVALID_INTAKE_SOURCE'
   | 'INTAKE_SOURCE_NOT_FOUND'
   | 'INTAKE_SOURCE_NAME_TAKEN'
+  | 'INTAKE_SOURCE_FIELDS_CHANGED'
   | 'INTAKE_SOURCE_DISABLED'
   | 'INTAKE_SOURCE_ENABLED'
   | 'PIPELINE_NOT_FOUND'

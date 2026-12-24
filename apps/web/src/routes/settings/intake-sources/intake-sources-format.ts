@@ -1,4 +1,3 @@
-import { type FieldNames, fieldName } from '@alpi/shared'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { useOfflineText } from '../../../offline.ts'
@@ -22,10 +21,4 @@ export function useErrorText() {
     const code = error instanceof RolesApiError ? error.code : ''
     return code ? t(`errors.${code}`, { defaultValue: t('errors.unknown') }) : t('errors.unknown')
   }
-}
-
-/** Название поля сделки на языке интерфейса. */
-export function useFieldName() {
-  const { i18n } = useTranslation()
-  return (names: FieldNames) => fieldName(names, i18n.language === 'ru' ? 'ru' : 'uk')
 }
