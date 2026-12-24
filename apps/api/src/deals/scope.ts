@@ -1,4 +1,4 @@
-import type { Scope } from '@alpi/shared'
+import { can, type RolePermissions, type Scope } from '@alpi/shared'
 import { type RawBuilder, type SqlBool, sql } from 'kysely'
 import { teamScopeIds, type Viewer } from '../roles/scope.ts'
 
@@ -32,6 +32,18 @@ export function ownerInScope(owner: RawBuilder<unknown>, scope: Scope, viewer: V
 export function dealInScope(owner: RawBuilder<unknown>, scope: Scope, viewer: Viewer) {
   if (scope === 'all') return sql<SqlBool>`true`
   return sql<SqlBool>`(${owner} is null or ${ownerInScope(owner, scope, viewer)})`
+}
+
+/**
+ * Условие «сделка видна» по столбцу ответственного `owner`: dealInScope охвата чтения, а без права
+ * «сделки: смотреть» — ни одной. Корзину и слитые сделки условие не трогает.
+ */
+export function dealReadPredicate(
+  { permissions, viewer }: { permissions: RolePermissions; viewer: Viewer },
+  owner: RawBuilder<unknown> = sql.ref('deal.owner_id'),
+): RawBuilder<SqlBool> {
+  if (!can(permissions, 'deals', 'view')) return sql<SqlBool>`false`
+  return dealInScope(owner, permissions.scopes.deals.read, viewer)
 }
 
 /** Тот же охват в коде — для строки, уже прочитанной из базы. */

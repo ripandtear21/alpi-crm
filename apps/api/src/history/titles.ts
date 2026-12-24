@@ -1,9 +1,10 @@
-import { can, type UndoRowTrash } from '@alpi/shared'
+import { can, FIELD_ENTITY_RESOURCE, type UndoRowTrash } from '@alpi/shared'
 import { sql } from 'kysely'
 import type { Ctx } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
 import { dealInScope } from '../deals/scope.ts'
+import { fieldVisible } from '../fields/access.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
@@ -17,6 +18,8 @@ import { taskReadPredicate } from '../tasks/scope.ts'
 // (contacts/shown-name.ts, тикет crm-integrations-api/29). Удалённая окончательно, вне охвата и
 // другие виды записей (заметка, файл, товар сделки) — без названия: клиент показывает начало id,
 // и отчёт чужого отката (его видит администратор) не выдаёт больше, чем карточки.
+// Справочники (тикет crm-integrations-api/31): товар — с правом «товары: смотреть», метка — «сделки:
+// смотреть», вариант списка — если роль видит сущность и группу его поля.
 // Те же названия — у связей задач (`GET /v1/tasks?include=names`, тикет crm-build/24), но только
 // живых записей (`live`): карточка записи из корзины отвечает 404, и имени у неё нет ни у кого.
 
@@ -100,7 +103,11 @@ export async function recordTitles(
   const contacts = idsOf('contact')
   const organizations = idsOf('organization')
   const tasks = idsOf('task')
-  if (deals.length + contacts.length + organizations.length + tasks.length === 0) return titles
+  const products = idsOf('product')
+  const labels = idsOf('deal_label')
+  const options = idsOf('field_option')
+  const lists = [deals, contacts, organizations, tasks, products, labels, options]
+  if (lists.every((ids) => ids.length === 0)) return titles
   const access = await requestAccess(c)
   if (!access) return titles
   const { permissions } = access
@@ -163,6 +170,36 @@ export async function recordTitles(
           .execute()
       ).map((row) => ({ id: titleKey('task', row.id), title: row.subject })),
     )
+  }
+  if (products.length > 0 && can(permissions, 'products', 'view')) {
+    const found = await db
+      .selectFrom('product')
+      .select(['id', 'name'])
+      .where('id', 'in', products)
+      .execute()
+    rows.push(...found.map((row) => ({ id: titleKey('product', row.id), title: row.name })))
+  }
+  if (labels.length > 0 && can(permissions, 'deals', 'view')) {
+    const found = await db
+      .selectFrom('deal_label')
+      .select(['id', 'name'])
+      .where('id', 'in', labels)
+      .execute()
+    rows.push(...found.map((row) => ({ id: titleKey('deal_label', row.id), title: row.name })))
+  }
+  if (options.length > 0) {
+    const found = await db
+      .selectFrom('field_option as o')
+      .innerJoin('field_definition as f', 'f.id', 'o.field_id')
+      .select(['o.id', 'o.name_uk', 'f.entity', 'f.group_id'])
+      .where('o.id', 'in', options)
+      .execute()
+    for (const { id, name_uk, entity, group_id } of found) {
+      const visible =
+        can(permissions, FIELD_ENTITY_RESOURCE[entity], 'view') &&
+        fieldVisible(permissions, { groupId: group_id, entity })
+      if (visible) rows.push({ id: titleKey('field_option', id), title: name_uk })
+    }
   }
   for (const row of rows) if (row.title.trim() !== '') titles.set(row.id, row.title)
   return titles

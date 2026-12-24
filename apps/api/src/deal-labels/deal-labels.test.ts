@@ -1,15 +1,19 @@
-import { withProject } from '@alpi/db'
+import { randomUUID } from 'node:crypto'
+import { setPipedriveMirror, withProject } from '@alpi/db'
 import {
   DEAL_LABEL_COLORS,
   type DealLabelDeleteResult,
   type DealLabelSummary,
   fullPermissions,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENT_REPLAYED_HEADER,
+  type RolePermissions,
 } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
-import { createApiKey, createRole } from '../testing/api-key.ts'
-import { problemOf } from '../testing/problem.ts'
+import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 
 // Справочник меток сделок (тикет crm-pipedrive-look/41) — на настоящем PostgreSQL, API ходит
 // ролью приложения. Сделки и метки на сделках (их API — тикет 42) тест заводит служебным
@@ -378,7 +382,137 @@ describe('метки сделок /v1/deal-labels', () => {
   })
 
   describe('ключ API', () => {
-    it('GET — 200 по порядку; POST, PATCH, PUT, DELETE — 403 API_KEY_NOT_ALLOWED', async () => {
+    /** Проект для правок ключом: метки `projectA` сверяют другие тесты. */
+    let project: string
+    let writer: KeyClient
+
+    const keyWith = async (change: (p: RolePermissions) => void = () => {}) => {
+      const p = fullPermissions()
+      change(p)
+      return createApiKey(h, admin, project, await createRole(h, project, p))
+    }
+
+    beforeAll(async () => {
+      project = (await h.createProject(admin, 'Мітки ключа')).id
+      writer = await keyWith()
+    })
+
+    const add = async (body: object, key = writer) =>
+      json<DealLabelSummary>(await key.api('POST', '/v1/deal-labels', { body }), 201)
+
+    it('ключ создаёт метку последней, меняет название и цвет; автор в истории и журнале — ключ', async () => {
+      const last = Math.max(0, ...(await list(project)).map((label) => label.position))
+      const created = await add({ name: 'Від ключа', color: 'green' })
+      expect(created).toEqual({
+        id: expect.any(String),
+        name: 'Від ключа',
+        color: 'green',
+        position: last + 1,
+      })
+      const url = `/v1/deal-labels/${created.id}`
+      const body = { name: 'Нова назва', color: 'blue' }
+      expect(await json(await writer.api('PATCH', url, { body }))).toEqual({ ...created, ...body })
+      expect((await list(project)).find((label) => label.id === created.id)).toEqual({
+        ...created,
+        ...body,
+      })
+      const author = { actor_id: null, actor_api_key_id: writer.id }
+      const rows = await h.owner
+        .selectFrom('change_log')
+        .select(['actor_id', 'actor_api_key_id', 'field', 'before', 'after'])
+        .where('entity_type', '=', 'deal_label')
+        .where('entity_id', '=', created.id)
+        .orderBy('occurred_at')
+        .orderBy('field')
+        .execute()
+      expect(rows).toEqual([
+        { ...author, field: 'created', before: false, after: true },
+        { ...author, field: 'color', before: 'green', after: 'blue' },
+        { ...author, field: 'name', before: 'Від ключа', after: 'Нова назва' },
+      ])
+      const audit = await h.owner
+        .selectFrom('audit_log')
+        .select(['action', 'actor_id', 'actor_api_key_id'])
+        .where('entity_type', '=', 'deal_label')
+        .where('entity_id', '=', created.id)
+        .execute()
+      expect(audit.sort((a, b) => (a.action < b.action ? -1 : 1))).toEqual([
+        { ...author, action: 'deal_label.created' },
+        { ...author, action: 'deal_label.updated' },
+      ])
+    })
+
+    it('нужны права «воронки: створювати» и «змінювати», каждое своё', async () => {
+      const creator = await keyWith((p) => {
+        p.actions.pipelines = ['view', 'create']
+      })
+      const editor = await keyWith((p) => {
+        p.actions.pipelines = ['view', 'edit']
+      })
+      const label = await add({ name: 'Правами', color: 'red' }, creator)
+      const url = `/v1/deal-labels/${label.id}`
+      const denied = [
+        await editor.api('POST', '/v1/deal-labels', { body: { name: 'Ні', color: 'red' } }),
+        await creator.api('PATCH', url, { body: { color: 'blue' } }),
+      ]
+      for (const res of denied) {
+        expect(res.status).toBe(403)
+        expect(await problemOf(res)).toEqual({ code: 'PERMISSION_DENIED' })
+      }
+      expect((await editor.api('PATCH', url, { body: { color: 'blue' } })).status).toBe(200)
+    })
+
+    it('занятое название — 409, чужой проект — 404, неверное тело — 400', async () => {
+      const taken = await add({ name: 'Зайнята', color: 'red' })
+      const other = await add({ name: 'Інша', color: 'red' })
+      const foreign = await createLabel(projectB, 'Чужа для ключа')
+      const before = await list(project)
+      for (const [method, url, body, status, problem] of [
+        ['POST', '', { name: 'зайнята', color: 'red' }, 409, { code: 'LABEL_NAME_TAKEN' }],
+        ['PATCH', `/${other.id}`, { name: 'ЗАЙНЯТА' }, 409, { code: 'LABEL_NAME_TAKEN' }],
+        ['PATCH', `/${foreign.id}`, { name: 'Моя' }, 404, { code: 'LABEL_NOT_FOUND' }],
+        ['PATCH', `/${taken.id}`, { color: 'black' }, 400, pathError('INVALID_INPUT', 'color')],
+      ] as const) {
+        const res = await writer.api(method, `/v1/deal-labels${url}`, { body })
+        expect(res.status, `${method} ${url}`).toBe(status)
+        expect(await problemOf(res)).toEqual(problem)
+      }
+      expect(await list(project)).toEqual(before)
+      expect((await list(projectB)).find((label) => label.id === foreign.id)).toEqual(foreign)
+    })
+
+    it('повтор с тем же Idempotency-Key — тот же ответ: вторая метка и отказ «занято» не появляются', async () => {
+      const options = {
+        body: { name: 'Один раз', color: 'pink' },
+        headers: { [IDEMPOTENCY_KEY_HEADER]: randomUUID() },
+      }
+      const first = await json(await writer.api('POST', '/v1/deal-labels', options), 201)
+      const again = await writer.api('POST', '/v1/deal-labels', options)
+      expect(again.headers.get(IDEMPOTENT_REPLAYED_HEADER)).toBe('true')
+      expect(await json(again, 201)).toEqual(first)
+      expect((await list(project)).filter((label) => label.name === 'Один раз')).toEqual([first])
+    })
+
+    it('проект в зеркале: читать можно, создать и изменить — 409', async () => {
+      const label = await add({ name: 'Дзеркало', color: 'gray' })
+      const before = await list(project)
+      await setPipedriveMirror(h.owner, project, true)
+      try {
+        for (const [method, url, body] of [
+          ['POST', '/v1/deal-labels', { name: 'Не пройде', color: 'red' }],
+          ['PATCH', `/v1/deal-labels/${label.id}`, { color: 'red' }],
+        ] as const) {
+          const res = await writer.api(method, url, { body })
+          expect(res.status, method).toBe(409)
+          expect(await problemOf(res)).toEqual({ code: 'PROJECT_MIRROR_READ_ONLY' })
+        }
+        expect(await json(await writer.api('GET', '/v1/deal-labels'))).toEqual(before)
+      } finally {
+        await setPipedriveMirror(h.owner, project, false)
+      }
+    })
+
+    it('GET — 200 по порядку; порядок и удаление — 403 API_KEY_NOT_ALLOWED', async () => {
       const role = await createRole(h, projectA, fullPermissions())
       const key = await createApiKey(h, admin, projectA, role)
       const labels = await json<DealLabelSummary[]>(await key.api('GET', '/v1/deal-labels'))
@@ -390,8 +524,6 @@ describe('метки сделок /v1/deal-labels', () => {
 
       const target = labels[0]?.id ?? ''
       const attempts: [Method, string, unknown][] = [
-        ['POST', '/v1/deal-labels', { name: 'Від ключа', color: 'green' }],
-        ['PATCH', `/v1/deal-labels/${target}`, { name: 'Ключем' }],
         ['PUT', '/v1/deal-labels/order', { ids: labels.map((l) => l.id) }],
         ['DELETE', `/v1/deal-labels/${target}`, undefined],
       ]
@@ -427,13 +559,13 @@ describe('метки сделок /v1/deal-labels', () => {
       expect(seen).toEqual(await list(projectB))
     })
 
-    it('GET /v1/deal-labels — в описании OpenAPI с примером, изменения — нет', async () => {
+    it('описание OpenAPI: список, создание и правка — с примерами, порядка и удаления нет', async () => {
       const doc = (await (await h.request('GET', '/v1/openapi.json')).json()) as {
         paths: Record<string, Record<string, { responses: Record<string, unknown> }>>
       }
-      expect(Object.keys(doc.paths['/deal-labels'] ?? {})).toEqual(['get'])
+      expect(Object.keys(doc.paths['/deal-labels'] ?? {}).sort()).toEqual(['get', 'post'])
+      expect(Object.keys(doc.paths['/deal-labels/{id}'] ?? {})).toEqual(['patch'])
       expect(JSON.stringify(doc.paths['/deal-labels']?.get?.responses['200'])).toContain('example')
-      expect(doc.paths['/deal-labels/{id}']).toBeUndefined()
       expect(doc.paths['/deal-labels/order']).toBeUndefined()
     })
   })

@@ -77,7 +77,19 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * контакты и организации — созданный операцией контакт уходит в корзину после её сделок. Отдельные
  * задачи — последними.
  */
-const ENTITY_ORDER = ['deal_product', 'note', 'file', 'deal', 'contact', 'organization', 'task']
+const ENTITY_ORDER = [
+  'deal_product',
+  'note',
+  'file',
+  'deal',
+  'contact',
+  'organization',
+  'task',
+  // Справочники — последними: записи к этому времени уже вернули прежние значения.
+  'field_option',
+  'product',
+  'deal_label',
+]
 
 /** Поля-состояния: значение — время, но важно только, есть ли оно (в корзине, в архиве). */
 const STATE_FIELDS = ['deletedAt', 'archivedAt'] as const
@@ -602,8 +614,8 @@ async function planGroup(
   const inIds = sql.join(ids)
   const states = await handler.states(trx, ids, { lock })
 
-  // Созданное откатываемыми операциями: id → время создания. Задачи в history_operation_created не
-  // попадают — о них говорит строка истории CREATED_FIELD.
+  // Созданное откатываемыми операциями: id → время создания. Задачи, товары, варианты списков и метки
+  // в history_operation_created не попадают — о них говорит строка истории CREATED_FIELD.
   const createdRows = sql<{ entity_id: string; created_at: Date }>`
     select entity_id, created_at from history_operation_created
     where entity_type = ${type} and entity_id in (${inIds}) and ${anyOf('operation_id', operationIds)}

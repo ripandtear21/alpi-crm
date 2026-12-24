@@ -1,8 +1,10 @@
-import { withProject } from '@alpi/db'
+import { setPipedriveMirror, withProject } from '@alpi/db'
+import { fullPermissions, type RolePermissions } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import { contactsQuery, rankedRows, setSimilarityThreshold, type TextMatches } from './match.ts'
 import { dealsByNameQuery, dealsQuery, parseQuery, type SearchResponse } from './search.ts'
@@ -392,6 +394,105 @@ describe('быстрый поиск', () => {
       deals: { items: [], hasMore: false },
       contacts: { items: [], hasMore: false },
       organizations: { items: [], hasMore: false },
+    })
+  })
+
+  describe('ключом API (тикет crm-integrations-api/31)', () => {
+    const keyWith = async (change: (p: RolePermissions) => void = () => {}, project = projectA) => {
+      const p = fullPermissions()
+      change(p)
+      return createApiKey(h, admin, project, await createRole(h, project, p))
+    }
+    const byKey = async (key: KeyClient, q: string, more = '') => {
+      const res = await key.api('GET', `/v1/search?q=${encodeURIComponent(q)}${more}`)
+      expect(res.status).toBe(200)
+      return (await res.json()) as SearchResponse
+    }
+
+    it('ответ — тот же, что сессии с теми же правами: сделки, контакты, организации, телефон', async () => {
+      const key = await keyWith()
+      await deal('Комета угода', null)
+      await contact({ firstName: 'Комета', phone: '+380507770011', email: 'kometa@example.com' })
+      await h.owner
+        .insertInto('organization')
+        .values({ project_id: projectA, name: 'Комета школа' })
+        .execute()
+      for (const q of ['Комета', '050 777 00 11', 'kometa@example.com', 'к']) {
+        expect(await byKey(key, q), q).toEqual(await search(admin, q))
+      }
+      const found = await byKey(key, 'Комета')
+      expect([found.deals, found.contacts, found.organizations].map((g) => g.items.length)).toEqual(
+        [1, 1, 1],
+      )
+    })
+
+    it('охват «свои»: чужих записей нет, общая очередь и созданный ключом контакт — есть', async () => {
+      const own = await keyWith((p) => {
+        p.scopes.deals.read = 'own'
+        p.scopes.contacts.read = 'own'
+      })
+      const foreign = await deal('Метеор чужий', manager.id)
+      const queue = await deal('Метеор черга', null)
+      await contact({ firstName: 'Метеор', phone: '+380507770022', createdBy: manager.id })
+      const created = await own.api('POST', '/v1/contacts', { body: { firstName: 'Метеор' } })
+      expect(created.status).toBe(201)
+      const { id } = (await created.json()) as { id: string }
+
+      const found = await byKey(own, 'Метеор')
+      expect(ids(found.deals)).toEqual([queue])
+      expect(ids(found.contacts)).toEqual([id])
+      expect(ids((await byKey(own, '0507770022')).contacts)).toEqual([])
+      expect(ids((await search(admin, 'Метеор')).deals)).toContain(foreign)
+    })
+
+    it('без права «смотреть» группа пустая; по контакту сделку тоже не найти', async () => {
+      const key = await keyWith((p) => {
+        p.actions.contacts = []
+        p.actions.organizations = []
+      })
+      const holder = await contact({ firstName: 'Болід', phone: '+380507770033' })
+      const id = await deal('Болід угода', null)
+      await h.owner
+        .updateTable('deal')
+        .set({ primary_contact_id: holder })
+        .where('id', '=', id)
+        .execute()
+      expect(ids((await byKey(key, 'Болід')).deals)).toEqual([id])
+      expect((await byKey(key, 'Болід')).contacts).toEqual({ items: [], hasMore: false })
+      const nothing = { items: [], hasMore: false }
+      expect(await byKey(key, '0507770033', '&deals_by_contact=true')).toEqual({
+        deals: nothing,
+        contacts: nothing,
+        organizations: nothing,
+      })
+      const full = await byKey(await keyWith(), '0507770033', '&deals_by_contact=true')
+      expect(full.deals.items).toEqual([
+        expect.objectContaining({ id, contact: expect.objectContaining({ firstName: 'Болід' }) }),
+      ])
+    })
+
+    it('ключ видит только свой проект; в зеркале поиск работает; длинный запрос — 400', async () => {
+      await contact({ firstName: 'Астероїд' })
+      const inB = await contact({ firstName: 'Астероїд', project: projectB })
+      const keyB = await keyWith(() => {}, projectB)
+      expect(ids((await byKey(keyB, 'Астероїд')).contacts)).toEqual([inB])
+      await setPipedriveMirror(h.owner, projectB, true)
+      try {
+        expect(ids((await byKey(keyB, 'Астероїд')).contacts)).toEqual([inB])
+      } finally {
+        await setPipedriveMirror(h.owner, projectB, false)
+      }
+      const long = await keyB.api('GET', `/v1/search?q=${'а'.repeat(201)}`)
+      expect(long.status).toBe(400)
+      expect(await problemOf(long)).toEqual(pathError('INVALID_SEARCH', 'q'))
+    })
+
+    it('маршрут — в описании OpenAPI, с примером', async () => {
+      const doc = (await (await h.request('GET', '/v1/openapi.json')).json()) as {
+        paths: Record<string, Record<string, { responses: Record<string, unknown> }>>
+      }
+      expect(Object.keys(doc.paths['/search'] ?? {})).toEqual(['get'])
+      expect(JSON.stringify(doc.paths['/search']?.get?.responses['200'])).toContain('example')
     })
   })
 

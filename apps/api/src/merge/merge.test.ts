@@ -359,11 +359,12 @@ describe('слияние контактов с откатом', () => {
         ],
         phones: [fresh],
         emails: [e2],
-        deals: 1,
-        participations: 1,
+        // Чужие сделки перейдут, но числа их не видно — только признак (тикет crm-deals/30).
+        deals: 0,
+        participations: 0,
         notes: 1,
         files: 1,
-        dealsOutOfScope: 2,
+        dealsHidden: true,
       })
       // Предпросмотр ничего не пишет.
       expect((await contactRow(second.id))?.merged_into_id).toBeNull()
@@ -408,6 +409,23 @@ describe('слияние контактов с откатом', () => {
         .execute()
       expect(hiddenPhones.map((p) => p.phone)).toEqual([shared])
       expect(hidden?.last_name).toBe('Друга')
+    })
+
+    it('заметка в корзине: предпросмотр её не считает, но переходит и она (тикет crm-deals/30)', async () => {
+      const survivor = await createContact({})
+      const second = await createContact({})
+      const live = await addNote(second.id)
+      const trashed = await addNote(second.id, 'Видалена')
+      const path = `/v1/contacts/${second.id}/notes/${trashed}`
+      expect((await call(admin, 'DELETE', path)).status).toBe(204)
+      const preview = await ok<MergePreview>(
+        await call(admin, 'POST', `/v1/contacts/${survivor.id}/merge/preview`, {
+          merge_contact_id: second.id,
+        }),
+      )
+      expect(preview.notes).toBe(1)
+      await merged(survivor.id, second.id)
+      expect([await noteOwner(live), await noteOwner(trashed)]).toEqual([survivor.id, survivor.id])
     })
 
     it('контакт с собой, слитый и в корзине — отказы', async () => {

@@ -1,12 +1,21 @@
-import { FIELD_ENTITIES, FIELD_TYPES } from '@alpi/shared'
+import { FIELD_ENTITIES, FIELD_NAME_MAX_LENGTH, FIELD_TYPES } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
-import { IdSchema, IsoTimeSchema, jsonContent, keyRoute, pathParams } from '../openapi/openapi.ts'
+import { requirePermission } from '../middleware/permissions.ts'
+import {
+  IdSchema,
+  IsoTimeSchema,
+  jsonBody,
+  jsonContent,
+  keyRoute,
+  pathParams,
+} from '../openapi/openapi.ts'
 
-// Описания пользовательских полей и их групп для ключа API (тикет crm-integrations-api/01):
-// только чтение. Право — «смотреть» сущность поля: она в запросе или у самого поля, поэтому его
+// Описания пользовательских полей и их групп для ключа API: чтение (тикет crm-integrations-api/01) и
+// варианты списков — добавить, переименовать, в архив (тикет crm-integrations-api/31, право «поля:
+// изменять»). Право чтения — «смотреть» сущность поля: она в запросе или у самого поля, поэтому его
 // проверяет обработчик (entityReader, fields/common.ts), а не requirePermission маршрута.
-// Группы, скрытые от роли, и их поля не отдаются. Изменение полей, вариантов и групп ключу не
-// открыто. Списки отдаются целиком, массивом, как их читает apps/web. Примеры — выдуманные.
+// Группы, скрытые от роли, и их поля не отдаются. Изменение самих полей и групп и порядок вариантов
+// ключу не открыты. Списки отдаются целиком, массивом, как их читает apps/web. Примеры — выдуманные.
 
 const EXAMPLE_IDS = {
   group: '7c3f1a9e-5b2d-4e86-9a4c-8d0e6f2b1c75',
@@ -173,6 +182,84 @@ export const getFieldRoute = keyRoute({
   request: { params: pathParams({ id: EXAMPLE_IDS.field }) },
   responses: {
     200: { description: 'Поле', content: jsonContent(FieldSchema, FIELD_EXAMPLE) },
+  },
+})
+
+const OptionInput = {
+  nameUk: z
+    .string()
+    .openapi({ description: 'Название по-украински', maxLength: FIELD_NAME_MAX_LENGTH }),
+  nameRu: z.string().nullable().optional().openapi({
+    description: 'Название по-русски; null — убрать',
+    maxLength: FIELD_NAME_MAX_LENGTH,
+  }),
+}
+
+const OPTION_EXAMPLE = {
+  id: EXAMPLE_IDS.nextOption,
+  nameUk: 'Індивідуальні',
+  nameRu: null,
+  position: 2,
+  archivedAt: null,
+}
+
+const OPTION_REFUSALS =
+  'Поля нет в проекте или его группа скрыта от роли — 404 `NOT_FOUND`; у поля не список — 422 ' +
+  '`FIELD_OPTIONS_NOT_ALLOWED`; поле ждёт окончательного удаления — 409 `FIELD_PURGE_PENDING`. ' +
+  'Право «поля: изменять».'
+
+export const createFieldOptionRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/options',
+  tags: ['Справочники'],
+  summary: 'Добавить вариант списка',
+  description:
+    'Новый вариант поля `single_option` или `multi_option` — последним. Название может ' +
+    `повторяться. ${OPTION_REFUSALS}`,
+  middleware: [requirePermission('fields', 'edit')],
+  request: {
+    params: pathParams({ id: EXAMPLE_IDS.field }),
+    ...jsonBody(z.strictObject(OptionInput), { nameUk: 'Індивідуальні' }),
+  },
+  responses: {
+    201: {
+      description: 'Вариант добавлен',
+      content: jsonContent(FieldOptionSchema, OPTION_EXAMPLE),
+    },
+  },
+})
+
+export const updateFieldOptionRoute = keyRoute({
+  method: 'put',
+  path: '/{id}/options/{optionId}',
+  tags: ['Справочники'],
+  summary: 'Изменить вариант списка',
+  description:
+    'Переименовать, убрать в архив (`archived: true`) или вернуть. Меняются только переданные ' +
+    `поля; у записей значение остаётся: они хранят id варианта. ${OPTION_REFUSALS}`,
+  middleware: [requirePermission('fields', 'edit')],
+  request: {
+    params: pathParams({ id: EXAMPLE_IDS.field, optionId: EXAMPLE_IDS.nextOption }),
+    ...jsonBody(
+      z.strictObject({
+        ...OptionInput,
+        nameUk: OptionInput.nameUk.optional(),
+        archived: z
+          .boolean()
+          .optional()
+          .openapi({ description: 'true — в архив, false — вернуть из архива' }),
+      }),
+      { archived: true },
+    ),
+  },
+  responses: {
+    200: {
+      description: 'Вариант после изменения',
+      content: jsonContent(FieldOptionSchema, {
+        ...OPTION_EXAMPLE,
+        archivedAt: '2026-01-20T09:30:00.000Z',
+      }),
+    },
   },
 })
 

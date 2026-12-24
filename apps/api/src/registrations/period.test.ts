@@ -1,5 +1,5 @@
 import { withProject } from '@alpi/db'
-import { fullPermissions, type Page, type RolePermissions } from '@alpi/shared'
+import { fullPermissions, type Page, type RolePermissions, type Scope } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { encodePageCursor } from '../filters/page.ts'
@@ -24,10 +24,12 @@ function permissions(change: (p: RolePermissions) => void = () => {}): RolePermi
 type Client = (path: string) => Promise<Response>
 
 /** Читатель-ключ с охватом сделок `dealScope` — для проверок самого запроса. */
-const readerFor = (db: Reader['db'], dealScope: Reader['dealScope']): Reader => ({
+const readerFor = (db: Reader['db'], dealScope: Scope): Reader => ({
   db,
   viewer: { userId: null, teamUserIds: [] },
-  dealScope,
+  permissions: permissions((p) => {
+    p.scopes.deals.read = dealScope
+  }),
   contactScope: null,
 })
 

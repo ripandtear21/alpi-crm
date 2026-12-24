@@ -175,10 +175,10 @@ describe('контакты и организации', () => {
         'GET',
         `/v1/contacts?phone=${encodeURIComponent(p2.spaced)}`,
       )
-      // Поиск по телефону — страница выдачи /api/v1 (тикет crm-api/04). Блок «З Pipedrive» — только
-      // в карточке (тикет crm-deals/23).
-      const { fromPipedrive, ...listed } = read(contact)
-      expect(fromPipedrive).toBeNull()
+      // Поиск по телефону — страница выдачи /api/v1 (тикет crm-api/04). Блок «З Pipedrive» (тикет
+      // crm-deals/23) и отметка о недоступных записях (crm-deals/30) — только в карточке.
+      const { fromPipedrive, hasHiddenRecords, ...listed } = read(contact)
+      expect([fromPipedrive, hasHiddenRecords]).toEqual([null, false])
       expect(await json<ContactSearchPage>(byPhone)).toEqual({
         data: [listed],
         next_cursor: null,

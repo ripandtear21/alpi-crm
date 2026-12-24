@@ -360,7 +360,10 @@ const BY_SYNC = -3
 const isLive = (state: CopyState | undefined) => state !== undefined && state >= SEVERAL
 const projectsOf = (ctx: LoadContext) => [...ctx.projects].sort()
 
-/** Копии записей со ссылкой типа `link`: idKey → состояние; строки нет — нет и копии. */
+/**
+ * Копии записей со ссылкой типа `link`: idKey → состояние; строки нет — нет и копии. Но заметка,
+ * которую удалил пользователь, а корзина уже стёрла, помнит об этом в ссылке (removed_version, 0087).
+ */
 async function copyStates(
   ctx: LoadContext,
   link: CopyLink,
@@ -380,12 +383,14 @@ async function copyStates(
           live: boolean | null
           deleted_by: string | null
           deleted_by_api_key_id: string | null
+          purged: boolean
         }>`
           select l.external_id as id,
             case when t.id is not null then t.deleted_at is null end as live,
-            t.deleted_by, t.deleted_by_api_key_id
+            t.deleted_by, t.deleted_by_api_key_id,
+            t.id is null and l.removed_version is not null as purged
           from (
-            select external_id, entity_id from external_link
+            select external_id, entity_id, removed_version from external_link
             where project_id = ${projectId} and source = ${PIPEDRIVE_SOURCE}
               and entity_type = ${link} and external_id > ${after}
             order by external_id
@@ -397,12 +402,15 @@ async function copyStates(
         return page.rows
       }),
     )
-    for await (const { id, live, ...trash } of rows) {
-      if (live === null) continue
+    for await (const { id, live, purged, ...trash } of rows) {
+      if (live === null && !purged) continue
       const key = idKey(id)
       const known = found.get(key)
       if (live) found.set(key, isLive(known) ? SEVERAL : at)
-      else found.set(key, Math.max(known ?? BY_SYNC, trashedBySomeone(trash) ? BY_USER : BY_SYNC))
+      else {
+        const byUser = purged || trashedBySomeone(trash)
+        found.set(key, Math.max(known ?? BY_SYNC, byUser ? BY_USER : BY_SYNC))
+      }
     }
   }
   return found

@@ -42,6 +42,9 @@ import { Button } from '../../ui/button.tsx'
 // (у сделок вдобавок «передача угод»), команды, участие администратора и своё собственное — только
 // администратор.
 
+/** Пояснение под «Приймає нові угоди»: одно на столбец, на него ссылается каждая галочка. */
+const ACCEPTS_HINT_ID = 'members-accepts-hint'
+
 /** Текст ошибки API: сначала коды участников, затем коды ролей. */
 export function useApiErrorText() {
   const { t } = useTranslation('settings')
@@ -246,7 +249,12 @@ function MembersEditor({
               <th scope="col">{t('members.user')}</th>
               <th scope="col">{t('members.role')}</th>
               <th scope="col">{t('members.team')}</th>
-              <th scope="col">{t('members.acceptsNewDeals')}</th>
+              <th scope="col" className="members__accepts">
+                {t('members.acceptsNewDeals')}
+                <span className="members__hint" id={ACCEPTS_HINT_ID}>
+                  {t('members.acceptsHint')}
+                </span>
+              </th>
               <th scope="col">{t('members.status')}</th>
             </tr>
           </thead>
@@ -541,6 +549,7 @@ function MemberRow({
         <input
           type="checkbox"
           aria-label={t('members.acceptsOf', { name: who })}
+          aria-describedby={ACCEPTS_HINT_ID}
           checked={member.acceptsNewDeals}
           disabled={pending || !editable}
           onChange={(event) => onAccepts(event.target.checked)}

@@ -605,7 +605,8 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     language: { column: ref('contact.language'), cast: 'text' },
     organization: { column: ref('contact.organization_id'), cast: 'uuid' },
     possibleDuplicate: { truthy: sql<SqlBool>`(contact.possible_duplicate)` },
-    // Владелец (тикет crm-pipedrive-look/46): «я» — тот, кто смотрит; на охват не влияет.
+    // Владелец (тикет crm-pipedrive-look/46): «я» — тот, кто смотрит. Охват по
+    // владельцу — не здесь, а в contacts/scope.ts (тикет crm-deals/30).
     owner: { column: ref('contact.owner_id'), cast: 'text', user: true },
     createdBy: { column: ref('contact.created_by'), cast: 'text', user: true },
     createdAt: { column: ref('contact.created_at'), cast: 'timestamptz' },

@@ -11,7 +11,7 @@ import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
 import { noteStartOf } from '../notes/start.ts'
-import { registrationInScope } from '../registrations/scope.ts'
+import { registrationReadPredicate } from '../registrations/scope.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
@@ -86,8 +86,17 @@ export interface TimelineItem {
     mergedDealId?: string
     operation?: TimelineOperation
   }
-  /** `truncated` — в `text` только начало длинной заметки. */
-  note?: { text: string; truncated: boolean; updatedAt: string }
+  /**
+   * `truncated` — в `text` только начало длинной заметки. `editedAt`, `editedByName` — когда и кто
+   * последним изменил текст (тикет crm-deals/30); null — не меняли.
+   */
+  note?: {
+    text: string
+    truncated: boolean
+    updatedAt: string
+    editedAt: string | null
+    editedByName: string | null
+  }
   /** `url` — адрес внешней ссылки; тогда типа и размера нет: содержимое на другом сайте. */
   file?: { name: string; url: string | null; contentType: string | null; size: number | null }
   task?: TimelineTask
@@ -179,6 +188,8 @@ interface TimelineRow {
   operation_kind: TimelineOperation['kind'] | null
   undo_of_id: string | null
   undo_of_action: string | null
+  note_edited_at: Date | null
+  note_editor_name: string | null
   task_subject: string | null
   task_type_name: string | null
   task_type_icon: TaskTypeIcon | null
@@ -199,7 +210,7 @@ interface TimelineRow {
 
 /** Что из просмотров вебинара видно читающему ленту. */
 interface ViewsAccess {
-  /** Регистрация `r` со сделкой `d` видна — правило registrations.ts. */
+  /** Регистрация `r` со сделкой `d` видна — registrationReadPredicate. */
   registration: RawBuilder<unknown>
   /** Лента сделки: её основной контакт, если он в охвате чтения. */
   dealContactId: string | null
@@ -208,9 +219,7 @@ interface ViewsAccess {
 async function viewsAccess(c: Ctx, entity: EntityRef, viewer: Viewer): Promise<ViewsAccess> {
   const db = c.get('db')
   const { permissions } = c.get('access')
-  const registration = can(permissions, 'deals', 'view')
-    ? registrationInScope(permissions.scopes.deals.read, viewer)
-    : sql`false`
+  const registration = registrationReadPredicate({ permissions, viewer })
   if (entity.type !== 'deal' || !can(permissions, 'contacts', 'view')) {
     return { registration, dealContactId: null }
   }
@@ -414,6 +423,8 @@ function item(row: TimelineRow): TimelineItem {
         note: {
           ...notePreview(row.text ?? ''),
           updatedAt: new Date(row.updated_at ?? 0).toISOString(),
+          editedAt: isoOrNull(row.note_edited_at),
+          editedByName: row.note_editor_name,
         },
       }
     case 'file':
@@ -509,6 +520,7 @@ async function timeline(
       wv.registration_id is not null as view_registered, wv.phone as view_phone,
       wv.dial_code as view_dial_code, wv.email as view_email,
       o.kind as operation_kind, o.undo_of_id, uj.action as undo_of_action,
+      nt.edited_at as note_edited_at, coalesce(nu.name, nk.name) as note_editor_name,
       tk.subject as task_subject, tt.name as task_type_name, tt.icon as task_type_icon,
       to_char(tk.start_date, 'YYYY-MM-DD') as task_start_date,
       to_char(tk.start_time, 'HH24:MI') as task_start_time, tk.done_at as task_done_at,
@@ -525,6 +537,9 @@ async function timeline(
     left join history_operation o on o.id = t.operation_id
     left join history_operation uo on uo.id = o.undo_of_id
     left join bulk_job uj on uj.id = uo.bulk_job_id
+    left join note nt on t.kind = 'note' and nt.id = t.id
+    left join "user" nu on nu.id = nt.edited_by
+    left join api_key nk on nk.id = nt.edited_by_api_key_id
     left join task tk on t.kind = 'task' and tk.id = t.id
     left join task_type tt on tt.id = tk.type_id
     left join webinar_view wv on t.kind = 'webinar_view' and wv.id = t.id
