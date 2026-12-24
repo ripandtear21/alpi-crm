@@ -342,7 +342,7 @@ describe('отмена правок справочников ключом', () =
       expect((await value(created.id))?.archivedAt).toBeNull()
     })
 
-    it('у откатывающего уже нет права «настройки проекта» — ничего не меняется, в отчёте NO_PERMISSION', async () => {
+    it('у откатывающего отняли роль администратора — ничего не меняется, в отчёте NO_PERMISSION', async () => {
       const key = await newKey()
       const created = await add(key)
       const second = await h.signIn('user')

@@ -53,6 +53,19 @@ describe('справочники результатов и языков (0088_va
       .execute()
     project = (await createProject(owner, { code: 'lists-a', name: 'Проєкт A' })).id
     other = (await createProject(owner, { code: 'lists-b', name: 'Проєкт B' })).id
+    // Ответственный задачи — участник проекта.
+    await owner
+      .insertInto('project_member')
+      .values({
+        project_id: project,
+        user_id: 'author',
+        role_id: owner
+          .selectFrom('role')
+          .select('id')
+          .where('project_id', '=', project)
+          .where('is_admin', '=', true),
+      })
+      .execute()
   })
 
   afterAll(async () => {

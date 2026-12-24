@@ -378,6 +378,7 @@ describe('справочники результатов задач и языко
         await call(admin, 'POST', '/filters', {
           type: 'tasks',
           name: 'Голосові',
+          visibility: 'personal',
           conditions: { and: [{ field: 'result', op: 'eq', value: 'voicemail' }] },
         }),
         201,

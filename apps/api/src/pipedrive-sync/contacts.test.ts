@@ -1445,10 +1445,10 @@ describe('запись', () => {
     const values = () =>
       sync.owner.selectFrom('contact_language').select(['project_id', 'code']).execute()
     const before = await values()
-    const raw = { ...persons[0], id: 962, org_id: null, language: 'Есперанто' }
+    const raw = { ...persons[0], id: 979, org_id: null, language: 'Есперанто' }
     const written = await upsertContact(ctxContacts, raw, targets(alpi))
     expect(written).toMatchObject([{ outcome: 'created' }])
-    expect(await contactRow(await copyIn('contact', 962, alpi))).toMatchObject({
+    expect(await contactRow(await copyIn('contact', 979, alpi))).toMatchObject({
       first_name: 'Вигадана',
       language: null,
     })
