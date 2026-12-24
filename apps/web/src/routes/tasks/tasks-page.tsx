@@ -79,6 +79,7 @@ import {
   storeTasksMenu,
   type TasksSearch,
   tasksMenuFromSearch,
+  tasksSearchDay,
   tasksSearchOf,
 } from './tasks-selection.ts'
 import '../deals/list/lists.css'
@@ -211,8 +212,9 @@ export function TasksPage({
   const completeTask = useCompleteTask(projectId)
   const format = useFormat()
 
-  const [quick, setQuick] = useState<QuickFilter>('todo')
-  const [range, setRange] = useState({ from: '', to: '' })
+  const linkDay = tasksSearchDay(search)
+  const [quick, setQuick] = useState<QuickFilter>(linkDay === null ? 'todo' : 'period')
+  const [range, setRange] = useState({ from: linkDay ?? '', to: linkDay ?? '' })
   const [menu, setMenu] = useState<ListMenuState>(() => initialTasksMenu(search, userId, projectId))
   const [editor, setEditor] = useState<EditorState | null>(null)
   // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
@@ -323,16 +325,24 @@ export function TasksPage({
     if (written.current === null) {
       written.current = searchKey
       // Выбор из памяти браузера — в адрес, чтобы «назад» и закладка вернули его же.
-      if (!hasTasksSearch(search)) writeSearch(menu)
+      // День из ссылки уже стал быстрым фильтром, из адреса он уходит.
+      if (!hasTasksSearch(search) || linkDay !== null) writeSearch(menu)
       return
     }
     if (searchKey === written.current) return
+    if (linkDay !== null) {
+      refilter(() => {
+        setQuick('period')
+        setRange({ from: linkDay, to: linkDay })
+      })
+    }
     if (!hasTasksSearch(search)) {
       writeSearch(menu)
       return
     }
     written.current = searchKey
     const next = tasksMenuFromSearch(search)
+    if (linkDay !== null) writeSearch(next)
     if (JSON.stringify(tasksSearchOf(next)) === JSON.stringify(tasksSearchOf(menu))) return
     setMenu(next)
     setQuickKey((n) => n + 1)

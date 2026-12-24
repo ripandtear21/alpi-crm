@@ -8,6 +8,7 @@ import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 import {
+  DEFAULT_MORNING_HOUR,
   DEFAULT_REMINDER_MINUTES,
   type NotificationKind,
   REMINDER_MINUTES,
@@ -20,7 +21,9 @@ import {
 // - GET /unread-count — число своих непрочитанных: колокольчик перечитывает его раз в 30 с;
 // - POST /read { ids? } — отметить прочитанными свои: `ids` — эти, без `ids` — все; чужие и
 //   несуществующие id молча пропускаются — ответ не выдаёт, есть ли такое уведомление;
-// - GET /settings, PUT /settings { reminderMinutes } — за сколько минут напоминать.
+// - GET /settings, PUT /settings { reminderMinutes?, morningHour? } — за сколько минут напоминать и в
+//   котором часу — о задачах дня без времени (0–23, null — не напоминать; тикет crm-tasks/18). Чего нет
+//   в теле, то не меняется.
 // - Каждый запрос — с условием `user_id = текущий` (кроме RLS проекта): участник видит и
 //   отмечает только свои уведомления. Задача уведомления показывается, только если она не в
 //   корзине и в охвате чтения задач пользователя (tasks/scope.ts), иначе `task: null`. Так же сделка
@@ -57,7 +60,7 @@ export interface NotificationActor {
 export interface NotificationView {
   id: string
   kind: NotificationKind
-  /** Больше 1 — «вам передали N задач» (тогда `task` — null). */
+  /** Больше 1 — «вам передали N задач» или «на сегодня N задач» (тогда `task` — null). */
   count: number
   /** Сделка повторной заявки; null — другой вид, или сделка удалена либо вне охвата чтения. */
   deal: { id: string; title: string } | null
@@ -67,6 +70,8 @@ export interface NotificationView {
   task: NotificationTask | null
   /** Начало задачи, о котором напомнили (ISO); у «призначили» — null. */
   taskStartAt: string | null
+  /** День утреннего напоминания (YYYY-MM-DD); у остальных — null. */
+  taskDay: string | null
   /** Автор «призначили»; у напоминания — null. */
   actor: NotificationActor | null
   createdAt: string
@@ -89,6 +94,8 @@ export interface MarkReadResult {
 
 export interface NotificationSettings {
   reminderMinutes: ReminderMinutes
+  /** Час утреннего напоминания о задачах без времени, 0–23; null — выключено. */
+  morningHour: number | null
 }
 
 type Result<T> = Outcome<T, NotificationsErrorCode>
@@ -130,6 +137,7 @@ interface Row {
   kind: NotificationKind
   count: number
   task_start_at: Date | null
+  task_day: string | null
   created_at: Date
   read_at: Date | null
   cursor_at: string
@@ -165,6 +173,7 @@ function view(row: Row): NotificationView {
           }
         : null,
     taskStartAt: isoOrNull(row.task_start_at),
+    taskDay: row.task_day,
     actor:
       row.actor_user_id !== null
         ? { type: 'user', id: row.actor_user_id, name: row.actor_user_name ?? '' }
@@ -201,6 +210,7 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
     : sql`false`
   const { rows } = await sql<Row>`
     select n.id, n.kind, n.count, n.task_start_at, n.created_at, n.read_at,
+      to_char(n.task_day, 'YYYY-MM-DD') as task_day,
       ${CURSOR_AT_SQL} as cursor_at,
       t.id as task_id, t.subject as task_subject,
       to_char(t.start_date, 'YYYY-MM-DD') as task_start_date,
@@ -273,39 +283,49 @@ async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
   return ok({ updated: Number(result.numUpdatedRows) })
 }
 
+/** Строка настройки → ответ; строки нет — умолчания. */
+const settingsView = (
+  row: { reminder_minutes: number; morning_hour: number | null } | undefined,
+): NotificationSettings => ({
+  reminderMinutes: (row?.reminder_minutes ?? DEFAULT_REMINDER_MINUTES) as ReminderMinutes,
+  morningHour: row === undefined ? DEFAULT_MORNING_HOUR : row.morning_hour,
+})
+
 async function readSettings(c: Ctx): Promise<NotificationSettings> {
   const row = await c
     .get('db')
     .selectFrom('notification_setting')
-    .select('reminder_minutes')
+    .select(['reminder_minutes', 'morning_hour'])
     .where('project_id', '=', c.get('projectId'))
     .where('user_id', '=', recipientOf(c))
     .executeTakeFirst()
-  return {
-    reminderMinutes: (row?.reminder_minutes ?? DEFAULT_REMINDER_MINUTES) as ReminderMinutes,
-  }
+  return settingsView(row)
 }
 
+const isHour = (value: unknown): value is number =>
+  Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 23
+
 async function saveSettings(c: Ctx): Promise<Result<NotificationSettings>> {
-  const minutes = (await readBody(c))?.reminderMinutes
-  if (!REMINDER_MINUTES.includes(minutes as ReminderMinutes)) return invalid('reminderMinutes')
+  const { reminderMinutes: minutes, morningHour: hour } = (await readBody(c)) ?? {}
+  if (hour !== undefined && hour !== null && !isHour(hour)) return invalid('morningHour')
+  // Пустое тело — отказ о прежнем поле, как до morningHour.
+  if (minutes === undefined ? hour === undefined : !REMINDER_MINUTES.includes(minutes as never)) {
+    return invalid('reminderMinutes')
+  }
+  const change = {
+    ...(minutes === undefined ? {} : { reminder_minutes: minutes as ReminderMinutes }),
+    ...(hour === undefined ? {} : { morning_hour: hour }),
+  }
   const row = await c
     .get('db')
     .insertInto('notification_setting')
-    .values({
-      project_id: c.get('projectId'),
-      user_id: recipientOf(c),
-      reminder_minutes: minutes as ReminderMinutes,
-    })
+    .values({ project_id: c.get('projectId'), user_id: recipientOf(c), ...change })
     .onConflict((oc) =>
-      oc.columns(['project_id', 'user_id']).doUpdateSet((eb) => ({
-        reminder_minutes: eb.ref('excluded.reminder_minutes'),
-        updated_at: sql`now()`,
-      })),
+      oc.columns(['project_id', 'user_id']).doUpdateSet({ ...change, updated_at: sql`now()` }),
     )
-    .returning('reminder_minutes')
+    .returning(['reminder_minutes', 'morning_hour'])
     .executeTakeFirstOrThrow()
-  return ok({ reminderMinutes: row.reminder_minutes as ReminderMinutes })
+  return ok(settingsView(row))
 }
 
 const respond = <T>(c: Ctx, outcome: Result<T>) =>

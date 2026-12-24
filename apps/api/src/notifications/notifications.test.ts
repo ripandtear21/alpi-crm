@@ -171,6 +171,7 @@ describe('колокольчик по сессии', () => {
         startTime: '10:00',
       },
       taskStartAt: null,
+      taskDay: null,
       actor: { type: 'user', id: admin.id, name: expect.any(String) },
       createdAt: expect.any(String),
       readAt: null,
@@ -283,19 +284,21 @@ describe('колокольчик по сессии', () => {
     }
   })
 
-  it('минуты напоминания: по умолчанию 15, свои у каждого участника и в каждом проекте', async () => {
+  it('настройки: по умолчанию 15 минут и 9 часов, свои у каждого участника и в каждом проекте', async () => {
     const settings = async (user: SignedInUser, project = projectA) =>
       json<NotificationSettings>(await user.api('GET', '/v1/notifications/settings', { project }))
-    expect(await settings(mate)).toEqual({ reminderMinutes: 15 })
+    expect(await settings(mate)).toEqual({ reminderMinutes: 15, morningHour: 9 })
 
     const put = await mate.api('PUT', '/v1/notifications/settings', {
       project: projectA,
       body: { reminderMinutes: 5 },
     })
-    expect(await json<NotificationSettings>(put)).toEqual({ reminderMinutes: 5 })
-    expect(await settings(mate)).toEqual({ reminderMinutes: 5 })
-    expect(await settings(admin)).toEqual({ reminderMinutes: 15 })
-    expect(await settings(mate, projectB)).toEqual({ reminderMinutes: 15 })
+    const five = { reminderMinutes: 5, morningHour: 9 }
+    expect(await json<NotificationSettings>(put)).toEqual(five)
+    expect(await settings(mate)).toEqual(five)
+    const byDefault = { reminderMinutes: 15, morningHour: 9 }
+    expect(await settings(admin)).toEqual(byDefault)
+    expect(await settings(mate, projectB)).toEqual(byDefault)
 
     // Повтор и смена — та же строка.
     for (const minutes of [0, 60]) {
@@ -305,7 +308,33 @@ describe('колокольчик по сессии', () => {
           body: { reminderMinutes: minutes },
         }),
       )
-      expect(await settings(mate)).toEqual({ reminderMinutes: minutes })
+      expect(await settings(mate)).toEqual({ reminderMinutes: minutes, morningHour: 9 })
+    }
+    // Час (тикет crm-tasks/18) меняется отдельно от минут; null — выключено, и это не «по умолчанию».
+    for (const morningHour of [0, 23, null]) {
+      const res = await mate.api('PUT', '/v1/notifications/settings', {
+        project: projectA,
+        body: { morningHour },
+      })
+      const saved = { reminderMinutes: 60, morningHour }
+      expect(await json<NotificationSettings>(res)).toEqual(saved)
+      expect(await settings(mate)).toEqual(saved)
+    }
+    // Первая правка — часом: минуты остаются по умолчанию.
+    await json(
+      await admin.api('PUT', '/v1/notifications/settings', {
+        project: projectA,
+        body: { morningHour: 7 },
+      }),
+    )
+    expect(await settings(admin)).toEqual({ reminderMinutes: 15, morningHour: 7 })
+    for (const morningHour of [24, -1, 7.5, '9']) {
+      const res = await mate.api('PUT', '/v1/notifications/settings', {
+        project: projectA,
+        body: { reminderMinutes: 5, morningHour },
+      })
+      expect(res.status, String(morningHour)).toBe(400)
+      expect(await problemOf(res)).toEqual(pathError('INVALID_NOTIFICATION', 'morningHour'))
     }
 
     for (const body of [{ reminderMinutes: 7 }, { reminderMinutes: '5' }, {}]) {

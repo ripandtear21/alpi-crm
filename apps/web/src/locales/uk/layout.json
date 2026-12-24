@@ -50,7 +50,7 @@
     "empty": "Сповіщень немає.",
     "failed": "Не вдалося завантажити сповіщення.",
     "readFailed": "Не вдалося позначити прочитаним. Спробуйте ще раз.",
-    "minutesFailed": "Не вдалося зберегти час нагадування. Спробуйте ще раз.",
+    "settingsFailed": "Не вдалося зберегти час нагадування. Спробуйте ще раз.",
     "more": "Показати ще",
     "reminder": "Нагадування про задачу",
     "assigned": "Вам призначили задачу",
@@ -64,7 +64,16 @@
     "form": "Форма: {{form}}",
     "dealHidden": "Угода недоступна",
     "remindBefore": "Нагадувати за",
-    "minutes": "{{count}} хв"
+    "minutes": "{{count}} хв",
+    "morningTask": "Задача на сьогодні",
+    "morningTasks_one": "На сьогодні {{count}} задача",
+    "morningTasks_few": "На сьогодні {{count}} задачі",
+    "morningTasks_many": "На сьогодні {{count}} задач",
+    "morningTasks_other": "На сьогодні {{count}} задачі",
+    "untimed": "Без часу",
+    "morningList": "Відкрити задачі за {{date}}",
+    "morningAt": "Задачі без часу — нагадувати о",
+    "morningOff": "Не нагадувати"
   },
   "profile": "Профіль",
   "profileMenu": {

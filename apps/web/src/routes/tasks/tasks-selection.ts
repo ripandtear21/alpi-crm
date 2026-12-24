@@ -25,6 +25,11 @@ export interface TasksSearch {
   team?: string
   q?: string
   filter?: string
+  /**
+   * День YYYY-MM-DD из ссылки утреннего напоминания (тикет crm-tasks/18): экран открывает «Період» на этот
+   * день и убирает параметр из адреса, как и остальные быстрые фильтры, которых в адресе нет.
+   */
+  day?: string
 }
 
 const SEARCH_KEYS = ['filter_id', 'owner', 'team', 'q', 'filter'] as const
@@ -46,6 +51,13 @@ export const DEFAULT_TASKS_MENU: ListMenuState = {
 
 export function hasTasksSearch(search: TasksSearch): boolean {
   return SEARCH_KEYS.some((key) => search[key] !== undefined)
+}
+
+/** День из ссылки; нет или не дата — null. */
+export function tasksSearchDay({ day }: TasksSearch): string | null {
+  return day !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day))
+    ? day
+    : null
 }
 
 function parseJson(raw: string | undefined): unknown {
