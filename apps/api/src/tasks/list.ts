@@ -26,6 +26,7 @@ import {
   viewerDayStart,
   viewerMidnightSql,
   viewerToday,
+  zonesOf,
 } from '../time-zone/zones.ts'
 import type { DONE_FILTERS, OWNERS_MODES, TASK_INCLUDES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
@@ -266,16 +267,19 @@ function ownDays({ from, to }: { from?: string; to?: string }, zones: TimeZones)
 
 /**
  * Пояса списка для запроса `c`: следующая страница — в поясе первой. null — нужен только пояс
- * проекта: его читает сам запрос списка, как прежде, без отдельного обращения к базе. Фильтру
- * (`filtered`) пояса нужны всегда.
+ * проекта (личного нет или он тот же): его читает сам запрос списка, как прежде, без отдельного
+ * обращения к базе. Фильтру (`filtered`) пояса нужны всегда.
  */
 export async function taskListZones(
   c: Ctx,
   cursor: string | undefined,
   filtered: boolean,
 ): Promise<Result<TimeZones | null>> {
-  if (!filtered && c.get('timeZone') === null && !hasOwnZone(cursor)) return ok(null)
-  const zones = await pageZones(c.get('db'), await requestZones(c), cursor)
+  const project = c.get('projectTimeZone')
+  const known = filtered || project === null ? null : zonesOf(project, c.get('timeZone'))
+  const own = known !== null && ownDay(known)
+  if (!filtered && !own && !hasOwnZone(cursor)) return ok(null)
+  const zones = await pageZones(c.get('db'), known ?? (await requestZones(c)), cursor)
   return zones ? ok(zones) : invalid('cursor')
 }
 

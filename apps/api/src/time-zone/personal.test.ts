@@ -634,6 +634,7 @@ describe('день смотрящего', () => {
         `/v1/contacts/list?limit=200&columns=nextTaskDate&filter=${created}`,
         `/v1/contacts/count?filter=${created}`,
         `/v1/organizations/list?limit=200&filter=${created}`,
+        '/v1/tasks?limit=200&period=this_week',
       ]
     }
 
@@ -657,16 +658,48 @@ describe('день смотрящего', () => {
         ).toEqual([])
         await zone(NEW_YORK)
         const own = await commands(path, viewer)
-        // Пояс проекта список задач без настройки читает внутри своего запроса, а не отдельно.
-        const extra = path.startsWith('/v1/tasks') && !path.includes('filter=') ? 1 : 0
-        expect(own.length - none.length, path).toBe(extra)
+        expect(own.length, path).toBe(none.length)
       }
     })
 
-    it('ответ ключа — в поясе проекта, даже если у создавшего его человека свой пояс', async () => {
+    it('пояс с теми же часами, но другим именем — те же строки и числа: ветка своего дня не теряет строк', async () => {
+      // Бухарест и Киев переводят часы одинаково, а имена разные: SQL — ветки «свой день».
       const read = async () => {
         const answers: unknown[] = []
-        for (const path of PATHS()) answers.push(await get<unknown>(path, key))
+        for (const path of PATHS()) {
+          // Курсор хранит имя пояса — сравниваются строки и счётчики.
+          const { next_cursor: _, ...answer } = await get<Record<string, unknown>>(path)
+          answers.push(answer)
+        }
+        return answers
+      }
+      const before = await read()
+      await zone('Europe/Bucharest')
+      expect(await read()).toEqual(before)
+    })
+
+    it('ответ ключа — в поясе проекта, даже если у создавшего его человека свой пояс', async () => {
+      // Списки экранов контактов и организаций ключу закрыты: те же фильтры — через filter_id.
+      const saved: string[] = []
+      for (const type of ['contacts', 'organizations']) {
+        const body = {
+          type,
+          name: 'Створено сьогодні',
+          visibility: 'personal',
+          conditions: { and: [{ field: 'createdAt', op: 'eq', value: { relative: 'today' } }] },
+        }
+        const { id } = await json<{ id: string }>(key.api('POST', '/v1/filters', { body }), 201)
+        saved.push(`/v1/${type}?limit=200&filter_id=${id}`)
+      }
+      const closed = PATHS().filter((path) => /^\/v1\/(contacts|organizations)\//.test(path))
+      expect(closed).toHaveLength(3)
+      for (const path of closed) {
+        expect((await key.api('GET', path, { project })).status, path).toBe(403)
+      }
+      const open = [...PATHS().filter((path) => !closed.includes(path)), ...saved]
+      const read = async () => {
+        const answers: unknown[] = []
+        for (const path of open) answers.push(await get<unknown>(path, key))
         return answers
       }
       const before = await read()
@@ -779,7 +812,7 @@ describe('день смотрящего', () => {
   it('выгрузка: один пояс на файл и в журнале; настройку сменили, пока файл идёт, — файл прежний', async () => {
     const filter = q({ and: [{ field: 'nextTask', op: 'eq', value: 'today' }] })
     const path = `/v1/deals/export.csv?pipeline=${pipeline}&columns=title,nextTask&sort=nextTask:asc&filter=${filter}`
-    const file = (who: Pick<SignedInUser, 'api'> | KeyClient, then: () => Promise<unknown>) =>
+    const file = (who: SignedInUser, then: () => Promise<unknown>) =>
       at(async () => {
         const res = await who.api('GET', path, { project })
         expect(res.status).toBe(200)
@@ -806,15 +839,14 @@ describe('день смотрящего', () => {
     ])
     expect((await journal()).timeZone).toBe(NEW_YORK)
 
-    const kyiv = [
+    expect(await file(plain, async () => {})).toEqual([
       '4 00:45,"сьогодні, 2026-12-04 00:45"',
       '4 08:00,"сьогодні, 2026-12-04 08:00"',
       '4 17:30,"сьогодні, 2026-12-04 17:30"',
       'день4,"сьогодні, 2026-12-04"',
-    ]
-    for (const who of [plain, key]) {
-      expect(await file(who, async () => {})).toEqual(kyiv)
-      expect(await journal()).not.toHaveProperty('timeZone')
-    }
+    ])
+    expect(await journal()).not.toHaveProperty('timeZone')
+    // Ключу API выгрузка закрыта, как и была.
+    expect((await key.api('GET', path, { project })).status).toBe(403)
   })
 })

@@ -37,6 +37,8 @@ export type ProjectEnv = {
        * это ключ API: действует пояс проекта (time-zone/zones.ts).
        */
       timeZone: string | null
+      /** Пояс проекта — читается, только когда `timeZone` выбран; иначе null. */
+      projectTimeZone: string | null
       /** Транзакция с выставленным проектом: все запросы обработчика — через неё. */
       db: Transaction<Database>
     }
@@ -81,7 +83,11 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
           .selectFrom('project_member as m')
           // Личный пояс — тем же запросом: лишнего нет ни у кого (тикет crm-build/34).
           .leftJoin('user_preference as p', 'p.user_id', 'm.user_id')
-          .select(['m.id', 'p.time_zone'])
+          // Пояс проекта нужен для сравнения только тому, у кого есть личный.
+          .leftJoin('project as z', (join) =>
+            join.onRef('z.id', '=', 'm.project_id').on('p.time_zone', 'is not', null),
+          )
+          .select(['m.id', 'p.time_zone', 'z.timezone as project_time_zone'])
           .where('m.project_id', '=', projectId)
           .where('m.user_id', '=', session.user.id)
           // Отключённое участие (тикет crm-foundation/06) — как его отсутствие.
@@ -92,6 +98,7 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
         c.set('projectId', projectId)
         c.set('actor', { type: 'user', userId: session.user.id })
         c.set('timeZone', row.time_zone)
+        c.set('projectTimeZone', row.project_time_zone)
         c.set('db', trx)
         if (SAFE_METHODS.has(c.req.method)) await limitReadQueries(trx, readTimeoutMs)
         await next()
@@ -172,6 +179,7 @@ async function apiKeyProjectContext(
       c.set('projectId', apiKey.projectId)
       c.set('actor', { type: 'api_key', apiKeyId: apiKey.id })
       c.set('timeZone', null)
+      c.set('projectTimeZone', null)
       c.set('db', trx)
       const operationId = SAFE_METHODS.has(c.req.method) ? null : randomUUID()
       if (operationId) {
