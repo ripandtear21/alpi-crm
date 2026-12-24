@@ -38,9 +38,14 @@ Source: пункты 21 и 22 решения владельца 2026-12-24 (`.sc
 ## Done when
 
 - [ ] Тесты приёма: постоянный ключ, UTM, ключ из `extra`; каждый тип поля; вариант списка найден и не найден; значение не того типа; открытая сделка с заполненным и пустым полем; повтор.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/source-settings.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
 - [ ] Тесты настройки: смена воронки и этапа; этап другой воронки — отказ; удалённый этап; архивная воронка; поле архивировано.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/source-settings.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
 - [ ] Тест прав и скрытой группы; тест изоляции проектов новой таблицы.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/source-settings.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/intake-source-settings.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
 - [ ] Миграция вперёд и назад.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/intake-source-settings.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
 - [ ] Снимки 390 и 1440 px, обе темы: настройка источника, соответствия, журнал с предупреждением. Данные выдуманные.
 - [ ] `pnpm verify` зелёный (CI).
 
@@ -55,7 +60,7 @@ Source: пункты 21 и 22 решения владельца 2026-12-24 (`.sc
 5. **Этап удалён** — первый этап и предупреждение `STAGE_DELETED`. Воронка в архиве — отказ, как раньше.
 6. **Поле в архиве, удалено или сменило тип** — предупреждение, на экране соответствие отмечено «не працює».
 7. **Внешнему сервису** — только `DEAL_FIELDS_SKIPPED`: какие поля и почему, в ответе не сказано.
-8. **База** — миграция `0081_intake_source_settings`: этап источника, таблица `intake_source_field` с разделением по проектам, причины в строке журнала входящих. Откат убирает этап и соответствия, значения в сделках остаются. Номера 0079 и 0080 в main ещё не слиты: эту миграцию сливать после них.
+8. **База** — миграция `0081_intake_source_settings`: этап источника, таблица `intake_source_field` с разделением по проектам, причины в строке журнала входящих. Откат убирает этап и соответствия, значения в сделках остаются. Номер 0080 (PR #491) в main ещё не слит: эту миграцию сливать после него.
 9. **Документы:** `docs/setup/integrations-api.md`, описание API, `GLOSSARY.md`, строка в ADR 0003, пометки в `.scratch/crm-build/issues/07-intake-epic-scope.md`.
 
 **Решено исполнителем, не владельцем; подтвердить**
