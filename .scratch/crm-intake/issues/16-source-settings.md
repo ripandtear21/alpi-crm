@@ -1,7 +1,8 @@
 # Источник заявок: поля сделки из заявки, воронка и этап
 
 Type: task
-Status: open 2026-12-24T06:55Z
+Status: done 2026-12-24T09:25Z
+PR: #493
 Risk: high
 Blocked by: 15
 Source: пункты 21 и 22 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -39,15 +40,21 @@ Source: пункты 21 и 22 решения владельца 2026-12-24 (`.sc
 
 - [ ] Тесты приёма: постоянный ключ, UTM, ключ из `extra`; каждый тип поля; вариант списка найден и не найден; значение не того типа; открытая сделка с заполненным и пустым полем; повтор.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/source-settings.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
+  - evidence: review pass · PR #493 · - - · e9248589b6ebef07f820b077ae445b2cde3c05b2
 - [ ] Тесты настройки: смена воронки и этапа; этап другой воронки — отказ; удалённый этап; архивная воронка; поле архивировано.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/source-settings.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
+  - evidence: review pass · PR #493 · - - · e9248589b6ebef07f820b077ae445b2cde3c05b2
 - [ ] Тест прав и скрытой группы; тест изоляции проектов новой таблицы.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake/source-settings.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
   - evidence: test-run pass · `pnpm vitest run packages/db/src/intake-source-settings.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
+  - evidence: review pass · PR #493 · - - · e9248589b6ebef07f820b077ae445b2cde3c05b2
 - [ ] Миграция вперёд и назад.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/intake-source-settings.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 9a33062a983c8eed8f4da40898822379a592f4d8
+  - evidence: review pass · PR #493 · - - · e9248589b6ebef07f820b077ae445b2cde3c05b2
 - [ ] Снимки 390 и 1440 px, обе темы: настройка источника, соответствия, журнал с предупреждением. Данные выдуманные.
+  - evidence: review pass · PR #493 · - - · e9248589b6ebef07f820b077ae445b2cde3c05b2
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51542016017 · ci - · e9248589b6ebef07f820b077ae445b2cde3c05b2
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: приём заявок, миграция), по снимкам — вид.
 

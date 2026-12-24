@@ -1,7 +1,8 @@
 # Сотрудник в нескольких командах
 
 Type: task
-Status: open 2026-12-24T07:40Z
+Status: done 2026-12-24T09:25Z
+PR: #495
 Risk: high
 Blocked by: 28
 Source: пункт 31 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -43,18 +44,26 @@ Source: пункт 31 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты охвата: одна команда, две, ни одной, отключённый коллега; добавление и выход действуют со следующего запроса; чужой проект не виден.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/teams apps/api/src/roles` exit 0 · mac - · 66f5d4f26c61bb8c7bdce528fd4f322d7597ab29
+  - evidence: review pass · PR #495 · - - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 - [ ] Тесты тимлида: ведёт две команды, отключение, команда без тимлида, удаление одной из команд.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/teams packages/db/src/several-teams.test.ts packages/db/src/team-without-lead.test.ts` exit 0 · mac - · 66f5d4f26c61bb8c7bdce528fd4f322d7597ab29
+  - evidence: review pass · PR #495 · - - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 - [ ] Тесты отборов и сохранённых фильтров по второй команде; прежние фильтры не изменились.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/teams apps/api/src/saved-filters` exit 0 · mac - · 66f5d4f26c61bb8c7bdce528fd4f322d7597ab29
+  - evidence: review pass · PR #495 · - - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 - [ ] Тесты API: `teamIds`, прежний `teamId` на чтение и запись, неверная и чужая команда.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/teams apps/api/src/contacts/api-key.test.ts` exit 0 · mac - · 66f5d4f26c61bb8c7bdce528fd4f322d7597ab29
+  - evidence: review pass · PR #495 · - - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 - [ ] Миграция вперёд на базе с командами; откат с одной командой у каждого и отказ при двух; изоляция новой таблицы.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/several-teams.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 66f5d4f26c61bb8c7bdce528fd4f322d7597ab29
+  - evidence: review pass · PR #495 · - - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 - [ ] Замер скорости до и после — в «Результате».
+  - evidence: review pass · PR #495 · - - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 - [ ] Снимки 390 и 1440 px, обе темы: сотрудник с двумя командами, окно с предупреждением, список команд. Данные выдуманные.
   - evidence: screenshot pass · 16 снимков .scratch/crm-build/evidence/30-*.png, 390 и 1440 px, обе темы · mac dev · 66f5d4f26c61bb8c7bdce528fd4f322d7597ab29
+  - evidence: review pass · PR #495 · - - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51549688741 · ci - · 0bd08489d9e6fc9c5840bd341027a5e486890d71
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: кто что видит, миграция), по снимкам — вид.
 
