@@ -23,9 +23,11 @@ import type { UndoFieldState, UndoHandlerPart } from '../undo/registry.ts'
 // - Номер сравнивается по ключу (phoneKey): `0671234567` и `+380671234567` — один номер, и новая
 //   запись того же номера — не перенос.
 // - Ключ перенёс номер или email с одного контакта на другой: оба — одна группа (`units`) и решаются
-//   вместе (`settle`). У нового номер забирают, только если он вернётся прежнему или есть у
-//   кого-то ещё; иначе — CONTACT_KEY_NOT_RETURNED, и номер остаётся у нового. После отмены пропадают
-//   только номера, которые добавил сам ключ.
+//   вместе (`settle`). У нового телефон забирают, только если он вернётся каждому прежнему контакту
+//   или уже есть у него: такой же номер у кого-то третьего (муж и жена) прежнему его не возвращает.
+//   Email — ещё и если он теперь у кого-то третьего: email — признак одного человека. Иначе —
+//   CONTACT_KEY_NOT_RETURNED, и номер остаётся у нового. После отмены пропадают только номера,
+//   которые добавил сам ключ.
 // - Порядка в группе нет: номер, который ещё не ушёл от другого контакта, записи не мешает. Правка
 //   знает, какие email сейчас уйдут от других контактов группы, и «возможного дубля» с ними не видит
 //   (contacts/match.ts, `leaving`).
@@ -178,15 +180,24 @@ function draftOf(plan: RecordPlan): Draft {
   return { plan, back }
 }
 
-/** Поле `field` (null — созданный контакт целиком) остаётся как есть с кодом отказа `detail`. */
-function block(draft: Draft, field: KeyField | null, detail: string): Draft {
+/**
+ * Поле `field` (null — созданный контакт целиком) остаётся как есть: номера не вернуть прежнему
+ * контакту.
+ */
+function block(draft: Draft, field: KeyField | null): Draft {
   const { ref, items, action } = draft.plan
   const values = action.kind === 'revert' ? action.values.filter((v) => v.field !== field) : []
   return draftOf({
     ref,
     items: items.map((item) =>
       item.field === field && item.outcome === 'reverted'
-        ? { ...item, outcome: 'skipped', reason: 'REFUSED', detail, change: null }
+        ? {
+            ...item,
+            outcome: 'skipped',
+            reason: 'REFUSED',
+            detail: 'CONTACT_KEY_NOT_RETURNED',
+            change: null,
+          }
         : item,
     ),
     action: values.length > 0 ? { kind: 'revert', values } : { kind: 'none' },
@@ -301,27 +312,25 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     }
     const others = (id: string, slots: Slots, slot: string) =>
       [...(slots.get(slot) ?? [])].filter((other) => other !== id && keeps(other, slot))
+    /** Пропадёт ли телефон или email, если `id` его отдаст. */
+    const lostFrom = (id: string, field: KeyField, slot: string): boolean =>
+      field === 'phones'
+        ? [...(taken.get(slot) ?? [])].some((giver) => !keeps(giver, slot))
+        : others(id, holders, slot).length + others(id, wanted, slot).length === 0
 
     /** У прежних хозяев не вернулось: их строки «запись целиком» нужны и в предпросмотре. */
     const notReturned = new Set<string>()
     for (;;) {
-      const blocked: [id: string, field: KeyField | null, detail: string][] = []
+      const blocked: [id: string, field: KeyField | null][] = []
       for (const [id, { plan, back }] of drafts) {
         const leaves = plan.action.kind === 'trash' ? KEY_FIELDS : [...back.keys()]
         for (const field of leaves) {
           const lost = (received.get(id) ?? []).filter(
-            (slot) =>
-              slot.startsWith(`${field}:`) &&
-              !keeps(id, slot) &&
-              others(id, holders, slot).length + others(id, wanted, slot).length === 0,
+            (slot) => slot.startsWith(`${field}:`) && !keeps(id, slot) && lostFrom(id, field, slot),
           )
           if (lost.length === 0) continue
           for (const slot of lost) for (const giver of taken.get(slot) ?? []) notReturned.add(giver)
-          blocked.push([
-            id,
-            plan.action.kind === 'trash' ? null : field,
-            'CONTACT_KEY_NOT_RETURNED',
-          ])
+          blocked.push([id, plan.action.kind === 'trash' ? null : field])
         }
       }
       if (blocked.length === 0) {
@@ -334,8 +343,8 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
         })
       }
       drafts = new Map(drafts)
-      for (const [id, field, detail] of blocked) {
-        drafts.set(id, block(drafts.get(id) as Draft, field, detail))
+      for (const [id, field] of blocked) {
+        drafts.set(id, block(drafts.get(id) as Draft, field))
       }
     }
   },

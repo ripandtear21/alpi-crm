@@ -61,8 +61,8 @@ async function renderContacts(
   })
   // Созданный контакт — и в выдаче списка, как на сервере.
   const create = contacts.createContact.bind(contacts)
-  contacts.createContact = async (projectId, input) => {
-    const created = await create(projectId, input)
+  contacts.createContact = async (projectId, input, key) => {
+    const created = await create(projectId, input, key)
     lists.rows.contacts.push(
       fakeContactRow({
         id: created.id,
@@ -117,6 +117,52 @@ describe('«+ Людина» в списке контактов', () => {
     expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${created?.id}`)
     const table = await screen.findByRole('table', { name: /за фільтром/ })
     await within(table).findByRole('link', { name: 'Остап Вигаданий' })
+  })
+
+  // Тикет crm-deals/18: телефон у клиентов может повторяться, и второго клиента после потерянного
+  // ответа останавливает только Idempotency-Key (create-attempt.ts).
+  describe('повтор после потерянного ответа', () => {
+    async function lostAnswer() {
+      const { contacts } = await renderContacts()
+      contacts.idempotency.loseNext = true
+      fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+      fill(dialog, "Ім'я", 'Остап')
+      fill(dialog, 'Телефон (основний)', '067 555 44 33')
+      const save = () => fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      save()
+      expect((await within(dialog).findByRole('alert')).textContent).toBe(
+        'Не вдалося виконати дію. Спробуйте ще раз.',
+      )
+      expect(contacts.calls).toEqual(['createContact'])
+      return { contacts, dialog, save }
+    }
+
+    it('нажали ещё раз — ключ прежний, контакт один, окно закрыто', async () => {
+      const { contacts, save } = await lostAnswer()
+      save()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(contacts.calls).toEqual(['createContact'])
+      expect(new Set(contacts.idempotency.keys).size).toBe(1)
+    })
+
+    it('поля изменили — молча второго нет, показана ссылка на созданного; следующее нажатие создаёт ещё одного', async () => {
+      const { contacts, dialog, save } = await lostAnswer()
+      const created = contacts.contacts.at(-1)
+      fill(dialog, "Ім'я", 'Остап Інший')
+      fill(dialog, 'Телефон (основний)', '067 555 44 34')
+      save()
+      const link = await within(dialog).findByRole('link', { name: 'Відкрити існуючий' })
+      expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${created?.id}`)
+      expect(within(dialog).getByRole('alert').textContent).toMatch(
+        /^Контакт уже створила попередня спроба, відповідь на яку не дійшла\./,
+      )
+      expect(contacts.calls).toEqual(['createContact'])
+      save()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(contacts.calls).toEqual(['createContact', 'createContact'])
+      expect(contacts.contacts.at(-1)?.firstName).toBe('Остап Інший')
+    })
   })
 
   // Тикет crm-pipedrive-look/81: на каждой букве список сменялся словами «ничего не найдено».

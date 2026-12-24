@@ -61,7 +61,7 @@ import {
   typed,
   UUID,
 } from './http.ts'
-import { keysOfContact, keysOfContacts, plainKeys } from './keys.ts'
+import { emailsOfContacts, keysOfContact } from './keys.ts'
 import {
   contactListRows,
   type FilterIdErrorCode,
@@ -451,7 +451,7 @@ export async function pipedriveIds(
 }
 
 /**
- * Ответ API для строк контактов: телефоны и email — одним запросом на всех. Ссылка «возможный
+ * Ответ API для строк контактов: телефоны и email — по одному запросу на всех. Ссылка «возможный
  * дубль с» — только на контакт в охвате чтения `viewer.viewer` («чужой клиент» не выдаёт ни
  * id, ни данных); без охвата — null.
  */
@@ -485,7 +485,8 @@ export async function contactViews(
               .execute()
           ).map((row) => row.id),
         )
-  const keys = await keysOfContacts(db, ids)
+  const emails = await emailsOfContacts(db, ids)
+  // `phones` — из тех же строк, что `phoneDetails`: два чтения могли бы разойтись.
   const details = await phoneDetails(db, ids)
   const custom = await visibleCustom(
     viewer,
@@ -504,8 +505,9 @@ export async function contactViews(
       row.possible_duplicate_of !== null && visibleDuplicates.has(row.possible_duplicate_of)
         ? row.possible_duplicate_of
         : null,
-    ...plainKeys(keys.get(row.id)),
+    phones: (details.get(row.id) ?? []).map(({ phone }) => phone),
     phoneDetails: details.get(row.id) ?? [],
+    emails: emails.get(row.id) ?? [],
     custom: custom[index] ?? {},
     ownerId: row.owner_id,
     pipedriveId: pipedrive.get(row.id) ?? null,

@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { can, internationalPhone, phoneSearchDigits, type Scope } from '@alpi/shared'
+import { can, internationalPhone, isPhoneLike, phoneSearchDigits, type Scope } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
@@ -62,8 +62,6 @@ const WORD_SIMILARITY_THRESHOLD = 0.4
  */
 const STRONG_SIMILARITIES = [1, 0.66] as const
 
-const PHONE_LIKE = /^\+?[\d\s().-]+$/
-
 /** Группа результатов одного типа. */
 export interface SearchGroup<T> {
   items: T[]
@@ -117,7 +115,7 @@ export function parseQuery(q: string): SearchQuery {
   const pipedriveId = digits === undefined ? null : pipedriveNumber(digits)
   if (q.includes('@'))
     return { q, pipedriveId, kind: 'email', pattern: likePattern(q.toLowerCase()) }
-  if (PHONE_LIKE.test(q) && /\d/.test(q)) {
+  if (isPhoneLike(q)) {
     const key = internationalPhone(q)
     if (key !== null) return { q, pipedriveId, kind: 'phone', key }
     return { q, pipedriveId, kind: 'phone-digits', pattern: likePattern(phoneSearchDigits(q)) }

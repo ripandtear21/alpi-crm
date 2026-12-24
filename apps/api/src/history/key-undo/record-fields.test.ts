@@ -977,6 +977,83 @@ describe('отмена изменений ключа: телефоны, email, �
         expect((await row('contact', second.contact)).first_name).toBe('Олена')
       })
 
+      describe('номер был общий: у мужа и жены', () => {
+        /**
+         * Номер `n` мужа есть и у жены, записан иначе. Ключ забирает его у мужа и ставит контакту Б —
+         * живому или созданному тем же ключом.
+         */
+        async function moved(target: 'живой' | 'созданный', fromWife = false) {
+          const key = await newKey()
+          const { giver: husband, taker } = await pairOf(true)
+          const wife = await seed()
+          const shared = phone(husband.n, 2)
+          const local = shared.replace('+38', '')
+          await set(admin, wife.contact, 'phones', [local, phone(wife.n, 1)])
+          const from = started()
+          await set(key, husband.contact, 'phones', [phone(husband.n, 1)])
+          if (fromWife) await set(key, wife.contact, 'phones', [phone(wife.n, 1)])
+          let to = taker.contact
+          if (target === 'живой') await set(key, to, 'phones', [shared])
+          else {
+            const created = await json<ContactView>(
+              await key.call(app, 'POST', '/v1/contacts', {
+                body: { firstName: 'Марія', phones: [shared] },
+              }),
+              201,
+            )
+            to = created.id
+          }
+          return { key, from, husband, wife, taker, to, shared, local }
+        }
+
+        it.each(['живой', 'созданный'] as const)(
+          'мужу номер не вернуть (правка человека) — у Б (%s) он остаётся, причина в предпросмотре и отчёте; номер жены мужу его не возвращает',
+          async (target) => {
+            const { key, from, husband, wife, to, shared, local } = await moved(target)
+            await set(admin, husband.contact, 'phones', [phone(husband.n, 5)])
+
+            const counts = await preview(key, from)
+            const done = await undo(key, from)
+
+            const field = target === 'живой' ? 'phones' : null
+            for (const rows of [counts.changes?.rows ?? [], done.items]) {
+              expect(itemOf(rows, to, field)).toMatchObject(kept)
+              expect(itemOf(rows, husband.contact, 'phones')).toMatchObject({
+                reason: 'CHANGED_AFTER',
+              })
+            }
+            expect(await keysOf(to, 'phones')).toEqual([shared])
+            expect((await row('contact', to)).deleted_at).toBeNull()
+            expect(await keysOf(husband.contact, 'phones')).toEqual([phone(husband.n, 5)])
+            expect(await keysOf(wife.contact, 'phones')).toEqual([local, phone(wife.n, 1)])
+          },
+        )
+
+        it('ключ забрал номер у обоих, вернуть можно только жене — у Б он остаётся', async () => {
+          const { key, from, husband, wife, to, shared, local } = await moved('живой', true)
+          await set(admin, husband.contact, 'phones', [phone(husband.n, 5)])
+          const done = await undo(key, from)
+          expect(itemOf(done.items, to, 'phones')).toMatchObject(kept)
+          expect(await keysOf(to, 'phones')).toEqual([shared])
+          expect(await keysOf(wife.contact, 'phones')).toEqual([local, phone(wife.n, 1)])
+        })
+
+        it.each(['отмена', 'человек'] as const)(
+          'мужу номер вернул(а) %s — у Б он убран, у жены остался',
+          async (who) => {
+            const { key, from, husband, wife, taker, shared, local } = await moved('живой')
+            if (who === 'человек') await set(admin, husband.contact, 'phones', [shared])
+            await undo(key, from)
+            expect(await keysOf(husband.contact, 'phones')).toContain(shared)
+            expect(await keysOf(taker.contact, 'phones')).toEqual([
+              phone(taker.n, 2),
+              phone(taker.n, 1),
+            ])
+            expect(await keysOf(wife.contact, 'phones')).toEqual([local, phone(wife.n, 1)])
+          },
+        )
+      })
+
       it('email теперь есть и у третьего контакта — у нового он убран: пропасть ему негде', async () => {
         const key = await newKey()
         const { giver, taker } = await pairOf(true)

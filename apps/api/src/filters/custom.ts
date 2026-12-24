@@ -18,6 +18,7 @@ import {
   findCustomField,
   type IsoDay,
   isCustomTextType,
+  isPhoneLike,
   isRelativeDate,
   isRelativeMoment,
   parseCustomRef,
@@ -201,8 +202,19 @@ export function compileTextCondition(
   }
 }
 
-/** Условие — номер телефона, а не текст: цифры, «+» и разделители. */
-const PHONE_LIKE = /^[\d\s+().-]+$/
+/**
+ * В `column` есть цифры `digits` в этом порядке, между ними — что угодно. Отсев перед разбором
+ * записи номера: like намного дешевле regexp_replace, а подходящих строк — единицы.
+ */
+const holdsDigits = (column: RawBuilder<unknown>, digits: string) =>
+  sql<SqlBool>`${column} like ${asText(`%${[...digits].join('%')}%`)}`
+
+/** Общий конец строк `values`. */
+function commonEnd(values: readonly string[]): string {
+  let end = values[0] ?? ''
+  while (!values.every((value) => value.endsWith(end))) end = end.slice(1)
+  return end
+}
 
 /**
  * Условие по своему полю типа «телефон» (тикет crm-deals/18): номер в нём — как введён, поэтому
@@ -218,19 +230,20 @@ function compilePhoneCondition(
   const digits = sql`regexp_replace(${column}, '[^0-9]', '', 'g')`
   if (op === 'eq' || op === 'neq') {
     const spellings = phoneSpellings(phoneKey(value) ?? '')
-    const same = sql<SqlBool>`((case when ${column} ~ '^[^0-9]*[+]' then '+' else '' end) || ${digits}
-      = any(${asTextArray(spellings)}))`
+    const same = sql<SqlBool>`(${holdsDigits(column, commonEnd(spellings).replace('+', ''))}
+      and (case when ${column} ~ '^[^0-9]*[+]' then '+' else '' end) || ${digits}
+        = any(${asTextArray(spellings)}))`
     return op === 'eq' ? same : sql<SqlBool>`(not ${same})`
   }
   const text = compileTextCondition(column, op, value)
+  if (text === null || !isPhoneLike(value)) return text
   const part = phoneSearchDigits(value)
-  if (text === null || part === '' || !PHONE_LIKE.test(value)) return text
-  const negative = op === 'not_contains' || op === 'not_starts_with'
   const anywhere = op === 'contains' || op === 'not_contains'
-  const pattern = asText(`${anywhere ? '%' : ''}${part}%`)
-  return negative
-    ? sql<SqlBool>`(${text} and ${digits} not like ${pattern})`
-    : sql<SqlBool>`(${text} or ${digits} like ${pattern})`
+  const found = sql<SqlBool>`(${holdsDigits(column, part)}
+    and ${digits} like ${asText(`${anywhere ? '%' : ''}${part}%`)})`
+  return op === 'not_contains' || op === 'not_starts_with'
+    ? sql<SqlBool>`(${text} and not ${found})`
+    : sql<SqlBool>`(${text} or ${found})`
 }
 
 /**

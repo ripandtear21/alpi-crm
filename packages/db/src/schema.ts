@@ -417,7 +417,7 @@ export interface ContactTable {
 }
 
 /**
- * Телефон контакта: номер как введён и ключ сравнения (migrations/0074_phones_as_entered.ts, тикет
+ * Телефон контакта: номер как введён и ключ сравнения (migrations/0075_phones_as_entered.ts, тикет
  * crm-deals/18). Не больше одного основного у контакта; один номер бывает у нескольких контактов.
  */
 export interface ContactPhoneTable {
@@ -471,7 +471,7 @@ export interface ChangeLogTable {
   before: ColumnType<unknown, string | null, never>
   after: ColumnType<unknown, string | null, never>
   /**
-   * Подписи номеров контакта до правки, {номер: подпись} (migrations/0074_phones_as_entered.ts):
+   * Подписи номеров контакта до правки, {номер: подпись} (migrations/0075_phones_as_entered.ts):
    * только у поля `phones`; пишется строкой JSON. null — подписей не было.
    */
   phone_labels: ColumnType<Record<string, string> | null, string | null | undefined, never>

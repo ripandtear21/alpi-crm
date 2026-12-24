@@ -18,11 +18,7 @@ import { useProjectCode } from '../../../components/project-switcher/current-pro
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
-import {
-  DealAlreadyCreated,
-  DealAlreadyCreatedError,
-  useCreateAttempt,
-} from '../create-attempt.tsx'
+import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from '../create-attempt.tsx'
 import type { LoseInput } from '../deals-api.ts'
 import { LostDialog } from '../lost-dialog.tsx'
 import { OpenDealsHint } from '../open-deals-hint.tsx'
@@ -104,7 +100,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
       MAX_TITLE_LENGTH,
     )
   const [error, setError] = useState<unknown>(null)
-  const attempt = useCreateAttempt<UpsellInput, DealCard>()
+  const attempt = useDealAttempt<UpsellInput, DealCard>()
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()

@@ -95,7 +95,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const found = await newData(db)
   if (found.length > 0) {
     throw new Error(
-      `откат 0074_phones_as_entered невозможен: прежняя схема не хранит эти данные (${found.join('; ')}). Сначала исправьте их; данные не изменены.`,
+      `откат 0075_phones_as_entered невозможен: прежняя схема не хранит эти данные (${found.join('; ')}). Сначала исправьте их; данные не изменены.`,
     )
   }
   await sql`alter table change_log drop column phone_labels`.execute(db)

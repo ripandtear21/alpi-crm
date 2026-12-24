@@ -35,6 +35,18 @@ const plain = (input: string) => input.normalize('NFKC')
 /** «+» стоит до первой цифры. */
 const hasPlus = (text: string) => /^\D*\+/.test(text)
 
+/**
+ * Между цифрами — буквы, знак добавочного или второй номер («доб. 12», «#2», «;5», «/ 12»): цифры
+ * после них — не продолжение номера.
+ */
+const hasExtension = (text: string) => /\d\D*[\p{L}#*,;/]\D*\d/u.test(text)
+
+/**
+ * «00» в начале — международный набор, только если цифр больше 9: «0012» — конец номера. Одно
+ * правило для ключа и для поиска: иначе записанный «0012» не нашёлся бы по своим же цифрам.
+ */
+const dialsAbroad = (digits: string) => digits.startsWith('00') && digits.length > PHONE_LINK_DIGITS
+
 /** Международный номер из цифр с кодом страны; null — такого не бывает. */
 function validNumber(digits: string): string | null {
   const parsed = parsePhoneNumberFromString(`+${digits}`)
@@ -47,8 +59,11 @@ function validNumber(digits: string): string | null {
  * 1. «+» или «00» в начале — «+» и цифры. Лишний ноль междугороднего набора не считается
  *    («+380 (067) 123-45-67», «+44 (0)20 …»): без него CRM хранила такие номера и раньше;
  * 2. 380 и ещё 9 цифр — «+380…»;
- * 3. 11–15 цифр без «+», если с «+» номер верный, — «+» и цифры. Не для цифр, между которыми стоят
- *    буквы или знак добавочного: «612 345 678 доб. 99» — не австралийский номер;
+ * 3. 11–15 цифр без «+», если с «+» номер верный и цифры у него те же, — «+» и цифры. Не для:
+ *    - номера, который верен только без одной из цифр: «8 800 555 35 35» — не Бангладеш;
+ *    - 8 и ещё 10 цифр: так пишут номер с междугородней восьмёркой, и «8 495 123 45 67» — не
+ *      Вьетнам. Такой номер с кодом 81, 82, 84 или 86 найдётся по последним 9 цифрам;
+ *    - цифр с добавочным (hasExtension): «612 345 678 доб. 99» — не австралийский номер;
  * 4. 0 и 9 цифр с кодом украинского мобильного оператора — «+380…» (UA_MOBILE_CODES, там же
  *    известный остаток);
  * 5. остальное — сами цифры: страна не угадывается.
@@ -60,11 +75,10 @@ export function phoneKey(input: string): string | null {
   if (digits === '') return null
   const international = (value: string) => validNumber(value) ?? `+${value}`
   if (hasPlus(text)) return international(digits)
-  if (digits.startsWith('00') && digits.length > 2) return international(digits.slice(2))
+  if (dialsAbroad(digits)) return international(digits.slice(2))
   if (/^380\d{9}$/.test(digits)) return `+${digits}`
-  if (/^\d{11,15}$/.test(digits) && !/\d\D*[\p{L}#*,;]\D*\d/u.test(text)) {
-    const valid = validNumber(digits)
-    if (valid !== null) return valid
+  if (/^(?!8\d{10}$)\d{11,15}$/.test(digits) && !hasExtension(text)) {
+    if (validNumber(digits) === `+${digits}`) return `+${digits}`
   }
   if (/^0\d{9}$/.test(digits) && UA_MOBILE_CODES.includes(digits.slice(0, 3))) return `+38${digits}`
   return digits
@@ -85,22 +99,22 @@ export const phoneLinks = (key: string): boolean => phoneTail(key).length === PH
 
 /**
  * Номер в международном виде E.164 (`+380671234567`) или null — страна не известна, номер
- * неполный или с добавочным.
+ * неполный или с добавочным (hasExtension): его цифры слились бы с номером в чужой.
  */
 export function internationalPhone(input: string): string | null {
+  if (hasExtension(plain(input))) return null
   const key = phoneKey(input)
   return key?.startsWith('+') && validNumber(key.slice(1)) === key ? key : null
 }
 
-/**
- * Цифры, по которым ищется часть номера: «067 123», «+38067123» и «67123» — части одного номера.
- * «00» в начале — международный набор, только если цифр больше 9: «0012» — последние цифры номера.
- */
+/** Строка поиска или условия — номер телефона, а не текст: цифры, «+» и разделители. */
+export const isPhoneLike = (text: string): boolean => /^[\d\s+().-]+$/.test(text) && /\d/.test(text)
+
+/** Цифры, по которым ищется часть номера: «067 123», «+38067123» и «67123» — части одного номера. */
 export function phoneSearchDigits(input: string): string {
   const text = plain(input)
   const digits = text.replace(/\D/g, '')
-  const dialed = !hasPlus(text) && digits.startsWith('00') && digits.length > PHONE_LINK_DIGITS
-  return dialed ? digits.slice(2) : digits
+  return !hasPlus(text) && dialsAbroad(digits) ? digits.slice(2) : digits
 }
 
 /**

@@ -245,7 +245,7 @@ describe('пользовательские поля в списках и фил�
         },
         {
           txt: 'Львів',
-          ph: '+380671234567',
+          ph: '067 123 45 67',
           addr: 'Львів, Ринок 2',
           num: -3,
           money: { amount: 500, currency: 'EUR' },
@@ -324,9 +324,14 @@ describe('пользовательские поля в списках и фил�
       ['текст пусто', { field: 'custom.txt', op: 'empty' }, [4, 5]],
       ['текст не пусто', { field: 'custom.txt', op: 'not_empty' }, [1, 2, 3]],
       [
-        'телефон равно (приводится к E.164)',
+        'телефон равно: номер записан и введён по-разному',
         { field: 'custom.ph', op: 'eq', value: '050 111 22 33' },
         [1],
+      ],
+      [
+        'телефон равно: в базе без кода',
+        { field: id('ph'), op: 'eq', value: '+380671234567' },
+        [2],
       ],
       [
         'email равно (нижний регистр)',
@@ -425,6 +430,21 @@ describe('пользовательские поля в списках и фил�
       ['url починається з', { field: 'custom.site', op: 'starts_with', value: 'https://' }, [1]],
       ['довгий текст містить', { field: 'custom.longtxt', op: 'contains', value: 'опис' }, [1]],
       ['телефон не дорівнює', { field: 'custom.ph', op: 'neq', value: '050 111 22 33' }, [2]],
+      ['телефон містить', { field: 'custom.ph', op: 'contains', value: '067123' }, [2]],
+      ['телефон містить кінець', { field: 'custom.ph', op: 'contains', value: '34-567' }, [2]],
+      ['телефон містить: порядок', { field: 'custom.ph', op: 'contains', value: '0123' }, []],
+      ['телефон не містить', { field: 'custom.ph', op: 'not_contains', value: '067123' }, [1]],
+      ['телефон починається з', { field: 'custom.ph', op: 'starts_with', value: '0671' }, [2]],
+      [
+        'телефон починається: середина',
+        { field: 'custom.ph', op: 'starts_with', value: '123' },
+        [],
+      ],
+      [
+        'телефон не починається з',
+        { field: 'custom.ph', op: 'not_starts_with', value: '0671' },
+        [1],
+      ],
       ['число ≠', { field: 'custom.num', op: 'neq', value: 5 }, [2, 3, 4, 5]],
       ['число ≤', { field: 'custom.num', op: 'lte', value: 5 }, [1, 2]],
       ['число ≥', { field: 'custom.num', op: 'gte', value: 10.5 }, [3, 4]],

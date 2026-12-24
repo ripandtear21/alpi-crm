@@ -5,14 +5,14 @@ import { createMigrator } from './migrate.ts'
 import { createProject } from './project.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
-// Телефоны как введены (тикет crm-deals/18, миграция 0074_phones_as_entered): прежние номера целы,
+// Телефоны как введены (тикет crm-deals/18, миграция 0075_phones_as_entered): прежние номера целы,
 // ключ — их копия, новые столбцы доступны роли приложения; откат отказывает на каждом виде данных,
 // которых прежняя схема не хранит, и ничего не меняет. Имена и номера — выдуманные.
 
-const MIGRATION = '0074_phones_as_entered'
+const MIGRATION = '0075_phones_as_entered'
 const OLD = '+380671234567'
 
-describe('телефоны как введены (0074_phones_as_entered)', () => {
+describe('телефоны как введены (0075_phones_as_entered)', () => {
   let testDb: TestDatabase
   let db: Kysely<Database>
   /** Предыдущая миграция. */

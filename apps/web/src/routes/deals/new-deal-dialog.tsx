@@ -27,7 +27,7 @@ import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
-import { DealAlreadyCreated, DealAlreadyCreatedError, useCreateAttempt } from './create-attempt.tsx'
+import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './create-attempt.tsx'
 import {
   type ContactOption,
   DEAL_CURRENCIES,
@@ -166,7 +166,7 @@ export function NewDealDialog({
   const dealLabels = useDealLabels(projectId)
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
-  const attempt = useCreateAttempt<NewDealInput, { id: string }>()
+  const attempt = useDealAttempt<NewDealInput, { id: string }>()
   const missingText = useMissingFieldsText()
   const dateProblem = useDateProblem()
   // Тот же ключ, что у описаний полей канбана (kanban-page.tsx, boardKey): один запрос.

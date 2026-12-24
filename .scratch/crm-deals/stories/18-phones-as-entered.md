@@ -9,7 +9,7 @@ CRM считала номер без кода страны украинским,
 
 ## 2. Ключ: у разных записей одного номера он один
 
-Code: `packages/shared/src/phone.ts:57-71` · key lines: 62, 64, 66, 69, 70
+Code: `packages/shared/src/phone.ts:72-85` · key lines: 77, 79, 81, 83, 84
 ```ts
 export function phoneKey(input: string): string | null {
   const text = plain(input)
@@ -17,25 +17,24 @@ export function phoneKey(input: string): string | null {
   if (digits === '') return null
   const international = (value: string) => validNumber(value) ?? `+${value}`
   if (hasPlus(text)) return international(digits)
-  if (digits.startsWith('00') && digits.length > 2) return international(digits.slice(2))
+  if (dialsAbroad(digits)) return international(digits.slice(2))
   if (/^380\d{9}$/.test(digits)) return `+${digits}`
-  if (/^\d{11,15}$/.test(digits) && !/\d\D*[\p{L}#*,;]\D*\d/u.test(text)) {
-    const valid = validNumber(digits)
-    if (valid !== null) return valid
+  if (/^(?!8\d{10}$)\d{11,15}$/.test(digits) && !hasExtension(text)) {
+    if (validNumber(digits) === `+${digits}`) return `+${digits}`
   }
   if (/^0\d{9}$/.test(digits) && UA_MOBILE_CODES.includes(digits.slice(0, 3))) return `+38${digits}`
   return digits
 }
 ```
 - Что делает: возвращает ключ сравнения или `null`, если цифр нет. Правила идут по порядку, последнее оставляет сами цифры.
-- Почему здесь: пункт 2 тикета называет место и правила. Замена на номер без лишнего нуля («+380 (067)…») и запрет третьего правила при буквах между цифрами — решения исполнителя, они в «Результате».
+- Почему здесь: пункт 2 тикета называет место и правила. Замена на номер без лишнего нуля («+380 (067)…») и случаи, когда третье правило не действует, — решения исполнителя, они в «Результате».
 - Без него: сравнивать пришлось бы текст, и «0671234567» не совпал бы с «+380671234567».
 - Требование: [Что сделать](../issues/18-phones-as-entered.md#что-сделать)
 - Риски и пробелы test-ов: французский мобильный без «+33» может совпасть с украинским. Это известный остаток из тикета, тест его фиксирует, а не исправляет.
 
 ## 3. Поиск по номеру: точные совпадения отдельно от похожих
 
-Code: `apps/api/src/contacts/contacts.ts:1054-1078` · key lines: 1054, 1069, 1070, 1076
+Code: `apps/api/src/contacts/contacts.ts:1056-1080` · key lines: 1056, 1071, 1072, 1078
 ```ts
   const matched = key === undefined ? others : others.where('contact.id', 'in', withPhoneKey(key))
   const visible = async (query: typeof matched) =>
@@ -106,7 +105,7 @@ export async function hiddenAmong(
 
 ## 5. Одновременные записи: блокировка по последним 9 цифрам
 
-Code: `apps/api/src/contacts/contacts.ts:560-574` · key lines: 567, 570, 572
+Code: `apps/api/src/contacts/contacts.ts:562-576` · key lines: 569, 572, 574
 ```ts
 export async function lockContactKeys(
   author: Pick<ChangeAuthor, 'db' | 'projectId'>,
@@ -157,7 +156,7 @@ function commonPhones(contactId: string | null): RawBuilder<unknown> {
 
 ## 7. Подпись номера переживает правку списка
 
-Code: `apps/api/src/contacts/contacts.ts:594-607` · key lines: 599, 603
+Code: `apps/api/src/contacts/contacts.ts:596-609` · key lines: 601, 605
 ```ts
 function keptLabels(
   rows: readonly { phone: string; phone_key: string; label: string | null }[],
@@ -182,7 +181,7 @@ function keptLabels(
 
 ## 8. Откат миграции: отказ вместо потери
 
-Code: `packages/db/migrations/0074_phones_as_entered.ts:92-101` · key lines: 94, 95, 97
+Code: `packages/db/migrations/0075_phones_as_entered.ts:92-101` · key lines: 94, 95, 97
 ```ts
 export async function down(db: Kysely<unknown>): Promise<void> {
   // Без записи до конца миграции: иначе такие данные могли бы появиться после проверки.
@@ -190,7 +189,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const found = await newData(db)
   if (found.length > 0) {
     throw new Error(
-      `откат 0074_phones_as_entered невозможен: прежняя схема не хранит эти данные (${found.join('; ')}). Сначала исправьте их; данные не изменены.`,
+      `откат 0075_phones_as_entered невозможен: прежняя схема не хранит эти данные (${found.join('; ')}). Сначала исправьте их; данные не изменены.`,
     )
   }
   await sql`alter table change_log drop column phone_labels`.execute(db)
@@ -201,12 +200,57 @@ export async function down(db: Kysely<unknown>): Promise<void> {
 - Требование: [Что сделать](../issues/18-phones-as-entered.md#что-сделать)
 - Риски и пробелы test-ов: один номер у живого контакта и у контакта в корзине откату не мешает: прежний код такое допускал.
 
-## 9. Что сознательно не меняли
+## 9. Отмена изменений ключа: общий номер не теряется
+
+Code: `apps/api/src/history/key-undo/contact-keys.ts:307-319` · key lines: 316, 318
+```ts
+    const keeps = (id: string, slot: string): boolean => {
+      const draft = drafts.get(id)
+      if (draft?.plan.action.kind === 'trash') return false
+      const back = draft?.back.get(slot.slice(0, slot.indexOf(':')) as KeyField)
+      return back ? back.has(slot) : (holders.get(slot)?.has(id) ?? false)
+    }
+    const others = (id: string, slots: Slots, slot: string) =>
+      [...(slots.get(slot) ?? [])].filter((other) => other !== id && keeps(other, slot))
+    /** Пропадёт ли телефон или email, если `id` его отдаст. */
+    const lostFrom = (id: string, field: KeyField, slot: string): boolean =>
+      field === 'phones'
+        ? [...(taken.get(slot) ?? [])].some((giver) => !keeps(giver, slot))
+        : others(id, holders, slot).length + others(id, wanted, slot).length === 0
+```
+- Что делает: решает, пропадёт ли номер, если контакт его отдаст. Телефон пропадёт, если хотя бы у одного прежнего контакта его после отмены не будет.
+- Почему здесь: пункт 7 тикета и правило crm-history/16: ключ перенёс номер, прежнему его не вернуть — номер остаётся у нового.
+- Без него: номер мужа пропал бы молча, потому что такой же есть у жены.
+- Требование: [Что сделать](../issues/18-phones-as-entered.md#что-сделать)
+- Риски и пробелы test-ов: email проверяется по-прежнему: он признак одного человека, и третий контакт с ним считается возвратом.
+
+## 10. Повтор «Зберегти» после обрыва связи
+
+Code: `apps/web/src/create-attempt.ts:52-61` · key lines: 54, 58, 59
+```ts
+  async create(input: I, post: Post<I, R>): Promise<R> {
+    try {
+      return await this.send(input, post)
+    } catch (error) {
+      // Отказ — прошлой попытке; с тех пор права могли вернуть. Ключ уже новый: ответ будет свежим.
+      if (isReplayed(error)) return this.send(input, post)
+      if (!isReused(error)) throw error
+      return this.afterReused(input, post, error)
+    }
+  }
+```
+- Что делает: пока исход неизвестен, шлёт один `Idempotency-Key`. Прошлый запрос прошёл с другими полями — узнаёт это повтором и говорит окну.
+- Почему здесь: раньше второго клиента останавливал отказ «телефон уже есть», тикет его убрал. Правила те же, что у окна сделки, код общий.
+- Без него: повтор после потерянного ответа создал бы второго клиента.
+- Требование: [Что сделать](../issues/18-phones-as-entered.md#что-сделать)
+- Риски и пробелы test-ов: быстрое добавление участника в карточке сделки ключа не шлёт.
+
+## 11. Что сознательно не меняли
 
 Email остался уникальным. Приём заявок и загрузка из Pipedrive по-прежнему считают номер без кода украинским: новое поведение — в crm-intake/15 и crm-pipedrive-sync/35. Экраны — в crm-deals/19. Прежние номера в базе не переписаны.
 - Требование: [Что не менять](../issues/18-phones-as-entered.md#что-не-менять)
 
-## 10. Как проверено
+## 12. Как проверено
 
 - `pnpm vitest run packages/shared/src/phone.test.ts` — код 0.
 - `pnpm vitest run packages/db/src/phones-as-entered.test.ts packages/db/src/project-isolation.test.ts` — код 0.
@@ -221,7 +265,7 @@ Email остался уникальным. Приём заявок и загру
    - Строки: `apps/api/src/contacts/phones.ts:116-119`
 2. Два запроса одновременно создают контакты с «0671234567» и «+380671234567». Что не даёт им разойтись?
    - Ответ: оба ждут одну блокировку: последние 9 цифр у этих записей одинаковы. Второй увидит контакт первого и назовёт его в ответе.
-   - Строки: `apps/api/src/contacts/contacts.ts:560-574`
+   - Строки: `apps/api/src/contacts/contacts.ts:562-576`
 3. Что ответит CRM на поиск «612345678», если в базе есть «+34612345678»?
    - Ответ: контакт придёт в `possibleMatches`, а не в `data`: ключи разные, совпали только последние 9 цифр.
-   - Строки: `apps/api/src/contacts/contacts.ts:1054-1078`
+   - Строки: `apps/api/src/contacts/contacts.ts:1056-1080`
