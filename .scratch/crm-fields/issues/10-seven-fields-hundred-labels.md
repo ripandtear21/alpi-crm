@@ -33,10 +33,13 @@ Source: пункт 35 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты: 7 полей проходят, 8 — отказ; 100 меток проходят, 101 — отказ; слияние двух сделок по 60 меток.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/custom-fields.test.ts apps/api/src/deals/labels.test.ts apps/api/src/deal-labels/deal-labels.test.ts apps/api/src/merge/deal-merge.test.ts` exit 0 · mac - · 34b730752c3cfe715685e69b21bd8b543a85b9ce
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/labels.test.ts apps/api/src/deal-labels apps/api/src/filters apps/api/src/merge/deal-merge.test.ts` exit 0 · mac - · f6ed751959fa6d4862744e20fe8bf392e9987833
 - [ ] Тест загрузки: сделка с 21 и со 100 метками из поддельного Pipedrive перенесена целиком; `probe` считает сделки сверх нового предела.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/labels.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · 34b730752c3cfe715685e69b21bd8b543a85b9ce
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/labels.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · f6ed751959fa6d4862744e20fe8bf392e9987833
 - [ ] Миграция вперёд и назад, отказ отката.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/seven-card-fields.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 34b730752c3cfe715685e69b21bd8b543a85b9ce
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/seven-card-fields.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · f6ed751959fa6d4862744e20fe8bf392e9987833
 - [ ] Снимки 390 и 1440 px, обе темы: карточка канбана с 7 полями и множеством меток, выбор полей. Данные выдуманные.
   - evidence: screenshot pass · .scratch/crm-fields/evidence/10-board-{390,1440}-{light,dark}.png, 10-card-fields-{390,1440}-{light,dark}.png · mac dev · 4aaa70fc5f82fec5340a2a8cd71ef30181c05e56
 - [ ] `pnpm verify` зелёный (CI).
