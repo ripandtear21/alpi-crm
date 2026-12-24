@@ -1,7 +1,8 @@
 # Заметка, исправленная в CRM, переезжает вместе со сделкой
 
 Type: task
-Status: open 2026-12-24T18:50Z
+Status: done 2026-12-24T23:38Z
+PR: #520
 Risk: high
 Blocked by: 39
 Source: перепроверка PR #514 (crm-deals/30), находка вне разницы; решение управляющей сессии
@@ -21,8 +22,11 @@ Source: перепроверка PR #514 (crm-deals/30), находка вне �
 ## Done when
 
 - [ ] Тест на каждый вид: правка в CRM, затем переезд сделки; запись есть в новом проекте один раз, повтор ничего не пишет.
+  - evidence: review pass · PR #520 · - - · 792a87b9ce38cd754b89994960310878cdd7851d
 - [ ] Тест обрыва посередине переезда.
+  - evidence: review pass · PR #520 · - - · 792a87b9ce38cd754b89994960310878cdd7851d
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51666486323 · ci - · 792a87b9ce38cd754b89994960310878cdd7851d
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: потеря текста).
 

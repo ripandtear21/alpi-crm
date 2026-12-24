@@ -1,7 +1,8 @@
 # Тестовая база убирает за собой папки прерванных прогонов
 
 Type: task
-Status: open 2026-12-24T15:29Z
+Status: done 2026-12-24T23:38Z
+PR: #526
 Blocked by: None
 Source: на компьютере разработки 61 брошенная папка `alpi-pg-*` заняла около 12 ГБ (2026-12-24); устройство — умолчания управляющей сессии, не слова владельца
 
@@ -28,11 +29,15 @@ Source: на компьютере разработки 61 брошенная п�
 
 - [ ] Тест: брошенная старая папка убрана; свежая, с живым сервером, с чужим именем — остались.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51674871342 · linux - · 00ba8169b49700857fc34b9cab721c3005cd7155
+  - evidence: review pass · PR #526 · - - · 4d911b2a6e1bf3d8e95827b263cee550d716c324
 - [ ] Тест: номер процесса из `postmaster.pid` занят другой программой — папка убрана, программа не остановлена.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51674871342 · linux - · 00ba8169b49700857fc34b9cab721c3005cd7155
+  - evidence: review pass · PR #526 · - - · 4d911b2a6e1bf3d8e95827b263cee550d716c324
 - [ ] Тест: сервер без родителя остановлен, папка убрана; два одновременных запуска проходят.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51674871342 · linux - · 00ba8169b49700857fc34b9cab721c3005cd7155
+  - evidence: review pass · PR #526 · - - · 4d911b2a6e1bf3d8e95827b263cee550d716c324
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51681545651 · ci - · 4d911b2a6e1bf3d8e95827b263cee550d716c324
 
 Проверка: линза `correctness`: главное — не удалить чужое и живое.
 
