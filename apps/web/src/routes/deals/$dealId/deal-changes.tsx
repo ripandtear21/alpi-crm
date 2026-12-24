@@ -3,7 +3,11 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import '../../../components/merge/merge.css'
-import { useCurrentProject } from '../../../components/project-switcher/current-project.tsx'
+import {
+  projectHref,
+  useCurrentProject,
+  useProjectCode,
+} from '../../../components/project-switcher/current-project.tsx'
 import { rawValue } from '../../../components/timeline/raw-value.ts'
 import { type RecordNameSource, useRecordNames } from '../../../components/timeline/record-name.tsx'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
@@ -23,6 +27,8 @@ import { type ChangeCurrencies, ProductsChange } from './deal-products-change.ts
 // меток (LabelNames), строки других полей его не ждут.
 //
 // Товары (тикет crm-integrations-api/26) — разницей строк: deal-products-change.tsx.
+//
+// Копия сделки и допродажа (тикет crm-deals/32) начинают историю ссылкой на исходную сделку.
 //
 // Организация и основной контакт (тикет crm-pipedrive-look/75) — названием, если запись открыта
 // тому, кто смотрит (components/timeline/record-name.tsx); иначе «інший запис».
@@ -144,6 +150,16 @@ export function useDescribeChange({
         />
       )
     }
+    // Новая сделка: «было» у ссылки на исходную нет, стрелка не нужна.
+    if (change.field === 'copiedFromDealId' || change.field === 'upsellOfDealId') {
+      const { after } = change
+      return (
+        <>
+          {t(`fields.${change.field}`)}:{' '}
+          {typeof after === 'string' ? <SourceDealLink id={after} /> : '—'}
+        </>
+      )
+    }
     if (!isKnown(change.field)) {
       return (
         <>
@@ -158,6 +174,13 @@ export function useDescribeChange({
       </>
     )
   }
+}
+
+/** Ссылка на сделку `id`, из которой сделали эту: без её названия — она бывает закрыта от того, кто смотрит. */
+function SourceDealLink({ id }: { id: string }) {
+  const { t } = useTranslation('deal-card')
+  const code = useProjectCode()
+  return <a href={projectHref(code, `/deals/${id}`)}>{t('changes.sourceDeal')}</a>
 }
 
 /** Длиннее этого списка меток строка истории называет только то, что изменилось. */

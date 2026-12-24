@@ -19,6 +19,7 @@ import {
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
+import { Checkbox } from '../../../ui/checkbox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from '../create-attempt.tsx'
@@ -27,14 +28,14 @@ import { LostDialog } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
 import { OpenDealsHint } from '../open-deals-hint.tsx'
-import type { DealCard, UpsellInput } from './deal-card-api.ts'
+import type { CopiedDeal, UpsellInput } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
 import type { Placing } from './deal-header.tsx'
 import { contactName } from './deal-sidebar.tsx'
 
-// Диалоги карточки: «Позначити як програну» (общее с канбаном окно), выигрыш с датой, допродажа (воронка и
-// название), смена воронки и этапа, удаление в корзину.
+// Диалоги карточки: «Позначити як програну» (общее с канбаном окно), выигрыш с датой, копия сделки,
+// допродажа (воронка, название, товары), смена воронки и этапа, удаление в корзину.
 
 const MAX_TITLE_LENGTH = 200
 
@@ -116,16 +117,114 @@ export function WinDialog({
   )
 }
 
+/** Закрыть окно и открыть карточку новой сделки. */
+function useOpenDeal(onClose: () => void) {
+  const navigate = useNavigate()
+  const code = useProjectCode()
+  return async (dealId: string) => {
+    onClose()
+    await navigate({ to: '/p/$code/deals/$dealId', params: { code, dealId } })
+  }
+}
+
+/**
+ * Новая сделка создана, но не со всем (тикет crm-deals/32): чего нет — видом данных. Названий и
+ * значений здесь нет: поле могло быть скрыто от роли.
+ */
+function NotCopiedDialog({ deal, onClose }: { deal: CopiedDeal; onClose: () => void }) {
+  const { t } = useTranslation('deal-card')
+  const open = useOpenDeal(onClose)
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('notCopied.title')}
+      footer={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            {t('notCopied.stay')}
+          </Button>
+          <Button variant="primary" onClick={() => void open(deal.id)}>
+            {t('notCopied.open')}
+          </Button>
+        </>
+      }
+    >
+      <p>{t('notCopied.text')}</p>
+      <ul className="deal-card__not-copied">
+        {deal.notCopied.map((part) => (
+          <li key={part}>{t(`notCopied.parts.${part}`)}</li>
+        ))}
+      </ul>
+    </Dialog>
+  )
+}
+
+/**
+ * «Дублювати» (тикет crm-deals/32): окно говорит, что перейдёт в копию, а что нет, и создаёт её.
+ * Скопировано всё — открывается копия, иначе сначала NotCopiedDialog. Двойное нажатие и повтор после
+ * потерянного ответа второй копии не создают (../create-attempt.tsx).
+ */
+export function DuplicateDialog({ card, onClose }: { card: DealCardModel; onClose: () => void }) {
+  const { t } = useTranslation('deal-card')
+  const open = useOpenDeal(onClose)
+  const [error, setError] = useState<unknown>(null)
+  const [partial, setPartial] = useState<CopiedDeal | null>(null)
+  // Один и тот же объект на все нажатия: запрос копии всегда один и тот же.
+  const [input] = useState({ title: card.deal.title })
+  const attempt = useDealAttempt<{ title: string }, CopiedDeal>()
+
+  const submit = async () => {
+    setError(null)
+    const created: { deal?: CopiedDeal } = {}
+    const failure = await card.act(async () => {
+      created.deal = await attempt.create(input, (_sent, key) =>
+        card.api.duplicate(card.projectId, card.deal.id, key),
+      )
+      // Копия — новая сделка, текущая не меняется: в кэш её не кладём.
+      return undefined
+    })
+    if (failure || !created.deal) setError(failure)
+    else if (created.deal.notCopied.length > 0) setPartial(created.deal)
+    else await open(created.deal.id)
+  }
+
+  if (partial) return <NotCopiedDialog deal={partial} onClose={onClose} />
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('duplicate.title')}
+      footer={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            {t('cancel')}
+          </Button>
+          <Button variant="primary" busy={card.busy} onClick={() => void submit()}>
+            {t('duplicate.submit')}
+          </Button>
+        </>
+      }
+    >
+      <p>{t('duplicate.text')}</p>
+      <p>{t('duplicate.left')}</p>
+      <ActionError error={error} />
+    </Dialog>
+  )
+}
+
 /**
  * Допродажа: воронка допродаж предвыбрана, название предзаполнено. Новая сделка встаёт на первый
  * этап выбранной воронки: его обязательные поля и поля «всегда» (тикет crm-fields/04) — в форме,
  * без них запрос не уходит; поля групп «только чтение» — строкой, без правки. Повтор после
- * потерянного ответа второй допродажи не создаёт (../create-attempt.tsx).
+ * потерянного ответа второй допродажи не создаёт (../create-attempt.tsx). «Перенести товари» (тикет
+ * crm-deals/32) выключено; его нет, когда у сделки нет товаров или нет права менять сделки.
  */
 export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: () => void }) {
   const { t } = useTranslation('deal-card')
-  const navigate = useNavigate()
-  const code = useProjectCode()
+  const open = useOpenDeal(onClose)
+  const [withProducts, setWithProducts] = useState(false)
+  const [partial, setPartial] = useState<CopiedDeal | null>(null)
   const pipelines = card.pipelines.filter((pipeline) => pipeline.archivedAt === null)
   const preferred =
     pipelines.find((pipeline) => pipeline.isUpsell) ??
@@ -168,7 +267,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
       MAX_TITLE_LENGTH,
     )
   const [error, setError] = useState<unknown>(null)
-  const attempt = useDealAttempt<UpsellInput, DealCard>()
+  const attempt = useDealAttempt<UpsellInput, CopiedDeal>()
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -179,27 +278,25 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
     if (!collected.ok) return
     setError(null)
     // Допродажа — новая сделка, текущая не меняется: в кэш её не кладём.
-    const created: { id?: string } = {}
+    const created: { deal?: CopiedDeal } = {}
     const input: UpsellInput = {
       pipelineId,
       title: title.trim(),
       ...(Object.keys(collected.custom).length > 0 ? { custom: collected.custom } : {}),
+      ...(withProducts ? { withProducts } : {}),
     }
     const failure = await card.act(async () => {
-      const upsell = await attempt.create(input, (sent, key) =>
+      created.deal = await attempt.create(input, (sent, key) =>
         card.api.upsell(card.projectId, card.deal.id, sent, key),
       )
-      created.id = upsell.id
       return undefined
     })
-    if (failure || created.id === undefined) {
-      setError(failure)
-      return
-    }
-    onClose()
-    await navigate({ to: '/p/$code/deals/$dealId', params: { code, dealId: created.id } })
+    if (failure || !created.deal) setError(failure)
+    else if (created.deal.notCopied.length > 0) setPartial(created.deal)
+    else await open(created.deal.id)
   }
 
+  if (partial) return <NotCopiedDialog deal={partial} onClose={onClose} />
   return (
     <Dialog
       open
@@ -242,6 +339,13 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             onChange={(event) => setTitle(event.target.value)}
           />
         </Field>
+        {card.deal.products.length > 0 && card.rights.copyProducts && (
+          <Checkbox
+            label={t('upsell.withProducts')}
+            checked={withProducts}
+            onChange={(event) => setWithProducts(event.target.checked)}
+          />
+        )}
         {required.length + readOnly.length > 0 && (
           <fieldset className="deal-card__required">
             <legend>{t('upsell.required')}</legend>

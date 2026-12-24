@@ -1,4 +1,5 @@
 import {
+  type DealCopyPart,
   type LostReasonGroupSummary,
   lineTotal,
   type MemberSummary,
@@ -75,8 +76,10 @@ export interface FakeDealCardApi extends DealCardApi {
   ownerNames: Record<string, string>
   me: ProjectAccess
   calls: string[]
-  /** `Idempotency-Key` допродажи: повторы и потерянный ответ. */
+  /** `Idempotency-Key` допродажи и копии: повторы и потерянный ответ. */
   idempotency: FakeIdempotency
+  /** Чего «не попало» в следующие копии и допродажи (`notCopied` ответа, тикет crm-deals/32). */
+  notCopied: DealCopyPart[]
   /**
    * Обязательные поля (тикет crm-fields/04): id этапа или 'win' → коды полей, без которых
    * смена этапа или выигрыш отвечают 422 STAGE_REQUIREMENTS_MISSING, как API.
@@ -290,6 +293,7 @@ export function fakeDealCardApi({
     ownerNames: {},
     me: accessOf(role),
     calls: [],
+    notCopied: [],
     required: {},
     sentCustom: [],
     stageDaysOf: {
@@ -383,7 +387,6 @@ export function fakeDealCardApi({
     upsell: (_projectId, id, input, key) =>
       api.idempotency.run(key, input, async () => {
         const source = deal(id)
-        if (source.status !== 'won') throw new DealCardApiError(409, 'DEAL_NOT_WON')
         api.calls.push('upsell')
         const pipeline = api.pipelineList.find((item) => item.id === input.pipelineId)
         // Обязательные поля первого этапа новой сделки — как у API (тикет crm-fields/04).
@@ -405,13 +408,31 @@ export function fakeDealCardApi({
           stageId: pipeline?.stages[0]?.id ?? '',
           primaryContactId: source.primaryContactId,
           amount: 0,
+          currency: input.withProducts ? source.currency : 'EUR',
           participants: [],
-          products: [],
-          productsTotal: 0,
+          products: input.withProducts ? structuredClone(source.products) : [],
+          productsTotal: input.withProducts ? source.productsTotal : 0,
           custom: input.custom ?? {},
         })
         api.deals.push(created)
-        return structuredClone(created)
+        return { ...structuredClone(created), notCopied: [...api.notCopied] }
+      }),
+    duplicate: (_projectId, id, key) =>
+      api.idempotency.run(key, {}, async () => {
+        const source = deal(id)
+        api.calls.push('duplicate')
+        const created: DealCard = {
+          ...structuredClone(source),
+          id: fakeId(),
+          status: 'open',
+          ...LOST_CLEARED,
+          wonAt: null,
+          lostAt: null,
+          archivedAt: null,
+          pipedriveId: null,
+        }
+        api.deals.push(created)
+        return { ...structuredClone(created), notCopied: [...api.notCopied] }
       }),
     async addParticipant(_projectId, id, contactId, participantRole) {
       if (deal(id).participants.some((item) => item.contactId === contactId)) {
