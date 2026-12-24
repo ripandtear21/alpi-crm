@@ -1,4 +1,4 @@
-import { can, type Page } from '@alpi/shared'
+import { can, NOTE_PREVIEW_LENGTH, type Page, textStart } from '@alpi/shared'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, ok, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
@@ -273,7 +273,7 @@ export async function listTasks(
   // Фильтр не расширяет охват: условие охвата чтения выше стоит всегда.
   if (filter) rows = rows.where(taskFilterWhere(filter, ctx, now))
   if (cursor) rows = rows.where(afterPosition(START_KEY, 'asc', 'task.id', cursor))
-  const found = (await selectTasks(ctx.db)
+  const found = (await selectTasks(ctx.db, { noteStart: true })
     .select(START_KEY.text.as('sort_key'))
     .select(overdueAt(localNow).as('overdue'))
     .where(
@@ -297,8 +297,11 @@ export async function listTasks(
       const contact = row.contact_ids
         .map((id) => contacts.get(id))
         .find((found) => found !== undefined && (found.phone !== null || found.email !== null))
+      const note = textStart(row.note ?? '', NOTE_PREVIEW_LENGTH)
       return {
         ...taskView(row),
+        note: row.note === null ? null : note.text,
+        noteTruncated: note.truncated,
         contactPhone: contact?.phone ?? null,
         contactEmail: contact?.email ?? null,
         overdue: row.overdue,

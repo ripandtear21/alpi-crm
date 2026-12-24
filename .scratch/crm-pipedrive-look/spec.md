@@ -66,7 +66,7 @@ Critic: docs/product/critic/crm-pipedrive-look-2026-12-04.md — Reorder; отв
 - Проигрыш: два разных окна — `routes/deals/lost-dialog.tsx` (канбан) и `LoseDialog` в `routes/deals/$dealId/deal-dialogs.tsx`. Оба — «Група» → «Причина», без комментария. В `deal` есть только `lost_reason_id`.
 - Списки: `routes/deals/list/list-view.tsx` — общий для сделок, контактов, организаций. Колонки — окно с галочками, порядок фиксирован, выбор в `localStorage`. Кнопок создания нет.
 - Задачи: `routes/tasks/tasks-page.tsx` и `routes/tasks/calendar/tasks-calendar-page.tsx` — тип выбирается списком «Тип: усі». Значки типов — `TaskTypeIcon` в `routes/settings/task-types-page.tsx`. Колонки — `routes/tasks/task-columns.ts`, по умолчанию 7, в `localStorage`. Просроченные не выделены.
-- Заметки: таблица `note` (`packages/db/src/schema.ts`), API `apps/api/src/notes/notes.ts`, «Фокус» — `components/timeline/focus.tsx`. Закрепления нет. Текст — простой, до 20 000 символов (`notes.ts:126-133`); очистки HTML в проекте нет.
+- Заметки: таблица `note` (`packages/db/src/schema.ts`), API `apps/api/src/notes/notes.ts`, «Фокус» — `components/timeline/focus.tsx`. Закрепления нет. Текст — простой, до 20 000 символов (`notes.ts:126-133`) (отменено 2026-12-24, 13.0.5, тикет crm-deals/24: до 100 000); очистки HTML в проекте нет.
 - Меток в модели нет.
 - Владельца у контакта и организации нет: в `contact` и `organization` нет столбца, в списках и фильтрах контактов и организаций поля «Власник» нет.
 - Настройки пользователя на сервере есть только для напоминаний: `notification_setting` (пользователь в проекте, `apps/api/src/notifications/routes.ts`).

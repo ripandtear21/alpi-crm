@@ -4,6 +4,7 @@ import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
+import { textStartOf } from '../notes/start.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import { taskInScope, taskOwnerAllowed, taskWritePredicate } from './scope.ts'
 
@@ -119,8 +120,11 @@ export interface TaskRow {
   deleted_at: Date | string | null
 }
 
-/** Запрос строк задач со всеми полями ответа (таблица `task` без псевдонима). */
-export function selectTasks(db: Kysely<Database>) {
+/**
+ * Запрос строк задач со всеми полями ответа (таблица `task` без псевдонима). `noteStart` — вместо
+ * всей заметки начало для списка (list.ts).
+ */
+export function selectTasks(db: Kysely<Database>, { noteStart = false } = {}) {
   return db
     .selectFrom('task')
     .select([
@@ -129,7 +133,6 @@ export function selectTasks(db: Kysely<Database>) {
       'task.subject',
       'task.priority',
       'task.busy',
-      'task.note',
       'task.owner_id',
       'task.deal_id',
       'task.organization_id',
@@ -143,6 +146,9 @@ export function selectTasks(db: Kysely<Database>) {
       'task.deleted_at',
     ])
     .select([
+      (noteStart ? textStartOf<string | null>('task.note') : sql<string | null>`task.note`).as(
+        'note',
+      ),
       sql<string>`to_char(task.start_date, 'YYYY-MM-DD')`.as('start_date'),
       sql<string | null>`to_char(task.start_time, 'HH24:MI')`.as('start_time'),
       sql<string>`to_char(task.end_date, 'YYYY-MM-DD')`.as('end_date'),

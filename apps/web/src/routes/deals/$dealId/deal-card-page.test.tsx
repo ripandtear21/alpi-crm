@@ -109,7 +109,7 @@ function timelineItems(): TimelineItem[] {
       occurredAt: '2026-11-03T10:00:00.000Z',
       actorId: OTHER_USER_ID,
       actorName: 'Олена Коваль',
-      note: { text: 'Чужа нотатка', updatedAt: '2026-11-03T10:00:00.000Z' },
+      note: { text: 'Чужа нотатка', truncated: false, updatedAt: '2026-11-03T10:00:00.000Z' },
     },
     {
       kind: 'file',
@@ -125,7 +125,7 @@ function timelineItems(): TimelineItem[] {
       occurredAt: '2026-11-05T10:00:00.000Z',
       actorId: USER_ID,
       actorName: 'Власник',
-      note: { text: 'Своя нотатка', updatedAt: '2026-11-05T10:00:00.000Z' },
+      note: { text: 'Своя нотатка', truncated: false, updatedAt: '2026-11-05T10:00:00.000Z' },
     },
   ]
 }
@@ -490,7 +490,11 @@ describe('карточка сделки: лента', () => {
           actorId: null,
           actorApiKeyId: '00000000-0000-4000-9400-000000000001',
           actorName: 'Інтеграція n8n',
-          note: { text: 'Нотатка від автоматизації', updatedAt: '2026-11-06T10:00:00.000Z' },
+          note: {
+            text: 'Нотатка від автоматизації',
+            truncated: false,
+            updatedAt: '2026-11-06T10:00:00.000Z',
+          },
         },
       ]),
     })
@@ -2510,7 +2514,7 @@ describe('карточка сделки: формат дат и денег по 
         occurredAt,
         actorId: USER_ID,
         actorName: 'Власник',
-        note: { text: 'Нотатка про формат', updatedAt: occurredAt },
+        note: { text: 'Нотатка про формат', truncated: false, updatedAt: occurredAt },
       },
     ])
   const when = () => document.querySelector(`time[datetime="${occurredAt}"]`)?.textContent
