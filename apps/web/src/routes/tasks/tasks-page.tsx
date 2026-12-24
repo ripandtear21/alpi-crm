@@ -47,6 +47,7 @@ import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { cx } from '../../ui/cx.ts'
 import { EmailLink } from '../../ui/email-link.tsx'
+import { ExternalLink, httpsUrl } from '../../ui/external-link.tsx'
 import { Notice, useAutoHide } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
 import { PhoneLink } from '../../ui/phone-number.tsx'
@@ -611,6 +612,16 @@ export function TasksPage({
         {task.note ?? ''}
       </span>
     ),
+    location: (task) => {
+      const url = httpsUrl(task.location)
+      return task.location ? (
+        <span className="tasks-note" title={task.location}>
+          {url ? <ExternalLink href={url.href}>{task.location}</ExternalLink> : task.location}
+        </span>
+      ) : (
+        ''
+      )
+    },
     createdAt: (task) => format.formatDateTime(task.createdAt),
     doneAt: (task) => (task.doneAt ? format.formatDateTime(task.doneAt) : ''),
   }

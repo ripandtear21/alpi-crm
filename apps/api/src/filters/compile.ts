@@ -41,6 +41,7 @@ import {
   type RecordTable,
   rangeCondition,
   relatedRecordVisible,
+  relativeDaySql,
   rottingThresholdSql,
 } from './custom.ts'
 
@@ -545,6 +546,9 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       column: sql`concat_ws(' ', contact.first_name, contact.last_name)`,
       cast: 'text',
     },
+    jobTitle: { column: ref('contact.job_title'), cast: 'text' },
+    // День текстом ГГГГ-ММ-ДД (тип `day`): часовой пояс его не сдвигает.
+    birthday: { column: sql`to_char(contact.birthday, 'YYYY-MM-DD')`, cast: 'text' },
     language: { column: ref('contact.language'), cast: 'text' },
     organization: { column: ref('contact.organization_id'), cast: 'uuid' },
     possibleDuplicate: { truthy: sql<SqlBool>`(contact.possible_duplicate)` },
@@ -578,6 +582,7 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     endDate: { computed: taskMoment('end', 'task'), cast: 'timestamptz' },
     priority: { column: ref('task.priority'), cast: 'text' },
     busy: { column: ref('task.busy'), cast: 'text' },
+    location: { column: ref('task.location'), cast: 'text' },
     done: { truthy: sql<SqlBool>`(task.done_at is not null)` },
     doneAt: { column: ref('task.done_at'), cast: 'timestamptz' },
     result: { column: ref('task.result'), cast: 'text' },
@@ -1007,6 +1012,17 @@ function fieldCondition(
   const value = me(condition.value)
   const list = Array.isArray(condition.value) ? condition.value.map(me) : []
   const table = RECORD_TABLE[entity]
+  // День: относительная дата и «між»; сравнения с днём — ниже, как у текста ГГГГ-ММ-ДД.
+  if (spec?.type === 'day') {
+    if (isRelativeDate(condition.value)) {
+      const clock = { timezone: viewer.timezone, now: viewer.now ?? new Date() }
+      return relativeDaySql(condition.op, condition.value, clock)(column)
+    }
+    if (condition.op === 'between') {
+      const [from, to] = list.map(CAST.text)
+      return sql<SqlBool>`(${column} between ${from} and ${to})`
+    }
+  }
   // Относительная дата и «є» / «не є» — сутки или период; остальные сравнения — ниже.
   if (
     spec?.type === 'date' &&
@@ -1062,7 +1078,8 @@ function fieldCondition(
     case 'not_starts_with':
     case 'between':
     case 'includes':
-      // Текстовые операторы разобраны выше; between и includes — только у пользовательских полей.
+      // Текстовые операторы и between у дня разобраны выше; includes — только у пользовательских
+      // полей.
       throw new Error(`оператор ${condition.op} у системного поля ${entity}.${condition.field}`)
   }
 }

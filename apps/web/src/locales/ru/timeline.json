@@ -59,6 +59,8 @@
     "firstName": "Имя",
     "lastName": "Фамилия",
     "language": "Язык общения",
+    "jobTitle": "Должность",
+    "birthday": "День рождения",
     "organizationId": "Организация",
     "ownerId": "Владелец",
     "possibleDuplicate": "Возможный дубль",

@@ -24,8 +24,8 @@ import { type UndoResult, useMergesApi } from './merges-api.tsx'
 function useFieldName() {
   const { t } = useTranslation('contact-card')
   return (field: string): string =>
-    field === 'lastName'
-      ? t('form.lastName')
+    field === 'lastName' || field === 'jobTitle' || field === 'birthday'
+      ? t(`form.${field}`)
       : field === 'language'
         ? t('side.language')
         : field === 'organizationId'

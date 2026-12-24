@@ -118,11 +118,36 @@ describe('Форма задачи: запрос создания', () => {
       priority: 'high',
       busy: 'busy',
       note: 'Взяти підручник',
+      location: null,
       ownerId: ids.me,
       dealId: ids.deal,
       organizationId: ids.organization,
       contactIds: [ids.contact],
     })
+  })
+
+  // Тикет crm-deals/23: место — текст; только адрес https без имени в нём открывается ссылкой.
+  it('место: текст — без ссылки, адрес https — ссылкой в новой вкладке без адреса CRM', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    const link = () => screen.queryByRole('link', { name: /Відкрити посилання/ })
+    for (const text of [
+      'вул. Тестова, 12',
+      'http://meet.example.com/a',
+      'javascript:alert(1)',
+      'https://bank.example.com@other.example.com/',
+      'https://meet.example.com/a кімната 2',
+    ]) {
+      setValue('Місце', text)
+      expect(link(), text).toBeNull()
+    }
+    setValue('Місце', ' https://meet.example.com/alpi?x=1 ')
+    expect(link()?.textContent).toBe('Відкрити посилання: meet.example.com')
+    expect(link()?.getAttribute('href')).toBe('https://meet.example.com/alpi?x=1')
+    expect(link()?.getAttribute('target')).toBe('_blank')
+    expect(link()?.getAttribute('rel')).toBe('noopener noreferrer')
+    expect((await save(api))?.location).toBe('https://meet.example.com/alpi?x=1')
   })
 
   it('задача на день: без времени уходит пустое startTime, не 00:00', async () => {

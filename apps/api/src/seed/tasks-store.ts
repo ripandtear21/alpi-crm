@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
 import { insertStarterTaskTypes } from '../task-types/starter.ts'
+import { taskLocation } from './extra-fields.ts'
 import type { ProjectPlan } from './plan.ts'
 import { ensure, findSeedProject, seededIds } from './store.ts'
 import type { PlannedTask } from './tasks-plan.ts'
@@ -90,6 +91,7 @@ export async function writeTasks(
           priority: item.priority,
           busy: item.busy,
           note: item.note,
+          location: taskLocation(item.key),
           owner_id: owner,
           deal_id: item.dealKey === null ? null : (deals.get(item.dealKey) ?? null),
           organization_id:

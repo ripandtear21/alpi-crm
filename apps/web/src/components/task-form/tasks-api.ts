@@ -24,6 +24,8 @@ export interface Task {
   priority: TaskPriority | null
   busy: TaskBusy
   note: string | null
+  /** Место: текст или адрес встречи (тикет crm-deals/23). */
+  location: string | null
   ownerId: string
   dealId: string | null
   organizationId: string | null
@@ -52,6 +54,8 @@ export interface TaskInput {
   priority: TaskPriority | null
   busy: TaskBusy
   note: string | null
+  /** Место: текст или адрес встречи (тикет crm-deals/23). */
+  location: string | null
   ownerId: string
   dealId: string | null
   organizationId: string | null

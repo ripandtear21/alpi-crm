@@ -2,6 +2,8 @@ import type { ContactTable, Database } from '@alpi/db'
 import {
   type CustomFieldErrorCode,
   formatPhone,
+  isCalendarDay,
+  MAX_JOB_TITLE_LENGTH,
   normalizeEmail,
   PAGE_LIMIT_MAX,
   type Page,
@@ -48,7 +50,8 @@ import {
   rankedRows,
   type TextMatches,
 } from '../search/match.ts'
-import { lockContactChains } from './chains.ts'
+import { birthdaysOf } from './birthdays.ts'
+import { contactChains, lockContactChains } from './chains.ts'
 import {
   type ContactDependents,
   type DealsChoice,
@@ -105,6 +108,7 @@ import {
   withPhoneKey,
   withPhoneTail,
 } from './phones.ts'
+import { type ContactPipedriveInfo, contactPipedriveInfo } from './pipedrive-info.ts'
 import { contactScopePredicate } from './scope.ts'
 
 // Контакты проекта (тикет crm-deals/03; spec.md, разделы 3.2 и 4): маршруты `/v1/contacts`
@@ -179,6 +183,10 @@ export interface ContactView {
   id: string
   firstName: string
   lastName: string | null
+  /** Должность; null — не указана. */
+  jobTitle: string | null
+  /** День рождения ГГГГ-ММ-ДД, без времени и часового пояса; null — не указан. */
+  birthday: string | null
   /** Язык общения; null — не указан. */
   language: ContactLanguage | null
   organizationId: string | null
@@ -208,8 +216,14 @@ export interface ContactView {
   updatedAt: string
 }
 
+/** Контакт в ответе на запрос по id: ещё и данные Pipedrive, которым в CRM нет поля. */
+export interface ContactCardView extends ContactView {
+  /** Метки и мессенджеры персоны, только для чтения (pipedrive-info.ts); null — их нет. */
+  fromPipedrive: ContactPipedriveInfo | null
+}
+
 /** Контакт в ответе на создание, изменение и восстановление. */
-export interface SavedContactView extends ContactView {
+export interface SavedContactView extends ContactCardView {
   /** У кого ещё есть номера этого контакта; пусто — ни у кого. */
   phoneMatches: PhoneMatch[]
 }
@@ -224,6 +238,8 @@ export interface RestoredContactView extends SavedContactView {
 export const LOGGED_FIELDS = [
   'firstName',
   'lastName',
+  'jobTitle',
+  'birthday',
   'language',
   'organizationId',
   'possibleDuplicate',
@@ -240,6 +256,9 @@ const MAX_KEYS = 10
 export interface ContactInput {
   firstName?: string
   lastName?: string | null
+  jobTitle?: string | null
+  /** ГГГГ-ММ-ДД (isCalendarDay); null — очистить. */
+  birthday?: string | null
   language?: ContactLanguage | null
   organizationId?: string | null
   phones?: string[]
@@ -253,6 +272,8 @@ export interface ContactInput {
 const INPUT_FIELDS = new Set([
   'firstName',
   'lastName',
+  'jobTitle',
+  'birthday',
   'language',
   'organizationId',
   'phones',
@@ -300,6 +321,16 @@ function parseInput(body: Record<string, unknown>, create: boolean): Result<Cont
     const lastName = optionalText(body.lastName, MAX_NAME_LENGTH)
     if (lastName === undefined) return invalid('lastName')
     input.lastName = lastName
+  }
+  if (body.jobTitle !== undefined) {
+    const jobTitle = optionalText(body.jobTitle, MAX_JOB_TITLE_LENGTH)
+    if (jobTitle === undefined) return invalid('jobTitle')
+    input.jobTitle = jobTitle
+  }
+  if (body.birthday !== undefined) {
+    const birthday = body.birthday
+    if (birthday !== null && !isCalendarDay(birthday)) return invalid('birthday')
+    input.birthday = birthday
   }
   if (body.language !== undefined) {
     const language = body.language
@@ -521,10 +552,13 @@ export async function contactViews(
     rows.map((row) => row.custom),
   )
   const pipedrive = await pipedriveIds(db, 'contact', ids)
+  const birthdays = await birthdaysOf(db, rows)
   return rows.map((row, index) => ({
     id: row.id,
     firstName: row.first_name,
     lastName: row.last_name,
+    jobTitle: row.job_title,
+    birthday: birthdays.get(row.id) ?? null,
     language: row.language as ContactLanguage | null,
     organizationId: row.organization_id,
     possibleDuplicate: row.possible_duplicate,
@@ -553,9 +587,17 @@ export async function contactView(
   return view
 }
 
-/** Ответ на запись контакта: он сам и подсказка, у кого ещё есть его номера. */
+/** Карточка контакта `view`, найденного в охвате чтения: ещё и блок «Из Pipedrive». */
+async function contactCard(ctx: ContactContext, view: ContactView): Promise<ContactCardView> {
+  return { ...view, fromPipedrive: await contactPipedriveInfo(ctx.db, view.id) }
+}
+
+/** Ответ на запись контакта: карточка и подсказка, у кого ещё есть его номера. */
 async function saved(ctx: ContactContext, view: ContactView): Promise<SavedContactView> {
-  return { ...view, phoneMatches: await phoneMatches(ctx, view.id, view.phoneDetails) }
+  return {
+    ...(await contactCard(ctx, view)),
+    phoneMatches: await phoneMatches(ctx, view.id, view.phoneDetails),
+  }
 }
 
 async function reload(ctx: ContactContext, id: string): Promise<ContactRow> {
@@ -722,6 +764,8 @@ export async function markedDuplicate(
 export interface NewContact {
   firstName: string
   lastName?: string | null
+  jobTitle?: string | null
+  birthday?: string | null
   language?: ContactLanguage | null
   organizationId?: string | null
   /** Как введены, уже проверенные (phoneText). */
@@ -751,6 +795,8 @@ export async function insertContact(
       project_id: author.projectId,
       first_name: contact.firstName,
       last_name: contact.lastName ?? null,
+      job_title: contact.jobTitle ?? null,
+      birthday: contact.birthday ?? null,
       language: contact.language ?? null,
       organization_id: contact.organizationId ?? null,
       possible_duplicate: contact.duplicateOf !== null,
@@ -793,6 +839,8 @@ async function createContact(
     {
       firstName: input.firstName ?? '',
       lastName: input.lastName ?? null,
+      jobTitle: input.jobTitle ?? null,
+      birthday: input.birthday ?? null,
       language: input.language ?? null,
       organizationId: input.organizationId ?? null,
       phones: input.phones ?? [],
@@ -859,6 +907,8 @@ export async function updateContact(
     .set({
       ...(input.firstName === undefined ? {} : { first_name: input.firstName }),
       ...(input.lastName === undefined ? {} : { last_name: input.lastName }),
+      ...(input.jobTitle === undefined ? {} : { job_title: input.jobTitle }),
+      ...(input.birthday === undefined ? {} : { birthday: input.birthday }),
       ...(input.language === undefined ? {} : { language: input.language }),
       ...(input.organizationId === undefined ? {} : { organization_id: input.organizationId }),
       ...(input.ownerId === undefined ? {} : { owner_id: input.ownerId }),
@@ -1049,7 +1099,8 @@ async function purgeContact(ctx: ContactContext, id: string): Promise<Result<nul
   if (found.value.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
   const refused = await ctx.dependents.purge(ctx, id)
   if (refused) return dependentRefusal(refused)
-  await purgeFromTrash(ctx, { type: 'contact', id })
+  const chain = (await contactChains(ctx.db, [id])).get(found.value.id)
+  await purgeFromTrash(ctx, { type: 'contact', id }, chain)
   await audit.record(ctx.db, ctx.projectId, {
     action: 'contact.purged',
     actorId: ctx.actorId,
@@ -1313,7 +1364,7 @@ export function contactsRoutes({
       const row = UUID.test(id) ? await findContact(ctx, id, ctx.scope.read) : undefined
       if (!row && UUID.test(id)) return respond(c, await notFound(ctx, id))
       if (!row || row.deleted_at !== null) return respond(c, refuse(404, 'CONTACT_NOT_FOUND'))
-      return respond(c, ok(await contactView(ctx, row)))
+      return respond(c, ok(await contactCard(ctx, await contactView(ctx, row))))
     },
     hook,
   )

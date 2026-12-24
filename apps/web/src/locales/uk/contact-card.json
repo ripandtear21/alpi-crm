@@ -27,6 +27,11 @@
     "uk": "Українська",
     "ru": "Російська"
   },
+  "fromPipedrive": {
+    "title": "З Pipedrive",
+    "labels": "Мітки",
+    "messenger": "Месенджер"
+  },
   "deals": {
     "title": "Угоди",
     "empty": "Угод немає.",
@@ -67,6 +72,8 @@
     "addEmail": "+ Email",
     "makePrimary": "Зробити основним",
     "removeItem": "Прибрати",
+    "jobTitle": "Посада",
+    "birthday": "День народження",
     "language": "Мова спілкування",
     "noLanguage": "Не вказано",
     "organization": "Організація",

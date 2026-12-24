@@ -146,6 +146,21 @@
   color: var(--danger);
 }
 
+.task-form__location {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-1);
+}
+
+.task-form__location > .ui-field {
+  width: 100%;
+}
+
+.task-form__location > a {
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+
 .task-form__error {
   color: var(--danger);
   font-size: var(--fs-small);

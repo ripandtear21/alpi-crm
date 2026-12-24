@@ -13,6 +13,7 @@ import {
 } from '../testing/api-harness.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import {
+  type ContactCardView,
   type ContactSearchPage,
   type ContactView,
   lockContactKeys,
@@ -118,7 +119,7 @@ describe('контакты и организации', () => {
   }
 
   /** Контакт, как его отдаёт чтение: без подсказки, которая есть только в ответе на запись. */
-  const read = ({ phoneMatches: _, ...contact }: SavedContactView): ContactView => contact
+  const read = ({ phoneMatches: _, ...contact }: SavedContactView): ContactCardView => contact
 
   async function createOrganization(name: string, project = projectA): Promise<OrganizationView> {
     const res = await call(admin, 'POST', '/v1/organizations', { name }, project)
@@ -174,9 +175,12 @@ describe('контакты и организации', () => {
         'GET',
         `/v1/contacts?phone=${encodeURIComponent(p2.spaced)}`,
       )
-      // Поиск по телефону — страница выдачи /api/v1 (тикет crm-api/04).
+      // Поиск по телефону — страница выдачи /api/v1 (тикет crm-api/04). Блок «З Pipedrive» — только
+      // в карточке (тикет crm-deals/23).
+      const { fromPipedrive, ...listed } = read(contact)
+      expect(fromPipedrive).toBeNull()
       expect(await json<ContactSearchPage>(byPhone)).toEqual({
-        data: [read(contact)],
+        data: [listed],
         next_cursor: null,
         outOfScope: null,
         possibleMatches: [],

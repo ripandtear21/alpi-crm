@@ -87,6 +87,21 @@ const CASES: Case[] = [
     human: (n) => [email(n, 4)],
   },
   {
+    // Должность и день рождения (тикет crm-deals/23): день возвращается без сдвига поясом.
+    entity: 'contact',
+    field: 'jobTitle',
+    base: same('Директорка'),
+    keyed: [same('Збій 1'), same(null)],
+    human: same('Методистка'),
+  },
+  {
+    entity: 'contact',
+    field: 'birthday',
+    base: same('1990-03-25'),
+    keyed: [same('1991-01-01'), same(null)],
+    human: same('1992-02-29'),
+  },
+  {
     entity: 'contact',
     field: 'custom.city',
     base: same('Вигадане місто'),
@@ -315,7 +330,13 @@ describe('отмена изменений ключа: телефоны, email, �
       )
     const contact = await h.owner
       .insertInto('contact')
-      .values({ project_id: project, first_name: 'Олена', custom: custom('contact') })
+      .values({
+        project_id: project,
+        first_name: 'Олена',
+        job_title: 'Директорка',
+        birthday: '1990-03-25',
+        custom: custom('contact'),
+      })
       .returning('id')
       .executeTakeFirstOrThrow()
     await h.owner

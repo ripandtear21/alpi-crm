@@ -54,20 +54,21 @@ export async function purgeOrphanUnmapped(
 }
 
 /**
- * Строки pipedrive_unmapped записи `entity` — по всем её ссылкам Pipedrive (у слитой копии их
- * несколько). Окончательное удаление из корзины вручную (purgeFromTrash, change-log/record.ts):
- * в той же транзакции, что и стирание.
+ * Строки pipedrive_unmapped записей `ids` типа `type` — по всем их ссылкам Pipedrive (у слитой
+ * копии их несколько). Окончательное удаление из корзины вручную (purgeFromTrash,
+ * change-log/record.ts): в той же транзакции, что и стирание.
  */
 export async function purgeRecordUnmapped(
   trx: Kysely<Database>,
-  entity: { type: string; id: string },
+  type: string,
+  ids: readonly string[],
 ): Promise<void> {
   await sql`
     delete from pipedrive_unmapped u
     using external_link l
-    where l.entity_type = ${entity.type}
+    where l.entity_type = ${type}
       and l.source = ${PIPEDRIVE_SOURCE}
-      and l.entity_id = ${entity.id}
+      and l.entity_id = any(cast(${ids} as text[]))
       and u.project_id = l.project_id
       and u.entity_type = l.entity_type
       and u.entity_id = l.external_id

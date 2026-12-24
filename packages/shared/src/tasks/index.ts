@@ -58,3 +58,6 @@ export const MAX_TASK_SUBJECT_LENGTH = 255
 
 /** Наибольшая длина заметки задачи — как у заметки к записи (база — миграция 0071). */
 export const MAX_TASK_NOTE_LENGTH = 100_000
+
+/** Наибольшая длина места: адрес, комната или ссылка на встречу (миграция 0079). */
+export const MAX_TASK_LOCATION_LENGTH = 1000

@@ -428,6 +428,10 @@ export interface ContactTable {
    * за которым числится контакт, как «Владелец» персоны в Pipedrive.
    */
   owner_id: ColumnType<string | null, string | null | undefined, string | null>
+  /** Должность (migrations/0079_fields_from_pipedrive.ts). */
+  job_title: string | null
+  /** date: читать как текст (to_char), иначе драйвер сдвинет день часовым поясом. */
+  birthday: string | null
 }
 
 /**
@@ -800,10 +804,13 @@ export interface FileTable {
   contact_id: string | null
   organization_id: string | null
   name: string
-  content_type: string
+  /** Тип, размер и ключ пусты только у файла-ссылки (`external_url`). */
+  content_type: string | null
   /** bigint: читается строкой. */
-  size: ColumnType<string, number, never>
-  storage_key: string
+  size: ColumnType<string | null, number | null, never>
+  storage_key: string | null
+  /** Адрес https файла на другом сайте (migrations/0079): содержимого в хранилище нет. */
+  external_url: ColumnType<string | null, string | null | undefined, never>
   author_id: string
   created_at: Timestamp
   /** В корзине (migrations/0033), как у заметки. */
@@ -1360,6 +1367,8 @@ export interface TaskTable {
   /** TaskBusy (@alpi/shared). */
   busy: ColumnType<string, string | undefined, string>
   note: string | null
+  /** Место: адрес, комната или ссылка (migrations/0079_fields_from_pipedrive.ts). */
+  location: string | null
   owner_id: string
   deal_id: string | null
   organization_id: string | null

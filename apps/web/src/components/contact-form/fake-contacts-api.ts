@@ -67,6 +67,8 @@ export function sampleContact(overrides: Partial<ContactRecord> = {}): ContactRe
     id: CONTACT_ID,
     firstName: 'Ірина',
     lastName: 'Мельник',
+    jobTitle: null,
+    birthday: null,
     language: 'uk',
     organizationId: ORGANIZATION_ID,
     possibleDuplicate: false,
@@ -237,6 +239,8 @@ export function fakeContactsApi({
           firstName: input.firstName ?? '',
           lastName: input.lastName ?? null,
           language: input.language ?? null,
+          jobTitle: input.jobTitle ?? null,
+          birthday: input.birthday ?? null,
           organizationId: input.organizationId ?? null,
           phones,
           emails,
@@ -251,6 +255,8 @@ export function fakeContactsApi({
       if (input.firstName !== undefined) found.firstName = input.firstName
       if (input.lastName !== undefined) found.lastName = input.lastName
       if (input.language !== undefined) found.language = input.language
+      if (input.jobTitle !== undefined) found.jobTitle = input.jobTitle
+      if (input.birthday !== undefined) found.birthday = input.birthday
       if (input.organizationId !== undefined) found.organizationId = input.organizationId
       // Форма прислала номер так, как его показала, — он остаётся как записан.
       if (input.phones !== undefined) {

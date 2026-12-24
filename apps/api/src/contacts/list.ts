@@ -62,6 +62,7 @@ import {
   savedFilterViewer,
 } from '../saved-filters/store.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
+import { BIRTHDAY_DAY } from './birthdays.ts'
 import { type Ctx, fail, type Outcome, ok, type Refusal, readLimit, refuse, UUID } from './http.ts'
 import { contactScopePredicate } from './scope.ts'
 
@@ -156,6 +157,9 @@ export interface ContactListItem {
   organizationId: string | null
   /** null — организации нет или она в корзине. */
   organizationName: string | null
+  /** Должность и день рождения ГГГГ-ММ-ДД (тикет crm-deals/23); null — не указаны. */
+  jobTitle: string | null
+  birthday: string | null
   language: string | null
   possibleDuplicate: boolean
   /** Владелец (тикет crm-pipedrive-look/46): id участника проекта; null — нет. */
@@ -387,6 +391,7 @@ export async function contactListRows(
     .selectAll('contact')
     // Имя владельца — тем же запросом, без запроса на строку.
     .select(OWNER_NAME.as('owner_name'))
+    .select(BIRTHDAY_DAY.as('birthday_day'))
     .select(key.text.as('sort_value'))
     .orderBy(key.order, sort.direction)
     .orderBy('contact.id', sort.direction)
@@ -548,6 +553,8 @@ export async function listContactsPage(
       organizationId: row.organization_id,
       organizationName:
         row.organization_id === null ? null : (organizations.get(row.organization_id) ?? null),
+      jobTitle: row.job_title,
+      birthday: row.birthday_day,
       language: row.language,
       possibleDuplicate: row.possible_duplicate,
       ownerId: row.owner_id,
@@ -592,6 +599,10 @@ function contactCell(
       return item.organizationName
     case 'language':
       return item.language === null ? null : (LANGUAGE_LABELS[language][item.language] ?? null)
+    case 'jobTitle':
+      return item.jobTitle
+    case 'birthday':
+      return item.birthday
     case 'possibleDuplicate':
       return item.possibleDuplicate
     case 'createdAt':
@@ -624,12 +635,16 @@ const CONTACT_HEADERS: Record<ExportLanguage, Record<string, string>> = {
     openDeals: 'Відкриті угоди',
     nextTaskDate: 'Дата наступної задачі',
     owner: 'Власник',
+    jobTitle: 'Посада',
+    birthday: 'День народження',
   },
   ru: {
     closedDeals: 'Закрытые сделки',
     openDeals: 'Открытые сделки',
     nextTaskDate: 'Дата следующей задачи',
     owner: 'Владелец',
+    jobTitle: 'Должность',
+    birthday: 'День рождения',
   },
 }
 

@@ -108,12 +108,15 @@ export async function recordChanges(
  * персональные данные) — функцией базы purge_from_trash: у роли приложения нет права DELETE на
  * эти таблицы. Запись не в корзине текущего проекта — ошибка базы (SQLSTATE CL001). Тут же —
  * её строки pipedrive_unmapped (значения Pipedrive без места в CRM, тикет
- * crm-pipedrive-sync/28).
+ * crm-pipedrive-sync/28) и слитых в неё записей: они стираются вместе с ней, а метки и мессенджеры
+ * слитого контакта — личные данные (тикет crm-deals/23). `chain` — запись и все слитые в неё
+ * (contactChains, mergedDealIds), прочитанные до вызова.
  */
 export async function purgeFromTrash(
   author: ChangeAuthor,
   entity: { type: ChangeLogEntity; id: string },
+  chain: readonly string[] = [entity.id],
 ): Promise<void> {
   await sql`select purge_from_trash(${entity.type}, ${entity.id}::uuid)`.execute(author.db)
-  await purgeRecordUnmapped(author.db, entity)
+  await purgeRecordUnmapped(author.db, entity.type, chain)
 }

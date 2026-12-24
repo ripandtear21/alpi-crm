@@ -1634,6 +1634,20 @@ describe('экран «Задачі»: панель «Налаштування �
   })
 })
 
+describe('экран «Задачі»: место (тикет crm-deals/23)', () => {
+  it('колонка «Місце»: текст как есть, адрес https — ссылкой', async () => {
+    add('Зустріч онлайн', { location: 'https://meet.example.com/alpi' })
+    add('Зустріч в офісі', { location: 'Офіс, другий поверх' })
+    screenApi.savedColumns = ['subject', 'location']
+    renderPage()
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    expect(await within(table).findByRole('columnheader', { name: 'Місце' })).toBeTruthy()
+    const link = await within(table).findByRole('link', { name: 'https://meet.example.com/alpi' })
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(within(table).getByText('Офіс, другий поверх').closest('a')).toBeNull()
+  })
+})
+
 describe('экран «Задачі»: формат дат и времени (тикет crm-pipedrive-look/39)', () => {
   /** Текст колонки «Дата» строки задачи (первая колонка — флажок выбора, у неё тоже ячейка). */
   async function startOf(subject: string): Promise<string> {

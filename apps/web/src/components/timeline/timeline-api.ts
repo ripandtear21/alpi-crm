@@ -52,7 +52,8 @@ export interface TimelineItem {
   change?: { field: string; before: unknown; after: unknown; operation?: TimelineOperation }
   /** `truncated` — в `text` только начало длинной заметки; вся — `note()`. */
   note?: { text: string; truncated: boolean; updatedAt: string }
-  file?: { name: string; contentType: string; size: number }
+  /** `url` — файл-ссылка на внешний адрес `https` (тикет crm-deals/23): без типа и размера. */
+  file?: { name: string; url: string | null; contentType: string | null; size: number | null }
   task?: TimelineTask
 }
 

@@ -1,3 +1,4 @@
+import { MAX_JOB_TITLE_LENGTH } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { requirePermission } from '../middleware/permissions.ts'
 import {
@@ -28,6 +29,8 @@ const CONTACT_EXAMPLE = {
   id: EXAMPLE_IDS.contact,
   firstName: 'Олена',
   lastName: 'Тестова',
+  jobTitle: 'Керівниця гуртка',
+  birthday: '1990-03-25',
   language: 'uk',
   organizationId: EXAMPLE_IDS.organization,
   possibleDuplicate: false,
@@ -45,8 +48,16 @@ const CONTACT_EXAMPLE = {
   updatedAt: '2026-11-04T10:15:00.000Z',
 }
 
-const SAVED_CONTACT_EXAMPLE = {
+const CONTACT_CARD_EXAMPLE = {
   ...CONTACT_EXAMPLE,
+  fromPipedrive: {
+    labels: ['Постійний клієнт'],
+    messengers: [{ label: 'telegram', value: '@olena_testova' }],
+  },
+}
+
+const SAVED_CONTACT_EXAMPLE = {
+  ...CONTACT_CARD_EXAMPLE,
   phoneMatches: [
     {
       phone: '067 000 00 01',
@@ -159,6 +170,11 @@ export const ContactSchema = z
     id: IdSchema,
     firstName: z.string(),
     lastName: z.string().nullable(),
+    jobTitle: z.string().nullable().openapi({ description: 'Должность' }),
+    birthday: z.string().nullable().openapi({
+      format: 'date',
+      description: 'День рождения ГГГГ-ММ-ДД — день без времени и часового пояса',
+    }),
     language: z.enum(['uk', 'ru']).nullable().openapi({ description: 'Язык общения' }),
     organizationId: IdSchema.nullable(),
     possibleDuplicate: z.boolean().openapi({
@@ -213,8 +229,27 @@ const OutOfScopeSchema = z
       '«Чужой клиент»: совпал контакт вне охвата роли — без его id, имени, телефонов и email; null — таких совпадений нет',
   })
 
+/** Контакт в ответе на запрос по id: ещё и метки и мессенджеры из Pipedrive. */
+const ContactCardSchema = ContactSchema.extend({
+  fromPipedrive: z
+    .object({
+      labels: z.array(z.string()).openapi({ description: 'Метки персоны' }),
+      messengers: z.array(
+        z.object({
+          label: z.string().nullable().openapi({ description: 'Мессенджер; null — не указан' }),
+          value: z.string(),
+        }),
+      ),
+    })
+    .nullable()
+    .openapi({
+      description:
+        'Данные контакта из Pipedrive, которым в CRM нет поля; только чтение. null — таких данных нет',
+    }),
+}).openapi('ContactCard')
+
 /** Контакт в ответе на создание и изменение: ещё и у кого есть его номера. */
-const SavedContactSchema = ContactSchema.extend({
+const SavedContactSchema = ContactCardSchema.extend({
   warnings: OwnerWarningsOut,
   phoneMatches: z
     .array(
@@ -262,6 +297,16 @@ const Text = (max: number) => z.string().max(max)
 
 const ContactBody = {
   lastName: Text(100).nullable().optional(),
+  jobTitle: Text(MAX_JOB_TITLE_LENGTH)
+    .nullable()
+    .optional()
+    .openapi({ description: 'Должность; null — очистить' }),
+  birthday: z.string().nullable().optional().openapi({
+    format: 'date',
+    description:
+      'День рождения ГГГГ-ММ-ДД, год от 1800 до 2999; иначе 400 INVALID_CONTACT. null — очистить',
+    example: '1990-03-25',
+  }),
   language: z.enum(['uk', 'ru']).nullable().optional(),
   organizationId: z.string().nullable().optional().openapi({
     format: 'uuid',
@@ -294,7 +339,7 @@ const ContactParams = pathParams({ id: EXAMPLE_IDS.contact })
 const OrganizationParams = pathParams({ id: EXAMPLE_IDS.organization })
 
 const contactResponse = (status: 200 | 201, description: string) => ({
-  [status]: { description, content: jsonContent(ContactSchema, CONTACT_EXAMPLE) },
+  [status]: { description, content: jsonContent(ContactCardSchema, CONTACT_CARD_EXAMPLE) },
 })
 const savedContactResponse = (status: 200 | 201, description: string) => ({
   [status]: { description, content: jsonContent(SavedContactSchema, SAVED_CONTACT_EXAMPLE) },

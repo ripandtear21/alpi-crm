@@ -670,6 +670,52 @@ describe('ночная очистка корзины', () => {
       expect(await objects(project)).toEqual([lost])
     })
 
+    /** Файл-ссылка сделки (тикет crm-deals/23): строка без ключа хранилища. */
+    async function createLink(project: string, deal: string, deletedAt: Date | null = null) {
+      const { id } = await h.owner
+        .insertInto('file')
+        .values({
+          project_id: project,
+          deal_id: deal,
+          name: 'Програма курсу',
+          external_url: 'https://files.example.com/program',
+          author_id: admin.id,
+          deleted_at: deletedAt,
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      return id
+    }
+
+    it('файлы-ссылки без ключа хранилища уборке не мешают: объект без строки убран, файл и ссылка на месте', async () => {
+      const project = await createProject()
+      const deal = await createDeal(project)
+      const link = await createLink(project, deal)
+      const expired = await createLink(project, deal, EXPIRED)
+      const kept = await createFile(project, deal)
+      const lost = await putObject(project, daysAgo(31))
+      expect(await purgeProjectTrash(h.appDb, project, trashPurgers(storage))).toMatchObject({
+        file: 1,
+      })
+      expect(await objects(project)).toEqual([kept])
+      expect(await objects(project)).not.toContain(lost)
+      expect(await left('file', [link, expired, kept])).toEqual([link, kept].sort())
+    })
+
+    it('в проекте только файлы-ссылки: строк с содержимым нет, сверять не с чем — не стёрто ничего', async () => {
+      const project = await createProject()
+      await createLink(project, await createDeal(project))
+      const lost = await putObject(project, daysAgo(60))
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        await purgeProjectTrash(h.appDb, project, trashPurgers(storage))
+        expect(warned).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(project))
+      } finally {
+        warned.mockRestore()
+      }
+      expect(await objects(project)).toEqual([lost])
+    })
+
     it('база отказала стирать файлы — строки и содержимое на месте, остальная корзина стёрта', async () => {
       const project = await createProject()
       const deal = await createDeal(project)
