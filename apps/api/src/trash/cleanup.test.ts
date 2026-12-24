@@ -465,26 +465,26 @@ describe('ночная очистка корзины', () => {
     const objects = async (project: string) =>
       (await readdir(path.join(root, project)).catch(() => [])).sort()
 
-    it('старый без строки убран; свежий, со строкой (и в корзине), чужого проекта и неизвестного каталога — на месте', async () => {
+    it('31 день без строки — убран; 29 дней, со строкой (и в корзине), чужого проекта и неизвестного каталога — на месте', async () => {
       const [project, other] = [await createProject(), await createProject()]
       const [deal, otherDeal] = [await createDeal(project), await createDeal(other)]
-      const lost = await putObject(project, daysAgo(2))
-      const uploading = await putObject(project, new Date(Date.now() - 23 * 60 * 60 * 1000))
+      const lost = await putObject(project, daysAgo(31))
+      const recent = await putObject(project, daysAgo(29))
       const kept = await createFile(project, deal)
       const trashed = await createFile(project, deal, FRESH)
       const foreign = await createFile(other, otherDeal)
-      const foreignLost = await putObject(other, daysAgo(2))
+      const foreignLost = await putObject(other, daysAgo(31))
       // Проекта с таким id в этой базе нет: чьи это файлы, очистка не знает.
       const unknown = randomUUID()
       const stranger = await putObject(unknown, daysAgo(60))
 
       await purgeProjectTrash(h.appDb, project, trashPurgers(storage))
-      expect(await objects(project)).toEqual([uploading, kept, trashed].sort())
+      expect(await objects(project)).toEqual([recent, kept, trashed].sort())
       expect(await objects(project)).not.toContain(lost)
       expect(await objects(other)).toEqual([foreign, foreignLost].sort())
 
       await purgeTrash(h.appDb, trashPurgers(storage))
-      expect(await objects(project)).toEqual([uploading, kept, trashed].sort())
+      expect(await objects(project)).toEqual([recent, kept, trashed].sort())
       expect(await objects(other)).toEqual([foreign])
       expect(await objects(unknown)).toEqual([stranger])
     })
@@ -492,7 +492,8 @@ describe('ночная очистка корзины', () => {
     it('хранилище назвало объект чужого проекта — он на месте: его строку в этом контексте не видно', async () => {
       const [project, other] = [await createProject(), await createProject()]
       const foreign = await createFile(other, await createDeal(other))
-      const lost = await putObject(project, daysAgo(2))
+      const lost = await putObject(project, daysAgo(31))
+      await createFile(project, await createDeal(project))
       const mixed: FileStorage = {
         ...storage,
         async *list(prefix) {
@@ -522,18 +523,53 @@ describe('ночная очистка корзины', () => {
       expect(await left('deal', [deal])).toEqual([])
     })
 
+    it('перечисление оборвалось посередине — не стёрто ничего, отказ в журнале и в итоге запуска', async () => {
+      const project = await createProject()
+      const kept = await createFile(project, await createDeal(project))
+      const lost: string[] = []
+      for (let i = 0; i < 501; i++) lost.push(await putObject(project, daysAgo(31)))
+      const broken: FileStorage = {
+        ...storage,
+        async *list(prefix) {
+          yield* storage.list(prefix)
+          throw new Error('каталог недоступен')
+        },
+      }
+      const { error, lines } = await logged(() =>
+        purgeProjectTrash(h.appDb, project, trashPurgers(broken)),
+      )
+      expect(error).toBeInstanceOf(AggregateError)
+      expect(lines).toContainEqual(expect.stringMatching(`${project}.*каталог недоступен`))
+      expect(await objects(project)).toEqual([...lost, kept].sort())
+    })
+
+    it('в проекте нет ни одной строки file (база пуста) — не стёрто ничего, запись в журнале', async () => {
+      const project = await createProject()
+      const lost = await putObject(project, daysAgo(60))
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        await purgeProjectTrash(h.appDb, project, trashPurgers(storage))
+        expect(warned).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(project))
+      } finally {
+        warned.mockRestore()
+      }
+      expect(await objects(project)).toEqual([lost])
+    })
+
     it('файл стёрт вместе со сделкой — его объект убран в тот же запуск', async () => {
       const project = await createProject()
       const deal = await createDeal(project, { deleted_at: EXPIRED })
       const file = await createFile(project, deal)
+      const kept = await createFile(project, await createDeal(project))
       await purgeProjectTrash(h.appDb, project, trashPurgers(storage))
       expect(await left('file', [file])).toEqual([])
-      expect(await objects(project)).toEqual([])
+      expect(await objects(project)).toEqual([kept])
     })
 
     it('хранилище отказало после фиксации — следующий запуск убирает объект', async () => {
       const project = await createProject()
       const file = await createFile(project, await createDeal(project), EXPIRED)
+      const kept = await createFile(project, await createDeal(project))
       const broken: FileStorage = {
         ...storage,
         delete: () => Promise.reject(new Error('сховище не відповідає')),
@@ -542,18 +578,19 @@ describe('ночная очистка корзины', () => {
       expect(error).toBeInstanceOf(AggregateError)
       expect(lines).toContainEqual(expect.stringMatching(`${file}.*сховище не відповідає`))
       expect(await left('file', [file])).toEqual([])
-      expect(await objects(project)).toEqual([file])
+      expect(await objects(project)).toEqual([file, kept].sort())
 
       await purgeTrash(h.appDb, trashPurgers(storage))
-      expect(await objects(project)).toEqual([])
+      expect(await objects(project)).toEqual([kept])
     })
 
     it('отказ на одном объекте не мешает убрать остальные', async () => {
       const project = await createProject()
       const [stuck, lost] = [
-        await putObject(project, daysAgo(2)),
-        await putObject(project, daysAgo(2)),
+        await putObject(project, daysAgo(31)),
+        await putObject(project, daysAgo(31)),
       ]
+      const kept = await createFile(project, await createDeal(project))
       const { error } = await logged(() =>
         purgeProjectTrash(
           h.appDb,
@@ -566,14 +603,14 @@ describe('ночная очистка корзины', () => {
         ),
       )
       expect(error).toBeInstanceOf(AggregateError)
-      expect(await objects(project)).toEqual([stuck])
-      expect(lost).not.toBe(stuck)
+      expect(await objects(project)).toEqual([stuck, kept].sort())
+      expect(await objects(project)).not.toContain(lost)
     })
 
     it('объектов больше одной порции — проверены все', async () => {
       const project = await createProject()
       const kept = await createFile(project, await createDeal(project))
-      for (let i = 0; i < 1_005; i++) await putObject(project, daysAgo(2))
+      for (let i = 0; i < 1_005; i++) await putObject(project, daysAgo(31))
       await purgeProjectTrash(h.appDb, project, trashPurgers(storage))
       expect(await objects(project)).toEqual([kept])
     }, 60_000)

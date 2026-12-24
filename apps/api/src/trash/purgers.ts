@@ -257,7 +257,8 @@ export function filePurger(storage: FileStorage): TrashPurger {
         return 1
       })
     },
-    sweep: (db, projectId, now, failed) => removeOrphanObjects(db, storage, projectId, now, failed),
+    sweep: (db, projectId, cutoff, failed) =>
+      removeOrphanObjects(db, storage, projectId, cutoff, failed),
   }
 }
 

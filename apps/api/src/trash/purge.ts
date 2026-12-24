@@ -25,8 +25,8 @@ export interface TrashPurger {
    * `failed`; не передан — ошибка пробрасывается. Брошенная ошибка откатывает корзину проекта.
    */
   purgeExpired(trx: Transaction<Database>, cutoff: Date, failed?: PurgeFailed): Promise<number>
-  /** Уборка вне базы — после фиксации транзакции проекта `projectId`. Отказы — в `failed`. */
-  sweep?(db: Kysely<Database>, projectId: string, now: Date, failed: PurgeFailed): Promise<void>
+  /** Уборка вне базы, с тем же сроком, — после фиксации транзакции проекта. Отказы — в `failed`. */
+  sweep?(db: Kysely<Database>, projectId: string, cutoff: Date, failed: PurgeFailed): Promise<void>
 }
 
 /** Тип сущности → функция окончательного удаления. */
@@ -66,7 +66,7 @@ export async function purgeProjectTrash(
     return counts
   })
   for (const [entityType, purger] of registry) {
-    await purger.sweep?.(db, projectId, now, failedOf(entityType))
+    await purger.sweep?.(db, projectId, cutoff, failedOf(entityType))
   }
   if (failures.length > 0) {
     throw new AggregateError(failures, `корзина проекта ${projectId}: не стёрто ${failures.length}`)
