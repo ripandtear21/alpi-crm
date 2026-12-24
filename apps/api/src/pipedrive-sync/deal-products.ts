@@ -16,7 +16,7 @@ import {
   TAX_METHODS,
   type TaxMethod,
 } from '@alpi/shared'
-import { type Kysely, sql, type Transaction } from 'kysely'
+import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
 import { MAX_AMOUNT } from '../deals/store.ts'
@@ -390,6 +390,20 @@ interface ProjectView {
   crm: CrmLines
 }
 
+/** Запрос id строк товаров сделок `dealIds` (id CRM) проекта транзакции. */
+export const linesOfDeals = (dealIds: readonly string[]) =>
+  sql<{ id: string }>`
+    select own.id from deal_product own where own.deal_id = any(cast(${dealIds} as uuid[]))
+  `
+
+/**
+ * Условие «ссылка `link` ведёт на строку из `lines`» готовыми значениями id — в дополнение к соединению
+ * ссылки со строкой. Соединение приводит uuid к text, под row-level security оно не уходит в индекс, и без
+ * этого условия на каждую сделку читались бы ссылки всех строк проекта (тикет 44).
+ */
+export const linkOfLine = (link: string, lines: RawBuilder<{ id: string }>) =>
+  sql<boolean>`${sql.ref(`${link}.entity_id`)} = any(array(select line.id::text from (${lines}) line))`
+
 /** Строка CRM, на которую ведёт ссылка строки Pipedrive. */
 interface CrmLine extends LineRow {
   /** Номер Pipedrive её товара; null — товар завели в CRM. */
@@ -575,7 +589,8 @@ async function projectView(
                     .select('id')
                     .where('entity_type', 'in', [ENTITY, FIELD_LINE])
                     .where('source', '=', PIPEDRIVE_SOURCE)
-                    .where(sql<boolean>`external_link.entity_id = deal_product.id::text`),
+                    .where(sql<boolean>`external_link.entity_id = deal_product.id::text`)
+                    .where(linkOfLine('external_link', linesOfDeals([...liveSet]))),
                 ),
               )
               .execute()
@@ -876,6 +891,14 @@ async function writeLines(
   }
 
   const wanted = expected.map((item) => String(item.pipedriveId))
+  // Строки самой сделки и строки, на которые ведут ссылки `wanted` (их мог перенести Pipedrive).
+  const near = sql<{ id: string }>`
+    ${linesOfDeals([deal.id])}
+    union
+    select w.entity_id::uuid from external_link w
+    where w.entity_type = ${ENTITY} and w.source = ${PIPEDRIVE_SOURCE}
+      and w.external_id = any(cast(${wanted} as text[]))
+  `
   const current: LinkedLine[] = await trx
     .selectFrom('external_link as l')
     .innerJoin('deal_product as dp', (join) => join.on(sql<boolean>`dp.id::text = l.entity_id`))
@@ -888,6 +911,8 @@ async function writeLines(
     ])
     .where('l.entity_type', '=', ENTITY)
     .where('l.source', '=', PIPEDRIVE_SOURCE)
+    .where(linkOfLine('l', near))
+    .where(sql<boolean>`dp.id = any(array(${near}))`)
     .where((eb) =>
       wanted.length === 0
         ? eb('dp.deal_id', '=', deal.id)

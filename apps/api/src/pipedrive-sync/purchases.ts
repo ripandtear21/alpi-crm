@@ -2,7 +2,13 @@ import type { Database } from '@alpi/db'
 import { calendarDayProblem } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { z } from 'zod'
-import { FIELD_LINE, type FieldLines, type LineCounts } from './deal-products.ts'
+import {
+  FIELD_LINE,
+  type FieldLines,
+  type LineCounts,
+  linesOfDeals,
+  linkOfLine,
+} from './deal-products.ts'
 import { BOOKING_DATE_FIELD, isPurchaseField, type PdField, pdDay } from './fields.ts'
 import { PIPEDRIVE_SOURCE, relink } from './links.ts'
 import { parse, pdTimes, pipedriveIdSchema, sameTime, timeSchema } from './pd-schema.ts'
@@ -238,6 +244,7 @@ async function writePurchases(
     .where('l.entity_type', '=', FIELD_LINE)
     .where('l.source', '=', PIPEDRIVE_SOURCE)
     .where('dp.deal_id', '=', dealId)
+    .where(linkOfLine('l', linesOfDeals([dealId])))
     .forUpdate()
     .execute()
   const byKey = new Map(current.map((line) => [line.key, line]))
@@ -254,7 +261,8 @@ async function writePurchases(
           .select('external_link.id')
           .where('external_link.entity_type', '=', 'deal_product')
           .where('external_link.source', '=', PIPEDRIVE_SOURCE)
-          .where(sql<boolean>`external_link.entity_id = dp.id::text`),
+          .where(sql<boolean>`external_link.entity_id = dp.id::text`)
+          .where(linkOfLine('external_link', linesOfDeals([dealId]))),
       ),
     )
     .execute()
