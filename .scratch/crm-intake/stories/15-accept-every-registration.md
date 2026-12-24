@@ -1,0 +1,261 @@
+# Code story — crm-intake 15: Заявки: принимать всегда, даже с непонятным номером или без контактов
+
+Kind: pr · Epic: crm-intake · Ticket: 15 · PR: - · Language: ru
+
+## 1. Что было не так
+
+Заявка с опечаткой в номере и без email получала отказ 400: человек оставил заявку, а менеджер о нём не узнавал. Номер, который есть у нескольких клиентов, всегда вёл к самому старому из них. А номер без кода страны приём считал украинским.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+
+## 2. Номер заявки: как прислан, страна не угадывается
+
+Code: `packages/shared/src/intake/registration.ts:221-240` · key lines: 223, 227, 228, 239
+```ts
+export function registrationPhone(raw: string, dialCode: string | null): string | null {
+  const text = phoneText(raw)
+  if (text === null) return null
+  const code = dialCode?.replace(/\D/g, '') ?? ''
+  const plain = text.normalize('NFKC')
+  // «030/1234567» — разделитель, как и раньше, а не второй номер.
+  if (code === '' || /^\D*(\+|00)/.test(plain) || hasExtension(plain.replaceAll('/', ' '))) {
+    return text
+  }
+  const digits = plain.replace(/\D/g, '')
+  const candidates = [
+    ...(digits.startsWith(code) ? [`+${digits}`] : []),
+    `+${code}${digits.replace(/^0+/, '')}`,
+  ]
+  for (const candidate of candidates) {
+    const parsed = parsePhoneNumberFromString(candidate)
+    if (parsed?.isValid()) return parsed.number
+  }
+  return text
+}
+```
+- Что делает: возвращает номер таким, каким его прислали. Только если источник передал `dial_code`, номер без «+» и «00» становится международным, и лишь когда такой номер бывает. Номер без цифр или длиннее 100 знаков контакту не записывается.
+- Почему здесь: функция названа в тикете. Код страны из `dial_code` — слова источника, а не догадка CRM.
+- Без него: «030 1234567» из Берлина снова стал бы украинским номером или пропал.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+- Риски и пробелы test-ов: украинский городской номер без кода страны раньше получал +380, теперь пишется как прислан, с пометкой. Прежние записи не меняются. Если у клиента уже есть полный номер, новый контакт получит отметку «возможный дубль».
+
+## 3. Клиент, если номер есть у нескольких
+
+Code: `apps/api/src/contacts/match.ts:83-115` · key lines: 88, 94, 103, 112, 113
+```ts
+  const byPhone =
+    phoneKeys.length === 0
+      ? undefined
+      : await liveContacts(db)
+          .select('contact.id')
+          .select(sql<boolean>`count(*) over () > 1`.as('shared'))
+          // Подзапросом, а не соединением: у контакта бывает один номер в двух записях.
+          .where('contact.id', 'in', (eb) =>
+            eb.selectFrom('contact_phone').select('contact_id').where('phone_key', 'in', phoneKeys),
+          )
+          .where('contact.id', '<>', exclude)
+          .$if(keys.emails.length > 0, (query) =>
+            query.orderBy(
+              sql`exists (
+                select 1 from contact_email e
+                where e.contact_id = contact.id and e.email = any(${[...keys.emails]}::text[])
+              )`,
+              'desc',
+            ),
+          )
+          .$if(webinar !== undefined, (query) =>
+            query.orderBy(
+              sql`exists (
+                select 1 from registration r
+                where r.contact_id = contact.id and r.webinar = ${webinar}
+              )`,
+              'desc',
+            ),
+          )
+          .orderBy('contact.updated_at', 'desc')
+          .orderBy('contact.id', 'desc')
+          .limit(1)
+          .executeTakeFirst()
+```
+- Что делает: из контактов с этим номером берёт того, у кого совпал и email, иначе последнего изменённого; время равное — с большим id. Заодно отвечает, один ли контакт с этим номером.
+- Почему здесь: поиск контакта один для приёма и для ручного создания, тикет называет этот файл. Условие `webinar` работает только у просмотра вебинара: он ищет заявку этого вебинара.
+- Без него: порядок зависел бы от возраста контакта, а не от того, с кем работали последним. Без условия `webinar` просмотр терялся бы, как только изменили другого клиента с тем же номером.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+- Риски и пробелы test-ов: «последний изменённый» — любая правка контакта, не только человеком. На копии настоящих данных скорость запроса не измерялась; ключ номера — в индексе.
+
+## 4. Найденный дополняется, иначе новый контакт
+
+Code: `apps/api/src/intake/process.ts:241-272` · key lines: 247, 250, 257, 261
+```ts
+async function resolveContact(
+  author: ChangeAuthor,
+  reg: ParsedRegistration,
+): Promise<{ row: ContactRow; created: boolean; shared: boolean }> {
+  const phones = reg.phone === null ? [] : [reg.phone]
+  const emails = reg.email === null ? [] : [reg.email]
+  const phoneFinds = reg.phone !== null && phoneLinks(phoneKey(reg.phone) ?? '')
+  for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
+    const match = await findContactMatch(author.db, { phones, emails })
+    if (match === null || (match.by === 'email' && phoneFinds)) {
+      const row = await insertContact(author, {
+        firstName: reg.text.name?.slice(0, MAX_NAME_LENGTH) ?? keyName(reg.phone, reg.email),
+        phones,
+        emails,
+        duplicateOf:
+          match?.contactId ??
+          (reg.phone === null ? null : await findTailContact(author.db, reg.phone)),
+      })
+      return { row, created: true, shared: false }
+    }
+    const locked = await lockMatched(author.db, match, { phones, emails })
+    if (!locked) continue
+    await fillContact(author, locked, reg)
+    const row = await author.db
+      .selectFrom('contact')
+      .selectAll()
+      .where('id', '=', locked.id)
+      .executeTakeFirstOrThrow()
+    return { row, created: false, shared: match.shared }
+  }
+  throw new Error('контакт регистрации не найден: найденный каждый раз уходил до блокировки')
+}
+```
+- Что делает: контакт найден — блокирует и дополняет его, не найден — заводит нового. Совпали только последние 9 цифр — новый контакт с отметкой «возможный дубль». Номер короче 9 цифр никого не находит; если при нём знакомый email, заявка идёт к клиенту с этим email.
+- Почему здесь: функция названа в тикете. Правило короткого номера — решение исполнителя, в тикете его нет.
+- Без него: каждая заявка человека с опечаткой в номере создавала бы ещё одного клиента, хотя email тот же.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+- Риски и пробелы test-ов: без телефона и email каждая заявка — новый контакт, по имени CRM не ищет. Пустые заявки от ботов сдерживают только ключ источника, предел запросов и `event_id`.
+
+## 5. Выбор после блокировки
+
+Code: `apps/api/src/intake/process.ts:147-170` · key lines: 160, 162, 163
+```ts
+async function lockMatched(
+  trx: Kysely<Database>,
+  found: ContactMatch,
+  keys: ContactKeys,
+): Promise<ContactRow | null> {
+  await sql`savepoint intake_contact`.execute(trx)
+  const row = await trx
+    .selectFrom('contact')
+    .selectAll()
+    .where('id', '=', found.contactId)
+    // Не FOR UPDATE: тот запер бы и ссылку на контакт. Две заявки, которые отмечают «возможный
+    // дубль» друг на друга (телефон — у А, email — у Б, и наоборот), сцеплялись бы на ней. Приём,
+    // слияние, корзина и правка друг друга ждут по-прежнему.
+    .forNoKeyUpdate()
+    .executeTakeFirst()
+  const again = await findContactMatch(trx, keys)
+  const same = again?.contactId === found.contactId && again.by === found.by
+  await (same
+    ? sql`release savepoint intake_contact`
+    : sql`rollback to savepoint intake_contact`
+  ).execute(trx)
+  return same && row ? row : null
+}
+
+```
+- Что делает: блокирует выбранного и ищет ещё раз. Ответ другой — отпускает строку, и поиск идёт заново.
+- Почему здесь: пункт 5 тикета, проверить и обратный порядок — клиента изменили, пока заявка ждёт. Повторный поиск здесь был и раньше; изменился вид блокировки.
+- Без него: с `FOR UPDATE` две заявки, которые отмечают «возможный дубль» друг на друга, сцеплялись: каждая ждала строку другой, и одну база откатывала.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+- Риски и пробелы test-ов: слияние, корзина и правка контакта по-прежнему ждут приём, а он их. Тесты держат обе очереди: ожидание ключа номера и ожидание строки клиента.
+
+## 6. Взаимная блокировка — не потеря заявки
+
+Code: `apps/api/src/intake/journal.ts:146-156` · key lines: 148, 153
+```ts
+  try {
+    return await withProject(db, source.projectId, async (trx) => {
+      const done = await retryBusy(trx, async () => {
+        const processed = await processRegistration(trx, source, parsed.value)
+        return processed.ok ? ok(processed) : refuse(processed.status, processed.code)
+      })
+      if (!done.ok) {
+        if (done.code === 'RECORDS_BUSY') throw new Error('записи заняты: попытки кончились')
+        throw new ProcessingRefusal(done.code)
+      }
+      const result = done.value
+```
+- Что делает: база откатила заявку из-за одновременной записи — заявка проводится ещё раз, до пяти попыток, той же транзакцией. Откат попытки снимает и пару «источник, `event_id`».
+- Почему здесь: повтор `retryBusy` уже есть у смены ответственного и массовых действий. Свой цикл приёма заменён им.
+- Без него: источник получал бы ответ 500 и терял заявку, если сам не повторяет запрос.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+- Риски и пробелы test-ов: попытки кончились — по-прежнему 500, строка в журнале входящих, заявку можно провести заново.
+
+## 7. Пометки у заявки считаются при чтении
+
+Code: `apps/api/src/registrations/registrations.ts:171-180` · key lines: 175, 176, 178
+```ts
+/** Пометки регистрации: что проверить менеджеру. */
+function marksOf(row: Row, shared: ReadonlySet<string>): RegistrationMark[] {
+  const key = phoneKeyOf(row)
+  const marks: RegistrationMark[] = []
+  if (row.phone === null && row.phone_raw !== null) marks.push('PHONE_INVALID')
+  if (key !== null && shared.has(key)) marks.push('PHONE_SHARED')
+  // Неразобранный email лежит в столбце как прислан.
+  if (key === null && normalizeEmail(row.email ?? '') === null) marks.push('CONTACT_KEYS_MISSING')
+  return marks
+}
+```
+- Что делает: «номер неполный» и «без контактов» видны из самой заявки, «номер у нескольких» — из контактов на сейчас. Объединили клиентов — пометка ушла.
+- Почему здесь: пункт 8 тикета — без миграции и без нового столбца. Предупреждения на момент приёма лежат в журнале входящих 30 дней.
+- Без него: менеджер не узнал бы, что номер надо проверить: журнал лежит в настройках источников, за отдельным правом.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+- Риски и пробелы test-ов: у прежних заявок пометки появятся тоже. Кому контакт не виден, тому список пустой: пометка говорила бы о чужих клиентах.
+
+## 8. Карточка сделки: пометки и присланный номер
+
+Code: `apps/web/src/routes/deals/$dealId/registrations/registrations.tsx:106-127` · key lines: 106, 122, 125
+```tsx
+      {r.warnings.length > 0 && (
+        <div className="registrations__marks">
+          {r.warnings.map((mark) => (
+            <Badge key={mark} tone="ask">
+              {t(`registrations.marks.${mark}`)}
+            </Badge>
+          ))}
+        </div>
+      )}
+      <dl className="registrations__rows">
+        <Row label={t('registrations.fields.time')}>
+          <time dateTime={r.registeredAt ?? r.createdAt}>
+            {dateTime(r.registeredAt ?? r.createdAt)}
+          </time>
+        </Row>
+        <Row label={t('registrations.fields.source')}>{r.sourceName}</Row>
+        {r.warnings.length > 0 && r.phoneRaw && (
+          <Row label={t('registrations.fields.phone')}>{r.phoneRaw}</Row>
+        )}
+        {r.warnings.length > 0 && r.email && (
+          <Row label={t('registrations.fields.email')}>{r.email}</Row>
+        )}
+```
+- Что делает: над заявкой — пометки словами, под ними номер и email так, как их прислал источник.
+- Почему здесь: пункт 7 тикета. Номер без цифр контакту не записан, и увидеть его можно только здесь. Показ номера и email — решение исполнителя.
+- Без него: пометка «номер неполный» была бы, а самого номера человек не видел бы.
+- Требование: [Что сделать](../issues/15-accept-every-registration.md#что-сделать)
+- Риски и пробелы test-ов: вид проверен снимками на настоящем сервере с выдуманными данными. «Номер у нескольких» и «без контактов» вместе не бывают, поэтому снимков карточки два.
+
+## 9. Что сознательно не меняли
+
+Миграции нет: контакт у заявки обязателен, как и был. Ключ источника, предел запросов, защита по `event_id`, режим источника, права и row-level security прежние. Просмотр вебинара без телефона и email отклоняется, как раньше. Отклонённые раньше заявки сами не принимаются: администратор проводит их заново в «Налаштування → Джерела», если им не больше 30 дней.
+
+## 10. Как проверено
+
+- `gate fast` (lint и typecheck) — код выхода 0.
+- Тесты затронутых модулей API, общего пакета и клиента — код выхода 0. Новый файл — `apps/api/src/intake/accept-every.test.ts`, 34 теста.
+- Десять правил испорчены по очереди. Девять раз тесты падали сразу; предел 15 цифр не ловился, потому что номер в тесте был неверным. Номер исправлен, теперь падает и этот тест.
+- Снимки `15-*.png`: журнал входящих и карточка заявки, 390 и 1440 px, светлая тема на украинском, тёмная на русском. Горизонтальной прокрутки нет.
+- Не проверено здесь: полный набор тестов и e2e, их запускает CI; копия настоящих данных.
+
+## Проверить себя
+
+1. Номер есть у трёх клиентов, email заявки — у четвёртого, у которого этого номера нет. К кому попадёт заявка?
+   - Ответ: к последнему изменённому из трёх. Телефон главнее email; email решает только между теми, у кого номер совпал.
+   - Строки: `apps/api/src/contacts/match.ts:83-115`
+2. Почему один и тот же человек с номером «12-34» и знакомым email не становится новым клиентом при каждой заявке?
+   - Ответ: такой номер никого не находит, и если считать его новым, контакт создавался бы каждый раз. Поэтому решает email, а номер дописывается к найденному клиенту.
+   - Строки: `apps/api/src/intake/process.ts:241-272`
+3. Клиентов с общим номером объединили. Что станет с пометкой у старой заявки?
+   - Ответ: она уйдёт: пометка считается при чтении по нынешним контактам. В журнале входящих предупреждение останется таким, каким было при приёме.
+   - Строки: `apps/api/src/registrations/registrations.ts:171-180`
