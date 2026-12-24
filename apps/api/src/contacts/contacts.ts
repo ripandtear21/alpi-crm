@@ -48,6 +48,7 @@ import {
   rankedRows,
   type TextMatches,
 } from '../search/match.ts'
+import { lockContactChains } from './chains.ts'
 import {
   type ContactDependents,
   type DealsChoice,
@@ -215,7 +216,7 @@ export interface SavedContactView extends ContactView {
 
 /** Контакт в ответе на восстановление из корзины. */
 export interface RestoredContactView extends SavedContactView {
-  /** Скольким сделкам, которые остались без него при удалении, контакт вернулся. */
+  /** Скольким сделкам, которые остались без него при удалении, контакт вернулся; без лежащих в корзине. */
   returnedDeals: number
 }
 
@@ -1037,10 +1038,12 @@ async function contactRemoval(ctx: ContactContext, id: string): Promise<Result<C
 
 /**
  * Окончательное удаление из корзины: телефоны, email и заявки уходят каскадом, история «было →
- * стало» стирается (в ней персональные данные), в журнал опасных действий — только id. Сделки
- * контакта остаются без него.
+ * стало» стирается (в ней персональные данные), в журнал опасных действий — только id. Так же
+ * уходят слитые в него. Сделки контакта и слитых остаются без них.
  */
 async function purgeContact(ctx: ContactContext, id: string): Promise<Result<null>> {
+  // Слитые в него уходят вместе с ним: блокируются до него и до сделок, по id (chains.ts).
+  if (UUID.test(id)) await lockContactChains(ctx.db, [id])
   const found = await writableContact(ctx, id)
   if (!found.ok) return found
   if (found.value.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')

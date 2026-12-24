@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -65,6 +65,29 @@ describe('localDiskStorage', () => {
       await expect(storage.delete(key)).rejects.toThrow(/ключ объекта/)
     }
     expect(await listFiles(root)).toEqual([])
+  })
+
+  it('перечисляет объекты проекта со временем записи; недописанных и чужих нет, каталога нет — пусто', async () => {
+    const listed = async (prefix: string) => {
+      const found = []
+      for await (const object of storage.list(prefix)) found.push(object)
+      return found
+    }
+    const key = objectKey(PROJECT, FILE)
+    const other = objectKey('11111111-2222-4333-8444-555555555555', FILE)
+    const writtenAt = new Date('2026-01-02T03:04:05Z')
+    await storage.put(key, chunks('x'))
+    await storage.put(other, chunks('y'))
+    await utimes(path.join(root, key), writtenAt, writtenAt)
+    await writeFile(path.join(root, `${key}.${FILE}.part`), 'недописано')
+
+    expect(await listed(PROJECT)).toEqual([{ key, writtenAt }])
+    expect(await listed('99999999-2222-4333-8444-555555555555')).toEqual([])
+    await expect(listed('../x')).rejects.toThrow(/ключ объекта/)
+
+    await rm(path.join(root, `${key}.${FILE}.part`))
+    await storage.delete(key)
+    await storage.delete(other)
   })
 
   it('оборванная запись не оставляет ни объекта, ни временного файла', async () => {
