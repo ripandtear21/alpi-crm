@@ -165,6 +165,46 @@ describe('поиск по телефону на 150 тыс. контактов',
     }
   })
 
+  it.each(['380', '67', '@example.com'])(
+    'частый запрос «%s»: первые записи — те же, что у полного поиска',
+    async (q) => {
+      const creator = { userId: admin.id, teamUserIds: [] }
+      await withProject(h.appDb, project, async (trx) => {
+        for (const scope of ['all', 'own'] as const) {
+          const scopes = { deals: scope, contacts: scope }
+          const people = (nearest: boolean) =>
+            contactsQuery(trx, parseMatch(q), scope, creator, 'all', undefined, nearest).execute()
+          const deals = (nearest: boolean) =>
+            dealsOfContactsQuery(trx, parseQuery(q), scopes, creator, nearest).execute()
+          for (const find of [people, deals]) {
+            const near = await find(true)
+            expect(near).toHaveLength(11)
+            expect(near).toEqual(await find(false))
+          }
+        }
+      })
+    },
+    120_000,
+  )
+
+  it('частый запрос: свой клиент далеко в списке находится полным поиском, чужие — нет', async () => {
+    const { id } = await h.owner
+      .updateTable('contact')
+      .set({ created_by: manager.id })
+      .where('project_id', '=', project)
+      .where('first_name', '=', 'Контакт 99999')
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const near = await withProject(h.appDb, project, (trx) =>
+      contactsQuery(trx, parseMatch('380'), 'own', viewer(), 'all', undefined, true).execute(),
+    )
+    expect(near).toEqual([])
+    const res = await manager.api('GET', '/v1/contacts?q=380', { project })
+    expect(await res.json()).toMatchObject([{ id }])
+    const deals = await manager.api('GET', '/v1/search?deals_by_contact=true&q=380', { project })
+    expect(((await deals.json()) as SearchResponse).deals.items).toEqual([])
+  }, 120_000)
+
   it('общий номер у тысяч контактов: ответ ограничен страницей, у чужих — только их наличие', async () => {
     const timed = async (user: SignedInUser, path: string) => {
       const started = performance.now()

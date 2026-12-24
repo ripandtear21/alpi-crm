@@ -84,3 +84,27 @@
   gap: var(--s-2);
   min-height: var(--control-h);
 }
+
+/* «Показати всі поля» — по левому краю полей. */
+.new-deal__more {
+  justify-self: start;
+  padding-inline: 0;
+}
+
+/* Заголовок группы полей — крупнее подписей полей, по их левому краю. */
+.new-deal .kanban-form__required > legend {
+  padding: 0;
+  margin-bottom: var(--s-3);
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+
+/* Одна строка списка телефонов или email — без кнопок: поле во всю ширину, как соседние. */
+.new-deal .record-form__key-actions:empty {
+  display: none;
+}
+
+.new-deal .record-form__keys > .ui-button {
+  padding-inline: 0;
+}

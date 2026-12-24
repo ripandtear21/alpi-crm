@@ -10,12 +10,13 @@ import {
   lineTotal,
   MAX_LINE_COMMENT_LENGTH,
   MAX_LINE_QUANTITY,
+  MAX_NEW_DEAL_LINES,
   roundDecimal,
   sumLineTotals,
   TAX_METHODS,
   type TaxMethod,
 } from '@alpi/shared'
-import type { UpdateObject } from 'kysely'
+import type { InsertObject, UpdateObject } from 'kysely'
 import { sql } from 'kysely'
 import { diffFields, recordChanges } from '../change-log/record.ts'
 import { type Ctx, ok, optionalText, readBody, refuse, UUID } from '../contacts/http.ts'
@@ -51,6 +52,9 @@ import {
 //   заметка, файл и выполненная задача (триггер deal_touch, 0040) и метка (labels.ts). Здесь, а не
 //   триггером: не нужна миграция, и виден запрос, который ничего не изменил, — он время не
 //   сдвигает. Перенос из Pipedrive пишет строки мимо этого файла: время там — из Pipedrive.
+// - Создание сделки принимает строки сразу (`products` в `POST /v1/deals`, тикет crm-deals/31) — с
+//   теми же правами и проверками. Отказ называет строку: `details.path` — `products.<номер с
+//   нуля>.<поле>`. В историю они, как и остальные поля новой сделки, не пишутся.
 
 const invalid = (path: string) => refuse(400, 'INVALID_DEAL', { path })
 
@@ -76,10 +80,8 @@ interface LineInput {
   comment?: string | null
 }
 
-/** Тело строки: только `allowed` ключи; ошибка называет поле. */
-async function readLine(c: Ctx, allowed: readonly string[]): Promise<Result<LineInput>> {
-  const body = await readBody(c)
-  if (!body) return invalid('')
+/** Поля строки: только `allowed` ключи; ошибка называет поле. */
+function parseLine(body: Record<string, unknown>, allowed: readonly string[]): Result<LineInput> {
   const extra = Object.keys(body).find((key) => !allowed.includes(key))
   if (extra !== undefined) return invalid(extra)
   const line: LineInput = {}
@@ -177,45 +179,115 @@ async function changeLines(
   return ok({ ...after, updatedAt: new Date(updated_at).toISOString() })
 }
 
-export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
-  const line = await readLine(c, ['productId', ...LINE_VALUE_FIELDS])
+/** Новая строка; цены нет — из каталога. */
+export type NewLine = LineInput & { productId: string; quantity: number }
+
+function parseNewLine(body: Record<string, unknown>): Result<NewLine> {
+  const line = parseLine(body, ['productId', ...LINE_VALUE_FIELDS])
   if (!line.ok) return line
-  const { productId, quantity, unitPrice, ...terms } = line.value
+  const { productId, quantity } = line.value
   if (productId === undefined) return invalid('productId')
   if (quantity === undefined) return invalid('quantity')
-  return changeLines(ctx, id, async (row) => {
-    // FOR SHARE: товар не уйдёт в архив, пока строка не записана (тот же замок берёт триггер
-    // deal_product_active в migrations/0011_products.ts).
-    const product = await ctx.db
-      .selectFrom('product')
-      .select(['archived_at', 'price_eur', 'price_uah', 'price_usd'])
-      .where('id', '=', productId)
-      .forShare()
-      .executeTakeFirst()
-    if (!product) return refuse(404, 'PRODUCT_NOT_FOUND')
-    if (product.archived_at !== null) return refuse(422, 'PRODUCT_ARCHIVED')
-    const price = unitPrice ?? product[PRICE_COLUMN[row.currency as DealCurrency]]
-    if (price === null) return refuse(422, 'PRICE_REQUIRED')
+  return ok({ ...line.value, productId, quantity })
+}
+
+/** Поле строки, о котором говорит отказ без своего `path`. */
+const REFUSED_FIELD: Record<string, string> = {
+  PRODUCT_NOT_FOUND: 'productId',
+  PRODUCT_ARCHIVED: 'productId',
+  PRICE_REQUIRED: 'unitPrice',
+  DISCOUNT_TOO_LARGE: 'discount',
+}
+
+/** Отказ строки новой сделки: `products.1.discount` — скидка второй строки. */
+function refuseLine(index: number, refusal: LineRefusal): LineRefusal {
+  const field = refusal.details?.path ?? REFUSED_FIELD[refusal.code] ?? ''
+  return { ...refusal, details: { path: `products.${index}${field === '' ? '' : `.${field}`}` } }
+}
+
+type LineRefusal = Exclude<Result<never>, { ok: true }>
+
+/** Строки товаров новой сделки (`products` тела); поля нет — без строк. */
+export function readNewLines(value: unknown): Result<NewLine[]> {
+  if (value === undefined) return ok([])
+  if (!Array.isArray(value) || value.length > MAX_NEW_DEAL_LINES) return invalid('products')
+  const lines: NewLine[] = []
+  for (const [index, item] of value.entries()) {
+    const line =
+      typeof item === 'object' && item !== null && !Array.isArray(item)
+        ? parseNewLine(item as Record<string, unknown>)
+        : invalid('')
+    if (!line.ok) return refuseLine(index, line)
+    lines.push(line.value)
+  }
+  return ok(lines)
+}
+
+/** Строки новой сделки одним запросом; отказ называет первую негодную, и не записана ни одна. */
+export async function insertNewLines(
+  ctx: DealContext,
+  deal: { id: string; currency: DealCurrency },
+  lines: readonly NewLine[],
+): Promise<Result<null>> {
+  const refused = await insertLines(ctx, deal, lines)
+  return refused === null ? ok(null) : refuseLine(refused.index, refused.refusal)
+}
+
+/** Вставляет строки в порядке `lines`; отказ — null или первая негодная строка. */
+async function insertLines(
+  ctx: DealContext,
+  deal: { id: string; currency: DealCurrency },
+  lines: readonly NewLine[],
+): Promise<{ index: number; refusal: LineRefusal } | null> {
+  if (lines.length === 0) return null
+  // FOR SHARE: товар не уйдёт в архив, пока строка не записана (тот же замок берёт триггер
+  // deal_product_active в migrations/0011_products.ts).
+  const found = await ctx.db
+    .selectFrom('product')
+    .select(['id', 'archived_at', 'price_eur', 'price_uah', 'price_usd'])
+    .where('id', 'in', [...new Set(lines.map((line) => line.productId))])
+    .orderBy('id')
+    .forShare()
+    .execute()
+  const products = new Map(found.map((product) => [product.id, product]))
+  const rows: InsertObject<Database, 'deal_product'>[] = []
+  for (const [index, line] of lines.entries()) {
+    const product = products.get(line.productId)
+    if (!product) return { index, refusal: refuse(404, 'PRODUCT_NOT_FOUND') }
+    if (product.archived_at !== null) return { index, refusal: refuse(422, 'PRODUCT_ARCHIVED') }
+    const price = line.unitPrice ?? product[PRICE_COLUMN[deal.currency]]
+    if (price === null) return { index, refusal: refuse(422, 'PRICE_REQUIRED') }
     const checked = checkDiscount({
-      quantity,
+      quantity: line.quantity,
       unitPrice: Number(price),
-      discount: terms.discount ?? 0,
-      discountType: terms.discountType ?? 'percentage',
+      discount: line.discount ?? 0,
+      discountType: line.discountType ?? 'percentage',
     })
-    if (!checked.ok) return checked
-    await ctx.db
-      .insertInto('deal_product')
-      .values({
-        project_id: ctx.projectId,
-        deal_id: row.id,
-        product_id: productId,
-        quantity,
-        unit_price: price,
-        ...lineColumns(terms),
-        created_by: ctx.actorId,
-      })
-      .execute()
-    return ok(null)
+    if (!checked.ok) return { index, refusal: checked }
+    rows.push({
+      project_id: ctx.projectId,
+      deal_id: deal.id,
+      product_id: line.productId,
+      ...lineColumns(line),
+      quantity: line.quantity,
+      unit_price: price,
+      // Строки сделки стоят по времени добавления, а у одной вставки оно общее.
+      created_at: sql<string>`now() + ${index} * interval '1 microsecond'`,
+      created_by: ctx.actorId,
+    })
+  }
+  await ctx.db.insertInto('deal_product').values(rows).execute()
+  return null
+}
+
+export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
+  const body = await readBody(c)
+  const line = body ? parseNewLine(body) : invalid('')
+  if (!line.ok) return line
+  return changeLines(ctx, id, async (row) => {
+    const deal = { id: row.id, currency: row.currency as DealCurrency }
+    const refused = await insertLines(ctx, deal, [line.value])
+    return refused === null ? ok(null) : refused.refusal
   })
 }
 
@@ -225,7 +297,8 @@ export async function updateLine(
   id: string,
   lineId: string,
 ): Promise<Result<DealView>> {
-  const line = await readLine(c, LINE_VALUE_FIELDS)
+  const body = await readBody(c)
+  const line = body ? parseLine(body, LINE_VALUE_FIELDS) : invalid('')
   if (!line.ok) return line
   const input = line.value
   if (LINE_VALUE_FIELDS.every((field) => input[field] === undefined)) return invalid('')

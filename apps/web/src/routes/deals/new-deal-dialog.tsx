@@ -1,14 +1,25 @@
-import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary, phoneText } from '@alpi/shared'
+import {
+  can,
+  hasPhoneOrEmail,
+  NAMELESS,
+  normalizeEmail,
+  type PipelineSummary,
+  phoneText,
+} from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, type ReactNode, useId, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { KeyList, type Row } from '../../components/contact-form/contact-form.tsx'
 import {
   checkDraft,
   type FieldDraft,
   isEmptyFieldValue,
 } from '../../components/custom-fields/field-values.ts'
 import {
+  type CollectedValues,
+  collectOptional,
   collectRequired,
+  optionalFields,
   type RequiredFieldProblem,
   readRequiredFieldsMissing,
   requiredAlways,
@@ -25,6 +36,14 @@ import { LABEL_LIMITS } from '../../components/deal-labels/deal-label-errors.ts'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
+import type { LineError } from '../../components/deal-products/deal-products.tsx'
+import {
+  NewDealProducts,
+  type NewLineInput,
+  type NewProductLine,
+  readNewLine,
+  useNewLineErrors,
+} from '../../components/deal-products/new-deal-products.tsx'
 import { type OwnersQuery, useAssignees } from '../../components/filter-menu/filter-owners.ts'
 import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
 import { contactHint } from '../../components/phone-field/contact-hint.tsx'
@@ -77,6 +96,9 @@ import './new-deal-dialog.css'
 // «Ім'я»), метки — закрытым выбором с чипами (LabelSelect), список открывается под ним.
 // «Стан і дати» (тикет crm-deals/28) — внизу, свёрнуто, только с правом менять сделки, которого для
 // них требует и API: дата создания, сразу выигранная или проигранная сделка, её дата и причина.
+// «Показати всі поля» (тикет crm-deals/31) — остальное: ещё телефоны и email нового контакта, товары
+// (с тем же правом менять сделки), необязательные свои поля. Свёрнутое не пропадает и уходит вместе
+// со сделкой; ошибка в нём раскрывает блок. После отказа фокус — на первом поле с ошибкой.
 
 function contactName(contact: { firstName: string; lastName: string | null }): string {
   return [contact.firstName, contact.lastName].filter(Boolean).join(' ')
@@ -95,7 +117,7 @@ function LabelRow({ label, action }: { label: ReactNode; action: ReactNode }) {
 }
 
 /** Поля окна, у которых показывается отказ API; без поля — общим сообщением внизу формы. */
-type ErrorField = 'phone' | 'organization' | 'labels' | 'expectedCloseDate'
+type ErrorField = 'organization' | 'labels' | 'expectedCloseDate'
 
 type NewDealStatus = 'open' | 'won' | 'lost'
 
@@ -106,6 +128,8 @@ interface FormError {
   created?: { id: string; title: string }
 }
 
+const problemsOf = (collected: CollectedValues) => (collected.ok ? {} : collected.problems)
+
 /** Поле окна по пути ошибки API (`organizationId`, `expectedCloseDate`, `labelIds.N`). */
 function fieldOfPath(path: string): ErrorField | undefined {
   if (path === 'organizationId') return 'organization'
@@ -113,6 +137,8 @@ function fieldOfPath(path: string): ErrorField | undefined {
   if (path === 'labelIds' || path.startsWith('labelIds.')) return 'labels'
   return undefined
 }
+
+const filled = (rows: readonly Row[]) => rows.filter((row) => row.value.trim() !== '')
 
 /** «Нова угода», которая сама берёт ответственных: для окна вне экрана (create-window.tsx). */
 export function NewDealWindow({
@@ -162,7 +188,19 @@ export function NewDealDialog({
   const [isNewContact, setIsNewContact] = useState(false)
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
-  const [phone, setPhone] = useState('')
+  // Первый телефон — среди главных полей, остальные и email — под «Показати всі поля».
+  const nextKey = useRef(1)
+  const newRow = (): Row => ({ key: nextKey.current++, value: '' })
+  const [phones, setPhones] = useState<Row[]>([{ key: 0, value: '' }])
+  const [emails, setEmails] = useState<Row[]>([{ key: 0, value: '' }])
+  const [phoneErrors, setPhoneErrors] = useState<Record<number, string>>({})
+  const [emailErrors, setEmailErrors] = useState<Record<number, string>>({})
+  const [expanded, setExpanded] = useState(false)
+  const [lines, setLines] = useState<NewProductLine[]>([])
+  const [lineErrors, setLineErrors] = useState<Record<number, LineError>>({})
+  const [productSearch, setProductSearch] = useState('')
+  const [productNotChosen, setProductNotChosen] = useState(false)
+  const lineErrorOf = useNewLineErrors()
   const contactsApi = useContactsApi()
   const [pipelineId, setPipelineId] = useState(initialPipelineId)
   const pipeline = pipelines.find((p) => p.id === pipelineId) ?? pipelines[0]
@@ -182,6 +220,15 @@ export function NewDealDialog({
   const dealLabels = useDealLabels(projectId)
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
+  // Длинное окно: место ошибки может быть не видно. Счётчик — чтобы и повторный отказ туда вернул.
+  const formRef = useRef<HTMLFormElement>(null)
+  const [refusals, setRefusals] = useState(0)
+  useEffect(() => {
+    if (refusals === 0) return
+    const wrong = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    if (wrong) wrong.focus()
+    else formRef.current?.querySelector('[role="alert"]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [refusals])
   const attempt = useDealAttempt<NewDealInput, { id: string }>()
   const missingText = useMissingFieldsText()
   const dateProblem = useDateProblem()
@@ -212,6 +259,15 @@ export function NewDealDialog({
   const canCreateOrganization = permissions !== null && can(permissions, 'organizations', 'create')
   const canEditDeals = permissions !== null && can(permissions, 'deals', 'edit')
   const status = canEditDeals ? chosenStatus : 'open'
+  // Тот же ключ и тот же список, что у карточки сделки.
+  const catalogueKey = projectQueryKey(projectId, 'products')
+  const catalogue = useQuery({
+    queryKey: catalogueKey,
+    queryFn: () => api.products(projectId),
+    enabled: expanded && canEditDeals,
+    retry: false,
+  })
+  const products = useHeld(catalogue.data)
   const lostReasons = useQuery({
     queryKey: projectQueryKey(projectId, 'lost-reasons'),
     queryFn: () => api.lostReasons(projectId),
@@ -225,22 +281,33 @@ export function NewDealDialog({
     ? requiredFor(dealFieldList, pipeline, status === 'won' ? { won: true } : { stageId })
     : []
   const { editable: required, readOnly } = splitByAccess(requiredHere, permissions)
+  const optional = pipeline
+    ? optionalFields(dealFieldList, requiredHere, permissions, pipeline.id)
+    : []
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
-  const drafts = { ...requiredDrafts(required), ...edited }
+  const drafts = { ...requiredDrafts([...required, ...optional]), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
+  const contactAlways = isNewContact ? requiredAlways(contactFieldList ?? []) : []
   const { editable: contactRequired, readOnly: contactReadOnly } = splitByAccess(
-    isNewContact ? requiredAlways(contactFieldList ?? []) : [],
+    contactAlways,
     permissions,
   )
+  const contactOptional = isNewContact
+    ? optionalFields(contactFieldList ?? [], contactAlways, permissions)
+    : []
   // Отдельно от полей сделки: коды полей уникальны только внутри сущности.
   const [contactEdited, setContactEdited] = useState<Record<string, FieldDraft>>({})
-  const contactDrafts = { ...requiredDrafts(contactRequired), ...contactEdited }
+  const contactDrafts = {
+    ...requiredDrafts([...contactRequired, ...contactOptional]),
+    ...contactEdited,
+  }
   // «Новий контакт» открыли и ничего не ввели (или введённое стёрли) — сделка без контакта.
   // Недописанное значение — введённое: проверка на него укажет.
   const createsContact =
     isNewContact &&
-    ([firstName, lastName, phone].some((value) => value.trim() !== '') ||
-      contactRequired.some((field) => {
+    ([firstName, lastName].some((value) => value.trim() !== '') ||
+      filled([...phones, ...emails]).length > 0 ||
+      [...contactRequired, ...contactOptional].some((field) => {
         const draft = contactEdited[field.code]
         if (draft === undefined) return false
         const checked = checkDraft(field, draft, { previous: null })
@@ -346,8 +413,6 @@ export function NewDealDialog({
       }
     }
     switch (failure.code) {
-      case 'INVALID_PHONE':
-        return { text: t('newDeal.invalidPhone'), field: 'phone' }
       case 'ORGANIZATION_NOT_FOUND':
         return { text: t('errors.ORGANIZATION_NOT_FOUND'), field: 'organization' }
       case 'DEAL_LABEL_LIMIT_REACHED':
@@ -369,34 +434,84 @@ export function NewDealDialog({
     }
   }
 
+  /** Отказ окна: сообщение и место ошибки на виду. */
+  function refuse(next: FormError | null) {
+    setError(next)
+    setRefusals((count) => count + 1)
+  }
+
+  /** Отказ API, место которого — строка списка: телефон, email или товар. Не он — false. */
+  function refuseRow(failure: unknown): boolean {
+    if (!(failure instanceof DealsApiError)) return false
+    const { code, details } = failure
+    const [list, sentIndex, field] = String(details.path ?? '').split('.')
+    if (code === 'INVALID_PHONE' || code === 'INVALID_EMAIL') {
+      const [rows, setErrors, text] =
+        code === 'INVALID_PHONE'
+          ? ([phones, setPhoneErrors, t('newDeal.invalidPhone')] as const)
+          : ([emails, setEmailErrors, t('newDeal.invalidEmail')] as const)
+      const sent = filled(rows)[Number(sentIndex)]
+      const index = sent ? rows.indexOf(sent) : 0
+      setErrors({ [index]: text })
+      if (code === 'INVALID_EMAIL' || index > 0) setExpanded(true)
+    } else {
+      const line = list === 'products' ? lines[Number(sentIndex)] : undefined
+      if (!line) return false
+      setLineErrors({ [line.key]: lineErrorOf.ofRefusal(code, field) })
+      setExpanded(true)
+      // Товар убрали в архив, пока окно было открыто: список перечитывается.
+      void queryClient.invalidateQueries({ queryKey: catalogueKey })
+    }
+    refuse(null)
+    return true
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     setError(null)
     if (createsContact && firstName.trim() === '') {
-      setError({ text: t('newDeal.firstNameRequired') })
+      refuse({ text: t('newDeal.firstNameRequired') })
       return
     }
     // Имя набрали, а контакт из списка не выбрали: молча создать сделку без него нельзя.
     if (!isNewContact && chosen === null && text !== '') {
-      setError({ text: t('newDeal.contactNotChosen') })
+      refuse({ text: t('newDeal.contactNotChosen') })
       return
     }
-    if (isNewContact && phone.trim() !== '' && phoneText(phone) === null) {
-      setError({ text: t('newDeal.invalidPhone'), field: 'phone' })
+    const badPhones: Record<number, string> = {}
+    const badEmails: Record<number, string> = {}
+    if (isNewContact) {
+      phones.forEach(({ value }, index) => {
+        if (value.trim() !== '' && phoneText(value) === null) {
+          badPhones[index] = t('newDeal.invalidPhone')
+        }
+      })
+      emails.forEach(({ value }, index) => {
+        if (value.trim() !== '' && normalizeEmail(value) === null) {
+          badEmails[index] = t('newDeal.invalidEmail')
+        }
+      })
+    }
+    setPhoneErrors(badPhones)
+    setEmailErrors(badEmails)
+    const badEmail = Object.keys(badEmails).length > 0
+    if (badEmail || Object.keys(badPhones).length > 0) {
+      if (badEmail || Object.keys(badPhones).some((index) => index !== '0')) setExpanded(true)
+      refuse(null)
       return
     }
     if (savedTitle === '') {
-      setError({ text: t('newDeal.titleRequired') })
+      refuse({ text: t('newDeal.titleRequired') })
       return
     }
     const sum = amount.trim() === '' ? '0' : amount.trim()
     if (!DEAL_AMOUNT_INPUT.test(sum)) {
-      setError({ text: t('newDeal.amountInvalid') })
+      refuse({ text: t('newDeal.amountInvalid') })
       return
     }
     const badDate = dateProblem('date', expectedCloseDate)
     if (badDate !== null) {
-      setError({ text: badDate, field: 'expectedCloseDate' })
+      refuse({ text: badDate, field: 'expectedCloseDate' })
       return
     }
     // Ошибку даты показывает её поле и берёт фокус: дата создания — последней, она первая в форме.
@@ -405,20 +520,43 @@ export function NewDealDialog({
     const since = canEditDeals ? createdAt.read() : ''
     if (lossInput === null || won === null || since === null) return
     if (status === 'lost' && loss.blocked) {
-      setError({ text: t('newDeal.reasonRequired') })
+      refuse({ text: t('newDeal.reasonRequired') })
       return
     }
     if (!pipeline) return
     // Описания полей нового контакта ещё грузятся — его поля «всегда» неизвестны: ждём.
     if (createsContact && !contactFieldList && contactFields.isPending) return
     const collected = collectRequired(required, drafts)
-    setProblems(collected.ok ? {} : collected.problems)
+    const extra = collectOptional(optional, drafts)
+    setProblems({ ...problemsOf(collected), ...problemsOf(extra) })
     const contactCollected = collectRequired(createsContact ? contactRequired : [], contactDrafts)
-    setContactProblems(contactCollected.ok ? {} : contactCollected.problems)
+    const contactExtra = collectOptional(createsContact ? contactOptional : [], contactDrafts)
+    setContactProblems({ ...problemsOf(contactCollected), ...problemsOf(contactExtra) })
+    // Право менять сделки могли забрать, пока окно было открыто: блока товаров тогда нет.
+    const newLines: NewLineInput[] = []
+    const badLines: Record<number, LineError> = {}
+    for (const line of canEditDeals ? lines : []) {
+      const read = readNewLine(line, currency)
+      if ('input' in read) newLines.push(read.input)
+      else badLines[line.key] = lineErrorOf.ofProblem(read.problem, currency)
+    }
+    setLineErrors(badLines)
+    // Название товара набрали, а из списка его не выбрали — как у контакта: молча не теряем.
+    const notChosen = canEditDeals && productSearch.trim() !== ''
+    setProductNotChosen(notChosen)
+    const badLine = notChosen || Object.keys(badLines).length > 0
+    if (!extra.ok || !contactExtra.ok || badLine) setExpanded(true)
     if (!collected.ok || !contactCollected.ok) {
-      setError({ text: t('newDeal.requiredFields') })
+      refuse({ text: t('newDeal.requiredFields') })
       return
     }
+    if (!extra.ok || !contactExtra.ok || badLine) {
+      refuse({ text: t('newDeal.checkFields') })
+      return
+    }
+    const custom = { ...collected.custom, ...extra.custom }
+    const contactCustom = { ...contactCollected.custom, ...contactExtra.custom }
+    const contactEmails = filled(emails).map((row) => row.value.trim())
     // Только метки, что есть в справочнике: удалённая (после отказа LABEL_NOT_FOUND справочник
     // перечитан) больше не уходит.
     const chosenLabelIds = dealLabels.data
@@ -436,16 +574,16 @@ export function NewDealDialog({
             contact: {
               firstName: firstName.trim(),
               lastName: lastName.trim() || null,
-              phones: phone.trim() === '' ? [] : [phone.trim()],
-              ...(Object.keys(contactCollected.custom).length > 0
-                ? { custom: contactCollected.custom }
-                : {}),
+              phones: filled(phones).map((row) => row.value.trim()),
+              ...(contactEmails.length > 0 ? { emails: contactEmails } : {}),
+              ...(Object.keys(contactCustom).length > 0 ? { custom: contactCustom } : {}),
             },
           }
         : !isNewContact && chosen
           ? { contactId: chosen.id }
           : {}),
-      ...(Object.keys(collected.custom).length > 0 ? { custom: collected.custom } : {}),
+      ...(Object.keys(custom).length > 0 ? { custom } : {}),
+      ...(newLines.length > 0 ? { products: newLines } : {}),
       ...(organization ? { organizationId: organization.id } : {}),
       ...(expectedCloseDate !== '' ? { expectedCloseDate } : {}),
       ...(chosenLabelIds.length > 0 ? { labelIds: chosenLabelIds } : {}),
@@ -460,8 +598,9 @@ export function NewDealDialog({
       const created = await attempt.create(input, (sent, key) => api.create(projectId, sent, key))
       onCreated({ id: created.id, title: input.title })
     } catch (failure) {
+      if (refuseRow(failure)) return
       const next = errorFor(failure)
-      setError(next)
+      refuse(next)
       // Экран под окном ещё не знает о сделке прошлой попытки.
       if (next.created) {
         void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'deals') })
@@ -476,6 +615,8 @@ export function NewDealDialog({
   }
 
   const fieldError = (field: ErrorField) => (error?.field === field ? error.text : undefined)
+
+  const hasMore = isNewContact || canEditDeals || optional.length > 0
 
   let contactBlock: ReactNode
   if (isNewContact) {
@@ -508,11 +649,11 @@ export function NewDealDialog({
           api={contactsApi}
           projectId={projectId}
           label={t('newDeal.phone')}
-          error={fieldError('phone')}
-          value={phone}
+          error={phoneErrors[0]}
+          value={phones[0]?.value ?? ''}
           onChange={(value) => {
-            setPhone(value)
-            if (error?.field === 'phone') setError(null)
+            setPhones(phones.map((row, index) => (index === 0 ? { ...row, value } : row)))
+            setPhoneErrors({})
           }}
         />
         {contactRequired.length + contactReadOnly.length > 0 && (
@@ -592,6 +733,7 @@ export function NewDealDialog({
       }
     >
       <form
+        ref={formRef}
         id={formId}
         className="kanban-form new-deal"
         aria-label={t('newDeal.title')}
@@ -746,6 +888,108 @@ export function NewDealDialog({
             ))}
           </Select>
         </Field>
+        {hasMore && (
+          <Button
+            variant="quiet"
+            className="new-deal__more"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {t(expanded ? 'newDeal.fewerFields' : 'newDeal.allFields')}
+          </Button>
+        )}
+        {expanded && isNewContact && (
+          <fieldset className="kanban-form__required">
+            <legend>{t('newDeal.contactGroup')}</legend>
+            <KeyList
+              rows={phones}
+              from={1}
+              errors={phoneErrors}
+              type="tel"
+              phone={{ api: contactsApi, projectId }}
+              label={t('newDeal.phone')}
+              primaryLabel={t('newDeal.phone')}
+              addLabel={t('newDeal.addPhone')}
+              onChange={(next) => {
+                setPhones(next)
+                setPhoneErrors({})
+              }}
+              newRow={newRow}
+            />
+            <KeyList
+              rows={emails}
+              errors={emailErrors}
+              type="email"
+              label={t('newDeal.email')}
+              primaryLabel={t('newDeal.email')}
+              addLabel={t('newDeal.addEmail')}
+              onChange={(next) => {
+                setEmails(next)
+                setEmailErrors({})
+              }}
+              newRow={newRow}
+            />
+            <RequiredFieldInputs
+              optional
+              fields={contactOptional}
+              drafts={contactDrafts}
+              onDraft={(fieldCode, draft) =>
+                setContactEdited((current) => ({ ...current, [fieldCode]: draft }))
+              }
+              problems={contactProblems}
+              members={members}
+            />
+          </fieldset>
+        )}
+        {expanded && canEditDeals && (
+          <fieldset className="kanban-form__required">
+            <legend>{t('newDeal.products')}</legend>
+            {catalogue.isError && !products && (
+              <p className="ui-field__error" role="alert">
+                {offlineText(catalogue.error) ?? t('newDeal.productsFailed')}
+              </p>
+            )}
+            <NewDealProducts
+              lines={lines}
+              onLines={(next) => {
+                setLines(next)
+                setLineErrors({})
+              }}
+              errors={lineErrors}
+              search={productSearch}
+              onSearch={(next) => {
+                setProductSearch(next)
+                setProductNotChosen(false)
+              }}
+              searchError={productNotChosen}
+              catalogue={products}
+              currency={currency}
+              amount={
+                amount.trim() === ''
+                  ? 0
+                  : DEAL_AMOUNT_INPUT.test(amount.trim())
+                    ? Number(amount.trim().replace(',', '.'))
+                    : null
+              }
+              onApplyTotal={(total) => setAmount(String(total))}
+            />
+          </fieldset>
+        )}
+        {expanded && optional.length > 0 && (
+          <fieldset className="kanban-form__required">
+            <legend>{t('newDeal.ownFields')}</legend>
+            <RequiredFieldInputs
+              optional
+              fields={optional}
+              drafts={drafts}
+              onDraft={(fieldCode, draft) =>
+                setEdited((current) => ({ ...current, [fieldCode]: draft }))
+              }
+              problems={problems}
+              members={members}
+            />
+          </fieldset>
+        )}
         {canEditDeals && (
           <details className="new-deal__dates">
             <summary>{t('newDeal.dates')}</summary>

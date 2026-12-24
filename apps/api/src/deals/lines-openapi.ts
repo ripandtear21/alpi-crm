@@ -1,15 +1,8 @@
-import {
-  AMOUNT_DISCOUNT_RULE,
-  LINE_PERCENT_DECIMALS,
-  LINE_QUANTITY_DECIMALS,
-  MAX_LINE_COMMENT_LENGTH,
-  MAX_LINE_QUANTITY,
-} from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { requirePermission } from '../middleware/permissions.ts'
-import { IdSchema, jsonBody, jsonContent, keyRoute, pathParams } from '../openapi/openapi.ts'
-import { DEAL_EXAMPLE, DealSchema, DiscountTypeSchema, TaxMethodSchema } from './openapi.ts'
-import { MAX_AMOUNT } from './store.ts'
+import { jsonBody, jsonContent, keyRoute, pathParams } from '../openapi/openapi.ts'
+import { LINE_TERMS, LinePriceSchema, LineQuantitySchema, NewLineSchema } from './line-schema.ts'
+import { DEAL_EXAMPLE, DealSchema } from './openapi.ts'
 
 // Строки товаров сделки для ключа API (тикет crm-integrations-api/02; логика — lines.ts): бронь,
 // оплаты и пакеты сервисы пишут строками товаров, отдельных полей для них нет (решение владельца
@@ -45,50 +38,6 @@ const DEAL_WITH_LINE = {
   productsTotal: 1890,
 }
 
-const Quantity = z
-  .number()
-  .gt(0)
-  .max(MAX_LINE_QUANTITY)
-  .openapi({ description: `Больше нуля, до ${LINE_QUANTITY_DECIMALS} знаков после запятой` })
-const UnitPrice = z.number().min(0).max(MAX_AMOUNT).openapi({
-  description: 'Цена за единицу в валюте сделки, не больше двух знаков после запятой',
-})
-
-/** Скидка, налог и примечание: одни и те же поля у новой строки и у правки. */
-const LINE_TERMS = {
-  discount: z
-    .number()
-    .min(0)
-    .max(MAX_AMOUNT)
-    .openapi({
-      description:
-        `Процент 0–100, до ${LINE_PERCENT_DECIMALS} знаков после запятой, или сумма в валюте ` +
-        'сделки с копейками — по `discountType`. ' +
-        (AMOUNT_DISCOUNT_RULE === 'line'
-          ? 'Скидка суммой — на всю строку, не на единицу'
-          : 'Скидка суммой — на каждую единицу'),
-    })
-    .optional(),
-  discountType: DiscountTypeSchema.optional(),
-  tax: z
-    .number()
-    .min(0)
-    .max(100)
-    .openapi({
-      description: `Ставка налога в процентах, до ${LINE_PERCENT_DECIMALS} знаков после запятой`,
-    })
-    .optional(),
-  taxMethod: TaxMethodSchema.optional(),
-  comment: z
-    .string()
-    .nullable()
-    .openapi({
-      description: 'Примечание строки, без пробелов по краям; null или пустая строка — убрать',
-      maxLength: MAX_LINE_COMMENT_LENGTH,
-    })
-    .optional(),
-}
-
 const edit = requirePermission('deals', 'edit')
 const DealParams = pathParams({ id: EXAMPLE_IDS.deal })
 const LineParams = pathParams({ id: EXAMPLE_IDS.deal, lineId: EXAMPLE_IDS.line })
@@ -116,15 +65,7 @@ export const addDealProductRoute = keyRoute({
   middleware: [edit],
   request: {
     params: DealParams,
-    ...jsonBody(
-      z.strictObject({
-        productId: IdSchema,
-        quantity: Quantity,
-        unitPrice: UnitPrice.optional(),
-        ...LINE_TERMS,
-      }),
-      { productId: EXAMPLE_IDS.product, quantity: 1 },
-    ),
+    ...jsonBody(NewLineSchema, { productId: EXAMPLE_IDS.product, quantity: 1 }),
   },
   responses: {
     201: {
@@ -147,8 +88,8 @@ export const updateDealProductRoute = keyRoute({
     params: LineParams,
     ...jsonBody(
       z.strictObject({
-        quantity: Quantity.optional(),
-        unitPrice: UnitPrice.optional(),
+        quantity: LineQuantitySchema.optional(),
+        unitPrice: LinePriceSchema.optional(),
         ...LINE_TERMS,
       }),
       { quantity: 1, unitPrice: 2100, discount: 10, discountType: 'percentage' as const },

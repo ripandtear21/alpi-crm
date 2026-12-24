@@ -162,7 +162,18 @@
     "statusLost": "Проигранная",
     "createdAt": "Дата создания",
     "wonAt": "Время выигрыша",
-    "reasonRequired": "Выберите причину проигрыша из списка."
+    "reasonRequired": "Выберите причину проигрыша из списка.",
+    "allFields": "Показать все поля",
+    "fewerFields": "Показать меньше полей",
+    "contactGroup": "Ещё о контакте",
+    "addPhone": "+ Телефон",
+    "email": "Email",
+    "addEmail": "+ Email",
+    "invalidEmail": "Не похоже на email.",
+    "products": "Товары",
+    "productsFailed": "Не удалось загрузить товары. Попробуйте ещё раз.",
+    "ownFields": "Дополнительные поля",
+    "checkFields": "Проверьте отмеченные поля."
   },
   "fields": {
     "title": "заголовок",
@@ -186,7 +197,9 @@
     "lostAt": "время проигрыша",
     "lostReasonId": "причина проигрыша",
     "lostReasonText": "причина проигрыша",
-    "lostComment": "комментарий"
+    "lostComment": "комментарий",
+    "products": "товары",
+    "emails": "email"
   },
   "errors": {
     "STAGE_REQUIREMENTS_MISSING": "Этап требует заполнить: {{fields}}.",

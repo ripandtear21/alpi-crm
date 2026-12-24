@@ -66,7 +66,8 @@ export function contactName(contact: { firstName: string; lastName: string | nul
   return [contact.firstName, contact.lastName].filter(Boolean).join(' ')
 }
 
-interface Row {
+/** Телефон или email в списке формы. */
+export interface Row {
   key: number
   value: string
 }
@@ -483,8 +484,9 @@ export function ContactFormDialog({
 }
 
 /** Список телефонов или email: первый — основной, любой можно сделать основным или убрать. */
-function KeyList({
+export function KeyList({
   rows,
+  from = 0,
   errors,
   type,
   phone,
@@ -495,6 +497,8 @@ function KeyList({
   newRow,
 }: {
   rows: Row[]
+  /** С какой строки показывать: предыдущие форма показывает сама (окно «Нова угода»). */
+  from?: number
   errors: Record<number, string>
   type: 'tel' | 'email'
   /** Список телефонов: что нужно подсказкам под полем. */
@@ -510,43 +514,50 @@ function KeyList({
     onChange(rows.map((r) => (r.key === row.key ? { ...r, value } : r)))
   return (
     <div className="record-form__keys">
-      {rows.map((row, index) => (
-        <div key={row.key} className="record-form__key">
-          {phone ? (
-            <PhoneField
-              {...phone}
-              label={index === 0 ? primaryLabel : label}
-              error={errors[index]}
-              value={row.value}
-              onChange={(value) => change(row, value)}
-            />
-          ) : (
-            <Field label={index === 0 ? primaryLabel : label} error={errors[index]}>
-              <Input type={type} value={row.value} onChange={(e) => change(row, e.target.value)} />
-            </Field>
-          )}
-          <div className="record-form__key-actions">
-            {index > 0 && (
-              <Button
-                variant="quiet"
-                size="sm"
-                onClick={() => onChange([row, ...rows.filter((r) => r.key !== row.key)])}
-              >
-                {t('form.makePrimary')}
-              </Button>
-            )}
-            {rows.length > 1 && (
-              <Button
-                variant="quiet"
-                size="sm"
-                onClick={() => onChange(rows.filter((r) => r.key !== row.key))}
-              >
-                {t('form.removeItem')}
-              </Button>
-            )}
-          </div>
-        </div>
-      ))}
+      {rows.map(
+        (row, index) =>
+          index >= from && (
+            <div key={row.key} className="record-form__key">
+              {phone ? (
+                <PhoneField
+                  {...phone}
+                  label={index === 0 ? primaryLabel : label}
+                  error={errors[index]}
+                  value={row.value}
+                  onChange={(value) => change(row, value)}
+                />
+              ) : (
+                <Field label={index === 0 ? primaryLabel : label} error={errors[index]}>
+                  <Input
+                    type={type}
+                    value={row.value}
+                    onChange={(e) => change(row, e.target.value)}
+                  />
+                </Field>
+              )}
+              <div className="record-form__key-actions">
+                {index > 0 && (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() => onChange([row, ...rows.filter((r) => r.key !== row.key)])}
+                  >
+                    {t('form.makePrimary')}
+                  </Button>
+                )}
+                {rows.length > 1 && (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() => onChange(rows.filter((r) => r.key !== row.key))}
+                  >
+                    {t('form.removeItem')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          ),
+      )}
       <Button variant="quiet" size="sm" onClick={() => onChange([...rows, newRow()])}>
         {addLabel}
       </Button>

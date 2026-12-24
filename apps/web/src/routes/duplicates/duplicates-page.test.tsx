@@ -114,6 +114,50 @@ describe('экран «Дублі»', () => {
     expect(screen.queryByRole('tab')).toBeNull()
   })
 
+  // Тикет crm-deals/31.
+  it.each([
+    ['имени', 'Ігор'],
+    ['части номера', '123 45'],
+    ['email', 'ihor@'],
+  ])('поиск по %s: остаётся группа, где подходит запись', async (_label, q) => {
+    const ihor = {
+      ...TWO,
+      records: TWO.records.map((record, n) => ({
+        ...record,
+        phones: n === 0 ? ['050 123 45 67'] : [],
+        emails: n === 0 ? ['ihor@example.com'] : [],
+      })),
+    }
+    const olena = {
+      ...THREE,
+      records: THREE.records.map((record) => ({ ...record, phones: ['044 555 01 02'] })),
+    }
+    await renderAt('/duplicates', { api: createFakeDuplicatesApi([olena, ihor]) })
+    await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Знайти клієнта' }), {
+      target: { value: q },
+    })
+    await waitFor(() =>
+      expect(screen.queryByRole('article', { name: 'Група схожих записів: 3' })).toBeNull(),
+    )
+    expect(await screen.findByRole('article', { name: 'Група схожих записів: 2' })).toBeTruthy()
+  })
+
+  it('поиск: ничего не нашлось — своё сообщение; одна буква и очищенное поле — весь список', async () => {
+    const api = await renderAt('/duplicates')
+    const search = await screen.findByRole('searchbox', { name: 'Знайти клієнта' })
+    fireEvent.change(search, { target: { value: 'Немає такого' } })
+    expect(await screen.findByText('Нічого не знайдено')).toBeTruthy()
+    expect(screen.getByRole('searchbox')).toBe(search)
+    // Счётчик в шапке поиск не меняет.
+    expect(screen.getByRole('link', { name: 'Дублів: 2' })).toBeTruthy()
+    fireEvent.change(search, { target: { value: 'О' } })
+    await screen.findByRole('article', { name: 'Група схожих записів: 3' })
+    fireEvent.change(search, { target: { value: '' } })
+    expect(await screen.findAllByRole('article')).toHaveLength(2)
+    expect(api.calls).toEqual(['search Немає такого'])
+  })
+
   // Тикет crm-build/19: номер целиком на одной строке, перенос — между номерами и email.
   it('телефоны записи — в элементах без переноса, в группе и в окне слияния', async () => {
     const records = [

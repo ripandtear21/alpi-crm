@@ -23,8 +23,8 @@ export function HintLine({ parts }: { parts: readonly HintPart[] }) {
 }
 
 /**
- * Номер контакта в строке поиска клиента (тикет crm-deals/19): тот, по которому контакт нашёлся,
- * иначе основной; искали по email — перед номером и email. Нет номера — email; нет ничего — пусто.
+ * Email и номер контакта в строке поиска клиента (тикеты crm-deals/19 и 31): те, по которым контакт
+ * нашёлся, иначе основные. Нет ни того ни другого — пусто.
  */
 export function contactParts(
   { phones, emails = [] }: { phones: readonly string[]; emails?: readonly string[] | undefined },
@@ -32,8 +32,7 @@ export function contactParts(
 ): HintPart[] {
   const phone = matchingPhone(phones, query)
   const text = query.trim().toLowerCase()
-  const found = text.includes('@') ? emails.find((item) => item.includes(text)) : undefined
-  const email = found ?? (phone === undefined ? emails[0] : undefined)
+  const email = (text.includes('@') && emails.find((item) => item.includes(text))) || emails[0]
   return [
     ...(email === undefined ? [] : [{ key: 'email', content: email, cut: true }]),
     ...(phone === undefined ? [] : [{ key: 'phone', content: <PhoneNumber value={phone} /> }]),
