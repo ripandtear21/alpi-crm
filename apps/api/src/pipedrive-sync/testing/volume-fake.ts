@@ -623,9 +623,15 @@ export function volumeFake(
     )
   }
   type Source = { count: number; make: (n: number) => unknown }
+  /** Запись списка по id — та же, с тем же изъяном; остальные id есть только так. */
+  const one =
+    <T>(listed: { count: number; make: (n: number) => T }, rest: (id: number) => T) =>
+    (id: number) =>
+      id <= listed.count ? listed.make(id) : rest(id)
+  const deal = one<object>(all.deals, whole.deals.make)
   const byId: Record<string, (id: number) => unknown> = {
-    deals: (id) => ({ ...whole.deals.make(id), is_archived: false, archive_time: null }),
-    persons: whole.persons.make,
+    deals: (id) => ({ ...deal(id), is_archived: false, archive_time: null }),
+    persons: one<object>(all.persons, whole.persons.make),
   }
   const paged: Record<string, Source> = {
     '/api/v2/deals': all.deals,
@@ -676,9 +682,9 @@ export function volumeFake(
     const asked = /^\/v1\/deals\/(\d+)\/participants$/.exec(url.pathname)
     if (asked) return json(participantItems(whole.participantsOf(Number(asked[1]))))
     const [, name = '', id = ''] = /^\/api\/v2\/(deals|persons)\/(\d+)$/.exec(url.pathname) ?? []
-    const one = byId[name]
+    const find = byId[name]
     const gone = night && name === 'deals' && Number(id) === NIGHT_GONE
-    if (one && !gone && Number(id) < NOWHERE) return json(one(Number(id)))
+    if (find && !gone && Number(id) < NOWHERE) return json(find(Number(id)))
     const list = short[url.pathname]
     return list ? json(list) : new Response('{}', { status: 404 })
   }) as typeof globalThis.fetch
