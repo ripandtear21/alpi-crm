@@ -840,7 +840,10 @@ describe('воронка, закрытая роли, не видна ни в о�
   }
 
   /** Скрытая сделка со всем, что к ней бывает привязано; всё — с приметами. */
-  async function hiddenDeal(w: Omit<World, 'hidden' | 'undo' | 'filter'>, place: World['hidden']) {
+  async function hiddenDeal(
+    w: Omit<World, 'hidden' | 'undo' | 'merge' | 'filter'>,
+    place: World['hidden'],
+  ) {
     const n = ++counter
     const deal = await create('/v1/deals', {
       title: `${SECRET} ${n}`,
