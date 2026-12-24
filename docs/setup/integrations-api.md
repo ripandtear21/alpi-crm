@@ -289,7 +289,7 @@ curl -X POST -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: order-0001-line' "$CRM/a
 | № | Pipedrive | CRM | Что иначе |
 |---|---|---|---|
 | Н1 | `POST /v1/notes` | `POST /v1/deals/{id}/notes` или `/v1/contacts/{id}/notes`, `/v1/organizations/{id}/notes` | Заметку создают у записи. `content` → `text`, `pinned_to_deal_flag` → `pinned: true`. HTML — как в Pipedrive, сервер его очищает (рецепт 6) |
-| Н2 | `GET /v1/notes?deal_id=&pinned_to_deal_flag=1` | `GET /v1/deals/{id}/notes?pinned=true` | Новые сверху |
+| Н2 | `GET /v1/notes?deal_id=&pinned_to_deal_flag=1` | `GET /v1/deals/{id}/notes?pinned=true` | Новые сверху. Заметка длиннее 4 000 символов приходит началом, с `truncated: true`; весь текст — `GET /v1/deals/{id}/notes/{noteId}` (рецепт 6) |
 | Н3 | `PUT /v1/notes/{id}`: открепить | `DELETE /v1/deals/{id}/notes/{noteId}/pin` | Можно и чужую заметку. Закрепить — `PUT` по тому же пути |
 | Н4 | `PUT /v1/notes/{id}`: переписать | `PATCH /v1/deals/{id}/notes/{noteId}` | Только заметку, которую создал этот же ключ; чужую — `403` |
 
@@ -316,7 +316,7 @@ curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0001-note-v2' "$CR
 | З1 | `POST /v1/activities`, `POST /api/v2/activities` | `POST /v1/tasks` | Тип — `typeId` из `GET /v1/task-types`, а не слово. `ownerId` ключу обязателен. Дата и время — раздельно, в поясе проекта |
 | З2 | то же, закрытая активность «звонок» | `POST /v1/tasks`, затем `POST /v1/tasks/{id}/complete` | Два запроса; итог — в `result`: `connected`, `no_answer`, `voicemail`… |
 | З3 | `GET /v1/deals/{id}/activities?done=0` | `GET /v1/tasks?deal=<id>&done=false` | — |
-| З4 | `GET /v1/activities/collection` | `GET /v1/tasks?done=false` | Курсор есть. Отбор: `owner`, `type`, `from`, `to`, `overdue` |
+| З4 | `GET /v1/activities/collection` | `GET /v1/tasks?done=false` | Курсор есть. Отбор: `owner`, `type`, `from`, `to`, `overdue`. Заметка задачи (`note`, простой текст до 100 000 символов) длиннее 4 000 приходит началом, с `noteTruncated: true`; вся — в `GET /v1/tasks/{id}` |
 | З5 | `PUT /v1/activities/{id}` (сменить исполнителя) | `PATCH /v1/tasks/{id}` `{ownerId}` | Ответственный — действующий участник проекта |
 | З6 | `GET /v1/activities/{id}` | `GET /v1/tasks/{id}` | Только задачи. Звонков телефонии в CRM нет |
 | З7 | `GET /v1/recents?items=activity&since_timestamp=` | нет в CRM: списка изменений нет | Для задач — события `task.created`, `task.updated`, `task.completed`, `task.deleted`. Звонки сервис берёт из телефонии |
@@ -712,15 +712,30 @@ curl -X POST -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0002-note' "$CRM/ap
 звонка: повтор позже 24 часов создаст вторую такую же.
 
 - **Остаётся:** `p`, `br`, `b`, `strong`, `i`, `em`, `u`, `s`, `strike`, `ul`, `ol`, `li`,
-  `blockquote`, `a` (только `href` с `http`, `https`, `mailto` или `tel`), `img`.
+  `blockquote`, `a` (только `href` с `http`, `https`, `mailto` или `tel`), `img`, `table`, `tr`,
+  `th`, `td`.
 - **`img`** — только файл этой CRM: `/v1/deals/<id>/files/<id>`, так же у контактов и организаций.
   Картинка с чужого адреса удаляется.
+- **Таблица** сохраняется простой: строки, ячейки, заголовки и объединение ячеек (`colspan`,
+  `rowspan` до 100, большее число уменьшается). `thead`, `tbody`, `tfoot` снимаются, ячейки `thead`
+  становятся `th`. Размеры, цвета и рамки удаляются.
 - **Меняется:** `h1`–`h6` становятся `p`, `div` — переносом строки.
-- **Удаляется:** остальные теги, `style`, `class` и прочие атрибуты. Текст внутри тега остаётся, но
-  таблица слипается: выводите её списком. `script` и `style` удаляются вместе с содержимым.
+- **Удаляется:** остальные теги, `style`, `class` и прочие атрибуты. Текст внутри тега остаётся.
+  `script` и `style` удаляются вместе с содержимым.
 - Простой текст без тегов тоже годится: переводы строк станут `<br>`.
-- Предел — 100 000 символов на входе и 20 000 после очистки, вложенность до 100 тегов. Больше или
-  пусто после очистки — `400 INVALID_NOTE`. Предела в 100 заметок на сделку нет.
+- Предел — 300 000 символов на входе и 100 000 после очистки (вместе с тегами), вложенность до 100
+  тегов. Больше или пусто после очистки — `400 INVALID_NOTE`, причина — в `details.reason`:
+  `too_long` (и предел в `details.max`), `too_deep`, `empty`. Предела в 100 заметок на сделку нет.
+- Тело запроса, который пишет заметку или одну задачу, — до 1 МБ, остальных — до 100 КБ; больше —
+  `413 PAYLOAD_TOO_LARGE`.
+- Список заметок отдаёт начало длинной заметки (до 4 000 символов HTML, теги закрыты) и
+  `truncated: true`. Не записывайте такой текст обратно через `PATCH`: конец заметки потеряется.
+  Весь текст:
+
+```sh
+# Р6.2 → 200
+curl -H "$AUTH" "$CRM/api/v1/deals/$DEAL/notes/$NOTE"
+```
 
 ### 7. Выгрузить регистрации и сделки за период
 

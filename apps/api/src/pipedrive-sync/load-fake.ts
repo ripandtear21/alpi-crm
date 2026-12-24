@@ -72,6 +72,23 @@ export const PRODUCTS = [
   },
 ]
 
+/** Поля задач: важность — номером варианта, названия украинские; «Терміново» CRM не знает. */
+export const TASK_FIELDS = [
+  { field_code: 'subject', field_name: 'Тема', field_type: 'varchar', options: null },
+  {
+    field_code: 'priority',
+    field_name: 'Пріоритет',
+    field_type: 'enum',
+    is_custom_field: false,
+    options: [
+      { id: 261, label: 'Низький' },
+      { id: 262, label: 'Середній' },
+      { id: 263, label: 'Високий' },
+      { id: 264, label: 'Терміново' },
+    ],
+  },
+]
+
 export const DEAL_FIELDS = [
   {
     field_name: 'Місто',
@@ -311,6 +328,7 @@ export function fakeLoadPipedrive(options: FakeLoadOptions = {}) {
       '/api/v2/dealFields': () => cursorList(DEAL_FIELDS),
       '/api/v2/personFields': () => cursorList(PERSON_FIELDS),
       '/api/v2/organizationFields': () => cursorList([]),
+      '/api/v2/activityFields': () => cursorList(TASK_FIELDS),
       '/api/v2/organizations': () => cursorList(ORGANIZATIONS),
       '/api/v2/persons': () => cursorList(persons),
       '/api/v2/deals/archived': () => cursorList([]),

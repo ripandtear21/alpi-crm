@@ -3,10 +3,11 @@
 //
 //   pnpm --filter @alpi/api pipedrive-sync probe [--max-tokens 100000]
 //
-// probe (тикет 05) — пробный прогон: только GET к Pipedrive, отчёт `probe-<дата>.md` в папку
-// архива (PIPEDRIVE_SYNC_ARCHIVE_DIR, по умолчанию `.pipedrive-sync/` в корне репозитория — она в
-// .gitignore) и его итог в выводе; пока идёт — посчитанное в `probe-<дата>.partial.md`. Задан DATABASE_URL — рядом с воронками стоят их маршруты, базу
-// probe только читает (тикет 32). Инструкция — docs/setup/pipedrive-sync.md.
+// probe (тикет 05) — пробный прогон: только GET к Pipedrive, отчёт `probe-<дата>-<время UTC>.md` в
+// папку архива (PIPEDRIVE_SYNC_ARCHIVE_DIR, по умолчанию `.pipedrive-sync/` в корне репозитория —
+// она в .gitignore) и его итог в выводе; пока идёт — посчитанное в таком же файле `.partial.md`.
+// Задан DATABASE_URL — рядом с воронками стоят их маршруты, базу probe только читает (тикет 32).
+// Инструкция — docs/setup/pipedrive-sync.md.
 //
 // Токен — только из переменной окружения PIPEDRIVE_API_TOKEN: нет ни аргумента, ни значения по
 // умолчанию; в вывод, в отчёт и в текст ошибок он не попадает.
@@ -68,6 +69,7 @@ import {
   type ProbeRoutes,
   probeGaps,
   probePipedrive,
+  probeReportName,
   probeSummary,
   renderProbeReport,
 } from '../pipedrive-sync/probe.ts'
@@ -243,7 +245,7 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
     const routes = await readProbeRoutes(deps)
     // До первого запроса: прогон идёт долго, и его ещё можно прервать.
     if ('unchecked' in routes) out.error(`Маршруты воронок не проверены. ${routes.unchecked}`)
-    // Посчитанное до обрыва процесса; отдельный файл, чтобы не стереть готовый отчёт того же дня.
+    // Посчитанное до обрыва процесса: по имени видно, что это не готовый отчёт.
     let partial: string | undefined
     const result = await probePipedrive({
       token,
@@ -255,7 +257,7 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
       log: (message) => out.log(redact(message)),
       save: async (counted) => {
         try {
-          partial = await write(`probe-${counted.date}.partial.md`, counted)
+          partial = await write(probeReportName(counted, true), counted)
         } catch (error) {
           // Не записался и первый, до запросов, — не запишется и отчёт: прогон не начинать.
           if (partial === undefined) throw error
@@ -263,7 +265,7 @@ async function runProbe(args: string[], deps: PipedriveSyncCliDeps, out: Output)
         }
       },
     })
-    const file = await write(`probe-${result.date}.md`, result)
+    const file = await write(probeReportName(result), result)
     if (partial !== undefined) await rm(partial, { force: true })
     out.log('Итог (числа, id и названия воронок и полей; имён, телефонов и email нет):')
     for (const line of probeSummary(result)) out.log(`  ${redact(line)}`)

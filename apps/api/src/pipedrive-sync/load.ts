@@ -1,4 +1,5 @@
 import { type Database, setPipedriveMirror, withProject } from '@alpi/db'
+import type { TaskPriority } from '@alpi/shared'
 import {
   CompiledQuery,
   type DatabaseConnection,
@@ -40,6 +41,7 @@ import {
   mergeResult,
   ownerOf,
   PLACE_STEP,
+  pipedriveStatus,
   type References,
   recordId,
   type WritePlace,
@@ -53,9 +55,11 @@ import {
   checkLists,
   type ListCheck,
   type PipelineCheck,
+  type PriorityCheck,
   reasonOf,
 } from './load-check.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
+import { cell } from './probe.ts'
 import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 
 // Первичная загрузка из Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Первичная загрузка»;
@@ -103,6 +107,8 @@ import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 // - В конце — сверка архива с базой по каждому списку (load-check.ts): запись без следа и
 //   незаписанная открытая сделка, её задача или заметка — потеря (loadFailures), остальное, что
 //   решает человек, — отдельно (loadReviews).
+// - Важность задач (тикет 38): итог называет, какой вариант Pipedrive стал какой важностью CRM и
+//   какие не перенесены, с числом задач (prioritySummary); код выхода от этого не меняется.
 // - Память не растёт с числом записей: длинные списки выгружаются сразу в файл и читаются из него
 //   по записи (load-archive.ts), в памяти — часть записи (PLACE_STEP) и наборы id.
 // - `--dry-run` — та же запись одной транзакцией роли приложения, которая в конце откатывается
@@ -194,6 +200,11 @@ export interface LoadResult {
   checks: ListCheck[]
   /** Воронки без маршрута и воронки, которые решено не переносить: открытые сделки. */
   unrouted: PipelineCheck[]
+  /**
+   * Важность задач: вариант Pipedrive → важность CRM, записанных задач; `dictionary` — справочник
+   * полей задач в архиве есть. null — задачи не записаны.
+   */
+  priorities: { dictionary: boolean; variants: PriorityCheck[] } | null
   pipelines: PipelineRow[]
   /** Открытые проблемы: код проекта (`account` — без проекта), код проблемы, число. */
   issues: { project: string; code: string; open: number }[]
@@ -617,6 +628,15 @@ async function companyOf(client: LoadClient): Promise<number | null> {
     if (isNotFound(error)) return null
     throw error
   }
+}
+
+/**
+ * Pipedrive ответил отказом, который повтор не исправит (4xx, кроме 429): нет доступа, токен или
+ * аккаунт уже не действуют. Сбой, лимит и обрыв связи — не он: загрузка остановится и продолжится.
+ */
+function refused(error: unknown): boolean {
+  const status = pipedriveStatus(error)
+  return status !== null && status >= 400 && status < 500 && status !== 429
 }
 
 /** Почему сущность нельзя продолжить с места `place`; null — можно. */
@@ -1242,10 +1262,20 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     const lists = def.lists.filter((l) => needed.has(l))
     const missing: ArchiveList[] = []
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
+    // Записанные без справочника задачи — ещё раз: важность в них пуста.
+    if (missing.includes('activity_fields') && written.delete('task')) await save()
+    // Нет только справочника полей задач — так в архивах, снятых до тикета 38: загрузка идёт и без него.
+    const optional = missing.join() === 'activity_fields'
     if (missing.length > 0) {
-      await sameAccount()
-      options.log(`Выгрузка из Pipedrive: ${missing.join(', ')}`)
-      for (const l of missing) await archive.fetch(l, def, options.client, ctx)
+      try {
+        await sameAccount()
+        options.log(`Выгрузка из Pipedrive: ${missing.join(', ')}`)
+        for (const l of missing) await archive.fetch(l, def, options.client, ctx)
+      } catch (error) {
+        if (!optional || !refused(error)) throw error
+        options.log(`Справочник полей задач не выгружен: ${(error as Error).message}`)
+        missing.length = 0
+      }
     }
     for (const l of lists) {
       archived.push({ list: l, count: await archive.count(l), fetched: missing.includes(l) })
@@ -1418,6 +1448,10 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     },
     checks: check.lists,
     unrouted: check.pipelines,
+    priorities: check.priorities && {
+      dictionary: await hasList(root, run, 'activity_fields'),
+      variants: check.priorities,
+    },
     pipelines: await pipelineRows(ctx),
     issues: await openIssues(db, options.projects),
     pendingJobs,
@@ -1574,9 +1608,67 @@ function caseTable(result: LoadResult): string[] {
   return lines
 }
 
+const PRIORITY_NAMES: Record<TaskPriority, string> = {
+  low: 'низкая',
+  medium: 'средняя',
+  high: 'высокая',
+}
+const variantName = (v: PriorityCheck) => (v.label === null ? v.id : `${v.id} «${cell(v.label)}»`)
+
+/** Важность задач строками: что во что перешло, что не перенесено и почему. */
+export function prioritySummary({ priorities }: LoadResult): string[] {
+  if (priorities === null) return []
+  const used = priorities.variants.filter((v) => v.tasks > 0)
+  const lines: string[] = []
+  const known = used.flatMap((v) =>
+    v.priority ? [`${variantName(v)} → ${PRIORITY_NAMES[v.priority]} — ${v.tasks}`] : [],
+  )
+  if (known.length > 0) {
+    lines.push(`Важность задач, вариант Pipedrive → важность CRM, задач: ${known.join('; ')}`)
+  }
+  const lost = used.filter((v) => v.priority === null)
+  if (lost.length > 0) {
+    const total = lost.reduce((sum, v) => sum + v.tasks, 0)
+    lines.push(
+      `Важность не перенесена, задач: ${total} (${lost.map((v) => `вариант ${variantName(v)} — ${v.tasks}`).join('; ')}). В CRM она у них пустая, номера сохранены`,
+    )
+  }
+  if (!priorities.dictionary) {
+    lines.push(
+      'Справочника полей задач в архиве нет, и Pipedrive его не отдал: что значит номер важности, неизвестно. Когда он станет доступен, важность допишет новая загрузка',
+    )
+  } else if (priorities.variants.every((v) => v.label === null) && lost.length > 0) {
+    lines.push('В справочнике полей задач нет вариантов важности: что значит её номер, неизвестно')
+  }
+  return lines
+}
+
+/** Раздел «Важность задач»: все варианты справочника, и те, что ни у одной задачи. */
+function prioritySection(result: LoadResult): string[] {
+  if (result.priorities === null) return []
+  const { variants } = result.priorities
+  const lines = ['', '## Важность задач', '']
+  if (variants.length > 0) {
+    lines.push(
+      'Pipedrive отдаёт важность номером варианта, важность CRM подобрана по его названию — проверьте. У задачи, важность которой меняли в CRM, осталась своя. На код выхода раздел не влияет.',
+      '',
+      '| Вариант Pipedrive | Важность CRM | Задач |',
+      '|---|---|---:|',
+      ...variants.map(
+        (v) =>
+          `| ${variantName(v)} | ${v.priority ? PRIORITY_NAMES[v.priority] : 'не перенесена'} | ${v.tasks} |`,
+      ),
+    )
+  }
+  const summary = prioritySummary(result)
+  if (summary.length === 0) lines.push(...(variants.length > 0 ? [] : ['Задач с важностью нет.']))
+  else lines.push('', ...summary.map((line) => `- ${line}.`))
+  return lines
+}
+
 /**
- * Итог `load-<папка>.md`: только числа, коды, id воронок и этапов Pipedrive и коды проектов —
- * без имён, названий, телефонов и email.
+ * Итог `load-<папка>.md`: только числа, коды, id воронок и этапов Pipedrive, коды проектов и
+ * названия вариантов важности — без имён, других названий, телефонов и email.
  */
 export function renderLoadReport(result: LoadResult): string {
   const lines: string[] = [
@@ -1629,7 +1721,7 @@ export function renderLoadReport(result: LoadResult): string {
     lines.push('', '| Сущность | Итог записи |', '|---|---|')
     for (const e of result.relink.entities) lines.push(`| ${e.name} | ${outcomes(e.outcomes)} |`)
   }
-  lines.push(...checkTable(result.checks), ...caseTable(result))
+  lines.push(...checkTable(result.checks), ...caseTable(result), ...prioritySection(result))
   lines.push(
     '',
     '## Сделки по воронкам и этапам',
@@ -1685,6 +1777,7 @@ export function loadSummary(result: LoadResult): string[] {
     `Открытые проблемы: ${byCode.size === 0 ? 'нет' : [...byCode].map(([c, n]) => `${c} ${n}`).join(', ')}`,
     ...result.unrouted.filter((p) => p.skipped).map(unroutedLine),
     ...casesOf(result, 'note').map(caseLine),
+    ...prioritySummary(result),
   )
   return lines
 }

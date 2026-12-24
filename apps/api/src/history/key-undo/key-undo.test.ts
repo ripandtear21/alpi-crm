@@ -1139,6 +1139,32 @@ describe('откат изменений ключа API за период', () =>
       ])
     })
 
+    // Тикет crm-deals/24: таблица и 100 000 символов живут в истории целиком и возвращаются откатом.
+    it('откат правки ключом возвращает длинную заметку с таблицей целиком', async () => {
+      const table =
+        '<table><tr><th colspan="2">Курс</th></tr><tr><td>А</td><td>300 €</td></tr></table>'
+      const long = `${table}<p>${'ї'.repeat(100_000 - table.length - 7)}</p>`
+      expect(long).toHaveLength(100_000)
+      const key = await newKey()
+      const [dealId = ''] = await seedDeals(1)
+      const note = await addNote(key, dealId)
+      await editNote(key, dealId, note, long)
+      await pause()
+      const from = new Date()
+      await pause()
+      await editNote(key, dealId, note, 'коротко')
+      const to = after()
+
+      const report = await undoKey(key.id, from, to)
+
+      expect((await noteRow(note))?.text).toBe(long)
+      expect(await undoRows(note, report.started.undoId)).toEqual([
+        expect.objectContaining({ field: 'text', before: 'коротко', after: long }),
+      ])
+      // Отчёт отката текста заметки не несёт — только поле и исход.
+      expect(JSON.stringify(report.items).length).toBeLessThan(5_000)
+    })
+
     // Тикет crm-pipedrive-look/45: note.text — HTML заметки. Строки истории до миграции 0057 —
     // простой текст; строка истории могла попасть в базу и мимо API. Откат прогоняет прежний
     // текст через ту же нормализацию, что запись заметки: простой текст — экранированный HTML с
@@ -1183,7 +1209,7 @@ describe('откат изменений ключа API за период', () =>
     )
 
     // Находка max-review PR #237: откат шёл своей копией цепочки записи заметки — пять очисток
-    // sanitize-html и без предела 20 000; «<b>»×33 333 в истории держал задание 12–15 с. Теперь
+    // sanitize-html и без предела длины; «<b>»×33 333 в истории держал задание 12–15 с. Теперь
     // откат и запись — одна функция (notes/note-text.ts): вложенность глубже MAX_NOTE_DEPTH
     // отклоняется до очистки, длина очищенного HTML — сразу после единственной очистки.
     it.each([
@@ -1196,7 +1222,7 @@ describe('откат изменений ключа API за период', () =>
         `вложенность глубже ${MAX_NOTE_DEPTH}`,
         `${'<b>'.repeat(MAX_NOTE_DEPTH + 1)}було${'</b>'.repeat(MAX_NOTE_DEPTH + 1)}`,
       ],
-      ['20 001 символ после очистки', `<b>${'x'.repeat(20_001 - 7)}</b>`],
+      ['100 001 символ после очистки', `<b>${'x'.repeat(100_001 - 7)}</b>`],
     ])(
       'откат правки ключом: прежний текст — %s — отказ INVALID_VALUE быстро, заметка не меняется',
       async (_name, before) => {

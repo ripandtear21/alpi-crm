@@ -7,6 +7,7 @@ import { type DealSyncContext, trashLinked as trashDeal, upsertDeal } from './de
 import { syncDictionaries } from './dictionaries.ts'
 import type { PdField } from './fields.ts'
 import { setRoute } from './routes.ts'
+import { taskPriorities } from './task-priority.ts'
 import {
   fetchTasks,
   NO_OWNER,
@@ -832,6 +833,98 @@ describe('запись', () => {
         .executeTakeFirstOrThrow()
       expect(kept.data).toMatchObject({ standard_fields: { due_date } })
     }
+  })
+
+  describe('важность (тикет 38)', () => {
+    const rule = (label: string) => ({
+      ...ctx,
+      priorities: taskPriorities([{ field_code: 'priority', options: [{ id: 263, label }] }]),
+    })
+    const priorityIn = async (id: number, projectId: string) =>
+      (await taskIn(id, projectId)).priority
+    /** Важность меняют в CRM: в журнале остаётся строка, как от сервиса задач. */
+    const editPriority = async (id: number, priority: 'low' | null) => {
+      const taskId = await linked('task', id, alpi)
+      await sync.owner
+        .updateTable('task')
+        .set({ priority })
+        .where('id', '=', taskId ?? '')
+        .execute()
+      await sync.owner
+        .insertInto('change_log')
+        .values({
+          project_id: alpi,
+          entity_type: 'task',
+          entity_id: taskId ?? '',
+          field: 'priority',
+          after: JSON.stringify(priority),
+        })
+        .execute()
+    }
+
+    it('задачу правили в CRM, а номер стал понятен — важность дописана, время правки то же', async () => {
+      const task = activity(5101, { person_id: 903, priority: 263 })
+      await upsertTask(rule('Незрозуміло'), task)
+      const { id } = await taskIn(5101, alpi)
+      await sync.owner.updateTable('task').set({ updated_at: T4 }).where('id', '=', id).execute()
+
+      const [write] = await upsertTask(rule('High'), task)
+      expect(write).toEqual({ projectId: alpi, id, outcome: 'unchanged' })
+      const after = await taskIn(5101, alpi)
+      expect([after.priority, iso(after.updated_at)]).toEqual(['high', at(T4)])
+      // Номер понят — в служебной таблице его больше нет.
+      const kept = await sync.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('data')
+        .where('entity_type', '=', 'task')
+        .where('entity_id', '=', '5101')
+        .executeTakeFirstOrThrow()
+      expect(kept.data).toEqual({})
+    })
+
+    it('в служебной таблице рядом с номером остаётся остальное непонятое', async () => {
+      const task = activity(5102, { person_id: 903, priority: 263, duration: 'довго' })
+      await upsertTask(ctx, task)
+      await upsertTask(rule('Low'), task)
+      expect(await priorityIn(5102, alpi)).toBe('low')
+      const kept = await sync.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('data')
+        .where('entity_type', '=', 'task')
+        .where('entity_id', '=', '5102')
+        .executeTakeFirstOrThrow()
+      expect(kept.data).toEqual({ standard_fields: { duration: 'довго' } })
+    })
+
+    it('задача в корзине важности не получает', async () => {
+      const task = activity(5103, { person_id: 903, priority: 263 })
+      await upsertTask(ctx, task)
+      await trashTask(sync.appDb, 5103, new Date(T3))
+      await upsertTask(rule('High'), task)
+      const row = await taskIn(5103, alpi)
+      expect([row.priority, row.deleted_at === null]).toEqual([null, false])
+    })
+
+    it.each([
+      [5104, 'low' as const],
+      [5105, null],
+    ])(
+      'важность, которую менеджер поставил или снял, идёт с задачей %s в другой проект',
+      async (id, priority) => {
+        await upsertDeal(dealCtx, deal(id, { person_id: 905 }))
+        const task = activity(id, { deal_id: id, person_id: 905, priority: 263 })
+        await upsertTask(rule('High'), task)
+        expect(await priorityIn(id, alpi)).toBe('high')
+        await editPriority(id, priority)
+
+        await upsertDeal(
+          dealCtx,
+          deal(id, { person_id: 905, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T3 }),
+        )
+        await upsertTask(rule('High'), task)
+        expect(await priorityIn(id, franch)).toBe(priority)
+      },
+    )
   })
 
   it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {

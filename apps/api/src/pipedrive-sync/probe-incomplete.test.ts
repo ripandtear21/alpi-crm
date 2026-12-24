@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { type ProbeResult, probeGaps, probePipedrive, renderProbeReport } from './probe.ts'
+import {
+  type ProbeResult,
+  probeGaps,
+  probePipedrive,
+  probeReportName,
+  renderProbeReport,
+} from './probe.ts'
 import { FAKE_PERSONAL, FAKE_TOKEN, fakePipedrive } from './probe-fake.ts'
 import { editData, NO_ROUTES, probe, probeWith, v1List } from './testing/probe-run.ts'
 
@@ -48,13 +54,55 @@ describe('товары у сделки есть, а строк Pipedrive не п
   })
 
   it('products_count не прислан — пустой ответ значит «товаров нет»', async () => {
-    const { result } = await probeWith(async (path, real) =>
+    const { result, summary, report } = await probeWith(async (path, real) =>
       path === '/api/v2/deals'
         ? editData(await real(), (deals) => deals.map(({ products_count: _, ...d }) => d))
         : undefined,
     )
     // У сделки 1004 товаров нет: спросили, ответ пуст, она прочитана.
     expect(result.lines).toMatchObject({ dealsWanted: 5, dealsRead: 5, dealsSilent: 0 })
+    expect(probeGaps(result)).toEqual([])
+    // Поля нет — это сказано первой строкой, но прогон полный.
+    const line =
+      'Pipedrive не прислал поля: products_count (сделок: 6). Числа о них — «не посчитано», «неизвестно» или «не меньше», повтор прогона этого не изменит'
+    expect(summary[0]).toBe(line)
+    expect(report.split('\n')[2]).toBe(`**${line}.**`)
+    expect(summary).toContain(
+      'Справочно: сделки, где строк товаров пришло меньше, чем в products_count, — неизвестно',
+    )
+  })
+
+  it('нет и шага, и полей — сначала «Не посчитано»; полный ответ — ни одной из строк', async () => {
+    const { summary } = await probeWith(async (path, real) => {
+      if (path === '/v1/leads') return status(404)
+      if (path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) =>
+        deals.map(({ participants_count: _, followers_count: __, label_ids: ___, ...d }) => d),
+      )
+    })
+    expect(summary[0]).toMatch(/^Не посчитано: лиды\./)
+    expect(summary[1]).toMatch(
+      /^Pipedrive не прислал поля: participants_count \(сделок: 2\), followers_count \(сделок: 2\), label_ids \(сделок: 2\)\. /,
+    )
+    const full = await probe()
+    expect(full.summary[0]).toMatch(/^Сделки: 8/)
+    expect(full.report).not.toContain('не прислал поля')
+  })
+
+  it('строк пришло меньше, чем products_count, — справочное число, прогон полный', async () => {
+    const line = 'Справочно: сделки, где строк товаров пришло меньше, чем в products_count, — '
+    expect((await probe()).summary).toContain(`${line}0`)
+    // У сделки 1003 products_count — 5, приходят две строки.
+    const { result, report, summary } = await probeWith(async (path, real) =>
+      path === PRODUCTS
+        ? editData(await real(), (items) =>
+            items.filter((item) => item.deal_id !== 1003 || Number(item.id) < 5),
+          )
+        : undefined,
+    )
+    expect(result.lines).toMatchObject({ dealsRead: 4, dealsSilent: 0, dealsFewer: 1 })
+    expect(summary).toContain(`${line}1`)
+    expect(report).toContain(`- ${line}1`)
     expect(probeGaps(result)).toEqual([])
   })
 
@@ -226,5 +274,17 @@ describe('заметки читаются по странице', () => {
       expect.objectContaining({ kind: 'внешний сайт', images: 3, notes: 2 }),
       expect.objectContaining({ kind: 'вложение письма', images: 1, notes: 1 }),
     ])
+  })
+})
+
+describe('имя отчёта', () => {
+  it('с временем начала по UTC: два прогона за день — два файла', async () => {
+    const { result, report } = await probe()
+    const at = (time: string) => ({ ...result, startedAt: new Date(time) })
+    expect(probeReportName(at('2026-12-13T09:05:07Z'))).toBe('probe-2026-12-13-090507.md')
+    expect(probeReportName(at('2026-12-13T21:05:07Z'), true)).toBe(
+      'probe-2026-12-13-210507.partial.md',
+    )
+    expect(report).toMatch(/^# Пробный прогон Pipedrive — \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\n/)
   })
 })

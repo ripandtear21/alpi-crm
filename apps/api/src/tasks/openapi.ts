@@ -1,6 +1,7 @@
 import {
   MAX_TASK_NOTE_LENGTH,
   MAX_TASK_SUBJECT_LENGTH,
+  NOTE_PREVIEW_LENGTH,
   TASK_BUSY_VALUES,
   TASK_PRIORITIES,
   TASK_RESULTS,
@@ -96,7 +97,18 @@ const TASK_EXAMPLE = {
 const DateValue = z.string().regex(DATE).openapi({ format: 'date', example: '2026-12-10' })
 const TimeValue = z.string().regex(TIME).openapi({ description: 'HH:MM', example: '10:00' })
 const Subject = z.string().max(MAX_TASK_SUBJECT_LENGTH)
-const Note = z.string().max(MAX_TASK_NOTE_LENGTH)
+const Note = z
+  .string()
+  .max(MAX_TASK_NOTE_LENGTH)
+  .openapi({ description: `Простой текст, до ${MAX_TASK_NOTE_LENGTH} символов` })
+
+const TASK_PATH = /^\/v1\/tasks\/[^/]+$/
+
+/** Запись задачи, которая несёт заметку: POST `/v1/tasks`, PATCH `/v1/tasks/<id>` (app.ts). */
+export function isTaskWrite(method: string, path: string): boolean {
+  return method === 'POST' ? path === '/v1/tasks' : method === 'PATCH' && TASK_PATH.test(path)
+}
+
 const OwnerId = z.string().min(1).max(100)
 const ContactIds = z
   .array(IdSchema)
@@ -116,7 +128,10 @@ export const TaskSchema = z
     endTime: z.string().nullable().openapi({ description: 'HH:MM; null — без времени конца' }),
     priority: z.enum(TASK_PRIORITIES).nullable().openapi({ description: 'null — не задана' }),
     busy: z.enum(TASK_BUSY_VALUES),
-    note: z.string().nullable(),
+    note: z
+      .string()
+      .nullable()
+      .openapi({ description: `Простой текст, до ${MAX_TASK_NOTE_LENGTH} символов` }),
     ownerId: z.string().openapi({ description: 'Ответственный (id пользователя)' }),
     dealId: IdSchema.nullable(),
     organizationId: IdSchema.nullable(),
@@ -142,6 +157,16 @@ export const TaskSchema = z
  * роль видит и у которого они есть) и признак просрочки по времени проекта.
  */
 export const TaskListItemSchema = TaskSchema.extend({
+  note: z
+    .string()
+    .nullable()
+    .openapi({
+      description: `Начало заметки — до ${NOTE_PREVIEW_LENGTH} символов; вся заметка — \`GET /v1/tasks/{id}\``,
+    }),
+  noteTruncated: z.boolean().openapi({
+    description:
+      'true — в `note` только начало заметки. Не записывайте его обратно: конец заметки потеряется',
+  }),
   contactPhone: z.string().nullable().openapi({
     description:
       'Основной телефон человека задачи, как введён (нет основного — первый по алфавиту). Человек один на contactPhone и contactEmail: первый по порядку contactIds, которого роль видит и у которого есть телефон или email. null — у него нет телефона, нет права «контакты: смотреть» или ни один человек задачи не в охвате контактов роли',
@@ -168,6 +193,7 @@ export const TaskListItemSchema = TaskSchema.extend({
 
 const TASK_LIST_ITEM_EXAMPLE = {
   ...TASK_EXAMPLE,
+  noteTruncated: false,
   contactPhone: '+380670000001',
   contactEmail: 'client@example.com',
   overdue: false,

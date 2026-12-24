@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { Page } from '@alpi/shared'
+import { MAX_NOTE_LENGTH, notePreview, type Page } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
@@ -30,8 +30,9 @@ import {
   targetValues,
 } from '../timeline/entity.ts'
 import { trashAttached } from '../trash/attached.ts'
-import { noteTextFromInput } from './note-text.ts'
-import { MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
+import { readNoteText } from './note-text.ts'
+import { MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
+import { noteStartOf } from './start.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
@@ -71,10 +72,11 @@ import { MAX_NOTE_LENGTH, MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 //
 // Заметки с форматированием (тикет crm-pipedrive-look/45; миграция 0057): note.text — HTML из
 // белого списка (sanitizeNoteHtml, @alpi/shared). Каждая запись текста — POST, PATCH и PUT —
-// проходит readText (noteTextFromInput): одна очистка, длина и вложенность входа проверяются до неё,
+// проходит readText (readNoteText): одна очистка, длина и вложенность входа проверяются до неё,
 // длина очищенного HTML — сразу после; картинки — только файлы-картинки проекта.
-
-export { MAX_NOTE_LENGTH }
+//
+// Длинные заметки (тикет crm-deals/24): список читает из базы только начало текста (noteStartOf) и
+// отдаёт его с `truncated: true`; весь текст — GET одной заметки, ответы записи и закрепления.
 
 export type NotesErrorCode =
   | EntityErrorCode
@@ -100,9 +102,21 @@ export interface NoteView {
   updatedAt: string
   /** Закреплена с этого момента; null — не закреплена (тикет crm-pipedrive-look/02). */
   pinnedAt: string | null
+  /** В `text` только начало заметки (notePreview) — бывает только в списке. */
+  truncated: boolean
 }
 
-type NoteRow = Selectable<Database['note']> & { author_name: string | null; cursor_at: string }
+type NoteRow = Pick<
+  Selectable<Database['note']>,
+  | 'id'
+  | 'text'
+  | 'author_id'
+  | 'author_api_key_id'
+  | 'created_at'
+  | 'updated_at'
+  | 'deleted_at'
+  | 'pinned_at'
+> & { author_name: string | null; cursor_at: string }
 
 /** Сортировка заметок в курсоре (filters/page.ts): новые сверху. */
 const NOTES_SORT = 'createdAt:desc'
@@ -119,20 +133,31 @@ function view(row: NoteRow): NoteView {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     pinnedAt: row.pinned_at === null ? null : iso(row.pinned_at),
+    truncated: false,
   }
 }
 
 /**
  * Заметки записи с именем автора (пользователя или ключа). Заметки в корзине (тикет
  * crm-history/02) не видны нигде, кроме восстановления и окончательного удаления (`trashed`).
+ * `start` — вместо всего текста начало для notePreview.
  */
-function selectNotes(c: Ctx, entity: EntityRef, { trashed = false } = {}) {
+function selectNotes(c: Ctx, entity: EntityRef, { trashed = false, start = false } = {}) {
   return c
     .get('db')
     .selectFrom('note')
     .leftJoin('user', 'user.id', 'note.author_id')
     .leftJoin('api_key', 'api_key.id', 'note.author_api_key_id')
-    .selectAll('note')
+    .select([
+      'note.id',
+      'note.author_id',
+      'note.author_api_key_id',
+      'note.created_at',
+      'note.updated_at',
+      'note.deleted_at',
+      'note.pinned_at',
+    ])
+    .select((start ? noteStartOf('note.text') : sql<string>`note.text`).as('text'))
     .select(sql<string | null>`coalesce("user".name, api_key.name)`.as('author_name'))
     .select(isoMicros('note.created_at').as('cursor_at'))
     .where(ENTITY_COLUMN[entity.type], '=', entity.id)
@@ -184,16 +209,21 @@ function recordPin(c: Ctx, entity: EntityRef, noteId: string, pinned: boolean): 
 }
 
 /**
- * Текст заметки из тела запроса — очищенный HTML (тикет crm-pipedrive-look/45, noteTextFromInput):
+ * Текст заметки из тела запроса — очищенный HTML (тикет crm-pipedrive-look/45, readNoteText):
  * простой текст экранируется, HTML очищается по белому списку, картинки остаются только из
  * файлов-картинок проекта. Ввод длиннее MAX_NOTE_INPUT_LENGTH, глубже MAX_NOTE_DEPTH, пустой после
- * очистки или длиннее MAX_NOTE_LENGTH — 400 INVALID_NOTE.
+ * очистки или длиннее MAX_NOTE_LENGTH — 400 INVALID_NOTE с причиной (`details.reason`).
  */
 async function readText(c: Ctx): Promise<Result<string>> {
   const body = await readBody(c)
   if (!body) return refuse(400, 'INVALID_NOTE', { path: '' })
-  const html = await noteTextFromInput(c.get('db'), c.get('projectId'), body.text)
-  return html === null ? refuse(400, 'INVALID_NOTE', { path: 'text' }) : ok(html)
+  const read = await readNoteText(c.get('db'), c.get('projectId'), body.text)
+  if ('html' in read) return ok(read.html)
+  return refuse(400, 'INVALID_NOTE', {
+    path: 'text',
+    reason: read.problem,
+    ...(read.problem === 'too_long' ? { max: MAX_NOTE_LENGTH } : {}),
+  })
 }
 
 /** Заметки записи: новые сверху, курсорная выдача `/api/v1` (`?limit=`, `?cursor=`). */
@@ -210,7 +240,7 @@ async function listNotes(c: Ctx, type: EntityType): Promise<Result<Page<NoteView
   }
   const entity = await entityFor(c, type, c.req.param('id') ?? '', 'read')
   if (!entity.ok) return entity
-  let query = selectNotes(c, entity.value)
+  let query = selectNotes(c, entity.value, { start: true })
   if (pinned !== undefined) {
     query = query.where('note.pinned_at', pinned === 'true' ? 'is not' : 'is', null)
   }
@@ -227,12 +257,23 @@ async function listNotes(c: Ctx, type: EntityType): Promise<Result<Page<NoteView
   const page = rows.slice(0, limit)
   const last = page.at(-1)
   return ok({
-    data: page.map(view),
+    data: page.map((row) => ({ ...view(row), ...notePreview(row.text) })),
     next_cursor:
       rows.length > limit && last
         ? encodePageCursor(NOTES_SORT, { v: last.cursor_at, id: last.id })
         : null,
   })
+}
+
+/** Одна заметка записи целиком — с теми же правами, что список. */
+async function getNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
+  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'read')
+  if (!entity.ok) return entity
+  const noteId = c.req.param('noteId') ?? ''
+  const note = UUID.test(noteId)
+    ? await selectNotes(c, entity.value).where('note.id', '=', noteId).executeTakeFirst()
+    : undefined
+  return note ? ok(view(note)) : refuse(404, 'NOTE_NOT_FOUND')
 }
 
 async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
@@ -441,6 +482,7 @@ export function notesRoutes(type: EntityType) {
     typed(outcome.ok ? c.json(outcome.value as object, status) : fail(c, outcome))
   const app = new OpenAPIHono<PermissionsEnv>()
   app.openapi(routes.list, async (c) => respond(c, await listNotes(c, type)), hook)
+  app.openapi(routes.get, async (c) => respond(c, await getNote(c, type)), hook)
   app.openapi(routes.create, async (c) => respond(c, await createNote(c, type), 201), hook)
   app.openapi(routes.update, async (c) => respond(c, await updateNote(c, type)), hook)
   app.openapi(routes.pin, async (c) => respond(c, await pinNote(c, type, true)), hook)
