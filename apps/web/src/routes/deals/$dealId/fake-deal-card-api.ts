@@ -419,12 +419,7 @@ export function fakeDealCardApi({
         api.calls.push('upsell')
         const pipeline = api.pipelineList.find((item) => item.id === input.pipelineId)
         // Обязательные поля первого этапа новой сделки — как у API (тикет crm-fields/04).
-        requireValues(
-          pipeline?.stages[0]?.id ?? '',
-          input.custom ?? {},
-          input.custom,
-          input.fill,
-        )
+        requireValues(pipeline?.stages[0]?.id ?? '', input.custom ?? {}, input.custom, input.fill)
         const created = sampleDeal({
           id: fakeId(),
           title: input.title,

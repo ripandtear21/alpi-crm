@@ -45,9 +45,7 @@ export interface MissingFields {
 export const NOTHING_MISSING: MissingFields = { fields: [], hiddenCount: 0 }
 
 export function anyMissing(missing: MissingFields): boolean {
-  return (
-    missing.fields.length > 0 || missing.hiddenCount > 0 || (missing.system?.length ?? 0) > 0
-  )
+  return missing.fields.length > 0 || missing.hiddenCount > 0 || (missing.system?.length ?? 0) > 0
 }
 
 /** `details` ответа 422 (packages/shared, RequiredFieldsMissing). */

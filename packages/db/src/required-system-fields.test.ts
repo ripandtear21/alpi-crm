@@ -47,9 +47,8 @@ describe('обязательные системные поля (0089_required_sy
 
   /** Файл таблицы сделок: сменился — таблицу переписали. */
   const dealFile = async () =>
-    (
-      await sql<{ file: string }>`select pg_relation_filenode('deal')::text as file`.execute(owner)
-    ).rows[0]?.file
+    (await sql<{ file: string }>`select pg_relation_filenode('deal')::text as file`.execute(owner))
+      .rows[0]?.file
 
   const oldRules = () =>
     owner.selectFrom('field_required_stage').selectAll().orderBy('field_id').execute()

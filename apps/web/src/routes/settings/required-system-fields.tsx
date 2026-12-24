@@ -104,7 +104,7 @@ function RequiredFieldsForm({
   const [pending, setPending] = useState(false)
   return (
     <form
-      className="directory__settings"
+      className="directory__required"
       aria-label={`${t('pipelines.requiredFields.title')}: ${pipeline.name}`}
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
@@ -130,8 +130,8 @@ function RequiredFieldsForm({
         <legend>{t('pipelines.requiredFields.title')}</legend>
         <p className="directory__hint">{t('pipelines.requiredFields.hint')}</p>
         {REQUIRABLE_SYSTEM_FIELDS.map((field) => (
-          <label key={field}>
-            {name(field)}{' '}
+          <label key={field} className="directory__required-field">
+            <span>{name(field)}</span>
             <select
               className="ui-input ui-input--sm"
               value={chosen[field] ?? ''}

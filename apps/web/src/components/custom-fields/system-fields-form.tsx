@@ -169,9 +169,9 @@ export function useSystemFieldsForm({
   const [productText, setProductText] = useState('')
   const [productNotChosen, setProductNotChosen] = useState(false)
   const [lineErrors, setLineErrors] = useState<Record<number, LineError>>({})
-  const [errors, setErrors] = useState<
-    Partial<Record<RequirableSystemField, string | undefined>>
-  >({})
+  const [errors, setErrors] = useState<Partial<Record<RequirableSystemField, string | undefined>>>(
+    {},
+  )
   const currency = DEAL_CURRENCIES.find((known) => known === deal.currency) ?? DEAL_CURRENCIES[0]
 
   const codes = new Set(missing.filter((field) => field.fillable).map((field) => field.code))
@@ -252,14 +252,12 @@ export function useSystemFieldsForm({
     if (needsPhone) {
       if (phoneText(phone) !== null) fill.contactPhone = phone.trim()
       else
-        wrong.contactPhone =
-          phone.trim() === '' ? t('fill.required') : t('problems.format_phone')
+        wrong.contactPhone = phone.trim() === '' ? t('fill.required') : t('problems.format_phone')
     }
     if (needsEmail) {
       if (normalizeEmail(email) !== null) fill.contactEmail = email.trim()
       else
-        wrong.contactEmail =
-          email.trim() === '' ? t('fill.required') : t('problems.format_email')
+        wrong.contactEmail = email.trim() === '' ? t('fill.required') : t('problems.format_email')
     }
     if (codes.has('ownerId')) {
       if (ownerId !== '') fill.ownerId = ownerId

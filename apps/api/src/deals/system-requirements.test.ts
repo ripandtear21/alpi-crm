@@ -196,24 +196,12 @@ describe('обязательные системные поля сделки', ()
       .executeTakeFirstOrThrow()
 
   const historyOf = async (id: string) =>
-    (
-      await h.owner
-        .selectFrom('change_log')
-        .select('field')
-        .where('entity_id', '=', id)
-        .execute()
-    )
+    (await h.owner.selectFrom('change_log').select('field').where('entity_id', '=', id).execute())
       .map((row) => row.field)
       .sort()
 
   const eventsOf = async (id: string) =>
-    (
-      await h.owner
-        .selectFrom('webhook_event')
-        .select('type')
-        .where('entity_id', '=', id)
-        .execute()
-    )
+    (await h.owner.selectFrom('webhook_event').select('type').where('entity_id', '=', id).execute())
       .map((row) => row.type)
       .sort()
 
