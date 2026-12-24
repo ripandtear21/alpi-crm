@@ -126,7 +126,7 @@ Code: `apps/api/src/trash/purge.ts:61-75` · key lines: 64, 69, 72
     return counts
   })
   for (const [entityType, purger] of registry) {
-    await purger.sweep?.(db, projectId, now, failedOf(entityType))
+    await purger.sweep?.(db, projectId, cutoff, failedOf(entityType))
   }
   if (failures.length > 0) {
     throw new AggregateError(failures, `корзина проекта ${projectId}: не стёрто ${failures.length}`)
@@ -142,46 +142,63 @@ Code: `apps/api/src/trash/purge.ts:61-75` · key lines: 64, 69, 72
 
 ## 7. Какие объекты считаются лишними
 
-Code: `apps/api/src/files/orphans.ts:37-45` · key lines: 40, 41, 42
+Code: `apps/api/src/files/orphans.ts:37-50` · key lines: 38, 43, 44, 45
 ```ts
   return withProject(db, projectId, async (trx) => {
-    const { rows } = await sql<{ key: string }>`
-      select k.key from unnest(${keys}::text[]) as k(key)
-      where current_setting('app.project_id', true) = ${projectId}
-        and starts_with(k.key, ${projectId} || '/')
-        and not exists (select from file f where f.storage_key = k.key)
-    `.execute(trx)
-    return rows.map((row) => row.key)
+    if (!(await trx.selectFrom('file').select('id').limit(1).executeTakeFirst())) return null
+    const found: string[] = []
+    for (let i = 0; i < keys.length; i += BATCH_SIZE) {
+      const { rows } = await sql<{ key: string }>`
+        select k.key from unnest(${keys.slice(i, i + BATCH_SIZE)}::text[]) as k(key)
+        where current_setting('app.project_id', true) = ${projectId}
+          and starts_with(k.key, ${projectId} || '/')
+          and not exists (select from file f where f.storage_key = k.key)
+      `.execute(trx)
+      for (const row of rows) found.push(row.key)
+    }
+    return found
   })
 ```
-- Что делает: называет ключи, у которых в проекте нет строки `file`. Если выставлен другой проект или ключ чужой, не называет ни одного.
+- Что делает: называет ключи, у которых в проекте нет строки `file`. Если выставлен другой проект или ключ чужой, не называет ни одного. Если в проекте нет ни одной строки, отвечает «сверять не с чем».
 - Почему здесь: роль приложения видит строки только своего проекта. Строка файла по правилу таблицы (миграция 0012) лежит в проекте из ключа, поэтому искать надо в нём.
-- Без него: чужой файл выглядел бы файлом без строки и был бы стёрт.
+- Без него: чужой файл выглядел бы файлом без строки и был бы стёрт, а пустая база означала бы «стереть всё».
 - Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
-- Риски и пробелы test-ов: чужой ключ проверен; сверку выставленного проекта (строка 40) тестом не вызвать, `withProject` ставит его всегда.
+- Риски и пробелы test-ов: чужой ключ и пустой проект проверены; сверку выставленного проекта (строка 43) тестом не вызвать, `withProject` ставит его всегда.
 
-## 8. Свежие объекты не трогаются
+## 8. Сначала прочитать всё, потом стирать
 
-Code: `apps/api/src/files/orphans.ts:69-81` · key lines: 72, 80
+Code: `apps/api/src/files/orphans.ts:65-89` · key lines: 69, 72, 75, 81
 ```ts
+  let orphans: string[] | null
   try {
-    let batch: string[] = []
+    const old: string[] = []
     for await (const { key, writtenAt } of storage.list(projectId)) {
-      if (!(writtenAt < writtenBefore)) continue
-      batch.push(key)
-      if (batch.length < BATCH_SIZE) continue
-      await removeFrom(batch)
-      batch = []
+      if (writtenAt < cutoff) old.push(key)
     }
-    if (batch.length > 0) await removeFrom(batch)
+    if (old.length === 0) return
+    orphans = await withoutRow(db, projectId, old)
   } catch (error) {
     failed(`${projectId}/`, error)
+    return
+  }
+  if (orphans === null) {
+    console.warn(
+      `хранилище проекта ${projectId}: в базе нет ни одного файла, старые объекты не убраны`,
+    )
+    return
+  }
+  for (const key of orphans) {
+    try {
+      await storage.delete(key)
+    } catch (error) {
+      failed(key, error)
+    }
   }
 ```
-- Что делает: пропускает объекты моложе суток, остальные сверяет с базой порциями по 500.
-- Почему здесь: загрузка и перенос из Pipedrive кладут содержимое раньше строки. Сутки названы в поручении к тикету.
-- Без него: очистка могла бы стереть файл, который сейчас загружают.
-- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Что делает: собирает объекты старше срока корзины и сверяет их с базой. Стирает, только когда перечисление и сверка прошли целиком.
+- Почему здесь: срок 30 дней и остановка при отказе — умолчания управляющей сессии, записаны в «Результате» тикета.
+- Без него: после восстановления базы на прошлый момент более новые файлы стёрлись бы в ближайшую ночь, а не через месяц.
+- Требование: [Результат](../issues/27-trash-cleanup-skips.md#результат)
 - Риски и пробелы test-ов: каждую ночь читаются все файлы проекта; 50 000 файлов на локальном диске — 1,1 с, сетевое хранилище не измерялось.
 
 ## 9. Счёт возвращённых сделок
@@ -212,13 +229,14 @@ Code: `apps/api/src/deals/dependents.ts:138-144` · key lines: 143
 - До правок: 13 новых тестов из 50 красные, среди них все про восстановление во время ожидания.
 - `pnpm vitest run apps/api/src/trash apps/api/src/storage apps/api/src/deals/without-contact.test.ts apps/api/src/merge` — exit 0.
 - `gate fast` — exit 0. Десять намеренных поломок правил, по одной: девять поймали тесты, десятая не меняет исход (шаг 5).
+- После перехода на 30 дней: `pnpm vitest run apps/api/src/trash apps/api/src/storage` — exit 0; пять поломок правил уборки поймали тесты.
 - Требование: [Done when](../issues/27-trash-cleanup-skips.md#done-when)
 
 ## Проверить себя
 
 1. Почему для поиска строки файла хватает контекста одного проекта, хотя роль приложения чужих строк не видит?
    - Ответ: Строка может лежать только в проекте, с которого начинается ключ: так проверяет таблица `file`. Запрос сверяет, что выставлен именно он и что ключ его.
-   - Строки: `apps/api/src/files/orphans.ts:37-45`
+   - Строки: `apps/api/src/files/orphans.ts:37-50`
 2. Сделку восстановили и снова удалили, пока очистка ждала её. Почему мало было поймать `CL001`?
    - Ответ: Функция базы проверяет только «в корзине», а не срок. Такая сделка в корзине, ошибки не будет, и она стёрлась бы раньше своих 30 дней.
    - Строки: `apps/api/src/trash/purgers.ts:138-152`
