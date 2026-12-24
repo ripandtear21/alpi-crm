@@ -173,6 +173,8 @@ describe('проект задачи и заметки без сделки', () =
     async (_, name) => {
       const base = await openBase(name, (state) => {
         records(state)
+        // У 916 остаётся одна сделка — непрочитанная 1016.
+        if (name === 'home_unread') state.deals.delete(1046)
         if (name !== 'home_empty') return
         for (let id = 2000; id < 2000 + SUSPICIOUS_GONE; id++) {
           state.deals.set(id, { ...state.deals.get(1003), id, products_count: 0 })
@@ -185,7 +187,9 @@ describe('проект задачи и заметки без сделки', () =
       else if (name === 'home_empty') {
         for (const id of [...base.fake.state.deals.keys()]) unlist(base, 'deals', id)
       } else {
-        for (const id of [1016, 1046, 1014, 1044, 1018, 1048]) unlist(base, 'deals', id)
+        for (const id of [1016, 1046, 1014, 1044, 1018, 1048]) {
+          if (base.fake.state.deals.has(id)) unlist(base, 'deals', id)
+        }
         for (const id of [918, 920]) unlist(base, 'persons', id)
         if (name === 'home_unread') base.fake.failPath = '/api/v2/deals/1016'
       }
