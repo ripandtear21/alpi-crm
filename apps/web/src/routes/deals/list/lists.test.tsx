@@ -350,7 +350,7 @@ describe('список сделок', () => {
     await waitFor(async () => expect(await titles()).toEqual(['Велика', 'Середня', 'Мала']))
   }, 15_000)
 
-  it('сортировка по любой колонке: заголовок каждой колонки, кроме «Мітки», — кнопка, «Виграно» и «Програно» в обе стороны, пустые в конце (тикет crm-filters/24)', async () => {
+  it('сортировка по любой колонке: заголовок каждой колонки, кроме меток, товаров и последней заявки, — кнопка, «Виграно» и «Програно» в обе стороны, пустые в конце (тикет crm-filters/24)', async () => {
     // Закрытые — по ссылке «Показати закриті угоди» (тикет crm-pipedrive-look/37).
     const api = await renderAt(
       '/deals/list?closed=1',
@@ -376,8 +376,9 @@ describe('список сделок', () => {
     )
     expect(headers.length).toBeGreaterThanOrEqual(16)
     for (const th of headers) {
-      // «Мітки» — набор меток, сортировки по ней нет (тикет crm-pipedrive-look/27).
-      if (th.textContent === 'Мітки') {
+      // «Мітки» и «Товари» — набор, а не одно значение (тикеты crm-pipedrive-look/27,
+      // crm-filters/43); по полям последней заявки сортировки тоже нет (там же).
+      if (/^(Мітки|Товари)$|\(остання реєстрація\)$/.test(th.textContent ?? '')) {
         expect(within(th).queryByRole('button')).toBeNull()
         continue
       }
