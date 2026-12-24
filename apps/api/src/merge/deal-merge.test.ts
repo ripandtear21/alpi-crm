@@ -1589,14 +1589,13 @@ describe('слияние сделок', () => {
       await waitForWaiters(1, 'восстановление ждёт историю')
       const purging = withProject(h.appDb, projectB, (trx) =>
         DEAL_PURGER.purgeExpired(trx, new Date(Date.now() + 86_400_000)),
-      ).then(
-        () => null,
-        (error: unknown) => error,
       )
       await waitForWaiters(2, 'очистка ждёт строку сделки')
       await held.release()
       await json(await restoring)
-      expect(await purging).toMatchObject({ code: 'CL001' })
+      // Очистка пропускает её и доходит до конца. Прежний отказ функции базы (CL001) срывал всю
+      // корзину проекта — отменено тикетом crm-deals/27.
+      expect(await purging).toBe(0)
       expect(await rowsOf('note', deal.id)).toEqual([note.id])
       expect(
         (
