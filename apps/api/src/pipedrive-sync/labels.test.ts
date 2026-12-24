@@ -1,4 +1,5 @@
 import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import type { ArchiveList } from './archive.ts'
@@ -46,6 +47,10 @@ const HOT = { id: 1, label: 'Гаряча', color: 'red' }
 const REPEAT = { id: 2, label: 'Повторна', color: '#3a7bd5' }
 const PARTNER = { id: 3, label: 'Партнер', color: 'brown' }
 const THREE = [HOT, REPEAT, PARTNER]
+
+/** Варианты меток 101…: `count` штук сверх THREE. */
+const manyLabels = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({ id: 101 + i, label: `Мітка ${101 + i}` }))
 
 /** Сделка Pipedrive v2 без персоны (контакт-заглушка, тикет 11): ALPI, этап 11, время T1. */
 function deal(id: number, extra: Raw = {}): Raw {
@@ -621,8 +626,55 @@ describe('метки сделок из Pipedrive', () => {
     expect(await openIssues(PENDING_LABEL)).toEqual([])
   })
 
-  it('больше 20 меток у сделки — первые 20 по порядку и проблема DEAL_LABEL_LIMIT; меньше — проблема закрыта', async () => {
-    const many = Array.from({ length: 22 }, (_, i) => ({ id: 101 + i, label: `Мітка ${101 + i}` }))
+  it('21 и 100 меток у сделки Pipedrive перенесены целиком, проблемы DEAL_LABEL_LIMIT нет', async () => {
+    const many = manyLabels(100)
+    await setLabels([...THREE, ...many])
+    await writeFields()
+    const labelled = (count: number, time: string) =>
+      deal(2001, {
+        pipeline_id: PIPELINE_FRANCH,
+        stage_id: 21,
+        owner_id: null,
+        label_ids: many.slice(0, count).map((o) => o.id),
+        update_time: time,
+      })
+    for (const [count, time] of [
+      [21, T1],
+      [100, T2],
+    ] as const) {
+      await writeDeals(labelled(count, time))
+      expect((await dealLabels(2001, franch)).map((l) => l.name)).toEqual(
+        many.slice(0, count).map((o) => o.label),
+      )
+      expect(await openIssues(DEAL_LABEL_LIMIT)).toEqual([])
+    }
+
+    // Сделка, которую загрузка с прежним пределом перенесла с 20 метками и открытой проблемой:
+    // ночная сверка переписывает её той же версией — метки все, проблема закрыта.
+    const { rows } = await sql<{ id: string }>`
+      select l.deal_id as id from deal_label_link l
+        join deal_label d on d.id = l.label_id
+        where l.project_id = ${franch} and d.name = 'Мітка 200'
+    `.execute(sync.owner)
+    const dealOfTwoThousandOne = rows[0]?.id ?? ''
+    await sql`
+      delete from deal_label_link where deal_id = ${dealOfTwoThousandOne} and label_id not in (
+        select id from deal_label where project_id = ${franch}
+          and name in (${sql.join(many.slice(0, 20).map((o) => o.label))})
+      )
+    `.execute(sync.owner)
+    await sql`
+      insert into pipedrive_issue (project_id, entity, pipedrive_id, code)
+        values (${franch}, 'deal', '2001', ${DEAL_LABEL_LIMIT})
+    `.execute(sync.owner)
+    expect(await dealLabels(2001, franch)).toHaveLength(20)
+    await writeDeals(labelled(100, T2))
+    expect(await dealLabels(2001, franch)).toHaveLength(100)
+    expect(await openIssues(DEAL_LABEL_LIMIT)).toEqual([])
+  })
+
+  it('больше 100 меток у сделки — первые 100 по порядку и проблема DEAL_LABEL_LIMIT; меньше — проблема закрыта', async () => {
+    const many = manyLabels(102)
     await setLabels([...THREE, ...many])
     await writeFields()
     const ids = many.map((o) => o.id).reverse()
@@ -636,7 +688,7 @@ describe('метки сделок из Pipedrive', () => {
       }),
     )
     const names = (await dealLabels(2001, franch)).map((l) => l.name)
-    expect(names).toEqual(many.slice(0, 20).map((o) => o.label))
+    expect(names).toEqual(many.slice(0, 100).map((o) => o.label))
     expect(await openIssues(DEAL_LABEL_LIMIT)).toEqual([
       { project_id: franch, entity: 'deal', pipedrive_id: '2001', blocking: false },
     ])
@@ -655,8 +707,8 @@ describe('метки сделок из Pipedrive', () => {
   })
 
   it('сделка ушла из CRM без записи — удалена в Pipedrive (404) или слита — проблемы меток закрыты', async () => {
-    // 22 метки и вариант, которого нет в справочнике: обе проблемы меток.
-    const many = Array.from({ length: 22 }, (_, i) => 101 + i)
+    // 102 метки и вариант, которого нет в справочнике: обе проблемы меток.
+    const many = manyLabels(102).map((o) => o.id)
     await writeDeals(
       deal(1003, { label_ids: [...many, 999] }),
       deal(1004, { label_ids: [...many, 999] }),
@@ -706,16 +758,16 @@ describe('метки сделок из Pipedrive', () => {
     expect(await labelsIn(franch)).toEqual(before)
   })
 
-  it('больше 100 вариантов — 100 меток и проблема UNMAPPED_FIELD поля label; вернулось в предел — закрыта', async () => {
-    const options = Array.from({ length: 103 }, (_, i) => ({
+  it('больше 1000 вариантов — 1000 меток и проблема UNMAPPED_FIELD поля label; вернулось в предел — закрыта', async () => {
+    const options = Array.from({ length: 1003 }, (_, i) => ({
       id: 301 + i,
       label: `Варіант ${i + 1}`,
     }))
     await setLabels(options)
     await writeFields()
     const franchLabels = await labelsIn(franch)
-    expect(franchLabels).toHaveLength(100)
-    expect(franchLabels.at(-1)?.name).toBe('Варіант 100')
+    expect(franchLabels).toHaveLength(1000)
+    expect(franchLabels.at(-1)?.name).toBe('Варіант 1000')
     expect(await openIssues(UNMAPPED_FIELD)).toEqual(
       [alpi, franch]
         .map((projectId) => ({

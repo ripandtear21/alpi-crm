@@ -134,7 +134,7 @@ export interface DealMergeResult {
   deal: DealView
   /**
    * Метки слитой сделки, которые не поместились у оставшейся (больше MAX_LABELS_PER_DEAL,
-   * deals/labels.ts) и не перенесены, — в порядке справочника (тикет crm-pipedrive-look/42).
+   * @alpi/shared) и не перенесены, — в порядке справочника (тикет crm-pipedrive-look/42).
    */
   overLimitLabelIds: string[]
 }

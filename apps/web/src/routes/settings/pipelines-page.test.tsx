@@ -287,7 +287,7 @@ describe('поля на карточке канбана в настройках 
       options: [],
     }) as unknown as FakePipelinesApi['dealFieldList'][number]
 
-  it('до трёх полей, видимых в воронке; выбор сохраняется у воронки', async () => {
+  it('до семи полей, видимых в воронке; выбор сохраняется у воронки', async () => {
     const api = fakePipelinesApi()
     const alpi = api.pipelines[0]?.id ?? ''
     api.dealFieldList = [
@@ -301,7 +301,8 @@ describe('поля на карточке канбана в настройках 
     await renderAt('/settings/pipelines', { api })
     const form = await screen.findByRole('form', { name: 'Поля на картці канбану: ALPI' })
     const slots = within(form).getAllByRole('combobox') as HTMLSelectElement[]
-    expect(slots).toHaveLength(3)
+    expect(slots).toHaveLength(7)
+    expect(within(form).getByText(/до 7\./)).toBeTruthy()
     expect(slots[0]?.value).toBe('00000000-0000-4000-9700-000000000002')
     // Поле другой воронки не предлагается.
     expect(
@@ -322,6 +323,21 @@ describe('поля на карточке канбана в настройках 
       '00000000-0000-4000-9700-000000000002',
       '00000000-0000-4000-9700-000000000001',
     ])
+  })
+
+  it('семь полей сохраняются по порядку', async () => {
+    const api = fakePipelinesApi()
+    const alpi = api.pipelines[0]?.id ?? ''
+    const ids = Array.from({ length: 7 }, (_, i) => `00000000-0000-4000-9700-00000000001${i}`)
+    api.dealFieldList = ids.map((id, i) => field(id, `f${i + 1}`))
+    await renderAt('/settings/pipelines', { api })
+    const form = await screen.findByRole('form', { name: 'Поля на картці канбану: ALPI' })
+    const slots = within(form).getAllByRole('combobox')
+    for (const [i, slot] of slots.entries()) {
+      fireEvent.change(slot, { target: { value: ids[i] } })
+    }
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти поля картки' }))
+    await waitFor(() => expect(api.cardFieldIds[alpi]).toEqual(ids))
   })
 
   it('отказ API показан сообщением', async () => {

@@ -88,7 +88,7 @@ import {
   type RelatedCustomRecord,
   readCustomValue,
 } from './custom.ts'
-import { FILTER_LIMITS } from './limits.ts'
+import { FILTER_LIMITS, LIST_TOO_LONG } from './limits.ts'
 import { RELATIVE_DATE_OPERATORS, type RelativeDate, readRelativeDate } from './relative.ts'
 
 export * from './custom.ts'
@@ -501,6 +501,8 @@ export interface FilterError {
    * группы, архивное. API отвечает на это 422 CUSTOM_FIELD_UNKNOWN, как на запись в такое поле.
    */
   unknownCustomField?: string
+  /** В списке значений условия больше, чем можно (FILTER_LIMITS.listValues): сам предел. */
+  listLimit?: number
 }
 
 export type FilterParseResult =
@@ -596,7 +598,9 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
   }
 }
 
-type ValueRead<T> = { ok: true; value: T } | { ok: false; path: string; message: string }
+type ValueRead<T> =
+  | { ok: true; value: T }
+  | { ok: false; path: string; message: string; listLimit?: number }
 
 /** Значение оператора `was`: id этапа или непустой список id (без повторов, в нижнем регистре). */
 function readStageList(value: unknown): ValueRead<string | string[]> {
@@ -607,9 +611,10 @@ function readStageList(value: unknown): ValueRead<string | string[]> {
       ? { ok: true, value: one }
       : { ok: false, path: '', message: 'ожидается id этапа или список id' }
   }
-  if (value.length === 0 || value.length > FILTER_LIMITS.listValues) {
+  if (value.length === 0) {
     return { ok: false, path: '', message: 'ожидается непустой список этапов' }
   }
+  if (value.length > FILTER_LIMITS.listValues) return { ok: false, path: '', ...LIST_TOO_LONG }
   const read: string[] = []
   for (const item of value) {
     const one = readScalar(id, item)
@@ -673,8 +678,8 @@ export function parseFilter(
   const vias: readonly string[] = CUSTOM_FIELD_VIAS[entity]
   let conditions = 0
   let error: FilterError | null = null
-  const fail = (path: string, message: string) => {
-    error ??= { path, message }
+  const fail = (path: string, message: string, listLimit?: number) => {
+    error ??= { path, message, ...(listLimit === undefined ? {} : { listLimit }) }
     return null
   }
 
@@ -746,7 +751,7 @@ export function parseFilter(
         return { field: canonical, op: operator, value: relative.value }
       }
       const read = readCustomValue(found.type, operator, value.value)
-      if (!read.ok) return fail(`${path}.value`, read.message)
+      if (!read.ok) return fail(`${path}.value`, read.message, read.listLimit)
       return read.value === undefined
         ? { field: canonical, op: operator }
         : { field: canonical, op: operator, value: read.value }
@@ -772,7 +777,9 @@ export function parseFilter(
     }
     if (operator === 'was') {
       const stages = readStageList(value.value)
-      if (!stages.ok) return fail(`${path}.value${stages.path}`, stages.message)
+      if (!stages.ok) {
+        return fail(`${path}.value${stages.path}`, stages.message, stages.listLimit)
+      }
       return { field, op: operator, value: stages.value }
     }
     if (spec.type === 'stage_entry') {
@@ -784,8 +791,11 @@ export function parseFilter(
     // eq / neq — ровно этот набор, contains / not_contains — все указанные).
     if (operator === 'in' || operator === 'not_in' || spec.type === 'id_set') {
       const list = value.value
-      if (!Array.isArray(list) || list.length === 0 || list.length > FILTER_LIMITS.listValues) {
+      if (!Array.isArray(list) || list.length === 0) {
         return fail(`${path}.value`, 'ожидается непустой список значений')
+      }
+      if (list.length > FILTER_LIMITS.listValues) {
+        return fail(`${path}.value`, LIST_TOO_LONG.message, LIST_TOO_LONG.listLimit)
       }
       const read: string[] = []
       for (const item of list) {
@@ -1160,8 +1170,11 @@ export interface SavedFilterSummary {
 
 // ---- Карточка канбана -------------------------------------------------------------------------
 
-/** Сколько пользовательских полей показывает карточка канбана (тикет crm-fields/07). */
-export const KANBAN_CARD_FIELDS_LIMIT = 3
+/**
+ * Сколько пользовательских полей показывает карточка канбана (тикеты crm-fields/07 и 10; было 3).
+ * Больше не примет и база: место поля 1…7 (packages/db/migrations/0074_seven_card_fields.ts).
+ */
+export const KANBAN_CARD_FIELDS_LIMIT = 7
 
 /**
  * Поля сделки на карточке канбана воронки (`/v1/pipelines/:id/card-fields`): id по порядку.

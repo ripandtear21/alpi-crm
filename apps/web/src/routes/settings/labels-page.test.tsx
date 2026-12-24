@@ -200,8 +200,110 @@ describe('экран меток сделок', () => {
     })
     fireEvent.click(addForm().getByRole('button', { name: 'Додати мітку' }))
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'У проєкті вже 100 міток — більше додати не можна.',
+      'У проєкті вже 1000 міток — більше додати не можна.',
     )
+  })
+
+  it('больше 20 меток — поиск по названию; номер строки — место в справочнике, порядок в поиске не меняется', async () => {
+    const many = Array.from({ length: 21 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    await renderAt('/settings/labels', { api: fakeDealLabelsApi({ labels: many }) })
+    await list()
+    const search = screen.getByRole('searchbox', { name: 'Пошук мітки' })
+    fireEvent.change(search, { target: { value: 'мітка 21' } })
+    await waitFor(async () => expect(await shownNames()).toEqual(['Мітка 21']))
+    const found = await row('Мітка 21')
+    expect(found.style.counterSet).toBe('item 21')
+    expect(found.getAttribute('draggable')).toBe('false')
+    expect(within(found).queryByRole('button', { name: /Вище|Нижче/ })).toBeNull()
+    expect(within(found).getByRole('button', { name: 'Видалити мітку «Мітка 21»' })).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: 'xyz' } })
+    expect(await screen.findByText('Мітку не знайдено.')).toBeTruthy()
+    expect(screen.queryByRole('list', { name: 'Мітки угод' })).toBeNull()
+  })
+
+  it('метка удалена во время поиска, осталось двадцать — поле поиска не исчезает, пока в нём текст', async () => {
+    const many = Array.from({ length: 21 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    await renderAt('/settings/labels', { api: fakeDealLabelsApi({ labels: many }) })
+    await list()
+    const search = screen.getByRole('searchbox', { name: 'Пошук мітки' })
+    fireEvent.change(search, { target: { value: 'мітка 2' } })
+    await waitFor(async () =>
+      expect(await shownNames()).toEqual(['Мітка 2', 'Мітка 20', 'Мітка 21']),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Видалити мітку «Мітка 21»' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Видалити' }))
+    await waitFor(async () => expect(await shownNames()).toEqual(['Мітка 2', 'Мітка 20']))
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Пошук мітки' }), {
+      target: { value: '' },
+    })
+    await waitFor(async () => expect(await shownNames()).toHaveLength(20))
+    expect(screen.queryByRole('searchbox', { name: 'Пошук мітки' })).toBeNull()
+  })
+
+  it('длинный справочник рисуется по сто строк; «Показати ще» добавляет остальные', async () => {
+    const many = Array.from({ length: 103 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    const permissions = fullPermissions()
+    // Без правки строки легче: сотня полей с выбором цвета в happy-dom рисуется слишком долго.
+    permissions.actions.pipelines = ['delete']
+    await renderAt('/settings/labels', { api: fakeDealLabelsApi({ labels: many }), permissions })
+    const rows = (await list()).children
+    expect(rows).toHaveLength(100)
+    fireEvent.click(screen.getByText('Показати ще 3'))
+    expect(rows).toHaveLength(103)
+    expect(screen.queryByText(/^Показати ще/)).toBeNull()
+  })
+
+  it('«Нижче» на сотой строке: показано больше строк, метка и фокус на месте', async () => {
+    const many = Array.from({ length: 102 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    const permissions = fullPermissions()
+    permissions.actions.pipelines = ['edit']
+    const api = await renderAt('/settings/labels', {
+      api: fakeDealLabelsApi({ labels: many }),
+      permissions,
+    })
+    const rows = (await list()).children
+    expect(rows).toHaveLength(100)
+    const down = within(rows[99] as HTMLElement).getByRole('button', { name: 'Нижче: Мітка 100' })
+    // Запрос порядка держим: браузер снимает фокус с кнопки, которую отключили на время запроса.
+    let answer = () => {}
+    const asked = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const reorder = api.reorder
+    let requests = 0
+    api.reorder = async (...args) => {
+      requests++
+      await asked
+      return reorder(...args)
+    }
+    down.focus()
+    fireEvent.click(down)
+    const save = within(rows[0] as HTMLElement).getByRole('button', { name: 'Перейменувати' })
+    await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(true))
+    expect((down as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(down)
+    answer()
+    await waitFor(() => expect(rows[100]?.getAttribute('aria-label')).toBe('Мітка 100'))
+    expect(requests).toBe(1)
+    expect(rows[99]?.getAttribute('aria-label')).toBe('Мітка 101')
+    expect(down.isConnected).toBe(true)
+    expect(document.activeElement).toBe(down)
+  })
+
+  it('три метки — без поиска', async () => {
+    await renderAt('/settings/labels')
+    await list()
+    expect(screen.queryByRole('searchbox', { name: 'Пошук мітки' })).toBeNull()
   })
 
   it('переименование; повтор названия — ошибка у поля строки', async () => {

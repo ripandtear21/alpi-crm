@@ -318,6 +318,11 @@
   padding-right: 16px;
 }
 
+/* «ще N» меток справа от полоски (тикет crm-fields/10) — тоже не под точкой. */
+.kanban-card--rotten .deal-label-stripe-row {
+  padding-right: 16px;
+}
+
 .kanban-card__rotten {
   position: absolute;
   top: 8px;
@@ -347,8 +352,13 @@
   min-width: 0;
 }
 
+/* Длинное название поля обрезается «…» и оставляет место значению; целиком — в подсказке строки. */
 .kanban-card__field dt {
   flex: none;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink-2);
 }
 

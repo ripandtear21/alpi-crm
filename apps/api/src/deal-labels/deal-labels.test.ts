@@ -317,12 +317,12 @@ describe('метки сделок /v1/deal-labels', () => {
       }
     })
 
-    it('101-я метка проекта — 422 LABEL_LIMIT_REACHED; после удаления одной — снова можно', async () => {
+    it('1001-я метка проекта — 422 LABEL_LIMIT_REACHED; после удаления одной — снова можно', async () => {
       const limited = (await h.createProject(admin, 'Мітки ліміт')).id
       await h.owner
         .insertInto('deal_label')
         .values(
-          Array.from({ length: 99 }, (_, i) => ({
+          Array.from({ length: 999 }, (_, i) => ({
             project_id: limited,
             name: `Мітка ${i + 1}`,
             color: DEAL_LABEL_COLORS[i % DEAL_LABEL_COLORS.length] ?? 'green',
@@ -330,17 +330,17 @@ describe('метки сделок /v1/deal-labels', () => {
           })),
         )
         .execute()
-      const hundredth = await createLabel(limited, 'Сота')
-      expect(hundredth.position).toBe(100)
+      const last = await createLabel(limited, 'Тисячна')
+      expect(last.position).toBe(1000)
 
       const call = as(admin, limited)
-      const over = await call('POST', '/deal-labels', { name: 'Сто перша', color: 'red' })
+      const over = await call('POST', '/deal-labels', { name: 'Тисяча перша', color: 'red' })
       expect(over.status).toBe(422)
       expect(await problemOf(over)).toEqual({ code: 'LABEL_LIMIT_REACHED' })
-      expect(await list(limited)).toHaveLength(100)
+      expect(await list(limited)).toHaveLength(1000)
 
-      await json(await call('DELETE', `/deal-labels/${hundredth.id}`))
-      await createLabel(limited, 'Сто перша')
+      await json(await call('DELETE', `/deal-labels/${last.id}`))
+      await createLabel(limited, 'Тисяча перша')
     })
 
     it('менеджер без права «воронки» — 403 на изменение; чтение — по праву «угоди: бачити»', async () => {

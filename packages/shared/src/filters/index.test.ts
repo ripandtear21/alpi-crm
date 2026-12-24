@@ -507,6 +507,41 @@ describe('«Мітки» (crm-pipedrive-look/44)', () => {
   })
 })
 
+describe('список длиннее предела — ошибка называет предел (crm-fields/10)', () => {
+  const ids = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    )
+  const LIMIT = FILTER_LIMITS.listValues
+
+  it.each([
+    { field: 'labels', op: 'in' },
+    { field: 'labels', op: 'eq' },
+    { field: 'stage', op: 'in' },
+    { field: 'stage', op: 'was' },
+    { field: 'custom.tags', op: 'contains' },
+  ])('$field $op', ({ field, op }) => {
+    const parse = (value: unknown) =>
+      parseFilter('deals', { and: [{ field, op, value }] }, [
+        { id: UUID, code: 'tags', type: 'multi_option' },
+      ])
+    expect(parse(ids(LIMIT))).toMatchObject({ ok: true })
+    expect(parse(ids(LIMIT + 1))).toEqual({
+      ok: false,
+      error: {
+        path: '.and.0.value',
+        message: `в списке больше ${LIMIT} значений`,
+        listLimit: LIMIT,
+      },
+    })
+    // Пустой список — другая причина, предела в ней нет.
+    const empty = parse([])
+    expect(empty).toMatchObject({ ok: false, error: { path: '.and.0.value' } })
+    expect(empty.ok ? {} : empty.error).not.toHaveProperty('listLimit')
+  })
+})
+
 describe('история этапов (crm-filters/15)', () => {
   const STAGE_B = '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
   const one = (field: string, op: string, value?: unknown) =>

@@ -158,6 +158,24 @@ describe('история сделки: изменение меток', () => {
     await expectRow('Мітки: VIP → VIP, Призначена зустріч')
   })
 
+  it('меток больше десяти — только снятые и поставленные и число остальных (тикет crm-fields/10)', async () => {
+    const many = Array.from({ length: 11 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 10 }),
+    )
+    const labels = fakeDealLabelsApi({ labels: [VIP, MEETING, ...many] })
+    const ids = many.map((label) => label.id)
+    setup({ field: 'labels', before: [VIP.id, ...ids], after: [MEETING.id, ...ids] }, { labels })
+    await expectRow('Мітки: VIP → Призначена зустріч (без змін: 11)')
+    cleanup()
+    setup({ field: 'labels', before: ids, after: [VIP.id, ...ids] }, { labels })
+    await expectRow('Мітки: — → VIP (без змін: 11)')
+    cleanup()
+    // Ровно десять — списки целиком.
+    setup({ field: 'labels', before: ids.slice(0, 9), after: ids.slice(0, 10) }, { labels })
+    const nine = many.slice(0, 9).map((label) => label.name)
+    await expectRow(`Мітки: ${nine.join(', ')} → ${[...nine, 'Мітка 10'].join(', ')}`)
+  })
+
   it('пустой список — прочерк', async () => {
     setup({ field: 'labels', before: [], after: [MEETING.id] })
     await expectRow('Мітки: — → Призначена зустріч')

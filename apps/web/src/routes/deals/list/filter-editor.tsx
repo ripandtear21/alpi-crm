@@ -241,7 +241,8 @@ export function FilterEditor({
   const [name, setName] = useState(saved?.name ?? '')
   const [saveColumns, setSaveColumns] = useState(Boolean(saved?.columns))
   const [nameError, setNameError] = useState<string | null>(null)
-  const [invalid, setInvalid] = useState(false)
+  /** Почему parseFilter не принял условия; null — подсказки нет. */
+  const [invalid, setInvalid] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
@@ -252,7 +253,7 @@ export function FilterEditor({
   const author = options.owner?.find((option) => option.value === ownerId)?.label
 
   function update(change: (draft: Draft) => Draft) {
-    setInvalid(false)
+    setInvalid(null)
     // Условия изменились — прежний перегляд больше не про них.
     setShown({ kind: 'none' })
     setDraft(change)
@@ -280,7 +281,10 @@ export function FilterEditor({
   function checked(): FilterGroup | null {
     const parsed = parseFilter(entity, fromDraft(draft), customFields)
     if (!parsed.ok) {
-      setInvalid(true)
+      const { listLimit } = parsed.error
+      setInvalid(
+        listLimit === undefined ? t('editor.invalid') : t('editor.tooManyValues', { n: listLimit }),
+      )
       return null
     }
     return parsed.filter
@@ -467,7 +471,7 @@ export function FilterEditor({
         ) : (
           BLOCKS.map(block)
         )}
-        {invalid && <Notice kind="alert">{t('editor.invalid')}</Notice>}
+        {invalid !== null && <Notice kind="alert">{invalid}</Notice>}
         {shown.kind === 'loading' && <p role="status">{t('preview.loading')}</p>}
         {shown.kind === 'failed' && <Notice kind="alert">{t('preview.failed')}</Notice>}
         {shown.kind === 'shown' && <PreviewTable entity={entity} preview={shown.preview} />}
