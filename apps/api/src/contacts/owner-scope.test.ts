@@ -6,6 +6,7 @@ import {
   type Scope,
 } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { scanAllDuplicates } from '../duplicates/finder.ts'
 import type { SearchResponse } from '../search/search.ts'
 import {
   type ApiHarness,
@@ -243,6 +244,8 @@ describe('охват контактов по владельцу', () => {
         },
       ])
       .execute()
+    // Пары дублей считает очередь — здесь её проход запускает сам тест.
+    await scanAllDuplicates(h.appDb)
     secrets.push(
       ...['Таємн', 'Прихована', '777123', '888456', 'evt-secret'],
       ...[deal, second, note.id, task.id, registration.id, stranger.id],
@@ -265,7 +268,7 @@ describe('охват контактов по владельцу', () => {
       ['по номеру', () => `/v1/contacts?phone=${encodeURIComponent(PHONE)}`],
       ['по email', () => `/v1/contacts?email=${encodeURIComponent(EMAIL)}`],
       ['общий поиск', () => `/v1/search?q=${encodeURIComponent('Прикладна')}`],
-      ['поиск номера', () => `/v1/search?q=${encodeURIComponent(PHONE)}&deals_by_contact=true`],
+      ['поиск номера', () => `/v1/search?q=${encodeURIComponent(PHONE)}`],
       ['дубли', () => '/v1/duplicates?type=contact'],
     ]
     for (const [name, path] of places) {
@@ -294,6 +297,9 @@ describe('охват контактов по владельцу', () => {
         await call(owner, 'GET', `/v1/search?q=${encodeURIComponent('Таємна')}`),
       )
       expect(found.deals.items).toEqual([])
+      const byContact = `/v1/search?q=${encodeURIComponent(PHONE)}&deals_by_contact=true`
+      const chosen = await json<SearchResponse>(await call(owner, 'GET', byContact))
+      expect(chosen.deals.items).toEqual([])
       for (const path of [
         '/v1/deals?limit=200',
         `/v1/deals?filter=${filter('contact.name', 'contains', 'Прикладна')}`,
@@ -305,14 +311,15 @@ describe('охват контактов по владельцу', () => {
     })
 
     it('отбор контактов по чужой сделке, сумме и задаче ничего не подтверждает', async () => {
-      for (const query of [
-        filter('deal.title', 'contains', 'Таємна'),
-        filter('deal.amount', 'gt', 700_000),
-        filter('task.subject', 'contains', 'Таємна'),
-      ]) {
+      // Администратор видит обе сделки: дороже 700 000 — у контакта и у чужого клиента.
+      for (const [query, all] of [
+        [filter('deal.title', 'contains', 'Таємна'), 1],
+        [filter('deal.amount', 'gt', 700_000), 2],
+        [filter('task.subject', 'contains', 'Таємна'), 1],
+      ] as const) {
         const path = `/v1/contacts/count?filter=${query}`
         expect(await json(await call(owner, 'GET', path)), path).toMatchObject({ count: 0 })
-        expect(await json(await call(admin, 'GET', path)), path).toMatchObject({ count: 1 })
+        expect(await json(await call(admin, 'GET', path)), path).toMatchObject({ count: all })
       }
     })
 

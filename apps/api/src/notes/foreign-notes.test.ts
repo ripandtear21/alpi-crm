@@ -28,6 +28,8 @@ describe('чужая заметка', () => {
   let colleague: SignedInUser
   /** Право «удалять» есть, охват — «свои». */
   let ownScope: SignedInUser
+  /** Право «удалять» есть, видит все сделки, меняет только свои. */
+  let readsAll: SignedInUser
   let key: KeyClient
   let place: { pipeline: string; stage: string }
   let counter = 0
@@ -89,22 +91,28 @@ describe('чужая заметка', () => {
     author = await h.signIn()
     colleague = await h.signIn()
     ownScope = await h.signIn()
+    readsAll = await h.signIn()
     await h.addMember(projectA, head.id, 'head')
     await h.addMember(projectB, head.id, 'head')
     await h.addMember(projectA, author.id)
     await h.addMember(projectA, colleague.id)
-    const permissions = fullPermissions()
-    for (const resource of ['deals', 'contacts'] as const) {
-      permissions.scopes[resource] = { read: 'own', write: 'own' }
+    for (const [user, read] of [
+      [ownScope, 'own'],
+      [readsAll, 'all'],
+    ] as const) {
+      const permissions = fullPermissions()
+      for (const resource of ['deals', 'contacts'] as const) {
+        permissions.scopes[resource] = { read, write: 'own' }
+      }
+      await h.owner
+        .insertInto('project_member')
+        .values({
+          project_id: projectA,
+          user_id: user.id,
+          role_id: await createRole(h, projectA, permissions),
+        })
+        .execute()
     }
-    await h.owner
-      .insertInto('project_member')
-      .values({
-        project_id: projectA,
-        user_id: ownScope.id,
-        role_id: await createRole(h, projectA, permissions),
-      })
-      .execute()
     for (const [user, name] of [
       [head, 'Олена Керівна'],
       [author, 'Богдана Авторка'],
@@ -215,6 +223,17 @@ describe('чужая заметка', () => {
       expect((await history(ownScope, path)).status).toBe(404)
       const open = await note(author, `deals/${await deal(null)}`)
       expect((await call(ownScope, 'PUT', open.path, { text: 'Доступна' })).status).toBe(200)
+    })
+
+    it('запись видна, но не в охвате изменения — 403: права «удалять» мало', async () => {
+      const { path } = await note(author, `deals/${await deal(author.id)}`)
+      expect((await call(readsAll, 'GET', path)).status).toBe(200)
+      expect((await call(readsAll, 'PUT', path, { text: 'Підміна' })).status).toBe(403)
+      expect((await call(readsAll, 'DELETE', path)).status).toBe(403)
+      expect(await json<NoteView>(await call(author, 'GET', path))).toMatchObject({
+        text: 'Перший текст',
+        editedAt: null,
+      })
     })
 
     it('другой проект заметки не видит', async () => {
