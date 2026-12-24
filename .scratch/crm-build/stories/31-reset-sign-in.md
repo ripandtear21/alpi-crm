@@ -9,32 +9,55 @@ Kind: pr · Epic: crm-build · Ticket: 31 · PR: - · Language: ru
 
 ## 2. Одна проверка «кому нельзя»
 
-Code: `apps/api/src/members/service.ts:743-754` · key lines: 748, 749, 750, 752
+Code: `apps/api/src/members/service.ts:763-781` · key lines: 773, 774, 775, 777
 
 ```ts
-async function checkAccountChange(
+async function lockForChange(
   ctx: MemberContext,
-  account: LockedAccount,
-  target: LockedMember,
-): Promise<Outcome<null>> {
+  userId: string,
+  change: AccountChange,
+): Promise<Outcome<{ account: LockedAccount; target: LockedMember }>> {
+  // Чужую учётную запись не блокируем: сначала — есть ли человек в проекте.
+  const [member] = await listMembers(ctx.db, userId)
+  const account = member ? await lockAccount(ctx.db, { id: userId }) : null
+  const target = account ? await lockTarget(ctx, userId) : null
+  if (!account || !target) return refuse(404, 'MEMBER_NOT_FOUND')
   if (account.id === ctx.actor.userId) return refuse(403, 'OWN_ACCOUNT')
   if (isSystemOwner(account)) return refuse(403, 'SYSTEM_OWNER')
-  const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
+  const failure = await accountFailure(ctx.db, ctx.actor, target, change)
   if (failure) return refuse(403, failure)
-  if (await deniedInOtherProjects(ctx, account.id)) return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
-  return ok(null)
+  if (await deniedInOtherProjects(ctx, userId, change)) {
+    return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
+  }
+  return ok({ account, target })
 }
 ```
 
-- Что делает: отказывает для себя, для владельца системы, для человека с правами шире и для того, над кем в другом его проекте нет такого же права. Первое нарушение и есть ответ.
+- Что делает: блокирует учётную запись и участие, потом отказывает для себя, для владельца системы, для того, кого этому человеку менять нельзя, и для того, над кем в другом его проекте нет такого же права. Первое нарушение и есть ответ. `change` говорит, что меняют: имя или вход.
 - Почему здесь: тикет требует общую проверку с выдачей временного пароля и называет этот файл. Сброс, имя и email вызывают одну функцию.
 - Без него: администратор одного проекта получил бы пароль, который открывает и другой проект. Или сменил бы email на свой, а потом сбросил вход.
 - Требование: [Что сделать](../issues/31-reset-sign-in.md#что-сделать)
 - Риски и пробелы test-ов: человека могут добавить в новый проект сразу после сброса; это то же, что с новой учётной записью, и здесь не решалось.
 
-## 3. Код второго фактора того, кто действует
+## 3. Вход меняет только администратор
 
-Code: `apps/api/src/members/members.ts:119-126` · key lines: 121, 123, 124
+Code: `apps/api/src/roles/guard.ts:200-202` · key lines: 201
+
+```ts
+export function checkSignInChange(actor: MemberAccess): GuardFailure | null {
+  return actor.isAdmin ? null : 'SIGN_IN_ADMIN_ONLY'
+}
+```
+
+- Что делает: сброс, новый email и временный пароль существующему участнику разрешает только администратору. `deniedInOtherProjects` проверяет то же в каждом другом проекте человека.
+- Почему здесь: рядом правило о командах с той же причиной. Кто получил временный пароль, тот владеет учётной записью и видит её записи.
+- Без него: кадровик с охватом «свои» сбросил бы вход коллеге с такими же правами, вошёл под ним и прочитал чужие сделки. Сравнение прав этого не видит: права одинаковые, записи разные.
+- Требование: [Результат](../issues/31-reset-sign-in.md#результат)
+- Риски и пробелы test-ов: это умолчание управляющей сессии, не слова владельца. Имя меняет прежнее право.
+
+## 4. Код второго фактора того, кто действует
+
+Code: `apps/api/src/members/members.ts:120-128` · key lines: 122, 124, 125, 126
 
 ```ts
 async function refuseCode(c: Ctx, auth: Auth, code: unknown) {
@@ -42,18 +65,54 @@ async function refuseCode(c: Ctx, auth: Auth, code: unknown) {
   const checked = await auth.confirmCode(c.req.raw, c.get('session').user.id, code)
   if (checked === 'ok') return null
   if (checked === 'invalid') return fail(c, 403, 'SECOND_FACTOR_INVALID')
+  if (checked === 'used') return fail(c, 403, 'SECOND_FACTOR_USED')
   c.header('Retry-After', checked.retryAfter)
   return c.json({ code: 'TOO_MANY_ATTEMPTS' satisfies MemberErrorCode }, 429)
 }
 ```
 
-- Что делает: принимает только шесть цифр, проверяет их функцией библиотеки входа и различает «неверный» и «попытки кончились».
+- Что делает: принимает только шесть цифр, проверяет их функцией библиотеки входа и различает «неверный», «уже принят» и «попытки кончились».
 - Почему здесь: тикет требует код перед сбросом и перед сменой email. Маршрут зовёт проверку до любого изменения.
 - Без него: украденной сессии администратора хватило бы, чтобы забрать любую учётную запись.
 - Требование: [Что сделать](../issues/31-reset-sign-in.md#что-сделать)
 - Риски и пробелы test-ов: резервный код не принимается; администратор без телефона сам просит о сбросе другого администратора.
 
-## 4. Подбор кода через страницу библиотеки
+## 5. Один код — одно действие
+
+Code: `apps/api/src/auth/accepted-codes.ts:26-47` · key lines: 32, 40, 43, 46
+
+```ts
+  async function after(ctx: HookContext): Promise<void> {
+    const { returned } = ctx.context
+    if (ctx.path !== TOTP_PATH || !ctx.request || isAPIError(returned)) return
+    const { user } = returned as { user: { id: string } }
+    const now = Date.now()
+    await db
+      .deleteFrom('accepted_code')
+      .where('user_id', '=', user.id)
+      .where('accepted_at', '<', String(now - KEEP_MS))
+      .execute()
+    const added = await db
+      .insertInto('accepted_code')
+      .values({
+        user_id: user.id,
+        code_hash: createHmac('sha256', secret).update(`${user.id}:${ctx.body.code}`).digest('hex'),
+        accepted_at: now,
+      })
+      .onConflict((conflict) => conflict.doNothing())
+      .returning('user_id')
+      .executeTakeFirst()
+    if (added) first.add(ctx.request)
+  }
+```
+
+- Что делает: запоминает каждый верный код, при входе тоже. Действие подтверждает только тот запрос, который записал код первым.
+- Почему здесь: библиотека принимает верный код сколько угодно раз, пока он не истёк, и зовёт этот хук после каждой удачной проверки.
+- Без него: один подсмотренный код за полторы минуты сбросил бы несколько чужих входов.
+- Требование: [Результат](../issues/31-reset-sign-in.md#результат)
+- Риски и пробелы test-ов: код потрачен и тогда, когда действие потом отклонено. Вход принятый раньше код по-прежнему пускает.
+
+## 6. Подбор кода через страницу библиотеки
 
 Code: `apps/api/src/auth/attempt-limit.ts:230-235` · key lines: 231, 234
 
@@ -72,9 +131,9 @@ Code: `apps/api/src/auth/attempt-limit.ts:230-235` · key lines: 231, 234
 - Требование: [Done when](../issues/31-reset-sign-in.md#done-when)
 - Риски и пробелы test-ов: первую настройку второго фактора предел на учётную запись не касается, там кода ещё нет.
 
-## 5. Сам сброс
+## 7. Сам сброс
 
-Code: `apps/api/src/members/service.ts:800-815` · key lines: 801, 802, 812
+Code: `apps/api/src/members/service.ts:830-843` · key lines: 831, 832, 838, 840
 
 ```ts
   await deleteSessions(ctx.db, userId)
@@ -85,9 +144,7 @@ Code: `apps/api/src/members/service.ts:800-815` · key lines: 801, 802, 812
     .set({ two_factor_enabled: false })
     .where('id', '=', userId)
     .execute()
-  // Начатые входы (их отметки забыл триггер на смену пароля, 0064_sign_in_attempt).
-  await ctx.db.deleteFrom('verification').where('value', '=', userId).execute()
-  await deleteSessions(ctx.db, userId)
+  await endSignIns(ctx.db, userId)
   // Пароля в журнале нет: только факт сброса.
   await record(ctx, { action: 'member.sign_in_reset', entity: { type: 'user', id: userId } })
   await notifyReset(ctx, userId)
@@ -101,7 +158,7 @@ Code: `apps/api/src/members/service.ts:800-815` · key lines: 801, 802, 812
 - Требование: [Done when](../issues/31-reset-sign-in.md#done-when)
 - Риски и пробелы test-ов: предел неудачных входов сброс не обнуляет. Кто его исчерпал, ждёт до 15 минут.
 
-## 6. Смена пароля, начатая до сброса
+## 8. Смена пароля, начатая до сброса
 
 Code: `apps/api/src/auth/sign-in-guard.ts:88-101` · key lines: 95, 101
 
@@ -128,7 +185,7 @@ Code: `apps/api/src/auth/sign-in-guard.ts:88-101` · key lines: 95, 101
 - Требование: [Done when](../issues/31-reset-sign-in.md#done-when)
 - Риски и пробелы test-ов: ожидание чужой блокировки ограничено 5 секундами, дальше — ошибка запроса.
 
-## 7. Вход и настройка, начатые до сброса
+## 9. Вход и настройка, начатые до сброса
 
 Code: `apps/api/src/auth/sign-in-guard.ts:113-148` · key lines: 114, 116, 145
 
@@ -177,9 +234,49 @@ Code: `apps/api/src/auth/sign-in-guard.ts:113-148` · key lines: 114, 116, 145
 - Требование: [Done when](../issues/31-reset-sign-in.md#done-when)
 - Риски и пробелы test-ов: вход, который ждёт код, закрывают прежние отметки начатых входов; у них теперь сверяется и email.
 
-## 8. Уведомление человеку
+## 10. Смена email и запросы самого человека
 
-Code: `packages/db/migrations/0084_sign_in_reset_notice.ts:35-46` · key lines: 36, 41
+Code: `packages/db/migrations/0084_sign_in_reset_notice.ts:85-88` · key lines: 87
+
+```ts
+  await sql`alter table "user" drop constraint user_email_key`.execute(db)
+  await sql`
+    create unique index user_email_key on "user" (email) where email is not null
+  `.execute(db)
+```
+
+- Что делает: ту же уникальность email держит частичный индекс. Обычный уникальный столбец база считает возможной целью внешнего ключа и меняет его только под полной блокировкой строки.
+- Почему здесь: миграция ветки одна, и она ещё не в main.
+- Без него: смена email ждала заметку или вход того же человека, а они ждали строку его участия — `deadlock detected`. Полная блокировка сразу не спасает: создание сделки, где человек сам ответственный, берёт эти строки в обратном порядке.
+- Требование: [Результат](../issues/31-reset-sign-in.md#результат)
+- Риски и пробелы test-ов: запрос `on conflict (email)` обязан повторять условие индекса; такой в коде один, в `pipedrive-sync/users.ts`.
+
+## 11. Чей это человек в Pipedrive
+
+Code: `apps/api/src/pipedrive-sync/users.ts:173-182` · key lines: 178, 180
+
+```ts
+function linkedAccount(
+  links: readonly UserLink[],
+  email: string,
+  byEmail: string | undefined,
+): string | null | undefined {
+  if (links.length === 0) return undefined
+  const link =
+    links.find((item) => item.userId === byEmail) ?? links.find((item) => item.email === email)
+  return link?.userId ?? null
+}
+```
+
+- Что делает: для уже связанного id выбирает учётную запись. Подходит та, у которой этот email, или та, чей email в Pipedrive не менялся с прошлого раза. Иначе — `null`, и проход поднимает `UNKNOWN_USER`.
+- Почему здесь: этой функцией пользуются и проход пользователей, и история сделок.
+- Без него: новый человек на старом месте в Pipedrive получил бы учётную запись прежнего. А записи Ивана ушли бы Петру, которому в CRM отдали его старый email.
+- Требование: [Done when](../issues/31-reset-sign-in.md#done-when)
+- Риски и пробелы test-ов: новый id Pipedrive без связи по-прежнему находит человека по email; конфликт с чужой связью ловит `ensureMember`, но только в своём проекте.
+
+## 12. Уведомление человеку
+
+Code: `packages/db/migrations/0084_sign_in_reset_notice.ts:50-60` · key lines: 51, 56
 
 ```ts
 export async function up(db: Kysely<unknown>): Promise<void> {
@@ -193,7 +290,6 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         )
       )
   `.execute(db)
-}
 ```
 
 - Что делает: добавляет вид уведомления «ваш вход скинуто». Автор обязателен, задачи нет.
@@ -202,7 +298,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 - Требование: [Что сделать](../issues/31-reset-sign-in.md#что-сделать)
 - Риски и пробелы test-ов: уведомление пишется в каждом проекте, где человек включён, и хранится 30 дней, как остальные.
 
-## 9. Отключение не ждёт список ключей
+## 13. Отключение не ждёт список ключей
 
 Code: `apps/web/src/routes/settings/members-page.tsx:207-220` · key lines: 212, 216
 
@@ -229,28 +325,35 @@ Code: `apps/web/src/routes/settings/members-page.tsx:207-220` · key lines: 212,
 - Требование: [Результат](../issues/31-reset-sign-in.md#результат)
 - Риски и пробелы test-ов: окно с ключами может появиться чуть позже отключения.
 
-## 10. Что сознательно не меняли
+## 14. Что сознательно не меняли
 
 - Обязательный второй фактор, правила блокировки входа и способ хранения паролей и кодов.
 - Владельца системы, row-level security и прежние миграции.
 - Чужую заметку и владельца контакта: это отдельный тикет.
 
-## 11. Как проверено
+## 15. Как проверено
 
-- Локально, каждый файл отдельно, `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, код 0: сброс, имя и email — 47 тестов, участники — 36, начатые входы — 21, режим зеркала — 11, сотрудники и история Pipedrive — 23 и 26, миграция 0084 — 3, изоляция проектов — 80, экран сотрудников — 51, колокольчик — 11.
+- Локально, каждый файл отдельно, `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, код 0. После доработки: сброс, имя и email — 53 теста, участники — 36, порядок блокировок — 7, начатые входы — 21, вход — 15, пределы попыток — 39, сотрудники и история Pipedrive — 27 и 26, миграция 0084 — 5, изоляция проектов — 80, уведомления — 8, повторная заявка — 6, режим зеркала — 11, экран сотрудников — 53. До доработки: колокольчик — 11.
+- Новые тесты на права, одноразовый код и блокировки сначала прогнаны на коде до правки: 12 упали, смена email — с `deadlock detected`. Тесты на Pipedrive проверены порчей: с прежним правилом сопоставления они падают.
 - `gate fast` (`pnpm lint` и `pnpm typecheck`) — код 0.
-- 39 порч кода: 34 на сервере, 5 на экране. Три сначала не заметил ни один тест; тесты дописаны, теперь ловится каждая.
-- На стенде с настоящими базой и API: сброс, вход временным паролем, смена пароля, настройка второго фактора и уведомление о сбросе — до конца.
+- Порчи кода: 39 в первом круге (три сначала не заметил ни один тест, тесты дописаны) и 31 в доработке. Ловится каждая.
+- На стенде с настоящими базой и API. Первый круг: сброс, вход временным паролем, смена пароля, настройка второго фактора и уведомление о сбросе — до конца. Доработка: код, введённый при входе, сброс не подтверждает; у кадровика есть только кнопка «Ім’я».
 - Полный набор тестов, `pnpm verify` и e2e выполняет CI, здесь они не запускались.
 
 ## Проверить себя
 
 1. Администратор проекта «А» сбрасывает вход человеку, который есть ещё и в проекте «Б», где тот отключён. Почему отказ, если войти в «Б» он всё равно не может?
    - Ответ: пароль один на все проекты, а включить человека в «Б» могут позже. Отключённое участие считается так же, как включённое.
-   - Строки: `apps/api/src/members/service.ts:743-754`
+   - Строки: `apps/api/src/members/service.ts:763-781`
 2. Человек меняет пароль, старый уже проверен, и в этот миг его вход сбросили. Чей пароль останется в базе и что увидит человек?
    - Ответ: временный. Условие на прежний хеш не пройдёт, запись не случится, человек получит отказ и войдёт заново.
    - Строки: `apps/api/src/auth/sign-in-guard.ts:88-101`
 3. Зачем считать неверные коды на учётную запись и там, где код вводят не в окне сброса?
    - Ответ: обе проверки отвечают на один вопрос — верен ли код. Со второй страницей без предела первый предел обходится.
    - Строки: `apps/api/src/auth/attempt-limit.ts:230-235`
+4. Администратор вошёл и сразу, тем же кодом, сбрасывает вход сотруднику. Что он увидит?
+   - Ответ: «Цей код уже використано». Код записан при входе, нужен следующий.
+   - Строки: `apps/api/src/auth/accepted-codes.ts:26-47`
+5. Человеку сменили email в CRM, а его старый email отдали новому сотруднику. Кому достанутся сделки из Pipedrive?
+   - Ответ: прежнему. В Pipedrive email не менялся, поэтому связь действует, хотя по email нашёлся бы другой.
+   - Строки: `apps/api/src/pipedrive-sync/users.ts:173-182`
