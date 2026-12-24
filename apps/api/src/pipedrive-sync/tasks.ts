@@ -35,7 +35,7 @@ import {
   settledPriority,
   type TaskPriorities,
 } from './task-priority.ts'
-import { deletedByUser, projectIds, trashRow } from './trash-links.ts'
+import { currentProject, deletedByUser, projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Задачи из Pipedrive (activities; тикет crm-pipedrive-sync/13; spec.md, «Запись»; модель задачи
@@ -829,9 +829,7 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   }
 
   const accountKey = taskKey(null, pd.pipedriveId, PENDING_LINK)
-  const written = seen.filter((s) => s.row !== null)
-  const current = written.find((s) => s.row?.deleted_at === null) ?? written[0]
-  const projectId = await targetProject(ctx, pd, current?.projectId ?? null)
+  const projectId = await targetProject(ctx, pd, currentProject(seen))
   if (projectId === null) {
     if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {
       await resolveIssue(ctx.db, accountKey)

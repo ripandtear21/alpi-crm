@@ -4,13 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
-import {
-  defaultProjectId,
-  hasUnacceptedDeals,
-  homeProjects,
-  ownerIn,
-  type PartyHomes,
-} from './contacts.ts'
+import { defaultProjectId, ownerIn, type PartyHomes, partyHomes } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
 import {
@@ -225,7 +219,7 @@ export interface LeadSyncContext extends ReturnContext {
   fields: ReadonlyMap<string, PdField>
   /** Проект лидов; не задан — проект по умолчанию (defaultProjectId). */
   projectId?: string
-  /** Дом человека и компании лида; не задано — по сделкам в CRM (homeProjects). */
+  /** Дом человека и компании лида; не задано — по сделкам в CRM (partyHomes). */
   homes?: PartyHomes
 }
 
@@ -373,10 +367,11 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
 /**
  * Клиент лида `pd` (персона, без неё — организация) — из другого проекта: его дом (homeProjects) не в
  * проекте лида `projectId`, и копия здесь — ради лида. Дом не подтверждён сделками (PartyHome), а CRM
- * держит непринятые — тоже: участие ответственному заведёт ночная сверка, если клиент здешний.
+ * держит непринятые или список сделок неполный — тоже: участие ответственному заведёт ночная сверка, если
+ * клиент здешний.
  */
 async function isVisiting(
-  { db, homes = (entity, id) => homeProjects(db, entity, id, null) }: LeadSyncContext,
+  { db, homes = partyHomes(db) }: LeadSyncContext,
   projectId: string,
   pd: PdLead,
 ): Promise<boolean> {
@@ -386,10 +381,10 @@ async function isVisiting(
       : (['organization', pd.organizationPipedriveId] as const)
   if (id === null) return false
   const copies = await projectsWithLink(db, entity, id)
-  if (!copies.some((copy) => copy !== projectId)) return false
-  const { projects, proven } = await homes(entity, id)
+  if (!copies.some((copy) => copy !== projectId) && !(await homes.short())) return false
+  const { projects, proven } = await homes.of(entity, id)
   if (!projects.has(projectId)) return true
-  return proven !== null && !proven.has(projectId) && (await hasUnacceptedDeals(db))
+  return proven !== null && !proven.has(projectId) && (await homes.unaccepted())
 }
 
 /**
@@ -411,7 +406,7 @@ async function writeLead(
 ): Promise<Omit<LeadWrite, 'projectId'>> {
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
-  const returns = comesBack(ctx, row, pd.pipedriveId, pd.updatedAt)
+  const returns = comesBack(ctx, row, null, pd.updatedAt)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !returns) {
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.

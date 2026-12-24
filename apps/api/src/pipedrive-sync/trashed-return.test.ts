@@ -163,6 +163,21 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     expect([askedDeal(base), asked(base)]).toEqual([0, 0])
   })
 
+  it('восстановили в воронке без маршрута — ни копии, ни запроса по id', async () => {
+    const base = await opened('no_route')
+    await load(base)
+    const { deals } = base.fake.state
+    const record = { ...deals.get(PD) }
+    deals.set(PD, { ...record, is_deleted: true, status: 'deleted', update_time: LATER })
+    await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
+    deals.set(PD, { ...record, pipeline_id: 99 })
+    base.fake.mark()
+    for (let night = 0; night < 2; night++) await runReconcile(syncOptions(base))
+    expect(await copy(base)).toMatchObject(inTrash)
+    expect(askedDeal(base)).toBe(0)
+  })
+
   it('перенесли, удалили и восстановили с прежним временем и прежней воронкой — живая копия одна', async () => {
     const base = await opened('moved_older')
     await load(base)

@@ -28,7 +28,7 @@ import {
   timeSchema,
 } from './pd-schema.ts'
 import { classifyImageUrl } from './probe.ts'
-import { deletedByUser, projectIds, trashRow } from './trash-links.ts'
+import { currentProject, deletedByUser, projectIds, trashRow } from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Заметки из Pipedrive (тикет crm-pipedrive-sync/14; spec.md, «Запись»; ADR 0001, 0008).
@@ -844,12 +844,10 @@ export async function upsertNote(ctx: NoteSyncContext, raw: unknown): Promise<No
   )
   const copies = seen.filter((s) => s.records[kind] !== null).map((s) => s.projectId)
   const party = kind === 'contact' ? pd.personPipedriveId : pd.organizationPipedriveId
-  const written = seen.filter((s) => s.row !== null)
-  const place = written.find((s) => s.row?.deleted_at === null) ?? written[0]
   const projectId =
     kind === 'deal'
       ? await chooseProject(ctx.db, copies)
-      : await homeProject(ctx.db, copies, ctx.homes, [kind, party ?? 0], place?.projectId ?? null)
+      : await homeProject(ctx.db, copies, ctx.homes, [kind, party ?? 0], currentProject(seen))
   const pendingKey = noteKey(null, pd.pipedriveId, PENDING_LINK)
   if (projectId === null) {
     if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {

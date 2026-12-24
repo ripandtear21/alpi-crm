@@ -868,8 +868,8 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
       continue
     }
     others.push({ projectId: id, copy: seen.row !== null, issues: seen.issues })
-    const restored = seen.row?.trashed_by_sync === true && ctx.confirmed?.has(pd.pipedriveId)
-    if (seen.row && isNewer(seen.row.updated_at, pd.updatedAt) && !restored) stale = true
+    const newer = seen.row !== null && isNewer(seen.row.updated_at, pd.updatedAt)
+    if (newer && !comesBack(ctx, seen.row, pd.pipedriveId, pd.updatedAt)) stale = true
   }
   if (stale) return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
 

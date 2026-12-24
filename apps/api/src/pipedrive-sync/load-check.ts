@@ -112,7 +112,7 @@ export const REASONS: Record<string, Reason> = {
     'loss',
     'review',
     'только вместе со связанной записью',
-    'связанной записи нет в CRM: у неё своя причина в этом списке, или её нет в Pipedrive',
+    'связанной записи нет в CRM: у неё своя причина в этом списке, или её нет в Pipedrive; открыта проблема INCOMPLETE_LIST — запись ждёт полного списка, повторите загрузку',
   ),
   [UNKNOWN_CURRENCY]: reason('loss', 'review', NO, 'смените валюту в Pipedrive'),
   [NO_ROUTE]: reason(

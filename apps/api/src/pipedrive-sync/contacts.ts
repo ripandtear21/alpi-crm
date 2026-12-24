@@ -27,7 +27,14 @@ import {
   type PendingIssues,
   withIssues,
 } from './issues.ts'
-import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
+import {
+  findLinked,
+  PIPEDRIVE_SOURCE,
+  type PipedriveIssueKey,
+  raiseIssue,
+  relink,
+  resolveIssue,
+} from './links.ts'
 import {
   isNewer,
   optionalIdSchema,
@@ -371,6 +378,11 @@ export interface DealIndex {
    * Списки к концу прохода отпущены, поэтому это записано здесь, а не спрашивается у них.
    */
   homes?: ReadonlySet<PartyEntity>
+  /**
+   * Открыта проблема INCOMPLETE_LIST: Pipedrive отдал не весь список сделок или персон. Запись без видимых
+   * сделок может быть из любого проекта (projectTargets, homeProject).
+   */
+  short?: boolean
 }
 
 /** Собирает указатель запись за записью: сами сделки и персоны в памяти не остаются. */
@@ -615,16 +627,42 @@ export interface PartyHome {
   proven: ReadonlySet<string> | null
 }
 
-/**
- * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копия
- * в другом проекте осталась с тех пор, как у записи не было там своих сделок (воронке ещё не задали
- * маршрут), или заведена ради участия и лида: задачу и заметку записи она к себе не уводит.
- */
-export type PartyHomes = (entity: PartyEntity, pipedriveId: number) => Promise<PartyHome>
+/** Дома записей одной порции и то, что мешает им верить. */
+export interface PartyHomes {
+  /**
+   * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копия
+   * в другом проекте осталась с тех пор, как у записи не было там своих сделок (воронке ещё не задали
+   * маршрут), или заведена ради участия и лида: задачу и заметку записи она к себе не уводит.
+   */
+  of(entity: PartyEntity, pipedriveId: number): Promise<PartyHome>
+  /** Есть ли сделки, которых CRM не приняла (hasUnacceptedDeals): спрашивается один раз. */
+  unaccepted(): Promise<boolean>
+  /** Список сделок или персон неполный (DealIndex.short). */
+  short(): Promise<boolean>
+}
 
 /**
- * PartyHomes: правило одно у загрузки, опроса и сверки, разный только источник сделок — полный указатель
- * `index`, а без него (null) — CRM.
+ * PartyHomes по указателю `index`; чего он не знает (DealIndex.homes) — по сделкам в CRM. Заводится на
+ * порцию записей, а не на весь проход: проблему, которую открыла прошлая порция, следующая учтёт.
+ */
+export function partyHomes(
+  db: Kysely<Database>,
+  index: () => Promise<DealIndex | null> = async () => null,
+): PartyHomes {
+  let unaccepted: Promise<boolean> | undefined
+  return {
+    async of(entity, pipedriveId) {
+      const known = await index()
+      return homeProjects(db, entity, pipedriveId, known?.homes?.has(entity) ? known : null)
+    },
+    unaccepted: () => (unaccepted ??= hasUnacceptedDeals(db)),
+    short: async () => (await index())?.short === true,
+  }
+}
+
+/**
+ * Дом записи (PartyHomes): правило одно у загрузки, опроса и сверки, разный только источник сделок —
+ * полный указатель `index`, а без него (null) — CRM.
  */
 export async function homeProjects(
   db: Kysely<Database>,
@@ -657,9 +695,13 @@ export async function chooseProject(
 
 /**
  * Проект задачи или заметки контакта (организации) среди проектов `copies` с его живой копией: из
- * собственных проектов записи, а ни одного такого нет — из всех. Не подтверждён сделками (PartyHome) —
- * записанная остаётся в своём проекте `current`, а новая, пока CRM держит непринятые сделки, ждёт ночной
- * сверки (null): уведённая в чужой проект завела бы там участие ответственному (тикет 39).
+ * собственных проектов записи, а ни одного такого нет — из всех.
+ *
+ * Сделки известны не все (PartyHome.proven) — записанная остаётся в своём проекте `current`, если этот
+ * проект не подтверждён или CRM держит непринятые сделки: и подтверждённый сделкой «Франч» неверен, когда
+ * не принята сделка ALPI. Новая, пока непринятые есть, ждёт ночной сверки (null): уведённая в чужой проект
+ * завела бы там участие ответственному (тикет 39). При неполном списке (PartyHomes.short) ждёт и та, у чьей
+ * записи копия одна: другой проект мог не прийти.
  */
 export async function homeProject(
   db: Kysely<Database>,
@@ -668,13 +710,17 @@ export async function homeProject(
   [entity, pipedriveId]: readonly [PartyEntity, number],
   current: string | null,
 ): Promise<string | null> {
-  if (copies.length < 2 || !homes) return chooseProject(db, copies)
-  const { projects, proven } = await homes(entity, pipedriveId)
+  if (copies.length === 0 || !homes) return chooseProject(db, copies)
+  if (copies.length === 1 && (current !== null || !(await homes.short()))) return copies[0] ?? null
+  const { projects, proven } = await homes.of(entity, pipedriveId)
   const own = copies.filter((projectId) => projects.has(projectId))
   const chosen = await chooseProject(db, own.length > 0 ? own : copies)
-  if (proven === null || chosen === null || proven.has(chosen)) return chosen
-  if (current !== null && copies.includes(current)) return current
-  return (await hasUnacceptedDeals(db)) ? null : chosen
+  if (proven === null || chosen === null) return chosen
+  const unaccepted = await homes.unaccepted()
+  if (current !== null && copies.includes(current)) {
+    return unaccepted || !proven.has(chosen) ? current : chosen
+  }
+  return unaccepted ? null : chosen
 }
 
 /**
@@ -685,7 +731,7 @@ export async function homeProject(
  * shortcut: сделка с ошибкой записи (EntityResult.failed) проблемы не оставляет и здесь не видна, when
  * такие ошибки начнут попадать в pipedrive_issue — считать и их.
  */
-export async function hasUnacceptedDeals(db: Kysely<Database>): Promise<boolean> {
+async function hasUnacceptedDeals(db: Kysely<Database>): Promise<boolean> {
   const unaccepted = sql`resolved_at is null and (
     blocking and entity = 'deal' and code <> 'NO_ROUTE'
     or blocking and entity = 'user' and code = 'UNKNOWN_USER' or code = ${INCOMPLETE_LIST})`
@@ -701,6 +747,42 @@ export async function hasUnacceptedDeals(db: Kysely<Database>): Promise<boolean>
   return rows.length > 0
 }
 
+/** Открыта ли проблема неполного списка (INCOMPLETE_LIST) — для DealIndex.short. */
+export async function hasIncompleteList(db: Kysely<Database>): Promise<boolean> {
+  const { rows } = await sql`
+    select 1 from pipedrive_account_issues()
+    where code = ${INCOMPLETE_LIST} and resolved_at is null limit 1
+  `.execute(db)
+  return rows.length > 0
+}
+
+/**
+ * Проблема записи, отложенной до полного списка (projectTargets): копии нет ни в одном проекте, поэтому
+ * проблема — аккаунта.
+ */
+const waitingKey = (entity: PartyEntity, pipedriveId: number): PipedriveIssueKey => ({
+  entity: ISSUE_ENTITY[entity],
+  pipedriveId,
+  projectId: null,
+  code: PENDING_LINK,
+})
+export const raiseWaiting = (db: Kysely<Database>, entity: PartyEntity, pipedriveId: number) =>
+  raiseIssue(db, { ...waitingKey(entity, pipedriveId), blocking: true })
+export const resolveWaiting = (db: Kysely<Database>, entity: PartyEntity, pipedriveId: number) =>
+  resolveIssue(db, waitingKey(entity, pipedriveId))
+
+/** id Pipedrive отложенных записей `entity` (raiseWaiting). */
+export async function waitingParties(
+  db: Kysely<Database>,
+  entity: PartyEntity,
+): Promise<Set<number>> {
+  const { rows } = await sql<{ pipedrive_id: string }>`
+    select pipedrive_id from pipedrive_account_issues()
+    where entity = ${ISSUE_ENTITY[entity]} and code = ${PENDING_LINK} and resolved_at is null
+  `.execute(db)
+  return new Set(rows.map((row) => Number(row.pipedrive_id)))
+}
+
 /**
  * Проекты записи Pipedrive (В8) с правом завести участие владельцу:
  * - проекты маршрутов воронок её сделок по указателю `index` (из архива) — да;
@@ -711,7 +793,8 @@ export async function hasUnacceptedDeals(db: Kysely<Database>): Promise<boolean>
  * - запись активного лида (у организации — и лида её персоны) — ещё и проект по умолчанию, где лид, —
  *   нет: без копии там лид не записался бы (тикет 37);
  * - проекты, где копия уже есть (её поставили прежние проходы), — нет;
- * - запись больше никуда не попала — проект по умолчанию, да.
+ * - запись больше никуда не попала — проект по умолчанию, да. Но не при неполном списке (DealIndex.short):
+ *   её сделки могли не прийти, и пустой список проектов значит «отложить до полного».
  * Порядок — по нему копии и пишутся, каждая своей транзакцией: сначала проект, куда попали бы задачи и
  * заметки записи (tasks.ts, notes.ts: свой, из своих — по умолчанию), потом остальные свои, потом
  * прочие. Загрузка, прерванная между копиями, не уведёт их в чужой проект.
@@ -743,7 +826,7 @@ export async function projectTargets(
   for (const target of own) put(...target)
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
-  if (targets.size === 0) put(await defaultProject(), true)
+  if (targets.size === 0 && index?.short !== true) put(await defaultProject(), true)
   // Контакт без сделок (по полному указателю — загрузка, ночная сверка), чья единственная копия —
   // в проекте по умолчанию: он туда и попал бы, будь копии нет, поэтому право на участие там же
   // (тикет 16, долг тикета 09). По неполному указателю опроса — нет: сделки контакта могли не

@@ -13,15 +13,19 @@ import {
   type DealIndex,
   dealIndexer,
   defaultProjectId,
-  homeProjects,
+  hasIncompleteList,
   neededProjects,
   type PartyEntity,
   type PartyHomes,
   type PartySyncContext,
+  partyHomes,
   projectTargets,
+  raiseWaiting,
+  resolveWaiting,
   routeProjects,
   upsertContact,
   upsertOrganization,
+  waitingParties,
 } from './contacts.ts'
 import {
   askParticipants,
@@ -392,7 +396,7 @@ export function createLoadContext(
     }
     for await (const raw of items('deal_participants')) indexer.addParticipants(raw)
     for await (const raw of items('leads')) indexer.addLead(raw)
-    return { ...indexer.index, complete: ctx.complete, homes }
+    return { ...indexer.index, complete: ctx.complete, homes, short: await hasIncompleteList(db) }
   })
   const routes = once(async () => {
     const all: PipedriveRoute[] = await listRoutes(db)
@@ -701,22 +705,8 @@ export interface EntityDef {
 
 const noRefs = (): References => ({})
 
-/**
- * PartyHomes контекста `ctx`. Указатель этого не знает (опрос; организация без списка персон) — по сделкам
- * в CRM.
- */
-const homesOf =
-  (ctx: LoadContext): PartyHomes =>
-  async (entity, id) => {
-    const index = await ctx.index()
-    return homeProjects(ctx.db, entity, id, index.homes?.has(entity) ? index : null)
-  }
-
-/** Цели копии организации или контакта — только проекты загрузки (долг тикета 15). */
-async function partyTargets(ctx: LoadContext, entity: 'organization' | 'contact', id: number) {
-  const targets = await projectTargets(ctx.db, entity, id, await ctx.index())
-  return targets.filter((t) => ctx.projects.has(t.projectId))
-}
+/** Дома записей одной порции (partyHomes) по указателю контекста `ctx`. */
+const homesOf = (ctx: LoadContext): PartyHomes => partyHomes(ctx.db, () => ctx.index())
 
 function partyEntity(
   entity: 'organization' | 'contact',
@@ -757,13 +747,23 @@ function partyEntity(
         fresh: ctx.fresh,
         confirmed: ctx.confirmed[entity],
       }
+      const waiting = await waitingParties(ctx.db, entity)
       return writeInSteps(ctx, list, only, progress, async (part, result) => {
         for (const raw of part) {
           const id = recordId(raw) ?? 0
           await recordWrite(result, id, async () => {
-            const targets = await partyTargets(ctx, entity, id)
+            const all = await projectTargets(ctx.db, entity, id, await ctx.index())
+            // Копий нет, а сделок не видно, потому что список неполный: запись ждёт полного.
+            if (all.length === 0) {
+              await raiseWaiting(ctx.db, entity, id)
+              return ['blocked']
+            }
+            // Цели — только проекты загрузки (долг тикета 15).
+            const targets = all.filter((t) => ctx.projects.has(t.projectId))
             if (targets.length === 0) return ['outside']
-            return (await upsert(partyCtx, raw, targets)).map((w) => w.outcome)
+            const writes = await upsert(partyCtx, raw, targets)
+            if (waiting.has(id)) await resolveWaiting(ctx.db, entity, id)
+            return writes.map((w) => w.outcome)
           })
         }
       })
@@ -1160,13 +1160,13 @@ export const ENTITIES: readonly EntityDef[] = [
         taskTypes: taskTypeIds(await ctx.list('activity_types')),
         priorities: taskPriorities(await ctx.list('activity_fields')),
         projects: ctx.projects,
-        homes: homesOf(ctx),
         skippedDeals: await ctx.skippedDeals(),
       }
       return writeInSteps(ctx, 'activities', only, progress, async (part, result) => {
+        const own = { ...taskCtx, homes: homesOf(ctx) }
         for (const raw of part) {
           await recordWrite(result, recordId(raw) ?? 0, async () =>
-            (await upsertTask(taskCtx, raw)).map((w) => w.outcome),
+            (await upsertTask(own, raw)).map((w) => w.outcome),
           )
         }
       })
@@ -1197,13 +1197,13 @@ export const ENTITIES: readonly EntityDef[] = [
         db: ctx.db,
         users: (await ctx.users()).map,
         projects: ctx.projects,
-        homes: homesOf(ctx),
         skippedDeals: await ctx.skippedDeals(),
       }
       return writeInSteps(ctx, 'notes', only, progress, async (part, result) => {
+        const own = { ...noteCtx, homes: homesOf(ctx) }
         for (const raw of part) {
           await recordWrite(result, recordId(raw) ?? 0, async () =>
-            (await upsertNote(noteCtx, raw)).map((w) => w.outcome),
+            (await upsertNote(own, raw)).map((w) => w.outcome),
           )
         }
       })

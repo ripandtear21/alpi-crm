@@ -108,28 +108,41 @@ export const trashedBySync = (entity: CopyEntity, table: string) => {
     ))`
 }
 
+/**
+ * Проект, где запись уже лежит: по копиям `seen` — живой, без неё любой; копий нет — null. Там остаётся
+ * задача или заметка, чьё место не подтверждено (homeProject, contacts.ts).
+ */
+export function currentProject(
+  seen: readonly { projectId: string; row: Pick<CopyState, 'deleted_at'> | null }[],
+): string | null {
+  const written = seen.filter((s) => s.row !== null)
+  return (written.find((s) => s.row?.deleted_at === null) ?? written[0])?.projectId ?? null
+}
+
 /** Что решает, вернёт ли запись Pipedrive копию из корзины (comesBack). */
 export interface ReturnContext {
   /** Списки прочитаны из Pipedrive только что (LoadContext.fresh). */
   fresh?: boolean
   /** id записей, которые этот проход прочитал по id (LoadContext.confirmed). */
-  confirmed?: ReadonlySet<number | string>
+  confirmed?: ReadonlySet<number>
 }
 
 /**
  * Возвращает ли запись `pipedriveId` версии `version` копию `row` из корзины: её убрала синхронизация, а
  * Pipedrive отдаёт запись той же версией. Более старой версией — только прочитанная сейчас по id: в
  * списке это могло быть опоздавшее чтение, а архив загрузки не возвращает никакой (`fresh`).
+ * `pipedriveId` null — запись по id не читается (лид).
  */
 export const comesBack = (
   { fresh, confirmed }: ReturnContext,
   row: { trashed_by_sync: boolean; updated_at: Date | string } | null,
-  pipedriveId: number | string,
+  pipedriveId: number | null,
   version: Date,
 ): boolean =>
   fresh === true &&
   row?.trashed_by_sync === true &&
-  (sameTime(version, row.updated_at) || confirmed?.has(pipedriveId) === true)
+  (sameTime(version, row.updated_at) ||
+    (pipedriveId !== null && confirmed?.has(pipedriveId) === true))
 
 /**
  * Копия `id`, которую сейчас вернёт версия `version`, до корзины была правлена в CRM позже этой версии:
