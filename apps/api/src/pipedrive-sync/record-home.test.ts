@@ -8,6 +8,7 @@ import {
 } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { homeProjects, type PartyEntity } from './contacts.ts'
+import { INCOMPLETE_LIST } from './issues.ts'
 import { person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile, SUSPICIOUS_GONE } from './reconcile.ts'
@@ -145,6 +146,14 @@ async function around(base: Base) {
   return rows.map((row) => row.line)
 }
 
+/** Открыта ли проблема неполного списка. */
+async function incomplete(base: Base) {
+  const { rows } = await sql<{ pipedrive_id: string }>`
+    select pipedrive_id from pipedrive_issue where code = ${INCOMPLETE_LIST} and resolved_at is null
+  `.execute(base.owner)
+  return rows.map((row) => row.pipedrive_id)
+}
+
 describe('проект задачи и заметки без сделки', () => {
   it('загрузка, опрос и сверка выбирают один', async () => {
     const base = await openBase('home_cases', records)
@@ -163,7 +172,7 @@ describe('проект задачи и заметки без сделки', () =
     expect(rows[0]?.n, 'правки записаны').toBe(CASES.length * 2)
   })
 
-  it('CRM не приняла сделки «Франча» — загрузка и сверка судят по Pipedrive: ALPI не достаётся ничего', async () => {
+  it('CRM не приняла сделки «Франча» — загрузка и сверка судят по Pipedrive, опрос ничего не переносит: ALPI не достаётся ничего', async () => {
     const TASKS = [3990, 3991]
     const NOTES = [4990, 4991]
     const LEADS = [940, 941].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-000000000${n}`)
@@ -175,6 +184,9 @@ describe('проект задачи и заметки без сделки', () =
       const { deals, activities, notes, persons, organizations } = state
       organizations.set(809, { ...organizations.get(805), id: 809, name: 'Організація 809' })
       persons.set(940, person(940))
+      // Своих сделок нет, участник во «Франче»: дом — ALPI.
+      persons.set(942, person(942))
+      state.participants.set(1012, [912, 942])
       // Валюты ZZZ CRM не знает: сделки остаются в проблемах.
       const blocked = { ...deals.get(1002), currency: 'ZZZ', products_count: 0 }
       deals.set(1940, { ...blocked, id: 1940, person_id: 940, org_id: null })
@@ -211,23 +223,59 @@ describe('проект задачи и заметки без сделки', () =
     const right = [...LEADS, 'участник franch', at('franch'), at('franch')]
     await load(base)
     expect(await found(), 'загрузка').toEqual(right)
+
+    // Опрос сделок «Франча» не видит: записанное остаётся, новое ждёт ночи.
+    const TIME = '2026-01-10T10:00:00Z'
+    const { activities, notes, leads } = base.fake.state
+    for (const [i, task] of TASKS.entries()) edit(base, task, NOTES[i] ?? 0, 10)
+    for (const raw of raws({ update_time: TIME })) leads.set(String(raw.id), raw)
+    activities.set(3992, { ...activities.get(3990), id: 3992, update_time: TIME })
+    notes.set(4992, { ...notes.get(4990), id: 4992, update_time: '2026-01-10 10:00:00' })
+    const local = `${LEADS[0]?.slice(0, -1)}2`
+    leads.set(local, lead(local, { person_id: 942, owner_id: OWNER, update_time: TIME }))
+    await poll(base)
+    expect(await found(), 'опрос').toEqual([...LEADS, local, ...right.slice(2)])
+    expect(await places(base, 3992, 4992)).toBe('')
+    const { rows: edited } = await sql<{ n: number }>`
+      select (select count(*) from task where subject = 'Правка 10')::int
+        + (select count(*) from note where text like '%Правка 10%')::int as n
+    `.execute(base.owner)
+    expect(edited[0]?.n, 'правки записаны').toBe(4)
+    leads.delete(local)
+
     for (const [i, task] of TASKS.entries()) edit(base, task, NOTES[i] ?? 0, 11)
     for (const raw of raws({ update_time: '2026-01-11T10:00:00Z' })) {
       base.fake.state.leads.set(String(raw.id), raw)
     }
     await reconcile(base)
-    expect(await found(), 'сверка').toEqual(right)
+    expect(await found(), 'сверка').toEqual([...LEADS, local, ...right.slice(2)])
+    expect(await places(base, 3992, 4992), 'новые дождались').toBe(at('franch'))
+    // Лид того, чей дом — ALPI, получает ответственного ночью, и только тогда тот — участник ALPI.
+    leads.set(local, lead(local, { person_id: 942, owner_id: OWNER, update_time: TIME }))
+    await reconcile(base)
+    const lines = await found()
+    expect(lines.filter((line) => line.startsWith('участник'))).toEqual([
+      'участник alpi',
+      'участник franch',
+    ])
+    expect(lines.filter((line) => line.startsWith(local))[0]).toMatch(/ \S+$/)
   })
 
-  it.each([
-    ['посторонняя сделка исчезла', 'home_gone'],
-    ['сделки и людей «Франча» отдали только по id', 'home_unlisted'],
-    ['одну из них не отдали и по id', 'home_unread'],
-    ['список сделок пришёл пустым', 'home_empty'],
-  ])(
-    'ночью %s — сверка оставляет их на месте',
-    async (_, name) => {
-      const base = await openBase(name, (state) => {
+  it.each(
+    [
+      ['посторонняя сделка исчезла', 'home_gone'],
+      ['сделки и людей «Франча» отдали только по id', 'home_unlisted'],
+      ['одну из них не отдали и по id', 'home_unread'],
+      ['список сделок пришёл пустым', 'home_empty'],
+    ].flatMap(([what, name]) => [
+      ['сверка', what, name],
+      ['повторная загрузка', what, name],
+    ]) as [string, string, string][],
+  )(
+    '%s: %s — задачи, заметки и воронки остаются на месте',
+    async (who, _, name) => {
+      const again = who !== 'сверка'
+      const base = await openBase(again ? `${name}_load` : name, (state) => {
         records(state)
         // У 916 остаётся одна сделка — непрочитанная 1016.
         if (name === 'home_unread') state.deals.delete(1046)
@@ -252,15 +300,23 @@ describe('проект задачи и заметки без сделки', () =
       for (const day of [11, 12]) {
         for (const i of CASES.keys()) edit(base, taskOf(i), noteOf(i), day)
         base.fake.mark()
-        await reconcile(base)
+        if (again) expect(await load(base)).not.toBeNull()
+        else await reconcile(base)
         if (name === 'home_gone') {
-          // По id пропавшую читают один раз, а после удаления — ни разу.
+          // По id пропавшую читают один раз, а после удаления — ни разу; загрузка не удаляет.
           const asked = base.fake.paths().filter((path) => path === '/api/v2/deals/1049')
-          expect(asked).toHaveLength(day === 11 ? 1 : 0)
+          expect(asked).toHaveLength(day === 11 || again ? 1 : 0)
         }
         expect(await all(base)).toEqual(expected)
         expect(await around(base)).toEqual(before)
+        const short = name === 'home_unread' || name === 'home_empty'
+        expect(await incomplete(base)).toEqual(short ? ['deals'] : [])
       }
+      if (name !== 'home_unread') return
+      base.fake.failPath = null
+      await (again ? load(base) : reconcile(base))
+      expect(await incomplete(base), 'список снова полный').toEqual([])
+      expect(await all(base)).toEqual(expected)
     },
     240_000,
   )
@@ -303,6 +359,21 @@ describe('проект задачи и заметки без сделки', () =
       expect(seen.at(-1)).toBe(at('alpi'))
     },
   )
+
+  it('повторная загрузка с полным списком переносит, как прежде: сделка «Франча» теперь в ALPI', async () => {
+    const [task, note] = [taskOf(0), noteOf(0)]
+    const base = await openBase('home_load_moved', (state) => {
+      records(state)
+      state.deals.delete(1046)
+    })
+    await load(base)
+    expect(await places(base, task, note)).toBe(at('franch'))
+    const moved = { update_time: '2026-01-11T09:00:00Z', pipeline_id: 1, stage_id: 11 }
+    base.fake.change('deals', 1016, moved)
+    await load(base)
+    expect(await places(base, task, note)).toBe(at('alpi'))
+    expect(await incomplete(base)).toEqual([])
+  })
 
   it('сделку «Франча» убрал в корзину человек — в Pipedrive она жива, задача остаётся во «Франче»', async () => {
     const [task, note] = [taskOf(0), noteOf(0)]
@@ -370,7 +441,7 @@ describe('проект записи по сделкам в CRM: план под 
     }
     const db = base.app.withPlugin(record)
     const homes = async (entity: PartyEntity, id: number) => [
-      ...(await homeProjects(db, entity, id, null)),
+      ...(await homeProjects(db, entity, id, null)).projects,
     ]
     expect(await homes('contact', 916)).toEqual([franch])
     expect(await homes('organization', 806)).toEqual([franch])
