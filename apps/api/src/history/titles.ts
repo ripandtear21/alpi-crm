@@ -1,5 +1,4 @@
 import { can, FIELD_ENTITY_RESOURCE, type UndoRowTrash } from '@alpi/shared'
-import { sql } from 'kysely'
 import type { Ctx } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'

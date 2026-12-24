@@ -180,9 +180,7 @@ function fieldForPipelines(
 ): FieldDefinitionSummary | null {
   if (access === 'all') return field
   const pipelines =
-    field.pipelines === 'all'
-      ? 'all'
-      : field.pipelines.filter((id) => pipelineAllowed(access, id))
+    field.pipelines === 'all' ? 'all' : field.pipelines.filter((id) => pipelineAllowed(access, id))
   if (pipelines.length === 0) return null
   if (field.required.mode !== 'stages') return { ...field, pipelines }
   const stages = field.required.stages.filter((s) => pipelineAllowed(access, s.pipelineId))
@@ -331,9 +329,7 @@ async function lockField(c: Ctx): Promise<FieldRow | undefined> {
             .selectFrom('field_pipeline as fp')
             .select('fp.field_id')
             .whereRef('fp.field_id', '=', 'field_definition.id')
-            .where(
-              pipelineInAccess(sql.ref('fp.pipeline_id'), editorPermissions(c).pipelines),
-            ),
+            .where(pipelineInAccess(sql.ref('fp.pipeline_id'), editorPermissions(c).pipelines)),
         ),
       ]),
     )
@@ -863,7 +859,6 @@ async function reorderFields(c: Ctx) {
 }
 
 async function archiveField(c: Ctx, deps: FieldsDeps, archived: boolean) {
-  const db = c.get('db')
   const row = await lockField(c)
   if (!row) return fail(c, notFound())
   if (row.purge_requested_at !== null) return fail(c, refuse(409, 'FIELD_PURGE_PENDING'))

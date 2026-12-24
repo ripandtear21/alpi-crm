@@ -506,8 +506,7 @@ async function timeline(
     needsTasks || kinds.includes('webinar_view')
       ? await requestViewer(c.get('db'), c.get('actor'), permissions.pipelines)
       : null
-  const taskScope: TaskScopeRole | null =
-    needsTasks && viewer ? { permissions, viewer } : null
+  const taskScope: TaskScopeRole | null = needsTasks && viewer ? { permissions, viewer } : null
   const mergedIds =
     type === 'deal' && kinds.includes('change')
       ? await mergedDealIds(c.get('db'), entity.value.id, permissions.pipelines)

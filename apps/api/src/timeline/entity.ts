@@ -1,5 +1,4 @@
 import { type Action, can, type Resource } from '@alpi/shared'
-import { sql } from 'kysely'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealAllowed, dealColumns, dealInScope } from '../deals/scope.ts'

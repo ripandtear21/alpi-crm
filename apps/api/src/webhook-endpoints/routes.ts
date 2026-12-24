@@ -7,6 +7,7 @@ import {
   type EventBody,
   type EventType,
   MAX_WEBHOOK_DESCRIPTION_LENGTH,
+  type PipelineAccess,
   WEBHOOK_DELIVERY_STATES,
   WEBHOOK_RETENTION_DAYS,
   WEBHOOK_SECRET_OVERLAP_HOURS,
@@ -23,7 +24,7 @@ import {
   type WebhookEventTypeInfo,
 } from '@alpi/shared'
 import { Hono } from 'hono'
-import { type Kysely, sql, type UpdateQueryBuilder, type UpdateResult } from 'kysely'
+import { type Kysely, type SqlBool, sql, type UpdateQueryBuilder, type UpdateResult } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
 import {
@@ -37,6 +38,7 @@ import {
   refuse,
   UUID,
 } from '../contacts/http.ts'
+import { dealInClosedPipeline, pipelineInAccess } from '../deals/scope.ts'
 import { disableEndpoint, type WebhookDeliveryOptions } from '../events/deliver.ts'
 import { enqueueDeliveries } from '../events/queue.ts'
 import { encryptWebhookSecret, generateWebhookSecret } from '../events/secret.ts'
@@ -143,6 +145,18 @@ function summary(row: EndpointRow): WebhookEndpointSummary {
 
 async function endpointById(db: Kysely<Database>, id: string): Promise<WebhookEndpointSummary> {
   return summary(await selectEndpoints(db).where('e.id', '=', id).executeTakeFirstOrThrow())
+}
+
+/**
+ * Событие `ev` журнала — не о воронке, закрытой роли, и не о её сделке (тикет crm-build/33). Самим
+ * адресам события уходят обо всех сделках проекта: роль того, кто смотрит журнал, на них не влияет.
+ */
+function aboutOpenPipeline(access: PipelineAccess) {
+  if (access === 'all') return sql<SqlBool>`true`
+  const idOf = (field: string) => sql`(ev.body #>> array['data', ${field}])::uuid`
+  const deal = (field: string) => sql`not ${dealInClosedPipeline(idOf(field), access)}`
+  return sql<SqlBool>`(${deal('deal_id')} and ${deal('merged_deal_id')}
+    and (${idOf('pipeline_id')} is null or ${pipelineInAccess(idOf('pipeline_id'), access)}))`
 }
 
 /**
@@ -605,6 +619,7 @@ async function listDeliveries(
           ? sql`(d.created_at, d.id) < (${cursor.v}::timestamptz, ${cursor.id}::uuid)`
           : sql`true`
       }
+      and ${aboutOpenPipeline(c.get('access').permissions.pipelines)}
     order by d.created_at desc, d.id desc
     limit ${limit + 1}
   `.execute(db)

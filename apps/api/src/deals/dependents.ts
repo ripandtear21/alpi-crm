@@ -91,8 +91,7 @@ function dealsChoices(
   deals: readonly ScopedDeal[],
 ): readonly DealsChoice[] {
   if (deals.length === 0) return DEALS_CHOICES
-  const editable =
-    can(actor.permissions, 'deals', 'edit') && deals.every((d) => writable(actor, d))
+  const editable = can(actor.permissions, 'deals', 'edit') && deals.every((d) => writable(actor, d))
   return [
     ...(editable ? ['keep' as const] : []),
     ...(deletable(actor, deals) ? ['trash' as const] : []),

@@ -2,9 +2,9 @@ import type { Database } from '@alpi/db'
 import {
   internationalPhone,
   PHONE_LINK_DIGITS,
+  type PipelineAccess,
   phoneKey,
   phoneLinkKey,
-  type PipelineAccess,
   type Scope,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
