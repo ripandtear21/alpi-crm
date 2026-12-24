@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { ContactTable, Database } from '@alpi/db'
 import {
   type CustomFieldErrorCode,
@@ -660,10 +661,25 @@ export async function lockContactKeys(
   }
 }
 
-/** Блокировки ключей (lockContactKeys) по записанным телефонам и email контакта `id`. */
-async function lockStoredKeys(ctx: Pick<ChangeAuthor, 'db' | 'projectId'>, id: string) {
-  const { phones, emails } = await keysOfContact(ctx.db, id)
-  await lockContactKeys(ctx, phones, emails)
+/**
+ * Контакт под блокировкой (writableContact) вместе с блокировками его записанных телефонов и email
+ * (lockContactKeys). Ключи — до строки контакта, как у updateContact и приёма регистраций: иначе
+ * одновременные восстановление и правка ждали бы друг друга (40P01). Пока ждали строку, ключи мог
+ * сменить другой запрос — и у контакта в корзине (отмена изменений ключа API): тогда блокировки
+ * отпускаются, и всё повторяется с новыми ключами.
+ */
+async function writableWithKeys(ctx: ContactContext, id: string): Promise<Result<ContactRow>> {
+  if (!UUID.test(id)) return writableContact(ctx, id)
+  for (;;) {
+    await sql`savepoint contact_keys`.execute(ctx.db)
+    const locked = await keysOfContact(ctx.db, id)
+    await lockContactKeys(ctx, locked.phones, locked.emails)
+    const found = await writableContact(ctx, id)
+    const same = !found.ok || isDeepStrictEqual(await keysOfContact(ctx.db, id), locked)
+    if (!same) await sql`rollback to savepoint contact_keys`.execute(ctx.db)
+    await sql`release savepoint contact_keys`.execute(ctx.db)
+    if (same) return found
+  }
 }
 
 /** Отметка «возможный дубль» после записи: уже стоящая не меняется, новая — со ссылкой. */
@@ -886,7 +902,8 @@ function labelsOf(view: ContactView): Record<string, string> | undefined {
 /**
  * Правка контакта. Зовут маршруты и отмена изменений ключа (history/key-undo/contact-keys.ts); у
  * отмены `leaving` — email, которые она сейчас уберёт у других контактов: «возможного дубля» с ними
- * нет; `phoneLabels` — подписи возвращаемых номеров.
+ * нет; `phoneLabels` — подписи возвращаемых номеров; `inTrash` — и у контакта в корзине: «возможный
+ * дубль» ему проверит восстановление.
  */
 export async function updateContact(
   ctx: ContactContext,
@@ -895,14 +912,20 @@ export async function updateContact(
   {
     leaving = [],
     phoneLabels,
-  }: { leaving?: readonly LeavingEmail[]; phoneLabels?: ReadonlyMap<string, string> } = {},
+    inTrash = false,
+  }: {
+    leaving?: readonly LeavingEmail[]
+    phoneLabels?: ReadonlyMap<string, string>
+    inTrash?: boolean
+  } = {},
 ): Promise<Result<SavedContactView>> {
   // Ключи — до строки контакта: тот же порядок блокировок, что у приёма регистраций.
   await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
   const found = await writableContact(ctx, id)
   if (!found.ok) return found
   const row = found.value
-  if (row.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
+  const trashed = row.deleted_at !== null
+  if (trashed && !inTrash) return refuse(404, 'CONTACT_NOT_FOUND')
   if (
     input.organizationId &&
     input.organizationId !== row.organization_id &&
@@ -920,7 +943,9 @@ export async function updateContact(
   // Поле «всегда» не очищается; правка других полей старого контакта с пустым полем проходит.
   const cleared = requiredFieldsOutcome(await clearedRequired(ctx, 'contact', null, custom.value))
   if (!cleared.ok) return cleared
-  const duplicateOf = await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
+  const duplicateOf = trashed
+    ? null
+    : await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
   const before = await contactView(ctx, row)
   await ctx.db
     .updateTable('contact')
@@ -1049,10 +1074,7 @@ export async function restoreContact(
   ctx: ContactContext,
   id: string,
 ): Promise<Result<RestoredContactView>> {
-  // Ключи — до строки контакта, как у updateContact и приёма регистраций: иначе одновременные
-  // восстановление и правка ждали бы друг друга (40P01). Ключи контакта в корзине не меняются.
-  if (UUID.test(id)) await lockStoredKeys(ctx, id)
-  const found = await writableContact(ctx, id)
+  const found = await writableWithKeys(ctx, id)
   if (!found.ok) return found
   const row = found.value
   const { deleted_at } = row

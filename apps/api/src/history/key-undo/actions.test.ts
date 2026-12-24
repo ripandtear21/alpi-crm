@@ -703,21 +703,53 @@ describe('отмена новых действий ключа', () => {
       expect(await inTrash('contacts', person)).toBe(true)
     })
 
-    it('ключ вернул контакт, сменил телефон и снова убрал: контакт остаётся в корзине, отчёт не обещает прежний номер', async () => {
-      const key = await newKey()
-      const id = await contact()
-      const { moved, other } = VALUES.phones
-      await send(admin, 'PATCH', `/contacts/${id}`, { phones: [moved] })
-      await send(admin, 'DELETE', `/contacts/${id}`)
-      await send(key, 'POST', `/contacts/${id}/restore`)
-      await send(key, 'PATCH', `/contacts/${id}`, { phones: [other] })
-      await send(key, 'DELETE', `/contacts/${id}`)
+    it.each(['phones', 'emails'] as const)(
+      'ключ вернул контакт, сменил его %s и снова убрал: контакт остаётся в корзине, с прежним',
+      async (field) => {
+        const key = await newKey()
+        const id = await contact()
+        const { moved, other } = VALUES[field]
+        await send(admin, 'PATCH', `/contacts/${id}`, { [field]: [moved] })
+        await send(admin, 'DELETE', `/contacts/${id}`)
+        await send(key, 'POST', `/contacts/${id}/restore`)
+        await send(key, 'PATCH', `/contacts/${id}`, { [field]: [other] })
+        await send(key, 'DELETE', `/contacts/${id}`)
 
-      const report = await undo(key)
-      expect(outcomes(report, id)).toEqual({ deletedAt: 'reverted', phones: 'CONTACT_NOT_FOUND' })
-      expect(await inTrash('contacts', id)).toBe(true)
-      await h.owner.deleteFrom('contact').where('id', '=', id).execute()
-    })
+        const report = await undo(key)
+        expect(outcomes(report, id)).toEqual({ deletedAt: 'reverted', [field]: 'reverted' })
+        expect(await inTrash('contacts', id)).toBe(true)
+        expect(await storedKeys(field, id)).toEqual([moved])
+        await h.owner.deleteFrom('contact').where('id', '=', id).execute()
+      },
+    )
+
+    it.each([
+      { field: 'phones', edited: false },
+      { field: 'emails', edited: false },
+      { field: 'phones', edited: true },
+      { field: 'emails', edited: true },
+    ] as const)(
+      'ключ вернул контакт, отдал ему чужой $field и снова убрал (прежнего потом правил человек: $edited) — номер ровно у одного',
+      async ({ field, edited }) => {
+        const key = await newKey()
+        const [from, to] = [await contact(), await contact()]
+        const { moved, other } = VALUES[field]
+        await send(admin, 'PATCH', `/contacts/${from}`, { [field]: [moved] })
+        await send(admin, 'DELETE', `/contacts/${to}`)
+        await send(key, 'POST', `/contacts/${to}/restore`)
+        await moveKey(field, key, from, to)
+        await send(key, 'DELETE', `/contacts/${to}`)
+        if (edited) await send(admin, 'PATCH', `/contacts/${from}`, { [field]: [other] })
+
+        const report = await undo(key)
+        expect(outcomes(report, from)).toEqual({ [field]: edited ? 'CHANGED_AFTER' : 'reverted' })
+        expect(outcomes(report, to)[field]).toBe(edited ? 'CONTACT_KEY_NOT_RETURNED' : 'reverted')
+        expect(await inTrash('contacts', to)).toBe(true)
+        expect(await storedKeys(field, from)).toEqual([edited ? other : moved])
+        expect(await storedKeys(field, to)).toEqual(edited ? [moved] : [])
+        await h.owner.deleteFrom('contact').where('id', 'in', [from, to]).execute()
+      },
+    )
 
     it.each([
       { edited: false, left: [[VALUES.phones.moved], [], []] },

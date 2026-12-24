@@ -86,6 +86,27 @@ describe('экран пользователей', () => {
     )
   })
 
+  it.each([
+    [
+      'uk',
+      'Приймає нові угоди: Олена',
+      /Позначку читають зовнішні сервіси.*Сама CRM за нею нічого/,
+    ],
+    [
+      'ru',
+      'Принимает новые сделки: Олена',
+      /Отметку читают внешние сервисы.*Сама CRM по ней ничего/,
+    ],
+  ] as const)(
+    '%s: у галочки «Приймає нові угоди» — пояснение, что её читают внешние сервисы (тикет crm-integrations-api/31)',
+    async (language, name, text) => {
+      await renderAt('/settings/users', language)
+      const checkbox = await screen.findByRole('checkbox', { name })
+      const hint = document.getElementById(checkbox.getAttribute('aria-describedby') ?? '')
+      expect(hint?.textContent).toMatch(text)
+    },
+  )
+
   it('новый пользователь: временный пароль показан один раз, копируется', async () => {
     const writeText = vi.fn(async () => {})
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })

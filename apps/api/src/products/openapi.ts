@@ -1,10 +1,18 @@
+import { MAX_PRODUCT_NAME_LENGTH } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { requirePermission } from '../middleware/permissions.ts'
-import { IdSchema, IsoTimeSchema, jsonContent, keyRoute, pathParams } from '../openapi/openapi.ts'
+import {
+  IdSchema,
+  IsoTimeSchema,
+  jsonBody,
+  jsonContent,
+  keyRoute,
+  pathParams,
+} from '../openapi/openapi.ts'
 
-// Каталог товаров для ключа API (тикет crm-integrations-api/02): только чтение, право «товари:
-// бачити». Список отдаётся целиком, массивом, как поля и метки: его же читает apps/web.
-// Создание и изменение товара ключу не открыты. Примеры — выдуманные.
+// Каталог товаров для ключа API: чтение (тикет crm-integrations-api/02), создание и изменение (тикет
+// crm-integrations-api/31) — с правами «товари» его роли. Список отдаётся целиком, массивом, как поля
+// и метки: его же читает apps/web. Те же маршруты обслуживают и сессию. Примеры — выдуманные.
 
 const PRODUCT_ID = 'c4a7e1d9-3b6f-4d28-9e5a-7f0b2c8d6e41'
 
@@ -54,6 +62,69 @@ export const listProductsRoute = keyRoute({
   responses: {
     200: { description: 'Товары', content: jsonContent(z.array(ProductSchema), [PRODUCT_EXAMPLE]) },
   },
+})
+
+const PriceInput = z
+  .number()
+  .min(0)
+  .nullable()
+  .optional()
+  .openapi({ description: 'До двух знаков после запятой; null — убрать цену' })
+
+const ProductInput = {
+  name: z.string().openapi({ maxLength: MAX_PRODUCT_NAME_LENGTH }),
+  prices: z
+    .strictObject({ EUR: PriceInput, UAH: PriceInput, USD: PriceInput })
+    .openapi({ description: 'Меняются только названные валюты' }),
+}
+
+const CreateProductBody = z.strictObject({
+  name: ProductInput.name,
+  prices: ProductInput.prices.optional(),
+})
+
+const UpdateProductBody = z.strictObject({
+  name: ProductInput.name.optional(),
+  prices: ProductInput.prices.optional(),
+  archived: z
+    .boolean()
+    .optional()
+    .openapi({ description: 'true — в архив, false — вернуть из архива' }),
+})
+
+const productResponse = (description: string) => ({
+  description,
+  content: jsonContent(ProductSchema, PRODUCT_EXAMPLE),
+})
+
+export const createProductRoute = keyRoute({
+  method: 'post',
+  path: '/',
+  tags: ['Справочники'],
+  summary: 'Добавить товар',
+  description:
+    'Новый товар каталога. Название может повторяться: проверки «такой уже есть» нет, повтор ' +
+    'запроса защищает `Idempotency-Key`. Неверное тело — 400 `INVALID_PRODUCT` с путём в ' +
+    '`details.path`. Право «товары: создавать».',
+  middleware: [requirePermission('products', 'create')],
+  request: jsonBody(CreateProductBody, { name: 'Бронь', prices: { EUR: 50, UAH: 2100 } }),
+  responses: { 201: productResponse('Товар добавлен') },
+})
+
+export const updateProductRoute = keyRoute({
+  method: 'put',
+  path: '/{id}',
+  tags: ['Справочники'],
+  summary: 'Изменить товар',
+  description:
+    'Меняются только переданные поля. Товар не удаляется, а уходит в архив: `archived: true`. ' +
+    'Строки сделок с этим товаром не меняются. Право «товары: изменять».',
+  middleware: [requirePermission('products', 'edit')],
+  request: {
+    params: pathParams({ id: PRODUCT_ID }),
+    ...jsonBody(UpdateProductBody, { prices: { USD: 55 } }),
+  },
+  responses: { 200: productResponse('Товар после изменения') },
 })
 
 export const getProductRoute = keyRoute({

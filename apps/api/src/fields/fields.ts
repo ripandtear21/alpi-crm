@@ -19,7 +19,14 @@ import {
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
-import { recordInRequest } from '../audit/record.ts'
+import { audit, recordInRequest } from '../audit/record.ts'
+import {
+  authorOf,
+  createdByKey,
+  diffFields,
+  type RequestAuthor,
+  recordChanges,
+} from '../change-log/record.ts'
 import { type Ctx, fail, readBody, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { isoOrNull, readIds, reorder } from '../pipelines/directory.ts'
@@ -35,7 +42,12 @@ import {
   readNames,
   unknownKey,
 } from './common.ts'
-import { getFieldRoute, listFieldsRoute } from './openapi.ts'
+import {
+  createFieldOptionRoute,
+  getFieldRoute,
+  listFieldsRoute,
+  updateFieldOptionRoute,
+} from './openapi.ts'
 
 // Описания пользовательских полей и варианты списков (тикет crm-fields/01; spec.md MVP, раздел
 // 3.3): `/api/v1/fields?entity=deal|contact|organization`, `/api/v1/fields/:id/options`.
@@ -57,6 +69,9 @@ import { getFieldRoute, listFieldsRoute } from './openapi.ts'
 //   значениями удаляется окончательно не раньше чем через 30 дней после архивирования —
 //   фоновой задачей (purge.ts), которая убирает ключ поля из `custom` всех записей.
 // - Создание поля не меняет ни одной записи.
+// - Варианты списка добавляет и меняет и ключ API (тикет crm-integrations-api/31); порядок вариантов,
+//   сами поля и группы — только сессия. Правки варианта пишутся и в историю (change_log) — для
+//   отмены изменений ключа (history/key-undo/directories.ts).
 // - Права на группы (тикет crm-fields/03): поле скрытой от роли группы для изменяющих запросов —
 //   как несуществующее (тот же ответ), скрытая группа — тоже; создать поле в группе и перенести
 //   поле между группами можно, только если у роли «изменять» на обе группы, иначе 403
@@ -122,9 +137,16 @@ const FIELD_COLUMNS = [
   'index_token',
 ] as const
 
-const OPTION_COLUMNS = ['id', 'field_id', 'name_uk', 'name_ru', 'position', 'archived_at'] as const
+export const OPTION_COLUMNS = [
+  'id',
+  'field_id',
+  'name_uk',
+  'name_ru',
+  'position',
+  'archived_at',
+] as const
 
-interface OptionRow {
+export interface OptionRow {
   id: string
   field_id: string
   name_uk: string
@@ -874,6 +896,77 @@ async function lockOptionField(c: Ctx): Promise<FieldRow | FieldsRefusal> {
 const isRefusal = (value: FieldRow | FieldsRefusal): value is FieldsRefusal =>
   'ok' in value && value.ok === false
 
+/** Поле варианта в истории → столбец; по ним же отмена возвращает прежнее (history/key-undo). */
+export const OPTION_FIELDS = {
+  nameUk: 'name_uk',
+  nameRu: 'name_ru',
+  archivedAt: 'archived_at',
+} as const
+
+/** Поля варианта в истории. */
+export function optionHistory(row: OptionRow) {
+  return {
+    nameUk: row.name_uk,
+    nameRu: row.name_ru,
+    archivedAt: isoOrNull(row.archived_at),
+  } satisfies Record<keyof typeof OPTION_FIELDS, unknown>
+}
+
+/** Что меняется у варианта: столбцы. */
+export type OptionChange = {
+  name_uk?: string
+  name_ru?: string | null
+  archived_at?: Date | string | null
+}
+
+/**
+ * Меняет заблокированный вариант `option` поля `field`, с журналом и историей. Значения записей не
+ * меняются: они хранят id варианта. Всё уже как в `set` — ничего не пишет.
+ */
+export async function changeOption(
+  author: RequestAuthor,
+  field: { name_uk: string; code: string },
+  option: OptionRow,
+  set: OptionChange,
+): Promise<OptionRow> {
+  const changed = Object.fromEntries(
+    Object.entries(set).filter(([column, value]) => value !== option[column as keyof OptionChange]),
+  ) as OptionChange
+  if (Object.keys(changed).length === 0) return option
+  const { db, projectId } = author
+  const row = await db
+    .updateTable('field_option')
+    .set({ ...changed, updated_at: sql`now()` })
+    .where('id', '=', option.id)
+    .returning(OPTION_COLUMNS)
+    .executeTakeFirstOrThrow()
+  const changes = diffFields(optionHistory(option), optionHistory(row))
+  // В журнале архив — «да» или «нет», как в теле запроса.
+  const valuesOf = (side: 'before' | 'after') =>
+    Object.fromEntries(
+      changes.map((change) =>
+        change.field === 'archivedAt'
+          ? ['archived', change[side] !== null]
+          : [change.field, change[side]],
+      ),
+    )
+  await audit.record(db, projectId, {
+    action: 'field_option.updated',
+    actorId: author.actorId,
+    actorApiKeyId: author.actorApiKeyId ?? null,
+    ip: author.ip ?? null,
+    entity: { type: 'field_option', id: option.id },
+    details: {
+      name: field.name_uk,
+      code: field.code,
+      before: valuesOf('before'),
+      after: valuesOf('after'),
+    },
+  })
+  await recordChanges(author, { type: 'field_option', id: option.id }, changes)
+  return row
+}
+
 async function createOption(c: Ctx) {
   const body = await readBody(c)
   if (!body) return fail(c, invalid(''))
@@ -884,15 +977,16 @@ async function createOption(c: Ctx) {
   const field = await lockOptionField(c)
   if (isRefusal(field)) return fail(c, field)
   const db = c.get('db')
+  const author = authorOf(c)
   const row = await db
     .insertInto('field_option')
     .values({
-      project_id: c.get('projectId'),
+      project_id: author.projectId,
       field_id: field.id,
       name_uk: names.nameUk ?? '',
       name_ru: names.nameRu ?? null,
       position: await nextPosition(db, 'field_option', 'field_id', field.id),
-      created_by: c.get('session').user.id,
+      created_by: author.actorId,
     })
     .returning(OPTION_COLUMNS)
     .executeTakeFirstOrThrow()
@@ -901,6 +995,7 @@ async function createOption(c: Ctx) {
     entity: { type: 'field_option', id: row.id },
     details: { name: field.name_uk, code: field.code, after: { nameUk: row.name_uk } },
   })
+  await recordChanges(author, { type: 'field_option', id: row.id }, createdByKey(author))
   return c.json<FieldOptionSummary>(optionSummary(row), 201)
 }
 
@@ -929,36 +1024,14 @@ async function updateOption(c: Ctx, deps: FieldsDeps) {
     : undefined
   if (!option) return fail(c, notFound())
 
-  const before: Record<string, unknown> = {}
-  const after: Record<string, unknown> = {}
-  const set: Record<string, unknown> = {}
-  if (names.nameUk !== undefined && names.nameUk !== option.name_uk) {
-    before.nameUk = option.name_uk
-    after.nameUk = names.nameUk
-    set.name_uk = names.nameUk
-  }
-  if (names.nameRu !== undefined && names.nameRu !== option.name_ru) {
-    before.nameRu = option.name_ru
-    after.nameRu = names.nameRu
-    set.name_ru = names.nameRu
-  }
+  const set: OptionChange = {}
+  if (names.nameUk !== undefined) set.name_uk = names.nameUk
+  if (names.nameRu !== undefined) set.name_ru = names.nameRu
+  // Повторная архивация не сдвигает отметку.
   if (archived !== undefined && archived !== (option.archived_at !== null)) {
-    before.archived = !archived
-    after.archived = archived
     set.archived_at = archived ? deps.now() : null
   }
-  if (Object.keys(set).length === 0) return c.json<FieldOptionSummary>(optionSummary(option))
-  const row = await db
-    .updateTable('field_option')
-    .set({ ...set, updated_at: sql`now()` })
-    .where('id', '=', option.id)
-    .returning(OPTION_COLUMNS)
-    .executeTakeFirstOrThrow()
-  await recordInRequest(c, {
-    action: 'field_option.updated',
-    entity: { type: 'field_option', id: option.id },
-    details: { name: field.name_uk, code: field.code, before, after },
-  })
+  const row = await changeOption(authorOf(c), field, option, set)
   return c.json<FieldOptionSummary>(optionSummary(row))
 }
 
@@ -994,8 +1067,8 @@ async function reorderOptions(c: Ctx) {
 
 /** Маршруты описаний полей и вариантов: `/api/v1/fields`. */
 export function fieldsRoutes(deps: FieldsDeps) {
-  // Чтение открыто и ключу API — `openapi()` с keyRoute (openapi.ts); изменение — только сессии:
-  // ключ получает 403 API_KEY_NOT_ALLOWED (тикет crm-integrations-api/01).
+  // Чтение и варианты списка открыты и ключу API — `openapi()` с keyRoute (openapi.ts); остальное —
+  // только сессии: ключ получает 403 API_KEY_NOT_ALLOWED.
   const app = new OpenAPIHono<PermissionsEnv>({ defaultHook: refusalHook('INVALID_INPUT') })
   app.openapi(listFieldsRoute, async (c) => {
     const { entity, includeArchived } = c.req.valid('query')
@@ -1010,6 +1083,10 @@ export function fieldsRoutes(deps: FieldsDeps) {
     return typed(c.json<FieldDefinitionSummary[]>(visible.map((f) => fieldFor(c, f))))
   })
   app.openapi(getFieldRoute, async (c) => typed(await readField(c)))
+  app.openapi(createFieldOptionRoute, async (c) => typed(await createOption(c)))
+  // …/options/order — до …/options/:optionId: иначе «order» читался бы как id варианта.
+  app.put('/:id/options/order', requirePermission('fields', 'edit'), reorderOptions)
+  app.openapi(updateFieldOptionRoute, async (c) => typed(await updateOption(c, deps)))
   return (
     app
       .post('/', requirePermission('fields', 'create'), (c) => createField(c, deps))
@@ -1021,10 +1098,5 @@ export function fieldsRoutes(deps: FieldsDeps) {
         archiveField(c, deps, false),
       )
       .delete('/:id', requirePermission('fields', 'delete'), (c) => deleteField(c, deps))
-      .post('/:id/options', requirePermission('fields', 'edit'), createOption)
-      .put('/:id/options/order', requirePermission('fields', 'edit'), reorderOptions)
-      .put('/:id/options/:optionId', requirePermission('fields', 'edit'), (c) =>
-        updateOption(c, deps),
-      )
   )
 }
