@@ -20,6 +20,7 @@ import {
   parseCustomRef,
   parseFilter,
   phoneQuery,
+  phoneSearchDigits,
   type RelativeDate,
   relativeDayRange,
   type StageEntryValue,
@@ -435,11 +436,18 @@ const CONTACT_KEYS = {
   phone: {
     table: sql.table('contact_phone'),
     // Цифры номера хранит база (phone_digits, migrations/0075); от значения остаются тоже только
-    // цифры — экранировать для LIKE нечего. Полный номер — как в быстром поиске (phoneQuery).
+    // цифры — экранировать для LIKE нечего.
     matches: ({ value }: FilterCondition) => {
+      const typed = phoneSearchDigits(String(value))
+      const has = (digits: string) => sql<SqlBool>`k.phone_digits like ${CAST.text(`%${digits}%`)}`
+      // Полный номер — ещё и в международном виде, как в быстром поиске (phoneQuery): лишний ноль
+      // («+380 (067) …») не мешает. Введённые цифры ищутся всегда: «067 … доб. 12» и «8 (067) …»
+      // хранятся без кода страны. Когда они — часть полного номера, хватает их одних.
       const phone = phoneQuery(String(value))
-      const digits = 'full' in phone ? phone.full.replace('+', '') : phone.part
-      return sql<SqlBool>`(k.phone_digits like ${CAST.text(`%${digits}%`)})`
+      const full = 'full' in phone ? phone.full.replace('+', '') : typed
+      return full.includes(typed)
+        ? sql<SqlBool>`(${has(typed)})`
+        : sql<SqlBool>`(${has(typed)} or ${has(full)})`
     },
   },
   email: {

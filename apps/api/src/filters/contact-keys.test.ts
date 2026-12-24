@@ -46,16 +46,20 @@ describe('условия по телефону, email и заявке', () => {
     const seeds: Record<Deal, Parameters<DealList['contact']>[0]> = {
       mine: {
         createdBy: s.own.id,
-        phones: ['+380670001101', '+38 (050) 000-22-02'],
+        phones: ['+380670001101', '+38 (050) 000-22-02', '067 000 77 07 доб. 12'],
         emails: ['olena@example.com', 'olena.druga@example.org'],
       },
       foreign: {
         createdBy: s.admin.id,
-        phones: ['+380670003303', '+380500004404'],
+        phones: ['+380670003303', '+380500004404', '8 (067) 000-88-08'],
         emails: ['taras@example.com', 'taras.druhyi@example.org'],
       },
       mates: { createdBy: s.mate.id, phones: ['+380670005505'], emails: ['mate@example.com'] },
-      trashed: { createdBy: s.own.id, phones: ['+380670006606'], emails: ['trash@example.com'] },
+      trashed: {
+        createdBy: s.own.id,
+        phones: ['+380670006606', '067 000 99 09 доб. 3'],
+        emails: ['trash@example.com'],
+      },
       bare: { createdBy: s.own.id },
     }
     for (const deal of DEALS) {
@@ -175,6 +179,9 @@ describe('условия по телефону, email и заявке', () => {
       ['(050) 000', ['foreign', 'mine']],
       // Полный номер с лишним нулём — как в быстром поиске (phoneQuery).
       ['+380 (067) 000-11-01', ['mine']],
+      // Номер с добавочным и номер с восьмёркой хранятся без кода страны.
+      ['067 000 77 07', ['mine']],
+      ['067 000 88 08', ['foreign']],
       ['999999', []],
     ] as [string, Deal[]][]) {
       expect(await found('admin', phone(value)), value).toEqual(expected)
@@ -224,11 +231,19 @@ describe('условия по телефону, email и заявке', () => {
       foreign: [
         phone('380670003303'),
         phone('0500004404'),
+        // Полный номер ищется двумя вариантами цифр: чужой контакт не отвечает ни одному.
+        phone('+380 (067) 000-33-03'),
+        phone('067 000 88 08'),
         email('contains', 'taras'),
         email('eq', 'taras.druhyi@example.org'),
       ],
       mates: [phone('380670005505'), email('eq', 'mate@example.com')],
-      trashed: [phone('380670006606'), email('eq', 'trash@example.com')],
+      trashed: [
+        phone('380670006606'),
+        phone('+380 (067) 000-66-06'),
+        phone('067 000 99 09'),
+        email('eq', 'trash@example.com'),
+      ],
       mine: [phone('380670001101'), email('eq', 'olena@example.com')],
     } satisfies Partial<Record<Deal, object[]>>
     const sees: Record<Reader, Deal[]> = {
