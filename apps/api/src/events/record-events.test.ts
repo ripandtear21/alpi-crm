@@ -675,23 +675,19 @@ describe('события об изменении записей', () => {
       await h.addMember(project, from.id, 'manager')
       const person = await contact({ owner_id: from.id })
       const id = await deal({ owner_id: from.id })
-      await check(
-        user(admin),
-        async () => {
-          const job = await send<BulkJobSummary>(
-            admin,
-            'POST',
-            `/members/${from.id}/transfer`,
-            { kinds: ['deals', 'contacts'], toUserIds: [admin.id] },
-            ops.app,
-          )
-          await ops.run(job.id)
-        },
-        [
-          ['deal.owner_changed', id],
-          ['contact.updated', person, ['ownerId']],
-        ],
-      )
+      await check(user(admin), async () => {
+        const job = await send<BulkJobSummary>(
+          admin,
+          'POST',
+          `/members/${from.id}/transfer`,
+          { kinds: ['deals', 'contacts'], toUserIds: [admin.id] },
+          ops.app,
+        )
+        await ops.run(job.id)
+      }, [
+        ['deal.owner_changed', id],
+        ['contact.updated', person, ['ownerId']],
+      ])
     })
   })
 
@@ -705,13 +701,9 @@ describe('события об изменении записей', () => {
       const id = await deal({ primary_contact_id: second })
       const moved: Sent = ['deal.updated', id, ['primaryContactId']]
       let merge = ''
-      await check(
-        user(admin),
-        async () => {
-          merge = await mergeInto(`/contacts/${survivor}`, { merge_contact_id: second })
-        },
-        [['contact.merged', survivor], moved],
-      )
+      await check(user(admin), async () => {
+        merge = await mergeInto(`/contacts/${survivor}`, { merge_contact_id: second })
+      }, [['contact.merged', survivor], moved])
       await check(user(admin), () => send(admin, 'POST', `/merges/${merge}/undo`), [
         ['contact.unmerged', survivor],
         moved,
@@ -723,13 +715,9 @@ describe('события об изменении записей', () => {
       const survivor = await deal({ primary_contact_id: person })
       const second = await deal({ primary_contact_id: person, title: `${FAKE.title} 4` })
       let merge = ''
-      await check(
-        user(admin),
-        async () => {
-          merge = await mergeInto(`/deals/${survivor}`, { merge_deal_id: second })
-        },
-        [['deal.merged', survivor]],
-      )
+      await check(user(admin), async () => {
+        merge = await mergeInto(`/deals/${survivor}`, { merge_deal_id: second })
+      }, [['deal.merged', survivor]])
       await check(user(admin), () => send(admin, 'POST', `/merges/${merge}/undo`), [
         ['deal.unmerged', survivor],
       ])
