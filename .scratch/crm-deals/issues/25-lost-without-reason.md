@@ -1,7 +1,8 @@
 # Проигрыш без причины: требовать её — настройка проекта
 
 Type: task
-Status: ready-for-agent
+Status: done 2026-12-24T02:30Z
+PR: #473
 Blocked by: none
 Source: пункт 12 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии
 
@@ -32,12 +33,17 @@ Source: пункт 12 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты API: проигрыш без причины проходит; с включённой настройкой — отказ человеку и ключу; причина из справочника и текстом — как раньше; обе сразу — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lost-without-reason.test.ts --maxWorkers 1` exit 0 · mac - · 4a8e0f63d9c74b3d9f2077c6baf6a155725c096e
+  - evidence: review pass · PR #473 · - - · 52c1f159329cb1f7a585cbc0ba32cca5b3077317
 - [ ] Тесты: отбор «причина пуста», слияние, отмена проигрыша, выгрузка, событие с пустой причиной.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/lost-without-reason.test.ts --maxWorkers 1` exit 0 · mac - · 4a8e0f63d9c74b3d9f2077c6baf6a155725c096e
+  - evidence: review pass · PR #473 · - - · 52c1f159329cb1f7a585cbc0ba32cca5b3077317
 - [ ] Миграция вперёд и назад, отказ отката; тест изоляции проектов.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/lost-without-reason.test.ts packages/db/src/project-isolation.test.ts --maxWorkers 1` exit 0 · mac - · 4a8e0f63d9c74b3d9f2077c6baf6a155725c096e
+  - evidence: review pass · PR #473 · - - · 52c1f159329cb1f7a585cbc0ba32cca5b3077317
 - [ ] Снимки 390 и 1440 px, обе темы: окно проигрыша в двух состояниях настройки, сама настройка, карточка без причины. Данные выдуманные.
+  - evidence: review pass · PR #473 · - - · 52c1f159329cb1f7a585cbc0ba32cca5b3077317
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51480796083 · ci - · 52c1f159329cb1f7a585cbc0ba32cca5b3077317
 
 Проверка: линза `correctness`, по снимкам — вид.
 

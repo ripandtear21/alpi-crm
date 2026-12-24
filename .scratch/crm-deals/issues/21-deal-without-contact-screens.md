@@ -1,7 +1,7 @@
 # Сделка без контакта: экраны
 
 Type: task
-Status: ready-for-agent
+Status: open 2026-12-24T02:19Z
 Blocked by: 19, 20
 Source: пункт 5 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
 

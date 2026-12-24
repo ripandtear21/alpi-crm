@@ -1,7 +1,8 @@
 # Задача без даты
 
 Type: task
-Status: ready-for-agent
+Status: done 2026-12-24T02:30Z
+PR: #472
 Risk: high
 Blocked by: none
 Source: пункт 6 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -47,19 +48,26 @@ Source: пункт 6 решения владельца 2026-12-24 (`.scratch/crm
 
 - [ ] Тесты API: создать без даты, снять, поставить; время без даты и одна дата из двух — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/without-date.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
+  - evidence: review pass · PR #472 · - - · bf92ca22684353de4ff33676ff9ca58c8d97ae73
 - [ ] Тест списка: 120 задач, из них 50 без даты, страницами — ни одна не пропущена и не повторена; одинаковое время у нескольких.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/without-date.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
+  - evidence: review pass · PR #472 · - - · bf92ca22684353de4ff33676ff9ca58c8d97ae73
 - [ ] Тесты просроченности, напоминания (дату сняли до срока), метки следующей задачи в трёх состояниях, фильтров «пусто» и «раньше».
   - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/without-date.test.ts apps/api/src/deals/next-task.test.ts apps/api/src/filters/tasks.test.ts apps/api/src/filters/related.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/next-task.test.ts apps/api/src/deals/next-task-volume.test.ts apps/api/src/tasks` exit 0 · mac - · d6937152dcb83debde2ef41bcc553cc6202c96f3
+  - evidence: review pass · PR #472 · - - · bf92ca22684353de4ff33676ff9ca58c8d97ae73
 - [ ] Миграция вперёд и назад, отказ отката; тест изоляции проектов.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/task-without-date.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
   - evidence: test-run pass · `pnpm vitest run packages/db/src/task-without-date.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · d6937152dcb83debde2ef41bcc553cc6202c96f3
+  - evidence: review pass · PR #472 · - - · bf92ca22684353de4ff33676ff9ca58c8d97ae73
 - [ ] План запроса списка на 600 тысячах задач использует индекс, время страницы записано в «Результат».
   - evidence: test-run pass · `ALPI_TASKS_VOLUME=600000 pnpm vitest run apps/api/src/tasks/list-volume.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
+  - evidence: review pass · PR #472 · - - · bf92ca22684353de4ff33676ff9ca58c8d97ae73
 - [ ] Снимки 390 и 1440 px, обе темы: форма, список с группой «Без дати», календарь, метка в сделке. Данные выдуманные.
   - evidence: screenshot pass · 22 снимка .scratch/crm-tasks/evidence/16-*.png, 1440 и 390 px, обе темы · mac dev · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
+  - evidence: review pass · PR #472 · - - · bf92ca22684353de4ff33676ff9ca58c8d97ae73
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51477440749 · ci - · bf92ca22684353de4ff33676ff9ca58c8d97ae73
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: миграция, переход по страницам, скорость), по снимкам — вид.
 

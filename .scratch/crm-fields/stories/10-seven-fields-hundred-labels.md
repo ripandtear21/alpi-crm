@@ -211,3 +211,25 @@ Code: `apps/web/src/routes/settings/labels-page.tsx:284-291` · key lines: 284, 
 3. Сливают две сделки по 60 разных меток. Что станет с двадцатью лишними?
    - Ответ: они не переносятся и записываются в слияние отдельным видом, поэтому их видно и в предпросмотре, и после.
    - Строки: `apps/api/src/merge/deal-registry.ts:410-414`
+
+## 12. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> PR #475, проверена голова f1e6bf9d. На карточке канбана до 7 полей, у сделки до 100 меток, в проекте до 1000. Три мелкие находки первого круга исправлены: окно фильтра называет предел 200 значений, метка на сотой строке не пропадает при сдвиге, одновременные постановки у границы 100 закрыты тестом. Миграция 0074, main влит.
+>
+> Act on: none
+> CI: прогон 51484808276 на f1e6bf9d — зелёный.
+>
+> Could not verify: фокус кнопок порядка у проверяющего — только в среде тестов, в Chromium его смотрел исполнитель
+> Consider: `apps/web/src/components/filter-menu/quick-conditions.tsx:98` — в быстром условии 201-я метка молча снимает всё условие; записано в crm-deals/19
+> Noted: ответ канбана при 100 метках у каждой сделки — около 240 тыс. символов до сжатия
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 501391
+
+Code: `apps/web/src/components/filter-menu/quick-conditions.tsx:98-98` · key lines: 98
+
+```tsx
+    const parsed = parseFilter(entity, { and: [conditionOf(draft)] }, customFields)
+```

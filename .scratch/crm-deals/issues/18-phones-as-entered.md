@@ -1,7 +1,8 @@
 # Телефоны: хранить номер как введён, один номер — у нескольких клиентов
 
 Type: task
-Status: ready-for-agent
+Status: done 2026-12-24T02:30Z
+PR: #474
 Risk: high
 Blocked by: none
 Source: пункты 1, 3 и 4 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -69,21 +70,29 @@ Source: пункты 1, 3 и 4 решения владельца 2026-12-24 (`.s
 - [ ] Тест функции ключа: каждая строка таблицы, добавочный, короткий номер, «0671234567» = «+380671234567», «612345678» не равен ни +34…, ни +380….
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/phone.test.ts packages/db/src/phones-as-entered.test.ts packages/db/src/project-isolation.test.ts packages/db/src/task-without-date.test.ts` exit 0 · mac - · 71d462febd843b0e9f13cb05cf62496c23e158b0
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/phone.test.ts packages/shared/src/fields packages/shared/src/filters packages/db/src/phones-as-entered.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 6b1a9d83c1846998365892aa676f61f837143927
+  - evidence: review pass · PR #474 · - - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 - [ ] Тесты API: непривычный номер сохранён и вернулся тем же текстом; один номер у трёх клиентов; номер у клиента вне доступа — видно только менеджера; `?phone=` с точными и неоднозначными совпадениями; текст без цифр — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/merge apps/api/src/history apps/api/src/search apps/api/src/duplicates apps/api/src/tasks apps/api/src/timeline apps/api/src/openapi` exit 0 · mac - · 71d462febd843b0e9f13cb05cf62496c23e158b0
+  - evidence: review pass · PR #474 · - - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 - [ ] Тест: два одновременных создания с одним номером в разной записи выполняются по очереди, взаимной блокировки нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/merge apps/api/src/history apps/api/src/search apps/api/src/duplicates apps/api/src/tasks apps/api/src/timeline apps/api/src/openapi` exit 0 · mac - · 71d462febd843b0e9f13cb05cf62496c23e158b0
+  - evidence: review pass · PR #474 · - - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 - [ ] Тесты поиска по 3–4 цифрам, полному номеру и с пробелами; поиска дублей с общим номером выше порога.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/merge apps/api/src/history apps/api/src/search apps/api/src/duplicates apps/api/src/tasks apps/api/src/timeline apps/api/src/openapi` exit 0 · mac - · 71d462febd843b0e9f13cb05cf62496c23e158b0
+  - evidence: review pass · PR #474 · - - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 - [ ] Тесты слияния и отката, отмены изменений ключа, восстановления из корзины: текст, ключ и подпись на месте, отказа из-за номера нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/merge apps/api/src/history apps/api/src/search apps/api/src/duplicates apps/api/src/tasks apps/api/src/timeline apps/api/src/openapi` exit 0 · mac - · 71d462febd843b0e9f13cb05cf62496c23e158b0
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/merge apps/api/src/history apps/api/src/deals apps/api/src/openapi apps/api/src/filters/custom-fields.test.ts apps/api/src/search apps/api/src/duplicates apps/api/src/seed` exit 0 · mac - · 6b1a9d83c1846998365892aa676f61f837143927
+  - evidence: review pass · PR #474 · - - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 - [ ] Тест миграции вперёд и назад, отказ отката на каждом виде новых данных; тест изоляции проектов.
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/phone.test.ts packages/db/src/phones-as-entered.test.ts packages/db/src/project-isolation.test.ts packages/db/src/task-without-date.test.ts` exit 0 · mac - · 71d462febd843b0e9f13cb05cf62496c23e158b0
   - evidence: test-run pass · `pnpm vitest run packages/shared/src/phone.test.ts packages/shared/src/fields packages/shared/src/filters packages/db/src/phones-as-entered.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 6b1a9d83c1846998365892aa676f61f837143927
+  - evidence: review pass · PR #474 · - - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 - [ ] План запроса поиска и `?phone=` на 150 тысячах контактов использует индекс.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/merge apps/api/src/history apps/api/src/search apps/api/src/duplicates apps/api/src/tasks apps/api/src/timeline apps/api/src/openapi` exit 0 · mac - · 71d462febd843b0e9f13cb05cf62496c23e158b0
+  - evidence: review pass · PR #474 · - - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51490828090 · ci - · 3b83174f261b8897c8f3919ee6bcebea358cd162
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: доступ к чужим клиентам, склейка людей, миграция).
 
