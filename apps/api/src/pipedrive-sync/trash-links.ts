@@ -1,6 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely'
 import { pipedriveIds } from '../contacts/contacts.ts'
+import { trashedBySomeone } from '../trash/mark.ts'
 import { withSyncProject } from './context.ts'
 import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
 
@@ -70,7 +71,7 @@ interface CopyState {
  * версии нет ни в проекте, куда она идёт (`own`), ни в других. Переезд сделки в другой проект такую
  * запись не возвращает: ни из корзины, ни новой копией. Вернёт её только более новая версия из
  * Pipedrive; с этого момента она жива, хотя прежняя копия и осталась в корзине пользователя с той же
- * версией (retireIn). Корзину синхронизации выдаёт пустой `deleted_by` (trashRow).
+ * версией (retireIn). Корзину синхронизации выдаёт пустой автор (trashRow).
  */
 export function deletedByUser(
   own: CopyState | null,
@@ -83,19 +84,21 @@ export function deletedByUser(
   )
   return (
     !same.some((copy) => copy?.deleted_at === null) &&
-    same.some((copy) => (copy?.deleted_by ?? copy?.deleted_by_api_key_id ?? null) !== null)
+    same.some((copy) => copy !== null && trashedBySomeone(copy))
   )
 }
 
 /**
- * Сделку `table` убрала в корзину сама синхронизация. Пустого `deleted_by` мало: он такой и у
- * удаления ключом API. Но любое удаление в CRM — своё, массовое, вместе с контактом — пишет в журнал
- * `deletedAt` со временем корзины, а синхронизация в журнал не пишет (withSyncProject). В журнале —
- * миллисекунды, поэтому время сравнивается с запасом. Слитая с другой в CRM — не она.
+ * Сделку `table` убрала в корзину сама синхронизация. Пустого автора (trash/mark.ts) мало: у
+ * сделок, удалённых ключом API до миграции 0086, он тоже пуст. Но любое удаление в CRM — своё,
+ * массовое, вместе с контактом — пишет в журнал `deletedAt` со временем корзины, а синхронизация в
+ * журнал не пишет (withSyncProject). В журнале — миллисекунды, поэтому время сравнивается с
+ * запасом. Слитая с другой в CRM — не она.
  */
 export const dealTrashedBySync = (table: string) => {
   const column = (name: string) => sql.ref(`${table}.${name}`)
   return sql<boolean>`(${column('deleted_at')} is not null and ${column('deleted_by')} is null
+    and ${column('deleted_by_api_key_id')} is null
     and ${column('merged_into_id')} is null
     and not exists (
       select 1 from change_log c

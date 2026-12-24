@@ -17,11 +17,18 @@ import {
   pageSchema,
   pathParams,
 } from '../openapi/openapi.ts'
-import { ENTITY_PATH, ENTITY_RESOURCE, ENTITY_TYPES, type EntityType } from '../timeline/entity.ts'
+import {
+  ENTITY_GENITIVE,
+  ENTITY_PATH,
+  ENTITY_RESOURCE,
+  ENTITY_TAG,
+  ENTITY_TYPES,
+  type EntityType,
+} from '../timeline/entity.ts'
 
 // Заметки записи, открытые ключу API (тикет crm-api/04; spec.md эпика, «Заметки по ключу»), в
-// описании OpenAPI: список, создание, изменение и удаление своей заметки. Файлы ключу не
-// открыты. Те же маршруты обслуживают сессию apps/web (кроме PUT — только сессия). Примеры —
+// описании OpenAPI: список, создание, изменение и удаление своей заметки. Файлы — files/openapi.ts.
+// Те же маршруты обслуживают сессию apps/web (кроме PUT — только сессия). Примеры —
 // выдуманные.
 //
 // Закреплённые заметки (тикет crm-pipedrive-look/02): закрепить и открепить любую заметку записи
@@ -60,9 +67,6 @@ const NOTE_TEXT_DESCRIPTION =
 
 /** Больше закреплённых заметок у одной записи нельзя — как в Pipedrive. */
 export const MAX_PINNED_NOTES = 100
-
-const TAGS = { deal: 'Сделки', contact: 'Контакты', organization: 'Организации' } as const
-const RECORD = { deal: 'сделки', contact: 'контакта', organization: 'организации' } as const
 
 const EXAMPLE_IDS = {
   record: '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42',
@@ -141,8 +145,8 @@ const noteResponse = (status: 200 | 201, description: string) => ({
 /** Маршруты заметок записи вида `type` для `openapi()`. */
 export function noteRoutes(type: EntityType) {
   const resource = ENTITY_RESOURCE[type]
-  const tags = [TAGS[type]]
-  const record = RECORD[type]
+  const tags = [ENTITY_TAG[type]]
+  const record = ENTITY_GENITIVE[type]
   return {
     list: keyRoute({
       method: 'get',

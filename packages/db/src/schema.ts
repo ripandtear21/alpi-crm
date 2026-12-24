@@ -412,6 +412,8 @@ export interface OrganizationTable {
   /** Значения пользовательских полей по коду (migrations/0016_fields.ts): объект JSON. */
   custom: ColumnType<Record<string, unknown>, string | undefined, string>
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
   /**
    * Владелец организации (migrations/0053_record_owner.ts): участник проекта или null. На
    * видимость не влияет.
@@ -439,6 +441,8 @@ export interface ContactTable {
   /** Значения пользовательских полей по коду (migrations/0016_fields.ts): объект JSON. */
   custom: ColumnType<Record<string, unknown>, string | undefined, string>
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
   /** Ключ API, создавший контакт (migrations/0023); не вместе с `created_by`. */
   created_by_api_key_id: string | null
   /**
@@ -708,6 +712,8 @@ export interface DealTable {
   /** Значения пользовательских полей по коду (migrations/0016_fields.ts): объект JSON. */
   custom: ColumnType<Record<string, unknown>, string | undefined, string>
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
   /**
    * Сделка слита с этой (migrations/0026_merge.ts) и скрыта: нет в канбане, списке, поиске и
    * корзине; запрос по id — 404 DEAL_MERGED. Вместе с `merged_at`.
@@ -837,11 +843,15 @@ export interface FileTable {
   storage_key: string | null
   /** Адрес https файла на другом сайте (migrations/0079): содержимого в хранилище нет. */
   external_url: ColumnType<string | null, string | null | undefined, never>
-  author_id: string
+  /** Автор — пользователь или ключ API (migrations/0086): ровно одно из двух. */
+  author_id: string | null
+  author_api_key_id: ColumnType<string | null, string | null | undefined, never>
   created_at: Timestamp
   /** В корзине (migrations/0033), как у заметки. */
   deleted_at: Date | string | null
   deleted_by: string | null
+  /** …или ключ API (migrations/0086); не вместе с `deleted_by`, только с `deleted_at`. */
+  deleted_by_api_key_id: ColumnType<string | null, string | null | undefined, string | null>
 }
 
 /**
@@ -1069,7 +1079,7 @@ export interface IdempotencyRecordTable {
   author_type: 'user' | 'api_key'
   author_id: string
   key: string
-  /** SHA-256 метода, пути и тела запроса, hex. */
+  /** SHA-256 метода, пути и тела запроса, hex; у загрузки файла вместо тела — его SHA-256. */
   fingerprint: string
   response_status: number | null
   response_content_type: string | null

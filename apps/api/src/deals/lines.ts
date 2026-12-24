@@ -160,8 +160,9 @@ async function changeLines(
   ctx: DealContext,
   id: string,
   change: (row: DealRow) => Promise<Result<unknown>>,
+  options: { inTrash?: boolean } = {},
 ): Promise<Result<DealView>> {
-  const found = await writableDeal(ctx, id)
+  const found = await writableDeal(ctx, id, options)
   if (!found.ok) return found
   const before = await dealView(ctx, found.value)
   const changed = await change(found.value)
@@ -333,21 +334,28 @@ export async function updateLine(
   })
 }
 
+/** `inTrash` — и у сделки в корзине: так отмена убирает строку до возврата самой сделки. */
 export async function removeLine(
   ctx: DealContext,
   id: string,
   lineId: string,
+  options: { inTrash?: boolean } = {},
 ): Promise<Result<DealView>> {
-  return changeLines(ctx, id, async (row) => {
-    const removed = UUID.test(lineId)
-      ? await ctx.db
-          .deleteFrom('deal_product')
-          .where('id', '=', lineId)
-          .where('deal_id', '=', row.id)
-          .executeTakeFirst()
-      : undefined
-    return removed && removed.numDeletedRows > 0n ? ok(null) : refuse(404, 'LINE_NOT_FOUND')
-  })
+  return changeLines(
+    ctx,
+    id,
+    async (row) => {
+      const removed = UUID.test(lineId)
+        ? await ctx.db
+            .deleteFrom('deal_product')
+            .where('id', '=', lineId)
+            .where('deal_id', '=', row.id)
+            .executeTakeFirst()
+        : undefined
+      return removed && removed.numDeletedRows > 0n ? ok(null) : refuse(404, 'LINE_NOT_FOUND')
+    },
+    options,
+  )
 }
 
 /**

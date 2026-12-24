@@ -783,18 +783,11 @@ describe('запросы сделок по ключу API', () => {
       expect(contact.created_by).toBeNull()
     })
 
-    it('удаление, восстановление, «взять в работу», допродажа, участники, история и PUT — 403 API_KEY_NOT_ALLOWED', async () => {
+    it('окончательное удаление, «взять в работу», сумма по товарам, история и PUT — 403 API_KEY_NOT_ALLOWED', async () => {
       const deal = await seedDeal({ status: 'won' })
-      const contactId = await createContact()
       const closed: ['GET' | 'POST' | 'PUT' | 'DELETE', string][] = [
-        ['DELETE', `/v1/deals/${deal}`],
-        ['POST', `/v1/deals/${deal}/restore`],
         ['DELETE', `/v1/deals/${deal}/permanent`],
         ['POST', `/v1/deals/${deal}/take`],
-        ['POST', `/v1/deals/${deal}/upsell`],
-        ['POST', `/v1/deals/${deal}/participants`],
-        ['PUT', `/v1/deals/${deal}/participants/${contactId}`],
-        ['DELETE', `/v1/deals/${deal}/participants/${contactId}`],
         ['POST', `/v1/deals/${deal}/apply-products-total`],
         ['GET', `/v1/deals/${deal}/history`],
         ['GET', `/v1/deals/${deal}/timeline`],
@@ -811,6 +804,253 @@ describe('запросы сделок по ключу API', () => {
         ])
       }
       expect(await dealRow(deal)).toMatchObject({ status: 'won', owner_id: null })
+    })
+  })
+
+  describe('участники, основной контакт и допродажа (тикет crm-integrations-api/30)', () => {
+    const refusal = async (res: Response) => ({ status: res.status, ...(await problemOf(res)) })
+    const denied = { status: 403, code: 'PERMISSION_DENIED' }
+
+    async function participants(deal: string) {
+      return h.owner
+        .selectFrom('deal_participant')
+        .select(['contact_id', 'role', 'created_by'])
+        .where('deal_id', '=', deal)
+        .execute()
+    }
+
+    const history = (deal: string, field: string) =>
+      h.owner
+        .selectFrom('change_log')
+        .select(['before', 'after', 'actor_id', 'actor_api_key_id'])
+        .where('entity_id', '=', deal)
+        .where('field', '=', field)
+        .orderBy('recorded_at')
+        .execute()
+
+    async function upsellPipeline(projectId = projectA): Promise<Pipeline> {
+      const current = await h.owner
+        .selectFrom('pipeline')
+        .innerJoin('stage', 'stage.pipeline_id', 'pipeline.id')
+        .select(['pipeline.id', 'stage.id as stage'])
+        .where('pipeline.project_id', '=', projectId)
+        .where('is_upsell', '=', true)
+        .executeTakeFirst()
+      if (current) return { id: current.id, stages: [current.stage] }
+      const pipeline = await createPipeline(projectId, ['Допродаж'])
+      await h.owner
+        .updateTable('pipeline')
+        .set({ is_upsell: true })
+        .where('id', '=', pipeline.id)
+        .execute()
+      return pipeline
+    }
+
+    it('добавить, прочитать, сменить роль и убрать участника; в истории — прежний и новый список от ключа', async () => {
+      const deal = await seedDeal()
+      const contactId = await createContact()
+      const url = `/v1/deals/${deal}/participants`
+      const added = await json<DealView>(
+        await full.api('POST', url, { body: { contactId, role: 'Бухгалтер' } }),
+        201,
+      )
+      expect(added.participants).toEqual([{ contactId, role: 'Бухгалтер' }])
+      const read = await json<DealView>(await full.api('GET', `/v1/deals/${deal}`))
+      expect(read.participants).toEqual([{ contactId, role: 'Бухгалтер' }])
+      const changed = await json<DealView>(
+        await full.api('PUT', `${url}/${contactId}`, { body: { role: null } }),
+      )
+      expect(changed.participants).toEqual([{ contactId, role: null }])
+      expect((await full.api('DELETE', `${url}/${contactId}`)).status).toBe(204)
+      expect(await participants(deal)).toEqual([])
+      const byKey = { actor_id: null, actor_api_key_id: full.id }
+      const [first, second] = [[{ contactId, role: 'Бухгалтер' }], [{ contactId, role: null }]]
+      expect(await history(deal, 'participants')).toEqual([
+        { ...byKey, before: [], after: first },
+        { ...byKey, before: first, after: second },
+        { ...byKey, before: second, after: [] },
+      ])
+    })
+
+    it('отказы участников: уже участник, уже основной, не участник, контакт чужого проекта, лишнее поле', async () => {
+      const primary = await createContact()
+      const contactId = await createContact()
+      const deal = await seedDeal({ contact: primary })
+      const url = `/v1/deals/${deal}/participants`
+      await json(await full.api('POST', url, { body: { contactId } }), 201)
+      const add = async (body: unknown) => refusal(await full.api('POST', url, { body }))
+      expect(await add({ contactId })).toMatchObject({ status: 409, code: 'PARTICIPANT_EXISTS' })
+      expect(await add({ contactId: primary })).toMatchObject({
+        status: 409,
+        code: 'CONTACT_IS_PRIMARY',
+      })
+      expect(await add({ contactId: contactB })).toMatchObject({
+        status: 404,
+        code: 'CONTACT_NOT_FOUND',
+      })
+      expect((await add({ contactId, note: 'x' })).status).toBe(400)
+      expect(await refusal(await full.api('DELETE', `${url}/${primary}`))).toMatchObject({
+        status: 404,
+        code: 'PARTICIPANT_NOT_FOUND',
+      })
+      expect((await participants(deal)).map((p) => p.contact_id)).toEqual([contactId])
+    })
+
+    it('допродажа: новая открытая сделка в общей очереди с тем же контактом, исходная не изменилась; автор — ключ', async () => {
+      const pipeline = await upsellPipeline()
+      const contact = await createContact()
+      const source = await seedDeal({ status: 'won', contact, owner: manager.id })
+      const before = await dealRow(source)
+      const deal = await json<DealView>(
+        await full.api('POST', `/v1/deals/${source}/upsell`, { body: { title: 'Допродаж' } }),
+        201,
+      )
+      expect(deal).toMatchObject({
+        title: 'Допродаж',
+        status: 'open',
+        pipelineId: pipeline.id,
+        stageId: pipeline.stages[0],
+        primaryContactId: contact,
+        ownerId: null,
+        createdBy: null,
+      })
+      expect(deal.id).not.toBe(source)
+      expect(await dealRow(source)).toEqual(before)
+      // Без тела — название из имени клиента.
+      const plain = await json<DealView>(await full.api('POST', `/v1/deals/${source}/upsell`), 201)
+      expect(plain.title).toContain('допродаж')
+      const created = await h.owner
+        .selectFrom('webhook_event')
+        .select(['type', 'actor_type', 'actor_id'])
+        .where('entity_id', '=', deal.id)
+        .execute()
+      expect(created).toEqual([{ type: 'deal.created', actor_type: 'api_key', actor_id: full.id }])
+      const open = await seedDeal()
+      expect(await refusal(await full.api('POST', `/v1/deals/${open}/upsell`))).toEqual({
+        status: 409,
+        code: 'DEAL_NOT_WON',
+      })
+    })
+
+    it('повтор с тем же Idempotency-Key: второй сделки и второй строки истории нет', async () => {
+      await upsellPipeline()
+      const contact = await createContact()
+      const source = await seedDeal({ status: 'won', contact })
+      const contactId = await createContact()
+      for (const [path, body] of [
+        [`/v1/deals/${source}/upsell`, {}],
+        [`/v1/deals/${source}/participants`, { contactId }],
+      ] as const) {
+        const headers = { 'Idempotency-Key': randomUUID() }
+        const first = await json(await full.api('POST', path, { body, headers }), 201)
+        const again = await full.api('POST', path, { body, headers })
+        expect(again.headers.get('idempotent-replayed')).toBe('true')
+        expect(await json(again, 201)).toEqual(first)
+      }
+      const deals = await h.owner
+        .selectFrom('deal')
+        .select('id')
+        .where('primary_contact_id', '=', contact)
+        .execute()
+      expect(deals).toHaveLength(2)
+      expect(await history(source, 'participants')).toHaveLength(1)
+    })
+
+    /** Запросы раздела к сделке `deal` с участником `participant`. */
+    const actions = (deal: string, participant: string, contactId: string) =>
+      [
+        ['POST', `/v1/deals/${deal}/participants`, { contactId }],
+        ['PUT', `/v1/deals/${deal}/participants/${participant}`, { role: 'Керівник' }],
+        ['DELETE', `/v1/deals/${deal}/participants/${participant}`, undefined],
+        ['POST', `/v1/deals/${deal}/upsell`, {}],
+        ['PATCH', `/v1/deals/${deal}`, { primaryContactId: contactId }],
+      ] as const
+
+    it('без права — 403, вне охвата и в чужом проекте — 404, в зеркале — 409; ничего не изменилось', async () => {
+      await upsellPipeline()
+      const participant = await createContact()
+      const deal = await seedDeal({ status: 'won', owner: manager.id })
+      await json(
+        await full.api('POST', `/v1/deals/${deal}/participants`, {
+          body: { contactId: participant },
+        }),
+        201,
+      )
+      const people = await participants(deal)
+      const contactId = await createContact()
+      const before = await json<DealView>(await full.api('GET', `/v1/deals/${deal}`))
+      const answers = async (key: KeyClient) => {
+        const found: unknown[] = []
+        for (const [method, path, body] of actions(deal, participant, contactId)) {
+          found.push(await refusal(await key.api(method, path, { body })))
+        }
+        return found
+      }
+      expect(await answers(viewOnly)).toEqual(Array(5).fill(denied))
+      const missing = Array(5).fill({ status: 404, code: 'DEAL_NOT_FOUND' })
+      expect(await answers(own)).toEqual(missing)
+      expect(await answers(keyB)).toEqual(missing)
+      const setMirror = (pipedrive_mirror: boolean) =>
+        h.owner
+          .updateTable('project')
+          .set({ pipedrive_mirror })
+          .where('id', '=', projectA)
+          .execute()
+      await setMirror(true)
+      try {
+        const mirror = { status: 409, code: 'PROJECT_MIRROR_READ_ONLY' }
+        expect(await answers(full)).toEqual(Array(5).fill(mirror))
+      } finally {
+        await setMirror(false)
+      }
+      expect(await participants(deal)).toEqual(people)
+      expect(await json(await full.api('GET', `/v1/deals/${deal}`))).toEqual(before)
+    })
+
+    it('контакт вне охвата контактов ключа участником не ставится', async () => {
+      const narrow = await createApiKey(
+        h,
+        admin,
+        projectA,
+        await createRole(
+          h,
+          projectA,
+          permissions((p) => {
+            p.scopes.contacts = { read: 'own', write: 'own' }
+          }),
+        ),
+      )
+      const contactId = await createContact()
+      await h.owner
+        .updateTable('contact')
+        .set({ owner_id: manager.id })
+        .where('id', '=', contactId)
+        .execute()
+      const deal = await seedDeal()
+      const url = `/v1/deals/${deal}/participants`
+      expect(await refusal(await narrow.api('POST', url, { body: { contactId } }))).toEqual({
+        status: 404,
+        code: 'CONTACT_NOT_FOUND',
+      })
+      expect(await participants(deal)).toEqual([])
+    })
+
+    it('скрытая группа полей не видна в ответах и не принимается допродажей', async () => {
+      await upsellPipeline()
+      const deal = await seedDeal({ status: 'won', custom: { [hiddenField.code]: 'таємниця-30' } })
+      const contactId = await createContact()
+      const added = await limitedFields.api('POST', `/v1/deals/${deal}/participants`, {
+        body: { contactId },
+      })
+      expect(added.status).toBe(201)
+      expect(await added.text()).not.toContain(hiddenField.code)
+      expect(
+        await refusal(
+          await limitedFields.api('POST', `/v1/deals/${deal}/upsell`, {
+            body: { custom: { [hiddenField.code]: 'злам' } },
+          }),
+        ),
+      ).toMatchObject({ status: 422, code: 'CUSTOM_FIELD_UNKNOWN' })
     })
   })
 
@@ -1135,6 +1375,13 @@ describe('запросы сделок по ключу API', () => {
       // Метки на сделке по одной (тикет crm-pipedrive-look/42).
       'put /deals/{id}/labels/{labelId}',
       'delete /deals/{id}/labels/{labelId}',
+      // Корзина, участники и допродажа (тикет crm-integrations-api/30).
+      'delete /deals/{id}',
+      'post /deals/{id}/restore',
+      'post /deals/{id}/upsell',
+      'post /deals/{id}/participants',
+      'put /deals/{id}/participants/{contactId}',
+      'delete /deals/{id}/participants/{contactId}',
     ]
 
     it('содержит все маршруты сделок, открытые ключу, с примерами, и только их', async () => {
@@ -1154,12 +1401,16 @@ describe('запросы сделок по ключу API', () => {
         if (
           !path.startsWith('/deals') ||
           path.includes('/notes') ||
+          // Файлы (тикет crm-integrations-api/30) — files/openapi.ts, contacts/api-key.test.ts.
+          path.includes('/files') ||
           path.includes('/registrations') ||
           path.includes('/products')
         )
           continue
         for (const [method, operation] of Object.entries(methods)) {
           routes.push(`${method} ${path}`)
+          // Удаление отвечает 204 без тела.
+          if ('204' in operation.responses) continue
           const success = operation.responses['200'] ?? operation.responses['201']
           expect([method, path, success?.content?.['application/json']?.example]).toEqual([
             method,

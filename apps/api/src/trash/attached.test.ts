@@ -152,7 +152,11 @@ describe('корзина заметок и файлов', () => {
     project = projectA,
     by: string | null = admin.id,
   ) =>
-    withProject(h.appDb, project, async (trx) => (await trashAttached(trx, type, id, by)) !== null)
+    withProject(
+      h.appDb,
+      project,
+      async (trx) => (await trashAttached(trx, type, id, { actorId: by })) !== null,
+    )
 
   async function trashIds(user: SignedInUser, type: 'note' | 'file', project = projectA) {
     const page = await json<TrashPage>(
@@ -465,8 +469,10 @@ describe('корзина заметок и файлов', () => {
       expect(download.status).toBe(404)
       expect(await problemOf(download)).toEqual({ code: 'FILE_NOT_FOUND' })
       expect((await call(admin, 'DELETE', url)).status).toBe(404)
-      const files = await json<FileView[]>(await call(admin, 'GET', `/v1/deals/${deal}/files`))
-      expect(files.map((f) => f.id)).not.toContain(file.id)
+      const files = await json<{ data: FileView[] }>(
+        await call(admin, 'GET', `/v1/deals/${deal}/files`),
+      )
+      expect(files.data.map((f) => f.id)).not.toContain(file.id)
       expect(await timelineIds(deal)).not.toContain(file.id)
       // Объект в хранилище остаётся, пока файл в корзине.
       expect(await storedFiles()).toContain(object)
@@ -801,9 +807,10 @@ describe('корзина заметок и файлов', () => {
       expect((await upload(user, deal, projectA, slow)).status).toBe(403)
       expect(stored).toBe(before.length + 1)
       expect(await storedFiles()).toEqual(before)
-      expect(await json<FileView[]>(await call(admin, 'GET', `/v1/deals/${deal}/files`))).toEqual(
-        [],
-      )
+      expect(await json(await call(admin, 'GET', `/v1/deals/${deal}/files`))).toEqual({
+        data: [],
+        next_cursor: null,
+      })
     })
 
     it('хранилище не стёрло содержимое: файл удалён, ответ прежний, сбой — в журнале процесса', async () => {

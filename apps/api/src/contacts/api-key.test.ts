@@ -466,21 +466,17 @@ describe('контакты, организации, заметки и справ
       expect((await viewOnly.api('GET', `/v1/contacts/${contactA}`)).status).toBe(200)
     })
 
-    it('удаление контакта и организации, восстановление и PUT по ключу — 403 API_KEY_NOT_ALLOWED', async () => {
+    it('окончательное удаление контакта, PUT и список экрана по ключу — 403 API_KEY_NOT_ALLOWED', async () => {
       const organization = await json<OrganizationView>(
         await full.api('POST', '/v1/organizations', { body: { name: 'Під видалення' } }),
         201,
       )
       const closed: [Method, string][] = [
-        ['DELETE', `/v1/contacts/${contactA}`],
-        ['POST', `/v1/contacts/${contactA}/restore`],
         ['DELETE', `/v1/contacts/${contactA}/permanent`],
         ['PUT', `/v1/contacts/${contactA}`],
-        ['DELETE', `/v1/organizations/${organization.id}`],
-        ['POST', `/v1/organizations/${organization.id}/restore`],
+        ['DELETE', `/v1/organizations/${organization.id}/permanent`],
         ['PUT', `/v1/organizations/${organization.id}`],
         ['GET', '/v1/contacts/list'],
-        ['GET', `/v1/contacts/${contactA}/files`],
       ]
       for (const [method, path] of closed) {
         const res = await full.api(method, path, method === 'GET' ? {} : { body: { name: 'x' } })
@@ -656,7 +652,7 @@ describe('контакты, организации, заметки и справ
       ).toEqual([{ deleted_by_api_key_id: full.id }])
     })
 
-    it('заметки организации и сделки по ключу; файлы ключу закрыты; чужой проект — 404', async () => {
+    it('заметки организации и сделки по ключу; чужой проект — 404', async () => {
       const organization = await json<OrganizationView>(
         await full.api('POST', '/v1/organizations', { body: { name: 'Нотатки ТОВ' } }),
         201,
@@ -681,9 +677,6 @@ describe('контакты, организации, заметки и справ
         (await json<{ data: NoteView[] }>(await full.api('GET', `/v1/deals/${deal.id}/notes`)))
           .data,
       ).toEqual([expect.objectContaining({ text: 'Про угоду', authorApiKeyId: full.id })])
-      const files = await full.api('GET', `/v1/deals/${deal.id}/files`)
-      expect(files.status).toBe(403)
-      expect(await problemOf(files)).toEqual({ code: 'API_KEY_NOT_ALLOWED' })
       expect((await keyB.api('GET', `/v1/contacts/${contactA}/notes`)).status).toBe(404)
       expect(
         (await keyB.api('POST', `/v1/contacts/${contactA}/notes`, { body: { text: 'x' } })).status,
@@ -821,6 +814,7 @@ describe('контакты, организации, заметки и справ
         'post /contacts',
         'get /contacts/{id}',
         'patch /contacts/{id}',
+        'get /contacts/{id}/removal',
         'get /organizations',
         'post /organizations',
         'get /organizations/{id}',
@@ -835,6 +829,14 @@ describe('контакты, организации, заметки и справ
           `post /${entity}/{id}/notes`,
           `patch /${entity}/{id}/notes/{noteId}`,
           `delete /${entity}/{id}/notes/{noteId}`,
+          // Файлы и корзина (тикет crm-integrations-api/30).
+          `get /${entity}/{id}/files`,
+          `post /${entity}/{id}/files`,
+          `post /${entity}/{id}/files/link`,
+          `delete /${entity}/{id}/files/{fileId}`,
+          `post /${entity}/{id}/files/{fileId}/restore`,
+          `delete /${entity}/{id}`,
+          `post /${entity}/{id}/restore`,
         ]),
       ]
       const found: string[] = []
@@ -849,7 +851,8 @@ describe('контакты, организации, заметки и справ
             route,
             expect.anything(),
           ])
-          if (operation.requestBody) {
+          // Тело загрузки — сам файл: примера JSON у него нет.
+          if (operation.requestBody && !route.endsWith('/files')) {
             expect([route, operation.requestBody.content['application/json']?.example]).toEqual([
               route,
               expect.anything(),
@@ -859,9 +862,8 @@ describe('контакты, организации, заметки и справ
       }
       expect(found.sort()).toEqual([...expected].sort())
       // Закрытые ключу маршруты в описание не попадают.
-      expect(doc.paths['/contacts/{id}']?.delete).toBeUndefined()
       expect(doc.paths['/contacts/{id}']?.put).toBeUndefined()
-      expect(doc.paths['/organizations/{id}']?.delete).toBeUndefined()
+      expect(Object.keys(doc.paths).filter((path) => path.includes('permanent'))).toEqual([])
     })
   })
 })

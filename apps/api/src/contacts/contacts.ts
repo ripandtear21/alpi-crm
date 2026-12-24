@@ -52,6 +52,7 @@ import {
   rankedRows,
   type TextMatches,
 } from '../search/match.ts'
+import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { birthdaysOf } from './birthdays.ts'
 import { contactChains, lockContactChains } from './chains.ts'
 import {
@@ -86,10 +87,13 @@ import {
 import { findEmailContact, type LeavingEmail } from './match.ts'
 import { mergedContactRefusal } from './merged.ts'
 import {
+  contactRemovalRoute,
   createContactRoute,
   getContactRoute,
   patchContactRoute,
+  restoreContactRoute,
   searchContactsRoute,
+  trashContactRoute,
 } from './openapi.ts'
 import {
   checkNewOwner,
@@ -1000,7 +1004,7 @@ export async function trashContact(
   }
   const { deleted_at } = await ctx.db
     .updateTable('contact')
-    .set({ deleted_at: sql`now()`, deleted_by: ctx.actorId })
+    .set({ deleted_at: sql`now()`, ...trashedBy(ctx) })
     .where('id', '=', id)
     .returning('deleted_at')
     .executeTakeFirstOrThrow()
@@ -1028,9 +1032,9 @@ function dependentRefusal(refused: DependentRefusal): Result<never> {
  * Восстановление из корзины проверяет совпадения по тем же правилам, что создание: пока контакт
  * лежал в корзине, его телефон или email могли появиться у другого контакта. Телефон
  * восстановлению не мешает — ответ говорит, у кого он ещё есть; совпал email — отметка «возможный
- * дубль».
+ * дубль». Зовут маршрут и отмена изменений ключа (history/undo/records.ts).
  */
-async function restoreContact(
+export async function restoreContact(
   ctx: ContactContext,
   id: string,
 ): Promise<Result<RestoredContactView>> {
@@ -1050,8 +1054,7 @@ async function restoreContact(
   await ctx.db
     .updateTable('contact')
     .set({
-      deleted_at: null,
-      deleted_by: null,
+      ...OUT_OF_TRASH,
       ...duplicateMark(row, duplicateOf),
       updated_at: sql`now()`,
     })
@@ -1298,10 +1301,14 @@ export async function createContactInRequest(
 /**
  * Что сделать со сделками удаляемого контакта: `deals=keep|trash`, `confirm=<id сделок через
  * запятую>`. `confirm` без `deals` — «удалить вместе»: так подтверждает окно удаления apps/web до
- * crm-deals/21. Ни того, ни другого — null: запрос не выбрал.
+ * crm-deals/21; ключ API выбирает явно (тикет crm-integrations-api/30) — 400. Ни того, ни другого —
+ * null: запрос не выбрал.
  */
 function readDealsDecision(c: Ctx): Result<DealsDecision | null> {
   const confirm = c.req.query('confirm')
+  if (c.get('apiKey') && confirm !== undefined && c.req.query('deals') === undefined) {
+    return refuse(400, 'INVALID_CONTACT', { path: 'deals' })
+  }
   const deals = c.req.query('deals') ?? (confirm === undefined ? undefined : 'trash')
   if (deals === undefined) return ok(null)
   if (deals === 'keep') return ok({ deals })
@@ -1389,23 +1396,30 @@ export function contactsRoutes({
     hook,
   )
   app.openapi(patchContactRoute, async (c) => typed(await update(c)), hook)
+  // Корзина (тикет crm-integrations-api/30): убрать и вернуть может и ключ, стереть — только сессия.
+  app.openapi(
+    contactRemovalRoute,
+    async (c) => respond(c, await contactRemoval(await context(c), c.req.param('id') ?? '')),
+    hook,
+  )
+  app.openapi(
+    trashContactRoute,
+    async (c) => {
+      const decision = readDealsDecision(c)
+      if (!decision.ok) return typed(fail(c, decision))
+      const outcome = await trashContact(await context(c), c.req.param('id') ?? '', decision.value)
+      return typed(outcome.ok ? c.body(null, 204) : fail(c, outcome))
+    },
+    hook,
+  )
+  app.openapi(
+    restoreContactRoute,
+    async (c) => respond(c, await restoreContact(await context(c), c.req.param('id') ?? '')),
+    hook,
+  )
   // Карточка контакта apps/web — PUT с теми же правилами, что PATCH; ключу закрыт.
   return app
     .put('/:id', requirePermission('contacts', 'edit'), update)
-    .get('/:id/removal', requirePermission('contacts', 'delete'), async (c) => {
-      const outcome = await contactRemoval(await context(c), c.req.param('id'))
-      return outcome.ok ? c.json<ContactRemoval>(outcome.value) : fail(c, outcome)
-    })
-    .delete('/:id', requirePermission('contacts', 'delete'), async (c) => {
-      const decision = readDealsDecision(c)
-      if (!decision.ok) return fail(c, decision)
-      const outcome = await trashContact(await context(c), c.req.param('id'), decision.value)
-      return outcome.ok ? c.body(null, 204) : fail(c, outcome)
-    })
-    .post('/:id/restore', requirePermission('trash', 'edit'), async (c) => {
-      const outcome = await restoreContact(await context(c), c.req.param('id'))
-      return outcome.ok ? c.json<RestoredContactView>(outcome.value) : fail(c, outcome)
-    })
     .delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) => {
       const outcome = await purgeContact(await context(c), c.req.param('id'))
       return outcome.ok ? c.body(null, 204) : fail(c, outcome)

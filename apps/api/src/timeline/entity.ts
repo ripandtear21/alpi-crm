@@ -35,6 +35,18 @@ export const ENTITY_COLUMN = {
   organization: 'organization_id',
 } as const satisfies Record<EntityType, string>
 
+/** Раздел записи в описании API и её название в родительном падеже. */
+export const ENTITY_TAG = {
+  deal: 'Сделки',
+  contact: 'Контакты',
+  organization: 'Организации',
+} as const satisfies Record<EntityType, string>
+export const ENTITY_GENITIVE = {
+  deal: 'сделки',
+  contact: 'контакта',
+  organization: 'организации',
+} as const satisfies Record<EntityType, string>
+
 const NOT_FOUND = {
   deal: 'DEAL_NOT_FOUND',
   contact: 'CONTACT_NOT_FOUND',
