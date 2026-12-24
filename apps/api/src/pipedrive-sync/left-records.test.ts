@@ -132,7 +132,8 @@ async function make(deal: number, ...kinds: (keyof LeftRecords)[]) {
       sql`insert into task (project_id, deal_id, type_id, subject, start_date, end_date, owner_id,
           created_by)
         select ${alpi}, ${id}, (select t.id from task_type t where t.project_id = ${alpi} limit 1),
-          ${name}, date '2026-12-01', date '2026-12-01', ${user}, ${user} from ${TWO}`.execute(owner),
+          ${name}, date '2026-12-01', date '2026-12-01', ${user}, ${user}
+        from ${TWO}`.execute(owner),
     files: () =>
       sql`with f as materialized (select gen_random_uuid() as id, ${name} as name from ${TWO})
         insert into file (id, project_id, deal_id, name, content_type, size, storage_key, author_id)
