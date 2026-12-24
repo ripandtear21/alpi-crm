@@ -1624,6 +1624,37 @@ describe('запись', () => {
     expect(logged.map((row) => row.id).sort()).toEqual([...edits].sort())
   })
 
+  it('обязательные системные поля (тикет crm-fields/11) записи не мешают; отметки «сумму указали» синхронизация не ставит и не снимает', async () => {
+    const { pipeline_id, stage_id } = await dealIn(1110)
+    await sync.owner
+      .insertInto('system_field_required_stage')
+      .values(
+        ['amount', 'organizationId', 'products', 'contactPhone', 'contactEmail'].map((field) => ({
+          project_id: alpi,
+          pipeline_id,
+          field,
+          stage_id,
+        })),
+      )
+      .execute()
+    const [created] = await upsert(deal(1111, { person_id: 922, value: 0 }))
+    expect(created?.outcome).toBe('created')
+    const { id, amount_entered } = await dealIn(1111)
+    expect(amount_entered).toBe(false)
+
+    await sync.owner
+      .updateTable('deal')
+      .set({ amount_entered: true })
+      .where('id', '=', id)
+      .execute()
+    const [updated] = await upsert(
+      deal(1111, { person_id: 922, value: 0, title: 'Нова назва', update_time: T5 }),
+    )
+    expect(updated?.outcome).toBe('updated')
+    expect(await dealIn(1111)).toMatchObject({ title: 'Нова назва', amount_entered: true })
+    await sync.owner.deleteFrom('system_field_required_stage').execute()
+  })
+
   it('ожидаемая дата с годом 0000 — сделка пишется без даты, проход идёт дальше', async () => {
     const won = { person_id: 905, status: 'won', won_time: T1 }
     const writes = [

@@ -371,7 +371,10 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         ...(fill ? { fill } : {}),
       }),
     win: (projectId, dealId, custom, fill) =>
-      action(projectId, dealId, 'win', { ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) }),
+      action(projectId, dealId, 'win', {
+        ...(custom ? { custom } : {}),
+        ...(fill ? { fill } : {}),
+      }),
     lose: (projectId, dealId, input) => action(projectId, dealId, 'lose', input),
     take: (projectId, dealId) => action(projectId, dealId, 'take'),
     create: (projectId, input, idempotencyKey) =>

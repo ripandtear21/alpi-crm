@@ -251,11 +251,15 @@ export function useSystemFieldsForm({
     }
     if (needsPhone) {
       if (phoneText(phone) !== null) fill.contactPhone = phone.trim()
-      else wrong.contactPhone = phone.trim() === '' ? t('fill.required') : t('problems.format_phone')
+      else
+        wrong.contactPhone =
+          phone.trim() === '' ? t('fill.required') : t('problems.format_phone')
     }
     if (needsEmail) {
       if (normalizeEmail(email) !== null) fill.contactEmail = email.trim()
-      else wrong.contactEmail = email.trim() === '' ? t('fill.required') : t('problems.format_email')
+      else
+        wrong.contactEmail =
+          email.trim() === '' ? t('fill.required') : t('problems.format_email')
     }
     if (codes.has('ownerId')) {
       if (ownerId !== '') fill.ownerId = ownerId

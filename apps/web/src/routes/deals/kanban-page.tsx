@@ -36,7 +36,10 @@ import {
   RequiredFieldsDialog,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
-import { type DealFill, useFillErrorText } from '../../components/custom-fields/system-fields-form.tsx'
+import {
+  type DealFill,
+  useFillErrorText,
+} from '../../components/custom-fields/system-fields-form.tsx'
 import { DealCard } from '../../components/deal-card/deal-card.tsx'
 import { useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
 import { FilterMenu } from '../../components/filter-menu/filter-menu.tsx'
