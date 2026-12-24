@@ -208,7 +208,12 @@ describe('колонки и выгрузка списка сделок', () => {
       .executeTakeFirstOrThrow()
     await s.h.owner
       .insertInto('deal_label_link')
-      .values({ project_id: s.project, deal_id: mine, label_id: label.id })
+      .values({
+        project_id: s.project,
+        deal_id: mine,
+        label_id: label.id,
+        created_by: s.admin.id,
+      })
       .execute()
     const at = '2026-11-10T08:00:00.000Z'
     await s.h.owner
@@ -221,6 +226,10 @@ describe('колонки и выгрузка списка сделок', () => {
     const row = (await s.json<DealsPage>(s.admin, path)).data[0]
     if (!row) throw new Error('нет сделки')
     const { header, lines } = await file(s.admin, columns)
+    // За причиной проигрыша в файле идёт комментарий к нему — своей колонки в списке у него нет.
+    const comment = columns.indexOf('lostReason') + 1
+    expect(header.splice(comment, 1)).toEqual(['Коментар до програшу'])
+    lines[0]?.splice(comment, 1)
     const cells = Object.fromEntries(columns.map((column, i) => [column, lines[0]?.[i]]))
 
     expect(header).toHaveLength(columns.length)

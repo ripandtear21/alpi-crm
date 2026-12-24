@@ -293,10 +293,10 @@ describe('условия по телефону, email и заявке', () => {
       const res = await s.admin.api('POST', '/v1/filters', {
         project: s.project,
         body: {
-          entity: 'deals',
+          type: 'deals',
           name: 'Номери 067',
           visibility: 'project',
-          filter: { and: [phone('380670')] },
+          conditions: { and: [phone('380670')] },
         },
       })
       const saved = JSON.parse(await res.text()) as SavedFilterResponse
@@ -313,7 +313,10 @@ describe('условия по телефону, email и заявке', () => {
     it('список контактов: свой охват списка; без права — 403', async () => {
       const list = async (reader: Reader, condition: object) => {
         const path = `filter=${q({ and: [condition] })}`
-        const page = await s.json<{ data: { id: string }[] }>(user(reader), `/contacts/list?${path}`)
+        const page = await s.json<{ data: { id: string }[] }>(
+          user(reader),
+          `/contacts/list?${path}`,
+        )
         const count = await s.json<ListCount>(user(reader), `/contacts/count?${path}`)
         expect(count.count).toBe(page.data.length)
         return page.data.map((c) => DEALS.find((deal) => contacts[deal] === c.id)).sort()
@@ -344,7 +347,8 @@ describe('условия по телефону, email и заявке', () => {
         and: [{ field: 'contact.phone', op: 'contains', value: '380670003303' }],
       }
       const total = async (who: SignedInUser) =>
-        (await s.json<{ data: unknown[] }>(who, `/organizations/list?filter=${q(filter)}`)).data.length
+        (await s.json<{ data: unknown[] }>(who, `/organizations/list?filter=${q(filter)}`)).data
+          .length
       expect(await total(s.admin)).toBe(1)
       expect(await total(s.own)).toBe(0)
       expect(await total(s.blind)).toBe(0)
