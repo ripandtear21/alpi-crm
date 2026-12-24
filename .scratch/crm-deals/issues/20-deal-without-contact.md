@@ -50,11 +50,17 @@ Source: пункт 5 решения владельца 2026-12-24 (`.scratch/crm
 ## Done when
 
 - [ ] Тесты: создание только с названием, только с организацией; снять и вернуть контакт; пустое название — отказ; допродажа без контакта.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/without-contact.test.ts` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
 - [ ] Тесты удаления контакта: оставить, удалить вместе, без указания варианта, сделки вне доступа; восстановление, когда контакт сделки уже заменили; окончательное удаление; очистка корзины не зависает.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/contacts apps/api/src/trash apps/api/src/merge` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
 - [ ] Тесты списка и канбана: три страницы с пустыми контактами без пропусков и повторов; фильтры «пусто», «не пусто», «равно», «не равно»; выгрузка.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/without-contact.test.ts apps/api/src/export` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
 - [ ] Тесты слияния сделок и контактов с откатом, истории и отмены изменений ключа.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/merge apps/api/src/history` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
 - [ ] Тест события с пустым контактом; тест изоляции проектов.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/without-contact.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
 - [ ] Миграция вперёд и назад, отказ отката на новых данных.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/deal-without-contact.test.ts` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: удаление данных, видимость, миграция).
