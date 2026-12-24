@@ -1154,14 +1154,17 @@ export interface WebhookDeliveryAttemptTable {
 /**
  * Источник регистраций (migrations/0025_intake_sources.ts). Виден только в контексте своего
  * проекта. Отпечаток ключа роль приложения пишет, но не читает: источник по ключу находит
- * функция `intake_source_by_key_hash`. Название и воронка не меняются; строка не удаляется.
- * `deal_mode` — 0068_intake_source_deal_mode.
+ * функция `intake_source_by_key_hash`. Строка не удаляется. `deal_mode` —
+ * 0068_intake_source_deal_mode; `stage_id` и право менять название и воронку —
+ * 0081_intake_source_settings.
  */
 export interface IntakeSourceTable {
   id: Generated<string>
   project_id: ColumnType<string, string, never>
-  name: ColumnType<string, string, never>
-  pipeline_id: ColumnType<string, string, never>
+  name: string
+  pipeline_id: string
+  /** Этап новой сделки, из той же воронки; null — первый. Может быть удалённым. */
+  stage_id: ColumnType<string | null, never, string | null>
   /** SHA-256 ключа, hex. Читать его роль приложения не может. */
   key_hash: ColumnType<never, string, string>
   /** Первые 12 символов ключа — для показа в списке. */
@@ -1173,6 +1176,21 @@ export interface IntakeSourceTable {
   disabled_at: Date | null
   disabled_by: string | null
   last_used_at: Date | null
+}
+
+/**
+ * Соответствие «ключ заявки → поле сделки» источника (migrations/0081_intake_source_settings.ts).
+ * `field_id` null — поле удалили; `field_type` — тип поля, под который соответствие настроили.
+ */
+export interface IntakeSourceFieldTable {
+  id: Generated<string>
+  project_id: ColumnType<string, string, never>
+  intake_source_id: ColumnType<string, string, never>
+  position: number
+  key: ColumnType<string, string, never>
+  field_id: ColumnType<string | null, string, never>
+  field_type: ColumnType<string, string, never>
+  created_at: ColumnType<Date, never, never>
 }
 
 /**
@@ -1297,6 +1315,8 @@ export interface InboundRequestTable {
   /** id созданного или найденного: JSON, пишется строкой. */
   result: ColumnType<Record<string, unknown> | null, string | null, never>
   warnings: ColumnType<string[], string[] | undefined, never>
+  /** Значения, не попавшие в поля сделки (0081): [{key, fieldId, reason}]; пишется строкой JSON. */
+  field_issues: ColumnType<unknown, string | undefined, never>
   /** Строка журнала, которую провели заново. */
   replay_of: string | null
 }
@@ -1647,6 +1667,7 @@ export interface Database {
   webhook_delivery: WebhookDeliveryTable
   webhook_delivery_attempt: WebhookDeliveryAttemptTable
   intake_source: IntakeSourceTable
+  intake_source_field: IntakeSourceFieldTable
   merge_record: MergeRecordTable
   merge_moved_item: MergeMovedItemTable
   registration: RegistrationTable

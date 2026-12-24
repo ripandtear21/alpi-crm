@@ -689,7 +689,9 @@ describe('источники регистраций', () => {
       expect(rows[0]?.details).toEqual({
         name: 'Під журнал',
         pipeline: { id: pipelineA, name: expect.any(String) },
+        stage: null,
         dealMode: 'open_deal',
+        fields: [],
       })
       const text = JSON.stringify(rows)
       expect(text).not.toContain(key.slice(12))
@@ -724,7 +726,7 @@ describe('источники регистраций', () => {
         .where('entity_id', '=', source.id)
         .where('action', '=', 'intake_source.updated')
         .execute()
-      const details = { name: source.name, pipeline: source.pipeline }
+      const details = { name: source.name, pipeline: source.pipeline, stage: null, fields: [] }
       expect(rows).toEqual([
         {
           project_id: projectA,
@@ -738,14 +740,16 @@ describe('источники регистраций', () => {
       ])
     })
 
-    it('другое значение, пустое тело, название и воронка в теле — 400, источник прежний; неизвестный источник — 404', async () => {
+    it('неверное значение, пустое тело и лишний ключ — 400, источник прежний; неизвестный источник — 404', async () => {
       const { source } = await createSource()
       const cases: [unknown, string][] = [
         [{ dealMode: 'product' }, 'dealMode'],
         [{ dealMode: null }, 'dealMode'],
-        [{}, 'dealMode'],
-        [{ dealMode: 'new_deal', name: 'Інша назва' }, 'name'],
-        [{ dealMode: 'new_deal', pipelineId: pipelineA }, 'pipelineId'],
+        [{}, ''],
+        [{ dealMode: 'new_deal', name: '  ' }, 'name'],
+        [{ dealMode: 'new_deal', pipelineId: 'not-uuid' }, 'pipelineId'],
+        [{ dealMode: 'new_deal', stageId: 'not-uuid' }, 'stageId'],
+        [{ dealMode: 'new_deal', key: 'свій ключ' }, 'key'],
       ]
       for (const [body, path] of cases) {
         const res = await patch(admin, source.id, body)

@@ -1,3 +1,5 @@
+import type { IntakeSourceField, IntakeSourceFieldInput } from './source-fields.ts'
+
 // Источники регистраций и ключи источников (тикет crm-intake/03; GLOSSARY.md, «Источник
 // регистраций», «Ключ источника»): формат ключа и общие типы API `/api/v1/intake-sources` и
 // экрана «Налаштування → Джерела».
@@ -45,9 +47,13 @@ export function isIntakeDealMode(value: unknown): value is IntakeDealMode {
 export interface IntakeSourceSummary {
   id: string
   name: string
-  /** Воронка источника: новые сделки приёма — на её первом этапе. */
+  /** Воронка источника: в неё встают новые сделки приёма. */
   pipeline: { id: string; name: string }
+  /** Этап новой сделки; null — первый этап воронки. Удалённый (`deleted`) приём заменяет первым. */
+  stage: { id: string; name: string; deleted: boolean } | null
   dealMode: IntakeDealMode
+  /** Соответствия «ключ заявки → поле сделки» по порядку. */
+  fields: IntakeSourceField[]
   /** Первые 12 символов ключа. */
   keyPrefix: string
   createdAt: string
@@ -68,7 +74,7 @@ export interface IntakeSourceWithKey {
   key: string
 }
 
-/** Тело `POST /api/v1/intake-sources`. Название и воронка после создания не меняются. */
+/** Тело `POST /api/v1/intake-sources`. */
 export interface IntakeSourceCreateInput {
   name: string
   pipelineId: string
@@ -76,15 +82,29 @@ export interface IntakeSourceCreateInput {
   dealMode?: IntakeDealMode
 }
 
-/** Тело `PATCH /api/v1/intake-sources/:id`. */
+/** Тело `PATCH /api/v1/intake-sources/:id`: меняется только переданное, ключ источника — нет. */
 export interface IntakeSourceUpdateInput {
-  dealMode: IntakeDealMode
+  name?: string
+  /** Другая воронка без `stageId` — новые сделки на её первом этапе. */
+  pipelineId?: string
+  /** Этап воронки источника; null — первый. */
+  stageId?: string | null
+  dealMode?: IntakeDealMode
+  /** Все соответствия источника: чего в списке нет, удаляется. */
+  fields?: IntakeSourceFieldInput[]
+}
+
+/** Ответ `GET /api/v1/intake-sources/:id/keys`: ключи из последних заявок источника, без значений. */
+export interface IntakeSourceKeys {
+  keys: string[]
 }
 
 /**
  * Коды ошибок API источников (вдобавок к PERMISSION_DENIED). INVALID_INTAKE_SOURCE — тело
  * запроса не той формы, `details.path` — какое поле; PIPELINE_NOT_FOUND — воронки нет в
- * проекте или она в архиве; INTAKE_SOURCE_NAME_TAKEN — название занято другим источником
+ * проекте или она в архиве; STAGE_NOT_FOUND — этапа нет в воронке источника или он удалён;
+ * FIELD_NOT_FOUND — действующего поля сделки с таким id нет или роль его не видит;
+ * INTAKE_SOURCE_NAME_TAKEN — название занято другим источником
  * проекта; INTAKE_SOURCE_DISABLED — источник уже отключён; INTAKE_SOURCE_ENABLED — источник
  * уже включён.
  */
@@ -95,6 +115,9 @@ export type IntakeSourcesErrorCode =
   | 'INTAKE_SOURCE_DISABLED'
   | 'INTAKE_SOURCE_ENABLED'
   | 'PIPELINE_NOT_FOUND'
+  | 'STAGE_NOT_FOUND'
+  | 'FIELD_NOT_FOUND'
+  | 'PERMISSION_DENIED'
 
 /**
  * Ответ запросу приёма без действующего ключа источника: неизвестный, отключённый, старый
@@ -104,4 +127,5 @@ export type IntakeRequestErrorCode = 'INTAKE_KEY_INVALID'
 
 export * from './registration.ts'
 export * from './replay-status.ts'
+export * from './source-fields.ts'
 export * from './webinar-view.ts'

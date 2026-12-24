@@ -9,6 +9,7 @@ import {
   parseRegistration,
   type RegistrationAccepted,
   type RegistrationErrorCode,
+  type RolePermissions,
   registrationEventId,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
@@ -17,6 +18,8 @@ import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { retryBusy } from '../http/busy-retry.ts'
 import { problemBody } from '../http/problem.ts'
 import type { IntakeSource } from './auth.ts'
+import type { StoredFieldIssue } from './deal-fields.ts'
+import { fieldIssuesFor } from './field-view.ts'
 import { type ProcessResult, processRegistration } from './process.ts'
 
 // Журнал входящих (тикет crm-intake/06; пункт 38, ADR 0006): каждый входящий запрос приёма с
@@ -46,6 +49,8 @@ export interface InboundEntry {
   body: string
   result: Record<string, unknown> | null
   warnings: readonly string[]
+  /** Значения, не попавшие в поля сделки (тикет crm-intake/16); у просмотра вебинара их нет. */
+  fieldIssues?: readonly StoredFieldIssue[]
   replayOf: string | null
 }
 
@@ -72,6 +77,7 @@ export async function writeInbound(
       body: entry.body.replaceAll(NUL, REPLACEMENT),
       result: entry.result === null ? null : JSON.stringify(entry.result),
       warnings: [...entry.warnings],
+      field_issues: JSON.stringify(entry.fieldIssues ?? []),
       replay_of: entry.replayOf,
     })
     .returning('id')
@@ -163,6 +169,7 @@ export async function handleRegistration(
           deal_id: result.body.deal_id,
         },
         warnings: result.body.warnings,
+        fieldIssues: result.fieldIssues,
       })
       return { status: result.status, outcome: result.outcome, body: result.body, journalId }
     })
@@ -189,10 +196,12 @@ export interface InboundQuery {
 
 /**
  * Страница журнала входящих источника `sourceId` (новые сверху), с телом запроса; null —
- * неверный фильтр итога или курсор. Транзакция проекта: RLS отдаёт только свои строки.
+ * неверный фильтр итога или курсор. Транзакция проекта: RLS отдаёт только свои строки. Поля сделки,
+ * скрытые от роли с правами `permissions`, не названы (field-view.ts).
  */
 export async function inboundPage(
   db: Kysely<Database>,
+  permissions: RolePermissions,
   sourceId: string,
   query: InboundQuery,
 ): Promise<Page<InboundRequestView> | null> {
@@ -215,11 +224,12 @@ export async function inboundPage(
     body: string
     result: Record<string, unknown> | null
     warnings: string[]
+    field_issues: StoredFieldIssue[]
     replay_of: string | null
     cursor_at: string
   }>`
     select id, channel, intake_source_id, received_at, status_code, outcome, error_code,
-      event_id, body, result, warnings, replay_of,
+      event_id, body, result, warnings, field_issues, replay_of,
       to_char(received_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from inbound_request
     where intake_source_id = ${sourceId}
@@ -232,8 +242,12 @@ export async function inboundPage(
   `.execute(db)
   const page = rows.slice(0, query.limit)
   const last = page.at(-1)
+  const issues = await fieldIssuesFor(
+    { db, permissions },
+    page.map((row) => row.field_issues),
+  )
   return {
-    data: page.map((row) => ({
+    data: page.map((row, i) => ({
       id: row.id,
       channel: row.channel,
       sourceId: row.intake_source_id,
@@ -245,6 +259,7 @@ export async function inboundPage(
       body: row.body,
       result: row.result,
       warnings: row.warnings,
+      fieldIssues: issues[i] ?? [],
       replayOf: row.replay_of,
     })),
     next_cursor:

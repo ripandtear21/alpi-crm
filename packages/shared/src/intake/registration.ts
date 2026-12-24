@@ -1,5 +1,6 @@
 import { parsePhoneNumberFromString } from 'libphonenumber-js'
 import { hasExtension, internationalPhone, normalizeEmail, phoneText } from '../phone.ts'
+import type { IntakeFieldIssue } from './source-fields.ts'
 
 // Приём регистраций и журнал входящих (тикет crm-intake/06; .scratch/crm-intake/spec.md):
 // тело `POST /api/intake/registrations`, ответ, коды ошибок и предупреждений, журнал входящих.
@@ -79,6 +80,9 @@ export type RegistrationErrorCode =
  * - CONTACT_KEYS_MISSING — ни номера, ни email, по которым можно связаться: новый контакт без них;
  * - OWNER_NOT_FOUND — `owner_email` не участник проекта или отключён: новая сделка без
  *   ответственного;
+ * - STAGE_DELETED — этап, выбранный у источника, удалён: новая сделка на первом этапе воронки;
+ * - DEAL_FIELDS_SKIPPED — часть значений не попала в поля сделки. Какие и почему — только в журнале
+ *   входящих (`fieldIssues`): источнику поля и варианты CRM не раскрываются;
  * - RECORDS_DELETED — повтор события, чьи записи удалены окончательно: удалён контакт (с ним
  *   и регистрация) — все id null; удалена только сделка — deal_id null, регистрация и контакт
  *   на месте. Ничего не создано.
@@ -89,6 +93,8 @@ export const REGISTRATION_WARNINGS = [
   'PHONE_SHARED',
   'CONTACT_KEYS_MISSING',
   'OWNER_NOT_FOUND',
+  'STAGE_DELETED',
+  'DEAL_FIELDS_SKIPPED',
   'RECORDS_DELETED',
 ] as const
 
@@ -378,6 +384,8 @@ export interface InboundRequestView {
   /** id созданного или найденного (registration_id, contact_id, deal_id); у ошибки — null. */
   result: Record<string, unknown> | null
   warnings: string[]
+  /** Значения, которые не попали в поля сделки (предупреждение DEAL_FIELDS_SKIPPED). */
+  fieldIssues: IntakeFieldIssue[]
   /** Строка журнала, которую провели заново; null — запрос пришёл от источника. */
   replayOf: string | null
 }

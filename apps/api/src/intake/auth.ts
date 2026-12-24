@@ -36,7 +36,10 @@ import { handleWebinarView } from './webinar.ts'
 // - Источник проекта в зеркале Pipedrive — 409 PROJECT_MIRROR_READ_ONLY после проверки ключа и
 //   лимита (тикет crm-pipedrive-sync/04): неверный ключ не узнаёт, в зеркале ли проект.
 
-/** Источник запроса приёма: кто прислал, в какой проект и какую воронку. */
+/**
+ * Источник запроса приёма: кто прислал, в какой проект и какую воронку. Воронка — на момент проверки
+ * ключа; приём перечитывает её вместе с этапом (process.ts, sourceSettings): её могли сменить.
+ */
 export interface IntakeSource {
   id: string
   projectId: string

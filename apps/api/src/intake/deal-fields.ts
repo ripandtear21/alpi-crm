@@ -1,0 +1,361 @@
+import type { Database } from '@alpi/db'
+import {
+  type FieldType,
+  type FieldValueProblem,
+  fullPermissions,
+  hasOptions,
+  type IntakeFieldIssueReason,
+  type IntakeFieldProblem,
+  normalizeEmail,
+  type ParsedRegistration,
+} from '@alpi/shared'
+import type { Kysely } from 'kysely'
+import {
+  type CustomValues,
+  type CustomWrite,
+  checkCustom,
+  loadCustomRules,
+} from '../fields/values.ts'
+import { projectTimezone } from '../filters/compile.ts'
+import type { IntakeSource } from './auth.ts'
+
+// Значения заявки — в поля сделки (тикет crm-intake/16) по соответствиям источника
+// (intake_source_field, настройка — sources.ts).
+//
+// - Здесь значение только приводится к виду, который ждёт поле: число из строки, день из «24.12.2026»,
+//   id варианта по названию. Годится ли оно, решает та же проверка, что у создания сделки
+//   (fields/values.ts, checkCustom); новых вариантов приём не создаёт.
+// - Не подошло — поле остаётся пустым, причина уходит в журнал входящих. Отказа заявке отсюда нет.
+// - Заполненное поле (`current`) не трогается. Два соответствия на одно поле — первое по порядку,
+//   чьё значение подошло. Ключа в заявке нет или он пуст — ничего, и предупреждения тоже.
+// - Права: пишет источник, а не человек, поэтому группы полей не проверяются; кому поле не видно,
+//   не увидит его ни в сделке, ни в журнале (sources.ts, fieldIssuesFor).
+
+/** Значение, не попавшее в поле, как оно лежит в `inbound_request.field_issues`. */
+export interface StoredFieldIssue {
+  key: string
+  fieldId: string | null
+  reason: IntakeFieldIssueReason
+}
+
+/** Что записать в `custom` сделки и что не подошло. */
+export interface DealFieldsFill {
+  write: CustomWrite
+  issues: StoredFieldIssue[]
+}
+
+/** Поле соответствия, как оно есть сейчас; нет строки описания — `code` null. */
+interface FieldState {
+  code: string | null
+  type: string | null
+  field_type: string
+  archived_at: Date | string | null
+  purge_requested_at: Date | string | null
+  converting_to: string | null
+}
+
+/** Почему соответствие не работает; null — работает. Одно правило для приёма и для экрана. */
+export function mappingProblem(field: FieldState): IntakeFieldProblem | null {
+  if (field.code === null) return 'field_deleted'
+  if (field.archived_at !== null || field.purge_requested_at !== null) return 'field_archived'
+  if (field.converting_to !== null) return 'field_converting'
+  return field.type === field.field_type ? null : 'field_type_changed'
+}
+
+/** Соответствия источников `sourceIds` по порядку, с нынешним состоянием полей. */
+export function selectMappings(db: Kysely<Database>, sourceIds: readonly string[]) {
+  return db
+    .selectFrom('intake_source_field as m')
+    .leftJoin('field_definition as f', 'f.id', 'm.field_id')
+    .select(['m.id', 'm.intake_source_id', 'm.key', 'm.field_id', 'm.field_type'])
+    .select(['f.code', 'f.type', 'f.group_id', 'f.name_uk', 'f.name_ru'])
+    .select(['f.archived_at', 'f.purge_requested_at', 'f.converting_to'])
+    .where('m.intake_source_id', 'in', sourceIds)
+    .orderBy('m.position')
+    .orderBy('m.id')
+    .execute()
+}
+
+// ---- Значение заявки --------------------------------------------------------------------------
+
+const isBlank = (value: unknown) =>
+  value === null ||
+  value === undefined ||
+  (typeof value === 'string' && value.trim() === '') ||
+  (Array.isArray(value) && value.length === 0)
+
+/** Значение ключа `key` заявки: постоянное поле, а нет его — `extra`; нет или пусто — null. */
+function sentValue(reg: ParsedRegistration, key: string): unknown {
+  const fixed: Record<string, string | null> = {
+    ...reg.text,
+    phone: reg.phone ?? reg.phoneRaw,
+    email: reg.email ?? reg.emailRaw,
+    registered_at: reg.registeredAt,
+    owner_email: reg.ownerEmail,
+  }
+  // hasOwn: ключ `constructor` — это ключ заявки, а не свойство объекта.
+  const own = Object.hasOwn(fixed, key) ? fixed[key] : null
+  const value = own ?? (Object.hasOwn(reg.extra, key) ? reg.extra[key] : null)
+  return isBlank(value) ? null : value
+}
+
+/** Строка, число и да/нет — строкой; список из них — через запятую. Иначе undefined. */
+function asText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  if (typeof value === 'boolean') return String(value)
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : undefined
+  if (!Array.isArray(value)) return undefined
+  const parts = value.map((item) => (Array.isArray(item) ? undefined : asText(item)))
+  return parts.every((part) => part !== undefined)
+    ? parts.filter((part) => part.trim() !== '').join(', ')
+    : undefined
+}
+
+/**
+ * Число: «1500», «1 500,50», «-3.5». Не угадывается «1,500» (полторы тысячи или полтора) и целое,
+ * которое JavaScript не хранит точно, — например номер счёта.
+ */
+function numberOf(text: string): number | null {
+  const trimmed = text.trim()
+  if (/^-?[1-9]\d{0,2},\d{3}$/.test(trimmed)) return null
+  if (!/^-?(?:\d+|\d{1,3}(?:\s\d{3})+)(?:[.,]\d+)?$/.test(trimmed)) return null
+  const value = Number(trimmed.replace(/\s/g, '').replace(',', '.'))
+  return Math.abs(value) <= Number.MAX_SAFE_INTEGER ? value : null
+}
+
+const CURRENCY_SIGNS: Record<string, string> = {
+  eur: 'EUR',
+  '€': 'EUR',
+  uah: 'UAH',
+  '₴': 'UAH',
+  грн: 'UAH',
+  usd: 'USD',
+  $: 'USD',
+}
+
+/** Деньги: «1500 UAH», «€ 20,50». Валюта не названа — пустая: проверка поля ответит `currency`. */
+function moneyOf(text: string): unknown {
+  const parts = /^([^\d-]*)(-?\d[\d\s.,]*)(\D*)$/.exec(text.trim())
+  const amount = parts?.[2] === undefined ? null : numberOf(parts[2])
+  if (amount === null) return text
+  const sign = `${parts?.[1] ?? ''}${parts?.[3] ?? ''}`.trim().toLowerCase().replace(/\.$/, '')
+  return { amount, currency: CURRENCY_SIGNS[sign] ?? '' }
+}
+
+const YES = ['true', '1', 'yes', 'on', 'так', 'да', '+']
+const NO = ['false', '0', 'no', 'off', 'ні', 'нет', '-']
+
+/**
+ * Момент со смещением («…Z», «…+02:00») — днём и часами в поясе проекта; без смещения время уже
+ * местное. null — в строке нет даты со временем.
+ */
+function localMoment(text: string, timezone: string): { date: string; time: string } | null {
+  const parts =
+    /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(text)
+  const [, date, time, offset] = parts ?? []
+  if (date === undefined || time === undefined) return null
+  if (offset === undefined) return { date, time }
+  const at = new Date(
+    `${date}T${time}:00${offset.toUpperCase().replace(/^([+-]\d{2})(\d{2})$/, '$1:$2')}`,
+  )
+  if (Number.isNaN(at.getTime())) return null
+  // Локаль sv-SE пишет «ГГГГ-ММ-ДД ЧЧ:ММ».
+  const local = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: timezone,
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(at)
+  return { date: local.slice(0, 10), time: local.slice(11, 16) }
+}
+
+/** День: «2026-12-24», «24.12.2026» или дата со временем. Другое — как прислано. */
+function dateOf(raw: string, timezone: string): string {
+  const text = raw.trim()
+  const [, day, month, year] = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(text) ?? []
+  if (day && month && year) return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`
+  return localMoment(text, timezone)?.date ?? text
+}
+
+function timeOf(raw: string, timezone: string): string {
+  const text = raw.trim()
+  const [, hours, minutes] = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(text) ?? []
+  if (hours && minutes) return `${hours.padStart(2, '0')}:${minutes}`
+  return localMoment(text, timezone)?.time ?? text
+}
+
+function dateRangeOf(text: string, timezone: string): unknown {
+  const [, from, to] = /^(\S.*?)\s*(?: - |–|—|\/)\s*(\S.*)$/.exec(text.trim()) ?? []
+  return from && to ? { from: dateOf(from, timezone), to: dateOf(to, timezone) } : text
+}
+
+/** Название варианта (nameKey) → его id. */
+type OptionIds = ReadonlyMap<string, string>
+
+const nameKey = (name: string) => name.normalize('NFC').trim().toLowerCase()
+
+/**
+ * id варианта по украинскому или русскому названию, без учёта регистра и пробелов по краям. Такого
+ * нет — сама строка: проверка поля ответит `unknown_option`.
+ */
+const optionOf = (options: OptionIds, text: string) => options.get(nameKey(text)) ?? text
+
+/** Несколько вариантов: списком или строкой через запятую, `;` или с новой строки. */
+function optionsOf(options: OptionIds, value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => !isBlank(item))
+      .map((item) => {
+        const text = Array.isArray(item) ? undefined : asText(item)
+        return text === undefined ? item : optionOf(options, text)
+      })
+  }
+  const text = asText(value)
+  if (text === undefined) return value
+  // Название с запятой внутри — сначала строка целиком.
+  const whole = optionOf(options, text)
+  if (whole !== text) return [whole]
+  return text
+    .split(/[,;\n]/)
+    .filter((part) => part.trim() !== '')
+    .map((part) => optionOf(options, part))
+}
+
+/** Самая длинная запись числа, денег, даты и времени; длиннее — разбирать нечего. */
+const MAX_PARSED_LENGTH = 200
+
+/** Значение `value` заявки в том виде, который ждёт поле типа `type`; не привелось — как есть. */
+function fieldInput(
+  type: FieldType,
+  value: unknown,
+  { options, timezone }: { options: OptionIds; timezone: string },
+): unknown {
+  if (type === 'multi_option') return optionsOf(options, value)
+  const text = asText(value)
+  // Объект (деньги, интервал дат в виде API) проверка поля примет сама; остальное — «не тот тип».
+  if (text === undefined) return value
+  if (type === 'single_option') return optionOf(options, text)
+  if (text.length > MAX_PARSED_LENGTH) return text
+  switch (type) {
+    case 'number':
+      return typeof value === 'number' ? value : (numberOf(text) ?? text)
+    case 'money':
+      return moneyOf(text)
+    case 'date':
+      return dateOf(text, timezone)
+    case 'time':
+      return timeOf(text, timezone)
+    case 'date_range':
+      return dateRangeOf(text, timezone)
+    case 'boolean': {
+      const word = text.trim().toLowerCase()
+      return YES.includes(word) ? true : NO.includes(word) ? false : text
+    }
+    default:
+      return text
+  }
+}
+
+/** Участник проекта по email (отключённый тоже: его назовёт проверка поля); нет — сама строка. */
+async function userOf(db: Kysely<Database>, value: unknown): Promise<unknown> {
+  const text = asText(value)
+  const email = text === undefined ? null : normalizeEmail(text)
+  if (email === null) return value
+  const row = await db
+    .selectFrom('user as u')
+    .innerJoin('project_member as m', 'm.user_id', 'u.id')
+    .select('u.id')
+    .where((eb) => eb(eb.fn<string>('lower', ['u.email']), '=', email))
+    .executeTakeFirst()
+  return row?.id ?? text
+}
+
+// ---- Поля сделки ------------------------------------------------------------------------------
+
+/**
+ * Что из заявки `reg` записать в пользовательские поля сделки со значениями `current` (у новой —
+ * пусто). Ничего не пишет: запись — у вызывающего, как у создания и правки сделки.
+ */
+export async function prepareDealFields(
+  trx: Kysely<Database>,
+  source: IntakeSource,
+  reg: ParsedRegistration,
+  current: CustomValues,
+): Promise<DealFieldsFill> {
+  const write: CustomWrite = { set: {}, removed: [], changes: [], firstValueFieldIds: [] }
+  const issues: StoredFieldIssue[] = []
+  const sent = (await selectMappings(trx, [source.id]))
+    .map((mapping) => ({ ...mapping, value: sentValue(reg, mapping.key) }))
+    .filter(({ value }) => value !== null)
+  if (sent.length === 0) return { write, issues }
+
+  const listFields = sent.flatMap((m) =>
+    m.field_id !== null && m.type !== null && hasOptions(m.type as FieldType) ? [m.field_id] : [],
+  )
+  // Одинаковые названия — действующий вариант раньше архивного, дальше по порядку.
+  const options =
+    listFields.length === 0
+      ? []
+      : await trx
+          .selectFrom('field_option')
+          .select(['id', 'field_id', 'name_uk', 'name_ru'])
+          .where('field_id', 'in', listFields)
+          .orderBy((eb) => eb('archived_at', 'is not', null))
+          .orderBy('position')
+          .orderBy('id')
+          .execute()
+  const optionIds = new Map<string, Map<string, string>>()
+  for (const { id, field_id, name_uk, name_ru } of options) {
+    const ids = optionIds.get(field_id) ?? new Map<string, string>()
+    optionIds.set(field_id, ids)
+    for (const name of [name_uk, name_ru]) {
+      if (name !== null && !ids.has(nameKey(name))) ids.set(nameKey(name), id)
+    }
+  }
+  const timezone = await projectTimezone(trx, source.projectId)
+
+  const candidates: { key: string; fieldId: string | null; code: string; input: CustomValues }[] =
+    []
+  for (const { key, field_id: fieldId, code, type, value, ...field } of sent) {
+    const problem = mappingProblem({ code, type, ...field })
+    if (problem !== null || code === null) {
+      issues.push({ key, fieldId, reason: problem ?? 'field_deleted' })
+      continue
+    }
+    // Заполненное поле открытой сделки остаётся: новое значение видно в самой заявке.
+    if (current[code] !== undefined && current[code] !== null) continue
+    const input =
+      type === 'user'
+        ? await userOf(trx, value)
+        : fieldInput(type as FieldType, value, {
+            options: optionIds.get(fieldId ?? '') ?? new Map(),
+            timezone,
+          })
+    candidates.push({ key, fieldId, code, input: { [code]: input } })
+  }
+
+  // Правила читаются с блокировкой описаний: поле, которое успели архивировать после выборки выше,
+  // отказывает здесь.
+  const rules = await loadCustomRules(
+    { db: trx, permissions: fullPermissions() },
+    'deal',
+    candidates.map((c) => c.input),
+  )
+  for (const { key, fieldId, code, input } of candidates) {
+    if (Object.hasOwn(write.set, code)) continue
+    const checked = checkCustom(rules, current, input)
+    if (checked.ok) {
+      Object.assign(write.set, checked.value.set)
+      write.changes.push(...checked.value.changes)
+      write.firstValueFieldIds.push(...checked.value.firstValueFieldIds)
+      continue
+    }
+    const reason: IntakeFieldIssueReason =
+      checked.code === 'CUSTOM_FIELD_INVALID'
+        ? (checked.details?.reason as FieldValueProblem)
+        : checked.code === 'CUSTOM_FIELD_CONVERTING'
+          ? 'field_converting'
+          : 'field_archived'
+    issues.push({ key, fieldId, reason })
+  }
+  return { write, issues }
+}
