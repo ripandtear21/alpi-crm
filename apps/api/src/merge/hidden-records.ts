@@ -1,5 +1,5 @@
-import { can } from '@alpi/shared'
 import { sql } from 'kysely'
+import { seesAllDeals } from '../contacts/hidden.ts'
 import { dealReadPredicate } from '../deals/scope.ts'
 import { registrationReadPredicate } from '../registrations/scope.ts'
 import { movedDealIds } from './contact-registry.ts'
@@ -79,7 +79,7 @@ export const HIDDEN_RECORD = skipped(moved('hidden_record', {}), 'changed')
 /**
  * Невернувшиеся сделки, заявки и просмотры для ответа отката слияния контактов: закрытые от роли —
  * одной строкой `hidden_record`. У стёртой записи охвата уже не узнать: её называют только тому, кто
- * видит все сделки.
+ * видит все сделки всех воронок.
  */
 export async function visibleRecordSkips(
   actor: MergeActor,
@@ -89,8 +89,7 @@ export async function visibleRecordSkips(
   const deals = await visibleDealIds(actor, of(DEAL_KINDS))
   const registrations = await visibleRegistrationIds(actor, 'registration', of(['registration']))
   const views = await visibleRegistrationIds(actor, 'webinar_view', of(['webinar_view']))
-  const seesAll =
-    can(actor.permissions, 'deals', 'view') && actor.permissions.scopes.deals.read === 'all'
+  const seesAll = seesAllDeals(actor)
   const shown = (skip: UndoSkip): boolean => {
     const ids = DEAL_KINDS.includes(skip.kind)
       ? deals

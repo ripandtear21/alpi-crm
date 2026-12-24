@@ -6,7 +6,7 @@ import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
 import { type Ctx, fail, likePattern, refusalHook, refuse, typed } from '../contacts/http.ts'
 import { keysOfContacts, plainKeys } from '../contacts/keys.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import type { DealStatus } from '../deals/store.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
@@ -29,6 +29,7 @@ import {
   textMatch,
 } from './match.ts'
 import { searchRoute } from './openapi.ts'
+import { type DealRow, visibleDeals } from './visible-deals.ts'
 
 // Быстрый поиск (тикет crm-deals/08; spec.md MVP, раздел 5.4): `GET /v1/search?q=…` (снаружи —
 // /api/v1/search) по сделкам, контактам и организациям текущего проекта. Ничего не меняет и
@@ -50,6 +51,9 @@ import { searchRoute } from './openapi.ts'
 //   Поэтому сначала ищутся только сильно похожие (STRONG_SIMILARITIES): порядок выдачи — по
 //   похожести, и если их набралось на группу, остальные всё равно стояли бы ниже. Не набралось —
 //   полный поиск. Выдача и «есть ещё» от ступеней не зависят (search.test.ts).
+// - Роль со списком воронок до полного поиска доходит чаще: сильно похожих среди видимых мало. Если и
+//   самих видимых сделок мало, полный поиск идёт от них (visible-deals.ts, тикет crm-build/33). Роль
+//   «все воронки» ищет прежними запросами.
 // - Кандидатов выбирают представления *_search (packages/db/migrations/0015_search.ts): только
 //   через них триграммный индекс работает под row-level security. Подзапрос с OFFSET 0 —
 //   граница для планировщика: иначе он сливает представление с той же таблицей запроса
@@ -157,7 +161,7 @@ export function dealsQuery(
     .where('deleted_at', 'is', null)
     // Слитая сделка скрыта (тикет crm-intake/02).
     .where('merged_into_id', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), scope, viewer))
+    .where(dealInScope(dealColumns(), scope, viewer))
   // Сделка по номеру Pipedrive — первой.
   if (linked !== null) ordered = ordered.orderBy(sql`deal.id in ${linked}`, 'desc')
   return ordered
@@ -201,7 +205,7 @@ export function dealsOfContactsQuery(
     found = sql`with newest as materialized (
       select id, primary_contact_id from deal
       where deleted_at is null and merged_into_id is null
-        and ${dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer)}
+        and ${dealInScope(dealColumns(), scopes.deals, viewer)}
       order by created_at desc, id limit ${NEAREST_ROWS}
     ) ${found}`
   }
@@ -211,7 +215,7 @@ export function dealsOfContactsQuery(
     .where('id', 'in', sql<string>`(${found})`)
     .where('deleted_at', 'is', null)
     .where('merged_into_id', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer))
+    .where(dealInScope(dealColumns(), scopes.deals, viewer))
   if (linked !== null) ordered = ordered.orderBy(sql`deal.id in ${linked}`, 'desc')
   return ordered
     .orderBy('created_at', 'desc')
@@ -260,7 +264,7 @@ export function dealsByNameQuery(
     .select(DEAL_COLUMNS.map((column) => `deal.${column}` as const))
     .where('deal.deleted_at', 'is', null)
     .where('deal.merged_into_id', 'is', null)
-    .where(dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer))
+    .where(dealInScope(dealColumns(), scopes.deals, viewer))
     .orderBy('found.rank', 'desc')
     .orderBy('deal.title')
     .orderBy('deal.id')
@@ -324,20 +328,29 @@ async function search(
   // projectContext уже проверил участие или ключ; пропасть они могли только в этой же транзакции.
   if (!access) return null
   const { permissions } = access
-  const viewer = await requestViewer(db, c.get('actor'))
+  const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
   const { deals, contacts } = permissions.scopes
   const seesContacts = can(permissions, 'contacts', 'view')
 
   // Запросы идут по очереди: у транзакции проекта одно соединение.
   const dealScopes = { deals: deals.read, contacts: seesContacts ? contacts.read : null }
+  const rankedDeals = (build: (matches: TextMatches) => { execute(): Promise<DealRow[]> }) =>
+    rankedRows(
+      db,
+      build,
+      undefined,
+      viewer.pipelines === 'all'
+        ? undefined
+        : () => visibleDeals(db, query, dealScopes, viewer, { byContact: dealsByContact }),
+    )
   const findDeals = () => {
     if (!dealsByContact) {
       return searchesDeals(query)
-        ? rankedRows(db, (matches) => dealsQuery(db, query, deals.read, viewer, matches))
+        ? rankedDeals((matches) => dealsQuery(db, query, deals.read, viewer, matches))
         : []
     }
     return query.kind === 'text'
-      ? rankedRows(db, (matches) => dealsByNameQuery(db, query, dealScopes, viewer, matches))
+      ? rankedDeals((matches) => dealsByNameQuery(db, query, dealScopes, viewer, matches))
       : nearestRows(db, query, (nearest) =>
           dealsOfContactsQuery(db, query, dealScopes, viewer, nearest),
         )

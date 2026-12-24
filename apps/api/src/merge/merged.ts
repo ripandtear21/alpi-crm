@@ -3,7 +3,7 @@ import type { Scope } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { type Refusal, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { closedDealIds, dealColumns, dealInScope } from '../deals/scope.ts'
 import type { Viewer } from '../roles/scope.ts'
 import type { MergeEntity } from './registry.ts'
 
@@ -14,7 +14,8 @@ import type { MergeEntity } from './registry.ts'
 // какого времени его можно откатить: экран «об'єднано з X» показывает по ним кнопку отката.
 //
 // Оставшаяся вне охвата чтения пользователя — обычный 404 CONTACT_NOT_FOUND или DEAL_NOT_FOUND:
-// ответ не выдаёт ни слияния, ни id чужой записи (решено без владельца — подтвердить).
+// ответ не выдаёт ни слияния, ни id чужой записи (решено без владельца — подтвердить). Так же
+// отвечает слитая сделка, которая сама в воронке, закрытой роли (тикет crm-build/33).
 
 /** Подробности ответа 404 CONTACT_MERGED и DEAL_MERGED. */
 export interface MergedDetails {
@@ -68,6 +69,9 @@ export async function mergedRefusal<E extends MergeEntity>(
   if (!rows.find((row) => row.id === start)?.next) return null
   const last = rows.find((row) => row.next === null)?.id
   if (last === undefined) return refuse(404, codes.notFound)
+  if (entity === 'deal' && (await closedDealIds(db, viewer.pipelines, [start])).size > 0) {
+    return refuse(404, codes.notFound)
+  }
   const visible =
     entity === 'contact'
       ? await db
@@ -80,7 +84,7 @@ export async function mergedRefusal<E extends MergeEntity>(
           .selectFrom('deal')
           .select('id')
           .where('id', '=', last)
-          .where(dealInScope(sql.ref('deal.owner_id'), scope, viewer))
+          .where(dealInScope(dealColumns(), scope, viewer))
           .executeTakeFirst()
   if (!visible) return refuse(404, codes.notFound)
   const merge = await db

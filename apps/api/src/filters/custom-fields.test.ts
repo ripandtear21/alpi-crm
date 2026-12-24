@@ -1105,7 +1105,7 @@ describe('пользовательские поля в списках и фил�
             projectId: projectA,
             initiatorId: admin.id,
             access,
-            viewer: await resolveViewer(trx, admin.id, PROJECT_TEAMS),
+            viewer: await resolveViewer(trx, admin.id, PROJECT_TEAMS, 'all'),
             params: {},
           },
         ),

@@ -7,12 +7,13 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
-import { findPipeline } from './card-fields.ts'
+import { routePipeline } from './access.ts'
 import { type Ctx, fail, invalid, readBody, UUID } from './directory.ts'
 
 // Обязательные системные поля сделки в воронке (тикет crm-fields/11; .scratch/crm-mvp/spec.md,
 // 13.0.5, пункт 33). `GET /v1/pipelines/:id/required-fields` — право «сделки: смотреть»;
 // `PUT` `{ rules: [{ field, stageId }] }` — право «воронки и этапы»: заменяет правила воронки целиком.
+// Воронка, закрытая роли, — 404 (тикет crm-build/33).
 // `stageId` — этап, с которого поле обязательно, null — только при выигрыше; поля без правила в списке
 // нет, пустой список — всё как без настройки. Этап чужой воронки или удалённый — 400 INVALID_INPUT.
 // Правила читает проверка этапа (deals/system-requirements.ts): сделки, которые уже стоят на этапе,
@@ -53,7 +54,7 @@ function readRules(body: Record<string, unknown> | null): SystemFieldRule[] | st
 }
 
 export async function getRequiredFields(c: Ctx) {
-  const pipeline = await findPipeline(c, false)
+  const pipeline = await routePipeline(c)
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
   return c.json<PipelineRequiredFields>({ rules: await loadRules(c.get('db'), pipeline.id) })
 }
@@ -62,7 +63,7 @@ export async function putRequiredFields(c: Ctx) {
   const rules = readRules(await readBody(c))
   if (typeof rules === 'string') return invalid(c, rules)
   // Воронка под блокировкой: удаление этапа (pipelines.ts, deleteStage) берёт её же.
-  const pipeline = await findPipeline(c, true)
+  const pipeline = await routePipeline(c, { lock: true })
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
   const db = c.get('db')
   const stageIds = [...new Set(rules.flatMap((rule) => rule.stageId ?? []))]

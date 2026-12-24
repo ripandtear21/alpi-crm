@@ -476,6 +476,35 @@ describe('канбан воронки', () => {
     })
   })
 
+  it('ответственный из формы полей сделки не увидит — уведомление (тикет crm-build/33)', async () => {
+    const deal = fakeDeal({ title: 'Черга', ownerId: null })
+    const api = fakeDealsApi([deal])
+    api.failNext = new DealsApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
+      fields: [],
+      names: [],
+      hiddenCount: 0,
+      system: [{ code: 'ownerId', fillable: true }],
+    })
+    const change = api.changeStage.bind(api)
+    api.changeStage = async (...args) => ({
+      ...(await change(...args)),
+      warnings: ['OWNER_PIPELINE_HIDDEN'],
+    })
+    await renderKanban({ api })
+    fireEvent.click(within(await cardIn('Новий лід', 'Черга')).getByRole('button', { name: /Дії/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'На етап «Контакт»' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Заповніть поля для етапу «Контакт»' })
+    const owner = within(dialog).getByLabelText(/^Відповідальний \*/) as HTMLSelectElement
+    await waitFor(() => expect(owner.options.length).toBeGreaterThan(1))
+    const chosen = [...owner.options].find((option) => option.value !== '')
+    fireEvent.change(owner, { target: { value: chosen?.value } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    expect(
+      await screen.findByText(/Воронку закрито для ролі цього учасника: угоди він не побачить\./),
+    ).toBeTruthy()
+    expect(api.calls.at(-1)).toMatchObject({ fill: { ownerId: chosen?.value } })
+  })
+
   it('«Програно» без причины (тикет crm-deals/25): окно отправляется пустым, карточка уходит', async () => {
     const lost = fakeDeal({ title: 'Програшна' })
     const api = await renderKanban({ deals: [lost] })

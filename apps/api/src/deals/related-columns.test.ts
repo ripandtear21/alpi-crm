@@ -436,7 +436,7 @@ describe('колонки полей контакта и организации �
             actorId: admin.id,
             permissions,
             scope: { read: 'all', write: 'all' },
-            viewer: { userId: admin.id, teamUserIds: [] },
+            viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
           },
           { status: 'any', archived: 'false', custom, timezone: 'Europe/Kyiv' },
           {

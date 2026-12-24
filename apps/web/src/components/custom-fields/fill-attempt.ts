@@ -1,4 +1,5 @@
 import { type CreateAttempt, useCreateAttempt } from '../../create-attempt.ts'
+import type { DealWarnings } from '../../routes/deals/owner-warning.ts'
 import type { CustomValues } from './custom-fields-api.tsx'
 import type { DealFill } from './system-fields-form.tsx'
 
@@ -23,8 +24,9 @@ export class AlreadyFilledError extends Error {
   }
 }
 
-export type FillAttempt = CreateAttempt<FilledValues, void>
+/** Ответ действия: ответственный из `fill` может не видеть сделки (тикет crm-build/33). */
+export type FillAttempt = CreateAttempt<FilledValues, DealWarnings>
 
 /** Попытка формы: живёт, пока форма открыта. */
 export const useFillAttempt = (): FillAttempt =>
-  useCreateAttempt<FilledValues, void>(() => new AlreadyFilledError())
+  useCreateAttempt<FilledValues, DealWarnings>(() => new AlreadyFilledError())

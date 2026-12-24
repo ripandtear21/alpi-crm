@@ -1,7 +1,7 @@
 import type { Database } from '@alpi/db'
 import { can, type RolePermissions } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { dealReadPredicate } from '../deals/scope.ts'
+import { dealColumns, dealReadPredicate } from '../deals/scope.ts'
 import { registrationReadPredicate } from '../registrations/scope.ts'
 import type { Viewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
@@ -18,18 +18,23 @@ export interface ContactReader {
   viewer: Viewer
 }
 
-const seesAll = (
-  { permissions }: Pick<ContactReader, 'permissions'>,
-  resource: 'deals' | 'tasks',
-): boolean => can(permissions, resource, 'view') && permissions.scopes[resource].read === 'all'
+type Role = Omit<ContactReader, 'db'>
+
+/** Охват чтения — «все»; воронки роли не смотрит. */
+const readsAll = ({ permissions }: Role, resource: 'deals' | 'tasks'): boolean =>
+  can(permissions, resource, 'view') && permissions.scopes[resource].read === 'all'
+
+/** Видит каждую сделку проекта: охват «все» и все воронки (тикет crm-build/33). */
+export const seesAllDeals = (reader: Role): boolean =>
+  readsAll(reader, 'deals') && reader.viewer.pipelines === 'all'
 
 /**
  * Есть ли у контакта `id` закрытые от читающего записи: сделка, где он основной или участник,
  * задача или заявка. Записи в корзине и слитые сделки не считаются: их не видно никому.
  */
 export async function hasHiddenRecords(reader: ContactReader, id: string): Promise<boolean> {
-  if (seesAll(reader, 'deals') && seesAll(reader, 'tasks')) return false
-  const dealVisible = dealReadPredicate(reader, sql.ref('d.owner_id'))
+  if (seesAllDeals(reader) && readsAll(reader, 'tasks')) return false
+  const dealVisible = dealReadPredicate(reader, dealColumns('d'))
   const live = sql`d.deleted_at is null and d.merged_into_id is null`
   const { rows } = await sql<{ hidden: boolean }>`
     select exists (
@@ -55,9 +60,10 @@ export async function hasHiddenRecords(reader: ContactReader, id: string): Promi
  * Заявку `r` со сделкой `d` можно посчитать для читающего, когда говорят, что сотрётся вместе с
  * контактом: как registrationReadPredicate, но и заявки его сделок в корзине — стираются и они.
  */
-function registrationCounted(reader: Omit<ContactReader, 'db'>) {
-  if (seesAll(reader, 'deals')) return sql<SqlBool>`true`
-  return sql<SqlBool>`(d.id is not null and ${dealReadPredicate(reader, sql.ref('d.owner_id'))})`
+function registrationCounted(reader: Role) {
+  if (seesAllDeals(reader)) return sql<SqlBool>`true`
+  return sql<SqlBool>`(case when d.id is null then ${readsAll(reader, 'deals') ? sql`true` : sql`false`}
+    else ${dealReadPredicate(reader, dealColumns('d'))} end)`
 }
 
 /** Заявки контакта: сколько из них видит читающий и есть ли другие. */
@@ -71,10 +77,7 @@ export interface ContactRegistrations {
  * Заявки контакта `contactId` (столбец запроса или id) — подзапросами: удаление контакта и строки
  * корзины (trash/routes.ts).
  */
-export function registrationColumns(
-  reader: Omit<ContactReader, 'db'>,
-  contactId: RawBuilder<unknown>,
-) {
+export function registrationColumns(reader: Role, contactId: RawBuilder<unknown>) {
   const from = sql`from registration r left join deal d on d.id = r.deal_id
     where r.contact_id = ${contactId}`
   const counted = registrationCounted(reader)

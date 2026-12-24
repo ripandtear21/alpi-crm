@@ -28,7 +28,7 @@ import {
 } from '../contacts/scope.ts'
 import { shownNameParts } from '../contacts/shown-name.ts'
 import { DEAL_CONTACT_DEPENDENTS, deletable } from '../deals/dependents.ts'
-import { dealInScope, ownerAllowed } from '../deals/scope.ts'
+import { dealAllowed, dealColumns, dealInScope } from '../deals/scope.ts'
 import { type DealView, dealViews, lockDeals, reloadDeals } from '../deals/store.ts'
 import { emitEvent } from '../events/emit.ts'
 import { linkWebinarViews } from '../intake/webinar-link.ts'
@@ -276,7 +276,9 @@ async function mergeableDeals(ctx: MergeContext, pair: MergePair): Promise<Merge
     .orderBy('d.created_at')
     .orderBy('d.id')
     .execute()
-  return rows.filter((row) => dealsAllowed(ctx, [row.ownerId]))
+  return rows.filter((row) =>
+    dealsAllowed(ctx, [{ owner_id: row.ownerId, pipeline_id: row.pipelineId }]),
+  )
 }
 
 /** Охват сделок для слияния пар сделок и их отката. */
@@ -284,12 +286,15 @@ function dealContext(ctx: MergeContext): DealMergeContext {
   return { ...ctx, scope: ctx.permissions.scopes.deals }
 }
 
-/** Право на сделки с ответственными `ownerIds`: «сделки: изменять», охват чтения и изменения. */
-function dealsAllowed(ctx: MergeContext, ownerIds: readonly (string | null)[]): boolean {
+/** Право на сделки `deals`: «сделки: изменять», охват чтения и изменения, воронка открыта роли. */
+function dealsAllowed(
+  ctx: MergeContext,
+  deals: readonly { owner_id: string | null; pipeline_id: string }[],
+): boolean {
   if (!can(ctx.permissions, 'deals', 'edit')) return false
   const { read, write } = ctx.permissions.scopes.deals
-  return ownerIds.every(
-    (owner) => ownerAllowed(owner, read, ctx.viewer) && ownerAllowed(owner, write, ctx.viewer),
+  return deals.every(
+    (deal) => dealAllowed(deal, read, ctx.viewer) && dealAllowed(deal, write, ctx.viewer),
   )
 }
 
@@ -691,7 +696,7 @@ function hiddenContactRules(items: readonly MovedItem[]): readonly ContactScopeR
     (_eb, scope, viewer) => sql<boolean>`exists (
       select 1 from deal d
       where d.id in (${sql.join(dealIds)})
-        and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
+        and ${dealInScope(dealColumns('d'), scope, viewer)}
     )`,
   ]
 }
@@ -763,12 +768,7 @@ async function undoMerge(ctx: MergeContext, id: string): Promise<Result<UndoResu
       ctx.db,
       pending.flatMap((row) => [row.survivor_id, row.merged_id]),
     )
-    if (
-      !dealsAllowed(
-        ctx,
-        deals.map((deal) => deal.owner_id),
-      )
-    ) {
+    if (!dealsAllowed(ctx, deals)) {
       return refuse(403, 'MERGE_DEAL_FORBIDDEN')
     }
   }

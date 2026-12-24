@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { Scope } from '@alpi/shared'
+import type { PipelineAccess, Scope } from '@alpi/shared'
 import {
   type Expression,
   type ExpressionBuilder,
@@ -68,26 +68,36 @@ export interface Viewer {
    * (contacts/scope.ts). У пользователя не задан.
    */
   apiKeyId?: string
+  /**
+   * Воронки его роли (тикет crm-build/33): сделки остальных не попадают ни в один охват, и в «все»
+   * тоже (deals/scope.ts). Поле обязательно: место, которое его не передаёт, не собирается.
+   */
+  pipelines: PipelineAccess
 }
 
-/** Охват ключа API `apiKeyId`: ни своих сделок, ни команды. */
-export function apiKeyViewer(apiKeyId: string): Viewer {
-  return { userId: null, teamUserIds: [], apiKeyId }
+/** Охват ключа API `apiKeyId`: ни своих сделок, ни команды; `pipelines` — воронки его роли. */
+export function apiKeyViewer(apiKeyId: string, pipelines: PipelineAccess): Viewer {
+  return { userId: null, teamUserIds: [], apiKeyId, pipelines }
 }
 
 /** Охват автора запроса: участник — с его командами, ключ API — apiKeyViewer. */
-export function requestViewer(db: Kysely<Database>, actor: RequestActor): Promise<Viewer> {
+export function requestViewer(
+  db: Kysely<Database>,
+  actor: RequestActor,
+  pipelines: PipelineAccess,
+): Promise<Viewer> {
   return actor.type === 'user'
-    ? resolveViewer(db, actor.userId, PROJECT_TEAMS)
-    : Promise.resolve(apiKeyViewer(actor.apiKeyId))
+    ? resolveViewer(db, actor.userId, PROJECT_TEAMS, pipelines)
+    : Promise.resolve(apiKeyViewer(actor.apiKeyId, pipelines))
 }
 
 export async function resolveViewer(
   db: Kysely<Database>,
   userId: string,
   teams: TeamResolver,
+  pipelines: PipelineAccess,
 ): Promise<Viewer> {
-  return { userId, teamUserIds: await teams.teamUserIds(db, userId) }
+  return { userId, teamUserIds: await teams.teamUserIds(db, userId), pipelines }
 }
 
 /** Пользователи охвата «команда»: сам пользователь и его команды; у ключа API — никого. */

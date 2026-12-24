@@ -1,5 +1,6 @@
 import {
   type FieldGroupSummary,
+  type PipelineSummary,
   type ProjectAccess,
   ROLE_TEMPLATES,
   type RoleSummary,
@@ -9,7 +10,7 @@ import { type RoleInput, type RolesApi, RolesApiError } from './roles-api.ts'
 
 // Подставной клиент ролей для тестов: роли-шаблоны нового проекта в памяти, вызовы
 // записываются; `deny` — ответ 403, как без права «пользователи и роли»; `fieldGroups` — группы
-// полей проекта.
+// полей проекта, `pipelines` — его воронки.
 
 export interface FakeRolesApi extends RolesApi {
   calls: { method: 'create' | 'update' | 'remove'; roleId?: string; input?: RoleInput }[]
@@ -24,11 +25,13 @@ function fakeId(n: number): string {
 export function fakeRolesApi({
   deny = false,
   fieldGroups = [],
+  pipelines = [],
   access = accessOf('admin'),
 }: {
   deny?: boolean
   access?: ProjectAccess
   fieldGroups?: FieldGroupSummary[]
+  pipelines?: PipelineSummary[]
 } = {}): FakeRolesApi {
   let roles: RoleSummary[] = ROLE_TEMPLATES.map((template, index) => ({
     id: fakeId(index + 1),
@@ -85,6 +88,9 @@ export function fakeRolesApi({
     },
     async fieldGroups() {
       return structuredClone(fieldGroups)
+    },
+    async pipelines() {
+      return structuredClone(pipelines)
     },
   }
 

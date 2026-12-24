@@ -8,6 +8,7 @@ import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import { contactsQuery, rankedRows, setSimilarityThreshold, type TextMatches } from './match.ts'
 import { dealsByNameQuery, dealsQuery, parseQuery, type SearchResponse } from './search.ts'
+import { visibleDeals } from './visible-deals.ts'
 
 // Быстрый поиск (тикет crm-deals/08): телефон в любом формате, email, имя с опечаткой,
 // изоляция проектов, охват роли и признак «есть ещё», архив и корзина, план запроса на
@@ -527,6 +528,7 @@ describe('быстрый поиск', () => {
         const query = contactsQuery(trx, parseQuery(q), 'all', {
           userId: admin.id,
           teamUserIds: [],
+          pipelines: 'all',
         })
         const rows = await query.explain()
         const [found] = await query.execute()
@@ -558,25 +560,29 @@ describe('быстрый поиск', () => {
     // Тикет crm-build/24: ступени похожести — только ради скорости, выдача от них не зависит.
     it('ступенями — те же записи в том же порядке, что полным поиском; частый запрос — без него', async () => {
       await h.addMember(projectC, manager.id, 'manager')
-      const stage = await h.owner
-        .insertInto('pipeline')
-        .values({ project_id: projectC, code: 'steps', name: 'Ступені', position: 1 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
-        .then((pipeline) =>
-          h.owner
-            .insertInto('stage')
-            .values({ project_id: projectC, pipeline_id: pipeline.id, name: 'Етап', position: 1 })
-            .returning(['id', 'pipeline_id'])
-            .executeTakeFirstOrThrow(),
-        )
-      // Выигранные (открытая сделка у контакта одна); часть — менеджера и общей очереди.
+      const stageIn = async (code: string) => {
+        const pipeline = await h.owner
+          .insertInto('pipeline')
+          .values({ project_id: projectC, code, name: code, position: 1 })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        return h.owner
+          .insertInto('stage')
+          .values({ project_id: projectC, pipeline_id: pipeline.id, name: 'Етап', position: 1 })
+          .returning(['id', 'pipeline_id'])
+          .executeTakeFirstOrThrow()
+      }
+      const stage = await stageIn('steps')
+      const closed = await stageIn('closed')
+      // Выигранные (открытая сделка у контакта одна); часть — менеджера и общей очереди, каждая
+      // седьмая — в другой воронке.
       await sql`
         insert into deal (project_id, title, pipeline_id, stage_id, status, won_at, owner_id, primary_contact_id)
         select project_id,
           (array['Коваленко', 'Ковальчук', 'Кобра', 'Марков', 'Вебінар'])[1 + n % 5] || ' ' ||
           (array['курс', 'консультація', 'Коваленко', 'повтор'])[1 + n % 4] || ' ' || n,
-          ${stage.pipeline_id}::uuid, ${stage.id}::uuid, 'won', now(),
+          case n % 7 when 0 then ${closed.pipeline_id}::uuid else ${stage.pipeline_id}::uuid end,
+          case n % 7 when 0 then ${closed.id}::uuid else ${stage.id}::uuid end, 'won', now(),
           case n % 3 when 0 then ${manager.id} when 1 then ${admin.id} end, id
         from (select id, project_id, row_number() over (order by id) as n from contact
           where project_id = ${projectC}::uuid) c
@@ -602,7 +608,7 @@ describe('быстрый поиск', () => {
           ['own', manager.id],
         ] as const) {
           await withProject(h.appDb, projectC, async (trx) => {
-            const viewer = { userId, teamUserIds: [] }
+            const viewer = { userId, teamUserIds: [], pipelines: 'all' as const }
             const query = parseQuery(q)
             const steps: TextMatches[] = []
             for (const build of [
@@ -631,6 +637,25 @@ describe('быстрый поиск', () => {
               expect(found, `${q}, ${scope}`).toEqual(all)
             }
             if (steps.length < 9) short += 1
+
+            // Тикет crm-build/33: роль со списком воронок — от видимых сделок, выдача та же.
+            const listed = { ...viewer, pipelines: [stage.pipeline_id] }
+            await setSimilarityThreshold(trx, 0.4)
+            const few = (contacts: 'own' | 'all', byContact: boolean, limit = 3000) =>
+              visibleDeals(trx, query, { deals: scope, contacts }, listed, { byContact, limit })
+            const titled = await dealsQuery(trx, query, scope, listed).execute()
+            expect(await few('all', false), `${q}, ${scope}, название`).toEqual(titled)
+            if (query.kind === 'text') {
+              for (const contacts of ['own', 'all'] as const) {
+                const scopes = { deals: scope, contacts }
+                const named = await dealsByNameQuery(trx, query, scopes, listed).execute()
+                expect(await few(contacts, true), `${q}, ${scope}, контакты ${contacts}`).toEqual(
+                  named,
+                )
+              }
+            }
+            // Видимых больше предела — ответа нет, ищет обычный запрос.
+            expect(await few('all', false, 100)).toBeNull()
           })
         }
       }

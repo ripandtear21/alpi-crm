@@ -76,6 +76,13 @@
   display: flex;
 }
 
+/* Список воронок роли — под выбором «лише вибрані». */
+.roles__pipelines {
+  display: grid;
+  gap: var(--s-2);
+  padding-left: var(--s-5);
+}
+
 .roles__actions {
   display: flex;
   flex-wrap: wrap;

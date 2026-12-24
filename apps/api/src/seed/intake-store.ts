@@ -324,7 +324,7 @@ async function adminMergeContext(trx: Trx, pid: string, adminId: string): Promis
     actorApiKeyId: null,
     ip: null,
     permissions: access.permissions,
-    viewer: await resolveViewer(trx, adminId, PROJECT_TEAMS),
+    viewer: await resolveViewer(trx, adminId, PROJECT_TEAMS, access.permissions.pipelines),
     scope: access.permissions.scopes.contacts,
   }
 }

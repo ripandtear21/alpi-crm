@@ -26,7 +26,7 @@ type Client = (path: string) => Promise<Response>
 /** Читатель-ключ с охватом сделок `dealScope` — для проверок самого запроса. */
 const readerFor = (db: Reader['db'], dealScope: Scope): Reader => ({
   db,
-  viewer: { userId: null, teamUserIds: [] },
+  viewer: { userId: null, teamUserIds: [], pipelines: 'all' },
   permissions: permissions((p) => {
     p.scopes.deals.read = dealScope
   }),

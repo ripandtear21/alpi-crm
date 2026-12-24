@@ -469,7 +469,7 @@ describe('колонки списка контактов: сделки, след
             projectId: projectC,
             actorId: admin.id,
             scope: 'all',
-            viewer: { userId: admin.id, teamUserIds: [] },
+            viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
             permissions: fullPermissions(),
           },
           {

@@ -30,6 +30,7 @@ import {
 } from './deals-api.ts'
 import { type FakeIdempotency, fakeIdempotency } from './fake-idempotency.ts'
 import { type FakeRates, fakeUahTotal, matchesFilter } from './list/fake-lists-api.ts'
+import type { DealWarnings } from './owner-warning.ts'
 
 // Подставной клиент канбана для тестов: данные в памяти, как их отдаёт API (новые на этапе
 // сверху, страницы по `pageSize` с курсором), и журнал вызовов. `failNext` — следующее действие
@@ -182,8 +183,13 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
   }
 
   /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
-  const keyed = (key: string | undefined, body: unknown, run: () => void): Promise<void> =>
-    key === undefined ? (async () => run())() : api.idempotency.run(key, body, async () => run())
+  const keyed = (key: string | undefined, body: unknown, run: () => void) => {
+    const answer = async (): Promise<DealWarnings> => {
+      run()
+      return {}
+    }
+    return key === undefined ? answer() : api.idempotency.run(key, body, answer)
+  }
 
   function find(id: string): BoardDeal {
     const deal = api.deals.find((d) => d.id === id)
