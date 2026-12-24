@@ -508,7 +508,8 @@ describe('лиды Pipedrive', () => {
         .where('id', '=', id)
         .executeTakeFirstOrThrow()
 
-    expect((await upsertLead(ctx, pd))[0]?.outcome).toBe('unchanged')
+    // Прочитан из Pipedrive заново, как в опросе и сверке: только такой и мог бы вернуться.
+    expect((await upsertLead({ ...ctx, fresh: true }, pd))[0]?.outcome).toBe('unchanged')
     expect(await mark()).toEqual({
       deleted_at: expect.any(Date),
       deleted_by_api_key_id: key.id,

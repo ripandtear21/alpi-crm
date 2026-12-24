@@ -1,8 +1,8 @@
-// Предел кучи первичной загрузки (тикет crm-pipedrive-sync/31): она читает списки по записи и
-// большой кучи не требует, а с большим пределом Node копит мусор, и памяти процесс занимает больше.
-// Остальные команды того же скрипта (пробный прогон держит списки целиком) идут с пределом из
-// package.json, поэтому `load` запускает себя заново со своим — до любой работы и вопросов. Больше
-// данных, чем в замерах, — предел поднимает переменная LOAD_HEAP_ENV: кода менять не надо.
+// Предел кучи загрузки и пробного прогона (тикеты crm-pipedrive-sync/31 и 37): они читают списки
+// частями и большой кучи не требуют, а с большим пределом Node копит мусор, и памяти процесс
+// занимает больше. Остальные команды того же скрипта идут с пределом из package.json, поэтому
+// `load` и `probe` запускают себя заново со своим — до любой работы и вопросов. Больше данных, чем в
+// замерах, — предел поднимает переменная LOAD_HEAP_ENV: кода менять не надо.
 
 /** МБ; замеры, запас и что делать, когда не хватило, — docs/setup/pipedrive-sync.md. */
 export const LOAD_HEAP_MB = 1024
@@ -20,13 +20,13 @@ function heapMb(value: string | undefined): number | null {
   return mb >= LOWEST_MB && mb <= HIGHEST_MB ? mb : null
 }
 
-/** `load` — этот же процесс со своим пределом кучи; где execve нет (Windows) — с прежним. */
-export function limitLoadHeap(command: string | undefined, proc: Process = process): void {
-  if (command !== 'load') return
+/** `load` и `probe` — этот же процесс со своим пределом кучи; где execve нет (Windows) — с прежним. */
+export function limitHeap(command: string | undefined, proc: Process = process): void {
+  if (command !== 'load' && command !== 'probe') return
   const mb = heapMb(proc.env[LOAD_HEAP_ENV])
   if (mb === null) {
     console.error(
-      `${LOAD_HEAP_ENV} — предел памяти загрузки, целое число мегабайт от ${LOWEST_MB} до ${HIGHEST_MB}; без неё — ${LOAD_HEAP_MB}`,
+      `${LOAD_HEAP_ENV} — предел памяти загрузки и пробного прогона, целое число мегабайт от ${LOWEST_MB} до ${HIGHEST_MB}; без неё — ${LOAD_HEAP_MB}`,
     )
     proc.exit(1)
     return
