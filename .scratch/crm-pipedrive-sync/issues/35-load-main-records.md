@@ -48,17 +48,23 @@ CRM уже умеет хранить любой номер, сделку без 
 
 - [ ] Тесты телефонов: иностранный, короткий, «067…», с подписью, общий у трёх контактов, без цифр, сверх предела.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
 - [ ] Тесты: сделка и лид без человека; контакт добавили и убрали; контакт ещё не записан — `PENDING_LINK`; контакт удалён пользователем CRM.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
 - [ ] Тесты задач: без даты; дата исчезла; время без даты; неверная дата; повтор снимает придуманную дату.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
 - [ ] Тест прежних заглушек: нетронутая — в корзине, правленая — цела и названа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
 - [ ] Повтор загрузки и опрос дают `unchanged`, ничего не удвоено.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
 - [ ] В подставные данные перебора добавлены эти случаи. Перебор обрывов (20 файлов `load-crash-*`) зелёный, предел 360 точек не поднят.
 - [ ] Сверка архива с CRM: «без следа» — 0; тест закрытого списка причин зелёный.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: перенос данных, продолжение после обрыва). Экрана нет, снимки не нужны.
