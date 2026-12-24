@@ -215,6 +215,8 @@ export function InlineCell({
     const target = event.target as HTMLElement
     if (
       event.key === 'Enter' &&
+      // Этим Enter поле уже выбрало вариант из списка: сохранит следующий.
+      !event.defaultPrevented &&
       !event.nativeEvent.isComposing &&
       target.tagName !== 'TEXTAREA' &&
       target.tagName !== 'BUTTON'
@@ -259,6 +261,48 @@ const textInput =
       onChange={(event) => set(event.target.value)}
     />
   )
+
+/**
+ * Организация или контакт сделки в ячейке: поиск записи, «×» — убрать (''). Выбор сам не сохраняет:
+ * под изменённым значением сказано, как сохранить и отменить.
+ */
+function RecordInput({
+  kind,
+  label,
+  value,
+  changed,
+  onChange,
+}: {
+  kind: 'organization' | 'contact'
+  label: string
+  value: string
+  /** Выбрано не то, что в записи. */
+  changed: boolean
+  onChange: (id: string) => void
+}) {
+  const { t } = useTranslation('lists')
+  const groupRef = useRef<HTMLDivElement>(null)
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: группа поиска и выбранной записи, не поле
+    <div ref={groupRef} role="group" aria-label={label}>
+      <RecordPicker
+        kind={kind}
+        value={value}
+        multiple={false}
+        disabled={false}
+        onChange={(next) => {
+          const id = typeof next === 'string' ? next : ''
+          onChange(id)
+          // «×» исчезает вместе с фокусом, и щелчок мимо ячейки её не закрыл бы.
+          if (id === '') groupRef.current?.querySelector('input')?.focus()
+        }}
+      />
+      <p className="list-cell__hint" role="status">
+        {changed && t('inline.saveHint')}
+      </p>
+    </div>
+  )
+}
 
 /** Своё поле записи в ячейке: FieldEditor и проверка checkDraft, как в «Деталях» карточки. */
 function useCustomCellEditor(members: FieldMember[]) {
@@ -459,16 +503,13 @@ export function useDealInlineEdit({
   ): CellEditor => ({
     initial: id ?? '',
     input: (draft, set) => (
-      // biome-ignore lint/a11y/useSemanticElements: группа поиска и выбранной записи, не поле
-      <div role="group" aria-label={label}>
-        <RecordPicker
-          kind={kind}
-          value={asText(draft)}
-          multiple={false}
-          disabled={false}
-          onChange={(value) => set(typeof value === 'string' ? value : '')}
-        />
-      </div>
+      <RecordInput
+        kind={kind}
+        label={label}
+        value={asText(draft)}
+        changed={asText(draft) !== (id ?? '')}
+        onChange={set}
+      />
     ),
     save: (draft) => save(asText(draft) === '' ? null : asText(draft)),
   })

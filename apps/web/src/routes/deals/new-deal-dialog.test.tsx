@@ -786,7 +786,7 @@ describe('окно «Нова угода»: без контакта', { timeout:
     expect(api.deals[0]?.primaryContactId).toBeNull()
   })
 
-  it('«Новий контакт» открыли и не заполнили — без контакта, даже с обязательным полем контакта', async () => {
+  function withCity() {
     const api = fakeDealsApi()
     api.contactCustomFields = [
       fieldDef({
@@ -797,7 +797,31 @@ describe('окно «Нова угода»: без контакта', { timeout:
         required: { mode: 'always' },
       }),
     ]
-    const { form } = await openDialog({ api })
+    return api
+  }
+
+  it('поле нового контакта ввели и стёрли — сделка без контакта; введённое — нужно имя', async () => {
+    const { api, form } = await openDialog({ api: withCity() })
+    typeTitle(form)
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    const city = await within(form).findByRole('textbox', { name: 'Місто' })
+    fireEvent.change(city, { target: { value: 'Львів' } })
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      "Введіть ім'я нового контакту.",
+    )
+    expect(api.calls).toEqual([])
+
+    // Пробелы — тоже пусто: так же их видит сервер.
+    fireEvent.change(city, { target: { value: ' ' } })
+    submit()
+    await closed()
+    expect(api.calls[0]?.value).not.toHaveProperty('contact')
+    expect(api.deals[0]?.primaryContactId).toBeNull()
+  })
+
+  it('«Новий контакт» открыли и не заполнили — без контакта, даже с обязательным полем контакта', async () => {
+    const { api, form } = await openDialog({ api: withCity() })
     typeTitle(form)
     fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
     submit()

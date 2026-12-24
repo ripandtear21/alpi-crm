@@ -40,6 +40,8 @@ export function ContactPicker({
   const [query, setQuery] = useState('')
   const [error, setError] = useState<unknown>(null)
   const [created, setCreated] = useState<Created | null>(null)
+  // Отказ был: «Додати до угоди» остаётся и на время повтора, иначе кнопка ушла бы вместе с фокусом.
+  const [refused, setRefused] = useState(false)
   const [saving, setSaving] = useState(false)
   const text = query.trim()
   const searchReady = useSearchReady(text)
@@ -65,7 +67,10 @@ export function ContactPicker({
     )
     setSaving(false)
     if (failure === null) onDone()
-    else setError(failure)
+    else {
+      setError(failure)
+      setRefused(true)
+    }
   }
 
   const create = () => {
@@ -130,7 +135,7 @@ export function ContactPicker({
         </Button>
       </div>
       <ActionError error={error} />
-      {created && error !== null && (
+      {created && refused && (
         <p className="deal-card__stub">
           {t('contact.createdNotAdded', { name: created.name })}{' '}
           <Button size="sm" onClick={() => void attach(created.id)}>

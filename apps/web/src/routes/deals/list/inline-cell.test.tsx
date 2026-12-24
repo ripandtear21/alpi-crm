@@ -665,6 +665,90 @@ describe('правка в ячейке списка сделок (тикет crm
     ])
   })
 
+  // Доработка PR #486: Enter, которым выбран вариант, ячейку не закрывает.
+  describe.each([
+    {
+      column: 'organization',
+      label: 'Організація',
+      field: 'organizationId',
+      hit: MENU_ORGANIZATION,
+    },
+    { column: 'contact', label: 'Контакт', field: 'primaryContactId', hit: MENU_CONTACT },
+  ])('поиск записи с клавиатуры: $label', ({ column, label, field, hit }) => {
+    const HINT = 'Enter або натискання поза полем — зберегти, Esc — скасувати.'
+    async function openSearch(current: string | null = null) {
+      const deal = fakeDealRow({
+        title: 'Альфа',
+        organizationId: current,
+        organizationName: current && hit.label,
+        primaryContactId: current,
+        contactName: current && hit.label,
+      })
+      const api = fakeListsApi({ deals: [deal] })
+      api.rows.organizations = [fakeOrganizationRow({ id: hit.id, name: hit.label })]
+      api.rows.contacts = [fakeContactRow({ id: hit.id, firstName: 'Ірина', lastName: 'Тестова' })]
+      api.savedColumns.deals = ['title', column]
+      await renderList(api)
+      fireEvent.click(await pencil('Альфа', label))
+      const group = within(await rowOf('Альфа')).getByRole('group', { name: label })
+      return { api, deal, group, search: within(group).getByRole('combobox') }
+    }
+    async function chooseByKeys() {
+      const opened = await openSearch()
+      const user = userEvent.setup()
+      expect(within(opened.group).queryByText(HINT)).toBeNull()
+      await user.type(opened.search, hit.label.slice(0, 3))
+      await screen.findByRole('option', { name: hit.label })
+      await user.keyboard('{ArrowDown}{Enter}')
+      // Редактор открыт, выбранное видно, запроса ещё нет; рядом — как сохранить.
+      expect(
+        within(opened.group).getByRole('button', { name: `Прибрати «${hit.label}»` }),
+      ).toBeTruthy()
+      expect(within(opened.group).getByText(HINT).getAttribute('role')).toBe('status')
+      expect(document.activeElement).toBe(opened.search)
+      expect(updates(opened.api)).toEqual([])
+      return { ...opened, user }
+    }
+    const saved = (deal: { id: string }, value: string | null) => [
+      { method: 'updateDeal', entity: deal.id, value: { [field]: value } },
+    ]
+
+    it('стрелка и Enter выбирают, второй Enter сохраняет', async () => {
+      const { api, deal, user } = await chooseByKeys()
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(updates(api)).toEqual(saved(deal, hit.id)))
+      expect(
+        await within(await rowOf('Альфа')).findByRole('link', { name: hit.label }),
+      ).toBeTruthy()
+    })
+
+    it('выбранное с клавиатуры: уход из поля сохраняет', async () => {
+      const { api, deal, user } = await chooseByKeys()
+      await user.click(document.body)
+      await waitFor(() => expect(updates(api)).toEqual(saved(deal, hit.id)))
+    })
+
+    it('выбранное с клавиатуры: Escape отменяет', async () => {
+      const { api, user } = await chooseByKeys()
+      await user.keyboard('{Escape}')
+      expect(within(await rowOf('Альфа')).queryByRole('group', { name: label })).toBeNull()
+      expect(within(await rowOf('Альфа')).queryByRole('link', { name: hit.label })).toBeNull()
+      expect(updates(api)).toEqual([])
+    })
+
+    it('«×» возвращает фокус в поиск, щелчок мимо сохраняет пустое', async () => {
+      const { api, deal, group, search } = await openSearch(hit.id)
+      const user = userEvent.setup()
+      await user.click(
+        await within(group).findByRole('button', { name: `Прибрати «${hit.label}»` }),
+      )
+      expect(document.activeElement).toBe(search)
+      expect(updates(api)).toEqual([])
+      await user.click(document.body)
+      await waitFor(() => expect(updates(api)).toEqual(saved(deal, null)))
+    })
+  })
+
   // Тикет crm-deals/21.
   describe('контакт сделки', () => {
     const CONTACT_NAME = MENU_CONTACT.label

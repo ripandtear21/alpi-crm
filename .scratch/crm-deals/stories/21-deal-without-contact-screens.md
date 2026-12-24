@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-deals · Ticket: 21 · PR: - · Language: ru
 
 ## 2. Новая сделка: контакт необязателен, но введённое не теряется
 
-Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:345-354` · key lines: 346, 350, 351
+Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:355-364` · key lines: 356, 360, 361
 ```tsx
     if (createsContact && firstName.trim() === '') {
       setError({ text: t('newDeal.firstNameRequired') })
@@ -30,7 +30,7 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:345-354` · key lines: 346,
 
 ## 3. Карточка: добавить или заменить контакт
 
-Code: `apps/web/src/routes/deals/$dealId/deal-contact.tsx:59-68` · key lines: 60, 64, 67
+Code: `apps/web/src/routes/deals/$dealId/deal-contact.tsx:61-74` · key lines: 62, 66, 69, 72
 ```tsx
   const attach = async (contactId: string) => {
     if (saving) return
@@ -41,9 +41,13 @@ Code: `apps/web/src/routes/deals/$dealId/deal-contact.tsx:59-68` · key lines: 6
     )
     setSaving(false)
     if (failure === null) onDone()
-    else setError(failure)
+    else {
+      setError(failure)
+      setRefused(true)
+    }
+  }
 ```
-- Что делает: ставит контакт в сделку. Второе нажатие, пока идёт запрос, ничего не отправляет. При отказе поиск остаётся открытым, рядом причина.
+- Что делает: ставит контакт в сделку. Второе нажатие, пока идёт запрос, ничего не отправляет. При отказе поиск остаётся открытым, рядом причина; `refused` держит кнопку повтора на экране и во время нового запроса.
 - Почему здесь: пункт 2 тикета: выбрать существующего или создать, заменить. Один код служит всем трём случаям.
 - Без него: после отказа созданный контакт остался бы без сделки, и пользователь об этом не узнал бы.
 - Требование: [Что сделать](../issues/21-deal-without-contact-screens.md#что-сделать)
@@ -66,7 +70,7 @@ Code: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:968-971` · key lines:
 
 ## 5. Список: контакт правится в ячейке
 
-Code: `apps/web/src/routes/deals/list/inline-cell.tsx:572-576` · key lines: 573, 574, 575
+Code: `apps/web/src/routes/deals/list/inline-cell.tsx:613-617` · key lines: 614, 615, 616
 ```tsx
     if (key === 'contact') {
       const hidden = row.primaryContactId !== null && row.contactName === null
@@ -80,7 +84,30 @@ Code: `apps/web/src/routes/deals/list/inline-cell.tsx:572-576` · key lines: 573
 - Требование: [Что сделать](../issues/21-deal-without-contact-screens.md#что-сделать)
 - Риски и пробелы test-ов: контакт-участник отклоняется сервером. Test берёт этот отказ у подставного API.
 
-## 6. Удаление контакта: что станет со сделками
+## 6. Список: Enter выбирает, следующий Enter сохраняет
+
+Code: `apps/web/src/routes/deals/list/inline-cell.tsx:215-226` · key lines: 219, 225
+```tsx
+    const target = event.target as HTMLElement
+    if (
+      event.key === 'Enter' &&
+      // Этим Enter поле уже выбрало вариант из списка: сохранит следующий.
+      !event.defaultPrevented &&
+      !event.nativeEvent.isComposing &&
+      target.tagName !== 'TEXTAREA' &&
+      target.tagName !== 'BUTTON'
+    ) {
+      event.preventDefault()
+      void commit(true)
+    }
+```
+- Что делает: сохраняет ячейку по Enter, но не тем нажатием, которым поле уже выбрало вариант из списка.
+- Почему здесь: одно нажатие получают и поле поиска, и форма ячейки. Дефект нашла проверка PR #486, он описан в «Результате».
+- Без него: форма видела прежнее значение и закрывала редактор без запроса: выбранный контакт пропадал.
+- Требование: [Что сделать](../issues/21-deal-without-contact-screens.md#что-сделать)
+- Риски и пробелы test-ов: правило общее для всех ячеек списка; test-ы с клавиатуры есть у контакта и организации.
+
+## 7. Удаление контакта: что станет со сделками
 
 Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:470-495` · key lines: 470, 483, 494
 ```tsx
@@ -117,15 +144,16 @@ Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:470-495` ·
 - Требование: [Что сделать](../issues/21-deal-without-contact-screens.md#что-сделать)
 - Риски и пробелы test-ов: если после отказа сервера остался только вариант «вместе», окно переключится на него. Об этом говорят текст «список змінився» и надпись на кнопке; отдельного test-а нет.
 
-## 7. Что сознательно не меняли
+## 8. Что сознательно не меняли
 
 - API и база: они готовы в crm-deals/20.
 - Подписи и сами поля контакта: ими занят crm-deals/23, товарами — crm-deals/22.
 - Поле «Угода без контакту» в заявках не добавлено: так сказано в тикете.
 
-## 8. Как проверено
+## 9. Как проверено
 
 - `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` — exit 0, 2633 test-а.
+- После доработки — `pnpm vitest run` по файлам списка, карточки сделки, новой сделки и текстов, exit 0. Десять новых test-ов падали до правок.
 - `gate fast` (lint и typecheck) — exit 0.
 - Восемь намеренных поломок правил по одной — каждую поймал test.
 - 20 снимков 390 и 1440 px в светлой и тёмной теме: `.scratch/crm-deals/evidence/21-*`.
@@ -141,4 +169,4 @@ Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:470-495` ·
    - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:968-971`
 3. В новой сделке набрали «Мар» в поиске контакта и нажали «Створити угоду». Что произойдёт и почему?
    - Ответ: сделка не создастся, появится просьба выбрать контакт или очистить поле. Иначе набранное имя пропало бы без предупреждения.
-   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:345-354`
+   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:355-364`

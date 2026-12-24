@@ -2,7 +2,11 @@ import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary, phoneText } from 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { FieldDraft } from '../../components/custom-fields/field-values.ts'
+import {
+  checkDraft,
+  type FieldDraft,
+  isEmptyFieldValue,
+} from '../../components/custom-fields/field-values.ts'
 import {
   collectRequired,
   type RequiredFieldProblem,
@@ -211,11 +215,17 @@ export function NewDealDialog({
   // Отдельно от полей сделки: коды полей уникальны только внутри сущности.
   const [contactEdited, setContactEdited] = useState<Record<string, FieldDraft>>({})
   const contactDrafts = { ...requiredDrafts(contactRequired), ...contactEdited }
-  // «Новий контакт» открыли и ничего не ввели — сделка без контакта.
+  // «Новий контакт» открыли и ничего не ввели (или введённое стёрли) — сделка без контакта.
+  // Недописанное значение — введённое: проверка на него укажет.
   const createsContact =
     isNewContact &&
     ([firstName, lastName, phone].some((value) => value.trim() !== '') ||
-      Object.keys(contactEdited).length > 0)
+      contactRequired.some((field) => {
+        const draft = contactEdited[field.code]
+        if (draft === undefined) return false
+        const checked = checkDraft(field, draft, { previous: null })
+        return !checked.ok || !isEmptyFieldValue(checked.value)
+      }))
   const [contactProblems, setContactProblems] = useState<Record<string, RequiredFieldProblem>>({})
 
   const text = search.trim()

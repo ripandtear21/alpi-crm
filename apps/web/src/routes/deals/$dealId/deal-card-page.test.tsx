@@ -524,6 +524,36 @@ describe('карточка сделки: контакт и участники', 
       expect(contacts.calls).toEqual(['createContact'])
     })
 
+    it('«Додати до угоди»: кнопка с фокусом остаётся и пока идёт запрос, и после повторного отказа', async () => {
+      const api = withoutContact()
+      const update = api.update
+      const busy = new DealCardApiError(409, 'RECORDS_BUSY')
+      api.update = () => Promise.reject(busy)
+      const contacts = await createNew(api)
+      const button = await screen.findByRole('button', { name: 'Додати до угоди' })
+      let refuse = (_: Error) => {}
+      api.update = () =>
+        new Promise((_, reject) => {
+          refuse = reject
+        })
+      button.focus()
+      fireEvent.click(button)
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(document.activeElement).toBe(button)
+      expect(button.isConnected).toBe(true)
+
+      refuse(busy)
+      expect((await screen.findByRole('alert')).textContent).toContain('Записи саме змінював')
+      expect(document.activeElement).toBe(button)
+      expect(button.isConnected).toBe(true)
+
+      api.update = update
+      fireEvent.click(button)
+      const link = await screen.findByRole('link', { name: 'Оксана' })
+      await waitFor(() => expect(document.activeElement).toBe(link))
+      expect(contacts.calls).toEqual(['createContact'])
+    })
+
     it('«Прибрати контакт» — после подтверждения; сделка остаётся, фокус — на «Додати контакт»', async () => {
       const api = fakeDealCardApi()
       await renderCard({ api })
