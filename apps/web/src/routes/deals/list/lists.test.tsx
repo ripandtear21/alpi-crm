@@ -2127,6 +2127,33 @@ describe('закрытые сделки в списке (тикет crm-pipedriv
     ])
   }, 15_000)
 
+  it('«Масова дія → усі за фільтром» с отбором по телефону отдаёт серверу само условие (тикет crm-filters/43)', async () => {
+    const api = fakeListsApi({
+      deals: ['Одна', 'Друга', 'Третя'].map((title, i) =>
+        fakeDealRow({ title, contactPhone: i === 2 ? '+380500004404' : `+38067000110${i}` }),
+      ),
+    })
+    api.pageSize = 1
+    const phone = { field: 'contact.phone', op: 'contains', value: '38067' }
+    await renderAt(
+      `/p/alpi/deals/list?closed=1&filter=${encodeURIComponent(JSON.stringify({ and: [phone] }))}`,
+      api,
+    )
+    await waitFor(async () => expect(await titles()).toHaveLength(1))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Вибрати всі 2 за фільтром' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    expect(within(dialog).getByText('Усі записи за фільтром: 2')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    await waitFor(() => expect(api.calls.some((c) => c.method === 'startBulk')).toBe(true))
+    // Не перечень id: кого коснётся действие, решает сервер по охвату того, кто его запустил.
+    expect(api.calls.find((c) => c.method === 'startBulk')?.value).toMatchObject({
+      selection: { filter: { and: [phone] } },
+    })
+  }, 15_000)
+
   it('«Масова дія → усі за фільтром» с закрытыми берёт все статусы', async () => {
     const api = fakeListsApi({ deals: rows() })
     api.pageSize = 1

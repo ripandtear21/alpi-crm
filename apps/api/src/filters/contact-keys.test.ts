@@ -1,12 +1,11 @@
 import type { FilterGroup, ListCount, SavedFilterResponse } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createApp } from '../app.ts'
 import type { BulkAction } from '../bulk/registry.ts'
 import type { BulkJobSummary } from '../bulk/routes.ts'
-import { type BulkJobMessage, runBulkJob } from '../bulk/runner.ts'
 import type { DealsPage, DealTotals, PipelineAggregates } from '../deals/board.ts'
 import { archiveDeals, DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import type { SignedInUser } from '../testing/api-harness.ts'
+import { bulkOperations } from '../testing/bulk.ts'
 import { type DealList, startDealList } from '../testing/deal-list-seed.ts'
 
 // Условия по телефону и email контакта, вебинару, UTM Content и UTM Term заявки (тикет
@@ -24,10 +23,9 @@ type Reader = 'admin' | 'own' | 'team' | 'blind'
 
 describe('условия по телефону, email и заявке', () => {
   let s: DealList
-  let app: ReturnType<typeof createApp>
+  let operations: ReturnType<typeof bulkOperations>
   const ids = {} as Record<Deal, string>
   const contacts = {} as Record<Deal, string>
-  const queued: BulkJobMessage[] = []
   /** Записи, до которых дошло массовое действие; самих сделок проба не меняет. */
   let touched: string[] = []
   const probe: BulkAction = {
@@ -36,7 +34,6 @@ describe('условия по телефону, email и заявке', () => {
       touched.push(id)
     },
   }
-  const actions = new Map<string, BulkAction>([...DEAL_BULK_REGISTRY, ['deals.archive', probe]])
 
   const user = (reader: Reader): SignedInUser => s[reader]
   const nameOf = (id: string) => DEALS.find((deal) => ids[deal] === id) ?? id
@@ -44,16 +41,7 @@ describe('условия по телефону, email и заявке', () => {
 
   beforeAll(async () => {
     s = await startDealList('alpi_test_contact_keys')
-    app = createApp({
-      auth: s.h.auth,
-      db: s.h.appDb,
-      bulk: {
-        actions,
-        enqueue: async (_trx, message) => {
-          queued.push(message)
-        },
-      },
-    })
+    operations = bulkOperations(s.h, [...DEAL_BULK_REGISTRY, ['deals.archive', probe]], s.project)
     const seeds: Record<Deal, Parameters<DealList['contact']>[0]> = {
       mine: {
         createdBy: s.own.id,
@@ -152,18 +140,23 @@ describe('условия по телефону, email и заявке', () => {
     )
 
     touched = []
-    const started = await who.call(app, 'POST', '/v1/bulk-jobs', {
+    // Тот же запрос, что шлёт общее окно массовых действий (bulk-window.tsx) для «всех по фильтру».
+    const started = await who.call(operations.app, 'POST', '/v1/bulk-jobs', {
       project: s.project,
       body: { action: 'deals.archive', selection: { filter } },
     })
     const job = JSON.parse(await started.text()) as BulkJobSummary
     expect(started.status, `${label}: ${JSON.stringify(job)}`).toBe(202)
-    await runBulkJob(
-      s.h.appDb,
-      actions,
-      queued.find((message) => message.bulkJobId === job.id) as BulkJobMessage,
-    )
+    await operations.run(job.id)
     expect(names(touched), `${label}: массовое действие`).toEqual(listed)
+    // Ход и журнал ошибок в окне: чужой контакт не виден и там — ни числом, ни названием записи.
+    expect(await operations.details(who, job.id), `${label}: окно операции`).toMatchObject({
+      status: 'done',
+      total: listed.length,
+      processed: listed.length,
+      failed: 0,
+      errors: [],
+    })
     return listed as Deal[]
   }
 
