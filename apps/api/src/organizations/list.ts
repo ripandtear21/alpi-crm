@@ -1,4 +1,4 @@
-import { type Database, withProject } from '@alpi/db'
+import type { Database } from '@alpi/db'
 import { type FilterGroup, type ListCount, type ListSort, type Page, parseSort } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
@@ -31,6 +31,7 @@ import {
   customHeaders,
   loadCustomNames,
 } from '../export/custom.ts'
+import { exportPortions } from '../export/portion.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
@@ -325,7 +326,6 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
   const columns: readonly string[] = chosen.columns
   const language: ExportLanguage = lang
   const customFields = catalog.filter((field) => columns.includes(`custom.${field.id}`))
-  const projectId = c.get('projectId')
   const actorId = actorOf(c)
   const { permissions } = c.get('access')
   await recordInRequest(c, {
@@ -337,6 +337,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
       ...(filter ? { filter } : {}),
     },
   })
+  const portion = exportPortions(c, rootDb)
   async function* rows(): AsyncGenerator<string> {
     yield UTF8_BOM +
       csvHeader(columns, language, {
@@ -346,7 +347,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
       })
     let cursor = start
     while (true) {
-      const { page, names } = await withProject(rootDb, projectId, async (trx) => {
+      const { page, names } = await portion(async (trx) => {
         const page = await listOrganizationsPage({ db: trx, permissions }, actorId, {
           filter,
           custom: catalog,

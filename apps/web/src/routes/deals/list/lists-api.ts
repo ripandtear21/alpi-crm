@@ -256,7 +256,6 @@ export interface DealTotals {
 export interface ListsApi {
   access(projectId: string): Promise<ProjectAccess>
   pipelines(projectId: string): Promise<PipelineSummary[]>
-  owners(projectId: string): Promise<ListOwner[]>
   /** Кому ответственный может передать свою сделку: все действующие участники. */
   transferOwners(projectId: string): Promise<ListOwner[]>
   lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
@@ -464,7 +463,6 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
   return {
     access: (projectId) => json(projectId, 'GET', '/project/access', undefined, '/api'),
     pipelines: (projectId) => json(projectId, 'GET', '/pipelines'),
-    owners: (projectId) => json(projectId, 'GET', '/deals/owners'),
     transferOwners: (projectId) => json(projectId, 'GET', '/deals/owners?for=write'),
     lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     fields: (projectId, entity) => json(projectId, 'GET', `/fields?${search({ entity })}`),

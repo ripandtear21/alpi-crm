@@ -12,7 +12,7 @@ import { emitDealChanges } from '../events/deal-events.ts'
 import { anyMissing, missingRequired } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
 import { roomForSets } from '../http/query-limit.ts'
-import { lockActiveMember } from '../members/active-member.ts'
+import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealsWhere } from './board.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
@@ -38,7 +38,6 @@ export const DEAL_BULK_ACTIONS = {
 } as const
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MAX_USER_ID = 100
 
 /** Сделки по фильтру списка: охват чтения инициатора, без корзины, архив — по фильтру. */
 async function selectByFilter(
@@ -230,10 +229,7 @@ export const unarchiveDeals: BulkAction = {
 /** Новый ответственный: id участника или null — общая очередь. */
 function readOwner(params: Record<string, unknown>): string | null | undefined {
   const { ownerId } = params
-  if (ownerId === null) return null
-  return typeof ownerId === 'string' && ownerId !== '' && ownerId.length <= MAX_USER_ID
-    ? ownerId
-    : undefined
+  return ownerId === null || isUserId(ownerId) ? ownerId : undefined
 }
 
 export const assignDeals: BulkAction = {

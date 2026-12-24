@@ -185,8 +185,8 @@ export interface FakeListsApi extends ListsApi {
   /** Запись колонок отклоняется этим отказом (после проверки ключей). */
   failColumnSaves: Error | null
   permissions: RolePermissions
-  /** Люди в охвате чтения сделок (`/deals/owners`). Свою сделку передают всем — `transferOwners`. */
-  ownerList: ListOwner[]
+  /** Люди меню «Власники» и «кому назначить» (`/deals/owners`). Свою сделку передают всем — `transferOwners`. */
+  ownerList: (ListOwner & { disabled?: true })[]
   /** Своя команда в ответе `GET /project/access` (тикет crm-filters/31); null — без команды. */
   teamId: string | null
   /**
@@ -449,9 +449,6 @@ export function fakeListsApi(
     },
     async pipelines() {
       return PIPELINES
-    },
-    async owners() {
-      return api.ownerList
     },
     async transferOwners() {
       return [LIST_ME, LIST_COLLEAGUE]
@@ -756,5 +753,6 @@ export function fakeListsApi(
       api.trashItems = api.trashItems.filter((item) => item.id !== id)
     },
   }
+  api.menu.dealOwners = async () => api.ownerList
   return api
 }

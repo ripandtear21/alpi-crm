@@ -95,6 +95,7 @@ const migrationNames = [
   '0073_lost_without_reason',
   '0074_seven_card_fields',
   '0075_phones_as_entered',
+  '0076_team_without_lead',
   '0077_deal_without_contact',
 ]
 
@@ -475,6 +476,7 @@ describe('схема и изоляция проектов', () => {
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
           ['0077_deal_without_contact', 'Down', 'Success'],
+          ['0076_team_without_lead', 'Down', 'Success'],
           ['0075_phones_as_entered', 'Down', 'Success'],
           ['0074_seven_card_fields', 'Down', 'Success'],
           ['0073_lost_without_reason', 'Down', 'Success'],
@@ -591,6 +593,7 @@ describe('схема и изоляция проектов', () => {
           ['0073_lost_without_reason', 'Success'],
           ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
+          ['0076_team_without_lead', 'Success'],
           ['0077_deal_without_contact', 'Success'],
         ])
       } finally {
@@ -3472,6 +3475,7 @@ describe('схема и изоляция проектов', () => {
           ['0073_lost_without_reason', 'Success'],
           ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
+          ['0076_team_without_lead', 'Success'],
           ['0077_deal_without_contact', 'Success'],
         ])
         const { rows } = await sql<{

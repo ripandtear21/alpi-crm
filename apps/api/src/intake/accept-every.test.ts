@@ -382,6 +382,50 @@ describe('заявка принимается всегда', () => {
     })
   })
 
+  describe('сделка без контакта (тикет crm-deals/20)', () => {
+    const removeContact = async (id: string) =>
+      expect((await admin.api('DELETE', `/v1/contacts/${id}?deals=keep`, { project })).status).toBe(
+        204,
+      )
+
+    it('контакт сняли со сделки: заявка в неё не ложится — новая сделка; вернули — ложится в неё', async () => {
+      const phone = `+380${mobile()}`
+      const first = await register({ phone })
+      const put = async (primaryContactId: string | null) =>
+        json(
+          await admin.api('PUT', `/v1/deals/${first.deal_id}`, {
+            project,
+            body: { primaryContactId },
+          }),
+          200,
+        )
+      await put(null)
+      const second = await register({ phone })
+      expect([second.contact_id, second.contact_created]).toEqual([first.contact_id, false])
+      expect(second.deal_created).toBe(true)
+      expect(second.deal_id).not.toBe(first.deal_id)
+      // Последняя изменённая из двух открытых.
+      await put(first.contact_id)
+      const third = await register({ phone })
+      expect([third.deal_id, third.deal_created]).toEqual([first.deal_id, false])
+    })
+
+    it('контакт в корзине, сделка осталась: заявка — новый клиент и новая сделка; после восстановления — в прежнюю', async () => {
+      const phone = `+380${mobile()}`
+      const first = await register({ phone })
+      await removeContact(first.contact_id)
+      const second = await register({ phone })
+      expect([second.contact_created, second.deal_created]).toEqual([true, true])
+      await removeContact(second.contact_id)
+      await json(
+        await admin.api('POST', `/v1/contacts/${first.contact_id}/restore`, { project }),
+        200,
+      )
+      const third = await register({ phone })
+      expect([third.contact_id, third.deal_id]).toEqual([first.contact_id, first.deal_id])
+    })
+  })
+
   describe('короткий номер контакта не находит, но записывается', () => {
     it('email знакомый — тот же контакт, номер добавлен один раз и попал в историю', async () => {
       const email = fakeEmail()

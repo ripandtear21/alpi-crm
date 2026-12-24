@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type Database, withProject } from '@alpi/db'
+import { afterRollback, type Database, withProject } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { MAX_FILE_BYTES, readFileName } from '../files/files.ts'
@@ -506,6 +506,8 @@ async function writeFile(
   authorId: string,
 ): Promise<'downloaded' | 'exists' | 'no_target' | 'no_mirror'> {
   return withSyncProject(ctx.db, target.projectId, async (trx) => {
+    // Не в catch вокруг: оборвалась сама фиксация — строка могла записаться, и объект ей нужен.
+    afterRollback(trx, () => ctx.storage.delete(stored.key))
     if (!(await inMirror(trx, target.projectId))) return 'no_mirror'
     const alive = await trx
       .selectFrom(COLUMN_TABLE[target.column])
@@ -591,13 +593,7 @@ export async function transferFile(
   }
   if (stored === 'too_large') return linkAs('too_large')
   if (stored === 'empty') return linkAs('empty')
-  let outcome: Awaited<ReturnType<typeof writeFile>>
-  try {
-    outcome = await writeFile(ctx, target, pd, stored, authorId)
-  } catch (error) {
-    await ctx.storage.delete(stored.key)
-    throw error
-  }
+  const outcome = await writeFile(ctx, target, pd, stored, authorId)
   if (outcome !== 'downloaded') await ctx.storage.delete(stored.key)
   // Запись ушла в корзину за время скачивания: файл ждёт её, как файл без копии записи, — отказ
   // PENDING_LINK и повтор; восстановленная из корзины запись файл получит.

@@ -218,7 +218,10 @@ function ContactCardScreen({
       projectId={projectId}
       pipelines={activePipelines}
       pipelineId={firstPipeline.id}
-      ownersKey={projectQueryKey(projectId, 'deals', 'owners')}
+      ownersQuery={{
+        queryKey: projectQueryKey(projectId, 'deals', 'owners'),
+        queryFn: () => deals.owners(projectId),
+      }}
       userId={user.id}
       contact={{
         id: record.id,

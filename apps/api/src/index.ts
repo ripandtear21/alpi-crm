@@ -11,6 +11,7 @@ import { UNDO_REGISTRY } from './history/bulk-undo/registry.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from './history/undo/action.ts'
 import { startJobs } from './jobs/jobs.ts'
 import { stopApi } from './jobs/shutdown.ts'
+import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from './members/transfer-records.ts'
 import { localDiskStorage } from './storage/storage.ts'
 import { trashPurgers } from './trash/purgers.ts'
 
@@ -41,6 +42,7 @@ const auth = createAuth({
 const undoHandlers = UNDO_REGISTRY
 const bulkActions: BulkActionRegistry = new Map([
   [TRANSFER_DEALS_ACTION, transferDeals],
+  [MEMBER_TRANSFER_ACTION, transferMemberRecords],
   ...DEAL_BULK_REGISTRY,
   // Откат — внутреннее действие: запускает движок отката, не POST /v1/bulk-jobs.
   [HISTORY_UNDO_ACTION, undoBulkAction(undoHandlers)],

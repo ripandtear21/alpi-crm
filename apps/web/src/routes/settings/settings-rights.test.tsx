@@ -378,47 +378,64 @@ describe('кнопки — по каждому действию отдельно
     )
   })
 
-  it.each<[string, string, ProjectAccess, string[]]>([
+  const RECORDS = { deals: 2, tasks: 1, contacts: 1, organizations: 1 }
+
+  it.each<[string, ProjectAccess, string[]]>([
     [
-      'только право передачи',
-      'Олена',
-      custom({ users_roles: ['view'], deals: ['view', 'edit'] }, ['transfer_deals']),
-      [],
+      'все права на записи',
+      custom({ users_roles: ALL, deals: ALL, tasks: ALL, contacts: ALL, organizations: ALL }, [
+        'transfer_deals',
+      ]),
+      ['Відкриті угоди', 'Інші відкриті задачі', 'Контакти', 'Організації'],
     ],
     [
-      'кадровик',
-      'Олена',
-      custom({ users_roles: ALL, deals: ALL }, ['transfer_deals', 'bulk_operations']),
-      ['Вимкнути Олена', 'Скасувати'],
+      '«Угоди: змінювати» без transfer_deals',
+      custom({ users_roles: ALL, deals: ALL, contacts: ALL }),
+      ['Контакти'],
     ],
-    [
-      'кадровик и администратор проекта',
-      'Власник',
-      custom({ users_roles: ALL, deals: ALL }, ['transfer_deals', 'bulk_operations']),
-      ['Скасувати'],
-    ],
-  ])('пользователи, после передачи сделок: %s, %s', async (_name, who, access, expected) => {
+  ])('пользователи: передаются виды записей по правам — %s', async (_name, access, expected) => {
     open('/settings/users', { ...access, userId: 'user-3' }, ({ members }) => {
-      members.openDeals = { 'user-1': 2, 'user-2': 2 }
+      members.records = { 'user-2': RECORDS }
     })
     const root = await section('Користувачі')
-    fireEvent.click(button(root, `Передати угоди ${who}`) as HTMLElement)
-    const dialog = await screen.findByRole('dialog', { name: `Передати угоди: ${who}` })
+    fireEvent.click(button(root, 'Передати записи: Олена') as HTMLElement)
+    const dialog = await screen.findByRole('dialog', { name: 'Передати записи: Олена' })
+    const what = within(dialog).getByRole('group', { name: 'Що передати' })
+    const kinds = within(what)
+      .getAllByRole('checkbox')
+      .map((box) => box.parentElement?.textContent ?? '')
+    expect(kinds).toHaveLength(expected.length)
+    for (const [index, text] of expected.entries()) expect(kinds[index]).toContain(text)
+  })
+
+  it.each([
+    ['с правом «масові операції»', ['bulk_operations', 'transfer_deals'], true],
+    ['без него', ['transfer_deals'], false],
+  ] as const)('пользователи, после передачи: отмена %s', async (_name, standalone, undo) => {
+    const access = custom({ users_roles: ALL, deals: ALL }, [...standalone])
+    open('/settings/users', { ...access, userId: 'user-3' }, ({ members }) => {
+      members.records = { 'user-2': RECORDS }
+    })
+    const root = await section('Користувачі')
+    fireEvent.click(button(root, 'Передати записи: Олена') as HTMLElement)
+    const dialog = await screen.findByRole('dialog', { name: 'Передати записи: Олена' })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Власник' }))
     fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
     await within(dialog).findByText(/^Готово: передано/)
-    const offered = within(dialog.querySelector('.transfer-dialog__progress') as HTMLElement)
-    expect(offered.queryAllByRole('button').map((item) => item.textContent)).toEqual(expected)
+    expect(button(dialog, 'Скасувати') !== null).toBe(undo)
   })
 
   it.each([
     [
-      'transfer_deals без «Угоди: змінювати»',
-      custom({ users_roles: ['view'] }, ['transfer_deals']),
+      '«Користувачі та ролі» — лише перегляд',
+      custom({ users_roles: ['view'], deals: ALL, contacts: ALL }, ['transfer_deals']),
     ],
-    ['«Угоди: змінювати» без transfer_deals', custom({ users_roles: ['view'], deals: ALL })],
+    ['права на записи нет', custom({ users_roles: ALL }, ['transfer_deals'])],
   ])('пользователи: %s — передачи нет', async (_name, access) => {
-    open('/settings/users', access)
-    expect(button(await section('Користувачі'), /^Передати угоди/)).toBeNull()
+    open('/settings/users', access, ({ members }) => {
+      members.records = { 'user-2': RECORDS }
+    })
+    expect(button(await section('Користувачі'), /^Передати записи/)).toBeNull()
   })
 
   it('команды меняет только администратор: остальным — состав без кнопок', async () => {
