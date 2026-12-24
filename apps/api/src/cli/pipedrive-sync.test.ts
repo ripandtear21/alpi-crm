@@ -6,9 +6,16 @@ import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { deal, LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { FAKE_PERSONAL, FAKE_TOKEN, fakePipedrive } from '../pipedrive-sync/probe-fake.ts'
+import { CONFIRM_DELETIONS, SUSPICIOUS_GONE } from '../pipedrive-sync/reconcile.ts'
 import { runRouteCommand } from '../pipedrive-sync/routes.ts'
 import { dbContent } from '../pipedrive-sync/testing/db-content.ts'
-import { load, loadBench, openBase } from '../pipedrive-sync/testing/load-bench.ts'
+import {
+  type Base,
+  load,
+  loadBench,
+  NOW as LOADED_AT,
+  openBase,
+} from '../pipedrive-sync/testing/load-bench.ts'
 import { archiveDir, DEFAULT_ARCHIVE_DIR, runPipedriveSyncCli } from './pipedrive-sync.ts'
 
 // `pnpm pipedrive-sync probe` (тикет crm-pipedrive-sync/05): только GET, отчёт в папку архива,
@@ -460,6 +467,75 @@ describe('pipedrive-sync view-settings без базы', () => {
     expect(downRun.errors.join('\n')).toContain('Настройки не перенесены')
     expect(downRun.output).not.toContain(FAKE_TOKEN)
     for (const r of [noTokenRun, noDbRun, downRun]) expect(r.fake.requests).toHaveLength(0)
+  })
+})
+
+// Сама сверка — pipedrive-sync/reconcile.test.ts, массовое удаление — record-home.test.ts.
+describe('pipedrive-sync reconcile', () => {
+  loadBench()
+
+  const reconcile = async (base: Base, ...args: string[]) => {
+    const lines: string[] = []
+    const errors: string[] = []
+    const exit = await runPipedriveSyncCli(['reconcile', ...args], {
+      env: { PIPEDRIVE_API_TOKEN: LOAD_TOKEN, DATABASE_URL: base.appUrl },
+      cwd: base.archive,
+      out: { log: (m) => lines.push(m), error: (m) => errors.push(m) },
+      fetch: base.fake.fetch,
+      now: () => LOADED_AT,
+      sleep: async () => {},
+    })
+    return { exit, lines, errors, output: [...lines, ...errors].join('\n') }
+  }
+
+  it('без флага массовое удаление пропущено и названа команда; команда с флагом его проводит', async () => {
+    const count = SUSPICIOUS_GONE + 1
+    const base = await openBase('cli_reconcile', ({ deals }) => {
+      for (let id = 2000; id < 2000 + count; id++) {
+        deals.set(id, { ...deals.get(1003), id, products_count: 0 })
+      }
+    })
+    expect(await load(base)).not.toBeNull()
+    for (let id = 2000; id < 2000 + count; id++) base.fake.remove('deals', id)
+
+    const skipped = await reconcile(base)
+    expect(skipped.exit, skipped.output).toBe(0)
+    expect(skipped.output).toMatch(/^deal: в Pipedrive 50, .* в корзину 0$/m)
+    expect(skipped.output).toContain(CONFIRM_DELETIONS)
+
+    const flag = CONFIRM_DELETIONS.split(' ').at(-1) ?? ''
+    const confirmed = await reconcile(base, flag)
+    expect(confirmed.exit, confirmed.output).toBe(0)
+    expect(confirmed.output).toMatch(new RegExp(`^deal: .* в корзину ${count}$`, 'm'))
+    expect(confirmed.output).not.toContain(LOAD_TOKEN)
+  }, 240_000)
+
+  it('ни один проект не в зеркале — код 1 и причина, ни одного запроса', async () => {
+    const base = await openBase('cli_reconcile_off', () => {})
+    const { exit, errors } = await reconcile(base)
+    expect(exit).toBe(1)
+    expect(errors).toEqual(['Сверка не прошла: ни один проект не в зеркале Pipedrive'])
+    expect(base.fake.paths()).toEqual([])
+  })
+
+  it('неверные аргументы — код 2; без токена или DATABASE_URL — код 1; ни одного запроса', async () => {
+    const env = { PIPEDRIVE_API_TOKEN: FAKE_TOKEN, DATABASE_URL: 'postgres://app@127.0.0.1:1/none' }
+    const { PIPEDRIVE_API_TOKEN: _, ...noToken } = env
+    const { DATABASE_URL: __, ...noDb } = env
+    const cases = [
+      { args: ['--confirm'], env, exit: 2, text: 'Неизвестный или неполный аргумент' },
+      { args: ['extra'], env, exit: 2, text: 'Неизвестный или неполный аргумент' },
+      { args: [`--token=${FAKE_TOKEN}`], env, exit: 2, text: 'Неизвестный или неполный аргумент' },
+      { args: [], env: noToken, exit: 1, text: 'PIPEDRIVE_API_TOKEN' },
+      { args: [], env: noDb, exit: 1, text: 'DATABASE_URL' },
+    ]
+    for (const { args, env: own, exit, text } of cases) {
+      const result = await run(['reconcile', ...args], own)
+      expect(result.exit, args.join(' ')).toBe(exit)
+      expect(result.output).toContain(text)
+      expect(result.output).not.toContain(FAKE_TOKEN)
+      expect(result.fake.requests).toHaveLength(0)
+    }
   })
 })
 

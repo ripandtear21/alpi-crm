@@ -20,8 +20,9 @@ import {
 export const PENDING_LINK = 'PENDING_LINK'
 
 /**
- * Список сделок или персон Pipedrive (LIST_ENTITY) пришёл неполным: по нему нельзя судить, где быть
- * записям, и загрузка со сверкой ничего не переносят и не архивируют. Снимает следующий полный список.
+ * Список сделок или персон Pipedrive (LIST_ENTITY) пришёл неполным: удалять по нему нельзя, а новая запись
+ * без видимых сделок ждёт (projectTargets, contacts.ts). Снимает полный список или сверка, в которой человек
+ * подтвердил удаление (CONFIRM_DELETIONS, reconcile.ts).
  */
 export const INCOMPLETE_LIST = 'INCOMPLETE_LIST'
 export const LIST_ENTITY = 'list'

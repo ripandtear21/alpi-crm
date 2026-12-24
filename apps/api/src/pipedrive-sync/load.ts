@@ -85,9 +85,9 @@ import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 //   которые мешала записать причина, ушедшая к продолжению, пишутся до того, что идёт после них
 //   (catchUp); лиды — после всех сделок, в том числе дочитанных (WRITE_ORDER).
 // - Повтор загрузки не верит списку сделок и персон на слово (completeArchive, тикет 39): запись с живой
-//   копией в CRM, которой в нём нет, перечитывается по id, и живая дописывается в архив. Список неполный
-//   (таких слишком много или запись не прочиталась) — проблема INCOMPLETE_LIST: задачи и заметки
-//   остаются в своих проектах, воронки не архивируются.
+//   копией в CRM, которой в нём нет, перечитывается по id, и живая дописывается в архив; не прочиталась —
+//   остаётся где была и других не держит. Таких слишком много — список неполный, проблема INCOMPLETE_LIST:
+//   записи остаются в своих проектах, воронки не архивируются, новый клиент без видимых сделок ждёт.
 // - Проекты загрузки задаёт владелец (`--project <код>=<id>`); загрузка не начинается, если
 //   маршрут воронки, проект по умолчанию (ALPI) или ссылка Pipedrive (external_link) — в
 //   проекте не из их числа: туда синхронизация писала бы мимо зеркала (задачи и заметки идут в
@@ -1195,8 +1195,9 @@ async function appendFetched(
 /**
  * Список сделок или персон архива — вместе с живыми записями, которых Pipedrive в нём не отдал
  * (unlistedRecords): без сделок «Франча» задачи их людей ушли бы в ALPI, а пустой список увёл бы в архив и
- * воронки. Неполный — по нему не переносится и не архивируется ничего (LoadContext.complete). Найденное
- * дописывается частями: остановка на лимите не теряет прочитанного.
+ * воронки. Неполный — по нему не переносится и не архивируется ничего (LoadContext.complete); непрочитанные
+ * по id остаются на местах по CRM (LoadContext.unread). Найденное дописывается частями: остановка на лимите не
+ * теряет прочитанного.
  *
  * Готовый архив (`--from-archive`) пишется и без Pipedrive: он не ответил — список остаётся неполным, а
  * загрузка идёт дальше. Ошибка базы или чужой аккаунт останавливают и её. Возвращает, отвечал ли Pipedrive.
@@ -1212,7 +1213,7 @@ async function completeArchive(
 ): Promise<boolean> {
   const list = idList(entityDef(entity)) as ArchiveList
   let online = true
-  const complete = await unlistedRecords(options, entity, {
+  const { complete, unread } = await unlistedRecords(options, entity, {
     async listed() {
       const ids = new Set<number>()
       for await (const raw of ctx.items(list)) ids.add(recordId(raw) ?? 0)
@@ -1230,10 +1231,9 @@ async function completeArchive(
       return true
     },
   })
-  if (!complete) {
-    ctx.complete = false
-    ctx.changed(list)
-  }
+  ctx.complete &&= complete
+  for (const id of unread) ctx.unread[entity].add(id)
+  if (!complete || unread.length > 0) ctx.changed(list)
   return online
 }
 

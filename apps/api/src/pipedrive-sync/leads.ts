@@ -367,8 +367,7 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
 /**
  * Клиент лида `pd` (персона, без неё — организация) — из другого проекта: его дом (homeProjects) не в
  * проекте лида `projectId`, и копия здесь — ради лида. Дом не подтверждён сделками (PartyHome), а CRM
- * держит непринятые или список сделок неполный — тоже: участие ответственному заведёт ночная сверка, если
- * клиент здешний.
+ * держит непринятые — тоже: участие ответственному заведёт ночная сверка, если клиент здешний.
  */
 async function isVisiting(
   { db, homes = partyHomes(db) }: LeadSyncContext,
@@ -381,7 +380,7 @@ async function isVisiting(
       : (['organization', pd.organizationPipedriveId] as const)
   if (id === null) return false
   const copies = await projectsWithLink(db, entity, id)
-  if (!copies.some((copy) => copy !== projectId) && !(await homes.short())) return false
+  if (!copies.some((copy) => copy !== projectId)) return false
   const { projects, proven } = await homes.of(entity, id)
   if (!projects.has(projectId)) return true
   return proven !== null && !proven.has(projectId) && (await homes.unaccepted())

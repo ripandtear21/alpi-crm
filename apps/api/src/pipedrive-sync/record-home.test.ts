@@ -8,7 +8,7 @@ import {
 } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { homeProjects, type PartyEntity } from './contacts.ts'
-import { INCOMPLETE_LIST } from './issues.ts'
+import { INCOMPLETE_LIST, LIST_ENTITY } from './issues.ts'
 import { person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile, SUSPICIOUS_GONE } from './reconcile.ts'
@@ -160,16 +160,50 @@ async function clients(base: Base, ids: number[], organization: number) {
   `.execute(base.owner)
   return rows.map((row) => row.line)
 }
-/** Задача `task` и заметка `note` (ответственный — `OWNER`) на персоне или организации `of`. */
+/** Задача `task` и заметка `note` (ответственный — `owner`) на персоне или организации `of`. */
 function putRecords(
   { activities, notes }: State,
   [task, note]: readonly [number, number],
   of: { person_id: number | null; org_id: number | null },
+  owner = OWNER,
 ) {
   const participants = of.person_id ? [{ person_id: of.person_id, primary: true }] : []
   const on = { ...of, deal_id: null }
-  activities.set(task, { ...activities.get(3001), ...on, id: task, owner_id: OWNER, participants })
-  notes.set(note, { ...notes.get(4011), ...on, id: note, user_id: OWNER })
+  activities.set(task, { ...activities.get(3001), ...on, id: task, owner_id: owner, participants })
+  notes.set(note, { ...notes.get(4011), ...on, id: note, user_id: owner })
+}
+/** id лида персоны `who`. */
+const leadOf = (who: number) => `5f1d2c3b-0a1b-4c2d-8e3f-000000000${who}`
+/** Ещё `count` сделок ALPI с номерами от 2000. */
+function manyDeals(deals: State['deals'], count: number) {
+  for (let id = 2000; id < 2000 + count; id++) {
+    deals.set(id, { ...deals.get(1003), id, products_count: 0 })
+  }
+}
+/** Номера живых сделок и лидов в CRM. */
+async function liveIds(base: Base, type: 'deal' | 'lead') {
+  const { rows } = await sql<{ id: string }>`
+    select l.external_id as id from external_link l join deal d on d.id::text = l.entity_id
+    where l.entity_type = ${type} and d.deleted_at is null order by 1
+  `.execute(base.owner)
+  return rows.map((row) => row.id)
+}
+const liveDeals = (base: Base) => liveIds(base, 'deal')
+const leadsOf = (base: Base) => liveIds(base, 'lead')
+/** Контакты и организации, отложенные до полного списка. */
+async function waiting(base: Base) {
+  const { rows } = await sql<{ line: string }>`
+    select concat_ws(' ', entity, pipedrive_id) as line from pipedrive_issue
+    where code = 'PENDING_LINK' and project_id is null and resolved_at is null order by 1
+  `.execute(base.owner)
+  return rows.map((row) => row.line)
+}
+/** Сколько записей не пришло в списках: число для экрана администратора. */
+async function missing(base: Base) {
+  const { rows } = await sql<{ state: unknown }>`
+    select backfill_state as state from pipedrive_cursor where entity = ${LIST_ENTITY}
+  `.execute(base.owner)
+  return rows[0]?.state
 }
 
 /** Открыта ли проблема неполного списка. */
@@ -338,13 +372,13 @@ describe('проект задачи и заметки без сделки', () =
     ['сверка', 'home_new'],
     ['повторная загрузка', 'home_new_load'],
   ])(
-    '%s: клиент «Франча» пришёл, а список сделок — нет: ни его, ни его записей в ALPI, ни участия',
+    '%s: список сделок не пришёл — новый клиент ждёт, а записи прежних пишутся как обычно',
     async (who, name) => {
-      const base = await openBase(name, ({ deals, persons }) => {
+      const base = await openBase(name, ({ deals, persons, leads }) => {
         persons.set(961, person(961))
-        for (let id = 2000; id < 2000 + SUSPICIOUS_GONE; id++) {
-          deals.set(id, { ...deals.get(1003), id, products_count: 0 })
-        }
+        // Клиент «Франча», копия в ALPI — ради лида.
+        leads.set(leadOf(904), lead(leadOf(904), { person_id: 904 }))
+        manyDeals(deals, SUSPICIOUS_GONE)
       })
       await load(base)
       expect(await memberships(base)).toEqual([])
@@ -353,8 +387,8 @@ describe('проект задачи и заметки без сделки', () =
         else expect(await load(base)).not.toBeNull()
       }
 
-      // Новые человек 960 и организация 860, прежний клиент ALPI 961 и новый 962, оба с лидом. Сделки
-      // у всех — «Франча», и ни одной Pipedrive в списке не отдал.
+      // Новые человек 960, организация 860 и человек 962 с лидом; прежние — клиент ALPI 961 с лидом и клиент
+      // «Франча» 904. У всех, кроме 904, — новая сделка «Франча», и ни одной сделки Pipedrive в списке не отдал.
       const { state } = base.fake
       const { deals, persons, organizations, leads, byId } = state
       for (const id of [960, 962]) persons.set(id, person(id, { owner_id: OWNER }))
@@ -362,29 +396,32 @@ describe('проект задачи и заметки без сделки', () =
       const parties = [
         { person_id: 960, org_id: null },
         { person_id: null, org_id: 860 },
-        { person_id: 961, org_id: null },
         { person_id: 962, org_id: null },
+        { person_id: 961, org_id: null },
+        { person_id: 904, org_id: null },
       ]
       for (const [i, of] of parties.entries()) {
-        deals.set(1960 + i, { ...deals.get(1002), ...of, products_count: 0, id: 1960 + i })
-        putRecords(state, [3960 + i, 4960 + i], of)
+        if (i < 4)
+          deals.set(1960 + i, { ...deals.get(1002), ...of, products_count: 0, id: 1960 + i })
+        // Участие ответственному новых клиентов дала бы любая их запись, попавшая в проект.
+        putRecords(state, [3960 + i, 4960 + i], of, i < 3 ? OWNER : 601)
       }
-      for (const client of [961, 962]) {
-        const id = `5f1d2c3b-0a1b-4c2d-8e3f-000000000${client}`
-        leads.set(id, lead(id, { person_id: client, owner_id: OWNER }))
-      }
+      leads.set(leadOf(961), lead(leadOf(961), { person_id: 961 }))
+      leads.set(leadOf(962), lead(leadOf(962), { person_id: 962, owner_id: OWNER }))
       for (const id of [...deals.keys()]) unlist(base, 'deals', id)
       const found = async () => {
         const lines = await clients(base, [960, 961, 962], 860)
         for (const i of parties.keys()) lines.push(await places(base, 3960 + i, 4960 + i))
-        return [...lines, ...(await memberships(base))]
+        return [...lines, ...(await leadsOf(base)), ...(await memberships(base))]
       }
-      // 962 — в ALPI ради лида, без участия ответственному.
-      const waiting = ['contact 961 alpi', 'contact 962 alpi', '', '', '', '']
+      const known = [at('alpi'), at('franch'), leadOf(904), leadOf(961)]
+      const partial = ['contact 961 alpi', '', '', '', ...known]
 
       await again()
       expect(await incomplete(base)).toEqual(['deals'])
-      expect.soft(await found(), 'список неполный').toEqual(waiting)
+      expect(await missing(base)).toEqual({ deals: 50 + SUSPICIOUS_GONE })
+      expect.soft(await waiting(base)).toEqual(['organization 860', 'person 960', 'person 962'])
+      expect.soft(await found(), 'список неполный').toEqual(partial)
 
       // Опрос не пишет того, что отложено до полного списка.
       const later = { update_time: '2026-01-12T10:00:00Z' }
@@ -392,11 +429,13 @@ describe('проект задачи и заметки без сделки', () =
       base.fake.change('organizations', 860, later)
       for (const i of parties.keys()) edit(base, 3960 + i, 4960 + i, 12)
       await poll(base)
-      expect.soft(await found(), 'опрос').toEqual(waiting)
+      expect.soft(await found(), 'опрос').toEqual(partial)
 
       for (const [key, raw] of byId) if (key.startsWith('deals/')) deals.set(Number(raw.id), raw)
+      for (const i of parties.keys()) edit(base, 3960 + i, 4960 + i, 13)
       await again()
       expect(await incomplete(base)).toEqual([])
+      expect(await waiting(base)).toEqual([])
       expect(await found(), 'список полный').toEqual([
         'contact 960 franch',
         'contact 961 alpi',
@@ -404,12 +443,101 @@ describe('проект задачи и заметки без сделки', () =
         'contact 962 alpi',
         'contact 962 franch',
         'organization 860 franch',
-        ...Array(4).fill(at('franch')),
+        ...Array(5).fill(at('franch')),
+        ...[904, 961, 962].map(leadOf),
         'участник franch',
       ])
     },
     240_000,
   )
+
+  it.each([
+    ['сверка', 'home_refused'],
+    ['повторная загрузка', 'home_refused_load'],
+  ])(
+    '%s: одну живую сделку Pipedrive не отдаёт ни в списке, ни по id — остальное приходит в первую же ночь',
+    async (who, name) => {
+      const base = await openBase(name, (state) => {
+        records(state)
+        // У 916, клиента «Франча» с копией в ALPI ради лида, остаётся одна сделка — 1016.
+        state.deals.delete(1046)
+      })
+      await load(base)
+      const before = await around(base)
+      const { state } = base.fake
+      state.deals.delete(1016)
+      base.fake.failPath = '/api/v2/deals/1016'
+      // Новый человек без сделок и новые записи: клиента ALPI с принятой сделкой, самого 916 и новичка.
+      state.persons.set(960, person(960))
+      putRecords(state, [3960, 4960], { person_id: 913, org_id: null }, 601)
+      putRecords(state, [3961, 4961], { person_id: 916, org_id: null })
+      putRecords(state, [3962, 4962], { person_id: 960, org_id: null }, 601)
+      for (const night of ['первая ночь', 'вторая ночь']) {
+        if (who === 'сверка') {
+          const { failed } = await reconcile(base)
+          expect(failed).toContainEqual({ entity: 'deal', id: 1016, code: 'HTTP_500' })
+        } else expect(await load(base)).not.toBeNull()
+        expect(await incomplete(base), night).toEqual([])
+        expect(await waiting(base), night).toEqual([])
+        const found = await clients(base, [960], 0)
+        for (const i of [0, 1, 2]) found.push(await places(base, 3960 + i, 4960 + i))
+        const right = ['contact 960 alpi', at('alpi'), at('franch'), at('alpi')]
+        expect(found, night).toEqual(right)
+        // Ни новых участников, ни воронок в архиве; сама сделка жива.
+        expect(await around(base), night).toEqual(before)
+        expect(await liveDeals(base), night).toContain('1016')
+      }
+    },
+    240_000,
+  )
+
+  it('массовое удаление: без подтверждения ничего не удаляется, с ним в корзину уходят только те, кого нет по id', async () => {
+    const GONE = SUSPICIOUS_GONE + 1
+    const base = await openBase('home_confirmed', ({ deals }) => manyDeals(deals, GONE))
+    await load(base)
+    const { state } = base.fake
+    for (let i = 0; i < GONE; i++) base.fake.remove('deals', 2000 + i)
+    unlist(base, 'deals', 1002)
+    state.persons.set(960, person(960, { owner_id: OWNER }))
+    state.organizations.set(860, { ...state.organizations.get(805), id: 860, owner_id: OWNER })
+    putRecords(state, [3960, 4960], { person_id: 960, org_id: null })
+    putRecords(state, [3961, 4961], { person_id: null, org_id: 860 })
+    const trashed = ({ entities }: Awaited<ReturnType<typeof reconcile>>) =>
+      entities.find((entry) => entry.name === 'deal')?.gone.trashed
+
+    for (const night of ['первая ночь', 'вторая ночь']) {
+      expect(trashed(await reconcile(base)), night).toBe(0)
+      expect(await liveDeals(base), night).toHaveLength(50 + GONE)
+      expect(await incomplete(base), night).toEqual(['deals'])
+      expect(await missing(base), night).toEqual({ deals: GONE + 1 })
+      expect(await waiting(base), night).toEqual(['organization 860', 'person 960'])
+      expect(await memberships(base), night).toEqual([])
+    }
+
+    base.fake.mark()
+    const confirmed = await runReconcile({ ...syncOptions(base), confirmDeletions: true })
+    const asked = base.fake.paths().filter((path) => /^\/api\/v2\/deals\/\d+$/.test(path))
+    expect(asked, 'по id прочитана каждая и один раз').toHaveLength(GONE + 1)
+    expect(trashed(confirmed)).toBe(GONE)
+    expect(await incomplete(base)).toEqual([])
+    expect(await waiting(base)).toEqual([])
+    const found = await clients(base, [960], 860)
+    for (const i of [0, 1]) found.push(await places(base, 3960 + i, 4960 + i))
+    expect(found, 'ждавшие пришли').toEqual([
+      'contact 960 alpi',
+      'organization 860 alpi',
+      at('alpi'),
+      at('alpi'),
+    ])
+    // Клиент без единой сделки — в проекте по умолчанию, и его ответственный — участник там, больше нигде.
+    expect(await memberships(base)).toEqual(['участник alpi'])
+
+    await reconcile(base)
+    const live = await liveDeals(base)
+    expect(live, 'живая по id осталась').toContain('1002')
+    expect(live).toHaveLength(50)
+    expect(await incomplete(base)).toEqual([])
+  }, 240_000)
 
   it.each(
     [
@@ -429,10 +557,7 @@ describe('проект задачи и заметки без сделки', () =
         records(state)
         // У 916 остаётся одна сделка — непрочитанная 1016.
         if (name === 'home_unread') state.deals.delete(1046)
-        if (name !== 'home_empty') return
-        for (let id = 2000; id < 2000 + SUSPICIOUS_GONE; id++) {
-          state.deals.set(id, { ...state.deals.get(1003), id, products_count: 0 })
-        }
+        if (name === 'home_empty') manyDeals(state.deals, SUSPICIOUS_GONE)
       })
       await load(base)
       const before = await around(base)
@@ -459,14 +584,9 @@ describe('проект задачи и заметки без сделки', () =
         }
         expect(await all(base)).toEqual(expected)
         expect(await around(base)).toEqual(before)
-        const short = name === 'home_unread' || name === 'home_empty'
-        expect(await incomplete(base)).toEqual(short ? ['deals'] : [])
+        // Одна непрочитанная сделка неполным список не делает.
+        expect(await incomplete(base)).toEqual(name === 'home_empty' ? ['deals'] : [])
       }
-      if (name !== 'home_unread') return
-      base.fake.failPath = null
-      await (again ? load(base) : reconcile(base))
-      expect(await incomplete(base), 'список снова полный').toEqual([])
-      expect(await all(base)).toEqual(expected)
     },
     240_000,
   )

@@ -237,6 +237,21 @@ function IssueCounts({ title, summary }: { title: string; summary: IssueSummary 
   )
 }
 
+/** Команда, которой человек подтверждает удаление (CONFIRM_DELETIONS, reconcile.ts в API). */
+const CONFIRM_DELETIONS = 'pnpm --filter @alpi/api pipedrive-sync reconcile --confirm-deletions'
+
+/** Неполный список: сколько записей не пришло и что делать, если их и правда удалили. */
+function MissingRecords({ missing }: { missing: number }) {
+  const { t } = useTranslation('settings')
+  const format = useFormat()
+  return (
+    <p>
+      {t('pipedriveSync.missingRecords', { missing: format.formatNumber(missing) })}{' '}
+      <code>{CONFIRM_DELETIONS}</code>
+    </p>
+  )
+}
+
 /** Номер записи Pipedrive — ссылкой, если у сущности есть страница в Pipedrive. */
 function PipedriveNumber({ entity, pipedriveId }: { entity: string; pipedriveId: string }) {
   const { t } = useTranslation('settings')
@@ -325,6 +340,9 @@ function IssueList({
                           {' '}
                           <Badge>{t('pipedriveSync.accountBadge')}</Badge>
                         </>
+                      )}
+                      {typeof issue.missing === 'number' && (
+                        <MissingRecords missing={issue.missing} />
                       )}
                     </td>
                     <td>

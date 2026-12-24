@@ -253,6 +253,23 @@ describe('состояние синхронизации с Pipedrive', () => {
     expect((await issues(admin)).data.some((i) => i.account)).toBe(false)
   })
 
+  it('неполный список: администратору системы — сколько записей не пришло; у остальных проблем null', async () => {
+    const list = { entity: 'list', pipedriveId: 'deals', projectId: null, code: 'INCOMPLETE_LIST' }
+    await raiseIssue(h.appDb, { ...list, blocking: false })
+    await cursor('list', { backfill_state: JSON.stringify({ deals: 250 }) })
+    try {
+      const page = await issues(owner)
+      expect(page.data.filter((i) => i.missing !== null)).toMatchObject([
+        { pipedriveId: 'deals', code: 'INCOMPLETE_LIST', missing: 250, account: true },
+      ])
+      expect(page.data).toHaveLength(6)
+      expect((await issues(admin)).data.map((i) => i.missing)).toEqual([null, null, null])
+    } finally {
+      await h.owner.deleteFrom('pipedrive_issue').where('entity', '=', 'list').execute()
+      await h.owner.deleteFrom('pipedrive_cursor').where('entity', '=', 'list').execute()
+    }
+  })
+
   it('отчёт сверки: разница по этапу, где в CRM на одну сделку меньше; совпадающие числа — пустая разница', async () => {
     const report = (await status(admin)).report
     expect(report?.rows).toEqual([
