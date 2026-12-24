@@ -30,9 +30,13 @@ Source: пункт 34 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тесты справочников: права, архив, удаление использованного, порядок, изоляция проектов, ключ API, отмена.
+  - evidence: ci-check pass · GitHub run 51662974417, «тесты затронутых модулей» success: apps/api/src/value-lists/value-lists.test.ts; отмена — run 51662671475, vitest 4/6 success: key-undo/directories.test.ts · ci ci · 0b6c5e26
 - [ ] Прежние фильтры, выгрузки и запросы API со старыми кодами дают прежний ответ.
+  - evidence: ci-check pass · GitHub run 51659972479, vitest 1/6 и 3/6 success: filters/lists.test.ts и value-lists/value-lists.test.ts, блок «прежние запросы со старыми кодами» · ci ci · d4a10f5b86d0a222621aca7d9d0caf66fb792db1
 - [ ] Тест заявки и загрузки с неизвестным языком: запись создана.
+  - evidence: ci-check pass · GitHub run 51659972479, vitest 6/6 и 3/6 success: intake/registrations.test.ts и pipedrive-sync/contacts.test.ts · ci ci · d4a10f5b86d0a222621aca7d9d0caf66fb792db1
 - [ ] Миграция вперёд и назад на существующих данных; откат с новыми значениями отказывает, а не теряет их.
+  - evidence: ci-check pass · GitHub run 51662974417, «тесты затронутых модулей» success: packages/db/src/value-lists.test.ts; время и блокировки — run 51662671475, «время миграции 0088» success · ci ci · 0b6c5e26
 - [ ] Снимки настроек и выбора: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 12 снимков .scratch/crm-tasks/evidence/19-*.png: настройки, выбор языка и результата, 390 и 1440 px, обе темы; настоящий интерфейс на подставных ответах API, данные выдуманные; GitHub run 51659327751, job «снимки» success · linux dev · ac72b00e3fc11493269b2dac12501db322381e7d · scrub: 2026-12-24
 - [ ] `pnpm verify` зелёный (CI).
