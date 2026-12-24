@@ -345,15 +345,16 @@ export async function writeRecords(
  * Перечитывает запись по id и пишет её обычным путём: нет в Pipedrive — удаление, объединена
  * (`merged_to_id`) — объединение, иначе запись (удалённая `is_deleted` — тоже удаление, его
  * делает запись модуля сущности с временем удаления). Корзина и объединение — в проектах
- * контекста (проекты зеркала).
+ * контекста (проекты зеркала). `known` — запись, которую этот проход по id уже прочитал (null — её нет).
  */
 export async function refreshRecord(
   opts: SyncOptions,
   ctx: LoadContext,
   entity: RefreshEntity,
   id: number,
+  known?: unknown,
 ): Promise<'trashed' | 'merged' | 'written' | 'skipped'> {
-  const raw = await fetchRecord(opts.client, entity, id)
+  const raw = known === undefined ? await fetchRecord(opts.client, entity, id) : known
   if (raw === null || raw === undefined) {
     await trashRecord(opts.db, entity, id, ctx.projects)
     return 'trashed'
@@ -364,6 +365,9 @@ export async function refreshRecord(
     return 'merged'
   }
   if (recordId(raw) !== id) return 'skipped'
+  if (entity === 'organization' || entity === 'contact' || entity === 'deal') {
+    ctx.confirmed[entity].add(id)
+  }
   await writeRecords(opts, ctx, entity, [raw])
   return 'written'
 }
@@ -375,19 +379,14 @@ export async function refreshRecord(
  * товары) — из Pipedrive каждый запуск, до очереди pipedrive_inbox и перечитывания: задаче
  * нужны типы задач, иначе она ждала бы тип (PENDING_LINK). Описания полей — из FieldCache, если
  * им меньше часа, иначе из Pipedrive. `fieldsFetched` — описания прочитаны сейчас (опрос пишет
- * поля). `completeLists` — в контекст лягут полные списки (сверка).
+ * поля).
  */
 export async function prepareContext(
   opts: SyncOptions,
   projects: ReadonlySet<string>,
-  completeLists = false,
 ): Promise<{ ctx: LoadContext; fieldsFetched: boolean }> {
   const ctx = createLoadContext(opts.db, projects, async () => null)
-  if (!completeLists) {
-    // Указатель воронок — по изменённым сделкам и персонам, а не по всем (contacts.ts).
-    const index = ctx.index
-    ctx.index = async () => ({ ...(await index()), complete: false })
-  }
+  ctx.fresh = true
   const put = (lists: Partial<Record<ArchiveList, unknown[]>>) => {
     for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])
   }
@@ -527,7 +526,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     ctx.setList('deal_participants', await fetchDealParticipants(opts, ctx, deals, failed))
   }
   if (polled.has('deal') && polled.has('contact') && polled.has('organization')) {
-    // Контакты и организации изменённых сделок, у которых нет копии в проекте маршрута сделки
+    // Контакты и организации изменённых сделок и лидов, у которых нет копии в проекте маршрута сделки
     // (сделку перенесли в другой проект): их версия не менялась, но без копии там сделка ждала
     // бы досвязывания (PENDING_LINK) до ночной сверки. Курсор они не двигают.
     await addMissingParties(opts, ctx, failed)
@@ -667,9 +666,10 @@ async function writeDictionaries(ctx: LoadContext): Promise<EntityResult> {
 }
 
 /**
- * Дописывает в списки персон и организаций контекста те, на которые ссылаются изменённые сделки
- * и их участники (и организации этих персон), если в проекте маршрута сделки у них нет копии. Нет в Pipedrive
- * или отказ по записи (в `failed`) — пропуск: удаление найдёт сверка, отказ — следующий проход.
+ * Дописывает в списки персон и организаций контекста те, на которые ссылаются изменённые сделки,
+ * их участники и изменённые лиды (и организации этих персон), если в проекте маршрута сделки (у
+ * лида — в проекте по умолчанию) у них нет копии. Нет в Pipedrive или отказ по записи (в `failed`) —
+ * пропуск: удаление найдёт сверка, отказ — следующий проход.
  */
 async function addMissingParties(
   opts: SyncOptions,
@@ -699,6 +699,14 @@ async function addMissingParties(
     added[entity].push(raw)
     return raw
   }
+  /** Люди записи с их организациями и её организация. */
+  const parties = async (people: (number | null)[], org: number | null, project: string) => {
+    for (const id of people) {
+      const person = await ensure('contact', id, project)
+      if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
+    }
+    await ensure('organization', org, project)
+  }
   const participants = new Map<number, number[]>()
   for (const raw of await ctx.list('deal_participants')) {
     const record = participantsOf(raw)
@@ -709,11 +717,12 @@ async function addMissingParties(
     if (deal.is_deleted === true) continue
     const project = routes.get(Number(deal.pipeline_id))
     if (project === undefined || !ctx.projects.has(project)) continue
-    for (const id of [idField(raw, 'person_id'), ...(participants.get(recordId(raw) ?? 0) ?? [])]) {
-      const person = await ensure('contact', id, project)
-      if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
-    }
-    await ensure('organization', idField(raw, 'org_id'), project)
+    const others = participants.get(recordId(raw) ?? 0) ?? []
+    await parties([idField(raw, 'person_id'), ...others], idField(raw, 'org_id'), project)
+  }
+  const leadProject = await ctx.defaultProject()
+  for (const raw of ctx.projects.has(leadProject) ? await ctx.list('leads') : []) {
+    await parties([idField(raw, 'person_id')], idField(raw, 'organization_id'), leadProject)
   }
   if (added.contact.length > 0) ctx.setList('persons', [...lists.contact, ...added.contact])
   if (added.organization.length > 0) {

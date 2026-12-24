@@ -281,6 +281,75 @@ describe('доступ роли к воронкам: настройка и де�
     expect((await dealRow(deal)).pipeline_id).toBe(closed.id)
   })
 
+  it('копия и допродажа: закрытая исходная — 404, копия встаёт только в открытую воронку', async () => {
+    const copy = (who: SignedInUser, id: string) =>
+      call(who, 'POST', `/v1/deals/${id}/duplicate`, {})
+    const hidden = await dealOf(closed.id)
+    expect(await refusal(await copy(chief, hidden))).toEqual([404, 'DEAL_NOT_FOUND'])
+    expect(
+      await refusal(
+        await call(chief, 'POST', `/v1/deals/${hidden}/upsell`, { pipelineId: open.id }),
+      ),
+    ).toEqual([404, 'DEAL_NOT_FOUND'])
+
+    const visible = await dealOf(open.id)
+    expect((await json<DealAnswer>(copy(chief, visible), 201)).pipelineId).toBe(open.id)
+
+    // Воронка исходной в архиве: другую берём только из открытых роли.
+    const old = await pipelineOf('Стара')
+    const inOld = await dealOf(old.id)
+    await json(call(admin, 'PUT', `/v1/pipelines/${old.id}`, { archived: true }))
+    await setPipelines([old.id])
+    expect(await refusal(await copy(chief, inOld))).toEqual([422, 'PIPELINE_ARCHIVED'])
+    await setPipelines([old.id, closed.id])
+    expect(await json(copy(chief, inOld), 201)).toMatchObject({
+      pipelineId: closed.id,
+      notCopied: ['pipeline'],
+    })
+
+    // Ответственный исходной воронки не видит: копия — на нём, ответ предупреждает.
+    await setPipelines([closed.id], [open.id])
+    expect(await json(copy(chief, hidden), 201)).toMatchObject({
+      ownerId: manager.id,
+      warnings: ['OWNER_PIPELINE_HIDDEN'],
+    })
+  })
+
+  it('лента не ссылается на сделку закрытой воронки: копия, допродажа и слияние', async () => {
+    const source = await dealOf(closed.id)
+    const contact = await contactOf()
+    const links = async (id: string) =>
+      (
+        await json<{ data: { change?: { field: string } }[] }>(
+          call(chief, 'GET', `/v1/deals/${id}/timeline?type=change&limit=200`),
+        )
+      ).data.flatMap(({ change }) => (change?.field.includes('Deal') ? [change.field] : []))
+    const made = async (path: string, body: unknown) =>
+      (await make<DealAnswer>(`/v1/deals/${source}/${path}`, body)).id
+    const copied = await made('duplicate', {})
+    await json(call(admin, 'POST', `/v1/deals/${copied}/move`, { pipelineId: open.id }))
+    const upsold = await made('upsell', { pipelineId: open.id })
+    const survivor = await dealOf(open.id, { contactId: contact })
+    const merged = await dealOf(open.id, { contactId: contact })
+    await json(call(admin, 'POST', `/v1/deals/${survivor}/merge`, { merge_deal_id: merged }))
+    await h.owner
+      .updateTable('deal')
+      .set({ pipeline_id: closed.id, stage_id: closed.stage })
+      .where('id', '=', merged)
+      .execute()
+
+    for (const [id, field] of [
+      [copied, 'copiedFromDealId'],
+      [upsold, 'upsellOfDealId'],
+      [survivor, 'mergedDealId'],
+    ] as const) {
+      await setPipelines([open.id])
+      expect(await links(id)).toEqual([])
+      await setPipelines([open.id, closed.id])
+      expect(await links(id)).toEqual([field])
+    }
+  })
+
   it('массовое действие: закрытая сделка — как несуществующая, отбор её не берёт', async () => {
     const [visible, hidden, none] = [await dealOf(open.id), await dealOf(closed.id), randomUUID()]
     const job = await bulk.bulk(chief, DEAL_BULK_ACTIONS.archive, [visible, hidden, none])

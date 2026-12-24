@@ -33,6 +33,12 @@
 // view-settings (тикет 26) — разовый шаг после load (pipedrive-sync/view-settings.ts): язык и
 // формат пользователям, настройки вида владельцу токена; уже заданное в CRM не перезаписывается.
 // Итог и «не перенесено» — в вывод.
+//
+//   pnpm --filter @alpi/api pipedrive-sync reconcile [--confirm-deletions]
+//
+// reconcile (тикет 39) — та же полная сверка, что по расписанию ночью (pipedrive-sync/reconcile.ts).
+// --confirm-deletions — человек подтвердил, что в Pipedrive и правда удалили много записей: без него
+// сверка массовое удаление пропускает.
 
 import { realpathSync } from 'node:fs'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
@@ -73,6 +79,7 @@ import {
   probeSummary,
   renderProbeReport,
 } from '../pipedrive-sync/probe.ts'
+import { type ReconcileResult, runReconcile } from '../pipedrive-sync/reconcile.ts'
 import {
   listRoutes,
   listSkippedPipelines,
@@ -81,7 +88,7 @@ import {
 } from '../pipedrive-sync/routes.ts'
 import { runViewSettings, viewSettingsSummary } from '../pipedrive-sync/view-settings.ts'
 import { sqlState } from '../roles/roles.ts'
-import { limitLoadHeap } from './load-heap.ts'
+import { limitHeap } from './load-heap.ts'
 
 /** Нет токена: где его задать (probe и load). */
 const TOKEN_MISSING =
@@ -133,6 +140,11 @@ const COMMANDS: Record<string, Command> = {
     usage:
       'pnpm --filter @alpi/api pipedrive-sync view-settings [--dry-run] — после load; нужны PIPEDRIVE_API_TOKEN и DATABASE_URL',
     run: runViewSettingsCommand,
+  },
+  reconcile: {
+    usage:
+      'pnpm --filter @alpi/api pipedrive-sync reconcile [--confirm-deletions] — полная сверка сейчас; с флагом — и массовое удаление; нужны PIPEDRIVE_API_TOKEN и DATABASE_URL',
+    run: runReconcileCommand,
   },
 }
 
@@ -306,6 +318,21 @@ function describeError(error: unknown): string {
 /** Переменная окружения без пробелов по краям или пусто. */
 const envValue = (deps: PipedriveSyncCliDeps, name: string) => deps.env[name]?.trim() ?? ''
 
+/** Клиент Pipedrive команд, которым нужны списки целиком (load, reconcile). */
+function listClient(deps: PipedriveSyncCliDeps, token: string) {
+  const now = deps.now ?? (() => new Date())
+  return guardRepeatedPages(
+    createPipedriveClient({
+      token,
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+      now: () => now().getTime(),
+      // Нужен весь список v1 (заметок до 0,5 млн при пределе по умолчанию 1000 × 500).
+      maxPages: LOAD_MAX_PAGES,
+    }),
+  )
+}
+
 /** Код выхода load: записано всё, но есть случаи для человека. 2 занят неверными аргументами. */
 export const LOAD_REVIEW = 3
 
@@ -412,16 +439,7 @@ async function runLoadCommand(
       return 1
     }
     const now = deps.now ?? (() => new Date())
-    const client = guardRepeatedPages(
-      createPipedriveClient({
-        token,
-        ...(deps.fetch ? { fetch: deps.fetch } : {}),
-        ...(deps.sleep ? { sleep: deps.sleep } : {}),
-        now: () => now().getTime(),
-        // Первичной загрузке нужен весь список v1 (заметок до 0,5 млн при пределе по умолчанию 1000 × 500).
-        maxPages: LOAD_MAX_PAGES,
-      }),
-    )
+    const client = listClient(deps, token)
     const load = (writeDb: Kysely<Database>) =>
       runLoad({
         db: writeDb,
@@ -546,6 +564,78 @@ async function runViewSettingsCommand(
   }
 }
 
+/** Почему сверка не прошла: код итога → что сказать. */
+const NOT_RECONCILED: Record<Exclude<ReconcileResult['status'], 'done'>, string> = {
+  'no-mirror': 'ни один проект не в зеркале Pipedrive',
+  'no-load': 'первичной загрузки не было (pipedrive-sync load)',
+  busy: 'идёт загрузка, опрос или другая сверка — повторите позже',
+}
+
+/**
+ * `reconcile [--confirm-deletions]` (тикет 39): ролью приложения. Код выхода: 0 — сверка прошла; 1 — нет
+ * переменной окружения, сверка не прошла или часть записей не прочитана и не записана; 2 — неверные аргументы.
+ */
+async function runReconcileCommand(
+  args: string[],
+  deps: PipedriveSyncCliDeps,
+  out: Output,
+): Promise<number> {
+  let values: { 'confirm-deletions'?: boolean | undefined }
+  try {
+    ;({ values } = parseArgs({
+      args,
+      allowPositionals: false,
+      strict: true,
+      options: { 'confirm-deletions': { type: 'boolean' } },
+    }))
+  } catch {
+    // Текст ошибки parseArgs повторяет аргумент — а им мог оказаться токен.
+    out.error('Неизвестный или неполный аргумент')
+    out.error(USAGE)
+    return 2
+  }
+  const token = envValue(deps, 'PIPEDRIVE_API_TOKEN')
+  if (!token) {
+    out.error(TOKEN_MISSING)
+    return 1
+  }
+  const url = envValue(deps, 'DATABASE_URL')
+  if (!url) {
+    out.error('Не задана переменная окружения DATABASE_URL (роль приложения): ею пишутся данные')
+    return 1
+  }
+  const redact = (text: string) => text.replaceAll(token, '***')
+  const db = createDb(url)
+  try {
+    await assertRestrictedRole(db)
+    const { status, entities, failed } = await runReconcile({
+      db,
+      client: listClient(deps, token),
+      now: deps.now ?? (() => new Date()),
+      log: (message) => out.log(redact(message)),
+      confirmDeletions: values['confirm-deletions'] === true,
+    })
+    if (status !== 'done') {
+      out.error(`Сверка не прошла: ${NOT_RECONCILED[status]}`)
+      return 1
+    }
+    for (const { name, records, rewritten, gone } of entities) {
+      out.log(
+        `${name}: в Pipedrive ${records}, записано заново ${rewritten}, в корзину ${gone.trashed}`,
+      )
+    }
+    const lost = failed.length + entities.reduce((n, e) => n + e.result.failed.length, 0)
+    if (lost === 0) return 0
+    out.error(`Не прочитано или не записано записей: ${lost} — id и коды выше; остальные сверены`)
+    return 1
+  } catch (error) {
+    out.error(`Сверка остановлена: ${redact(describeError(error))}`)
+    return 1
+  } finally {
+    await db.destroy()
+  }
+}
+
 function isMain(): boolean {
   const entry = process.argv[1]
   if (!entry) return false
@@ -557,7 +647,7 @@ function isMain(): boolean {
 }
 
 if (isMain()) {
-  limitLoadHeap(process.argv[2])
+  limitHeap(process.argv[2])
   process.exitCode = await runPipedriveSyncCli(process.argv.slice(2), {
     env: process.env,
     // pnpm запускает скрипт из папки пакета; INIT_CWD — папка, откуда его вызвали.

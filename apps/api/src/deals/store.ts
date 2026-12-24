@@ -81,8 +81,6 @@ export type DealsErrorCode =
   | 'LOST_REASON_ARCHIVED'
   /** «Взять в работу»: у сделки уже есть ответственный. */
   | 'DEAL_ALREADY_TAKEN'
-  /** Допродажа — только из выигранной сделки. */
-  | 'DEAL_NOT_WON'
   | 'NOT_IN_TRASH'
   | 'PARTICIPANT_EXISTS'
   | 'PARTICIPANT_NOT_FOUND'

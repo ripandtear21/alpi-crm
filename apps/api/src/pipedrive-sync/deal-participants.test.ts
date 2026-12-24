@@ -465,6 +465,61 @@ describe('участники сделок', () => {
     expect(await openIssueLines(base.owner)).not.toContain(unrouted)
   })
 
+  it.each([
+    ['сверка', runReconcile],
+    ['опрос', runPoll],
+  ])(
+    'сделку убрала синхронизация, а она вернулась в Pipedrive: участники и товары снова есть (%s)',
+    async (name, pass) => {
+      const base = await openBase(name === 'опрос' ? 'back_poll' : 'back_night', (state) => {
+        state.participants.set(1003, [903, 901, 904])
+      })
+      await loaded(base)
+      const lines = async () => {
+        const { rows } = await sql<{ pd: string; quantity: number; price: number }>`
+        select l.external_id as pd, p.quantity::float8 as quantity, p.unit_price::float8 as price
+        from deal_product p
+        join external_link l on l.entity_type = 'deal_product' and l.entity_id = p.id::text
+        where p.deal_id = ${await idOf(base, 'deal', 1003)}::uuid order by pd
+      `.execute(base.owner)
+        return rows
+      }
+      const trashed = async () => {
+        const row = await base.owner
+          .selectFrom('deal')
+          .select(['deleted_at', 'deleted_by'])
+          .where('id', '=', await idOf(base, 'deal', 1003))
+          .executeTakeFirstOrThrow()
+        return [row.deleted_at !== null, row.deleted_by]
+      }
+      const line = { pd: '7003', quantity: 1, price: 1000 }
+      expect(await participants(base, 1003)).toEqual(['901', '904'])
+      expect(await lines()).toEqual([line])
+
+      const record = { ...base.fake.state.deals.get(1003) }
+      base.fake.remove('deals', 1003)
+      await runReconcile(syncOptions(base))
+      expect(await trashed()).toEqual([true, null])
+
+      // Пока сделки не было, 901 перестал быть участником, 905 им стал, добавилась строка товара.
+      base.fake.state.deals.set(1003, {
+        ...record,
+        products_count: 2,
+        update_time: '2026-12-15T10:00:00Z',
+      })
+      base.fake.state.participants.set(1003, [903, 904, 905])
+      const [any] = base.fake.state.dealProducts.values()
+      base.fake.state.dealProducts.set(7103, { ...any, id: 7103, deal_id: 1003, quantity: 2 })
+      await pass(syncOptions(base))
+      expect(await trashed()).toEqual([false, null])
+      expect(await participants(base, 1003)).toEqual(['904', '905'])
+      expect(await lines()).toEqual([line, { pd: '7103', quantity: 2, price: 1000 }])
+      // Замечания о новых сотрудниках в этой базе есть всегда.
+      const open = await openIssueLines(base.owner)
+      expect(open.filter((issue) => issue.startsWith('deal'))).toEqual([])
+    },
+  )
+
   it('Pipedrive не знает участников сделки (404) — прежняя проблема закрыта', async () => {
     const base = await openBase('unknown', (state) => state.participants.set(1003, [903, 990]))
     await loaded(base)

@@ -401,6 +401,10 @@ describe('преобразование', () => {
       deal(3, { title: 'Я'.repeat(205), value: -5, expected_close_date: '2026-02-30' }),
     )
     expect(odd.title).toHaveLength(200)
+    // Символ из двух знаков на границе не делится, а отбрасывается; целое название — в «непереносимом».
+    const smile = `${'Я'.repeat(199)}😀 хвіст`
+    const cut = toDeal(deal(7, { title: smile }))
+    expect([cut.title, cut.unmapped.title]).toEqual(['Я'.repeat(199), smile])
     expect(odd.amount).toBe(0)
     expect(odd.expectedCloseDate).toBeNull()
     expect(Object.keys(odd.unmapped).sort()).toEqual(['expected_close_date', 'title', 'value'])

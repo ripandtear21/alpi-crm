@@ -71,7 +71,8 @@
       "deal_field": "Поле сделки",
       "person_field": "Поле человека",
       "organization_field": "Поле организации",
-      "activity_field": "Поле задачи"
+      "activity_field": "Поле задачи",
+      "list": "Список"
     },
     "columns": {
       "code": "Проблема",
@@ -111,6 +112,7 @@
     "failedTitle_many": "Не записано сверкой: {{count}}",
     "failedTitle_other": "Не записано сверкой: {{count}}",
     "noFailed": "Все записи сверки прочитаны и записаны.",
+    "missingRecords": "Не пришло записей, которые есть в CRM: {{missing}}. Сверка их не удаляет. Если их удалили в Pipedrive, подтвердите это командой:",
     "codes": {
       "NO_CONTACT": "Сделка без контакта",
       "NO_ROUTE": "Воронка без маршрута в проект",
@@ -126,7 +128,8 @@
       "LOST_REASON_ARCHIVED": "Причина проигрыша в архиве CRM",
       "PRODUCT_ARCHIVED": "Товар в архиве CRM",
       "FIELD_TYPE_CHANGED": "Тип поля изменён в Pipedrive",
-      "FIELD_DELETED": "Поле удалено в Pipedrive"
+      "FIELD_DELETED": "Поле удалено в Pipedrive",
+      "INCOMPLETE_LIST": "Pipedrive отдал не весь список"
     }
   },
   "roles": {

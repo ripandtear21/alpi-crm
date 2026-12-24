@@ -476,7 +476,9 @@ describe('pipedrive-sync load', () => {
     ])
     expect(run.exit).toBe(1)
     const byId = run.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
-    expect(byId.map((r) => r.path)).toEqual(['/api/v2/persons/998'])
+    // 996 и 999 живы в CRM, а в списке их нет: загрузка проверяет их по id (тикет 39).
+    const unlisted = ['/api/v2/persons/996', '/api/v2/persons/999']
+    expect(byId.map((r) => r.path)).toEqual([...unlisted, '/api/v2/persons/998'])
     expect(run.output).toContain('Досвязывание: проходов 1, дочитано 0, не найдено 1')
     expect(await openIssues('PENDING_LINK')).toEqual([
       { entity: 'deal', pipedrive_id: '1052', project_id: franch },
@@ -503,12 +505,20 @@ describe('pipedrive-sync load', () => {
     expect(twoPasses.errors).toHaveLength(1)
     expect(twoPasses.exit).toBe(1)
     const again = twoPasses.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
-    expect(again.map((r) => r.path).sort()).toEqual(['/api/v2/persons/995', '/api/v2/persons/998'])
+    expect(again.map((r) => r.path).sort()).toEqual(
+      ['/api/v2/persons/995', '/api/v2/persons/998', ...unlisted].sort(),
+    )
     expect(twoPasses.output).toContain('Досвязывание: проходов 3, дочитано 2, не найдено 1')
     expect(await openIssues('PENDING_LINK')).toEqual([
       { entity: 'deal', pipedrive_id: '1052', project_id: franch },
     ])
   })
+
+  /** Запросы, кроме чтения по id: копии CRM, которых в архиве нет, загрузка проверяет по одной. */
+  const listed = (run: Awaited<ReturnType<typeof load>>) =>
+    run.fake.requests
+      .map((r) => r.path)
+      .filter((path) => !/\/\d+$/.test(path) && path !== '/v1/users/me')
 
   it('задача pg-boss проекта в очереди — запись не начинается, архив остаётся для повтора', async () => {
     await sql`select pgboss.create_queue('bulk-job', '{"policy":"standard"}'::jsonb)`.execute(owner)
@@ -531,7 +541,7 @@ describe('pipedrive-sync load', () => {
     const after = await load(['--dry-run'])
     expect(after.exit).toBe(0)
     expect(after.output).toContain('Продолжение загрузки')
-    expect(after.fake.requests).toHaveLength(0)
+    expect(listed(after)).toEqual([])
   })
 
   it('--from-archive: пишет из папки архива без запросов к спискам; путь вне архива — код 2', async () => {
@@ -542,7 +552,7 @@ describe('pipedrive-sync load', () => {
     const run = await load(['--from-archive', '2026-12-14-2'])
     expect(run.errors).toEqual([])
     expect(run.exit).toBe(0)
-    expect(run.fake.requests).toHaveLength(0)
+    expect(listed(run)).toEqual([])
     expect(await rowCounts()).toEqual(before)
   })
 

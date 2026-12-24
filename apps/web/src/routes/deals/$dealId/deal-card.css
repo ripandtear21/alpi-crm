@@ -545,6 +545,14 @@ button.deal-card__pipeline:hover {
   gap: var(--s-3);
 }
 
+/* Чего не попало в копию или допродажу (тикет crm-deals/32). */
+.deal-card__not-copied {
+  display: grid;
+  gap: var(--s-2);
+  padding-inline-start: var(--s-5);
+  list-style: disc;
+}
+
 /* Обязательные поля новой сделки в окне допродажи (тикет crm-fields/04). */
 .deal-card__required {
   display: grid;

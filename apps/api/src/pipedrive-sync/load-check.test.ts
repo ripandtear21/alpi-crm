@@ -255,16 +255,19 @@ describe('причины сверки', () => {
 })
 
 describe('живая копия не в своём проекте', () => {
-  /** Сверка базы `base`, как в конце загрузки `run`: причина каждого списка → число и номера. */
-  async function check(base: Base, run: string) {
+  /** Сверка базы `base`, как в конце загрузки `run`. */
+  async function listsOf(base: Base, run: string) {
     const ctx = createLoadContext(
       base.app,
       new Set(base.projects.map((p) => p.id)),
       loadArchive(base.archive, run, LOAD_TOKEN),
     )
-    const { lists } = await checkLists(ctx, { written: new Set(LOAD_ENTITIES), results: new Map() })
+    return (await checkLists(ctx, { written: new Set(LOAD_ENTITIES), results: new Map() })).lists
+  }
+  /** Она же: причина каждого списка → число и номера. */
+  async function check(base: Base, run: string) {
     return Object.fromEntries(
-      lists.flatMap(({ list, cases }) =>
+      (await listsOf(base, run)).flatMap(({ list, cases }) =>
         cases.map((c) => [`${list}: ${c.reason}`, { ...c, ids: c.ids.slice(0, 3) }]),
       ),
     )
@@ -314,6 +317,29 @@ describe('живая копия не в своём проекте', () => {
     // Новая загрузка исправляет и то, и другое.
     const third = await loaded(base)
     expect([loadFailures(third), loadReviews(third)]).toEqual([[], []])
+  })
+
+  it('стёртая заметка: отметка об удалении не старше архива — удалил пользователь, старше — без следа', async () => {
+    const base = await openBase('old_removed_mark', () => {})
+    const { run } = await loaded(base)
+    const id = sql`(select entity_id::uuid from external_link
+      where entity_type = 'note' and external_id = '4001')`
+    await sql`
+      update note set deleted_at = now(), deleted_by = (select id from "user" limit 1)
+      where id = ${id}
+    `.execute(base.owner)
+    await sql`delete from note where id = ${id}`.execute(base.owner)
+    const notes = async () => {
+      const list = (await listsOf(base, run)).find((c) => c.list === 'notes')
+      return [list?.skipped[USER_DELETED] ?? 0, list?.missingIds]
+    }
+    expect(await notes()).toEqual([1, []])
+    // Удалили прежнюю версию, а эту загрузка так и не записала.
+    await sql`
+      update external_link set removed_version = removed_version - interval '1 second'
+      where entity_type = 'note' and external_id = '4001'
+    `.execute(base.owner)
+    expect(await notes()).toEqual([0, ['4001']])
   })
 
   it('сделку перенёс опрос, а архив старше: она на месте', async () => {

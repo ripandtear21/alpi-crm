@@ -506,7 +506,22 @@ const WRITES: Checks = {
     },
   ],
   'POST /v1/deals/:id/take': closedDeal(() => '/take', nothing),
-  'POST /v1/deals/:id/upsell': closedDeal(() => '/upsell', nothing),
+  'POST /v1/deals/:id/upsell': (w) => [
+    ...closedDeal(() => '/upsell', nothing)(w),
+    ...closedDeal(
+      () => '/upsell',
+      () => ({ pipelineId: w.open.pipeline }),
+    )(w),
+    {
+      path: `/v1/deals/${w.open.deal}/upsell`,
+      body: { pipelineId: w.hidden.pipeline },
+      status: 404,
+    },
+  ],
+  'POST /v1/deals/:id/duplicate': (w) => [
+    ...closedDeal(() => '/duplicate', nothing)(w),
+    { path: `/v1/deals/${w.open.deal}/duplicate`, body: {}, status: 201 },
+  ],
   'POST /v1/deals/:id/apply-products-total': closedDeal(() => '/apply-products-total', nothing),
   'PUT /v1/deals/:id/labels/:labelId': closedDeal((w) => `/labels/${w.label}`, nothing),
   'DELETE /v1/deals/:id/labels/:labelId': closedDeal((w) => `/labels/${w.label}`),
@@ -810,7 +825,7 @@ describe('воронка, закрытая роли, не видна ни в о�
   }
 
   /** Скрытая сделка со всем, что к ней бывает привязано; всё — с приметами. */
-  async function hiddenDeal(w: Omit<World, 'hidden' | 'undo'>, place: World['hidden']) {
+  async function hiddenDeal(w: Omit<World, 'hidden' | 'undo' | 'filter'>, place: World['hidden']) {
     const n = ++counter
     const deal = await create('/v1/deals', {
       title: `${SECRET} ${n}`,
@@ -1027,6 +1042,21 @@ describe('воронка, закрытая роли, не видна ни в о�
     expect(byKey.status).toBe(200)
     // Отчёт отмены, где скрытая сделка вернулась: операция — того, кто смотрит.
     const undo = await undoReport(chief.id, hidden.deal)
+    // Открытая сделка ссылается на скрытую всеми связями «сделка → сделка».
+    await h.owner
+      .insertInto('change_log')
+      .values(
+        ['copiedFromDealId', 'upsellOfDealId', 'mergedDealId', 'mergedIntoId'].map((name) => ({
+          project_id: project,
+          entity_type: 'deal',
+          entity_id: openDeal.id,
+          actor_id: admin.id,
+          field: name,
+          before: JSON.stringify(null),
+          after: JSON.stringify(hidden.deal),
+        })),
+      )
+      .execute()
     // Общий фильтр администратора: условия называют закрытую воронку, её этап и сделку.
     const filter = await create('/v1/filters', {
       type: 'deals',
@@ -1159,6 +1189,7 @@ describe('воронка, закрытая роли, не видна ни в о�
       `/v1/fields/${world.field}`,
       `/v1/history/undos/${world.undo}`,
       `/v1/filters/${world.filter}`,
+      `/v1/deals/${world.open.deal}/timeline`,
       '/audit?limit=100',
       `/v1/webhook-endpoints/${world.endpoint}/deliveries`,
     ]) {

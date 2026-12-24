@@ -924,7 +924,7 @@ describe('карточка сделки: права', () => {
       within(menu)
         .getAllByRole('menuitem')
         .map((item) => item.textContent),
-    ).toEqual(['Виграно з датою…', 'В архів', "Об'єднати з…"])
+    ).toEqual(['Виграно з датою…', 'В архів', "Об'єднати з…", 'Дублювати', 'Створити допродаж'])
     // Свою заметку менеджер удаляет, чужую — нет.
     const notes = within(await historyList()).getAllByRole('article', { name: 'Нотатка' })
     const own = notes.find((note) => note.textContent?.includes('Своя нотатка'))
@@ -1186,6 +1186,220 @@ describe('карточка сделки: допродажа', () => {
     await waitFor(() => expect(api.deals).toHaveLength(2))
     expect(api.sentCustom).toEqual([{ offer: 'Курс 2' }])
     expect(api.deals[1]?.custom).toEqual({ offer: 'Курс 2' })
+  })
+
+  // Тикет crm-deals/32: допродажа — из сделки в любом статусе, у открытой и проигранной — в «⋯».
+  it.each(['open', 'lost'] as const)(
+    'из сделки «%s» — пунктом меню; «Перенести товари» выключено, включённое переносит строки',
+    async (status) => {
+      const api = fakeDealCardApi({ deals: [sampleDeal({ status, currency: 'UAH' })] })
+      const { router } = await renderCard({ api })
+      expect(screen.queryByRole('button', { name: 'Створити допродаж' })).toBeNull()
+      const open = async () => {
+        await chooseMore('Створити допродаж')
+        return screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+      }
+      const plain = await open()
+      const off = within(plain).getByRole('checkbox', { name: 'Перенести товари' })
+      expect((off as HTMLInputElement).checked).toBe(false)
+      fireEvent.click(within(plain).getByRole('button', { name: 'Створити' }))
+      await waitFor(() => expect(api.deals).toHaveLength(2))
+      expect(api.deals[1]).toMatchObject({ status: 'open', products: [], currency: 'EUR' })
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe(`/p/alpi/deals/${api.deals[1]?.id}`),
+      )
+
+      await router.navigate({
+        to: '/p/$code/deals/$dealId',
+        params: { code: 'alpi', dealId: DEAL_ID },
+      })
+      await screen.findByRole('heading', { level: 1, name: TITLE })
+      const full = await open()
+      fireEvent.click(within(full).getByRole('checkbox', { name: 'Перенести товари' }))
+      fireEvent.click(within(full).getByRole('button', { name: 'Створити' }))
+      await waitFor(() => expect(api.deals).toHaveLength(3))
+      expect(api.deals[2]).toMatchObject({
+        status: 'open',
+        amount: 0,
+        currency: 'UAH',
+        products: api.deals[0]?.products,
+      })
+    },
+  )
+
+  it('у сделки нет товаров — «Перенести товари» нет', async () => {
+    const api = fakeDealCardApi({
+      deals: [sampleDeal({ status: 'won', products: [], productsTotal: 0 })],
+    })
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    expect(within(dialog).queryByRole('checkbox')).toBeNull()
+  })
+
+  it('нет организации и части товаров — окно называет это, «Відкрити нову угоду» открывает допродажу', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+    api.notCopied = ['organization', 'products']
+    const { router } = await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Перенести товари' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    const partial = await screen.findByRole('dialog', { name: 'Скопійовано не все' })
+    expect(within(partial).getAllByRole('listitem')).toHaveLength(2)
+    expect(partial.textContent).toContain('Організація: вона в кошику.')
+    fireEvent.click(within(partial).getByRole('button', { name: 'Відкрити нову угоду' }))
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/p/alpi/deals/${api.deals[1]?.id}`),
+    )
+  })
+})
+
+/** Пункт `name` меню «⋯» карточки. */
+async function chooseMore(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: 'Інші дії з угодою' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name }))
+}
+
+describe('карточка сделки: «Дублювати» (тикет crm-deals/32)', () => {
+  async function openDuplicate() {
+    await chooseMore('Дублювати')
+    return screen.findByRole('dialog', { name: 'Дублювати угоду' })
+  }
+
+  it('скопировано всё — открывается копия; исходная не изменилась', async () => {
+    const api = fakeDealCardApi()
+    const before = structuredClone(api.deals[0])
+    const { router } = await renderCard({ api })
+    const dialog = await openDuplicate()
+    expect(dialog.textContent).toContain('Нотатки, файли, задачі')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Дублювати' }))
+    await waitFor(() => expect(api.deals).toHaveLength(2))
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/p/alpi/deals/${api.deals[1]?.id}`),
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals[0]).toEqual(before)
+    expect(api.calls).toEqual(['duplicate'])
+  })
+
+  it('воронка закрыта роли ответственного — копия на нём, уведомление (тикет crm-build/33)', async () => {
+    const api = fakeDealCardApi()
+    const duplicate = api.duplicate.bind(api)
+    api.duplicate = async (...args) => ({
+      ...(await duplicate(...args)),
+      warnings: ['OWNER_PIPELINE_HIDDEN'],
+    })
+    await renderCard({ api })
+    fireEvent.click(
+      within(await openDuplicate()).getByRole('button', { name: 'Дублювати' }),
+    )
+    expect(
+      await screen.findByText(/Воронку закрито для ролі цього учасника: угоди він не побачить\./),
+    ).toBeTruthy()
+  })
+
+  it.each([
+    [
+      'uk',
+      'Інші дії з угодою',
+      'Дублювати',
+      'Дублювати угоду',
+      'Скопійовано не все',
+      'Залишитися тут',
+      ['Відповідальний:', 'Товари:', 'Поля:'],
+    ],
+    [
+      'ru',
+      'Другие действия со сделкой',
+      'Дублировать',
+      'Дублировать сделку',
+      'Скопировано не всё',
+      'Остаться здесь',
+      ['Ответственный:', 'Товары:', 'Поля:'],
+    ],
+  ] as const)(
+    'скопировано не всё — окно называет, чего нет; остаться можно (%s)',
+    async (language, more, action, title, partialTitle, stay, parts) => {
+      const api = fakeDealCardApi()
+      api.notCopied = ['owner', 'products', 'fields']
+      const { router } = await renderCard({ api, language })
+      fireEvent.click(screen.getByRole('button', { name: more }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: action }))
+      const dialog = await screen.findByRole('dialog', { name: title })
+      fireEvent.click(within(dialog).getByRole('button', { name: action }))
+      const partial = await screen.findByRole('dialog', { name: partialTitle })
+      const items = within(partial).getAllByRole('listitem')
+      expect(items).toHaveLength(parts.length)
+      for (const [index, part] of parts.entries()) {
+        expect(items[index]?.textContent?.startsWith(part)).toBe(true)
+      }
+      expect(await axeViolations(partial)).toEqual([])
+      fireEvent.click(within(partial).getByRole('button', { name: stay }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(router.state.location.pathname).toBe(`/p/alpi/deals/${DEAL_ID}`)
+      expect(api.deals).toHaveLength(2)
+    },
+  )
+
+  // Одинаковый ключ — одна сделка: это держит сервер (apps/api/src/deals/duplicate.test.ts).
+  it('два нажатия подряд уходят с одним Idempotency-Key, дальше кнопка занята', async () => {
+    const api = fakeDealCardApi()
+    const keys: string[] = []
+    api.duplicate = (_projectId, _id, key) => {
+      keys.push(key)
+      return new Promise(() => {})
+    }
+    await renderCard({ api })
+    const dialog = await openDuplicate()
+    const submit = within(dialog).getByRole('button', { name: 'Дублювати' }) as HTMLButtonElement
+    fireEvent.click(submit)
+    fireEvent.click(submit)
+    await waitFor(() => expect(submit.disabled).toBe(true))
+    expect(new Set(keys).size).toBe(1)
+  })
+
+  it('ответ потерялся, нажали ещё раз — копия одна', async () => {
+    const api = fakeDealCardApi()
+    api.idempotency.loseNext = true
+    const { router } = await renderCard({ api })
+    const dialog = await openDuplicate()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Дублювати' }))
+    await within(dialog).findByText('Не вдалося виконати дію. Спробуйте ще раз.')
+    expect(api.deals).toHaveLength(2)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Дублювати' }))
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/p/alpi/deals/${api.deals[1]?.id}`),
+    )
+    expect(api.deals).toHaveLength(2)
+    expect(new Set(api.idempotency.keys).size).toBe(1)
+  })
+
+  it('нет права создавать сделки — ни копии, ни допродажи', async () => {
+    const api = fakeDealCardApi()
+    api.me.permissions.actions.deals = ['view', 'edit']
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+    await screen.findByRole('menu')
+    expect(screen.queryByRole('menuitem', { name: 'Дублювати' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Створити допродаж' })).toBeNull()
+  })
+
+  it('чужую сделку менять нельзя, а копия и допродажа с товарами есть', async () => {
+    const api = fakeDealCardApi({
+      role: 'manager',
+      deals: [sampleDeal({ ownerId: OTHER_USER_ID, status: 'won' })],
+    })
+    await renderCard({ api })
+    expect(screen.queryByRole('button', { name: 'Відкрити знову' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const upsell = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    expect(within(upsell).getByRole('checkbox', { name: 'Перенести товари' })).toBeTruthy()
+    fireEvent.click(within(upsell).getByRole('button', { name: 'Скасувати' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const dialog = await openDuplicate()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Дублювати' }))
+    await waitFor(() => expect(api.deals).toHaveLength(2))
   })
 })
 

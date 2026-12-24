@@ -203,6 +203,33 @@ describe('экран синхронизации с Pipedrive', () => {
     expect(screen.getByRole('link', { name: 'Угода № 1019' })).toBeTruthy()
   })
 
+  it.each([
+    ['uk', 'Не надійшло записів, які є в CRM: 250', 'Список № deals'],
+    ['ru', 'Не пришло записей, которые есть в CRM: 250', 'Список № deals'],
+  ] as const)(
+    'неполный список (%s) — сколько записей не пришло и команда',
+    async (language, text, list) => {
+      const issue = {
+        id: '00000000-0000-4000-8000-000000000079',
+        entity: 'list',
+        pipedriveId: 'deals',
+        code: 'INCOMPLETE_LIST',
+        blocking: false,
+        account: true,
+        missing: 250,
+        firstSeenAt: minutesAgo(100),
+        lastSeenAt: minutesAgo(100),
+      }
+      const issues = [...sampleIssues(), issue]
+      await renderSync(fakePipedriveSyncApi({ issues }), { language })
+      expect(await screen.findByText(text, { exact: false })).toBeTruthy()
+      expect(
+        screen.getByText('pnpm --filter @alpi/api pipedrive-sync reconcile --confirm-deletions'),
+      ).toBeTruthy()
+      expect(screen.getByText(list)).toBeTruthy()
+    },
+  )
+
   it('не администратор проекта — сообщение без данных', async () => {
     await renderSync(fakePipedriveSyncApi({ deny: true }))
     expect((await screen.findByRole('alert')).textContent).toBe(

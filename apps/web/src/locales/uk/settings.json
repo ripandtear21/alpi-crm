@@ -71,7 +71,8 @@
       "deal_field": "Поле угоди",
       "person_field": "Поле людини",
       "organization_field": "Поле організації",
-      "activity_field": "Поле задачі"
+      "activity_field": "Поле задачі",
+      "list": "Список"
     },
     "columns": {
       "code": "Проблема",
@@ -110,6 +111,7 @@
     "failedTitle_few": "Не записано звіркою: {{count}}",
     "failedTitle_many": "Не записано звіркою: {{count}}",
     "failedTitle_other": "Не записано звіркою: {{count}}",
+    "missingRecords": "Не надійшло записів, які є в CRM: {{missing}}. Звірка їх не видаляє. Якщо їх видалили в Pipedrive, підтвердьте це командою:",
     "noFailed": "Усі записи звірки прочитано й записано.",
     "codes": {
       "NO_CONTACT": "Угода без контакту",
@@ -126,7 +128,8 @@
       "LOST_REASON_ARCHIVED": "Причина програшу в архіві CRM",
       "PRODUCT_ARCHIVED": "Товар в архіві CRM",
       "FIELD_TYPE_CHANGED": "Тип поля змінено в Pipedrive",
-      "FIELD_DELETED": "Поле видалено в Pipedrive"
+      "FIELD_DELETED": "Поле видалено в Pipedrive",
+      "INCOMPLETE_LIST": "Pipedrive віддав не весь список"
     }
   },
   "roles": {

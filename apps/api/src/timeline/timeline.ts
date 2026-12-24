@@ -1,9 +1,17 @@
-import { can, notePreview, type Page, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
+import {
+  can,
+  notePreview,
+  type Page,
+  type PipelineAccess,
+  type TaskResult,
+  type TaskTypeIcon,
+} from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { dealInClosedPipeline } from '../deals/scope.ts'
 import { mergedDealIds } from '../deals/store.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import { filesRoutes } from '../files/files.ts'
@@ -42,7 +50,8 @@ import {
 //
 // Лента сделки показывает и изменения сделок, слитых в неё (тикет crm-intake/02; строки change_log
 // не переносятся — таблица только добавляется): у таких строк `mergedDealId`, экран помечает их
-// «зі злитої угоди». После отката слияния — снова только свои.
+// «зі злитої угоди». После отката слияния — снова только свои. Ссылки на сделку воронки, закрытой роли
+// (копия, допродажа, слияние), в ленте нет (linksOpenDeal, тикет crm-build/33).
 //
 // Заметки и файлы в корзине (тикет crm-history/02) в ленту не попадают. Длинная заметка (тикет
 // crm-deals/24) приходит началом (notePreview) с `truncated: true`; весь текст —
@@ -317,6 +326,21 @@ async function countsOf(
   }
 }
 
+/** Поля истории сделки, значение которых — id другой сделки: копия, допродажа, слияние. */
+const DEAL_LINKS = ['copiedFromDealId', 'upsellOfDealId', 'mergedDealId', 'mergedIntoId']
+
+/**
+ * Строка истории `l` не ссылается на сделку воронки, закрытой роли (тикет crm-build/33): такой строки в
+ * ленте нет целиком — и пустая ссылка сказала бы, что закрытая сделка есть.
+ */
+function linksOpenDeal(type: EntityType, pipelines: PipelineAccess) {
+  if (type !== 'deal' || pipelines === 'all') return sql`true`
+  // CASE: к uuid приводятся значения только этих полей.
+  return sql`case when l.field = any(${DEAL_LINKS}::text[])
+    then not ${dealInClosedPipeline(sql`coalesce(l.after #>> '{}', l.before #>> '{}')::uuid`, pipelines)}
+    else true end`
+}
+
 /**
  * Ветка запроса ленты на каждый вид: одинаковые столбцы с именами и типами в каждой ветке (первой
  * может оказаться любая — по фильтру `type`), недостающие — null.
@@ -329,6 +353,7 @@ function branch(
   mergedIds: readonly string[],
   taskScope: TaskScopeRole | null,
   views: ViewsAccess | null,
+  pipelines: PipelineAccess,
 ) {
   switch (kind) {
     case 'webinar_view':
@@ -346,7 +371,8 @@ function branch(
         where l.entity_type = ${type}
           and l.entity_id = any(${[id, ...mergedIds]}::uuid[])
           and (l.field not like ${`${CUSTOM_HISTORY_PREFIX}%`}
-            or l.field = any(${customFields}::text[]))`
+            or l.field = any(${customFields}::text[]))
+          and ${linksOpenDeal(type, pipelines)}`
     case 'note':
       return sql`
         select 'note'::text as kind, n.id, n.created_at as occurred_at, n.author_id as actor_id,
@@ -528,7 +554,7 @@ async function timeline(
       to_char(t.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from (${sql.join(
       kinds.map((kind) =>
-        branch(kind, type, entity.value.id, customFields, mergedIds, taskScope, views),
+        branch(kind, type, entity.value.id, customFields, mergedIds, taskScope, views, permissions.pipelines),
       ),
       sql` union all `,
     )}) t

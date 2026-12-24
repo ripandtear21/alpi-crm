@@ -1,4 +1,5 @@
 import {
+  type DealCopyPart,
   type DiscountType,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENT_REPLAYED_HEADER,
@@ -195,7 +196,12 @@ export interface UpsellInput {
   pipelineId: string
   title: string
   custom?: Record<string, unknown>
+  /** Перенести строки товаров; валюта новой сделки тогда — как у исходной (тикет crm-deals/32). */
+  withProducts?: true
 }
+
+/** Новая сделка из этой — копия или допродажа; `notCopied` — чего в неё не попало, видом данных. */
+export type CopiedDeal = DealCard & DealWarnings & { notCopied: DealCopyPart[] }
 
 export interface DealCardApi extends MembersSource {
   /**
@@ -246,7 +252,9 @@ export interface DealCardApi extends MembersSource {
     input: UpsellInput,
     /** Один на попытку: повтор с ним второй сделки не создаёт (../create-attempt.tsx). */
     idempotencyKey: string,
-  ): Promise<DealCard>
+  ): Promise<CopiedDeal>
+  /** «Дублювати» (тикет crm-deals/32); ключ — как у допродажи. */
+  duplicate(projectId: string, dealId: string, idempotencyKey: string): Promise<CopiedDeal>
   /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
   openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
   addParticipant(
@@ -358,6 +366,8 @@ export function createDealCardApi(
     remove: (projectId, id) => send(projectId, 'DELETE', deal(id)),
     upsell: (projectId, id, input, idempotencyKey) =>
       send(projectId, 'POST', `${deal(id)}/upsell`, input, idempotencyKey),
+    duplicate: (projectId, id, idempotencyKey) =>
+      send(projectId, 'POST', `${deal(id)}/duplicate`, {}, idempotencyKey),
     openDeals: async (projectId, contactId, pipelineId) =>
       readPage(
         await send<Page<{ id: string; title: string }>>(
