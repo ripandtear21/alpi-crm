@@ -298,6 +298,89 @@ describe('ключи API', () => {
     })
   })
 
+  describe('действующие ключи сотрудника: ?activeOf (тикет crm-build/29)', () => {
+    /** Ключ, автор которого — `creatorId`: меняется в базе, право создавать ключи ему не нужно. */
+    async function keyOf(
+      creatorId: string,
+      options: { project?: string; expiresAt?: string } = {},
+    ): Promise<ApiKeyWithSecret> {
+      const created = await createKey(
+        await templateRole(options.project ?? projectA, 'head'),
+        options,
+      )
+      await h.owner
+        .updateTable('api_key')
+        .set({ created_by: creatorId })
+        .where('id', '=', created.key.id)
+        .execute()
+      return created
+    }
+    const activeOf = (user: SignedInUser, creatorId: string, project = projectA) =>
+      user.api('GET', `/v1/api-keys?activeOf=${encodeURIComponent(creatorId)}`, { project })
+    const ids = async (res: Response) => {
+      expect(res.status).toBe(200)
+      return ((await res.json()) as ApiKeySummary[]).map((key) => key.id).sort()
+    }
+
+    it('только действующие ключи этого сотрудника и этого проекта; отключение их не меняет, отзыв убирает', async () => {
+      const author = await memberWithRole(await templateRole(projectA, 'manager'))
+      const other = await memberWithRole(await templateRole(projectA, 'manager'))
+      const future = new Date(Date.now() + 3_600_000).toISOString()
+      const forever = await keyOf(author.id)
+      const temporary = await keyOf(author.id, { expiresAt: future })
+      const expired = await keyOf(author.id, { expiresAt: future })
+      await h.owner
+        .updateTable('api_key')
+        .set({ expires_at: sql`now() - interval '1 second'` })
+        .where('id', '=', expired.key.id)
+        .execute()
+      const revoked = await keyOf(author.id)
+      const revoke = (id: string) =>
+        admin.api('POST', `/v1/api-keys/${id}/revoke`, { project: projectA })
+      expect((await revoke(revoked.key.id)).status).toBe(200)
+      const foreign = await keyOf(other.id)
+      const elsewhere = await keyOf(author.id, { project: projectB })
+
+      const active = [forever.key.id, temporary.key.id].sort()
+      expect(await ids(await activeOf(admin, author.id))).toEqual(active)
+      expect(await ids(await activeOf(admin, other.id))).toEqual([foreign.key.id])
+      expect(await ids(await activeOf(admin, author.id, projectB))).toEqual([elsewhere.key.id])
+      // Пустой отбор — не весь список.
+      expect(await ids(await activeOf(admin, ''))).toEqual([])
+
+      const disabled = await admin.api('POST', `/members/${author.id}/disable`, {
+        project: projectA,
+      })
+      expect(disabled.status).toBe(200)
+      expect(await ids(await activeOf(admin, author.id))).toEqual(active)
+      expect((await keyRequest(forever.secret, 'GET', '/v1/deals')).status).toBe(200)
+
+      expect((await revoke(forever.key.id)).status).toBe(200)
+      expect(await ids(await activeOf(admin, author.id))).toEqual([temporary.key.id])
+    })
+
+    it('без права «интеграции: смотреть» — 403 без ключей; секрета и отпечатка в ответе нет', async () => {
+      const author = await memberWithRole(await templateRole(projectA, 'manager'))
+      const { key, secret } = await keyOf(author.id)
+      const keeper = await memberWithRole(
+        await createRole(
+          projectA,
+          permissions((p) => {
+            p.actions.users_roles = ['view', 'create', 'edit', 'delete']
+          }),
+        ),
+      )
+      const denied = await activeOf(keeper, author.id)
+      expect(denied.status).toBe(403)
+      expect(await problemOf(denied)).toEqual({ code: 'PERMISSION_DENIED' })
+
+      const body = await (await activeOf(admin, author.id)).text()
+      expect(body).toContain(key.id)
+      expect(body).not.toContain(secret)
+      expect(body).not.toContain(createHash('sha256').update(secret).digest('hex'))
+    })
+  })
+
   describe('секрет', () => {
     it('показывается только в ответе на создание; в списке, базе, журнале и логах его нет', async () => {
       const output: string[] = []
