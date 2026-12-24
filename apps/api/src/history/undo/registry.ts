@@ -240,8 +240,8 @@ export class UndoRegistryError extends Error {
 
 /**
  * Реестр из частей. `revert` собранного обработчика делит значения по частям полей и зовёт части
- * в порядке списка (основа с корзиной — первой: запись сначала возвращается из корзины; раньше неё —
- * только части с `beforeBase`).
+ * в порядке списка (основа с корзиной — первой: запись сначала возвращается из корзины; раньше
+ * неё — только части с `beforeBase`).
  */
 export function buildUndoRegistry(parts: readonly UndoHandlerPart[]): UndoRegistry {
   const byType = new Map<string, UndoHandlerPart[]>()
