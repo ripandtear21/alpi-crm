@@ -2,7 +2,7 @@ import type { BulkJobProgress } from '@alpi/shared'
 import { Hono } from 'hono'
 import { recordInRequest } from '../audit/record.ts'
 import { type BulkDeps, type BulkJobSummary, COLUMNS, summary } from '../bulk/routes.ts'
-import { ownerAllowed } from '../deals/scope.ts'
+import { personInScope } from '../deals/scope.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
@@ -56,11 +56,16 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
         .executeTakeFirst()
       if (!source) return fail(404, 'MEMBER_NOT_FOUND')
 
-      const viewer = await resolveViewer(db, c.var.session.user.id, PROJECT_TEAMS)
+      const viewer = await resolveViewer(
+        db,
+        c.var.session.user.id,
+        PROJECT_TEAMS,
+        permissions.pipelines,
+      )
       const denied = kinds.find(
         (kind) =>
           !mayTransfer({ permissions, viewer }, kind, toUserIds) ||
-          (kind === 'deals' && !ownerAllowed(fromUserId, permissions.scopes.deals.write, viewer)),
+          (kind === 'deals' && !personInScope(fromUserId, permissions.scopes.deals.write, viewer)),
       )
       if (denied) return fail(403, 'PERMISSION_DENIED', { kind: denied })
       if (toUserIds.length > 0) {

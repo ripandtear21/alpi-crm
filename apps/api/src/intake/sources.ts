@@ -31,9 +31,11 @@ import {
   requiredText,
   UUID,
 } from '../contacts/http.ts'
+import { pipelineInAccess } from '../deals/scope.ts'
 import { groupVisible } from '../fields/access.ts'
 import { omitFromIdempotentReplay } from '../http/idempotency.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { findActivePipeline } from '../pipelines/access.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { selectMappings } from './deal-fields.ts'
 import { mappingView, seesDealFields } from './field-view.ts'
@@ -60,6 +62,8 @@ import { unlinkedViewsPage } from './unlinked-views.ts'
 //   и сохраняется, пока его не уберут; новое — только с полем, которое роль видит и
 //   сама может менять: иначе источником можно было бы писать туда, куда самому нельзя. Список заменяется
 //   целиком, поэтому с ним приходят id прежних: в базе уже другие — 409, чужая правка не пропадает.
+// - Источник с воронкой, закрытой роли, — как несуществующий (тикет crm-build/33): его настройка и
+//   журнал называют скрытую воронку и её сделки. Сам приём воронками роли не ограничен.
 
 type Result<T> = Outcome<T, IntakeSourcesErrorCode>
 
@@ -182,16 +186,9 @@ function sessionUser(c: Ctx): string {
 
 const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)
 
-/** Есть ли в проекте действующая воронка `id`. */
-async function pipelineActive(db: Kysely<Database>, id: string): Promise<boolean> {
-  const pipeline = await db
-    .selectFrom('pipeline')
-    .select('id')
-    .where('id', '=', id)
-    .where('archived_at', 'is', null)
-    .executeTakeFirst()
-  return pipeline !== undefined
-}
+/** Действующая воронка `id`, открытая роли запроса. */
+const activePipeline = (c: Ctx, id: string) =>
+  findActivePipeline(c.get('db'), permissionsOf(c).pipelines, id)
 
 async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   const body = await readBody(c)
@@ -208,7 +205,7 @@ async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   const db = c.get('db')
   // Воронка — своего проекта (row-level security) и не в архиве: в архивную воронку новые
   // сделки приёма не ставятся (решено без владельца — подтвердить).
-  if (!(await pipelineActive(db, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
+  if (!(await activePipeline(c, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
 
   const userId = sessionUser(c)
   const issued = issueIntakeKey()
@@ -242,6 +239,10 @@ async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   return ok({ source, key: issued.key })
 }
 
+/** Условие на `intake_source`: воронка источника открыта роли. */
+const openSource = (c: Ctx) =>
+  pipelineInAccess(sql.ref('intake_source.pipeline_id'), permissionsOf(c).pipelines)
+
 /** Источник `id`, заблокированный до конца транзакции. */
 async function lockSource(c: Ctx, id: string): Promise<Result<{ disabled: boolean }>> {
   if (!UUID.test(id)) return refuse(404, 'INTAKE_SOURCE_NOT_FOUND')
@@ -250,6 +251,7 @@ async function lockSource(c: Ctx, id: string): Promise<Result<{ disabled: boolea
     .selectFrom('intake_source')
     .select(['id', 'disabled_at'])
     .where('id', '=', id)
+    .where(openSource(c))
     .forUpdate()
     .executeTakeFirst()
   return row ? ok({ disabled: row.disabled_at !== null }) : refuse(404, 'INTAKE_SOURCE_NOT_FOUND')
@@ -340,17 +342,18 @@ function readChange(body: Record<string, unknown>): Result<IntakeSourceUpdateInp
  * или с удалённым этапом можно править дальше. Другая воронка без этапа — её первый этап.
  */
 async function nextPlace(
-  db: Kysely<Database>,
+  c: Ctx,
   before: IntakeSourceSummary,
   change: IntakeSourceUpdateInput,
 ): Promise<Result<{ pipelineId: string; stageId: string | null }>> {
   const pipelineId = change.pipelineId ?? before.pipeline.id
   const moved = pipelineId !== before.pipeline.id
-  if (moved && !(await pipelineActive(db, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
+  if (moved && !(await activePipeline(c, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
   const current = moved ? null : (before.stage?.id ?? null)
   const stageId = change.stageId === undefined ? current : change.stageId
   if (stageId !== null && stageId !== current) {
-    const stage = await db
+    const stage = await c
+      .get('db')
       .selectFrom('stage')
       .select('id')
       .where('id', '=', stageId)
@@ -451,7 +454,7 @@ async function updateSource(c: Ctx, id: string): Promise<Result<IntakeSourceSumm
   const db = c.get('db')
   const before = await sourceById(c, id)
   const beforeDetails = await auditDetails(c, before)
-  const place = await nextPlace(db, before, change.value)
+  const place = await nextPlace(c, before, change.value)
   if (!place.ok) return place
   const { name = before.name, dealMode = before.dealMode, fields, fieldsBefore } = change.value
   if (fieldsBefore && fieldsBefore.join() !== before.fields.map((field) => field.id).join()) {
@@ -549,12 +552,14 @@ async function setDisabled(
   return ok(source)
 }
 
-async function sourceExists(db: Kysely<Database>, id: string): Promise<boolean> {
+async function sourceExists(c: Ctx, id: string): Promise<boolean> {
   if (!UUID.test(id)) return false
-  const row = await db
+  const row = await c
+    .get('db')
     .selectFrom('intake_source')
     .select('id')
     .where('id', '=', id)
+    .where(openSource(c))
     .executeTakeFirst()
   return row !== undefined
 }
@@ -569,6 +574,7 @@ export function intakeSourcesRoutes() {
     new Hono<PermissionsEnv>()
       .get('/', requirePermission('integrations', 'view'), async (c) => {
         const rows = await selectSources(c.get('db'))
+          .where(pipelineInAccess(sql.ref('s.pipeline_id'), permissionsOf(c).pipelines))
           .orderBy(sql`s.disabled_at is not null`)
           .orderBy('s.created_at', 'desc')
           .orderBy('s.id')
@@ -597,7 +603,7 @@ export function intakeSourcesRoutes() {
       .get('/:id/keys', requirePermission('integrations', 'view'), async (c) => {
         const id = c.req.param('id')
         const db = c.get('db')
-        if (!(await sourceExists(db, id))) return fail(c, refuse(404, 'INTAKE_SOURCE_NOT_FOUND'))
+        if (!(await sourceExists(c, id))) return fail(c, refuse(404, 'INTAKE_SOURCE_NOT_FOUND'))
         return c.json<IntakeSourceKeys>({ keys: await recentKeys(db, id) })
       })
       // Журнал входящих источника (тикет crm-intake/06): новые сверху, с телом запроса; фильтр
@@ -605,7 +611,7 @@ export function intakeSourcesRoutes() {
       .get('/:id/requests', requirePermission('integrations', 'view'), async (c) => {
         const id = c.req.param('id')
         const db = c.get('db')
-        if (!(await sourceExists(db, id))) return fail(c, refuse(404, 'INTAKE_SOURCE_NOT_FOUND'))
+        if (!(await sourceExists(c, id))) return fail(c, refuse(404, 'INTAKE_SOURCE_NOT_FOUND'))
         const limit = readLimit(c.req.query('limit'))
         const cursor = c.req.query('cursor')
         const outcome = c.req.query('outcome')
@@ -624,7 +630,7 @@ export function intakeSourcesRoutes() {
       .get('/:id/unlinked-views', requirePermission('integrations', 'view'), async (c) => {
         const id = c.req.param('id')
         const db = c.get('db')
-        if (!(await sourceExists(db, id))) return fail(c, refuse(404, 'INTAKE_SOURCE_NOT_FOUND'))
+        if (!(await sourceExists(c, id))) return fail(c, refuse(404, 'INTAKE_SOURCE_NOT_FOUND'))
         const limit = readLimit(c.req.query('limit'))
         const cursor = c.req.query('cursor')
         const page =

@@ -28,7 +28,7 @@ import {
 import { expressionBuilder, type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { contactScopePredicate, dealShowsPrimaryContact } from '../contacts/scope.ts'
 import { nextTaskStateSql } from '../deals/next-task.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
 import { todayIn } from '../rates/dates.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
 import {
@@ -642,7 +642,16 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     result: { column: ref('task.result'), cast: 'text' },
     createdBy: { column: ref('task.created_by'), cast: 'text', user: true },
     createdAt: { column: ref('task.created_at'), cast: 'timestamptz' },
-    deal: { column: ref('task.deal_id'), cast: 'uuid' },
+    // Сделка воронки, закрытой роли, — как задача без сделки: ответ её тоже не называет
+    // (tasks/store.ts, withoutClosedDeals; тикет crm-build/33). Прав не передано — ни одной сделки.
+    deal: {
+      computed: ({ tasks }) =>
+        tasks === undefined
+          ? sql`null::uuid`
+          : sql`(case when ${dealInClosedPipeline(ref('task.deal_id'), tasks.viewer.pipelines)}
+              then null else task.deal_id end)`,
+      cast: 'uuid',
+    },
     organization: { column: ref('task.organization_id'), cast: 'uuid' },
     contact: { lines: taskContactCondition },
   },
@@ -900,7 +909,7 @@ function relatedRecordOf(entity: ConditionEntity, field: string): FieldEntity | 
 function dealScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   const role = viewer.tasks
   if (!role || !relatedRecordVisible(role.permissions, 'deal')) return sql<SqlBool>`false`
-  return dealInScope(sql.ref('deal.owner_id'), role.permissions.scopes.deals.read, role.viewer)
+  return dealInScope(dealColumns(), role.permissions.scopes.deals.read, role.viewer)
 }
 
 /**

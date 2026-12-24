@@ -181,7 +181,7 @@ describe('охват задач', () => {
     return withProject(h.appDb, projectA, async (trx) => {
       const access = await loadMemberAccess(trx, users[who].id)
       if (!access) throw new Error(`${who} не участник проекта А`)
-      const viewer = await resolveViewer(trx, users[who].id, PROJECT_TEAMS)
+      const viewer = await resolveViewer(trx, users[who].id, PROJECT_TEAMS, 'all')
       return fn({ db: trx, permissions: permissions ?? access.permissions, viewer }, trx)
     })
   }
@@ -266,7 +266,7 @@ describe('охват задач', () => {
           .where(
             taskReadPredicate({
               ...ctx,
-              viewer: { userId: "x' or 1=1 --", teamUserIds: ['y'] },
+              viewer: { userId: "x' or 1=1 --", teamUserIds: ['y'], pipelines: 'all' },
             }),
           )
           .compile(),
@@ -461,7 +461,7 @@ describe('охват задач', () => {
           const ctx = {
             db,
             permissions: c.get('access').permissions,
-            viewer: await requestViewer(db, c.get('actor')),
+            viewer: await requestViewer(db, c.get('actor'), c.get('access').permissions.pipelines),
           }
           const rows = await db
             .selectFrom('task')
@@ -523,7 +523,12 @@ describe('охват задач', () => {
     })
 
     it('ключ «свои» назначает ответственного (решение владельца 2026-12-03), но задач не видит и не меняет; ключ «все» — меняет', async () => {
-      const ownViewer = { userId: null, teamUserIds: [], apiKeyId: randomUUID() }
+      const ownViewer = {
+        userId: null,
+        teamUserIds: [],
+        pipelines: 'all' as const,
+        apiKeyId: randomUUID(),
+      }
       const ownCtx = { permissions: MANAGER, viewer: ownViewer }
       expect(taskOwnerAllowed(ownCtx)).toBe(true)
       expect(taskInScope(ownCtx, { owner_id: users.mate.id }, 'read')).toBe(false)

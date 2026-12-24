@@ -217,7 +217,10 @@ describe('условия по задачам и товарам сделки (crm
   function taskScope(key: RoleTemplateKey, userId: string): TaskScopeRole {
     const template = ROLE_TEMPLATES.find((t) => t.key === key)
     if (!template) throw new Error(`нет шаблона роли ${key}`)
-    return { permissions: template.permissions, viewer: { userId, teamUserIds: [] } }
+    return {
+      permissions: template.permissions,
+      viewer: { userId, teamUserIds: [], pipelines: 'all' },
+    }
   }
 
   async function matching(

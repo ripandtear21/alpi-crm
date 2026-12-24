@@ -5,13 +5,15 @@ import {
   type AuditPage,
   isProjectAuditAction,
   isSystemAuditAction,
+  type PipelineAccess,
   type ProjectAuditAction,
   type SystemAuditAction,
 } from '@alpi/shared'
 import { Hono } from 'hono'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, type SqlBool, sql } from 'kysely'
 import type { AccessEnv } from '../auth/access-guard.ts'
 import type { Ctx } from '../contacts/http.ts'
+import { closedDealIds, dealInClosedPipeline, pipelineInAccess } from '../deals/scope.ts'
 import { validCursorValue } from '../filters/page.ts'
 import { recordTitles, titleKey } from '../history/titles.ts'
 import { type PermissionsEnv, requireStandalone } from '../middleware/permissions.ts'
@@ -23,6 +25,9 @@ import { type PermissionsEnv, requireStandalone } from '../middleware/permission
 //   пользователей. Из шаблонов это право есть только у администратора — экран для него.
 // - GET /system-audit — системный журнал (входы, 2FA), только владельцу системы: читает его
 //   функция базы system_audit_events, она же проверяет владельца.
+// - Роли, которой открыты не все воронки (тикет crm-build/33), журнал проекта не показывает записи о
+//   закрытых воронках, их этапах, источниках и сделках и записи, где такая воронка или этап названы в
+//   подробностях (visibleRow): право на журнал воронку не открывает. Общие числа операций (выгрузка, массовая операция) остаются: они о самой операции.
 // Страницы: новые сверху, курсор — (occurred_at, id) последней записи страницы.
 
 const DEFAULT_LIMIT = 50
@@ -174,6 +179,66 @@ async function withTitles<A extends AuditEntry['action']>(
   }
 }
 
+/**
+ * Сделка, о которой строка журнала `l`: сама запись, запись заметки или путь запроса ключа — id в нём
+ * таким, каким его прислали, и заглавными буквами тоже.
+ */
+const ROW_DEAL = sql`(case
+  when l.entity_type = 'deal' then l.entity_id
+  when l.details ->> 'recordType' = 'deal' then l.details ->> 'recordId'
+  when l.action = 'api_key.request' then substring(lower(l.details ->> 'path') from
+    '/deals/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})')
+  end)::uuid`
+
+/**
+ * Строка журнала `l` — не о закрытом роли: воронка, этап, источник приёма или сделка. Стёртой сделки
+ * воронку уже не узнать, поэтому строк о ней такой роли нет. Подробности называют воронки и этапы по
+ * id где угодно — видимость поля, список роли, фильтр выгрузки, порядок, — поэтому ищем id во всём
+ * тексте. Набор проекта называет воронки кодами, без id.
+ */
+function visibleRow(access: PipelineAccess) {
+  if (access === 'all') return sql<SqlBool>`true`
+  const open = (column: string) => pipelineInAccess(sql.ref(column), access)
+  return sql<SqlBool>`(l.action <> 'project.preset_applied'
+    and case l.entity_type
+      when 'pipeline' then ${pipelineInAccess(sql`l.entity_id::uuid`, access)}
+      when 'stage' then exists (select 1 from stage s
+        where s.id = l.entity_id::uuid and ${open('s.pipeline_id')})
+      when 'intake_source' then exists (select 1 from intake_source s
+        where s.id = l.entity_id::uuid and ${open('s.pipeline_id')})
+      else true end
+    and (${ROW_DEAL} is null
+      or exists (select 1 from deal d where d.id = ${ROW_DEAL} and ${open('d.pipeline_id')}))
+    and not ${dealInClosedPipeline(sql`(l.details ->> 'mergedDealId')::uuid`, access)}
+    and not exists (select 1 from pipeline p left join stage s on s.pipeline_id = p.id
+      where not ${open('p.id')}
+        and (strpos(lower(l.details::text), p.id::text) > 0
+          or strpos(lower(l.details::text), s.id::text) > 0)))`
+}
+
+/** Подробности отмены слияния без id сделок, закрытых от роли: `skipped` — что не вернулось. */
+async function withoutClosedSkips(
+  db: Kysely<Database>,
+  access: PipelineAccess,
+  rows: readonly Row[],
+): Promise<Row[]> {
+  const skipsOf = ({ details }: Row): { itemId?: string | null }[] =>
+    Array.isArray(details.skipped) ? details.skipped : []
+  const closed = await closedDealIds(
+    db,
+    access,
+    rows.flatMap((row) => skipsOf(row).map((skip) => skip.itemId ?? null)),
+  )
+  if (closed.size === 0) return [...rows]
+  return rows.map((row) => {
+    const skips = skipsOf(row)
+    const shown = skips.filter((skip) => !closed.has(skip.itemId ?? ''))
+    return shown.length === skips.length
+      ? row
+      : { ...row, details: { ...row.details, skipped: shown } }
+  })
+}
+
 const CURSOR_AT_SQL = `to_char(l.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
 
 /** Журнал текущего проекта: `/audit`. */
@@ -182,6 +247,7 @@ export function auditRoutes() {
     .get('/', requireStandalone('project_settings'), async (c) => {
       const query = readQuery(c.req.query(), isProjectAuditAction)
       if (!query.ok) return c.json({ code: 'INVALID_QUERY', details: { path: query.field } }, 400)
+      const { pipelines } = c.get('access').permissions
       // Политика row-level security показывает только строки текущего проекта; project_id в
       // условии — вторая линия, как в projectContext.
       let builder = c
@@ -209,6 +275,7 @@ export function auditRoutes() {
           'l.details',
         ])
         .where('l.project_id', '=', c.get('projectId'))
+        .where(visibleRow(pipelines))
         .orderBy('l.occurred_at', 'desc')
         .orderBy('l.id', 'desc')
         .limit(query.limit + 1)
@@ -220,7 +287,7 @@ export function auditRoutes() {
       }
       if (action) builder = builder.where('l.action', '=', action)
       if (actor) builder = builder.where('l.actor_id', '=', actor)
-      const rows = await builder.execute()
+      const rows = await withoutClosedSkips(c.get('db'), pipelines, await builder.execute())
       const page: AuditPage<ProjectAuditAction> = toPage(rows, query.limit)
       return c.json(await withTitles(c, rows, page))
     })

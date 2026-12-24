@@ -3,7 +3,7 @@ import { audit } from '../audit/record.ts'
 import { diffFields, type FieldChange, recordChanges } from '../change-log/record.ts'
 import { type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
 import { LABELS_HISTORY_FIELD } from '../deals/labels.ts'
-import { ownerAllowed } from '../deals/scope.ts'
+import { dealAllowed } from '../deals/scope.ts'
 import {
   type DealRow,
   type DealView,
@@ -84,8 +84,8 @@ export type DealMergeContext = MergeContext
 
 /** Сделка в охвате: вне чтения — 404, вне изменения — 403. */
 export function checkDealScope(ctx: DealMergeContext, row: DealRow): DealResult<null> {
-  if (!ownerAllowed(row.owner_id, ctx.scope.read, ctx.viewer)) return refuse(404, 'DEAL_NOT_FOUND')
-  if (!ownerAllowed(row.owner_id, ctx.scope.write, ctx.viewer)) {
+  if (!dealAllowed(row, ctx.scope.read, ctx.viewer)) return refuse(404, 'DEAL_NOT_FOUND')
+  if (!dealAllowed(row, ctx.scope.write, ctx.viewer)) {
     return refuse(403, 'PERMISSION_DENIED')
   }
   return ok(null)

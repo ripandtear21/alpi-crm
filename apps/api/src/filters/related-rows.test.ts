@@ -19,7 +19,7 @@ import {
 import { expressionBuilder, type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { apiKeyViewer, type Viewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 import { compileDealFilter, compileFilter, type FilterViewer } from './compile.ts'
@@ -107,7 +107,7 @@ function legacy(
       contacts.read,
       role.viewer,
     ),
-    deal: dealInScope(sql.ref('deal.owner_id'), deals.read, role.viewer),
+    deal: dealInScope(dealColumns(), deals.read, role.viewer),
     organization: sql<SqlBool>`true`,
     task: taskReadPredicate(role),
   }[via]
@@ -332,9 +332,9 @@ describe('условия по связанной записи: выдача ра
   }
 
   const VIEWERS: Record<string, Viewer> = {
-    'менеджер с командой': { userId: USERS.me, teamUserIds: [USERS.mate] },
-    'участник без записей': { userId: USERS.lonely, teamUserIds: [] },
-    'ключ API': apiKeyViewer(keyId),
+    'менеджер с командой': { userId: USERS.me, teamUserIds: [USERS.mate], pipelines: 'all' },
+    'участник без записей': { userId: USERS.lonely, teamUserIds: [], pipelines: 'all' },
+    'ключ API': apiKeyViewer(keyId, 'all'),
   }
   const filterViewer = (viewer: Viewer, scope: Scope): FilterViewer => {
     const permissions = structuredClone(fullPermissions())
@@ -407,7 +407,7 @@ describe('условия по связанной записи: выдача ра
               join deal_product dp on dp.project_id = deal.project_id and dp.deal_id = deal.id
               join product pr on pr.project_id = dp.project_id and pr.id = dp.product_id
               where ${link} and deal.deleted_at is null and deal.merged_into_id is null
-                and ${dealInScope(sql.ref('deal.owner_id'), scope, person)} and ${own})`
+                and ${dealInScope(dealColumns(), scope, person)} and ${own})`
             const before = await idsOf(
               projectId,
               entity,

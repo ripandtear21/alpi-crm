@@ -342,7 +342,7 @@ async function writeEdit(
       projectId: ctx.pid,
       initiatorId: userId,
       access,
-      viewer: await resolveViewer(trx, userId, PROJECT_TEAMS),
+      viewer: await resolveViewer(trx, userId, PROJECT_TEAMS, access.permissions.pipelines),
       params,
     }
     try {

@@ -174,7 +174,10 @@ describe('условия фильтра задач (crm-filters/17)', () => {
     if (!template) throw new Error(`нет шаблона роли ${key}`)
     const permissions = structuredClone(template.permissions)
     change?.(permissions)
-    return { permissions, viewer: { userId, teamUserIds: [] } } satisfies TaskScopeRole
+    return {
+      permissions,
+      viewer: { userId, teamUserIds: [], pipelines: 'all' },
+    } satisfies TaskScopeRole
   }
 
   /**

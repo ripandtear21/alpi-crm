@@ -2,6 +2,7 @@ import type { BulkJobStatus, Database } from '@alpi/db'
 import {
   emptyUndoCounts,
   type Page,
+  type PipelineAccess,
   UNDO_SKIP_REASONS,
   UNDO_WINDOW_DAYS,
   type UndoCounts,
@@ -22,7 +23,7 @@ import {
   timeKey,
 } from '../filters/page.ts'
 import { problem } from '../http/problem.ts'
-import type { PermissionsEnv } from '../middleware/permissions.ts'
+import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
 import { withoutHiddenFields } from './hidden-fields.ts'
 import { previewResponse } from './preview.ts'
@@ -37,7 +38,7 @@ import {
   type UndoStarted,
 } from './undo/engine.ts'
 import type { UndoRegistry } from './undo/registry.ts'
-import { MERGE_SECTION_ENTITY } from './undo/report.ts'
+import { aboutClosedDeal, MERGE_SECTION_ENTITY } from './undo/report.ts'
 
 // Маршруты отката массовых операций (тикет crm-history/04; .scratch/crm-history/spec.md, «API и
 // события»): `/api/v1/history/...` (API видит путь без /api). Только по сессии — ключ API
@@ -110,7 +111,11 @@ export interface UndoProgress {
   target: { operationId: string } | { apiKeyId: string; from: string; to: string }
   bulkJobId: string
   status: BulkJobStatus
-  /** Записей в откате, обработано. */
+  /**
+   * Записей в откате, обработано — итог самой операции, тот же, что в списке операций и в
+   * `/v1/bulk-jobs/:id`: вместе со сделками, которых читающий не видит (тикет crm-build/33). Числа
+   * `counts` и строки — без них.
+   */
   total: number | null
   processed: number
   /** Почему откат остановился целиком (`status = 'failed'`). */
@@ -301,9 +306,13 @@ const notFoundOperation = (c: Ctx) => problem(c, 404, 'OPERATION_NOT_FOUND' sati
 
 /**
  * Итоги отчёта отката `undoId` подсчётом в базе (тот же смысл, что report.ts, countItems: раздел
- * слияний в числа не входит).
+ * слияний в числа не входит). Сделок воронок, закрытых роли, в числах нет.
  */
-async function reportCounts(db: Kysely<Database>, undoId: string): Promise<UndoCounts> {
+async function reportCounts(
+  db: Kysely<Database>,
+  undoId: string,
+  pipelines: PipelineAccess,
+): Promise<UndoCounts> {
   const counts = emptyUndoCounts()
   const groups = await db
     .selectFrom('history_undo_item')
@@ -315,6 +324,7 @@ async function reportCounts(db: Kysely<Database>, undoId: string): Promise<UndoC
     ])
     .where('undo_id', '=', undoId)
     .where('entity_type', '<>', MERGE_SECTION_ENTITY)
+    .where(sql<boolean>`not ${aboutClosedDeal(pipelines)}`)
     .groupBy([sql`field is null`, 'outcome', 'reason'])
     .execute()
   for (const g of groups) {
@@ -328,6 +338,7 @@ async function reportCounts(db: Kysely<Database>, undoId: string): Promise<UndoC
     from (
       select bool_or(outcome = 'reverted') as r from history_undo_item
       where undo_id = ${undoId} and entity_type <> ${MERGE_SECTION_ENTITY}
+        and not ${aboutClosedDeal(pipelines)}
       group by entity_type, entity_id
     ) as records
   `.execute(db)
@@ -371,11 +382,15 @@ async function undoProgress(c: Ctx) {
   if (!undo || (undo.actor_id !== userId && !(await loadMemberAccess(db, userId))?.isAdmin)) {
     return notFound()
   }
+  const access = await requestAccess(c)
+  if (!access) return notFound()
+  const { pipelines } = access.permissions
   let items = db
     .selectFrom('history_undo_item')
     .selectAll()
     .select(isoMicros('created_at').as('created_key'))
     .where('undo_id', '=', id)
+    .where(sql<boolean>`not ${aboutClosedDeal(pipelines)}`)
     .orderBy('created_at')
     .orderBy('id')
     .limit(limit + 1)
@@ -437,7 +452,7 @@ async function undoProgress(c: Ctx) {
     failure: undo.failure,
     startedAt: iso(undo.started_at),
     finishedAt: iso(undo.finished_at),
-    counts: await reportCounts(db, id),
+    counts: await reportCounts(db, id, pipelines),
     items: await withoutHiddenFields(c, report),
     next_cursor:
       rows.length > limit && last

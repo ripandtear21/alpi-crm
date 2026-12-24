@@ -298,9 +298,37 @@ describe('сортировка, колонки и недоступные усл�
         { and: [{ field: 'custom.99999999-9999-4999-8999-999999999999', op: 'empty' as const }] },
       ],
     }
-    expect(withoutUnavailable(filter, CATALOG)).toEqual({
+    expect(withoutUnavailable(filter, CATALOG, new Set())).toEqual({
       filter: { or: [{ field: `custom.${NUM.id}`, op: 'eq', value: 1 }] },
       removed: 1,
+    })
+  })
+})
+
+describe('условия о закрытых роли воронках, этапах и сделках (тикет crm-build/33)', () => {
+  const OPEN = '11111111-aaaa-4111-8111-111111111111'
+  const CLOSED = '22222222-bbbb-4222-8222-222222222222'
+
+  it('убираются и считаются; в списке значений остаются открытые', () => {
+    const filter = {
+      and: [
+        { field: 'pipeline', op: 'in' as const, value: [OPEN, CLOSED.toUpperCase()] },
+        { field: 'stage', op: 'was' as const, value: [CLOSED] },
+        { field: 'stageEntered', op: 'eq' as const, value: { stage: CLOSED } },
+        { or: [{ field: 'pipeline', op: 'eq' as const, value: CLOSED }] },
+        { field: 'amount', op: 'gt' as const, value: 5 },
+        { field: 'owner', op: 'empty' as const },
+      ],
+    }
+    expect(withoutUnavailable(filter, CATALOG, new Set([CLOSED]))).toEqual({
+      filter: {
+        and: [
+          { field: 'pipeline', op: 'in', value: [OPEN] },
+          { field: 'amount', op: 'gt', value: 5 },
+          { field: 'owner', op: 'empty' },
+        ],
+      },
+      removed: 3,
     })
   })
 })
@@ -440,7 +468,7 @@ describe('поля контакта и организации в фильтре 
         { field: `organization.custom.${NUM.id}`, op: 'empty' as const },
       ],
     }
-    expect(withoutUnavailable(filter, DEALS)).toEqual({
+    expect(withoutUnavailable(filter, DEALS, new Set())).toEqual({
       filter: { and: [{ field: `contact.custom.${CITY.id}`, op: 'eq', value: 'Київ' }] },
       removed: 3,
     })
