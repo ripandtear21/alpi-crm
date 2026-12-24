@@ -78,7 +78,8 @@
 import { calendarDayProblem, DATE_YEAR_MAX, DATE_YEAR_MIN } from '../fields/values.ts'
 import { hasNul } from '../nul.ts'
 import { phoneSearchDigits } from '../phone.ts'
-import { TASK_BUSY_VALUES, TASK_PRIORITIES, TASK_RESULTS } from '../tasks/index.ts'
+import { TASK_BUSY_VALUES, TASK_PRIORITIES } from '../tasks/index.ts'
+import { isListValueCode, type ValueListKey } from '../value-lists/index.ts'
 import {
   CUSTOM_FIELD_VIAS,
   type CustomFieldRef,
@@ -116,7 +117,8 @@ export type ConditionEntity = (typeof CONDITION_ENTITIES)[number]
  * Тип поля задаёт операторы и форму значения:
  * - id — uuid записи справочника (воронка, этап, причина, организация);
  * - user — id пользователя или 'me' (тот, кто смотрит список);
- * - enum — одно из `values`;
+ * - enum — одно из `values` или код из справочника проекта `list` (тикет crm-tasks/19): разбор
+ *   проверяет только вид кода. Кода в справочнике нет — условие не падает, а не совпадает, как метка;
  * - number — число не меньше нуля;
  * - date — момент времени ISO 8601 с часовым поясом (клиент сам переводит дату в полночь
  *   своего часового пояса); `eq` / `neq` — в этот день / не в этот день: сутки от этого момента;
@@ -153,6 +155,8 @@ export interface FilterFieldSpec {
   nullable?: boolean
   /** Допустимые значения поля типа enum. */
   values?: readonly string[]
+  /** Значения поля типа enum — коды справочника проекта, а не `values`. */
+  list?: ValueListKey
   /** Операторы сверх операторов типа (у этапа — first_in_pipeline). */
   extra?: readonly FilterOperator[]
 }
@@ -238,7 +242,7 @@ const CONTACT_FILTER_FIELDS = {
   /** Должность и день рождения (тикет crm-deals/23). */
   jobTitle: { type: 'text', nullable: true },
   birthday: { type: 'day', nullable: true },
-  language: { type: 'enum', values: ['uk', 'ru'], nullable: true },
+  language: { type: 'enum', list: 'contactLanguages', nullable: true },
   organization: { type: 'id', nullable: true },
   possibleDuplicate: { type: 'boolean', extra: ['neq'] },
   /** Владелец контакта (тикет crm-pipedrive-look/46): участник проекта или пусто. */
@@ -343,7 +347,7 @@ const TASK_LINK_FIELDS = {
   /** «Задача виконана»: «є» и «не є» (spec.md, «Операторы по типам полей»). */
   done: { type: 'boolean', extra: ['neq'] },
   doneAt: { type: 'date', nullable: true },
-  result: { type: 'enum', values: TASK_RESULTS, nullable: true },
+  result: { type: 'enum', list: 'taskResults', nullable: true },
   /** Автор задачи; пусто — создана ключом API. */
   createdBy: { type: 'user', nullable: true },
   createdAt: { type: 'date' },
@@ -379,7 +383,7 @@ const TASK_RECORD_FIELDS = {
   /** «Задача виконана»: «є» и «не є». */
   done: { type: 'boolean', extra: ['neq'] },
   doneAt: { type: 'date', nullable: true },
-  result: { type: 'enum', values: TASK_RESULTS, nullable: true },
+  result: { type: 'enum', list: 'taskResults', nullable: true },
   /** Автор задачи; пусто — создана ключом API. */
   createdBy: { type: 'user', nullable: true },
   createdAt: { type: 'date' },
@@ -605,6 +609,7 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
         ? value
         : null
     case 'enum':
+      if (spec.list) return isListValueCode(value) ? value : null
       return typeof value === 'string' && (spec.values ?? []).includes(value) ? value : null
     case 'number':
       return typeof value === 'number' &&

@@ -20,6 +20,7 @@ import {
   useCurrentProject,
   useProjectCode,
 } from '../../components/project-switcher/current-project.tsx'
+import { useValueList } from '../../components/value-lists/value-lists-api.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { EmailLink } from '../../ui/email-link.tsx'
 import { PhoneLink } from '../../ui/phone-number.tsx'
@@ -108,6 +109,7 @@ function ContactsListBody({
   })
   const rights = access.data ? recordRights(access.data) : null
   const contactsApi = useContactsApi()
+  const languages = useValueList(projectId, 'contactLanguages')
   const queryClient = useQueryClient()
   // Окно «+ Людина» открыто; права — какими были при открытии: отказ в доступе его не меняет.
   const [creating, setCreating] = useState<ProjectAccess | null>(null)
@@ -149,8 +151,7 @@ function ContactsListBody({
     },
     language: {
       key: 'language',
-      cell: (row) =>
-        row.language === 'uk' || row.language === 'ru' ? t(`values.language.${row.language}`) : '',
+      cell: (row) => (row.language ? shrink(languages.name(row.language)) : ''),
     },
     jobTitle: { key: 'jobTitle', cell: (row) => (row.jobTitle ? shrink(row.jobTitle) : '') },
     birthday: {

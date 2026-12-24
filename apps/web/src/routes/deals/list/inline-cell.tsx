@@ -20,7 +20,6 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useContactError } from '../../../components/contact-form/contact-form.tsx'
 import {
-  CONTACT_LANGUAGES,
   type ContactInput,
   ContactsApiError,
   type OrganizationInput,
@@ -46,6 +45,7 @@ import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
 import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { ValueListSelect } from '../../../components/value-lists/value-lists-api.tsx'
 import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
@@ -923,24 +923,18 @@ export function useRecordInlineEdit({
       return {
         initial: row.language ?? '',
         input: (draft, set) => (
-          <Select
+          <ValueListSelect
+            projectId={projectId}
+            list="contactLanguages"
+            current={row.language}
+            emptyLabel={tCard('form.noLanguage')}
             size="sm"
             aria-label={label}
             value={asText(draft)}
             onChange={(event) => set(event.target.value)}
-          >
-            <option value="">{tCard('form.noLanguage')}</option>
-            {CONTACT_LANGUAGES.map((code) => (
-              <option key={code} value={code}>
-                {t(`values.language.${code}`)}
-              </option>
-            ))}
-          </Select>
+          />
         ),
-        save: (draft) => {
-          const language = CONTACT_LANGUAGES.find((code) => code === asText(draft)) ?? null
-          return save({ language })
-        },
+        save: (draft) => save({ language: asText(draft) || null }),
       }
     }
     return null

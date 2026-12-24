@@ -156,7 +156,8 @@ export function apiHistoryFields(): Record<HistoryEntity, string[]> {
     if (!texts.has(file)) throw new Error(`нет файла ${file}, который пишет историю`)
   }
   for (const [file, text] of texts) {
-    if (file === 'change-log/record.ts') continue
+    // value-lists.ts пишет историю справочников, а не записей (вид записи там — переменная).
+    if (file === 'change-log/record.ts' || file === 'value-lists/value-lists.ts') continue
     const calls = callsOf(text, 'recordChanges')
     const each = callsOf(text, 'recordChangeOfEach')
     if (calls.length + each.length === 0 && WRITERS.includes(file)) {

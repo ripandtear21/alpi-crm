@@ -1,4 +1,4 @@
-import { type Page, readPage, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
+import { type Page, readPage, type TaskTypeIcon } from '@alpi/shared'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
 import type { Task, TaskOwner } from '../task-form/tasks-api.ts'
 
@@ -97,7 +97,7 @@ export interface TimelineTask {
   /** HH:MM; null — задача на день. */
   startTime: string | null
   doneAt: string | null
-  result: TaskResult | null
+  result: string | null
 }
 
 /**

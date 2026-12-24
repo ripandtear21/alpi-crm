@@ -24,6 +24,7 @@ import {
   RELATIVE_PERIODS,
   type RelativeDate,
   type RelativeOffset,
+  STARTER_VALUES,
   type StageEntryValue,
   VALUELESS_OPERATORS,
 } from '@alpi/shared'
@@ -940,6 +941,16 @@ export function ConditionRow({
     if (op === 'was') return choiceControl(options.stage ?? [], true)
     if (spec.type === 'boolean') return booleanControl()
     if (spec.type === 'user') return choiceControl(people(field), isList(op))
+    if (spec.type === 'enum' && spec.list) {
+      // Справочник проекта (тикет crm-tasks/19): варианты передаёт экран; без них — начальные.
+      const choices =
+        options[field] ??
+        STARTER_VALUES[spec.list].map((value) => ({
+          value: value.code,
+          label: fieldName(value, locale(i18n.language)),
+        }))
+      return choiceControl(withUnknown(choices), isList(op))
+    }
     if (spec.type === 'enum') {
       // Подписи значений — из переводов `filters:values.<поле>`; поле связанной записи — по
       // своему имени (task.priority → values.priority).

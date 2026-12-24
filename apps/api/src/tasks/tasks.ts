@@ -4,7 +4,6 @@ import {
   isCalendarDay,
   type TaskBusy,
   type TaskPriority,
-  type TaskResult,
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { sql } from 'kysely'
@@ -17,6 +16,7 @@ import { readTaskListFilter } from '../filters/tasks.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
+import { checkListValue } from '../value-lists/value-lists.ts'
 import { listTasks, type TaskListQuery, taskOwners, withLinkNames } from './list.ts'
 import {
   completeTaskRoute,
@@ -406,12 +406,15 @@ export async function updateTask(
 export async function completeTask(
   ctx: TaskContext,
   id: string,
-  result: TaskResult | null | undefined,
+  result: string | null | undefined,
 ): Promise<Result<TaskView>> {
   if (UUID.test(id)) await lockDealsOfTasks(ctx, [id])
   const found = await writableTask(ctx, id)
   if (!found.ok) return found
   const before = found.value
+  const problem = await checkListValue(ctx.db, ctx.projectId, 'taskResults', result, before.result)
+  if (problem === 'unknown') return invalid('result')
+  if (problem) return refuse(422, 'TASK_RESULT_ARCHIVED', { path: 'result' })
   if (before.done_at !== null) {
     if (result === undefined || result === before.result) return ok(taskView(before))
     await ctx.db
@@ -595,7 +598,7 @@ export function tasksRoutes() {
   app.openapi(
     completeTaskRoute,
     async (c) => {
-      const body = (c.req.valid('json') as { result?: TaskResult | null } | undefined) ?? {}
+      const body = (c.req.valid('json') as { result?: string | null } | undefined) ?? {}
       const ctx = await taskContext(c)
       return typed(await respondTask(c, ctx, await completeTask(ctx, id(c), body.result)))
     },

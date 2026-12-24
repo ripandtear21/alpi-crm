@@ -24,7 +24,8 @@ import { purgeRecordUnmapped } from '../trash/unmapped.ts'
  * файл убран в корзину ключом API и возвращён (`deletedAt`; тикет crm-integrations-api/30). 'task' —
  * задача (тикет crm-tasks/04, tasks/tasks.ts); удаляется вместе с задачей (триггер миграции 0036).
  * 'product', 'field_option', 'deal_label' — справочники (тикет crm-integrations-api/31): по этим
- * строкам отмена изменений ключа возвращает прежнее и видит правки человека.
+ * строкам отмена изменений ключа возвращает прежнее и видит правки человека; 'task_result' и
+ * 'contact_language' — тоже (тикет crm-tasks/19).
  */
 export type ChangeLogEntity =
   | 'contact'
@@ -37,6 +38,8 @@ export type ChangeLogEntity =
   | 'product'
   | 'field_option'
   | 'deal_label'
+  | 'task_result'
+  | 'contact_language'
 
 /**
  * Поле строки истории «запись удалена окончательно» (`false → true`): после такого удаления

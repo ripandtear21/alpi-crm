@@ -1,11 +1,4 @@
-import {
-  can,
-  notePreview,
-  type Page,
-  type PipelineAccess,
-  type TaskResult,
-  type TaskTypeIcon,
-} from '@alpi/shared'
+import { can, notePreview, type Page, type PipelineAccess, type TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { type RawBuilder, sql } from 'kysely'
@@ -143,7 +136,7 @@ export interface TimelineTask {
   /** HH:MM; null — задача на день или без даты. */
   startTime: string | null
   doneAt: string | null
-  result: TaskResult | null
+  result: string | null
 }
 
 /**
@@ -205,7 +198,7 @@ interface TimelineRow {
   task_start_date: string | null
   task_start_time: string | null
   task_done_at: Date | null
-  task_result: TaskResult | null
+  task_result: string | null
   task_deleted: boolean | null
   view_webinar: string | null
   view_started_at: Date | null

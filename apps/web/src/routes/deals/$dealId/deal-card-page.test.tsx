@@ -2005,6 +2005,7 @@ describe('карточка сделки: блок «Контакт» — все 
       await within(block).findByRole('button', { name: 'Змінити «Мова спілкування»' }),
     )
     const form = await within(block).findByRole('form', { name: 'Мова спілкування' })
+    await within(form).findByRole('option', { name: 'Російська' })
     fireEvent.change(within(form).getByLabelText('Мова спілкування'), { target: { value: 'ru' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
 

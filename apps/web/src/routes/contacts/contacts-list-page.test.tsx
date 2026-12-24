@@ -2,6 +2,7 @@ import { fullPermissions, type RolePermissions } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ContactInput } from '../../components/contact-form/contacts-api.ts'
@@ -17,6 +18,14 @@ import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { MENU_ORGANIZATION } from '../../components/filter-menu/fake-filter-menu-api.ts'
 import { ContactsApiProvider } from '../../components/organization-form/contacts-api-context.tsx'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import {
+  fakeValueListsApi,
+  slowValueListsApi,
+} from '../../components/value-lists/fake-value-lists-api.ts'
+import {
+  type ValueListsApi,
+  ValueListsApiProvider,
+} from '../../components/value-lists/value-lists-api.tsx'
 import { createI18n } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
@@ -533,6 +542,7 @@ describe('правка в ячейке списка контактов', () => {
   async function renderEditable(
     permissions: RolePermissions = fullPermissions(),
     extraColumns: string[] = [],
+    values: ValueListsApi = fakeValueListsApi(),
   ) {
     const lists = fakeListsApi(
       {
@@ -609,7 +619,7 @@ describe('правка в ячейке списка контактов', () => {
       await related(projectId, record, id, change)
       changeRow(id, (row) => ({ custom: { ...row.custom, ...change.custom } }))
     }
-    const queryClient = new QueryClient()
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const router = createAppRouter({
       history: createMemoryHistory({ initialEntries: ['/p/alpi/contacts'] }),
       auth: fakeAuthApi(),
@@ -621,7 +631,9 @@ describe('правка в ячейке списка контактов', () => {
       <I18nextProvider i18n={createI18n('uk')}>
         <QueryClientProvider client={queryClient}>
           <ContactsApiProvider api={contacts}>
-            <RouterProvider router={router} />
+            <ValueListsApiProvider api={values}>
+              <RouterProvider router={router} />
+            </ValueListsApiProvider>
           </ContactsApiProvider>
         </QueryClientProvider>
       </I18nextProvider>,
@@ -723,6 +735,7 @@ describe('правка в ячейке списка контактов', () => {
 
     fireEvent.click(await pencil('Мова'))
     const language = within(await row()).getByRole('combobox', { name: 'Мова' })
+    await within(language).findByRole('option', { name: 'Російська' })
     fireEvent.change(language, { target: { value: 'ru' } })
     fireEvent.keyDown(language, { key: 'Enter' })
     await waitFor(async () => expect((await row()).textContent).toContain('Російська'))
@@ -732,6 +745,26 @@ describe('правка в ячейке списка контактов', () => {
       { firstName: 'Ірина', lastName: 'Коваль' },
       { language: 'ru' },
     ])
+  })
+
+  // Тикет crm-tasks/19: кнопка повтора исчезает после нажатия, и потерянный фокус сохранил бы ячейку.
+  it('языки не загрузились: повтор не закрывает ячейку и не сохраняет её', async () => {
+    const { api: values, fail } = slowValueListsApi()
+    const { sent } = await renderEditable(fullPermissions(), [], values)
+    fireEvent.click(await pencil('Мова'))
+    expect(within(await row()).getByText('Завантаження…')).toBeTruthy()
+    fail()
+    const retry = await within(await row()).findByRole('button', { name: 'Спробувати ще раз' })
+    retry.focus()
+    await userEvent.keyboard('{Enter}')
+    const language = within(await row()).getByRole('combobox', { name: 'Мова' })
+    expect(document.activeElement).toBe(language)
+    await within(language).findByRole('option', { name: 'Російська' })
+    expect(sent).toEqual([])
+    await userEvent.selectOptions(language, 'ru')
+    fireEvent.keyDown(language, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('Російська'))
+    expect(sent).toEqual([{ language: 'ru' }])
   })
 
   // Тикет crm-deals/23. Колонка своего поля — тоже «День народження»: нужна последняя ячейка.

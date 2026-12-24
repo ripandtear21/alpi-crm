@@ -428,6 +428,84 @@ describe('приём регистраций', () => {
     })
   })
 
+  describe('язык общения (тикет crm-tasks/19)', () => {
+    const languageOf = async (answer: RegistrationAccepted) =>
+      (await contactRow(answer.contact_id ?? '')).language
+    const send = async (language: unknown, phone = fakePhone()) =>
+      accepted(await register({ event_id: eventId(), phone, language }))
+    const values = () =>
+      h.owner
+        .selectFrom('contact_language')
+        .select(['code', 'name_uk'])
+        .where('project_id', '=', projectA)
+        .orderBy('code')
+        .execute()
+
+    it('код или название из справочника, регистр не важен — язык нового контакта', async () => {
+      for (const sent of ['uk', 'UK', 'українська', 'Украинский']) {
+        const answer = await send(sent)
+        expect([sent, await languageOf(answer), answer.warnings]).toEqual([sent, 'uk', []])
+      }
+    })
+
+    it('неизвестный и архивный — контакт и сделка созданы без языка, LANGUAGE_UNKNOWN; справочник прежний', async () => {
+      const archived = await h.owner
+        .insertInto('contact_language')
+        .values({
+          project_id: projectA,
+          code: 'polska',
+          name_uk: 'Польська',
+          archived_at: new Date(),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const before = await values()
+      for (const sent of ['Есперанто', 'polska', { code: 'uk' }]) {
+        const answer = await send(sent)
+        expect(answer).toMatchObject({
+          contact_created: true,
+          deal_created: true,
+          warnings: ['LANGUAGE_UNKNOWN'],
+        })
+        expect(await languageOf(answer)).toBeNull()
+        expect((await registrationRow(answer.registration_id ?? '')).extra).toEqual({
+          language: sent,
+        })
+        const journal = await h.owner
+          .selectFrom('inbound_request')
+          .select('warnings')
+          .where('intake_source_id', '=', source.source.id)
+          .orderBy('received_at', 'desc')
+          .orderBy('id', 'desc')
+          .executeTakeFirstOrThrow()
+        expect(journal.warnings).toEqual(['LANGUAGE_UNKNOWN'])
+      }
+      expect(await values()).toEqual(before)
+      await h.owner.deleteFrom('contact_language').where('id', '=', archived.id).execute()
+    })
+
+    it('существующему контакту — только пустой язык, с историей; указанный не меняется', async () => {
+      const phone = fakePhone()
+      const { id } = await createContact({ phones: [phone] })
+      await send('Есперанто', phone)
+      expect((await contactRow(id)).language).toBeNull()
+      await send('ru', phone)
+      expect((await contactRow(id)).language).toBe('ru')
+      const again = await send('uk', phone)
+      expect(again).toMatchObject({ contact_id: id, warnings: [] })
+      expect((await contactRow(id)).language).toBe('ru')
+      const history = await h.owner
+        .selectFrom('change_log')
+        .select(['before', 'after', 'actor_intake_source_id'])
+        .where('entity_id', '=', id)
+        .where('field', '=', 'language')
+        .execute()
+      expect(history).toEqual([
+        { before: null, after: 'ru', actor_intake_source_id: source.source.id },
+      ])
+    })
+  })
+
   describe('повтор event_id', () => {
     it('тот же event_id — 200 с теми же id, ничего не создано и событий нет; у другого источника — новая регистрация', async () => {
       const body = { event_id: eventId(), phone: fakePhone(), name: 'Іван', form: 'Форма' }

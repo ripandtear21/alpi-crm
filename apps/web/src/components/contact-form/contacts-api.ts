@@ -14,9 +14,6 @@ import { projectHeaders } from '../project-switcher/projects-api.ts'
 // в проекте (`GET /project/access`). Всё — в контексте текущего проекта. Отказ —
 // ContactsApiError с кодом и подробностями ответа.
 
-export type ContactLanguage = 'uk' | 'ru'
-export const CONTACT_LANGUAGES: readonly ContactLanguage[] = ['uk', 'ru']
-
 /** Номер контакта с подробностями (PhoneDetails в apps/api/src/contacts/phones.ts). */
 export interface PhoneDetails {
   /** Как введён; тот же текст, что в `phones`. */
@@ -45,7 +42,8 @@ export interface ContactRecord {
   id: string
   firstName: string
   lastName: string | null
-  language: ContactLanguage | null
+  /** Код из справочника проекта (components/value-lists). */
+  language: string | null
   organizationId: string | null
   possibleDuplicate: boolean
   /** Как введены, основной — первым. */
@@ -90,7 +88,7 @@ export interface OrganizationRecord {
 export interface ContactInput {
   firstName?: string
   lastName?: string | null
-  language?: ContactLanguage | null
+  language?: string | null
   organizationId?: string | null
   phones?: string[]
   emails?: string[]

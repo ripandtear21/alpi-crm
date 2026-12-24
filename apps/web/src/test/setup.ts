@@ -1,3 +1,4 @@
+import { STARTER_VALUES, VALUE_LIST_KEYS, VALUE_LIST_PATHS } from '@alpi/shared'
 import { cleanup } from '@testing-library/react'
 import { afterEach } from 'vitest'
 import { setViewportWidth } from './viewport.ts'
@@ -25,6 +26,9 @@ afterEach(() => {
 //   crm-pipedrive-look/13): канбан ждёт их ответа до первых запросов колонок, а клиент настроек —
 //   из контекста (routes/deals/view-settings-api.ts), не из createAppRouter. Запись принимается и
 //   не запоминается.
+// - Запросы на чтение справочников /api/v1/task-results и /api/v1/contact-languages (тикет
+//   crm-tasks/19) получают начальные значения проекта: названия и варианты берут из них карточки,
+//   формы, ленты и списки. Клиент — из контекста (components/value-lists), не из createAppRouter.
 // Тесты, которые подставляют клиент провайдером или подменяют fetch сами, сюда не доходят.
 // Запросы на другие адреса идут как были.
 const NOTIFICATIONS_PATH = '/api/v1/notifications'
@@ -34,6 +38,18 @@ const NO_VIEW_SETTINGS = {
   kanbanPipelineId: null,
   kanbanSelection: null,
 }
+const VALUE_LISTS = new Map(
+  VALUE_LIST_KEYS.map((list) => [
+    `/api/v1/${VALUE_LIST_PATHS[list]}`,
+    STARTER_VALUES[list].map((value, index) => ({
+      ...value,
+      id: `${list}-${value.code}`,
+      position: index + 1,
+      archivedAt: null,
+      used: true,
+    })),
+  ]),
+)
 const pageFetch = globalThis.fetch
 
 function quietNotifications(method: string, path: string, body: unknown): unknown {
@@ -60,6 +76,8 @@ globalThis.fetch = async (input, init) => {
     const change = typeof init?.body === 'string' ? (JSON.parse(init.body) as object) : {}
     return Response.json({ ...NO_VIEW_SETTINGS, ...change })
   }
+  const values = VALUE_LISTS.get(url.pathname)
+  if (values && (init?.method ?? 'GET') === 'GET') return Response.json(values)
   if (!url.pathname.startsWith(NOTIFICATIONS_PATH)) return unanswered(init?.signal)
   // Клиент уведомлений шлёт адрес строкой, тело — строкой JSON.
   const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : null

@@ -3,7 +3,9 @@ import {
   type ConditionEntity,
   can,
   customFieldOf,
+  type FieldNames,
   type FilterGroup,
+  fieldName,
   type ListCount,
   type ListSort,
   type Page,
@@ -59,6 +61,7 @@ import {
   savedFilterViewer,
 } from '../saved-filters/store.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
+import { listValueNames } from '../value-lists/value-lists.ts'
 import { BIRTHDAY_DAY } from './birthdays.ts'
 import { type Ctx, fail, type Outcome, ok, type Refusal, readLimit, refuse, UUID } from './http.ts'
 import { contactScopePredicate } from './scope.ts'
@@ -578,16 +581,12 @@ export async function countContacts(
   return countRows(ctx.db, baseQuery(ctx, query).select('contact.id'))
 }
 
-const LANGUAGE_LABELS: Record<ExportLanguage, Record<string, string>> = {
-  uk: { uk: 'Українська', ru: 'Російська' },
-  ru: { uk: 'Украинский', ru: 'Русский' },
-}
-
 function contactCell(
   item: ContactListItem,
   column: string,
   language: ExportLanguage,
   custom: { fields: readonly CatalogField[]; names: CustomNames },
+  languages: ReadonlyMap<string, FieldNames>,
 ): CsvValue {
   const field = customFieldOf(custom.fields, column)
   if (field) return customCell(field, item.custom[field.code], custom.names, language)
@@ -600,8 +599,11 @@ function contactCell(
       return item.email
     case 'organization':
       return item.organizationName
-    case 'language':
-      return item.language === null ? null : (LANGUAGE_LABELS[language][item.language] ?? null)
+    case 'language': {
+      // Название из справочника проекта, и у архивного значения.
+      const names = item.language === null ? undefined : languages.get(item.language)
+      return names ? fieldName(names, language) : item.language
+    }
     case 'jobTitle':
       return item.jobTitle
     case 'birthday':
@@ -671,6 +673,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
   const columns: readonly string[] = chosen.columns
   const language: ExportLanguage = lang
   const customFields = catalog.filter((field) => columns.includes(`custom.${field.id}`))
+  const languages = await listValueNames(ctx.db, c.get('projectId'), 'contactLanguages')
   await recordInRequest(c, {
     action: 'export.downloaded',
     details: { list: 'contacts', columns, sort: sortName(sort), ...(filter ? { filter } : {}) },
@@ -705,7 +708,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
       if (page.data.length > 0) {
         yield page.data
           .map((item) =>
-            csvRow(columns.map((column) => contactCell(item, column, language, custom))),
+            csvRow(columns.map((column) => contactCell(item, column, language, custom, languages))),
           )
           .join('')
       }

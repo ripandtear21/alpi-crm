@@ -7,6 +7,7 @@ import { fieldVisible } from '../fields/access.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
+import { selectListValues, VALUE_LISTS } from '../value-lists/value-lists.ts'
 
 // Названия записей строк отчёта отката (тикет crm-build/16) и записей с ошибкой массовой операции
 // (тикет crm-tasks/17): сделка — название, контакт — имя и фамилия, организация — название, задача —
@@ -18,7 +19,8 @@ import { taskReadPredicate } from '../tasks/scope.ts'
 // другие виды записей (заметка, файл, товар сделки) — без названия: клиент показывает начало id,
 // и отчёт чужого отката (его видит администратор) не выдаёт больше, чем карточки.
 // Справочники (тикет crm-integrations-api/31): товар — с правом «товары: смотреть», метка — «сделки:
-// смотреть», вариант списка — если роль видит сущность и группу его поля.
+// смотреть», вариант списка — если роль видит сущность и группу его поля, результат задачи и язык
+// контакта (тикет crm-tasks/19) — с правом «задачи: смотреть» и «контакты: смотреть».
 // Те же названия — у связей задач (`GET /v1/tasks?include=names`, тикет crm-build/24), но только
 // живых записей (`live`): карточка записи из корзины отвечает 404, и имени у неё нет ни у кого.
 
@@ -105,7 +107,17 @@ export async function recordTitles(
   const products = idsOf('product')
   const labels = idsOf('deal_label')
   const options = idsOf('field_option')
-  const lists = [deals, contacts, organizations, tasks, products, labels, options]
+  const values = Object.values(VALUE_LISTS).map((list) => ({ ...list, ids: idsOf(list.table) }))
+  const lists = [
+    deals,
+    contacts,
+    organizations,
+    tasks,
+    products,
+    labels,
+    options,
+    ...values.map(({ ids }) => ids),
+  ]
   if (lists.every((ids) => ids.length === 0)) return titles
   const access = await requestAccess(c)
   if (!access) return titles
@@ -199,6 +211,11 @@ export async function recordTitles(
         fieldVisible(permissions, { groupId: group_id, entity })
       if (visible) rows.push({ id: titleKey('field_option', id), title: name_uk })
     }
+  }
+  for (const { table, resource, ids } of values) {
+    if (ids.length === 0 || !can(permissions, resource, 'view')) continue
+    const found = await selectListValues(db, table).where('id', 'in', ids).execute()
+    rows.push(...found.map((row) => ({ id: titleKey(table, row.id), title: row.name_uk })))
   }
   for (const row of rows) if (row.title.trim() !== '') titles.set(row.id, row.title)
   return titles

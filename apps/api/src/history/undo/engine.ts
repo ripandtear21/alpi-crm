@@ -89,6 +89,8 @@ const ENTITY_ORDER = [
   'field_option',
   'product',
   'deal_label',
+  'task_result',
+  'contact_language',
 ]
 
 /** Поля-состояния: значение — время, но важно только, есть ли оно (в корзине, в архиве). */
