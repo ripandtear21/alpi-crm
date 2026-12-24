@@ -516,6 +516,7 @@ function crmVersion(
 
 /** Строки `raw` нет в CRM, потому что её там удалили (load-check.ts). */
 export async function lineRemovedInCrm(db: Kysely<Database>, raw: unknown): Promise<boolean> {
+  if (!itemSchema.safeParse(raw).success) return false
   const item = toDealProduct(raw)
   const copies: [string, CrmLines][] = []
   for (const projectId of await projectIds(db)) {

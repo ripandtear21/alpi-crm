@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { type FileStorage, localDiskStorage } from '../storage/storage.ts'
 import { runFiles } from './files.ts'
@@ -36,6 +36,8 @@ const PASSES = [
 ] as const
 
 loadBench()
+// В одном тесте — несколько загрузок и сверок подряд.
+vi.setConfig({ testTimeout: 120_000 })
 
 interface Bench extends Base {
   storage: FileStorage
@@ -116,7 +118,7 @@ async function alive(base: Base): Promise<string[]> {
     select concat_ws(' ', c.code, 'заметка', n.text, case when n.edited_by is not null then 'исправлена' end)
       as line from copies c join note n on n.deal_id = c.id where n.deleted_at is null
     union all
-    select concat_ws(' ', c.code, 'задача', t.subject, t.note)
+    select concat_ws(' ', c.code, 'задача', t.subject, nullif(t.note, ''))
       from copies c join task t on t.deal_id = c.id where t.deleted_at is null
     union all
     select concat_ws(' ', c.code, 'файл', f.name)
