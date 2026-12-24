@@ -39,12 +39,18 @@ Source: пункты 19 и 20 решения владельца 2026-12-24 (`.sc
 ## Done when
 
 - [ ] Тест на каждый новый отбор и колонку.
+  - evidence: test-run pass · vitest: deal-list-columns, contact-keys, list-columns, lists — код 0 · mac - · ed10b525
 - [ ] Тест: у каждой колонки списка есть вывод в выгрузке, значение то же.
+  - evidence: test-run pass · vitest apps/api/src/deals/list-columns.test.ts — код 0 · mac - · ed10b525
 - [ ] Тесты утечки: чужой контакт не находится ни списком, ни счётчиком, ни итогом, ни массовым действием, ни выгрузкой.
+  - evidence: test-run pass · vitest apps/api/src/filters/contact-keys.test.ts — код 0 · mac - · fec79dac
 - [ ] Тест апострофа: телефоны без него, формулы с ним.
+  - evidence: test-run pass · vitest apps/api/src/export/csv.test.ts — код 0 · mac - · ed10b525
 - [ ] Прежние сохранённые фильтры проходят без изменений.
+  - evidence: test-run pass · vitest filters/index, deal-records, lists — код 0 · mac - · ed10b525
 - [ ] Таблица скорости на полном объёме.
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
+  - evidence: screenshot pass · .scratch/crm-filters/evidence/43-*.png · mac dev · ed10b525
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: личные данные и скорость), по снимкам — вид.
