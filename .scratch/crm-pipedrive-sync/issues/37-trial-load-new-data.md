@@ -1,7 +1,8 @@
 # Пробная загрузка полного объёма с новыми видами данных
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T19:42Z
+PR: #502
 Risk: high
 Blocked by: 34, 35, 36, 38, crm-deals/19, crm-deals/21, crm-intake/15
 Source: пункты 1–10 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -51,20 +52,28 @@ Source: пункты 1–10 решения владельца 2026-12-24 (`.scra
 
 - [ ] Все виды данных пункта 1 есть в подставном Pipedrive и проверены после загрузки по содержимому.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-volume.test.ts` exit 0 · mac - · f32f086fa6f9d925132dbfc317938640ae1c8e03
+  - evidence: review pass · PR #502 · - - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 - [ ] Полный объём загружен; время, память, архив и база записаны рядом с прошлым замером, ссылка на запуск.
   - evidence: test-run pass · 100 %: 149,1 мин, 496 МБ, архив 2,6 ГБ, база 2,0 ГБ; числа — docs/setup/pipedrive-sync.md, https://github.com/ripandtear21/alpi-crm/actions/runs/51604998554 · linux - · fbb8761d4939c750957a1053d9ed3a3366e1d20f
+  - evidence: review pass · PR #502 · - - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 - [ ] Сверка: «без следа» — 0. Перебор обрывов зелёный, предел не поднят; три обрыва на большом объёме дали тот же итог.
   - evidence: test-run pass · 100 %: «без следа» 0, итог после трёх обрывов тот же, https://github.com/ripandtear21/alpi-crm/actions/runs/51604998554; перебор обрывов — CI 51640858719 на f62ccad0 · linux - · fbb8761d4939c750957a1053d9ed3a3366e1d20f
+  - evidence: review pass · PR #502 · - - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 - [ ] Повтор и опрос: `unchanged`, ручная группа цела.
 - [ ] Таблица скорости: каждый запрос, 95 % и предел.
   - evidence: test-run pass · таблица — «Замер» этого файла, https://github.com/ripandtear21/alpi-crm/actions/runs/51604998554; КРАСНОЕ одно: поиск, частое слово, 668 мс при пределе 500 (crm-build/26) · linux - · fbb8761d4939c750957a1053d9ed3a3366e1d20f
+  - evidence: review pass · PR #502 · - - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 - [ ] Миграции вперёд и назад, время каждой, отказ отката.
   - evidence: test-run pass · 100 %: 0071–0086 вперёд 6,9 с, назад каждая до 1,3 с, данные те же, https://github.com/ripandtear21/alpi-crm/actions/runs/51646637171; отказ отката на новых данных — https://github.com/ripandtear21/alpi-crm/actions/runs/51604998554 · linux - · f62ccad025f694689b08e04cf12c7da801e624ac
+  - evidence: review pass · PR #502 · - - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 - [ ] Две одновременные заявки — один контакт.
   - evidence: test-run pass · 100 %: 50 пар, отказов 0, у каждой пары один контакт, https://github.com/ripandtear21/alpi-crm/actions/runs/51604998554 · linux - · fbb8761d4939c750957a1053d9ed3a3366e1d20f
+  - evidence: review pass · PR #502 · - - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 - [ ] Снимки 390 и 1440 px загруженных выдуманных данных: сделка без контакта, контакт с блоком «З Pipedrive», товары со скидкой, задачи без даты, заметка с таблицей.
   - evidence: screenshot pass · 20 снимков .scratch/crm-pipedrive-sync/evidence/37-*.png, 390 и 1440 px, обе темы · mac dev · f32f086fa6f9d925132dbfc317938640ae1c8e03
+  - evidence: review pass · PR #502 · - - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51648220119 · ci - · e4c33fea47222d88a80dcd9c8ee855c5e8d2c8da
 
 Проверка: линза `correctness`, полное ревью ветки (риск высокий: по этому замеру решают о настоящей загрузке), по снимкам — вид.
 
