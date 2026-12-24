@@ -1,7 +1,8 @@
 # Сделка без контакта: экраны
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T06:12Z
+PR: #486
 Blocked by: 19, 20
 Source: пункт 5 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
 
@@ -37,13 +38,18 @@ Source: пункт 5 решения владельца 2026-12-24 (`.scratch/crm
 
 - [ ] Тесты: создать сделку только с названием; добавить, заменить и убрать контакт в карточке; строка списка и карточка канбана без контакта.
   - evidence: test-run pass · `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 096d124db4ba3f2122d45752554412b056fee8e3
+  - evidence: review pass · PR #486 · - - · b1c1e5bf5f8822270d4673dce3bad4e6a78d9711
 - [ ] Тесты окна удаления: выбор по умолчанию, второй вариант, отказ сервера, контакт без сделок (выбора нет).
   - evidence: test-run pass · `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 096d124db4ba3f2122d45752554412b056fee8e3
+  - evidence: review pass · PR #486 · - - · b1c1e5bf5f8822270d4673dce3bad4e6a78d9711
 - [ ] Тест: контакт есть, но скрыт от роли — не показано «Контакту немає».
   - evidence: test-run pass · `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 096d124db4ba3f2122d45752554412b056fee8e3
+  - evidence: review pass · PR #486 · - - · b1c1e5bf5f8822270d4673dce3bad4e6a78d9711
 - [ ] Снимки 390 и 1440 px, светлая и тёмная тема: новая сделка без контакта, карточка, список, канбан, окно удаления. Данные выдуманные.
   - evidence: screenshot pass · 20 снимков .scratch/crm-deals/evidence/21-*.png, настоящий интерфейс на поддельных ответах API · mac dev · 096d124db4ba3f2122d45752554412b056fee8e3
+  - evidence: review pass · PR #486 · - - · b1c1e5bf5f8822270d4673dce3bad4e6a78d9711
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51522856527 · ci - · b1c1e5bf5f8822270d4673dce3bad4e6a78d9711
 
 Проверка: линза `correctness`, по снимкам — вид.
 
