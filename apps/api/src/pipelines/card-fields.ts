@@ -60,7 +60,7 @@ async function visibleCardFields(c: Ctx, pipelineId: string): Promise<CardField[
   return fields.filter((f) => fieldVisible(permissions, { groupId: f.groupId, entity: 'deal' }))
 }
 
-async function findPipeline(c: Ctx, lock: boolean) {
+export async function findPipeline(c: Ctx, lock: boolean) {
   const id = c.req.param('id') ?? ''
   if (!UUID.test(id)) return undefined
   const query = c.get('db').selectFrom('pipeline').select(['id', 'name']).where('id', '=', id)

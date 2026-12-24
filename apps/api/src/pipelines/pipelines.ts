@@ -25,6 +25,7 @@ import {
   uniqueRefusal,
 } from './directory.ts'
 import { listPipelinesRoute, listStagesRoute } from './openapi.ts'
+import { getRequiredFields, putRequiredFields } from './required-fields.ts'
 import type { StageDealsChecker } from './stage-deals.ts'
 
 // Воронки и этапы проекта (тикет crm-deals/02): `/api/v1/pipelines`. Читает каждый с правом
@@ -34,7 +35,8 @@ import type { StageDealsChecker } from './stage-deals.ts'
 // (migrations/0008_pipelines.ts). Каждое изменение пишется в журнал проекта той же транзакцией.
 // Ни один запрос не трогает сделки (ADR 0003): архив воронки и удаление этапа меняют только
 // отметку; удаление этапа ещё переводит правила обязательности полей на следующий этап
-// (fields/stage-rules.ts). Поля карточки канбана воронки — card-fields.ts (тикет crm-fields/07).
+// (fields/stage-rules.ts). Поля карточки канбана воронки — card-fields.ts (тикет crm-fields/07),
+// обязательные системные поля сделки — required-fields.ts (тикет crm-fields/11).
 // У этапа — срок неактивности «Неактивна (днів)» (тикет crm-filters/14): его читают фильтр
 // «час неактивності» и отметка застоявшейся сделки на канбане (deals/board.ts).
 
@@ -483,6 +485,8 @@ export function pipelinesRoutes({ stageDeals }: { stageDeals: StageDealsChecker 
       .put('/:id', requirePermission('pipelines', 'edit'), updatePipeline)
       .get('/:id/card-fields', requirePermission('deals', 'view'), getCardFields)
       .put('/:id/card-fields', requirePermission('pipelines', 'edit'), putCardFields)
+      .get('/:id/required-fields', requirePermission('deals', 'view'), getRequiredFields)
+      .put('/:id/required-fields', requirePermission('pipelines', 'edit'), putRequiredFields)
       .post('/:id/stages', requirePermission('pipelines', 'create'), createStage)
       .put('/:id/stages/order', requirePermission('pipelines', 'edit'), reorderStages)
       .put('/:id/stages/:stageId', requirePermission('pipelines', 'edit'), updateStage)

@@ -39,11 +39,15 @@ export function fieldErrors(code: string, details: Record<string, unknown> | und
   if (typeof details.path === 'string') {
     errors.push({ field: details.path, code, message: 'Invalid value' })
   }
-  if (REQUIRED_FIELD_CODES.has(code) && Array.isArray(details.fields)) {
-    for (const field of details.fields) {
-      if (typeof field === 'string') {
-        errors.push({ field: `custom.${field}`, code: 'REQUIRED', message: 'Field is required' })
-      }
+  if (REQUIRED_FIELD_CODES.has(code)) {
+    const required = (field: string) =>
+      errors.push({ field, code: 'REQUIRED', message: 'Field is required' })
+    for (const field of Array.isArray(details.fields) ? details.fields : []) {
+      if (typeof field === 'string') required(`custom.${field}`)
+    }
+    // Системные поля сделки (тикет crm-fields/11) — своим кодом.
+    for (const field of Array.isArray(details.system) ? details.system : []) {
+      if (typeof field?.code === 'string') required(field.code)
     }
   }
   return errors

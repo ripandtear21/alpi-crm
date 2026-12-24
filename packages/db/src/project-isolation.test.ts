@@ -108,6 +108,7 @@ const migrationNames = [
   '0086_file_api_key_author',
   '0087_note_edited',
   '0088_value_lists',
+  '0089_required_system_fields',
 ]
 
 /**
@@ -207,6 +208,8 @@ const tablesOfMigration = [
   // 0018_field_filters
   'custom_value',
   'pipeline_card_field',
+  // 0089_required_system_fields
+  'system_field_required_stage',
   // 0019_api_keys
   'api_key',
   // 0020_idempotency
@@ -491,7 +494,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0088–0024 (справочники результатов задач и языков, правка чужой заметки, ключ — автор файла, утреннее напоминание, уведомление о сбросе входа, просмотры вебинара у клиента, настройка источника заявок, правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0089–0024 (обязательные системные поля, справочники результатов задач и языков, правка чужой заметки, ключ — автор файла, утреннее напоминание, уведомление о сбросе входа, просмотры вебинара у клиента, настройка источника заявок, правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -500,6 +503,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0089_required_system_fields', 'Down', 'Success'],
           ['0088_value_lists', 'Down', 'Success'],
           ['0087_note_edited', 'Down', 'Success'],
           ['0086_file_api_key_author', 'Down', 'Success'],
@@ -642,6 +646,7 @@ describe('схема и изоляция проектов', () => {
           ['0086_file_api_key_author', 'Success'],
           ['0087_note_edited', 'Success'],
           ['0088_value_lists', 'Success'],
+          ['0089_required_system_fields', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -814,6 +819,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'role', rls: true, policies: 1 },
         { table: 'saved_filter', rls: true, policies: 1 },
         { table: 'stage', rls: true, policies: 1 },
+        { table: 'system_field_required_stage', rls: true, policies: 1 },
         { table: 'task', rls: true, policies: 1 },
         { table: 'task_contact', rls: true, policies: 1 },
         { table: 'task_result', rls: true, policies: 1 },
@@ -942,6 +948,7 @@ describe('схема и изоляция проектов', () => {
       'field_definition',
       'field_pipeline',
       'field_required_stage',
+      'system_field_required_stage',
       'field_option',
     ] as const
 
@@ -986,6 +993,15 @@ describe('схема и изоляция проектов', () => {
           project_id: projectId,
           field_id: field.id,
           pipeline_id: pipeline.id,
+          stage_id: stage.id,
+        })
+        .execute()
+      await owner
+        .insertInto('system_field_required_stage')
+        .values({
+          project_id: projectId,
+          pipeline_id: pipeline.id,
+          field: 'amount',
           stage_id: stage.id,
         })
         .execute()
@@ -3545,6 +3561,7 @@ describe('схема и изоляция проектов', () => {
           ['0086_file_api_key_author', 'Success'],
           ['0087_note_edited', 'Success'],
           ['0088_value_lists', 'Success'],
+          ['0089_required_system_fields', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

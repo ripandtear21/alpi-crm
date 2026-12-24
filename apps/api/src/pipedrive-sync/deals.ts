@@ -83,7 +83,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   applySourceTimes, при смене этапа `stage_id` и `stage_changed_at` пишутся одним UPDATE.
 // - Сделку перенесли в воронку другого проекта — в новом проекте создаётся (своя ссылка), в
 //   старом уходит в корзину, когда новая записана. Версия старше копии в другом проекте ничего
-//   не пишет.
+//   не пишет. Отметка «сумму указали» (deal.amount_entered, тикет crm-fields/11) переезжает с копии,
+//   которая уходит: сама запись её не ставит и не снимает.
 // - Запись идёт мимо HTTP и сервиса сделок: без событий CRM (`webhook_event`), без журнала
 //   (`change_log`, историю переносит тикет 19), без требований этапа (stage-requirements.ts) и
 //   guardedWrite.
@@ -323,6 +324,7 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
       'trashed_contact_id',
       'organization_id',
       'lost_reason_id',
+      'amount_entered',
       trashedBySync('deal', 'deal').as('trashed_by_sync'),
     ])
     .where('id', '=', id)
@@ -678,6 +680,8 @@ async function writeDeal(
   pd: PdDeal,
   raw: unknown,
   issues: PendingIssues,
+  /** Отметка «сумму указали» живой копии другого проекта, из которого сделка переехала; нет её — null. */
+  movedMark: boolean | null,
 ): Promise<RouteWrite> {
   const row = await dealRow(trx, pd.pipedriveId)
   const contactTrashed = row !== null && (await onTrashedContact(trx, row))
@@ -767,6 +771,7 @@ async function writeDeal(
       .updateTable('deal')
       .set({
         ...values,
+        amount_entered: movedMark ?? undefined,
         trashed_contact_id: trashedContactId,
         stage_changed_at: pd.stageChangedAt,
         archived_at: pd.archivedAt,
@@ -786,6 +791,7 @@ async function writeDeal(
       .values({
         project_id: projectId,
         ...values,
+        amount_entered: movedMark ?? false,
         created_by: pd.creatorPipedriveId
           ? (ctx.users.get(pd.creatorPipedriveId)?.userId ?? null)
           : null,
@@ -865,6 +871,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   // по id: её восстановили в Pipedrive с прежним временем (comesBack).
   const others: { projectId: string; copy: boolean; issues: boolean }[] = []
   let own: DealRow | null = null
+  let leaving: DealRow | null = null
   let stale = false
   for (const id of await projectIds(ctx.db, ctx.projects)) {
     const seen = await withProject(ctx.db, id, async (trx) => ({
@@ -876,10 +883,14 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
       continue
     }
     others.push({ projectId: id, copy: seen.row !== null, issues: seen.issues })
+    if (seen.row?.deleted_at === null) leaving = seen.row
     const newer = seen.row !== null && isNewer(seen.row.updated_at, pd.updatedAt)
     if (newer && !comesBack(ctx, seen.row, pd.pipedriveId, pd.updatedAt)) stale = true
   }
   if (stale) return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }]
+
+  // Живая копия проекта маршрута отметку уже знает: переезд оборвался, а сделку могли править здесь.
+  const movedMark = own?.deleted_at === null ? null : (leaving?.amount_entered ?? null)
 
   // Проблемы прохода — с версией этой записи (тикет 16): старая версия не закроет проблему более
   // новой, заблокированной здесь или в другом проекте.
@@ -894,7 +905,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   }
   const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
     withSyncProject(ctx.db, projectId, (trx) =>
-      withIssues(trx, issues, () => writeDeal(trx, ctx, projectId, pd, raw, issues)),
+      withIssues(trx, issues, () => writeDeal(trx, ctx, projectId, pd, raw, issues, movedMark)),
     ),
   )
   const writes: DealWrite[] = [{ projectId, ...write }]
