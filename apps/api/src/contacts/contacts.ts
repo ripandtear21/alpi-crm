@@ -215,7 +215,7 @@ export interface SavedContactView extends ContactView {
 
 /** Контакт в ответе на восстановление из корзины. */
 export interface RestoredContactView extends SavedContactView {
-  /** Скольким сделкам, которые остались без него при удалении, контакт вернулся. */
+  /** Скольким сделкам, которые остались без него при удалении, контакт вернулся; без лежащих в корзине. */
   returnedDeals: number
 }
 

@@ -108,7 +108,8 @@ async function participantsOf(actor: DependentsActor, dealId: string) {
 /**
  * Восстановленный контакт `contactId` — снова основной в сделках, которые его помнят, кроме тех, где
  * уже другой основной или сам он теперь участник (после слияния сделок): там только стирается
- * память. Сделки заблокированы вызывающим; возвращает, скольким не скрытым контакт вернулся.
+ * память. Сделки заблокированы вызывающим; возвращает, скольким видимым контакт вернулся: скрытые
+ * слиянием и лежащие в корзине (удалены потом отдельно, тикет crm-deals/27) в счёт не идут.
  */
 async function giveContactBack(actor: DependentsActor, contactId: string): Promise<number> {
   const back = await actor.db
@@ -127,7 +128,7 @@ async function giveContactBack(actor: DependentsActor, contactId: string): Promi
         ),
       ),
     )
-    .returning(['id', 'merged_into_id'])
+    .returning(['id', 'merged_into_id', 'deleted_at'])
     .execute()
   for (const { id } of back) {
     await recordChanges(actor, { type: 'deal', id }, [
@@ -139,7 +140,7 @@ async function giveContactBack(actor: DependentsActor, contactId: string): Promi
     .set({ trashed_contact_id: null })
     .where('trashed_contact_id', '=', contactId)
     .execute()
-  return back.filter((deal) => deal.merged_into_id === null).length
+  return back.filter((deal) => deal.merged_into_id === null && deal.deleted_at === null).length
 }
 
 export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {

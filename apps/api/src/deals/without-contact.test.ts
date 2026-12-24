@@ -466,6 +466,25 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       })
     })
 
+    it('восстановление: оставленная сделка, удалённая потом отдельно, в счёт не идёт — контакт ей возвращается молча', async () => {
+      const contact = await createContact()
+      const kept = await createDeal({ contactId: contact.id })
+      const removed = await createDeal({ contactId: contact.id })
+      expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
+      expect((await call(admin, 'DELETE', `/v1/deals/${removed.id}`)).status).toBe(204)
+      expect((await json<RestoredContactView>(await restore(contact.id))).returnedDeals).toBe(1)
+      expect(await stored(kept.id)).toEqual({
+        primary: contact.id,
+        remembered: null,
+        trashed: false,
+      })
+      expect(await stored(removed.id)).toEqual({
+        primary: contact.id,
+        remembered: null,
+        trashed: true,
+      })
+    })
+
     it('право: вариант — тот, что пользователь сделал бы со сделкой сам; иначе 403', async () => {
       const cases = [
         { user: keeper, allowed: 'keep', denied: 'trash' },

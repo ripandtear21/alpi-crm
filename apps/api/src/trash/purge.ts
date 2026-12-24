@@ -7,16 +7,26 @@ import type { Kysely, Transaction } from 'kysely'
 // убирается из своих сделок (тикет crm-deals/20) и т. п. Поэтому реестр «тип сущности → функция окончательного
 // удаления»; контакты, организации и сделки добавляет тикет 12 эпика crm-deals.
 // Задача трогает только корзину и никогда не меняет живые сделки (ADR 0003).
+//
+// Корзина проекта — одна транзакция, но каждая запись стирается в своей точке сохранения (тикет
+// crm-deals/27, purgers.ts): отказ одной откатывает только её. Ошибка пишется в журнал процесса, а
+// запуск после обхода завершается отказом — pg-boss хранит его в задаче и повторяет её.
 
 /** Сколько дней запись лежит в корзине до окончательного удаления. */
 export const TRASH_RETENTION_DAYS = 30
 
+/** Запись (или объект хранилища) `id` не стёрта; остальные очистка продолжает стирать. */
+export type PurgeFailed = (id: string, error: unknown) => void
+
 export interface TrashPurger {
   /**
    * Окончательно удаляет записи своего типа, удалённые раньше `cutoff`; возвращает их число.
-   * `trx` — транзакция проекта: RLS показывает только его строки.
+   * `trx` — транзакция проекта: RLS показывает только его строки. Об ошибке одной записи говорит
+   * `failed`; не передан — ошибка пробрасывается. Брошенная ошибка откатывает корзину проекта.
    */
-  purgeExpired(trx: Transaction<Database>, cutoff: Date): Promise<number>
+  purgeExpired(trx: Transaction<Database>, cutoff: Date, failed?: PurgeFailed): Promise<number>
+  /** Уборка вне базы — после фиксации транзакции проекта `projectId`. Отказы — в `failed`. */
+  sweep?(db: Kysely<Database>, projectId: string, now: Date, failed: PurgeFailed): Promise<void>
 }
 
 /** Тип сущности → функция окончательного удаления. */
@@ -29,7 +39,10 @@ function cutoffOf(now: Date): Date {
   return new Date(now.getTime() - TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000)
 }
 
-/** Корзина одного проекта, одной транзакцией; результат — сколько удалено по типам. */
+/**
+ * Корзина одного проекта, одной транзакцией, потом уборка вне базы; результат — сколько удалено
+ * по типам. Что-то не стёрлось — AggregateError с перечнем: остальное уже стёрто и зафиксировано.
+ */
 export async function purgeProjectTrash(
   db: Kysely<Database>,
   projectId: string,
@@ -37,13 +50,28 @@ export async function purgeProjectTrash(
   now: Date = new Date(),
 ): Promise<Record<string, number>> {
   const cutoff = cutoffOf(now)
-  return withProject(db, projectId, async (trx) => {
-    const deleted: Record<string, number> = {}
-    for (const [entityType, purger] of registry) {
-      deleted[entityType] = await purger.purgeExpired(trx, cutoff)
+  const failures: Error[] = []
+  const failedOf =
+    (entityType: string): PurgeFailed =>
+    (id, error) => {
+      const message = `корзина проекта ${projectId}: не стёрто: ${entityType} ${id}`
+      console.error(message, error)
+      failures.push(new Error(message, { cause: error }))
     }
-    return deleted
+  const deleted = await withProject(db, projectId, async (trx) => {
+    const counts: Record<string, number> = {}
+    for (const [entityType, purger] of registry) {
+      counts[entityType] = await purger.purgeExpired(trx, cutoff, failedOf(entityType))
+    }
+    return counts
   })
+  for (const [entityType, purger] of registry) {
+    await purger.sweep?.(db, projectId, now, failedOf(entityType))
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(failures, `корзина проекта ${projectId}: не стёрто ${failures.length}`)
+  }
+  return deleted
 }
 
 /**
@@ -62,11 +90,14 @@ export async function purgeTrash(
     try {
       await purgeProjectTrash(db, id, registry, now)
     } catch (error) {
-      console.error(`корзина проекта ${id} не очищена`, error)
+      console.error(`корзина проекта ${id} очищена не полностью или не очищена`, error)
       failures.push(error)
     }
   }
   if (failures.length > 0) {
-    throw new AggregateError(failures, `корзина не очищена в ${failures.length} проектах`)
+    throw new AggregateError(
+      failures,
+      `корзина очищена не полностью или не очищена в ${failures.length} проектах`,
+    )
   }
 }
