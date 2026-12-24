@@ -1,7 +1,8 @@
 # Массовые действия со сделками и перенос в другую воронку
 
 Type: task
-Status: open 2026-12-24T08:00Z
+Status: done 2026-12-24T09:25Z
+PR: #496
 Risk: high
 Blocked by: 28
 Source: пункты 13 и 14 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -36,19 +37,27 @@ Source: пункты 13 и 14 решения владельца 2026-12-24 (`.sc
 
 - [ ] Тест на каждое действие: успех, отказ по праву, по охвату и по правилу, отмена, сделка изменена после операции.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
+  - evidence: review pass · PR #496 · - - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 - [ ] Тесты переноса: обязательные поля заполнены для пустых, часть сделок не прошла, этап удалён до отмены.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
+  - evidence: review pass · PR #496 · - - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 - [ ] Тест обрыва и повтора: задача создана одна, событие одно.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
+  - evidence: review pass · PR #496 · - - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 - [ ] Тесты скрытой группы, «только чтение», чужого проекта, ключа API.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
+  - evidence: review pass · PR #496 · - - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 - [ ] Тест экрана: перенос одной сделки с обязательными полями доводится до конца.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
+  - evidence: review pass · PR #496 · - - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 - [ ] Замер на 10 тыс. сделок.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/zz-bulk-bench.test.ts` exit 0, временный замер удалён; числа в «Результате» · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
+  - evidence: review pass · PR #496 · - - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 - [ ] Снимки 390 и 1440 px, обе темы: выбор действия, перенос с полями, итог с ошибками. Данные выдуманные.
   - evidence: screenshot pass · 16 снимков .scratch/crm-deals/evidence/29-*.png, 390 и 1440 px, обе темы; экран на выдуманных данных, без сервера · mac dev · 85d56dc729651e5ef108ff0e2b0195e66ccddd1b
+  - evidence: review pass · PR #496 · - - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51551317374 · ci - · 4b3bd26bb9f0ac5dfeb93166bc0052852834004c
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: массовая правка, деньги, права), по снимкам — вид.
 

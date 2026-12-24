@@ -151,3 +151,25 @@ Code: `apps/web/src/routes/settings/member-keys.tsx:57-67` · key lines: 57, 60,
 3. Почему ключ с истёкшим сроком не попадает в список, хотя его никто не отзывал?
    - Ответ: по нему запросы уже не проходят, отзывать нечего. Условия отбора те же, что при проверке ключа.
    - Строки: `apps/api/src/api-keys/routes.ts:275-290`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Проверена голова da8a3569, линза correctness: блокирующих находок нет.
+>
+> Act on: none
+> CI: прогон 51553743817 на 3be343c3 — зелёный.
+>
+> Could not verify: живой стенд и клавиатура в настоящем браузере
+> Consider (сделает crm-build/31, он меняет тот же экран): отключение не должно ждать список ключей при пропавшей сети (`members-page.tsx:206`, `networkMode: 'always'`); тест на условие `users_roles: edit` у кнопки отзыва (`member-keys.tsx:57`)
+> Noted: `apps/web/src/ui/dialog.tsx:182` — закрытие вложенного окна доходит до внешнего; было до ветки
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 125287
+
+Code: `apps/web/src/ui/dialog.tsx:182-182` · key lines: 182
+
+```tsx
+        onClose()
+```

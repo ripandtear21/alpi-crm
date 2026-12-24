@@ -1,7 +1,8 @@
 # Ключи API при отключении сотрудника
 
 Type: task
-Status: open 2026-12-24T04:12Z
+Status: done 2026-12-24T09:25Z
+PR: #498
 Blocked by: 28
 Source: вопрос из crm-build/28 (отключение сотрудника сразу); устройство — умолчание сессии worfy master от 2026-12-24, не слова владельца
 
@@ -31,10 +32,13 @@ Source: вопрос из crm-build/28 (отключение сотрудник�
 
 - [ ] Тесты API: список только активных ключей этого сотрудника и этого проекта; без права на ключи — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/api-keys apps/api/src/members/members.test.ts apps/api/src/middleware/mirror-mode.test.ts` exit 0 · mac - · 5cca2be149509999b9cde56d251659a1fc62a630
+  - evidence: review pass · PR #498 · - - · 3be343c3828dedbdc2b70a94bc1d8f2d2bd37861
 - [ ] Тесты экрана: отключение без отзыва, отзыв одного ключа, ключей нет, нет права.
   - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/settings/members-page.test.tsx apps/web/src/routes/settings/settings-rights.test.tsx` exit 0 · mac - · 5cca2be149509999b9cde56d251659a1fc62a630
+  - evidence: review pass · PR #498 · - - · 3be343c3828dedbdc2b70a94bc1d8f2d2bd37861
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 20 снимков .scratch/crm-build/evidence/29-*.png, 390 и 1440 px, обе темы · mac dev · 5cca2be149509999b9cde56d251659a1fc62a630
+  - evidence: review pass · PR #498 · - - · 3be343c3828dedbdc2b70a94bc1d8f2d2bd37861
 
 Проверка: линза `correctness`, по снимкам — вид.
 
