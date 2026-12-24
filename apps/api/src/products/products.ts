@@ -9,6 +9,8 @@ import {
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql, type UpdateObject } from 'kysely'
+import { requestAuthor } from '../api-keys/actor.ts'
+import { type ChangeAuthor, createdByKey, diffFields, recordChanges } from '../change-log/record.ts'
 import {
   type Ctx,
   fail,
@@ -21,8 +23,13 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
-import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
-import { getProductRoute, listProductsRoute } from './openapi.ts'
+import type { PermissionsEnv } from '../middleware/permissions.ts'
+import {
+  createProductRoute,
+  getProductRoute,
+  listProductsRoute,
+  updateProductRoute,
+} from './openapi.ts'
 
 // Каталог товаров проекта (тикет crm-deals/06; spec.md MVP, раздел 3.2 — `product`):
 // `/v1/products` (снаружи — /api/v1/products).
@@ -33,6 +40,9 @@ import { getProductRoute, listProductsRoute } from './openapi.ts'
 // - Товар не удаляется, а уходит в архив: архивный не ставится в новую строку сделки
 //   (deals/lines.ts), старые строки с ним остаются. Список отдаёт архивные, с отметкой, только
 //   с `?includeArchived=true`.
+// - Создаёт и меняет товар и ключ API (тикет crm-integrations-api/31). Правки — человека и ключа —
+//   пишутся в историю (change_log): отмена изменений ключа возвращает прежнее значение и не трогает
+//   то, что потом сменил человек (history/key-undo/directories.ts).
 
 /** numeric(14, 2): до триллиона без копейки. */
 const MAX_PRICE = 999_999_999_999.99
@@ -59,10 +69,18 @@ export function readPrice(value: unknown): number | undefined {
   return Math.abs(cents - value * 100) < 1e-6 ? value : undefined
 }
 
-function selectProducts(db: Kysely<Database>) {
-  return db
-    .selectFrom('product')
-    .select(['id', 'name', 'price_eur', 'price_uah', 'price_usd', 'archived_at', 'created_at'])
+const PRODUCT_COLUMNS = [
+  'id',
+  'name',
+  'price_eur',
+  'price_uah',
+  'price_usd',
+  'archived_at',
+  'created_at',
+] as const
+
+export function selectProducts(db: Kysely<Database>) {
+  return db.selectFrom('product').select(PRODUCT_COLUMNS)
 }
 
 type ProductRow = Awaited<ReturnType<ReturnType<typeof selectProducts>['executeTakeFirstOrThrow']>>
@@ -80,6 +98,18 @@ function productSummary(row: ProductRow): ProductSummary {
     },
     archivedAt: row.archived_at === null ? null : new Date(row.archived_at).toISOString(),
     createdAt: new Date(row.created_at).toISOString(),
+  }
+}
+
+/** Поля товара в истории: цена каждой валюты — отдельно. */
+export function productHistory(row: ProductRow) {
+  const { name, prices, archivedAt } = productSummary(row)
+  return {
+    name,
+    priceEur: prices.EUR,
+    priceUah: prices.UAH,
+    priceUsd: prices.USD,
+    archivedAt,
   }
 }
 
@@ -132,31 +162,58 @@ function readProduct(
 async function createProduct(c: Ctx): Promise<Result<ProductSummary>> {
   const set = readProduct(await readBody(c), true)
   if (!set.ok) return set
-  const db = c.get('db')
-  const { id } = await db
+  const author = authorOf(c)
+  const row = await author.db
     .insertInto('product')
     .values({
       ...(set.value as { name: string }),
-      project_id: c.get('projectId'),
-      created_by: c.get('session').user.id,
+      project_id: author.projectId,
+      created_by: author.actorId,
     })
-    .returning('id')
+    .returning(PRODUCT_COLUMNS)
     .executeTakeFirstOrThrow()
-  return findProduct(c, id)
+  await recordChanges(author, { type: 'product', id: row.id }, createdByKey(author))
+  return ok(productSummary(row))
+}
+
+const authorOf = (c: Ctx): ChangeAuthor => ({
+  db: c.get('db'),
+  projectId: c.get('projectId'),
+  ...requestAuthor(c.get('actor')),
+})
+
+/** Меняет товар `id` и пишет историю; товара нет — undefined. */
+export async function changeProduct(
+  author: ChangeAuthor,
+  id: string,
+  set: UpdateObject<Database, 'product'>,
+): Promise<ProductSummary | undefined> {
+  const { db } = author
+  const before = await selectProducts(db).where('id', '=', id).forUpdate().executeTakeFirst()
+  if (!before) return undefined
+  const after = await db
+    .updateTable('product')
+    .set({ ...set, updated_at: sql`now()` })
+    .where('id', '=', id)
+    .returning(PRODUCT_COLUMNS)
+    .executeTakeFirstOrThrow()
+  const changes = diffFields(productHistory(before), productHistory(after), [
+    'name',
+    'priceEur',
+    'priceUah',
+    'priceUsd',
+    'archivedAt',
+  ])
+  await recordChanges(author, { type: 'product', id }, changes)
+  return productSummary(after)
 }
 
 async function updateProduct(c: Ctx, id: string): Promise<Result<ProductSummary>> {
   const set = readProduct(await readBody(c), false)
   if (!set.ok) return set
   if (!UUID.test(id)) return refuse(404, 'PRODUCT_NOT_FOUND')
-  const db = c.get('db')
-  const updated = await db
-    .updateTable('product')
-    .set({ ...set.value, updated_at: sql`now()` })
-    .where('id', '=', id)
-    .executeTakeFirst()
-  if (updated.numUpdatedRows === 0n) return refuse(404, 'PRODUCT_NOT_FOUND')
-  return findProduct(c, id)
+  const product = await changeProduct(authorOf(c), id, set.value)
+  return product ? ok(product) : refuse(404, 'PRODUCT_NOT_FOUND')
 }
 
 /** Один товар каталога, в том числе архивный. */
@@ -183,11 +240,12 @@ export function productsRoutes() {
   app.openapi(getProductRoute, async (c) =>
     typed(respond(c, await findProduct(c, c.req.param('id') ?? ''))),
   )
+  const hook = refusalHook('INVALID_PRODUCT')
+  app.openapi(createProductRoute, async (c) => typed(respond(c, await createProduct(c), 201)), hook)
+  app.openapi(
+    updateProductRoute,
+    async (c) => typed(respond(c, await updateProduct(c, c.req.param('id') ?? ''))),
+    hook,
+  )
   return app
-    .post('/', requirePermission('products', 'create'), async (c) =>
-      respond(c, await createProduct(c), 201),
-    )
-    .put('/:id', requirePermission('products', 'edit'), async (c) =>
-      respond(c, await updateProduct(c, c.req.param('id'))),
-    )
 }
