@@ -161,10 +161,9 @@ const Id = z.guid().openapi({ format: 'uuid' })
 const IsoTime = z.string().openapi({ format: 'date-time' })
 const Currency = z.enum(DEAL_CURRENCIES)
 const Title = z.string().trim().min(1).max(MAX_TITLE_LENGTH)
-const Amount = z.number().min(0).max(MAX_AMOUNT).openapi({
-  description:
-    'Сумма сделки числом JSON (например `1500.5`), не больше двух знаков после запятой. Строка, даже `"1500.00"`, не принимается — 400',
-})
+const AMOUNT_NUMBER =
+  'Сумма сделки числом JSON (например `1500.5`), не больше двух знаков после запятой. Строка, даже `"1500.00"`, не принимается — 400.'
+const Amount = z.number().min(0).max(MAX_AMOUNT)
 const CloseDate = z.string().regex(DATE).nullable().openapi({
   format: 'date',
   description: 'Ожидаемая дата закрытия (YYYY-MM-DD, год от 1800 до 2999); null — снять',
@@ -509,8 +508,7 @@ const FILL_BUSY =
 const Fill = z
   .strictObject({
     amount: Amount.nullable().optional().openapi({
-      description:
-        '0 — тоже заполненная сумма. null — сумма не указана: поле не заполняется, прежняя сумма остаётся',
+      description: `${AMOUNT_NUMBER} 0 — тоже заполненная сумма. null — сумма не указана: поле не заполняется, прежняя сумма остаётся`,
     }),
     expectedCloseDate: z.string().optional().openapi({ format: 'date' }),
     organizationId: Id.optional(),
@@ -546,8 +544,7 @@ const CreateBodySchema = z.strictObject({
   contact: NewContactSchema.optional(),
   organizationId: Id.nullable().optional(),
   amount: Amount.nullable().optional().openapi({
-    description:
-      'Сумма сделки числом JSON, не больше двух знаков после запятой. Не передана или null — не указана: в ответе 0, но обязательную на этапе сумму она не заполняет; 0 — заполняет',
+    description: `${AMOUNT_NUMBER} Не передана или null — не указана: в ответе 0, но обязательную на этапе сумму она не заполняет; 0 — заполняет`,
   }),
   currency: Currency.optional().openapi({ description: 'По умолчанию EUR' }),
   ownerId: OwnerId.optional().openapi({
@@ -582,8 +579,7 @@ const CreateBodySchema = z.strictObject({
 const PatchBodySchema = z.strictObject({
   title: Title.optional(),
   amount: Amount.nullable().optional().openapi({
-    description:
-      'Сумма сделки числом JSON, не больше двух знаков после запятой. null — стереть: в ответе 0, и обязательная на этапе сумма снова не заполнена; 0 — указанный ноль, он её заполняет',
+    description: `${AMOUNT_NUMBER} null — стереть: в ответе 0, и обязательная на этапе сумма снова не заполнена; 0 — указанный ноль, он её заполняет`,
   }),
   currency: Currency.optional(),
   expectedCloseDate: CloseDate.optional(),
@@ -856,8 +852,7 @@ export const upsellRoute = keyRoute({
   path: '/{id}/upsell',
   tags: ['Сделки'],
   summary: 'Создать допродажу',
-  description:
-    `Новая открытая сделка из любой — открытой, выигранной или проигранной: те же контакт и организация, воронка допродаж проекта (или \`pipelineId\`), её первый этап (или \`stageId\`), название по умолчанию — имя клиента и «допродаж». \`withProducts: true\` переносит строки товаров со скидкой, налогом и примечанием, валюта новой сделки тогда — как у исходной; нужно ещё право «сделки: изменять». Право — «сделки: создавать» и исходная сделка в охвате чтения; её контакт — в охвате изменения контактов, иначе 404 \`CONTACT_NOT_FOUND\` или 403. Организация в корзине — сделка создаётся без неё, это названо в \`notCopied\`. Сумма новой сделки — 0, если её нет в \`fill\`. Обязательные поля её этапа — в \`custom\` и \`fill\`, как у смены этапа. Исходная сделка не меняется. Созданная ключом — без ответственного, в общей очереди. Воронки допродаж нет — 422 \`UPSELL_PIPELINE_MISSING\`. ${FILL_BUSY}`,
+  description: `Новая открытая сделка из любой — открытой, выигранной или проигранной: те же контакт и организация, воронка допродаж проекта (или \`pipelineId\`), её первый этап (или \`stageId\`), название по умолчанию — имя клиента и «допродаж». \`withProducts: true\` переносит строки товаров со скидкой, налогом и примечанием, валюта новой сделки тогда — как у исходной; нужно ещё право «сделки: изменять». Право — «сделки: создавать» и исходная сделка в охвате чтения; её контакт — в охвате изменения контактов, иначе 404 \`CONTACT_NOT_FOUND\` или 403. Организация в корзине — сделка создаётся без неё, это названо в \`notCopied\`. Сумма новой сделки — 0, если её нет в \`fill\`. Обязательные поля её этапа — в \`custom\` и \`fill\`, как у смены этапа. Исходная сделка не меняется. Созданная ключом — без ответственного, в общей очереди. Воронки допродаж нет — 422 \`UPSELL_PIPELINE_MISSING\`. ${FILL_BUSY}`,
   middleware: [create],
   request: {
     params: IdParams,

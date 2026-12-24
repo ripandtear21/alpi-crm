@@ -1655,6 +1655,26 @@ describe('запись', () => {
     await sync.owner.deleteFrom('system_field_required_stage').execute()
   })
 
+  it('переезд в другой проект и обратно: отметка «сумму указали» едет за сделкой', async () => {
+    const mark = async (projectId: string, entered: boolean) =>
+      sync.owner
+        .updateTable('deal')
+        .set({ amount_entered: entered })
+        .where('id', '=', (await dealIn(1112, projectId)).id)
+        .execute()
+    const alpiDeal = { person_id: 905, value: 0 }
+    const franchDeal = { ...alpiDeal, pipeline_id: PIPELINE_FRANCH, stage_id: 21 }
+    await upsert(deal(1112, alpiDeal))
+    await mark(alpi, true)
+    await upsert(deal(1112, { ...franchDeal, update_time: T3 }))
+    expect(await dealIn(1112, franch)).toMatchObject({ amount: '0.00', amount_entered: true })
+
+    // Во «Франче» сумму стёрли — в прежнюю копию ALPI возвращается это, а не её старая отметка.
+    await mark(franch, false)
+    await upsert(deal(1112, { ...alpiDeal, update_time: T5 }))
+    expect(await dealIn(1112)).toMatchObject({ deleted_at: null, amount_entered: false })
+  })
+
   it('ожидаемая дата с годом 0000 — сделка пишется без даты, проход идёт дальше', async () => {
     const won = { person_id: 905, status: 'won', won_time: T1 }
     const writes = [

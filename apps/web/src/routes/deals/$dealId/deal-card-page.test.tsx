@@ -577,9 +577,7 @@ describe('карточка сделки: статусы', () => {
         }),
       )
       await waitFor(() => expect(api.sentUpdates).toEqual([{ amount: sent }]))
-      await waitFor(() =>
-        expect(screen.getByTestId('deal-amount').textContent).toBe('0\u00a0€'),
-      )
+      await waitFor(() => expect(screen.getByTestId('deal-amount').textContent).toBe('0\u00a0€'))
     })
 
     it('заполнить не может — названия полей и просьба к администратору, без «Зберегти»', async () => {
