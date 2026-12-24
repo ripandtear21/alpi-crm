@@ -34,6 +34,7 @@ import { LostDialog } from './lost-dialog.tsx'
 // Окно «Позначити як програну» (тикет crm-pipedrive-look/24): одно поле причины с поиском по
 // «Група | Причина», свободная причина «Інша причина: …» уходит как `lostReasonText`,
 // необязательный комментарий — как `lostComment`. Одно и то же окно на канбане и в карточке.
+// Причину можно пропустить, если проект её не требует (тикет crm-deals/25).
 
 const LEAD = '00000000-0000-4000-9700-000000000001'
 const MONEY = '00000000-0000-4000-9700-000000000002'
@@ -84,15 +85,22 @@ const GROUPS: LostReasonGroupSummary[] = [
 function renderDialog({
   groups = GROUPS,
   language = 'uk',
+  reasonRequired = true,
 }: {
   groups?: LostReasonGroupSummary[]
   language?: Language
+  reasonRequired?: boolean
 } = {}) {
   const onSubmit = vi.fn<(input: LoseInput) => void>()
   const onClose = vi.fn()
   render(
     <I18nextProvider i18n={createI18n(language)}>
-      <LostDialog groups={groups} onClose={onClose} onSubmit={onSubmit} />
+      <LostDialog
+        groups={groups}
+        reasonRequired={reasonRequired}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />
     </I18nextProvider>,
   )
   const dialog = screen.getByRole('dialog')
@@ -100,7 +108,7 @@ function renderDialog({
 }
 
 function type(dialog: HTMLElement, text: string) {
-  fireEvent.change(within(dialog).getByRole('combobox', { name: 'Причина програшу' }), {
+  fireEvent.change(within(dialog).getByRole('combobox', { name: /^Причина програшу/ }), {
     target: { value: text },
   })
 }
@@ -161,7 +169,7 @@ describe('окно «Позначити як програну»', () => {
     expect(offered(dialog)).toEqual(['Інша причина: архівна'])
   })
 
-  it('без причины кнопка недоступна и запрос не уходит; правка текста снимает выбор', () => {
+  it('проект требует причину: без неё кнопка недоступна и запрос не уходит; правка текста снимает выбор', () => {
     const { dialog, onSubmit } = renderDialog()
     const submit = submitButton(dialog)
     expect(submit.disabled).toBe(true)
@@ -175,6 +183,45 @@ describe('окно «Позначити як програну»', () => {
     expect(submit.disabled).toBe(true)
     fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  describe('причину можно пропустить', () => {
+    const OPTIONAL = "Причина програшу (необов'язково)"
+
+    it('пустое окно отправляется без причины, комментарий — сам по себе', () => {
+      const { dialog, onSubmit } = renderDialog({ reasonRequired: false })
+      expect(within(dialog).getByRole('combobox', { name: OPTIONAL })).toBeTruthy()
+      fireEvent.click(submitButton(dialog))
+      expect(onSubmit).toHaveBeenLastCalledWith({})
+      fireEvent.change(within(dialog).getByRole('textbox', { name: "Коментар (необов'язково)" }), {
+        target: { value: 'Не відповідає' },
+      })
+      fireEvent.click(submitButton(dialog))
+      expect(onSubmit).toHaveBeenLastCalledWith({ lostComment: 'Не відповідає' })
+    })
+
+    it('введённый, но не выбранный текст молча не пропадает: кнопка ждёт выбора или очистки', () => {
+      const { dialog, onSubmit } = renderDialog({ reasonRequired: false })
+      const field = within(dialog).getByRole('combobox', { name: OPTIONAL })
+      fireEvent.change(field, { target: { value: 'дорог' } })
+      expect(submitButton(dialog).disabled).toBe(true)
+      fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
+      expect(onSubmit).not.toHaveBeenCalled()
+      fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Гроші | Дорого' }))
+      fireEvent.click(submitButton(dialog))
+      expect(onSubmit).toHaveBeenLastCalledWith({ lostReasonId: EXPENSIVE })
+      fireEvent.change(field, { target: { value: '' } })
+      fireEvent.click(submitButton(dialog))
+      expect(onSubmit).toHaveBeenLastCalledWith({})
+    })
+
+    it('по-русски и axe', async () => {
+      const { dialog } = renderDialog({ reasonRequired: false, language: 'ru' })
+      expect(
+        within(dialog).getByRole('combobox', { name: 'Причина проигрыша (необязательно)' }),
+      ).toBeTruthy()
+      expect(await axeViolations(dialog)).toEqual([])
+    })
   })
 
   it('выбранная причина и комментарий уходят в запрос', () => {
@@ -414,7 +461,7 @@ function renderAt(path: string, cards = fakeDealCardApi(), kanban = fakeDealsApi
 
 /** Признаки окна: заголовок, поле причины, поле комментария, кнопка. */
 async function anatomy(dialog: HTMLElement) {
-  await within(dialog).findByRole('combobox', { name: 'Причина програшу' })
+  await within(dialog).findByRole('combobox', { name: "Причина програшу (необов'язково)" })
   return {
     className: dialog.className,
     title: within(dialog).getByRole('heading').textContent,
@@ -438,7 +485,7 @@ describe('одно окно на канбане и в карточке сдел�
     fireEvent.dragStart(card)
     fireEvent.drop(screen.getByText('Програно'))
     const onBoard = await screen.findByRole('dialog', { name: 'Позначити як програну' })
-    await user.click(await within(onBoard).findByRole('combobox', { name: 'Причина програшу' }))
+    await user.click(await within(onBoard).findByRole('combobox', { name: /^Причина програшу/ }))
     expect(offered(onBoard)).toEqual(['Якість ліда | Дорого'])
     cleanup()
 
@@ -446,7 +493,7 @@ describe('одно окно на канбане и в карточке сдел�
     await screen.findByRole('heading', { level: 1 }, { timeout: 5000 })
     await user.click(screen.getByRole('button', { name: 'Програно' }))
     const inCard = await screen.findByRole('dialog', { name: 'Позначити як програну' })
-    await user.click(await within(inCard).findByRole('combobox', { name: 'Причина програшу' }))
+    await user.click(await within(inCard).findByRole('combobox', { name: /^Причина програшу/ }))
     expect(offered(inCard)).toEqual(['Гроші | Дорого'])
   })
 

@@ -33,6 +33,17 @@ export interface ProjectTable {
   >
 }
 
+/**
+ * Настройки проекта (migrations/0074_lost_without_reason.ts), строка на проект; строки нет —
+ * значения по умолчанию. Видна только в контексте своего проекта.
+ */
+export interface ProjectSettingTable {
+  project_id: string
+  /** «Требовать причину проигрыша»; по умолчанию false. */
+  lost_reason_required: Generated<boolean>
+  updated_at: Timestamp
+}
+
 /** Доступ пользователя к проекту. Видна только в контексте своего проекта. */
 export interface ProjectMemberTable {
   id: Generated<string>
@@ -610,7 +621,8 @@ export interface DealTable {
   lost_reason_id: string | null
   /**
    * Причина проигрыша свободным вводом, до 200 символов (migrations/0048_deal_lost_comment.ts):
-   * у проигранной сделки ровно одно из `lost_reason_id` и `lost_reason_text`.
+   * у проигранной сделки не больше одного из `lost_reason_id` и `lost_reason_text`; оба null —
+   * причина не указана (migrations/0074_lost_without_reason.ts).
    */
   lost_reason_text: string | null
   /** Комментарий к проигрышу, до 2000 символов; у открытой и выигранной — null. */
@@ -1532,6 +1544,7 @@ export interface PipedriveUnmappedTable {
 
 export interface Database {
   project: ProjectTable
+  project_setting: ProjectSettingTable
   project_member: ProjectMemberTable
   role: RoleTable
   team: TeamTable

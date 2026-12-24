@@ -13,7 +13,7 @@ export interface DealEventState {
   stage_id: string
   /** open, won или lost. */
   status: string
-  /** Причина из справочника; у проигранной со свободной причиной — null. */
+  /** Причина из справочника; у проигранной со свободной причиной или без причины — null. */
   lost_reason_id: string | null
   owner_id: string | null
   archived_at: Date | string | null
@@ -56,7 +56,8 @@ export async function emitDealChanges(
     } else if (after.status === 'open') {
       await emitEvent(author, 'deal.reopened', { deal_id, stage_id: after.stage_id })
     } else {
-      // null — причина свободным вводом (тикет crm-pipedrive-look/23); её текста в событии нет.
+      // null — причина свободным вводом (тикет crm-pipedrive-look/23; её текста в событии нет) или
+      // причины нет (тикет crm-deals/25).
       await emitEvent(author, 'deal.lost', {
         deal_id,
         stage_id: after.stage_id,

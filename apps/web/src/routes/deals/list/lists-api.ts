@@ -44,6 +44,8 @@ export interface DealRow {
   organizationId: string | null
   organizationName: string | null
   lostReasonId: string | null
+  /** Причина свободным вводом; оба null у проигранной — причина не указана. */
+  lostReasonText: string | null
   createdAt: string
   wonAt: string | null
   lostAt: string | null

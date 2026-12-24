@@ -16,6 +16,8 @@ import { RolesApiError } from './roles-api.ts'
 export interface FakePipelinesApi extends PipelinesApi {
   pipelines: SettingsPipeline[]
   groups: LostReasonGroupSummary[]
+  /** Настройка проекта «Вимагати причину програшу» (тикет crm-deals/25). */
+  reasonRequired: boolean
   failNextWith: string | null
   /** Пользовательские поля сделки и поля карточки канбана по воронкам (тикет crm-fields/07). */
   dealFieldList: FieldDefinitionSummary[]
@@ -90,6 +92,15 @@ export function fakePipelinesApi({
 
   const api: FakePipelinesApi = {
     access: async () => structuredClone(access),
+    reasonRequired: false,
+    async lostReasonRequired() {
+      return api.reasonRequired
+    },
+    async setLostReasonRequired(_projectId, required) {
+      failIfAsked()
+      api.reasonRequired = required
+      return required
+    },
     dealFieldList: [],
     cardFieldIds: {},
     pipelines: [

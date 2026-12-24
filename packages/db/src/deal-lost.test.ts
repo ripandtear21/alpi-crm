@@ -7,8 +7,8 @@ import { createProject, withProject } from './project.ts'
 import { migrationsAfter, startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Проигрыш с комментарием и причиной свободным вводом (тикет crm-pipedrive-look/23, миграция
-// 0048_deal_lost_comment): проверки базы — у проигранной сделки ровно одно из lost_reason_id и
-// lost_reason_text, у открытой и выигранной причины и комментария нет, длины; роль приложения
+// 0048_deal_lost_comment): проверки базы — у проигранной сделки не больше одного из lost_reason_id и
+// lost_reason_text (без причины — 0074_lost_without_reason, lost-without-reason.test.ts), у открытой и выигранной причины и комментария нет, длины; роль приложения
 // меняет новые столбцы только у сделок своего проекта (RLS); откат и повторное применение. Пути
 // API — apps/api/src/deals/deals.test.ts и api-key.test.ts. Названия — выдуманные.
 
@@ -164,21 +164,15 @@ describe('поля проигрыша сделки (0048_deal_lost_comment)', ()
     })
   })
 
-  it('у проигранной — ровно одно из причины справочника и свободной причины', async () => {
+  it('у проигранной — не больше одного из причины справочника и свободной причины', async () => {
     const deal = await openDeal(projectA)
-    for (const set of [
-      { ...lost },
-      { ...lost, lost_comment: 'Без причини' },
-      { ...lost, lost_reason_id: projectA.reasonId, lost_reason_text: 'Обидві' },
-    ]) {
-      await expect(
-        update(projectA.id, deal, set),
-        JSON.stringify(Object.keys(set)),
-      ).rejects.toMatchObject({
-        code: CHECK_VIOLATION,
-        constraint: 'deal_lost_reason',
-      })
-    }
+    await expect(
+      update(projectA.id, deal, {
+        ...lost,
+        lost_reason_id: projectA.reasonId,
+        lost_reason_text: 'Обидві',
+      }),
+    ).rejects.toMatchObject({ code: CHECK_VIOLATION, constraint: 'deal_lost_reason' })
     expect(await row(deal)).toMatchObject({ status: 'open' })
   })
 

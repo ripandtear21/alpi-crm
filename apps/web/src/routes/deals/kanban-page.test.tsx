@@ -415,10 +415,23 @@ describe('канбан воронки', () => {
     })
   })
 
-  it('«Виграно» — выигрыш; «Програно» без причины не отправляется, с причиной — проигрыш', async () => {
+  it('«Програно» без причины (тикет crm-deals/25): окно отправляется пустым, карточка уходит', async () => {
+    const lost = fakeDeal({ title: 'Програшна' })
+    const api = await renderKanban({ deals: [lost] })
+    fireEvent.dragStart(await cardIn('Новий лід', 'Програшна'))
+    fireEvent.drop(screen.getByText('Програно'))
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    await within(dialog).findByRole('combobox', { name: "Причина програшу (необов'язково)" })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Позначити як програну' }))
+    await waitFor(() => expect(api.calls).toEqual([{ action: 'lose', dealId: lost.id, value: {} }]))
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Програшна' })).toBeNull())
+  })
+
+  it('«Виграно» — выигрыш; проект требует причину: «Програно» без неё не отправляется, с причиной — проигрыш', async () => {
     const won = fakeDeal({ title: 'Виграшна' })
     const lost = fakeDeal({ title: 'Програшна' })
     const api = await renderKanban({ deals: [won, lost] })
+    api.reasonRequired = true
 
     fireEvent.dragStart(await cardIn('Новий лід', 'Виграшна'))
     fireEvent.drop(screen.getByText('Виграно'))
@@ -435,8 +448,8 @@ describe('канбан воронки', () => {
     const submit = within(dialog).getByRole('button', {
       name: 'Позначити як програну',
     }) as HTMLButtonElement
-    expect(submit.disabled).toBe(true)
     const reason = await within(dialog).findByRole('combobox', { name: 'Причина програшу' })
+    expect(submit.disabled).toBe(true)
     fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)
     expect(api.calls.filter((c) => c.action === 'lose')).toEqual([])
 

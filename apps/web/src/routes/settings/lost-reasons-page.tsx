@@ -9,6 +9,8 @@ import {
 import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { loadFailed } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
+import { Switch } from '../../ui/checkbox.tsx'
+import { lostReasonRequiredKey, useLostReasonRequired } from '../deals/lost-reason-required.ts'
 import {
   AddForm,
   ArchiveButton,
@@ -26,7 +28,9 @@ import { type AllowedActions, RightsFailed, useSectionRights } from './section-r
 // Настройки → Причины проигрыша (тикет crm-deals/02): группы и причины — создать,
 // переименовать, переставить кнопками, отправить в архив и вернуть. Причины не удаляются:
 // архивная не предлагается при проигрыше, но остаётся у старых сделок. Права — как у воронок:
-// без права «воронки и этапы» — список без форм и кнопок.
+// без права «воронки и этапы» — список без форм и кнопок. Сверху — настройка проекта «Вимагати
+// причину програшу» (тикет crm-deals/25): меняет право «доступ до налаштувань проєкту», без него —
+// строкой.
 
 export function LostReasonsPage({ api }: { api: PipelinesApi }) {
   const { t } = useTranslation('settings')
@@ -54,13 +58,18 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
   })
   const rights = useSectionRights(projectId, api.access)
   const allowed = rights.actions('pipelines')
+  const required = useLostReasonRequired(projectId, api.lostReasonRequired)
   const [notice, setNotice] = useState<Notice>(null)
 
   const change = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
     onSuccess: () => setNotice({ kind: 'status', text: t('directory.saved') }),
     onError: (error) => setNotice({ kind: 'alert', text: errorText(error) }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: key }),
+        queryClient.invalidateQueries({ queryKey: lostReasonRequiredKey(projectId) }),
+      ]),
   })
 
   if (groups.isPending || (rights.pending && !groups.isError))
@@ -95,6 +104,37 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
       <RightsFailed rights={rights} />
       <NoticeLine notice={notice} />
       <StaleNotice queryKey={key} />
+      {!loadFailed(required) && required.data !== undefined && (
+        <div className="directory__card">
+          {rights.has('project_settings') ? (
+            <Switch
+              label={t('lostReasons.required')}
+              checked={required.data}
+              disabled={change.isPending}
+              onCheckedChange={(value) =>
+                void run(async () =>
+                  // Ответ — сразу на экран: перечитывание после него может оборваться.
+                  queryClient.setQueryData(
+                    lostReasonRequiredKey(projectId),
+                    await api.setLostReasonRequired(projectId, value),
+                  ),
+                )
+              }
+            />
+          ) : (
+            <p>
+              {t('lostReasons.required')}:{' '}
+              {t(required.data ? 'lostReasons.requiredOn' : 'lostReasons.requiredOff')}
+            </p>
+          )}
+          <p className="directory__hint">{t('lostReasons.requiredHint')}</p>
+        </div>
+      )}
+      {loadFailed(required) && (
+        <p className="ui-notice" role="alert">
+          {t('lostReasons.requiredFailed')}
+        </p>
+      )}
       {groups.data.length === 0 && <p>{t('lostReasons.empty')}</p>}
       {groups.data.map((group, index) => (
         <GroupCard

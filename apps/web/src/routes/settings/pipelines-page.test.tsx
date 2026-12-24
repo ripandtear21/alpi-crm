@@ -10,6 +10,7 @@ import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakePipelinesApi, fakePipelinesApi } from './fake-pipelines-api.ts'
 import { fakeFieldsApi } from './fields/fake-fields-api.ts'
+import { RolesApiError } from './roles-api.ts'
 
 // Экраны «Настройки → Воронки» и «Настройки → Причины проигрыша» в настоящем дереве маршрутов
 // (вошедший пользователь, подставные API).
@@ -341,6 +342,33 @@ describe('поля на карточке канбана в настройках 
 })
 
 describe('экран причин проигрыша', () => {
+  it('«Вимагати причину програшу» (тикет crm-deals/25): выключено по умолчанию, меняется сразу; отказ — сообщением', async () => {
+    const api = await renderAt('/settings/lost-reasons')
+    const toggle = await screen.findByRole('switch', { name: 'Вимагати причину програшу' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+    expect(api.reasonRequired).toBe(true)
+    expect(screen.getByText(/ні в CRM, ні через API/)).toBeTruthy()
+
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false))
+    api.failNextWith = 'PERMISSION_DENIED'
+    fireEvent.click(toggle)
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('настройка не загрузилась — сообщение, а не «выключено»; причины на месте', async () => {
+    const api = fakePipelinesApi()
+    api.lostReasonRequired = async () => {
+      throw new RolesApiError(500, 'INTERNAL')
+    }
+    await renderAt('/settings/lost-reasons', { api })
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Вимагати причину програшу/)
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(screen.getByRole('list', { name: 'Причини групи Якість ліда' })).toBeTruthy()
+  })
+
   it('группа с причинами; новая причина; архив причины; порядок групп', async () => {
     const api = await renderAt('/settings/lost-reasons')
     const reasons = await screen.findByRole('list', { name: 'Причини групи Якість ліда' })

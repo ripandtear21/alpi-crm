@@ -23,7 +23,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { type DragEvent, useEffect, useId, useRef, useState } from 'react'
+import { type ComponentProps, type DragEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   CreateWindowHost,
@@ -111,6 +111,7 @@ import {
 } from './list/list-selection.ts'
 import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
+import { useLostReasonRequired } from './lost-reason-required.ts'
 import { NewDealWindow } from './new-deal-dialog.tsx'
 import {
   type KanbanSelection,
@@ -1367,7 +1368,9 @@ function BoardView({
         />
       )}
       {losing && (
-        <LostDialog
+        <KanbanLostDialog
+          api={api}
+          projectId={projectId}
           groups={lostReasons.data}
           onClose={() => setLosing(null)}
           onSubmit={(input) => loseDeal(losing, input)}
@@ -1376,6 +1379,19 @@ function BoardView({
       {sidePanel}
     </section>
   )
+}
+
+/** Окно проигрыша канбана: требует ли проект причину — спрашивается при каждом открытии. */
+function KanbanLostDialog({
+  api,
+  projectId,
+  ...dialog
+}: Omit<ComponentProps<typeof LostDialog>, 'reasonRequired'> & {
+  api: DealsApi
+  projectId: string
+}) {
+  const required = useLostReasonRequired(projectId, api.lostReasonRequired)
+  return <LostDialog {...dialog} reasonRequired={required.data === true} />
 }
 
 /** Цель перетаскивания: dragover с preventDefault разрешает бросить сюда. */

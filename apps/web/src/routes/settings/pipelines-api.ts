@@ -5,6 +5,7 @@ import type {
   LostReasonSummary,
   PipelineSummary,
   ProjectAccess,
+  ProjectSettings,
   StageSummary,
 } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
@@ -79,6 +80,10 @@ export interface PipelinesApi {
     fieldIds: string[],
   ): Promise<KanbanCardFields>
   listLostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
+  /** Настройка проекта «Вимагати причину програшу» (`GET /project`, тикет crm-deals/25). */
+  lostReasonRequired(projectId: string): Promise<boolean>
+  /** Изменить её — право «доступ до налаштувань проєкту» (`PUT /project/settings`). */
+  setLostReasonRequired(projectId: string, required: boolean): Promise<boolean>
   createGroup(projectId: string, name: string): Promise<LostReasonGroupSummary>
   updateGroup(
     projectId: string,
@@ -103,10 +108,11 @@ export function createPipelinesApi(
     method: string,
     path: string,
     body?: unknown,
+    base = '/api/v1',
   ): Promise<T> {
     const headers = projectHeaders(projectId)
     if (body !== undefined) headers.set('content-type', 'application/json')
-    const res = await fetchImpl(`/api/v1${path}`, {
+    const res = await fetchImpl(`${base}${path}`, {
       method,
       headers,
       credentials: 'same-origin',
@@ -143,6 +149,19 @@ export function createPipelinesApi(
     setCardFields: (projectId, pipelineId, fieldIds) =>
       send(projectId, 'PUT', `/pipelines/${pipelineId}/card-fields`, { fieldIds }),
     listLostReasons: (projectId) => send(projectId, 'GET', '/lost-reasons'),
+    lostReasonRequired: async (projectId) =>
+      (await send<ProjectSettings>(projectId, 'GET', '/project', undefined, '/api'))
+        .lostReasonRequired,
+    setLostReasonRequired: async (projectId, lostReasonRequired) =>
+      (
+        await send<ProjectSettings>(
+          projectId,
+          'PUT',
+          '/project/settings',
+          { lostReasonRequired } satisfies ProjectSettings,
+          '/api',
+        )
+      ).lostReasonRequired,
     createGroup: (projectId, name) => send(projectId, 'POST', '/lost-reasons/groups', { name }),
     updateGroup: (projectId, groupId, change) =>
       send(projectId, 'PUT', `/lost-reasons/groups/${groupId}`, change),

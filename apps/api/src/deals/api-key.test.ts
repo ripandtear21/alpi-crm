@@ -319,7 +319,6 @@ describe('запросы сделок по ключу API', () => {
         422,
         'LOST_REASON_ARCHIVED',
       )
-      await refused(await action('lose', {}), 422, 'LOST_REASON_REQUIRED')
       await refused(await action('owner', { ownerId: memberB.id }), 422, 'OWNER_NOT_MEMBER')
       await refused(
         await full.api('PATCH', `/v1/deals/${deal}`, { body: { organizationId: organizationB } }),
