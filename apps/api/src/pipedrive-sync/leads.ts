@@ -3,6 +3,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
+import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { defaultProjectId } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
@@ -242,6 +243,7 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
       'updated_at',
       'deleted_at',
       'deleted_by',
+      'deleted_by_api_key_id',
       'pipeline_id',
       'primary_contact_id',
       'trashed_contact_id',
@@ -369,7 +371,9 @@ async function writeLead(
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
   const comeBack =
-    row?.deleted_at != null && row.deleted_by === null && sameTime(pd.updatedAt, row.updated_at)
+    row?.deleted_at != null &&
+    (row.deleted_by ?? row.deleted_by_api_key_id) === null &&
+    sameTime(pd.updatedAt, row.updated_at)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !comeBack) {
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.
@@ -477,8 +481,7 @@ async function writeLead(
         ...values,
         trashed_contact_id: contact.trashedContactId,
         archived_at: null,
-        deleted_at: null,
-        deleted_by: null,
+        ...OUT_OF_TRASH,
         updated_at: pd.updatedAt,
       })
       .where('id', '=', id)

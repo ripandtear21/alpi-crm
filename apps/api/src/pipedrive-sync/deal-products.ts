@@ -398,7 +398,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
   if (links.length > 0) {
     const copies = await trx
       .selectFrom('deal')
-      .select(['id', 'deleted_at', 'deleted_by'])
+      .select(['id', 'deleted_at', 'deleted_by', 'deleted_by_api_key_id'])
       .where(
         'id',
         'in',
@@ -406,7 +406,9 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
       )
       .execute()
     const liveSet = new Set(copies.filter((r) => r.deleted_at === null).map((r) => r.id))
-    const trashedSet = new Set(copies.filter((r) => r.deleted_by !== null).map((r) => r.id))
+    const trashedSet = new Set(
+      copies.filter((r) => (r.deleted_by ?? r.deleted_by_api_key_id) !== null).map((r) => r.id),
+    )
     const withLines = new Set(
       liveSet.size === 0
         ? []

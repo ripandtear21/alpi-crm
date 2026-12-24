@@ -195,7 +195,7 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
     by_user: boolean
   }>`
     select d.id, l.external_id as pipedrive_id, d.deleted_at is null as live,
-      d.deleted_by is not null as by_user
+      coalesce(d.deleted_by, d.deleted_by_api_key_id::text) is not null as by_user
     from external_link l join deal d on d.id = l.entity_id::uuid
     where l.entity_type = 'deal' and l.source = ${PIPEDRIVE_SOURCE}
       and l.external_id = any(${wanted})

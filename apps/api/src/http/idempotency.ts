@@ -12,7 +12,7 @@ import { createMiddleware } from 'hono/factory'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { type Kysely, sql } from 'kysely'
 import { loadFieldGroupRefs } from '../fields/access.ts'
-import { isFileUpload } from '../files/files.ts'
+import { hashUploadBody, isFileUpload, uploadHash } from '../files/files.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import { grantsBeyondOwn } from '../roles/guard.ts'
@@ -23,12 +23,17 @@ import { problem } from './problem.ts'
 // повтор запроса с тем же значением не создаёт второй сделки, а возвращает сохранённый ответ.
 //
 // - Необязателен; действует на `POST` и `PATCH` маршрутов `/api/v1`, 1–255 символов (иначе 400
-//   INVALID_IDEMPOTENCY_KEY). Загрузка файла (тело — поток до 25 МБ) заголовок не учитывает.
+//   INVALID_IDEMPOTENCY_KEY).
 // - Область значения — автор запроса (пользователь или ключ API) в проекте: таблица
 //   idempotency_record уникальна по (проект, автор, значение) и под row-level security.
 //   Значение другого автора или другого проекта — независимый запрос.
 // - Отпечаток запроса — SHA-256 метода, пути со строкой запроса и тела как есть (байт в байт).
 //   То же значение с другим отпечатком — 422 IDEMPOTENCY_KEY_REUSED.
+// - Загрузка файла (тикет crm-integrations-api/30): тело — поток до 25 МБ, в память оно не
+//   читается, и вместо тела в отпечатке его SHA-256. Он известен только после загрузки: строка
+//   вставляется с временным отпечатком, а настоящий получает вместе с ответом. До конца транзакции
+//   строку никто, кроме неё самой, не видит. Повтор читает тело потоком и сравнивает хэш. Отказ 4xx
+//   загрузки не сохраняется — тело могло быть не прочитано до конца, — и её можно повторить.
 // - Повтор в течение 24 часов — сохранённые код и тело ответа с заголовком
 //   `Idempotent-Replayed: true`; обработчик не вызывается, ничего не меняется. Старше 24 часов
 //   запись не действует (и её удаляет ночная задача, jobs/idempotency-purge.ts).
@@ -50,7 +55,7 @@ import { problem } from './problem.ts'
 //   ответ после него. Второй одинаковый запрос, пришедший, пока первый идёт, ждёт на вставке
 //   (уникальный индекс) конца первой транзакции и получает её ответ; дольше WAIT_FOR_FIRST —
 //   409 IDEMPOTENCY_IN_PROGRESS. Ошибка обработчика откатывает транзакцию вместе со строкой.
-// - Сохраняются ответы 2xx и 4xx; ответ 5xx не сохраняется: такой запрос можно повторить.
+// - Сохраняются ответы 2xx и 4xx (у загрузки файла — только 2xx); ответ 5xx не сохраняется: такой запрос можно повторить.
 // - Секрет, который показывается один раз (секрет адреса событий, ключа API), в
 //   idempotency_record не попадает: маршрут вызывает omitFromIdempotentReplay, и тело сохраняется
 //   без названных полей. Повтор отдаёт тот же код и тело без них: второй адрес или ключ не
@@ -177,9 +182,7 @@ async function claim(
 export function idempotency() {
   return createMiddleware<PermissionsEnv>(async (c, next) => {
     const key = c.req.header(IDEMPOTENCY_KEY_HEADER)
-    if (key === undefined || !METHODS.has(c.req.method) || isFileUpload(c.req.method, c.req.path)) {
-      return next()
-    }
+    if (key === undefined || !METHODS.has(c.req.method)) return next()
     if (key.length < 1 || key.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
       return problem(c, 400, 'INVALID_IDEMPOTENCY_KEY')
     }
@@ -194,10 +197,12 @@ export function idempotency() {
       key,
     }
     const url = new URL(c.req.url)
-    // Тело читается здесь и остаётся в кэше запроса Hono: обработчик прочитает его снова.
-    const fingerprint = sha256(
-      `${c.req.method}\n${url.pathname}${url.search}\n${await c.req.text()}`,
-    )
+    const fingerprintOf = (body: string) =>
+      sha256(`${c.req.method}\n${url.pathname}${url.search}\n${body}`)
+    const upload = isFileUpload(c.req.method, c.req.path)
+    // Тело читается здесь и остаётся в кэше запроса Hono: обработчик прочитает его снова. Поток
+    // файла читает только обработчик: у загрузки отпечаток пока временный.
+    const fingerprint = fingerprintOf(upload ? '' : await c.req.text())
     // Запись старше 24 часов не действует: значение можно использовать заново.
     await db
       .deleteFrom('idempotency_record')
@@ -229,7 +234,8 @@ export function idempotency() {
           'author_access',
         ])
         .executeTakeFirst()
-      if (saved && saved.fingerprint !== fingerprint) {
+      const repeated = upload ? fingerprintOf((await hashUploadBody(c)) ?? '') : fingerprint
+      if (saved && saved.fingerprint !== repeated) {
         return problem(c, 422, 'IDEMPOTENCY_KEY_REUSED')
       }
       if (!saved || saved.response_status === null) {
@@ -254,7 +260,8 @@ export function idempotency() {
     // Ошибка обработчика: projectContext откатит транзакцию вместе со строкой.
     if (c.error) return
     const res = c.res
-    if (res.status < 200 || res.status >= 500) {
+    const uploaded = uploadHash(c)
+    if (res.status < 200 || res.status >= 500 || (upload && uploaded === undefined)) {
       await db.deleteFrom('idempotency_record').where('id', '=', claimed).execute()
       return
     }
@@ -267,6 +274,7 @@ export function idempotency() {
         response_content_type: res.headers.get('content-type'),
         response_body: omitted ? withoutFields(body, omitted) : body,
         author_access: access && res.status < 400 ? describeAccess(access) : null,
+        ...(uploaded === undefined ? {} : { fingerprint: fingerprintOf(uploaded) }),
       })
       .where('id', '=', claimed)
       .execute()

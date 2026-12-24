@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { lockContactKeys } from '../../contacts/contacts.ts'
+import { keysOfContacts } from '../../contacts/keys.ts'
 import { lockReturningTasks } from '../../tasks/deal-transfer.ts'
 import { currentProject, type RecordRef } from './engine.ts'
 
@@ -46,16 +47,24 @@ const strings = (values: readonly unknown[]) => [
 ]
 
 /**
- * Все сделки порции (тикет crm-build/25): её записи и сделки её строк товаров, заметок и файлов.
+ * Все сделки порции (тикет crm-build/25): её записи, сделки её строк товаров, заметок и файлов и те, что
+ * вернутся вместе с её контактами из корзины `trashedContacts`.
  * Вложения идут в порядке своих id, и `apply` брал бы их сделки вразнобой.
  */
-async function portionDeals(trx: Transaction<Database>, refs: readonly RecordRef[]) {
+async function portionDeals(
+  trx: Transaction<Database>,
+  refs: readonly RecordRef[],
+  trashedContacts: readonly string[],
+) {
   const idsOf = (type: string) =>
     refs.filter((ref) => ref.entityType === type).map((ref) => ref.entityId)
   const { rows } = await sql<{ id: string }>`
     select deal_id as id from deal_product where id = any(${idsOf('deal_product')}::uuid[])
     union select deal_id from note where id = any(${idsOf('note')}::uuid[]) and deal_id is not null
     union select deal_id from file where id = any(${idsOf('file')}::uuid[]) and deal_id is not null
+    union select id from deal where trashed_contact_id = any(${[...trashedContacts]}::uuid[])
+    union select id from deal
+      where primary_contact_id = any(${[...trashedContacts]}::uuid[]) and deleted_at is not null
   `.execute(trx)
   return [...new Set([...idsOf('deal'), ...rows.map((row) => row.id)])]
 }
@@ -70,8 +79,28 @@ export async function lockPortion(
   const own = idsOf('contact')
   const deals = idsOf('deal')
 
-  const phones = strings(await previousValues(trx, undoId, 'contact', 'phones', own))
-  const emails = strings(await previousValues(trx, undoId, 'contact', 'emails', own))
+  // Возврат контакта из корзины сверяет его телефоны и email с другими контактами (contacts.ts,
+  // restoreContact), а с ним возвращаются и его сделки (тикет crm-integrations-api/30).
+  const trashed =
+    own.length === 0
+      ? []
+      : (
+          await trx
+            .selectFrom('contact')
+            .select('id')
+            .where('id', 'in', own)
+            .where('deleted_at', 'is not', null)
+            .execute()
+        ).map((row) => row.id)
+  const keys = [...(await keysOfContacts(trx, trashed)).values()]
+  const phones = strings([
+    ...(await previousValues(trx, undoId, 'contact', 'phones', own)),
+    ...keys.flatMap((k) => k.phones.map((p) => p.phone)),
+  ])
+  const emails = strings([
+    ...(await previousValues(trx, undoId, 'contact', 'emails', own)),
+    ...keys.flatMap((k) => k.emails.map((e) => e.email)),
+  ])
   if (phones.length + emails.length > 0) {
     await lockContactKeys({ db: trx, projectId: await currentProject(trx) }, phones, emails)
   }
@@ -89,10 +118,13 @@ export async function lockPortion(
       .forNoKeyUpdate()
       .execute()
   }
-  // Вместе с контактами, которые вернутся основными в сделки порции (тикет crm-deals/20).
+  // Вместе с контактами, которые вернутся в сделки порции: основными (тикет crm-deals/20) и
+  // участниками (тикет crm-integrations-api/30).
+  const participants = (await previousValues(trx, undoId, 'deal', 'participants', deals)).flat()
   const contacts = [
     ...own,
     ...strings(await previousValues(trx, undoId, 'deal', 'primaryContactId', deals)),
+    ...strings(participants.map((p) => (p as { contactId?: unknown } | null)?.contactId)),
   ].filter((id) => UUID.test(id))
   if (contacts.length > 0) {
     await trx
@@ -109,5 +141,5 @@ export async function lockPortion(
     ...(await previousValues(trx, undoId, 'organization', 'ownerId', idsOf('organization'))),
     ...(await previousValues(trx, undoId, 'task', 'ownerId', tasks)),
   ])
-  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs), { owners, tasks })
+  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs, trashed), { owners, tasks })
 }

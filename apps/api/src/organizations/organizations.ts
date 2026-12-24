@@ -32,6 +32,8 @@ import {
   getOrganizationRoute,
   listOrganizationsRoute,
   patchOrganizationRoute,
+  restoreOrganizationRoute,
+  trashOrganizationRoute,
 } from '../contacts/openapi.ts'
 import {
   checkNewOwner,
@@ -54,6 +56,7 @@ import {
 } from '../fields/values.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { organizationListRows, readOrganizationListQuery } from './list.ts'
 
 // Организации проекта (тикет crm-deals/03; spec.md, раздел 3.2): маршруты `/v1/organizations`
@@ -258,7 +261,7 @@ async function updateOrganization(
   return ok(after)
 }
 
-/** В корзину. Зовут маршрут и движок отката (history/undo/records.ts). */
+/** В корзину. Зовут маршрут и движки отката (history/undo/records.ts). */
 export async function trashOrganization(
   ctx: OrganizationContext,
   id: string,
@@ -267,7 +270,7 @@ export async function trashOrganization(
   if (!row || row.deleted_at !== null) return refuse(404, 'ORGANIZATION_NOT_FOUND')
   const { deleted_at } = await ctx.db
     .updateTable('organization')
-    .set({ deleted_at: sql`now()`, deleted_by: ctx.actorId })
+    .set({ deleted_at: sql`now()`, ...trashedBy(ctx) })
     .where('id', '=', id)
     .returning('deleted_at')
     .executeTakeFirstOrThrow()
@@ -277,7 +280,8 @@ export async function trashOrganization(
   return ok(null)
 }
 
-async function restoreOrganization(
+/** Из корзины. Зовут маршрут и отмена изменений ключа (history/undo/records.ts). */
+export async function restoreOrganization(
   ctx: OrganizationContext,
   id: string,
 ): Promise<Result<OrganizationView>> {
@@ -286,7 +290,7 @@ async function restoreOrganization(
   if (row.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
   const restored = await ctx.db
     .updateTable('organization')
-    .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
+    .set({ ...OUT_OF_TRASH, updated_at: sql`now()` })
     .where('id', '=', id)
     .returningAll()
     .executeTakeFirstOrThrow()
@@ -511,17 +515,24 @@ export function organizationsRoutes() {
     hook,
   )
   app.openapi(patchOrganizationRoute, async (c) => typed(await update(c)), hook)
+  // Корзина (тикет crm-integrations-api/30): убрать и вернуть может и ключ, стереть — только сессия.
+  app.openapi(
+    trashOrganizationRoute,
+    async (c) => {
+      const outcome = await trashOrganization(organizationContext(c), c.req.param('id') ?? '')
+      return typed(outcome.ok ? c.body(null, 204) : fail(c, outcome))
+    },
+    hook,
+  )
+  app.openapi(
+    restoreOrganizationRoute,
+    async (c) =>
+      respond(c, await restoreOrganization(organizationContext(c), c.req.param('id') ?? '')),
+    hook,
+  )
   // Карточка организации apps/web — PUT с теми же правилами, что PATCH; ключу закрыт.
   return app
     .put('/:id', requirePermission('organizations', 'edit'), update)
-    .delete('/:id', requirePermission('organizations', 'delete'), async (c) => {
-      const outcome = await trashOrganization(organizationContext(c), c.req.param('id'))
-      return outcome.ok ? c.body(null, 204) : fail(c, outcome)
-    })
-    .post('/:id/restore', requirePermission('trash', 'edit'), async (c) => {
-      const outcome = await restoreOrganization(organizationContext(c), c.req.param('id'))
-      return outcome.ok ? c.json<OrganizationView>(outcome.value) : fail(c, outcome)
-    })
     .delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) => {
       const outcome = await purgeOrganization(organizationContext(c), c.req.param('id'))
       return outcome.ok ? c.body(null, 204) : fail(c, outcome)

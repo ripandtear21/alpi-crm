@@ -9,7 +9,7 @@ import {
   UnavailableConditionsSchema,
 } from '../contacts/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
-import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
+import { keyRoute, PageQuerySchema, pageSchema, pathParams } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
 import {
   DATE,
@@ -18,6 +18,7 @@ import {
   MAX_AMOUNT,
   MAX_LOST_COMMENT_LENGTH,
   MAX_LOST_REASON_TEXT_LENGTH,
+  MAX_ROLE_LENGTH,
   MAX_TITLE_LENGTH,
 } from './store.ts'
 
@@ -58,6 +59,7 @@ const EXAMPLE_IDS = {
   nextStage: '9d2e7b4a-1c6f-4a3e-b8d5-7e0f2a9c6b31',
   otherPipeline: '5b8a3e1f-6d2c-4b9e-9f7a-3c1e8d0b5a64',
   contact: '2e7c9a4b-5f1d-4c8e-a3b6-8d0f1e2c7a95',
+  participant: '4b9d1f7e-2a6c-4e3b-8f5d-0c7a9e2b6d18',
   organization: '8c4f1b6e-3a7d-4e2b-b9c5-0a6d2f8e1c37',
   lostReason: '4d0a8e2c-7b5f-4c1d-8e9a-6f3b1c7d2e58',
   owner: 'Xq7tR2mK9vLp4sWb',
@@ -755,3 +757,115 @@ export const moveRoute = action(
   { pipelineId: EXAMPLE_IDS.otherPipeline },
   true,
 )
+
+export const upsellRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/upsell',
+  tags: ['Сделки'],
+  summary: 'Создать допродажу',
+  description:
+    'Новая открытая сделка из выигранной: те же контакт и организация, воронка допродаж проекта (или `pipelineId`), её первый этап (или `stageId`), название по умолчанию — имя клиента и «допродаж». Исходная сделка не меняется. Созданная ключом — без ответственного, в общей очереди. Сделка не выиграна — 409 `DEAL_NOT_WON`, воронки допродаж нет — 422 `UPSELL_PIPELINE_MISSING`.',
+  middleware: [create],
+  request: {
+    params: IdParams,
+    ...body(
+      z.strictObject({
+        pipelineId: Id.optional(),
+        stageId: Id.optional(),
+        title: Title.optional(),
+        custom: Custom.optional(),
+      }),
+      { title: 'Літній табір — Тестова Олена' },
+      false,
+    ),
+  },
+  responses: {
+    201: { description: 'Сделка создана', content: json(DealSchema, DEAL_EXAMPLE) },
+  },
+})
+
+export const trashDealRoute = keyRoute({
+  method: 'delete',
+  path: '/{id}',
+  tags: ['Сделки'],
+  summary: 'Убрать сделку в корзину',
+  description:
+    'Право «сделки: удалять» и сделка в охвате изменения. Контакт и организация остаются. Из корзины сделку возвращает `…/restore`; через 30 дней корзина стирает её.',
+  middleware: [requirePermission('deals', 'delete')],
+  request: { params: IdParams },
+  responses: { 204: { description: 'Сделка в корзине' } },
+})
+
+export const restoreDealRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/restore',
+  tags: ['Сделки'],
+  summary: 'Вернуть сделку из корзины',
+  description:
+    'Право «корзина: изменять» и сделка в охвате изменения. Основной контакт в корзине — 409 `CONTACT_IN_TRASH`: сначала верните его. Сделка не в корзине — 409 `NOT_IN_TRASH`.',
+  middleware: [requirePermission('trash', 'edit')],
+  request: { params: IdParams },
+  responses: dealResponse('Сделка после возврата'),
+})
+
+// ---- Участники ------------------------------------------------------------------------------
+
+const ParticipantParams = pathParams({
+  id: EXAMPLE_IDS.deal,
+  contactId: EXAMPLE_IDS.participant,
+})
+const Role = z.string().max(MAX_ROLE_LENGTH).nullable().openapi({
+  description: 'Кем приходится сделке; null — не указано',
+})
+const PARTICIPANT_EXAMPLE = {
+  ...DEAL_EXAMPLE,
+  participants: [{ contactId: EXAMPLE_IDS.participant, role: 'Бухгалтер' }],
+}
+
+export const addParticipantRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/participants',
+  tags: ['Сделки'],
+  summary: 'Добавить участника сделки',
+  description:
+    'Контакт из охвата изменения контактов роли (вне охвата чтения — 404 `CONTACT_NOT_FOUND`). Он уже основной контакт — 409 `CONTACT_IS_PRIMARY`, уже участник — 409 `PARTICIPANT_EXISTS`. Участники сделки — в поле `participants` ответа `GET /v1/deals/{id}`; основной контакт меняет `PATCH /v1/deals/{id}`.',
+  middleware: [edit],
+  request: {
+    params: IdParams,
+    ...body(
+      z.strictObject({ contactId: Id, role: Role.optional() }),
+      { contactId: EXAMPLE_IDS.participant, role: 'Бухгалтер' },
+      true,
+    ),
+  },
+  responses: {
+    201: { description: 'Участник добавлен', content: json(DealSchema, PARTICIPANT_EXAMPLE) },
+  },
+})
+
+export const updateParticipantRoute = keyRoute({
+  method: 'put',
+  path: '/{id}/participants/{contactId}',
+  tags: ['Сделки'],
+  summary: 'Сменить роль участника',
+  description: 'Контакт не участник сделки — 404 `PARTICIPANT_NOT_FOUND`.',
+  middleware: [edit],
+  request: {
+    params: ParticipantParams,
+    ...body(z.strictObject({ role: Role }), { role: 'Керівник' }, true),
+  },
+  responses: {
+    200: { description: 'Сделка', content: json(DealSchema, PARTICIPANT_EXAMPLE) },
+  },
+})
+
+export const removeParticipantRoute = keyRoute({
+  method: 'delete',
+  path: '/{id}/participants/{contactId}',
+  tags: ['Сделки'],
+  summary: 'Убрать участника сделки',
+  description: 'Сам контакт остаётся. Он не участник сделки — 404 `PARTICIPANT_NOT_FOUND`.',
+  middleware: [edit],
+  request: { params: ParticipantParams },
+  responses: { 204: { description: 'Участник убран' } },
+})

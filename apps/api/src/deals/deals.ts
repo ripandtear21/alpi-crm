@@ -60,6 +60,7 @@ import { readPrice } from '../products/products.ts'
 import { projectSettings } from '../projects/settings.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { moveDealTasks } from '../tasks/deal-transfer.ts'
+import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
 import { dateStatusProblem, readMoment, sameMoment } from './dates.ts'
 import {
@@ -76,6 +77,7 @@ import {
   updateDealProductRoute,
 } from './lines-openapi.ts'
 import {
+  addParticipantRoute,
   archiveRoute,
   createDealRoute,
   dealInputHook,
@@ -87,9 +89,14 @@ import {
   ownerRoute,
   patchDealRoute,
   putDealLabelRoute,
+  removeParticipantRoute,
   reopenRoute,
+  restoreDealRoute,
   stageRoute,
+  trashDealRoute,
   unarchiveRoute,
+  updateParticipantRoute,
+  upsellRoute,
   winRoute,
 } from './openapi.ts'
 import { ownerAllowed } from './scope.ts'
@@ -114,6 +121,7 @@ import {
   lockDealContacts,
   MAX_LOST_COMMENT_LENGTH,
   MAX_LOST_REASON_TEXT_LENGTH,
+  MAX_ROLE_LENGTH,
   MAX_TITLE_LENGTH,
   mergedDealIds,
   type Result,
@@ -160,8 +168,6 @@ import {
 //   проигрыш, открыть заново, архив и перенос — теми же функциями, что сессия. У ключа нет
 //   «себя»: охват «свои» и «команда» дают только общую очередь, любое назначение ответственного —
 //   «передача сделок».
-
-const MAX_ROLE_LENGTH = 100
 
 /** Что меняет действие: столбцы сделки, значения или выражения SQL (now()). */
 type DealSet = UpdateObject<Database, 'deal'>
@@ -1399,7 +1405,7 @@ export async function trashDeal(ctx: DealContext, id: string): Promise<Result<nu
   if (!found.ok) return found
   const { deleted_at } = await ctx.db
     .updateTable('deal')
-    .set({ deleted_at: sql`now()`, deleted_by: ctx.actorId })
+    .set({ deleted_at: sql`now()`, ...trashedBy(ctx) })
     .where('id', '=', id)
     .returning('deleted_at')
     .executeTakeFirstOrThrow()
@@ -1426,7 +1432,7 @@ export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<
   const written = await guardedWrite(ctx, () =>
     ctx.db
       .updateTable('deal')
-      .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
+      .set({ ...OUT_OF_TRASH, updated_at: sql`now()` })
       .where('id', '=', id)
       .execute(),
   )
@@ -1778,19 +1784,25 @@ export function dealsRoutes({
   app.post('/:id/take', edit, async (c) =>
     respond(c, await takeDeal(await dealContext(c), c.req.param('id'))),
   )
-  app.post('/:id/upsell', requirePermission('deals', 'create'), async (c) =>
-    respond(
-      c,
-      await createUpsell(c, await dealContext(c), c.req.param('id'), stageRequirements),
-      201,
-    ),
+  app.openapi(
+    upsellRoute,
+    async (c) =>
+      typed(respond(c, await createUpsell(c, await dealContext(c), id(c), stageRequirements), 201)),
+    dealInputHook,
   )
-  app.delete('/:id', requirePermission('deals', 'delete'), async (c) => {
-    const outcome = await trashDeal(await dealContext(c), c.req.param('id'))
-    return outcome.ok ? c.body(null, 204) : fail(c, outcome)
-  })
-  app.post('/:id/restore', requirePermission('trash', 'edit'), async (c) =>
-    respond(c, await restoreDeal(await dealContext(c), c.req.param('id'))),
+  // Корзина (тикет crm-integrations-api/30): убрать и вернуть может и ключ, стереть — только сессия.
+  app.openapi(
+    trashDealRoute,
+    async (c) => {
+      const outcome = await trashDeal(await dealContext(c), id(c))
+      return typed(outcome.ok ? c.body(null, 204) : fail(c, outcome))
+    },
+    dealInputHook,
+  )
+  app.openapi(
+    restoreDealRoute,
+    async (c) => typed(respond(c, await restoreDeal(await dealContext(c), id(c)))),
+    dealInputHook,
   )
   app.delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) => {
     const id = c.req.param('id')
@@ -1799,23 +1811,26 @@ export function dealsRoutes({
     await recordInRequest(c, { action: 'deal.purged', entity: { type: 'deal', id } })
     return c.body(null, 204)
   })
-  app.post('/:id/participants', edit, async (c) =>
-    respond(c, await addParticipant(c, await dealContext(c), c.req.param('id')), 201),
+  const contactId = (c: Ctx) => c.req.param('contactId') ?? ''
+  app.openapi(
+    addParticipantRoute,
+    async (c) => typed(respond(c, await addParticipant(c, await dealContext(c), id(c)), 201)),
+    dealInputHook,
   )
-  app.put('/:id/participants/:contactId', edit, async (c) =>
-    respond(
-      c,
-      await updateParticipant(c, await dealContext(c), c.req.param('id'), c.req.param('contactId')),
-    ),
+  app.openapi(
+    updateParticipantRoute,
+    async (c) =>
+      typed(respond(c, await updateParticipant(c, await dealContext(c), id(c), contactId(c)))),
+    dealInputHook,
   )
-  app.delete('/:id/participants/:contactId', edit, async (c) => {
-    const outcome = await removeParticipant(
-      await dealContext(c),
-      c.req.param('id'),
-      c.req.param('contactId'),
-    )
-    return outcome.ok ? c.body(null, 204) : fail(c, outcome)
-  })
+  app.openapi(
+    removeParticipantRoute,
+    async (c) => {
+      const outcome = await removeParticipant(await dealContext(c), id(c), contactId(c))
+      return typed(outcome.ok ? c.body(null, 204) : fail(c, outcome))
+    },
+    dealInputHook,
+  )
   const lineId = (c: Ctx) => c.req.param('lineId') ?? ''
   app.openapi(
     addDealProductRoute,

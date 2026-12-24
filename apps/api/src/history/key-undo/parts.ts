@@ -7,6 +7,7 @@ import { dealContextOf } from '../../deals/store.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
+import { OUT_OF_TRASH } from '../../trash/mark.ts'
 import {
   CONTACT_UNDO_BASE,
   DEAL_UNDO_BASE,
@@ -30,7 +31,8 @@ import {
 // от любого автора (человек, другой ключ, тот же ключ вне периода, источник регистраций, массовая
 // операция, другой откат), кроме откатываемых операций и самого отката:
 //
-// - заметка и файл — в корзину тикета 02 (trash/attached.ts); право — право на запись, к которой
+// - заметка и файл — в корзину тикета 02 (trash/attached.ts); файл ключа — так же, а убранный ключом
+//   в корзину возвращается, возвращённый — уходит обратно (тикет crm-integrations-api/30); право — право на запись, к которой
 //   они прикреплены, для того же действия (убрать — «удалять», как удаление чужой заметки);
 // - строка товаров — удаляется, как удаление строки руками (deals/lines.ts, removeLine): с
 //   историей `products` сделки от имени того, кто откатывает; право — «сделки: изменять» и
@@ -151,6 +153,23 @@ async function parentScope(
   return ids.length === 0 ? new Set() : inScope(trx, ids, ctx, purpose)
 }
 
+/** Вернуть заметку или файл из корзины: право — «корзина: изменять», как у маршрута `…/restore`. */
+async function untrashAttached(
+  trx: Transaction<Database>,
+  table: AttachedType,
+  id: string,
+  deletedAt: Date | string,
+  ctx: UndoContext,
+): Promise<void> {
+  if (!can(ctx.access.permissions, 'trash', 'edit')) throw new UndoRefusal('PERMISSION_DENIED')
+  await trx.updateTable(table).set(OUT_OF_TRASH).where('id', '=', id).execute()
+  await recordChanges(
+    { db: trx, projectId: ctx.projectId, actorId: ctx.actorId },
+    { type: table, id },
+    [{ field: 'deletedAt', before: new Date(deletedAt).toISOString(), after: null }],
+  )
+}
+
 /**
  * Заметка: основа вложения и поля истории тикета 12 — `text` (прежний текст) и `deletedAt`
  * (корзина, куда её положил ключ). Право — «изменять» запись, к которой она прикреплена
@@ -194,17 +213,7 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
         // Ключ заметку только кладёт в корзину (null → время); вернуть из корзины может лишь
         // человек, а его правки откатом ключа не откатываются.
         if (value !== null) throw new UndoRefusal('INVALID_VALUE')
-        if (note.deleted_at === null) continue
-        if (!can(ctx.access.permissions, 'trash', 'edit'))
-          throw new UndoRefusal('PERMISSION_DENIED')
-        await trx
-          .updateTable('note')
-          .set({ deleted_at: null, deleted_by: null, deleted_by_api_key_id: null })
-          .where('id', '=', id)
-          .execute()
-        await recordChanges(author, { type: 'note', id }, [
-          { field: 'deletedAt', before: new Date(note.deleted_at).toISOString(), after: null },
-        ])
+        if (note.deleted_at !== null) await untrashAttached(trx, 'note', id, note.deleted_at, ctx)
       } else {
         throw new Error(`откат заметки: поле ${field} без обработчика`)
       }
@@ -212,7 +221,40 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
   },
 }
 
-export const FILE_UNDO_BASE: UndoHandlerPart = attachedBase('file', 'FILE_NOT_FOUND')
+const FILE_BASE = attachedBase('file', 'FILE_NOT_FOUND')
+
+/**
+ * Файл: основа вложения и `deletedAt` в обе стороны (тикет crm-integrations-api/30) — ключ и убирает
+ * файлы в корзину, и возвращает. Обратно в корзину — с правом «удалять» запись файла.
+ */
+export const FILE_UNDO_BASE: UndoHandlerPart = {
+  ...FILE_BASE,
+  fields: new Set(['deletedAt']),
+  async revert(trx, id, values, ctx) {
+    for (const { value } of values) {
+      const file = await trx
+        .selectFrom('file')
+        .select('deleted_at')
+        .where('id', '=', id)
+        .executeTakeFirst()
+      if (!file) throw new UndoRefusal('FILE_NOT_FOUND')
+      if ((file.deleted_at === null) === (value === null)) continue
+      if (file.deleted_at !== null) {
+        await untrashAttached(trx, 'file', id, file.deleted_at, ctx)
+        continue
+      }
+      if (!(await FILE_BASE.inScope?.(trx, [id], ctx, 'trash'))?.has(id)) {
+        throw new UndoRefusal('PERMISSION_DENIED')
+      }
+      const deletedAt = await trashAttached(trx, 'file', id, ctx.actorId)
+      await recordChanges(
+        { db: trx, projectId: ctx.projectId, actorId: ctx.actorId },
+        { type: 'file', id },
+        [{ field: 'deletedAt', before: null, after: deletedAt?.toISOString() }],
+      )
+    }
+  },
+}
 
 /** Строки товаров `ids` и их сделки. */
 function lineRows(trx: Transaction<Database>, ids: readonly string[]) {
@@ -337,7 +379,7 @@ function attachedEdits(type: EntityType): UndoHandlerPart {
           from note n
           where ${sql.ref(`n.${column}`)} = ${id} and ${notCreatedBy('note', 'n')}
           union all
-          select f.created_at, f.author_id::text, null, null
+          select f.created_at, f.author_id::text, f.author_api_key_id::text, null
           from file f
           where ${sql.ref(`f.${column}`)} = ${id} and ${notCreatedBy('file', 'f')}
           ${registrations}

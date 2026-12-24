@@ -350,7 +350,7 @@ function branch(
     case 'file':
       return sql`
         select 'file'::text as kind, f.id, f.created_at as occurred_at, f.author_id as actor_id,
-          null::uuid as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after, f.external_url as text,
+          f.author_api_key_id as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after, f.external_url as text,
           null::timestamptz as updated_at, f.name, f.content_type, f.size,
           null::uuid as merged_deal_id, null::uuid as operation_id
         from file f
