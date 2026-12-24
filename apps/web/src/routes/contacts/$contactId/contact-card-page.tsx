@@ -330,7 +330,7 @@ function ContactCardScreen({
             />
             {/* Владелец видит контакт без чужих сделок, задач и заявок (тикет crm-deals/30):
                 карточка говорит, что они есть, без чисел и названий. */}
-            {record.hasHiddenRecords && <p className="record-card__muted">{t('hiddenRecords')}</p>}
+            {record.hasHiddenRecords && <p className="record-card__stub">{t('hiddenRecords')}</p>}
           </section>
           {/* Регистрации по всем сделкам контакта (тикет crm-intake/09): видны тому, кто видит
               сделки. */}
