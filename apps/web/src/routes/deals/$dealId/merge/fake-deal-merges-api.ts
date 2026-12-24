@@ -1,4 +1,3 @@
-import { isPhoneLike } from '@alpi/shared'
 import { findsContact } from '../../../../components/contact-form/fake-contact-search.ts'
 import {
   type FakeMergeState,
@@ -60,13 +59,12 @@ export function fakeDealMergesApi({
       const text = query.toLocaleLowerCase()
       const contactOf = (item: DealCard) =>
         cards.contacts.find((contact) => contact.id === item.primaryContactId)
-      // Телефон и email — по основному контакту, имя контакта сделку не находит: как на сервере.
-      const byContact = isPhoneLike(query) || query.includes('@')
+      // По названию или по основному контакту: имя (тикет crm-deals/31), телефон, email.
       const found = (item: DealCard) => {
         const contact = contactOf(item)
         return (
           item.title.toLocaleLowerCase().includes(text) ||
-          (byContact && contact !== undefined && findsContact(contact, query))
+          (contact !== undefined && findsContact(contact, query))
         )
       }
       return cards.deals

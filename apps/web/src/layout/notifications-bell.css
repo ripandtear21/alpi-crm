@@ -70,6 +70,12 @@
   color: var(--ink-2);
 }
 
+/* Оба выбора одной ширины; подпись занимает остальное место. */
+.notifications__settings select {
+  flex: none;
+  width: 148px;
+}
+
 .notifications__list {
   margin: 0;
   padding: 0;

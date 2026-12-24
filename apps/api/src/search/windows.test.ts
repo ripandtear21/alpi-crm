@@ -189,6 +189,42 @@ describe('поиск клиента в окнах', () => {
     expect(ids((await search(manager, 'малюв')).items)).toEqual([myDeal])
   })
 
+  it('слияние сделок: сделка находится и по имени клиента, чужая — нет (тикет crm-deals/31)', async () => {
+    for (const q of ['ганн', 'Гана']) {
+      expect((await search(manager, q)).items, q).toMatchObject([
+        { id: myDeal, contact: { firstName: 'Ганна' } },
+      ])
+    }
+    expect(ids((await search(admin, 'чужа')).items)).toEqual([foreignDeal])
+    // Чужая сделка менеджеру не видна; чужой клиент видной сделки по имени её не находит.
+    for (const user of [manager, mixed, dealsOnly]) {
+      expect(await search(user, 'чужа')).toEqual({ items: [], hasMore: false })
+    }
+    // Шапке клиента показывает своя группа: там поиск сделок прежний.
+    expect((await search(admin, 'ганн', false)).items).toEqual([])
+  })
+
+  it('слияние сделок: выше — где имя или название похоже больше; сделка по «#номеру» — первой', async () => {
+    const named = await contact('Орхідея', [], { owner: manager.id })
+    const byName = await deal('Без назви', named, manager.id)
+    const byTitle = await deal('Орхідейний сад', null, manager.id)
+    const both = await deal('Орхідея — курс', named, manager.id)
+    expect(ids((await search(manager, 'Орхідея')).items)).toEqual([byName, both, byTitle])
+    const numbered = await deal('Лист 4455', null, manager.id)
+    const linked = await deal('За номером', null, manager.id)
+    await h.owner
+      .insertInto('external_link')
+      .values({
+        project_id: project,
+        entity_type: 'deal',
+        entity_id: linked,
+        source: 'pipedrive',
+        external_id: '4455',
+      })
+      .execute()
+    expect(ids((await search(manager, '#4455')).items)).toEqual([linked, numbered])
+  })
+
   it('клиент вне охвата не находится и не считается — ни по номеру, ни по email', async () => {
     // Часть номера есть у обоих клиентов: администратор видит двоих, менеджер — своего.
     expect(ids(await contacts(admin, '067 1234')).sort()).toEqual([mine, foreign].sort())
@@ -220,6 +256,16 @@ describe('поиск клиента в окнах', () => {
     expect((await search(admin, '067 123 45 67', false)).items).toEqual([])
     const [found] = (await search(admin, 'співу', false)).items
     expect(found).not.toHaveProperty('contact')
+  })
+
+  it('слияние сделок: в ответе только сделки — контактов и организаций нет', async () => {
+    for (const q of ['Ганна', '067 123 45 67']) {
+      const path = `/v1/search?deals_by_contact=true&q=${encodeURIComponent(q)}`
+      const body = (await (await admin.api('GET', path, { project })).json()) as SearchResponse
+      expect(ids(body.deals.items), q).toEqual([myDeal])
+      const none = { items: [], hasMore: false }
+      expect(body, q).toMatchObject({ contacts: none, organizations: none })
+    }
   })
 
   it('сделка без контакта находится по названию и по номеру Pipedrive, контакт — null; чужая — нет', async () => {

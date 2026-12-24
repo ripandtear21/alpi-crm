@@ -20,6 +20,7 @@ import {
   type FilterOptions,
   firstCondition,
   hasBadDate,
+  hasBadPhone,
 } from './condition-row.tsx'
 import type { FilterMenuApi } from './filter-menu-api.ts'
 import { filterMenuKeys, savedFiltersQuery } from './filter-menu-queries.ts'
@@ -114,10 +115,12 @@ export function QuickConditions({
     return parsed.ok ? undefined : parsed.error.listLimit
   }
 
-  // Недописанная дата и лишнее значение списка (тикет crm-deals/19) условие не снимают: список не
-  // должен вдруг показать все записи.
+  // Недописанная дата, телефон без цифр (тикет crm-filters/43) и лишнее значение списка (тикет
+  // crm-deals/19) условие не снимают: список и «вибрати всі за фільтром» не должны вдруг взять все
+  // записи.
   const isBad = (draft: Draft) =>
-    exceededLimit(draft) !== undefined || (hasBadDate(draft.value) && !complete(draft))
+    exceededLimit(draft) !== undefined ||
+    ((hasBadDate(draft.value) || hasBadPhone(entity, draft)) && !complete(draft))
 
   function update(edited: Draft[]) {
     const next = edited.map((draft) => ({

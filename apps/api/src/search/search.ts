@@ -14,6 +14,7 @@ import { isoOrNull } from '../pipelines/directory.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
 import {
+  CONTACT_NAME,
   type ContactMatch,
   candidates,
   contactCandidates,
@@ -21,6 +22,8 @@ import {
   GROUP_SIZE,
   MAX_QUERY_LENGTH,
   MIN_QUERY_LENGTH,
+  NEAREST_ROWS,
+  nearestRows,
   parseMatch,
   rankedRows,
   type TextMatches,
@@ -56,10 +59,13 @@ import {
 //   Скрытое не попадает ни в выдачу, ни в признак «есть ещё»: берётся GROUP_SIZE + 1 строк уже
 //   после охвата. Корзина не находится; архивные сделки находятся с отметкой archivedAt.
 // - `deals_by_contact=true` — выбор сделки в окне слияния (тикет crm-deals/19): телефон и email ищут
-//   ещё и сделки — по основному контакту (dealsOfContactsQuery), а у найденных сделок приходит этот
-//   контакт с номерами. Шапка параметра не шлёт: там клиент — отдельной группой. Контакт вне охвата
-//   или без права «контакты: смотреть» сделку не находит и в ответе не назван: иначе по ответу
-//   узнали бы его номер.
+//   ещё и сделки — по основному контакту (dealsOfContactsQuery), имя — тоже (dealsByNameQuery, тикет
+//   crm-deals/31), а у найденных сделок приходит этот контакт с номерами. Окну нужны только
+//   сделки, поэтому группы контактов и организаций с параметром пустые. Шапка его не шлёт: там
+//   клиент — отдельной группой. Контакт вне охвата или без права «контакты: смотреть» сделку не
+//   находит и в ответе не назван: иначе по ответу узнали бы его номер.
+// - Часть номера или email, общая почти для всех («380»), ищется сначала среди первых записей в
+//   порядке выдачи (nearestRows, match.ts, тикет crm-deals/31).
 
 /** Группа результатов одного типа. */
 export interface SearchGroup<T> {
@@ -162,25 +168,40 @@ export function dealsQuery(
 /**
  * Сделки по телефону или email основного контакта, новые сверху; ещё — с этими цифрами в названии
  * и сделка по номеру Pipedrive (первой). `contacts` — охват чтения контактов; null — права нет.
+ * `nearest` — только среди самых новых сделок охвата (nearestRows, match.ts).
  */
 export function dealsOfContactsQuery(
   db: Kysely<Database>,
   query: SearchQuery,
   scopes: { deals: Scope; contacts: Scope | null },
   viewer: Viewer,
+  nearest = false,
 ) {
   const linked = query.pipedriveId === null ? null : pipedriveLinked('deal', query.pipedriveId)
-  let found = sql`${candidates('deal_search', sql`text ilike ${likePattern(query.q)}`)}`
+  const from = sql.table(nearest ? 'newest' : 'deal')
+  const titled = candidates('deal_search', sql`text ilike ${likePattern(query.q)}`)
+  let found = nearest ? sql`select id from newest where id in ${titled}` : sql`${titled}`
   if (linked !== null) found = sql`${found} union ${linked}`
   if (scopes.contacts !== null) {
     const contactScope = scopes.contacts
-    const contacts = db
+    let contacts = db
       .selectFrom('contact')
       .select('id')
       .where('id', 'in', contactCandidates(query))
       .where('deleted_at', 'is', null)
       .where((eb) => contactScopePredicate(eb, contactScope, viewer))
-    found = sql`${found} union (select d.id from deal d where d.primary_contact_id in ${contacts})`
+    if (nearest) {
+      contacts = contacts.where('id', 'in', sql<string>`(select primary_contact_id from newest)`)
+    }
+    found = sql`${found} union (select d.id from ${from} d where d.primary_contact_id in ${contacts})`
+  }
+  if (nearest) {
+    found = sql`with newest as materialized (
+      select id, primary_contact_id from deal
+      where deleted_at is null and merged_into_id is null
+        and ${dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer)}
+      order by created_at desc, id limit ${NEAREST_ROWS}
+    ) ${found}`
   }
   let ordered = db
     .selectFrom('deal')
@@ -193,6 +214,54 @@ export function dealsOfContactsQuery(
   return ordered
     .orderBy('created_at', 'desc')
     .orderBy('id')
+    .limit(GROUP_SIZE + 1)
+}
+
+/**
+ * Сделки по тексту — в названии или в имени основного контакта; выше та, у которой одно из двух
+ * больше похоже, сделка по номеру Pipedrive — первой. `scopes` — как у dealsOfContactsQuery.
+ */
+export function dealsByNameQuery(
+  db: Kysely<Database>,
+  query: SearchQuery & { kind: 'text' },
+  scopes: { deals: Scope; contacts: Scope | null },
+  viewer: Viewer,
+  matches: TextMatches = 'all',
+) {
+  const titled = candidates('deal_search', textMatch(query.q, query.pattern, matches))
+  let found = sql`select id, word_similarity(${query.q}, title) as rank from deal where id in ${titled}`
+  if (query.pipedriveId !== null) {
+    // Похожесть не больше 1.
+    found = sql`${found} union all select id, 2 from deal where id in ${pipedriveLinked('deal', query.pipedriveId)}`
+  }
+  if (scopes.contacts !== null) {
+    const contactScope = scopes.contacts
+    const contacts = db
+      .selectFrom('contact')
+      .select(['id', sql<number>`word_similarity(${query.q}, ${CONTACT_NAME})`.as('rank')])
+      .where('id', 'in', contactCandidates(query, matches))
+      .where('deleted_at', 'is', null)
+      .where((eb) => contactScopePredicate(eb, contactScope, viewer))
+    found = sql`${found} union all
+      select d.id, c.rank from ${contacts} c join deal d on d.primary_contact_id = c.id`
+  }
+  return db
+    .selectFrom('deal')
+    .innerJoin(
+      sql<{
+        id: string
+        rank: number
+      }>`(select id, max(rank) as rank from (${found}) f group by id)`.as('found'),
+      'found.id',
+      'deal.id',
+    )
+    .select(DEAL_COLUMNS.map((column) => `deal.${column}` as const))
+    .where('deal.deleted_at', 'is', null)
+    .where('deal.merged_into_id', 'is', null)
+    .where(dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer))
+    .orderBy('found.rank', 'desc')
+    .orderBy('deal.title')
+    .orderBy('deal.id')
     .limit(GROUP_SIZE + 1)
 }
 
@@ -260,18 +329,20 @@ async function search(
   const seesContacts = can(permissions, 'contacts', 'view')
 
   // Запросы идут по очереди: у транзакции проекта одно соединение.
-  const dealRows = !can(permissions, 'deals', 'view')
-    ? []
-    : dealsByContact && query.kind !== 'text'
-      ? await dealsOfContactsQuery(
-          db,
-          query,
-          { deals: deals.read, contacts: seesContacts ? contacts.read : null },
-          viewer,
-        ).execute()
-      : searchesDeals(query)
-        ? await rankedRows(db, (matches) => dealsQuery(db, query, deals.read, viewer, matches))
+  const dealScopes = { deals: deals.read, contacts: seesContacts ? contacts.read : null }
+  const findDeals = () => {
+    if (!dealsByContact) {
+      return searchesDeals(query)
+        ? rankedRows(db, (matches) => dealsQuery(db, query, deals.read, viewer, matches))
         : []
+    }
+    return query.kind === 'text'
+      ? rankedRows(db, (matches) => dealsByNameQuery(db, query, dealScopes, viewer, matches))
+      : nearestRows(db, query, (nearest) =>
+          dealsOfContactsQuery(db, query, dealScopes, viewer, nearest),
+        )
+  }
+  const dealRows = can(permissions, 'deals', 'view') ? await findDeals() : []
   const dealContacts =
     dealsByContact && seesContacts
       ? await contactsOfDeals(
@@ -281,14 +352,19 @@ async function search(
           viewer,
         )
       : new Map<string, DealContact>()
-  // Телефон и email — без ступеней: похожесть имени в их порядке не участвует.
-  const contactRows = !seesContacts
-    ? []
-    : query.kind === 'text'
-      ? await rankedRows(db, (matches) => contactsQuery(db, query, contacts.read, viewer, matches))
-      : await contactsQuery(db, query, contacts.read, viewer).execute()
+  // Телефон и email — без ступеней похожести: похожесть имени в их порядке не участвует.
+  const contactRows =
+    !seesContacts || dealsByContact
+      ? []
+      : query.kind === 'text'
+        ? await rankedRows(db, (matches) =>
+            contactsQuery(db, query, contacts.read, viewer, matches),
+          )
+        : await nearestRows(db, query, (nearest) =>
+            contactsQuery(db, query, contacts.read, viewer, 'all', undefined, nearest),
+          )
   const organizationRows =
-    can(permissions, 'organizations', 'view') && query.kind === 'text'
+    can(permissions, 'organizations', 'view') && query.kind === 'text' && !dealsByContact
       ? await rankedRows(db, (matches) => organizationsQuery(db, query, matches))
       : []
   // Сделка без контакта (тикет crm-deals/20) находится по названию и номеру, контакт у неё — null.

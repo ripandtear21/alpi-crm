@@ -63,6 +63,7 @@
     "remove": "Видалити умову",
     "apply": "Застосувати",
     "invalid": "Заповніть значення в усіх умовах.",
+    "phoneNoDigits": "Введіть хоча б одну цифру номера.",
     "tooManyValues": "Забагато значень в одній умові: можна вибрати не більше {{n}}.",
     "yes": "Так",
     "no": "Ні",
@@ -175,6 +176,8 @@
     },
     "contacts": {
       "name": "Ім'я",
+      "phone": "Телефон",
+      "email": "Email",
       "language": "Мова",
       "jobTitle": "Посада",
       "birthday": "День народження",
@@ -226,7 +229,10 @@
       "pageUrl": "Сторінка",
       "utmSource": "UTM source",
       "utmMedium": "UTM medium",
-      "utmCampaign": "UTM campaign"
+      "webinar": "Вебінар",
+      "utmCampaign": "UTM campaign",
+      "utmContent": "UTM content",
+      "utmTerm": "UTM term"
     }
   },
   "values": {
@@ -287,6 +293,15 @@
     "was": "був"
   },
   "opsByType": {
+    "phone": {
+      "contains": "містить цифри",
+      "empty": "немає",
+      "not_empty": "є"
+    },
+    "email": {
+      "empty": "немає",
+      "not_empty": "є"
+    },
     "date": {
       "eq": "є",
       "neq": "не є",

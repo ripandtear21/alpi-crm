@@ -708,13 +708,14 @@ describe('карточка контакта: слияние (тикет crm-inta
 
   // Тикет crm-deals/19.
   it.each([
+    ['имя', 'олег', '+380 67 123 4567'],
     ['часть номера', '123 45', '+380 67 123 4567'],
     ['номер в другой записи', '067 123-45-67', '+380 67 123 4567'],
     ['второй номер контакта', '212 34', '032 212 34 56'],
-    ['email', 'oleg@', 'oleg@example.test · +380 67 123 4567'],
+    ['email', 'oleg@', '+380 67 123 4567'],
   ])(
-    'поиск второго контакта, %s: контакт находится, в строке виден номер',
-    async (_label, q, hint) => {
+    'поиск второго контакта, %s: контакт находится, в строке видны email и номер',
+    async (_label, q, phone) => {
       const found = {
         ...other(),
         phones: ['+380671234567', '032 212 34 56'],
@@ -726,7 +727,7 @@ describe('карточка контакта: слияние (тикет crm-inta
       const search = within(dialog).getByRole('combobox', { name: "З яким контактом об'єднати" })
       fireEvent.change(search, { target: { value: q } })
       const option = await within(dialog).findByRole('option')
-      expect(option.textContent).toBe(`Олег Коваль${hint}`)
+      expect(option.textContent).toBe(`Олег Ковальoleg@example.test · ${phone}`)
     },
   )
 

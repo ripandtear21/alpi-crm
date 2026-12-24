@@ -119,6 +119,59 @@ describe('экран «Задачі»: выбор меню «Фільтр» в �
     await waitFor(() => expect(search(router)).toEqual({ filter_id: callback.id }))
   }, 20_000)
 
+  it('ссылка утреннего напоминания: «Період» на этот день, «Я» вместо прежнего выбора; день из адреса уходит; повторный переход — снова (тикет crm-tasks/18)', async () => {
+    const { router } = setup()
+    await screen.findByRole('heading', { level: 1, name: 'Задачі' })
+    await router.navigate({ href: '/p/alpi/tasks?owner=all' })
+    await screen.findByRole('button', { name: 'Фільтр: Усі задачі' })
+    const pressed = (name: string) =>
+      screen.getByRole('button', { name }).getAttribute('aria-pressed')
+
+    for (const [day, shown] of [
+      ['2026-12-03', []],
+      [TODAY, ['Передзвонити клієнту', 'Звичайний дзвінок']],
+    ] as const) {
+      await userEvent.click(screen.getByRole('button', { name: 'Завтра' }))
+      expect(pressed('Період')).toBe('false')
+      await router.navigate({ href: `/p/alpi/tasks?owner=me&day=${day}` })
+      await waitFor(() => expect(pressed('Період')).toBe('true'))
+      await waitFor(() => expect(search(router)).toEqual({ owner: 'me' }))
+      await screen.findByRole('button', { name: 'Фільтр: Я' })
+      await waitFor(async () => expect((await subjects()).sort()).toEqual([...shown].sort()))
+    }
+
+    // Новый экран — тот же день; не дата — обычный список.
+    await router.navigate({ href: '/p/alpi/reports' })
+    await router.navigate({ href: `/p/alpi/tasks?owner=me&day=${TODAY}` })
+    await waitFor(() => expect(pressed('Період')).toBe('true'))
+    await waitFor(() => expect(search(router)).toEqual({ owner: 'me' }))
+    await router.navigate({ href: '/p/alpi/reports' })
+    await router.navigate({ href: '/p/alpi/tasks?owner=me&day=tomorrow' })
+    await waitFor(() => expect(pressed('Список справ')).toBe('true'))
+  }, 20_000)
+
+  it('ссылка утреннего напоминания снимает запомненные чипы типов и условия: видны все задачи дня (тикет crm-tasks/18)', async () => {
+    const { router } = setup()
+    await screen.findByRole('heading', { level: 1, name: 'Задачі' })
+    const chip = async (name: string) =>
+      within(screen.getByRole('group', { name: 'Типи задач' })).findByRole('button', { name })
+    const all = ['Звичайний дзвінок', 'Передзвонити клієнту']
+    const link = `/p/alpi/tasks?owner=me&day=${TODAY}`
+    const onlyCallback = `/p/alpi/tasks?q=${encodeURIComponent(
+      JSON.stringify([{ field: 'type', op: 'eq', value: CALLBACK }]),
+    )}`
+    // Экран открыт — и экран открывается заново, с выбором из памяти браузера.
+    for (const leave of [false, true]) {
+      await router.navigate({ href: onlyCallback })
+      await userEvent.click(await chip('Дзвінок'))
+      await waitFor(async () => expect(await subjects()).toEqual([]))
+      if (leave) await router.navigate({ href: '/p/alpi/reports' })
+      await router.navigate({ href: link })
+      await waitFor(async () => expect((await subjects()).sort()).toEqual(all))
+      expect((await chip('Усі')).getAttribute('aria-pressed')).toBe('true')
+    }
+  }, 20_000)
+
   it('ссылка с `owner=all` открывает «Усі задачі»', async () => {
     const { router } = setup()
     await screen.findByRole('heading', { level: 1, name: 'Задачі' })

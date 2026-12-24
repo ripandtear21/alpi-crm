@@ -1,3 +1,4 @@
+import { findsContact } from '../../components/contact-form/fake-contact-search.ts'
 import { pairsSuffix } from '../contacts/merge/fake-merges-api.ts'
 import type { MergeableDeals } from '../contacts/merge/merges-api.tsx'
 import {
@@ -41,8 +42,13 @@ export function createFakeDuplicatesApi(
     async counts() {
       return counts && { contact: groups.length }
     },
-    async groups() {
-      return { data: structuredClone(groups), next_cursor: null }
+    async groups(_projectId, _cursor, q = '') {
+      if (q !== '') calls.push(`search ${q}`)
+      const found =
+        q === ''
+          ? groups
+          : groups.filter((g) => g.records.some((record) => findsContact(record, q)))
+      return { data: structuredClone(found), next_cursor: null }
     },
     async notDuplicate(_projectId, aId, bId) {
       calls.push(`not-duplicate ${aId} ${bId}`)

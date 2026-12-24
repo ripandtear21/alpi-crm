@@ -17,6 +17,8 @@ import './notifications-bell.css'
 // (apps/api/src/notifications/routes.ts), по сессии, в контексте текущего проекта.
 // «Повторна реєстрація» (тикет crm-intake/17) ведёт в сделку; сделка не видна — «Угода недоступна».
 // «Ваш вхід скинуто» (тикет crm-build/31) — без ссылки: кто сбросил и когда.
+// Утро (тикет crm-tasks/18): «Задача на сьогодні» ведёт в окно задачи, «На сьогодні N задач» — в список
+// своих задач того дня, о котором напомнили. Час — второй выбор, рядом с «Нагадувати за»; можно выключить.
 //
 // Клиент — из контекста, как клиент задач (task-form/tasks-api-context.tsx): по умолчанию
 // настоящий, тесты подставляют свой провайдером.
@@ -27,6 +29,7 @@ export type NotificationKind =
   | 'task_assigned'
   | 'repeat_registration'
   | 'sign_in_reset'
+  | 'task_morning'
 
 /** За сколько минут напоминать — REMINDER_MINUTES там же. */
 export const REMINDER_MINUTES = [0, 5, 10, 15, 30, 60] as const
@@ -39,7 +42,7 @@ export const UNREAD_REFRESH_MS = 30_000
 export interface NotificationItem {
   id: string
   kind: NotificationKind
-  /** Больше 1 — «вам передали N задач». */
+  /** Больше 1 — «вам передали N задач» или «на сьогодні N задач». */
   count: number
   /** null — задачи нет, она в корзине или не видна пользователю. */
   task: {
@@ -54,6 +57,8 @@ export interface NotificationItem {
   /** Форма повторной регистрации. */
   form: string | null
   taskStartAt: string | null
+  /** День утреннего напоминания, YYYY-MM-DD; у остальных — null. */
+  taskDay: string | null
   actor: { type: 'user' | 'api_key'; id: string; name: string } | null
   createdAt: string
   readAt: string | null
@@ -64,14 +69,24 @@ export interface NotificationsPage {
   next_cursor: string | null
 }
 
+/** Настройки напоминаний — NotificationSettings там же. */
+export interface NotificationSettings {
+  reminderMinutes: ReminderMinutes
+  /** Час утреннего напоминания о задачах без времени, 0–23; null — выключено. */
+  morningHour: number | null
+}
+
 export interface NotificationsApi {
   list(projectId: string, cursor?: string | null): Promise<NotificationsPage>
   unreadCount(projectId: string): Promise<number>
   /** Отметить прочитанными: `ids` — эти, без них — все свои. */
   markRead(projectId: string, ids?: readonly string[]): Promise<void>
-  reminderMinutes(projectId: string): Promise<ReminderMinutes>
-  /** `PUT /v1/notifications/settings`. */
-  saveReminderMinutes(projectId: string, minutes: ReminderMinutes): Promise<ReminderMinutes>
+  settings(projectId: string): Promise<NotificationSettings>
+  /** `PUT /v1/notifications/settings`: меняет только то, что передано. */
+  saveSettings(
+    projectId: string,
+    change: Partial<NotificationSettings>,
+  ): Promise<NotificationSettings>
 }
 
 export class NotificationsApiError extends Error {
@@ -117,22 +132,11 @@ export function createNotificationsApi(
     async markRead(projectId, ids) {
       await send(projectId, 'POST', '/read', ids === undefined ? {} : { ids })
     },
-    async reminderMinutes(projectId) {
-      const settings = await send<{ reminderMinutes: ReminderMinutes }>(
-        projectId,
-        'GET',
-        '/settings',
-      )
-      return settings.reminderMinutes
+    settings(projectId) {
+      return send(projectId, 'GET', '/settings')
     },
-    async saveReminderMinutes(projectId, minutes) {
-      const settings = await send<{ reminderMinutes: ReminderMinutes }>(
-        projectId,
-        'PUT',
-        '/settings',
-        { reminderMinutes: minutes },
-      )
-      return settings.reminderMinutes
+    saveSettings(projectId, change) {
+      return send(projectId, 'PUT', '/settings', change)
     },
   }
 }
@@ -157,6 +161,8 @@ export function useNotificationsApi(): NotificationsApi {
 export const notificationsQueryKey = (projectId: string) =>
   projectQueryKey(projectId, 'notifications')
 
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
+
 /** Дата задачи YYYY-MM-DD как ДД.ММ.РРРР и время, если оно есть; без даты — null. */
 function taskStart(task: NonNullable<NotificationItem['task']>): string | null {
   if (task.startDate === null) return null
@@ -180,7 +186,7 @@ export function NotificationsBell({
   const [open, setOpen] = useState(false)
   const [taskId, setTaskId] = useState<string | null>(null)
   /** Какая правка не удалась: строка в списке до следующей правки или закрытия списка. */
-  const [failure, setFailure] = useState<'readFailed' | 'minutesFailed' | null>(null)
+  const [failure, setFailure] = useState<'readFailed' | 'settingsFailed' | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -189,6 +195,7 @@ export function NotificationsBell({
   const panelId = useId()
   const badgeId = useId()
   const selectId = useId()
+  const morningId = useId()
   const key = notificationsQueryKey(projectId)
 
   const unread = useQuery({
@@ -207,7 +214,7 @@ export function NotificationsBell({
   })
   const settings = useQuery({
     queryKey: [...key, 'settings'],
-    queryFn: () => api.reminderMinutes(projectId),
+    queryFn: () => api.settings(projectId),
     enabled: open,
     retry: false,
   })
@@ -217,11 +224,11 @@ export function NotificationsBell({
     onError: () => setFailure('readFailed'),
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   })
-  const saveMinutes = useMutation({
-    mutationFn: (minutes: ReminderMinutes) => api.saveReminderMinutes(projectId, minutes),
+  const saveSettings = useMutation({
+    mutationFn: (change: Partial<NotificationSettings>) => api.saveSettings(projectId, change),
     onMutate: () => setFailure(null),
-    onError: () => setFailure('minutesFailed'),
-    onSuccess: (minutes) => queryClient.setQueryData([...key, 'settings'], minutes),
+    onError: () => setFailure('settingsFailed'),
+    onSuccess: (saved) => queryClient.setQueryData([...key, 'settings'], saved),
   })
 
   // Клик вне колокольчика и Esc закрывают список; Esc возвращает фокус на кнопку.
@@ -257,7 +264,8 @@ export function NotificationsBell({
     if (item.readAt === null) markRead.mutate([item.id])
   }
 
-  function openedDeal(item: NotificationItem) {
+  /** Ссылка уведомления открыла другой экран. */
+  function followed(item: NotificationItem) {
     setOpen(false)
     if (item.readAt === null) markRead.mutate([item.id])
   }
@@ -266,6 +274,11 @@ export function NotificationsBell({
     if (item.kind === 'repeat_registration') return t('notifications.repeatRegistration')
     if (item.kind === 'task_reminder') return t('notifications.reminder')
     if (item.kind === 'sign_in_reset') return t('notifications.signInReset')
+    if (item.kind === 'task_morning') {
+      return item.count > 1
+        ? t('notifications.morningTasks', { count: item.count })
+        : t('notifications.morningTask')
+    }
     return item.count > 1
       ? t('notifications.assignedMany', { count: item.count })
       : t('notifications.assigned')
@@ -327,24 +340,49 @@ export function NotificationsBell({
             </p>
           )}
           {settings.data !== undefined && (
-            <div className="notifications__settings">
-              <label htmlFor={selectId}>{t('notifications.remindBefore')}</label>
-              <Select
-                id={selectId}
-                size="sm"
-                value={String(settings.data)}
-                disabled={saveMinutes.isPending}
-                onChange={(event) =>
-                  saveMinutes.mutate(Number(event.target.value) as ReminderMinutes)
-                }
-              >
-                {REMINDER_MINUTES.map((minutes) => (
-                  <option key={minutes} value={minutes}>
-                    {t('notifications.minutes', { count: minutes })}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            <>
+              <div className="notifications__settings">
+                <label htmlFor={selectId}>{t('notifications.remindBefore')}</label>
+                <Select
+                  id={selectId}
+                  size="sm"
+                  value={String(settings.data.reminderMinutes)}
+                  disabled={saveSettings.isPending}
+                  onChange={(event) =>
+                    saveSettings.mutate({
+                      reminderMinutes: Number(event.target.value) as ReminderMinutes,
+                    })
+                  }
+                >
+                  {REMINDER_MINUTES.map((minutes) => (
+                    <option key={minutes} value={minutes}>
+                      {t('notifications.minutes', { count: minutes })}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="notifications__settings">
+                <label htmlFor={morningId}>{t('notifications.morningAt')}</label>
+                <Select
+                  id={morningId}
+                  size="sm"
+                  value={String(settings.data.morningHour ?? '')}
+                  disabled={saveSettings.isPending}
+                  onChange={({ target }) =>
+                    saveSettings.mutate({
+                      morningHour: target.value === '' ? null : Number(target.value),
+                    })
+                  }
+                >
+                  <option value="">{t('notifications.morningOff')}</option>
+                  {HOURS.map((hour) => (
+                    <option key={hour} value={hour}>
+                      {format.formatTime(`${String(hour).padStart(2, '0')}:00`)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </>
           )}
           {list.isError ? (
             <p className="notifications__note">{t('notifications.failed')}</p>
@@ -375,9 +413,16 @@ export function NotificationsBell({
                     </span>
                   )}
                   {item.deal ? (
-                    <DealLink deal={item.deal} onOpen={() => openedDeal(item)} />
+                    <DealLink deal={item.deal} onOpen={() => followed(item)} />
                   ) : item.kind === 'repeat_registration' ? (
                     <span className="notifications__meta">{t('notifications.dealHidden')}</span>
+                  ) : item.taskDay !== null && item.count > 1 ? (
+                    <>
+                      <span className="notifications__meta">{t('notifications.untimed')}</span>
+                      <DayLink day={item.taskDay} onOpen={() => followed(item)}>
+                        {t('notifications.morningList', { date: format.formatDate(item.taskDay) })}
+                      </DayLink>
+                    </>
                   ) : item.task ? (
                     <button
                       type="button"
@@ -431,6 +476,29 @@ function DealLink({ deal, onOpen }: { deal: { id: string; title: string }; onOpe
       onClick={onOpen}
     >
       {deal.title}
+    </Link>
+  )
+}
+
+/** Свои задачи дня `day` на экране «Задачі». */
+function DayLink({
+  day,
+  onOpen,
+  children,
+}: {
+  day: string
+  onOpen: () => void
+  children: ReactNode
+}) {
+  return (
+    <Link
+      to="/p/$code/tasks"
+      params={{ code: useProjectCode() }}
+      search={{ owner: 'me', day }}
+      className="notifications__task"
+      onClick={onOpen}
+    >
+      {children}
     </Link>
   )
 }

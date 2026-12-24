@@ -6,10 +6,12 @@ import type {
   LostReasonGroupSummary,
   Page,
   PipelineSummary,
+  ProductSummary,
   ProjectAccess,
   ProjectSettings,
 } from '@alpi/shared'
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAYED_HEADER, readPage } from '@alpi/shared'
+import type { NewLineInput } from '../../components/deal-products/new-deal-products.tsx'
 import {
   createFilterMenuApi,
   type FilterMenuApi,
@@ -162,7 +164,9 @@ export interface NewContactInput {
   firstName: string
   lastName: string | null
   phones: string[]
-  /** Значения пользовательских полей нового контакта: его поля «всегда» (тикет crm-fields/04). */
+  /** Нет поля — без email (тикет crm-deals/31). */
+  emails?: string[]
+  /** Значения пользовательских полей нового контакта; его поля «всегда» обязательны (тикет crm-fields/04). */
   custom?: Record<string, unknown>
 }
 
@@ -176,8 +180,10 @@ export interface NewDealInput {
   ownerId: string
   contactId?: string
   contact?: NewContactInput
-  /** Значения пользовательских полей: обязательные на выбранном этапе (тикет crm-fields/04). */
+  /** Значения пользовательских полей; обязательные на выбранном этапе — всегда (тикет crm-fields/04). */
   custom?: Record<string, unknown>
+  /** Строки товаров по порядку, до MAX_NEW_DEAL_LINES (тикет crm-deals/31); нет поля — без товаров. */
+  products?: NewLineInput[]
   /** Организация сделки (тикет crm-pipedrive-look/22); нет поля — без организации. */
   organizationId?: string | null
   /** Ожидаемая дата закрытия, ГГГГ-ММ-ДД; нет поля — без даты. */
@@ -256,6 +262,8 @@ export interface DealsApi {
   take(projectId: string, dealId: string): Promise<void>
   /** `idempotencyKey` — один на попытку: повтор с ним второй сделки не создаёт (create-attempt.tsx). */
   create(projectId: string, input: NewDealInput, idempotencyKey: string): Promise<{ id: string }>
+  /** Каталог товаров вместе с архивными, как у карточки сделки: выбор в окне «Нова угода». */
+  products(projectId: string): Promise<ProductSummary[]>
   searchContacts(projectId: string, text: string): Promise<ContactOption[]>
   /** Открытые сделки контакта в воронке, видимые пользователю (open-deals-hint.tsx). */
   openDeals(projectId: string, contactId: string, pipelineId: string): Promise<OpenDeals>
@@ -355,6 +363,7 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     take: (projectId, dealId) => action(projectId, dealId, 'take'),
     create: (projectId, input, idempotencyKey) =>
       send(projectId, 'POST', '/deals', input, undefined, idempotencyKey),
+    products: (projectId) => send(projectId, 'GET', '/products?includeArchived=true'),
     searchContacts: (projectId, text) =>
       send(projectId, 'GET', `/contacts?${query({ q: text, limit: '10' })}`),
     openDeals: async (projectId, contactId, pipelineId) =>

@@ -3,6 +3,7 @@ import {
   type FilterCondition,
   type FilterGroup,
   groupParts,
+  isCalendarDay,
   isFilterGroup,
   parseFilter,
 } from '@alpi/shared'
@@ -25,6 +26,11 @@ export interface TasksSearch {
   team?: string
   q?: string
   filter?: string
+  /**
+   * День YYYY-MM-DD из ссылки утреннего напоминания (тикет crm-tasks/18): экран открывает «Період» на этот
+   * день, показывает все типы задач и убирает параметр из адреса: быстрых фильтров в адресе нет.
+   */
+  day?: string
 }
 
 const SEARCH_KEYS = ['filter_id', 'owner', 'team', 'q', 'filter'] as const
@@ -46,6 +52,11 @@ export const DEFAULT_TASKS_MENU: ListMenuState = {
 
 export function hasTasksSearch(search: TasksSearch): boolean {
   return SEARCH_KEYS.some((key) => search[key] !== undefined)
+}
+
+/** День из ссылки; нет или не дата — null. */
+export function tasksSearchDay({ day }: TasksSearch): string | null {
+  return isCalendarDay(day) ? day : null
 }
 
 function parseJson(raw: string | undefined): unknown {

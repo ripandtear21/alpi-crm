@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
-import { pathError, problemOf } from '../testing/problem.ts'
 import type { DealsPage } from './board.ts'
 
 // Колонки `contact.phone` и `contact.email` списка сделок у контакта в корзине (тикет
@@ -153,16 +152,13 @@ describe('колонки телефона и email контакта из кор�
     }
   })
 
-  it('выгрузка: колонок телефона и email у неё нет (400), в файле данных контакта нет', async () => {
-    const { trashed, query } = await scenario()
-    for (const column of ['contact.phone', 'contact.email']) {
-      const res = await session(`/v1/deals/export.csv?${query}&columns=title,${column}`)
-      expect(res.status, column).toBe(400)
-      expect(await problemOf(res), column).toEqual(pathError('INVALID_DEAL', 'columns'))
-    }
-    const file = await read(await session(`/v1/deals/export.csv?${query}`))
-    expect(file).toContain('Угода 1')
-    expect(file).toContain('Угода 2')
+  it('выгрузка: телефон и email контакта в корзине пустые, у соседней сделки — на месте (тикет crm-filters/43)', async () => {
+    const { trashed, live, query } = await scenario()
+    const file = await read(await session(`/v1/deals/export.csv?${query}&columns=${COLUMNS}`))
+    expect(file.trimEnd().split('\r\n').slice(1)).toEqual([
+      'Угода 1,,',
+      `Угода 2,${live.phone},${live.email}`,
+    ])
     for (const value of trashed.keys) expect(file).not.toContain(value)
   })
 

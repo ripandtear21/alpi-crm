@@ -15,7 +15,7 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
-import { problemOf } from '../testing/problem.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
 import { NO_TRASH_PURGERS } from '../trash/purge.ts'
 import {
   MAX_PHONE_CONTACTS,
@@ -730,6 +730,50 @@ describe('надсмотрщик за дублями', () => {
       })
       expect(notDuplicate.status).toBe(403)
       expect((await problemOf(notDuplicate)).code).toBe('PERMISSION_DENIED')
+    })
+
+    it('поиск `q`: имя, телефон, email любой записи группы; чужая группа не находится (тикет crm-deals/31)', async () => {
+      const phone = '+380671204567'
+      const one = await insertContact({
+        firstName: 'Зоряна',
+        phones: [phone],
+        createdBy: writeOwn.id,
+      })
+      const two = await insertContact({
+        firstName: 'Лідія',
+        phones: [phone],
+        emails: ['lidia.dup@example.com'],
+        createdBy: writeOwn.id,
+      })
+      const email = fakeEmail()
+      const hidden = await insertContact({
+        firstName: 'Прихована',
+        phones: ['+380671209999'],
+        emails: [email],
+      })
+      const mine = await insertContact({ emails: [email], createdBy: writeOwn.id })
+      await scanProject()
+      const found = async (user: SignedInUser, q: string, more = '') =>
+        (await groupsOf(user, 'contact', `&q=${encodeURIComponent(q)}${more}`)).data.map(
+          (group) => group.recordIds,
+        )
+      const visible = [one, two].sort()
+      const foreign = [hidden, mine].sort()
+      for (const q of ['зорян', 'Зоряно', 'лідія', '067 120 45', '067 120 45 67', 'LIDIA.dup@']) {
+        expect(await found(writeOwn, q), q).toEqual([visible])
+      }
+      // У группы есть запись вне охвата изменения: ни её имя, ни номер, ни email группу не находят.
+      for (const q of ['прихована', '1209999', email]) {
+        expect(await found(admin, q), q).toEqual([foreign])
+        expect(await found(writeOwn, q), q).toEqual([])
+      }
+      expect(await found(admin, '067 120')).toHaveLength(2)
+      expect(await found(admin, '067 120', '&limit=1')).toHaveLength(1)
+      expect(await found(admin, 'невідомий@example.com')).toEqual([])
+      expect(await found(admin, '1')).toHaveLength(2)
+      const long = await call(admin, 'GET', `/v1/duplicates?type=contact&q=${'1'.repeat(201)}`)
+      expect(long.status).toBe(400)
+      expect(await problemOf(long)).toEqual(pathError('INVALID_DUPLICATES', 'q'))
     })
 
     it('ключ API — 403 API_KEY_NOT_ALLOWED', async () => {

@@ -505,6 +505,10 @@
 .ui-combobox .ui-popup {
   right: 0;
 }
+.ui-combobox > .ui-field__error {
+  display: block;
+  margin-top: var(--s-1);
+}
 /* Вне окна место под список не нужно: страницу он прокручивает сам. */
 .ui-combobox__room {
   display: none;

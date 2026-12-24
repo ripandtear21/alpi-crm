@@ -2315,14 +2315,17 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     }
 
     it.each([
+      ['имя клиента', 'вигад', '+380 67 111 2233'],
       ['часть номера', '111 22', '+380 67 111 2233'],
       ['номер в другой записи', '(067) 111-22-33', '+380 67 111 2233'],
       ['второй номер клиента', '212 34', '032 212 34 56'],
-      ['email', 'marko@', 'marko@example.test · +380 67 111 2233'],
-    ])('%s: сделка находится, в строке — клиент и номер', async (_label, query, hint) => {
+      ['email', 'marko@', '+380 67 111 2233'],
+    ])('%s: сделка находится, в строке — клиент, email и номер', async (_label, query, phone) => {
       const dialog = await searchDeal(query)
       const option = await within(dialog).findByRole('option', { name: /Петро/ })
-      expect(option.textContent).toBe(`${SECOND}Марко Вигаданий · ${hint} · Відкрита`)
+      expect(option.textContent).toBe(
+        `${SECOND}Марко Вигаданий · marko@example.test · ${phone} · Відкрита`,
+      )
     })
 
     // Две сделки одного клиента: названия начинаются одинаково, различает их конец.

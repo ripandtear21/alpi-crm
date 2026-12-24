@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEAL_REGISTRATION_COLUMNS,
   DEAL_RELATED_COLUMNS,
   DEFAULT_KANBAN_SORT,
   DEFAULT_LIST_COLUMNS,
@@ -15,10 +16,15 @@ import {
 // канбана и сохранённый выбор канбана. SQL порядка — apps/api/src/deals/sort.test.ts.
 
 describe('сортировка сделок', () => {
-  it('каждая колонка списка сделок, кроме «Мітки» и полей контакта и организации, сортируется, в обе стороны', () => {
+  it('каждая колонка списка сделок, кроме «Мітки», товаров и полей контакта, организации и заявки, сортируется, в обе стороны', () => {
     // Поля контакта и организации (тикет crm-pipedrive-look/16) — без сортировки:
-    // deal-related-columns.test.ts.
-    const unsorted: readonly string[] = ['labels', ...DEAL_RELATED_COLUMNS]
+    // deal-related-columns.test.ts; товары и последняя заявка — deal-list-columns.test.ts.
+    const unsorted: readonly string[] = [
+      'labels',
+      'products',
+      ...DEAL_RELATED_COLUMNS,
+      ...DEAL_REGISTRATION_COLUMNS,
+    ]
     for (const column of LIST_COLUMNS.deals) {
       if (unsorted.includes(column)) continue
       expect(parseSort('deals', `${column}:asc`), column).toEqual({ column, direction: 'asc' })
