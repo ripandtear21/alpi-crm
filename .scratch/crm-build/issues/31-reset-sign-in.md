@@ -35,12 +35,19 @@ Source: пункт 26 и часть пункта 27 решения владел�
 ## Done when
 
 - [ ] Тесты: сброс с паролем и вторым фактором; прежние сессия, пароль и коды не действуют; новый вход проходит до конца.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
 - [ ] Тесты запретов: себе, владельцу системы, участнику чужого проекта, человеку с правами шире, без права, ключом API, с неверным кодом и после предела попыток.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
 - [ ] Тесты имени и email: смена, занятый, другой регистр, сессии завершены.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
 - [ ] Тест: временного пароля нет в журналах и в повторе запроса.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
 - [ ] Тест гонки сброса с начатым входом.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
 - [ ] Тест загрузки из Pipedrive после смены email.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0, users.test.ts и history.test.ts из apps/api/src/pipedrive-sync — тоже · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
+  - evidence: screenshot pass · 28 снимков .scratch/crm-build/evidence/31-*.png, 390 и 1440 px, обе темы · mac dev · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: вход и чужая учётная запись), по снимкам — вид.
