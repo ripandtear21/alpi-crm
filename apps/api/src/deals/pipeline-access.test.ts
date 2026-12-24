@@ -591,7 +591,7 @@ const WRITES: Checks = {
   'POST /v1/contacts': () => [
     {
       path: '/v1/contacts',
-      body: { firstName: 'Ще один', phones: [{ phone: '+380700000001' }] },
+      body: { firstName: 'Ще один', phones: ['+380700000001'] },
       status: 201,
     },
   ],
@@ -889,7 +889,7 @@ describe('воронка, закрытая роли, не видна ни в о�
       (await create<IntakeSourceWithKey>('/v1/intake-sources', { name, pipelineId })).source.id
     const contact = await create('/v1/contacts', {
       firstName: 'Спільний',
-      phones: [{ phone: '+380700000001' }],
+      phones: ['+380700000001'],
       ownerId: manager.id,
     })
     const taskType = await h.owner
