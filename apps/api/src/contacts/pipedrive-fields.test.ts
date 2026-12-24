@@ -284,9 +284,7 @@ describe('должность, день рождения и блок «Из Piped
       )
       const page = await send<ContactListPage>(admin, 'GET', `/v1/contacts/list?filter=${filter}`)
       const names = Object.entries(ids)
-      return page.data
-        .map((row) => names.find(([, id]) => id === row.id)?.[0] ?? row.id)
-        .sort()
+      return page.data.map((row) => names.find(([, id]) => id === row.id)?.[0] ?? row.id).sort()
     }
 
     it('день рождения: точный день, сравнения, «між», «порожньо», относительная дата', async () => {

@@ -26,6 +26,7 @@ import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
+import { ExternalLink, httpsUrl } from '../../ui/external-link.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
@@ -557,6 +558,8 @@ const KNOWN_FIELDS = [
   'firstName',
   'lastName',
   'language',
+  'jobTitle',
+  'birthday',
   'organizationId',
   'possibleDuplicate',
   'phones',
@@ -610,6 +613,8 @@ function RawChange({
         return Array.isArray(value) ? value.map(rawValue).join(', ') || '—' : rawValue(value)
       case 'language':
         return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : rawValue(value)
+      case 'birthday':
+        return format.formatDate(String(value))
       case 'organizationId':
         return t('values.organization')
       case 'ownerId':
@@ -1030,21 +1035,32 @@ function FileBody({
   })
   const error = download.error ?? remove.error
   const warningId = useId()
-  const risky = needsFileWarning(file)
+  // Файл-ссылка: открывается сам внешний адрес, в CRM скачивать нечего.
+  const external = file.url ? httpsUrl(file.url) : null
+  const risky =
+    !file.url && needsFileWarning({ name: file.name, contentType: file.contentType ?? '' })
   return (
     <>
-      <p className="timeline__file">
-        <Button
-          size="sm"
-          variant="quiet"
-          aria-describedby={risky ? warningId : undefined}
-          busy={download.isPending}
-          onClick={() => download.mutate()}
-        >
-          {file.name}
-        </Button>
-        <span className="timeline__file-size">{formatSize(file.size, format)}</span>
-      </p>
+      {file.url ? (
+        <p className="timeline__file">
+          <span aria-hidden="true">🔗</span>
+          {external ? <ExternalLink href={external.href}>{file.name}</ExternalLink> : file.name}
+          {external && <span className="timeline__file-site">{external.hostname}</span>}
+        </p>
+      ) : (
+        <p className="timeline__file">
+          <Button
+            size="sm"
+            variant="quiet"
+            aria-describedby={risky ? warningId : undefined}
+            busy={download.isPending}
+            onClick={() => download.mutate()}
+          >
+            {file.name}
+          </Button>
+          <span className="timeline__file-size">{formatSize(file.size ?? 0, format)}</span>
+        </p>
+      )}
       {risky && (
         <p id={warningId} className="timeline__file-warning">
           {t('file.warning')}

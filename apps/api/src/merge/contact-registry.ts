@@ -59,13 +59,15 @@ type PlainField = keyof typeof PLAIN_FIELDS
 const isPlain = (field: string): field is PlainField => Object.hasOwn(PLAIN_FIELDS, field)
 
 async function contactRow(actor: ChangeAuthor, id: string) {
-  return actor.db
-    .selectFrom('contact')
-    .select(['last_name', 'job_title', 'language', 'organization_id', 'owner_id', 'custom'])
-    // date — текстом: иначе драйвер сдвинет её часовым поясом.
-    .select(sql<string | null>`to_char(birthday, 'YYYY-MM-DD')`.as('birthday'))
-    .where('id', '=', id)
-    .executeTakeFirstOrThrow()
+  return (
+    actor.db
+      .selectFrom('contact')
+      .select(['last_name', 'job_title', 'language', 'organization_id', 'owner_id', 'custom'])
+      // date — текстом: иначе драйвер сдвинет её часовым поясом.
+      .select(sql<string | null>`to_char(birthday, 'YYYY-MM-DD')`.as('birthday'))
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow()
+  )
 }
 
 const FIELDS: MergeRegistryRow = {

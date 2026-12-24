@@ -809,6 +809,20 @@ export function useRecordInlineEdit({
         },
       }
     }
+    if (key === 'jobTitle') {
+      return {
+        initial: row.jobTitle ?? '',
+        input: textInput(label, 'text'),
+        save: (draft) => save({ jobTitle: asText(draft).trim() || null }),
+      }
+    }
+    if (key === 'birthday') {
+      return {
+        initial: row.birthday ?? '',
+        input: textInput(label, 'date'),
+        save: (draft) => save({ birthday: asText(draft) || null }),
+      }
+    }
     if (key === 'phone' || key === 'email') {
       const list = key === 'phone' ? 'phones' : 'emails'
       return {

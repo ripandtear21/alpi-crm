@@ -81,6 +81,34 @@ describe('файлы записи', () => {
     expect(await axeViolations(document.body)).toEqual([])
   })
 
+  // Тикет crm-deals/23: файл-ссылка открывается на своём сайте, CRM его не скачивает.
+  it('ссылка на внешний файл: название, сайт, новая вкладка; удаляется как файл', async () => {
+    const link = {
+      ...file('Програма курсу', ''),
+      file: {
+        name: 'Програма курсу',
+        url: 'https://files.example.com/program.html?tab=1',
+        contentType: null,
+        size: null,
+      },
+    }
+    const api = fakeTimelineApi([link])
+    const download = vi.spyOn(api, 'downloadFile')
+    renderTimeline(api)
+    const list = await screen.findByRole('list', { name: 'Історія' })
+    const shown = within(list).getByRole('link', { name: 'Програма курсу' })
+    expect(shown.getAttribute('href')).toBe('https://files.example.com/program.html?tab=1')
+    expect(shown.getAttribute('target')).toBe('_blank')
+    expect(shown.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(within(list).getByText('files.example.com')).toBeTruthy()
+    expect(within(list).queryByText(/KB|MB|NaN/)).toBeNull()
+    expect(within(list).queryByText(WARNING)).toBeNull()
+    expect(within(list).queryByRole('button', { name: 'Програма курсу' })).toBeNull()
+    expect(within(list).getByRole('button', { name: 'Видалити файл' })).toBeTruthy()
+    expect(download).not.toHaveBeenCalled()
+    expect(await axeViolations(document.body)).toEqual([])
+  })
+
   it('поле выбора файла вид не ограничивает; подсказка — только предел размера', async () => {
     const api = fakeTimelineApi([])
     renderTimeline(api)

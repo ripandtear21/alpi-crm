@@ -25,6 +25,7 @@ import {
   RequiredFieldInputs,
   useMissingFieldsText,
 } from '../custom-fields/required-fields-form.tsx'
+import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import {
@@ -167,6 +168,10 @@ export function ContactFormDialog({
   const [firstName, setFirstName] = useState(contact?.firstName ?? '')
   const [lastName, setLastName] = useState(contact?.lastName ?? '')
   const [language, setLanguage] = useState<ContactLanguage | ''>(contact?.language ?? '')
+  const [jobTitle, setJobTitle] = useState(contact?.jobTitle ?? '')
+  const [birthday, setBirthday] = useState(contact?.birthday ?? '')
+  const [birthdayError, setBirthdayError] = useState<string | null>(null)
+  const dateProblem = useDateProblem()
   const [phones, setPhones] = useState(() => rows((contact?.phones ?? []).map(formatPhone)))
   const [emails, setEmails] = useState(() => rows(contact?.emails ?? []))
   const [chosenOrganization, setChosenOrganization] = useState<{
@@ -278,10 +283,12 @@ export function ContactFormDialog({
     })
     setPhoneErrors(badPhones)
     setEmailErrors(badEmails)
+    const badBirthday = dateProblem('date', birthday, contact?.birthday)
+    setBirthdayError(badBirthday)
     const collected = collectRequired(required, drafts)
     setProblems(collected.ok ? {} : collected.problems)
     if (name === '' || Object.keys(badPhones).length + Object.keys(badEmails).length > 0) return
-    if (!collected.ok) return
+    if (badBirthday !== null || !collected.ok) return
 
     const input: ContactInput = {
       firstName: name,
@@ -290,6 +297,10 @@ export function ContactFormDialog({
       phones: filled(phones).map((row) => row.value.trim()),
       emails: filled(emails).map((row) => row.value.trim()),
     }
+    const newJobTitle = jobTitle.trim() || null
+    if (newJobTitle !== (contact?.jobTitle ?? null)) input.jobTitle = newJobTitle
+    const newBirthday = birthday || null
+    if (newBirthday !== (contact?.birthday ?? null)) input.birthday = newBirthday
     if (contact === null || organizationTouched) {
       input.organizationId = shownOrganization?.id ?? null
     }
@@ -384,6 +395,21 @@ export function ContactFormDialog({
           }}
           newRow={() => ({ key: nextKey.current++, value: '' })}
         />
+        <div className="record-form__pair">
+          <Field label={t('form.jobTitle')}>
+            <Input value={jobTitle} onChange={(e) => setJobTitle(e.target.value)} maxLength={255} />
+          </Field>
+          <Field label={t('form.birthday')} error={birthdayError}>
+            <DateInput
+              type="date"
+              value={birthday}
+              onValue={(value) => {
+                setBirthday(value)
+                setBirthdayError(null)
+              }}
+            />
+          </Field>
+        </div>
         <Field label={t('form.language')}>
           <Select
             value={language}

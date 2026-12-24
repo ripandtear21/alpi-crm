@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
@@ -28,6 +29,7 @@ import { CustomFieldGroups } from '../custom-fields/custom-field-groups.tsx'
 import { customOf, ENTITY_PATH, useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldMember } from '../custom-fields/field-editor.tsx'
 import { useOwnerName, useProjectMembers } from '../custom-fields/project-members.ts'
+import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField, PhoneMatchText } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import '../contact-form/record-card.css'
@@ -110,6 +112,8 @@ export function RecordFields({
         {mode === 'contact' && <NameRow {...row} field="lastName" />}
         <KeysRow {...row} api={api} projectId={projectId} field="phones" />
         <KeysRow {...row} api={api} projectId={projectId} field="emails" />
+        <NameRow {...row} field="jobTitle" />
+        <BirthdayRow {...row} />
         <LanguageRow {...row} />
         <OrganizationRow
           {...row}
@@ -293,7 +297,7 @@ function NameRow({
   canEdit,
   save,
   field,
-}: RowProps & { field: 'firstName' | 'lastName' }) {
+}: RowProps & { field: 'firstName' | 'lastName' | 'jobTitle' }) {
   const { t } = useTranslation('contact-card')
   const edit = useRowEdit(save)
   const current = contact[field] ?? ''
@@ -312,7 +316,7 @@ function NameRow({
       edit.close()
       return
     }
-    void edit.submit(field === 'firstName' ? { firstName: value } : { lastName: value || null })
+    void edit.submit(field === 'firstName' ? { firstName: value } : { [field]: value || null })
   }
 
   return (
@@ -338,7 +342,7 @@ function NameRow({
             setDraft(event.target.value)
             setProblem(null)
           }}
-          maxLength={100}
+          maxLength={field === 'jobTitle' ? 255 : 100}
           autoFocus
         />
       </Field>
@@ -525,6 +529,59 @@ function KeysRow({
           {phone ? t('form.addPhone') : t('form.addEmail')}
         </Button>
       </div>
+    </EditableRow>
+  )
+}
+
+/** День рождения — календарный день: пояс его не сдвигает (formatDate). */
+function BirthdayRow({ contact, canEdit, save }: RowProps) {
+  const { t } = useTranslation('contact-card')
+  const format = useFormat()
+  const dateProblem = useDateProblem()
+  const edit = useRowEdit(save)
+  const current = contact.birthday ?? ''
+  const [draft, setDraft] = useState(current)
+  const [problem, setProblem] = useState<string | null>(null)
+  const label = t('form.birthday')
+
+  const submit = () => {
+    const found = dateProblem('date', draft, current)
+    setProblem(found)
+    if (found !== null) return
+    if (draft === current) {
+      edit.close()
+      return
+    }
+    void edit.submit({ birthday: draft || null })
+  }
+
+  return (
+    <EditableRow
+      label={label}
+      view={current === '' ? <Empty /> : format.formatDate(current)}
+      linked={false}
+      canEdit={canEdit}
+      edit={{
+        ...edit,
+        open: () => {
+          setDraft(current)
+          setProblem(null)
+          edit.open()
+        },
+      }}
+      onSubmit={submit}
+    >
+      <Field label={label} error={problem}>
+        <DateInput
+          type="date"
+          value={draft}
+          onValue={(value) => {
+            setDraft(value)
+            setProblem(null)
+          }}
+          autoFocus
+        />
+      </Field>
     </EditableRow>
   )
 }

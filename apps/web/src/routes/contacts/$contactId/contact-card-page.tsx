@@ -344,6 +344,7 @@ function ContactCardScreen({
             canUndo={rights.contactEdit}
             onUndone={refreshAll}
           />
+          {record.fromPipedrive && <FromPipedrive info={record.fromPipedrive} />}
         </aside>
         <div className="record-card__main">
           <Timeline
@@ -404,6 +405,39 @@ function ContactCardScreen({
         />
       )}
     </article>
+  )
+}
+
+/**
+ * Данные персоны Pipedrive, которым в CRM нет поля (тикет crm-deals/23): только показ. Метки
+ * контакта — нейтральные плашки: с цветными метками сделок они не связаны.
+ */
+function FromPipedrive({ info }: { info: NonNullable<ContactRecord['fromPipedrive']> }) {
+  const { t } = useTranslation('contact-card')
+  return (
+    <section className="record-card__block" aria-labelledby="contact-from-pipedrive">
+      <h2 id="contact-from-pipedrive" className="record-card__block-head">
+        {t('fromPipedrive.title')}
+      </h2>
+      <dl className="record-card__rows">
+        {info.labels.length > 0 && (
+          <div className="record-card__row">
+            <dt>{t('fromPipedrive.labels')}</dt>
+            <dd className="record-card__badges">
+              {info.labels.map((label) => (
+                <Badge key={label}>{label}</Badge>
+              ))}
+            </dd>
+          </div>
+        )}
+        {info.messengers.map(({ label, value }) => (
+          <div key={`${label}:${value}`} className="record-card__row">
+            <dt>{label ?? t('fromPipedrive.messenger')}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
   )
 }
 

@@ -102,6 +102,9 @@ export interface ContactRow {
   organizationId: string | null
   organizationName: string | null
   language: string | null
+  /** Должность и день рождения ГГГГ-ММ-ДД (тикет crm-deals/23). */
+  jobTitle?: string | null
+  birthday?: string | null
   possibleDuplicate: boolean
   /** Владелец (тикет crm-pipedrive-look/46): id участника проекта; null — нет. */
   ownerId: string | null

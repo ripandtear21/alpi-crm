@@ -144,7 +144,9 @@ describe('поля из Pipedrive (0079_fields_from_pipedrive)', () => {
 
     await migrateToLatest(owner)
     const now = await dump()
-    expect(now.contacts).toEqual(old.contacts.map((r) => ({ ...r, job_title: null, birthday: null })))
+    expect(now.contacts).toEqual(
+      old.contacts.map((r) => ({ ...r, job_title: null, birthday: null })),
+    )
     expect(now.tasks).toEqual(old.tasks.map((r) => ({ ...r, location: null })))
     expect(now.files).toEqual(old.files.map((r) => ({ ...r, external_url: null })))
   })

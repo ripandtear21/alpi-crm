@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  type ContactRecord,
   ContactsApiError,
   type OrganizationRecord,
 } from '../../../components/contact-form/contacts-api.ts'
@@ -153,6 +154,43 @@ async function editField(field: string) {
   fireEvent.click(await within(details).findByRole('button', { name: `Змінити «${field}»` }))
   return within(details).findByRole('form', { name: field })
 }
+
+// Тикет crm-deals/23: метки и мессенджеры персоны Pipedrive — только показ, внизу колонки данных.
+describe('блок «З Pipedrive»', () => {
+  const withInfo = (fromPipedrive: ContactRecord['fromPipedrive']) =>
+    fakeContactsApi({ contacts: [sampleContact({ fromPipedrive })] })
+
+  it('метки и мессенджеры с подписями; правки в блоке нет', async () => {
+    await renderCard({
+      api: withInfo({
+        labels: ['Партнер', 'Школа'],
+        messengers: [
+          { label: 'telegram', value: '@example_school' },
+          { label: null, value: 'example.school' },
+        ],
+      }),
+    })
+    const block = screen.getByRole('region', { name: 'З Pipedrive' })
+    const rows = [...block.querySelectorAll('.record-card__row')].map((row) => [
+      row.querySelector('dt')?.textContent,
+      row.querySelector('dd')?.textContent,
+    ])
+    expect(rows).toEqual([
+      ['Мітки', 'ПартнерШкола'],
+      ['telegram', '@example_school'],
+      ['Месенджер', 'example.school'],
+    ])
+    expect(within(block).queryAllByRole('button')).toEqual([])
+    const side = screen.getByRole('complementary', { name: 'Дані контакту' })
+    expect(side.lastElementChild).toBe(block)
+    expect(await axeViolations(block)).toEqual([])
+  })
+
+  it.each([null, undefined])('нечего показать (%s) — блока нет', async (info) => {
+    await renderCard({ api: withInfo(info) })
+    expect(screen.queryByText('З Pipedrive')).toBeNull()
+  })
+})
 
 describe('карточка контакта: поля правятся на месте (тикет crm-pipedrive-look/30)', () => {
   it('имя правится на месте: заголовок меняется, окна «Змінити» нет', async () => {

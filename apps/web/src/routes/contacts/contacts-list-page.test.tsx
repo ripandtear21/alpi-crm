@@ -119,6 +119,28 @@ describe('«+ Людина» в списке контактов', () => {
     await within(table).findByRole('link', { name: 'Остап Вигаданий' })
   })
 
+  // Тикет crm-deals/23.
+  it('должность и день рождения: недописанная дата не уходит, целая — уходит как день', async () => {
+    const { contacts } = await renderContacts()
+    fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+    fill(dialog, "Ім'я", 'Остап')
+    fill(dialog, 'Посада', ' Методист ')
+    const birthday = within(dialog).getByLabelText('День народження')
+    typePart(birthday)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await within(dialog).findByText('Введіть дату повністю', { exact: false })
+    expect(contacts.calls).toEqual([])
+
+    typeWhole(birthday, '1990-03-05')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(contacts.calls).toEqual(['createContact']))
+    expect(contacts.contacts.at(-1)).toMatchObject({
+      jobTitle: 'Методист',
+      birthday: '1990-03-05',
+    })
+  })
+
   // Тикет crm-deals/18: телефон у клиентов может повторяться, и второго клиента после потерянного
   // ответа останавливает только Idempotency-Key (create-attempt.ts).
   describe('повтор после потерянного ответа', () => {
@@ -492,7 +514,10 @@ describe('правка в ячейке списка контактов', () => {
     nameUk: 'Таємне',
   })
 
-  async function renderEditable(permissions: RolePermissions = fullPermissions()) {
+  async function renderEditable(
+    permissions: RolePermissions = fullPermissions(),
+    extraColumns: string[] = [],
+  ) {
     const lists = fakeListsApi(
       {
         contacts: [
@@ -525,6 +550,7 @@ describe('правка в ячейке списка контактов', () => {
       `custom.${born.id}`,
       `custom.${locked.id}`,
       `custom.${secret.id}`,
+      ...extraColumns,
     ]
     const contacts = fakeContactsApi({
       contacts: [
@@ -554,6 +580,8 @@ describe('правка в ячейке списка контактов', () => {
         phone: saved.phones[0] ?? null,
         email: saved.emails[0] ?? null,
         language: saved.language,
+        jobTitle: saved.jobTitle ?? null,
+        birthday: saved.birthday ?? null,
         organizationId: saved.organizationId,
         organizationName:
           saved.organizationId === MENU_ORGANIZATION.id ? MENU_ORGANIZATION.label : null,
@@ -688,6 +716,24 @@ describe('правка в ячейке списка контактов', () => {
       { firstName: 'Ірина', lastName: 'Коваль' },
       { language: 'ru' },
     ])
+  })
+
+  // Тикет crm-deals/23. Колонка своего поля — тоже «День народження»: нужна последняя ячейка.
+  it('должность и день рождения: своё поле в запросе, день в строке — без сдвига', async () => {
+    const { sent } = await renderEditable(fullPermissions(), ['jobTitle', 'birthday'])
+    fireEvent.click(await pencil('Посада'))
+    const jobTitle = within(await row()).getByRole('textbox', { name: 'Посада' })
+    fireEvent.change(jobTitle, { target: { value: 'Методистка' } })
+    fireEvent.keyDown(jobTitle, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('Методистка'))
+
+    const pens = within(await row()).getAllByRole('button', { name: 'Змінити «День народження»' })
+    fireEvent.click(pens.at(-1) as HTMLElement)
+    const birthday = within(await row()).getByLabelText('День народження', { selector: 'input' })
+    typeWhole(birthday, '1990-03-05')
+    fireEvent.keyDown(birthday, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('05.03.1990'))
+    expect(sent).toEqual([{ jobTitle: 'Методистка' }, { birthday: '1990-03-05' }])
   })
 
   it('пустое имя не сохраняется: запроса нет, в live-области — «неправильне значення»', async () => {

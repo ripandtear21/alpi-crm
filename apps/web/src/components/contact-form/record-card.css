@@ -170,6 +170,12 @@
   overflow-wrap: anywhere;
 }
 
+.record-card__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
 .record-card__muted {
   color: var(--ink-3);
   font-size: 12px;

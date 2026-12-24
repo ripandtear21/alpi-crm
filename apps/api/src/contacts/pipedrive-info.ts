@@ -35,9 +35,7 @@ const Text = z.string().trim().min(1)
 /** Раздел целиком; список не той формы — пустой: блок показа не ломает карточку. */
 const InfoSchema = z.object({
   labels: z.array(Text).catch([]),
-  messengers: z
-    .array(z.object({ label: Text.nullable().catch(null), value: Text }))
-    .catch([]),
+  messengers: z.array(z.object({ label: Text.nullable().catch(null), value: Text })).catch([]),
 })
 
 /**

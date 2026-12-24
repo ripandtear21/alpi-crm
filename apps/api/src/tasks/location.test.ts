@@ -36,8 +36,11 @@ describe('место задачи', () => {
 
   const create = (body: Record<string, unknown> = {}, who: SignedInUser | KeyClient = admin) =>
     send<TaskView>(who, 'POST', '/v1/tasks', { typeId, ownerId: admin.id, ...body }, 201)
-  const patch = (id: string, body: Record<string, unknown>, who: SignedInUser | KeyClient = admin) =>
-    send<TaskView>(who, 'PATCH', `/v1/tasks/${id}`, body)
+  const patch = (
+    id: string,
+    body: Record<string, unknown>,
+    who: SignedInUser | KeyClient = admin,
+  ) => send<TaskView>(who, 'PATCH', `/v1/tasks/${id}`, body)
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_task_location')

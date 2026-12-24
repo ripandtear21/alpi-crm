@@ -81,6 +81,7 @@ export function fakeTask(fields: Partial<Task> = {}): Task {
     priority: null,
     busy: 'busy',
     note: null,
+    location: null,
     ownerId: ids.me,
     dealId: null,
     organizationId: null,

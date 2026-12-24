@@ -176,6 +176,7 @@
 }
 
 .timeline__file-size,
+.timeline__file-site,
 .timeline__meta {
   color: var(--ink-3);
   font-size: 12px;

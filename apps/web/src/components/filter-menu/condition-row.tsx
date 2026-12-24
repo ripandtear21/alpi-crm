@@ -606,7 +606,7 @@ export function ConditionRow({
       return tx(`opsByType.${custom.part}.${op}`, { defaultValue: generic })
     }
     const kind =
-      type === 'date' || custom?.part
+      type === 'date' || type === 'day' || custom?.part
         ? 'date'
         : type === 'stage_entry'
           ? 'stageEntered'
@@ -749,7 +749,44 @@ export function ConditionRow({
     ...(options[field] ?? options.owner ?? []),
   ]
 
-  /** Значение условия по пользовательскому полю; «між» — два поля, «від» и «до». */
+  /** «Між» — два поля, «від» и «до»; `blank` — незаполненная граница. */
+  function betweenControl(
+    inputType: string,
+    blank: string | number,
+    read: (raw: string) => string | number,
+    numeric = false,
+  ) {
+    const pair = Array.isArray(condition.value) ? condition.value : []
+    const setPart = (index: 0 | 1, raw: string) => {
+      const next = [pair[0] ?? blank, pair[1] ?? blank]
+      next[index] = read(raw)
+      set(next as string[] | number[])
+    }
+    return (
+      <>
+        {input(t('editor.from'), inputType, pair[0], (raw) => setPart(0, raw), numeric)}
+        {input(t('editor.to'), inputType, pair[1], (raw) => setPart(1, raw), numeric)}
+      </>
+    )
+  }
+
+  /** День без времени: точная дата или относительная. */
+  function dayControl(rotting: boolean) {
+    return (
+      <DateControl
+        key={condition.field}
+        value={condition.value}
+        op={condition.op}
+        rotting={rotting}
+        any={false}
+        day
+        disabled={readOnly}
+        onChange={set}
+      />
+    )
+  }
+
+  /** Значение условия по пользовательскому полю. */
   function customValueControl(field: FieldDefinitionSummary, part: DateRangePart | undefined) {
     const numeric = field.type === 'number' || field.type === 'money'
     const dated = field.type === 'date' || (field.type === 'date_range' && part !== undefined)
@@ -766,20 +803,7 @@ export function ConditionRow({
     const blank = numeric ? Number.NaN : ''
     const read = (raw: string): string | number =>
       raw === '' ? blank : numeric ? Number(raw) : raw
-    if (condition.op === 'between') {
-      const pair = Array.isArray(condition.value) ? condition.value : []
-      const setPart = (index: 0 | 1, raw: string) => {
-        const next = [pair[0] ?? blank, pair[1] ?? blank]
-        next[index] = read(raw)
-        set(next as string[] | number[])
-      }
-      return (
-        <>
-          {input(t('editor.from'), inputType, pair[0], (raw) => setPart(0, raw), numeric)}
-          {input(t('editor.to'), inputType, pair[1], (raw) => setPart(1, raw), numeric)}
-        </>
-      )
-    }
+    if (condition.op === 'between') return betweenControl(inputType, blank, read, numeric)
     if (condition.op === 'in_team') return choiceControl(teams, false)
     if (field.type === 'boolean') return booleanControl()
     if (field.type === 'single_option' || field.type === 'multi_option') {
@@ -792,18 +816,7 @@ export function ConditionRow({
     }
     if (field.type === 'user') return choiceControl(people('owner'), isList(condition.op))
     if (dated && RELATIVE_DATE_OPERATORS.includes(condition.op)) {
-      return (
-        <DateControl
-          key={condition.field}
-          value={condition.value}
-          op={condition.op}
-          rotting={entity === 'deals'}
-          any={false}
-          day
-          disabled={readOnly}
-          onChange={set}
-        />
-      )
+      return dayControl(entity === 'deals')
     }
     return input(
       t('editor.value'),
@@ -911,6 +924,10 @@ export function ConditionRow({
     }
     const choices = options[field]
     if (choices) return choiceControl(choices, isList(op))
+    // День рождения (тикет crm-deals/23) — тот же ввод, что у своего поля «дата».
+    if (spec.type === 'day') {
+      return op === 'between' ? betweenControl('date', '', (raw) => raw) : dayControl(false)
+    }
     if (spec.type === 'date') {
       return (
         <DateControl

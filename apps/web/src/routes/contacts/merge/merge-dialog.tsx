@@ -40,12 +40,15 @@ import '../../../components/merge/merge.css'
 /** Подпись поля, которое заполнит слияние; своё поле — названием из настроек проекта. */
 function useFieldLabel(projectId: string) {
   const { t } = useTranslation('contact-card')
+  const format = useFormat()
   const customName = useCustomFieldName(projectId, 'contact')
   return (field: string, value: unknown): string => {
     if (field === 'lastName') return `${t('form.lastName')}: ${String(value)}`
     if (field === 'language') {
       return `${t('side.language')}: ${t(`languages.${String(value)}`, { defaultValue: String(value) })}`
     }
+    if (field === 'jobTitle') return `${t('form.jobTitle')}: ${String(value)}`
+    if (field === 'birthday') return `${t('form.birthday')}: ${format.formatDate(String(value))}`
     if (field === 'organizationId') return t('side.organization')
     if (field === 'ownerId') return t('merge.owner')
     const custom = field.startsWith('custom.')

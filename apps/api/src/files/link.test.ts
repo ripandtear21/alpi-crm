@@ -62,9 +62,7 @@ describe('файл-ссылка', () => {
   const addLink = (name = 'Програма курсу', url = LINK) =>
     send<FileView>('POST', `${files()}/link`, { name, url }, 201)
   const toTrash = (id: string) =>
-    withProject(h.appDb, project, (trx) =>
-      trashAttached(trx, 'file', id, admin.id),
-    )
+    withProject(h.appDb, project, (trx) => trashAttached(trx, 'file', id, admin.id))
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_file_link')
@@ -180,9 +178,7 @@ describe('файл-ссылка', () => {
     await send('DELETE', `${files()}/${removed.id}`, undefined, 204)
     for (const file of [returned, purged, expired]) await toTrash(file.id)
     expect(await send<FileView[]>('GET', files())).toEqual([])
-    expect(
-      await send<FileView>('POST', `${files()}/${returned.id}/restore`),
-    ).toEqual(returned)
+    expect(await send<FileView>('POST', `${files()}/${returned.id}/restore`)).toEqual(returned)
     await send('DELETE', `${files()}/${purged.id}/permanent`, undefined, 204)
     await sql`
       update file set deleted_at = deleted_at - interval '31 days' where id = ${expired.id}

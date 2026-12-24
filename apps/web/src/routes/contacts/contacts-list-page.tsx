@@ -155,6 +155,11 @@ function ContactsListBody({
       cell: (row) =>
         row.language === 'uk' || row.language === 'ru' ? t(`values.language.${row.language}`) : '',
     },
+    jobTitle: { key: 'jobTitle', cell: (row) => (row.jobTitle ? shrink(row.jobTitle) : '') },
+    birthday: {
+      key: 'birthday',
+      cell: (row) => (row.birthday ? format.formatDate(row.birthday) : ''),
+    },
     possibleDuplicate: {
       key: 'possibleDuplicate',
       cell: (row) => (row.possibleDuplicate ? t('filter.yes') : ''),
