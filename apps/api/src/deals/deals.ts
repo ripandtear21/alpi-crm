@@ -63,6 +63,7 @@ import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import { resolveLeft } from '../pipedrive-sync/left-records.ts'
 import { findPipeline } from '../pipelines/access.ts'
 import { readPrice } from '../products/products.ts'
 import { projectSettings } from '../projects/settings.ts'
@@ -1963,6 +1964,7 @@ export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<
       .execute(),
   )
   if (!written.ok) return written
+  await resolveLeft(ctx.db, [row.id])
   await recordChanges(ctx, { type: 'deal', id }, [deletedAtChange(row.deleted_at, null)])
   return ok(await dealView(ctx, await reloadDeal(ctx, id)))
 }

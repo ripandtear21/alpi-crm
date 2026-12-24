@@ -16,6 +16,8 @@ export interface FakePipedriveSyncApi extends PipedriveSyncApi {
   /** Ответить 403, как API не администратору проекта. */
   deny: boolean
   calls: { method: 'status' | 'issues'; filter?: IssueFilter }[]
+  /** Ответить 500 на закрытие проблемы. */
+  failClose: boolean
 }
 
 /** Время `minutes` минут назад (ISO). */
@@ -109,6 +111,7 @@ export function fakePipedriveSyncApi({
     pageSize: 50,
     deny,
     calls: [],
+    failClose: false,
     async status() {
       api.calls.push({ method: 'status' })
       if (api.deny) throw new PipedriveSyncApiError(403, 'PERMISSION_DENIED')
@@ -125,6 +128,13 @@ export function fakePipedriveSyncApi({
         data: structuredClone(data),
         next_cursor: next < all.length ? String(next) : null,
       }
+    },
+    async closeIssue(_projectId, id) {
+      if (api.failClose) throw new PipedriveSyncApiError(500, 'INTERNAL')
+      const issue = api.issueList.find((i) => i.id === id)
+      api.issueList = api.issueList.filter((i) => i !== issue)
+      api.state.issues.open -= 1
+      api.state.issues.codes = api.state.issues.codes.filter((c) => c.code !== issue?.code)
     },
   }
   return api

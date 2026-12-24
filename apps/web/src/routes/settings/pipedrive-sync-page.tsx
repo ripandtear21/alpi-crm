@@ -1,5 +1,5 @@
 import { PRODUCT_CURRENCIES } from '@alpi/shared'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -11,9 +11,11 @@ import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Notice, Progress, Skeleton } from '../../ui/feedback.tsx'
 import { Select } from '../../ui/field.tsx'
+import { ConfirmDialog } from './fields/group-dialogs.tsx'
 import {
   type BackfillProgress,
   type IssueSummary,
+  type LeftRecords,
   type PipedriveSyncApi,
   PipedriveSyncApiError,
   pipedriveRecordUrl,
@@ -31,6 +33,7 @@ import './settings.css'
 // запись Pipedrive по номеру, без данных клиента), ход загрузки истории и файлов. Администратору
 // системы — и часть аккаунта: проблемы без проекта, воронки без маршрута, неудачные записи сверки.
 // Названия воронок и этапов — из справочника воронок проекта (`pipelines`), не из API синхронизации.
+// Созданное в CRM осталось у прежней копии сделки (тикет 42) — сколько чего и «закрыть».
 
 export interface PipedriveSyncPageProps {
   api: PipedriveSyncApi
@@ -252,15 +255,46 @@ function MissingRecords({ missing }: { missing: number }) {
   )
 }
 
-/** Номер записи Pipedrive — ссылкой, если у сущности есть страница в Pipedrive. */
-function PipedriveNumber({ entity, pipedriveId }: { entity: string; pipedriveId: string }) {
+const LEFT_KINDS = ['notes', 'tasks', 'files', 'products', 'participants', 'fields'] as const
+
+const CRM_RECORDS_LEFT = 'CRM_RECORDS_LEFT'
+
+/**
+ * Созданное в CRM, что осталось у прежней копии сделки: только числа — и кнопка «закрыть». `left` —
+ * null, если копии уже нет: закрыть строку всё равно можно.
+ */
+function LeftAtOldCopy({ left, onClose }: { left: LeftRecords | null; onClose: () => void }) {
+  const { t } = useTranslation('settings')
+  const format = useFormat()
+  const items = LEFT_KINDS.flatMap((kind) =>
+    left && left[kind] > 0
+      ? [`${t(`pipedriveSync.left.${kind}`)}: ${format.formatNumber(left[kind])}`]
+      : [],
+  )
+  return (
+    <>
+      {items.length > 0 && <p>{items.join(', ')}</p>}
+      <p>{t(left ? 'pipedriveSync.left.hint' : 'pipedriveSync.left.gone')}</p>
+      <Button type="button" size="sm" onClick={onClose}>
+        {t('pipedriveSync.left.close')}
+      </Button>
+    </>
+  )
+}
+
+/** Номер записи Pipedrive — ссылкой, если у сущности есть страница в Pipedrive; null — номера нет. */
+function PipedriveNumber({ entity, pipedriveId }: Pick<SyncIssue, 'entity' | 'pipedriveId'>) {
   const { t } = useTranslation('settings')
   const tx = useDynamicT()
   const url = pipedriveRecordUrl(entity, pipedriveId)
   const name = tx(`pipedriveSync.entities.${entity}`, { defaultValue: entity })
   // Диск сервера (NO_DISK_SPACE) — не запись Pipedrive, номера у него нет.
   const text =
-    entity === 'disk' ? name : t('pipedriveSync.record', { entity: name, id: pipedriveId })
+    entity === 'disk'
+      ? name
+      : pipedriveId === null
+        ? t('pipedriveSync.recordNoNumber', { entity: name })
+        : t('pipedriveSync.record', { entity: name, id: pipedriveId })
   return url === null ? (
     <span>{text}</span>
   ) : (
@@ -282,6 +316,8 @@ function IssueList({
   const { t } = useTranslation('settings')
   const format = useFormat()
   const [code, setCode] = useState('')
+  const [closing, setClosing] = useState<SyncIssue | null>(null)
+  const queryClient = useQueryClient()
   const filterId = useId()
   const pages = useInfiniteQuery({
     queryKey: projectQueryKey(projectId, 'pipedrive-sync', 'issues', code),
@@ -295,6 +331,19 @@ function IssueList({
     retry: false,
   })
   const items: SyncIssue[] = pages.data?.pages.flatMap((page) => page.data) ?? []
+
+  async function close(issue: SyncIssue): Promise<string | null> {
+    try {
+      await api.closeIssue(projectId, issue.id)
+    } catch {
+      return t('pipedriveSync.left.failed')
+    }
+    setClosing(null)
+    // Кода в счётчиках может больше не быть: отбор по нему показал бы пустой список.
+    setCode('')
+    await queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, 'pipedrive-sync') })
+    return null
+  }
 
   return (
     <>
@@ -344,6 +393,12 @@ function IssueList({
                       {typeof issue.missing === 'number' && (
                         <MissingRecords missing={issue.missing} />
                       )}
+                      {issue.code === CRM_RECORDS_LEFT && (
+                        <LeftAtOldCopy
+                          left={issue.left ?? null}
+                          onClose={() => setClosing(issue)}
+                        />
+                      )}
                     </td>
                     <td>
                       <PipedriveNumber entity={issue.entity} pipedriveId={issue.pipedriveId} />
@@ -372,6 +427,19 @@ function IssueList({
         >
           {t('pipedriveSync.more')}
         </Button>
+      )}
+      {closing && (
+        <ConfirmDialog
+          title={
+            closing.pipedriveId === null
+              ? t('pipedriveSync.left.confirmTitleNoNumber')
+              : t('pipedriveSync.left.confirmTitle', { id: closing.pipedriveId })
+          }
+          text={t(closing.left ? 'pipedriveSync.left.confirmText' : 'pipedriveSync.left.gone')}
+          confirmLabel={t('pipedriveSync.left.close')}
+          onConfirm={() => close(closing)}
+          onClose={() => setClosing(null)}
+        />
       )}
     </>
   )
