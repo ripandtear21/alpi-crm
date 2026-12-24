@@ -195,6 +195,22 @@ describe('колокольчик', () => {
     expect(within(bell()).queryByText('0')).toBeNull()
   })
 
+  it('дату задачи сняли — «Без дати», и задача открывается (тикет crm-tasks/16)', async () => {
+    const tasks = fakeTasksApi()
+    const task = fakeTask({ subject: 'Колись подзвонити', startDate: null })
+    tasks.tasks.push(task)
+    const { id, subject } = task
+    const server = fakeServer([
+      item({ id: 'n-1', task: { id, subject, startDate: null, startTime: null } }),
+    ])
+    renderBell(server, tasks)
+    fireEvent.click(bell())
+    const button = await screen.findByRole('button', { name: /Колись подзвонити/ })
+    expect(button.textContent).toBe('Колись подзвонити · Без дати')
+    fireEvent.click(button)
+    expect(await screen.findByRole('dialog', { name: 'Змінити задачу' })).toBeTruthy()
+  })
+
   it('клик по задаче открывает окно задачи и отмечает уведомление прочитанным', async () => {
     const tasks = fakeTasksApi()
     const task = fakeTask({ subject: 'Зустріч з клієнтом', startTime: '11:00' })

@@ -205,6 +205,26 @@ describe('колокольчик по сессии', () => {
     }
   })
 
+  it('дату задачи сняли: уведомление ведёт к той же задаче, а не «задачи нет» (crm-tasks/16)', async () => {
+    const undated = await task(projectA, admin.id)
+    await h.owner
+      .updateTable('task')
+      .set({ start_date: null, start_time: null, end_date: null })
+      .where('id', '=', undated)
+      .execute()
+    const id = await notify(projectA, admin.id, { kind: 'task_reminder', taskId: undated })
+    try {
+      expect((await list(admin)).data.find((n) => n.id === id)?.task).toEqual({
+        id: undated,
+        subject: expect.any(String),
+        startDate: null,
+        startTime: null,
+      })
+    } finally {
+      await h.owner.deleteFrom('notification').where('id', '=', id).execute()
+    }
+  })
+
   it('задача уведомления не показывается, если она вне охвата чтения или в корзине', async () => {
     const hidden = await notify(projectA, mate.id, { kind: 'task_reminder', taskId: adminTask })
     const trashed = await notify(projectA, mate.id, { kind: 'task_reminder', taskId: trashedTask })

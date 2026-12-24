@@ -203,11 +203,12 @@ export function operatorsOf(spec: FilterFieldSpec): readonly FilterOperator[] {
 }
 
 /**
- * Состояние метки следующей задачи открытой сделки (тикет crm-tasks/07): задач нет, ближайшая —
- * в будущем, сегодня (время ещё не прошло или задача на день) или просрочена. «Сегодня» — в
- * часовом поясе проекта. У выигранной и проигранной сделки метки нет.
+ * Состояние метки следующей задачи открытой сделки (тикет crm-tasks/07): задач нет, есть только
+ * задачи без даты (`undated`, тикет crm-tasks/16), ближайшая с датой — в будущем, сегодня (время ещё
+ * не прошло или задача на день) или просрочена. «Сегодня» — в часовом поясе проекта. У выигранной
+ * и проигранной сделки метки нет.
  */
-export const NEXT_TASK_STATES = ['none', 'future', 'today', 'overdue'] as const
+export const NEXT_TASK_STATES = ['none', 'undated', 'future', 'today', 'overdue'] as const
 export type NextTaskState = (typeof NEXT_TASK_STATES)[number]
 
 /** Системные поля фильтра контактов; с префиксом `contact.` — поля основного контакта сделки. */
@@ -311,9 +312,9 @@ const TASK_LINK_FIELDS = {
   type: { type: 'id' },
   subject: { type: 'text' },
   owner: { type: 'user' },
-  /** Начало и конец задачи: дата и время в поясе проекта, без времени — полночь дня. */
-  startDate: { type: 'date' },
-  endDate: { type: 'date' },
+  /** Начало и конец задачи: дата и время в поясе проекта, без времени — полночь дня; пусто — без даты. */
+  startDate: { type: 'date', nullable: true },
+  endDate: { type: 'date', nullable: true },
   priority: { type: 'enum', values: TASK_PRIORITIES, nullable: true },
   /** «Задача виконана»: «є» и «не є» (spec.md, «Операторы по типам полей»). */
   done: { type: 'boolean', extra: ['neq'] },
@@ -343,9 +344,9 @@ const TASK_RECORD_FIELDS = {
   subject: { type: 'text' },
   /** Ответственный есть всегда; «належить команді» — `in_team`. */
   owner: { type: 'user' },
-  /** Начало и конец: дата и время в поясе проекта, задача на день — полночь своего дня. */
-  startDate: { type: 'date' },
-  endDate: { type: 'date' },
+  /** Начало и конец: дата и время в поясе проекта, задача на день — полночь своего дня; пусто — без даты. */
+  startDate: { type: 'date', nullable: true },
+  endDate: { type: 'date', nullable: true },
   priority: { type: 'enum', values: TASK_PRIORITIES, nullable: true },
   /** «Зайнято / вільно». */
   busy: { type: 'enum', values: TASK_BUSY_VALUES },
@@ -390,7 +391,9 @@ export const FILTER_FIELDS = {
     // ---- Задачи сделки (тикет crm-filters/03): все не удалённые, без охвата задач ----
     /**
      * Начало следующей задачи — невыполненной, с самым ранним началом (та же задача, что у метки
-     * `nextTask`); задача на день — конец её дня в поясе проекта. Пусто — «без задач».
+     * `nextTask`); задача на день — конец её дня в поясе проекта. Пусто — нет невыполненной
+     * задачи с датой: задач нет вовсе или все без даты (тикет crm-tasks/16); различает их `nextTask`
+     * («немає задач» и «є задача без дати»).
      */
     nextTaskDate: { type: 'date', nullable: true },
     /** Когда выполнена последняя выполненная задача (`done_at`); пусто — выполненных нет. */

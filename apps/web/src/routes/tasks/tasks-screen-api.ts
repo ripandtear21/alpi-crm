@@ -16,8 +16,11 @@ import { type Task, type TaskOwner, TasksApiError } from '../../components/task-
 // кого можно назначить — общий клиент задач (components/task-form/tasks-api.ts) из контекста.
 // Отказ — TasksApiError, как у общего клиента; у отказа массового действия — ещё `ids`.
 
-/** Быстрый период списка — в часовом поясе проекта, неделя с понедельника (API). */
-export type TaskPeriod = 'today' | 'tomorrow' | 'this_week' | 'next_week'
+/**
+ * Быстрый период списка — в часовом поясе проекта, неделя с понедельника (API); `undated` — задачи
+ * без даты.
+ */
+export type TaskPeriod = 'today' | 'tomorrow' | 'this_week' | 'next_week' | 'undated'
 
 /** Отбор списка экрана. */
 export interface TasksScreenQuery {

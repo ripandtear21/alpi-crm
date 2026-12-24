@@ -35,7 +35,13 @@ export interface NotificationItem {
   /** Больше 1 — «вам передали N задач». */
   count: number
   /** null — задачи нет, она в корзине или не видна пользователю. */
-  task: { id: string; subject: string; startDate: string; startTime: string | null } | null
+  task: {
+    id: string
+    subject: string
+    /** null — задача без даты. */
+    startDate: string | null
+    startTime: string | null
+  } | null
   taskStartAt: string | null
   actor: { type: 'user' | 'api_key'; id: string; name: string } | null
   createdAt: string
@@ -140,8 +146,9 @@ export function useNotificationsApi(): NotificationsApi {
 export const notificationsQueryKey = (projectId: string) =>
   projectQueryKey(projectId, 'notifications')
 
-/** Дата задачи YYYY-MM-DD как ДД.ММ.РРРР и время, если оно есть. */
-function taskStart(task: NonNullable<NotificationItem['task']>): string {
+/** Дата задачи YYYY-MM-DD как ДД.ММ.РРРР и время, если оно есть; без даты — null. */
+function taskStart(task: NonNullable<NotificationItem['task']>): string | null {
+  if (task.startDate === null) return null
   const [year, month, day] = task.startDate.split('-')
   const date = `${day}.${month}.${year}`
   return task.startTime ? `${date} ${task.startTime}` : date
@@ -345,7 +352,7 @@ export function NotificationsBell({
                       className="notifications__task"
                       onClick={() => openTask(item)}
                     >
-                      {item.task.subject} · {taskStart(item.task)}
+                      {item.task.subject} · {taskStart(item.task) ?? t('notifications.undated')}
                     </button>
                   ) : (
                     item.count === 1 && (

@@ -693,6 +693,22 @@ describe('заметки, файлы и лента', () => {
       expect(only.map((i) => [i.kind, i.id])).toEqual([['task', done]])
     })
 
+    it('выполненная задача без даты: дата в ленте — null, а не пустая строка (crm-tasks/16)', async () => {
+      const { deal } = await createDeal(projectA, manager1.id)
+      const undated = await insertTask(await taskType(), manager1.id, 'Колись', { deal })
+      await h.owner
+        .updateTable('task')
+        .set({ start_date: null, start_time: null, end_date: null, end_time: null })
+        .where('id', '=', undated)
+        .execute()
+      await markDone(undated, manager1.id)
+      const [item] = await timelineOf(manager1, `/v1/deals/${deal}`, '?type=task')
+      expect(item).toMatchObject({
+        id: undated,
+        task: { state: 'done', startDate: null, startTime: null },
+      })
+    })
+
     it('удалённая задача — запись task «удалена» с тем, кто удалил', async () => {
       const { deal } = await createDeal(projectA, manager1.id)
       const typeId = await taskType()

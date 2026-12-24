@@ -114,6 +114,8 @@ export interface ContactRow {
   openDeals?: number
   /** Дата ближайшей невыполненной задачи контакта (YYYY-MM-DD) в охвате задач; null — нет. */
   nextTaskDate?: string | null
+  /** Невыполненные задачи есть, но все без даты (тикет crm-tasks/16). */
+  nextTaskUndated?: true
   createdAt: string
   updatedAt: string
   custom?: CustomValues

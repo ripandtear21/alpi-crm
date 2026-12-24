@@ -38,6 +38,7 @@
     "actions": "Дії із задачею: {{subject}}",
     "delete": "Видалити",
     "allDay": "весь день",
+    "undated": "Без дати",
     "pinnedCount_one": "{{count}} закріплена нотатка",
     "pinnedCount_few": "{{count}} закріплені нотатки",
     "pinnedCount_many": "{{count}} закріплених нотаток",
