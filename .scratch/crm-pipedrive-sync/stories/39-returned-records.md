@@ -31,7 +31,7 @@ export const comesBack = (
 
 ## 3. Более старая версия — после чтения по id
 
-Code: `apps/api/src/pipedrive-sync/reconcile.ts:421-457` · key lines: 438, 441, 448
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:479-515` · key lines: 496, 499, 506
 ```ts
 async function confirmReturned(
   opts: SyncOptions,
@@ -113,7 +113,7 @@ export async function restoreEdited(
 
 ## 5. Не уверен — не переноси
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:706-724` · key lines: 714, 719, 721, 723
+Code: `apps/api/src/pipedrive-sync/contacts.ts:780-797` · key lines: 787, 792, 794, 796
 ```ts
 export async function homeProject(
   db: Kysely<Database>,
@@ -122,8 +122,7 @@ export async function homeProject(
   [entity, pipedriveId]: readonly [PartyEntity, number],
   current: string | null,
 ): Promise<string | null> {
-  if (copies.length === 0 || !homes) return chooseProject(db, copies)
-  if (copies.length === 1 && (current !== null || !(await homes.short()))) return copies[0] ?? null
+  if (copies.length <= 1 || !homes) return chooseProject(db, copies)
   const { projects, proven } = await homes.of(entity, pipedriveId)
   const own = copies.filter((projectId) => projects.has(projectId))
   const chosen = await chooseProject(db, own.length > 0 ? own : copies)
@@ -136,7 +135,7 @@ export async function homeProject(
 }
 ```
 
-- Что делает: выбирает проект задачи и заметки. CRM держит непринятые сделки или проект ими не подтверждён — записанная остаётся, где была. Новая при непринятых сделках ждёт ночной сверки, а при неполном списке ждёт, даже если копия клиента одна.
+- Что делает: выбирает проект задачи и заметки. CRM держит непринятые сделки или проект ими не подтверждён — записанная остаётся, где была. Новая при непринятых сделках ждёт ночной сверки. Копия клиента одна — запись идёт в её проект.
 - Почему здесь: правило «дома» записи уже стояло здесь; им пользуются задачи, заметки и лиды.
 - Без него: сделка «Франча» с неизвестной валютой опросу не видна: правленая задача ушла бы в ALPI, а её ответственный стал бы участником ALPI. И наоборот: не принята сделка ALPI — задача ушла бы во «Франч».
 - Требование: [Что сделать, п. 8](../issues/39-returned-records.md#что-сделать)
@@ -144,24 +143,29 @@ export async function homeProject(
 
 ## 6. Список, которому можно верить
 
-Code: `apps/api/src/pipedrive-sync/reconcile.ts:319-367` · key lines: 333, 341, 353, 359
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:371-425` · key lines: 390, 398, 410, 416, 424
 ```ts
 export async function unlistedRecords(
-  opts: Pick<SyncOptions, 'db' | 'log'>,
+  opts: Pick<ReconcileOptions, 'db' | 'log' | 'confirmDeletions'>,
   entity: 'contact' | 'deal',
   { step = Number.POSITIVE_INFINITY, ...reads }: UnlistedReads,
-): Promise<boolean> {
+): Promise<{ complete: boolean; unread: number[] }> {
   const def = entityDef(entity)
   const list = def.cursorList as ArchiveList
   const issue = { entity: LIST_ENTITY, pipedriveId: list, projectId: null, code: INCOMPLETE_LIST }
-  const copies = reads.copies ?? (await crmCopies(opts.db, entity))
+  const copies = await liveIds(opts.db, entity)
   const issues =
     entity === 'deal'
       ? await dealIssueIds(opts.db, await openIssueIds(opts.db, def))
       : new Set<number>()
-  const known = issues.size > 0 || [...copies.values()].some((found) => found.some((c) => c.live))
-  const listed = known ? await reads.listed() : new Set<number>()
-  const { gone, suspicious, live } = goneIds(copies, listed)
+  const listed = issues.size + copies.size > 0 ? await reads.listed() : new Set<number>()
+  const { gone, suspicious, live } = await goneIds(
+    opts.db,
+    entity,
+    copies,
+    listed,
+    opts.confirmDeletions,
+  )
   const unread: RecordFailure[] = []
   const check = async () => {
     let found: unknown[] = []
@@ -185,27 +189,28 @@ export async function unlistedRecords(
       complete = false
     }
   }
-  complete &&= unread.length === 0
+  logUnwritten(opts.log, `Список ${list} Pipedrive`, [], unread, '; копии остаются на местах')
   if (complete) await resolveIssue(opts.db, issue)
   else {
     opts.log(
-      `Список ${list} Pipedrive неполный: живых копий без записи в нём — ${gone.length} из ${live}, не прочиталось по id — ${unread.length}; задачи, заметки и воронки остаются на местах, новые записи без видимых сделок ждут полного списка`,
+      `Список ${list} Pipedrive неполный: живых копий без записи в нём — ${gone.length} из ${live}. Ничего не удаляется, новые записи без видимых сделок ждут. Удалили в Pipedrive — подтвердите: ${CONFIRM_DELETIONS}`,
     )
+    await mergeState(opts.db, LIST_ENTITY, { [list]: gone.length })
     await raiseIssue(opts.db, { ...issue, blocking: false })
   }
-  return complete
+  return { complete, unread: unread.map((failure) => failure.id) }
 }
 ```
 
-- Что делает: живые копии, которых в списке нет, читает по id. Говорит, полон ли список вместе с найденными, и открывает или закрывает проблему `INCOMPLETE_LIST`. Проверять в CRM нечего — список не читает.
+- Что делает: живые копии, которых в списке нет, читает по id. Пропало слишком много — не читает ничего и открывает `INCOMPLETE_LIST`, пока человек не подтвердит удаление (`confirmDeletions`). Запись, по которой Pipedrive отказал, возвращает отдельно: список из-за неё неполным не становится. Проверять в CRM нечего — список не читает.
 - Почему здесь: код сверки из тикета 37, теперь его зовёт и загрузка: тикет требует того же правила.
 - Без него: повторная загрузка с пустым списком сделок убрала бы воронки в архив и увела бы задачи «Франча» в ALPI.
 - Требование: [Что сделать, п. 9](../issues/39-returned-records.md#что-сделать)
-- Риски и пробелы test-ов: `record-home.test.ts`: пропали сделки одного проекта, запись не прочиталась, список пуст, список полон — для сверки и для загрузки.
+- Риски и пробелы test-ов: `record-home.test.ts`: пропали сделки одного проекта, запись не прочиталась две ночи подряд, список пуст, список полон — для сверки и для загрузки; массовое удаление с подтверждением и без.
 
 ## 7. Загрузка проверяет списки сама
 
-Code: `apps/api/src/pipedrive-sync/load.ts:1204-1238` · key lines: 1225, 1229, 1234
+Code: `apps/api/src/pipedrive-sync/load.ts:1205-1238` · key lines: 1226, 1230, 1234, 1235
 ```ts
 async function completeArchive(
   options: LoadOptions,
@@ -218,7 +223,7 @@ async function completeArchive(
 ): Promise<boolean> {
   const list = idList(entityDef(entity)) as ArchiveList
   let online = true
-  const complete = await unlistedRecords(options, entity, {
+  const { complete, unread } = await unlistedRecords(options, entity, {
     async listed() {
       const ids = new Set<number>()
       for await (const raw of ctx.items(list)) ids.add(recordId(raw) ?? 0)
@@ -236,15 +241,14 @@ async function completeArchive(
       return true
     },
   })
-  if (!complete) {
-    ctx.complete = false
-    ctx.changed(list)
-  }
+  ctx.complete &&= complete
+  for (const id of unread) ctx.unread[entity].add(id)
+  if (!complete || unread.length > 0) ctx.changed(list)
   return online
 }
 ```
 
-- Что делает: после выгрузки сделок и персон дописывает в архив найденные записи, частями. Готовый архив (`--from-archive`) пишется и без ответа Pipedrive: список тогда неполный. Неполный список помечает контекст: по нему ничего не переносится и не архивируется.
+- Что делает: после выгрузки сделок и персон дописывает в архив найденные записи, частями. Готовый архив (`--from-archive`) пишется и без ответа Pipedrive: список тогда неполный. Неполный список помечает контекст: по нему ничего не переносится и не архивируется. Непрочитанные записи — тоже в контексте: их место берётся из CRM.
 - Почему здесь: место — сразу после выгрузки списка, до первой записи.
 - Без него: архив считался бы полным всегда.
 - Требование: [Что сделать, п. 9](../issues/39-returned-records.md#что-сделать)
@@ -252,7 +256,7 @@ async function completeArchive(
 
 ## 8. Новый клиент ждёт полного списка
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:804-856` · key lines: 829, 836
+Code: `apps/api/src/pipedrive-sync/contacts.ts:877-930` · key lines: 900, 910
 ```ts
 export async function projectTargets(
   db: Kysely<Database>,
@@ -277,9 +281,10 @@ export async function projectTargets(
     ? await dealProjects(db, entity, pipedriveId, index)
     : new Map<string, boolean>()
   for (const target of own) put(...target)
+  if (targets.size === 0 && index?.short === true) return []
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
-  if (targets.size === 0 && index?.short !== true) put(await defaultProject(), true)
+  if (targets.size === 0) put(await defaultProject(), true)
   // Контакт без сделок (по полному указателю — загрузка, ночная сверка), чья единственная копия —
   // в проекте по умолчанию: он туда и попал бы, будь копии нет, поэтому право на участие там же
   // (тикет 16, долг тикета 09). По неполному указателю опроса — нет: сделки контакта могли не
@@ -313,7 +318,7 @@ export async function projectTargets(
 - Почему здесь: проект по умолчанию вместе с правом на участие назначался здесь же.
 - Без него: клиент «Франча», чья сделка не пришла, встал бы в ALPI, а его ответственный получил бы участие, которое полная ночь не снимает.
 - Требование: [Что сделать, п. 9](../issues/39-returned-records.md#что-сделать)
-- Риски и пробелы test-ов: `record-home.test.ts`: новые контакт, организация, лид, задача и заметка — сверка, загрузка и опрос после них, потом полный список.
+- Риски и пробелы test-ов: `record-home.test.ts`: новые контакт, организация, лид, задача и заметка ждут, записи прежних клиентов пишутся — сверка, загрузка и опрос после них, потом полный список.
 
 ## 9. Что сознательно не меняли
 
@@ -329,10 +334,10 @@ export async function projectTargets(
 
 1. Почему сверка не возвращает более старую версию сразу, раз запись снова есть в списке?
    - Ответ: список мог опоздать и показать запись, которую уже удалили; решает ответ по id.
-   - Строки: `apps/api/src/pipedrive-sync/reconcile.ts:421-457`
+   - Строки: `apps/api/src/pipedrive-sync/reconcile.ts:479-515`
 2. Что будет с новой задачей из опроса, если её проект не подтверждён, а в CRM есть непринятая сделка?
    - Ответ: она не пишется и ждёт ночной сверки: в чужом проекте её ответственный получил бы участие.
-   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:706-724`
+   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:780-797`
 3. Почему продолженная загрузка не вернёт контакт, который за это время удалили, даже той же версией?
    - Ответ: её списки из архива, не свежие, а без этого условия копия не возвращается.
    - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:136-145`
