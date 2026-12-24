@@ -138,6 +138,24 @@ export function latestCopy<Row extends Pick<CopyState, 'updated_at' | 'deleted_a
   return latest
 }
 
+/** Копия есть, и она в корзине. */
+export const inTrash = (row: Pick<CopyState, 'deleted_at'> | null): boolean =>
+  row !== null && row.deleted_at !== null
+
+/**
+ * Копия `latest` (latestCopy) уже в проекте своей живой сделки, других живых копий и открытых проблем
+ * записи нет: переносить и доделывать нечего.
+ */
+export const atHome = <Row extends Pick<CopyState, 'deleted_at'> & { deal_live: boolean }>(
+  seen: readonly { projectId: string; row: Row | null; issues: boolean }[],
+  latest: { projectId: string; row: Row },
+): boolean =>
+  latest.row.deal_live &&
+  seen.every(
+    ({ projectId, row, issues }) =>
+      !issues && (projectId === latest.projectId || row === null || inTrash(row)),
+  )
+
 /** Что решает, вернёт ли запись Pipedrive копию из корзины (comesBack). */
 export interface ReturnContext {
   /** Списки прочитаны из Pipedrive только что (LoadContext.fresh). */

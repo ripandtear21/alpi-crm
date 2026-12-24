@@ -41,6 +41,7 @@ import {
   parse,
   pdTime,
   pipedriveIdSchema,
+  sameTime,
   timeSchema,
 } from './pd-schema.ts'
 import { projectIds } from './trash-links.ts'
@@ -70,7 +71,7 @@ import { projectIds } from './trash-links.ts'
 //   2026-12-24, 13.0.5, тикет crm-pipedrive-sync/36.
 // - Строку, которую правили в CRM, её время делает новее версии Pipedrive: синхронизация её не трогает.
 //   Сделка переехала в другой проект — строка там пишется такой, какой её оставили в CRM, со временем
-//   правки (crmVersions; тикет 41).
+//   правки (crmVersion; тикет 41). Вернулась — своя строка с той же правкой остаётся как была.
 // - Строку, которую удалили в CRM (change_log), синхронизация не возвращает ни в этом проекте, ни в том,
 //   куда переехала сделка; вернёт её только более новая версия строки из Pipedrive (тикет 41).
 // - Запись — `withSyncProject`, мимо HTTP и сервиса строк (deals/lines.ts): без событий CRM, без
@@ -490,7 +491,9 @@ function crmVersion(
     const line = rows.get(key)
     const at = line && new Date(line.updatedAt)
     const than = edited?.at ?? item.updatedAt
-    if (line && at && than !== null && isNewer(at, than)) {
+    // Одна правка у двух копий: сделка вернулась, и своя строка целее той, что ездила за сделкой.
+    const own = copyProject === projectId && edited !== null
+    if (line && at && than !== null && (isNewer(at, than) || (own && sameTime(at, than)))) {
       edited = { projectId: copyProject, line, at }
     }
     const gone = removed.get(key)

@@ -1,35 +1,32 @@
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { Database } from '@alpi/db'
-import { type Kysely, sql } from 'kysely'
+import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
 import { describe, expect, it, vi } from 'vitest'
-import { createPipedriveClient } from '../pipedrive-filters/client.ts'
-import { type FileStorage, localDiskStorage } from '../storage/storage.ts'
-import { runFiles } from './files.ts'
+import { filePurger } from '../trash/purgers.ts'
 import { USER_DELETED } from './load-check.ts'
-import { LOAD_TOKEN } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { Crash, crashDb } from './testing/crash.ts'
+import { type Base, load, loadBench, stopAt, syncOptions } from './testing/load-bench.ts'
 import {
-  type Base,
-  load,
-  loadBench,
-  NOW,
-  openBase,
-  stopAt,
-  syncOptions,
-} from './testing/load-bench.ts'
+  addFile,
+  type Bench,
+  DEAL,
+  downloads,
+  EDITED,
+  FILE,
+  files,
+  idOf,
+  move,
+  openMoved,
+  PNG,
+  projectOf,
+} from './testing/moved-deal.ts'
 
 // Правка в CRM и переезд сделки между проектами (тикет crm-pipedrive-sync/41): заметка, задача, строка
 // товаров, участник и файл сделки 1001 едут за ней такими, какими их оставили в CRM, а удалённое в CRM не
-// возвращается. Настоящий PostgreSQL против поддельного Pipedrive, данные выдуманные.
+// возвращается. Обратный путь и связи — moved-back.test.ts, удаление через API и люди чужого проекта —
+// moved-people.test.ts. Настоящий PostgreSQL против поддельного Pipedrive, данные выдуманные.
 
-const DEAL = 1001
-const EDITED = '2026-01-10T10:00:00Z'
-const FILE = 5001
-const FILE_BYTES = new TextEncoder().encode('%PDF-1.4\n% Вигаданий файл\n%%EOF\n')
 const PASSES = [
   ['опрос', runPoll],
   ['ночная сверка', runReconcile],
@@ -39,73 +36,9 @@ loadBench()
 // В одном тесте — несколько загрузок и сверок подряд.
 vi.setConfig({ testTimeout: 120_000 })
 
-interface Bench extends Base {
-  storage: FileStorage
-}
-
 /** База после загрузки: у сделки 1001 — заметка, задача, товар, участники 903 и 905 и файл. */
-async function opened(name: string, change?: (base: Base) => void): Promise<Bench> {
-  const base = await openBase(name, (state) => {
-    state.participants.set(DEAL, [901, 903, 905])
-    // В заметке 4001 фейка — токен: в снимках он лишний.
-    state.notes.set(4001, { ...state.notes.get(4001), content: '<p>Нотатка 1</p>' })
-  })
-  base.fake.extra.files.set(FILE, {
-    id: FILE,
-    user_id: 601,
-    deal_id: DEAL,
-    file_name: 'Договір.pdf',
-    file_size: FILE_BYTES.length,
-    remote_location: 's3',
-    add_time: '2025-02-03 04:05:06',
-    update_time: '2025-02-03 04:05:06',
-    active_flag: true,
-  })
-  base.fake.extra.fileContents.set(FILE, FILE_BYTES)
-  change?.(base)
-  expect(await load(base)).not.toBeNull()
-  const storage = localDiskStorage(mkdtempSync(join(tmpdir(), 'pipedrive-moved-')))
-  const bench = { ...base, storage }
-  expect((await files(bench)).failed).toEqual([])
-  return bench
-}
-
-/** Фоновая задача файлов; `share` 0 — доли на Pipedrive у неё нет. */
-const files = (base: Bench, share = 100, db: Kysely<Database> = base.app) =>
-  runFiles({
-    ...syncOptions(base),
-    db,
-    storage: base.storage,
-    client: (maxTokens) =>
-      createPipedriveClient({
-        token: LOAD_TOKEN,
-        fetch: base.fake.fetch,
-        sleep: async () => {},
-        now: () => NOW.getTime(),
-        maxTokens,
-      }),
-    share,
-    dailyTokens: 1_000_000,
-  })
-
-/** Pipedrive переносит сделку 1001 в воронку «Франча» или обратно. */
-const move = (base: Base, to: 'franch' | 'alpi', time = '2026-01-11T10:00:00Z') =>
-  base.fake.change('deals', DEAL, {
-    ...(to === 'franch' ? { pipeline_id: 2, stage_id: 21 } : { pipeline_id: 1, stage_id: 11 }),
-    update_time: time,
-  })
-
-type Linked = 'deal' | 'contact' | 'note' | 'task' | 'deal_product' | 'deal_participant' | 'file'
-
-/** id записи CRM по ссылке Pipedrive в проекте. */
-async function idOf(base: Base, code: string, type: Linked, id: number | string): Promise<string> {
-  const { rows } = await sql<{ id: string }>`
-    select l.entity_id as id from external_link l join project p on p.id = l.project_id
-    where p.code = ${code} and l.entity_type = ${type} and l.external_id = ${String(id)}
-  `.execute(base.owner)
-  if (!rows[0]) throw new Error(`нет ссылки ${type}/${id} в ${code}`)
-  return rows[0].id
-}
+const opened = (name: string, change?: (base: Base) => void): Promise<Bench> =>
+  openMoved(name, (state) => state.participants.set(DEAL, [901, 903, 905]), change)
 
 /** Живые записи всех копий сделки 1001: проект и что в записи; повторная копия видна второй строкой. */
 async function alive(base: Base): Promise<string[]> {
@@ -180,7 +113,7 @@ async function expectQuiet(base: Bench) {
   const again = await load(base)
   expect(again?.checks.flatMap((check) => check.missingIds)).toEqual([])
   expect({ alive: await alive(base), written: await written(base) }).toEqual(before)
-  expect(base.fake.paths().filter((path) => path.endsWith('/download'))).toEqual([])
+  expect(downloads(base)).toEqual([])
 }
 
 /** Правка участников сделки в журнале CRM: списки до и после. */
@@ -334,9 +267,10 @@ describe('правка в CRM едет за сделкой в другой пр�
 
   it('картинка заметки ждёт свой файл в новом проекте, а текст виден сразу', async () => {
     const image = `<img src="https://app.pipedrive.com/v1/files/${FILE}/download">`
-    const base = await opened('edits_image', ({ fake }) => {
-      const note = { ...fake.state.notes.get(4001), content: `<p>Нотатка 1</p>${image}` }
-      fake.state.notes.set(4001, note)
+    const base = await opened('edits_image', (own) => {
+      const { notes } = own.fake.state
+      notes.set(4001, { ...notes.get(4001), content: `<p>Нотатка 1</p>${image}` })
+      addFile(own, FILE, { file_name: 'Фото.png' }, PNG)
     })
     const noteText = async () => (await alive(base)).filter((line) => line.includes('заметка'))
     const img = async (code: string) => {
@@ -354,7 +288,7 @@ describe('правка в CRM едет за сделкой в другой пр�
     expect(await noteText()).toEqual([expect.stringContaining('franch заметка <p>Від людини</p>')])
     base.fake.mark()
     await files(base)
-    expect(base.fake.paths().filter((path) => path.endsWith('/download'))).toEqual([])
+    expect(downloads(base)).toEqual([])
     const text = await noteText()
     expect(text).toEqual([expect.stringContaining('franch заметка <p>Від людини</p>')])
     expect(text[0]).toContain(await img('franch'))
@@ -395,6 +329,61 @@ describe('удалённое в CRM не возвращается', () => {
     await runReconcile(syncOptions(base))
     expect(await alive(base)).toEqual(['alpi товар 2 x 1000 скидка 0'])
   })
+
+  it('файл, стёртый очисткой корзины: удалённый ключом не возвращается, убранный переездом — да', async () => {
+    const base = await opened('removed_purged')
+    const alpi = projectOf(base, 'alpi')
+    const purge = () =>
+      withProject(base.app, alpi, (trx) =>
+        filePurger(base.storage).purgeExpired(trx, new Date('2100-01-01')),
+      )
+    const file = async () => (await alive(base)).filter((line) => line.includes('файл'))
+    // Прежнюю копию убрал переезд, корзина её стёрла — сделка вернулась, и файл с ней.
+    move(base, 'franch')
+    await runPoll(syncOptions(base))
+    await files(base)
+    expect(await purge()).toBe(1)
+    move(base, 'alpi', '2026-01-12T10:00:00Z')
+    await runPoll(syncOptions(base))
+    base.fake.mark()
+    await files(base)
+    expect(await file()).toEqual(['alpi файл Договір.pdf'])
+    expect(downloads(base)).toEqual([])
+
+    await sql`
+      update file set deleted_at = now(), deleted_by_api_key_id = ${await apiKey(base)}::uuid
+      where id = ${await idOf(base, 'alpi', 'file', FILE)}::uuid
+    `.execute(base.owner)
+    expect(await purge()).toBe(1)
+    // Pipedrive снова показывает файл среди изменённых, а сделка уезжает.
+    addFile(base, FILE, { update_time: '2026-12-14 09:00:00' })
+    move(base, 'franch', '2026-01-13T10:00:00Z')
+    await runPoll(syncOptions(base))
+    for (const _ of [1, 2]) {
+      await files(base)
+      expect(await file()).toEqual([])
+    }
+    expect(downloads(base)).toEqual([])
+  })
+
+  it('перенос файла оборвался, а новую копию успели удалить — она не возвращается', async () => {
+    const base = await opened('removed_torn')
+    move(base, 'franch')
+    await runPoll(syncOptions(base))
+    await files(base)
+    // Прежняя копия в корзину уйти не успела.
+    await sql`
+      update file set deleted_at = null where id = ${await idOf(base, 'alpi', 'file', FILE)}::uuid
+    `.execute(base.owner)
+    await sql`
+      update file set deleted_at = now(), deleted_by = (select id from "user" limit 1)
+      where id = ${await idOf(base, 'franch', 'file', FILE)}::uuid
+    `.execute(base.owner)
+    for (const _ of [1, 2]) {
+      expect((await files(base)).failed).toEqual([])
+      expect((await alive(base)).filter((line) => line.includes('файл'))).toEqual([])
+    }
+  })
 })
 
 describe('обрыв посередине переезда', () => {
@@ -409,16 +398,19 @@ describe('обрыв посередине переезда', () => {
     await edit(base)
     move(base, 'franch')
     const go = await stopAt(base, type, id)
-    await runPoll(syncOptions(base))
+    // Отказ базы P0001 — не ошибка одной записи (entities.ts): опрос на ней останавливается. Файлы
+    // переносит своя задача: её отказ — отказ файла.
+    const poll = runPoll(syncOptions(base))
+    if (type === 'file') await poll
+    else await expect(poll).rejects.toThrow('обрыв теста')
     await files(base, 0)
     const text = (await alive(base)).join('\n')
     if (type === 'note') expect(text).toContain('alpi заметка <p>Від людини</p> исправлена')
     if (type === 'task') expect(text).toContain('alpi задача Правка людини Від людини')
     if (type === 'file') {
       expect(text).toContain('alpi файл Договір.pdf')
-      const franch = base.projects.find((project) => project.code === 'franch')?.id ?? ''
       const left: string[] = []
-      for await (const { key } of base.storage.list(franch)) left.push(key)
+      for await (const { key } of base.storage.list(projectOf(base, 'franch'))) left.push(key)
       expect(left).toEqual([])
     }
     await go()
@@ -442,7 +434,7 @@ describe('обрыв посередине переезда', () => {
       const db = crashDb(base.appUrl, crash)
       try {
         await runPoll({ ...syncOptions(base), db })
-        await files(base, 0, db)
+        await files(base, 0, { db })
       } catch (error) {
         if (at === null) throw error
       } finally {
@@ -465,8 +457,8 @@ describe('обрыв посередине переезда', () => {
 
   it('содержимого файла нет в хранилище — отказ этого файла, остальное переезжает', async () => {
     const base = await opened('torn_content')
-    const alpi = base.projects.find((project) => project.code === 'alpi')?.id ?? ''
-    await base.storage.delete(`${alpi}/${await idOf(base, 'alpi', 'file', FILE)}`)
+    const id = await idOf(base, 'alpi', 'file', FILE)
+    await base.storage.delete(`${projectOf(base, 'alpi')}/${id}`)
     move(base, 'franch')
     await runPoll(syncOptions(base))
     expect((await files(base, 0)).failed).toEqual([{ id: FILE, code: 'NO_CONTENT' }])

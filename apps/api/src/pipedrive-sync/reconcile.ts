@@ -880,6 +880,19 @@ function needsWrite(
   if (live.length === 0) return true
   const record = raw as { owner_id?: unknown; deal_id?: unknown; due_date?: unknown }
   const time = updateTime(raw)
+  // Задачу или заметку правили в CRM: пока её сделка жива в том же проекте, писать нечего. Без этой строки
+  // правленая навсегда новее Pipedrive, и каждая стоила бы записи каждую ночь (тикет 41).
+  const [only, ...more] = live
+  if (
+    (entity === 'task' || entity === 'note') &&
+    only?.updatedAt &&
+    more.length === 0 &&
+    time !== null &&
+    isNewer(only.updatedAt, time) &&
+    !only.attachedTrashed
+  ) {
+    return false
+  }
   if (time && live.some((c) => c.updatedAt === null || !sameTime(time, c.updatedAt))) return true
   if (
     (entity === 'contact' || entity === 'organization') &&
