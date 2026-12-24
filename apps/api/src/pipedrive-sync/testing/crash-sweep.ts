@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { createPipedriveClient } from '../../pipedrive-filters/client.ts'
 import { LOAD_ENTITIES, type LoadEntity } from '../entities.ts'
 import { failedRecords, type LoadResult, loadFailures, loadReviews, runLoad } from '../load.ts'
-import { deal, LOAD_TOKEN, person } from '../load-fake.ts'
+import { CITY_KEY, deal, LOAD_TOKEN, person } from '../load-fake.ts'
 import { setRoute, skipPipeline } from '../routes.ts'
 import { lead } from '../sync-fake.ts'
 import { LABEL_OPTIONS } from './acceptance-data.ts'
@@ -42,6 +42,11 @@ const PARTS = 5
 type Raw = Record<string, unknown>
 /** Лиды: контакта 901 с двумя открытыми сделками; не записывается; третий ждёт контакт 905. */
 const LEADS = [1, 2, 3].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-00000000000${n}`)
+/** Поля групп «Метки» и «Franch AI» (тикет crm-pipedrive-sync/34): ключ, название, тип. */
+const GROUPED = [
+  [`f${'1'.padStart(39, '0')}`, 'Форма', 'text'],
+  [`f${'2'.padStart(39, '0')}`, 'Score', 'double'],
+] as const
 const won = { status: 'won', won_time: T3, close_time: T3 }
 
 /**
@@ -104,6 +109,10 @@ function smallPipedrive(): FakePipedrive {
     options: LABEL_OPTIONS,
     is_custom_field: false,
   })
+  // Поля сделки — в трёх группах (field-groups.ts): «Franch AI», «Метки» и «Pipedrive».
+  for (const [field_code, field_name, field_type] of GROUPED) {
+    extra.dealFields.push({ field_code, field_name, field_type, is_custom_field: true })
+  }
   state.users = [
     ...state.users.filter((u) => u.id !== 602),
     { id: 605, name: 'Не пишеться', email: 'zlamanyi@example.test', active_flag: true },
@@ -128,7 +137,13 @@ function smallPipedrive(): FakePipedrive {
   state.byId.set('persons/998', person(998, { org_id: 899 }) as Raw)
   const [line] = state.dealProducts.values()
   state.deals = map([
-    deal(1, { person_id: 901, org_id: 801, label_ids: [2], products_count: 1 }),
+    deal(1, {
+      person_id: 901,
+      org_id: 801,
+      label_ids: [2],
+      products_count: 1,
+      custom_fields: { [CITY_KEY]: 'Київ-Тест', [GROUPED[0][0]]: 'заявка', [GROUPED[1][0]]: 7 },
+    }),
     deal(2, { person_id: 901, products_count: 1 }),
     deal(3, { ...won, person_id: 901, products_count: 0 }),
     deal(5, { ...won, person_id: 905, label_ids: [1], products_count: 0 }),
@@ -445,6 +460,8 @@ export function crashSweep(url: string): void {
     }
     expect(records).toContain('note 4013 | контакт: contact 905')
     expect(records).toContain(`note 4015 | сделка: lead ${LEADS[0]}`)
+    const groups = (expected.content.field_group ?? []).map((row) => JSON.parse(row).name_uk)
+    expect(groups).toEqual(expect.arrayContaining(['Franch AI', 'Метки', 'Pipedrive']))
     const phases = points.join('\n')
     if (stage === 'first') {
       for (const name of LOAD_ENTITIES) expect(phases).toContain(`Запись: ${name} |`)

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { withSyncProject } from './context.ts'
+import { PIPEDRIVE_FIELD_GROUP } from './field-groups.ts'
 import {
   crmFieldType,
   FIELD_DELETED,
@@ -13,7 +14,6 @@ import {
   mapCustomValues,
   PD_FIELD_TYPES,
   type PdField,
-  PIPEDRIVE_FIELD_GROUP,
   PURCHASE_FIELDS,
   raiseUnmappedFields,
   readPdField,

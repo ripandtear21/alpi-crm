@@ -192,7 +192,7 @@ export function fakeTimelineApi(
         actorName: api.actor.name,
         file: { name: file.name, contentType: file.type, size: file.size },
       })
-      return { id }
+      return { id, contentType: file.type }
     },
     async downloadFile() {
       return new Blob(['file'])

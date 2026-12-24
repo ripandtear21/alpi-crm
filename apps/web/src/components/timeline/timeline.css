@@ -159,6 +159,22 @@
   overflow-wrap: anywhere;
 }
 
+/* Длинное имя файла переносится: одной строкой оно растягивало страницу телефона. */
+.timeline__file > .ui-button--quiet {
+  text-align: start;
+  white-space: normal;
+}
+
+.timeline__file-warning {
+  color: var(--ask);
+  font-size: var(--fs-small);
+  margin: 0 0 var(--s-2);
+}
+
+.timeline__file-size {
+  white-space: nowrap;
+}
+
 .timeline__file-size,
 .timeline__meta {
   color: var(--ink-3);

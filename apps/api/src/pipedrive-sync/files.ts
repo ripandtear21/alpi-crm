@@ -3,7 +3,7 @@ import { type Database, withProject } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { MAX_FILE_BYTES, readFileName } from '../files/files.ts'
-import { detectContentType, SNIFF_BYTES } from '../files/sniff.ts'
+import { contentTypeSniffer, type FileType } from '../files/sniff.ts'
 import { PipedriveRedirect, type PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
@@ -52,9 +52,9 @@ import type { SyncedUser } from './users.ts'
 //
 // - Файл Pipedrive (`GET /v1/files`, `/v1/files/{id}`) → строка `file` CRM: имя (только для
 //   показа — readFileName загрузки CRM: без пути, без управляющих символов, не длиннее 255; не
-//   годится — `pipedrive-<id>`), тип — по содержимому (detectContentType загрузки CRM, тип из
-//   Pipedrive не читается; не из разрешённых — `application/octet-stream`: файл всё равно отдаётся
-//   только вложением, files/files.ts), размер — прочитанные байты, автор — участник проекта
+//   годится — `pipedrive-<id>`), тип — по содержимому, тем же правилом, что у загрузки CRM
+//   (contentTypeSniffer; тип из Pipedrive не читается, файл отдаётся только вложением,
+//   files/files.ts), размер — прочитанные байты, автор — участник проекта
 //   (authorMember, history.ts), `created_at` — из Pipedrive (applySourceTimes). Ссылка `file`
 //   (id Pipedrive → id файла CRM) — в той же транзакции: повтор не скачивает файл заново.
 // - Запись — к живой копии сделки (и сделки лида), иначе контакта, иначе организации, в
@@ -119,9 +119,6 @@ export const FILE_TOO_LARGE = 'FILE_TOO_LARGE'
  * скачиванием.
  */
 export const FILES_REDIRECT = 'FILES_REDIRECT'
-
-/** Тип, когда содержимое не из разрешённых загрузкой CRM: отдаётся только вложением. */
-export const OCTET_STREAM = 'application/octet-stream'
 
 /** Длиннее — адрес внешнего файла в запись-ссылку не пишется. */
 const MAX_URL_LENGTH = 2000
@@ -449,7 +446,7 @@ class TooLarge extends Error {}
 interface Stored {
   id: string
   key: string
-  contentType: string
+  contentType: FileType
   size: number
 }
 
@@ -472,16 +469,12 @@ async function download(
   const id = randomUUID()
   const key = objectKey(projectId, id)
   let size = 0
-  const head: Uint8Array[] = []
-  let headBytes = 0
+  const sniffer = contentTypeSniffer(pd.name)
   async function* limited(): AsyncGenerator<Uint8Array> {
     for await (const chunk of answer.body) {
       size += chunk.byteLength
       if (size > MAX_FILE_BYTES) throw new TooLarge()
-      if (headBytes < SNIFF_BYTES) {
-        head.push(chunk)
-        headBytes += chunk.byteLength
-      }
+      sniffer.push(chunk)
       yield chunk
     }
   }
@@ -497,9 +490,7 @@ async function download(
     await ctx.storage.delete(key)
     return 'empty'
   }
-  const contentType =
-    detectContentType(Buffer.concat(head).subarray(0, SNIFF_BYTES), pd.name) ?? OCTET_STREAM
-  return { id, key, contentType, size }
+  return { id, key, contentType: sniffer.type(), size }
 }
 
 /**

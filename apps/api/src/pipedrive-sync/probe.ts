@@ -16,6 +16,9 @@
 // результат, важность и язык задачи — считается правилами самой загрузки (deal-products.ts, labels.ts,
 // task-priority.ts). Прогон остановился посередине — числа названы неполными, а не нулём.
 //
+// Группы полей (тикет 34): в какую группу загрузка положит каждое поле, по её же таблице
+// (field-groups.ts) — чтобы сверить группы с экраном Pipedrive до загрузки.
+//
 // Владелец запускает прогон один раз, поэтому неполный отчёт должен быть виден сразу: чего нет —
 // первой строкой (probeGaps), и код выхода команды не 0. Полей, которых Pipedrive не прислал, повтор
 // не вернёт: они названы там же (missingFields), но код от них не меняется. Длинные списки читаются
@@ -26,7 +29,7 @@
 // предел расхода `maxTokens`. Заголовки лимита снимает обёртка над fetch — клиент хранит только
 // четыре известных.
 
-import { MAX_LABELS_PER_DEAL } from '@alpi/shared'
+import { type FieldEntity, MAX_LABELS_PER_DEAL } from '@alpi/shared'
 import {
   createPipedriveClient,
   PipedriveBlocked,
@@ -45,6 +48,13 @@ import {
   toDealProduct,
 } from './deal-products.ts'
 import { isOpenDeal } from './deals.ts'
+import {
+  FIELD_ENTITY_NAMES,
+  FIELD_GROUPS,
+  PIPEDRIVE_FIELD_GROUP,
+  tableGroup,
+} from './field-groups.ts'
+import { becomesField, crmFieldType } from './fields.ts'
 import { pdLabelIds } from './labels.ts'
 import type { PipedriveRoute } from './routes.ts'
 import { TASK_FIELDS_PATH, taskPriorities } from './task-priority.ts'
@@ -113,6 +123,7 @@ interface FieldDef {
 }
 
 export interface FieldStat {
+  key: string
   name: string
   type: string
   /** Непустых значений по id воронки (`''` — сделка без воронки); у контактов и организаций — `''`. */
@@ -948,7 +959,12 @@ class FieldCounter {
   stats(): FieldStat[] {
     return this.fields
       .filter((f) => f.custom)
-      .map((f) => ({ name: f.name, type: f.type, nonEmpty: this.counts.get(f.code) ?? new Map() }))
+      .map((f) => ({
+        key: f.code,
+        name: f.name,
+        type: f.type,
+        nonEmpty: this.counts.get(f.code) ?? new Map(),
+      }))
   }
 }
 
@@ -1529,6 +1545,104 @@ function changedSection(result: ProbeResult): string[] {
   return out
 }
 
+interface FieldGroupStat {
+  entity: FieldEntity
+  /** Группы в порядке таблицы, «Pipedrive» последней; пустых нет. */
+  groups: { name: string; fields: FieldStat[] }[]
+  /** Поля «Pipedrive»: в таблице групп строки нет или подходят две. */
+  unpaired: FieldStat[]
+  /** Поля, которые загрузка не заводит: их типа нет в CRM. Бронь и пакеты — в своём разделе. */
+  untyped: FieldStat[]
+}
+
+const filledCount = (f: FieldStat) => [...f.nonEmpty.values()].reduce((s, n) => s + n, 0)
+
+/** Поля по группам, как их разложит загрузка. Поля не прочитаны — записи нет в списке. */
+function fieldGroupStats(result: ProbeResult): FieldGroupStat[] {
+  const read: [FieldEntity, FieldStat[] | undefined][] = [
+    ['deal', result.dealFields],
+    ['contact', result.personFields],
+    ['organization', result.organizationFields],
+  ]
+  return read.flatMap(([entity, all]) => {
+    if (!all) return []
+    const fields = all.filter((f) => becomesField(entity, f))
+    const unpaired = fields.filter((f) => tableGroup(entity, f) === null)
+    const groups = Object.keys(FIELD_GROUPS[entity]).map((name) => ({
+      name,
+      fields: fields.filter((f) => tableGroup(entity, f) === name),
+    }))
+    groups.push({ name: PIPEDRIVE_FIELD_GROUP, fields: unpaired })
+    return [
+      {
+        entity,
+        groups: groups.filter((g) => g.fields.length > 0),
+        unpaired,
+        untyped: all.filter((f) => crmFieldType(f.type) === null),
+      },
+    ]
+  })
+}
+
+/** Группы полей строками итога: группа и число полей, поля без пары. */
+function fieldGroupLines(result: ProbeResult): string[] {
+  const stats = fieldGroupStats(result)
+  const lines = stats
+    .filter((s) => s.groups.length > 0)
+    .map(
+      (s) =>
+        `Группы полей, ${FIELD_ENTITY_NAMES[s.entity]}: ${s.groups.map((g) => `${g.name} ${g.fields.length}`).join(', ')}`,
+    )
+  if (stats.length === 0) return lines
+  const unpaired = stats.flatMap((s) =>
+    s.unpaired.map((f) => `${FIELD_ENTITY_NAMES[s.entity]} «${cell(f.name)}» (${cell(f.type)})`),
+  )
+  lines.push(
+    `Полей без пары в таблице групп: ${unpaired.length}${unpaired.length > 0 ? ` — ${unpaired.join(', ')}` : ''}`,
+  )
+  return lines
+}
+
+function fieldGroupSection(result: ProbeResult): string[] {
+  const stats = fieldGroupStats(result)
+  if (stats.length === 0) return []
+  const lines = [
+    '## Группы полей',
+    '',
+    'API Pipedrive группу поля не отдаёт: это таблица CRM (`apps/api/src/pipedrive-sync/field-groups.ts`).',
+    'Сверьте её с экраном Pipedrive «Настройки → Поля данных» до загрузки. Загрузка заводит только поля со',
+    'значениями и только группы, где есть хоть одно такое поле.',
+    '',
+    '| Запись | Группа | Полей | Из них со значениями | Поля |',
+    '|---|---|---:|---:|---|',
+  ]
+  for (const { entity, groups } of stats) {
+    for (const { name, fields } of groups) {
+      const filled = fields.filter((f) => filledCount(f) > 0).length
+      lines.push(
+        `| ${FIELD_ENTITY_NAMES[entity]} | ${cell(name)} | ${fields.length} | ${filled} | ${fields.map((f) => cell(f.name)).join(', ')} |`,
+      )
+    }
+  }
+  const table = (title: string, pick: (s: FieldGroupStat) => FieldStat[]) => {
+    const found = stats.flatMap((s) => pick(s).map((f) => ({ entity: s.entity, f })))
+    lines.push('', `${title}: ${found.length}.`)
+    if (found.length === 0) return
+    lines.push('', '| Запись | Поле | Тип | Ключ | Непустых |', '|---|---|---|---|---:|')
+    for (const { entity, f } of found) {
+      lines.push(
+        `| ${FIELD_ENTITY_NAMES[entity]} | ${cell(f.name)} | ${cell(f.type)} | \`${cell(f.key)}\` | ${filledCount(f)} |`,
+      )
+    }
+  }
+  table(
+    `Без пары в таблице групп (строки нет или подходят две), лягут в «${PIPEDRIVE_FIELD_GROUP}»`,
+    (s) => s.unpaired,
+  )
+  table('Не заводятся полями: их типа нет в CRM', (s) => s.untyped)
+  return [...lines, '']
+}
+
 /** Имя отчёта прогона — с временем начала по UTC: второй прогон за день первого не затирает. */
 export function probeReportName(result: ProbeResult, partial = false): string {
   const [date, time = ''] = result.startedAt.toISOString().split('T')
@@ -1676,12 +1790,12 @@ export function renderProbeReport(result: ProbeResult): string {
       '|---|---|---|',
     )
     for (const f of fields) {
-      const total = [...f.nonEmpty.values()].reduce((s, n) => s + n, 0)
-      lines.push(`| ${cell(f.name)} | ${cell(f.type)} | ${total} |`)
+      lines.push(`| ${cell(f.name)} | ${cell(f.type)} | ${filledCount(f)} |`)
     }
     lines.push('')
   }
 
+  lines.push(...fieldGroupSection(result))
   if (result.keyFields) {
     lines.push('## Поля брони, пакетов и оплаты', '')
     lines.push('| Поле | Группа | Найдено | Ключ | Тип | Непустых |', '|---|---|---|---|---|---|')
@@ -1884,6 +1998,7 @@ export function probeSummary(result: ProbeResult): string[] {
       `Пользователи: активные ${result.users.active}, отключённые ${result.users.disabled}`,
     )
   }
+  lines.push(...fieldGroupLines(result))
   if (result.keyFields) {
     const missing = result.keyFields.filter((k) => k.matches.length === 0).map((k) => `«${k.name}»`)
     lines.push(
