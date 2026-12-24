@@ -2,6 +2,8 @@ import type { Database } from '@alpi/db'
 import {
   calendarDayProblem,
   can,
+  DEAL_COPY_PARTS,
+  type DealCopyPart,
   hasPhoneOrEmail,
   hasStandalone,
   isCalendarDay,
@@ -45,6 +47,7 @@ import {
   type CustomValues,
   type CustomWrite,
   changesCustom,
+  copyableCustom,
   customInsert,
   customUpdate,
   finishCustom,
@@ -73,6 +76,7 @@ import {
 import {
   addLine,
   insertNewLines,
+  linesToCopy,
   type NewLine,
   productsTotalChange,
   readNewLines,
@@ -90,6 +94,7 @@ import {
   createDealRoute,
   dealInputHook,
   deleteDealLabelRoute,
+  duplicateRoute,
   getDealRoute,
   listDealsRoute,
   loseRoute,
@@ -110,6 +115,7 @@ import {
 import { ownerAllowed } from './scope.ts'
 import {
   CUSTOM_FIELD_REQUIREMENTS,
+  NO_STAGE_REQUIREMENTS,
   type StageRequirements,
   type StageTarget,
 } from './stage-requirements.ts'
@@ -122,6 +128,7 @@ import {
   type DealRow,
   type DealView,
   dealContext,
+  dealLabelIds,
   dealView,
   findDeal,
   guardedWrite,
@@ -171,10 +178,14 @@ import {
 //   «проиграть» принимают свою, создание — любую и сразу закрытый статус, `PATCH` и `PUT` меняют
 //   дату создания и дату того статуса, в котором сделка. Время смены этапа они не трогают, событий у
 //   правки даты нет.
+// - Копия сделки и допродажа (тикет crm-deals/32) — из сделки в любом статусе и общим путём создания
+//   (insertDeal): права, проверки и `deal.created` те же. Чего копирующий поставить не может, в новой
+//   сделке нет, и ответ называет это видом данных (`notCopied`, packages/shared/src/deal-copy.ts).
+//   История новой сделки начинается ссылкой на исходную, исходная не меняется.
 // - Ключ API (тикет crm-api/03) проходит только на маршруты из lines-openapi.ts и
-//   deals/openapi.ts: список и карточка, создание, `PATCH` полей, этап, ответственный, выигрыш,
-//   проигрыш, открыть заново, архив и перенос — теми же функциями, что сессия. У ключа нет
-//   «себя»: охват «свои» и «команда» дают только общую очередь, любое назначение ответственного —
+//   deals/openapi.ts: список и карточка, создание, копия и допродажа, `PATCH` полей, этап,
+//   ответственный, выигрыш, проигрыш, открыть заново, архив и перенос — теми же функциями, что
+//   сессия. У ключа нет «себя»: охват «свои» и «команда» дают только общую очередь, любое назначение ответственного —
 //   «передача сделок».
 
 /** Что меняет действие: столбцы сделки, значения или выражения SQL (now()). */
@@ -513,6 +524,8 @@ interface NewDeal {
   expectedCloseDate: string | null
   /** Значения пользовательских полей из тела запроса. */
   custom: CustomValues
+  /** Вместо `custom` — уже отобранные значения другой сделки (copyableCustom): они не ввод. */
+  copiedCustom?: CustomWrite
   /** Строки товаров; сумму сделки они не меняют. */
   products?: readonly NewLine[]
   /** Дата создания задним числом; нет — сейчас. */
@@ -581,7 +594,9 @@ async function insertDeal(
   deal: NewDeal,
   requirements: StageRequirements,
 ): Promise<Result<DealView & OwnerWarnings>> {
-  const custom = await prepareCustom(ctx, 'deal', {}, deal.custom)
+  const custom = deal.copiedCustom
+    ? ok(deal.copiedCustom)
+    : await prepareCustom(ctx, 'deal', {}, deal.custom)
   if (!custom.ok) return custom
   const place = await placement(ctx, deal.pipelineId, deal.stageId)
   if (!place.ok) return place
@@ -804,20 +819,218 @@ async function upsellSubject(ctx: DealContext, source: DealRow): Promise<Result<
   return ok(organization?.name ?? source.title)
 }
 
+/** Новая сделка из другой: сама сделка и чего в ней нет (packages/shared/src/deal-copy.ts). */
+export type CopiedDeal = DealView & OwnerWarnings & { notCopied: DealCopyPart[] }
+
 /**
- * «Створити допродаж» из выигранной сделки: новая открытая сделка с тем же основным контактом
+ * Сделка, из которой делают копию или допродажу, — в охвате чтения (вне его — 404, как
+ * несуществующая). Права её менять не нужно: она не меняется. Доступа к чужому контакту это не даёт:
+ * контакт и участники новой сделки проходят привязку (liveContact, 'bind') — охват чтения и изменения
+ * контактов. Строка заблокирована: пока новая сделка создаётся, исходная не изменится. Её контакты —
+ * раньше неё (порядок «контакт, потом сделка», тикет crm-intake/12).
+ */
+async function sourceDeal(ctx: DealContext, id: string): Promise<Result<DealRow>> {
+  if (!UUID.test(id)) return refuse(404, 'DEAL_NOT_FOUND')
+  const participants = await ctx.db
+    .selectFrom('deal_participant')
+    .select('contact_id')
+    .where('deal_id', '=', id)
+    .execute()
+  const deal = await ctx.db
+    .selectFrom('deal')
+    .select('primary_contact_id')
+    .where('id', '=', id)
+    .executeTakeFirst()
+  const contacts = participants.map((participant) => participant.contact_id)
+  if (deal?.primary_contact_id) contacts.push(deal.primary_contact_id)
+  await shareContacts(ctx.db, contacts)
+  const source = await findDeal(ctx, id, ctx.scope.read, true)
+  if (!source || source.deleted_at !== null) return refuse(404, 'DEAL_NOT_FOUND')
+  return ok(source)
+}
+
+/**
+ * Место копии: воронка и этап исходной сделки; этапа нет — первый этап той же воронки; воронка в архиве
+ * — первая действующая воронка проекта, обычная раньше воронки допродаж. `missed` — чего не удалось
+ * повторить. Отказ — только когда в проекте нет ни одного действующего этапа.
+ */
+async function copyPlacement(
+  ctx: DealContext,
+  source: DealRow,
+): Promise<Result<{ place: Placement; missed?: DealCopyPart }>> {
+  const same = await placement(ctx, source.pipeline_id, source.stage_id)
+  if (same.ok) return ok({ place: same.value })
+  const first = await placement(ctx, source.pipeline_id, undefined)
+  if (first.ok) return ok({ place: first.value, missed: 'stage' })
+  const pipelines = await ctx.db
+    .selectFrom('pipeline')
+    .select('id')
+    .where('archived_at', 'is', null)
+    .orderBy('is_upsell')
+    .orderBy('position')
+    .orderBy('id')
+    .execute()
+  for (const { id } of pipelines) {
+    const other = await placement(ctx, id, undefined)
+    if (other.ok) return ok({ place: other.value, missed: 'pipeline' })
+  }
+  return first
+}
+
+/** Основной контакт для копии; null и `missed` — он в корзине или копирующий не вправе его ставить. */
+async function copyContact(
+  ctx: DealContext,
+  source: DealRow,
+): Promise<{ id: string | null; missed: boolean }> {
+  const id = source.primary_contact_id
+  if (id !== null) {
+    const contact = await liveContact(ctx, id, 'bind')
+    return contact.ok ? { id, missed: false } : { id: null, missed: true }
+  }
+  // Контакт в корзине: сделка осталась без него, но помнит его (deals/dependents.ts).
+  const remembered = await ctx.db
+    .selectFrom('deal')
+    .select('trashed_contact_id')
+    .where('id', '=', source.id)
+    .executeTakeFirstOrThrow()
+  return { id: null, missed: remembered.trashed_contact_id !== null }
+}
+
+/** Организация для копии и допродажи; null и `missed` — она в корзине. */
+async function copyOrganization(
+  ctx: DealContext,
+  { organization_id: id }: DealRow,
+): Promise<{ id: string | null; missed: boolean }> {
+  const missed = id !== null && !(await organizationExists(ctx, id))
+  return { id: missed ? null : id, missed }
+}
+
+/**
+ * Участники сделки `from` с ролями — сделке `to`, в том же порядке. Правила — как у добавления
+ * (addParticipant): право менять сделки и контакт в охвате изменения. false — кого-то нет.
+ */
+async function copyParticipants(ctx: DealContext, from: string, to: string): Promise<boolean> {
+  const people = await ctx.db
+    .selectFrom('deal_participant')
+    .select(['contact_id', 'role'])
+    .where('deal_id', '=', from)
+    .orderBy('created_at')
+    .orderBy('contact_id')
+    .execute()
+  if (people.length === 0) return true
+  if (!can(ctx.permissions, 'deals', 'edit')) return false
+  const usable: typeof people = []
+  for (const person of people) {
+    const contact = await liveContact(ctx, person.contact_id, 'bind')
+    if (contact.ok) usable.push(person)
+  }
+  if (usable.length > 0) {
+    await ctx.db
+      .insertInto('deal_participant')
+      .values(
+        usable.map((person, index) => ({
+          project_id: ctx.projectId,
+          deal_id: to,
+          contact_id: person.contact_id,
+          role: person.role,
+          // Участники стоят по времени добавления, а у одной вставки оно общее.
+          created_at: sql<string>`now() + ${index} * interval '1 microsecond'`,
+          created_by: ctx.actorId,
+        })),
+      )
+      .execute()
+  }
+  return usable.length === people.length
+}
+
+/**
+ * «Дублювати» (тикет crm-deals/32): новая открытая сделка с тем же названием, контактом,
+ * организацией, участниками, ответственным, суммой, валютой, датой закрытия, своими полями, метками,
+ * товарами, воронкой и этапом. Заметки, файлы, задачи, заявки, просмотры вебинаров, история, итог и всё
+ * из Pipedrive остаются у исходной; она не меняется, и её архив копии не передаётся.
+ *
+ * Чего копирующий поставить не может — скрытое поле, архивный товар, контакт в корзине, чужой
+ * ответственный, — того в копии нет, и это названо в `notCopied`; вместо чужого ответственного — он сам
+ * (у ключа API «себя» нет — общая очередь). Обязательные поля копию не останавливают.
+ */
+async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Result<CopiedDeal>> {
+  const extra = unknownKey((await readBody(c)) ?? {}, [])
+  if (extra !== null) return invalid(extra)
+  const found = await sourceDeal(ctx, id)
+  if (!found.ok) return found
+  const source = found.value
+  const missed = new Set<DealCopyPart>()
+  const target = await copyPlacement(ctx, source)
+  if (!target.ok) return target
+  const { place } = target.value
+  if (target.value.missed) missed.add(target.value.missed)
+  const contact = await copyContact(ctx, source)
+  if (contact.missed) missed.add('contact')
+  const organization = await copyOrganization(ctx, source)
+  if (organization.missed) missed.add('organization')
+  const owner = await resolveOwner(ctx, source.owner_id, undefined)
+  if (!owner.ok) missed.add('owner')
+  const stored = await linesToCopy(ctx, source.id)
+  const products = can(ctx.permissions, 'deals', 'edit') ? stored.lines : []
+  if (stored.dropped || products.length < stored.lines.length) missed.add('products')
+  const custom = await copyableCustom(ctx, 'deal', source.custom)
+  if (custom.fieldsDropped) missed.add('fields')
+  if (custom.valuesDropped) missed.add('fieldValues')
+  const labels = (await dealLabelIds(ctx.db, [source.id])).get(source.id) ?? []
+  const locked = await lockLabels(ctx, labels)
+  if (!locked.ok) return locked
+
+  return rollbackOnRefusal(ctx, async () => {
+    const deal = await insertDeal(
+      ctx,
+      {
+        title: source.title,
+        pipelineId: place.pipelineId,
+        stageId: place.stageId,
+        contactId: contact.id,
+        organizationId: organization.id,
+        amount: Number(source.amount),
+        currency: source.currency as DealCurrency,
+        ownerId: owner.ok ? owner.value : ctx.actorId,
+        expectedCloseDate: source.expected_close_date,
+        custom: {},
+        copiedCustom: custom.write,
+        products,
+      },
+      NO_STAGE_REQUIREMENTS,
+    )
+    if (!deal.ok) return deal
+    const copyId = deal.value.id
+    if (!(await copyParticipants(ctx, source.id, copyId))) missed.add('participants')
+    await insertDealLabels(ctx, copyId, labels)
+    await recordChanges(ctx, { type: 'deal', id: copyId }, [
+      { field: 'copiedFromDealId', before: null, after: source.id },
+    ])
+    const view = await dealView(ctx, await reloadDeal(ctx, copyId))
+    return ok({ ...view, notCopied: DEAL_COPY_PARTS.filter((part) => missed.has(part)) })
+  })
+}
+
+/**
+ * «Створити допродаж» из сделки в любом статусе: новая открытая сделка с тем же основным контактом
  * и организацией — в воронке допродаж проекта (или выбранной), на её первом этапе (или
  * выбранном); название по умолчанию «Ім'я Прізвище — допродаж» (решено без владельца —
- * подтвердить; без контакта — upsellSubject). Исходная сделка не меняется.
+ * подтвердить; без контакта — upsellSubject). Исходная сделка не меняется. Прежнее «только из
+ * выигранной» — отменено 2026-12-24, 13.0.5, тикет crm-deals/32.
+ *
+ * `withProducts` — со строками товаров исходной сделки и в её валюте: цены строк — в ней. Сумма новой
+ * сделки и тогда 0 (ADR 0003, «Підставити» — отдельное действие). Право — «сделки: изменять», как у
+ * товаров новой сделки. Архивных товаров и организации из корзины в допродаже нет, это названо в
+ * `notCopied`.
  */
 async function createUpsell(
   c: Ctx,
   ctx: DealContext,
   id: string,
   requirements: StageRequirements,
-): Promise<Result<DealView>> {
+): Promise<Result<CopiedDeal>> {
   const body = (await readBody(c)) ?? {}
-  const extra = unknownKey(body, ['pipelineId', 'stageId', 'title', 'custom'])
+  const extra = unknownKey(body, ['pipelineId', 'stageId', 'title', 'custom', 'withProducts'])
   if (extra !== null) return invalid(extra)
   const pipelineId = body.pipelineId === undefined ? undefined : readUuid(body.pipelineId)
   if (body.pipelineId !== undefined && pipelineId === undefined) return invalid('pipelineId')
@@ -828,15 +1041,15 @@ async function createUpsell(
   // Обязательные поля новой сделки (тикет crm-fields/04) заполняются тем же запросом.
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
-
-  // Исходная сделка — в охвате изменения (вне охвата чтения — 404, как несуществующая):
-  // допродажа ставит её контакт в новую сделку пользователя, а с ней — в его охват контактов.
-  const source = UUID.test(id) ? await findDeal(ctx, id, ctx.scope.read) : undefined
-  if (!source || source.deleted_at !== null) return refuse(404, 'DEAL_NOT_FOUND')
-  if (!ownerAllowed(source.owner_id, ctx.scope.write, ctx.viewer)) {
+  const { withProducts = false } = body
+  if (typeof withProducts !== 'boolean') return invalid('withProducts')
+  if (withProducts && !can(ctx.permissions, 'deals', 'edit')) {
     return refuse(403, 'PERMISSION_DENIED')
   }
-  if (source.status !== 'won') return refuse(409, 'DEAL_NOT_WON')
+
+  const found = await sourceDeal(ctx, id)
+  if (!found.ok) return found
+  const source = found.value
   let target = pipelineId
   if (target === undefined) {
     const upsell = await ctx.db
@@ -847,26 +1060,39 @@ async function createUpsell(
     if (!upsell) return refuse(422, 'UPSELL_PIPELINE_MISSING')
     target = upsell.id
   }
+  const place = { pipelineId: target, stageId }
   const subject = await upsellSubject(ctx, source)
   if (!subject.ok) return subject
   // Телефон и email в название не попадают (тикет crm-integrations-api/21).
   const who = hasPhoneOrEmail(subject.value) ? NAMELESS : subject.value
-  return insertDeal(
-    ctx,
-    {
-      title: title ?? `${who} — допродаж`.slice(0, MAX_TITLE_LENGTH),
-      pipelineId: target,
-      stageId,
-      contactId: source.primary_contact_id,
-      organizationId: source.organization_id,
-      amount: 0,
-      currency: DEFAULT_CURRENCY,
-      ownerId: ctx.actorId,
-      expectedCloseDate: null,
-      custom: custom ?? {},
-    },
-    requirements,
-  )
+  const organization = await copyOrganization(ctx, source)
+  const products = withProducts ? await linesToCopy(ctx, source.id) : { lines: [], dropped: false }
+  return rollbackOnRefusal(ctx, async () => {
+    const deal = await insertDeal(
+      ctx,
+      {
+        title: title ?? `${who} — допродаж`.slice(0, MAX_TITLE_LENGTH),
+        ...place,
+        contactId: source.primary_contact_id,
+        organizationId: organization.id,
+        amount: 0,
+        currency: withProducts ? (source.currency as DealCurrency) : DEFAULT_CURRENCY,
+        ownerId: ctx.actorId,
+        expectedCloseDate: null,
+        custom: custom ?? {},
+        products: products.lines,
+      },
+      requirements,
+    )
+    if (!deal.ok) return deal
+    await recordChanges(ctx, { type: 'deal', id: deal.value.id }, [
+      { field: 'upsellOfDealId', before: null, after: source.id },
+    ])
+    const notCopied: DealCopyPart[] = []
+    if (organization.missed) notCopied.push('organization')
+    if (products.dropped) notCopied.push('products')
+    return ok({ ...deal.value, notCopied })
+  })
 }
 
 // ---- Изменение полей ------------------------------------------------------------------------
@@ -1808,6 +2034,11 @@ export function dealsRoutes({
     upsellRoute,
     async (c) =>
       typed(respond(c, await createUpsell(c, await dealContext(c), id(c), stageRequirements), 201)),
+    dealInputHook,
+  )
+  app.openapi(
+    duplicateRoute,
+    async (c) => typed(respond(c, await duplicateDeal(c, await dealContext(c), id(c)), 201)),
     dealInputHook,
   )
   // Корзина (тикет crm-integrations-api/30): убрать и вернуть может и ключ, стереть — только сессия.

@@ -989,4 +989,43 @@ describe('отмена новых действий ключа', () => {
       expect(await inTrash('deals', upsell.id)).toBe(false)
     })
   })
+
+  // Копия и допродажа с товарами (тикет crm-deals/32): участники, товары и ссылка на исходную —
+  // часть созданной ключом сделки, правками после создания они не считаются.
+  describe('копия сделки и допродажа с товарами', () => {
+    it('созданные ключом сделки — в корзину, исходная с участником и товаром не тронута', async () => {
+      const key = await newKey()
+      const source = await deal(await contact())
+      await send(admin, 'POST', `/deals/${source}/participants`, { contactId: await contact() })
+      await send(admin, 'POST', `/deals/${source}/products`, {
+        productId: await product(),
+        quantity: 2,
+      })
+      const before = { money: await money(source), people: await people(source) }
+      const copy = await send<DealView>(key, 'POST', `/deals/${source}/duplicate`)
+      expect(copy.products).toHaveLength(1)
+      expect(copy.participants).toHaveLength(1)
+      const upsell = await send<DealView>(key, 'POST', `/deals/${source}/upsell`, {
+        withProducts: true,
+      })
+      const report = await undo(key)
+      for (const created of [copy, upsell]) {
+        expect(outcomes(report, created.id)).toEqual({ запись: 'reverted' })
+        expect(await inTrash('deals', created.id)).toBe(true)
+      }
+      expect(outcomes(report, source)).toEqual({})
+      expect(await inTrash('deals', source)).toBe(false)
+      expect({ money: await money(source), people: await people(source) }).toEqual(before)
+    })
+
+    it('в копии уже работает человек — остаётся: «змінено після створення»', async () => {
+      const key = await newKey()
+      const source = await deal(await contact())
+      const copy = await send<DealView>(key, 'POST', `/deals/${source}/duplicate`)
+      await send(admin, 'PATCH', `/deals/${copy.id}`, { title: 'Працюю з копією' })
+      const report = await undo(key)
+      expect(outcomes(report, copy.id)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
+      expect(await inTrash('deals', copy.id)).toBe(false)
+    })
+  })
 })
