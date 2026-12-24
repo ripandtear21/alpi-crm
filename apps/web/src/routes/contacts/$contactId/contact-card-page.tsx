@@ -1,14 +1,15 @@
 import { can } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { contactName } from '../../../components/contact-form/contact-form.tsx'
 import {
   type ContactRecord,
+  type ContactRemoval,
   type ContactsApi,
   ContactsApiError,
-  type DependentDeal,
+  type DealsChoice,
 } from '../../../components/contact-form/contacts-api.ts'
 import { RecordDealsList } from '../../../components/contact-form/record-deals.tsx'
 import { recordRights } from '../../../components/contact-form/record-rights.ts'
@@ -210,9 +211,6 @@ function ContactCardScreen({
   const rights = recordRights(access.data)
   const name = contactName(record)
   const activePipelines = (pipelines.data ?? []).filter((p) => p.archivedAt === null)
-  const primaryDeals: DependentDeal[] = (contactDeals.data?.items ?? [])
-    .filter((deal) => deal.primaryContactId === record.id)
-    .map(({ id, title }) => ({ id, title }))
   const [firstPipeline] = activePipelines
   const newDeal = firstPipeline && (
     <NewDealWindow
@@ -246,12 +244,10 @@ function ContactCardScreen({
     more.push({ id: 'merge', label: t('actions.merge'), onSelect: () => setDialog('merge') })
   }
   if (rights.contactDelete) {
-    // Окно удаления показывает сделки, где контакт основной: до их загрузки пункт недоступен.
     more.push({
       id: 'remove',
       label: t('actions.remove'),
       danger: true,
-      disabled: contactDeals.isPending,
       onSelect: () => setDialog('remove'),
     })
   }
@@ -378,7 +374,6 @@ function ContactCardScreen({
           api={api}
           projectId={projectId}
           contact={record}
-          primaryDeals={primaryDeals}
           onClose={() => setDialog(null)}
           onRemoved={() => {
             queryClient.removeQueries({ queryKey: contactKey })
@@ -410,32 +405,70 @@ function ContactCardScreen({
   )
 }
 
+/** Сделки и варианты из отказа 409 CONTACT_HAS_DEALS. */
+function readAsked(details: Record<string, unknown>): Pick<ContactRemoval, 'deals' | 'choices'> {
+  const list = Array.isArray(details.deals) ? details.deals : []
+  const choices = Array.isArray(details.choices) ? details.choices : []
+  return {
+    deals: list.flatMap((item: unknown) => {
+      const { id, title } = (item ?? {}) as Record<string, unknown>
+      return typeof id === 'string' && typeof title === 'string' ? [{ id, title }] : []
+    }),
+    choices: (['keep', 'trash'] as const).filter((choice) => choices.includes(choice)),
+  }
+}
+
 /**
- * Удаление контакта в корзину. Сделки, где он основной, уходят вместе с ним: диалог показывает
- * их список, и запрос несёт подтверждение ровно этого списка. Если за это время список сменился,
- * API отвечает 409 CONTACT_HAS_DEALS с новым списком — его надо подтвердить ещё раз.
+ * Удаление контакта в корзину (тикет crm-deals/21). Что станет со сделками, где он основной,
+ * выбирает пользователь: остаются без контакта (по умолчанию) или уходят в корзину вместе с ним;
+ * варианта, на который у роли нет права, в окне нет. Список сделок, варианты и число заявок — от
+ * сервера при открытии окна. Удаление со сделками подтверждает ровно показанный список: он сменился —
+ * 409 CONTACT_HAS_DEALS с новым, его надо подтвердить ещё раз.
  */
 function RemoveContactDialog({
   api,
   projectId,
   contact,
-  primaryDeals,
   onClose,
   onRemoved,
 }: {
   api: ContactsApi
   projectId: string
   contact: ContactRecord
-  primaryDeals: DependentDeal[]
   onClose: () => void
   onRemoved: () => void
 }) {
   const { t } = useTranslation('contact-card')
   const offlineText = useOfflineText()
-  const [dependents, setDependents] = useState(primaryDeals)
+  const queryClient = useQueryClient()
+  const groupName = useId()
+  const removalKey = projectQueryKey(projectId, 'contact-removal', contact.id)
+  // gcTime 0: окно открыли снова — спрашиваем заново, а не показываем прежний список. В открытом
+  // окне список сам не меняется (staleTime): новый приходит отказом 409, с пояснением.
+  const removal = useQuery({
+    queryKey: removalKey,
+    queryFn: () => api.contactRemoval(projectId, contact.id),
+    retry: false,
+    gcTime: 0,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+  const [picked, setPicked] = useState<DealsChoice>('keep')
   const [changed, setChanged] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const errorText = (failure: unknown) => {
+    const code = failure instanceof ContactsApiError ? failure.code : ''
+    return offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') })
+  }
+
+  const { deals, choices, registrations } = removal.data ?? {
+    deals: [],
+    choices: [],
+    registrations: 0,
+  }
+  // Выбранное недоступно — единственный доступный вариант.
+  const choice = choices.includes(picked) ? picked : choices[0]
+  const withDeals = deals.length > 0 && choice === 'trash'
 
   async function confirm() {
     setError(null)
@@ -444,23 +477,22 @@ function RemoveContactDialog({
       await api.removeContact(
         projectId,
         contact.id,
-        dependents.map((deal) => deal.id),
+        deals.length === 0
+          ? null
+          : withDeals
+            ? { deals: 'trash', confirm: deals.map((deal) => deal.id) }
+            : { deals: 'keep' },
       )
       onRemoved()
     } catch (failure) {
       if (failure instanceof ContactsApiError && failure.code === 'CONTACT_HAS_DEALS') {
-        const list = Array.isArray(failure.details.deals) ? failure.details.deals : []
-        setDependents(
-          list.flatMap((item: unknown) => {
-            const { id, title } = (item ?? {}) as Record<string, unknown>
-            return typeof id === 'string' && typeof title === 'string' ? [{ id, title }] : []
-          }),
+        const asked = readAsked(failure.details)
+        queryClient.setQueryData<ContactRemoval>(
+          removalKey,
+          (current) => current && { ...current, ...asked },
         )
         setChanged(true)
-      } else {
-        const code = failure instanceof ContactsApiError ? failure.code : ''
-        setError(offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') }))
-      }
+      } else setError(errorText(failure))
     } finally {
       setSending(false)
     }
@@ -476,23 +508,48 @@ function RemoveContactDialog({
           <Button variant="secondary" onClick={onClose}>
             {t('cancel')}
           </Button>
-          <Button variant="danger" busy={sending} onClick={() => void confirm()}>
-            {dependents.length > 0 ? t('remove.submitWithDeals') : t('remove.submit')}
+          <Button
+            variant="danger"
+            busy={sending}
+            disabled={!removal.isSuccess}
+            onClick={() => void confirm()}
+          >
+            {withDeals ? t('remove.submitWithDeals') : t('remove.submit')}
           </Button>
         </>
       }
     >
       <p>{t('remove.text', { name: contactName(contact) })}</p>
-      {dependents.length > 0 && (
+      {removal.isPending && <Skeleton lines={2} label={t('loading')} />}
+      {removal.isError && (
+        <p className="ui-notice" role="alert">
+          {errorText(removal.error)}
+        </p>
+      )}
+      {deals.length > 0 && (
         <>
-          <p>{t('remove.withDeals')}</p>
-          <ul className="record-card__deps" aria-label={t('remove.withDeals')}>
-            {dependents.map((deal) => (
+          <fieldset className="record-card__choice">
+            <legend>{t('remove.deals', { count: deals.length })}</legend>
+            {choices.map((item) => (
+              <label key={item} className="ui-check">
+                <input
+                  type="radio"
+                  name={groupName}
+                  checked={item === choice}
+                  onChange={() => setPicked(item)}
+                />
+                <span>{t(`remove.choices.${item}`)}</span>
+              </label>
+            ))}
+          </fieldset>
+          <ul className="record-card__deps" aria-label={t('remove.dealsList')}>
+            {deals.map((deal) => (
               <li key={deal.id}>{deal.title}</li>
             ))}
           </ul>
         </>
       )}
+      {registrations > 0 && <p>{t('remove.registrations', { count: registrations })}</p>}
       {changed && (
         <p className="ui-notice" role="status">
           {t('remove.changed')}

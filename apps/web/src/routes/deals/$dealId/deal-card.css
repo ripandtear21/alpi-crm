@@ -400,9 +400,27 @@ button.deal-card__pipeline:hover {
   gap: var(--s-1);
 }
 
+/* Поиск контакта — во всю ширину блока, кнопки под ним; отступ — под рамку фокуса, её режет блок. */
+.deal-card__contact-change {
+  align-self: stretch;
+  padding-inline: 3px;
+}
+
+.deal-card__contact-change .ui-combobox {
+  flex: 1 0 100%;
+}
+
 .deal-card__value-form .ui-input,
 .deal-card__value-form .ui-select {
   width: 150px;
+}
+
+/* Сделка без контакта (тикет crm-deals/21): надпись, под ней кнопка или поиск. */
+.deal-card__no-contact {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
 }
 
 /* Имя основного контакта — h2 (тикет crm-pipedrive-look/31): селектор из двух классов

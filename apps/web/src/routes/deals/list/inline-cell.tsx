@@ -76,7 +76,7 @@ import './inline-cell.css'
 // рамка акцентного цвета и карандаш; нажатие на ячейку или Enter на карандаше открывает редактор
 // поля в ячейке; Enter или уход фокуса сохраняет, Escape отменяет. Редакторы — те же, что в
 // карточке сделки: стандартные поля — dealValueEditors (deal-sidebar.tsx), свои поля —
-// FieldEditor с проверкой checkDraft, метки — LabelPicker; организация — поиск записи
+// FieldEditor с проверкой checkDraft, метки — LabelPicker; организация и контакт — поиск записи
 // RecordPicker, как в «Підсумку» карточки (deal-organization.tsx). Смена этапа с обязательными
 // полями — окно «Заповніть поля…» (RequiredFieldsDialog), как в шапке карточки. Права — dealRights
 // карточки; поля контакта и организации — по праву «змінювати» контакт и организацию и доступу
@@ -215,6 +215,8 @@ export function InlineCell({
     const target = event.target as HTMLElement
     if (
       event.key === 'Enter' &&
+      // Этим Enter поле уже выбрало вариант из списка: сохранит следующий.
+      !event.defaultPrevented &&
       !event.nativeEvent.isComposing &&
       target.tagName !== 'TEXTAREA' &&
       target.tagName !== 'BUTTON'
@@ -259,6 +261,48 @@ const textInput =
       onChange={(event) => set(event.target.value)}
     />
   )
+
+/**
+ * Организация или контакт сделки в ячейке: поиск записи, «×» — убрать (''). Выбор сам не сохраняет:
+ * под изменённым значением сказано, как сохранить и отменить.
+ */
+function RecordInput({
+  kind,
+  label,
+  value,
+  changed,
+  onChange,
+}: {
+  kind: 'organization' | 'contact'
+  label: string
+  value: string
+  /** Выбрано не то, что в записи. */
+  changed: boolean
+  onChange: (id: string) => void
+}) {
+  const { t } = useTranslation('lists')
+  const groupRef = useRef<HTMLDivElement>(null)
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: группа поиска и выбранной записи, не поле
+    <div ref={groupRef} role="group" aria-label={label}>
+      <RecordPicker
+        kind={kind}
+        value={value}
+        multiple={false}
+        disabled={false}
+        onChange={(next) => {
+          const id = typeof next === 'string' ? next : ''
+          onChange(id)
+          // «×» исчезает вместе с фокусом, и щелчок мимо ячейки её не закрыл бы.
+          if (id === '') groupRef.current?.querySelector('input')?.focus()
+        }}
+      />
+      <p className="list-cell__hint" role="status">
+        {changed && t('inline.saveHint')}
+      </p>
+    </div>
+  )
+}
 
 /** Своё поле записи в ячейке: FieldEditor и проверка checkDraft, как в «Деталях» карточки. */
 function useCustomCellEditor(members: FieldMember[]) {
@@ -404,6 +448,9 @@ export function useDealInlineEdit({
     if (error instanceof ListsApiError && error.code === 'RECORDS_BUSY') {
       return t('inline.failedWith', { field: label, problem: t('inline.busy') })
     }
+    if (error instanceof ListsApiError && error.code === 'CONTACT_IS_PARTICIPANT') {
+      return t('inline.failedWith', { field: label, problem: t('inline.contactIsParticipant') })
+    }
     return failedText(label, error)
   }
 
@@ -446,6 +493,26 @@ export function useDealInlineEdit({
   })
 
   const customEditor = useCustomCellEditor(members)
+
+  /** Организация или контакт сделки: поиск записи, «×» — убрать (null). */
+  const recordEditor = (
+    kind: 'organization' | 'contact',
+    id: string | null,
+    label: string,
+    save: (id: string | null) => Promise<void>,
+  ): CellEditor => ({
+    initial: id ?? '',
+    input: (draft, set) => (
+      <RecordInput
+        kind={kind}
+        label={label}
+        value={asText(draft)}
+        changed={asText(draft) !== (id ?? '')}
+        onChange={set}
+      />
+    ),
+    save: (draft) => save(asText(draft) === '' ? null : asText(draft)),
+  })
 
   function editorFor(key: string, row: DealRow, label: string): CellEditor | null {
     if (!access) return null
@@ -536,23 +603,19 @@ export function useDealInlineEdit({
 
     if (key === 'organization') {
       if (!rights.edit) return null
-      return {
-        initial: row.organizationId ?? '',
-        input: (draft, set) => (
-          // biome-ignore lint/a11y/useSemanticElements: группа поиска и выбранной записи, не поле
-          <div role="group" aria-label={label}>
-            <RecordPicker
-              kind="organization"
-              value={asText(draft)}
-              multiple={false}
-              disabled={false}
-              onChange={(value) => set(typeof value === 'string' ? value : '')}
-            />
-          </div>
-        ),
-        save: (draft) =>
-          updateDeal(row, { organizationId: asText(draft) === '' ? null : asText(draft) }),
-      }
+      return recordEditor('organization', row.organizationId, label, (organizationId) =>
+        updateDeal(row, { organizationId }),
+      )
+    }
+
+    // Контакт сделки: поставить, заменить, убрать (тикет crm-deals/21). Скрытый от роли — не
+    // правится, как и в карточке.
+    if (key === 'contact') {
+      const hidden = row.primaryContactId !== null && row.contactName === null
+      if (!rights.edit || hidden || !can(permissions, 'contacts', 'view')) return null
+      return recordEditor('contact', row.primaryContactId, label, (primaryContactId) =>
+        updateDeal(row, { primaryContactId }),
+      )
     }
 
     if (key === 'labels') {

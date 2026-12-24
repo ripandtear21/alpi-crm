@@ -129,12 +129,24 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-it('сделка без контакта (тикет crm-deals/20): строка на месте, ячейка контакта пуста и не ссылка', async () => {
+it('сделка без контакта — прочерк без ссылки; контакт скрыт от роли — пояснение, не «немає»', async () => {
   const api = fakeListsApi({
-    deals: [fakeDealRow({ title: 'Без людини', primaryContactId: null, contactName: null })],
+    deals: [
+      fakeDealRow({ title: 'Без людини', primaryContactId: null, contactName: null }),
+      fakeDealRow({ title: 'Скрита', contactName: null }),
+    ],
   })
+  api.savedColumns.deals = ['title', 'contact']
   await renderAt('/deals/list', api)
-  expect(await titles()).toEqual(['Без людини'])
+  expect((await titles()).sort()).toEqual(['Без людини', 'Скрита'])
+  const row = (title: string) => screen.getByRole('row', { name: new RegExp(title) })
+  // Прочерк — для глаз, слова — для чтения с экрана.
+  const none = within(row('Без людини')).getByText('Контакту немає')
+  expect(none.className).toBe('visually-hidden')
+  expect(none.previousElementSibling?.textContent).toBe('—')
+  expect(none.previousElementSibling?.getAttribute('aria-hidden')).toBe('true')
+  expect(within(row('Скрита')).getByText('контакт поза вашим охопленням')).toBeTruthy()
+  expect(within(row('Скрита')).queryByText('Контакту немає')).toBeNull()
   const links = within(await table()).getAllByRole('link')
   expect(links.map((link) => link.getAttribute('href')).join()).not.toContain('/contacts/')
 })
@@ -2183,6 +2195,49 @@ describe('корзина', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Відновити' }))
     expect(await screen.findByText('«Ірина — вебінар» відновлено.')).toBeTruthy()
     await waitFor(() => expect(screen.queryByRole('cell', { name: 'Ірина — вебінар' })).toBeNull())
+  })
+
+  describe('контакт (тикет crm-deals/21)', () => {
+    const trashedContact: TrashItem = {
+      ...trashed,
+      type: 'contact',
+      id: contactId,
+      title: 'Ірина Вигадана',
+      registrations: 4,
+    }
+    async function openContacts(api: FakeListsApi) {
+      api.trashItems = [trashedContact]
+      await renderAt('/settings/trash', api)
+      fireEvent.click(await screen.findByRole('tab', { name: 'Контакти' }))
+    }
+
+    it('восстановлен: видно, скольким сделкам он вернулся; ни одной — об этом ни слова', async () => {
+      const api = fakeListsApi()
+      api.returnedDeals = { [contactId]: 2 }
+      await openContacts(api)
+      fireEvent.click(await screen.findByRole('button', { name: 'Відновити' }))
+      expect((await screen.findByRole('status')).textContent).toBe(
+        '«Ірина Вигадана» відновлено. Угод, яким повернувся контакт: 2.',
+      )
+      cleanup()
+
+      await openContacts(fakeListsApi())
+      fireEvent.click(await screen.findByRole('button', { name: 'Відновити' }))
+      expect((await screen.findByRole('status')).textContent).toBe('«Ірина Вигадана» відновлено.')
+    })
+
+    it('окончательное удаление: сказано про заявки с числом и что сделки остаются', async () => {
+      await openContacts(fakeListsApi())
+      fireEvent.click(await screen.findByRole('button', { name: 'Видалити остаточно' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Видалити остаточно' })
+      expect(dialog.textContent).toContain('Разом із контактом зітруться його заявки: 4.')
+      expect(dialog.textContent).toContain('Угоди цього контакту не видаляються')
+    })
+
+    it('клиент API читает `returnedDeals` из ответа восстановления', async () => {
+      const client = createListsApi(async () => Response.json({ id: contactId, returnedDeals: 3 }))
+      expect(await client.restore('project-1', trashedContact)).toEqual({ returnedDeals: 3 })
+    })
   })
 
   it('без права «Кошик: видаляти» нет кнопки окончательного удаления', async () => {

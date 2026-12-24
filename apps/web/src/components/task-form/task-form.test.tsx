@@ -368,6 +368,18 @@ describe('Форма задачи: подстановка и типы', () => {
     expect(await within(organization).findByText('ТОВ Тестова школа')).toBeTruthy()
   })
 
+  it('сделка без контакта (тикет crm-deals/21): подставлены сделка и организация, людей нет', async () => {
+    const api = fakeTasksApi()
+    for (const deal of api.deals) deal.primaryContactId = null
+    renderForm(api)
+    await form()
+    const organization = screen.getByRole('group', { name: 'Організація' })
+    expect(await within(organization).findByText('ТОВ Тестова школа')).toBeTruthy()
+    const people = screen.getByRole('group', { name: 'Люди' })
+    expect(within(people).queryByText('Олена Тестова')).toBeNull()
+    expect(document.body.textContent).not.toContain('null')
+  })
+
   it('вне окна (вкладка ленты) «Зберегти» — маленькая, в самой форме', async () => {
     renderForm(fakeTasksApi())
     const fields = await form()

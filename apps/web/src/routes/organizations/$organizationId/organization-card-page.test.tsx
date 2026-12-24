@@ -149,6 +149,17 @@ describe('карточка организации: контакты и сдел�
     expect(within(deals).getByRole('link', { name: 'Ірина — курс' })).toBeTruthy()
   })
 
+  it('сделка организации без контакта (тикет crm-deals/21) — в списке, ссылкой на саму сделку', async () => {
+    const api = fakeContactsApi({
+      deals: [sampleDeal({ title: 'Студія — без людини', primaryContactId: null })],
+    })
+    api.dealOrganizations = { [api.deals[0]?.id ?? '']: ORGANIZATION_ID }
+    await renderCard({ api })
+    const deals = await screen.findByRole('list', { name: 'Угоди' })
+    expect(within(deals).getByRole('link', { name: 'Студія — без людини' })).toBeTruthy()
+    expect(deals.textContent).not.toContain('null')
+  })
+
   it('подсказка с телефоном в поиске контакта — номер без переноса', async () => {
     const api = fakeContactsApi({
       contacts: [sampleContact({ organizationId: null, phones: ['+380671234567'] })],

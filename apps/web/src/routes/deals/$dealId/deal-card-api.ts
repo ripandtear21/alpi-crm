@@ -143,7 +143,8 @@ export interface DealChange {
   expectedCloseDate?: string | null
   /** null — в общую очередь. */
   ownerId?: string | null
-  primaryContactId?: string
+  /** null — убрать контакт: сделка остаётся без него (тикет crm-deals/21). */
+  primaryContactId?: string | null
   /** null — снять организацию; организация контакта не меняется (тикет crm-pipedrive-look/71). */
   organizationId?: string | null
 }
