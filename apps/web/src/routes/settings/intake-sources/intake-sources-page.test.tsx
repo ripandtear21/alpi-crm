@@ -417,6 +417,23 @@ describe('экран источников: настройка (тикет crm-in
     ])
   })
 
+  it('другая воронка без выбора этапа — её первый этап, прежний этап с ней не уходит', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [sales, events] = api.pipelineList
+    const chosen = sales?.stages[1]
+    if (!source || !chosen) throw new Error('нет этапа')
+    source.stage = { id: chosen.id, name: chosen.name, deleted: false }
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Налаштувати')
+    const pipeline = within(dialog).getByRole('combobox', { name: 'Воронка' })
+    await within(pipeline).findByRole('option', { name: 'Заходи' })
+    pick(pipeline, 'Заходи')
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([{ pipelineId: events?.id, stageId: null }])
+  })
+
   it('ничего не изменили — запроса нет; пустое название — причина у поля', async () => {
     const api = await renderAt('/settings/intake-sources')
     const { dialog } = await openDialog('Налаштувати')
@@ -502,6 +519,26 @@ describe('экран источников: настройка (тикет crm-in
     save(dialog)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(updates(api)).toEqual([{ fields: [{ id: 'map-1' }, { id: 'map-2' }] }])
+  })
+
+  it('у поля сменился тип — поле надо выбрать ещё раз, тогда соответствие уходит новым', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [city] = api.fields
+    if (!source || !city) throw new Error('нет поля')
+    source.fields = [
+      { id: 'map-1', key: 'city', field: city, hidden: false, problem: 'field_type_changed' },
+    ]
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Поля угоди')
+    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    await within(field).findByRole('option', { name: 'Місто' })
+    expect((field as HTMLSelectElement).value).toBe('')
+    expect(dialog.textContent).toContain('Поле «Місто» змінило тип')
+    pick(field, 'Місто')
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([{ fields: [{ key: 'city', fieldId: city.id }] }])
   })
 
   it('журнал: каждое незаполненное поле — с причиной, скрытое — без названия', async () => {

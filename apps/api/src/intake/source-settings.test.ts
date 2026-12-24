@@ -20,6 +20,7 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { problemOf } from '../testing/problem.ts'
+import { handleRegistration } from './journal.ts'
 
 // Настройка источника заявок (тикет crm-intake/16): название, воронка и этап меняются; значения
 // заявки идут в поля сделки по соответствиям; из-за соответствий приём не отказывает. Настоящий
@@ -261,6 +262,19 @@ describe('настройка источника заявок', () => {
           .where('id', '=', source.source.id)
           .execute(),
       ).rejects.toThrow(/intake_source_stage_fkey/)
+    })
+
+    it('воронку сменили после проверки ключа — заявка идёт в открытую сделку новой воронки', async () => {
+      const source = await createSource({ pipelineId: second.id })
+      const phone = `+38067${randomInt(1_000_000, 9_999_999)}`
+      const { deal_id } = await register(source, {}, phone)
+      const stale = { id: source.source.id, projectId: project, pipelineId: pipeline.id }
+      const answer = await handleRegistration(
+        h.appDb,
+        stale,
+        JSON.stringify({ event_id: `set-${++counter}`, phone }),
+      )
+      expect(answer.body).toMatchObject({ deal_id, deal_created: false })
     })
 
     it('этап удалён — заявка принята на первый этап с предупреждением; воронка в архиве — отказ, как раньше', async () => {
@@ -728,8 +742,26 @@ describe('настройка источника заявок', () => {
       const open = await createField('text')
       const mine = await createSource({ fields: [{ key: 'a', fieldId: open.id }] })
       const source = await createSource()
-      const notFound = await change(source, { fields: [{ key: 'a', fieldId: ofContact.id }] })
-      expect(notFound.status).toBe(422)
+      const archived = await createField('text')
+      expect((await call('POST', `/fields/${archived.id}/archive`)).status).toBe(200)
+      const foreignGroup = await json<FieldGroupSummary>(
+        await call('POST', '/field-groups', { entity: 'deal', nameUk: 'Чужа' }, other),
+        201,
+      )
+      const theirs = await json<FieldDefinitionSummary>(
+        await call(
+          'POST',
+          '/fields',
+          { groupId: foreignGroup.id, nameUk: 'Чуже', type: 'text' },
+          other,
+        ),
+        201,
+      )
+      for (const { id: fieldId } of [ofContact, archived, theirs]) {
+        const notFound = await change(source, { fields: [{ key: 'a', fieldId }] })
+        expect(notFound.status).toBe(422)
+        expect(await problemOf(notFound)).toMatchObject({ code: 'FIELD_NOT_FOUND' })
+      }
 
       const own = mine.source.fields[0]?.id as string
       const invalid: unknown[] = [
