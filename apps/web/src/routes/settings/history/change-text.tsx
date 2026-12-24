@@ -36,7 +36,7 @@ const phone = (value: unknown) => formatPhone(String(value)).replaceAll(' ', ' 
 
 /** «було — стане»; `change` null — значений смотрящему не показывают. */
 export function ChangeText({ projectId, item, name }: ChangeProps) {
-  const { t } = useTranslation(['history', 'timeline', 'deal-card'])
+  const { t } = useTranslation(['history', 'timeline', 'deal-card', 'settings'])
   const format = useFormat()
   const { change } = item
   const field = item.field ?? ''
@@ -71,12 +71,16 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
     if (['expectedCloseDate', 'birthday', 'startDate', 'endDate'].includes(field))
       return format.formatDate(String(value))
     if (field === 'startTime' || field === 'endTime') return format.formatTime(String(value))
-    if (['createdAt', 'wonAt', 'lostAt', 'doneAt'].includes(field))
+    if (['createdAt', 'wonAt', 'lostAt', 'doneAt', 'archivedAt'].includes(field))
       return format.formatDateTime(String(value))
     // Название причины проигрыша предпросмотр не присылает.
     if (field === 'lostReasonId') return t('timeline:values.lostReason')
     if (field === 'status')
       return t(`deal-card:status.${value}` as 'deal-card:status.open', {
+        defaultValue: String(value),
+      })
+    if (field === 'color')
+      return t(`settings:labels.colors.${value}` as 'settings:labels.colors.green', {
         defaultValue: String(value),
       })
     if (field === 'ownerId') return name(String(value)) ?? t('dialog.laterWho.unknown')

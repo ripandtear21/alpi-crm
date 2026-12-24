@@ -189,14 +189,10 @@ const OptionInput = {
   nameUk: z
     .string()
     .openapi({ description: 'Название по-украински', maxLength: FIELD_NAME_MAX_LENGTH }),
-  nameRu: z
-    .string()
-    .nullable()
-    .optional()
-    .openapi({
-      description: 'Название по-русски; null — убрать',
-      maxLength: FIELD_NAME_MAX_LENGTH,
-    }),
+  nameRu: z.string().nullable().optional().openapi({
+    description: 'Название по-русски; null — убрать',
+    maxLength: FIELD_NAME_MAX_LENGTH,
+  }),
 }
 
 const OPTION_EXAMPLE = {

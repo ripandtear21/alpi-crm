@@ -80,6 +80,13 @@
   user-select: all;
 }
 
+/* Пояснение к галочке — под названием столбца, в несколько строк. */
+.members__accepts .members__hint {
+  display: block;
+  min-width: 13rem;
+  white-space: normal;
+}
+
 /* Сколько записей осталось за отключённым. */
 .members__records {
   display: block;

@@ -1,0 +1,347 @@
+import {
+  type DealLabelSummary,
+  type FieldDefinitionSummary,
+  type FieldGroupSummary,
+  type FieldOptionSummary,
+  fullPermissions,
+  type ProductSummary,
+  type UndoPreview,
+} from '@alpi/shared'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp } from '../../app.ts'
+import type { BulkActionRegistry } from '../../bulk/registry.ts'
+import { type BulkJobMessage, runBulkJob } from '../../bulk/runner.ts'
+import {
+  type ApiHarness,
+  type Method,
+  type SignedInUser,
+  startApiHarness,
+} from '../../testing/api-harness.ts'
+import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
+import { UNDO_REGISTRY } from '../bulk-undo/registry.ts'
+import type { UndoProgress } from '../routes.ts'
+import { HISTORY_UNDO_ACTION, undoBulkAction } from '../undo/action.ts'
+import type { UndoStarted } from '../undo/engine.ts'
+
+// «Скасувати зміни ключа» для справочников (тикет crm-integrations-api/31): товары каталога, варианты
+// списков, метки — в том числе когда запись после ключа менял человек. Правки — запросами ключа,
+// отмена — через маршруты и исполнитель массовых операций, на настоящем PostgreSQL ролью приложения.
+// У каждого теста свой ключ. Названия — выдуманные.
+
+describe('отмена правок справочников ключом', () => {
+  let h: ApiHarness
+  let app: ReturnType<typeof createApp>
+  let admin: SignedInUser
+  let project: string
+  let role: string
+  let field: FieldDefinitionSummary
+  let actions: BulkActionRegistry
+  let counter = 0
+  const queued: BulkJobMessage[] = []
+
+  beforeAll(async () => {
+    h = await startApiHarness('alpi_test_key_undo_directories')
+    actions = new Map([[HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)]])
+    app = createApp({
+      auth: h.auth,
+      db: h.appDb,
+      bulk: {
+        actions,
+        enqueue: async (_trx, message) => {
+          queued.push(message)
+        },
+      },
+    })
+    admin = await h.signIn('owner')
+    project = (await h.createProject(admin, 'Відміна довідників')).id
+    role = await createRole(h, project, fullPermissions())
+    field = await listField('format')
+  })
+
+  afterAll(async () => {
+    await h?.stop()
+  })
+
+  const newKey = () => createApiKey(h, admin, project, role)
+
+  /** Запрос ключа или администратора; ответ — успех. */
+  async function send<T = unknown>(
+    who: KeyClient | SignedInUser,
+    method: Method,
+    url: string,
+    body?: unknown,
+  ): Promise<T> {
+    const res = await who.call(app, method, `/v1${url}`, { project, body })
+    const text = await res.text()
+    expect(res.status, `${method} ${url}: ${text}`).toBeLessThan(300)
+    return (text === '' ? null : JSON.parse(text)) as T
+  }
+
+  /** Поле-список сделки в своей группе. */
+  async function listField(code: string) {
+    const group = await send<FieldGroupSummary>(admin, 'POST', '/field-groups', {
+      entity: 'deal',
+      nameUk: `Група ${code}`,
+    })
+    return send<FieldDefinitionSummary>(admin, 'POST', '/fields', {
+      groupId: group.id,
+      nameUk: `Поле ${code}`,
+      code,
+      type: 'single_option',
+      options: [{ nameUk: 'Групові' }],
+    })
+  }
+
+  const newProduct = (who: KeyClient | SignedInUser, prices: object = { EUR: 50 }) =>
+    send<ProductSummary>(who, 'POST', '/products', { name: `Товар ${++counter}`, prices })
+  const newLabel = (who: KeyClient | SignedInUser) =>
+    send<DealLabelSummary>(who, 'POST', '/deal-labels', {
+      name: `Мітка ${++counter}`,
+      color: 'green',
+    })
+  const newOption = (who: KeyClient | SignedInUser, of = field) =>
+    send<FieldOptionSummary>(who, 'POST', `/fields/${of.id}/options`, {
+      nameUk: `Варіант ${++counter}`,
+      nameRu: 'Вариант',
+    })
+  const edit = {
+    product: (who: KeyClient | SignedInUser, id: string, body: object) =>
+      send<ProductSummary>(who, 'PUT', `/products/${id}`, body),
+    label: (who: KeyClient | SignedInUser, id: string, body: object) =>
+      send<DealLabelSummary>(who, 'PATCH', `/deal-labels/${id}`, body),
+    option: (who: KeyClient | SignedInUser, id: string, body: object, of = field) =>
+      send<FieldOptionSummary>(who, 'PUT', `/fields/${of.id}/options/${id}`, body),
+  }
+
+  const product = (id: string) => send<ProductSummary>(admin, 'GET', `/products/${id}`)
+  const label = async (id: string) =>
+    (await send<DealLabelSummary[]>(admin, 'GET', '/deal-labels')).find((item) => item.id === id)
+  const option = async (id: string, of = field) =>
+    (await send<FieldDefinitionSummary>(admin, 'GET', `/fields/${of.id}`)).options.find(
+      (item) => item.id === id,
+    )
+
+  /** Сделка с меткой `labelId`. */
+  async function labelled(labelId: string): Promise<string> {
+    const n = ++counter
+    const pipeline = await h.owner
+      .insertInto('pipeline')
+      .values({ project_id: project, code: `d${n}`, name: `Воронка ${n}`, position: n })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const stage = await h.owner
+      .insertInto('stage')
+      .values({ project_id: project, pipeline_id: pipeline.id, name: 'Новий', position: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const { id } = await h.owner
+      .insertInto('deal')
+      .values({
+        project_id: project,
+        title: `Угода ${n}`,
+        pipeline_id: pipeline.id,
+        stage_id: stage.id,
+        owner_id: admin.id,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await send(admin, 'PUT', `/deals/${id}/labels/${labelId}`)
+    return id
+  }
+
+  async function answer<T>(res: Response, status: number): Promise<T> {
+    const text = await res.text()
+    expect(res.status, text).toBe(status)
+    return JSON.parse(text) as T
+  }
+
+  const request = (key: KeyClient, step: 'undo' | 'undo/preview', who = admin) =>
+    who.call(app, 'POST', `/v1/api-keys/${key.id}/${step}`, {
+      project,
+      body: {
+        from: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        to: new Date(Date.now() + 60_000).toISOString(),
+      },
+    })
+
+  /** Предпросмотр и отмена всего, что сделал ключ; итоги у обоих одинаковые. */
+  async function undo(key: KeyClient): Promise<UndoProgress> {
+    const preview = await answer<UndoPreview>(await request(key, 'undo/preview'), 200)
+    const { changes: _, ...counts } = preview
+    const job = await answer<UndoStarted>(await request(key, 'undo'), 202)
+    const message = queued.find((m) => m.bulkJobId === job.bulkJobId)
+    await runBulkJob(h.appDb, actions, message as BulkJobMessage, { batchSize: 10 })
+    const report = await answer<UndoProgress>(
+      await admin.call(app, 'GET', `/v1/history/undos/${job.undoId}?limit=200`, { project }),
+      200,
+    )
+    expect(report.counts).toEqual(counts)
+    return report
+  }
+
+  /** Итог отмены по записи `id`: поле → «вернулось» или причина. */
+  const outcomes = (report: UndoProgress, id: string) =>
+    Object.fromEntries(
+      report.items
+        .filter((item) => item.entityId === id)
+        .map((item) => [item.field ?? 'запись', item.detail ?? item.reason ?? item.outcome]),
+    )
+
+  describe('товар каталога', () => {
+    it('название, цены и архив — прежние, созданный ключом — в архив; в отчёте — названия', async () => {
+      const key = await newKey()
+      const before = await newProduct(admin, { EUR: 50, UAH: 2100.5 })
+      const archived = await newProduct(admin)
+      await edit.product(admin, archived.id, { archived: true })
+      await edit.product(key, before.id, { name: 'Від ключа', prices: { EUR: 70, UAH: null } })
+      await edit.product(key, before.id, { prices: { USD: 9.99 }, archived: true })
+      await edit.product(key, archived.id, { archived: false })
+      const created = await newProduct(key)
+
+      const report = await undo(key)
+      expect(await product(before.id)).toEqual(before)
+      expect((await product(archived.id)).archivedAt).toEqual(expect.any(String))
+      expect(await product(created.id)).toEqual({ ...created, archivedAt: expect.any(String) })
+      expect(outcomes(report, before.id)).toEqual({
+        name: 'reverted',
+        priceEur: 'reverted',
+        priceUah: 'reverted',
+        priceUsd: 'reverted',
+        archivedAt: 'reverted',
+      })
+      expect(report.items.find((item) => item.entityId === created.id)).toMatchObject({
+        entityType: 'product',
+        title: created.name,
+      })
+    })
+
+    it('цену потом сменил человек — она остаётся, название возвращается', async () => {
+      const key = await newKey()
+      const { id, name } = await newProduct(admin)
+      await edit.product(key, id, { name: 'Від ключа', prices: { EUR: 70 } })
+      await edit.product(admin, id, { prices: { EUR: 80 } })
+      const report = await undo(key)
+      expect(outcomes(report, id)).toEqual({ name: 'reverted', priceEur: 'CHANGED_AFTER' })
+      expect(await product(id)).toMatchObject({ name, prices: { EUR: 80 } })
+    })
+
+    it('созданный ключом товар потом правил человек — остаётся в каталоге', async () => {
+      const key = await newKey()
+      const { id } = await newProduct(key)
+      await edit.product(admin, id, { prices: { EUR: 55 } })
+      const report = await undo(key)
+      expect(outcomes(report, id)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
+      expect((await product(id)).archivedAt).toBeNull()
+    })
+  })
+
+  describe('вариант списка', () => {
+    it('названия и архив — прежние, созданный ключом — в архив', async () => {
+      const key = await newKey()
+      const before = await newOption(admin)
+      await edit.option(key, before.id, { nameUk: 'Від ключа', nameRu: null })
+      await edit.option(key, before.id, { archived: true })
+      const created = await newOption(key)
+
+      const report = await undo(key)
+      expect(await option(before.id)).toEqual(before)
+      expect(await option(created.id)).toEqual({ ...created, archivedAt: expect.any(String) })
+      expect(outcomes(report, before.id)).toEqual({
+        nameUk: 'reverted',
+        nameRu: 'reverted',
+        archivedAt: 'reverted',
+      })
+      expect(report.items.find((item) => item.entityId === created.id)).toMatchObject({
+        entityType: 'field_option',
+        title: created.nameUk,
+      })
+    })
+
+    it('потом менял человек: название остаётся его, созданный вариант — в списке', async () => {
+      const key = await newKey()
+      const renamed = await newOption(admin)
+      await edit.option(key, renamed.id, { nameUk: 'Від ключа', archived: true })
+      await edit.option(admin, renamed.id, { nameUk: 'Від людини' })
+      const created = await newOption(key)
+      await edit.option(admin, created.id, { nameUk: 'Людина залишила' })
+
+      const report = await undo(key)
+      expect(outcomes(report, renamed.id)).toEqual({
+        nameUk: 'CHANGED_AFTER',
+        archivedAt: 'reverted',
+      })
+      expect(await option(renamed.id)).toMatchObject({ nameUk: 'Від людини', archivedAt: null })
+      expect(outcomes(report, created.id)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
+      expect((await option(created.id))?.archivedAt).toBeNull()
+    })
+
+    it('поле ждёт окончательного удаления — вариант не меняется, причина названа', async () => {
+      const key = await newKey()
+      const doomed = await listField('doomed')
+      const renamed = await newOption(admin, doomed)
+      await edit.option(key, renamed.id, { nameUk: 'Від ключа' }, doomed)
+      await h.owner
+        .updateTable('field_definition')
+        .set({ archived_at: new Date(), purge_requested_at: new Date() })
+        .where('id', '=', doomed.id)
+        .execute()
+      expect(outcomes(await undo(key), renamed.id)).toEqual({ nameUk: 'FIELD_PURGE_PENDING' })
+    })
+  })
+
+  describe('метка', () => {
+    it('название и цвет — прежние, созданная ключом и нигде не стоящая удаляется', async () => {
+      const key = await newKey()
+      const before = await newLabel(admin)
+      await edit.label(key, before.id, { name: 'Від ключа', color: 'red' })
+      const created = await newLabel(key)
+      const report = await undo(key)
+      expect(await label(before.id)).toEqual(before)
+      expect(await label(created.id)).toBeUndefined()
+      expect(outcomes(report, before.id)).toEqual({ name: 'reverted', color: 'reverted' })
+    })
+
+    it('созданная ключом метка уже стоит у сделки — остаётся, предпросмотр говорит то же', async () => {
+      const key = await newKey()
+      const created = await newLabel(key)
+      const deal = await labelled(created.id)
+      const report = await undo(key)
+      expect(outcomes(report, created.id)).toEqual({ запись: 'LABEL_IN_USE' })
+      expect(await label(created.id)).toEqual(created)
+      const { labelIds } = await send<{ labelIds: string[] }>(admin, 'GET', `/deals/${deal}`)
+      expect(labelIds).toEqual([created.id])
+    })
+
+    it('потом менял человек: цвет остаётся его, созданная метка — тоже', async () => {
+      const key = await newKey()
+      const { id, name } = await newLabel(admin)
+      await edit.label(key, id, { name: 'Від ключа 2', color: 'red' })
+      await edit.label(admin, id, { color: 'blue' })
+      const created = await newLabel(key)
+      await edit.label(admin, created.id, { color: 'pink' })
+      const report = await undo(key)
+      expect(outcomes(report, id)).toEqual({ name: 'reverted', color: 'CHANGED_AFTER' })
+      expect(await label(id)).toMatchObject({ name, color: 'blue' })
+      expect(outcomes(report, created.id)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
+      expect(await label(created.id)).toMatchObject({ color: 'pink' })
+    })
+
+    it('прежнее название заняла другая метка — не возвращается, цвет возвращается', async () => {
+      const key = await newKey()
+      const { id, name } = await newLabel(admin)
+      await edit.label(key, id, { name: 'Від ключа 3', color: 'red' })
+      await send(admin, 'POST', '/deal-labels', { name: name.toUpperCase(), color: 'gray' })
+      const report = await undo(key)
+      expect(outcomes(report, id)).toEqual({ name: 'LABEL_NAME_TAKEN', color: 'reverted' })
+      expect(await label(id)).toMatchObject({ name: 'Від ключа 3', color: 'green' })
+    })
+
+    it('метку удалил человек — отчёт говорит, что её нет', async () => {
+      const key = await newKey()
+      const { id } = await newLabel(admin)
+      await edit.label(key, id, { color: 'red' })
+      await send(admin, 'DELETE', `/deal-labels/${id}`)
+      expect(outcomes(await undo(key), id)).toEqual({ запись: 'PURGED' })
+    })
+  })
+})

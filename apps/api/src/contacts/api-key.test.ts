@@ -737,8 +737,21 @@ describe('контакты, организации, заметки и справ
         teamId: null,
         teamIds: [],
         active: true,
+        acceptsNewDeals: true,
         email: manager.email,
       })
+      // Галочка «Приймає нові угоди» (тикет crm-integrations-api/31) — как в настройках проекта.
+      const accepts = async (value: boolean) => {
+        const res = await admin.api('PUT', `/members/${manager.id}/accepts-new-deals`, {
+          project: projectA,
+          body: { acceptsNewDeals: value },
+        })
+        expect(res.status).toBeLessThan(300)
+        const users = await json<ProjectUser[]>(await full.api('GET', '/v1/users'))
+        return users.find((u) => u.id === manager.id)?.acceptsNewDeals
+      }
+      expect(await accepts(false)).toBe(false)
+      expect(await accepts(true)).toBe(true)
       const usersB = await json<ProjectUser[]>(await keyB.api('GET', '/v1/users'))
       expect(usersB.map((u) => u.id).sort()).toEqual([admin.id, memberB.id].sort())
 
@@ -765,7 +778,14 @@ describe('контакты, организации, заметки и справ
       const users = await json<ProjectUser[]>(await noUsersView.api('GET', '/v1/users'))
       expect(users.length).toBeGreaterThan(0)
       for (const user of users) {
-        expect(Object.keys(user).sort()).toEqual(['active', 'id', 'name', 'teamId', 'teamIds'])
+        expect(Object.keys(user).sort()).toEqual([
+          'acceptsNewDeals',
+          'active',
+          'id',
+          'name',
+          'teamId',
+          'teamIds',
+        ])
       }
       for (const path of [
         '/v1/pipelines',

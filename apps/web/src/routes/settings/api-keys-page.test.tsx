@@ -714,6 +714,103 @@ describe('откат изменений ключа за период (тикет
     },
   )
 
+  // Тикет crm-integrations-api/31.
+  it.each([
+    {
+      language: 'uk' as const,
+      open: 'Скасувати зміни за період…',
+      show: 'Переглянути',
+      back: 'Що повернеться',
+      kept: 'Що залишиться як є',
+      expected: [
+        'Товар каталогу «Бронь» · назва — було: «Від ключа», стане: «Бронь»',
+        'Товар каталогу «Бронь» · ціна в EUR — було: 70, стане: 50,5',
+        'Товар каталогу «Бронь» · архів — було: 01.12.2026, <час>, стане: порожньо',
+        'Варіант списку «Групові» · назва українською — було: «Від ключа», стане: «Групові»',
+        'Мітка «Зустріч» · колір — було: Червоний, стане: Зелений',
+      ],
+      skipped: [
+        'Мітка «Нова» — Відмова: мітка вже стоїть в угодах, видалення зняло б її з усіх',
+        'Мітка «Зустріч» · назва — Відмова: колишню назву має інша мітка',
+        'Варіант списку «Групові» · назва російською — Відмова: поле цього варіанта остаточно видаляється',
+      ],
+    },
+    {
+      language: 'ru' as const,
+      open: 'Отменить изменения за период…',
+      show: 'Посмотреть',
+      back: 'Что вернётся',
+      kept: 'Что останется как есть',
+      expected: [
+        'Товар каталога «Бронь» · название — было: «Від ключа», станет: «Бронь»',
+        'Товар каталога «Бронь» · цена в EUR — было: 70, станет: 50,5',
+        'Товар каталога «Бронь» · архив — было: 01.12.2026, <час>, станет: пусто',
+        'Вариант списка «Групові» · название по-украински — было: «Від ключа», станет: «Групові»',
+        'Метка «Зустріч» · цвет — было: Красный, станет: Зелёный',
+      ],
+      skipped: [
+        'Метка «Нова» — Отказ: метка уже стоит у сделок, удаление сняло бы её со всех',
+        'Метка «Зустріч» · название — Отказ: прежнее название занимает другая метка',
+        'Вариант списка «Групові» · название по-русски — Отказ: поле этого варианта удаляется окончательно',
+      ],
+    },
+  ])(
+    'предпросмотр ($language): товар, вариант списка и метка — словами, а не кодами',
+    async (texts) => {
+      const row = (
+        entityType: string,
+        title: string,
+        field: string | null,
+        rest: Partial<UndoPreviewField>,
+      ): UndoPreviewField => ({
+        entityType,
+        entityId: NOTE,
+        field,
+        outcome: 'reverted',
+        reason: null,
+        detail: null,
+        laterEdit: null,
+        mergedIntoId: null,
+        title,
+        change: null,
+        ...rest,
+      })
+      const change = (from: unknown, to: unknown) => ({ change: { from, to } })
+      const refused = (detail: string) => ({
+        outcome: 'skipped' as const,
+        reason: 'REFUSED' as const,
+        detail,
+      })
+      const rows = [
+        row('product', 'Бронь', 'name', change('Від ключа', 'Бронь')),
+        row('product', 'Бронь', 'priceEur', change(70, 50.5)),
+        row('product', 'Бронь', 'archivedAt', change('2026-12-01T10:00:00.000Z', null)),
+        row('field_option', 'Групові', 'nameUk', change('Від ключа', 'Групові')),
+        row('deal_label', 'Зустріч', 'color', change('red', 'green')),
+        row('deal_label', 'Нова', null, refused('LABEL_IN_USE')),
+        row('deal_label', 'Зустріч', 'name', refused('LABEL_NAME_TAKEN')),
+        row('field_option', 'Групові', 'nameRu', refused('FIELD_PURGE_PENDING')),
+      ]
+      const history = fakeHistoryApi(
+        [],
+        rows.map(({ change: _change, ...item }) => item),
+      )
+      history.changes = { total: rows.length, rows }
+      await renderAt('/settings/api-keys', { history, language: texts.language })
+      const period = await openPeriod(texts.open)
+      fireEvent.click(within(period).getByRole('button', { name: texts.show }))
+      await screen.findByRole('region', { name: texts.back })
+      const lines = (name: string) =>
+        within(screen.getByRole('region', { name }))
+          .getAllByRole('listitem')
+          .map((li) =>
+            li.textContent?.replaceAll('\u00a0', ' ').replace(/(2026,) \d\d:\d\d/, '$1 <час>'),
+          )
+      expect(lines(texts.back)).toEqual(texts.expected)
+      expect(lines(texts.kept)).toEqual(texts.skipped)
+    },
+  )
+
   it('у отозванного ключа кнопка тоже есть', async () => {
     const api = fakeApiKeysApi({ history: fakeHistoryApi() })
     const first = api.keys[0]
