@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-build · Ticket: 33 · PR: - · Language: ru
 
 ## 2. Охват сделки спрашивает и воронку
 
-Code: `apps/api/src/deals/scope.ts:95-103` · key lines: 100, 101, 102
+Code: `apps/api/src/deals/scope.ts:111-119` · key lines: 116, 117, 118
 ```ts
 export function dealInScope(deal: DealColumns, scope: Scope, viewer: Viewer): RawBuilder<SqlBool> {
   const owner =
@@ -91,7 +91,7 @@ function opensPipelines(actor: PipelineAccess, before: PipelineAccess, after: Pi
 - Требование: [Что сделать](../issues/33-pipeline-access.md#что-сделать)
 - Риски и пробелы test-ов: нет.
 
-## 6. Строка задачи остаётся, сделка в ней — нет
+## 6. Строка остаётся, закрытая сделка в ней — нет
 
 Code: `apps/api/src/deals/scope.ts:54-61` · key lines: 58, 59
 ```ts
@@ -169,7 +169,33 @@ function visibleRow(access: PipelineAccess) {
 - Требование: [Что сделать](../issues/33-pipeline-access.md#что-сделать)
 - Риски и пробелы test-ов: записи о правах роли, где названа закрытая воронка, такому участнику тоже не видны.
 
-## 9. Ответственный вне доступа — предупреждение
+## 9. Поиск идёт от видимых сделок
+
+Code: `apps/api/src/search/visible-deals.ts:82-96` · key lines: 83, 87, 96
+```ts
+  const { rows } = await sql<{ n: number } & (DealRow | { [column in keyof DealRow]: null })>`
+    with visible as materialized (
+      select id, title, status, archived_at, primary_contact_id from deal
+      where deleted_at is null and merged_into_id is null
+        and ${dealInScope(dealColumns(), scopes.deals, viewer)}
+      limit ${limit + 1}
+    ), size as materialized (select count(*)::int as n from visible)${contacts},
+    found as (${found})
+    select size.n, r.* from size left join (
+      select v.id, v.title, v.status, v.archived_at, v.primary_contact_id, f.rank, ${first} as linked
+      from (select id, max(rank) as rank from found group by id) f join visible v on v.id = f.id
+      order by linked desc, f.rank desc, v.title, v.id limit ${GROUP_SIZE + 1}
+    ) r on true
+    order by r.linked desc, r.rank desc, r.title, r.id`.execute(db)
+  if ((rows[0]?.n ?? 0) > limit) return null
+```
+- Что делает: сначала собирает видимые роли сделки и только у них считает похожесть на запрос. Видимых больше предела — ответа нет, и ищет обычный запрос.
+- Почему здесь: раздел «Скорость» тикета называет поиск. Обычный запрос перебирает похожие сделки всего проекта и отбрасывает закрытые последними.
+- Без него: у роли с одной малой воронкой поиск по фамилии занимал до 0,9 с.
+- Требование: [Скорость](../issues/33-pipeline-access.md#скорость)
+- Риски и пробелы test-ов: тест сверяет выдачу с обычным запросом, а скорость проверил только замер — числа в «Результате» тикета.
+
+## 10. Ответственный вне доступа — предупреждение
 
 Code: `apps/api/src/deals/owner-access.ts:19-29` · key lines: 24, 27
 ```ts
@@ -191,9 +217,9 @@ export async function ownerAccessWarning(
 - Требование: [Что сделать](../issues/33-pipeline-access.md#что-сделать)
 - Риски и пробелы test-ов: перенос в другую воронку и массовая передача не предупреждают.
 
-## 10. Новый маршрут не пройдёт мимо проверки
+## 11. Новый маршрут не пройдёт мимо проверки
 
-Code: `apps/api/src/deals/pipeline-access.test.ts:766-781` · key lines: 771, 773
+Code: `apps/api/src/deals/pipeline-access.test.ts:781-796` · key lines: 786, 788
 ```ts
   it('маршрут с прямым чтением сделок не остаётся без проверки', () => {
     const app = createApp({ auth: {} as never, db: {} as never })
@@ -218,16 +244,16 @@ Code: `apps/api/src/deals/pipeline-access.test.ts:766-781` · key lines: 771, 77
 - Требование: [Done when](../issues/33-pipeline-access.md#done-when)
 - Риски и пробелы test-ов: маршрут, ошибочно внесённый в «сделок нет», тест не ловит.
 
-## 11. Что сознательно не меняли
+## 12. Что сознательно не меняли
 
 Приём заявок, загрузка и синхронизация с Pipedrive воронками роли не ограничены. События уходят на адрес проекта обо всех сделках, как раньше: это описано в `docs/setup/integrations-api.md`. Остальные права ролей, row-level security и миграции не тронуты.
 - Требование: [Что не менять](../issues/33-pipeline-access.md#что-не-менять)
 
-## 12. Как проверено
+## 13. Как проверено
 
 - Локально тесты не запускались: их, lint и typecheck прогоняет GitHub.
-- Временная ветка `bench/crm-build-33-checks`, прогон 51651120981: `pnpm typecheck` — exit 0, формат без правок; `pnpm vitest run` по папкам сделок, контактов, задач, полей, воронок, ролей, журнала и вебхуков — 1676 test-ов прошли, 2 красных исправлены следующими commit-ами.
-- Временная ветка `bench/crm-build-33-mutants`, прогон 51651772804: `pipeline-access.test.ts` и `pipeline-access-actions.test.ts` — exit 0; намеренные поломки по одной.
+- Временная ветка `bench/crm-build-33-checks`, прогон 51665158977: `pnpm typecheck` — exit 0, формат без правок; `pnpm vitest run` по папкам сделок, поиска, слияний, истории, ленты, журнала и `packages/db` — 1845 test-ов прошли. 4 красных — точные списки миграций, в которых не было пробного индекса.
+- Временная ветка `bench/crm-build-33-mutants`: намеренные поломки по одной правке. Прогоны 51651772804 и 51652101675 — пойманы 10, прогон 51665243462 — ещё 7: предел и охват в поиске от видимых, правило контакта, связи сделок в истории, отчёте отмены и списке слияний.
 - Замер на 220 тысячах выдуманных сделок — в «Результате» тикета.
 - 8 снимков роли и создания воронки: `.scratch/crm-build/evidence/33-*.png`, 390 и 1440 px, светлая и тёмная тема, выдуманные данные, без сервера.
 
@@ -235,10 +261,10 @@ Code: `apps/api/src/deals/pipeline-access.test.ts:766-781` · key lines: 771, 77
 
 1. Менеджер отвечает за сделку в воронке, закрытой его роли. Что он увидит?
    - Ответ: саму сделку — нет, даже по ссылке; задачу к ней — да, без названия сделки. Охват «свои» воронку не открывает.
-   - Строки: `apps/api/src/deals/scope.ts:118-127`
+   - Строки: `apps/api/src/deals/scope.ts:134-143`
 2. Почему у роли «все воронки» запросы к базе не изменились?
    - Ответ: условие о воронке добавляется только роли со списком; у остальных возвращается прежнее условие об ответственном.
-   - Строки: `apps/api/src/deals/scope.ts:95-103`
+   - Строки: `apps/api/src/deals/scope.ts:111-119`
 3. Руководитель видит одну воронку из двух и меняет роль менеджера. Что ему запрещено?
    - Ответ: открыть менеджеру воронку, закрытую ему самому, или все сразу. Убрать воронку он может.
    - Строки: `apps/api/src/roles/guard.ts:101-105`

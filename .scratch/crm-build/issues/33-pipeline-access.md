@@ -64,6 +64,10 @@ Source: пункт 32 решения владельца 2026-12-24 (`.scratch/cr
 - Строки, которые ссылаются на сделку (задача, уведомление, журнал, доставка вебхука), — `dealInClosedPipeline` и
   `closedDealIds` там же. Сами воронки — `apps/api/src/pipelines/access.ts`: закрытая — как несуществующая.
 - У роли «все воронки» условия в запросе нет.
+- Связь «сделка → сделка» в истории и ленте — `historyLinksOpenDeal` в `deals/scope.ts`; в отчёте отмены —
+  `aboutClosedDeal` в `history/undo/report.ts`.
+- Поиск сделок по тексту у роли со списком — `apps/api/src/search/visible-deals.ts`: если сильно похожих не набралось, а
+  видимых сделок мало (`FEW_DEALS`), похожесть считается только у них. Состав и порядок выдачи прежние.
 - Приём заявок, загрузка из Pipedrive, синхронизация, очистка корзины и сводки слияния идут без роли и не ограничены.
 - События уходят на адрес проекта обо всех воронках, описано в `docs/setup/integrations-api.md` и в описании API.
 
@@ -101,7 +105,8 @@ Source: пункт 32 решения владельца 2026-12-24 (`.scratch/cr
 - *Слияние.* Слитая сделка закрытой воронки — просто 404; в истории и списке слияний оставшейся сделки её нет.
 - *Порядок воронок* роль со списком меняет только у видимых.
 
-**Что роль может узнать косвенно.** Код новой воронки занят закрытой — `409`. В истории сделки, которую перенесли из
+**Что роль может узнать косвенно.** Код новой воронки занят закрытой — `409`. Результат задачи или язык контакта, который
+стоит только у закрытых записей, не удаляется — `409 VALUE_IN_USE`, без названия записи. В истории сделки, которую перенесли из
 закрытой воронки, остаётся id прежней воронки и этапа, без названия. Контакт с закрытой сделкой нельзя удалить (403),
 а карточка говорит о недоступных записях — так просит пункт 4.
 
@@ -109,13 +114,14 @@ Source: пункт 32 решения владельца 2026-12-24 (`.scratch/cr
 
 - По общему правилу: `deals/{scope,store,board,deals,dependents,transfer,bulk,bulk-change,stage-entries}.ts`,
   `contacts/{scope,phones,hidden,list}.ts`, `tasks/{scope,store}.ts`, `registrations/registrations.ts`,
-  `search/search.ts`, `trash/routes.ts`, `export/deals.ts`, `filters/{compile,custom}.ts`,
+  `search/{search,visible-deals}.ts`, `trash/routes.ts`, `export/deals.ts`, `filters/{compile,custom}.ts`,
   `timeline/{entity,timeline}.ts`, `merge/{merged,deal-core,contacts,hidden-records,deals}.ts`, `history/titles.ts`,
   `history/undo/{records,locks}.ts`, `history/bulk-undo/deal-fields.ts`, `members/transfer-records.ts`.
 - Воронки и этапы: `pipelines/{pipelines,access,stage-deals}.ts`, `fields/{fields,stage-rules,requirements}.ts`,
   `view-settings/routes.ts`, `intake/sources.ts`, `roles/roles.ts`, `members/active-member.ts`.
 - Ссылка на сделку без самой сделки: `audit/routes.ts`, `webhook-endpoints/routes.ts`, `notifications/routes.ts`,
-  `filters/closed-refs.ts`, `timeline/timeline.ts` (копия, допродажа, слияние).
+  `filters/closed-refs.ts`, `timeline/timeline.ts` и история сделки в `deals/deals.ts` (копия, допродажа, слияние),
+  `history/undo/report.ts`.
 - Без роли, намеренно: `intake/process.ts`, `trash/purgers.ts`, `merge/{deal-registry,contact-registry}.ts`,
   `tasks/deal-transfer.ts`, `history/key-undo/*` (внутри движка отмены, который закрытые сделки уже отсеял),
   `pipedrive-sync/`, `pipedrive-filters/target.ts`, `cli/`.
@@ -123,6 +129,7 @@ Source: пункт 32 решения владельца 2026-12-24 (`.scratch/cr
 **Проверки.** `apps/api/src/deals/pipeline-access.test.ts` идёт по всем маршрутам двумя ролями и ищет приметы закрытых
 сделок; затем добавляет ещё закрытых сделок и сверяет, что ответы не изменились. Маршрут, которого нет в списках, делает
 тест красным. Действия — `apps/api/src/deals/pipeline-access-actions.test.ts`, права — `packages/shared/src/permissions.test.ts`,
-экран роли — `apps/web/src/routes/settings/roles-page.test.tsx`. Снимки — `.scratch/crm-build/evidence/33-*.png`.
+экран роли — `apps/web/src/routes/settings/roles-page.test.tsx`, поиск — `apps/api/src/search/search.test.ts`: новый путь
+сверяется с прежним построчно. Снимки — `.scratch/crm-build/evidence/33-*.png`.
 
 **Скорость.** SPEED
