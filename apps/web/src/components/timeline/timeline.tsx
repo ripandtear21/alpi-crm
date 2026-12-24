@@ -1,4 +1,4 @@
-import { isNoteEmpty, noteImageSrc, type RolePermissions } from '@alpi/shared'
+import { isNoteEmpty, needsFileWarning, type RolePermissions } from '@alpi/shared'
 import {
   type QueryKey,
   useInfiniteQuery,
@@ -14,6 +14,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -34,6 +35,7 @@ import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import { useOwnerName, useProjectMembers } from '../custom-fields/project-members.ts'
 import { NoteEditor, type NoteImages, noteFits } from '../note-editor/note-editor.tsx'
 import { NoteHtml } from '../note-editor/note-html.tsx'
+import { uploadNoteImage } from '../note-editor/note-image.ts'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
 import { rawValue } from './raw-value.ts'
@@ -210,10 +212,7 @@ export function Timeline(props: TimelineProps) {
 function useNoteImages({ api, projectId, entity, id }: TimelineRecord): NoteImages {
   return useMemo(
     () => ({
-      async upload(file: File) {
-        const { id: fileId } = await api.uploadFile(projectId, entity, id, file)
-        return noteImageSrc({ record: entity, recordId: id, fileId })
-      },
+      upload: (file) => uploadNoteImage(api, projectId, entity, id, file),
       load: (ref) => api.downloadFile(projectId, ref.record, ref.recordId, ref.fileId),
     }),
     [api, projectId, entity, id],
@@ -1030,12 +1029,15 @@ function FileBody({
     onSuccess: onChanged,
   })
   const error = download.error ?? remove.error
+  const warningId = useId()
+  const risky = needsFileWarning(file)
   return (
     <>
       <p className="timeline__file">
         <Button
           size="sm"
           variant="quiet"
+          aria-describedby={risky ? warningId : undefined}
           busy={download.isPending}
           onClick={() => download.mutate()}
         >
@@ -1043,6 +1045,11 @@ function FileBody({
         </Button>
         <span className="timeline__file-size">{formatSize(file.size, format)}</span>
       </p>
+      {risky && (
+        <p id={warningId} className="timeline__file-warning">
+          {t('file.warning')}
+        </p>
+      )}
       {canDelete && (
         <div className="timeline__actions">
           <DeleteButton

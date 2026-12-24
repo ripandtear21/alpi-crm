@@ -260,7 +260,7 @@ describe('заметки с форматированием', () => {
     const foreign = await createFile(dealB, 'image/png', { projectId: projectB })
     const pdf = await createFile(dealId, 'application/pdf')
     const trashed = await createFile(dealId, 'image/gif', { trashed: true })
-    // SVG — не картинка из ALLOWED_TYPES (files/sniff.ts): проверка по списку, не по `image/%`.
+    // SVG — не картинка из NOTE_IMAGE_TYPES: проверка по списку, не по `image/%`.
     const svg = await createFile(dealId, 'image/svg+xml')
 
     const kept = await json<NoteView>(
