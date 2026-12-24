@@ -137,9 +137,13 @@ export function collectChanges(
 /** Правленая запись: что с ней случилось за транзакцию. */
 type Edited = EditedRecord<RecordEntity> & { net: NetChanges }
 
-/** Пишет события собранных изменений транзакции `db`. */
-async function emitRecordEvents(db: Kysely<Database>): Promise<void> {
+/**
+ * Пишет события собранных изменений транзакции `db`: сама идёт перед фиксацией. Раньше её зовёт
+ * только конец отката — чтобы `operation.undone` был после событий возвращённых записей.
+ */
+export async function emitRecordEvents(db: Kysely<Database>): Promise<void> {
   const pending = takePendingEvents(db)
+  if (pending.records.size === 0) return
   const edited = await survived(db, pending)
   const covered = await coveredIds(db, pending)
   const events: { record: Edited; kind: 'trashed' | 'restored' | 'updated' }[] = []

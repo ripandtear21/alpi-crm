@@ -3,6 +3,7 @@ import type { EventFacts, UndoCounts } from '@alpi/shared'
 import type { Kysely, Transaction } from 'kysely'
 import type { BulkJobInfo } from '../../bulk/registry.ts'
 import { emitEvent } from '../../events/emit.ts'
+import { emitRecordEvents } from '../../events/record-events.ts'
 
 // Событие «операция откачена» (тикет crm-history/06; .scratch/crm-history/spec.md, «API и
 // события»; ADR 0004 — тонкое тело): одно в конце отката, той же транзакцией, что последняя
@@ -58,7 +59,7 @@ export async function undoneFacts(
 
 /**
  * Пишет `operation.undone` отката задачи `job` с итогом `counts` транзакцией `trx` от имени
- * откатывающего (инициатор задачи).
+ * откатывающего (инициатор задачи) — после событий о возвращённых записях.
  */
 export async function emitOperationUndone(
   trx: Transaction<Database>,
@@ -66,6 +67,7 @@ export async function emitOperationUndone(
   undoId: string,
   counts: UndoCounts,
 ): Promise<void> {
+  await emitRecordEvents(trx)
   await emitEvent(
     { db: trx, projectId: job.projectId, actorId: job.initiatorId },
     'operation.undone',

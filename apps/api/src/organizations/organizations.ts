@@ -110,7 +110,8 @@ export interface OrganizationView {
   updatedAt: string
 }
 
-const LOGGED_FIELDS = [
+/** Поля, изменения которых пишутся в журнал изменений. */
+export const LOGGED_FIELDS = [
   'name',
   'address',
   'website',
