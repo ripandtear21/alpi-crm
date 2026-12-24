@@ -9,16 +9,19 @@ Kind: pr · Epic: crm-build · Ticket: 28 · PR: - · Language: ru
 
 ## 2. Отключение: сразу, вместе с сессиями
 
-Code: `apps/api/src/members/service.ts:743-781` · key lines: 747, 748, 759, 772
+Code: `apps/api/src/members/service.ts:771-812` · key lines: 778, 779, 790, 803
 
 ```ts
 export async function disableMember(
   ctx: MemberContext,
   userId: string,
 ): Promise<Outcome<MemberSummary>> {
+  // Чужую учётную запись не блокируем: сначала — есть ли человек в проекте (строка участия не удаляется).
+  const [member] = await listMembers(ctx.db, userId)
+  if (!member) return refuse(404, 'MEMBER_NOT_FOUND')
   await lockAccount(ctx.db, { id: userId })
   const team = await lockLedTeam(ctx.db, userId)
-  const target = await lockMember(ctx.db, ctx.projectId, userId)
+  const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
   if (failure) return refuse(403, failure)
@@ -52,7 +55,7 @@ export async function disableMember(
   return ok(await memberSummary(ctx.db, userId))
 }
 ```
-- Что делает: блокирует учётную запись, команду и участие в одном порядке, ставит `disabled_at` и, если у человека не осталось ни одного действующего участия, удаляет его сессии. О сделках не спрашивает. Тимлида с команды снимает триггер базы.
+- Что делает: проверяет, что человек есть в проекте, блокирует учётную запись, команду и участие в одном порядке, ставит `disabled_at` и, если у человека не осталось ни одного действующего участия, удаляет его сессии. О сделках не спрашивает. Тимлида с команды снимает триггер базы.
 - Почему здесь: функция названа в тикете; отказ `HAS_OPEN_DEALS` стоял в ней.
 - Без него: вход остаётся открытым, пока записи не переданы.
 - Требование: [Что сделать, пункты 1–3](../issues/28-disable-member.md#что-сделать)
@@ -60,7 +63,7 @@ export async function disableMember(
 
 ## 3. Запрос, начатый до отключения
 
-Code: `apps/api/src/middleware/project-context.ts:116-124` · key lines: 121
+Code: `apps/api/src/middleware/project-context.ts:120-129` · key lines: 125, 126
 
 ```ts
 async function stillMember(trx: Transaction<Database>, userId: string): Promise<boolean> {
@@ -68,20 +71,60 @@ async function stillMember(trx: Transaction<Database>, userId: string): Promise<
     .selectFrom('project_member')
     .select('id')
     .where('user_id', '=', userId)
-    .where((eb) => eb.or([eb('disabled_at', 'is', null), eb('disabled_by', '=', userId)]))
+    .where((eb) => eb.or([eb('disabled_at', 'is', null), eb('disabled_at', '=', sql<Date>`now()`)]))
+    .forShare()
     .executeTakeFirst()
   return row !== undefined
 }
 ```
-- Что делает: проверяет участие второй раз, перед фиксацией изменяющего запроса. Участие кончилось — запись откатывается, ответ 403. Исключение — человек отключил сам себя этим же запросом.
+- Что делает: проверяет участие второй раз, перед фиксацией изменяющего запроса. Участие кончилось — запись откатывается, ответ 403. Исключение — человек отключил сам себя этим же запросом. Строка участия блокируется до фиксации, поэтому отключение ждёт записи, которая уже прошла проверку.
 - Почему здесь: доступ к проекту для всех запросов по сессии решается в этом файле; тикет требует, чтобы после отключения не прошёл ни один запрос.
-- Без него: долгая загрузка или сохранение, начатые за секунду до отключения, записались бы после него.
+- Без него: долгая загрузка или сохранение, начатые за секунду до отключения, записались бы после него; без блокировки такая запись могла бы появиться сразу после ответа «отключён».
 - Требование: [Что сделать, пункт 1](../issues/28-disable-member.md#что-сделать)
 - Риски и пробелы test-ов: чтение, которое уже идёт, доходит до конца; выгрузка CSV проверяет доступ на каждой порции отдельно (`export/portion.ts`).
 
-## 4. Кому достанется запись
+## 4. Содержимое файлов — после исхода запроса
 
-Code: `apps/api/src/members/transfer-records.ts:230-249` · key lines: 234, 244
+Code: `packages/db/src/project.ts:91-117` · key lines: 107, 112, 115
+
+```ts
+export async function withProject<T>(
+  db: Kysely<Database>,
+  projectId: string,
+  fn: (trx: Transaction<Database>) => Promise<T>,
+): Promise<T> {
+  if (!UUID.test(projectId)) {
+    throw new Error(`id проекта должен быть uuid, получено: ${JSON.stringify(projectId)}`)
+  }
+  const actions: Pending = { committed: [], rolledBack: [] }
+  let committing = false
+  let result: T
+  try {
+    result = await db.transaction().execute(async (trx) => {
+      pendingOf.set(trx, actions)
+      await sql`select set_config('app.project_id', ${projectId}, true)`.execute(trx)
+      const value = await fn(trx)
+      committing = true
+      return value
+    })
+  } catch (error) {
+    // Оборвалась сама фиксация — база могла успеть записать: действия отката стёрли бы нужное.
+    if (!committing) await runPending(actions.rolledBack)
+    throw error
+  }
+  await runPending(actions.committed)
+  return result
+}
+```
+- Что делает: выполняет действия, которые обработчик отложил: после фиксации — одни, после отката — другие. Сбой такого действия пишется в журнал процесса и ответ не меняет.
+- Почему здесь: через `withProject` идут все транзакции проекта: запросы, очистка корзины и загрузка из Pipedrive.
+- Без него: сотрудник удаляет файл, его в этот момент отключают, запрос откатывается: строка файла вернулась бы, а содержимое уже стёрто.
+- Требование: [Что сделать, пункт 1](../issues/28-disable-member.md#что-сделать)
+- Риски и пробелы test-ов: если оборвалась сама фиксация, её исход неизвестен: не стирается ничего, и в хранилище может остаться лишний файл. Повтора после сбоя хранилища нет.
+
+## 5. Кому достанется запись
+
+Code: `apps/api/src/members/transfer-records.ts:223-242` · key lines: 227, 237
 
 ```ts
   async select(trx, _filter, ctx) {
@@ -93,7 +136,7 @@ Code: `apps/api/src/members/transfer-records.ts:230-249` · key lines: 234, 244
       const { rows } = await sql<{ id: string }>`
         select id from ${sql.table(table)}
         where ${sql.ref(`${table}.owner_id`)} = ${fromUserId} and ${HELD[kind]}
-          and ${writable(kind, actor)}
+          and ${accessible(kind, actor, 'write')}
         order by id
       `.execute(trx)
       for (const { id } of rows) {
@@ -111,12 +154,12 @@ Code: `apps/api/src/members/transfer-records.ts:230-249` · key lines: 234, 244
 - Требование: [Что сделать, пункты 4 и 5](../issues/28-disable-member.md#что-сделать)
 - Риски и пробелы test-ов: записи, которые появились у человека после старта, в эту передачу не попадают: они видны в счётчике.
 
-## 5. Отмена: только задачи своей сделки
+## 6. Отмена: только задачи своей сделки
 
 Code: `apps/api/src/tasks/deal-transfer.ts:157-171` · key lines: 159, 170
 
 ```ts
-const maybeMovedWith = (dealIds: readonly string[]): RawBuilder<unknown> => sql`
+export const maybeMovedWith = (dealIds: readonly string[]): RawBuilder<unknown> => sql`
   c.entity_id = any(array(
     with recursive kept as (
       select d.project_id, d.id from deal d
@@ -129,41 +172,44 @@ const maybeMovedWith = (dealIds: readonly string[]): RawBuilder<unknown> => sql`
       where t.deleted_at is null
     union
     select l.entity_id from kept join change_log l on l.project_id = kept.project_id
-      and l.entity_type = 'task' and l.field = 'dealId' and l.before #>> '{}' = kept.id::text
+      and l.task_deal_before = kept.id
   ))`
 ```
 - Что делает: сначала отбирает задачи, которые сейчас привязаны к сделке (или к слитым в неё) либо были от неё отвязаны, и только их проверяет по истории операции.
 - Почему здесь: отмена передачи возвращает задачи вместе со сделкой, а замер из тикета показал, что прежний запрос проходил историю всей операции на каждую сделку.
 - Без него: на 20 тыс. сделок с задачами отмена за 9 минут не закончила ни одной порции.
 - Требование: [Done when](../issues/28-disable-member.md#done-when)
-- Риски и пробелы test-ов: индекс по истории (`change_log_task_deal_idx`) создаётся в миграции обычной командой: на время создания запись в историю ждёт.
+- Риски и пробелы test-ов: миграция заполняет столбец `task_deal_before` у прежних строк и создаёт индекс: на это время запись в историю ждёт (3,7 с на 2 млн строк, из них 10 тыс. таких).
 
-## 6. Ключ API с отключённым ответственным
+## 7. Ключ API с отключённым ответственным
 
-Code: `apps/api/src/contacts/owner.ts:79-89` · key lines: 86
+Code: `apps/api/src/contacts/owner.ts:77-90` · key lines: 88
 
 ```ts
-export async function checkNewOwner(
+export async function newOwner<E extends { ok: false; code: string }>(
   db: Kysely<Database>,
+  owner: { ok: true; value: string | null } | E,
   requested: string | null | undefined,
   actorId: string | null,
-): Promise<Outcome<NewOwner, OwnerErrorCode>> {
-  const owner = await checkOwner(db, defaultOwner(requested, actorId), undefined)
+): Promise<{ ok: true; value: NewOwner } | E> {
   if (owner.ok) return ok({ ownerId: owner.value })
-  return actorId === null && requested && (await isDisabledMember(db, requested))
-    ? ok(WITHOUT_DISABLED_OWNER)
-    : owner
+  const disabled =
+    owner.code === 'OWNER_NOT_MEMBER' &&
+    actorId === null &&
+    !!requested &&
+    (await isDisabledMember(db, requested))
+  return disabled ? ok({ ownerId: null, warnings: ['OWNER_DISABLED'] }) : owner
 }
 ```
 - Что делает: создаёт запись без ответственного и возвращает предупреждение `OWNER_DISABLED`. Так — только для ключа и только если человек участник проекта, но отключён.
-- Почему здесь: владельца новой записи контакты и организации проверяют в этом файле; сделки берут отсюда же готовый ответ.
+- Почему здесь: владельца новой записи контакты и организации проверяют в этом файле; сделки зовут эту же функцию после своей проверки прав.
 - Без него: автоматизация, которая ставит ответственным ушедшего, получала бы 422, и заявка терялась бы.
 - Требование: [Что сделать, пункт 8](../issues/28-disable-member.md#что-сделать)
 - Риски и пробелы test-ов: задача по ключу с отключённым ответственным — по-прежнему 422: без ответственного задач не бывает.
 
-## 7. Откат миграции
+## 8. Откат миграции
 
-Code: `packages/db/migrations/0076_team_without_lead.ts:63-79` · key lines: 66, 71
+Code: `packages/db/migrations/0076_team_without_lead.ts:91-109` · key lines: 94, 99
 
 ```ts
 export async function down(db: Kysely<unknown>): Promise<void> {
@@ -179,7 +225,9 @@ export async function down(db: Kysely<unknown>): Promise<void> {
       `откат 0076_team_without_lead невозможен: команд без тимлида — ${without}. Назначьте им тимлида или удалите команды; данные не изменены.`,
     )
   }
-  await sql`drop index change_log_task_deal_idx`.execute(db)
+  await sql`drop trigger change_log_task_deal on change_log`.execute(db)
+  await sql`drop function public.change_log_task_deal()`.execute(db)
+  await sql`alter table change_log drop column task_deal_before`.execute(db)
   await leadTrigger(db, LEAD_TRIGGER_BODY.refuse)
   await sql`alter table team alter column lead_user_id set not null`.execute(db)
 }
@@ -190,32 +238,34 @@ export async function down(db: Kysely<unknown>): Promise<void> {
 - Требование: [Done when](../issues/28-disable-member.md#done-when)
 - Риски и пробелы test-ов: нет известных.
 
-## 8. Что сознательно не меняли
+## 9. Что сознательно не меняли
 
 - Кто кого может отключать: `checkMemberChange` и `guardGroups` прежние. Row-level security и история — тоже.
 - Ключи API, которые создал отключённый, работают дальше: у ключа своя роль.
 - Права на отмену: инициатор с правом «масові операції» или администратор.
 - Включение обратно не возвращает переданные записи.
 
-## 9. Как проверено
+## 10. Как проверено
 
-- Тесты по одному файлу или папке, `pnpm vitest run <путь> --maxWorkers 1 --testTimeout 60000`, после переноса ветки на main с миграцией 0075, код выхода 0:
-  - `packages/db/src/team-without-lead.test.ts` (2 теста), `packages/db/src/project-isolation.test.ts` (80);
-  - `apps/api/src/members/members.test.ts` (36), `apps/api/src/members/transfer.test.ts` (26), папки `apps/api/src/`: `teams`, `contacts`, `deals`, `tasks`, `history`, `intake`, `export`, `saved-filters`, `events`, `bulk`, `roles`, `audit`, `auth`, `merge`, `middleware`, `webhook-endpoints`;
-  - папки `apps/web/src/`: `routes/settings`, `routes/deals`, `routes/contacts`, `components/filter-menu`, `components/timeline`.
-- `gate fast` (lint и типы) — код 0.
-- Девять правил по очереди выключены в коде, в том числе вторая проверка участия, права передачи, обрыв выгрузки и отказ отката: каждый раз хотя бы один тест падал.
-- Замер на 20 тыс. сделок и 20 тыс. контактов сделан до переноса на main, его файл в репозиторий не вошёл; числа — в «Результате» тикета.
-- `pnpm verify` и e2e выполняет CI, здесь они не запускались.
+- Тесты по одному файлу или папке, `pnpm vitest run <путь> --maxWorkers 1 --testTimeout 60000`, после слияния с main (миграция 0075, экраны телефонов), код выхода 0:
+  - `packages/db/src` (183 теста): исход транзакции, миграция 0076 и её откат, изоляция проектов;
+  - `apps/api/src/members` (69): отключение, передача, порядок блокировок; `apps/api/src/teams` (15), `apps/api/src/middleware` (11);
+  - `apps/api/src/files` (8), `apps/api/src/trash` (34), `apps/api/src/pipedrive-sync` (1025);
+  - папки `apps/api/src/`: `contacts` (143), `deals` (415), `tasks` (128), `history` (232), `merge` (131), `notes` (50), `bulk` (18), `intake` (131), `roles` (38), `export` (2);
+  - `apps/web/src/`: `routes/deals/new-deal-dialog.test.tsx`, `routes/settings/members-page.test.tsx`, `routes/deals/list/inline-cell.test.tsx`.
+- `pnpm lint`, `pnpm typecheck` и `gate fast` — код 0.
+- Двадцать три правила по очереди выключены в коде (девять в первом круге, четырнадцать после ревью), среди них стирание файла до фиксации, `for share`, порядок блокировок и права на число записей: каждый раз хотя бы один тест падал.
+- Замер на 20 тыс. сделок и 20 тыс. контактов и миграция на журнале в 2 млн строк — в «Результате» тикета; тесты замеров в репозиторий не вошли.
+- Остальные тесты, `pnpm verify` и e2e выполняет CI, здесь они не запускались.
 
 ## Проверить себя
 
 1. Почему номер получателя лежит в ключе записи, а не считается в каждой порции?
    - Ответ: порцию могут выполнить повторно после обрыва; номер в ключе отдаёт запись тому же человеку, и никто не получает лишнего.
-   - Строки: `apps/api/src/members/transfer-records.ts:230-249`
+   - Строки: `apps/api/src/members/transfer-records.ts:223-242`
 2. Зачем проверять участие второй раз, если оно проверено в начале запроса?
    - Ответ: между началом и фиксацией человека могли отключить; без второй проверки его запись сохранилась бы уже после отключения.
-   - Строки: `apps/api/src/middleware/project-context.ts:116-124`
+   - Строки: `apps/api/src/middleware/project-context.ts:120-129`
 3. Почему сессии удаляются не всегда?
    - Ответ: учётная запись одна на все проекты. Пока действует хотя бы одно участие, человек продолжает работать там с той же сессией.
-   - Строки: `apps/api/src/members/service.ts:743-781`
+   - Строки: `apps/api/src/members/service.ts:771-812`

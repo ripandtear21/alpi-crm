@@ -37,20 +37,28 @@ Source: пункт 25 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тест: человек с открытыми сделками отключён; следующий его запрос с прежней сессией получает отказ; в другом проекте он работает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
 - [ ] Тест: тимлид отключён, команда без тимлида; последний администратор — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/teams --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/members.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/teams --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
 - [ ] Тесты передачи: каждый вид записей, одному, нескольким поровну, в очередь; обрыв и повтор; две передачи сразу; отмена.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/transfer.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
 - [ ] Тест прав: руководитель без права на сотрудников не отключает и не передаёт; чужой проект не виден.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/transfer.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
 - [ ] Тест: заявка и ключ API с email отключённого не теряются.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/transfer.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
   - evidence: test-run pass · `pnpm vitest run apps/api/src/intake --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/members --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/intake --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
 - [ ] Замер передачи 20 тыс. сделок и 20 тыс. контактов: время и размер порции в «Результат».
 - [ ] Миграция вперёд и назад; откат при команде без тимлида понятно отказывает.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/team-without-lead.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
   - evidence: test-run pass · `pnpm vitest run packages/db/src/project-isolation.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
+  - evidence: test-run pass · `pnpm vitest run packages/db/src --maxWorkers 1 --testTimeout 60000` exit 0, прогон на 6dde3b23, после него — только документы из main · mac dev · 4fc1b91226f827d0847d6fb906d410a77d23c1ad
 - [ ] Снимки 390 и 1440 px, обе темы: список сотрудников со счётчиком, окно передачи. Данные выдуманные.
   - evidence: screenshot pass · 20 снимков .scratch/crm-build/evidence/28-*.png, 1440 и 390 px, обе темы · mac dev · 5cf9bf7cbde15c0e8effd893c1fc96b3016f0178
 - [ ] `pnpm verify` зелёный (CI).
