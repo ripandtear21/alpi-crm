@@ -1,7 +1,8 @@
 # Окно «Запланировать следующую задачу»: выключатель и свой срок
 
 Type: task
-Status: open 2026-12-24T22:40Z
+Status: done 2026-12-24T23:38Z
+PR: #527
 Blocked by: None
 Source: пункт 36 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
 
@@ -31,13 +32,18 @@ Source: пункт 36 решения владельца 2026-12-24 (`.scratch/cr
 - [ ] Тест: умолчание прежнее; выключено — окна нет ни в одном из мест; срок 0, 1 и 5 рабочих дней, через выходные.
   - evidence: test-run pass · vitest: next-task-places, next-task-prompt, format-provider — exit 0, https://github.com/ripandtear21/alpi-crm/actions/runs/51679843741 · linux - · 32212db72b3234af4810c09c9c298a98656ffef6
   - evidence: test-run pass · vitest: apps/web/src — exit 0 после правок по проверке, https://github.com/ripandtear21/alpi-crm/actions/runs/51682070072 · linux - · 0b448c573519e5f898b7435ba2f879a4353dfbc4
+  - evidence: review pass · PR #527 · - - · eb950ab766c7171bb7a1a93355e071018db68deb
 - [ ] Тест: настройка одна на все проекты, чужую не видно и не изменить.
   - evidence: test-run pass · vitest: apps/api/src/preferences — exit 0, https://github.com/ripandtear21/alpi-crm/actions/runs/51679843741 · linux - · 32212db72b3234af4810c09c9c298a98656ffef6
+  - evidence: review pass · PR #527 · - - · eb950ab766c7171bb7a1a93355e071018db68deb
 - [ ] Миграция вперёд и назад, прежние настройки напоминаний целы.
   - evidence: test-run pass · vitest: packages/db/src/next-task-window.test.ts, project-isolation.test.ts — exit 0, https://github.com/ripandtear21/alpi-crm/actions/runs/51679843741 · linux - · 32212db72b3234af4810c09c9c298a98656ffef6
+  - evidence: review pass · PR #527 · - - · eb950ab766c7171bb7a1a93355e071018db68deb
 - [ ] Снимки настройки и окна: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 12 снимков .scratch/crm-tasks/evidence/20-*.png, 390 и 1440 px, обе темы, экраны приложения на подставном сервере, данные выдуманные, https://github.com/ripandtear21/alpi-crm/actions/runs/51679843741 · linux dev · 32212db72b3234af4810c09c9c298a98656ffef6
+  - evidence: review pass · PR #527 · - - · eb950ab766c7171bb7a1a93355e071018db68deb
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51683161799 · ci - · eb950ab766c7171bb7a1a93355e071018db68deb
 
 Проверка: линза `correctness`.
 

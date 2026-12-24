@@ -1,7 +1,8 @@
 # Обязательные системные поля на этапе
 
 Type: task
-Status: open 2026-12-24T20:20Z
+Status: done 2026-12-24T23:38Z
+PR: #522
 Blocked by: crm-build/33
 Source: пункт 33 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); перечень полей и устройство — умолчания управляющей сессии, не слова владельца
 
@@ -32,14 +33,20 @@ Source: пункт 33 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тест на каждое поле: пусто — отказ с кодом, заполнено — переход; граничные случаи из пункта 4.
+  - evidence: review pass · PR #522 · - - · 52164b326dd25114528874ba2e6d6fb6221de39a
 - [ ] Тест на каждый путь из пункта 2 и на каждый непроверяемый из пункта 3.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51664311179 · linux - · baf12b0a49de8ac632323d17bed6444ca3a9e9c8
+  - evidence: review pass · PR #522 · - - · 52164b326dd25114528874ba2e6d6fb6221de39a
 - [ ] Тест прав: скрытое поле, контакт вне охвата, нет права менять контакт, ключ API; обрыв посередине не оставляет половины.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51664311179 · linux - · baf12b0a49de8ac632323d17bed6444ca3a9e9c8
+  - evidence: review pass · PR #522 · - - · 52164b326dd25114528874ba2e6d6fb6221de39a
 - [ ] Миграция вперёд и назад, прежние обязательные поля целы, изоляция проектов.
+  - evidence: review pass · PR #522 · - - · 52164b326dd25114528874ba2e6d6fb6221de39a
 - [ ] Снимки настройки этапа и формы: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · .scratch/crm-fields/evidence/11-{settings,fill,fill-errors,denied}-{390,1440}-{light,dark}.png · linux dev · baf12b0a49de8ac632323d17bed6444ca3a9e9c8
+  - evidence: review pass · PR #522 · - - · 52164b326dd25114528874ba2e6d6fb6221de39a
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51673151265 · ci - · 52164b326dd25114528874ba2e6d6fb6221de39a
 
 Проверка: линза `correctness`.
 

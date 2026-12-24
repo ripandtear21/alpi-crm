@@ -1,7 +1,8 @@
 # Непереехавшие записи CRM не стираются молча
 
 Type: task
-Status: open 2026-12-24T20:50Z
+Status: done 2026-12-24T23:38Z
+PR: #524
 Risk: normal
 Blocked by: 43
 Source: находка исполнителя crm-pipedrive-sync/41; объём — решение управляющей сессии после плана, не слова владельца
@@ -33,23 +34,29 @@ Source: находка исполнителя crm-pipedrive-sync/41; объём 
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51675330542 · ci - · c7aa7a08e2d5e0f1d9bbd46402c1f0c19d3de01f
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51679674780 · ci - · 52248141d59a288dda5767146674a50e8f221a1c
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51681340228 · ci - · a669fa46f6d6d92472ca9768c5d3929edc5d125a
+  - evidence: review pass · PR #524 · - - · 1f099c8e56c3b6a58305776f6ad4af4fda69a3ed
 - [ ] Тест: очистка корзины не стирает копию, пока строка открыта, и стирает после закрытия; закрытую строку повтор не открывает.
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51675330542 · ci - · c7aa7a08e2d5e0f1d9bbd46402c1f0c19d3de01f
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51679674780 · ci - · 52248141d59a288dda5767146674a50e8f221a1c
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51681340228 · ci - · a669fa46f6d6d92472ca9768c5d3929edc5d125a
+  - evidence: review pass · PR #524 · - - · 1f099c8e56c3b6a58305776f6ad4af4fda69a3ed
 - [ ] Тест: что выходит после восстановления прежней копии.
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51675330542 · ci - · c7aa7a08e2d5e0f1d9bbd46402c1f0c19d3de01f
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51679674780 · ci - · 52248141d59a288dda5767146674a50e8f221a1c
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51681340228 · ci - · a669fa46f6d6d92472ca9768c5d3929edc5d125a
+  - evidence: review pass · PR #524 · - - · 1f099c8e56c3b6a58305776f6ad4af4fda69a3ed
 - [ ] Тест изоляции: строку видит и закрывает только администратор прежнего проекта.
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51675330542 · ci - · c7aa7a08e2d5e0f1d9bbd46402c1f0c19d3de01f
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts, запуск 51679674780 · ci - · 52248141d59a288dda5767146674a50e8f221a1c
   - evidence: test-run pass · `pnpm vitest run --shard=2/6` exit 0, в нём left-records.test.ts и pipeline-access.test.ts, запуск 51681340228 · ci - · a669fa46f6d6d92472ca9768c5d3929edc5d125a
+  - evidence: review pass · PR #524 · - - · 1f099c8e56c3b6a58305776f6ad4af4fda69a3ed
 - [ ] Тест: поле с кодом `constructor`; запись файлов и товаров не сдвигает время ждущих значений.
   - evidence: test-run pass · `pnpm vitest run --shard=1/6` exit 0, в нём late-fields.test.ts, запуск 51675330542 · ci - · c7aa7a08e2d5e0f1d9bbd46402c1f0c19d3de01f
   - evidence: test-run pass · `pnpm vitest run --shard=1/6` exit 0, в нём late-fields.test.ts, запуск 51679674780 · ci - · 52248141d59a288dda5767146674a50e8f221a1c
   - evidence: test-run pass · `pnpm vitest run --shard=1/6` exit 0, в нём late-fields.test.ts, запуск 51681340228 · ci - · a669fa46f6d6d92472ca9768c5d3929edc5d125a
+  - evidence: review pass · PR #524 · - - · 1f099c8e56c3b6a58305776f6ad4af4fda69a3ed
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51684811464 · ci - · 1f099c8e56c3b6a58305776f6ad4af4fda69a3ed
 
 Проверка: линза `correctness`.
 

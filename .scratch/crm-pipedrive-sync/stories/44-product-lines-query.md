@@ -147,3 +147,24 @@ Code: `apps/api/src/pipedrive-sync/deal-products-plan.test.ts:159-170` · key li
 3. Почему тест выполняет запросы под ролью приложения, а не служебной?
    - Ответ: служебной роли row-level security не мешает брать индекс, и часть медленных запросов выглядела бы быстрой.
    - Строки: `apps/api/src/pipedrive-sync/deal-products-plan.test.ts:159-170`
+
+## 8. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Набор строк в каждом из изменённых запросов прежний, ссылки ищутся по индексу; базы до и после на 10 % совпали по 19 отпечаткам, запись товаров на полном объёме 166,7 → 72,6 с. Документы замеров прежнего #525 согласованы между собой.
+> Act on: none
+> CI: прогон 51686197322 на b27286b2 — зелёный.
+>
+> Could not verify: одновременная правка строк человеком — только по коду; сделки со строками из полей «Пакет» и «Бронь» на полном объёме
+> Consider: none
+> Noted: `apps/api/src/pipedrive-sync/deal-products.ts:921` — порядок блокировки строк может стать другим, он не был задан и раньше
+> Dismissed: none
+> Review depth: medium — один проверяющий, correctness, scale 2026-12
+> Review tokens: 148915
+
+Code: `apps/api/src/pipedrive-sync/deal-products.ts:921-921` · key lines: 921
+
+```ts
+    .forUpdate()
+```
