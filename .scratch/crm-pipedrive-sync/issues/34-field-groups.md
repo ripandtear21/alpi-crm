@@ -49,6 +49,7 @@ Source: пункт 9 решения владельца 2026-12-24 (`.scratch/crm
 - [ ] Сверка архива с CRM: «без следа» — 0.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/field-groups.test.ts apps/api/src/pipedrive-sync/load-groups.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 71c1d325d31712794085c5bcf251342e69a06c97
 - [ ] Снимки 390 и 1440 px: карточка сделки с группами после загрузки выдуманных данных.
+  - evidence: screenshot pass · `.scratch/crm-pipedrive-sync/evidence/34-card-{390,1440}-{light-uk,dark-ru}.png` · mac dev · beed6bbf2d14c3ac261307352fd93c9d3c0cc57f · scrub: 2026-12-24
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: права на группы полей, загрузка).
