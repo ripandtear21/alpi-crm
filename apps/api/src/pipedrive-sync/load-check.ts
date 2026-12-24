@@ -371,10 +371,15 @@ const BY_SYNC = -3
 const isLive = (state: CopyState | undefined) => state !== undefined && state >= SEVERAL
 const projectsOf = (ctx: LoadContext) => [...ctx.projects].sort()
 
-/** Копии записей со ссылкой типа `link`: idKey → состояние; строки нет — нет и копии. */
+/**
+ * Копии записей со ссылкой типа `link`: idKey → состояние; строки нет — нет и копии. Но заметка,
+ * которую удалил пользователь, а корзина уже стёрла, помнит об этом в ссылке (removed_version, 0087):
+ * версии таких собирает `removed`.
+ */
 async function copyStates(
   ctx: LoadContext,
   link: CopyLink,
+  removed = new Map<string | number, Date>(),
 ): Promise<Map<string | number, CopyState>> {
   const table = TABLES[link]
   const record =
@@ -398,12 +403,14 @@ async function copyStates(
           deleted_by: string | null
           deleted_by_api_key_id: string | null
           unsigned: boolean | null
+          purged: Date | null
         }>`
           select l.external_id as id,
             case when t.id is not null then t.deleted_at is null end as live,
-            t.deleted_by, t.deleted_by_api_key_id, ${unsigned} as unsigned
+            t.deleted_by, t.deleted_by_api_key_id, ${unsigned} as unsigned,
+            case when t.id is null then l.removed_version end as purged
           from (
-            select external_id, entity_id from external_link
+            select external_id, entity_id, removed_version from external_link
             where project_id = ${projectId} and source = ${PIPEDRIVE_SOURCE}
               and entity_type = ${link} and external_id > ${after}
             order by external_id
@@ -415,9 +422,11 @@ async function copyStates(
         return page.rows
       }),
     )
-    for await (const { id, live, ...trash } of rows) {
-      if (live === null) continue
+    for await (const { id, live, purged, ...trash } of rows) {
       const key = idKey(id)
+      const other = removed.get(key)
+      if (purged !== null && (other === undefined || purged > other)) removed.set(key, purged)
+      if (live === null) continue
       const known = found.get(key)
       if (live) found.set(key, isLive(known) ? SEVERAL : at)
       else {
@@ -530,8 +539,8 @@ export async function checkLists(
       .sort()[0]
   // Копии задач и заметок нужны только своим спискам: остальные ссылаются на прочие.
   const states = new Map<RecordLink, ReturnType<typeof copyStates>>()
-  const copies = (link: RecordLink) => {
-    const known = states.get(link) ?? copyStates(ctx, link)
+  const copies = (link: RecordLink, removed?: Map<string | number, Date>) => {
+    const known = states.get(link) ?? copyStates(ctx, link, removed)
     if (link !== 'task' && link !== 'note') states.set(link, known)
     return known
   }
@@ -586,7 +595,15 @@ export async function checkLists(
   ): Promise<(raw: Raw, id: string) => Verdict | Promise<Verdict>> {
     if (has(RECORDS, list)) {
       const { link, issue, entity } = RECORDS[list]
-      const own = await copies(link)
+      const removed = new Map<string | number, Date>()
+      const own = await copies(link, removed)
+      /** Стёртую заметку удалил пользователь: её версия не старше архива (как deletedByUser). */
+      const removedByUser = (raw: Raw, id: string) => {
+        const at = removed.get(idKey(id))
+        const time = raw.update_time ?? raw.add_time
+        const version = pdTime(typeof time === 'string' ? time : null)
+        return at !== undefined && !(version !== null && isNewer(version, at))
+      }
       const dependent = list === 'activities' || list === 'notes'
       const parents = new Map<RecordLink, Awaited<ReturnType<typeof copyStates>>>()
       if (dependent) {
@@ -639,7 +656,8 @@ export async function checkLists(
         if (copy !== undefined && alive) return placed(raw, copy)
         const why = ownReason(list, raw)
         if (why !== null) return { skipped: why }
-        if (copy !== undefined) return { skipped: copy === BY_USER ? USER_DELETED : SYNC_TRASHED }
+        if (copy === BY_USER || removedByUser(raw, id)) return { skipped: USER_DELETED }
+        if (copy !== undefined) return { skipped: SYNC_TRASHED }
         const deal = list === 'deals' ? recordId(raw) : dependent ? idField(raw, 'deal_id') : null
         if (skippedDeals.has(deal ?? 0)) return { skipped: PIPELINE_SKIPPED }
         // Без сопоставленного ответственного запись не пишется, а проблема — у пользователя.

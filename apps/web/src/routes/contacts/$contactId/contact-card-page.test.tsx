@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import type { MemberSummary } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -359,6 +359,7 @@ describe('карточка контакта: удаление', () => {
   it('основной в двух сделках: обе в диалоге, их число и выбор — по умолчанию «оставить»; «Скасувати» ничего не удаляет', async () => {
     const api = withTwoDeals()
     api.registrations = { [CONTACT_ID]: 3 }
+    api.registrationsHidden.add(CONTACT_ID)
     const { dialog } = await openDialog(api)
     const group = await within(dialog).findByRole('group', {
       name: 'Угоди, де він основний контакт: 2. Що з ними зробити?',
@@ -368,6 +369,8 @@ describe('карточка контакта: удаление', () => {
       ['Видалити разом з угодами', false],
     ])
     expect(within(dialog).getByText(/зітруться і його заявки: 3\./)).toBeTruthy()
+    const hidden = 'Є заявки поза вашим доступом. Вони теж зітруться.'
+    expect(within(dialog).getByText(hidden)).toBeTruthy()
     expect(await axeViolations(dialog)).toEqual([])
     const deps = within(dialog).getByRole('list', { name: 'Угоди контакту' })
     expect(
@@ -507,6 +510,15 @@ describe('карточка контакта: доступ', () => {
     await renderCard({ contactId: OTHER_CONTACT_ID })
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Немає доступу')
     expect(screen.queryByText(/Мельник/)).toBeNull()
+  })
+
+  it('есть чужие записи — карточка говорит только, что они есть; нет — молчит (тикет crm-deals/30)', async () => {
+    const hidden = { ...sampleContact(), hasHiddenRecords: true }
+    await renderCard({ api: fakeContactsApi({ contacts: [hidden] }) })
+    expect(await screen.findByText('У контакту є записи, недоступні вам.')).toBeTruthy()
+    cleanup()
+    await renderCard()
+    expect(screen.queryByText(/недоступні вам/)).toBeNull()
   })
 
   it('менеджер без права «видаляти» не видит пункта удаления в «⋯»', async () => {
@@ -788,10 +800,10 @@ describe('карточка контакта: слияние (тикет crm-inta
   // Строк нет — это ещё не «ничего не перейдёт»: регистраций и закрытых от роли полей в ответе нет.
   it('предпросмотр без единой строки: ни заголовка, ни «нічого не перейде»; сделки вне доступа названы', async () => {
     const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
-    const merges = fakeMergesApi({ contacts: () => api.contacts, preview: { dealsOutOfScope: 1 } })
+    const merges = fakeMergesApi({ contacts: () => api.contacts, preview: { dealsHidden: true } })
     await renderCard({ api, merges })
     const dialog = await chooseOther()
-    await within(dialog).findByText('Угод поза вашим доступом: 1. Вони теж перейдуть.')
+    await within(dialog).findByText('Є угоди поза вашим доступом. Вони теж перейдуть.')
     expect(within(dialog).queryByRole('heading', { name: /Що перейде/ })).toBeNull()
     expect(within(dialog).queryByRole('region', { name: /Що перейде/ })).toBeNull()
     expect(within(dialog).queryByText(/нічого/i)).toBeNull()
@@ -890,7 +902,7 @@ describe('карточка контакта: слияние (тикет crm-inta
     const api = fakeContactsApi({ contacts: [sampleContact(), other()] })
     const merges = fakeMergesApi({
       contacts: () => api.contacts,
-      preview: { deals: 2, notes: 1, dealsOutOfScope: 1, phones: ['+380671234567'] },
+      preview: { deals: 2, notes: 1, dealsHidden: true, phones: ['+380671234567'] },
     })
     const { router } = await renderCard({ api, merges })
     const dialog = await chooseOther()
@@ -900,7 +912,7 @@ describe('карточка контакта: слияние (тикет crm-inta
         .map((d) => d.textContent)
     expect(sides()).toEqual(['Ірина Мельник', 'Олег Коваль'])
     expect(
-      await within(dialog).findByText('Угод поза вашим доступом: 1. Вони теж перейдуть.'),
+      await within(dialog).findByText('Є угоди поза вашим доступом. Вони теж перейдуть.'),
     ).toBeTruthy()
     expect(within(dialog).getByText('Угоди, де контакт основний: 2')).toBeTruthy()
     // Номер — свой элемент без переноса внутри строки (тикет crm-build/19).

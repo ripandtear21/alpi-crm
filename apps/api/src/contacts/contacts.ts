@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { ContactTable, Database } from '@alpi/db'
 import {
   type CustomFieldErrorCode,
@@ -62,6 +63,7 @@ import {
   type DependentRefusal,
   NO_CONTACT_DEPENDENTS,
 } from './dependents.ts'
+import { type ContactRegistrations, contactRegistrations, hasHiddenRecords } from './hidden.ts'
 import {
   type Ctx,
   fail,
@@ -149,7 +151,11 @@ import { contactScopePredicate } from './scope.ts'
 //   (contacts/openapi.ts); удаление, восстановление и PUT — только сессия. «Свои» контакты
 //   ключа — созданные им (contacts/scope.ts).
 // - Владелец (`ownerId`, тикет crm-pipedrive-look/46, contacts/owner.ts): действующий участник
-//   проекта или null, ставит его тот, кто может создавать и изменять контакт; охват не меняет.
+//   проекта или null, ставит его тот, кто может создавать и изменять контакт. Владельцу и его
+//   команде контакт виден и доступен для изменения (contacts/scope.ts; тикет crm-deals/30), поэтому
+//   сам себе чужой контакт никто не откроет: сменить владельца может лишь тот, кто его уже меняет.
+// - Сделки, задачи и заявки контакта, закрытые от читающего, карточка называет одним признаком
+//   `hasHiddenRecords` — без чисел и названий (contacts/hidden.ts).
 
 export type ContactsErrorCode =
   | 'PERMISSION_DENIED'
@@ -210,7 +216,7 @@ export interface ContactView {
   custom: CustomValues
   /**
    * Владелец контакта (тикет crm-pipedrive-look/46, contacts/owner.ts): участник проекта; null —
-   * нет. На охват видимости не влияет.
+   * нет. Контакт — в его охвате (contacts/scope.ts, OWNER_RULE).
    */
   ownerId: string | null
   /**
@@ -223,10 +229,12 @@ export interface ContactView {
   updatedAt: string
 }
 
-/** Контакт в ответе на запрос по id: ещё и данные Pipedrive, которым в CRM нет поля. */
+/** Контакт в ответе на запрос по id: ещё и данные Pipedrive и признак закрытых записей. */
 export interface ContactCardView extends ContactView {
   /** Метки и мессенджеры персоны, только для чтения (pipedrive-info.ts); null — их нет. */
   fromPipedrive: ContactPipedriveInfo | null
+  /** Есть сделки, задачи или заявки контакта, закрытые от читающего (contacts/hidden.ts). */
+  hasHiddenRecords: boolean
 }
 
 /** Контакт в ответе на создание, изменение и восстановление. */
@@ -592,9 +600,13 @@ export async function contactView(
   return view
 }
 
-/** Карточка контакта `view`, найденного в охвате чтения: ещё и блок «Из Pipedrive». */
+/** Карточка контакта `view`, найденного в охвате чтения: ещё и то, чего нет в списках. */
 async function contactCard(ctx: ContactContext, view: ContactView): Promise<ContactCardView> {
-  return { ...view, fromPipedrive: await contactPipedriveInfo(ctx.db, view.id) }
+  return {
+    ...view,
+    fromPipedrive: await contactPipedriveInfo(ctx.db, view.id),
+    hasHiddenRecords: await hasHiddenRecords(ctx, view.id),
+  }
 }
 
 /** Ответ на запись контакта: карточка и подсказка, у кого ещё есть его номера. */
@@ -649,10 +661,25 @@ export async function lockContactKeys(
   }
 }
 
-/** Блокировки ключей (lockContactKeys) по записанным телефонам и email контакта `id`. */
-async function lockStoredKeys(ctx: Pick<ChangeAuthor, 'db' | 'projectId'>, id: string) {
-  const { phones, emails } = await keysOfContact(ctx.db, id)
-  await lockContactKeys(ctx, phones, emails)
+/**
+ * Контакт под блокировкой (writableContact) вместе с блокировками его записанных телефонов и email
+ * (lockContactKeys). Ключи — до строки контакта, как у updateContact и приёма регистраций: иначе
+ * одновременные восстановление и правка ждали бы друг друга (40P01). Пока ждали строку, ключи мог
+ * сменить другой запрос — и у контакта в корзине (отмена изменений ключа API): тогда блокировки
+ * отпускаются, и всё повторяется с новыми ключами.
+ */
+async function writableWithKeys(ctx: ContactContext, id: string): Promise<Result<ContactRow>> {
+  if (!UUID.test(id)) return writableContact(ctx, id)
+  for (;;) {
+    await sql`savepoint contact_keys`.execute(ctx.db)
+    const locked = await keysOfContact(ctx.db, id)
+    await lockContactKeys(ctx, locked.phones, locked.emails)
+    const found = await writableContact(ctx, id)
+    const same = !found.ok || isDeepStrictEqual(await keysOfContact(ctx.db, id), locked)
+    if (!same) await sql`rollback to savepoint contact_keys`.execute(ctx.db)
+    await sql`release savepoint contact_keys`.execute(ctx.db)
+    if (same) return found
+  }
 }
 
 /** Отметка «возможный дубль» после записи: уже стоящая не меняется, новая — со ссылкой. */
@@ -875,7 +902,8 @@ function labelsOf(view: ContactView): Record<string, string> | undefined {
 /**
  * Правка контакта. Зовут маршруты и отмена изменений ключа (history/key-undo/contact-keys.ts); у
  * отмены `leaving` — email, которые она сейчас уберёт у других контактов: «возможного дубля» с ними
- * нет; `phoneLabels` — подписи возвращаемых номеров.
+ * нет; `phoneLabels` — подписи возвращаемых номеров; `inTrash` — и у контакта в корзине: «возможный
+ * дубль» ему проверит восстановление.
  */
 export async function updateContact(
   ctx: ContactContext,
@@ -884,14 +912,20 @@ export async function updateContact(
   {
     leaving = [],
     phoneLabels,
-  }: { leaving?: readonly LeavingEmail[]; phoneLabels?: ReadonlyMap<string, string> } = {},
+    inTrash = false,
+  }: {
+    leaving?: readonly LeavingEmail[]
+    phoneLabels?: ReadonlyMap<string, string>
+    inTrash?: boolean
+  } = {},
 ): Promise<Result<SavedContactView>> {
   // Ключи — до строки контакта: тот же порядок блокировок, что у приёма регистраций.
   await lockContactKeys(ctx, input.phones ?? [], input.emails ?? [])
   const found = await writableContact(ctx, id)
   if (!found.ok) return found
   const row = found.value
-  if (row.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
+  const trashed = row.deleted_at !== null
+  if (trashed && !inTrash) return refuse(404, 'CONTACT_NOT_FOUND')
   if (
     input.organizationId &&
     input.organizationId !== row.organization_id &&
@@ -909,7 +943,9 @@ export async function updateContact(
   // Поле «всегда» не очищается; правка других полей старого контакта с пустым полем проходит.
   const cleared = requiredFieldsOutcome(await clearedRequired(ctx, 'contact', null, custom.value))
   if (!cleared.ok) return cleared
-  const duplicateOf = await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
+  const duplicateOf = trashed
+    ? null
+    : await findEmailContact(ctx.db, input.emails ?? [], { excludeId: id, leaving })
   const before = await contactView(ctx, row)
   await ctx.db
     .updateTable('contact')
@@ -1038,10 +1074,7 @@ export async function restoreContact(
   ctx: ContactContext,
   id: string,
 ): Promise<Result<RestoredContactView>> {
-  // Ключи — до строки контакта, как у updateContact и приёма регистраций: иначе одновременные
-  // восстановление и правка ждали бы друг друга (40P01). Ключи контакта в корзине не меняются.
-  if (UUID.test(id)) await lockStoredKeys(ctx, id)
-  const found = await writableContact(ctx, id)
+  const found = await writableWithKeys(ctx, id)
   if (!found.ok) return found
   const row = found.value
   const { deleted_at } = row
@@ -1074,26 +1107,22 @@ export async function restoreContact(
 }
 
 /** Что спросить до удаления контакта в корзину (`GET /v1/contacts/:id/removal`). */
-export interface ContactRemoval {
+export interface ContactRemoval extends ContactRegistrations {
   /** Сделки, где контакт основной. */
   deals: { id: string; title: string }[]
   /** Что можно сделать со сделками: `keep` — оставить без контакта, `trash` — удалить вместе с ним. */
   choices: readonly DealsChoice[]
-  /** Сколько заявок сотрётся, если потом удалить контакт из корзины окончательно. */
-  registrations: number
 }
 
-/** Право и отказы — как у самого удаления; ничего не меняет. */
+/**
+ * Право и отказы — как у самого удаления; ничего не меняет. `registrations` — заявки, которые
+ * сотрутся, если потом удалить контакт из корзины окончательно.
+ */
 async function contactRemoval(ctx: ContactContext, id: string): Promise<Result<ContactRemoval>> {
   const found = await removable(ctx, id)
   if (!found.ok) return found
   const { records, choices } = found.value
-  const { registrations } = await ctx.db
-    .selectFrom('registration')
-    .select(sql<number>`count(*)::int`.as('registrations'))
-    .where('contact_id', '=', id)
-    .executeTakeFirstOrThrow()
-  return ok({ deals: dealRefs(records), choices, registrations })
+  return ok({ deals: dealRefs(records), choices, ...(await contactRegistrations(ctx, id)) })
 }
 
 /**

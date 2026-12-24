@@ -372,6 +372,100 @@ describe('задача и заметка, которые убрал ключ API
   })
 })
 
+describe('заметка с правкой человека (тикет crm-deals/30)', () => {
+  /** Живая копия заметки: к чему привязана, текст и прежние тексты по порядку. */
+  async function noteOf(base: Base, id: number) {
+    const { rows } = await sql<{ to: string; text: string; history: string | null }>`
+      select case when n.contact_id is not null then 'контакт'
+          when n.organization_id is not null then 'организация' else 'сделка' end as to, n.text,
+        (select string_agg(c.before #>> '{}', ' → ' order by c.occurred_at) from change_log c
+          where c.entity_type = 'note' and c.entity_id = n.id and c.field = 'text') as history
+      from external_link l join note n on n.id::text = l.entity_id
+      where l.entity_type = 'note' and l.external_id = ${String(id)} and n.deleted_at is null
+    `.execute(base.owner)
+    return rows
+  }
+  /** Правка текста в CRM: отметка, время и строка журнала. */
+  const editNote = (base: Base, id: number, text: string) =>
+    sql`
+      with old as (
+        select n.id, n.project_id, n.text, (select id from "user" limit 1) as editor from note n
+        where n.id::text in (select entity_id from external_link
+          where entity_type = 'note' and external_id = ${String(id)})
+      ), edited as (
+        update note set text = ${text}, updated_at = '2026-01-10T10:00:00Z',
+          edited_at = '2026-01-10T10:00:00Z', edited_by = old.editor
+        from old where note.id = old.id
+      )
+      insert into change_log
+        (project_id, entity_type, entity_id, field, before, after, actor_id, occurred_at)
+      select project_id, 'note', id, 'text', to_jsonb(text), to_jsonb(${text}::text), editor,
+        '2026-01-10T10:00:00Z'::timestamptz from old
+    `.execute(base.owner)
+
+  it('убрала синхронизация — новая версия возвращает её с прежними текстами', async () => {
+    const base = await opened('note_back')
+    await load(base)
+    await editNote(base, 4003, '<p>Від людини</p>')
+    const record = { ...base.fake.state.notes.get(4003) }
+    base.fake.remove('notes', 4003)
+    await reconcile(base)
+    expect(await noteOf(base, 4003)).toEqual([])
+
+    const back = { ...record, content: '<p>Нова</p>', update_time: '2026-01-12 10:00:00' }
+    base.fake.state.notes.set(4003, back)
+    for (const _ of [1, 2]) {
+      await reconcile(base)
+      expect(await noteOf(base, 4003)).toEqual([
+        { to: 'сделка', text: '<p>Нова</p>', history: '<p>Нотатка 3</p> → <p>Від людини</p>' },
+      ])
+    }
+  })
+
+  it('контакт ушёл в корзину и вернулся — заметка ходит к организации и обратно с прежними текстами', async () => {
+    const base = await opened('note_history')
+    const note = { ...base.fake.state.notes.get(4011), person_id: 903, org_id: 803 }
+    base.fake.state.notes.set(4900, { ...note, id: 4900, content: '<p>Перша</p>' })
+    await load(base)
+    await editNote(base, 4900, '<p>Від людини</p>')
+    base.fake.change('notes', 4900, {
+      content: '<p>Нова</p>',
+      update_time: '2026-01-12 10:00:00',
+    })
+    await reconcile(base)
+    const written = { text: '<p>Нова</p>', history: '<p>Перша</p> → <p>Від людини</p>' }
+    expect(await noteOf(base, 4900)).toEqual([{ to: 'контакт', ...written }])
+
+    const record = { ...base.fake.state.persons.get(903) }
+    base.fake.remove('persons', 903)
+    await reconcile(base)
+    await reconcile(base)
+    expect(await noteOf(base, 4900)).toEqual([{ to: 'организация', ...written }])
+    base.fake.state.persons.set(903, record)
+    await reconcile(base)
+    await reconcile(base)
+    expect(await noteOf(base, 4900)).toEqual([{ to: 'контакт', ...written }])
+  })
+
+  it('стёртую из корзины человека не возвращают ни сверка, ни опрос, ни повторная загрузка', async () => {
+    const base = await opened('note_erased')
+    await load(base)
+    const id = sql`(select entity_id::uuid from external_link
+      where entity_type = 'note' and external_id = '4003')`
+    await sql`
+      update note set deleted_at = now(), deleted_by = (select id from "user" limit 1)
+      where id = ${id}
+    `.execute(base.owner)
+    await sql`delete from note where id = ${id}`.execute(base.owner)
+    for (const pass of [runReconcile, runReconcile, runPoll]) {
+      await pass(syncOptions(base))
+      expect(await noteOf(base, 4003)).toEqual([])
+    }
+    expect(await load(base)).not.toBeNull()
+    expect(await noteOf(base, 4003)).toEqual([])
+  })
+})
+
 describe('расход: копии в корзине', () => {
   it('удалённые в Pipedrive по id каждую ночь не спрашиваются', async () => {
     const base = await opened('dead')

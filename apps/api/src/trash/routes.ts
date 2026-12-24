@@ -9,6 +9,7 @@ import {
 } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
+import { registrationColumns } from '../contacts/hidden.ts'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
@@ -36,8 +37,8 @@ import { TRASH_RETENTION_DAYS } from './purge.ts'
 // «корзина: изменять»), удалить окончательно — DELETE /v1/<раздел>/:id/permanent («корзина:
 // удалять»): маршруты разделов.
 //
-// Заметки и файлы (`type=note|file`, тикет crm-history/02; в корзину их кладут откат и ключ API) видны
-// тому, кто видит их запись: право «смотреть» её часть системы, запись в охвате чтения и не в
+// Заметки и файлы (`type=note|file`, тикет crm-history/02; в корзину их кладут откат и ключ API, а
+// заметку — и человек, тикет crm-deals/30) видны тому, кто видит их запись: право «смотреть» её часть системы, запись в охвате чтения и не в
 // корзине (вложения записи из корзины уходят и возвращаются вместе с ней). У каждого — ссылка на
 // запись (`record`). Восстановить и удалить — маршруты записи: `/v1/<раздел>/:id/notes/:noteId/
 // restore` и `…/permanent`, то же у files.
@@ -79,9 +80,11 @@ export interface TrashItem {
   record: EntityRef | null
   /**
    * Контакт (тикет crm-deals/20): сколько его заявок сотрётся вместе с ним при окончательном
-   * удалении. У остальных — null.
+   * удалении — из тех, что пользователь видит. У остальных — null.
    */
   registrations: number | null
+  /** Контакт: сотрутся и заявки, закрытые от пользователя (тикет crm-deals/30). У остальных — null. */
+  registrationsHidden: boolean | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -105,6 +108,7 @@ interface Row {
   organization_id?: string | null
   /** Заявки контакта; у остальных нет. */
   registrations?: number
+  registrationsHidden?: boolean
 }
 
 /** Начало текста заметки — её название в корзине. */
@@ -228,17 +232,17 @@ async function trashRows(
     case 'contact': {
       const key = timeKey('contact.deleted_at')
       const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
+      const counts = registrationColumns({ permissions, viewer }, sql.ref('contact.id'))
       let query = db
         .selectFrom('contact')
         .select(['contact.id', 'contact.deleted_by'])
         .select(sql<string>`concat_ws(' ', contact.first_name, contact.last_name)`.as('title'))
         .select(key.text.as('deleted_at'))
         .select(deleterKeyName('contact.deleted_by_api_key_id').as('deleted_by_key_name'))
-        .select(
-          sql<number>`(select count(*)::int from registration r where r.contact_id = contact.id)`.as(
-            'registrations',
-          ),
-        )
+        .select([
+          counts.registrations.as('registrations'),
+          counts.registrationsHidden.as('registrationsHidden'),
+        ])
         .where('contact.deleted_at', 'is not', null)
         .where((eb) => contactScopePredicate(eb, permissions.scopes.contacts.read, viewer))
         .orderBy('contact.deleted_at', 'desc')
@@ -331,6 +335,7 @@ async function listTrash(c: Ctx): Promise<Result<TrashPage>> {
       ).toISOString(),
       record: recordOf(row),
       registrations: row.registrations ?? null,
+      registrationsHidden: row.registrationsHidden ?? null,
     })),
     next_cursor:
       rows.length > limit && last

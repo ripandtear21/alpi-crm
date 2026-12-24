@@ -1,18 +1,17 @@
 import type { Database } from '@alpi/db'
 import { can, type Scope } from '@alpi/shared'
-import { Hono } from 'hono'
+import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
 import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
-import { type Ctx, fail, likePattern, refuse } from '../contacts/http.ts'
+import { type Ctx, fail, likePattern, refusalHook, refuse, typed } from '../contacts/http.ts'
 import { keysOfContacts, plainKeys } from '../contacts/keys.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
 import type { DealStatus } from '../deals/store.ts'
 import { problem } from '../http/problem.ts'
-import type { PermissionsEnv } from '../middleware/permissions.ts'
+import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import { isoOrNull } from '../pipelines/directory.ts'
-import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
-import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
+import { requestViewer, type Viewer } from '../roles/scope.ts'
 import {
   CONTACT_NAME,
   type ContactMatch,
@@ -29,6 +28,7 @@ import {
   type TextMatches,
   textMatch,
 } from './match.ts'
+import { searchRoute } from './openapi.ts'
 
 // Быстрый поиск (тикет crm-deals/08; spec.md MVP, раздел 5.4): `GET /v1/search?q=…` (снаружи —
 // /api/v1/search) по сделкам, контактам и организациям текущего проекта. Ничего не меняет и
@@ -66,6 +66,8 @@ import {
 //   находит и в ответе не назван: иначе по ответу узнали бы его номер.
 // - Часть номера или email, общая почти для всех («380»), ищется сначала среди первых записей в
 //   порядке выдачи (nearestRows, match.ts, тикет crm-deals/31).
+// - Ключу API поиск открыт (тикет crm-integrations-api/31, openapi.ts) с правами и охватом его роли:
+//   «свои» у ключа — созданные им контакты, своих сделок у него нет (roles/scope.ts, apiKeyViewer).
 
 /** Группа результатов одного типа. */
 export interface SearchGroup<T> {
@@ -318,13 +320,11 @@ async function search(
   dealsByContact: boolean,
 ): Promise<SearchResponse | null> {
   const db = c.get('db')
-  const userId = c.get('session').user.id
-  const access =
-    (c.get('access') as MemberAccess | undefined) ?? (await loadMemberAccess(db, userId))
-  // projectContext уже проверил участие; пропасть оно могло только в этой же транзакции.
+  const access = await requestAccess(c)
+  // projectContext уже проверил участие или ключ; пропасть они могли только в этой же транзакции.
   if (!access) return null
   const { permissions } = access
-  const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
+  const viewer = await requestViewer(db, c.get('actor'))
   const { deals, contacts } = permissions.scopes
   const seesContacts = can(permissions, 'contacts', 'view')
 
@@ -392,15 +392,21 @@ async function search(
 
 /** Маршрут поиска: `/v1/search`. */
 export function searchRoutes() {
-  return new Hono<PermissionsEnv>().get('/', async (c) => {
+  const app = new OpenAPIHono<PermissionsEnv>({ defaultHook: refusalHook('INVALID_SEARCH') })
+  app.openapi(searchRoute, async (c) => {
     const q = c.req.query('q')?.trim() ?? ''
-    if (q.length > MAX_QUERY_LENGTH) return fail(c, refuse(400, 'INVALID_SEARCH', { path: 'q' }))
+    if (q.length > MAX_QUERY_LENGTH) {
+      return typed(fail(c, refuse(400, 'INVALID_SEARCH', { path: 'q' })))
+    }
     if (q.length < MIN_QUERY_LENGTH) {
-      return c.json<SearchResponse>({ deals: empty(), contacts: empty(), organizations: empty() })
+      return typed(
+        c.json<SearchResponse>({ deals: empty(), contacts: empty(), organizations: empty() }),
+      )
     }
     const dealsByContact = c.req.query('deals_by_contact') === 'true'
     const result = await search(c, parseQuery(q), dealsByContact)
-    if (!result) return problem(c, 403, 'PERMISSION_DENIED')
-    return c.json<SearchResponse>(result)
+    if (!result) return typed(problem(c, 403, 'PERMISSION_DENIED'))
+    return typed(c.json<SearchResponse>(result))
   })
+  return app
 }

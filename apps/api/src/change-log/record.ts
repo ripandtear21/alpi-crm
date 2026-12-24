@@ -1,5 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
+import { requestAuthor } from '../api-keys/actor.ts'
+import type { ProjectEnv } from '../middleware/project-context.ts'
 import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 
 // Журнал изменений «сущность, id, кто, когда, поле, было → стало» (тикет crm-deals/03;
@@ -15,11 +17,13 @@ import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 /**
  * Чья история: тип сущности в change_log.entity_type. 'registration' — просмотры вебинара
  * (тикет crm-intake/08); удаляется вместе с регистрацией (триггер миграции 0030). 'note' — правка
- * текста (`text`, с прежним текстом) и удаление в корзину ключом API, возврат из корзины
- * (`deletedAt`; тикет crm-history/12, notes/notes.ts); удаляется вместе с заметкой (триггер
- * миграции 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05. 'file' —
+ * текста (`text`, с прежним текстом), удаление в корзину и возврат из неё (`deletedAt`; тикеты
+ * crm-history/12, crm-deals/30, notes/notes.ts); удаляется вместе с заметкой (триггер миграции
+ * 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05. 'file' —
  * файл убран в корзину ключом API и возвращён (`deletedAt`; тикет crm-integrations-api/30). 'task' —
  * задача (тикет crm-tasks/04, tasks/tasks.ts); удаляется вместе с задачей (триггер миграции 0036).
+ * 'product', 'field_option', 'deal_label' — справочники (тикет crm-integrations-api/31): по этим
+ * строкам отмена изменений ключа возвращает прежнее и видит правки человека.
  */
 export type ChangeLogEntity =
   | 'contact'
@@ -29,6 +33,9 @@ export type ChangeLogEntity =
   | 'note'
   | 'file'
   | 'task'
+  | 'product'
+  | 'field_option'
+  | 'deal_label'
 
 /**
  * Поле строки истории «запись удалена окончательно» (`false → true`): после такого удаления
@@ -37,9 +44,9 @@ export type ChangeLogEntity =
 export const DELETED_FIELD = 'deleted'
 
 /**
- * Поле строки истории «запись создана массовой операцией» (`false → true`; тикет crm-deals/29):
- * задачи, созданной массовым действием со сделками. По ней отмена операции находит, что убрать в
- * корзину; ручное создание её не пишет.
+ * Поле строки истории «запись создана операцией» (`false → true`): задача массового действия со
+ * сделками (тикет crm-deals/29), товар, вариант списка и метка, заведённые ключом API (тикет
+ * crm-integrations-api/31). По ней отмена операции находит, что убрать; ручное создание её не пишет.
  */
 export const CREATED_FIELD = 'created'
 
@@ -57,13 +64,13 @@ export interface FieldChange {
 }
 
 /**
- * Поля `fields`, значения которых в `before` и `after` различаются. Сравнение по JSON:
- * списки телефонов сравниваются по составу и порядку (основной — первым).
+ * Поля `fields` (не названы — все), значения которых в `before` и `after` различаются. Сравнение по
+ * JSON: списки телефонов сравниваются по составу и порядку (основной — первым).
  */
 export function diffFields<T extends object>(
   before: T,
   after: T,
-  fields: readonly (keyof T & string)[],
+  fields: readonly (keyof T & string)[] = Object.keys(before) as (keyof T & string)[],
 ): FieldChange[] {
   const changes: FieldChange[] = []
   for (const field of fields) {
@@ -87,6 +94,31 @@ export interface ChangeAuthor {
    * `actorId` и `actorApiKeyId` — null.
    */
   actorIntakeSourceId?: string | null
+}
+
+/** Автор запроса; адрес клиента — для журнала (audit/record.ts). */
+export type RequestAuthor = ChangeAuthor & { ip?: string | null }
+
+/** Кто меняет в этом запросе: пользователь или ключ API. */
+export const authorOf = (c: { var: ProjectEnv['Variables'] }): RequestAuthor => ({
+  db: c.var.db,
+  projectId: c.var.projectId,
+  ...requestAuthor(c.var.actor),
+  ip: c.var.clientIp,
+})
+
+/**
+ * Автор — ключ API: созданное им в справочнике отмечает строка CREATED_FIELD, а за ней —
+ * заполненные начальные значения `initial`.
+ */
+export function createdByKey(author: ChangeAuthor, initial: object = {}): FieldChange[] {
+  if (!author.actorApiKeyId) return []
+  return [
+    { field: CREATED_FIELD, before: false, after: true },
+    ...Object.entries(initial).flatMap(([field, after]) =>
+      after === null ? [] : [{ field, before: null, after }],
+    ),
+  ]
 }
 
 /**

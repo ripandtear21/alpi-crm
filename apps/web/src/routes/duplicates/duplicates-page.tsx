@@ -371,8 +371,10 @@ function PreviewOf({
             {PREVIEW_ITEMS.filter((key) => previewCount(preview.data, key) > 0).map((key) => (
               <li key={key}>{t(`preview.${key}`, { count: previewCount(preview.data, key) })}</li>
             ))}
+            {preview.data.dealsHidden && <li>{t('preview.dealsHidden')}</li>}
             {preview.data.tasksHidden && <li>{t('preview.tasksHidden')}</li>}
-            {!preview.data.tasksHidden &&
+            {!preview.data.dealsHidden &&
+              !preview.data.tasksHidden &&
               PREVIEW_ITEMS.every((key) => previewCount(preview.data, key) === 0) && (
                 <li>{t('preview.nothing')}</li>
               )}
