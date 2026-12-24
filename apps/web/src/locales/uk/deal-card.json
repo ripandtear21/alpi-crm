@@ -138,7 +138,10 @@
       "price": "ціна",
       "more": "ще {{n}}",
       "unknown": "невідомий товар",
-      "same": "рядки не змінилися"
+      "same": "рядки не змінилися",
+      "discount": "знижка",
+      "tax": "податок",
+      "comment": "примітка"
     }
   },
   "contact": {
@@ -196,7 +199,29 @@
     "save": "Зберегти",
     "remove": "Прибрати {{name}}",
     "add": "Новий рядок товару",
-    "addButton": "Додати товар"
+    "addButton": "Додати товар",
+    "terms": "Знижка, податок, примітка",
+    "termsOf": "Знижка, податок, примітка: {{name}}",
+    "discount": "Знижка",
+    "discountType": "Вид знижки",
+    "discountOf": "знижка {{value}}",
+    "tax": "Податок",
+    "taxRate": "Податок, %",
+    "taxMethod": "Як рахувати податок",
+    "taxMethods": {
+      "none": "без податку",
+      "inclusive": "у ціні",
+      "exclusive": "зверху"
+    },
+    "taxOf": "податок {{value}}",
+    "comment": "Примітка",
+    "problems": {
+      "quantity": "Кількість — число більше нуля, не більше 1 000 000.",
+      "unitPrice": "Ціна — число від нуля.",
+      "discount": "Знижка — число від нуля, у відсотках — не більше 100.",
+      "discountTooLarge": "Знижка більша за суму рядка.",
+      "tax": "Податок — від 0 до 100 %."
+    }
   },
   "payments": {
     "title": "Платежі",
@@ -265,7 +290,9 @@
     "INVALID_EMAIL": "Email не підходить.",
     "INVALID_CONTACT": "Дані контакту не підходять.",
     "STAGE_REQUIREMENTS_MISSING": "Етап вимагає заповнити: {{fields}}.",
-    "REQUIRED_FIELDS_MISSING": "Заповніть обов’язкові поля: {{fields}}."
+    "REQUIRED_FIELDS_MISSING": "Заповніть обов’язкові поля: {{fields}}.",
+    "DISCOUNT_TOO_LARGE": "Знижка більша за суму рядка.",
+    "PRODUCTS_TOTAL_NEGATIVE": "Сума по товарах менша за нуль — перевірте знижки."
   },
   "fill": {
     "stage": "Заповніть поля для етапу «{{stage}}»",

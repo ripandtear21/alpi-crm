@@ -1,17 +1,30 @@
-import type { ProductSummary } from '@alpi/shared'
+import {
+  DISCOUNT_TYPES,
+  type DiscountType,
+  discountFits,
+  LINE_PERCENT_DECIMALS,
+  LINE_QUANTITY_DECIMALS,
+  lineTotal,
+  MAX_LINE_COMMENT_LENGTH,
+  MAX_LINE_QUANTITY,
+  type ProductSummary,
+  roundDecimal,
+  TAX_METHODS,
+  type TaxMethod,
+} from '@alpi/shared'
 import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
-import { Field, Input, Select } from '../../ui/field.tsx'
+import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
+import { useLineFormat } from './line-format.ts'
 import './deal-products.css'
 
 // Товары сделки (тикеты crm-deals/06 и 13): строки — товар, количество, цена, итог строки;
 // добавить, изменить, убрать. «Сума по товарах» сумму сделки не меняет (ответ владельца
 // 13.0.4): если они расходятся, кнопка «Підставити» ставит сумму строк в сумму сделки.
-
-/** Наибольшее количество в строке — как в API (MAX_QUANTITY в apps/api/src/deals/lines.ts). */
-const MAX_QUANTITY = 1_000_000
+// Скидка, налог, примечание и дробное количество — тикет crm-deals/22; сумму строки считает
+// lineTotal (packages/shared/src/deal-lines.ts), та же, что на сервере.
 
 export interface ProductLine {
   id: string
@@ -19,6 +32,11 @@ export interface ProductLine {
   name: string
   quantity: number
   unitPrice: number
+  discount: number
+  discountType: DiscountType
+  tax: number
+  taxMethod: TaxMethod
+  comment: string | null
   total: number
 }
 
@@ -33,25 +51,28 @@ export interface DealProductsProps {
   /** Каталог проекта для новой строки; undefined — ещё загружается. */
   catalogue: ProductSummary[] | undefined
   onAdd: (input: { productId: string; quantity: number; unitPrice?: number }) => Promise<unknown>
-  onUpdate: (lineId: string, change: { quantity?: number; unitPrice?: number }) => Promise<unknown>
+  onUpdate: (lineId: string, change: Partial<LineValues>) => Promise<unknown>
   onRemove: (lineId: string) => Promise<unknown>
   onApplyTotal: () => Promise<unknown>
   errorText: (error: unknown) => string
 }
 
-/** Цена в поле ввода → число с копейками; пусто или не число — undefined. */
-function readPrice(value: string): number | undefined {
-  if (value.trim() === '') return undefined
-  const price = Number(value.replace(',', '.'))
-  return Number.isFinite(price) && price >= 0 ? Math.round(price * 100) / 100 : undefined
+/**
+ * Число в поле ввода, округлённое до `decimals` знаков: запятая и точка равны, пробелы не мешают.
+ * Пусто, не число, меньше нуля или больше `max` — undefined.
+ */
+function readNumber(value: string, decimals: number, max: number): number | undefined {
+  const text = value.replace(/\s/g, '').replace(',', '.')
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(text)) return undefined
+  const number = roundDecimal(Number(text), decimals)
+  return number <= max ? number : undefined
 }
 
-function readQuantity(value: string): number | undefined {
-  const quantity = Number(value)
-  return Number.isInteger(quantity) && quantity >= 1 && quantity <= MAX_QUANTITY
-    ? quantity
-    : undefined
-}
+const readPrice = (value: string) => readNumber(value, 2, Number.MAX_VALUE)
+const readPercent = (value: string) => readNumber(value, LINE_PERCENT_DECIMALS, 100)
+/** Ноль — не количество. */
+const readQuantity = (value: string) =>
+  readNumber(value, LINE_QUANTITY_DECIMALS, MAX_LINE_QUANTITY) || undefined
 
 export function DealProducts(props: DealProductsProps) {
   const { t } = useTranslation('deal-card')
@@ -82,17 +103,21 @@ export function DealProducts(props: DealProductsProps) {
         <p className="deal-products__empty">{t('products.empty')}</p>
       ) : (
         <ul className="deal-products__lines">
-          {props.lines.map((line) => (
-            <LineItem
-              key={`${line.id}|${line.quantity}|${line.unitPrice}`}
-              line={line}
-              money={money}
-              canEdit={props.canEdit}
-              busy={busy}
-              onSave={(change) => run(() => props.onUpdate(line.id, change))}
-              onRemove={() => run(() => props.onRemove(line.id))}
-            />
-          ))}
+          {props.lines.map((line) =>
+            props.canEdit ? (
+              <LineItem
+                key={[line.id, ...VALUE_KEYS.map((key) => line[key])].join('|')}
+                line={line}
+                currency={props.currency}
+                money={money}
+                busy={busy}
+                onSave={(change) => run(() => props.onUpdate(line.id, change))}
+                onRemove={() => run(() => props.onRemove(line.id))}
+              />
+            ) : (
+              <LineView key={line.id} line={line} money={money} />
+            ),
+          )}
         </ul>
       )}
       <p className="deal-products__total">
@@ -124,48 +149,162 @@ export function DealProducts(props: DealProductsProps) {
   )
 }
 
+/** То, что в строке правит человек. */
+type LineValues = Omit<ProductLine, 'id' | 'productId' | 'name' | 'total'>
+
+/** Строка в полях ввода; пустые скидка и налог — пустые поля, а не нули. */
+interface LineDraft {
+  quantity: string
+  unitPrice: string
+  discount: string
+  discountType: DiscountType
+  tax: string
+  taxMethod: TaxMethod
+  comment: string
+}
+
+const draftOf = (line: ProductLine): LineDraft => ({
+  quantity: String(line.quantity),
+  unitPrice: String(line.unitPrice),
+  discount: line.discount === 0 ? '' : String(line.discount),
+  discountType: line.discountType,
+  tax: line.tax === 0 ? '' : String(line.tax),
+  taxMethod: line.taxMethod,
+  comment: line.comment ?? '',
+})
+
+/** Что в полях не так: ключ текста `products.problems`. */
+type Problem = 'quantity' | 'unitPrice' | 'discount' | 'discountTooLarge' | 'tax'
+
+/**
+ * Поля ввода → значения строки; границы — как в API (apps/api/src/deals/lines.ts). Скидка, которая
+ * уже не помещается в строку, не мешает править примечание и налог.
+ */
+function readDraft(
+  line: ProductLine,
+  draft: LineDraft,
+): { values: LineValues } | { problem: Problem } {
+  const quantity = readQuantity(draft.quantity)
+  if (quantity === undefined) return { problem: 'quantity' }
+  const unitPrice = readPrice(draft.unitPrice)
+  if (unitPrice === undefined) return { problem: 'unitPrice' }
+  const discount =
+    draft.discount.trim() === ''
+      ? 0
+      : draft.discountType === 'percentage'
+        ? readPercent(draft.discount)
+        : readPrice(draft.discount)
+  if (discount === undefined) return { problem: 'discount' }
+  const tax = draft.tax.trim() === '' ? 0 : readPercent(draft.tax)
+  if (tax === undefined) return { problem: 'tax' }
+  const values: LineValues = {
+    quantity,
+    unitPrice,
+    discount,
+    discountType: draft.discountType,
+    tax,
+    taxMethod: draft.taxMethod,
+    comment: draft.comment.trim() || null,
+  }
+  const samePrice = PRICE_KEYS.every((key) => values[key] === line[key])
+  return samePrice || discountFits(values) ? { values } : { problem: 'discountTooLarge' }
+}
+
+const VALUE_KEYS = [
+  'quantity',
+  'unitPrice',
+  'discount',
+  'discountType',
+  'tax',
+  'taxMethod',
+  'comment',
+] as const satisfies readonly (keyof LineValues)[]
+
+/** От чего зависит, помещается ли скидка в строку. */
+const PRICE_KEYS = ['quantity', 'unitPrice', 'discount', 'discountType'] as const
+
+/** Только изменённые поля: остальное мог поменять кто-то ещё. */
+function changedValues(line: ProductLine, values: LineValues): Partial<LineValues> {
+  const changed = VALUE_KEYS.filter((key) => values[key] !== line[key])
+  return Object.fromEntries(changed.map((key) => [key, values[key]]))
+}
+
+/** Строка без права менять: расчёт словами, пустого нет. */
+function LineView({ line, money }: { line: ProductLine; money: (value: number) => string }) {
+  const { t } = useTranslation('deal-card')
+  const terms = useLineFormat()
+  const parts = [
+    `${terms.quantity(line.quantity)} × ${money(line.unitPrice)}`,
+    ...(line.discount === 0
+      ? []
+      : [t('products.discountOf', { value: terms.discount(line, money) })]),
+    ...(line.tax === 0 && line.taxMethod === 'none'
+      ? []
+      : [t('products.taxOf', { value: terms.tax(line) })]),
+  ]
+  return (
+    <li className="deal-products__line">
+      <span className="deal-products__name">{line.name}</span>
+      <span className="deal-products__calc">{parts.join(', ')}</span>
+      <b className="deal-products__sum">{money(line.total)}</b>
+      {line.comment !== null && <p className="deal-products__comment">{line.comment}</p>}
+    </li>
+  )
+}
+
 function LineItem({
   line,
+  currency,
   money,
-  canEdit,
   busy,
   onSave,
   onRemove,
 }: {
   line: ProductLine
+  currency: DealProductsProps['currency']
   money: (value: number) => string
-  canEdit: boolean
   busy: boolean
-  onSave: (change: { quantity?: number; unitPrice?: number }) => Promise<boolean>
+  onSave: (change: Partial<LineValues>) => Promise<boolean>
   onRemove: () => void
 }) {
   const { t } = useTranslation('deal-card')
-  const [quantity, setQuantity] = useState(String(line.quantity))
-  const [price, setPrice] = useState(String(line.unitPrice))
-  const changed = quantity !== String(line.quantity) || price !== String(line.unitPrice)
+  const [draft, setDraft] = useState(() => draftOf(line))
+  const [open, setOpen] = useState(false)
+  // Ошибка видна после «Зберегти», а не пока число ещё набирают.
+  const [submitted, setSubmitted] = useState(false)
+  const problemId = useId()
+  const set = (change: Partial<LineDraft>) => setDraft((now) => ({ ...now, ...change }))
 
-  if (!canEdit) {
-    return (
-      <li className="deal-products__line">
-        <span className="deal-products__name">{line.name}</span>
-        <span className="deal-products__calc">
-          {line.quantity} × {money(line.unitPrice)}
-        </span>
-        <b className="deal-products__sum">{money(line.total)}</b>
-      </li>
-    )
+  const initial = draftOf(line)
+  const changed = VALUE_KEYS.some((key) => draft[key] !== initial[key])
+  const read = readDraft(line, draft)
+  const problem = submitted && 'problem' in read ? read.problem : null
+  // Пока правят, сумма строки — та же функция, что на сервере.
+  const total = changed && 'values' in read ? lineTotal(read.values) : line.total
+
+  // Пустые скидка, налог и примечание открываются кнопкой; заполненные видны всегда.
+  const filled = {
+    discount: line.discount !== 0,
+    tax: line.tax !== 0 || line.taxMethod !== 'none',
+    comment: line.comment !== null,
   }
+  const allFilled = filled.discount && filled.tax && filled.comment
+  const withTerms = open || filled.discount || filled.tax || filled.comment
 
   const save = (event: FormEvent) => {
     event.preventDefault()
-    const nextQuantity = readQuantity(quantity)
-    const nextPrice = readPrice(price)
-    if (nextQuantity === undefined || nextPrice === undefined) return
-    onSave({
-      ...(nextQuantity === line.quantity ? {} : { quantity: nextQuantity }),
-      ...(nextPrice === line.unitPrice ? {} : { unitPrice: nextPrice }),
-    })
+    setSubmitted(true)
+    if ('values' in read) onSave(changedValues(line, read.values))
   }
+  const invalid = (...problems: Problem[]) =>
+    problem !== null && problems.includes(problem)
+      ? { 'aria-invalid': true, 'aria-describedby': problemId }
+      : {}
+  const saveButton = changed && (
+    <Button type="submit" size="sm" busy={busy}>
+      {t('products.save')}
+    </Button>
+  )
 
   return (
     <li className="deal-products__line">
@@ -177,27 +316,32 @@ function LineItem({
         <span className="deal-products__name">{line.name}</span>
         <Input
           size="sm"
-          type="number"
-          min={1}
-          max={MAX_QUANTITY}
-          step={1}
+          inputMode="decimal"
           aria-label={t('products.quantity')}
-          value={quantity}
-          onChange={(event) => setQuantity(event.target.value)}
+          {...invalid('quantity')}
+          value={draft.quantity}
+          onChange={(event) => set({ quantity: event.target.value })}
         />
         <Input
           size="sm"
-          type="number"
-          min={0}
-          step="0.01"
+          inputMode="decimal"
           aria-label={t('products.unitPrice')}
-          value={price}
-          onChange={(event) => setPrice(event.target.value)}
+          {...invalid('unitPrice')}
+          value={draft.unitPrice}
+          onChange={(event) => set({ unitPrice: event.target.value })}
         />
-        <b className="deal-products__sum">{money(line.total)}</b>
-        {changed && (
-          <Button type="submit" size="sm" busy={busy}>
-            {t('products.save')}
+        <b className="deal-products__sum">{money(total)}</b>
+        {!withTerms && saveButton}
+        {!allFilled && (
+          <Button
+            size="sm"
+            variant="quiet"
+            aria-expanded={open}
+            aria-label={t('products.termsOf', { name: line.name })}
+            title={t('products.terms')}
+            onClick={() => setOpen(!open)}
+          >
+            <span aria-hidden="true">⋯</span>
           </Button>
         )}
         <Button
@@ -210,6 +354,83 @@ function LineItem({
         >
           <span aria-hidden="true">✕</span>
         </Button>
+        {withTerms && (
+          <div className="deal-products__terms">
+            {(open || filled.discount) && (
+              <div className="deal-products__term">
+                <span aria-hidden="true">{t('products.discount')}</span>
+                <Input
+                  size="sm"
+                  inputMode="decimal"
+                  placeholder="0"
+                  aria-label={t('products.discount')}
+                  {...invalid('discount', 'discountTooLarge')}
+                  value={draft.discount}
+                  onChange={(event) => set({ discount: event.target.value })}
+                />
+                <Select
+                  size="sm"
+                  aria-label={t('products.discountType')}
+                  value={draft.discountType}
+                  onChange={(event) => {
+                    const discountType = DISCOUNT_TYPES.find((v) => v === event.target.value)
+                    if (discountType) set({ discountType })
+                  }}
+                >
+                  <option value="percentage">%</option>
+                  <option value="amount">{currency}</option>
+                </Select>
+              </div>
+            )}
+            {(open || filled.tax) && (
+              <div className="deal-products__term">
+                <span aria-hidden="true">{t('products.tax')}</span>
+                <Input
+                  size="sm"
+                  inputMode="decimal"
+                  placeholder="0"
+                  aria-label={t('products.taxRate')}
+                  {...invalid('tax')}
+                  value={draft.tax}
+                  onChange={(event) => set({ tax: event.target.value })}
+                />
+                <Select
+                  size="sm"
+                  className="deal-products__tax-method"
+                  aria-label={t('products.taxMethod')}
+                  value={draft.taxMethod}
+                  onChange={(event) => {
+                    const taxMethod = TAX_METHODS.find((v) => v === event.target.value)
+                    if (taxMethod) set({ taxMethod })
+                  }}
+                >
+                  {TAX_METHODS.map((method) => (
+                    <option key={method} value={method}>
+                      {t(`products.taxMethods.${method}`)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            {(open || filled.comment) && (
+              <Textarea
+                className="deal-products__comment-input"
+                rows={2}
+                maxLength={MAX_LINE_COMMENT_LENGTH}
+                aria-label={t('products.comment')}
+                placeholder={t('products.comment')}
+                value={draft.comment}
+                onChange={(event) => set({ comment: event.target.value })}
+              />
+            )}
+            {saveButton}
+          </div>
+        )}
+        {problem && (
+          <p id={problemId} className="deal-products__problem" role="alert">
+            {t(`products.problems.${problem}`)}
+          </p>
+        )}
       </form>
     </li>
   )
@@ -230,6 +451,7 @@ function NewLine({
   const [productId, setProductId] = useState('')
   const [quantity, setQuantity] = useState('1')
   const [price, setPrice] = useState('')
+  const [problem, setProblem] = useState<Problem | null>(null)
   const hintId = useId()
   // Архивный товар в новую строку не ставится (API ответит 422) — его и не предлагаем.
   const active = (catalogue ?? []).filter((product) => product.archivedAt === null)
@@ -240,7 +462,16 @@ function NewLine({
     event.preventDefault()
     const count = readQuantity(quantity)
     const unitPrice = readPrice(price)
-    if (!chosen || count === undefined) return
+    if (!chosen) return
+    // Пустая цена — из каталога; набранная и неверная — не она.
+    const wrong =
+      count === undefined
+        ? 'quantity'
+        : unitPrice === undefined && price.trim() !== ''
+          ? 'unitPrice'
+          : null
+    setProblem(wrong)
+    if (wrong || count === undefined) return
     const added = await onAdd({
       productId: chosen.id,
       quantity: count,
@@ -276,10 +507,8 @@ function NewLine({
         <Field label={t('products.quantity')}>
           <Input
             size="sm"
-            type="number"
-            min={1}
-            max={MAX_QUANTITY}
-            step={1}
+            inputMode="decimal"
+            aria-invalid={problem === 'quantity' || undefined}
             value={quantity}
             onChange={(event) => setQuantity(event.target.value)}
           />
@@ -287,9 +516,8 @@ function NewLine({
         <Field label={t('products.unitPrice')}>
           <Input
             size="sm"
-            type="number"
-            min={0}
-            step="0.01"
+            inputMode="decimal"
+            aria-invalid={problem === 'unitPrice' || undefined}
             aria-describedby={hintId}
             placeholder={catalogPrice === null ? '' : String(catalogPrice)}
             value={price}
@@ -305,6 +533,11 @@ function NewLine({
           ? t('products.noCatalogPrice', { currency })
           : t('products.priceHint')}
       </p>
+      {problem && (
+        <p className="deal-products__problem" role="alert">
+          {t(`products.problems.${problem}`)}
+        </p>
+      )}
     </form>
   )
 }

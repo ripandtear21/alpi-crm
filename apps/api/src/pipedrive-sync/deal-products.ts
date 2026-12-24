@@ -465,7 +465,7 @@ interface LinkedLine {
   id: string
   dealId: string
   productId: string
-  quantity: number
+  quantity: string
   unitPrice: string
   updatedAt: Date | string
 }
@@ -610,7 +610,8 @@ async function writeLines(
     if (line && line.dealId === deal.id && line.productId === linkedProduct) {
       // Та же строка: количество и цена; те же числа в более новой версии — только её время,
       // иначе опоздавшая версия между записанной и этой прошла бы проверку `older`.
-      const same = line.quantity === item.quantity && Number(line.unitPrice) === item.unitPrice
+      const same =
+        Number(line.quantity) === item.quantity && Number(line.unitPrice) === item.unitPrice
       const newer = item.updatedAt !== null && isNewer(item.updatedAt, new Date(line.updatedAt))
       if (same && !newer) {
         result.unchanged += 1

@@ -719,15 +719,29 @@ export interface ProductTable {
   created_by: string | null
 }
 
-/** Строка товара в сделке: количество больше нуля, цена за единицу в валюте сделки. */
+/**
+ * Строка товара в сделке: количество больше нуля, цена за единицу в валюте сделки. Сумма строки —
+ * `lineTotal` (packages/shared/src/deal-lines.ts).
+ */
 export interface DealProductTable {
   id: Generated<string>
   project_id: string
   deal_id: string
   product_id: string
-  quantity: number
+  /** numeric(13, 6): читается строкой («2.500000»), пишется числом или строкой. */
+  quantity: ColumnType<string, number | string, number | string>
   /** numeric(14, 2): читается строкой, пишется числом или строкой. */
   unit_price: ColumnType<string, number | string, number | string>
+  /** Скидка: процент или сумма в валюте сделки, вид — `discount_type`; 0 — без скидки. */
+  discount: ColumnType<string, number | string | undefined, number | string>
+  /** `percentage` или `amount`. */
+  discount_type: Generated<string>
+  /** Ставка налога, процент; как она действует — `tax_method`. */
+  tax: ColumnType<string, number | string | undefined, number | string>
+  /** `none`, `inclusive` (уже в цене) или `exclusive` (сверху). */
+  tax_method: Generated<string>
+  /** Примечание; null — нет. */
+  comment: ColumnType<string | null, string | null | undefined, string | null>
   created_at: Timestamp
   updated_at: Timestamp
   created_by: string | null

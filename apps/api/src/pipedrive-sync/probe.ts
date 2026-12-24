@@ -29,7 +29,13 @@
 // предел расхода `maxTokens`. Заголовки лимита снимает обёртка над fetch — клиент хранит только
 // четыре известных.
 
-import { type FieldEntity, MAX_LABELS_PER_DEAL } from '@alpi/shared'
+import {
+  type AmountDiscountRule,
+  type FieldEntity,
+  lineTotal,
+  MAX_LABELS_PER_DEAL,
+  type TaxMethod,
+} from '@alpi/shared'
 import {
   createPipedriveClient,
   PipedriveBlocked,
@@ -1030,27 +1036,35 @@ function countLine(stat: DealLineStat, dealId: number, item: Rec): void {
 }
 
 /**
- * Поле `sum` строки против двух вариантов скидки суммой. Разница до копейки — округление. Входит ли
+ * Поле `sum` строки против двух вариантов скидки суммой; формула — та же, по которой считает CRM
+ * (lineTotal, packages/shared/src/deal-lines.ts). Разница до копейки — округление. Входит ли
  * в `sum` налог сверх цены (`tax_method: exclusive`, `tax` — процент), в документации не сказано:
  * сначала сверка без налога, не сошлась — с ним. Налог внутри цены сумму не меняет.
  */
 export function matchSum(item: Record<string, unknown>): { match: SumMatch; withTax: boolean } {
   const sum = numberOrNull(item.sum)
   if (sum === null) return { match: 'missing', withTax: false }
-  const price = numberOrNull(item.item_price) ?? 0
-  const quantity = numberOrNull(item.quantity) ?? 1
-  const discount = numberOrNull(item.discount) ?? 0
-  const compare = (factor: number): SumMatch => {
-    const same = (value: number) =>
-      Math.abs(Math.round(sum * 100) - Math.round(value * factor * 100)) <= 1
-    const line = same(price * quantity - discount)
-    const unit = same((price - discount) * quantity)
+  const amounts = {
+    unitPrice: numberOrNull(item.item_price) ?? 0,
+    quantity: numberOrNull(item.quantity) ?? 1,
+    discount: numberOrNull(item.discount) ?? 0,
+    discountType: 'amount',
+    tax: numberOrNull(item.tax) ?? 0,
+  } as const
+  const compare = (taxMethod: TaxMethod): SumMatch => {
+    const same = (rule: AmountDiscountRule) => {
+      const total = lineTotal({ ...amounts, taxMethod }, rule)
+      return Math.abs(Math.round(sum * 100) - Math.round(total * 100)) <= 1
+    }
+    const line = same('line')
+    const unit = same('unit')
     return line ? (unit ? 'both' : 'line') : unit ? 'unit' : 'none'
   }
-  const match = compare(1)
-  const tax = item.tax_method === 'exclusive' ? (numberOrNull(item.tax) ?? 0) : 0
-  if (match !== 'none' || tax <= 0) return { match, withTax: false }
-  const taxed = compare(1 + tax / 100)
+  const match = compare('none')
+  if (match !== 'none' || item.tax_method !== 'exclusive' || amounts.tax <= 0) {
+    return { match, withTax: false }
+  }
+  const taxed = compare('exclusive')
   return { match: taxed, withTax: taxed !== 'none' }
 }
 
