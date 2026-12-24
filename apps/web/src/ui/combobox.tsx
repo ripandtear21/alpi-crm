@@ -20,7 +20,31 @@ type ComboboxProps = {
    * с клавиатуры, стрелкой. Полю с поиском на сервере не включать: без запроса показать нечего.
    */
   openOnFocus?: boolean
+  /**
+   * Варианты — записи с подсказкой (номер, email, состояние): в одну строку, на узком экране — в две,
+   * подпись и под ней подсказка. Текст не переносится: части подсказки `ui-popup__cut` и начало
+   * подписи обрезаются многоточием, `ui-popup__keep` и конец подписи видны. Для читалки всё целиком.
+   */
+  records?: boolean
   className?: string
+}
+
+/** Сколько знаков в конце подписи не обрезается. */
+const LABEL_TAIL = 20
+
+/**
+ * Подпись записи: обрезается начало, а конец остаётся — по нему различаются «Ім'я Прізвище —
+ * вебінар» и «Ім'я Прізвище — заявка з сайту». Делится по пробелу: читалка слова не разрывает.
+ */
+function RecordLabel({ label }: { label: string }) {
+  const split = label.indexOf(' ', Math.max(1, label.length - LABEL_TAIL))
+  const at = split === -1 ? label.length : split
+  return (
+    <span className="ui-popup__label">
+      <span className="ui-popup__cut">{label.slice(0, at)}</span>
+      {at < label.length && <span className="ui-popup__tail">{label.slice(at)}</span>}
+    </span>
+  )
 }
 
 /**
@@ -37,6 +61,7 @@ export function Combobox({
   emptyText,
   hideLabel = false,
   openOnFocus = false,
+  records = false,
   className,
 }: ComboboxProps) {
   const [open, setOpen] = useState(false)
@@ -114,7 +139,7 @@ export function Combobox({
   }
 
   return (
-    <div ref={root} className={cx('ui-combobox', className)}>
+    <div ref={root} className={cx('ui-combobox', records && 'ui-combobox--records', className)}>
       {roomKept && <div className="ui-combobox__room" aria-hidden="true" />}
       <label className="ui-field__label">
         <span className={hideLabel ? 'vh' : undefined}>{label}</span>
@@ -173,7 +198,7 @@ export function Combobox({
                 choose(option)
               }}
             >
-              {option.label}
+              {records ? <RecordLabel label={option.label} /> : option.label}
               {option.hint && <span className="ui-popup__hint">{option.hint}</span>}
             </div>
           ))}

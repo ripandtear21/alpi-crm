@@ -60,16 +60,23 @@ export interface DealUndoResult {
   skipped: DealUndoSkip[]
 }
 
-/** Сделка в поиске второй сделки (`GET /v1/search`, группа deals). */
+/** Сделка в поиске второй сделки (`GET /v1/search?deals_by_contact=true`, группа deals). */
 export interface DealHit {
   id: string
   title: string
   status: 'open' | 'won' | 'lost'
   archivedAt: string | null
+  /** Основной контакт; null — вне доступа. */
+  contact?: {
+    firstName: string
+    lastName: string | null
+    phones: string[]
+    emails: string[]
+  } | null
 }
 
 export interface DealMergesApi {
-  /** Сделки по названию (не меньше двух символов). */
+  /** Сделки по названию, телефону или email основного контакта (не меньше двух символов). */
   searchDeals(projectId: string, query: string): Promise<DealHit[]>
   preview(projectId: string, survivorId: string, mergedId: string): Promise<DealMergePreview>
   merge(
@@ -92,7 +99,7 @@ export function createDealMergesApi(
         await send<{ deals: { items: DealHit[] } }>(
           projectId,
           'GET',
-          `/v1/search?q=${encodeURIComponent(query)}`,
+          `/v1/search?deals_by_contact=true&q=${encodeURIComponent(query)}`,
         )
       ).deals.items,
     preview: (projectId, survivorId, mergedId) =>

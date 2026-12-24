@@ -9,10 +9,10 @@ import {
   type SavedFilterVisibility,
 } from '@alpi/shared'
 import { useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
+import { Fragment, type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
-import { useAutoHide } from '../../ui/feedback.tsx'
+import { Notice, useAutoHide } from '../../ui/feedback.tsx'
 import {
   type ConditionDraft,
   ConditionRow,
@@ -56,7 +56,10 @@ export interface QuickConditionsProps {
 
 interface Draft extends ConditionDraft {
   key: number
-  /** Последнее годное условие строки: действует, пока дату в ней переписывают. */
+  /**
+   * Последнее годное условие строки: действует, пока дату в ней переписывают или в списке отмечено
+   * слишком много значений.
+   */
   applied?: FilterCondition | undefined
 }
 
@@ -93,15 +96,25 @@ export function QuickConditions({
   const [savedName, setSavedName] = useState<string | null>(null)
   useAutoHide(savedName, setSavedName)
 
+  const parse = (draft: Draft) => parseFilter(entity, { and: [conditionOf(draft)] }, customFields)
+
   /** Заполненное условие черновика — в том виде, в каком его примет сервер. */
   function complete(draft: Draft): FilterCondition | undefined {
-    const parsed = parseFilter(entity, { and: [conditionOf(draft)] }, customFields)
+    const parsed = parse(draft)
     const [condition] = parsed.ok ? groupParts(parsed.filter).items : []
     return condition && !isFilterGroup(condition) ? condition : undefined
   }
 
-  // Недописанная дата условие не снимает: список не должен вдруг показать все записи.
-  const isBad = (draft: Draft) => hasBadDate(draft.value) && !complete(draft)
+  /** Предел значений, который превысило условие черновика; undefined — не превысило. */
+  function exceededLimit(draft: Draft): number | undefined {
+    const parsed = parse(draft)
+    return parsed.ok ? undefined : parsed.error.listLimit
+  }
+
+  // Недописанная дата и лишнее значение списка (тикет crm-deals/19) условие не снимают: список не
+  // должен вдруг показать все записи.
+  const isBad = (draft: Draft) =>
+    exceededLimit(draft) !== undefined || (hasBadDate(draft.value) && !complete(draft))
 
   function update(edited: Draft[]) {
     const next = edited.map((draft) => ({
@@ -128,20 +141,27 @@ export function QuickConditions({
 
   return (
     <fieldset aria-label={t('quick.label')} className="quick-conditions">
-      {drafts.map((draft) => (
-        <ConditionRow
-          key={draft.key}
-          entity={entity}
-          options={options}
-          customFields={customFields}
-          fieldLabels={fieldLabels}
-          condition={draft}
-          onChange={(next) =>
-            update(drafts.map((item) => (item.key === draft.key ? { ...item, ...next } : item)))
-          }
-          onRemove={() => update(drafts.filter((item) => item.key !== draft.key))}
-        />
-      ))}
+      {drafts.map((draft) => {
+        const limit = exceededLimit(draft)
+        return (
+          <Fragment key={draft.key}>
+            <ConditionRow
+              entity={entity}
+              options={options}
+              customFields={customFields}
+              fieldLabels={fieldLabels}
+              condition={draft}
+              onChange={(next) =>
+                update(drafts.map((item) => (item.key === draft.key ? { ...item, ...next } : item)))
+              }
+              onRemove={() => update(drafts.filter((item) => item.key !== draft.key))}
+            />
+            {limit !== undefined && (
+              <Notice kind="alert">{t('editor.tooManyValues', { n: limit })}</Notice>
+            )}
+          </Fragment>
+        )
+      })}
       <div className="quick-conditions__actions">
         <Button
           size="sm"

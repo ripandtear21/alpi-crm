@@ -15,6 +15,25 @@ function stub(response: Response) {
   return { api, keys }
 }
 
+// Тикет crm-deals/19.
+it('у кого есть номер: `phone` в запросе как введён, из ответа — клиенты и менеджер', async () => {
+  const urls: string[] = []
+  const contact = { id: 'contact-1', firstName: 'Петро', lastName: null }
+  const api = createContactsApi(async (input) => {
+    urls.push(String(input))
+    return Response.json({
+      data: [contact],
+      nextCursor: null,
+      outOfScope: { managerName: 'Олена Коваль' },
+    })
+  })
+  expect(await api.phoneHolders(PROJECT_ID, '+380 67 123-45-67')).toEqual({
+    contacts: [contact],
+    outOfScope: { managerName: 'Олена Коваль' },
+  })
+  expect(urls).toEqual(['/api/v1/contacts?phone=%2B380+67+123-45-67'])
+})
+
 describe('клиент контактов: создание', () => {
   it('отправляет Idempotency-Key; правка — без него', async () => {
     const { api, keys } = stub(Response.json({ id: 'contact-1' }, { status: 201 }))

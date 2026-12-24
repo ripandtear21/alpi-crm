@@ -186,16 +186,52 @@ describe('«+ Людина» в списке контактов', () => {
     expect(await within(dialog).findByText('Нічого не знайдено')).toBeTruthy()
   })
 
-  it('дубль телефона — предупреждение со ссылкой на существующий контакт, как в форме', async () => {
+  it('номер есть у другого клиента — подсказка со ссылкой, контакт создаётся одним нажатием', async () => {
     const { contacts } = await renderContacts()
     fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
     const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
     fill(dialog, "Ім'я", 'Остап')
     fill(dialog, 'Телефон (основний)', '+380 67 123 45 67')
+    const hint = await within(dialog).findByRole('status')
+    expect(hint.textContent).toBe('Такий номер уже є у клієнта Ірина Мельник.')
+    expect(within(hint).getByRole('link').getAttribute('href')).toBe(
+      `/p/alpi/contacts/${CONTACT_ID}`,
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(contacts.calls).toEqual(['createContact']))
+    expect(contacts.contacts.at(-1)?.phones).toEqual(['+380 67 123 45 67'])
+  })
 
-    const alert = await within(dialog).findByRole('alert')
-    expect(within(alert).getByRole('link', { name: 'Відкрити існуючий' })).toBeTruthy()
+  // Тикет crm-deals/19: форма записывает то, что сказал клиент.
+  it.each([
+    ['украинский', '067 555 44 33'],
+    ['иностранный', '612 345 678'],
+    ['короткий', '12-34'],
+    ['с добавочным', '032 212 34 56 доб. 12'],
+  ])('телефон %s сохраняется как введён', async (_label, phone) => {
+    const { contacts } = await renderContacts()
+    fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+    fill(dialog, "Ім'я", 'Остап')
+    fill(dialog, 'Телефон (основний)', phone)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(contacts.calls).toEqual(['createContact']))
+    expect(contacts.contacts.at(-1)?.phones).toEqual([phone])
+  })
+
+  it.each([
+    ['без цифр', 'не сказав'],
+    ['длиннее 100 знаков', `067 ${'1'.repeat(100)}`],
+  ])('телефон %s не сохраняется, причина — у поля', async (_label, phone) => {
+    const { contacts } = await renderContacts()
+    fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+    fill(dialog, "Ім'я", 'Остап')
+    fill(dialog, 'Телефон (основний)', phone)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(
+      'У номері має бути хоча б одна цифра, а весь текст — не довший за 100 знаків.',
+    )
     expect(contacts.calls).toEqual([])
   })
 
@@ -602,19 +638,28 @@ describe('правка в ячейке списка контактов', () => {
     expect((input as HTMLInputElement).value).toBe('+380671234567')
   })
 
-  it('дубль телефона: текст отказа API в live-области, в ячейке — прежний номер', async () => {
+  it('телефон без цифр: отказ API в live-области, в ячейке — прежний номер', async () => {
     const { contacts } = await renderEditable()
     fireEvent.click(await pencil('Телефон'))
     const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
-    fireEvent.change(input, { target: { value: '+380935556677' } })
+    fireEvent.change(input, { target: { value: 'немає' } })
     fireEvent.keyDown(input, { key: 'Enter' })
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Телефон')
-    expect(alert.textContent).toContain('Контакт з цим телефоном уже є')
     expect(within(await row()).queryByRole('textbox')).toBeNull()
     expect((await row()).textContent).toContain('+380 67 123 4567')
     expect(contacts.calls).toEqual([])
+  })
+
+  it('номер, который есть у другого клиента, в ячейке сохраняется как введён', async () => {
+    await renderEditable()
+    fireEvent.click(await pencil('Телефон'))
+    const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
+    fireEvent.change(input, { target: { value: '093 555 66 77' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(async () => expect((await row()).textContent).toContain('093 555 66 77'))
+    expect(within(await row()).getByRole('link', { name: '093 555 66 77' })).toBeTruthy()
   })
 
   it('email, имя и язык: в запросе только своё поле, новое значение в строке', async () => {

@@ -4,15 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
-import {
-  contactsQuery,
-  dealsQuery,
-  parseQuery,
-  rankedRows,
-  type SearchResponse,
-  setSimilarityThreshold,
-  type TextMatches,
-} from './search.ts'
+import { contactsQuery, rankedRows, setSimilarityThreshold, type TextMatches } from './match.ts'
+import { dealsQuery, parseQuery, type SearchResponse } from './search.ts'
 
 // Быстрый поиск (тикет crm-deals/08): телефон в любом формате, email, имя с опечаткой,
 // изоляция проектов, охват роли и признак «есть ещё», архив и корзина, план запроса на

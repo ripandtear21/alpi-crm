@@ -1,3 +1,5 @@
+import { isPhoneLike } from '@alpi/shared'
+import { findsContact } from '../../../../components/contact-form/fake-contact-search.ts'
 import {
   type FakeMergeState,
   fakeMergeIds,
@@ -56,17 +58,37 @@ export function fakeDealMergesApi({
     async searchDeals(_projectId, query) {
       api.calls.push(`search ${query}`)
       const text = query.toLocaleLowerCase()
+      const contactOf = (item: DealCard) =>
+        cards.contacts.find((contact) => contact.id === item.primaryContactId)
+      // Телефон и email — по основному контакту, имя контакта сделку не находит: как на сервере.
+      const byContact = isPhoneLike(query) || query.includes('@')
+      const found = (item: DealCard) => {
+        const contact = contactOf(item)
+        return (
+          item.title.toLocaleLowerCase().includes(text) ||
+          (byContact && contact !== undefined && findsContact(contact, query))
+        )
+      }
       return cards.deals
         .filter((item) => !cards.mergedInto[item.id] && item.deletedAt === null)
-        .filter((item) => item.title.toLocaleLowerCase().includes(text))
-        .map(
-          (item): DealHit => ({
+        .filter(found)
+        .map((item): DealHit => {
+          const contact = contactOf(item)
+          return {
             id: item.id,
             title: item.title,
             status: item.status,
             archivedAt: item.archivedAt,
-          }),
-        )
+            contact: contact
+              ? {
+                  firstName: contact.firstName,
+                  lastName: contact.lastName,
+                  phones: contact.phones,
+                  emails: contact.emails,
+                }
+              : null,
+          }
+        })
     },
     async preview(_projectId, survivorId, mergedId) {
       api.calls.push(`preview ${survivorId} ${mergedId}`)

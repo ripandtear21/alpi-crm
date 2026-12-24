@@ -1,4 +1,4 @@
-import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary } from '@alpi/shared'
+import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary, phoneText } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -22,6 +22,9 @@ import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/
 import { LabelSelect } from '../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../components/deal-labels/label-stripe.tsx'
 import { type OwnersQuery, useAssignees } from '../../components/filter-menu/filter-owners.ts'
+import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
+import { contactHint } from '../../components/phone-field/contact-hint.tsx'
+import { PhoneField } from '../../components/phone-field/phone-field.tsx'
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
@@ -29,6 +32,7 @@ import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
+import { useSearchReady } from '../../use-settled.ts'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './create-attempt.tsx'
 import {
   type ContactOption,
@@ -45,8 +49,8 @@ import './new-deal-dialog.css'
 
 // Форма «+ Угода» (тикет crm-deals/11): контакт — найти существующий или ввести нового, воронка
 // и этап, название (предзаполнено «Ім'я Прізвище — »), сумма и валюта, ответственный (по
-// умолчанию я). «Чужой клиент» показывается текстом «клієнт уже в роботі у <менеджер>» без
-// его данных. У выбранного контакта уже есть открытые сделки в воронке — подсказка со ссылками
+// умолчанию я). Контакт ищется по имени, телефону и email; телефон нового сохраняется как введён,
+// подсказки о нём — под полем (PhoneField, тикет crm-deals/19). У выбранного контакта уже есть открытые сделки в воронке — подсказка со ссылками
 // (open-deals-hint.tsx), создать можно сразу (тикет crm-deals/17). Ответ на создание потерялся —
 // повтор второй сделки не создаёт (create-attempt.tsx).
 // Обязательные пользовательские поля (тикет crm-fields/04): поля сделки «всегда» и обязательные
@@ -82,7 +86,7 @@ function LabelRow({ label, action }: { label: ReactNode; action: ReactNode }) {
 }
 
 /** Поля окна, у которых показывается отказ API; без поля — общим сообщением внизу формы. */
-type ErrorField = 'organization' | 'labels' | 'expectedCloseDate'
+type ErrorField = 'phone' | 'organization' | 'labels' | 'expectedCloseDate'
 
 interface FormError {
   text: string
@@ -148,6 +152,7 @@ export function NewDealDialog({
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
   const [phone, setPhone] = useState('')
+  const contactsApi = useContactsApi()
   const [pipelineId, setPipelineId] = useState(initialPipelineId)
   const pipeline = pipelines.find((p) => p.id === pipelineId) ?? pipelines[0]
   const [stageId, setStageId] = useState(pipeline?.stages[0]?.id ?? '')
@@ -208,10 +213,11 @@ export function NewDealDialog({
   const [contactProblems, setContactProblems] = useState<Record<string, RequiredFieldProblem>>({})
 
   const text = search.trim()
+  const searchReady = useSearchReady(text)
   const suggestions = useQuery({
     queryKey: projectQueryKey(projectId, 'deals', 'contact-search', text),
     queryFn: () => api.searchContacts(projectId, text),
-    enabled: !isNewContact && chosen === null && text.length >= 2,
+    enabled: searchReady && !isNewContact && chosen === null && text.length >= 2,
     retry: false,
   })
 
@@ -293,8 +299,6 @@ export function NewDealDialog({
     if (!(failure instanceof DealsApiError)) {
       return { text: offlineText(failure) ?? t('errors.unknown') }
     }
-    const manager =
-      typeof failure.details.managerName === 'string' ? failure.details.managerName : null
     const missing = readRequiredFieldsMissing(failure.code, failure.details)
     if (missing) {
       const fields = missingText(missing)
@@ -306,14 +310,8 @@ export function NewDealDialog({
       }
     }
     switch (failure.code) {
-      case 'CONTACT_OUT_OF_SCOPE':
-        return {
-          text: manager ? t('newDeal.inWorkAt', { name: manager }) : t('newDeal.inWorkElsewhere'),
-        }
-      case 'CONTACT_EXISTS':
-        return { text: t('newDeal.contactExists') }
       case 'INVALID_PHONE':
-        return { text: t('newDeal.invalidPhone') }
+        return { text: t('newDeal.invalidPhone'), field: 'phone' }
       case 'ORGANIZATION_NOT_FOUND':
         return { text: t('errors.ORGANIZATION_NOT_FOUND'), field: 'organization' }
       case 'DEAL_LABEL_LIMIT_REACHED':
@@ -340,6 +338,10 @@ export function NewDealDialog({
     setError(null)
     if (isNewContact ? firstName.trim() === '' : chosen === null) {
       setError({ text: t('newDeal.contactRequired') })
+      return
+    }
+    if (isNewContact && phone.trim() !== '' && phoneText(phone) === null) {
+      setError({ text: t('newDeal.invalidPhone'), field: 'phone' })
       return
     }
     if (savedTitle === '') {
@@ -445,9 +447,17 @@ export function NewDealDialog({
         <Field label={t('newDeal.lastName')}>
           <Input value={lastName} onChange={(e) => setLastName(e.target.value)} maxLength={100} />
         </Field>
-        <Field label={t('newDeal.phone')}>
-          <Input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
-        </Field>
+        <PhoneField
+          api={contactsApi}
+          projectId={projectId}
+          label={t('newDeal.phone')}
+          error={fieldError('phone')}
+          value={phone}
+          onChange={(value) => {
+            setPhone(value)
+            if (error?.field === 'phone') setError(null)
+          }}
+        />
         {contactRequired.length + contactReadOnly.length > 0 && (
           <fieldset className="kanban-form__required">
             <legend>{t('fill.contact')}</legend>
@@ -483,6 +493,7 @@ export function NewDealDialog({
           }
         />
         <Combobox
+          records
           label={t('newDeal.contactSearch')}
           hideLabel
           value={search}
@@ -493,7 +504,7 @@ export function NewDealDialog({
           options={(suggestions.data ?? []).map((c) => ({
             id: c.id,
             label: contactName(c),
-            ...(c.phones[0] ? { hint: c.phones[0] } : {}),
+            hint: contactHint(c, text),
           }))}
           onSelect={(option) => {
             const contact = suggestions.data?.find((c) => c.id === option.id) ?? null

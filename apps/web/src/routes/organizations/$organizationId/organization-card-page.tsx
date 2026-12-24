@@ -24,6 +24,7 @@ import {
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import { CustomFieldGroups } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { customOf } from '../../../components/custom-fields/custom-fields-api.tsx'
+import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -42,6 +43,7 @@ import { Skeleton } from '../../../ui/feedback.tsx'
 import { Field, Input } from '../../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import { PhoneNumber } from '../../../ui/phone-number.tsx'
+import { useSearchReady } from '../../../use-settled.ts'
 import '../../../components/contact-form/record-card.css'
 
 // Карточка организации (тикет crm-deals/14; spec.md MVP, раздел 5.2): название, адрес, сайт
@@ -456,10 +458,11 @@ function OrganizationContacts({
   const [search, setSearch] = useState('')
   const [error, setError] = useState<{ text: string; contactId?: string } | null>(null)
   const text = search.trim()
+  const searchReady = useSearchReady(text)
   const suggestions = useQuery({
     queryKey: projectQueryKey(projectId, 'contacts', 'search', text),
     queryFn: () => api.searchContacts(projectId, text),
-    enabled: rights.contactEdit && text.length >= 2,
+    enabled: searchReady && rights.contactEdit && text.length >= 2,
     retry: false,
   })
 
@@ -513,6 +516,7 @@ function OrganizationContacts({
       )}
       {rights.contactEdit && (
         <Combobox
+          records
           label={t('contacts.add')}
           value={search}
           onValueChange={setSearch}
@@ -521,14 +525,14 @@ function OrganizationContacts({
             .map((contact) => ({
               id: contact.id,
               label: contactName(contact),
-              ...(contact.phones[0] ? { hint: <PhoneNumber value={contact.phones[0]} /> } : {}),
+              hint: contactHint(contact, text),
             }))}
           onSelect={(option) => {
             setSearch('')
             void link(option.id, organizationId)
           }}
           placeholder={t('contacts.addPlaceholder')}
-          emptyText={t('contacts.noContacts')}
+          {...(suggestions.isSuccess ? { emptyText: t('contacts.noContacts') } : {})}
         />
       )}
       <FormErrorNotice error={error} />

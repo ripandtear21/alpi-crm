@@ -1,0 +1,133 @@
+import type { Database } from '@alpi/db'
+import { internationalPhone, isPhoneLike, phoneSearchDigits, type Scope } from '@alpi/shared'
+import { type Kysely, type RawBuilder, sql } from 'kysely'
+import { likePattern } from '../contacts/http.ts'
+import { withPhoneKey } from '../contacts/phones.ts'
+import { contactScopePredicate } from '../contacts/scope.ts'
+import type { Viewer } from '../roles/scope.ts'
+
+// Как строка поиска превращается в условия и кандидатов: общее у быстрого поиска (search.ts) и
+// выбора контакта в окнах, `GET /v1/contacts?q=` (contacts/contacts.ts, тикет crm-deals/19). Правила
+// и причины — в шапке search.ts.
+
+/** Короче — быстрый поиск не ищет. */
+export const MIN_QUERY_LENGTH = 2
+/** Длиннее — 400: столько в строку поиска не вводят. */
+export const MAX_QUERY_LENGTH = 200
+/** Сколько результатов показывает группа быстрого поиска. */
+export const GROUP_SIZE = 10
+/** Сколько строк читает запрос группы: лишняя говорит, что есть ещё. */
+const GROUP_ROWS = GROUP_SIZE + 1
+
+/**
+ * Порог оператора <% (pg_trgm.word_similarity_threshold) на время запроса. Стандартный 0.6
+ * не находит часть фамилии с одной опечаткой в середине: «Вигоданенк» к «Вигаданенко» — 0.5,
+ * «Ковеленк» к «Коваленко» — 0.55. При 0.4 непохожее остаётся за порогом («Петренко» к
+ * «Вигаданенко» — 0.3), а выше в выдаче всё равно стоят более похожие.
+ */
+const WORD_SIMILARITY_THRESHOLD = 0.4
+/**
+ * Ступени сильной похожести до полного поиска: 1 — запрос стоит в тексте целыми словами; 0.66 —
+ * начало слова от двух букв (у него похожесть от 2/3).
+ */
+const STRONG_SIMILARITIES = [1, 0.66] as const
+
+/** Чем ищется контакт: текст (подстрока `pattern` для ILIKE), email или телефон. */
+export type ContactMatch = { q: string } & (
+  | { kind: 'text'; pattern: string }
+  | { kind: 'email'; pattern: string }
+  | { kind: 'phone'; key: string }
+  | { kind: 'phone-digits'; pattern: string }
+)
+
+/** Вид запроса: с «@» — email, цифры и разделители — телефон, остальное — текст. */
+export function parseMatch(q: string): ContactMatch {
+  if (q.includes('@')) return { q, kind: 'email', pattern: likePattern(q.toLowerCase()) }
+  if (isPhoneLike(q)) {
+    const key = internationalPhone(q)
+    if (key !== null) return { q, kind: 'phone', key }
+    return { q, kind: 'phone-digits', pattern: likePattern(phoneSearchDigits(q)) }
+  }
+  return { q, kind: 'text', pattern: likePattern(q) }
+}
+
+/** Подзапрос id кандидатов из представления `view` (столбцы id, text) по условию `match`. */
+export function candidates(view: string, match: RawBuilder<unknown>) {
+  return sql<string>`(select id from ${sql.table(view)} where ${match} offset 0)`
+}
+
+/** Какие совпадения текста ищутся: все или только похожие не меньше порога pg_trgm. */
+export type TextMatches = 'all' | 'similar'
+
+/**
+ * Текст похож на запрос `q`: подстрока `pattern` или похожие слова (индекс gin_trgm_ops);
+ * `similar` — только похожие слова: подстрока бывает похожа меньше порога.
+ */
+export function textMatch(q: string, pattern: string, matches: TextMatches) {
+  return matches === 'similar' ? sql`${q} <% text` : sql`(text ilike ${pattern} or ${q} <% text)`
+}
+
+/** Порог оператора <% — до следующего вызова, не дольше транзакции (третий аргумент true). */
+export async function setSimilarityThreshold(db: Kysely<Database>, threshold: number) {
+  await sql`select set_config('pg_trgm.word_similarity_threshold', ${String(threshold)}, true)`.execute(
+    db,
+  )
+}
+
+/**
+ * Первые `count` строк поиска по тексту: ступенями, от сильно похожих ко всем. `build` строит
+ * запрос — он упорядочен по похожести и ограничен `count` строками. Набралось на ступени — ответ.
+ */
+export async function rankedRows<T>(
+  db: Kysely<Database>,
+  build: (matches: TextMatches) => { execute(): Promise<T[]> },
+  count = GROUP_ROWS,
+): Promise<T[]> {
+  for (const threshold of STRONG_SIMILARITIES) {
+    await setSimilarityThreshold(db, threshold)
+    const rows = await build('similar').execute()
+    if (rows.length >= count) return rows
+  }
+  await setSimilarityThreshold(db, WORD_SIMILARITY_THRESHOLD)
+  return build('all').execute()
+}
+
+const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
+
+/** Подзапрос id контактов, подходящих под запрос, — ещё без корзины и охвата. */
+export function contactCandidates(match: ContactMatch, matches: TextMatches = 'all') {
+  switch (match.kind) {
+    case 'text':
+      return candidates('contact_search', textMatch(match.q, match.pattern, matches))
+    case 'email':
+      return candidates('contact_email_search', sql`text like ${match.pattern}`)
+    case 'phone-digits':
+      return candidates('contact_phone_search', sql`text like ${match.pattern}`)
+    case 'phone':
+      // Полный номер — точное равенство: обычный индекс contact_phone_key_idx работает и под
+      // политикой.
+      return withPhoneKey(match.key)
+  }
+}
+
+/** Контакты под запрос в охвате чтения, вне корзины: первые `limit`. */
+export function contactsQuery(
+  db: Kysely<Database>,
+  match: ContactMatch,
+  scope: Scope,
+  viewer: Viewer,
+  matches: TextMatches = 'all',
+  limit = GROUP_ROWS,
+) {
+  let ordered = db
+    .selectFrom('contact')
+    .select(['id', 'first_name', 'last_name'])
+    .where('id', 'in', contactCandidates(match, matches))
+    .where('deleted_at', 'is', null)
+    .where((eb) => contactScopePredicate(eb, scope, viewer))
+  // Телефон и email совпадают целиком или подстрокой — похожесть имени тут ни при чём.
+  if (match.kind === 'text') {
+    ordered = ordered.orderBy(sql`word_similarity(${match.q}, ${CONTACT_NAME})`, 'desc')
+  }
+  return ordered.orderBy('first_name').orderBy('last_name').orderBy('id').limit(limit)
+}
