@@ -46,11 +46,17 @@ Source: пункт 6 решения владельца 2026-12-24 (`.scratch/crm
 ## Done when
 
 - [ ] Тесты API: создать без даты, снять, поставить; время без даты и одна дата из двух — отказ.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/without-date.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
 - [ ] Тест списка: 120 задач, из них 50 без даты, страницами — ни одна не пропущена и не повторена; одинаковое время у нескольких.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/without-date.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
 - [ ] Тесты просроченности, напоминания (дату сняли до срока), метки следующей задачи в трёх состояниях, фильтров «пусто» и «раньше».
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/tasks/without-date.test.ts apps/api/src/deals/next-task.test.ts apps/api/src/filters/tasks.test.ts apps/api/src/filters/related.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
 - [ ] Миграция вперёд и назад, отказ отката; тест изоляции проектов.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/task-without-date.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
 - [ ] План запроса списка на 600 тысячах задач использует индекс, время страницы записано в «Результат».
+  - evidence: test-run pass · `ALPI_TASKS_VOLUME=600000 pnpm vitest run apps/api/src/tasks/list-volume.test.ts` exit 0 · mac - · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
 - [ ] Снимки 390 и 1440 px, обе темы: форма, список с группой «Без дати», календарь, метка в сделке. Данные выдуманные.
+  - evidence: screenshot pass · 22 снимка .scratch/crm-tasks/evidence/16-*.png, 1440 и 390 px, обе темы · mac dev · 0ade40e1da04099be39e527a5eb43d3b96af8d6c
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: миграция, переход по страницам, скорость), по снимкам — вид.
@@ -105,6 +111,8 @@ Source: пункт 6 решения владельца 2026-12-24 (`.scratch/crm
 | Все просроченные | 16 | 7 | `task_deal_open_idx` |
 
 «Все» читает таблицу целиком и до изменения: отбирать там нечего, нужны все задачи проекта.
+
+«Все за неделю» — самый медленный запрос, до изменения тоже. Время зависит от загрузки компьютера: повторные замеры дали 200–477 мс. Чтобы отделить её от самого изменения, прежний и новый порядок сортировки мерили по очереди, по два раза: прежний — 779 и 284 мс, новый — 477 и 301 мс. Замедления от нового порядка не видно.
 
 **Снимки** (Playwright, выдуманные данные, 1440 и 390 px, светлая и тёмная тема): `.scratch/crm-tasks/evidence/16-list-*`, `16-form-*`, `16-calendar-*`, `16-deal-*` («Фокус»), `16-deals-label-*` (метка в списке сделок), `16-kanban-1440-*` (метка на карточке). На том же стенде задача перетащена мышью из «Без дати» на среду 11:00 и получила 11:00–11:30.
 
