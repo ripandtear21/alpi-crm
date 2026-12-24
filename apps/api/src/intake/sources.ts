@@ -39,6 +39,7 @@ import { selectMappings } from './deal-fields.ts'
 import { mappingView, seesDealFields } from './field-view.ts'
 import { inboundPage, parseJson, REGISTRATION_CHANNEL } from './journal.ts'
 import { issueIntakeKey } from './key.ts'
+import { unlinkedViewsPage } from './unlinked-views.ts'
 
 // Управление источниками регистраций проекта (тикет crm-intake/03): `/v1/intake-sources`
 // (снаружи — /api/v1/intake-sources). Только по сессии пользователя: маршруты без отметки
@@ -615,6 +616,23 @@ export function intakeSourcesRoutes() {
                 limit,
                 ...(cursor === undefined ? {} : { cursor }),
                 ...(outcome === undefined ? {} : { outcome }),
+              })
+        if (!page) return fail(c, refuse(400, 'INVALID_INBOUND_QUERY'))
+        return c.json(page)
+      })
+      // Просмотры вебинара без клиента (тикет crm-intake/17): новые сверху, `?cursor=`, `?limit=`.
+      .get('/:id/unlinked-views', requirePermission('integrations', 'view'), async (c) => {
+        const id = c.req.param('id')
+        const db = c.get('db')
+        if (!(await sourceExists(db, id))) return fail(c, refuse(404, 'INTAKE_SOURCE_NOT_FOUND'))
+        const limit = readLimit(c.req.query('limit'))
+        const cursor = c.req.query('cursor')
+        const page =
+          limit === undefined
+            ? null
+            : await unlinkedViewsPage(db, id, {
+                limit,
+                ...(cursor === undefined ? {} : { cursor }),
               })
         if (!page) return fail(c, refuse(400, 'INVALID_INBOUND_QUERY'))
         return c.json(page)

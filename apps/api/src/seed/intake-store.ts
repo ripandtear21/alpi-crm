@@ -272,6 +272,42 @@ async function writeRegistrations(
         )}) as v (id, started_at, finished_at, minutes)
         where r.id = v.id
       `.execute(trx)
+      // Просмотр — и у клиента (тикет crm-intake/17), как его записал бы приём.
+      await trx
+        .insertInto('webinar_view')
+        .columns([
+          'project_id',
+          'intake_source_id',
+          'contact_id',
+          'registration_id',
+          'webinar',
+          'started_at',
+          'finished_at',
+          'minutes',
+          'created_at',
+        ])
+        .expression((eb) =>
+          eb
+            .selectFrom('registration')
+            .select([
+              'project_id',
+              'intake_source_id',
+              'contact_id',
+              'id',
+              sql<string>`webinar`.as('webinar'),
+              'view_started_at',
+              'view_finished_at',
+              'view_minutes',
+              sql<Date>`view_updated_at`.as('created_at'),
+            ])
+            .where(
+              'id',
+              'in',
+              viewed.map((v) => v.id),
+            )
+            .where('webinar', 'is not', null),
+        )
+        .execute()
     }
   }
   return created

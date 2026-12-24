@@ -375,3 +375,39 @@ button.focus__subject:hover {
   font-size: var(--fs-small);
   margin: var(--s-1) 0 0;
 }
+
+.timeline__view {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.timeline__view-data {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  margin: var(--s-1) 0 0;
+}
+
+.timeline__view-data summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.timeline__view-data dl {
+  margin: var(--s-1) 0 0;
+}
+
+.timeline__view-data dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-1);
+}
+
+.timeline__view-data dt {
+  color: var(--ink-3);
+}
+
+.timeline__view-data dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

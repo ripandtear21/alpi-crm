@@ -2,8 +2,10 @@ import { type Database, withProject } from '@alpi/db'
 import { cutText, MAX_JOB_TITLE_LENGTH, normalizeEmail, phoneText } from '@alpi/shared'
 import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
+import { lockContactKeys } from '../contacts/contacts.ts'
 import { MAX_KEYS, phoneRow } from '../contacts/phones.ts'
 import { CONTACT_INFO_KEY, type ContactPipedriveInfo } from '../contacts/pipedrive-info.ts'
+import { linkWebinarViews } from '../intake/webinar-link.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { otherPersons, participantsOf } from './deal-participants.ts'
 import { calendarDate } from './deals.ts'
@@ -1077,6 +1079,10 @@ export async function upsertContact(
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
     const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
+      // До строки контакта, как у приёма: иначе разминулись бы с просмотром вебинара, который
+      // приходит сейчас (intake/webinar-link.ts).
+      const phones = pd.phones.map((key) => key.phone)
+      await lockContactKeys({ db: trx, projectId }, phones, pd.emails)
       const writeSections = async () => {
         const id = String(pd.pipedriveId)
         await replaceUnmappedSection(trx, 'contact', id, STANDARD_FIELDS_KEY, pd.unmapped)
@@ -1093,6 +1099,7 @@ export async function upsertContact(
           // Прежняя загрузка писала номера в E.164 без подписи, а непривычные — в служебную
           // таблицу (тикет 35); должность, день рождения, метки и мессенджеры не читала (36).
           await writePhones(trx, projectId, row.id, pd)
+          await linkWebinarViews(trx, projectId, row.id)
           await writeJobAndBirthday(trx, row.id, pd)
           await writeSections()
         }
@@ -1143,6 +1150,7 @@ export async function upsertContact(
       }
       await writePhones(trx, projectId, id, pd)
       await replaceEmails(trx, projectId, id, pd)
+      await linkWebinarViews(trx, projectId, id)
       await writeSections()
       await applySourceTimes(trx, 'contact', id, {
         created_at: pd.createdAt,

@@ -29,6 +29,7 @@ export const EVENT_ID_PREFIX = 'evt_'
  * - `uuid_or_null` — id записи CRM или null;
  * - `time_or_null` — время ISO 8601 в UTC или null;
  * - `count` — число: целое, не меньше нуля (тикет crm-history/06: сколько записей вернулось);
+ * - `count_or_null` — такое же число или null;
  * - `operation_kind` — чью операцию откатили: `bulk` — массовую, `api_key` — изменения ключа API.
  */
 export type EventFactKind =
@@ -41,6 +42,7 @@ export type EventFactKind =
   | 'uuid_or_null'
   | 'time_or_null'
   | 'count'
+  | 'count_or_null'
   | 'operation_kind'
 
 /** Вид откаченной операции в событии `operation.undone`. */
@@ -55,7 +57,13 @@ export const EVENT_TEXT_MAX_LENGTH = 2000
  * Тип сущности события. `operation` — операция истории изменений (тикет crm-history/06): у
  * `operation.undone` это откат. `task` — задача (тикет crm-tasks/04).
  */
-export type EventEntity = 'deal' | 'contact' | 'registration' | 'operation' | 'task'
+export type EventEntity =
+  | 'deal'
+  | 'contact'
+  | 'registration'
+  | 'webinar_view'
+  | 'operation'
+  | 'task'
 
 /** Описание типа события в каталоге. */
 export interface EventDefinition {
@@ -165,6 +173,22 @@ export const EVENT_CATALOG = {
       contact_created: 'boolean',
     },
   },
+  'webinar.viewed': {
+    entity: 'webinar_view',
+    summary:
+      'Пришёл просмотр вебинара от источника (тикет crm-intake/17): одно событие на просмотр, сразу при приёме. contact_id — клиент или null, если его в CRM ещё нет: появится — второго события не будет; registration_id и deal_id — регистрация на этот вебинар и её сделка или null; webinar — название, как пришло; minutes — сколько минут смотрел',
+    facts: {
+      webinar_view_id: 'uuid',
+      contact_id: 'uuid_or_null',
+      registration_id: 'uuid_or_null',
+      deal_id: 'uuid_or_null',
+      source_id: 'uuid',
+      webinar: 'text_or_null',
+      started_at: 'time_or_null',
+      finished_at: 'time_or_null',
+      minutes: 'count_or_null',
+    },
+  },
   'operation.undone': {
     entity: 'operation',
     entityFact: 'undo_id',
@@ -264,9 +288,11 @@ type FactValue<K> = K extends 'uuid'
                 ? string | null
                 : K extends 'count'
                   ? number
-                  : K extends 'operation_kind'
-                    ? EventOperationKind
-                    : never
+                  : K extends 'count_or_null'
+                    ? number | null
+                    : K extends 'operation_kind'
+                      ? EventOperationKind
+                      : never
 
 /** Факты изменения события `T` — то, что передаёт вызывающий. */
 export type EventFacts<T extends EventType> = {
@@ -373,6 +399,10 @@ function factProblem(kind: EventFactKind, value: unknown, path: string): string 
       return Number.isSafeInteger(value) && (value as number) >= 0
         ? null
         : `${path}: ожидается целое число от 0`
+    case 'count_or_null':
+      return value === null || factProblem('count', value, path) === null
+        ? null
+        : `${path}: ожидается целое число от 0 или null`
     case 'operation_kind':
       return EVENT_OPERATION_KINDS.includes(value as EventOperationKind)
         ? null
@@ -479,6 +509,8 @@ function factSchema(kind: EventFactKind): JsonSchema {
       return { type: ['string', 'null'], format: 'date-time' }
     case 'count':
       return { type: 'integer', minimum: 0 }
+    case 'count_or_null':
+      return { type: ['integer', 'null'], minimum: 0 }
     case 'operation_kind':
       return { type: 'string', enum: [...EVENT_OPERATION_KINDS] }
   }

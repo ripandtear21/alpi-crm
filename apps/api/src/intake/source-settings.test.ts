@@ -287,9 +287,12 @@ describe('настройка источника заявок', () => {
       const source = await createSource()
       // Источник, каким его запомнила проверка ключа: до смены воронки.
       const checked = { id: source.source.id, projectId: project }
-      await update(source, { pipelineId: second.id })
       const phone = `+38067${randomInt(1_000_000, 9_999_999)}`
+      // Первая заявка — ещё в прежнюю воронку: запомни приём воронку источника, следующие легли бы сюда.
+      const old = await register(source, {}, phone)
+      await update(source, { pipelineId: second.id })
       const { deal_id } = await register(source, {}, phone)
+      expect(deal_id).not.toBe(old.deal_id)
       const answer = await handleRegistration(
         h.appDb,
         checked,

@@ -5,22 +5,36 @@ import {
   type ParsedWebinarView,
   type ProblemDetails,
   parseWebinarView,
+  phoneLinkKey,
   registrationEventId,
   type WebinarViewAccepted,
   type WebinarViewErrorCode,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
-import { type ChangeAuthor, diffFields, recordChanges } from '../change-log/record.ts'
-import { findContactMatch, findPhoneOwners, findWebinarContact } from '../contacts/match.ts'
+import type { ChangeAuthor } from '../change-log/record.ts'
+import { lockContactKeys } from '../contacts/contacts.ts'
+import { ok } from '../contacts/http.ts'
+import {
+  findContactMatch,
+  findViewOwner,
+  findWebinarContact,
+  phoneOwners,
+} from '../contacts/match.ts'
+import { liveContacts } from '../contacts/phones.ts'
+import { emitEvent } from '../events/emit.ts'
+import { retryBusy } from '../http/busy-retry.ts'
 import { problemBody } from '../http/problem.ts'
 import type { IntakeSource } from './auth.ts'
 import { parseJson, writeInbound } from './journal.ts'
+import { lockLatestRegistration, missingKeys, writeRegistrationView } from './webinar-link.ts'
 
 // Просмотры вебинара (тикет crm-intake/08; .scratch/crm-intake/spec.md, «Просмотры вебинара»;
 // GLOSSARY.md, «Просмотр вебинара»): `POST /api/intake/webinar-views` тем же ключом источника,
 // с тем же журналом входящих и «провести заново», что регистрации (journal.ts, replay.ts).
 //
-// Просмотр ничего не создаёт — ни контакта, ни регистрации, ни сделки (пункты 7 и 17; ADR 0003):
+// Просмотр хранится всегда — строкой webinar_view (тикет 17), но не создаёт ни контакта, ни
+// регистрации, ни сделки (пункты 7 и 17; ADR 0003). Прежнее «просмотр без заявки — только в журнал» —
+// отменено 2026-12-24, .scratch/crm-mvp/spec.md, 13.0.5, тикет crm-intake/17.
 // 1. Повтор: пара «источник, event_id» (intake_event, kind 'webinar_view') уже есть — тот же
 //    ответ, ничего не меняется. «Провести заново» поэтому не вернёт старые значения просмотра
 //    поверх новых.
@@ -29,21 +43,26 @@ import { parseJson, writeInbound } from './journal.ts'
 //       из нескольких с номером раньше те, у кого совпал email, затем у кого есть регистрация на
 //       этот вебинар);
 //    б) у него нет регистрации на этот вебинар или никого нет — единственный с такой регистрацией
-//       среди тех, у кого этот номер записан иначе (findPhoneOwners: последние 9 цифр): `dial_code`
+//       среди тех, у кого этот номер записан иначе (phoneOwners: последние 9 цифр): `dial_code`
 //       бывает только у заявки или только у просмотра. Двое — чей просмотр, не угадывается;
 //    в) email просмотра есть у кого-то с этим номером в любой записи — остальные с этим номером не
 //       подходят ни в «а», ни в «б»: у жены и мужа один телефон, просмотр жены не уходит мужу.
 //    Номер короче 9 цифр контакт не находит: без email такой просмотр — 400, как и без номера.
-//    Найденный блокируется FOR SHARE и перечитывается: слияние не перенесёт его регистрации, пока просмотр пишется; слитый или
-//    удалённый за это время — поиск заново. Порядок блокировок — контакт, регистрация, как у
-//    слияния (тикет 12).
-// 3. Регистрация — последняя по времени создания регистрация контакта с тем же `webinar`
-//    (совпадение строки целиком, решено без владельца — подтвердить), FOR UPDATE.
+//    Перед поиском — блокировка ключей просмотра (lockContactKeys): клиент с этим номером, которого
+//    сейчас создают, либо уже виден, либо сам найдёт этот просмотр (webinar-link.ts).
+//    Найденный блокируется FOR SHARE и перечитывается: слияние не перенесёт его записи, пока просмотр
+//    пишется; слитый или удалённый за это время — поиск заново. Порядок блокировок — ключи, контакт,
+//    регистрация, как у приёма регистраций и слияния (тикет 12).
+// 3. Регистрация — последняя по времени создания регистрация контакта на тот же вебинар: регистр и
+//    лишние пробелы названия не важны (sameWebinar), FOR UPDATE.
 // 4. Найдена: «начал смотреть», «вышел», «минут просмотрено» и `view_extra` заменяются
 //    значениями запроса, даже пустыми (последние значения заменяют прежние, пункт 17); история —
-//    в change_log регистрации с автором-источником. Не найдены контакт или регистрация: ничего
-//    не записано, строка журнала с итогом 'unmatched', ответ 200 с `matched: false`.
-// Событий о просмотре нет: в решении владельца их нет (открытый вопрос эпика).
+//    в change_log регистрации с автором-источником.
+// 5. Не найдена: просмотр — у единственного клиента с этим номером, а если номер ни у кого — с этим
+//    email (findViewOwner). Клиента нет или их двое — просмотр ждёт непривязанным, с телефоном и email
+//    как пришли. У просмотра клиента остаются только те из них, которых у клиента нет (missingKeys).
+//    Строка журнала — с итогом 'unmatched', ответ 200 с `matched: false`, как раньше.
+// 6. Событие webinar.viewed — одно на просмотр, при приёме.
 
 /** Канал журнала для просмотров вебинара. */
 export const WEBINAR_VIEW_CHANNEL: InboundChannel = 'intake.webinar_view'
@@ -52,16 +71,6 @@ export const WEBINAR_VIEW_CHANNEL: InboundChannel = 'intake.webinar_view'
 const MATCH_ATTEMPTS = 5
 
 const INTAKE_EVENT_KEY = ['project_id', 'intake_source_id', 'kind', 'event_id'] as const
-
-/** Поля истории регистрации (change_log.field) и их столбцы. */
-const VIEW_HISTORY = {
-  viewStartedAt: 'view_started_at',
-  viewFinishedAt: 'view_finished_at',
-  viewMinutes: 'view_minutes',
-  viewExtra: 'view_extra',
-} as const
-
-type ViewHistoryField = keyof typeof VIEW_HISTORY
 
 /** Итог обработки просмотра: записан, повтор или без регистрации. */
 interface ViewResult {
@@ -75,11 +84,6 @@ export interface WebinarViewAnswer {
   outcome: InboundOutcome
   body: WebinarViewAccepted | ProblemDetails
   journalId: string
-}
-
-const UNMATCHED: ViewResult = {
-  outcome: 'unmatched',
-  body: { registration_id: null, matched: false },
 }
 
 /**
@@ -106,18 +110,14 @@ async function repeated(
   }
 }
 
-/** Последняя регистрация контакта на вебинар `webinar`, заблокированная до конца транзакции. */
-function lockLatestRegistration(trx: Kysely<Database>, contactId: string, webinar: string) {
-  return trx
-    .selectFrom('registration')
-    .select(['id', ...Object.values(VIEW_HISTORY)])
-    .where('contact_id', '=', contactId)
-    .where('webinar', '=', webinar)
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .limit(1)
-    .forUpdate()
+/** Живой ли контакт; если да — заблокирован от слияния и удаления до конца транзакции. */
+async function lockLiveContact(trx: Kysely<Database>, contactId: string): Promise<boolean> {
+  const row = await liveContacts(trx)
+    .select('contact.id')
+    .where('contact.id', '=', contactId)
+    .forShare()
     .executeTakeFirst()
+  return row !== undefined
 }
 
 /**
@@ -127,15 +127,8 @@ function lockLatestRegistration(trx: Kysely<Database>, contactId: string, webina
  */
 async function lockContactRegistration(trx: Kysely<Database>, contactId: string, webinar: string) {
   await sql`savepoint view_contact`.execute(trx)
-  const live = await trx
-    .selectFrom('contact')
-    .select('id')
-    .where('id', '=', contactId)
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
-    .forShare()
-    .executeTakeFirst()
-  const registration = live && (await lockLatestRegistration(trx, live.id, webinar))
+  const live = await lockLiveContact(trx, contactId)
+  const registration = live ? await lockLatestRegistration(trx, contactId, webinar) : undefined
   await (registration
     ? sql`release savepoint view_contact`
     : sql`rollback to savepoint view_contact`
@@ -151,7 +144,7 @@ async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) 
   }
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
     const match = await findContactMatch(trx, keys, { webinar: view.webinar })
-    const owners = view.phone === null ? [] : await findPhoneOwners(trx, view.phone, view.email)
+    const owners = view.phone === null ? [] : (await phoneOwners(trx, view.phone, view.email)).ids
     // Номер у найденного тот же, а email просмотра — у другого с этим номером: просмотр не его.
     if (match !== null && (match.by === 'email' || owners.includes(match.contactId))) {
       const found = await lockContactRegistration(trx, match.contactId, view.webinar)
@@ -167,19 +160,13 @@ async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) 
   throw new Error('контакт просмотра не найден: найденный каждый раз уходил до блокировки')
 }
 
-/** Значения истории из строки регистрации: время — ISO 8601, как в ответах API. */
-function historyOf(row: {
-  view_started_at: Date | null
-  view_finished_at: Date | null
-  view_minutes: number | null
-  view_extra: Record<string, unknown> | null
-}): Record<ViewHistoryField, unknown> {
-  return {
-    viewStartedAt: row.view_started_at?.toISOString() ?? null,
-    viewFinishedAt: row.view_finished_at?.toISOString() ?? null,
-    viewMinutes: row.view_minutes,
-    viewExtra: row.view_extra,
+/** Клиент просмотра без регистрации (шаг 5), заблокированный; null — его нет или их двое. */
+async function lockOwner(trx: Kysely<Database>, view: ParsedWebinarView): Promise<string | null> {
+  for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
+    const id = await findViewOwner(trx, view)
+    if (id === null || (await lockLiveContact(trx, id))) return id
   }
+  throw new Error('клиент просмотра не найден: найденный каждый раз уходил до блокировки')
 }
 
 /** Обрабатывает просмотр `view` источника `source` транзакцией проекта `trx`. */
@@ -207,28 +194,53 @@ export async function processWebinarView(
     .executeTakeFirst()
   if (!claimed) return repeated(trx, source, view.eventId)
 
-  const registration = await findRegistration(trx, view)
-  if (!registration) return UNMATCHED
-
-  const after = await trx
-    .updateTable('registration')
-    .set({
-      view_started_at: view.startedAt,
-      view_finished_at: view.finishedAt,
-      view_minutes: view.minutes,
-      view_extra: JSON.stringify(view.extra),
-      view_updated_at: sql`now()`,
-    })
-    .where('id', '=', registration.id)
-    .returning(Object.values(VIEW_HISTORY))
-    .executeTakeFirstOrThrow()
-  // Обе стороны — из базы: jsonb хранит ключи в своём порядке, сравнение по JSON не ошибётся.
-  const changes = diffFields(
-    historyOf(registration),
-    historyOf(after),
-    Object.keys(VIEW_HISTORY) as ViewHistoryField[],
+  await lockContactKeys(
+    author,
+    view.phone === null ? [] : [view.phone],
+    view.email === null ? [] : [view.email],
   )
-  await recordChanges(author, { type: 'registration', id: registration.id }, changes)
+  const registration = await findRegistration(trx, view)
+  const contactId = registration?.contact_id ?? (await lockOwner(trx, view))
+  const { id } = await trx
+    .insertInto('webinar_view')
+    .values({
+      project_id: source.projectId,
+      intake_source_id: source.id,
+      event_id: view.eventId,
+      contact_id: contactId,
+      registration_id: registration?.id ?? null,
+      webinar: view.webinar,
+      started_at: view.startedAt,
+      finished_at: view.finishedAt,
+      minutes: view.minutes,
+      extra: JSON.stringify(view.extra),
+      ...(contactId === null
+        ? {
+            phone: view.sent.phone,
+            dial_code: view.sent.dialCode,
+            email: view.sent.email,
+            phone_key: view.phone === null ? null : phoneLinkKey(view.phone),
+            email_key: view.email,
+          }
+        : await missingKeys(trx, contactId, view.sent)),
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow()
+  await emitEvent(author, 'webinar.viewed', {
+    webinar_view_id: id,
+    contact_id: contactId,
+    registration_id: registration?.id ?? null,
+    deal_id: registration?.deal_id ?? null,
+    source_id: source.id,
+    webinar: view.webinar,
+    started_at: view.startedAt,
+    finished_at: view.finishedAt,
+    minutes: view.minutes,
+  })
+  if (!registration) {
+    return { outcome: 'unmatched', body: { registration_id: null, matched: false } }
+  }
+  await writeRegistrationView(author, registration, view)
   await trx
     .updateTable('intake_event')
     .set({ registration_id: registration.id })
@@ -276,7 +288,11 @@ export async function handleWebinarView(
   if (!parsed.ok) return failed(400, parsed.code)
   try {
     return await withProject(db, source.projectId, async (trx) => {
-      const result = await processWebinarView(trx, source, parsed.value)
+      const done = await retryBusy(trx, async () =>
+        ok(await processWebinarView(trx, source, parsed.value)),
+      )
+      if (!done.ok) throw new Error('записи заняты: попытки кончились')
+      const result = done.value
       const journalId = await writeInbound(trx, source.projectId, {
         ...entry,
         statusCode: 200,
