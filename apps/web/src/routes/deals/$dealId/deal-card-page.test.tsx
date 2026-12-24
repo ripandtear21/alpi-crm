@@ -1502,7 +1502,14 @@ describe('карточка сделки: блок «Контакт» — все 
     expect(within(block).getByText('можливий дубль')).toBeTruthy()
     // Стандартные поля без строк имени и фамилии: их показывает ссылка в шапке.
     const labels = [...block.querySelectorAll('dt')].map((dt) => dt.textContent)
-    expect(labels.slice(0, 4)).toEqual(['Телефон', 'Email', 'Мова спілкування', 'Організація'])
+    expect(labels.slice(0, 6)).toEqual([
+      'Телефон',
+      'Email',
+      'Посада',
+      'День народження',
+      'Мова спілкування',
+      'Організація',
+    ])
     expect(labels).not.toContain("Ім'я")
     expect(within(block).getByRole('link', { name: '+380 50 123 4567' })).toBeTruthy()
     expect(within(block).getByRole('link', { name: 'iryna@example.test' })).toBeTruthy()
