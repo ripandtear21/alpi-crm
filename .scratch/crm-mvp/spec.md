@@ -44,7 +44,7 @@
 
 - Поля-формулы, права на отдельные поля и на этапы, вход через Google ([06](issues/06-custom-fields.md), [07](issues/07-roles-and-visibility.md)).
 - Google Calendar, планировщик встреч, уведомления по email, push и Telegram ([08](issues/08-activities.md)).
-- Синхронизация с Pipedrive ([13](issues/13-parallel-with-pipedrive.md)); вариации товаров, скидки, регулярные платежи ([01](issues/01-core-data-model.md)). Синхронизация с Pipedrive — **отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
+- Синхронизация с Pipedrive ([13](issues/13-parallel-with-pipedrive.md)); вариации товаров, скидки (**отменено 2026-12-24, 13.0.5, тикет crm-deals/22**: у строки товара есть скидка и налог), регулярные платежи ([01](issues/01-core-data-model.md)). Синхронизация с Pipedrive — **отменено ADR 0008 (решение владельца 2026-12-04)** — [`docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md`](../../docs/adr/0008-zerkalo-pipedrive-do-dnya-perekhoda.md), эпик `crm-pipedrive-sync`.
 - **Допущение:** click-to-call и отправка контактов в софтфон Ringostat — исследованы ([03](issues/03-external-apis.md)), но ни один тикет не включил их в MVP.
 
 ---
@@ -96,8 +96,8 @@
 | `deal_participant` | Участник сделки | `deal_id`, `contact_id`, роль участника (текст) | `deal`, `contact` | Основной контакт — в `deal.contact_id`, не дублируется здесь |
 | `registration` | Регистрация | `deal_id`, `contact_id`, `source_id`, `event_id`, источник, `utm_*`, fbclid, gclid, страница, referrer, user agent, время, вебинар (id, название, дата), данные просмотра (начал, закончил, минуты, процент), `extra` (JSONB), «импортирована из Pipedrive» | `deal`, `contact`, `intake_source` | Всегда в сделке. `event_id` уникален в пределах источника. «Первая/последняя» вычисляются |
 | `payment` | Платёж | `deal_id`, тип (бронь / рахунок / доплата), сумма в валюте сделки, сумма в UAH, курс WayForPay, `order_reference`, `invoice_url`, срок жизни, статус, `reason_code`, маскированная карта, комиссия, `processed_at`, сумма возврата | `deal`, `product` | Один `order_reference` — один платёж. «Оплачено» = сумма успешных платежей в валюте сделки |
-| `product` | Товар | название, цены EUR/UAH/USD, архив | `deal_product` | Без вариаций и скидок |
-| `deal_product` | Строка товара в сделке | `product_id`, количество, цена в валюте сделки | `deal`, `product` | **Допущение:** если у сделки есть строки, её сумма = сумма строк |
+| `product` | Товар | название, цены EUR/UAH/USD, архив | `deal_product` | Без вариаций и скидок (**отменено 2026-12-24, 13.0.5, тикет crm-deals/22**: скидка есть, она у строки сделки, не у товара каталога; вариаций по-прежнему нет) |
+| `deal_product` | Строка товара в сделке | `product_id`, количество, цена в валюте сделки; с 2026-12-24 (тикет crm-deals/22) — ещё скидка, налог, примечание, количество бывает дробным | `deal`, `product` | **Допущение:** если у сделки есть строки, её сумма = сумма строк |
 | `lost_reason_group`, `lost_reason` | Справочник причин проигрыша | группа → причина, порядок, архив | `deal` | Двухуровневый, свой в проекте |
 | `task_type` | Тип задачи | название, значок, цвет, архив | `task` | Свой в проекте |
 | `task` | Задача | тип, тема, дата, время и длительность (необязательно), исполнитель, `deal_id` и/или `contact_id`, заметка, `done_at` | `deal`, `contact`, `user` | Есть дата (**отменено 2026-12-24, 13.0.5, тикет crm-tasks/16**: дата может быть пустой). Пользовательских полей нет |

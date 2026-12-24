@@ -57,9 +57,21 @@
   margin-left: auto;
 }
 
+/* Сумма и кнопки строки переносятся вместе, прижаты вправо. */
+.deal-products__end {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  margin-left: auto;
+}
+
 /* Скидка, налог и примечание (тикет crm-deals/22) — своей строкой под товаром. */
 .deal-products__line-form {
   flex: 1 1 100%;
+}
+
+.deal-products__line-form .deal-products__name {
+  flex-basis: 100px;
 }
 
 .deal-products__terms {
@@ -77,6 +89,10 @@
   color: var(--ink-3);
   font-size: 12px;
   line-height: 18px;
+}
+
+.deal-products__term > span {
+  min-width: 48px;
 }
 
 .deal-products__term .ui-select {

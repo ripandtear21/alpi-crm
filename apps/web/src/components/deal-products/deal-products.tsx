@@ -330,30 +330,34 @@ function LineItem({
           value={draft.unitPrice}
           onChange={(event) => set({ unitPrice: event.target.value })}
         />
-        <b className="deal-products__sum">{money(total)}</b>
-        {!withTerms && saveButton}
-        {!allFilled && (
+        <span className="deal-products__end">
+          <b className="deal-products__sum">{money(total)}</b>
+          {!withTerms && saveButton}
+          {!allFilled && (
+            <Button
+              size="sm"
+              variant="quiet"
+              icon
+              aria-expanded={open}
+              aria-label={t('products.termsOf', { name: line.name })}
+              title={t('products.terms')}
+              onClick={() => setOpen(!open)}
+            >
+              <span aria-hidden="true">⋯</span>
+            </Button>
+          )}
           <Button
             size="sm"
             variant="quiet"
-            aria-expanded={open}
-            aria-label={t('products.termsOf', { name: line.name })}
-            title={t('products.terms')}
-            onClick={() => setOpen(!open)}
+            icon
+            busy={busy}
+            aria-label={t('products.remove', { name: line.name })}
+            title={t('products.remove', { name: line.name })}
+            onClick={onRemove}
           >
-            <span aria-hidden="true">⋯</span>
+            <span aria-hidden="true">✕</span>
           </Button>
-        )}
-        <Button
-          size="sm"
-          variant="quiet"
-          busy={busy}
-          aria-label={t('products.remove', { name: line.name })}
-          title={t('products.remove', { name: line.name })}
-          onClick={onRemove}
-        >
-          <span aria-hidden="true">✕</span>
-        </Button>
+        </span>
         {withTerms && (
           <div className="deal-products__terms">
             {(open || filled.discount) && (
