@@ -313,15 +313,31 @@ curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0001-note-v2' "$CR
 
 | № | Pipedrive | CRM | Что иначе |
 |---|---|---|---|
-| З1 | `POST /v1/activities`, `POST /api/v2/activities` | `POST /v1/tasks` | Тип — `typeId` из `GET /v1/task-types`, а не слово. `ownerId` ключу обязателен. Дата и время — раздельно, в поясе проекта |
+| З1 | `POST /v1/activities`, `POST /api/v2/activities` | `POST /v1/tasks` | Тип — `typeId` из `GET /v1/task-types`, а не слово. `ownerId` ключу обязателен. Дата и время — раздельно, в поясе проекта. Даты может не быть, см. «Задача без даты» ниже |
 | З2 | то же, закрытая активность «звонок» | `POST /v1/tasks`, затем `POST /v1/tasks/{id}/complete` | Два запроса; итог — в `result`: `connected`, `no_answer`, `voicemail`… |
 | З3 | `GET /v1/deals/{id}/activities?done=0` | `GET /v1/tasks?deal=<id>&done=false` | — |
-| З4 | `GET /v1/activities/collection` | `GET /v1/tasks?done=false` | Курсор есть. Отбор: `owner`, `type`, `from`, `to`, `overdue`. Заметка задачи (`note`, простой текст до 100 000 символов) длиннее 4 000 приходит началом, с `noteTruncated: true`; вся — в `GET /v1/tasks/{id}` |
+| З4 | `GET /v1/activities/collection` | `GET /v1/tasks?done=false` | Курсор есть. Отбор: `owner`, `type`, `from`, `to`, `overdue`; `period=undated` — только без даты. Заметка задачи (`note`, простой текст до 100 000 символов) длиннее 4 000 приходит началом, с `noteTruncated: true`; вся — в `GET /v1/tasks/{id}` |
 | З5 | `PUT /v1/activities/{id}` (сменить исполнителя) | `PATCH /v1/tasks/{id}` `{ownerId}` | Ответственный — действующий участник проекта |
 | З6 | `GET /v1/activities/{id}` | `GET /v1/tasks/{id}` | Только задачи. Звонков телефонии в CRM нет |
 | З7 | `GET /v1/recents?items=activity&since_timestamp=` | нет в CRM: списка изменений нет | Для задач — события `task.created`, `task.updated`, `task.completed`, `task.deleted`. Звонки сервис берёт из телефонии |
 | З8 | `GET /api/v2/activities?person_id=&updated_since=` | `GET /v1/tasks?contact=<id>` | Отбора по времени изменения у задач нет: сверяйте `updatedAt` у себя или слушайте события. Звонков нет, как в З6 |
 | З9 | `GET /v1/activities?type=call` | `GET /v1/tasks?type=<id типа>` | Задачи с типом «звонок», а не сами звонки |
+
+**Задача без даты.** `startDate`, `startTime`, `endDate` и `endTime` в ответах бывают `null`: у задачи
+без даты пустые все четыре поля. Проверьте это в коде, который читает даты.
+
+- Создать без даты — не передавать `startDate` или передать `null`.
+- Поставить дату — `PATCH /v1/tasks/{id}` с `startDate`; без `endDate` задача кончается в тот же день.
+- Снять дату — `PATCH` с `"startDate": null`: вместе с ней снимаются дата конца и время.
+- Одна дата из двух — `400 INVALID_TASK`, `details.path` называет пустую: `endDate` без `startDate` —
+  `startDate`, `"endDate": null` у задачи с датой — `endDate`. Время без даты — `startTime` или
+  `endTime`, то есть само лишнее время.
+- Задачи без даты идут в списке после всех задач с датой. С `from`, `to` или `overdue=true` их нет в
+  ответе.
+- Сделка, у которой открыты только задачи без даты, отдаёт `nextTask` с `state: "undated"` и
+  `startDate: null`; `state: "none"` — открытых задач нет совсем.
+- Событие `task.*` дат не несёт: в нём id задачи. Даты читайте запросом З6 — там они могут быть
+  `null`.
 
 ```sh
 # З1 → 201
@@ -337,6 +353,15 @@ curl -H "$AUTH" "$CRM/api/v1/tasks?deal=$DEAL&done=false"
 
 # З4 → 200
 curl -H "$AUTH" "$CRM/api/v1/tasks?done=false&owner=$OWNER&limit=200"
+
+# Без даты: создать → 201, поставить дату → 200, снять → 200, список без даты → 200
+curl -X POST -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: form-0002-task' "$CRM/api/v1/tasks" \
+  -d '{"typeId":"'$TASK_TYPE'","subject":"Надіслати програму","ownerId":"'$OWNER'"}'
+curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: task-0002-date' "$CRM/api/v1/tasks/$TASK" \
+  -d '{"startDate":"2026-12-28","startTime":"10:00"}'
+curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: task-0002-no-date' "$CRM/api/v1/tasks/$TASK" \
+  -d '{"startDate":null}'
+curl -H "$AUTH" "$CRM/api/v1/tasks?period=undated&done=false"
 
 # З5 → 200
 curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: queue-0001-task-owner' "$CRM/api/v1/tasks/$TASK" \

@@ -88,6 +88,10 @@
   }
 }
 
+.task-form__undated {
+  margin-top: var(--s-2);
+}
+
 .task-form__row {
   display: flex;
   flex-wrap: wrap;
@@ -165,6 +169,12 @@
   font-size: var(--fs-small);
   font-weight: 600;
   margin: 0;
+}
+
+.task-form__day-note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-small);
 }
 
 /* Окно задачи шире обычного: справа календарь дня. */

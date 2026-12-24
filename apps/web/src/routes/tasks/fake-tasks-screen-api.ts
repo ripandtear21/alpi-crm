@@ -144,9 +144,14 @@ function matches(task: Task, query: TasksScreenQuery, today: string, context: Co
   }
   if (query.filter && !conditionMatches(task, query.filter, context)) return false
   if (query.types.length > 0 && !query.types.includes(task.typeId)) return false
+  const range = periodRange(query, today)
+  if (task.startDate === null || task.endDate === null) {
+    // Задачи без даты нет ни в одном периоде, и просроченной она не бывает.
+    return !query.from && !query.to && !range && !query.overdue
+  }
+  if (query.period === 'undated') return false
   if (query.from && task.endDate < query.from) return false
   if (query.to && task.startDate > query.to) return false
-  const range = periodRange(query, today)
   if (range && (task.endDate < range[0] || task.startDate > range[1])) return false
   // Просрочена: открыта и день конца прошёл (время подставной клиент не сравнивает).
   if (query.overdue && !overdue(task, today)) return false
@@ -154,7 +159,11 @@ function matches(task: Task, query: TasksScreenQuery, today: string, context: Co
 }
 
 /** Просрочена: открыта и день конца раньше `today` (время подставной клиент не сравнивает). */
-const overdue = (task: Task, today: string) => task.doneAt === null && task.endDate < today
+const overdue = (task: Task, today: string) =>
+  task.doneAt === null && task.endDate !== null && task.endDate < today
+
+/** Начало задачи для порядка списка: без даты — после всех дат, как в API. */
+const startKey = (task: Task) => `${task.startDate ?? '9999-99-99'}${task.startTime ?? ''}`
 
 export function fakeTasksScreenApi(
   tasks: FakeTasksApi,
@@ -188,9 +197,7 @@ export function fakeTasksScreenApi(
             matches(task, query, today, context) &&
             (saved === null || conditionMatches(task, saved, context)),
         )
-        .sort((a, b) =>
-          `${a.startDate}${a.startTime ?? ''}`.localeCompare(`${b.startDate}${b.startTime ?? ''}`),
-        )
+        .sort((a, b) => startKey(a).localeCompare(startKey(b)))
       const rows: TaskListRow[] = found.map((task) => {
         // Как API: запись, которой нет у подставного клиента, — вне доступа (null).
         const nameOf = (records: readonly { id: string; name: string }[], id: string | null) =>

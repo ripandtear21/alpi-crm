@@ -51,8 +51,12 @@ export function daysFrom(from: string, to: string): string[] {
   return Array.from({ length: daysBetween(from, to) + 1 }, (_, index) => addDays(from, index))
 }
 
-/** Задача задевает день `date`. */
-export function coversDay(task: { startDate: string; endDate: string }, date: string): boolean {
+/** Задача задевает день `date`; задача без даты — ни одного. */
+export function coversDay(
+  task: Pick<DayColumnTask, 'startDate' | 'endDate'>,
+  date: string,
+): boolean {
+  if (task.startDate === null || task.endDate === null) return false
   return task.startDate <= date && date <= task.endDate
 }
 
@@ -68,15 +72,18 @@ export function mondayOf(date: string): string {
  *   была без времени — через DEFAULT_DURATION_MINUTES формы);
  * - в строку «без часу»: время снимается, число дней задачи то же;
  * - в клетку месяца: тот же час, обе даты сдвигаются на одно число дней.
+ * Задача без даты получает день, куда её бросили, как задача на этот день.
  */
 export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChange {
-  const span = Math.max(daysBetween(task.startDate, task.endDate), 0)
+  const from = task.startDate ?? target.date
+  const to = task.endDate ?? from
+  const span = Math.max(daysBetween(from, to), 0)
   if (target.time === undefined) {
-    const shift = daysBetween(task.startDate, target.date)
+    const shift = daysBetween(from, target.date)
     return {
       startDate: target.date,
       startTime: task.startTime,
-      endDate: addDays(task.endDate, shift),
+      endDate: addDays(to, shift),
       endTime: task.endTime,
     }
   }
@@ -94,7 +101,7 @@ export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChang
   }
   const duration =
     task.startTime !== null && task.endTime !== null
-      ? Math.max(toMs(task.endDate, task.endTime) - toMs(task.startDate, task.startTime), 0)
+      ? Math.max(toMs(to, task.endTime) - toMs(from, task.startTime), 0)
       : DEFAULT_DURATION_MINUTES * 60_000
   return {
     startDate: target.date,

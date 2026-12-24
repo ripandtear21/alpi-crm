@@ -76,7 +76,7 @@ export function fakeTask(fields: Partial<Task> = {}): Task {
     subject: 'Задача',
     startDate: '2026-12-10',
     startTime: null,
-    endDate: fields.startDate ?? '2026-12-10',
+    endDate: fields.startDate === undefined ? '2026-12-10' : fields.startDate,
     endTime: null,
     priority: null,
     busy: 'busy',
@@ -96,8 +96,9 @@ export function fakeTask(fields: Partial<Task> = {}): Task {
   }
 }
 
-/** Период задачи пересекает [from, to] — как отбор API. */
+/** Период задачи пересекает [from, to] — как отбор API: задачи без даты в периоде нет. */
 function overlaps(task: Task, query: TaskListQuery): boolean {
+  if (task.startDate === null || task.endDate === null) return !query.from && !query.to
   if (query.from && task.endDate < query.from) return false
   if (query.to && task.startDate > query.to) return false
   return true

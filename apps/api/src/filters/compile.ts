@@ -486,9 +486,12 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     },
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
     labels: { lines: labelsCondition },
-    nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
+    nextTask: {
+      computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date(), viewer.timezone),
+      cast: 'text',
+    },
     // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по
-    // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач — null.
+    // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач с датой — null.
     nextTaskDate: {
       computed: (viewer) =>
         sql`(select min(${NEXT_TASK_START}) at time zone ${zoneOf(viewer)}

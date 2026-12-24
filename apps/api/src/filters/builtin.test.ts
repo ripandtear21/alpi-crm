@@ -35,8 +35,8 @@ interface SeedDeal {
   status?: 'open' | 'won' | 'lost'
   createdAt?: string
   updatedAt?: string
-  /** Задачи сделки: невыполненная, выполненная, невыполненная в корзине. */
-  tasks?: ('open' | 'done' | 'deleted')[]
+  /** Задачи сделки: невыполненная, она же без даты, выполненная, невыполненная в корзине. */
+  tasks?: ('open' | 'undated' | 'done' | 'deleted')[]
 }
 
 describe('встроенные фильтры сделок', () => {
@@ -172,8 +172,8 @@ describe('встроенные фильтры сделок', () => {
             project_id: projectA,
             type_id: typeId,
             subject: `Задача ${counter}`,
-            start_date: '2026-12-10',
-            end_date: '2026-12-10',
+            start_date: task === 'undated' ? null : '2026-12-10',
+            end_date: task === 'undated' ? null : '2026-12-10',
             owner_id: admin.id,
             deal_id: row.id,
             created_by: admin.id,
@@ -314,6 +314,7 @@ describe('встроенные фильтры сделок', () => {
         { tasks: ['done', 'open'] }, // 4: есть невыполненная — нет
         { status: 'won' }, // 5: выиграна — нет
         { status: 'lost' }, // 6: проиграна — нет
+        { tasks: ['undated'] }, // 7: задача есть, хоть и без даты — нет (crm-tasks/16)
       ])
       expect(await matching(pipeline, 'open_without_tasks')).toEqual(pick(ids, 0, 2, 3))
     })

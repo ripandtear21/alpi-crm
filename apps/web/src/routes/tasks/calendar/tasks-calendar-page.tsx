@@ -20,6 +20,7 @@ import {
   type TaskDropTarget,
   taskMove,
 } from '../../../components/task-calendar/task-move.ts'
+import { UndatedTasks } from '../../../components/task-calendar/undated-tasks.tsx'
 import { TaskDialog } from '../../../components/task-form/task-dialog.tsx'
 import { addMonths, todayIso } from '../../../components/task-form/task-draft.ts'
 import { useTaskErrorText } from '../../../components/task-form/task-errors.ts'
@@ -46,6 +47,9 @@ import './tasks-calendar-page.css'
 //
 // - Задачи периода — `GET /v1/tasks?from&to` вместе с выполненными (они приглушены); неделя — с
 //   понедельника, месяц — полными неделями.
+// - Невыполненные задачи без даты (тикет crm-tasks/16) — списком «Без дати» сбоку, с теми же
+//   фильтрами (`period=undated`); перетащили на день или час — получили дату. На телефоне список
+//   открывает кнопка над сеткой.
 // - Тащить можно только задачу, которую роль может менять: право «задачі: змінювати» и
 //   ответственный в охвате записи (`GET /v1/tasks/owners?for=write` — тот же taskOwnerAllowed,
 //   что проверяет API). Решает всё равно сервер: отказ показывается сообщением.
@@ -205,6 +209,12 @@ export function TasksCalendarPage({
     queryFn: () => api.list(projectId, query),
     placeholderData: keepPreviousData,
   })
+  const undatedQuery: TasksScreenQuery = { period: 'undated', owners, types, withDone: false }
+  const undatedList = useQuery({
+    queryKey: tasksQueryKey(projectId, 'calendar', undatedQuery),
+    queryFn: () => api.list(projectId, undatedQuery),
+    placeholderData: keepPreviousData,
+  })
   const filterOwners = useQuery({
     queryKey: tasksQueryKey(projectId, 'owners', 'filter'),
     queryFn: () => api.filterOwners(projectId),
@@ -220,10 +230,12 @@ export function TasksCalendarPage({
   })
 
   const tasks = list.data?.tasks ?? []
+  const undated = undatedList.data?.tasks ?? []
+  const allTasks = [...tasks, ...undated]
   const loading = list.isPending || list.isPlaceholderData
   const permissions = access.data?.permissions
   const writable = new Set((writeOwners.data ?? []).map((owner) => owner.id))
-  const ownerOf = new Map(tasks.map((task) => [task.id, task.ownerId] as const))
+  const ownerOf = new Map(allTasks.map((task) => [task.id, task.ownerId] as const))
   const canEdit = permissions !== undefined && can(permissions, 'tasks', 'edit')
   const canCreate = permissions !== undefined && can(permissions, 'tasks', 'create')
   /** Право записи задачи: «задачі: змінювати» и ответственный в охвате записи. */
@@ -245,7 +257,7 @@ export function TasksCalendarPage({
 
   /** Перенос: только задачи с правом записи; без изменений — без запроса. */
   const drop = (taskId: string, target: TaskDropTarget) => {
-    const task = tasks.find((row) => row.id === taskId)
+    const task = allTasks.find((row) => row.id === taskId)
     if (!task || !canWrite(task)) return
     const change = taskMove(task, target)
     const same = (Object.keys(change) as (keyof TaskChange)[]).every(
@@ -384,112 +396,122 @@ export function TasksCalendarPage({
       </PageToolbar>
 
       {notice && <Notice kind="alert">{notice}</Notice>}
-      {list.isError && <Notice kind="alert">{t('loadFailed')}</Notice>}
+      {(list.isError || undatedList.isError) && <Notice kind="alert">{t('loadFailed')}</Notice>}
       {list.data?.truncated && (
         <Notice kind="status">{t('truncated', { count: tasks.length })}</Notice>
       )}
       {loading && <p className="tasks-calendar__loading">{t('loading')}</p>}
 
-      {view === 'month' ? (
-        <MonthGrid
-          from={from}
-          to={to}
-          month={anchor.slice(0, 7)}
-          tasks={tasks}
-          loading={loading}
-          actions={{ ...actions, onDrop: (taskId, date) => drop(taskId, { date }) }}
-          onOpenDay={(date) => {
-            setAnchor(date)
-            setView('day')
-          }}
+      <div
+        className={cx('tasks-calendar__body', undated.length > 0 && 'tasks-calendar__body--aside')}
+      >
+        <UndatedTasks
+          tasks={undated}
+          truncated={undatedList.data?.truncated ?? false}
+          phone={phone}
+          actions={actions}
         />
-      ) : (
-        <div
-          className={cx(
-            'tasks-calendar__week',
-            format.settings.timeFormat === '12h' && 'tasks-calendar__week--12h',
-            sideways && 'tasks-calendar__week--sideways',
-          )}
-          ref={weekRef}
-          style={{ '--days': days.length } as CSSProperties}
-        >
-          {/*
-           * Шапка дней и строки «без часу» стоят над прокруткой: прокручиваются только часы.
-           * Слева от полосы задач без времени — подпись «Весь день» и кнопка свернуть или
-           * развернуть полосу, когда в ней есть что скрыть (тикет crm-pipedrive-look/62).
-           */}
-          <div className="tasks-calendar__head">
-            <div className="tasks-calendar__all-day-label">
-              {t('allDay.label')}
-              {foldable && (
-                <button
-                  type="button"
-                  className="tasks-calendar__fold"
-                  aria-expanded={allDayOpen}
-                  aria-label={t(allDayOpen ? 'allDay.collapse' : 'allDay.expand')}
-                  onClick={() => setAllDayOpen(!allDayOpen)}
-                >
-                  {allDayOpen ? '▴' : '▾'}
-                </button>
-              )}
+        {view === 'month' ? (
+          <MonthGrid
+            from={from}
+            to={to}
+            month={anchor.slice(0, 7)}
+            tasks={tasks}
+            loading={loading}
+            actions={{ ...actions, onDrop: (taskId, date) => drop(taskId, { date }) }}
+            onOpenDay={(date) => {
+              setAnchor(date)
+              setView('day')
+            }}
+          />
+        ) : (
+          <div
+            className={cx(
+              'tasks-calendar__week',
+              format.settings.timeFormat === '12h' && 'tasks-calendar__week--12h',
+              sideways && 'tasks-calendar__week--sideways',
+            )}
+            ref={weekRef}
+            style={{ '--days': days.length } as CSSProperties}
+          >
+            {/*
+             * Шапка дней и строки «без часу» стоят над прокруткой: прокручиваются только часы.
+             * Слева от полосы задач без времени — подпись «Весь день» и кнопка свернуть или
+             * развернуть полосу, когда в ней есть что скрыть (тикет crm-pipedrive-look/62).
+             */}
+            <div className="tasks-calendar__head">
+              <div className="tasks-calendar__all-day-label">
+                {t('allDay.label')}
+                {foldable && (
+                  <button
+                    type="button"
+                    className="tasks-calendar__fold"
+                    aria-expanded={allDayOpen}
+                    aria-label={t(allDayOpen ? 'allDay.collapse' : 'allDay.expand')}
+                    onClick={() => setAllDayOpen(!allDayOpen)}
+                  >
+                    {allDayOpen ? '▴' : '▾'}
+                  </button>
+                )}
+              </div>
+              {days.map((date) => {
+                const label = format.formatDateLong(date)
+                const allDay = allDayOf(date)
+                return (
+                  <section
+                    key={date}
+                    className="tasks-calendar__day"
+                    data-date={date}
+                    aria-label={label}
+                    aria-busy={loading}
+                  >
+                    <div className="tasks-calendar__day-name">
+                      {`${upperFirst(format.formatWeekday(date, 'short'))} ${Number(date.slice(8))}`}
+                    </div>
+                    <div className="tasks-calendar__all-day">
+                      <DayAllDay date={date} tasks={allDay.tasks} actions={actions} />
+                      {allDay.hidden > 0 && (
+                        <button
+                          type="button"
+                          className="tasks-calendar__more"
+                          aria-expanded={false}
+                          aria-label={t('allDay.moreLabel', { count: allDay.hidden, date: label })}
+                          onClick={() => setAllDayOpen(true)}
+                        >
+                          {t('allDay.more', { count: allDay.hidden })} ▾
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )
+              })}
             </div>
-            {days.map((date) => {
-              const label = format.formatDateLong(date)
-              const allDay = allDayOf(date)
-              return (
+            {/* Телефон повернули: прокрутка переходит от недели к часам — открыть её с 8:00 заново. */}
+            <div
+              className="tasks-calendar__scroll"
+              key={`${view}:${from}:${sideways}`}
+              ref={scrollToWorkday}
+            >
+              {days.map((date, index) => (
                 <section
                   key={date}
-                  className="tasks-calendar__day"
-                  data-date={date}
-                  aria-label={label}
+                  className="tasks-calendar__hours"
+                  aria-label={t('hours', { date: format.formatDateLong(date) })}
                   aria-busy={loading}
                 >
-                  <div className="tasks-calendar__day-name">
-                    {`${upperFirst(format.formatWeekday(date, 'short'))} ${Number(date.slice(8))}`}
-                  </div>
-                  <div className="tasks-calendar__all-day">
-                    <DayAllDay date={date} tasks={allDay.tasks} actions={actions} />
-                    {allDay.hidden > 0 && (
-                      <button
-                        type="button"
-                        className="tasks-calendar__more"
-                        aria-expanded={false}
-                        aria-label={t('allDay.moreLabel', { count: allDay.hidden, date: label })}
-                        onClick={() => setAllDayOpen(true)}
-                      >
-                        {t('allDay.more', { count: allDay.hidden })} ▾
-                      </button>
-                    )}
-                  </div>
+                  <DayHours
+                    date={date}
+                    tasks={tasksOn(date)}
+                    actions={actions}
+                    label={format.formatDateLong(date)}
+                    showHours={index === 0}
+                  />
                 </section>
-              )
-            })}
+              ))}
+            </div>
           </div>
-          {/* Телефон повернули: прокрутка переходит от недели к часам — открыть её с 8:00 заново. */}
-          <div
-            className="tasks-calendar__scroll"
-            key={`${view}:${from}:${sideways}`}
-            ref={scrollToWorkday}
-          >
-            {days.map((date, index) => (
-              <section
-                key={date}
-                className="tasks-calendar__hours"
-                aria-label={t('hours', { date: format.formatDateLong(date) })}
-                aria-busy={loading}
-              >
-                <DayHours
-                  date={date}
-                  tasks={tasksOn(date)}
-                  actions={actions}
-                  label={format.formatDateLong(date)}
-                  showHours={index === 0}
-                />
-              </section>
-            ))}
-          </div>
-        </div>
-      )}
+        )}
+      </div>
 
       <TaskDialog
         open={openTaskId !== null || draft !== null}

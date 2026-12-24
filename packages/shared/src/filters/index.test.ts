@@ -80,8 +80,9 @@ const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
   'task.subject': TEXT_OPS,
   // Ответственный у задачи обязателен: «пусто» нет.
   'task.owner': [...ID_OPS, 'in_team'],
-  'task.startDate': DATE_OPS,
-  'task.endDate': DATE_OPS,
+  // Задача может быть без даты (crm-tasks/16).
+  'task.startDate': [...DATE_OPS, ...EMPTY],
+  'task.endDate': [...DATE_OPS, ...EMPTY],
   'task.priority': [...ID_OPS, ...EMPTY],
   'task.done': ['eq', 'neq'],
   'task.doneAt': [...DATE_OPS, ...EMPTY],

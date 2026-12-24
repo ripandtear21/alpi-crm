@@ -68,6 +68,7 @@ afterEach(() => {
 describe('метка следующей задачи', () => {
   it.each([
     ['none', 'warn', 'Наступна задача: немає задач'],
+    ['undated', 'muted', 'Наступна задача: є задача без дати'],
     ['future', 'muted', 'Наступна задача: майбутня'],
     ['today', 'ok', 'Наступна задача: сьогодні'],
     ['overdue', 'danger', 'Наступна задача: прострочена'],
@@ -137,6 +138,20 @@ describe('метка следующей задачи', () => {
     await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Виконано' }))
     await waitFor(() => expect(api.calls.complete).toEqual([{ taskId: task.id, result: null }]))
     await waitFor(() => dealLabelsInvalidated(invalidate))
+  })
+
+  it('окно задачи без даты: тема и «Без дати», а не «Немає запланованих задач» (тикет crm-tasks/16)', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({ subject: 'Колись', startDate: null, dealId: ids.deal })
+    api.tasks.push(task)
+    renderBadge({ state: 'undated', taskId: task.id, startDate: null, startTime: null }, { api })
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Наступна задача: є задача без дати' }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Наступна задача' })
+    await within(dialog).findByText('Колись')
+    expect(dialog.querySelector('.next-task-dialog__when')?.textContent).toBe('Без дати')
+    expect(within(dialog).queryByText('Немає запланованих задач')).toBeNull()
   })
 
   it('«+ Заплануй задачу» открывает окно новой задачи со сделкой; после сохранения метки перечитываются', async () => {

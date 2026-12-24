@@ -27,6 +27,26 @@
   font-size: var(--fs-small);
 }
 
+/* Сетка и список «Без дати» справа от неё (тикет crm-tasks/16). В разметке список — первым: на
+   телефоне он кнопкой над сеткой. */
+.tasks-calendar__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-3);
+}
+
+@media (min-width: 768px) {
+  .tasks-calendar__body--aside {
+    grid-template-columns: minmax(0, 1fr) clamp(140px, 16vw, 220px);
+    align-items: start;
+  }
+
+  .tasks-calendar__body--aside > .undated-tasks {
+    grid-row: 1;
+    grid-column: 2;
+  }
+}
+
 .tasks-calendar__week {
   border: 1px solid var(--line);
   border-radius: var(--r-block);

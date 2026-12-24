@@ -200,7 +200,11 @@ describe('курсор с годом 0000 в маршрутах', () => {
       () => '/v1/organizations/list?sort=createdAt:desc',
       paged('createdAt:desc'),
     ],
-    ['задачи', () => '/v1/tasks', paged('start:asc')],
+    [
+      'задачи (время без пояса)',
+      () => '/v1/tasks',
+      (time) => paged('start:asc')(time.slice(0, -1)),
+    ],
     ['корзина', () => '/v1/trash?type=deal', paged('deletedAt:desc')],
     ['заметки сделки', () => `/v1/deals/${ids.deal}/notes`, paged('createdAt:desc')],
     ['заметки контакта', () => `/v1/contacts/${ids.contact}/notes`, paged('createdAt:desc')],

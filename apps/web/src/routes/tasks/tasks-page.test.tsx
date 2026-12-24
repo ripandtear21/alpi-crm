@@ -422,6 +422,54 @@ describe('экран «Задачі»: вид (тикет crm-tasks/15)', () => 
   })
 })
 
+describe('экран «Задачі»: задачи без даты (тикет crm-tasks/16)', () => {
+  const NO_DATE = { startDate: null, startTime: null, endDate: null, endTime: null }
+  /** Строки таблицы по порядку: темы задач и заголовок группы. */
+  async function rowsShown(): Promise<string[]> {
+    const table = await screen.findByRole('table', { name: 'Задачі' })
+    await waitFor(() => expect(within(table).queryByText('Завантаження…')).toBeNull())
+    return within(table)
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => row.getAttribute('data-subject') ?? `== ${row.textContent}`)
+  }
+
+  it('группа «Без дати» — последней при сортировке по дате в обе стороны; по теме — без группы', async () => {
+    add('Колись подзвонити', NO_DATE)
+    renderPage()
+    await screen.findByText('Колись подзвонити')
+    const ascending = await rowsShown()
+    expect(ascending.slice(-2)).toEqual(['== Без дати', 'Колись подзвонити'])
+    const dated = ascending.slice(0, -2)
+    expect(dated[0]).toBe('Вчорашній дзвінок')
+
+    const sortBy = (name: RegExp) =>
+      userEvent.click(within(screen.getByRole('table')).getByRole('button', { name }))
+    await sortBy(/^Дата/)
+    expect(await rowsShown()).toEqual([...[...dated].reverse(), '== Без дати', 'Колись подзвонити'])
+    await sortBy(/^Тема/)
+    expect((await rowsShown()).filter((row) => row.startsWith('=='))).toEqual([])
+
+    // В самой строке: «Без дати» вместо даты, длительности нет, просрочки нет.
+    const row = document.querySelector('[data-subject="Колись подзвонити"]') as HTMLElement
+    expect(within(row).getByText('Без дати')).toBeTruthy()
+    expect(row.className).not.toContain('overdue')
+  })
+
+  it('быстрый фильтр «Без дати» — только они; «Сьогодні» и «Прострочено» их не показывают', async () => {
+    add('Колись подзвонити', NO_DATE)
+    renderPage()
+    await userEvent.click(quick('Без дати'))
+    await expectSubjects(['Колись подзвонити'])
+    expect(screenApi.calls.list.at(-1)).toMatchObject({ period: 'undated' })
+    for (const name of ['Сьогодні', 'Прострочено']) {
+      await userEvent.click(quick(name))
+      await waitFor(async () => expect(await shownSubjects()).not.toEqual([]))
+      expect(await shownSubjects()).not.toContain('Колись подзвонити')
+    }
+  })
+})
+
 describe('экран «Задачі»: колонки и сортировка', () => {
   it('скрытая колонка остаётся скрытой после перезагрузки страницы', async () => {
     const first = renderPage()

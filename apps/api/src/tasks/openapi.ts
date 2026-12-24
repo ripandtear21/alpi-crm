@@ -40,9 +40,10 @@ export const MAX_TASK_CONTACTS = 50
 export const DONE_FILTERS = ['false', 'true', 'all'] as const
 /**
  * Быстрые периоды списка (экран «Задачі», тикет crm-tasks/09): сегодня, завтра, эта и следующая
- * неделя — в часовом поясе проекта, неделя с понедельника.
+ * неделя — в часовом поясе проекта, неделя с понедельника; `undated` — задачи без даты (тикет
+ * crm-tasks/16).
  */
-export const TASK_PERIODS = ['today', 'tomorrow', 'this_week', 'next_week'] as const
+export const TASK_PERIODS = ['today', 'tomorrow', 'this_week', 'next_week', 'undated'] as const
 /** Значения `include=` списка: `names` — названия связей задач (тикет crm-build/24). */
 export const TASK_INCLUDES = ['names'] as const
 /** Наибольшее число значений в `owner` и `type` списка (через запятую). */
@@ -122,9 +123,19 @@ export const TaskSchema = z
     id: IdSchema,
     typeId: IdSchema,
     subject: z.string(),
-    startDate: z.string().openapi({ format: 'date' }),
-    startTime: z.string().nullable().openapi({ description: 'HH:MM; null — задача на день' }),
-    endDate: z.string().openapi({ format: 'date' }),
+    startDate: z.string().nullable().openapi({
+      format: 'date',
+      description:
+        'null — задача без даты: тогда null и `startTime`, `endDate`, `endTime`; такая задача не просрочена и не напоминает о себе',
+    }),
+    startTime: z
+      .string()
+      .nullable()
+      .openapi({ description: 'HH:MM; null — задача на день или без даты' }),
+    endDate: z
+      .string()
+      .nullable()
+      .openapi({ format: 'date', description: 'null — только вместе с `startDate`' }),
     endTime: z.string().nullable().openapi({ description: 'HH:MM; null — без времени конца' }),
     priority: z.enum(TASK_PRIORITIES).nullable().openapi({ description: 'null — не задана' }),
     busy: z.enum(TASK_BUSY_VALUES),
@@ -231,7 +242,7 @@ const ListQuerySchema = PageQuerySchema.extend({
     }),
   period: z.enum(TASK_PERIODS).optional().openapi({
     description:
-      'Быстрый период по времени проекта (неделя — с понедельника): today, tomorrow, this_week, next_week; задача попадает, если её период пересекается с ним. Вместе с `from`/`to` — оба условия',
+      'Быстрый период по времени проекта (неделя — с понедельника): today, tomorrow, this_week, next_week; задача попадает, если её период пересекается с ним. undated — только задачи без даты: в остальные периоды и в `from`/`to` они не попадают. Вместе с `from`/`to` — оба условия',
   }),
   deal: IdSchema.optional().openapi({ description: 'Сделка' }),
   contact: IdSchema.optional().openapi({ description: 'Человек задачи' }),
@@ -269,9 +280,15 @@ const CreateBodySchema = z.strictObject({
   subject: Subject.nullable().optional().openapi({
     description: 'Тема; пустая или нет — название типа',
   }),
-  startDate: DateValue,
+  startDate: DateValue.nullable().optional().openapi({
+    description:
+      'Дата начала; нет или null — задача без даты. Без неё `endDate`, `startTime` и `endTime` тоже не передаются (или null), иначе 400: с `endDate` — path `startDate` (пустая дата из двух), со временем — `startTime` или `endTime`',
+  }),
   startTime: TimeValue.nullable().optional(),
-  endDate: DateValue.optional().openapi({ description: 'По умолчанию — startDate' }),
+  endDate: DateValue.nullable().optional().openapi({
+    description:
+      'По умолчанию — startDate; null — только без startDate, иначе 400 с path `endDate`',
+  }),
   endTime: TimeValue.nullable().optional().openapi({ description: 'Только вместе с startTime' }),
   priority: z.enum(TASK_PRIORITIES).nullable().optional(),
   busy: z.enum(TASK_BUSY_VALUES).optional().openapi({ description: 'По умолчанию busy' }),
@@ -290,9 +307,17 @@ const CreateBodySchema = z.strictObject({
 const PatchBodySchema = z.strictObject({
   typeId: IdSchema.optional(),
   subject: Subject.nullable().optional(),
-  startDate: DateValue.optional(),
-  startTime: TimeValue.nullable().optional(),
-  endDate: DateValue.optional(),
+  startDate: DateValue.nullable().optional().openapi({
+    description:
+      'null — снять дату: вместе с ней снимаются конец и время. Дату можно поставить и позже — задаче без даты',
+  }),
+  startTime: TimeValue.nullable().optional().openapi({
+    description: 'null — без времени; время без даты — 400 с path `startTime`',
+  }),
+  endDate: DateValue.nullable().optional().openapi({
+    description:
+      'Одна дата из двух не бывает пустой, 400 называет пустую: null у задачи с датой — path `endDate`, дата у задачи без startDate — path `startDate`',
+  }),
   endTime: TimeValue.nullable().optional(),
   priority: z.enum(TASK_PRIORITIES).nullable().optional(),
   busy: z.enum(TASK_BUSY_VALUES).optional(),

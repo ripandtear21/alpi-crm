@@ -19,6 +19,8 @@ import type { Random } from './random.ts'
 //   очереди — участник проекта. Часть задач привязана к контакту или организации без сделки.
 // - У `focus` (в ALPI — seed.manager02@example.com) — задача сегодня через 20 минут после «сейчас»
 //   и задачи на каждый день этой недели для календаря; прошедшие дни — выполненные.
+// - Две задачи без даты (тикет crm-tasks/16) там же, где `focus`: у сделки без других задач — метка
+//   «є задача без дати» — и у `focus` без сделки. Генератор для них не трогается: остальные задачи те же.
 //
 // Дата и время — в часовом поясе проекта (у проектов seed — по умолчанию Europe/Kyiv); время —
 // 'HH:MM', без секунд. Ключи задач (`task-…`) стабильны: по ним повторный запуск находит
@@ -32,10 +34,11 @@ export interface PlannedTask {
   /** Название стартового типа (task-types/starter.ts). */
   typeName: string
   subject: string
-  startDate: IsoDate
+  /** null — задача без даты: тогда пусты и конец, и время. */
+  startDate: IsoDate | null
   /** 'HH:MM'; null — задача на день. */
   startTime: string | null
-  endDate: IsoDate
+  endDate: IsoDate | null
   endTime: string | null
   priority: TaskPriority | null
   busy: TaskBusy
@@ -205,7 +208,10 @@ export function addTasks(plan: ProjectPlan, random: Random, profile: TasksProfil
   }
 
   const ownerOf = (deal: PlannedDeal) => deal.ownerKey ?? random.pick(memberKeys)
-  const dealLinks = (deal: PlannedDeal, ownerKey: string) => ({
+  const dealLinks = (
+    deal: PlannedDeal,
+    ownerKey: string,
+  ): Pick<PlannedTask, 'ownerKey' | 'dealKey' | 'organizationKey' | 'contactKeys'> => ({
     ownerKey,
     dealKey: deal.key,
     organizationKey: deal.organizationKey,
@@ -279,7 +285,42 @@ export function addTasks(plan: ProjectPlan, random: Random, profile: TasksProfil
   }
 
   const focus = profile.focusUserKey
-  if (focus && memberKeys.includes(focus)) addFocus(focus)
+  if (focus && memberKeys.includes(focus)) {
+    addFocus(focus)
+    addUndated(focus)
+  }
+
+  /** Две задачи без даты: у сделки, где других задач нет, и у `focus` без сделки. */
+  function addUndated(ownerKey: string) {
+    const planned = new Set(tasks.map((t) => t.dealKey))
+    const free = plan.deals.filter(
+      (d) => d.status === 'open' && !d.archived && d.ownerKey !== null && !planned.has(d.key),
+    )
+    // Последняя из них, и не единственная у своего ответственного: метка «немає задач» у него остаётся.
+    const deal = free.findLast((d) => free.filter((x) => x.ownerKey === d.ownerKey).length > 1)
+    const undated = (key: string, subject: string, links: ReturnType<typeof dealLinks>) =>
+      tasks.push({
+        key,
+        typeName: 'Задача',
+        subject,
+        startDate: null,
+        startTime: null,
+        endDate: null,
+        endTime: null,
+        priority: null,
+        busy: 'busy',
+        note: null,
+        ...links,
+        done: null,
+      })
+    const own = { ownerKey, dealKey: null, organizationKey: null, contactKeys: [] }
+    undated(
+      'task-undated-1',
+      'Задача — надіслати добірку уроків, коли буде час',
+      deal ? dealLinks(deal, deal.ownerKey ?? ownerKey) : own,
+    )
+    undated('task-undated-2', 'Задача — переглянути шаблони листів', own)
+  }
 
   /** Задача через 20 минут и неделя календаря у `focus`. */
   function addFocus(ownerKey: string) {

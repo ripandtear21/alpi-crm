@@ -12,7 +12,8 @@ import type { BuiltinFilterKey } from './index.ts'
 // Миграция хранит снимок этих условий (она не импортирует packages/shared); совпадение снимка с
 // константами проверяет тест apps/api/src/filters/builtin.test.ts. Изменить условия нового
 // проекта — новой миграцией, которая обновит функцию триггера (фильтры существующих проектов
-// уже принадлежат проектам: их меняют люди).
+// уже принадлежат проектам: их меняют люди). Так 0072_task_without_date сменила условие «без
+// задач»: оно ищет сделки без задач, а не без даты следующей задачи (задача бывает без даты).
 
 /** Стартовый фильтр: ключ, название и дерево условий. */
 export interface BuiltinFilter {
@@ -31,11 +32,11 @@ export const BUILTIN_FILTERS: readonly BuiltinFilter[] = [
     key: 'open_without_tasks',
     type: 'deals',
     name: 'Усі відкриті без задач',
-    // Без невыполненных задач: «следующая задача» пуста.
+    // Без невыполненных задач, в том числе без задач без даты (тикет crm-tasks/16).
     conditions: {
       and: [
         { field: 'status', op: 'eq', value: 'open' },
-        { field: 'nextTaskDate', op: 'empty' },
+        { field: 'nextTask', op: 'eq', value: 'none' },
       ],
     },
   },

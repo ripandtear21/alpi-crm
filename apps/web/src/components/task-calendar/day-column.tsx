@@ -24,9 +24,10 @@ import './day-column.css'
 export interface DayColumnTask {
   id: string
   subject: string
-  startDate: string
+  /** null — задача без даты: в колонках дней её нет, она в списке «Без дати» календаря. */
+  startDate: string | null
   startTime: string | null
-  endDate: string
+  endDate: string | null
   endTime: string | null
   busy: TaskBusy
   doneAt: string | null
