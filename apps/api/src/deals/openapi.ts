@@ -1,4 +1,5 @@
 import {
+  DEAL_COPY_PARTS,
   MAX_LABELS_PER_DEAL,
   MAX_LINE_COMMENT_LENGTH,
   MAX_NEW_DEAL_LINES,
@@ -272,6 +273,16 @@ export const DealSchema = z
     pipedriveId: PipedriveIdOut,
   })
   .openapi('Deal')
+
+/** Новая сделка из другой — копия или допродажа (тикет crm-deals/32). */
+const CopiedDealSchema = DealSchema.extend({
+  notCopied: z.array(z.enum(DEAL_COPY_PARTS)).openapi({
+    description:
+      'Чего в новую сделку не попало, видом данных — без названий и значений; пусто — попало всё. `pipeline`, `stage` — прежняя воронка в архиве или этап удалён, сделка стоит на другом месте; `contact`, `organization`, `participants` — запись в корзине или вне прав; `owner` — прежнего ответственного поставить нельзя, сделка на вас, у ключа — в общей очереди; `products` — товар в архиве или нет права «сделки: изменять»; `fields` — поля, которых роль не видит или не меняет, архивные или меняющие тип; `fieldValues` — архивные варианты и отключённые участники',
+  }),
+}).openapi('CopiedDeal')
+
+const COPIED_DEAL_EXAMPLE = { ...DEAL_EXAMPLE, notCopied: [] }
 
 const NextTaskSchema = z
   .object({
@@ -801,7 +812,7 @@ export const upsellRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Создать допродажу',
   description:
-    'Новая открытая сделка из выигранной: те же контакт и организация, воронка допродаж проекта (или `pipelineId`), её первый этап (или `stageId`), название по умолчанию — имя клиента и «допродаж». Исходная сделка не меняется. Созданная ключом — без ответственного, в общей очереди. Сделка не выиграна — 409 `DEAL_NOT_WON`, воронки допродаж нет — 422 `UPSELL_PIPELINE_MISSING`.',
+    'Новая открытая сделка из любой — открытой, выигранной или проигранной: те же контакт и организация, воронка допродаж проекта (или `pipelineId`), её первый этап (или `stageId`), название по умолчанию — имя клиента и «допродаж». `withProducts: true` переносит строки товаров со скидкой, налогом и примечанием, валюта новой сделки тогда — как у исходной; нужно ещё право «сделки: изменять». Право — «сделки: создавать» и исходная сделка в охвате чтения; её контакт — в охвате изменения контактов, иначе 404 `CONTACT_NOT_FOUND` или 403. Организация в корзине — сделка создаётся без неё, это названо в `notCopied`. Сумма новой сделки — 0. Исходная сделка не меняется. Созданная ключом — без ответственного, в общей очереди. Воронки допродаж нет — 422 `UPSELL_PIPELINE_MISSING`.',
   middleware: [create],
   request: {
     params: IdParams,
@@ -811,13 +822,33 @@ export const upsellRoute = keyRoute({
         stageId: Id.optional(),
         title: Title.optional(),
         custom: Custom.optional(),
+        withProducts: z.boolean().optional().openapi({
+          description: 'Перенести строки товаров исходной сделки; по умолчанию — нет',
+        }),
       }),
-      { title: 'Літній табір — Тестова Олена' },
+      { title: 'Літній табір — Тестова Олена', withProducts: true },
       false,
     ),
   },
   responses: {
-    201: { description: 'Сделка создана', content: json(DealSchema, DEAL_EXAMPLE) },
+    201: {
+      description: 'Сделка создана',
+      content: json(CopiedDealSchema, { ...COPIED_DEAL_EXAMPLE, amount: 0 }),
+    },
+  },
+})
+
+export const duplicateRoute = keyRoute({
+  method: 'post',
+  path: '/{id}/duplicate',
+  tags: ['Сделки'],
+  summary: 'Скопировать сделку',
+  description:
+    'Новая открытая сделка с теми же названием, контактом, организацией, участниками, ответственным, суммой, валютой, ожидаемой датой закрытия, своими полями, метками, товарами, воронкой и этапом. Заметки, файлы, задачи, заявки, просмотры вебинаров, история, итог и связь с Pipedrive не копируются. Право «сделки: создавать» и сделка в охвате чтения; участники и товары — ещё и «сделки: изменять», контакт и участники — из охвата изменения контактов. Чего ключ поставить не может, того в копии нет — это названо в `notCopied`. Обязательные поля этапа копию не останавливают. Исходная сделка не меняется.',
+  middleware: [create],
+  request: { params: IdParams, ...body(z.strictObject({}), {}, false) },
+  responses: {
+    201: { description: 'Копия создана', content: json(CopiedDealSchema, COPIED_DEAL_EXAMPLE) },
   },
 })
 

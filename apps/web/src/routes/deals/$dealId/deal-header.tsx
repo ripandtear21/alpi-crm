@@ -21,7 +21,14 @@ import { initials } from '../../../ui/initials.ts'
 import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import { type DealCard, DealCardApiError } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
-import { DeleteDialog, LoseDialog, MoveDialog, UpsellDialog, WinDialog } from './deal-dialogs.tsx'
+import {
+  DeleteDialog,
+  DuplicateDialog,
+  LoseDialog,
+  MoveDialog,
+  UpsellDialog,
+  WinDialog,
+} from './deal-dialogs.tsx'
 import { ActionError } from './deal-errors.tsx'
 import { MergeDealDialog } from './merge/merge-deal-dialog.tsx'
 import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
@@ -35,13 +42,14 @@ import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 // выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08). У проигранной
 // — причина (из справочника или свободная) на плашке и комментарий под «Воронка → Етап»
 // (тикет crm-pipedrive-look/24). Выиграть другой датой — «Виграно з датою…» в «⋯» (тикет
-// crm-deals/28).
+// crm-deals/28). Там же «Дублювати» и допродажа из открытой и проигранной сделки (тикет
+// crm-deals/32); у выигранной «Створити допродаж» — кнопкой.
 
 const MAX_TITLE_LENGTH = 200
 /** Значение списка ответственных «в общую очередь». */
 const QUEUE = ''
 
-type Opened = 'win' | 'lose' | 'upsell' | 'move' | 'remove' | 'merge' | null
+type Opened = 'win' | 'lose' | 'upsell' | 'duplicate' | 'move' | 'remove' | 'merge' | null
 
 /** Действие, которое может потребовать обязательные поля: значения формы уходят с ним. */
 export type Placing = (custom?: CustomValues) => Promise<DealCard>
@@ -161,6 +169,16 @@ export function DealHeader({ card }: { card: DealCardModel }) {
       void navigate({ to: '/p/$code/deals/$dealId', params: { code, dealId: survivorId } })
     }
   }
+  if (rights.copy) {
+    more.push({
+      id: 'duplicate',
+      label: t('actions.duplicate'),
+      onSelect: () => setOpened('duplicate'),
+    })
+    if (deal.status !== 'won') {
+      more.push({ id: 'upsell', label: t('actions.upsell'), onSelect: () => setOpened('upsell') })
+    }
+  }
   if (rights.remove) {
     more.push({
       id: 'remove',
@@ -198,7 +216,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
               {t('actions.reopen')}
             </Button>
           )}
-          {rights.upsell && (
+          {deal.status === 'won' && rights.copy && (
             <Button size="sm" variant="primary" onClick={() => setOpened('upsell')}>
               {t('actions.upsell')}
             </Button>
@@ -243,6 +261,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
       )}
       {opened === 'lose' && <LoseDialog card={card} onClose={close} />}
       {opened === 'upsell' && <UpsellDialog card={card} onClose={close} />}
+      {opened === 'duplicate' && <DuplicateDialog card={card} onClose={close} />}
       {opened === 'move' && (
         <MoveDialog
           card={card}

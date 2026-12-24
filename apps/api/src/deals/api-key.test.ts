@@ -925,11 +925,35 @@ describe('запросы сделок по ключу API', () => {
         .where('entity_id', '=', deal.id)
         .execute()
       expect(created).toEqual([{ type: 'deal.created', actor_type: 'api_key', actor_id: full.id }])
-      const open = await seedDeal()
-      expect(await refusal(await full.api('POST', `/v1/deals/${open}/upsell`))).toEqual({
-        status: 409,
-        code: 'DEAL_NOT_WON',
+      // Из открытой и проигранной — так же (тикет crm-deals/32).
+      for (const status of ['open', 'lost'] as const) {
+        const from = await seedDeal({ status, contact })
+        const next = await json<DealView>(await full.api('POST', `/v1/deals/${from}/upsell`), 201)
+        expect(next).toMatchObject({ status: 'open', primaryContactId: contact, ownerId: null })
+      }
+    })
+
+    it('копия: та же воронка, этап и контакт, сделка — в общей очереди; автор — ключ', async () => {
+      const contact = await createContact()
+      const source = await seedDeal({ contact, owner: null })
+      const before = await dealRow(source)
+      const copy = await json<DealView & { notCopied: string[] }>(
+        await full.api('POST', `/v1/deals/${source}/duplicate`),
+        201,
+      )
+      expect(copy).toMatchObject({
+        status: 'open',
+        pipelineId: before.pipeline_id,
+        stageId: before.stage_id,
+        primaryContactId: contact,
+        ownerId: null,
+        createdBy: null,
+        notCopied: [],
       })
+      expect(await dealRow(source)).toEqual(before)
+      expect(await history(copy.id, 'copiedFromDealId')).toEqual([
+        { actor_id: null, actor_api_key_id: full.id, before: null, after: source },
+      ])
     })
 
     it('повтор с тем же Idempotency-Key: второй сделки и второй строки истории нет', async () => {
@@ -939,6 +963,7 @@ describe('запросы сделок по ключу API', () => {
       const contactId = await createContact()
       for (const [path, body] of [
         [`/v1/deals/${source}/upsell`, {}],
+        [`/v1/deals/${source}/duplicate`, {}],
         [`/v1/deals/${source}/participants`, { contactId }],
       ] as const) {
         const headers = { 'Idempotency-Key': randomUUID() }
@@ -952,7 +977,7 @@ describe('запросы сделок по ключу API', () => {
         .select('id')
         .where('primary_contact_id', '=', contact)
         .execute()
-      expect(deals).toHaveLength(2)
+      expect(deals).toHaveLength(3)
       expect(await history(source, 'participants')).toHaveLength(1)
     })
 
@@ -963,6 +988,7 @@ describe('запросы сделок по ключу API', () => {
         ['PUT', `/v1/deals/${deal}/participants/${participant}`, { role: 'Керівник' }],
         ['DELETE', `/v1/deals/${deal}/participants/${participant}`, undefined],
         ['POST', `/v1/deals/${deal}/upsell`, {}],
+        ['POST', `/v1/deals/${deal}/duplicate`, {}],
         ['PATCH', `/v1/deals/${deal}`, { primaryContactId: contactId }],
       ] as const
 
@@ -986,8 +1012,8 @@ describe('запросы сделок по ключу API', () => {
         }
         return found
       }
-      expect(await answers(viewOnly)).toEqual(Array(5).fill(denied))
-      const missing = Array(5).fill({ status: 404, code: 'DEAL_NOT_FOUND' })
+      expect(await answers(viewOnly)).toEqual(Array(6).fill(denied))
+      const missing = Array(6).fill({ status: 404, code: 'DEAL_NOT_FOUND' })
       expect(await answers(own)).toEqual(missing)
       expect(await answers(keyB)).toEqual(missing)
       const setMirror = (pipedrive_mirror: boolean) =>
@@ -999,7 +1025,7 @@ describe('запросы сделок по ключу API', () => {
       await setMirror(true)
       try {
         const mirror = { status: 409, code: 'PROJECT_MIRROR_READ_ONLY' }
-        expect(await answers(full)).toEqual(Array(5).fill(mirror))
+        expect(await answers(full)).toEqual(Array(6).fill(mirror))
       } finally {
         await setMirror(false)
       }
@@ -1392,6 +1418,8 @@ describe('запросы сделок по ключу API', () => {
       'delete /deals/{id}',
       'post /deals/{id}/restore',
       'post /deals/{id}/upsell',
+      // Копия сделки (тикет crm-deals/32).
+      'post /deals/{id}/duplicate',
       'post /deals/{id}/participants',
       'put /deals/{id}/participants/{contactId}',
       'delete /deals/{id}/participants/{contactId}',
