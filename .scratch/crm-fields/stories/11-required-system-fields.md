@@ -1,0 +1,239 @@
+# Code story — crm-fields 11: Обязательные системные поля на этапе
+
+Kind: pr · Epic: crm-fields · Ticket: 11 · PR: - · Language: ru
+
+## 1. Что было не так
+
+Обязательными на этапе можно было сделать только свои поля. Сумму, дату закрытия, организацию, контакт, ответственного, товары, телефон и email контакта выбрать было нельзя.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+
+## 2. Правило «поле обязательно с этапа»
+
+Code: `packages/db/migrations/0089_required_system_fields.ts:35-47` · key lines: 41, 42
+```ts
+    create table system_field_required_stage (
+      project_id uuid not null references project (id) on delete cascade,
+      pipeline_id uuid not null,
+      field text not null constraint system_field_required_stage_field_values
+        check (field in (${sql.join(FIELDS.map((field) => sql.lit(field)))})),
+      -- Этап, с которого поле обязательно; null — только при выигрыше.
+      stage_id uuid,
+      primary key (pipeline_id, field),
+      foreign key (project_id, pipeline_id) references pipeline (project_id, id) on delete cascade,
+      foreign key (project_id, pipeline_id, stage_id)
+        references stage (project_id, pipeline_id, id) on delete cascade
+    )
+  `.execute(db)
+```
+- Что делает: хранит по воронке код поля и этап, с которого оно обязательно. Пустой этап — только при выигрыше. Одно правило на поле в воронке.
+- Почему здесь: прежняя таблица `field_required_stage` ссылается на описание своего поля, у системных полей его нет. Отдельная таблица согласована с управляющей сессией.
+- Без него: правила пришлось бы держать в чужой таблице с пустым ключом, и её прежние ограничения перестали бы работать.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: миграция проверена вперёд и назад: прежние правила целы, таблица сделок не переписывается, проекты изолированы. На копии рабочей базы она не запускалась.
+
+## 3. Настройка воронки
+
+Code: `apps/api/src/pipelines/required-fields.ts:79-109` · key lines: 80, 82, 104
+```ts
+  const before = await loadRules(db, pipeline.id)
+  if (JSON.stringify(before) !== JSON.stringify(rules)) {
+    await db
+      .deleteFrom('system_field_required_stage')
+      .where('pipeline_id', '=', pipeline.id)
+      .execute()
+    if (rules.length > 0) {
+      await db
+        .insertInto('system_field_required_stage')
+        .values(
+          rules.map(({ field, stageId }) => ({
+            project_id: c.get('projectId'),
+            pipeline_id: pipeline.id,
+            field,
+            stage_id: stageId,
+          })),
+        )
+        .execute()
+    }
+    await db
+      .updateTable('pipeline')
+      .set({ updated_at: sql`now()` })
+      .where('id', '=', pipeline.id)
+      .execute()
+    await recordInRequest(c, {
+      action: 'pipeline.updated',
+      entity: { type: 'pipeline', id: pipeline.id },
+      details: {
+        name: pipeline.name,
+        before: { requiredFields: before },
+        after: { requiredFields: rules },
+```
+- Что делает: заменяет правила воронки целиком и пишет в журнал проекта прежние и новые. Если ничего не изменилось, не пишет ничего.
+- Почему здесь: рядом с другими настройками воронки. Воронка в это время заблокирована, поэтому этап не удалят посередине.
+- Без него: настройка менялась бы без следа в журнале, а это требует пункт 7 тикета.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: проверены права, чужой и удалённый этап, повтор поля, запись журнала и удаление этапа с правилом. Два администратора сразу: останется последняя сохранённая настройка, предупреждения нет.
+
+## 4. Что считается заполненным
+
+Code: `apps/api/src/deals/system-requirements.ts:91-112` · key lines: 98, 108, 110
+```ts
+function isFilled(
+  db: Kysely<Database>,
+  field: RequirableSystemField,
+  deal: PlacedDeal,
+): boolean | Promise<boolean> {
+  switch (field) {
+    case 'amount':
+      return deal.amount_entered || Number(deal.amount) !== 0
+    case 'expectedCloseDate':
+      return deal.expected_close_date !== null
+    case 'organizationId':
+      return deal.organization_id !== null
+    case 'primaryContactId':
+      return deal.primary_contact_id !== null
+    case 'ownerId':
+      return deal.owner_id !== null
+    case 'products':
+      return hasProducts(db, deal)
+    case 'contactPhone':
+      return hasContactKey(db, 'contact_phone', deal.primary_contact_id)
+    case 'contactEmail':
+      return hasContactKey(db, 'contact_email', deal.primary_contact_id)
+```
+- Что делает: отвечает по каждому полю, заполнено ли оно у сделки, какой она станет после действия. Сумма 0 заполнена, если её указали явно; товары — хотя бы одна строка; телефон и email берутся у основного контакта.
+- Почему здесь: это прежнее место расширения проверки этапа, поэтому пути те же, что у своих полей. Приём заявок и загрузка Pipedrive идут мимо него.
+- Без него: требование можно было бы сохранить, но переход его не проверял бы.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: каждое поле проверено пустым и заполненным, пути — отдельными тестами. Прежние сделки с суммой 0 считаются незаполненными: отличить указанный ноль в них нельзя.
+
+## 5. Кто может заполнить поле
+
+Code: `apps/api/src/deals/system-requirements.ts:128-153` · key lines: 145, 150, 153
+```ts
+function isFillable(
+  ctx: DealContext,
+  field: RequirableSystemField,
+  deal: PlacedDeal,
+): boolean | Promise<boolean> {
+  const { permissions } = ctx
+  switch (field) {
+    // Сумму и дату меняет каждый, кому доступно само действие.
+    case 'amount':
+    case 'expectedCloseDate':
+      return true
+    case 'organizationId':
+      return can(permissions, 'organizations', 'view')
+    case 'primaryContactId':
+      return can(permissions, 'contacts', 'view')
+    // Себя на сделку очереди ставит каждый, у ключа API «себя» нет (deals.ts, resolveOwner).
+    case 'ownerId':
+      return ctx.actorId !== null || hasStandalone(permissions, 'transfer_deals')
+    case 'products':
+      return can(permissions, 'deals', 'edit')
+    case 'contactPhone':
+    case 'contactEmail':
+      if (!can(permissions, 'contacts', 'edit')) return false
+      return deal.primary_contact_id === null
+        ? can(permissions, 'contacts', 'view')
+        : contactWritable(ctx, deal.primary_contact_id)
+```
+- Что делает: говорит форме, показать ли поле или строку «Заповнити не можна». Телефон контакта вне охвата заполнить нельзя.
+- Почему здесь: права знает сервер, и отказ называет только код поля.
+- Без него: форма предлагала бы заполнить то, что сервер потом не примет, или выдавала бы, что контакт скрыт.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: проверены роль без права менять контакт, контакт вне охвата и ключ API. Скрытые группы своих полей проверяет прежний код, он не менялся.
+
+## 6. Всё или ничего
+
+Code: `apps/api/src/deals/deals.ts:854-863` · key lines: 858, 860, 862
+```ts
+async function rollbackOnRefusal<T>(
+  ctx: DealContext,
+  fn: () => Promise<Result<T>>,
+): Promise<Result<T>> {
+  await sql`savepoint deal_action`.execute(ctx.db)
+  const result = await fn()
+  if (!result.ok) await sql`rollback to savepoint deal_action`.execute(ctx.db)
+  // И после отката: одноимённая точка внутри другой (допродажа с `fill`) иначе заслонила бы внешнюю.
+  await sql`release savepoint deal_action`.execute(ctx.db)
+  return result
+```
+- Что делает: ставит точку в транзакции. Отказ любой части возвращает базу к ней: вместе с этапом не остаётся ни телефона контакта, ни строки товара.
+- Почему здесь: функция уже откатывала создание сделки. Теперь через неё идут и действия с `fill`.
+- Без него: телефон записался бы в контакт, а сделка осталась бы на прежнем этапе.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: тест обрывает переход на последней части и сверяет сделку, контакт, товары, историю и события. Смена основного контакта в тот же миг (`503 RECORDS_BUSY`) тестом двух одновременных запросов не проверена.
+
+## 7. Отметка «сумму указали»
+
+Code: `apps/api/src/deals/deals.ts:1243-1246` · key lines: 1245
+```ts
+  if (input.amount !== undefined) {
+    set.amount = input.amount
+    set.amount_entered = true
+  }
+```
+- Что делает: сумма в запросе ставит отметку, даже если это 0. Отметку ставят также создание с суммой и массовая правка.
+- Почему здесь: через эту функцию идут и обычная правка, и заполнение при переходе.
+- Без него: указанный ноль не отличался бы от пустой суммы, потому что в базе это одно число.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: проверены создание, правка, форма перехода, массовая правка и копия, а также что загрузка Pipedrive отметку не ставит и не снимает. Приём заявок сумму сделке не записывает, поэтому и отметки не ставит. Ноль поверх нуля не оставляет строки истории, поэтому отмена такую отметку не снимает.
+
+## 8. Отмена возвращает и отметку
+
+Code: `apps/api/src/history/key-undo/fields.ts:422-428` · key lines: 424, 426, 427
+```ts
+const amountEnteredBefore = (id: string, ctx: UndoContext) => sql`amount_entered = coalesce((
+  select c.amount_entered from change_log c
+  join history_operation o on o.id = c.operation_id and o.undone_by = ${ctx.undoId}
+  where c.entity_type = 'deal' and c.entity_id = ${id} and c.field = 'amount'
+  order by coalesce(c.recorded_at, c.occurred_at), c.id
+  limit 1
+), amount_entered)`
+```
+- Что делает: при отмене изменений ключа берёт отметку, какой она была до первой из отменяемых правок суммы.
+- Почему здесь: сумму здесь возвращает прежний код, отметка пишется той же командой.
+- Без него: сделка с возвращённой пустой суммой считалась бы заполненной.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: проверена отмена перехода с заполнением: вернулись этап, сумма, отметка, товар и телефон. У правок до миграции отметки в истории нет, остаётся нынешняя.
+
+## 9. Форма ждёт ответа
+
+Code: `apps/web/src/routes/deals/kanban-page.tsx:1412-1415` · key lines: 1413, 1414
+```tsx
+          onSubmit={(custom, fill) => {
+            setFilling({ ...filling, busy: true, error: null })
+            filling.retry({ custom, fill })
+          }}
+```
+- Что делает: отправляет значения и переход одним запросом, а форму оставляет открытой. Отказ показывается в ней, введённое не теряется.
+- Почему здесь: на канбане форма раньше закрывалась до ответа.
+- Без него: после отказа сервера человек вводил бы восемь полей заново.
+- Требование: [Что сделать](../issues/11-required-system-fields.md#что-сделать)
+- Риски и пробелы test-ов: проверены отказ с сохранением введённого и удачный повтор. Поведение изменилось и для своих полей.
+
+## 10. Что сознательно не меняли
+
+- Права ролей, скрытые группы полей, разделение проектов, применённые миграции.
+- Контакт у сделки по-прежнему не обязателен, пока его не потребовали в настройке.
+- Массовые действия не принимают `fill`: сделка с пустым полем остаётся на месте и попадает в журнал ошибок с кодами полей.
+- Требование: [Что не менять](../issues/11-required-system-fields.md#что-не-менять)
+
+## 11. Как проверено
+
+- CI, прогон 51664311179 на `baf12b0a`: lint, typecheck, сборка и e2e зелёные. В полном наборе тестов упали четыре, у всех неверным было ожидание, а не код: код отказа, причина отказа базы (два теста) и точный список столбцов сделки. Они исправлены вместе со слиянием main; новый код проверяет CI этого PR.
+- 13 намеренных поломок по одной, прогон 51664321652: указанный ноль (две), следующие этапы, выигрыш, охват контакта, право менять контакт (две), ответственный по ключу, откат при отказе, отметка при правке, отмена, удаление этапа, пустой телефон в форме. Один тест тогда падал и без поломок, поэтому каждая поломка сверена с исходным списком: каждую поймал ещё и свой тест.
+- Снимки `.scratch/crm-fields/evidence/11-*`: 390 и 1440 px, обе темы, данные выдуманные.
+- Локально тесты, lint и typecheck не запускались: таков порядок этой работы.
+
+## Проверить себя
+
+1. У сделки сумма 0, на этапе сумма обязательна. Когда переход пройдёт?
+   - Ответ: когда ноль указали явно — при создании, правке или в форме перехода. Если сумму не вводили, нужен ответ в форме.
+   - Строки: `apps/api/src/deals/system-requirements.ts:97-98`
+2. Человек ввёл телефон и товар, а сервер отказал из-за ответственного. Что останется в базе?
+   - Ответ: ничего. Отказ возвращает транзакцию к точке перед действием, форма остаётся открытой с введённым.
+   - Строки: `apps/api/src/deals/deals.ts:854-863`
+3. Почему ключ API не может заполнить ответственного без права передачи сделок?
+   - Ответ: человек без этого права ставит только себя, а у ключа «себя» нет.
+   - Строки: `apps/api/src/deals/system-requirements.ts:143-145`
