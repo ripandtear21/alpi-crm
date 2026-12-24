@@ -53,6 +53,7 @@ const CONTACT_EXAMPLE = {
 
 const CONTACT_CARD_EXAMPLE = {
   ...CONTACT_EXAMPLE,
+  hasHiddenRecords: false,
   fromPipedrive: {
     labels: ['Постійний клієнт'],
     messengers: [{ label: 'telegram', value: '@olena_testova' }],
@@ -249,6 +250,10 @@ const ContactCardSchema = ContactSchema.extend({
       description:
         'Данные контакта из Pipedrive, которым в CRM нет поля; только чтение. null — таких данных нет',
     }),
+  hasHiddenRecords: z.boolean().openapi({
+    description:
+      'У контакта есть сделки, задачи или заявки, которых роль не видит. Сколько их и чьи — не сообщается',
+  }),
 }).openapi('ContactCard')
 
 /** Контакт в ответе на создание и изменение: ещё и у кого есть его номера. */
@@ -445,13 +450,18 @@ export const contactRemovalRoute = keyRoute({
           deals: z.array(z.object({ id: IdSchema, title: z.string() })),
           choices: z.array(z.enum(DEALS_CHOICES)),
           registrations: z.number().int().openapi({
-            description: 'Сколько заявок сотрётся, если потом удалить контакт окончательно',
+            description:
+              'Сколько заявок сотрётся, если потом удалить контакт окончательно, — из тех, что роль видит',
+          }),
+          registrationsHidden: z.boolean().openapi({
+            description: 'Сотрутся и заявки, которых роль не видит; сколько их — не сообщается',
           }),
         }),
         {
           deals: [{ id: EXAMPLE_IDS.deal, title: 'Літній табір — Тестова Олена' }],
           choices: ['keep', 'trash'],
           registrations: 1,
+          registrationsHidden: false,
         },
       ),
     },

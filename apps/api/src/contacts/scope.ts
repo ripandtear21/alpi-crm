@@ -4,9 +4,19 @@ import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool,
 import { dealInScope } from '../deals/scope.ts'
 import { scopePredicate, type Viewer } from '../roles/scope.ts'
 
-// Охват контактов (spec.md, раздел 4; ответ владельца, пункт 13). У контакта нет
-// ответственного: «свой» контакт — основной или участник в доступной пользователю сделке либо
-// созданный им. «Команды» — то же для пользователей его команды. Доступная сделка — не в
+// Охват контактов (spec.md, раздел 4; ответ владельца, пункт 13; 13.0.5, пункт 27 — тикет
+// crm-deals/30). Единственное место правила: списки, счётчики, поиск, дубли, карточка, лента,
+// фильтры, выгрузка и API берут его отсюда. «Свой» контакт — тот, чей владелец — пользователь,
+// основной или участник в доступной пользователю сделке либо созданный им. «Команды» — то же для
+// пользователей его команд. Прежнее «владелец на охват не влияет» — отменено 2026-12-24, 13.0.5,
+// тикет crm-deals/30.
+//
+// Охват открывает сам контакт и то, что приложено к нему (заметки, файлы, просмотры без заявки).
+// Его сделки, задачи и заявки остаются под своими охватами (deals/scope.ts, tasks/scope.ts,
+// registrations/scope.ts): владельцу контакта чужие не видны; карточка говорит только, что они есть
+// (contacts/hidden.ts).
+//
+// Доступная сделка — не в
 // корзине (или ушла в корзину вместе с контактом; контакт в корзине открывает и сделка, оставшаяся
 // без него, — DEAL_RULE), её ответственный в том же охвате (свои /
 // команда) или его нет (общая очередь видна всем, deals/scope.ts). Привязать контакт к сделке
@@ -30,6 +40,17 @@ export const CREATED_BY_RULE: ContactScopeRule = (eb, scope, viewer) =>
   viewer.apiKeyId === undefined
     ? scopePredicate(eb, scope, viewer, 'contact.created_by')
     : eb('contact.created_by_api_key_id', '=', viewer.apiKeyId)
+
+/**
+ * Владелец контакта (`contact.owner_id`) — пользователь (охват «свои») или участник любой из его
+ * команд («команда»; тикет crm-deals/30). Владелец — всегда человек: ключу API правило ничего не
+ * открывает (scopePredicate). Сменился владелец — правило действует сразу: это условие запроса.
+ */
+export const OWNER_RULE: ContactScopeRule = (eb, scope, viewer) =>
+  scopePredicate(eb, scope, viewer, 'contact.owner_id')
+
+/** Контакт свой сам по себе, без сделок: по владельцу или создателю. */
+export const OWN_CONTACT_RULES: readonly ContactScopeRule[] = [OWNER_RULE, CREATED_BY_RULE]
 
 /**
  * Контакт — основной или участник в сделке, доступной в том же охвате (её ответственный —
@@ -86,7 +107,7 @@ export function dealShowsPrimaryContact(scope: Scope, viewer: Viewer): RawBuilde
 }
 
 /** Правила охвата контактов: контакт виден, если подходит хотя бы одно. */
-export const CONTACT_SCOPE_RULES: readonly ContactScopeRule[] = [CREATED_BY_RULE, DEAL_RULE]
+export const CONTACT_SCOPE_RULES: readonly ContactScopeRule[] = [...OWN_CONTACT_RULES, DEAL_RULE]
 
 /**
  * Условие WHERE охвата контактов:

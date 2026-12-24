@@ -23,8 +23,8 @@ import {
 import {
   CONTACT_SCOPE_RULES,
   type ContactScopeRule,
-  CREATED_BY_RULE,
   contactScopePredicate,
+  OWN_CONTACT_RULES,
 } from '../contacts/scope.ts'
 import { shownNameParts } from '../contacts/shown-name.ts'
 import { DEAL_CONTACT_DEPENDENTS, deletable } from '../deals/dependents.ts'
@@ -40,6 +40,7 @@ import {
   mergeDeals,
   undoDealMerge,
 } from './deal-core.ts'
+import { type DealCounts, dealCounts, visibleRecordSkips } from './hidden-records.ts'
 import { mergedRefusal } from './merged.ts'
 import {
   applyAll,
@@ -81,8 +82,9 @@ import { HIDDEN_TASK, type TaskCounts, taskCounts } from './tasks.ts'
 //   проекта (`contact.merged`), событие `contact.merged`.
 //   Необязательное `deal_pairs` — какие открытые сделки объединить в том же действии (ниже).
 // - `POST /v1/contacts/:id/merge/preview` с `{ merge_contact_id }` — то же без записи: что
-//   перейдёт, какие поля заполнятся, сколько сделок вне охвата пользователя, из каких сделок
-//   можно составить пары.
+//   перейдёт, какие поля заполнятся, из каких сделок можно составить пары. О сделках и задачах
+//   вне охвата пользователя — только, что они есть, без числа (merge/hidden-records.ts; тикет
+//   crm-deals/30).
 // - `GET /v1/contacts/:id/merges` — слияния в этот контакт, которые ещё можно откатить.
 // - `POST /v1/merges/:id/undo` — откат: возвращает ровно записанное в merge_moved_item. Маршрут
 //   общий со сделками (merge/deals.ts, mergesRoutes), ветка контакта — undoContactMerge.
@@ -90,7 +92,7 @@ import { HIDDEN_TASK, type TaskCounts, taskCounts } from './tasks.ts'
 // Право — «контакты: изменять» и оба контакта в охвате изменения (пункт 26); вне охвата
 // чтения — 404, как несуществующий, в охвате чтения, но не изменения — 403. Откат проверяет то
 // же право на эти два контакта сейчас (решено без владельца — подтвердить). Охват скрытого
-// контакта при откате — «создан пользователем» или сделки, которые к нему вернутся: своих
+// контакта при откате — его владелец или создатель либо сделки, которые к нему вернутся: своих
 // сделок у скрытого контакта нет.
 //
 // Сделки (тикет crm-deals/17; решено без владельца — подтвердить): открытые сделки обоих
@@ -356,7 +358,7 @@ async function atomically<T>(db: Kysely<Database>, fn: () => Promise<T>): Promis
 // ---- Слияние ---------------------------------------------------------------------------------
 
 /** Что перейдёт при слиянии — ответ предпросмотра. */
-export interface MergePreview extends TaskCounts {
+export interface MergePreview extends TaskCounts, DealCounts {
   survivor: ContactView
   merged: ContactView
   /** Пустые поля оставшегося, которые заполнятся: имя поля в API и значение. */
@@ -364,13 +366,8 @@ export interface MergePreview extends TaskCounts {
   /** Телефоны и email, которые перейдут (остальные у оставшегося уже есть). */
   phones: string[]
   emails: string[]
-  /** Сделки, где слитый основной, и сделки, где он участник. */
-  deals: number
-  participations: number
   notes: number
   files: number
-  /** Сколько из перешедших сделок вне охвата чтения сделок пользователя: они тоже перейдут. */
-  dealsOutOfScope: number
   /** Отметка «возможный дубль» между этими двумя снимется. */
   duplicateMarkCleared: boolean
   /** Открытые сделки, пары из которых можно объединить в том же действии (`deal_pairs`). */
@@ -500,22 +497,6 @@ async function preview(
   const items = await planAll(CONTACT_MERGE_REGISTRY, ctx, pair)
   const of = (kind: string) => items.filter((item) => item.kind === kind)
   const keys = (kind: string) => of(kind).map((item) => (item.value as { key: string }).key)
-  const dealIds = movedDealIds(items)
-  const outOfScope =
-    dealIds.length === 0
-      ? 0
-      : Number(
-          (
-            await ctx.db
-              .selectFrom('deal')
-              .select(sql<string>`count(*)`.as('count'))
-              .where('id', 'in', dealIds)
-              .where(
-                sql<boolean>`not ${dealInScope(sql.ref('owner_id'), ctx.permissions.scopes.deals.read, ctx.viewer)}`,
-              )
-              .executeTakeFirstOrThrow()
-          ).count,
-        )
   return ok({
     survivor: await contactView(ctx, survivor),
     merged: await contactView(ctx, merged),
@@ -525,12 +506,10 @@ async function preview(
     })),
     phones: keys('phone'),
     emails: keys('email'),
-    deals: of('deal').length,
-    participations: of('deal_participant').length,
+    ...(await dealCounts(ctx, items)),
     notes: of('note').length,
     files: of('file').length,
     ...(await taskCounts(ctx, items)),
-    dealsOutOfScope: outOfScope,
     duplicateMarkCleared: of('possible_duplicate').length > 0,
     mergeableDeals: await mergeableDealsPreview(ctx, pair, deals),
   })
@@ -691,22 +670,23 @@ export interface UndoResult {
   /** Слитый контакт в корзине, и его живые сделки ушли туда вместе с ним. */
   mergedInTrash: boolean
   /**
-   * Что не вернулось: удалено окончательно (`gone`) или изменено после слияния (`changed`); поля
-   * и задачи, которых роль не видит, — без кода, id и значения (merge/store.ts, visibleSkips).
+   * Что не вернулось: удалено окончательно (`gone`) или изменено после слияния (`changed`); поля,
+   * задачи, сделки и заявки, которых роль не видит, — без кода, id и значения (merge/store.ts,
+   * visibleSkips; merge/hidden-records.ts, visibleRecordSkips).
    * Здесь же — задачи сделок, объединённых в том же действии.
    */
   skipped: UndoSkip[]
 }
 
 /**
- * Охват скрытого контакта при откате: создан пользователем или его сделки (перешедшие при
- * слиянии) в охвате — то, по чему он был виден до слияния.
+ * Охват скрытого контакта при откате: владелец или создатель — пользователь или его сделки
+ * (перешедшие при слиянии) в охвате — то, по чему он был виден до слияния.
  */
-function hiddenContactRules(items: readonly MovedItem[]): ContactScopeRule[] {
+function hiddenContactRules(items: readonly MovedItem[]): readonly ContactScopeRule[] {
   const dealIds = movedDealIds(items)
-  if (dealIds.length === 0) return [CREATED_BY_RULE]
+  if (dealIds.length === 0) return OWN_CONTACT_RULES
   return [
-    CREATED_BY_RULE,
+    ...OWN_CONTACT_RULES,
     (_eb, scope, viewer) => sql<boolean>`exists (
       select 1 from deal d
       where d.id in (${sql.join(dealIds)})
@@ -910,7 +890,7 @@ async function undoLocked(
   })
   const [merge] = await mergeViews(ctx.db, [undone])
   if (!merge) throw new Error('слияние пропало в той же транзакции')
-  const own = await visibleSkips(ctx, 'contact', skipped)
+  const own = await visibleRecordSkips(ctx, await visibleSkips(ctx, 'contact', skipped))
   const hiddenTask = [...own, ...dealSkips].some((skip) => skip.kind === HIDDEN_TASK.kind)
   const shown = [
     ...own.filter((skip) => skip.kind !== HIDDEN_TASK.kind),

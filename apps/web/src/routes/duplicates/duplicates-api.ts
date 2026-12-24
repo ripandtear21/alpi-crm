@@ -51,7 +51,7 @@ export interface DuplicateCounts {
 /** Что перейдёт при слиянии: из ответа `…/merge/preview` — то, что показывает экран. */
 export type MergePreview = Omit<
   ContactMergePreview,
-  'survivor' | 'merged' | 'dealsOutOfScope' | 'duplicateMarkCleared'
+  'survivor' | 'merged' | 'duplicateMarkCleared'
 >
 
 export interface DuplicatesApi {
