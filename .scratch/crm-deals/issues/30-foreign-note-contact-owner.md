@@ -46,6 +46,7 @@ Source: пункт 27 решения владельца 2026-12-24 (`.scratch/cr
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
 - [ ] Таблица скорости до и после.
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
+  - evidence: screenshot pass · 16 снимков `.scratch/crm-deals/evidence/30-*.png`, экран на выдуманных данных без сервера, GitHub run 51638683471, job «снимки» exit 0 · linux dev · 79f3ee6316675fb0819fe2627b83a50df01df18b · scrub: 2026-12-24
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: видимость личных данных), по снимкам — вид.
