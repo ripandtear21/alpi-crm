@@ -410,14 +410,16 @@ describe('откат массовой операции со сделками', (
       expect((await deals(ids)).every((d) => d.deleted_at === null)).toBe(true)
       expect(sorted(reverted(report.items, 'deletedAt'))).toEqual(sorted(ids))
       await expectHistory(report.id, ids, 'deletedAt')
-      // Корзина событий не даёт (в каталоге событий сделки нет «удалена» и «восстановлена»):
-      // ни массовое удаление, ни восстановление из корзины их не пишут.
+      // Корзина и возврат — по событию на сделку от того, кто это сделал, и других нет (тикет
+      // crm-integrations-api/32; прежнее «корзина событий не даёт» отменено 2026-12-24, 13.0.5).
+      expect(await events('deal.trashed', ids, head.id)).toHaveLength(10)
+      expect(await events('deal.restored', ids, admin.id)).toHaveLength(10)
       const any = await h.owner
         .selectFrom('webhook_event')
         .select('type')
         .where('entity_id', 'in', ids)
         .execute()
-      expect(any).toEqual([])
+      expect(any).toHaveLength(20)
     })
   })
 

@@ -4,7 +4,7 @@ import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
-import { type FieldChange, recordChanges } from '../change-log/record.ts'
+import { authorOf, type FieldChange, recordChanges } from '../change-log/record.ts'
 import {
   type Ctx,
   fail,
@@ -17,6 +17,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
+import { emitAttachedEvent } from '../events/attached-events.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -35,8 +36,7 @@ import {
   entityFor,
   targetValues,
 } from '../timeline/entity.ts'
-import { trashAttached } from '../trash/attached.ts'
-import { OUT_OF_TRASH } from '../trash/mark.ts'
+import { restoreAttached, trashAttached } from '../trash/attached.ts'
 import { editedBy } from './edited.ts'
 import { noteTextFromInput, readNoteText } from './note-text.ts'
 import { MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
@@ -78,7 +78,9 @@ import { noteStartOf } from './start.ts'
 // запись (маршрут) и запись в охвате изменения. Повтор ничего не меняет и в журнал не пишется.
 // Кто закрепил, не хранится: закрепление и открепление
 // пишутся в журнал проекта (note.pinned, note.unpinned) с автором запроса. Это update заметки:
-// триггер deal_touch (0040) его не видит, «Час оновлення» сделки не сдвигается, событий нет.
+// триггер deal_touch (0040) его не видит, «Час оновлення» сделки не сдвигается. Событие —
+// note.updated с полем pinnedAt (тикет crm-integrations-api/32; прежнее «событий нет» отменено
+// 2026-12-24, 13.0.5).
 // Не больше MAX_PINNED_NOTES живых закреплённых у записи (заметки в корзине не считаются) —
 // 422 PIN_LIMIT_REACHED; счёт под рекомендательной блокировкой записи до конца транзакции.
 //
@@ -389,6 +391,7 @@ async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
     .returning('id')
     .executeTakeFirstOrThrow()
   if (pinned.value) await recordPin(c, entity.value, id, true)
+  await emitAttachedEvent(authorOf(c), 'note.created', id, targetValues(entity.value))
   return ok(
     view(await selectNotes(c, entity.value).where('note.id', '=', id).executeTakeFirstOrThrow()),
   )
@@ -484,7 +487,7 @@ async function restoreNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> 
   const found = await trashedNote(c, type)
   if (!found.ok) return found
   const { entity, id, deletedAt } = found.value
-  await c.get('db').updateTable('note').set(OUT_OF_TRASH).where('id', '=', id).execute()
+  await restoreAttached(c.get('db'), 'note', id, requestAuthor(c.get('actor')))
   await recordNoteChange(c, id, { field: 'deletedAt', before: iso(deletedAt), after: null })
   return ok(view(await selectNotes(c, entity).where('note.id', '=', id).executeTakeFirstOrThrow()))
 }
@@ -547,6 +550,8 @@ async function pinNote(c: Ctx, type: EntityType, pinned: boolean): Promise<Resul
       .where('id', '=', note.id)
       .execute()
     await recordPin(c, entity.value, note.id, pinned)
+    const to = targetValues(entity.value)
+    await emitAttachedEvent(authorOf(c), 'note.updated', note.id, to, ['pinnedAt'])
   }
   return ok(
     view(

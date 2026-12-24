@@ -1,11 +1,11 @@
 import type { Database } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
-import { recordChanges } from '../change-log/record.ts'
 import { contactChains, lockContactChains } from '../contacts/chains.ts'
 import { detachContact } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
 import { deleteContentAfterCommit } from '../files/content.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
+import { detachOrganization } from '../organizations/detach.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import type { PurgeFailed, TrashPurger, TrashRegistry } from './purge.ts'
@@ -16,8 +16,8 @@ import { purgeOrphanUnmapped } from './unmapped.ts'
 // историей записи «было → стало»: у роли приложения нет DELETE на эти таблицы. Порядок в
 // реестре важен: сначала сделки (они ссылаются на контакт), потом контакты, потом
 // организации. Ни одна живая запись не меняется (ADR 0003), кроме связей с окончательно
-// удалённой записью: контакта с организацией (её обнуляет внешний ключ) и сделки с основным
-// контактом (тикет crm-deals/20) — обе пишутся в историю, как при удалении из корзины вручную.
+// удалённой записью: контакта и сделки с организацией (её обнуляет внешний ключ) и сделки с
+// основным контактом (тикет crm-deals/20) — как при удалении вручную, со строкой в истории.
 //
 // Заметки и файлы в корзине (тикет crm-history/02) стираются обычным DELETE роли приложения, файл —
 // вместе с объектом хранилища; их функции — первыми в реестре (trashPurgers).
@@ -205,20 +205,10 @@ export const ORGANIZATION_PURGER: TrashPurger = {
   async purgeExpired(trx, cutoff, failed) {
     const expired = await lockExpired(trx, 'organization', cutoff)
     return purgeEach(trx, expired, failed, async (organization) => {
-      const linked = await trx
-        .selectFrom('contact')
-        .select('id')
-        .where('organization_id', '=', organization.id)
-        .orderBy('id')
-        .forUpdate()
-        .execute()
-      for (const contact of linked) {
-        await recordChanges(
-          { db: trx, projectId: organization.project_id, actorId: null },
-          { type: 'contact', id: contact.id },
-          [{ field: 'organizationId', before: organization.id, after: null }],
-        )
-      }
+      await detachOrganization(
+        { db: trx, projectId: organization.project_id, actorId: null },
+        organization.id,
+      )
       await purgeRecord(trx, 'organization', organization.id)
       return 1
     })

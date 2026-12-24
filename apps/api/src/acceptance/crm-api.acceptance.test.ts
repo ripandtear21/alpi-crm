@@ -535,7 +535,7 @@ describe('приёмка crm-api: приёмник событий двигает
   )
 
   it(
-    '7. сумму сделки меняют ключом — этап и статус те же, событий deal.stage_changed и deal.won нет (ADR 0003)',
+    '7. сумму сделки меняют ключом — этап и статус те же, событий deal.stage_changed и deal.won нет (ADR 0003); deal.updated адресу, который его не выбирал, не приходит',
     async () => {
       const before = await eventsOf(firstDeal)
       const receivedBefore = receivedFor(firstDeal).length
@@ -548,7 +548,8 @@ describe('приёмка crm-api: приёмник событий двигает
       expect(changed).toMatchObject({ stageId: stages[1], status: 'open', amount: 4200 })
       await quiet()
       expect(await dealRow(firstDeal)).toMatchObject({ stage_id: stages[1], status: 'open' })
-      expect(await eventsOf(firstDeal)).toEqual(before)
+      const added = (await eventsOf(firstDeal)).slice(before.length)
+      expect(added.map((e) => [e.type, e.actor_type])).toEqual([['deal.updated', 'api_key']])
       expect(receivedFor(firstDeal)).toHaveLength(receivedBefore)
     },
     SLOW,

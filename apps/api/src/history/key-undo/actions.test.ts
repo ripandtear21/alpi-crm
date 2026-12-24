@@ -859,7 +859,7 @@ describe('отмена новых действий ключа', () => {
       expect(await money(target)).toEqual({ amount: 100, lines: 1 })
     })
 
-    it('строку убирает тот, кто отменяет: так в истории сделки, событий наружу нет', async () => {
+    it('строку убирает тот, кто отменяет: так в истории сделки; наружу — одно deal.restored', async () => {
       const key = await newKey()
       const target = await deal(await contact())
       await send(key, 'POST', `/deals/${target}/products`, {
@@ -883,7 +883,11 @@ describe('отмена новых действий ключа', () => {
         { field: 'deletedAt', after: null },
         { field: 'products', after: [] },
       ])
-      expect(await events()).toEqual(before)
+      // Строка убрана, пока сделка в корзине: о ней скажет само возвращение.
+      const after = await events()
+      expect(after.map((e) => e.type).sort()).toEqual(
+        [...before.map((e) => e.type), 'deal.restored'].sort(),
+      )
     })
 
     it('созданная ключом сделка с товаром, которую он сам убрал, остаётся в корзине', async () => {

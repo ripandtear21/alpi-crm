@@ -5,7 +5,7 @@ import { OpenAPIHono } from '@hono/zod-openapi'
 import type { Context } from 'hono'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
-import { type FieldChange, recordChanges } from '../change-log/record.ts'
+import { authorOf, type FieldChange, recordChanges } from '../change-log/record.ts'
 import {
   type Ctx,
   fail,
@@ -19,6 +19,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
+import { emitAttachedEvent } from '../events/attached-events.ts'
 import { decodePageCursor, encodePageCursor, isoMicros } from '../filters/page.ts'
 import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
@@ -34,8 +35,7 @@ import {
   entityFor,
   targetValues,
 } from '../timeline/entity.ts'
-import { trashAttached } from '../trash/attached.ts'
-import { OUT_OF_TRASH } from '../trash/mark.ts'
+import { restoreAttached, trashAttached } from '../trash/attached.ts'
 import { deleteContentAfterCommit } from './content.ts'
 import { readExternalUrl } from './external-url.ts'
 import { fileRoutes, MAX_FILE_BYTES, MAX_FILE_NAME_LENGTH } from './openapi.ts'
@@ -321,6 +321,7 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
       ...authorValues(c),
     })
     .execute()
+  await emitAttachedEvent(authorOf(c), 'file.created', id, targetValues(entity.value))
   const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
   uploadHashes.set(c, hash.digest('hex'))
   return c.json<FileView>(view(row), 201)
@@ -348,6 +349,7 @@ async function addLink(c: Ctx, type: EntityType): Promise<Result<FileView>> {
       ...authorValues(c),
     })
     .execute()
+  await emitAttachedEvent(authorOf(c), 'file.created', id, targetValues(entity.value))
   const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
   return ok(view(row))
 }
@@ -434,8 +436,14 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
     await recordTrash(c, file.id, null, deletedAt)
     return ok(null)
   }
-  await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
+  const { numDeletedRows } = await c
+    .get('db')
+    .deleteFrom('file')
+    .where('id', '=', file.id)
+    .executeTakeFirst()
   deleteContentAfterCommit(c.get('db'), storage, file)
+  // Одновременное второе удаление строки уже не нашло — второго события нет.
+  if (numDeletedRows > 0n) await emitAttachedEvent(authorOf(c), 'file.trashed', file.id, file)
   return ok(null)
 }
 
@@ -448,7 +456,7 @@ async function restoreFile(c: Ctx, type: EntityType): Promise<Result<FileView>> 
   const found = await trashedFile(c, type)
   if (!found.ok) return found
   const { entity, file } = found.value
-  await c.get('db').updateTable('file').set(OUT_OF_TRASH).where('id', '=', file.id).execute()
+  await restoreAttached(c.get('db'), 'file', file.id, requestAuthor(c.get('actor')))
   await recordTrash(c, file.id, file.deleted_at, null)
   return ok(
     view(await selectFiles(c, entity).where('file.id', '=', file.id).executeTakeFirstOrThrow()),
