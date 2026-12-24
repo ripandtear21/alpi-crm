@@ -25,6 +25,7 @@ import { fakeHistoryApi } from '../../settings/history/fake-history-api.ts'
 import { HistoryApiProvider } from '../../settings/history/history-api.tsx'
 import { fakeDealsApi } from '../fake-deals-api.ts'
 import { type FakeListsApi, fakeDealRow, fakeListsApi, LIST_ME } from './fake-lists-api.ts'
+import { FilterEditor } from './filter-editor.tsx'
 
 // Поле «Мітки» в редакторе фильтра и колонка «Мітки» в списке сделок (тикет
 // crm-pipedrive-look/27): восемь операторов набора меток с подписями uk, выбор меток чипами,
@@ -48,7 +49,7 @@ afterEach(() => {
 /** Сущность открытого экрана: по ней addCondition находит объект поля. */
 let entity: ConditionEntity = 'deals'
 
-async function renderAt(path: string, lists: FakeListsApi) {
+async function renderAt(path: string, lists: FakeListsApi, labels = [HOT, VIP]) {
   entity = path.startsWith('/contacts') ? 'contacts' : 'deals'
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -63,7 +64,7 @@ async function renderAt(path: string, lists: FakeListsApi) {
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
         <HistoryApiProvider api={fakeHistoryApi()}>
-          <DealLabelsApiProvider api={fakeDealLabelsApi({ labels: [HOT, VIP] })}>
+          <DealLabelsApiProvider api={fakeDealLabelsApi({ labels })}>
             <RouterProvider router={router} />
           </DealLabelsApiProvider>
         </HistoryApiProvider>
@@ -179,6 +180,70 @@ describe('поле «Мітки» в редакторе фильтра (crm-pipe
     fireEvent.click(within(panel).getByRole('button', { name: 'Застосувати' }))
     expect(await screen.findByText('Заповніть значення в усіх умовах.')).toBeTruthy()
   })
+
+  it('справочник длиннее 20 меток — поиск по названию; выбранные до поиска остаются в значении', async () => {
+    const many = Array.from({ length: 19 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 10 }),
+    )
+    const api = fakeListsApi()
+    await renderAt('/deals/list', api, [HOT, VIP, ...many])
+    const panel = await openNew()
+    const row = addCondition(panel, 'labels', 'in')
+    fireEvent.click(await within(row).findByRole('checkbox', { name: 'VIP' }))
+    const search = within(row).getByRole('searchbox', { name: 'Пошук мітки' })
+    fireEvent.change(search, { target: { value: 'гаряч' } })
+    await waitFor(() => expect(within(row).getAllByRole('checkbox')).toHaveLength(1))
+    fireEvent.click(within(row).getByRole('checkbox', { name: 'Гаряча' }))
+    fireEvent.change(search, { target: { value: 'xyz' } })
+    expect(await within(row).findByText('Мітку не знайдено.')).toBeTruthy()
+    const filter = await appliedFilter(api, panel)
+    expect((filter as { and: FilterCondition[] }).and).toEqual([
+      { field: 'labels', op: 'in', value: [HOT.id, VIP.id] },
+    ])
+  })
+
+  it.each([
+    {
+      language: 'uk' as const,
+      apply: 'Застосувати',
+      text: 'Забагато значень в одній умові: можна вибрати не більше 200.',
+    },
+    {
+      language: 'ru' as const,
+      apply: 'Применить',
+      text: 'Слишком много значений в одном условии: можно выбрать не больше 200.',
+    },
+  ])(
+    '201 метка в условии — сообщение о пределе, а не «заповніть значення» ($language)',
+    async ({ language, apply, text }) => {
+      const many = Array.from({ length: 201 }, (_, i) =>
+        dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+      )
+      const filter = { and: [{ field: 'labels', op: 'in', value: many.map((label) => label.id) }] }
+      render(
+        <I18nextProvider i18n={createI18n(language)}>
+          <FilterEditor
+            entity="deals"
+            open
+            value={filter as FilterGroup}
+            options={{
+              labels: many.map((l) => ({ value: l.id, label: l.name, color: l.color })),
+            }}
+            onApply={() => {
+              throw new Error('фильтр сверх предела применён')
+            }}
+            onClose={() => {}}
+            onSave={async () => {}}
+          />
+        </I18nextProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: apply }))
+      expect((await screen.findByRole('alert')).textContent).toBe(text)
+      // Одну сняли — сообщение ушло.
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Мітка 201' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+    },
+  )
 
   it('контакты: «Угода: Мітки» с метками проекта', async () => {
     const api = fakeListsApi()

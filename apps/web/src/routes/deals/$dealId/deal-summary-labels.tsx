@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { type KeyboardEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
-import { LabelChip } from '../../../components/deal-labels/label-chip.tsx'
+import { LabelChips } from '../../../components/deal-labels/label-chips.tsx'
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { labelsOf } from '../../../components/deal-labels/label-stripe.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
@@ -12,9 +12,9 @@ import type { DealCardModel } from './deal-card-page.tsx'
 import './deal-summary-labels.css'
 
 // Строка «Мітки» в «Підсумку» сделки (тикет crm-pipedrive-look/26; pipedrive-screens.md §3.3,
-// «Добавить метки»): метки сделки чипами в порядке справочника, без меток — «Додати мітки».
+// «Добавить метки»): метки сделки чипами в порядке справочника (первые и «ще N», LabelChips), без меток — «Додати мітки».
 // Кнопка открывает выбор меток тикета 01 (LabelPicker): каждый флажок — один запрос «поставить»
-// или «снять» (`PUT` / `DELETE /v1/deals/:id/labels/:labelId`), 21-я метка — сообщение
+// или «снять» (`PUT` / `DELETE /v1/deals/:id/labels/:labelId`), 101-я метка — сообщение
 // DEAL_LABEL_LIMIT_REACHED от сервера. Ответ — новые `labelIds` сделки: они встают в кэш
 // карточки через `card.replace`, а он же перечитывает ленту (изменение меток пишется в историю,
 // тикет 43) и зовёт `onChange` панели канбана — колонки перечитываются.
@@ -33,16 +33,7 @@ export function DealSummaryLabels({ card }: { card: DealCardModel }) {
   if (labels.isPending) return <span className="deal-card__stub">…</span>
   if (labels.isError) return <span className="deal-card__stub">{tl('picker.failed')}</span>
   const chosen = labelsOf(deal.labelIds, labels.data)
-  const chips =
-    chosen.length > 0 ? (
-      <ul className="deal-summary-labels__chips" aria-label={t('fields.labels')}>
-        {chosen.map((label) => (
-          <li key={label.id}>
-            <LabelChip label={label} />
-          </li>
-        ))}
-      </ul>
-    ) : null
+  const chips = chosen.length > 0 ? <LabelChips labels={chosen} label={t('fields.labels')} /> : null
 
   if (!card.rights.edit) return chips ?? <span>{t('summary.empty')}</span>
 

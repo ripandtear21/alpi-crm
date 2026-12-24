@@ -88,7 +88,7 @@ describe('клиент «Нова угода»', () => {
 
   it('отказ 422 — DealsApiError с кодом и подробностями', async () => {
     const { api } = stub(() =>
-      Response.json({ code: 'DEAL_LABEL_LIMIT_REACHED', details: { limit: 20 } }, { status: 422 }),
+      Response.json({ code: 'DEAL_LABEL_LIMIT_REACHED', details: { limit: 100 } }, { status: 422 }),
     )
     const failure = await api
       .create(
@@ -110,7 +110,7 @@ describe('клиент «Нова угода»', () => {
     expect(failure).toMatchObject({
       status: 422,
       code: 'DEAL_LABEL_LIMIT_REACHED',
-      details: { limit: 20 },
+      details: { limit: 100 },
     })
   })
 })

@@ -24,8 +24,18 @@ export type DealLabelColor = (typeof DEAL_LABEL_COLORS)[number]
 /** Наибольшая длина названия метки (не пустое, без пробелов по краям). */
 export const MAX_DEAL_LABEL_NAME_LENGTH = 50
 
-/** Не больше стольких меток в проекте: 101-я — `422 LABEL_LIMIT_REACHED`. */
-export const MAX_DEAL_LABELS_PER_PROJECT = 100
+/**
+ * Не больше стольких меток в проекте: следующая — `422 LABEL_LIMIT_REACHED` (решение владельца
+ * 2026-12-24, тикет crm-fields/10; было 100).
+ */
+export const MAX_DEAL_LABELS_PER_PROJECT = 1000
+
+/**
+ * Не больше стольких меток у сделки, как в Pipedrive: следующая — `422 DEAL_LABEL_LIMIT_REACHED`
+ * (решение владельца 2026-12-24, тикет crm-fields/10; было 20). Предел один для API, экрана,
+ * слияния сделок и загрузки из Pipedrive.
+ */
+export const MAX_LABELS_PER_DEAL = 100
 
 /** Метка сделки в ответах API. */
 export interface DealLabelSummary {

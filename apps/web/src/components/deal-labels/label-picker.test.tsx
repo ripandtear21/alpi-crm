@@ -121,7 +121,7 @@ describe('выбор меток сделки', () => {
 
     await user.click(box('VIP'))
     expect((await screen.findByRole('alert')).textContent).toContain(
-      'В угоди вже 20 міток — більше поставити не можна.',
+      'В угоди вже 100 міток — більше поставити не можна.',
     )
     expect(checked('VIP')).toBe(false)
     expect(box('VIP').disabled).toBe(false)
@@ -202,19 +202,20 @@ describe('выбор меток сделки', () => {
     expect(writes(api)).toEqual([])
   })
 
-  it('до создания сделки — 21-я метка не ставится, сообщение о пределе', async () => {
-    const many = Array.from({ length: 21 }, (_, index) =>
+  it('до создания сделки — 101-я метка не ставится, сообщение о пределе', async () => {
+    const many = Array.from({ length: 101 }, (_, index) =>
       dealLabel({ name: `Мітка ${index + 1}`, position: index + 1 }),
     )
-    const chosen = many.slice(0, 20).map((label) => label.id)
+    const chosen = many.slice(0, 100).map((label) => label.id)
     const { api, changes, user } = setup({ dealId: null, labels: many, initial: chosen })
-    await screen.findByRole('checkbox', { name: 'Мітка 21' })
+    // Поиском: доступные имена сотни флажков happy-dom считает долго.
+    await user.type(await screen.findByRole('searchbox', { name: 'Пошук мітки' }), 'Мітка 101')
 
-    await user.click(box('Мітка 21'))
+    await user.click(box('Мітка 101'))
     expect(screen.getByRole('alert').textContent).toContain(
-      'В угоди вже 20 міток — більше поставити не можна.',
+      'В угоди вже 100 міток — більше поставити не можна.',
     )
-    expect(checked('Мітка 21')).toBe(false)
+    expect(checked('Мітка 101')).toBe(false)
     expect(changes).toEqual([])
     expect(writes(api)).toEqual([])
   })

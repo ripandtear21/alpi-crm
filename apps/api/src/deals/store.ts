@@ -101,7 +101,7 @@ export type DealsErrorCode =
   | 'RECORDS_BUSY'
   /** Метки нет в справочнике проекта (тикет crm-pipedrive-look/42): чужая, удалённая, не uuid. */
   | 'LABEL_NOT_FOUND'
-  /** У сделки уже MAX_LABELS_PER_DEAL меток (deals/labels.ts): новая не ставится. */
+  /** У сделки уже MAX_LABELS_PER_DEAL меток (@alpi/shared): новая не ставится. */
   | 'DEAL_LABEL_LIMIT_REACHED'
 
 export type Result<T> = Outcome<T, DealsErrorCode | ContactsErrorCode>
