@@ -44,9 +44,10 @@ export interface ProjectSummary {
   code: string
   name: string
   /**
-   * Часовой пояс проекта (IANA, `Europe/Kyiv` по умолчанию): в нём сервер считает «сегодня» и
-   * относительные даты (docs/adr/0007-otnositelnye-daty-v-filtrakh.md), а клиент показывает
-   * моменты времени (тикет crm-pipedrive-look/48).
+   * Часовой пояс проекта (IANA, `Europe/Kyiv` по умолчанию): в нём записано время задач, а сервер
+   * считает «сегодня» и относительные даты (docs/adr/0007-otnositelnye-daty-v-filtrakh.md) — кроме
+   * тех, у кого есть личный пояс (`UserPreferences.timeZone`, тикет crm-build/34). Клиент показывает
+   * в нём моменты времени (тикет crm-pipedrive-look/48).
    */
   timezone: string
 }
