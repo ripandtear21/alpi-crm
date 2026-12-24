@@ -56,7 +56,7 @@ export function ApiKeysPage({ api }: { api: ApiKeysApi }) {
   return <ApiKeysEditor key={current.id} api={api} projectId={current.id} />
 }
 
-function useApiKeyErrorText() {
+export function useApiKeyErrorText() {
   const { t } = useTranslation('settings')
   const offlineText = useOfflineText()
   return (error: unknown) => {
@@ -195,26 +195,52 @@ function ApiKeysEditor({ api, projectId }: { api: ApiKeysApi; projectId: string 
         />
       )}
       {confirm && (
-        <Dialog
-          open
+        <ConfirmKeyDialog
+          action={confirm.action}
+          name={confirm.key.name}
+          busy={change.isPending}
           onClose={() => setConfirm(null)}
-          title={t(`apiKeys.confirm.${confirm.action}.title`, { name: confirm.key.name })}
-          footer={
-            <>
-              <Button variant="quiet" onClick={() => setConfirm(null)}>
-                {t('apiKeys.cancel')}
-              </Button>
-              <Button variant="danger" busy={change.isPending} onClick={() => void confirmAction()}>
-                {t(`apiKeys.confirm.${confirm.action}.submit`)}
-              </Button>
-            </>
-          }
-        >
-          <p>{t(`apiKeys.confirm.${confirm.action}.text`)}</p>
-        </Dialog>
+          onConfirm={() => void confirmAction()}
+        />
       )}
       {issued && <SecretDialog issued={issued} onClose={() => setIssued(null)} />}
     </section>
+  )
+}
+
+/** Подтверждение перевыпуска или отзыва; отзыв — и в окне ключей сотрудника (member-keys.tsx). */
+export function ConfirmKeyDialog({
+  action,
+  name,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  action: 'reissue' | 'revoke'
+  name: string
+  busy: boolean
+  onClose: () => void
+  onConfirm: () => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t(`apiKeys.confirm.${action}.title`, { name })}
+      footer={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            {t('apiKeys.cancel')}
+          </Button>
+          <Button variant="danger" busy={busy} onClick={onConfirm}>
+            {t(`apiKeys.confirm.${action}.submit`)}
+          </Button>
+        </>
+      }
+    >
+      <p>{t(`apiKeys.confirm.${action}.text`)}</p>
+    </Dialog>
   )
 }
 

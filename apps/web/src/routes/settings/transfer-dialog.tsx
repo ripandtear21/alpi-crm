@@ -8,7 +8,7 @@ import {
   type TransferKind,
 } from '@alpi/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useEffect, useId, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -27,7 +27,8 @@ import type { MembersApi } from './members-api.ts'
 // охват проверяет API; окно показывает его отказ текстом.
 //
 // Участник вёл команду и отключён — вверху окна выбор нового тимлида, для каждой его команды свой
-// (тикет crm-build/30).
+// (тикет crm-build/30). Под ним — действующие ключи API отключённого (member-keys.tsx, тикет
+// crm-build/29): передача от них не зависит.
 //
 // Диалог модальный (showModal): пока он открыт, страница за ним недоступна, и передачу другого
 // участника не начать поверх недоконченной. Экран участников вдобавок пересоздаёт диалог на
@@ -57,6 +58,7 @@ export function TransferDialog({
   errorText,
   canUndo,
   teams,
+  keys,
   onAssignLead,
   onClose,
 }: {
@@ -74,6 +76,8 @@ export function TransferDialog({
   canUndo: boolean
   /** Команды, которые вёл отключённый участник; пусто — не вёл или менять команды нельзя. */
   teams: TeamSummary[]
+  /** Ключи API участника: видны, когда он отключён. */
+  keys: ReactNode
   onAssignLead: (teamId: string, leadUserId: string) => Promise<unknown>
   onClose: () => void
 }) {
@@ -139,6 +143,7 @@ export function TransferDialog({
           onAssign={(leadUserId) => onAssignLead(team.id, leadUserId)}
         />
       ))}
+      {member.disabled && keys}
 
       {step.kind === 'choose' &&
         (held.length > 0 ? (
