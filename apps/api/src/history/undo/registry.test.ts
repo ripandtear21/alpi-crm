@@ -91,7 +91,7 @@ describe('сборка реестра обработчиков отката', ()
       ...rest,
     })
     const deal = buildUndoRegistry([
-      part('корзина', 'deletedAt', { states: base.states, inScope: base.inScope }),
+      part('корзина', 'deletedAt', base),
       part('название', 'title'),
       part('люди', 'primaryContactId', { beforeBase: true }),
     ]).get('deal')
