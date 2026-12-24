@@ -21,13 +21,6 @@ import { projectHeaders } from '../project-switcher/projects-api.ts'
 // зависимостей маршрутизатора, тесты подставляют фейк (fake-deal-labels-api.ts) через
 // DealLabelsApiProvider.
 
-/**
- * Не больше стольких меток у сделки: следующая — 422 DEAL_LABEL_LIMIT_REACHED
- * (apps/api/src/deals/labels.ts, MAX_LABELS_PER_DEAL). Выбор «до создания сделки» держит тот же
- * предел сам — запроса там нет.
- */
-export const MAX_LABELS_PER_DEAL = 20
-
 /** Коды отказов, у которых есть свой текст: справочник (тикет 41) и метки на сделке (тикет 42). */
 export type DealLabelErrorCode =
   | Extract<DealLabelsErrorCode, 'LABEL_NAME_TAKEN' | 'LABEL_LIMIT_REACHED' | 'LABEL_NOT_FOUND'>

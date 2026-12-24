@@ -741,6 +741,28 @@ describe('слияние сделок', () => {
         .orderBy('id')
         .execute()
 
+    /** `count` меток в обход API после уже созданных; id — по порядку справочника. */
+    const seedLabels = async (name: string, count: number): Promise<string[]> => {
+      const { last } = await h.owner
+        .selectFrom('deal_label')
+        .select((eb) => eb.fn.max('position').as('last'))
+        .where('project_id', '=', projectA)
+        .executeTakeFirstOrThrow()
+      const rows = await h.owner
+        .insertInto('deal_label')
+        .values(
+          Array.from({ length: count }, (_, i) => ({
+            project_id: projectA,
+            name: `${name} ${++counter}`,
+            color: 'green' as const,
+            position: Number(last ?? 0) + i + 1,
+          })),
+        )
+        .returning(['id', 'position'])
+        .execute()
+      return rows.sort((a, b) => a.position - b.position).map((row) => row.id)
+    }
+
     it('метки A и A, B — у оставшейся A, B; откат возвращает обеим их метки', async () => {
       const a = await createLabel(`Злиття А ${++counter}`)
       const b = await createLabel(`Злиття Б ${counter}`)
@@ -782,9 +804,39 @@ describe('слияние сделок', () => {
       expect(await labelHistory(merged.id)).toEqual([])
     })
 
-    it('больше 20 вместе: не поместившиеся метки второй (по порядку справочника) не переносятся и записаны в слияние', async () => {
-      const own: string[] = []
-      for (let i = 0; i < 19; i++) own.push(await createLabel(`Своя ${++counter}`))
+    it('по 60 меток у каждой, 20 общих: у оставшейся ровно 100, ни одна не потеряна; откат возвращает по 60', async () => {
+      const all = await seedLabels('Шістдесят', 100)
+      const { survivor, merged } = await pair()
+      await link(survivor.id, all.slice(0, 60))
+      await link(merged.id, all.slice(40))
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(done.deal.labelIds).toEqual(all)
+      expect(done.overLimitLabelIds).toEqual([])
+      const back = await json<DealUndoResult>(await undo(done.merge.id))
+      expect(back.skipped).toEqual([])
+      expect(back.deal.labelIds).toEqual(all.slice(0, 60))
+      expect(back.mergedDeal.labelIds).toEqual(all.slice(40))
+    })
+
+    it('по 60 разных меток: у оставшейся 100, двадцать последних не перенесены и названы — в предпросмотре и в слиянии', async () => {
+      const all = await seedLabels('Різні', 120)
+      const { survivor, merged } = await pair()
+      await link(survivor.id, all.slice(0, 60))
+      await link(merged.id, all.slice(60))
+      const preview = await json<DealMergePreview>(
+        await call(admin, 'POST', `/v1/deals/${survivor.id}/merge/preview`, {
+          merge_deal_id: merged.id,
+        }),
+      )
+      expect(preview.labels).toBe(40)
+      expect(preview.overLimitLabelIds).toEqual(all.slice(100))
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(done.deal.labelIds).toEqual(all.slice(0, 100))
+      expect(done.overLimitLabelIds).toEqual(all.slice(100))
+    })
+
+    it('больше 100 вместе: не поместившиеся метки второй (по порядку справочника) не переносятся и записаны в слияние', async () => {
+      const own = await seedLabels('Своя', 99)
       const first = await createLabel(`Друга перша ${++counter}`)
       const second = await createLabel(`Друга друга ${counter}`)
       const third = await createLabel(`Друга третя ${counter}`)

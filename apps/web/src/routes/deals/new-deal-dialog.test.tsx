@@ -217,7 +217,7 @@ describe('окно «Нова угода»: организация, дата з�
     submit()
     const labelsGroup = await labelsField(form)
     expect((await within(labelsGroup).findByRole('alert')).textContent).toBe(
-      'Угоді можна поставити не більше 20 міток.',
+      'Угоді можна поставити не більше 100 міток.',
     )
 
     api.failNext = new DealsApiError(400, 'INVALID_DEAL', { path: 'expectedCloseDate' })

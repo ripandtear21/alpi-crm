@@ -150,6 +150,46 @@
   background: var(--deal-label);
 }
 
+/*
+ * Полоска и «ще N» (тикет crm-fields/10). Строка — те же 4 px, что полоска без него: подпись 12 px
+ * выходит на 4 px вверх, в поле карточки, и вниз, в зазор под строкой, и карточка не растёт.
+ */
+.deal-label-stripe-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  height: 4px;
+  min-width: 0;
+}
+.deal-label-stripe-row > .deal-label-stripe {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.deal-label-stripe-row__more {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+/* «ще N» и «Згорнути» после чипов: кнопка-ссылка высотой с чип. */
+.deal-label-chips__more {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--r-inner);
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: var(--fs-ui);
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.deal-label-chips__more:hover {
+  text-decoration: underline;
+}
+
 /* Выбор меток: поиск и список с флажками. */
 .deal-label-picker {
   display: flex;
@@ -167,9 +207,23 @@
   overflow-y: auto;
   border: 0;
 }
+/* В справочнике до 1000 меток: строки вне видимой части браузер не раскладывает и не рисует. */
+.deal-label-picker__list > .ui-check {
+  flex: none;
+  content-visibility: auto;
+  contain-intrinsic-height: auto 24px;
+}
+/* Поиск внутри списка (условие фильтра) остаётся на виду при прокрутке. */
+.deal-label-picker__search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+}
 .deal-label-picker__chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-1);
   margin: 0;
   padding: 0;

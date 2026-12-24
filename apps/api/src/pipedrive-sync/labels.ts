@@ -4,9 +4,9 @@ import {
   type DealLabelColor,
   MAX_DEAL_LABEL_NAME_LENGTH,
   MAX_DEAL_LABELS_PER_PROJECT,
+  MAX_LABELS_PER_DEAL,
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
-import { MAX_LABELS_PER_DEAL } from '../deals/labels.ts'
 import { withSyncProject } from './context.ts'
 import type { DealWrite } from './deals.ts'
 import { unmappedFieldIssues } from './fields.ts'
@@ -44,13 +44,13 @@ import { pdTimes, pipedriveIdSchema } from './pd-schema.ts'
 //   получает ссылку, а не дубль. Название метки лида LEAD_LABEL_NAME (leads.ts, тикет 17: свой
 //   цвет и место последней) синхронизация не берёт никогда: такую метку не заводит, не связывает
 //   и в неё не переименовывает — есть метка лида в проекте или ещё нет (справочник пишется
-//   раньше лидов). Не больше 100 меток в проекте (предел API меток): варианты сверх предела,
+//   раньше лидов). Не больше 1000 меток в проекте (предел API меток): варианты сверх предела,
 //   варианты с названием метки лида и варианты, чьё название занято другой меткой, — проблема
 //   UNMAPPED_FIELD поля `label` (не блокирующая), закрывается, когда всё легло.
 // - Метки на сделке — `label_ids` сделки v2; пишутся сразу после записи сделки (реестр
 //   entities.ts, сущность `deal`), поэтому их подхватывают и загрузка, и опрос, и перечитывание,
-//   и сверка. Состав приводится к Pipedrive: недостающие ставятся, лишние снимаются. Больше 20 —
-//   первые 20 по порядку справочника и проблема DEAL_LABEL_LIMIT (не блокирующая). Метки нет в
+//   и сверка. Состав приводится к Pipedrive: недостающие ставятся, лишние снимаются. Больше 100 —
+//   первые 100 по порядку справочника и проблема DEAL_LABEL_LIMIT (не блокирующая). Метки нет в
 //   справочнике проекта (вариант появился позже часового чтения описаний, лёг вне предела) —
 //   проблема PENDING_LABEL (не блокирующая): ночная сверка перепишет сделку с открытой
 //   проблемой уже со свежим справочником. Версия — как у сделки: метки пишет версия не старше
@@ -315,7 +315,7 @@ async function syncProjectLabels(
   field: PdLabelField,
 ): Promise<LabelDictionaryReport> {
   const report = emptyReport()
-  // Та же блокировка, что у создания метки в API (deal-labels.ts): предел 100 считается без гонки.
+  // Та же блокировка, что у создания метки в API (deal-labels.ts): предел меток проекта считается без гонки.
   await sql`select pg_advisory_xact_lock(hashtextextended(${`deal_label:${projectId}`}, 0))`.execute(
     trx,
   )

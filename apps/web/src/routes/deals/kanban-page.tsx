@@ -657,7 +657,7 @@ function BoardView({
     setNotice({ kind: 'status', text: tl('menu.gone', { all: tFilters('menu.all.deals') }) })
     setView((prev) => ({ ...prev, menu: { ...prev.menu, selection: ALL_SELECTION } }))
   }, [lost])
-  // Пользовательские поля (тикет crm-fields/07): условия фильтра и до 3 полей на карточке,
+  // Пользовательские поля (тикет crm-fields/07): условия фильтра и до 7 полей на карточке,
   // их выбирает администратор в настройках воронки.
   const fields = useQuery({
     queryKey: boardKey(projectId, 'fields'),
@@ -1786,7 +1786,7 @@ function RottenMark({ updatedAt }: { updatedAt: string }) {
 }
 
 /**
- * Значения полей карточки канбана (до 3, тикет crm-fields/07) под карточкой сделки. Пустое
+ * Значения полей карточки канбана (до 7, тикеты crm-fields/07 и 10) под карточкой сделки. Пустое
  * поле не показывается; скрытое от роли сервер не отдаёт. Нет ни одного значения — ничего.
  */
 function CardFieldValues({
@@ -1804,12 +1804,15 @@ function CardFieldValues({
   if (shown.length === 0) return null
   return (
     <dl className="kanban-card__fields">
-      {shown.map(({ field, text }) => (
-        <div key={field.id} className="kanban-card__field">
-          <dt>{customFieldName(field, format.language)}</dt>
-          <dd>{text}</dd>
-        </div>
-      ))}
+      {shown.map(({ field, text }) => {
+        const name = customFieldName(field, format.language)
+        return (
+          <div key={field.id} className="kanban-card__field" title={`${name}: ${text}`}>
+            <dt>{name}</dt>
+            <dd>{text}</dd>
+          </div>
+        )
+      })}
     </dl>
   )
 }

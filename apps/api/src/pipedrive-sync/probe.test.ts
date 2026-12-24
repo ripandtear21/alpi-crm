@@ -547,15 +547,15 @@ describe('что CRM переносит с изменениями', () => {
     expect(result.lines?.amountDiscount.lines).toBe(6)
   })
 
-  it('больше 20 меток: 21 — да, 20 — нет, повтор и удалённая сделка не в счёт', async () => {
+  it('больше 100 меток: 101 — да, 100 — нет, повтор и удалённая сделка не в счёт', async () => {
     const { result, report, summary } = await probe()
-    expect(result.deals?.labels).toEqual({ over: 1, max: 21 })
-    const line = 'Сделки, у которых больше 20 меток: 1; самое большее меток у одной сделки — 21'
+    expect(result.deals?.labels).toEqual({ over: 1, max: 101 })
+    const line = 'Сделки, у которых больше 100 меток: 1; самое большее меток у одной сделки — 101'
     expect(summary).toContain(line)
     expect(report).toContain(`- ${line}`)
   })
 
-  it('меток не больше 20 — ноль; label_ids прислан не у всех — «не посчитано»', async () => {
+  it('меток не больше 100 — ноль; label_ids прислан не у всех — «не посчитано»', async () => {
     const withLabels = (edit: (d: Record<string, unknown>) => Record<string, unknown>) =>
       probeWith(async (path, real) =>
         path === '/api/v2/deals'
@@ -564,10 +564,10 @@ describe('что CRM переносит с изменениями', () => {
       )
     const none = await withLabels((d) => ({ ...d, label_ids: null }))
     expect(none.summary).toContain(
-      'Сделки, у которых больше 20 меток: 0; самое большее меток у одной сделки — 20',
+      'Сделки, у которых больше 100 меток: 0; самое большее меток у одной сделки — 100',
     )
     const unknown = await withLabels(({ label_ids: _, ...d }) => d)
-    expect(unknown.summary).toContain('Сделки, у которых больше 20 меток: не посчитано')
+    expect(unknown.summary).toContain('Сделки, у которых больше 100 меток: не посчитано')
   })
 
   it('результат, важность и язык задач — по вариантам справочника; чужое — id или «вне справочника»', async () => {
@@ -714,7 +714,7 @@ describe('что CRM переносит с изменениями', () => {
       expect(report).toContain(`- ${line}`)
     }
     expect(report).toContain('| ни с одним | неизвестно |')
-    expect(summary.join('\n')).toContain('больше 20 меток: 1;')
+    expect(summary.join('\n')).toContain('больше 100 меток: 1;')
   })
 
   it('предел кончился на второй странице задач — числа о задачах неполные', async () => {
@@ -745,7 +745,7 @@ describe('что CRM переносит с изменениями', () => {
     const { summary, report } = await probe(50)
     for (const line of [
       'Строки товаров со скидкой суммой и с отрицательной ценой: не посчитано',
-      'Сделки, у которых больше 20 меток: не посчитано',
+      'Сделки, у которых больше 100 меток: не посчитано',
       'Задачи с результатом, важностью и языком, которых CRM не знает: не посчитано',
     ]) {
       expect(summary).toContain(line)

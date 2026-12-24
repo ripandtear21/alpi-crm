@@ -1,3 +1,4 @@
+import { MAX_LABELS_PER_DEAL } from '@alpi/shared'
 import { sql } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
 import { ok, refuse, UUID } from '../contacts/http.ts'
@@ -23,16 +24,14 @@ import {
 //   вне охвата чтения — 404, вне охвата изменения — 403; в корзине и слитая — 404. Закрытые и
 //   архивные сделки — как правка полей: можно.
 // - Метка — из справочника проекта запроса: чужая, удалённая, не uuid — 404 LABEL_NOT_FOUND.
-// - Не больше MAX_LABELS_PER_DEAL меток у сделки: следующая — 422 DEAL_LABEL_LIMIT_REACHED.
+// - Не больше MAX_LABELS_PER_DEAL (@alpi/shared) меток у сделки: следующая — 422
+//   DEAL_LABEL_LIMIT_REACHED.
 // - Изменение пишется в историю сделки (change_log) полем `labels`: «было → стало» списками id в
 //   порядке справочника, автор — пользователь или ключ. «Час оновлення» (`updated_at`) сдвигается.
 //   Событий `/v1` о метках нет (spec.md, «Вне эпика»).
 // - Гонки: строка сделки — FOR UPDATE (writableDeal) до чтения её меток, поэтому две постановки
 //   на одну сделку идут по очереди и предел не проскочить вдвоём; метка — FOR KEY SHARE, её
 //   удаление (deal-labels.ts) ждёт конца транзакции.
-
-/** Не больше стольких меток у сделки (spec.md, «Подтверждено владельцем 2026-12-04»). */
-export const MAX_LABELS_PER_DEAL = 20
 
 /** Имя поля истории сделки (change_log.field) для изменения меток. */
 export const LABELS_HISTORY_FIELD = 'labels'
