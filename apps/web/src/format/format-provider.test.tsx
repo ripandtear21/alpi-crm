@@ -456,26 +456,28 @@ describe('FormatProvider: смена проекта и пользователя'
   })
 })
 
+/** Личные настройки и окно следующей задачи — то, что хуки видят сейчас. */
+interface Hooks {
+  latest: () => Promise<NextTaskPreferences>
+  save: ReturnType<typeof useSavePreferences>
+  shown: ReturnType<typeof usePreferences>
+}
+
+/** Отдаёт тесту хуки каждой отрисовки. */
+function Hold({ onHooks }: { onHooks: (hooks: Hooks) => void }) {
+  onHooks({
+    latest: useLatestNextTask(),
+    save: useSavePreferences(),
+    shown: usePreferences(),
+  })
+  return null
+}
+
 // Окно «Запланувати наступну задачу» и его срок (тикет crm-tasks/20): спрашиваются у сервера, когда
 // нужны; общие для всех проектов; несохранённый выбор в этом окне главнее ответа.
 describe('FormatProvider: окно следующей задачи', () => {
   const X = 'project-x'
   const Y = 'project-y'
-  type Hooks = {
-    latest: () => Promise<NextTaskPreferences>
-    save: ReturnType<typeof useSavePreferences>
-    shown: ReturnType<typeof usePreferences>
-  }
-
-  /** Отдаёт тесту то, что хуки видят сейчас. */
-  function Hold({ onHooks }: { onHooks: (hooks: Hooks) => void }) {
-    onHooks({
-      latest: useLatestNextTask(),
-      save: useSavePreferences(),
-      shown: usePreferences(),
-    })
-    return null
-  }
 
   function open(api: PreferencesApi) {
     const hooks = {} as Hooks
