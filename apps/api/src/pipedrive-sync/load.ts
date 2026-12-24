@@ -1679,7 +1679,7 @@ export function ungroupedSummary({ ungrouped }: LoadResult): string[] {
   const total = ungrouped.reduce((sum, { keys }) => sum + keys.length, 0)
   const keys = ungrouped.map((u) => `${FIELD_ENTITY_NAMES[u.entity]}: ${u.keys.join(', ')}`)
   return [
-    `Полей без пары в таблице групп: ${total} (${keys.join('; ')}). Новые из них — в группе «${PIPEDRIVE_FIELD_GROUP}»`,
+    `Полей без пары в таблице групп: ${total} (${keys.join('; ')}). Новые из них — в группе «${PIPEDRIVE_FIELD_GROUP}» (или как её переименовали); если её нет, а роли ограничены все группы, — в самой закрытой из имеющихся`,
   ]
 }
 

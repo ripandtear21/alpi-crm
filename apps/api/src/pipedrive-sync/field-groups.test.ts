@@ -465,6 +465,22 @@ describe('группы новых полей', () => {
     expect((await layout(id))[1]).toEqual(['Решта', ['Розмір', 'Вага']])
   })
 
+  it('права: прежнее название носили две группы — новое поле в той, что носила его раньше', async () => {
+    const id = await project('Групи, назва двічі')
+    const old = [field('Девайс', 'varchar'), field('Форма', 'text')]
+    await sync(id, 'deal', old)
+    const member = await memberWith(id, { [await groupId(id, 'Метки')]: 'hidden' })
+    await rename(id, 'Метки', 'Мітки')
+    await rename(id, 'Курс', 'Метки')
+    await rename(id, 'Метки', 'Курсы')
+    await sync(id, 'deal', [...old, field('fbp', 'text')])
+    expect(await layout(id)).toEqual([
+      ['Курсы', ['Девайс']],
+      ['Мітки', ['Форма', 'fbp']],
+    ])
+    expect((await fieldsOf(member, id)).map((f) => f.nameUk)).toEqual(['Девайс'])
+  })
+
   it('загруженный до тикета проект с переименованной «Pipedrive»: новые поля — в своих группах и в ней', async () => {
     const id = await project('Групи, раніше інакше')
     const old = [field('Форма', 'text'), field('URL', 'text')]

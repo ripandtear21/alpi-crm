@@ -47,29 +47,33 @@ Code: `apps/api/src/pipedrive-sync/fields.ts:292-299` · key lines: 292, 297, 29
 
 ## 4. Переименованная группа не появляется второй раз
 
-Code: `apps/api/src/pipedrive-sync/field-groups.ts:276-285` · key lines: 278, 283, 284
+Code: `apps/api/src/pipedrive-sync/field-groups.ts:276-289` · key lines: 278, 285, 287, 281
 ```ts
   const renames = await trx
     .selectFrom('audit_log')
     .select(['entity_id', sql<string | null>`details -> 'before' ->> 'nameUk'`.as('before')])
     .where('action', '=', 'field_group.updated')
     .where('entity_type', '=', 'field_group')
+    .orderBy('occurred_at')
+    .orderBy('id')
     .execute()
   const find = (name: string) =>
     groups.find((g) => g.nameUk === name) ??
-    groups.find((g) => renames.some((r) => r.entity_id === g.id && r.before === name))
+    renames
+      .filter((r) => r.before === name)
+      .flatMap((r) => groups.filter((g) => g.id === r.entity_id))[0]
   const common = find(PIPEDRIVE_FIELD_GROUP)
 ```
 
-- Что делает: берёт группу с нужным названием. Такой нет — берёт ту, которая раньше так называлась: каждое переименование с прежним названием записано в журнале проекта.
+- Что делает: берёт группу с нужным названием. Такой нет — берёт ту, которая раньше так называлась, а из нескольких — носившую это название первой: каждое переименование с прежним названием записано в журнале проекта.
 - Почему здесь: миграции в тикете нет, а журнал знает прежнее название точно, даже у пустой группы. Это решение исполнителя, оно записано в «Результате» тикета.
 - Без него: новое поле создало бы вторую группу с прежним названием. Её увидела бы и та роль, которой переименованную закрыли.
 - Требование: [Что сделать, п. 4](../issues/34-field-groups.md#что-сделать)
-- Риски и пробелы test-ов: тесты проверяют переименованную группу таблицы, пустую «Pipedrive», два переименования подряд и проект, загруженный до тикета. Группу, переименованную прямо в базе, мимо API, журнал не знает.
+- Риски и пробелы test-ов: тесты проверяют переименованную группу таблицы, пустую «Pipedrive», два переименования подряд, название, которое носили две группы, и проект, загруженный до тикета. Группу, переименованную прямо в базе, мимо API, журнал не знает.
 
 ## 5. Поле не становится доступнее роли
 
-Code: `apps/api/src/pipedrive-sync/field-groups.ts:292-308` · key lines: 299, 300, 303, 304, 308
+Code: `apps/api/src/pipedrive-sync/field-groups.ts:296-312` · key lines: 303, 304, 307, 308, 312
 ```ts
   const roles = rows.map((row) => {
     const permissions = effectivePermissions(row)
@@ -115,7 +119,7 @@ Code: `apps/api/src/pipedrive-sync/load-check.ts:719-723` · key lines: 722, 723
 
 ## 7. Пробный прогон показывает раскладку заранее
 
-Code: `apps/api/src/pipedrive-sync/probe.ts:1570-1576` · key lines: 1570, 1571, 1574, 1576
+Code: `apps/api/src/pipedrive-sync/probe.ts:1569-1575` · key lines: 1569, 1570, 1573, 1575
 ```ts
     const fields = all.filter((f) => becomesField(entity, f))
     const unpaired = fields.filter((f) => tableGroup(entity, f) === null)
@@ -140,7 +144,7 @@ Code: `apps/api/src/pipedrive-sync/probe.ts:1570-1576` · key lines: 1570, 1571,
 ## 9. Как проверено
 
 - `gate fast` (lint и typecheck) — exit 0.
-- `pnpm vitest run` по файлам `field-groups`, `load-groups`, `fields`, `probe` — exit 0, 113 тестов.
+- `pnpm vitest run` по файлам `field-groups`, `load-groups`, `fields`, `probe` — exit 0, 114 тестов.
 - Перебор обрывов: один файл из 20, `load-crash-first-same-1`, — exit 0. В подставных данных у сделки три группы. Все 20 проходит CI.
 - 7 поломок прав, переименования и правила «поле заводится» по одной — каждую нашёл тест. Одну сначала не нашёл: проверка о третьей роли добавлена.
 - Снимки карточки сделки после загрузки выдуманных данных: 390 и 1440 px, светлая и тёмная тема.
@@ -151,10 +155,10 @@ Code: `apps/api/src/pipedrive-sync/probe.ts:1570-1576` · key lines: 1570, 1571,
 
 1. Администратор закрыл роли группу «Pipedrive» и не тронул остальные. В Pipedrive заполнили новое поле, которое по таблице лежит в «Метках». Куда оно ляжет и почему?
    - Ответ: В «Pipedrive»: её доступ — предел для этой роли, а «Метки» ей открыты. Итог посчитает поле в `group_restricted`.
-   - Строки: `apps/api/src/pipedrive-sync/field-groups.ts:292-308`
+   - Строки: `apps/api/src/pipedrive-sync/field-groups.ts:296-312`
 2. Администратор перенёс из «Pipedrive» все поля и переименовал её. Как новое поле без пары найдёт эту пустую группу?
    - Ответ: По журналу проекта: в записи о переименовании есть прежнее название «Pipedrive». Поля в группе для этого не нужны.
-   - Строки: `apps/api/src/pipedrive-sync/field-groups.ts:276-285`
+   - Строки: `apps/api/src/pipedrive-sync/field-groups.ts:276-289`
 3. Почему число полей без пары считает сверка, а не шаг, который создаёт поля?
    - Ответ: Прерванная загрузка пропускает уже сделанные шаги, и часть полей выпала бы из счёта. Сверка всегда проходит по всему архиву.
    - Строки: `apps/api/src/pipedrive-sync/load-check.ts:719-723`

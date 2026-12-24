@@ -93,7 +93,7 @@ it('загрузка раскладывает поля; повтор, опрос
     ...franch,
   ])
   // Итог называет поля без пары — ключами; на код выхода это не влияет, без следа ничего.
-  const line = `Полей без пары в таблице групп: 2 (сделка: ${CITY_KEY}; контакт: ${SOURCE_KEY}). Новые из них — в группе «Pipedrive»`
+  const line = `Полей без пары в таблице групп: 2 (сделка: ${CITY_KEY}; контакт: ${SOURCE_KEY}). Новые из них — в группе «Pipedrive» (или как её переименовали); если её нет, а роли ограничены все группы, — в самой закрытой из имеющихся`
   expect(loadSummary(first)).toContain(line)
   expect(renderLoadReport(first)).toContain(`## Группы полей\n\n- ${line}.`)
   expect([...loadFailures(first), ...loadReviews(first)]).toEqual([])

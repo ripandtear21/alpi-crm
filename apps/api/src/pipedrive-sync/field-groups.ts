@@ -256,7 +256,7 @@ const NEW_GROUP = ''
  * таблицы, «Pipedrive» последней.
  *
  * Группа ищется по названию, а если такой нет — по прежнему названию из журнала проекта: её
- * переименовали. Вторая группа с прежним названием открыла бы поле роли, которой закрыли
+ * переименовали. Название носили несколько групп — берётся та, что носила его раньше. Вторая группа с прежним названием открыла бы поле роли, которой закрыли
  * переименованную.
  *
  * Новое поле не доступнее роли, чем «Pipedrive», а если её нет — чем самая открытая из имеющихся
@@ -278,10 +278,14 @@ export async function groupsForNewFields(
     .select(['entity_id', sql<string | null>`details -> 'before' ->> 'nameUk'`.as('before')])
     .where('action', '=', 'field_group.updated')
     .where('entity_type', '=', 'field_group')
+    .orderBy('occurred_at')
+    .orderBy('id')
     .execute()
   const find = (name: string) =>
     groups.find((g) => g.nameUk === name) ??
-    groups.find((g) => renames.some((r) => r.entity_id === g.id && r.before === name))
+    renames
+      .filter((r) => r.before === name)
+      .flatMap((r) => groups.filter((g) => g.id === r.entity_id))[0]
   const common = find(PIPEDRIVE_FIELD_GROUP)
 
   // Групп ещё нет — ограничивать нечего: первая загрузка.
