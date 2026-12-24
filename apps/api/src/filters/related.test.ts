@@ -795,7 +795,10 @@ describe('условия по задачам и товарам сделки (crm
         const parsed = parseFilter('deals', { and: [condition] })
         expect(parsed.ok).toBe(true)
         if (!parsed.ok) continue
-        const where = compileFilter('deals', parsed.filter, { actorId: admin.id, zones: zonesOf(KYIV, null) })
+        const where = compileFilter('deals', parsed.filter, {
+          actorId: admin.id,
+          zones: zonesOf(KYIV, null),
+        })
         // Таблицы теста малы, и без запрета последовательного чтения план всегда был бы им:
         // запрет оставляет выбор между индексами — по сделке или чтением задач всего проекта.
         const plan = await h.owner.transaction().execute(async (trx) => {

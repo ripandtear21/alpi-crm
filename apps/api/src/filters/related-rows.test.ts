@@ -342,7 +342,11 @@ describe('условия по связанной записи: выдача ра
     for (const resource of ['deals', 'contacts', 'tasks'] as const) {
       permissions.scopes[resource] = { read: scope, write: scope }
     }
-    return { actorId: viewer.userId, zones: zonesOf('Europe/Kyiv', null), tasks: { permissions, viewer } }
+    return {
+      actorId: viewer.userId,
+      zones: zonesOf('Europe/Kyiv', null),
+      tasks: { permissions, viewer },
+    }
   }
 
   /** id записей списка, для которых верно `where`; корзина и слитые входят. */

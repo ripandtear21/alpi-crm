@@ -370,7 +370,12 @@ describe('списки и фильтры', () => {
             const { sql: text, parameters } = h.appDb
               .selectFrom(tables[entity])
               .select('id')
-              .where(compileFilter(entity, parsed.filter, { actorId: 'me-id', zones: zonesOf(KYIV, null) }))
+              .where(
+                compileFilter(entity, parsed.filter, {
+                  actorId: 'me-id',
+                  zones: zonesOf(KYIV, null),
+                }),
+              )
               .compile()
             if (VALUELESS_OPERATORS.includes(op) || spec.type === 'boolean') continue
             const flat = parameters.flatMap((p) => (Array.isArray(p) ? p : [p]))

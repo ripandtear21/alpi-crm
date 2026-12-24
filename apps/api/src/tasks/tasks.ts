@@ -17,13 +17,7 @@ import { type PermissionsEnv, requirePermission } from '../middleware/permission
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { checkListValue } from '../value-lists/value-lists.ts'
-import {
-  listTasks,
-  type TaskListQuery,
-  taskListZones,
-  taskOwners,
-  withLinkNames,
-} from './list.ts'
+import { listTasks, type TaskListQuery, taskListZones, taskOwners, withLinkNames } from './list.ts'
 import {
   completeTaskRoute,
   createTaskRoute,

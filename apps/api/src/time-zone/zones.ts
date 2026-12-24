@@ -106,8 +106,7 @@ export async function knownToDatabase(db: Kysely<Database>, zone: string): Promi
 // ---- Дни смотрящего в часах проекта -------------------------------------------------------------
 
 /** Местные дата и время `ГГГГ-ММ-ДДTЧЧ:ММ:СС` параметром. */
-export const timestampSql = (value: string): RawBuilder<unknown> =>
-  sql`cast(${value} as timestamp)`
+export const timestampSql = (value: string): RawBuilder<unknown> => sql`cast(${value} as timestamp)`
 
 /** День `day` (ГГГГ-ММ-ДД) параметром. */
 export const dateSql = (day: string): RawBuilder<unknown> => sql`cast(${day} as date)`

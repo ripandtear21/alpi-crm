@@ -773,6 +773,7 @@ describe('открытые задачи идут за сделкой', () => {
         initiatorId: who.id,
         access,
         viewer: { userId: who.id, teamUserIds: [], pipelines: 'all' as const },
+        timeZone: null,
       }
     }
 

@@ -209,6 +209,55 @@ describe('личные настройки по сессии', () => {
     expect(setting(await read(eve))).toEqual([true, 5])
   })
 
+  it('часовой пояс: один на все проекты и сессии; прежнее имя — нынешним; чужой не увидеть и не изменить', async () => {
+    const setting = ({ timeZone, timeZoneOffered, projectTimeZone }: UserPreferences) => [
+      timeZone,
+      timeZoneOffered,
+      projectTimeZone,
+    ]
+    const frank = await h.signIn()
+    const grace = await h.signIn()
+    for (const user of [frank, grace]) await h.addMember(projectUk, user.id)
+    await h.addMember(projectRu, frank.id)
+    await h.owner
+      .updateTable('project')
+      .set({ timezone: 'America/New_York' })
+      .where('id', '=', projectRu)
+      .execute()
+
+    expect(setting(await read(frank, projectUk))).toEqual([null, null, 'Europe/Kyiv'])
+    await json(await save(frank, { timeZone: 'Europe/Madrid', timeZoneOffered: 'Asia/Tokyo' }))
+    const device = await newSession(frank)
+    expect(setting(await read(device, projectUk))).toEqual([
+      'Europe/Madrid',
+      'Asia/Tokyo',
+      'Europe/Kyiv',
+    ])
+    // Личный — один, пояс проекта — свой у каждого; без проекта и в чужом его нет.
+    expect(setting(await read(device, projectRu))[2]).toBe('America/New_York')
+    expect(setting(await read(device))).toEqual(['Europe/Madrid', 'Asia/Tokyo', null])
+    expect(setting(await read(grace, projectRu))).toEqual([null, null, null])
+    expect(setting(await read(grace, 'not-a-uuid'))[2]).toBeNull()
+
+    // Браузер ещё называет Киев прежним именем.
+    const renamed = await json<UserPreferences>(
+      await save(frank, { timeZone: 'Europe/Kiev', timeZoneOffered: 'Europe/Kiev' }, projectUk),
+    )
+    expect(setting(renamed)).toEqual(['Europe/Kyiv', 'Europe/Kyiv', 'Europe/Kyiv'])
+    // null — снова пояс проекта; остальное цело.
+    await json(await save(frank, { dateFormat: 'us' }))
+    await json(await save(frank, { timeZone: null }))
+    expect(await read(frank)).toEqual({
+      ...DEFAULTS,
+      dateFormat: 'us',
+      timeZoneOffered: 'Europe/Kyiv',
+    })
+
+    expect((await save(grace, { userId: frank.id, timeZone: 'Asia/Tokyo' })).status).toBe(400)
+    await json(await save(grace, { timeZone: 'Asia/Tokyo' }))
+    expect(setting(await read(frank))).toEqual([null, 'Europe/Kyiv', null])
+  })
+
   it('ключ API — 403 API_KEY_NOT_ALLOWED на чтение и запись', async () => {
     const key = await createApiKey(
       h,
@@ -245,6 +294,13 @@ describe('личные настройки по сессии', () => {
       [{ timeFormat: '12h', theme: 'dark' }, 'theme'],
       [{ nextTaskPrompt: 0 }, 'nextTaskPrompt'],
       [{ nextTaskPrompt: false, nextTaskDays: 31 }, 'nextTaskDays'],
+      [{ timeZone: 'Europe/Atlantis' }, 'timeZone'],
+      [{ timeZone: 'EET' }, 'timeZone'],
+      [{ timeZone: '+03:00' }, 'timeZone'],
+      // Node понимает имя в любом регистре, а в списке PostgreSQL такого нет: день считают оба.
+      [{ dateFormat: 'us', timeZone: 'Europe/kyiv' }, 'timeZone'],
+      [{ timeZoneOffered: null }, 'timeZoneOffered'],
+      [{ projectTimeZone: 'Europe/Madrid' }, 'projectTimeZone'],
       [{}, ''],
       [null, ''],
       [['us'], ''],

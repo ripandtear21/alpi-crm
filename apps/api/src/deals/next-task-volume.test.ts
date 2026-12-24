@@ -105,7 +105,9 @@ describe(`фильтр следующей задачи: ${DEALS} сделок`, 
         withProject(h.appDb, project, (trx) =>
           which === 'новый'
             ? sql`select count(*) from deal where deal.status = 'open'
-                and ${nextTaskStateSql(new Date(), zonesOf('Europe/Kyiv', null))} = 'none'`.execute(trx)
+                and ${nextTaskStateSql(new Date(), zonesOf('Europe/Kyiv', null))} = 'none'`.execute(
+                trx,
+              )
             : sql`select count(*) from deal where deal.status = 'open' and
                 (select min(t.start_date + coalesce(t.start_time, time '23:59:59.999999'))
                   at time zone 'Europe/Kyiv' from task t where t.project_id = deal.project_id

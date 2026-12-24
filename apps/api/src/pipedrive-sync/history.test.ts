@@ -260,7 +260,10 @@ async function stageWas(projectId: string, stageId: string): Promise<string[]> {
   const parsed = parseFilter('deals', { and: [{ field: 'stage', op: 'was', value: [stageId] }] })
   expect(parsed.ok).toBe(true)
   if (!parsed.ok) return []
-  const where = compileFilter('deals', parsed.filter, { actorId: null, zones: zonesOf('Europe/Kyiv', null) })
+  const where = compileFilter('deals', parsed.filter, {
+    actorId: null,
+    zones: zonesOf('Europe/Kyiv', null),
+  })
   const rows = await withProject(app, projectId, (trx) =>
     trx.selectFrom('deal').select('deal.id as id').where(where).execute(),
   )

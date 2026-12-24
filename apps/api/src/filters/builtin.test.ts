@@ -223,7 +223,11 @@ describe('встроенные фильтры сделок', () => {
         .selectFrom('deal')
         .select('deal.id')
         .where(
-          compileFilter('deals', filter, { actorId: admin.id, zones: zonesOf(KYIV, null), now: new Date(now) }),
+          compileFilter('deals', filter, {
+            actorId: admin.id,
+            zones: zonesOf(KYIV, null),
+            now: new Date(now),
+          }),
         )
         .execute(),
     )

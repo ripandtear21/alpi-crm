@@ -1107,6 +1107,7 @@ describe('пользовательские поля в списках и фил�
             initiatorId: admin.id,
             access,
             viewer: await resolveViewer(trx, admin.id, PROJECT_TEAMS, 'all'),
+            timeZone: null,
             params: {},
           },
         ),
