@@ -1,4 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
+import { cutText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
@@ -219,7 +220,7 @@ const SYSTEM_FIELDS: Readonly<Record<string, { field: string; value: Convert }>>
     value: (raw, m) => {
       if (!isEmpty(raw) && typeof raw !== 'string' && typeof raw !== 'number') return undefined
       const title = isEmpty(raw) ? `Pipedrive ${m.pdDealId}` : String(raw).trim()
-      return title.length > MAX_TITLE_LENGTH ? title.slice(0, MAX_TITLE_LENGTH).trimEnd() : title
+      return title.length > MAX_TITLE_LENGTH ? cutText(title, MAX_TITLE_LENGTH).trimEnd() : title
     },
   },
   value: {

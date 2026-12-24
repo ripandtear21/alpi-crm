@@ -85,6 +85,7 @@ const volume = (times: number): Volume => ({
   notes: 60 * times,
   leads: 20 * times,
   archivedLeads: 20 * times,
+  files: times,
 })
 
 /** Загрузка объёма `times`: сколько записей каждого длинного списка жило сразу. */

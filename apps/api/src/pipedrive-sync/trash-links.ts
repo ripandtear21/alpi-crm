@@ -88,6 +88,26 @@ export function deletedByUser(
   )
 }
 
+/**
+ * Сделку `table` убрала в корзину сама синхронизация. Пустого автора (trash/mark.ts) мало: у
+ * сделок, удалённых ключом API до миграции 0086, он тоже пуст. Но любое удаление в CRM — своё,
+ * массовое, вместе с контактом — пишет в журнал `deletedAt` со временем корзины, а синхронизация в
+ * журнал не пишет (withSyncProject). В журнале — миллисекунды, поэтому время сравнивается с
+ * запасом. Слитая с другой в CRM — не она.
+ */
+export const dealTrashedBySync = (table: string) => {
+  const column = (name: string) => sql.ref(`${table}.${name}`)
+  return sql<boolean>`(${column('deleted_at')} is not null and ${column('deleted_by')} is null
+    and ${column('deleted_by_api_key_id')} is null
+    and ${column('merged_into_id')} is null
+    and not exists (
+      select 1 from change_log c
+      where c.project_id = ${column('project_id')} and c.entity_type = 'deal'
+        and c.entity_id = ${column('id')} and c.field = 'deletedAt' and c.source is null
+        and abs(extract(epoch from (c.after #>> '{}')::timestamptz - ${column('deleted_at')})) < 0.002
+    ))`
+}
+
 /** Ссылки Pipedrive копии `id`, кроме ссылки `pipedriveId`: отбор `external_link`. */
 function otherLinks(entity: CopyEntity, id: string, pipedriveId: number) {
   return (eb: ExpressionBuilder<Database, 'external_link'>) =>
