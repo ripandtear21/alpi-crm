@@ -35,11 +35,17 @@ Source: пункты 13 и 14 решения владельца 2026-12-24 (`.sc
 ## Done when
 
 - [ ] Тест на каждое действие: успех, отказ по праву, по охвату и по правилу, отмена, сделка изменена после операции.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
 - [ ] Тесты переноса: обязательные поля заполнены для пустых, часть сделок не прошла, этап удалён до отмены.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
 - [ ] Тест обрыва и повтора: задача создана одна, событие одно.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
 - [ ] Тесты скрытой группы, «только чтение», чужого проекта, ключа API.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/bulk-change.test.ts` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
 - [ ] Тест экрана: перенос одной сделки с обязательными полями доводится до конца.
+  - evidence: test-run pass · `pnpm vitest run apps/web/src/routes/deals` exit 0 · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
 - [ ] Замер на 10 тыс. сделок.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/zz-bulk-bench.test.ts` exit 0, временный замер удалён; числа в «Результате» · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
 - [ ] Снимки 390 и 1440 px, обе темы: выбор действия, перенос с полями, итог с ошибками. Данные выдуманные.
 - [ ] `pnpm verify` зелёный (CI).
 
