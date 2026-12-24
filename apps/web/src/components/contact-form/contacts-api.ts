@@ -17,6 +17,29 @@ import { projectHeaders } from '../project-switcher/projects-api.ts'
 export type ContactLanguage = 'uk' | 'ru'
 export const CONTACT_LANGUAGES: readonly ContactLanguage[] = ['uk', 'ru']
 
+/** Номер контакта с подробностями (PhoneDetails в apps/api/src/contacts/phones.ts). */
+export interface PhoneDetails {
+  /** Как введён; тот же текст, что в `phones`. */
+  phone: string
+  /** E.164; null — страна не известна, номер неполный или с добавочным. */
+  international: string | null
+  /** Подпись номера («робочий»); null — нет. */
+  label: string | null
+  /** Такой же номер есть у другого клиента — в том числе у того, кого роль не видит. */
+  shared: boolean
+}
+
+/** У кого ещё есть номер (PhoneMatch в apps/api/src/contacts/phones.ts). */
+export interface PhoneMatch {
+  phone: string
+  /** Клиенты, которых роль видит; старые — первыми. */
+  contacts: { id: string; firstName: string; lastName: string | null }[]
+  /** Видимых клиентов больше, чем в `contacts`. */
+  hasMore: boolean
+  /** Номер есть и у клиента вне доступа; null — нет. */
+  outOfScope: { managerName: string | null } | null
+}
+
 /** Контакт (ContactView в apps/api/src/contacts/contacts.ts). */
 export interface ContactRecord {
   id: string
@@ -25,8 +48,12 @@ export interface ContactRecord {
   language: ContactLanguage | null
   organizationId: string | null
   possibleDuplicate: boolean
-  /** E.164, основной — первым. */
+  /** Как введены, основной — первым. */
   phones: string[]
+  /** Те же номера в том же порядке. API отдаёт всегда; нет поля — записи старых фейков тестов. */
+  phoneDetails?: PhoneDetails[]
+  /** Только в ответе на создание и правку: номера этого контакта, которые есть у других. */
+  phoneMatches?: PhoneMatch[]
   /** Основной — первым. */
   emails: string[]
   /**
@@ -130,7 +157,13 @@ export interface ContactsApi {
   access(projectId: string): Promise<ProjectAccess>
   pipelines(projectId: string): Promise<PipelineSummary[]>
   contact(projectId: string, contactId: string): Promise<ContactRecord>
+  /** Контакты по имени, телефону или email (правила быстрого поиска). */
   searchContacts(projectId: string, query: string): Promise<ContactRecord[]>
+  /** У кого уже есть номер в любой записи: клиенты в доступе и признак клиента вне доступа. */
+  phoneHolders(
+    projectId: string,
+    phone: string,
+  ): Promise<Pick<PhoneMatch, 'contacts' | 'outOfScope'>>
   /** `idempotencyKey` — один на попытку: повтор с ним второго контакта не создаёт. */
   createContact(
     projectId: string,
@@ -215,6 +248,13 @@ export function createContactsApi(
     contact: (projectId, id) => send(projectId, 'GET', contact(id)),
     searchContacts: (projectId, text) =>
       send(projectId, 'GET', `/v1/contacts?${query({ q: text, limit: '10' })}`),
+    phoneHolders: async (projectId, phone) => {
+      const page = await send<{
+        data: ContactRecord[]
+        outOfScope: PhoneMatch['outOfScope']
+      }>(projectId, 'GET', `/v1/contacts?${query({ phone })}`)
+      return { contacts: page.data, outOfScope: page.outOfScope }
+    },
     createContact: (projectId, input, idempotencyKey) =>
       send(projectId, 'POST', '/v1/contacts', input, idempotencyKey),
     updateContact: (projectId, id, input) => send(projectId, 'PUT', contact(id), input),

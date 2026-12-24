@@ -5,10 +5,11 @@ import type { ContactSearchPage } from '../contacts/contacts.ts'
 import { hiddenAmong, liveContacts, withPhoneKey, withPhoneTail } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
-import { contactsQuery, parseQuery } from './search.ts'
+import { contactsQuery, parseMatch } from './match.ts'
+import { dealsOfContactsQuery, parseQuery, type SearchResponse } from './search.ts'
 
-// Поиск по телефону на 150 тысячах контактов (тикет crm-deals/18): быстрый поиск и
-// `GET /v1/contacts?phone=` берут номера из индексов — и под row-level security роли приложения, и с
+// Поиск по телефону на 150 тысячах контактов (тикет crm-deals/18): быстрый поиск,
+// `GET /v1/contacts?phone=` и поиск клиента в окнах (тикет crm-deals/19) берут номера из индексов — и под row-level security роли приложения, и с
 // охватом «свои». Время от машины зависит, поэтому тест проверяет план, а время печатает. Номера —
 // вымышленные.
 
@@ -47,6 +48,24 @@ describe('поиск по телефону на 150 тыс. контактов',
         select ${project}, id, '612 345 678', '612345678'
         from contact where project_id = ${project} order by created_at limit ${SHARED}
       `.execute(trx)
+      await sql`
+        insert into contact_email (project_id, contact_id, email, is_primary)
+        select ${project}, id, replace(lower(first_name), 'контакт ', 'client') || '@example.com', true
+        from contact where project_id = ${project}
+      `.execute(trx)
+      await sql`
+        with p as (
+          insert into pipeline (project_id, code, name, position)
+          values (${project}, 'main', 'Продаж', 1) returning id
+        ), s as (
+          insert into stage (project_id, pipeline_id, name, position)
+          select ${project}, id, 'Новий', 1 from p returning id, pipeline_id
+        )
+        insert into deal (project_id, title, pipeline_id, stage_id, status, won_at, amount,
+          owner_id, primary_contact_id, created_at)
+        select ${project}, 'Курс', s.pipeline_id, s.id, 'won', now(), 0, ${admin.id}, c.id, c.created_at
+        from contact c, s where c.project_id = ${project}
+      `.execute(trx)
     })
     // ANALYZE берёт все строки, а не случайную их часть: по части он иногда ждёт в сто раз больше
     // найденных номеров, план читает contact целиком, и тест падал бы раз в несколько десятков.
@@ -71,7 +90,7 @@ describe('поиск по телефону на 150 тыс. контактов',
     const rows = await withProject(h.appDb, project, (trx) => query(trx).explain())
     const plan = rows.map((row) => (row as { 'QUERY PLAN': string })['QUERY PLAN']).join('\n')
     expect(plan).toContain(index)
-    expect(plan).not.toMatch(/Seq Scan on contact(_phone)?\b/)
+    expect(plan).not.toMatch(/Seq Scan on (contact(_phone|_email)?|deal)\b/)
   }
 
   it.each([
@@ -80,9 +99,55 @@ describe('поиск по телефону на 150 тыс. контактов',
     ['четыре цифры', '7512', 'contact_phone_trgm_idx'],
   ])('быстрый поиск, %s — индекс', async (_label, q, index) => {
     for (const scope of ['all', 'own'] as const) {
-      await expectIndex(index, (trx) => contactsQuery(trx, parseQuery(q), scope, viewer()))
+      await expectIndex(index, (trx) => contactsQuery(trx, parseMatch(q), scope, viewer()))
     }
   })
+
+  it.each([
+    ['полный номер', '067 107 50 00', 'contact_phone_key_idx'],
+    ['четыре цифры', '7512', 'contact_phone_trgm_idx'],
+    ['email', 'client7512@', 'contact_email_trgm_idx'],
+  ])('сделки по основному контакту, %s — индекс', async (_label, q, index) => {
+    for (const contacts of ['all', 'own'] as const) {
+      await expectIndex(index, (trx) =>
+        dealsOfContactsQuery(trx, parseQuery(q), { deals: 'all', contacts }, viewer()),
+      )
+    }
+  })
+
+  it('поиск клиента в окнах: время по 3–4 цифрам, номеру, email и имени', async () => {
+    for (const q of [
+      '751',
+      '7512',
+      '067',
+      '067 107 50 00',
+      'client7512@example.com',
+      'Контакт 7512',
+    ]) {
+      for (const [who, user] of [
+        ['адміністратор', admin],
+        ['менеджер', manager],
+      ] as const) {
+        for (const path of [
+          `/v1/contacts?limit=10&q=${encodeURIComponent(q)}`,
+          `/v1/search?deals_by_contact=true&q=${encodeURIComponent(q)}`,
+        ]) {
+          const times: number[] = []
+          let found = 0
+          for (let run = 0; run < 5; run += 1) {
+            const started = performance.now()
+            const res = await user.api('GET', path, { project })
+            expect(res.status).toBe(200)
+            const body = (await res.json()) as unknown[] | SearchResponse
+            times.push(performance.now() - started)
+            found = Array.isArray(body) ? body.length : body.deals.items.length
+          }
+          const median = times.sort((a, b) => a - b)[2] ?? 0
+          console.info(`${who}, «${q}», ${path.split('?')[0]}: ${Math.round(median)} мс, ${found}`)
+        }
+      }
+    }
+  }, 120_000)
 
   it.each([
     ['ключ', 'contact_phone_key_idx', withPhoneKey('+380671075000')],

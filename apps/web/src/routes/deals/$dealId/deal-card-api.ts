@@ -9,6 +9,7 @@ import {
   type ProjectSettings,
   readPage,
 } from '@alpi/shared'
+import type { PhoneDetails } from '../../../components/contact-form/contacts-api.ts'
 import type {
   MembersSource,
   ProjectOwner,
@@ -89,8 +90,10 @@ export interface ContactCard {
   lastName: string | null
   organizationId: string | null
   possibleDuplicate: boolean
-  /** E.164, основной — первым. */
+  /** Как введены, основной — первым. */
   phones: string[]
+  /** Подписи и «есть у другого клиента»: их показывает блок «Контакт» (record-fields.tsx). */
+  phoneDetails?: PhoneDetails[]
   emails: string[]
   /**
    * Значения пользовательских полей по коду, без скрытых от роли групп: по ним «Заповніть»
@@ -243,7 +246,12 @@ export interface DealCardApi extends MembersSource {
   lostReasonRequired(projectId: string): Promise<boolean>
   contact(projectId: string, contactId: string): Promise<ContactCard>
   searchContacts(projectId: string, query: string): Promise<ContactCard[]>
-  createContact(projectId: string, input: NewContactInput): Promise<ContactCard>
+  /** `idempotencyKey` — один на попытку: повтор с ним второго контакта не создаёт. */
+  createContact(
+    projectId: string,
+    input: NewContactInput,
+    idempotencyKey: string,
+  ): Promise<ContactCard>
   organization(projectId: string, organizationId: string): Promise<OrganizationCard>
   products(projectId: string): Promise<ProductSummary[]>
   /**
@@ -346,7 +354,8 @@ export function createDealCardApi(
       send(projectId, 'GET', `/v1/contacts/${encodeURIComponent(contactId)}`),
     searchContacts: (projectId, query) =>
       send(projectId, 'GET', `/v1/contacts?${new URLSearchParams({ q: query, limit: '10' })}`),
-    createContact: (projectId, input) => send(projectId, 'POST', '/v1/contacts', input),
+    createContact: (projectId, input, idempotencyKey) =>
+      send(projectId, 'POST', '/v1/contacts', input, idempotencyKey),
     organization: (projectId, organizationId) =>
       send(projectId, 'GET', `/v1/organizations/${encodeURIComponent(organizationId)}`),
     products: (projectId) => send(projectId, 'GET', '/v1/products?includeArchived=true'),

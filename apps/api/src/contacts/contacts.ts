@@ -41,6 +41,14 @@ import {
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import {
+  contactsQuery,
+  MAX_QUERY_LENGTH,
+  MIN_QUERY_LENGTH,
+  parseMatch,
+  rankedRows,
+  type TextMatches,
+} from '../search/match.ts'
+import {
   type ContactDependents,
   type DealsChoice,
   type DependentRecord,
@@ -1029,12 +1037,20 @@ async function purgeContact(ctx: ContactContext, id: string): Promise<Result<nul
 }
 
 /**
- * Выдача для карточек и выбора (только сессия): новые сверху, с простыми условиями. Список с
- * фильтрами — тикет 12, поиск по телефону и email — searchContacts.
+ * Выдача для карточек и выбора (только сессия). `q` — поиск клиента в окнах (тикет crm-deals/19): по
+ * имени, телефону и email, по правилам быстрого поиска (search/match.ts) и в его порядке; без `q` —
+ * новые сверху. Точный поиск по телефону и email с «чужим клиентом» — searchContacts.
  */
 async function listContacts(ctx: ContactContext, c: Ctx): Promise<Result<ContactView[]>> {
   const limit = readLimit(c.req.query('limit'))
   if (limit === undefined) return refuse(400, 'INVALID_CONTACT', { path: 'limit' })
+  const organizationId = c.req.query('organizationId')
+  if (organizationId !== undefined && !UUID.test(organizationId)) return ok([])
+  const q = c.req.query('q')?.trim() ?? ''
+  if (q.length > MAX_QUERY_LENGTH) return refuse(400, 'INVALID_CONTACT', { path: 'q' })
+  if (q.length >= MIN_QUERY_LENGTH) {
+    return ok(await matchingContacts(ctx, q, limit, organizationId))
+  }
   let query = ctx.db
     .selectFrom('contact')
     .selectAll()
@@ -1043,16 +1059,39 @@ async function listContacts(ctx: ContactContext, c: Ctx): Promise<Result<Contact
     .orderBy('created_at', 'desc')
     .orderBy('id', 'desc')
     .limit(limit)
-  const q = c.req.query('q')?.trim()
-  if (q) {
+  // Одна буква или цифра: триграммам её мало, а новые контакты с ней находятся сразу.
+  if (q !== '') {
     query = query.where(sql<boolean>`concat_ws(' ', first_name, last_name) ilike ${likePattern(q)}`)
   }
-  const organizationId = c.req.query('organizationId')
-  if (organizationId !== undefined) {
-    if (!UUID.test(organizationId)) return ok([])
-    query = query.where('organization_id', '=', organizationId)
-  }
+  if (organizationId !== undefined) query = query.where('organization_id', '=', organizationId)
   return ok(await contactViews(ctx, await query.execute()))
+}
+
+/** Первые `limit` контактов под запрос `q` — порядок быстрого поиска. */
+async function matchingContacts(
+  ctx: ContactContext,
+  q: string,
+  limit: number,
+  organizationId: string | undefined,
+): Promise<ContactView[]> {
+  const match = parseMatch(q)
+  const build = (matches?: TextMatches) => {
+    const query = contactsQuery(ctx.db, match, ctx.scope.read, ctx.viewer, matches, limit)
+    return organizationId === undefined
+      ? query
+      : query.where('organization_id', '=', organizationId)
+  }
+  const found =
+    match.kind === 'text' ? await rankedRows(ctx.db, build, limit) : await build().execute()
+  if (found.length === 0) return []
+  const order = new Map(found.map((row, index) => [row.id, index]))
+  const rows = await ctx.db
+    .selectFrom('contact')
+    .selectAll()
+    .where('id', 'in', [...order.keys()])
+    .execute()
+  rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
+  return contactViews(ctx, rows)
 }
 
 /**

@@ -1345,6 +1345,21 @@ describe('экран «Задачі»: колонки Pipedrive и выделе�
     expect((await cellOf('Дзвінок без доступу', 'Email контакту')).textContent).toBe('')
   }, 15_000)
 
+  // Тикет crm-deals/19: номер без «+» показывается, как введён, а набирается с кодом страны.
+  it('телефон контакта, введённый без «+», — без искажений', async () => {
+    screenApi = fakeTasksScreenApi(tasks, TODAY, {
+      me: ids.me,
+      menu: menuApi,
+      contacts: { [ids.contact]: { phone: '067 000-00-01 доб. 5', email: null } },
+    })
+    add('Дзвінок Ользі', { startDate: TODAY, endDate: TODAY, contactIds: [ids.contact] })
+    renderPage()
+    await shownSubjects()
+    const phone = await cellOf('Дзвінок Ользі', 'Телефон контакту')
+    const link = within(phone).getByRole('link', { name: '067 000-00-01 доб. 5' })
+    expect(link.getAttribute('href')).toBe('tel:+380670000001')
+  }, 15_000)
+
   // Тикет crm-build/24: названия приходят вместе с задачами, а не карточкой на запись.
   it('сотня связанных записей — ни одного запроса карточек; закрытая — «Немає доступу»', async () => {
     const cards = vi.spyOn(tasks, 'linkNames')

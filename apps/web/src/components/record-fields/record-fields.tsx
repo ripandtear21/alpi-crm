@@ -1,19 +1,20 @@
-import {
-  can,
-  formatPhone,
-  normalizeEmail,
-  normalizePhone,
-  type RolePermissions,
-} from '@alpi/shared'
+import { can, formatPhone, normalizeEmail, phoneText, type RolePermissions } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { type FormEvent, type KeyboardEvent, type ReactNode, useRef, useState } from 'react'
+import {
+  type FormEvent,
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
-import { PhoneNumber } from '../../ui/phone-number.tsx'
+import { PhoneLink } from '../../ui/phone-number.tsx'
 import { FormErrorNotice, useContactError } from '../contact-form/contact-form.tsx'
 import {
   CONTACT_LANGUAGES,
@@ -27,6 +28,7 @@ import { CustomFieldGroups } from '../custom-fields/custom-field-groups.tsx'
 import { customOf, ENTITY_PATH, useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldMember } from '../custom-fields/field-editor.tsx'
 import { useOwnerName, useProjectMembers } from '../custom-fields/project-members.ts'
+import { PhoneField, PhoneMatchText } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import '../contact-form/record-card.css'
 import './record-fields.css'
@@ -37,7 +39,8 @@ import './record-fields.css'
 // в шапке страниц контакта и организации (OwnerField, тикет 56). Как в Pipedrive: карандаш при
 // наведении и фокусе, Enter сохраняет, Escape отменяет. Правка уходит запросом изменения
 // контакта только с этим полем; отказ API — текстом у поля, как в форме контакта
-// (contact-form.tsx: телефон в любом формате, «чужий клієнт», дубль телефона со ссылкой).
+// (contact-form.tsx). Телефон — как введён, с подписью и пометкой «номер є в кількох клієнтів»;
+// сразу после правки вместо пометки сказано, у кого он ещё есть (тикет crm-deals/19).
 //
 // Без права «контакти: змінювати» карандашей нет. Скрытые от роли группы своих полей не приходят
 // с сервера (custom-field-groups.tsx).
@@ -49,10 +52,13 @@ import './record-fields.css'
 export type RecordFieldsMode = 'contact' | 'deal'
 
 export interface RecordFieldsProps {
-  /** Клиент контактов: правка контакта, название организации, поиск и создание организации. */
+  /**
+   * Клиент контактов: правка контакта, у кого ещё есть номер, название организации, поиск и
+   * создание организации.
+   */
   api: Pick<
     ContactsApi,
-    'updateContact' | 'organization' | 'searchOrganizations' | 'createOrganization'
+    'updateContact' | 'phoneHolders' | 'organization' | 'searchOrganizations' | 'createOrganization'
   >
   projectId: string
   contact: ContactRecord
@@ -102,8 +108,8 @@ export function RecordFields({
       <dl className="record-card__rows">
         {mode === 'contact' && <NameRow {...row} field="firstName" />}
         {mode === 'contact' && <NameRow {...row} field="lastName" />}
-        <KeysRow {...row} field="phones" />
-        <KeysRow {...row} field="emails" />
+        <KeysRow {...row} api={api} projectId={projectId} field="phones" />
+        <KeysRow {...row} api={api} projectId={projectId} field="emails" />
         <LanguageRow {...row} />
         <OrganizationRow
           {...row}
@@ -345,8 +351,31 @@ interface KeyRow {
   value: string
 }
 
+/** Подробности номера `phone` контакта: подпись и есть ли он у другого клиента. */
+const detailsOf = (contact: ContactRecord, phone: string) =>
+  contact.phoneDetails?.find((item) => item.phone === phone)
+
+/** Под номером: он есть и у другого клиента; сразу после правки — у кого. */
+function SharedPhoneNote({ contact, phone }: { contact: ContactRecord; phone: string }) {
+  const { t } = useTranslation('contact-card')
+  const match = contact.phoneMatches?.find((item) => item.phone === phone)
+  if (!match && !detailsOf(contact, phone)?.shared) return null
+  return (
+    <span className="record-field__note">
+      {match ? <PhoneMatchText match={match} /> : t('phoneHint.shared')}
+    </span>
+  )
+}
+
 /** Телефоны или email списком: первый — основной, любой можно сделать основным или убрать. */
-function KeysRow({ contact, canEdit, save, field }: RowProps & { field: 'phones' | 'emails' }) {
+function KeysRow({
+  api,
+  projectId,
+  contact,
+  canEdit,
+  save,
+  field,
+}: RowProps & Pick<RecordFieldsProps, 'api' | 'projectId'> & { field: 'phones' | 'emails' }) {
   const { t } = useTranslation('contact-card')
   const edit = useRowEdit(save)
   const nextKey = useRef(0)
@@ -359,8 +388,12 @@ function KeysRow({ contact, canEdit, save, field }: RowProps & { field: 'phones'
   const [errors, setErrors] = useState<Record<number, string>>({})
   const label = phone ? t('side.phone') : t('side.email')
   const invalidText = phone ? t('form.invalidPhone') : t('form.invalidEmail')
-  const normalize = phone ? normalizePhone : normalizeEmail
+  const normalize = phone ? phoneText : normalizeEmail
   const filled = () => rows.filter((row) => row.value.trim() !== '')
+  const change = (row: KeyRow, value: string) => {
+    setRows(rows.map((r) => (r.key === row.key ? { ...r, value } : r)))
+    setErrors({})
+  }
 
   const submit = () => {
     const bad: Record<number, string> = {}
@@ -372,7 +405,8 @@ function KeysRow({ contact, canEdit, save, field }: RowProps & { field: 'phones'
     const sent = filled().map((row) => row.value.trim())
     const same =
       sent.length === values.length &&
-      sent.every((value, index) => normalize(value) === values[index])
+      // Форма показывает номер с «+» по группам (formatPhone): не тронутый — не правка.
+      sent.every((value, index) => normalize(value) === values[index] || value === shown[index])
     if (same) {
       edit.close()
       return
@@ -396,14 +430,24 @@ function KeysRow({ contact, canEdit, save, field }: RowProps & { field: 'phones'
     ) : (
       <span className="record-field__list">
         {values.map((value, index) => (
-          <span key={value} className="record-field__item">
-            <a href={phone ? `tel:${value}` : `mailto:${value}`} title={shown[index]}>
-              {phone ? <PhoneNumber value={value} /> : value}
-            </a>
-            {index === 0 && values.length > 1 && (
-              <span className="record-card__muted">{t('side.primary')}</span>
-            )}
-          </span>
+          <Fragment key={value}>
+            <span className="record-field__item">
+              {phone ? (
+                <PhoneLink value={value} />
+              ) : (
+                <a href={`mailto:${value}`} title={value}>
+                  {value}
+                </a>
+              )}
+              {phone && detailsOf(contact, value)?.label && (
+                <span className="record-card__muted">{detailsOf(contact, value)?.label}</span>
+              )}
+              {index === 0 && values.length > 1 && (
+                <span className="record-card__muted">{t('side.primary')}</span>
+              )}
+            </span>
+            {phone && <SharedPhoneNote contact={contact} phone={value} />}
+          </Fragment>
         ))}
       </span>
     )
@@ -427,30 +471,30 @@ function KeysRow({ contact, canEdit, save, field }: RowProps & { field: 'phones'
       <div className="record-form__keys">
         {rows.map((row, index) => (
           <div key={row.key} className="record-form__key">
-            <Field
-              label={
-                index === 0
-                  ? phone
-                    ? t('form.phonePrimary')
-                    : t('form.emailPrimary')
-                  : phone
-                    ? t('form.phone')
-                    : t('form.email')
-              }
-              error={errors[index]}
-            >
-              <Input
-                type={phone ? 'tel' : 'email'}
+            {phone ? (
+              <PhoneField
+                api={api}
+                projectId={projectId}
+                contactId={contact.id}
+                label={index === 0 ? t('form.phonePrimary') : t('form.phone')}
+                error={errors[index]}
                 value={row.value}
-                onChange={(event) => {
-                  setRows(
-                    rows.map((r) => (r.key === row.key ? { ...r, value: event.target.value } : r)),
-                  )
-                  setErrors({})
-                }}
+                onChange={(value) => change(row, value)}
                 autoFocus={index === 0}
               />
-            </Field>
+            ) : (
+              <Field
+                label={index === 0 ? t('form.emailPrimary') : t('form.email')}
+                error={errors[index]}
+              >
+                <Input
+                  type="email"
+                  value={row.value}
+                  onChange={(event) => change(row, event.target.value)}
+                  autoFocus={index === 0}
+                />
+              </Field>
+            )}
             <div className="record-form__key-actions">
               {index > 0 && (
                 <Button

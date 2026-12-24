@@ -119,6 +119,29 @@
   white-space: nowrap;
 }
 
+/* Несколько номеров или email — каждый с новой строки: рядом с номером стоит его подпись, а под ним
+   пометка «номер є в кількох клієнтів» (тикет crm-deals/19). */
+.record-field__list {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+/* Подпись не помещается рядом с номером — переходит под него, а номер остаётся целым. */
+.record-field__list .record-field__item {
+  flex-wrap: wrap;
+}
+
+.record-field__list .record-card__muted {
+  margin-left: 0;
+}
+
+.record-field__note {
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .record-field__empty {
   color: var(--ink-3);
   font-size: 14px;

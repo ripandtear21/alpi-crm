@@ -1,13 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { contactName } from '../../../../components/contact-form/contact-form.tsx'
 import { useCustomFieldName } from '../../../../components/merge/custom-field-name.ts'
 import { useMergeErrorText } from '../../../../components/merge/undo-merge.tsx'
+import { contactParts, HintLine } from '../../../../components/phone-field/contact-hint.tsx'
 import { projectQueryKey } from '../../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../../format/format-provider.tsx'
 import { Button } from '../../../../ui/button.tsx'
 import { Combobox } from '../../../../ui/combobox.tsx'
 import { Dialog } from '../../../../ui/dialog.tsx'
+import { useSearchReady } from '../../../../use-settled.ts'
 import type { DealCard } from '../deal-card-api.ts'
 import { dropMovedTasks } from '../handed-over.tsx'
 import { type DealHit, type DealMergePreview, useDealMergesApi } from './deal-merges-api.tsx'
@@ -46,6 +49,34 @@ function useFieldLabel(projectId: string) {
   }
 }
 
+/** Начинается ли название с имени клиента целиком: «Іван» — не начало «Іванна — курс». */
+function startsWithName(title: string, name: string): boolean {
+  const text = title.trim().toLocaleLowerCase()
+  const start = name.trim().toLocaleLowerCase()
+  return start !== '' && text.startsWith(start) && !/^[\p{L}\p{N}]/u.test(text.slice(start.length))
+}
+
+/**
+ * Чья сделка (имя и номер клиента) и её состояние: сделки одного названия иначе не различить. Имя,
+ * с которого начинается название, не повторяется.
+ */
+function DealHitHint({ hit, query }: { hit: DealHit; query: string }) {
+  const { t } = useTranslation('deal-card')
+  const status = hit.archivedAt === null ? t(`status.${hit.status}`) : t('status.archived')
+  const name = hit.contact ? contactName(hit.contact) : ''
+  return (
+    <HintLine
+      parts={[
+        ...(name === '' || startsWithName(hit.title, name)
+          ? []
+          : [{ key: 'name', content: name, cut: true }]),
+        ...(hit.contact ? contactParts(hit.contact, query) : []),
+        { key: 'status', content: status },
+      ]}
+    />
+  )
+}
+
 export function MergeDealDialog({
   projectId,
   deal,
@@ -68,11 +99,12 @@ export function MergeDealDialog({
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const text = search.trim()
+  const searchReady = useSearchReady(text)
 
   const suggestions = useQuery({
     queryKey: projectQueryKey(projectId, 'deal-merge', 'deal-search', text),
     queryFn: () => merges.searchDeals(projectId, text),
-    enabled: chosen === null && text.length >= 2,
+    enabled: searchReady && chosen === null && text.length >= 2,
     retry: false,
   })
   const current: DealSide = deal
@@ -125,6 +157,7 @@ export function MergeDealDialog({
     >
       {chosen === null ? (
         <Combobox
+          records
           label={t('merge.search')}
           placeholder={t('merge.searchPlaceholder')}
           value={search}
@@ -134,7 +167,7 @@ export function MergeDealDialog({
             .map((hit) => ({
               id: hit.id,
               label: hit.title,
-              hint: hit.archivedAt === null ? t(`status.${hit.status}`) : t('status.archived'),
+              hint: <DealHitHint hit={hit} query={text} />,
             }))}
           onSelect={(option) => {
             setChosen(suggestions.data?.find((hit) => hit.id === option.id) ?? null)
