@@ -164,9 +164,10 @@ it('запись товаров сделки читает её строки, а 
       )
       const plan = rows[0]?.['QUERY PLAN'][0].Plan
       if (!plan) throw new Error('нет плана')
-      expect(mostRows(plan), text).toBeLessThanOrEqual(4)
+      expect.soft(mostRows(plan), text).toBeLessThanOrEqual(4)
       // Обход всего индекса строк не показывает — только страницы.
-      expect(plan['Shared Hit Blocks'] + plan['Shared Read Blocks'], text).toBeLessThan(100)
+      const pages = plan['Shared Hit Blocks'] + plan['Shared Read Blocks']
+      expect.soft(pages, text).toBeLessThan(100)
     }
   })
 })
