@@ -1,4 +1,4 @@
-import type { MemberListEntry } from '@alpi/shared'
+import { type MemberListEntry, PROJECT_HEADER } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -13,6 +13,9 @@ import { tasksQueryKey } from '../../components/task-form/tasks-api-context.tsx'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
+import { createApiKeysApi } from './api-keys-api.ts'
+import { accessOf } from './fake-access.ts'
+import { type FakeApiKeysApi, fakeApiKeysApi } from './fake-api-keys-api.ts'
 import {
   type FakeMembersApi,
   fakeMembersApi,
@@ -22,6 +25,7 @@ import {
 import { fakeRolesApi } from './fake-roles-api.ts'
 import { type FakeHistoryApi, fakeHistoryApi } from './history/fake-history-api.ts'
 import { HistoryApiProvider } from './history/history-api.tsx'
+import { RolesApiError } from './roles-api.ts'
 
 // Экраны «Настройки → пользователи» и «Настройки → команды» в настоящем дереве маршрутов
 // (вошедший пользователь, подставные API).
@@ -32,6 +36,7 @@ async function renderAt(
   members: FakeMembersApi = fakeMembersApi(),
   history: FakeHistoryApi = fakeHistoryApi(),
   queryClient = new QueryClient(),
+  apiKeys: FakeApiKeysApi = fakeApiKeysApi(),
 ) {
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -39,6 +44,7 @@ async function renderAt(
     projects: fakeProjectsApi(),
     roles: fakeRolesApi(),
     members,
+    apiKeys,
     queryClient,
   })
   render(
@@ -428,6 +434,186 @@ function withTwoTeams(): FakeMembersApi {
 }
 
 const WARNING = /^Користувач буде в кількох командах/
+
+describe('ключи API отключённого сотрудника (тикет crm-build/29)', () => {
+  const LIST = 'Активні ключі API, які створив користувач'
+
+  /** Два действующих ключа Олены, её отозванный и ключ владельца. */
+  function withKeys(): FakeApiKeysApi {
+    const api = fakeApiKeysApi()
+    const [sample] = api.keys
+    if (!sample) throw new Error('нет ключа-образца')
+    const createdBy = { id: 'user-2', name: 'Олена' }
+    api.keys = [
+      { ...sample, id: 'key-site', name: 'Сайт', createdBy },
+      {
+        ...sample,
+        id: 'key-n8n',
+        name: 'n8n',
+        createdBy,
+        lastUsedAt: '2026-12-20T09:30:00.000Z',
+      },
+      {
+        ...sample,
+        id: 'key-old',
+        name: 'Старий',
+        createdBy,
+        revokedAt: '2026-12-01T00:00:00.000Z',
+      },
+      { ...sample, id: 'key-owner', name: 'Ключ власника' },
+    ]
+    return api
+  }
+
+  const open = (
+    apiKeys: FakeApiKeysApi,
+    { members = fakeMembersApi(), language = 'uk' as Language } = {},
+  ) => renderAt('/settings/users', language, members, fakeHistoryApi(), undefined, apiKeys)
+
+  async function disableOlena(title = 'Ключі API: Олена') {
+    fireEvent.click(await screen.findByRole('button', { name: 'Вимкнути Олена' }))
+    return within(await screen.findByRole('dialog', { name: title }))
+  }
+
+  it('отключение без отзыва: в окне только действующие ключи, ничего не отозвано; список доступен и потом', async () => {
+    const keys = withKeys()
+    const members = await open(keys)
+    const dialog = await disableOlena()
+    const list = within(await dialog.findByRole('region', { name: LIST }))
+    const rows = list.getAllByRole('listitem').map((row) => row.textContent)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toContain('СайтЩе не використовувався')
+    expect(rows[1]).toMatch(/^n8nОстаннє використання: .*2026/)
+    expect(list.getByText(/замініть його/)).toBeTruthy()
+    // Начала секрета в окне нет.
+    expect(list.queryByText(/alpi_/)).toBeNull()
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Закрити' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(members.members.find((m) => m.userId === 'user-2')?.disabled).toBe(true)
+    expect(keys.calls).toEqual([])
+
+    // Тот же список — кнопкой у отключённого; у действующего кнопки нет.
+    expect(screen.queryByRole('button', { name: 'Ключі API: Власник' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Ключі API: Олена' }))
+    const again = within(await screen.findByRole('dialog', { name: 'Ключі API: Олена' }))
+    expect(within(await again.findByRole('region', { name: LIST })).getByText('n8n')).toBeTruthy()
+  })
+
+  it('отзыв одного ключа — после подтверждения; другой остаётся', async () => {
+    const keys = withKeys()
+    await open(keys)
+    const dialog = await disableOlena()
+    const revoke = await dialog.findByRole('button', { name: 'Відкликати ключ «Сайт»' })
+
+    // Отмена подтверждения ничего не отзывает и окно ключей не закрывает.
+    fireEvent.click(revoke)
+    const confirm = () => screen.findByRole('dialog', { name: 'Відкликати ключ «Сайт»?' })
+    fireEvent.click(within(await confirm()).getByRole('button', { name: 'Скасувати' }))
+    expect(keys.calls).toEqual([])
+    expect(screen.getByRole('dialog', { name: 'Ключі API: Олена' })).toBeTruthy()
+
+    fireEvent.click(revoke)
+    fireEvent.click(within(await confirm()).getByRole('button', { name: 'Відкликати' }))
+    expect(await dialog.findByText('Ключ «Сайт» відкликано.')).toBeTruthy()
+    expect(keys.calls).toEqual([{ method: 'revoke', keyId: 'key-site' }])
+    await waitFor(() => expect(dialog.queryByText('Сайт')).toBeNull())
+    expect(dialog.getByText('n8n')).toBeTruthy()
+  })
+
+  it('отказ отзыва — текстом в окне, список перечитан', async () => {
+    const keys = withKeys()
+    await open(keys)
+    const dialog = await disableOlena()
+    fireEvent.click(await dialog.findByRole('button', { name: 'Відкликати ключ «Сайт»' }))
+    // Тем временем ключ отозвал другой администратор.
+    keys.failNextWith = 'API_KEY_REVOKED'
+    for (const key of keys.keys) if (key.id === 'key-site') key.revokedAt = '2026-12-24T00:00:00Z'
+    const confirm = within(await screen.findByRole('dialog', { name: 'Відкликати ключ «Сайт»?' }))
+    fireEvent.click(confirm.getByRole('button', { name: 'Відкликати' }))
+    expect((await dialog.findByRole('alert')).textContent).toBe('Ключ уже відкликано.')
+    await waitFor(() => expect(dialog.queryByText('Сайт')).toBeNull())
+  })
+
+  it('есть и записи, и ключи: ключи — в окне передачи, передать можно не отзывая', async () => {
+    const keys = withKeys()
+    const members = fakeMembersApi()
+    members.records['user-2'] = { deals: 1, tasks: 0, contacts: 0, organizations: 0 }
+    await open(keys, { members })
+    const dialog = await disableOlena('Передати записи: Олена')
+    expect(await dialog.findByRole('region', { name: LIST })).toBeTruthy()
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Власник' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
+    expect(await dialog.findByText('Готово: передано 1 з 1.')).toBeTruthy()
+    expect(keys.calls).toEqual([])
+  })
+
+  it('ключей нет: в окне передачи раздела нет; по кнопке окно говорит, что ключей нет (ru)', async () => {
+    const members = fakeMembersApi()
+    members.records['user-2'] = { deals: 1, tasks: 0, contacts: 0, organizations: 0 }
+    const keys = fakeApiKeysApi()
+    const asked = vi.spyOn(keys, 'activeOf')
+    await open(keys, { members, language: 'ru' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Отключить Олена' }))
+    const transfer = within(await screen.findByRole('dialog', { name: 'Передать записи: Олена' }))
+    await waitFor(() => expect(asked).toHaveBeenCalled())
+    await waitFor(() => expect(transfer.queryByText(/ключ(?!ён)/i)).toBeNull())
+    fireEvent.click(transfer.getByRole('button', { name: 'Закрыть' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Ключи API: Олена' }))
+    const own = within(await screen.findByRole('dialog', { name: 'Ключи API: Олена' }))
+    expect(
+      await own.findByText('Активных ключей API, которые создал этот пользователь, нет.'),
+    ).toBeTruthy()
+    expect(own.queryByRole('listitem')).toBeNull()
+  })
+
+  it.each([true, false])(
+    'нет права на ключи: окно одинаково отсылает к администратору, есть ключи (%s) или нет',
+    async (has) => {
+      const keys = has ? withKeys() : fakeApiKeysApi()
+      const asked = vi.spyOn(keys, 'activeOf')
+      const access = { ...accessOf('admin'), isAdmin: false, userId: 'user-3' }
+      access.permissions.actions.integrations = []
+      await open(keys, { members: fakeMembersApi({ access }) })
+      const dialog = await disableOlena()
+      expect(
+        dialog.getByText(
+          'Чи залишилися ключі API, які створив цей користувач, перевіряє адміністратор проєкту.',
+        ),
+      ).toBeTruthy()
+      expect(dialog.queryByRole('listitem')).toBeNull()
+      expect(dialog.queryByText(/n8n|Сайт/)).toBeNull()
+      expect(asked).not.toHaveBeenCalled()
+      fireEvent.click(dialog.getByRole('button', { name: 'Закрити' }))
+      expect(await screen.findByRole('button', { name: 'Увімкнути Олена' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Ключі API: Олена' })).toBeNull()
+    },
+  )
+
+  it('список ключей не пришёл: сотрудник отключён, окно говорит об ошибке и повторяет запрос', async () => {
+    const keys = withKeys()
+    const answer = keys.activeOf
+    keys.activeOf = async () => {
+      throw new RolesApiError(500, 'INTERNAL')
+    }
+    const members = await open(keys)
+    const dialog = await disableOlena()
+    const alert = await dialog.findByRole('alert')
+    expect(members.members.find((m) => m.userId === 'user-2')?.disabled).toBe(true)
+    keys.activeOf = answer
+    fireEvent.click(within(alert).getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await dialog.findByText('n8n')).toBeTruthy()
+  })
+
+  it('клиент спрашивает ключи только этого сотрудника в текущем проекте', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json([]))
+    await createApiKeysApi(fetchImpl).activeOf(PROJECT_ALPI.id, 'user/2')
+    const [url, init] = fetchImpl.mock.calls[0] ?? []
+    expect(url).toBe('/api/v1/api-keys?activeOf=user%2F2')
+    expect(new Headers(init?.headers).get(PROJECT_HEADER)).toBe(PROJECT_ALPI.id)
+  })
+})
 
 describe('несколько команд у сотрудника (тикет crm-build/30)', () => {
   it('пользователи: окно выбора команд предупреждает о видимости, сохраняет разницу; в строке обе команды', async () => {

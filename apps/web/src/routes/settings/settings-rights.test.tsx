@@ -7,7 +7,7 @@ import type {
 } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
@@ -348,6 +348,30 @@ describe('кнопки — по каждому действию отдельно
     for (const box of within(root).getAllByRole('checkbox') as HTMLInputElement[]) {
       expect(box.disabled).toBe(true)
     }
+  })
+
+  it('пользователи: ключи API отключённого — только с правом «інтеграції» (тикет crm-build/29)', async () => {
+    const disableOlena = ({ members }: Apis) => {
+      const olena = members.members[1]
+      if (olena) olena.disabled = true
+    }
+    open('/settings/users', custom({ users_roles: ALL }), disableOlena)
+    const root = await section('Користувачі')
+    expect(button(root, 'Увімкнути Олена')).toBeTruthy()
+    expect(button(root, 'Ключі API: Олена')).toBeNull()
+    cleanup()
+
+    // Смотреть можно, отозвать — нет.
+    open('/settings/users', custom({ users_roles: ALL, integrations: ['view'] }), (all) => {
+      disableOlena(all)
+      for (const key of all.apiKeys.keys) key.createdBy = { id: 'user-2', name: 'Олена' }
+    })
+    const allowed = await section('Користувачі')
+    expect(button(allowed, 'Ключі API: Власник')).toBeNull()
+    fireEvent.click(button(allowed, 'Ключі API: Олена') as HTMLElement)
+    const dialog = within(await screen.findByRole('dialog', { name: 'Ключі API: Олена' }))
+    expect(await dialog.findByText('n8n')).toBeTruthy()
+    expect(dialog.queryByRole('button', { name: /^Відкликати/ })).toBeNull()
   })
 
   it('пользователи: не администратор не меняет себя, администратора и команды', async () => {

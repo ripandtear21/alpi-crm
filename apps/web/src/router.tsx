@@ -638,8 +638,8 @@ const membersRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'settings/users',
   component: function MembersRoute() {
-    const { members, roles } = membersRoute.useRouteContext()
-    return <MembersPage api={members} roles={roles} />
+    const { members, roles, apiKeys } = membersRoute.useRouteContext()
+    return <MembersPage api={members} roles={roles} keys={apiKeys} />
   },
 })
 
