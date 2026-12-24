@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withProject } from '@alpi/db'
-import { fullPermissions } from '@alpi/shared'
+import { type AuditPage, fullPermissions } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
@@ -467,6 +467,49 @@ describe('изоляция', () => {
       expect((await close(admin, 'alpi', wrong)).status).toBe(404)
     }
     expect((await lineOf(1027))?.id).toBe(id)
+  })
+
+  // Воронки роли (тикет crm-build/33): все права ещё не администратор, а журнал воронку не открывает.
+  it('роль с закрытой воронкой сделки не видит ни строки, ни записи о закрытии; администратору открыты все', async () => {
+    const alpi = projectOf(base, 'alpi')
+    await make(1039, 'notes')
+    await go('franch', 1039)
+    const id = await lineIdOf(1039)
+    const copy = await h.owner
+      .selectFrom('deal')
+      .select(['id', 'pipeline_id'])
+      .where('id', '=', await idOf(base, 'alpi', 'deal', 1039))
+      .executeTakeFirstOrThrow()
+    const other = await h.owner
+      .insertInto('pipeline')
+      .values({ project_id: alpi, code: 'inshi', name: 'Інша', position: 100 })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const member = async (pipelines: string[]) => {
+      const user = await h.signIn()
+      const role = await createRole(h, alpi, { ...fullPermissions(), pipelines })
+      await h.owner
+        .insertInto('project_member')
+        .values({ project_id: alpi, user_id: user.id, role_id: role })
+        .execute()
+      return user
+    }
+    const closed = await member([other.id])
+    const open = await member([copy.pipeline_id])
+    for (const user of [closed, open]) {
+      expect((await issues(user, 'alpi')).status).toBe(403)
+      expect((await close(user, 'alpi', id)).status).toBe(403)
+    }
+    expect((await close(admin, 'alpi', id)).status).toBe(204)
+    const journal = async (user: SignedInUser) => {
+      const path = '/audit?action=pipedrive_issue.closed&limit=100'
+      const res = await user.call(app, 'GET', path, { project: alpi })
+      expect(res.status).toBe(200)
+      return ((await res.json()) as AuditPage).items.filter((item) => item.entityId === copy.id)
+    }
+    expect(await journal(closed)).toEqual([])
+    expect(await journal(open)).toHaveLength(1)
+    expect(await journal(admin)).toHaveLength(1)
   })
 })
 
