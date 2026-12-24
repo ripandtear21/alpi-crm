@@ -16,7 +16,7 @@ import { loadBench, openBase } from './load-bench.ts'
 // меняется. Правила уборки проверяет packages/db/src/testing/leftovers.test.ts.
 describe('временные папки выгрузок', () => {
   const own = realpathSync(mkdtempSync(join(tmpdir(), 'alpi-load-bench-')))
-  const old = new Date(Date.now() - 3 * 60 * 60 * 1000)
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
 
   beforeAll(() => {
     vi.stubEnv('TMPDIR', own)

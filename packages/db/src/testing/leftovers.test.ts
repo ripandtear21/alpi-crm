@@ -22,7 +22,8 @@ import { startTestDatabase, type TestDatabase } from './index.ts'
 import { createTempDir, DATABASE_DIRS, removeLeftovers } from './leftovers.ts'
 
 const HOUR = 60 * 60 * 1000
-const OLD = 3 * HOUR
+/** Старше суток: брошенная и без записи о прогоне. */
+const OLD = 25 * HOUR
 const MINUTE = 60 * 1000
 const interruptedRun = fileURLToPath(new URL('./fixtures/interrupted-run.ts', import.meta.url))
 
@@ -117,16 +118,25 @@ describe('уборка папок прерванных прогонов', () => 
     expect(warnings()).toEqual([])
   })
 
-  it('моложе двух часов — остаётся; считается и время папки данных', async () => {
-    await folder('alpi-pg-young1', { age: 2 * HOUR - 5 * MINUTE })
-    await folder('alpi-pg-older1', { age: 2 * HOUR + 5 * MINUTE })
-    const stopped = await folder('alpi-pg-ended1')
+  it('моложе двух часов, а без записи о прогоне моложе суток — остаётся; считается и время папки данных', async () => {
+    const owner = { pid: await deadPid(), started: 'Thu Dec 24 09:00:00 2026' }
+    await folder('alpi-pg-young1', { owner, age: 2 * HOUR - 5 * MINUTE })
+    await folder('alpi-pg-older1', { owner, age: 2 * HOUR + 5 * MINUTE })
+    await folder('alpi-pg-young2', { age: 24 * HOUR - 5 * MINUTE })
+    await folder('alpi-pg-older2', { age: 24 * HOUR + 5 * MINUTE })
+    await folder('alpi-pg-young3', { owner: '{"pid":', age: 24 * HOUR - 5 * MINUTE })
+    const stopped = await folder('alpi-pg-ended1', { owner })
     // Сервер работал долго и только что остановлен: прогон ещё убирает за собой сам.
     await utimes(path.join(stopped, 'data'), new Date(), new Date())
 
     await clean()
 
-    expect(await left()).toEqual(['alpi-pg-ended1', 'alpi-pg-young1'])
+    expect(await left()).toEqual([
+      'alpi-pg-ended1',
+      'alpi-pg-young1',
+      'alpi-pg-young2',
+      'alpi-pg-young3',
+    ])
     expect(warnings()).toEqual([])
   })
 
@@ -255,46 +265,49 @@ describe('уборка папок прерванных прогонов', () => 
     expect(await answers(url)).toBe(true)
   }, 120_000)
 
-  it.each([
-    'прогон завершился',
-    'номер прогона достался другому процессу',
-  ])('сервер без родителя (%s) остановлен, папка убрана; два одновременных запуска проходят', async (state) => {
-    const run = spawn(process.execPath, [interruptedRun, parentDir], {
-      stdio: ['ignore', 'pipe', 'inherit'],
-    })
-    children.push(run)
-    await once(run.stdout, 'data')
-    const [name = ''] = await left()
-    const dir = path.join(parentDir, name)
-    const pid = await serverPid(dir)
-    orphans.push(pid)
-    run.kill('SIGKILL')
-    await once(run, 'exit')
-    expect(isAlive(pid)).toBe(true)
-    if (state !== 'прогон завершился') {
-      const started = 'Thu Dec 24 09:00:00 2020'
-      await writeFile(path.join(dir, 'owner.json'), JSON.stringify({ pid: process.pid, started }))
-    }
+  it.each(['прогон завершился', 'номер прогона достался другому процессу'])(
+    'сервер без родителя (%s) остановлен, папка убрана; два одновременных запуска проходят',
+    async (state) => {
+      const run = spawn(process.execPath, [interruptedRun, parentDir], {
+        stdio: ['ignore', 'pipe', 'inherit'],
+      })
+      children.push(run)
+      await once(run.stdout, 'data')
+      const [name = ''] = await left()
+      const dir = path.join(parentDir, name)
+      const pid = await serverPid(dir)
+      orphans.push(pid)
+      run.kill('SIGKILL')
+      await once(run, 'exit')
+      expect(isAlive(pid)).toBe(true)
+      if (state !== 'прогон завершился') {
+        const started = 'Thu Dec 24 09:00:00 2020'
+        await writeFile(path.join(dir, 'owner.json'), JSON.stringify({ pid: process.pid, started }))
+      }
 
-    // Прогон прерван недавно — сервер и папка на месте.
-    await clean()
-    expect(await left()).toEqual([name])
-    expect(isAlive(pid)).toBe(true)
+      // Прогон прерван недавно — сервер и папка на месте.
+      await clean()
+      expect(await left()).toEqual([name])
+      expect(isAlive(pid)).toBe(true)
 
-    await setAge(dir, OLD)
-    for (const other of ['alpi-pg-aaaaaa', 'alpi-pg-bbbbbb', 'alpi-pg-cccccc']) await folder(other)
-    const started = await Promise.all([
-      startTestDatabase({ parentDir }),
-      startTestDatabase({ parentDir }),
-    ])
-    databases.push(...started)
+      await setAge(dir, OLD)
+      for (const other of ['alpi-pg-aaaaaa', 'alpi-pg-bbbbbb', 'alpi-pg-cccccc']) {
+        await folder(other)
+      }
+      const started = await Promise.all([
+        startTestDatabase({ parentDir }),
+        startTestDatabase({ parentDir }),
+      ])
+      databases.push(...started)
 
-    expect(isAlive(pid)).toBe(false)
-    expect(await left()).toHaveLength(2)
-    for (const db of started) expect(await answers(db.connectionString)).toBe(true)
-    expect(warnings().filter((text) => !text.startsWith('Останавливаем PostgreSQL'))).toEqual([])
-    expect(warnings()).toContainEqual(expect.stringContaining(String(pid)))
-  }, 180_000)
+      expect(isAlive(pid)).toBe(false)
+      expect(await left()).toHaveLength(2)
+      for (const db of started) expect(await answers(db.connectionString)).toBe(true)
+      expect(warnings().filter((text) => !text.startsWith('Останавливаем PostgreSQL'))).toEqual([])
+      expect(warnings()).toContainEqual(expect.stringContaining(String(pid)))
+    },
+    180_000,
+  )
 
   it('две уборки сразу: каждую папку убирает одна, вторая её пропускает', async () => {
     const names = Array.from({ length: 30 }, (_, i) => `alpi-pg-${String(i).padStart(6, 'x')}`)
@@ -334,7 +347,7 @@ describe('уборка папок прерванных прогонов', () => 
     const claimed = `alpi-pg-aaaaaa-removing-${process.pid}`
     expect(await left()).toEqual([claimed, path.basename(dir)].sort())
     expect(warnings()).toEqual([expect.stringMatching(/alpi-pg-aaaaaa оставлена: E/)])
-    // Через два часа её возьмёт следующий запуск, а сейчас соседи не трогают.
+    // Её возьмёт следующий запуск, но не сейчас: время папки новое.
     expect(Date.now() - (await lstat(path.join(parentDir, claimed))).mtimeMs).toBeLessThan(HOUR)
     await chmod(path.join(parentDir, claimed, 'data'), 0o700)
   }, 120_000)

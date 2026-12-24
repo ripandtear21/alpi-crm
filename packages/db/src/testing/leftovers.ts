@@ -18,8 +18,9 @@ import { promisify } from 'node:util'
 //
 // Главное — не удалить чужое и живое. Папка убирается, только если верно всё: имя дал mkdtemp этой
 // обвязки, внутри лишь то, что она создаёт, владелец — тот же пользователь, больше двух часов в ней
-// ничего не появлялось, её прогон завершился и сервера нет. Любое сомнение — папка остаётся, в
-// выводе предупреждение. Ошибка уборки тесты не роняет.
+// ничего не появлялось, её прогон завершился и сервера нет. Нет записи о прогоне — ждём сутки:
+// прогон мог просто спать вместе с компьютером. Любое сомнение — папка остаётся, в выводе
+// предупреждение. Ошибка уборки тесты не роняет.
 //
 // Процессы узнаём у `ps`: ключи -ww, -o и -p и формат lstart при LC_ALL=C у macOS и Linux одни.
 // Временная папка macOS — за ссылкой (/var → /private/var), поэтому путь сверяется в обоих видах.
@@ -40,7 +41,10 @@ interface Owner {
 }
 
 const OWNER_FILE = 'owner.json'
-const MIN_AGE_MS = 2 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+const MIN_AGE_MS = 2 * HOUR_MS
+/** Для папки без записи о прогоне: завершился он или нет, не узнать. */
+const MIN_AGE_UNKNOWN_MS = 24 * HOUR_MS
 /** Дольше новую папку не берём: остальные уберёт следующий запуск, а тесты не ждут. */
 const BUDGET_MS = 10_000
 const STOP_SERVER_MS = 10_000
@@ -109,7 +113,9 @@ async function removeLeftover(
   // lstat: символическая ссылка — не папка, даже если ведёт в папку.
   const info = await lstat(dir)
   if (!info.isDirectory()) throw new Error('это не папка')
-  if (info.uid !== uid || !isOld(info.mtimeMs)) return
+  if (info.uid !== uid) return
+  let changed = info.mtimeMs
+  if (!isOlder(changed, MIN_AGE_MS)) return
 
   for (const entry of await readdir(dir)) {
     if (entry !== OWNER_FILE && !kind.contents.test(entry)) {
@@ -118,16 +124,17 @@ async function removeLeftover(
     const inner = await lstat(path.join(dir, entry))
     if (inner.isSymbolicLink()) throw new Error(`${entry} — символическая ссылка`)
     // Время папки данных меняют запуск и остановка сервера: прогон мог только что закончиться.
-    if (!isOld(inner.mtimeMs)) return
+    changed = Math.max(changed, inner.mtimeMs)
   }
+  if (!isOlder(changed, MIN_AGE_MS)) return
 
   const owner = await readOwner(dir)
-  if (owner && (await isRunning(owner))) return
+  if (owner ? await isRunning(owner) : !isOlder(changed, MIN_AGE_UNKNOWN_MS)) return
   await stopOrphan(dir, real, owner, uid)
   await claimAndRemove(dir)
 }
 
-const isOld = (mtimeMs: number) => Date.now() - mtimeMs > MIN_AGE_MS
+const isOlder = (mtimeMs: number, age: number) => Date.now() - mtimeMs > age
 
 /** Запись о прогоне; её нет или она не дописана — null. */
 async function readOwner(dir: string): Promise<Owner | null> {
@@ -178,7 +185,9 @@ async function stopOrphan(
   }
   if (!owner) throw new Error(`её сервер ${pid} работает, а кто его запустил, не записано`)
   // Второй признак, не зависящий от часов: у сервера без родителя родитель уже другой.
-  if (info.ppid === owner.pid) throw new Error(`её сервер ${pid} работает, и родитель у него прежний`)
+  if (info.ppid === owner.pid) {
+    throw new Error(`её сервер ${pid} работает, и родитель у него прежний`)
+  }
 
   console.warn(`Останавливаем PostgreSQL ${pid} прерванного прогона, папка ${dir}`)
   try {
@@ -195,7 +204,7 @@ async function stopOrphan(
 
 /**
  * Переименование достаётся одному из соседних запусков, второй получает ENOENT. Уборку тоже могут
- * прервать: новое время папки не даёт соседям взять её сразу, через два часа её возьмёт следующий.
+ * прервать: новое время папки не даёт соседям взять её сразу, потом её возьмёт следующий.
  */
 async function claimAndRemove(dir: string): Promise<void> {
   const claimed = `${dir.replace(REMOVING, '')}-removing-${process.pid}`
