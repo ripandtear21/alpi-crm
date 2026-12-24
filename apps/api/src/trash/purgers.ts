@@ -87,8 +87,9 @@ export const DEAL_PURGER: TrashPurger = {
   async purgeExpired(trx, cutoff, failed) {
     // Основные контакты в корзине и контакты, которые сделка помнит (trashed_contact_id), — до
     // сделок: ручное «стереть» или «восстановить» такого контакта держит его и ждёт его сделки, а
-    // очистка контактов ниже в той же транзакции возьмёт его после них.
-    await trx
+    // очистка контактов ниже в той же транзакции возьмёт его после них. Вместе со слитыми в них, по
+    // id: ручное «стереть» берёт всю цепочку (тикет crm-deals/27).
+    const contacts = await trx
       .selectFrom('contact')
       .select('contact.id')
       .where('contact.deleted_at', 'is not', null)
@@ -107,9 +108,11 @@ export const DEAL_PURGER: TrashPurger = {
             .where('deal.merged_into_id', 'is', null),
         ),
       )
-      .orderBy('contact.id')
-      .forUpdate()
       .execute()
+    await lockContactChains(
+      trx,
+      contacts.map((row) => row.id),
+    )
     const rows = await trx
       .selectFrom('deal')
       .select('id')

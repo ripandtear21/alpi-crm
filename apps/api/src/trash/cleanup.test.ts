@@ -148,7 +148,8 @@ describe('ночная очистка корзины', () => {
 
   /**
    * Очистка проекта встаёт на строке, которую уже меняет `change` служебной транзакции (как
-   * восстановление человеком), и продолжает после её фиксации.
+   * восстановление человеком), и продолжает после её фиксации. Функция, которую вернул `change`,
+   * выполняется в той же транзакции, когда очистка уже ждёт.
    */
   async function purgeWhile(
     project: string,
@@ -156,7 +157,7 @@ describe('ночная очистка корзины', () => {
   ) {
     let purging: ReturnType<typeof purgeProjectTrash> | undefined
     await h.owner.transaction().execute(async (trx) => {
-      await change(trx)
+      const next = await change(trx)
       purging = purgeProjectTrash(h.appDb, project, ALL_PURGERS)
       // Отказ ждёт ниже, после фиксации: без обработчика он упал бы раньше проверки.
       purging.catch(() => undefined)
@@ -168,6 +169,7 @@ describe('ночная очистка корзины', () => {
           return rows[0]?.n
         })
         .toBe(1)
+      if (typeof next === 'function') await next()
     })
     return purging as ReturnType<typeof purgeProjectTrash>
   }
@@ -358,6 +360,31 @@ describe('ночная очистка корзины', () => {
       expect(await purging).toBe(who === 'очистка' ? 1 : 204)
       expect(await left('contact', [merged, survivor])).toEqual([])
       expect(await contactHistory(deal)).toEqual([[merged, null]])
+    })
+
+    it('просрочена и сделка оставшегося: очистка сделок не берёт его раньше слитого — без взаимоблокировки', async () => {
+      const project = await createProject()
+      const [merged, survivor] = [randomUUID(), randomUUID()].sort() as [string, string]
+      await createContact(project, { id: survivor, deleted_at: EXPIRED })
+      await createContact(project, {
+        id: merged,
+        merged_into_id: survivor,
+        merged_at: daysAgo(50),
+      })
+      const deal = await createDeal(project, {
+        primary_contact_id: survivor,
+        deleted_at: EXPIRED,
+      })
+      // Порядок окончательного удаления вручную: цепочка по id, слитый раньше оставшегося.
+      const deleted = await purgeWhile(project, async (trx) => {
+        await sql`select id from contact where id = ${merged} for update`.execute(trx)
+        return async () => {
+          await sql`select id from contact where id = ${survivor} for update`.execute(trx)
+        }
+      })
+      expect(deleted).toMatchObject({ deal: 1, contact: 1 })
+      expect(await left('contact', [merged, survivor])).toEqual([])
+      expect(await left('deal', [deal])).toEqual([])
     })
   })
 
