@@ -1,4 +1,4 @@
-import { can, notePreview, type Page, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
+import { can, notePreview, type Page, type TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { type RawBuilder, sql } from 'kysely'
@@ -8,6 +8,7 @@ import { mergedDealIds } from '../deals/store.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import { filesRoutes } from '../files/files.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
+import { memberName } from '../members/active-member.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
 import { noteStartOf } from '../notes/start.ts'
@@ -134,7 +135,7 @@ export interface TimelineTask {
   /** HH:MM; null — задача на день или без даты. */
   startTime: string | null
   doneAt: string | null
-  result: TaskResult | null
+  result: string | null
 }
 
 /**
@@ -196,7 +197,7 @@ interface TimelineRow {
   task_start_date: string | null
   task_start_time: string | null
   task_done_at: Date | null
-  task_result: TaskResult | null
+  task_result: string | null
   task_deleted: boolean | null
   view_webinar: string | null
   view_started_at: Date | null
@@ -514,13 +515,13 @@ async function timeline(
   const views =
     kinds.includes('webinar_view') && viewer ? await viewsAccess(c, entity.value, viewer) : null
   const { rows } = await sql<TimelineRow>`
-    select t.*, coalesce(u.name, k.name, src.name) as actor_name,
+    select t.*, coalesce(${memberName('u')}, k.name, src.name) as actor_name,
       wv.webinar as view_webinar, wv.started_at as view_started_at,
       wv.finished_at as view_finished_at, wv.minutes as view_minutes,
       wv.registration_id is not null as view_registered, wv.phone as view_phone,
       wv.dial_code as view_dial_code, wv.email as view_email,
       o.kind as operation_kind, o.undo_of_id, uj.action as undo_of_action,
-      nt.edited_at as note_edited_at, coalesce(nu.name, nk.name) as note_editor_name,
+      nt.edited_at as note_edited_at, coalesce(${memberName('nu')}, nk.name) as note_editor_name,
       tk.subject as task_subject, tt.name as task_type_name, tt.icon as task_type_icon,
       to_char(tk.start_date, 'YYYY-MM-DD') as task_start_date,
       to_char(tk.start_time, 'HH24:MI') as task_start_time, tk.done_at as task_done_at,

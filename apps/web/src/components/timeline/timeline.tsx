@@ -40,6 +40,7 @@ import { NoteHtml } from '../note-editor/note-html.tsx'
 import { uploadNoteImage } from '../note-editor/note-image.ts'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
+import { useValueList, ValueName } from '../value-lists/value-lists-api.tsx'
 import { rawValue } from './raw-value.ts'
 import {
   MAX_FILE_BYTES,
@@ -496,7 +497,9 @@ function TimelineRow(
             )}
           </div>
         )}
-        {item.kind === 'task' && item.task && <TaskBody task={item.task} />}
+        {item.kind === 'task' && item.task && (
+          <TaskBody projectId={props.projectId} task={item.task} />
+        )}
         {item.kind === 'webinar_view' && item.webinarView && (
           <WebinarViewBody view={item.webinarView} />
         )}
@@ -518,7 +521,7 @@ function TimelineRow(
           <span>
             {item.actorApiKeyId
               ? t('apiKeyActor', { name: item.actorName ?? '' })
-              : (item.actorName ?? t('system'))}
+              : (item.actorName ?? t(item.actorId === null ? 'system' : 'outsider'))}
           </span>
           {item.note && <NoteEdited note={item.note} />}
         </p>
@@ -528,9 +531,14 @@ function TimelineRow(
 }
 
 /** Выполненная или удалённая задача: что с ней, тема со значком типа, результат. */
-function TaskBody({ task }: { task: NonNullable<TimelineItem['task']> }) {
+function TaskBody({
+  projectId,
+  task,
+}: {
+  projectId: string
+  task: NonNullable<TimelineItem['task']>
+}) {
   const { t } = useTranslation('timeline')
-  const { t: tTasks } = useTranslation('tasks')
   return (
     <>
       <p className="timeline__task">
@@ -542,13 +550,15 @@ function TaskBody({ task }: { task: NonNullable<TimelineItem['task']> }) {
         </span>
         <b>{task.subject}</b>
       </p>
-      {task.result && (
-        <p className="timeline__task-result">
-          {t('task.result', { result: tTasks(`result.${task.result}`) })}
-        </p>
-      )}
+      {task.result && <TaskResult projectId={projectId} code={task.result} />}
     </>
   )
+}
+
+function TaskResult({ projectId, code }: { projectId: string; code: string }) {
+  const { t } = useTranslation('timeline')
+  const results = useValueList(projectId, 'taskResults')
+  return <p className="timeline__task-result">{t('task.result', { result: results.name(code) })}</p>
 }
 
 /** Просмотр вебинара: название, когда и сколько смотрел, остальные поля — под «Усі дані». */
@@ -681,7 +691,9 @@ function RawChange({
         // Список целиком: rawValue обрезает длинные списки.
         return Array.isArray(value) ? value.map(rawValue).join(', ') || '—' : rawValue(value)
       case 'language':
-        return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : rawValue(value)
+        return (
+          <ValueName projectId={context.projectId} list="contactLanguages" code={rawValue(value)} />
+        )
       case 'birthday':
         return format.formatDate(String(value))
       case 'organizationId':
@@ -872,13 +884,22 @@ export function NoteText({
 
 type NoteEditMark = Pick<Note, 'editedAt' | 'editedByName'>
 
-/** Кто и когда последним изменил текст: рядом с автором; не меняли — ничего. */
+/**
+ * Кто и когда последним изменил текст: рядом с автором; не меняли — ничего. Изменивший есть всегда, без
+ * имени — он из другого проекта, откуда приехала сделка (тикет crm-pipedrive-sync/41).
+ */
 export function NoteEdited({ note }: { note: NoteEditMark }) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
   if (!note.editedAt) return null
   const at = format.formatDateTime(note.editedAt)
-  return <span>{t('note.editedBy', { name: note.editedByName ?? t('system'), at })}</span>
+  return (
+    <span>
+      {note.editedByName
+        ? t('note.editedBy', { name: note.editedByName, at })
+        : t('note.editedByOutsider', { at })}
+    </span>
+  )
 }
 
 /** «Попередні версії» изменённой заметки: прежние тексты по запросу, новые правки сверху. */

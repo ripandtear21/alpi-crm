@@ -1,4 +1,4 @@
-import { TASK_RESULTS } from '@alpi/shared'
+import { STARTER_VALUES } from '@alpi/shared'
 import { describe, expect, it } from 'vitest'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
 import { buildSeedPlan } from './plan.ts'
@@ -83,7 +83,7 @@ describe('план задач seed', () => {
     const done = tasks.filter((t) => t.done !== null)
     expect(done.length).toBeGreaterThan(20)
     for (const t of done) {
-      expect(TASK_RESULTS).toContain(t.done?.result)
+      expect(STARTER_VALUES.taskResults.map(({ code }) => code)).toContain(t.done?.result)
       expect(t.done?.at.getTime()).toBeLessThan(now.getTime())
       expect(t.startDate !== null && t.startDate <= '2026-12-02').toBe(true)
     }

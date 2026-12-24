@@ -88,6 +88,7 @@ import { createTaskTypesApi, type TaskTypesApi } from './routes/settings/task-ty
 import { TaskTypesPage } from './routes/settings/task-types-page.tsx'
 import { TeamsPage } from './routes/settings/teams-page.tsx'
 import { TrashPage } from './routes/settings/trash-page.tsx'
+import { ValueListsPage } from './routes/settings/value-lists-page.tsx'
 import { createWebhooksApi, type WebhooksApi } from './routes/settings/webhooks/webhooks-api.ts'
 import { WebhooksPage } from './routes/settings/webhooks/webhooks-page.tsx'
 import {
@@ -683,6 +684,16 @@ const labelsRoute = createRoute({
   },
 })
 
+// Налаштування → Списки значень (тикет crm-tasks/19): клиент — из контекста (components/value-lists).
+const valueListsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'settings/value-lists',
+  component: function ValueListsRoute() {
+    const { fields } = valueListsRoute.useRouteContext()
+    return <ValueListsPage access={fields.access} />
+  },
+})
+
 // Налаштування → Типи задач (тикет crm-tasks/02).
 const taskTypesRoute = createRoute({
   getParentRoute: () => projectRoute,
@@ -867,6 +878,7 @@ const routeTree = rootRoute.addChildren([
       pipelinesRoute,
       lostReasonsRoute,
       labelsRoute,
+      valueListsRoute,
       taskTypesRoute,
       productsRoute,
       fieldsSettingsRoute,

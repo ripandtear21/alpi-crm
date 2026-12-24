@@ -780,9 +780,8 @@ describe('запись', () => {
     expect(await contactsOf(inFranch.id)).toEqual([await linked('contact', 905, franch)])
     expect((await taskIn(5008, alpi)).deleted_at).not.toBeNull()
 
-    // Перенос прервался (копию ALPI вернули) — повтор той же версии его доделывает. Копия,
-    // ушедшая в корзину без записи, закрывает в старом проекте только не блокирующие проблемы:
-    // блокирующую могла поднять более новая версия.
+    // Перенос прервался (копию ALPI вернули) — повтор той же версии его доделывает и закрывает в старом
+    // проекте проблемы, но не ту, что подняла более новая версия.
     await sync.owner
       .updateTable('task')
       .set({ deleted_at: null })
@@ -796,7 +795,8 @@ describe('запись', () => {
           entity: 'activity',
           pipedrive_id: '5008',
           code: 'PENDING_LINK',
-          blocking: false,
+          blocking: true,
+          source_time: null,
         },
         {
           project_id: alpi,
@@ -804,6 +804,7 @@ describe('запись', () => {
           pipedrive_id: '5008',
           code: NO_OWNER,
           blocking: true,
+          source_time: T5,
         },
       ])
       .execute()
@@ -824,8 +825,7 @@ describe('запись', () => {
     const inAlpi = await taskIn(5008, alpi)
     expect([inAlpi.deleted_at, inAlpi.deal_id]).toEqual([null, await linked('deal', 1003, alpi)])
     expect((await taskIn(5008, franch)).deleted_at).not.toBeNull()
-    // Состоявшаяся запись закрывает и блокирующую.
-    expect(await openIssues(5008)).toEqual([])
+    expect(await openIssues(5008)).toEqual([{ code: NO_OWNER, project_id: alpi, blocking: true }])
   })
 
   it('срок с годом 0000 — задача пишется без даты, проход идёт дальше', async () => {

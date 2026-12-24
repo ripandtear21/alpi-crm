@@ -202,7 +202,7 @@ function PinnedNote({
   const [editing, setEditing] = useState(false)
   const author = note.authorApiKeyId
     ? t('apiKeyActor', { name: note.authorName ?? '' })
-    : (note.authorName ?? t('system'))
+    : (note.authorName ?? t(note.authorId === null ? 'system' : 'outsider'))
   return (
     <li>
       <article className="focus__note" aria-label={t('focus.pinnedNote')}>

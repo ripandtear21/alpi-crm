@@ -20,14 +20,12 @@ import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
-import { Field, Input, Select } from '../../ui/field.tsx'
+import { Field, Input } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { PhoneLink } from '../../ui/phone-number.tsx'
 import { FormErrorNotice, useContactError } from '../contact-form/contact-form.tsx'
 import {
-  CONTACT_LANGUAGES,
   type ContactInput,
-  type ContactLanguage,
   type ContactRecord,
   type ContactsApi,
   ContactsApiError,
@@ -39,6 +37,7 @@ import { useOwnerName, useProjectMembers } from '../custom-fields/project-member
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField, PhoneMatchText } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
+import { ValueListSelect, ValueName } from '../value-lists/value-lists-api.tsx'
 import '../contact-form/record-card.css'
 import './record-fields.css'
 
@@ -121,7 +120,7 @@ export function RecordFields({
         <KeysRow {...row} api={api} projectId={projectId} field="emails" />
         <NameRow {...row} field="jobTitle" />
         <BirthdayRow {...row} />
-        <LanguageRow {...row} />
+        <LanguageRow {...row} projectId={projectId} />
         <OrganizationRow
           {...row}
           api={api}
@@ -593,10 +592,15 @@ function BirthdayRow({ contact, canEdit, save }: RowProps) {
   )
 }
 
-function LanguageRow({ contact, canEdit, save }: RowProps) {
+function LanguageRow({
+  contact,
+  canEdit,
+  save,
+  projectId,
+}: RowProps & Pick<RecordFieldsProps, 'projectId'>) {
   const { t } = useTranslation('contact-card')
   const edit = useRowEdit(save)
-  const [draft, setDraft] = useState<ContactLanguage | ''>('')
+  const [draft, setDraft] = useState('')
   const label = t('side.language')
 
   const submit = () => {
@@ -611,7 +615,13 @@ function LanguageRow({ contact, canEdit, save }: RowProps) {
   return (
     <EditableRow
       label={label}
-      view={contact.language ? t(`languages.${contact.language}`) : <Empty />}
+      view={
+        contact.language ? (
+          <ValueName projectId={projectId} list="contactLanguages" code={contact.language} />
+        ) : (
+          <Empty />
+        )
+      }
       linked={false}
       canEdit={canEdit}
       edit={{
@@ -624,18 +634,15 @@ function LanguageRow({ contact, canEdit, save }: RowProps) {
       onSubmit={submit}
     >
       <Field label={label}>
-        <Select
+        <ValueListSelect
+          projectId={projectId}
+          list="contactLanguages"
+          current={contact.language}
+          emptyLabel={t('form.noLanguage')}
           value={draft}
-          onChange={(event) => setDraft(event.target.value as ContactLanguage | '')}
+          onChange={(event) => setDraft(event.target.value)}
           autoFocus
-        >
-          <option value="">{t('form.noLanguage')}</option>
-          {CONTACT_LANGUAGES.map((code) => (
-            <option key={code} value={code}>
-              {t(`languages.${code}`)}
-            </option>
-          ))}
-        </Select>
+        />
       </Field>
     </EditableRow>
   )

@@ -142,6 +142,26 @@ describe('строки, которые PostgreSQL не хранит', () => {
   })
 })
 
+describe('язык общения (тикет crm-tasks/19)', () => {
+  it('строка — как прислана и в extra: справочник проекта знает только сервер', () => {
+    const value = parsed({ ...base, language: ' Українська ' })
+    expect(value.language).toBe('Українська')
+    expect(value.extra).toEqual({ language: ' Українська ' })
+    expect(value.warnings).toEqual([])
+  })
+
+  it.each([undefined, null, ''])('не прислан (%j) — null без предупреждения', (language) => {
+    const value = parsed({ ...base, language })
+    expect([value.language, value.warnings]).toEqual([null, []])
+  })
+
+  it.each([[['uk']], [{ code: 'uk' }]])('не строка (%j) — предупреждение', (language) => {
+    const value = parsed({ ...base, language })
+    expect([value.language, value.warnings]).toEqual([null, ['LANGUAGE_UNKNOWN']])
+    expect(value.extra).toEqual({ language })
+  })
+})
+
 describe('ключ __proto__', () => {
   it('ключ __proto__ из тела — обычный ключ extra и попадает в JSON', () => {
     const body = JSON.parse(

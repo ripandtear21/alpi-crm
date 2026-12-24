@@ -18,6 +18,7 @@ import {
 } from '../../../components/filter-menu/condition-row.tsx'
 import type { FilterMenuApi } from '../../../components/filter-menu/filter-menu-api.ts'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useValueList } from '../../../components/value-lists/value-lists-api.tsx'
 
 // Варианты значений полей-справочников фильтра сделок и начальный фильтр из адреса — общие
 // для канбана и списка (тикет crm-deals/12); поле «Наступна задача» (тикет crm-tasks/07).
@@ -34,6 +35,9 @@ export interface DealFilterDirectories {
   lostReasons?: readonly { id: string; name: string }[]
   /** Метки сделок проекта по порядку справочника: «Мітки» (тикет crm-pipedrive-look/27). */
   labels?: readonly DealLabelSummary[]
+  /** Результаты задач и языки контакта, вместе с архивными (тикет crm-tasks/19). */
+  taskResults?: readonly FilterOption[]
+  contactLanguages?: readonly FilterOption[]
 }
 
 /** Причины проигрыша всех групп по порядку — справочник `lostReasons`. */
@@ -47,13 +51,14 @@ export function lostReasonItems(
  * Справочники условий-ссылок экрана (тикет crm-filters/32): товары каталога, типы задач (с
  * архивными — название в старом фильтре) и причины проигрыша — через клиент меню «Фільтр»;
  * метки сделок (тикет crm-pipedrive-look/27) — через клиент меток (deal-labels-api.tsx), тот же
- * кэш, что у карточек канбана. Справочник без права на него не приходит — условие показывает
- * пустой список, а не ввод id.
+ * кэш, что у карточек канбана; результаты задач и языки контакта (тикет crm-tasks/19) — через
+ * клиент value-lists-api.tsx, пока не пришли — начальные. Справочник без права на него не приходит —
+ * условие показывает пустой список, а не ввод id.
  */
 export function useConditionDirectories(
   menu: Pick<FilterMenuApi, 'products' | 'taskTypes' | 'lostReasons'>,
   projectId: string,
-): Required<Pick<DealFilterDirectories, 'products' | 'taskTypes' | 'lostReasons' | 'labels'>> {
+): Required<Omit<DealFilterDirectories, 'teams'>> {
   const key = (name: string) => projectQueryKey(projectId, 'filter-directories', name)
   const products = useQuery({
     queryKey: key('products'),
@@ -71,11 +76,15 @@ export function useConditionDirectories(
     retry: false,
   })
   const labels = useDealLabels(projectId)
+  const taskResults = useValueList(projectId, 'taskResults')
+  const contactLanguages = useValueList(projectId, 'contactLanguages')
   return {
     products: products.data ?? [],
     taskTypes: taskTypes.data ?? [],
     lostReasons: lostReasonItems(lostReasons.data ?? []),
     labels: labels.data ?? [],
+    taskResults: taskResults.all,
+    contactLanguages: contactLanguages.all,
   }
 }
 
@@ -98,6 +107,7 @@ export function dealFilterOptions(
   const people = owners.map(option)
   const { teams, products, taskTypes, lostReasons, labels } = directories
   return {
+    ...valueListOptions(directories),
     pipeline: pipelines.map((p) => ({ value: p.id, label: p.name })),
     stage: stages,
     stageEntered: stages,
@@ -122,6 +132,19 @@ export function dealFilterOptions(
     // «Мітки» (тикет crm-pipedrive-look/27): вариант с цветом — строка условия рисует чип метки.
     ...(labels
       ? { labels: labels.map((l) => ({ value: l.id, label: l.name, color: l.color })) }
+      : {}),
+  }
+}
+
+/**
+ * Результат задачи и язык контакта — у своих полей списка (`result` задач, `language` контактов) и у
+ * полей связанной записи: своих полей с такими именами у остальных списков нет.
+ */
+function valueListOptions({ taskResults, contactLanguages }: DealFilterDirectories): FilterOptions {
+  return {
+    ...(taskResults ? { result: [...taskResults], 'task.result': [...taskResults] } : {}),
+    ...(contactLanguages
+      ? { language: [...contactLanguages], 'contact.language': [...contactLanguages] }
       : {}),
   }
 }
@@ -154,6 +177,7 @@ export function relatedFilterOptions(
   const deal = dealFilterOptions(pipelines, owners, directories)
   return {
     ...creatorFilterOptions(owners),
+    ...valueListOptions(directories),
     // Этапы «був» и «увійшов на етап» строка условия берёт по общим ключам `stage`,
     // `stageEntered`: своих полей с такими именами у контактов и организаций нет.
     ...(deal.stage ? { stage: deal.stage } : {}),
