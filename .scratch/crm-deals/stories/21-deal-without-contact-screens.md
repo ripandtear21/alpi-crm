@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-deals · Ticket: 21 · PR: - · Language: ru
 
 ## 2. Новая сделка: контакт необязателен, но введённое не теряется
 
-Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:349-358` · key lines: 350, 354, 355
+Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:345-354` · key lines: 346, 350, 351
 ```tsx
     if (createsContact && firstName.trim() === '') {
       setError({ text: t('newDeal.firstNameRequired') })
@@ -82,7 +82,7 @@ Code: `apps/web/src/routes/deals/list/inline-cell.tsx:572-576` · key lines: 573
 
 ## 6. Удаление контакта: что станет со сделками
 
-Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:467-492` · key lines: 467, 480, 491
+Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:470-495` · key lines: 470, 483, 494
 ```tsx
   const choice = choices.includes(picked) ? picked : choices[0]
   const withDeals = deals.length > 0 && choice === 'trash'
@@ -125,7 +125,7 @@ Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:467-492` ·
 
 ## 8. Как проверено
 
-- `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` — exit 0, 2625 test-ов.
+- `pnpm vitest run apps/web/src --maxWorkers 1 --testTimeout 60000` — exit 0, 2633 test-а.
 - `gate fast` (lint и typecheck) — exit 0.
 - Восемь намеренных поломок правил по одной — каждую поймал test.
 - 20 снимков 390 и 1440 px в светлой и тёмной теме: `.scratch/crm-deals/evidence/21-*`.
@@ -135,10 +135,10 @@ Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:467-492` ·
 
 1. Почему список сделок в открытом окне удаления нельзя просто обновить самому?
    - Ответ: пользователь подтверждает то, что прочитал. Устаревший список отклоняет сервер, и окно просит подтвердить новый.
-   - Строки: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:467-492`
+   - Строки: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:470-495`
 2. У сделки есть контакт, но роль его не видит. Почему ей не предлагают «Додати контакт»?
    - Ответ: контакт у сделки уже есть, и новый заменил бы его. Добавлять можно, только когда контакта действительно нет.
    - Строки: `apps/web/src/routes/deals/$dealId/deal-sidebar.tsx:968-971`
 3. В новой сделке набрали «Мар» в поиске контакта и нажали «Створити угоду». Что произойдёт и почему?
    - Ответ: сделка не создастся, появится просьба выбрать контакт или очистить поле. Иначе набранное имя пропало бы без предупреждения.
-   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:349-358`
+   - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:345-354`
