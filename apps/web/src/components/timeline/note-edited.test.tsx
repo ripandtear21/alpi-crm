@@ -114,4 +114,31 @@ describe('изменённая заметка', () => {
     expect(within(article).getByRole('button', { name: 'Предыдущие версии' })).toBeTruthy()
     expect(within(article).queryByRole('button', { name: 'Изменить' })).toBeNull()
   })
+
+  it.each([
+    ['uk', 'Користувач іншого проєкту', /^Змінив користувач іншого проєкту, /],
+    ['ru', 'Пользователь другого проекта', /^Изменил пользователь другого проекта, /],
+  ] as const)(
+    '%s: имени человека из другого проекта API не даёт — своя подпись, «Система» только без автора',
+    async (language, outsider, edited) => {
+      const hidden = note(true)
+      const system = { ...note(), id: NOTE.replace(/1$/, '2'), actorId: null, actorName: null }
+      renderTimeline(
+        fakeTimelineApi([
+          {
+            ...hidden,
+            actorName: null,
+            note: { ...hidden.note, text: '<p>З іншого проєкту</p>', editedByName: null },
+          } as TimelineItem,
+          system,
+        ]),
+        { language },
+      )
+      const moved = await card('З іншого проєкту')
+      expect(within(moved).getByText(outsider)).toBeTruthy()
+      expect(within(moved).getByText(edited)).toBeTruthy()
+      expect(moved.textContent).not.toContain('Система')
+      expect(within(await card('Просить рахунок')).getByText('Система')).toBeTruthy()
+    },
+  )
 })

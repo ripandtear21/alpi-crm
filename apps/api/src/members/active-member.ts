@@ -38,6 +38,17 @@ export async function lockActiveMember(
   return member !== undefined
 }
 
+/**
+ * Имя пользователя `user` (таблица или её псевдоним в запросе), если он участник текущего проекта, и
+ * отключённый; иначе null. Запись Pipedrive переезжает за сделкой из другого проекта, и её автора или
+ * исправившего здесь может не быть: имя человека чужого проекта не показывается (тикет
+ * crm-pipedrive-sync/41). Кто в проекте был, виден и дальше: участие только отключают, строк
+ * project_member приложение не удаляет. Чужие участия закрывает row-level security.
+ */
+export const memberName = (user: string) => sql<string | null>`case when exists (
+  select 1 from project_member pm where pm.user_id = ${sql.ref(`${user}.id`)}
+) then ${sql.ref(`${user}.name`)} end`
+
 /** id участника текущего проекта (и отключённого) с email `email` в нижнем регистре; нет — null. */
 export async function memberIdByEmail(db: Kysely<Database>, email: string): Promise<string | null> {
   const row = await db

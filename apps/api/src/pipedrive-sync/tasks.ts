@@ -8,15 +8,27 @@ import {
   noteToPlainText,
   type TaskPriority,
 } from '@alpi/shared'
-import { type Kysely, sql, type Transaction } from 'kysely'
+import { type Kysely, type Selectable, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
+import { pipedriveIds } from '../contacts/contacts.ts'
+import { lockActiveMember } from '../members/active-member.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
+import { checkListValue } from '../value-lists/value-lists.ts'
+import { type Carried, readCarried, sameContent, writeCarried } from './carried.ts'
 import { defaultProjectId, homeProject, type PartyEntity, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { replaceUnmappedSection, STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
 import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
-import { findLinked, type PipedriveIssueKey, raiseIssue, relink, resolveIssue } from './links.ts'
+import {
+  findLinked,
+  notNewerThan,
+  PIPEDRIVE_SOURCE,
+  type PipedriveIssueKey,
+  raiseIssue,
+  relink,
+  resolveIssue,
+} from './links.ts'
 import {
   isNewer,
   optionalIdSchema,
@@ -36,7 +48,15 @@ import {
   settledPriority,
   type TaskPriorities,
 } from './task-priority.ts'
-import { currentProject, deletedByUser, projectIds, trashRow } from './trash-links.ts'
+import {
+  atHome,
+  currentProject,
+  deletedByUser,
+  inTrash,
+  latestCopy,
+  projectIds,
+  trashRow,
+} from './trash-links.ts'
 import { ensureOwner, type SyncedUser } from './users.ts'
 
 // Задачи из Pipedrive (activities; тикет crm-pipedrive-sync/13; spec.md, «Запись»; модель задачи
@@ -67,6 +87,14 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   пишет задачу в новый проект и кладёт копию старого в корзину; копия в корзине той же версии
 //   возвращается, только когда живая копия есть в другом проекте (перенос обратно), — удалённую
 //   в Pipedrive задачу та же версия не вернёт.
+// - Живая копия новее версии (задачу правили в CRM или пришла опоздавшая версия) решает сама: она
+//   переезжает за своей сделкой целиком — тема, сроки, тип, люди, заметка, итог, — со временем правки
+//   (crmVersion; тикет 41). Ответственный — прежний, если он участник нового проекта, иначе — из
+//   Pipedrive; кто выполнил — только участник нового проекта, иначе неизвестен. Записи без ссылки
+//   Pipedrive (тип, люди, организация из CRM) в другой проект не едут; людей и организацию из Pipedrive,
+//   которых там нет, задача ждёт (settleParties). Результата нет в справочнике нового проекта (0088) — поле
+//   пустое, код остаётся в `pipedrive_unmapped` (missingResult). Сделка вернулась, а копию в новом проекте
+//   не меняли — прежняя выходит из корзины со всеми своими связями (carried.ts).
 // - Важность — по справочнику полей задач (task-priority.ts). Непонятый номер ждёт в
 //   `pipedrive_unmapped`; вариант стал понятен — важность дописывает любая версия, и старая
 //   (fillPriority). Важность, которую меняли в CRM, не меняет и новая версия Pipedrive; у копий в
@@ -385,6 +413,9 @@ async function taskRow(trx: Transaction<Database>, pipedriveId: number) {
       'note',
       'location',
       'priority',
+      sql<boolean>`exists (
+        select 1 from deal d where d.id = task.deal_id and d.deleted_at is null
+      )`.as('deal_live'),
       priorityEditedAt(sql.ref('task.id')).as('priority_edited_at'),
       priorityLeft(sql.ref('task.id'), sql`${String(pipedriveId)}`).as('priority_left'),
     ])
@@ -495,11 +526,11 @@ async function hasOpenIssue(
   return row !== undefined
 }
 
-/** Закрывает открытые проблемы задачи в проекте транзакции; `onlyNonBlocking` — не блокирующие. */
+/** Закрывает открытые проблемы задачи в проекте транзакции — не новее версии `version` (null — все). */
 async function resolveTaskIssues(
   trx: Transaction<Database>,
   pipedriveId: number,
-  onlyNonBlocking = false,
+  version: Date | null,
 ) {
   await trx
     .updateTable('pipedrive_issue')
@@ -508,25 +539,149 @@ async function resolveTaskIssues(
     .where('pipedrive_id', '=', String(pipedriveId))
     .where('code', 'in', [...TASK_ISSUE_CODES])
     .where('resolved_at', 'is', null)
-    .$if(onlyNonBlocking, (qb) => qb.where('blocking', '=', false))
+    .where(notNewerThan(version))
     .execute()
 }
 
-/** Организация и люди задачи в проекте транзакции; `pending` — кого-то из них нет. */
+/** Раздел STANDARD_FIELDS_KEY `pipedrive_unmapped` задачи в проекте транзакции. */
+async function unmappedSection(
+  trx: Transaction<Database>,
+  pipedriveId: number,
+): Promise<Record<string, unknown>> {
+  const row = await trx
+    .selectFrom('pipedrive_unmapped')
+    .select(sql<Record<string, unknown> | null>`data -> ${STANDARD_FIELDS_KEY}::text`.as('section'))
+    .where('entity_type', '=', 'task')
+    .where('entity_id', '=', String(pipedriveId))
+    .executeTakeFirst()
+  return row?.section ?? {}
+}
+
+/** Состояние копии CRM, которое едет с задачей; связи — номерами Pipedrive в самой версии. */
+interface CarriedTask {
+  /** Проект копии. */
+  projectId: string
+  /** Копии с тем же содержимым: эта и те, от которых она приехала нетронутой (carried.ts). */
+  copies: string[]
+  /** Номер типа задачи Pipedrive; null — тип завели в CRM. */
+  typePipedriveId: string | null
+  ownerId: string
+  priority: string | null
+  values: Schedule &
+    Pick<
+      Selectable<Database['task']>,
+      'subject' | 'busy' | 'note' | 'location' | 'done_at' | 'done_by' | 'result'
+    >
+}
+
+/**
+ * Живая копия `row` проекта транзакции (`projectId`) как версия задачи: её состояние, время и записи, к
+ * которым она привязана. null — ехать не за чем: сделку задачи завели в CRM, задачу от сделки отвязал
+ * человек или у неё нет ни одной записи из Pipedrive.
+ */
+async function crmVersion(
+  trx: Transaction<Database>,
+  projectId: string,
+  pd: PdTask,
+  row: TaskRow,
+): Promise<{ pd: PdTask; carried: CarriedTask } | null> {
+  const date = (column: 'start_date' | 'end_date') =>
+    sql<string | null>`to_char(${sql.ref(column)}, 'YYYY-MM-DD')`.as(column)
+  const task = await trx
+    .selectFrom('task')
+    .select([
+      'type_id',
+      'subject',
+      date('start_date'),
+      'start_time',
+      date('end_date'),
+      'end_time',
+      'busy',
+      'note',
+      'location',
+      'owner_id',
+      'deal_id',
+      'done_at',
+      'done_by',
+      'result',
+    ])
+    .where('id', '=', row.id)
+    .executeTakeFirstOrThrow()
+  const { type_id, owner_id, deal_id, ...values } = task
+  const deals = await pipedriveIds(trx, 'deal', deal_id === null ? [] : [deal_id])
+  const deal = deals.get(deal_id ?? '') ?? null
+  if (deal === null && (deal_id !== null || pd.dealPipedriveId !== null)) return null
+
+  const contacts = await trx
+    .selectFrom('task_contact')
+    .select('contact_id')
+    .where('task_id', '=', row.id)
+    .execute()
+  const contactIds = contacts.map((contact) => contact.contact_id)
+  const waiting = await readCarried(trx, 'task', pd.pipedriveId)
+  const linked = (await pipedriveIds(trx, 'contact', contactIds)).values()
+  const persons = [...new Set([...linked, ...(waiting?.persons ?? [])])]
+  // Организацию, которую поставили в CRM, ожидаемая не заменяет.
+  const organization =
+    row.organization_id === null
+      ? (waiting?.organization ?? null)
+      : ((await pipedriveIds(trx, 'organization', [row.organization_id])).get(
+          row.organization_id,
+        ) ?? null)
+  // Основная персона — первой: по ней выбирается проект задачи без сделки.
+  const main = pd.personPipedriveIds[0]
+  persons.sort((a, b) => Number(b === main) - Number(a === main))
+  if (deal === null && persons.length === 0 && organization === null) return null
+  // Результат, которого в этом проекте нет, едет дальше, пока выполнение то же.
+  const lost = waiting?.result
+  if (lost && !values.result && values.done_at && sameTime(new Date(values.done_at), lost.doneAt)) {
+    values.result = lost.code
+  }
+
+  const type = await trx
+    .selectFrom('external_link')
+    .select('external_id')
+    .where('entity_type', '=', 'task_type')
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('entity_id', '=', type_id)
+    .executeTakeFirst()
+  return {
+    pd: {
+      ...pd,
+      dealPipedriveId: deal,
+      personPipedriveIds: persons,
+      organizationPipedriveId: organization,
+      updatedAt: new Date(row.updated_at),
+      unmapped: await unmappedSection(trx, pd.pipedriveId),
+    },
+    carried: {
+      projectId,
+      copies: sameContent(row, waiting),
+      typePipedriveId: type?.external_id ?? null,
+      ownerId: owner_id,
+      priority: row.priority,
+      // shortcut: дата и время едут как есть, when у проектов зеркала разойдутся часовые пояса
+      // (project.timezone) — пересчитать.
+      values,
+    },
+  }
+}
+
+/** Организация и люди задачи в проекте транзакции; `missing` — кого из них нет, `pending` — есть ли такие. */
 async function partiesOf(trx: Transaction<Database>, pd: PdTask) {
-  let pending = false
+  const missing: Pick<Carried, 'persons' | 'organization'> = {}
   let organizationId: string | null = null
   if (pd.organizationPipedriveId !== null) {
     organizationId = (await liveCopy(trx, 'organization', pd.organizationPipedriveId))?.id ?? null
-    if (organizationId === null) pending = true
+    if (organizationId === null) missing.organization = pd.organizationPipedriveId
   }
   const contactIds: string[] = []
   for (const person of pd.personPipedriveIds) {
     const contact = await liveCopy(trx, 'contact', person)
-    if (contact === null) pending = true
+    if (contact === null) missing.persons = [...(missing.persons ?? []), person]
     else if (!contactIds.includes(contact.id)) contactIds.push(contact.id)
   }
-  return { organizationId, contactIds, pending }
+  return { organizationId, contactIds, missing, pending: Object.keys(missing).length > 0 }
 }
 
 /** Люди задачи — заменяются целиком (строки task_contact). */
@@ -537,6 +692,16 @@ async function replaceContacts(
   contactIds: readonly string[],
 ) {
   await trx.deleteFrom('task_contact').where('task_id', '=', taskId).execute()
+  await addContacts(trx, projectId, taskId, contactIds)
+}
+
+/** Добавляет людей к задаче; кто в ней уже есть, остаётся. */
+async function addContacts(
+  trx: Transaction<Database>,
+  projectId: string,
+  taskId: string,
+  contactIds: readonly string[],
+) {
   if (contactIds.length === 0) return
   await trx
     .insertInto('task_contact')
@@ -547,6 +712,7 @@ async function replaceContacts(
         contact_id: contactId,
       })),
     )
+    .onConflict((oc) => oc.doNothing())
     .execute()
 }
 
@@ -571,6 +737,51 @@ async function fillPendingLinks(
   }
   await replaceContacts(trx, projectId, row.id, parties.contactIds)
   if (!parties.pending) issues.resolve.push(taskKey(projectId, pd.pipedriveId, PENDING_LINK))
+}
+
+/**
+ * Люди и организация из Pipedrive задачи `taskId`, приехавшей из другого проекта (`pd` — crmVersion): кто
+ * уже есть в этом проекте — добавляется к её связям, остальных она ждёт (PENDING_LINK, раздел CARRIED_KEY).
+ * Организация `organizationId`, если стоит, остаётся. `carried` — раздел без ожидаемых.
+ */
+async function settleParties(
+  trx: Transaction<Database>,
+  projectId: string,
+  pd: PdTask,
+  taskId: string,
+  organizationId: string | null,
+  carried: Carried,
+  issues: PendingIssues,
+): Promise<void> {
+  const wanted = organizationId === null ? pd : { ...pd, organizationPipedriveId: null }
+  const parties = await partiesOf(trx, wanted)
+  if (parties.organizationId !== null) {
+    await trx
+      .updateTable('task')
+      .set({ organization_id: parties.organizationId })
+      .where('id', '=', taskId)
+      .execute()
+  }
+  await addContacts(trx, projectId, taskId, parties.contactIds)
+  const { persons: _persons, organization: _organization, ...rest } = carried
+  await writeCarried(trx, 'task', pd.pipedriveId, { ...rest, ...parties.missing })
+  const key = taskKey(projectId, pd.pipedriveId, PENDING_LINK)
+  if (parties.pending) issues.raise.push({ ...key, blocking: false })
+  else issues.resolve.push(key)
+}
+
+/**
+ * Результат задачи, которого нет в справочнике проекта транзакции (`projectId`), — в раздел CARRIED_KEY:
+ * записать его в задачу база не даст. Есть, и архивный, или не указан — пусто.
+ */
+async function missingResult(
+  trx: Transaction<Database>,
+  projectId: string,
+  { result, done_at }: Pick<Selectable<Database['task']>, 'result' | 'done_at'>,
+): Promise<Pick<Carried, 'result'>> {
+  if (result === null || done_at === null) return {}
+  if ((await checkListValue(trx, projectId, 'taskResults', result)) !== 'unknown') return {}
+  return { result: { code: result, doneAt: new Date(done_at).toISOString() } }
 }
 
 /** Важность живой задачи по номеру, который ждал справочника; undefined — менять нечего. */
@@ -636,7 +847,7 @@ function lastEdited(copies: readonly (TaskRow | null)[]): TaskRow | undefined {
  * участие ответственного не заводится). Блокирующие проблемы закрывает только состоявшаяся
  * запись. `elsewhere` — копии задачи в других проектах, и в корзине. Живая среди них — копия здесь в
  * корзине той же версии возвращается (перенос обратно). Важность, которую меняли в CRM, переносится с
- * задачей.
+ * задачей. `carried` — `pd` не из Pipedrive, а копия другого проекта (crmVersion).
  */
 async function writeTask(
   trx: Transaction<Database>,
@@ -645,6 +856,7 @@ async function writeTask(
   pd: PdTask,
   elsewhere: readonly (TaskRow | null)[],
   issues: PendingIssues,
+  carried: CarriedTask | null,
 ): Promise<TargetWrite> {
   const row = await taskRow(trx, pd.pipedriveId)
   const liveElsewhere = elsewhere.some((copy) => copy !== null && copy.deleted_at === null)
@@ -655,10 +867,16 @@ async function writeTask(
       // Более старую версию обычно отсекает upsertTask до транзакции; `same` здесь — от гонки
       // двух записей (копию между чтением и блокировкой переписала более новая версия; долг
       // тикетов 15/16): устаревшая версия связи не досвязывает.
+      // Копия CRM (`carried`) уже такая, какой её оставил человек: к ней добавляются только люди и
+      // организация, которых она ждёт.
+      const fill = live && same && carried === null
       if (live && same && (await hasOpenIssue(trx, pd.pipedriveId, PENDING_LINK))) {
-        await fillPendingLinks(trx, projectId, pd, row, issues)
+        const waiting = carried && (await readCarried(trx, 'task', pd.pipedriveId))
+        if (waiting) {
+          await settleParties(trx, projectId, pd, row.id, row.organization_id, waiting, issues)
+        } else if (fill) await fillPendingLinks(trx, projectId, pd, row, issues)
       }
-      if (live && same) {
+      if (fill) {
         await clearInventedDate(trx, pd, row)
         await fillLateFields(trx, pd, row)
       }
@@ -670,8 +888,27 @@ async function writeTask(
   const key = (code: string) => taskKey(projectId, pd.pipedriveId, code)
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
   let pendingBlocking = false
+  let dealId: string | null = null
+  if (pd.dealPipedriveId !== null) {
+    dealId = (await liveCopy(trx, 'deal', pd.dealPipedriveId))?.id ?? null
+    if (dealId === null) pendingBlocking = true
+  }
 
-  const typePipedriveId = pd.typeKey === null ? undefined : ctx.taskTypes.get(pd.typeKey)
+  if (row && !pendingBlocking && carried?.copies.includes(row.id)) {
+    // Копию другого проекта с тех пор не меняли: прежняя возвращается целой, со своим типом,
+    // ответственным, людьми и организацией, — и с теми, кого другая успела дождаться.
+    const lost = await missingResult(trx, projectId, carried.values)
+    const result = lost.result ? null : carried.values.result
+    const back = { deal_id: dealId, result, ...OUT_OF_TRASH }
+    await trx.updateTable('task').set(back).where('id', '=', row.id).execute()
+    const mark = { version: pd.updatedAt.toISOString(), copies: carried.copies, ...lost }
+    await settleParties(trx, projectId, pd, row.id, row.organization_id, mark, issues)
+    issues.resolve.push(key(NO_OWNER))
+    return { id: row.id, outcome: 'updated', current: true }
+  }
+
+  const typePipedriveId =
+    carried?.typePipedriveId ?? (pd.typeKey === null ? undefined : ctx.taskTypes.get(pd.typeKey))
   const typeId =
     typePipedriveId === undefined ? null : await findLinked(trx, 'task_type', typePipedriveId)
   const type =
@@ -684,23 +921,23 @@ async function writeTask(
           .executeTakeFirst()
   if (!type) pendingBlocking = true
 
-  let dealId: string | null = null
-  if (pd.dealPipedriveId !== null) {
-    dealId = (await liveCopy(trx, 'deal', pd.dealPipedriveId))?.id ?? null
-    if (dealId === null) pendingBlocking = true
-  }
   const parties = await partiesOf(trx, pd)
   if (pendingBlocking || parties.pending) {
     issues.raise.push({ ...key(PENDING_LINK), blocking: pendingBlocking })
   }
 
   const ownerPipedriveId = pd.ownerPipedriveId ?? pd.creatorPipedriveId
-  if (ownerPipedriveId === null) {
+  const kept =
+    carried !== null && (await lockActiveMember(trx, carried.ownerId)) ? carried.ownerId : null
+  if (ownerPipedriveId === null && kept === null) {
     issues.raise.push({ ...key(NO_OWNER), blocking: true })
     return blocked
   }
   if (pendingBlocking || !type) return blocked
-  const owner = await ensureOwner(trx, projectId, ownerPipedriveId, ctx.users, issues)
+  const owner =
+    kept === null
+      ? await ensureOwner(trx, projectId, ownerPipedriveId, ctx.users, issues)
+      : { ownerId: kept, blocked: false }
   if (owner.blocked || owner.ownerId === null) return blocked
 
   const project = await trx
@@ -720,7 +957,7 @@ async function writeTask(
     type_id: type.id,
     subject: pd.subject ?? type.name,
     ...scheduleOf(pd, project.timezone),
-    priority: (edited ?? standing ?? pd).priority,
+    priority: (edited ?? carried ?? standing ?? pd).priority,
     busy: pd.busy,
     note: pd.note,
     location: pd.location,
@@ -732,7 +969,15 @@ async function writeTask(
     // его не читает: сколько таких задач, считает пробный прогон (probe.ts).
     done_by: null,
     result: null,
+    ...carried?.values,
   }
+  // Выполнил не участник этого проекта — кто именно, здесь не видно.
+  const doneBy = values.done_by
+  if (doneBy !== null && !(await lockActiveMember(trx, doneBy, { allowDisabled: true }))) {
+    values.done_by = null
+  }
+  const lost = await missingResult(trx, projectId, values)
+  if (lost.result) values.result = null
 
   let id: string
   if (row) {
@@ -758,6 +1003,14 @@ async function writeTask(
   // Важность из правки другой копии журнал этой не помнит: номер её не должен заменить.
   const left = edited && edited !== row ? unmapped : pd.unmapped
   await writeUnmappedSection(trx, 'task', String(pd.pipedriveId), STANDARD_FIELDS_KEY, left)
+  const mark = carried && {
+    version: pd.updatedAt.toISOString(),
+    copies: carried.copies,
+    ...parties.missing,
+    ...lost,
+  }
+  // У новой задачи из Pipedrive раздела нет — снимать нечего.
+  if (mark || row) await writeCarried(trx, 'task', pd.pipedriveId, mark)
   await applySourceTimes(trx, 'task', id, { created_at: pd.createdAt, updated_at: pd.updatedAt })
 
   if (!parties.pending) issues.resolve.push(key(PENDING_LINK))
@@ -768,16 +1021,14 @@ async function writeTask(
 /**
  * Задача уходит из проекта `projectId` — своя транзакция: удалена в Pipedrive или перенесена в
  * другой проект со своей сделкой. Копия новее версии `updatedAt` — не трогается. Иначе — в
- * корзину, её `updated_at` = `updatedAt` (более старая живая версия её не вернёт). С `resolve`
- * проблемы задачи там закрываются (и когда копии нет); без него копия, ушедшая в корзину сейчас,
- * закрывает только не блокирующие: блокирующую могла поднять более новая версия.
+ * корзину, её `updated_at` = `updatedAt` (более старая живая версия её не вернёт), и проблемы
+ * задачи там закрываются (и когда копии нет) — кроме поднятых версией новее `updatedAt`.
  */
 async function retireIn(
   db: Kysely<Database>,
   projectId: string,
   pipedriveId: number,
   updatedAt: Date | null,
-  resolve: boolean,
 ): Promise<Omit<TaskWrite, 'projectId'>> {
   return withSyncProject(db, projectId, async (trx) => {
     const row = await taskRow(trx, pipedriveId)
@@ -789,8 +1040,7 @@ async function retireIn(
         await applySourceTimes(trx, 'task', row.id, { updated_at: updatedAt })
       }
     }
-    if (resolve && !newer) await resolveTaskIssues(trx, pipedriveId)
-    else if (outcome === 'trashed') await resolveTaskIssues(trx, pipedriveId, true)
+    if (!newer) await resolveTaskIssues(trx, pipedriveId, updatedAt)
     return { id: row?.id ?? null, outcome }
   })
 }
@@ -805,20 +1055,53 @@ async function retireIn(
 export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<TaskWrite[]> {
   const pd = toTask(raw, ctx.priorities)
   if (pd.deleted) return trashTask(ctx.db, pd.pipedriveId, pd.updatedAt, ctx.projects)
+  return placeTask(ctx, pd, null, await seenTasks(ctx, pd.pipedriveId))
+}
 
-  // Копии задачи и их открытые проблемы по проектам. Копия новее этой версии — версия
-  // устаревшая: не пишется нигде.
-  const seen: { projectId: string; row: TaskRow | null; issues: boolean }[] = []
+/** Копия задачи в проекте; `issues` — открыта ли там её проблема. */
+interface SeenTask {
+  projectId: string
+  row: TaskRow | null
+  issues: boolean
+}
+
+/** Копии задачи по проектам `ctx.projects`. */
+async function seenTasks(ctx: TaskSyncContext, pipedriveId: number): Promise<SeenTask[]> {
+  const seen: SeenTask[] = []
   for (const projectId of await projectIds(ctx.db, ctx.projects)) {
     seen.push(
       await withProject(ctx.db, projectId, async (trx) => ({
         projectId,
-        row: await taskRow(trx, pd.pipedriveId),
-        issues: await hasOpenIssue(trx, pd.pipedriveId, null),
+        row: await taskRow(trx, pipedriveId),
+        issues: await hasOpenIssue(trx, pipedriveId, null),
       })),
     )
   }
-  const newer = seen.find((s) => s.row && isNewer(s.row.updated_at, pd.updatedAt))
+  return seen
+}
+
+/**
+ * upsertTask живой задачи `pd`; `carried` — это не версия Pipedrive, а копия CRM (crmVersion), `seen` — уже
+ * прочитанные копии. Живая копия новее версии едет за своей сделкой сама; копия в корзине новее версии
+ * или ехать не за чем — версия не пишется нигде.
+ */
+async function placeTask(
+  ctx: TaskSyncContext,
+  pd: PdTask,
+  carried: CarriedTask | null,
+  seen: readonly SeenTask[],
+): Promise<TaskWrite[]> {
+  const accountKey = taskKey(null, pd.pipedriveId, PENDING_LINK)
+  const latest = carried === null ? latestCopy(seen, pd.updatedAt) : null
+  if (latest && atHome(seen, latest)) {
+    await resolveIssue(ctx.db, { ...accountKey, version: new Date(latest.row.updated_at) })
+  } else if (latest) {
+    const version = await withProject(ctx.db, latest.projectId, (trx) =>
+      crmVersion(trx, latest.projectId, pd, latest.row),
+    )
+    if (version) return placeTask(ctx, version.pd, version.carried, seen)
+  }
+  const newer = latest ?? seen.find((s) => s.row && isNewer(s.row.updated_at, pd.updatedAt))
   if (newer) {
     // Задачу правили в CRM, а важность её номера стала понятна только теперь.
     if (leftPriority(ctx, newer.row) !== undefined) {
@@ -829,8 +1112,12 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
     return [{ projectId: newer.projectId, id: newer.row?.id ?? null, outcome: 'unchanged' }]
   }
 
-  const accountKey = taskKey(null, pd.pipedriveId, PENDING_LINK)
   const projectId = await targetProject(ctx, pd, currentProject(seen))
+  if (projectId === null && carried !== null) {
+    // Сделки копии нет живой нигде: задача остаётся на месте.
+    const { row } = seen.find((s) => s.projectId === carried.projectId) ?? { row: null }
+    return [{ projectId: carried.projectId, id: row?.id ?? null, outcome: 'unchanged' }]
+  }
   if (projectId === null) {
     if (ctx.skippedDeals?.has(pd.dealPipedriveId ?? 0)) {
       await resolveIssue(ctx.db, accountKey)
@@ -842,23 +1129,27 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
 
   const own = seen.find((s) => s.projectId === projectId)?.row ?? null
   const others = seen.filter((s) => s.projectId !== projectId)
-  const retireOthers = async (resolve: boolean) => {
+  const retireOthers = async () => {
     const retired: TaskWrite[] = []
     for (const other of others) {
-      if (other.row === null && !(resolve && other.issues)) continue
-      const done = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt, resolve)
+      if (other.row === null && !other.issues) continue
+      // Время удалённой человеком копии не поднимается до правки: иначе правка считалась бы удалённой.
+      if (carried !== null && inTrash(other.row)) continue
+      const done = await retireIn(ctx.db, other.projectId, pd.pipedriveId, pd.updatedAt)
       if (done.id !== null) retired.push({ projectId: other.projectId, ...done })
     }
     return retired
   }
   const elsewhere = others.map((s) => s.row)
-  if (deletedByUser(own, elsewhere, pd.updatedAt)) {
-    return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers(true))]
+  // Сама уезжающая копия: перенос оборвался, а новую копию успели удалить.
+  const settled = others.filter((s) => s.projectId !== carried?.projectId).map((s) => s.row)
+  if (deletedByUser(own, settled, pd.updatedAt)) {
+    return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers())]
   }
   const issues = newIssues(pd.updatedAt)
   const { current: live, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, async () => {
-      const done = await writeTask(trx, ctx, projectId, pd, elsewhere, issues)
+      const done = await writeTask(trx, ctx, projectId, pd, elsewhere, issues, carried)
       if (done.current) issues.resolve.push(accountKey)
       return done
     }),
@@ -866,10 +1157,10 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   if (!live) return [{ projectId, ...write }]
 
   // В проекте задачи живая копия этой версии — копии в других проектах в корзину, и при повторе
-  // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает только
-  // состоявшаяся запись; проект без копии и без проблем задачи не трогается.
-  const done = write.outcome === 'created' || write.outcome === 'updated'
-  return [{ projectId, ...write }, ...(await retireOthers(done))]
+  // той же версии (прерванный перенос доделывается). Проблемы других проектов закрывает и повтор без
+  // записи, но только не новее этой версии: иначе сверка писала бы задачу каждую ночь. Проект без копии
+  // и без проблем задачи не трогается.
+  return [{ projectId, ...write }, ...(await retireOthers())]
 }
 
 /**
@@ -887,7 +1178,7 @@ export async function trashTask(
 ): Promise<TaskWrite[]> {
   const writes: TaskWrite[] = []
   for (const projectId of await projectIds(db, projects)) {
-    const retired = await retireIn(db, projectId, pipedriveId, updatedAt, true)
+    const retired = await retireIn(db, projectId, pipedriveId, updatedAt)
     if (retired.id !== null) writes.push({ projectId, ...retired })
   }
   await resolveIssue(db, taskKey(null, pipedriveId, PENDING_LINK))

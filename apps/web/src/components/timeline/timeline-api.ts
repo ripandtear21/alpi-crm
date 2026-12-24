@@ -44,7 +44,7 @@ export interface TimelineOperation {
 /** Последняя правка текста заметки; не меняли — null или полей нет. */
 export interface NoteEdit {
   editedAt?: string | null
-  /** Имя пользователя или название ключа. */
+  /** Имя пользователя или название ключа; null при `editedAt` — человек из другого проекта. */
   editedByName?: string | null
 }
 
@@ -57,6 +57,7 @@ export interface TimelineItem {
   actorId: string | null
   /** Сделал ключ API (тикет crm-api/04): `actorName` — название ключа. */
   actorApiKeyId?: string | null
+  /** null при `actorId` — человек из другого проекта: его имя API не показывает. */
   actorName: string | null
   /** `operation` — операция истории, которой сделано изменение (тикет crm-history/07). */
   change?: { field: string; before: unknown; after: unknown; operation?: TimelineOperation }
