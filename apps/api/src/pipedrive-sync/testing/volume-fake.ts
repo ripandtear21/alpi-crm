@@ -69,13 +69,13 @@ export const EVERY = {
   titleOnly: [40, 7],
   lostWithoutReason: [9, 4],
   /** Участников двое вместе с основным контактом; у части из них — пятеро. */
-  participants: [20, 0],
-  fiveParticipants: [100, 0],
+  participants: [19, 9],
+  fiveParticipants: [97, 9],
   leadWithoutPerson: [10, 4],
   /** Человек лида — из воронки «Франч»: своих сделок в проекте лидов у него нет. */
   leadOtherProject: [10, 6],
   // У прочих сделок с товаром строка одна.
-  threeLines: [150, 0],
+  threeLines: [151, 9],
   // Задачи.
   taskWithoutDate: [7, 3],
   taskTime: [4, 0],

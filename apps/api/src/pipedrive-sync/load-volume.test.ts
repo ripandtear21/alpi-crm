@@ -81,7 +81,8 @@ beforeAll(async () => {
   admin = await h.signIn('owner')
   await h.addMember(alpi, admin.id, 'admin')
   first = await load()
-})
+  // Тысяча записей, у каждой — своя транзакция: на занятой машине это минуты.
+}, 300_000)
 afterAll(async () => {
   await h?.stop()
 })
@@ -197,4 +198,4 @@ it('повтор загрузки, опрос и сверка ничего не 
   // Кроме группы поля, которую сменили здесь, база — та же выгрузка.
   const rest = (await differences()) as { kind: string; missing: string[]; extra: string[] }[]
   expect(rest.map((d) => [d.kind, d.missing.length])).toEqual([['поля сделок и их группы', 1]])
-})
+}, 240_000)
