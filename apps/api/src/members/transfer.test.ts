@@ -455,6 +455,78 @@ describe('передача записей участника', () => {
 
   // ---- Права ---------------------------------------------------------------------------------
 
+  it('сделки без контакта (crm-deals/20) — в числе, передаются и возвращаются отменой', async () => {
+    const [from, to] = [await newUser(), await newUser()]
+    const trashed = await insert('contact', {
+      first_name: 'У кошику',
+      owner_id: from.id,
+      deleted_at: new Date(),
+    })
+    const deals = [
+      await dealOf(from.id, { primary_contact_id: null }),
+      await dealOf(from.id, { primary_contact_id: null, trashed_contact_id: trashed }),
+      await dealOf(from.id),
+    ]
+    await json(await disable(from.id))
+    expect(await recordsOf(from.id)).toEqual({ ...NONE, deals: 3 })
+
+    const job = await transfer(from.id, ALL, [to.id])
+    expect(job.total).toBe(3)
+    expect(await owners('deal', deals)).toEqual(deals.map(() => to.id))
+    expect(await owners('contact', [trashed])).toEqual([from.id])
+    expect(await recordsOf(from.id)).toEqual(NONE)
+
+    expect((await undo(job.id)).counts.records).toEqual({ reverted: 3, skipped: 0 })
+    expect(await owners('deal', deals)).toEqual(deals.map(() => from.id))
+  })
+
+  it('передача, отключение и удаление контакта с выбором «оставить сделки» сразу: контакт, потом сделка — без взаимной блокировки', async () => {
+    const [from, to] = [await newUser(), await newUser()]
+    const contact = await contactOf(from.id)
+    const deal = await dealOf(from.id, { primary_contact_id: contact })
+    const { id } = await json<BulkJobSummary>(
+      await start(admin, from.id, ['deals', 'contacts'], [to.id]),
+      202,
+    )
+    const waiting = (count: number) =>
+      expect
+        .poll(
+          async () => {
+            const { rows } = await sql<{ n: number }>`
+              select count(*)::int as n from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`.execute(h.owner)
+            return rows[0]?.n
+          },
+          { timeout: 10_000, interval: 50 },
+        )
+        .toBe(count)
+    let removing: Promise<Response> | undefined
+    let running: Promise<unknown> | undefined
+    // Контакт держит служебная транзакция: удаление и передача встают на нём, сделку не держит никто.
+    await h.owner.transaction().execute(async (trx) => {
+      await sql`select 1 from contact where id = ${contact} for update`.execute(trx)
+      removing = call(admin, 'DELETE', `/v1/contacts/${contact}?deals=keep`)
+      await waiting(1)
+      running = run(id)
+      await waiting(2)
+      await sql`select 1 from deal where id = ${deal} for update nowait`.execute(h.owner)
+      await json(await disable(from.id))
+    })
+    expect((await removing)?.status).toBe(204)
+    await running
+    expect(await jobOf(id)).toMatchObject({ status: 'done', failed: 0, errors: [] })
+    const row = await h.owner
+      .selectFrom('deal')
+      .select(['owner_id', 'primary_contact_id', 'trashed_contact_id'])
+      .where('id', '=', deal)
+      .executeTakeFirst()
+    expect(row).toEqual({
+      owner_id: to.id,
+      primary_contact_id: null,
+      trashed_contact_id: contact,
+    })
+  })
+
   describe('права', () => {
     const refusal = async (res: Response) => [res.status, (await problemOf(res)).code]
 
@@ -659,6 +731,15 @@ describe('передача записей участника', () => {
       // Предупреждение — только в ответе на создание.
       const read = await json<object>(await key.call(app, 'GET', `/v1/deals/${deal.id}`))
       expect(read).not.toHaveProperty('warnings')
+    })
+
+    it('сделка без контакта (crm-deals/20) — так же', async () => {
+      const body = { title: 'Без контакту', pipelineId: pipeline, ownerId: gone.id }
+      expect(await json(await create('/v1/deals', body), 201)).toMatchObject({
+        ownerId: null,
+        primaryContactId: null,
+        warnings: ['OWNER_DISABLED'],
+      })
     })
 
     it('контакт и организация — так же', async () => {

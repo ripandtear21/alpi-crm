@@ -105,7 +105,7 @@ export async function lockPortion(
   }
   const tasks = idsOf('task')
   const owners = strings([
-    ...(await previousValues(trx, undoId, 'contact', 'ownerId', contacts)),
+    ...(await previousValues(trx, undoId, 'contact', 'ownerId', own)),
     ...(await previousValues(trx, undoId, 'organization', 'ownerId', idsOf('organization'))),
     ...(await previousValues(trx, undoId, 'task', 'ownerId', tasks)),
   ])

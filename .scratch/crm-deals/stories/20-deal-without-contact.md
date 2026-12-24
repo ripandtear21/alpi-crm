@@ -57,7 +57,7 @@ function dealsChoices(
 
 ## 4. Удаление контакта: вопрос, отказ или действие
 
-Code: `apps/api/src/contacts/contacts.ts:931-937` · key lines: 933, 935
+Code: `apps/api/src/contacts/contacts.ts:938-944` · key lines: 940, 942
 ```ts
   const { records, choices } = found.value
   if (records.length > 0) {
