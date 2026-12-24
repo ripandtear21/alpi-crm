@@ -6,6 +6,7 @@ import {
   type LostReasonGroupSummary,
   mentionsField,
   type PipelineSummary,
+  type ProductSummary,
   type ProjectAccess,
 } from '@alpi/shared'
 import { findsContact } from '../../components/contact-form/fake-contact-search.ts'
@@ -81,6 +82,8 @@ export interface FakeDealsApi extends DealsApi {
   idempotency: FakeIdempotency
   pageSize: number
   contacts: ContactOption[]
+  /** Каталог товаров проекта. */
+  catalogue: ProductSummary[]
   /** Организации проекта: поиск и создание из окна «Нова угода». */
   organizations: OrganizationOption[]
   /** Курсы НБУ для итогов колонок (тикет crm-rates/02); null — курсов нет. */
@@ -269,6 +272,15 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         organizationId: ORGANIZATION_ID,
       },
     ],
+    catalogue: [
+      {
+        id: '00000000-0000-4000-9200-000000000051',
+        name: 'Курс',
+        prices: { EUR: 100, UAH: 4000, USD: null },
+        archivedAt: null,
+        createdAt: '2026-11-01T10:00:00.000Z',
+      },
+    ],
     organizations: [{ id: ORGANIZATION_ID, name: 'ТОВ «Вигадана школа»' }],
     async pipelines() {
       return structuredClone(PIPELINES)
@@ -395,6 +407,9 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         api.deals = [deal, ...api.deals]
         return { id: deal.id }
       }),
+    async products() {
+      return structuredClone(api.catalogue)
+    },
     async searchContacts(_projectId, text) {
       return api.contacts.filter((c) => findsContact(c, text))
     },

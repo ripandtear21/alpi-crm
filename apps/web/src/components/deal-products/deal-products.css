@@ -58,6 +58,14 @@
   margin-left: auto;
 }
 
+/* Строка окна «Нова угода» — группа полей без своей формы: рамки и отступов fieldset нет. */
+.deal-products__line-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 /* Сумма и кнопки строки переносятся вместе, прижаты вправо. */
 .deal-products__end {
   display: flex;

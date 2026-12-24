@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Fragment, useState } from 'react'
+import { Fragment, type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCurrentProject } from '../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
@@ -17,7 +17,9 @@ import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { EmptyState, Notice, Skeleton } from '../../ui/feedback.tsx'
+import { Field, Input } from '../../ui/field.tsx'
 import { PhoneNumber } from '../../ui/phone-number.tsx'
+import { SEARCH_DELAY_MS, useSettled } from '../../use-settled.ts'
 import { DealPairs } from '../contacts/merge/merge-dialog.tsx'
 import type { DealPairChoice } from '../contacts/merge/merges-api.tsx'
 import { isRepeatClick, useDealPairs, useFootMessage } from '../contacts/merge/use-deal-pairs.tsx'
@@ -42,7 +44,13 @@ import './duplicates.css'
 // Отказ сервера в предпросмотре или слиянии показывается как пришёл. «Не дубль» и «Об'єднати» — в
 // строке своей пары (тикет crm-pipedrive-look/64): «Об'єднати» пары сливает только её две записи;
 // у группы из трёх и больше записей остаётся «Об'єднати всі (N)» — слияние всей группы.
+// Поиск (тикет crm-deals/31) — по имени, телефону и email, на сервере: остаются группы, где подходит
+// хотя бы одна запись. Короче двух знаков — весь список.
 // Экран — только с правом «контакти: змінювати» (счётчик в шапке).
+
+/** Короче — сервер не ищет (apps/api/src/search/match.ts, MIN_QUERY_LENGTH). */
+const MIN_SEARCH_LENGTH = 2
+const MAX_SEARCH_LENGTH = 200
 
 const recordName = (record: DuplicateContact) =>
   [record.firstName, record.lastName].filter(Boolean).join(' ')
@@ -102,39 +110,29 @@ function GroupList({
   // Окно объединения — здесь, а не в карточке группы: после слияния группа уходит из списка,
   // а окно с откатом каждого слияния остаётся открытым (с той группой, какой она была).
   const [merging, setMerging] = useState<DuplicateGroup | null>(null)
+  const [search, setSearch] = useState('')
+  const settled = useSettled(search.trim(), SEARCH_DELAY_MS)
+  const q = settled.length < MIN_SEARCH_LENGTH ? '' : settled
   const groups = useInfiniteQuery({
-    queryKey: [...duplicatesQueryKey(projectId), 'groups'],
-    queryFn: ({ pageParam }) => api.groups(projectId, pageParam),
+    queryKey: [...duplicatesQueryKey(projectId), 'groups', q],
+    queryFn: ({ pageParam }) => api.groups(projectId, pageParam, q),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor,
     retry: false,
   })
-  if (groups.isPending) return <Skeleton lines={4} />
-  if (groups.isError) return <Notice kind="alert">{errorText(groups.error)}</Notice>
-  const all = groups.data.pages.flatMap((page) => page.data)
-  const dialog = merging && (
-    <MergeDialog
-      api={api}
-      projectId={projectId}
-      group={merging}
-      onClose={() => {
-        setMerging(null)
-        void queryClient.invalidateQueries({ queryKey: duplicatesQueryKey(projectId) })
-      }}
-    />
-  )
-  // Окно — на одном месте дерева и при пустом списке: иначе React пересоздал бы его.
-  if (all.length === 0) {
-    return (
-      <>
-        {dialog}
-        <EmptyState title={t('empty')} />
-      </>
-    )
-  }
-  return (
-    <>
-      {dialog}
+  const all = groups.data?.pages.flatMap((page) => page.data) ?? []
+  // Дублей нет совсем — искать не в чем.
+  const searchable = search !== '' || q !== '' || !groups.isSuccess || all.length > 0
+
+  let list: ReactNode
+  if (groups.isPending) {
+    list = <Skeleton lines={4} />
+  } else if (groups.isError) {
+    list = <Notice kind="alert">{errorText(groups.error)}</Notice>
+  } else if (all.length === 0) {
+    list = <EmptyState title={t(q === '' ? 'empty' : 'notFound')} />
+  } else {
+    list = (
       <div className="duplicates__list">
         {all.map((group) => (
           <GroupCard
@@ -152,6 +150,34 @@ function GroupList({
           </Button>
         )}
       </div>
+    )
+  }
+  return (
+    <>
+      {/* Окно — на одном месте дерева и при пустом списке: иначе React пересоздал бы его. */}
+      {merging && (
+        <MergeDialog
+          api={api}
+          projectId={projectId}
+          group={merging}
+          onClose={() => {
+            setMerging(null)
+            void queryClient.invalidateQueries({ queryKey: duplicatesQueryKey(projectId) })
+          }}
+        />
+      )}
+      {searchable && (
+        <Field label={t('search')} className="duplicates__search">
+          <Input
+            type="search"
+            value={search}
+            maxLength={MAX_SEARCH_LENGTH}
+            placeholder={t('searchPlaceholder')}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </Field>
+      )}
+      {list}
     </>
   )
 }

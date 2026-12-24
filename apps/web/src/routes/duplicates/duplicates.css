@@ -17,6 +17,10 @@
   color: var(--ink-2);
 }
 
+.duplicates__search {
+  max-width: 420px;
+}
+
 .duplicates__list {
   display: flex;
   flex-direction: column;
