@@ -193,7 +193,7 @@ export async function ownerAccessWarning(
 
 ## 10. Новый маршрут не пройдёт мимо проверки
 
-Code: `apps/api/src/deals/pipeline-access.test.ts:751-766` · key lines: 756, 758
+Code: `apps/api/src/deals/pipeline-access.test.ts:766-781` · key lines: 771, 773
 ```ts
   it('маршрут с прямым чтением сделок не остаётся без проверки', () => {
     const app = createApp({ auth: {} as never, db: {} as never })
