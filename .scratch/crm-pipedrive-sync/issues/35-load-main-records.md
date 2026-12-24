@@ -1,7 +1,8 @@
 # Загрузка: телефоны как есть, сделки и лиды без контакта, задачи без даты
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T07:55Z
+PR: #492
 Risk: high
 Blocked by: crm-deals/18, crm-deals/20, crm-tasks/16, crm-deals/25
 Source: пункты 1, 3, 4, 5 и 6 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -49,23 +50,31 @@ CRM уже умеет хранить любой номер, сделку без 
 - [ ] Тесты телефонов: иностранный, короткий, «067…», с подписью, общий у трёх контактов, без цифр, сверх предела.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Тесты: сделка и лид без человека; контакт добавили и убрали; контакт ещё не записан — `PENDING_LINK`; контакт удалён пользователем CRM.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Тесты задач: без даты; дата исчезла; время без даты; неверная дата; повтор снимает придуманную дату.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Тест прежних заглушек: нетронутая — в корзине, правленая — цела и названа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Повтор загрузки и опрос дают `unchanged`, ничего не удвоено.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] В подставные данные перебора добавлены эти случаи. Перебор обрывов (20 файлов `load-crash-*`) зелёный, предел 360 точек не поднят.
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Сверка архива с CRM: «без следа» — 0; тест закрытого списка причин зелёный.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51538913848 · ci - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: перенос данных, продолжение после обрыва). Экрана нет, снимки не нужны.
 

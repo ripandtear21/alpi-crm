@@ -1,7 +1,8 @@
 # Должность, день рождения, место задачи и блок «Из Pipedrive»
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T07:55Z
+PR: #490
 Risk: high
 Blocked by: 19, 20
 Source: пункт 8 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -50,19 +51,25 @@ Source: пункт 8 решения владельца 2026-12-24 (`.scratch/crm
 - [ ] Тесты API: записать, прочитать, очистить каждое поле; неверная дата; ссылка не `https` — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/files apps/api/src/tasks` exit 0 · mac - · bde485a7c52d3aad3992354907b0f93c89af6666
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts apps/api/src/files apps/api/src/tasks` exit 0 · mac - · a1269aa427865e7833a9525fb7905af3322c70e5
+  - evidence: review pass · PR #490 · - - · 838d0cc49ebfaefc1dc08b2b036f75867001abeb
 - [ ] Тесты прав: роль без доступа к контакту и роль со скрытой группой не видят данных ни в полях, ни в блоке, ни в выгрузке, ни в событиях, доступных ей.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/pipedrive-fields.test.ts apps/api/src/files/link.test.ts apps/api/src/tasks/location.test.ts` exit 0 · mac - · bde485a7c52d3aad3992354907b0f93c89af6666
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/pipedrive-fields.test.ts apps/api/src/files/link.test.ts apps/api/src/tasks/location.test.ts` exit 0 · mac - · a1269aa427865e7833a9525fb7905af3322c70e5
+  - evidence: review pass · PR #490 · - - · 838d0cc49ebfaefc1dc08b2b036f75867001abeb
 - [ ] Тесты слияния с откатом, истории, отмены изменений ключа, окончательного удаления.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge apps/api/src/history apps/api/src/trash apps/api/src/contacts` exit 0 · mac - · bde485a7c52d3aad3992354907b0f93c89af6666
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge apps/api/src/history apps/api/src/trash apps/api/src/contacts` exit 0 · mac - · a1269aa427865e7833a9525fb7905af3322c70e5
+  - evidence: review pass · PR #490 · - - · 838d0cc49ebfaefc1dc08b2b036f75867001abeb
 - [ ] Миграция вперёд и назад, отказ отката; тест изоляции проектов.
   - evidence: test-run pass · `pnpm vitest run packages/db` exit 0 · mac - · bde485a7c52d3aad3992354907b0f93c89af6666
   - evidence: test-run pass · `pnpm vitest run packages/db` exit 0 · mac - · a1269aa427865e7833a9525fb7905af3322c70e5
+  - evidence: review pass · PR #490 · - - · 838d0cc49ebfaefc1dc08b2b036f75867001abeb
 - [ ] Снимки 390 и 1440 px, обе темы: карточка контакта с блоком и без, задача с местом, ссылка-файл. Данные выдуманные.
   - evidence: screenshot pass · 24 снимка .scratch/crm-deals/evidence/23-*.png, 1440 и 390 px, обе темы · mac dev · bde485a7c52d3aad3992354907b0f93c89af6666
   - evidence: screenshot pass · 32 снимка .scratch/crm-deals/evidence/23-*.png, 1440 и 390 px, обе темы · mac dev · a1269aa427865e7833a9525fb7905af3322c70e5
+  - evidence: review pass · PR #490 · - - · 838d0cc49ebfaefc1dc08b2b036f75867001abeb
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51532183660 · ci - · 838d0cc49ebfaefc1dc08b2b036f75867001abeb
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: личные данные, права, миграция), по снимкам — вид.
 
