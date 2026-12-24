@@ -7,6 +7,7 @@ import {
   useProjectCode,
 } from '../../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../../format/format-provider.tsx'
+import { valueText } from '../../../../format/value-text.ts'
 import { Badge } from '../../../../ui/badge.tsx'
 import { Button } from '../../../../ui/button.tsx'
 import { Skeleton } from '../../../../ui/feedback.tsx'
@@ -45,11 +46,6 @@ const MARKS = [
   ['fbp', 'fbp'],
   ['fbc', 'fbc'],
 ] as const satisfies readonly (readonly [string, keyof Registration])[]
-
-/** Значение `extra` строкой: строка — как есть, остальное — JSON. */
-function valueText(value: unknown): string {
-  return typeof value === 'string' ? value : JSON.stringify(value)
-}
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (

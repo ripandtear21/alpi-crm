@@ -102,6 +102,7 @@ const migrationNames = [
   '0080_deal_created_at_editable',
   '0081_intake_source_settings',
   '0082_several_teams',
+  '0083_webinar_views_of_contact',
 ]
 
 /**
@@ -262,6 +263,8 @@ const tablesOfMigration = [
   'project_setting',
   // 0081_intake_source_settings
   'intake_source_field',
+  // 0083_webinar_views_of_contact
+  'webinar_view',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -475,7 +478,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0081–0024 (настройка источника заявок, правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0083–0024 (просмотры вебинара у клиента, настройка источника заявок, правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -484,6 +487,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0083_webinar_views_of_contact', 'Down', 'Success'],
           ['0082_several_teams', 'Down', 'Success'],
           ['0081_intake_source_settings', 'Down', 'Success'],
           ['0080_deal_created_at_editable', 'Down', 'Success'],
@@ -614,6 +618,7 @@ describe('схема и изоляция проектов', () => {
           ['0080_deal_created_at_editable', 'Success'],
           ['0081_intake_source_settings', 'Success'],
           ['0082_several_teams', 'Success'],
+          ['0083_webinar_views_of_contact', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -795,6 +800,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'webhook_delivery_attempt', rls: true, policies: 1 },
         { table: 'webhook_endpoint', rls: true, policies: 1 },
         { table: 'webhook_event', rls: true, policies: 1 },
+        { table: 'webinar_view', rls: true, policies: 1 },
       ])
     })
 
@@ -3503,6 +3509,7 @@ describe('схема и изоляция проектов', () => {
           ['0080_deal_created_at_editable', 'Success'],
           ['0081_intake_source_settings', 'Success'],
           ['0082_several_teams', 'Success'],
+          ['0083_webinar_views_of_contact', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

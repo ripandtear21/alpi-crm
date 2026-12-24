@@ -34,6 +34,7 @@ import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
 import { changesCustom, customInsert, customUpdate, finishCustom } from '../fields/values.ts'
 import { lockActiveMember, memberIdByEmail } from '../members/active-member.ts'
+import { notifyRepeatRegistration } from '../notifications/notifications.ts'
 import type { IntakeSource } from './auth.ts'
 import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 
@@ -63,7 +64,8 @@ import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 //    У источника с выбором «всегда новая сделка» (deal_mode, тикет crm-intake/13) сделка всегда
 //    новая: открытые не ищутся и не сравниваются. От второй сделки по той же заявке защищает
 //    только event_id (шаг 1).
-// 5. Регистрация, события, история.
+// 5. Регистрация, события, история. Легла в открытую сделку — её ответственному уведомление
+//    «повторная заявка» (тикет crm-intake/17); нет ответственного — никому, сделка в общей очереди.
 // 6. Поиск дублей контакта (тикет crm-intake/05) — после каждой регистрации, той же транзакцией:
 //    регистрация могла поставить контакту имя.
 // Порядок блокировок — ключи, контакт, сделка: тот же «контакт, потом сделка», что у слияния и
@@ -297,7 +299,7 @@ async function resolveContact(
 function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: string) {
   return trx
     .selectFrom('deal')
-    .select(['id', 'custom'])
+    .select(['id', 'custom', 'owner_id'])
     .where('primary_contact_id', '=', contactId)
     .where('pipeline_id', '=', pipelineId)
     .where('status', '=', 'open')
@@ -398,7 +400,14 @@ async function resolveDeal(
   reg: ParsedRegistration,
   warnings: RegistrationWarning[],
 ): Promise<
-  | { ok: true; id: string; created: boolean; fieldIssues: StoredFieldIssue[] }
+  | {
+      ok: true
+      id: string
+      created: boolean
+      /** Ответственный прежней сделки; null — его нет или сделка новая. */
+      repeatOwnerId: string | null
+      fieldIssues: StoredFieldIssue[]
+    }
   | Extract<ProcessResult, { ok: false }>
 > {
   const trx = author.db
@@ -418,7 +427,13 @@ async function resolveDeal(
         .execute()
       await finishCustom(author, { type: 'deal', id: open.id }, fields.write, { history: true })
     }
-    return { ok: true, id: open.id, created: false, fieldIssues: fields.issues }
+    return {
+      ok: true,
+      id: open.id,
+      created: false,
+      repeatOwnerId: open.owner_id,
+      fieldIssues: fields.issues,
+    }
   }
   const place = await newDealPlacement(trx, settings, warnings)
   if (!place.ok) return place
@@ -433,7 +448,7 @@ async function resolveDeal(
   })
   if (reg.ownerGiven && ownerId === null) warnings.push('OWNER_NOT_FOUND')
   await finishNewDeal(author, id, fields.write)
-  return { ok: true, id, created: true, fieldIssues: fields.issues }
+  return { ok: true, id, created: true, repeatOwnerId: null, fieldIssues: fields.issues }
 }
 
 /** Обрабатывает регистрацию `reg` источника `source` транзакцией проекта `trx`. */
@@ -516,6 +531,13 @@ export async function processRegistration(
     .where('kind', '=', 'registration')
     .where('event_id', '=', reg.eventId)
     .execute()
+  if (deal.repeatOwnerId !== null) {
+    await notifyRepeatRegistration(trx, {
+      projectId: source.projectId,
+      recipientId: deal.repeatOwnerId,
+      registrationId: id,
+    })
+  }
   await emitEvent(author, 'registration.created', {
     registration_id: id,
     contact_id: contact.row.id,

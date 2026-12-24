@@ -58,6 +58,9 @@
     "by": "От: {{name}}",
     "taskHidden": "Задача недоступна",
     "undated": "Без даты",
+    "repeatRegistration": "Повторная регистрация клиента",
+    "form": "Форма: {{form}}",
+    "dealHidden": "Сделка недоступна",
     "remindBefore": "Напоминать за",
     "minutes": "{{count}} мин"
   },

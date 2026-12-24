@@ -162,6 +162,8 @@ describe('колокольчик по сессии', () => {
       id: mateInA[0],
       kind: 'task_assigned',
       count: 1,
+      deal: null,
+      form: null,
       task: {
         id: mateTask,
         subject: expect.any(String),

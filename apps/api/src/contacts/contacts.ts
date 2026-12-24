@@ -40,6 +40,7 @@ import {
   readCustomInput,
   visibleCustom,
 } from '../fields/values.ts'
+import { linkWebinarViews } from '../intake/webinar-link.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import {
@@ -746,6 +747,10 @@ export async function replaceContactKeys(
         .execute()
     }
   }
+  // Просмотры вебинара, которые ждали клиента с этим номером или email (тикет crm-intake/17).
+  if (input.phones?.length || input.emails?.length) {
+    await linkWebinarViews(ctx.db, ctx.projectId, contactId)
+  }
   await enqueueDuplicateScan(ctx.db, ctx.projectId, [{ entity: 'contact', id: contactId }])
 }
 
@@ -1051,6 +1056,8 @@ async function restoreContact(
     })
     .where('id', '=', id)
     .execute()
+  // Просмотры вебинара, пришедшие, пока он лежал в корзине.
+  await linkWebinarViews(ctx.db, ctx.projectId, row.id)
   // Живой снова — снова в парах дублей (вместе со сделками, вернувшимися с ним).
   await enqueueDuplicateScan(ctx.db, ctx.projectId, [{ entity: 'contact', id }])
   const after = await contactView(ctx, await reload(ctx, id))

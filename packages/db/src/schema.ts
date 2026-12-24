@@ -1309,6 +1309,35 @@ export interface IntakeEventTable {
   created_at: ColumnType<Date, Date | string | undefined, never>
 }
 
+/**
+ * Просмотр вебинара (migrations/0083, тикет crm-intake/17). Контакта нет — телефон и email лежат как
+ * пришли, а `phone_key` и `email_key` — ключи поиска. Контакт есть — ключей нет, а телефон и email —
+ * только те, которых нет у контакта.
+ */
+export interface WebinarViewTable {
+  id: Generated<string>
+  project_id: string
+  intake_source_id: ColumnType<string, string, never>
+  /** null — просмотр перенесён из регистрации без события. */
+  event_id: ColumnType<string | null, string | null | undefined, never>
+  contact_id: string | null
+  /** Регистрация, найденная по названию вебинара; null — без неё. */
+  registration_id: string | null
+  /** Название вебинара, как пришло. */
+  webinar: ColumnType<string, string, never>
+  started_at: ColumnType<Date | null, Date | string | null | undefined, never>
+  finished_at: ColumnType<Date | null, Date | string | null | undefined, never>
+  minutes: ColumnType<number | null, number | null | undefined, never>
+  /** Остальные поля просмотра: объект JSON, пишется строкой. */
+  extra: ColumnType<Record<string, unknown>, string | undefined, never>
+  phone: string | null
+  dial_code: string | null
+  email: string | null
+  phone_key: string | null
+  email_key: string | null
+  created_at: ColumnType<Date, Date | string | undefined, never>
+}
+
 /** Журнал входящих (migrations/0028): строка не меняется; ночная очистка — через 30 дней. */
 export interface InboundRequestTable {
   id: Generated<string>
@@ -1470,10 +1499,12 @@ export interface NotificationTable {
   project_id: string
   /** Получатель — участник проекта. */
   user_id: string
-  /** NotificationKind (apps/api/src/notifications): 'task_reminder' | 'task_assigned'. */
+  /** NotificationKind (apps/api/src/notifications). */
   kind: string
-  /** null — массовая передача «вам передали N задач» (`count` > 1). */
+  /** null — массовая передача «вам передали N задач» (`count` > 1) или повторная заявка. */
   task_id: string | null
+  /** Повторная заявка (migrations/0083); у уведомлений о задачах — null. */
+  registration_id: ColumnType<string | null, string | null | undefined, never>
   count: ColumnType<number, number | undefined, never>
   /** Автор «призначили» — пользователь или ключ API; у напоминания — никого. */
   actor_user_id: ColumnType<string | null, string | null | undefined, never>
@@ -1685,6 +1716,7 @@ export interface Database {
   merge_moved_item: MergeMovedItemTable
   registration: RegistrationTable
   intake_event: IntakeEventTable
+  webinar_view: WebinarViewTable
   inbound_request: InboundRequestTable
   duplicate_pair: DuplicatePairTable
   not_duplicate: NotDuplicateTable

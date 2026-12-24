@@ -904,3 +904,36 @@ describe('экран источников: языки', () => {
     }
   })
 })
+
+describe('просмотры вебинара без клиента (тикет crm-intake/17)', () => {
+  it('над журналом источника: вебинар, телефон и email как пришли, время и минуты; пусто — сказано', async () => {
+    const api = fakeIntakeSourcesApi()
+    api.unlinked.set(api.sources[0]?.id ?? '', [
+      {
+        id: '00000000-0000-4000-9b00-000000000001',
+        receivedAt: '2026-12-01T12:05:00.000Z',
+        webinar: 'Продажі 2027',
+        startedAt: '2026-12-01T10:00:00.000Z',
+        finishedAt: null,
+        minutes: 58,
+        phone: '067 000 00 00',
+        dialCode: '+380',
+        email: 'olena@example.com',
+        eventId: 'view-1',
+      },
+    ])
+    await renderAt('/settings/intake-sources', { api })
+    await openJournal()
+    const views = await screen.findByRole('region', { name: 'Перегляди без клієнта' })
+    const row = await within(views).findByRole('listitem')
+    expect(row.textContent).toContain('Продажі 2027')
+    expect(row.textContent).toContain('+380 067 000 00 00')
+    expect(row.textContent).toContain('olena@example.com')
+    expect(row.textContent).toContain('Переглянуто: 58 хв')
+    expect(row.textContent).not.toContain('Вийшов')
+
+    const empty = await screen.findByRole('article', { name: 'Tilda: старі форми' })
+    fireEvent.click(within(empty).getByRole('button', { name: 'Журнал вхідних' }))
+    expect(await within(empty).findByText('Таких переглядів немає.')).toBeTruthy()
+  })
+})

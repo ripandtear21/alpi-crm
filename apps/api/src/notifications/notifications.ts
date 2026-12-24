@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { Kysely } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 
 // Уведомления колокольчика (тикет crm-tasks/11; .scratch/crm-tasks/spec.md, «Решено без
 // владельца — подтвердить», «Напоминание»): виды, минуты напоминания и запись «вам призначили
@@ -12,11 +12,14 @@ import type { Kysely } from 'kysely'
 //   — одним уведомлением «вам передали N задач». Себе — никогда. Задачи, которые перешли вместе со
 //   сделкой (тикет crm-pipedrive-look/85), — так же: одно на передачу сделки и одно на массовую
 //   операцию (tasks/deal-transfer.ts).
+// - «Повторная заявка» (тикет crm-intake/17) — ответственному открытой сделки, в которую легла новая
+//   заявка (intake/process.ts), той же транзакцией. Ничего из заявки и сделки в строке нет: что
+//   показать получателю, решает чтение (routes.ts).
 // - Напоминания пишет фоновая задача task-reminders (reminders.ts), очистку старше 30 дней —
 //   notification-purge (purge.ts); обе ставит apps/api/src/jobs/jobs.ts.
 
-/** Виды уведомлений; тот же список — проверка notification_kind_values в 0038_notifications. */
-export const NOTIFICATION_KINDS = ['task_reminder', 'task_assigned'] as const
+/** Виды уведомлений; тот же список — проверка notification_kind_values (0038, 0083). */
+export const NOTIFICATION_KINDS = ['task_reminder', 'task_assigned', 'repeat_registration'] as const
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]
 
 /** За сколько минут до начала задачи напоминать; тот же список — проверка в 0038. */
@@ -68,5 +71,32 @@ export async function notifyTaskAssignment(
       actor_user_id: assignment.actorId,
       actor_api_key_id: assignment.actorApiKeyId,
     })
+    .execute()
+}
+
+/**
+ * Пишет «повторная заявка» о регистрации `registrationId` ответственному `recipientId`. Отключённому
+ * участнику — ничего.
+ */
+export async function notifyRepeatRegistration(
+  db: Kysely<Database>,
+  input: { projectId: string; recipientId: string; registrationId: string },
+): Promise<void> {
+  await db
+    .insertInto('notification')
+    .columns(['project_id', 'user_id', 'kind', 'registration_id'])
+    .expression((eb) =>
+      eb
+        .selectFrom('project_member')
+        .select((s) => [
+          'project_id',
+          'user_id',
+          s.val('repeat_registration' satisfies NotificationKind).as('kind'),
+          sql<string>`${input.registrationId}::uuid`.as('registration_id'),
+        ])
+        .where('project_id', '=', input.projectId)
+        .where('user_id', '=', input.recipientId)
+        .where('disabled_at', 'is', null),
+    )
     .execute()
 }

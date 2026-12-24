@@ -12,6 +12,7 @@ import type {
   Page,
   PipelineSummary,
   ProjectAccess,
+  UnlinkedViewItem,
 } from '@alpi/shared'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import { RolesApiError } from '../roles-api.ts'
@@ -53,6 +54,12 @@ export interface IntakeSourcesApi {
     sourceId: string,
     query: InboundQuery,
   ): Promise<Page<InboundRequestView>>
+  /** Просмотры вебинара источника, для которых нет клиента (тикет crm-intake/17): новые сверху. */
+  unlinkedViews(
+    projectId: string,
+    sourceId: string,
+    cursor?: string,
+  ): Promise<Page<UnlinkedViewItem>>
   /** Последний запуск «провести заново»; null — пользователь не администратор проекта (403). */
   replayStatus(projectId: string): Promise<InboundReplayStatus | null>
   /** «Провести заново вхідні з моменту `since`» (ISO): задача ставится в очередь. */
@@ -110,6 +117,12 @@ export function createIntakeSourcesApi(
       const search = params.toString()
       return send(projectId, 'GET', `${base}/${id}/requests${search ? `?${search}` : ''}`)
     },
+    unlinkedViews: (projectId, id, cursor) =>
+      send(
+        projectId,
+        'GET',
+        `${base}/${id}/unlinked-views${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+      ),
     replayStatus: async (projectId) => {
       try {
         return await send<InboundReplayStatus>(projectId, 'GET', '/v1/inbound/replay')

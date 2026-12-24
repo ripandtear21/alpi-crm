@@ -646,6 +646,7 @@ describe('события', () => {
         'task.updated',
         'task.completed',
         'task.deleted',
+        'webinar.viewed',
       ].sort(),
     )
     for (const [type, webhook] of Object.entries(document.webhooks)) {
