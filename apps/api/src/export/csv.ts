@@ -1,9 +1,9 @@
 import {
+  type ColumnsResult,
   type CustomFilterField,
   DEFAULT_LIST_COLUMNS,
   type FilterEntity,
   parseColumns,
-  parseDealRelatedColumn,
 } from '@alpi/shared'
 
 // Выгрузка списков в CSV (тикет crm-deals/12): текущие колонки и фильтр списка, с охватом
@@ -24,15 +24,24 @@ export type ExportLanguage = 'uk' | 'ru'
 export type CsvValue = string | number | boolean | null
 
 /**
+ * Телефон (тикет crm-filters/43): необязательный «+», дальше цифра или скобка и только цифры,
+ * пробелы, скобки и дефисы. Ни имени функции, ни ссылки на ячейку в нём быть не может, поэтому
+ * апостроф ему не нужен. Минус в начале — не телефон: «-2-3» остаётся с апострофом.
+ */
+const PHONE = /^\+?[(\d][\d ()-]*$/
+
+/**
  * Ячейка CSV (RFC 4180): кавычки — при запятой, кавычке, переводе строки. Текст, который
  * Excel принял бы за формулу (=, +, -, @, табуляция в начале), начинается с апострофа: иначе
- * открытие выгрузки выполнило бы чужую формулу из названия сделки (CSV injection).
+ * открытие выгрузки выполнило бы чужую формулу из названия сделки (CSV injection). Без апострофа —
+ * только телефон (PHONE).
  */
 export function csvCell(value: CsvValue): string {
   if (value === null) return ''
   if (typeof value === 'number') return String(value)
   if (typeof value === 'boolean') return value ? '1' : '0'
-  const text = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  const formula = /^[=+\-@\t\r]/.test(value) && !PHONE.test(value)
+  const text = formula ? `'${value}` : value
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
@@ -43,27 +52,29 @@ export function csvRow(values: readonly CsvValue[]): string {
 /**
  * Колонки выгрузки из параметра `columns=a,b,c`; нет параметра — колонки по умолчанию.
  * Пользовательские поля — `custom.<id|код>` из каталога `custom` (тикет crm-fields/07); поле не
- * из каталога — `unknownCustomField` (ответ 422 CUSTOM_FIELD_UNKNOWN). Колонок полей контакта и
- * организации сделки (`contact.phone`, `organization.custom.<id>`…, тикет crm-pipedrive-look/16)
- * выгрузка не делает: такая колонка — отказ (400), а не пустой столбец в файле; список сделок
- * их в выгрузку не передаёт.
+ * из каталога — `unknownCustomField` (ответ 422 CUSTOM_FIELD_UNKNOWN), незнакомая колонка —
+ * `unknownColumn`: отказ с её названием (unknownColumnText), а не пустой столбец в файле.
  */
 export function readColumns(
   entity: FilterEntity,
   raw: string | undefined,
   custom: readonly CustomFilterField[] = [],
-): { ok: true; columns: string[] } | { ok: false; unknownCustomField?: string } {
+): ColumnsResult {
   if (raw === undefined) return { ok: true, columns: [...DEFAULT_LIST_COLUMNS[entity]] }
-  const chosen = parseColumns(
+  return parseColumns(
     entity,
     raw.split(',').filter((column) => column !== ''),
     custom,
   )
-  if (chosen.ok && chosen.columns.some((column) => parseDealRelatedColumn(column) !== null)) {
-    return { ok: false }
-  }
-  return chosen
 }
+
+/** Текст отказа на перечень колонок: какая колонка не знакома; перечень пуст — без текста. */
+export const unknownColumnText = ({
+  unknownColumn,
+}: {
+  unknownColumn?: string
+}): string | undefined =>
+  unknownColumn === undefined ? undefined : `незнакомая колонка «${unknownColumn}»`
 
 export function readLanguage(raw: string | undefined): ExportLanguage | null {
   if (raw === undefined) return 'uk'

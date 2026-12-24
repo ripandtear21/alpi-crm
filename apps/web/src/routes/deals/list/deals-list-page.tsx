@@ -1,6 +1,8 @@
 import {
   CUSTOM_FIELD_PREFIX,
   can,
+  DEAL_REGISTRATION_FIELDS,
+  dealProductsText,
   type FilterGroup,
   type LostReasonGroupSummary,
   mentionsField,
@@ -304,6 +306,7 @@ function DealsListBody({
   const { t } = useTranslation('lists')
   const format = useFormat()
   const { t: tDeals } = useTranslation('deals')
+  const { t: tFilters } = useTranslation('filters')
   const code = useProjectCode()
   const queryClient = useQueryClient()
   // Вид, с которым открылся ListView (его состояние живёт в нём), и показанный выбор — для
@@ -431,6 +434,15 @@ function DealsListBody({
     for (const reason of group.reasons) reasonName.set(reason.id, reason.name)
   }
   const at = (value: string | null) => (value ? format.formatDate(value) : '')
+  // Длинный перечень товаров или метка — в одну строку с многоточием; весь текст — в подсказке.
+  const clipped = (value: string) =>
+    value === '' ? (
+      ''
+    ) : (
+      <span className="list-clip" title={value}>
+        {value}
+      </span>
+    )
 
   const columns: Record<string, ListColumnDef<DealRow>> = {
     title: {
@@ -516,6 +528,23 @@ function DealsListBody({
         return shown.length === 0 ? '' : <LabelChips labels={shown} />
       },
     },
+    // Колонки тикета crm-filters/43. Товары и последнюю заявку сервер отдаёт только по запросу.
+    expectedCloseDate: { key: 'expectedCloseDate', cell: (row) => at(row.expectedCloseDate) },
+    updatedAt: { key: 'updatedAt', cell: (row) => at(row.updatedAt) },
+    products: {
+      key: 'products',
+      onRequest: true,
+      cell: (row) => clipped(row.productSummary ? dealProductsText(row.productSummary) : ''),
+    },
+  }
+  for (const field of DEAL_REGISTRATION_FIELDS) {
+    const key = `registration.${field}`
+    columns[key] = {
+      key,
+      onRequest: true,
+      label: t('column.lastRegistration', { name: tFilters(`fields.registration.${field}`) }),
+      cell: (row) => clipped(row.lastRegistration?.[field] ?? ''),
+    }
   }
 
   const nextTask = nextTaskFilter({

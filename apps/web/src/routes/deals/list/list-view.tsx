@@ -113,6 +113,8 @@ export interface ListColumnDef<Row> {
    * названием — значок человека или здания.
    */
   record?: 'contact' | 'organization'
+  /** Значение сервер отдаёт только для колонки из запроса (`columns=`, тикет crm-filters/43). */
+  onRequest?: true
 }
 
 /** Что показать над таблицей при выборе строк (массовые действия сделок). */
@@ -442,8 +444,11 @@ export function ListView<E extends FilterEntity>({
   // своими колонками показан как есть и прокручивается вбок (тикет crm-pipedrive-look/84).
   const defaultColumns: readonly string[] = DEFAULT_LIST_COLUMNS[entity]
   const defaultSet = shownColumns.every((key) => defaultColumns.includes(key))
-  // Колонки контакта и организации на экране — в запрос выдачи: без них сервер их не отдаёт.
-  const requestedColumns = shownColumns.filter((key) => allColumns[key]?.record)
+  // Колонки контакта, организации, товаров и последней заявки на экране — в запрос выдачи: без
+  // них сервер их не отдаёт.
+  const isRequested = (key: string) =>
+    allColumns[key]?.record !== undefined || allColumns[key]?.onRequest === true
+  const requestedColumns = shownColumns.filter(isRequested)
   const page = useInfiniteQuery({
     queryKey: [...listKey, 'page', scopeKey, sort, requestedColumns.join(',')],
     queryFn: ({ pageParam }) =>
@@ -578,13 +583,13 @@ export function ListView<E extends FilterEntity>({
       ...(closed ? { closed } : {}),
     }
     const keys = shownColumns.slice(0, 3)
-    const relatedKeys = keys.filter((key) => allColumns[key]?.record)
+    const requestedKeys = keys.filter(isRequested)
     const [page, total] = await Promise.all([
       api.page(projectId, entity, {
         ...scoped,
         sort: defaultSort,
         limit: PREVIEW_ROWS,
-        ...(relatedKeys.length > 0 ? { columns: relatedKeys } : {}),
+        ...(requestedKeys.length > 0 ? { columns: requestedKeys } : {}),
       }),
       api.count(projectId, entity, scoped),
     ])
@@ -647,9 +652,8 @@ export function ListView<E extends FilterEntity>({
       const blob = await api.exportCsv(projectId, entity, {
         ...scope,
         sort,
-        // Колонок контакта и организации выгрузка не делает (тикет crm-pipedrive-look/16):
-        // сервер отказывает в них, а не пишет пустой столбец.
-        columns: shownColumns.filter((key) => !allColumns[key]?.record),
+        // Все колонки экрана, и поля контакта и организации тоже (тикет crm-filters/43).
+        columns: shownColumns,
         lang: i18n.language === 'ru' ? 'ru' : 'uk',
       })
       download(blob, `${entity}-${new Date().toISOString().slice(0, 10)}.csv`)

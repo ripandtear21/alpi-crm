@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import {
   can,
+  type DealProductSummary,
   type FilterGroup,
   type ListCount,
   type ListSort,
@@ -26,6 +27,7 @@ import { type ContactKeyRows, keysOfContacts } from '../contacts/keys.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
+import { unknownColumnText } from '../export/csv.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import {
   compileDealFilter,
@@ -47,6 +49,12 @@ import { listedOwner } from '../members/active-member.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { rateOn } from '../rates/store.ts'
+import {
+  type DealLastRegistration,
+  dealProductSummaries,
+  lastRegistrations,
+  registrationFieldsOf,
+} from './list-columns.ts'
 import { loadNextTasks, type NextTask, nextTaskSortKey } from './next-task.ts'
 import { dealInScope, ownerInScope } from './scope.ts'
 import {
@@ -99,7 +107,9 @@ import {
 //                      `organization.website`, `contact.custom.<id|код>`,
 //                      `organization.custom.<id|код>`) отдаются только для перечисленных — тем же
 //                      запросом контактов и организаций страницы, что имена (тикет
-//                      crm-pipedrive-look/16). Незнакомая колонка — 400;
+//                      crm-pipedrive-look/16); товары (`products`) и поля последней заявки
+//                      (`registration.<поле>`, тикет crm-filters/43) — тоже только для
+//                      перечисленных. Незнакомая колонка — 400 с её названием;
 //   include=contact    основной контакт строки со всеми телефонами и email — `contact` (тикет
 //                      crm-integrations-api/04). Только у списка: канбан и счётчик пропускают.
 // Условие, сортировка или колонка по пользовательскому полю, которого пользователь не видит
@@ -168,6 +178,8 @@ export interface BoardDeal {
   wonAt: string | null
   lostAt: string | null
   archivedAt: string | null
+  /** Ожидаемая дата закрытия, ГГГГ-ММ-ДД (тикет crm-filters/43). */
+  expectedCloseDate: string | null
   /** Значения пользовательских полей по коду (fields/values.ts). */
   custom: CustomValues
   /** Метка следующей задачи (deals/next-task.ts); у выигранной и проигранной — null. */
@@ -211,6 +223,13 @@ export interface BoardDeal {
   organizationWebsite?: string | null
   /** Свои поля организации по коду — только запрошенные `organization.custom.<id>`. */
   organizationCustom?: CustomValues
+  /** Товары сделки — только с колонкой `products` (тикет crm-filters/43). */
+  productSummary?: DealProductSummary
+  /**
+   * Последняя заявка сделки — только с колонками `registration.<поле>`, запрошенные поля. null —
+   * заявок нет, их контакт вне охвата контактов роли или в корзине, нет права смотреть контакты.
+   */
+  lastRegistration?: DealLastRegistration | null
   /**
    * Основной контакт — только с `include=contact` (тикет crm-integrations-api/04). null — у роли
    * нет права «контакти: дивитись», контакт вне её охвата контактов, в корзине или слит (карточка
@@ -861,6 +880,9 @@ export async function listDealsPage(
       'deal.updated_at',
     ])
     .select(timeKey('deal.stage_changed_at').text.as('stage_changed_at'))
+    .select(
+      sql<string | null>`to_char(deal.expected_close_date, 'YYYY-MM-DD')`.as('expected_close_date'),
+    )
     // То же выражение, что у фильтра «час неактивності» (filters/custom.ts).
     .select(dealRottenSinceSql(now, filters.timezone).as('rotten_since'))
     .select(key.text.as('sort_value'))
@@ -1011,6 +1033,12 @@ export async function listDealsPage(
     'deal',
     page.map((row) => row.id),
   )
+  // Товары и последняя заявка (тикет crm-filters/43) — по запросу на страницу и только с колонкой.
+  const dealIds = page.map((row) => row.id)
+  const products = columns.includes('products') ? await dealProductSummaries(ctx, dealIds) : null
+  const registrationFields = registrationFieldsOf(columns)
+  const registrations =
+    registrationFields.length > 0 ? await lastRegistrations(ctx, dealIds, registrationFields) : null
   const only = customCodes === undefined ? undefined : new Set(customCodes)
   const custom = await visibleCustom(
     ctx,
@@ -1048,6 +1076,7 @@ export async function listDealsPage(
       wonAt: isoOrNull(row.won_at),
       lostAt: isoOrNull(row.lost_at),
       archivedAt: isoOrNull(row.archived_at),
+      expectedCloseDate: row.expected_close_date,
       custom: custom[index] ?? {},
       nextTask: nextTasks.get(row.id) ?? null,
       updatedAt: new Date(row.updated_at).toISOString(),
@@ -1055,6 +1084,8 @@ export async function listDealsPage(
       labelIds: labels.get(row.id) ?? [],
       pipedriveId: pipedrive.get(row.id) ?? null,
       ...relatedOf(row.primary_contact_id, row.organization_id),
+      ...(products ? { productSummary: products.get(row.id) ?? { names: [], lines: 0 } } : {}),
+      ...(registrations ? { lastRegistration: registrations.get(row.id) ?? null } : {}),
       ...(includeContact ? { contact: contactOf(row.primary_contact_id) } : {}),
     })),
     next_cursor: nextCursor,
@@ -1102,7 +1133,7 @@ export async function readDealsQuery(c: Ctx, ctx: DealContext): Promise<Result<D
     )
     if (!chosen.ok) {
       return chosen.unknownCustomField === undefined
-        ? invalid('columns')
+        ? invalid('columns', unknownColumnText(chosen))
         : unknownField(chosen.unknownCustomField)
     }
     columns = chosen.columns

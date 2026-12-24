@@ -1580,7 +1580,7 @@ describe('список сделок', () => {
       expect(screen.queryByText('Київ')).toBeNull()
     }, 15_000)
 
-    it('«Вивантажити CSV» не передаёт колонки контакта и организации: выгрузка их не делает', async () => {
+    it('«Вивантажити CSV» передаёт все колонки экрана, и контакта с организацией тоже (тикет crm-filters/43)', async () => {
       const api = fakeListsApi({ deals: [fakeDealRow({ contactPhone: '+380671112233' })] })
       api.customFields = [relatedField(ORG_FIELD, 'organization', 'galuz', 'Галузь')]
       api.savedColumns.deals = [
@@ -1594,9 +1594,58 @@ describe('список сделок', () => {
       await exportFromMenu()
       await waitFor(() => expect(api.calls.some((c) => c.method === 'exportCsv')).toBe(true))
       expect(api.calls.find((c) => c.method === 'exportCsv')?.value).toMatchObject({
-        columns: ['title', 'amount'],
+        columns: ['title', 'contact.phone', 'amount', `organization.custom.${ORG_FIELD}`],
       })
     })
+
+    it('дата закрытия, время обновления, товары и последняя заявка (тикет crm-filters/43)', async () => {
+      const api = fakeListsApi({
+        deals: [
+          fakeDealRow({
+            title: 'Угода з товарами',
+            expectedCloseDate: '2026-12-31',
+            updatedAt: '2026-12-05T10:00:00.000Z',
+            productSummary: { names: ['Курс А', 'Курс Б'], lines: 3 },
+            lastRegistration: { webinar: 'Зимовий вебінар', utmTerm: null },
+          }),
+          fakeDealRow({
+            title: 'Порожня угода',
+            productSummary: { names: [], lines: 0 },
+            lastRegistration: null,
+          }),
+        ],
+      })
+      api.savedColumns.deals = ['title', 'expectedCloseDate', 'updatedAt']
+      await renderAt('/deals/list', api)
+      expect(await within(await table()).findByText('31.12.2026')).toBeTruthy()
+      expect(within(await table()).getByText('05.12.2026')).toBeTruthy()
+      // Товары и заявка — лишний запрос к базе: пока колонок нет, их не просят.
+      expect(requestedColumns(api)).toEqual([])
+
+      await addColumn('Угода', 'Товари')
+      await addColumn('Угода', 'Вебінар (остання реєстрація)')
+      await addColumn('Угода', 'UTM term (остання реєстрація)')
+
+      const products = await within(await table()).findByText('Курс А, Курс Б (3)')
+      expect(products.getAttribute('title')).toBe('Курс А, Курс Б (3)')
+      expect(await within(await table()).findByText('Зимовий вебінар')).toBeTruthy()
+      expect(requestedColumns(api)).toEqual([
+        'products',
+        'registration.webinar',
+        'registration.utmTerm',
+      ])
+      for (const name of ['Товари', 'Вебінар (остання реєстрація)']) {
+        const header = screen.getByRole('columnheader', { name })
+        expect(header.getAttribute('aria-sort')).toBeNull()
+      }
+      const empty = within(await table()).getByRole('row', { name: /Порожня угода/ })
+      expect(
+        within(empty)
+          .getAllByRole('cell')
+          .slice(-3)
+          .map((cell) => cell.textContent),
+      ).toEqual(['', '', ''])
+    }, 15_000)
 
     /**
      * Сделки с сохранёнными колонками телефона и своего поля контакта; `fail` — отказ на запрос

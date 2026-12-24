@@ -23,6 +23,7 @@ import {
   readColumns,
   readLanguage,
   UTF8_BOM,
+  unknownColumnText,
 } from '../export/csv.ts'
 import {
   type CustomNames,
@@ -317,7 +318,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
     return fail(
       c,
       chosen.unknownCustomField === undefined
-        ? invalid('columns')
+        ? invalid('columns', unknownColumnText(chosen))
         : unknownField(chosen.unknownCustomField),
     )
   }

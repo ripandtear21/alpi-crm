@@ -175,6 +175,8 @@
     },
     "contacts": {
       "name": "Ім'я",
+      "phone": "Телефон",
+      "email": "Email",
       "language": "Мова",
       "jobTitle": "Посада",
       "birthday": "День народження",
@@ -226,7 +228,10 @@
       "pageUrl": "Сторінка",
       "utmSource": "UTM source",
       "utmMedium": "UTM medium",
-      "utmCampaign": "UTM campaign"
+      "webinar": "Вебінар",
+      "utmCampaign": "UTM campaign",
+      "utmContent": "UTM content",
+      "utmTerm": "UTM term"
     }
   },
   "values": {
@@ -287,6 +292,17 @@
     "was": "був"
   },
   "opsByType": {
+    "phone": {
+      "contains": "містить цифри",
+      "empty": "немає",
+      "not_empty": "є"
+    },
+    "email": {
+      "contains": "містить",
+      "eq": "дорівнює",
+      "empty": "немає",
+      "not_empty": "є"
+    },
     "date": {
       "eq": "є",
       "neq": "не є",

@@ -92,6 +92,8 @@ export function fakeDealRow(fields: Partial<DealRow> = {}): DealRow {
     wonAt: null,
     lostAt: null,
     archivedAt: null,
+    expectedCloseDate: null,
+    updatedAt: '2026-11-01T10:00:00.000Z',
     nextTask: fields.status === 'won' || fields.status === 'lost' ? null : { state: 'none' },
     labelIds: [],
     ...fields,
@@ -224,8 +226,9 @@ const RELATED_VALUES = {
 const RELATED_CUSTOM = { contactCustom: 'contact', organizationCustom: 'organization' } as const
 
 /**
- * Строка сделки, как её отдаёт сервер с `columns`: значения полей контакта и организации — только
- * запрошенных колонок (apps/api/src/deals/board.ts), свои поля — только запрошенные коды.
+ * Строка сделки, как её отдаёт сервер с `columns`: значения полей контакта и организации, товары и
+ * последняя заявка — только запрошенных колонок (apps/api/src/deals/board.ts), свои поля — только
+ * запрошенные коды.
  */
 function withRequestedColumns(
   row: Record<string, unknown>,
@@ -233,6 +236,8 @@ function withRequestedColumns(
   fields: readonly FieldDefinitionSummary[],
 ): Record<string, unknown> {
   const result = { ...row }
+  if (!columns.includes('products')) delete result.productSummary
+  if (!columns.some((column) => column.startsWith('registration.'))) delete result.lastRegistration
   for (const [key, column] of Object.entries(RELATED_VALUES)) {
     if (!columns.includes(column)) delete result[key]
     else result[key] = row[key] ?? null

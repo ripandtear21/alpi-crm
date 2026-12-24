@@ -28,6 +28,7 @@ import {
   readColumns,
   readLanguage,
   UTF8_BOM,
+  unknownColumnText,
 } from '../export/csv.ts'
 import {
   type CustomNames,
@@ -301,7 +302,7 @@ function readCounted(
   const chosen = readColumns('contacts', raw, custom)
   if (!chosen.ok) {
     return chosen.unknownCustomField === undefined
-      ? invalid('columns')
+      ? invalid('columns', unknownColumnText(chosen))
       : unknownField(chosen.unknownCustomField)
   }
   const columns: readonly string[] = chosen.columns
@@ -659,7 +660,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
     return fail(
       c,
       chosen.unknownCustomField === undefined
-        ? invalid('columns')
+        ? invalid('columns', unknownColumnText(chosen))
         : unknownField(chosen.unknownCustomField),
     )
   }

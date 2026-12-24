@@ -205,7 +205,10 @@
       "lostAt": "Програно",
       "lostReason": "Причина програшу",
       "archivedAt": "Архів",
-      "labels": "Мітки"
+      "labels": "Мітки",
+      "expectedCloseDate": "Очікувана дата закриття",
+      "updatedAt": "Час оновлення",
+      "products": "Товари"
     },
     "contacts": {
       "name": "Ім'я",
@@ -231,7 +234,8 @@
       "createdAt": "Створено",
       "updatedAt": "Змінено"
     },
-    "related": "{{name}} ({{record}})"
+    "related": "{{name}} ({{record}})",
+    "lastRegistration": "{{name}} (остання реєстрація)"
   },
   "queue": "Без відповідального",
   "noContact": "Контакту немає",

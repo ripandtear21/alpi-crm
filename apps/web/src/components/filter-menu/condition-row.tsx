@@ -598,7 +598,10 @@ export function ConditionRow({
     return via && !short ? `${t(`groups.${groupOf(entity, `${via}.custom`)}`)}: ${label}` : label
   }
 
-  /** Подпись оператора: у дат, «увійшов на етап», нескольких вариантов и меток — своя. */
+  /**
+   * Подпись оператора: у дат, «увійшов на етап», нескольких вариантов, меток, телефона и email —
+   * своя.
+   */
   function opLabel(op: FilterOperator): string {
     const generic = tx(`ops.${op}`)
     const type = custom ? custom.field.type : specOf(entity, condition.field).type
@@ -614,7 +617,11 @@ export function ConditionRow({
             ? 'multi'
             : type === 'id_set'
               ? 'labels'
-              : null
+              : type === 'phone' || type === 'email'
+                ? custom
+                  ? null
+                  : type
+                : null
     return kind ? tx(`opsByType.${kind}.${op}`, { defaultValue: generic }) : generic
   }
 
@@ -946,7 +953,9 @@ export function ConditionRow({
         true,
       )
     }
-    return input(t('editor.value'), 'text', condition.value, (raw) =>
+    // Телефон (тикет crm-filters/43) — с цифровой клавиатурой на телефоне.
+    const inputType = spec.type === 'phone' ? 'tel' : 'text'
+    return input(t('editor.value'), inputType, condition.value, (raw) =>
       set(raw === '' ? undefined : raw),
     )
   }
