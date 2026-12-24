@@ -420,6 +420,123 @@ describe('карточка сделки: статусы', () => {
     expect(within(again).queryByRole('button', { name: 'Зберегти' })).toBeNull()
     expect(api.deals[0]?.stageId).toBe(STAGES.contact)
   })
+
+  // Обязательные системные поля (тикет crm-fields/11): в той же форме, одним запросом со сменой этапа.
+  describe('обязательные системные поля', () => {
+    const toDecision = async (api: FakeDealCardApi) => {
+      await renderCard({ api })
+      const path = screen.getByRole('list', { name: 'Етапи воронки' })
+      fireEvent.click(within(path).getByRole('button', { name: 'Рішення' }))
+      return screen.findByRole('dialog', { name: 'Заповніть поля для етапу «Рішення»' })
+    }
+    const save = (dialog: HTMLElement) =>
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+
+    it('пустые не уходят; заполненные уходят вместе с этапом', async () => {
+      const api = fakeDealCardApi()
+      api.requiredSystem = {
+        [STAGES.decision]: [
+          { code: 'amount', fillable: true },
+          { code: 'contactPhone', fillable: true },
+          { code: 'contactEmail', fillable: true },
+        ],
+      }
+      const dialog = await toDecision(api)
+      save(dialog)
+      expect(await within(dialog).findAllByText('Заповніть поле.')).toHaveLength(3)
+      expect(api.sentFill).toEqual([])
+
+      fireEvent.change(within(dialog).getByLabelText('Сума * (EUR)'), { target: { value: 'сто' } })
+      fireEvent.change(within(dialog).getByLabelText('Телефон контакту *'), {
+        target: { value: '+380 50 000 00 11' },
+      })
+      fireEvent.change(within(dialog).getByLabelText('Email контакту *'), {
+        target: { value: 'pokupets@example.com' },
+      })
+      save(dialog)
+      expect(
+        await within(dialog).findByText('Введіть суму числом, не більше двох знаків після коми.'),
+      ).toBeTruthy()
+      expect(api.sentFill).toEqual([])
+
+      // 0 — «указали ноль»: поле заполнено.
+      fireEvent.change(within(dialog).getByLabelText('Сума * (EUR)'), { target: { value: '0' } })
+      save(dialog)
+      await waitFor(() => expect(api.deals[0]?.stageId).toBe(STAGES.decision))
+      expect(api.sentFill).toEqual([
+        { amount: 0, contactPhone: '+380 50 000 00 11', contactEmail: 'pokupets@example.com' },
+      ])
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it('заполнить не может — названия полей и просьба к администратору, без «Зберегти»', async () => {
+      const api = fakeDealCardApi()
+      api.requiredSystem = {
+        [STAGES.decision]: [
+          { code: 'organizationId', fillable: false },
+          { code: 'contactPhone', fillable: false },
+        ],
+      }
+      const dialog = await toDecision(api)
+      expect(
+        within(dialog).getByText(
+          'Заповнити не можна: Організація, Телефон контакту. Зверніться до адміністратора.',
+        ),
+      ).toBeTruthy()
+      expect(within(dialog).queryByRole('button', { name: 'Зберегти' })).toBeNull()
+      expect(within(dialog).queryByRole('textbox')).toBeNull()
+    })
+
+    it('контакта нет — сначала выбор контакта; телефон спрашивается, только если у него его нет', async () => {
+      const api = fakeDealCardApi({ deals: [sampleDeal({ primaryContactId: null })] })
+      api.requiredSystem = {
+        [STAGES.decision]: [
+          { code: 'primaryContactId', fillable: true },
+          { code: 'contactPhone', fillable: true },
+        ],
+      }
+      const dialog = await toDecision(api)
+      const choose = async (text: string, name: RegExp) => {
+        fireEvent.change(within(dialog).getByRole('combobox', { name: 'Контакт *' }), {
+          target: { value: text },
+        })
+        fireEvent.mouseDown(await within(dialog).findByRole('option', { name }))
+      }
+      expect(within(dialog).queryByLabelText('Телефон контакту *')).toBeNull()
+      await choose('Петро', /Петро Мельник/)
+      expect(await within(dialog).findByLabelText('Телефон контакту *')).toBeTruthy()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Прибрати' }))
+      await choose('Ірина', /Ірина Мельник/)
+      expect(within(dialog).queryByLabelText('Телефон контакту *')).toBeNull()
+      save(dialog)
+      // Подставной API ждёт телефон в `fill`; важно, что ушёл контакт без пустого телефона.
+      await waitFor(() => expect(api.sentFill).toEqual([{ primaryContactId: CONTACT_ID }]))
+    })
+
+    it('выигрыш: ответственный и дата закрытия', async () => {
+      const api = fakeDealCardApi({ deals: [sampleDeal({ ownerId: null })] })
+      api.requiredSystem = {
+        win: [
+          { code: 'ownerId', fillable: true },
+          { code: 'expectedCloseDate', fillable: true },
+        ],
+      }
+      await renderCard({ api })
+      fireEvent.click(screen.getByRole('button', { name: 'Виграно' }))
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Заповніть поля, щоб виграти угоду',
+      })
+      save(dialog)
+      expect(await within(dialog).findByText('Виберіть зі списку.')).toBeTruthy()
+      fireEvent.change(within(dialog).getByRole('combobox', { name: 'Відповідальний *' }), {
+        target: { value: USER_ID },
+      })
+      typeWhole(within(dialog).getByLabelText('Очікувана дата закриття *'), '2026-12-31')
+      save(dialog)
+      await waitFor(() => expect(api.deals[0]?.status).toBe('won'))
+      expect(api.sentFill).toEqual([{ ownerId: USER_ID, expectedCloseDate: '2026-12-31' }])
+    })
+  })
 })
 
 describe('карточка сделки: номер Pipedrive (тикет crm-pipedrive-sync/03)', () => {
@@ -1186,6 +1303,22 @@ describe('карточка сделки: допродажа', () => {
     await waitFor(() => expect(api.deals).toHaveLength(2))
     expect(api.sentCustom).toEqual([{ offer: 'Курс 2' }])
     expect(api.deals[1]?.custom).toEqual({ offer: 'Курс 2' })
+  })
+
+  it('обязательные системные поля первого этапа (тикет crm-fields/11) — в окне после отказа, введённое остаётся', async () => {
+    const api = fakeDealCardApi({ deals: [sampleDeal({ status: 'won' })] })
+    api.requiredSystem = { [STAGES.upsellFirst]: [{ code: 'amount', fillable: true }] }
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    fireEvent.change(await within(dialog).findByLabelText('Сума * (EUR)'), {
+      target: { value: '450,50' },
+    })
+    expect(api.deals).toHaveLength(1)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await waitFor(() => expect(api.deals).toHaveLength(2))
+    expect(api.sentFill).toEqual([{ amount: 450.5 }])
   })
 
   // Тикет crm-deals/32: допродажа — из сделки в любом статусе, у открытой и проигранной — в «⋯».

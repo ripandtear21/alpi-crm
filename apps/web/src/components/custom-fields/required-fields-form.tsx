@@ -18,13 +18,20 @@ import {
   requiredDrafts,
   splitByAccess,
 } from './required-fields.ts'
+import {
+  type DealFill,
+  type FilledDeal,
+  useSystemFieldName,
+  useSystemFieldsForm,
+} from './system-fields-form.tsx'
 import './custom-fields.css'
 
 // Форма заполнения обязательных полей (тикет crm-fields/04; spec.md MVP, раздел 5.1): канбан и
 // карточка сделки открывают её на ответ 422 о незаполненных полях, «Зберегти» повторяет то же
 // действие (смену этапа, выигрыш) вместе со значениями, отмена ничего не меняет. Поля ввода —
 // общие редакторы тикета 06 (field-editor.tsx). Те же поля ввода показывают формы создания
-// записей (RequiredFieldInputs).
+// записей (RequiredFieldInputs). Системные поля сделки (тикет crm-fields/11, system-fields-form.tsx) — в
+// той же форме, первыми. Форма остаётся открытой с введённым, пока действие не удалось.
 
 /**
  * Список незаполненных полей для сообщения об отказе: названия на языке интерфейса и «ще N
@@ -33,8 +40,10 @@ import './custom-fields.css'
 export function useMissingFieldsText(): (missing: RequiredFieldsMissing) => string {
   const { t } = useTranslation('custom-fields')
   const locale = useFieldLocale()
+  const systemName = useSystemFieldName()
   return (missing) =>
     [
+      ...(missing.system ?? []).map((field) => systemName(field.code)),
       ...missing.names.map((name) => fieldName(name, locale)),
       ...(missing.hiddenCount > 0 ? [t('fill.more', { count: missing.hiddenCount })] : []),
     ].join(', ')
@@ -115,32 +124,40 @@ export function RequiredFieldInputs({
  * Форма заполнения полей из ответа 422 (`missing`). `fields` — описания полей сущности, которые
  * пользователь видит: по ним — редакторы. Поле из ответа без описания (описания устарели), поля
  * групп «только чтение» (по `permissions`) и поля скрытых от роли групп заполнить здесь нельзя —
- * о них только строка; их значения форма не отправляет.
+ * о них только строка; их значения форма не отправляет. Системные поля отдаются отдельно, `fill`;
+ * `deal` и `userId` нужны им.
  */
 export function RequiredFieldsDialog({
+  projectId,
   title,
   missing,
   fields,
   values = {},
+  deal,
   permissions,
   members,
+  userId,
   busy,
   error,
   onCancel,
   onSubmit,
 }: {
+  projectId: string
   title: string
   missing: RequiredFieldsMissing
   fields: readonly FieldDefinitionSummary[]
   values?: CustomValues
+  deal: FilledDeal
   /** Права роли в проекте: доступ к группам полей; null — ещё не загружены. */
   permissions: RolePermissions | null
   members: readonly FieldMember[]
+  /** Кто заполняет: без права «передача сделок» ответственным ставится только он сам. */
+  userId: string
   busy?: boolean
   /** Отказ повторного запроса, кроме обязательных полей. */
   error?: string | null
   onCancel: () => void
-  onSubmit: (custom: CustomValues) => void
+  onSubmit: (custom: CustomValues, fill?: DealFill) => void
 }) {
   const { t } = useTranslation('custom-fields')
   const locale = useFieldLocale()
@@ -152,16 +169,25 @@ export function RequiredFieldsDialog({
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(shown, values), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
+  const system = useSystemFieldsForm({
+    projectId,
+    missing: missing.system ?? [],
+    deal,
+    permissions,
+    members,
+    userId,
+  })
 
   function submit(event: FormEvent) {
     event.preventDefault()
+    if (busy) return
+    // Обе части — сразу: ошибки видны у всех полей, а не по очереди.
     const collected = collectRequired(shown, drafts, values)
-    if (!collected.ok) {
-      setProblems(collected.problems)
-      return
-    }
-    setProblems({})
-    onSubmit(collected.custom)
+    const fill = system.collect()
+    setProblems(collected.ok ? {} : collected.problems)
+    if (!collected.ok || fill === null) return
+    if (system.fillable) onSubmit(collected.custom, fill)
+    else onSubmit(collected.custom)
   }
 
   return (
@@ -174,7 +200,7 @@ export function RequiredFieldsDialog({
           <Button variant="secondary" onClick={onCancel}>
             {t('cancel')}
           </Button>
-          {shown.length > 0 && (
+          {(shown.length > 0 || system.fillable) && (
             <Button variant="primary" type="submit" form={formId} busy={busy ?? false}>
               {t('save')}
             </Button>
@@ -184,6 +210,7 @@ export function RequiredFieldsDialog({
     >
       <form id={formId} className="custom-fields__fill" onSubmit={submit} noValidate>
         <p>{t('fill.intro')}</p>
+        {system.inputs}
         <RequiredFieldInputs
           fields={shown}
           readOnly={readOnly}
@@ -192,7 +219,7 @@ export function RequiredFieldsDialog({
           problems={problems}
           members={members}
           values={values}
-          autoFocus
+          autoFocus={!system.fillable}
         />
         {unknown.length > 0 && (
           <p className="ui-notice">

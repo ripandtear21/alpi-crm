@@ -10,6 +10,7 @@ import {
   type ProjectAccess,
 } from '@alpi/shared'
 import { findsContact } from '../../components/contact-form/fake-contact-search.ts'
+import type { DealFill } from '../../components/custom-fields/system-fields-form.tsx'
 import {
   type FakeFilterMenuApi,
   fakeFilterMenuApi,
@@ -57,6 +58,8 @@ export interface FakeDealsCall {
   value?: unknown
   /** Значения обязательных полей, ушедшие вместе с действием (тикет crm-fields/04). */
   custom?: Record<string, unknown>
+  /** И значения обязательных системных полей (тикет crm-fields/11). */
+  fill?: DealFill
 }
 
 export interface FakeDealsApi extends DealsApi {
@@ -354,12 +357,13 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
       api.settings = structuredClone(settings)
       return structuredClone(settings)
     },
-    async changeStage(_projectId, dealId, stageId, custom) {
+    async changeStage(_projectId, dealId, stageId, custom, fill) {
       api.calls.push({
         action: 'changeStage',
         dealId,
         value: stageId,
         ...(custom ? { custom } : {}),
+        ...(fill ? { fill } : {}),
       })
       failIfAsked()
       const deal = find(dealId)
@@ -367,8 +371,13 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
       // Пришедшая на этап — сверху колонки, как у API.
       api.deals = [deal, ...api.deals.filter((d) => d !== deal)]
     },
-    async win(_projectId, dealId, custom) {
-      api.calls.push({ action: 'win', dealId, ...(custom ? { custom } : {}) })
+    async win(_projectId, dealId, custom, fill) {
+      api.calls.push({
+        action: 'win',
+        dealId,
+        ...(custom ? { custom } : {}),
+        ...(fill ? { fill } : {}),
+      })
       failIfAsked()
       find(dealId).status = 'won'
     },
@@ -393,7 +402,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
           title: input.title,
           pipelineId: input.pipelineId,
           stageId: input.stageId,
-          amount: input.amount,
+          amount: input.amount ?? 0,
           currency: input.currency,
           ownerId: input.ownerId,
           ownerName: input.ownerId === FAKE_ME.id ? FAKE_ME.name : FAKE_COLLEAGUE.name,

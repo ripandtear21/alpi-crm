@@ -4,6 +4,7 @@ import {
   type FieldGroupSummary,
   type MemberSummary,
   normalizeFieldValue,
+  type ProductSummary,
 } from '@alpi/shared'
 import {
   type CustomFieldsApi,
@@ -71,6 +72,8 @@ export interface FakeCustomFieldsApi extends CustomFieldsApi {
   ownerList?: ProjectOwner[] | null
   /** Имена владельцев в строках списков контактов и организаций: `<entity>:<id>` → имя. */
   ownerNames: Record<string, string>
+  /** Каталог товаров: `/v1/products?includeArchived=true`. */
+  catalogue: ProductSummary[]
   saves: { entity: FieldEntity; id: string; custom: CustomValues }[]
   failNext: CustomFieldsApiError | null
 }
@@ -92,6 +95,7 @@ export function fakeCustomFieldsApi({
     fieldList: fields,
     memberList: members,
     ownerNames: {},
+    catalogue: [],
     saves: [],
     failNext: null,
     groups: async (_projectId, entity) =>
@@ -111,6 +115,7 @@ export function fakeCustomFieldsApi({
     },
     ownerName: async (_projectId, entity, ownerId) =>
       api.ownerNames[`${entity}:${ownerId}`] ?? null,
+    products: async () => structuredClone(api.catalogue),
     save: async <T>(_projectId: string, entity: FieldEntity, id: string, custom: CustomValues) => {
       api.saves.push({ entity, id, custom: structuredClone(custom) })
       const failure = api.failNext

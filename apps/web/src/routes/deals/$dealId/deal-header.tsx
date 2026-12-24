@@ -11,6 +11,7 @@ import {
 } from '../../../components/custom-fields/custom-fields-api.tsx'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
+import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'
 import { useProjectCode } from '../../../components/project-switcher/current-project.tsx'
 import { WonDealHint } from '../../../components/task-form/won-deal-hint.tsx'
 import { Badge } from '../../../ui/badge.tsx'
@@ -29,7 +30,7 @@ import {
   UpsellDialog,
   WinDialog,
 } from './deal-dialogs.tsx'
-import { ActionError } from './deal-errors.tsx'
+import { ActionError, useCardErrorText } from './deal-errors.tsx'
 import { MergeDealDialog } from './merge/merge-deal-dialog.tsx'
 import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 
@@ -38,8 +39,8 @@ import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 // «Відкрити знову» и «Створити допродаж», «…» (архив, удаление); 2) путь этапов на всю ширину —
 // нажатие меняет этап; 3) «Воронка → Етап» — смена воронки (тикет crm-pipedrive-look/53).
 // Отказ 422 смены этапа, переноса или выигрыша о незаполненных обязательных полях (тикет crm-fields/04)
-// открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями. После
-// выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08). У проигранной
+// открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями, другой отказ — в
+// самой форме. После выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08). У проигранной
 // — причина (из справочника или свободная) на плашке и комментарий под «Воронка → Етап»
 // (тикет crm-pipedrive-look/24). Выиграть другой датой — «Виграно з датою…» в «⋯» (тикет
 // crm-deals/28). Там же «Дублювати» и допродажа из открытой и проигранной сделки (тикет
@@ -52,13 +53,15 @@ const QUEUE = ''
 type Opened = 'win' | 'lose' | 'upsell' | 'duplicate' | 'move' | 'remove' | 'merge' | null
 
 /** Действие, которое может потребовать обязательные поля: значения формы уходят с ним. */
-export type Placing = (custom?: CustomValues) => Promise<DealCard>
+export type Placing = (custom?: CustomValues, fill?: DealFill) => Promise<DealCard>
 
 /** Открытая форма заполнения. */
 interface Filling {
   title: string
   missing: RequiredFieldsMissing
-  submit: (custom: CustomValues) => void
+  submit: (custom: CustomValues, fill?: DealFill) => void
+  /** Отказ повтора. */
+  error?: unknown
 }
 
 export function DealHeader({ card }: { card: DealCardModel }) {
@@ -67,6 +70,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const [opened, setOpened] = useState<Opened>(null)
   const [error, setError] = useState<unknown>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
+  const errorText = useCardErrorText()
   /** Дата выигрыша в этой карточке: подсказка «задача через 3 місяці» (тикет crm-tasks/08). */
   const [justWonAt, setJustWonAt] = useState<string | null>(null)
   const close = () => setOpened(null)
@@ -105,35 +109,44 @@ export function DealHeader({ card }: { card: DealCardModel }) {
 
   /**
    * Смена этапа, перенос или выигрыш: отказ о незаполненных обязательных полях открывает форму, её
-   * «Зберегти» повторяет действие со значениями; другой отказ — ответом.
+   * «Зберегти» повторяет действие со значениями; другой отказ — ответом, а у повтора — в форме.
    */
   const tryPlace = async (
     title: string,
     action: Placing,
     custom?: CustomValues,
+    fill?: DealFill,
   ): Promise<unknown> => {
     setError(null)
-    setFilling(null)
-    const failure = await card.act(() => action(custom))
+    setFilling((current) => current && { ...current, error: null })
+    const failure = await card.act(() => action(custom, fill))
     const missing =
       failure instanceof DealCardApiError
         ? readRequiredFieldsMissing(failure.code, failure.details)
         : null
     if (missing) {
-      setFilling({ title, missing, submit: (values) => void place(title, action, values) })
+      setFilling({
+        title,
+        missing,
+        submit: (values, system) => void tryPlace(title, action, values, system),
+      })
       return null
     }
+    if (failure && custom !== undefined) {
+      setFilling((current) => current && { ...current, error: failure })
+      return null
+    }
+    setFilling(null)
     return failure
   }
 
   /** То же, отказ — строкой под шапкой. */
-  const place = async (title: string, action: Placing, custom?: CustomValues) =>
-    setError(await tryPlace(title, action, custom))
+  const place = async (title: string, action: Placing) => setError(await tryPlace(title, action))
 
   const winning =
     (wonAt?: string): Placing =>
-    async (custom) => {
-      const won = await api.win(projectId, id, custom, wonAt)
+    async (custom, fill) => {
+      const won = await api.win(projectId, id, custom, wonAt, fill)
       setJustWonAt(won.wonAt)
       return won
     }
@@ -277,13 +290,17 @@ export function DealHeader({ card }: { card: DealCardModel }) {
         <RequiredFieldsDialog
           // Новый отказ — новая форма: черновики берутся из нового списка полей.
           key={JSON.stringify(filling.missing)}
+          projectId={projectId}
           title={filling.title}
           missing={filling.missing}
           fields={(fields.data ?? []).filter((f) => f.archivedAt === null)}
           values={deal.custom}
+          deal={deal}
+          userId={card.user.id}
           permissions={card.permissions}
           members={card.members ?? []}
           busy={card.busy}
+          error={filling.error ? errorText(filling.error) : null}
           onCancel={() => setFilling(null)}
           onSubmit={filling.submit}
         />
@@ -491,8 +508,8 @@ function StagePath({ card, place, days }: StagePathProps) {
             disabled={!card.rights.edit || card.busy}
             onClick={() => {
               if (index === current) return
-              void place(t('fill.stage', { stage: stage.name }), (custom) =>
-                api.changeStage(projectId, deal.id, stage.id, custom),
+              void place(t('fill.stage', { stage: stage.name }), (custom, fill) =>
+                api.changeStage(projectId, deal.id, stage.id, custom, fill),
               )
             }}
           >

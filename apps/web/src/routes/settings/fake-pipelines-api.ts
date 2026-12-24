@@ -4,6 +4,7 @@ import {
   type LostReasonGroupSummary,
   type LostReasonSummary,
   type ProjectAccess,
+  type SystemFieldRule,
 } from '@alpi/shared'
 import { accessOf } from './fake-access.ts'
 import type { PipelinesApi, SettingsPipeline, SettingsStage } from './pipelines-api.ts'
@@ -22,6 +23,8 @@ export interface FakePipelinesApi extends PipelinesApi {
   /** Пользовательские поля сделки и поля карточки канбана по воронкам (тикет crm-fields/07). */
   dealFieldList: FieldDefinitionSummary[]
   cardFieldIds: Record<string, string[]>
+  /** Обязательные системные поля сделки по воронкам (тикет crm-fields/11). */
+  requiredFieldRules: Record<string, SystemFieldRule[]>
 }
 
 let counter = 0
@@ -103,6 +106,7 @@ export function fakePipelinesApi({
     },
     dealFieldList: [],
     cardFieldIds: {},
+    requiredFieldRules: {},
     pipelines: [
       {
         id: alpiId,
@@ -147,6 +151,14 @@ export function fakePipelinesApi({
       }
       api.cardFieldIds[pipelineId] = [...fieldIds]
       return { fieldIds: [...fieldIds] }
+    },
+    async requiredFields(_projectId, pipelineId) {
+      return { rules: structuredClone(api.requiredFieldRules[pipelineId] ?? []) }
+    },
+    async setRequiredFields(_projectId, pipelineId, rules) {
+      failIfAsked()
+      api.requiredFieldRules[pipelineId] = structuredClone(rules)
+      return { rules: structuredClone(rules) }
     },
     async create(_projectId, input) {
       failIfAsked()

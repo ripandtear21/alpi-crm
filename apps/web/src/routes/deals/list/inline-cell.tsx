@@ -40,6 +40,10 @@ import {
 import { useTransferOwners } from '../../../components/custom-fields/project-members.ts'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
+import {
+  type DealFill,
+  useFillErrorText,
+} from '../../../components/custom-fields/system-fields-form.tsx'
 import { useUnfinishedText } from '../../../components/date-input/date-input.tsx'
 import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
@@ -355,6 +359,8 @@ interface Filling {
   stageId: string
   stageName: string
   missing: RequiredFieldsMissing
+  /** Отказ о значении из окна: окно остаётся открытым. */
+  error?: string
 }
 
 /** Стандартные поля сделки, которые правятся в ячейке тем же редактором, что в карточке. */
@@ -420,6 +426,7 @@ export function useDealInlineEdit({
   const [filling, setFilling] = useState<Filling | null>(null)
   const [fillingBusy, setFillingBusy] = useState(false)
   const failedText = useFailedText()
+  const fillErrorText = useFillErrorText()
   const members: FieldMember[] = owners.map((owner) => ({
     userId: owner.id,
     name: owner.name,
@@ -465,10 +472,15 @@ export function useDealInlineEdit({
    * Смена этапа: отказ об обязательных полях открывает окно, его «Зберегти» повторяет смену со
    * значениями (как шапка карточки, тикет crm-fields/04); другой отказ — наружу.
    */
-  const changeStage = async (row: DealRow, stageId: string, custom?: Record<string, unknown>) => {
+  const changeStage = async (
+    row: DealRow,
+    stageId: string,
+    custom?: Record<string, unknown>,
+    fill?: DealFill,
+  ) => {
     if (stageFailed.current?.rowId === row.id) stageFailed.current.dismiss()
     try {
-      await api.changeDealStage(projectId, row.id, stageId, custom)
+      await api.changeDealStage(projectId, row.id, stageId, custom, fill)
       await refresh()
       return null
     } catch (error) {
@@ -705,11 +717,20 @@ export function useDealInlineEdit({
     )
   }
 
-  async function submitFilling(current: Filling, custom: Record<string, unknown>) {
+  async function submitFilling(
+    current: Filling,
+    custom: Record<string, unknown>,
+    fill: DealFill | undefined,
+  ) {
     setFillingBusy(true)
     try {
-      setFilling(await changeStage(current.row, current.stageId, custom))
+      setFilling(await changeStage(current.row, current.stageId, custom, fill))
     } catch (error) {
+      const badField = fillErrorText(error)
+      if (badField) {
+        setFilling({ ...current, error: badField })
+        return
+      }
       setFilling(null)
       const dismiss = onFailed(failText(columnLabel('stage'), error))
       stageFailed.current = { rowId: current.row.id, dismiss }
@@ -723,15 +744,19 @@ export function useDealInlineEdit({
       <RequiredFieldsDialog
         // Новый отказ — новая форма: черновики берутся из нового списка полей.
         key={JSON.stringify(filling.missing)}
+        projectId={projectId}
         title={t('inline.fillStage', { stage: filling.stageName })}
         missing={filling.missing}
         fields={fields}
         values={filling.row.custom ?? {}}
+        deal={filling.row}
+        userId={access.userId}
+        error={filling.error ?? null}
         permissions={access.permissions}
         members={members}
         busy={fillingBusy}
         onCancel={() => setFilling(null)}
-        onSubmit={(custom) => void submitFilling(filling, custom)}
+        onSubmit={(custom, fill) => void submitFilling(filling, custom, fill)}
       />
     ) : null
 

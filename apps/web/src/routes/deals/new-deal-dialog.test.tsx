@@ -773,6 +773,8 @@ describe('окно «Нова угода»: без контакта', { timeout:
     expect(call?.value).not.toHaveProperty('contactId')
     expect(call?.value).not.toHaveProperty('contact')
     expect(call?.value).not.toHaveProperty('organizationId')
+    // Сумму не ввели: 0 значил бы «указали ноль» (тикет crm-fields/11).
+    expect(call?.value).not.toHaveProperty('amount')
     expect(api.deals[0]?.primaryContactId).toBeNull()
     expect(openDeals).not.toHaveBeenCalled()
   })

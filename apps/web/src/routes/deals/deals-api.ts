@@ -11,6 +11,7 @@ import type {
   ProjectSettings,
 } from '@alpi/shared'
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAYED_HEADER, readPage } from '@alpi/shared'
+import type { DealFill } from '../../components/custom-fields/system-fields-form.tsx'
 import type { NewLineInput } from '../../components/deal-products/new-deal-products.tsx'
 import {
   createFilterMenuApi,
@@ -175,7 +176,8 @@ export interface NewDealInput {
   title: string
   pipelineId: string
   stageId: string
-  amount: number
+  /** Нет поля — сумму не указали; 0 — указали ноль (тикет crm-fields/11). */
+  amount?: number
   currency: DealCurrency
   ownerId: string
   contactId?: string
@@ -248,16 +250,22 @@ export interface DealsApi {
   /** Меню «Фільтр», закреплённые и «Додати умову» канбана: `/v1/filters`. */
   menu: FilterMenuApi
   /**
-   * Смена этапа; `custom` — значения обязательных полей из формы заполнения (тикет
-   * crm-fields/04), уходят тем же запросом.
+   * Смена этапа; `custom` и `fill` — значения обязательных полей из формы заполнения (тикеты
+   * crm-fields/04 и 11), уходят тем же запросом.
    */
   changeStage(
     projectId: string,
     dealId: string,
     stageId: string,
     custom?: Record<string, unknown>,
+    fill?: DealFill,
   ): Promise<void>
-  win(projectId: string, dealId: string, custom?: Record<string, unknown>): Promise<void>
+  win(
+    projectId: string,
+    dealId: string,
+    custom?: Record<string, unknown>,
+    fill?: DealFill,
+  ): Promise<void>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<void>
   take(projectId: string, dealId: string): Promise<void>
   /** `idempotencyKey` — один на попытку: повтор с ним второй сделки не создаёт (create-attempt.tsx). */
@@ -356,9 +364,14 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
     viewSettings: (projectId) => send(projectId, 'GET', '/view-settings'),
     saveViewSettings: (projectId, settings) => send(projectId, 'PUT', '/view-settings', settings),
     menu: createFilterMenuApi(fetchImpl),
-    changeStage: (projectId, dealId, stageId, custom) =>
-      action(projectId, dealId, 'stage', custom ? { stageId, custom } : { stageId }),
-    win: (projectId, dealId, custom) => action(projectId, dealId, 'win', custom ? { custom } : {}),
+    changeStage: (projectId, dealId, stageId, custom, fill) =>
+      action(projectId, dealId, 'stage', {
+        stageId,
+        ...(custom ? { custom } : {}),
+        ...(fill ? { fill } : {}),
+      }),
+    win: (projectId, dealId, custom, fill) =>
+      action(projectId, dealId, 'win', { ...(custom ? { custom } : {}), ...(fill ? { fill } : {}) }),
     lose: (projectId, dealId, input) => action(projectId, dealId, 'lose', input),
     take: (projectId, dealId) => action(projectId, dealId, 'take'),
     create: (projectId, input, idempotencyKey) =>

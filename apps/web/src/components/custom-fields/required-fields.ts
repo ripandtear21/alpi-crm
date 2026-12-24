@@ -2,6 +2,8 @@ import {
   type FieldDefinitionSummary,
   type FieldValueProblem,
   fieldGroupAccess,
+  isRequirableSystemField,
+  type MissingSystemField,
   type PipelineSummary,
   type RequiredFieldName,
   type RequiredFieldsMissing,
@@ -35,7 +37,17 @@ export function readRequiredFieldsMissing(
       )
     : []
   const hiddenCount = typeof details.hiddenCount === 'number' ? details.hiddenCount : 0
-  return { fields, names, hiddenCount }
+  // Системные поля сделки (тикет crm-fields/11): код и может ли человек заполнить поле сам.
+  const system = Array.isArray(details.system)
+    ? details.system.filter(
+        (f): f is MissingSystemField =>
+          typeof f === 'object' &&
+          f !== null &&
+          isRequirableSystemField((f as MissingSystemField).code) &&
+          typeof (f as MissingSystemField).fillable === 'boolean',
+      )
+    : []
+  return { fields, names, hiddenCount, ...(system.length > 0 ? { system } : {}) }
 }
 
 /**

@@ -344,7 +344,8 @@ describe('канбан воронки', () => {
         value: STAGE_CONTACT,
         custom: { budget: '1000 €' },
       })
-      expect(screen.queryByRole('dialog')).toBeNull()
+      // Карточка уже на этапе, а форма закрывается с ответом сервера.
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
 
     it('выигрыш с незаполненным полем открывает форму; поле скрытой группы — только числом', async () => {
@@ -412,6 +413,43 @@ describe('канбан воронки', () => {
           custom: { budget: '7' },
         }),
       )
+    })
+
+    // Тикет crm-fields/11: системные поля — в той же форме; отказ о значении формы не закрывает.
+    it('системное поле сделки: отказ о значении — в форме, введённое остаётся', async () => {
+      const deal = fakeDeal({ title: 'Без суми', amount: 0 })
+      const api = fakeDealsApi([deal])
+      api.failNext = new DealsApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
+        fields: [],
+        names: [],
+        hiddenCount: 0,
+        system: [{ code: 'amount', fillable: true }],
+      })
+      await renderKanban({ api })
+      drag(await cardIn('Новий лід', 'Без суми'), column('Контакт'))
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Заповніть поля для етапу «Контакт»',
+      })
+      const amount = within(dialog).getByLabelText(/^Сума \*/) as HTMLInputElement
+      fireEvent.change(amount, { target: { value: '99' } })
+      api.failNext = new DealsApiError(400, 'INVALID_INPUT', { path: 'fill.amount' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      expect(
+        await within(dialog).findByText('Перевірте поле «Сума»: таке значення не підходить.'),
+      ).toBeTruthy()
+      expect(amount.value).toBe('99')
+      expect(api.deals[0]?.stageId).toBe(STAGE_NEW)
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      await cardIn('Контакт', 'Без суми')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(api.calls.at(-1)).toEqual({
+        action: 'changeStage',
+        dealId: deal.id,
+        value: STAGE_CONTACT,
+        custom: {},
+        fill: { amount: 99 },
+      })
     })
   })
 

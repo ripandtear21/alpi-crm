@@ -709,8 +709,12 @@ export function fakeListsApi(
       }
       if (custom) deal.custom = withCustom(deal.custom, custom)
     },
-    async changeDealStage(_projectId, dealId, stageId, custom) {
-      api.calls.push({ method: 'changeDealStage', entity: dealId, value: { stageId, custom } })
+    async changeDealStage(_projectId, dealId, stageId, custom, fill) {
+      api.calls.push({
+        method: 'changeDealStage',
+        entity: dealId,
+        value: { stageId, custom, ...(fill ? { fill } : {}) },
+      })
       takeFailure()
       const deal = editableDeal(dealId)
       const values = withCustom(deal.custom, custom ?? {})

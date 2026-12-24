@@ -622,6 +622,32 @@ describe('правка в ячейке списка сделок (тикет crm
     expect(api.rows.deals.find((d) => d.id === deal.id)?.stageId).toBe(LIST_STAGE_CALL)
   })
 
+  it('смена этапа с обязательным системным полем (тикет crm-fields/11): значение уходит вместе с этапом', async () => {
+    const { api, deal } = setup()
+    api.failNext = new ListsApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
+      fields: [],
+      names: [],
+      hiddenCount: 0,
+      system: [{ code: 'amount', fillable: true }],
+    })
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Етап'))
+    const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
+    fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
+    fireEvent.keyDown(stage, { key: 'Enter' })
+
+    const dialog = await screen.findByRole('dialog', { name: /Заповніть поля для етапу «Дзвінок»/ })
+    fireEvent.change(within(dialog).getByLabelText('Сума * (EUR)'), { target: { value: '1200' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api, 'changeDealStage').at(-1)?.value).toEqual({
+      stageId: LIST_STAGE_CALL,
+      custom: {},
+      fill: { amount: 1200 },
+    })
+    expect(api.rows.deals.find((d) => d.id === deal.id)?.stageId).toBe(LIST_STAGE_CALL)
+  })
+
   it('с клавиатуры: Tab до ячейки суммы, Enter, ввод, Enter', async () => {
     const { api, deal } = setup()
     await renderList(api)

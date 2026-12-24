@@ -198,6 +198,8 @@
     "upsellOff": "снята отметка воронки допродаж",
     "archived": "в архиве",
     "restored": "возвращено из архива",
+    "requiredFields": "обязательные поля сделки: {{fields}}",
+    "requiredFieldsNone": "обязательных полей сделки нет",
     "reordered": "новый порядок",
     "lostReasonRequired": "причина проигрыша обязательна",
     "lostReasonOptional": "причина проигрыша необязательна",

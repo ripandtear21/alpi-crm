@@ -3,6 +3,7 @@ import {
   type LostReasonGroupSummary,
   lineTotal,
   type MemberSummary,
+  type MissingSystemField,
   type PipelineSummary,
   type ProductSummary,
   type ProjectAccess,
@@ -11,6 +12,7 @@ import {
 } from '@alpi/shared'
 import { findsContact } from '../../../components/contact-form/fake-contact-search.ts'
 import type { ProjectOwner } from '../../../components/custom-fields/project-members.ts'
+import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'
 import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
 import {
   type ContactCard,
@@ -85,6 +87,13 @@ export interface FakeDealCardApi extends DealCardApi {
    * смена этапа или выигрыш отвечают 422 STAGE_REQUIREMENTS_MISSING, как API.
    */
   required: Record<string, string[]>
+  /**
+   * Обязательные системные поля (тикет crm-fields/11): id этапа или 'win' → незаполненные поля, пока
+   * их нет в `fill`.
+   */
+  requiredSystem: Record<string, MissingSystemField[]>
+  /** Значения `fill`, ушедшие со сменой этапа, выигрышем и допродажей. */
+  sentFill: DealFill[]
   /** Значения `custom`, ушедшие со сменой этапа, выигрышем и допродажей. */
   sentCustom: Record<string, unknown>[]
   /**
@@ -179,19 +188,37 @@ export function fakeDealCardApi({
     return found
   }
   /** Как API: незаполненные обязательные поля — 422; переданные значения пишутся в сделку. */
-  function requireFilled(id: string, target: string, custom?: Record<string, unknown>) {
+  function requireFilled(
+    id: string,
+    target: string,
+    custom?: Record<string, unknown>,
+    fill?: DealFill,
+  ) {
     const found = deal(id)
-    if (custom) api.sentCustom.push(custom)
     const values = { ...found.custom, ...custom }
+    requireValues(target, values, custom, fill)
+    found.custom = values
+  }
+  function requireValues(
+    target: string,
+    values: Record<string, unknown>,
+    custom?: Record<string, unknown>,
+    fill?: DealFill,
+  ) {
+    if (custom) api.sentCustom.push(custom)
+    if (fill) api.sentFill.push(fill)
     const missing = (api.required[target] ?? []).filter((code) => values[code] === undefined)
-    if (missing.length > 0) {
+    const system = (api.requiredSystem[target] ?? []).filter(
+      ({ code }) => fill?.[code] === undefined,
+    )
+    if (missing.length + system.length > 0) {
       throw new DealCardApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
         fields: missing,
         names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
         hiddenCount: 0,
+        ...(system.length > 0 ? { system } : {}),
       })
     }
-    found.custom = values
   }
   function change(id: string, name: string, apply: (found: DealCard) => void): DealCard {
     const found = deal(id)
@@ -295,6 +322,8 @@ export function fakeDealCardApi({
     calls: [],
     notCopied: [],
     required: {},
+    requiredSystem: {},
+    sentFill: [],
     sentCustom: [],
     stageDaysOf: {
       [DEAL_ID]: [
@@ -316,23 +345,23 @@ export function fakeDealCardApi({
     async update(_projectId, id, fields) {
       return change(id, 'update', (found) => Object.assign(found, fields))
     },
-    async changeStage(_projectId, id, stageId, custom) {
-      requireFilled(id, stageId, custom)
+    async changeStage(_projectId, id, stageId, custom, fill) {
+      requireFilled(id, stageId, custom, fill)
       return change(id, 'stage', (found) => {
         found.stageId = stageId
         found.stageChangedAt = new Date().toISOString()
       })
     },
-    async move(_projectId, id, pipelineId, stageId, custom) {
+    async move(_projectId, id, pipelineId, stageId, custom, fill) {
       const pipeline = api.pipelineList.find((item) => item.id === pipelineId)
-      requireFilled(id, stageId ?? pipeline?.stages[0]?.id ?? '', custom)
+      requireFilled(id, stageId ?? pipeline?.stages[0]?.id ?? '', custom, fill)
       return change(id, 'move', (found) => {
         found.pipelineId = pipelineId
         found.stageId = stageId ?? pipeline?.stages[0]?.id ?? found.stageId
       })
     },
-    async win(_projectId, id, custom, wonAt) {
-      requireFilled(id, 'win', custom)
+    async win(_projectId, id, custom, wonAt, fill) {
+      requireFilled(id, 'win', custom, fill)
       return change(id, 'win', (found) => {
         found.status = 'won'
         found.wonAt = wonAt ?? new Date().toISOString()
@@ -390,17 +419,12 @@ export function fakeDealCardApi({
         api.calls.push('upsell')
         const pipeline = api.pipelineList.find((item) => item.id === input.pipelineId)
         // Обязательные поля первого этапа новой сделки — как у API (тикет crm-fields/04).
-        if (input.custom) api.sentCustom.push(input.custom)
-        const missing = (api.required[pipeline?.stages[0]?.id ?? ''] ?? []).filter(
-          (code) => input.custom?.[code] === undefined,
+        requireValues(
+          pipeline?.stages[0]?.id ?? '',
+          input.custom ?? {},
+          input.custom,
+          input.fill,
         )
-        if (missing.length > 0) {
-          throw new DealCardApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
-            fields: missing,
-            names: missing.map((code) => ({ code, nameUk: code, nameRu: null })),
-            hiddenCount: 0,
-          })
-        }
         const created = sampleDeal({
           id: fakeId(),
           title: input.title,
