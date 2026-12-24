@@ -1012,7 +1012,11 @@ function newLineStat(): DealLineStat {
   }
 }
 
-/** Строка товара — тем же разбором, что у загрузки: что она отложила в `unmapped`, то и меняет. */
+/**
+ * Строка товара — тем же разбором, что у загрузки: чего он не принял, загрузка не запишет, а цену,
+ * отложенную в `unmapped`, меняет. Скидку суммой загрузка переносит (тикет 36), но правило, по которому
+ * её считает Pipedrive, видно только по `sum`.
+ */
 function countLine(stat: DealLineStat, dealId: number, item: Rec): void {
   let unmapped: Rec
   try {
@@ -1026,13 +1030,13 @@ function countLine(stat: DealLineStat, dealId: number, item: Rec): void {
     stat.negativePrice.lines++
     stat.negativePrice.deals.add(dealId)
   }
-  if (unmapped.discount === undefined || unmapped.discount_type !== 'amount') return
+  if (!numberOrNull(item.discount) || item.discount_type !== 'amount') return
   stat.amountDiscount.lines++
   stat.amountDiscount.deals.add(dealId)
   const { match, withTax } = matchSum(item)
   stat.sums[match]++
   if (withTax) stat.withTax++
-  if (match === 'none' && unmapped.tax !== undefined) stat.noneTaxed++
+  if (match === 'none' && numberOrNull(item.tax)) stat.noneTaxed++
 }
 
 /**
@@ -1533,7 +1537,7 @@ function changedSection(result: ProbeResult): string[] {
     '',
     ...changedCounts(result).map((line) => `- ${line}`),
     '',
-    `Что будет в CRM: у строки со скидкой — цена до скидки; у строки с отрицательной ценой — цена 0; у сделки — первые ${MAX_LABELS_PER_DEAL} меток по порядку справочника; результат и язык задачи загрузка не читает, поэтому CRM не знает ни одного их варианта; важность CRM подбирает по названию варианта, а вариант, который она не знает, у задачи останется пустым — загрузка назовёт его в своём отчёте.`,
+    `Что будет в CRM: у строки со скидкой — цена до скидки и сама скидка, а сумма строки — по правилу CRM (таблица ниже); у строки с отрицательной ценой — цена 0; у сделки — первые ${MAX_LABELS_PER_DEAL} меток по порядку справочника; результат и язык задачи загрузка не читает, поэтому CRM не знает ни одного их варианта; важность CRM подбирает по названию варианта, а вариант, который она не знает, у задачи останется пустым — загрузка назовёт его в своём отчёте.`,
     '',
   ]
   const stat = result.lines

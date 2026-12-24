@@ -414,9 +414,9 @@ describe('преобразование', () => {
 
   it('место — адрес объекта или строка; длинное обрезано, полное — отдельно; заметка до 100 000 знаков', () => {
     const address = 'вул. Вигадана, 1, Київ'
-    expect(toTask(activity(1, { location: { value: ` ${address} `, country: 'UA' } }))).toMatchObject(
-      { location: address, unmapped: {} },
-    )
+    expect(
+      toTask(activity(1, { location: { value: ` ${address} `, country: 'UA' } })),
+    ).toMatchObject({ location: address, unmapped: {} })
     expect(toTask(activity(2, { location: address })).location).toBe(address)
     for (const location of [null, undefined, '', { value: null }, { value: ' ' }, 7, []]) {
       expect(toTask(activity(3, { location }))).toMatchObject({ location: null, unmapped: {} })
@@ -926,7 +926,7 @@ describe('запись', () => {
   })
 
   it('место и длинная заметка: та же версия дописывает их после прежней загрузки; правку в CRM — нет', async () => {
-    const id = 5120
+    const id = 5130
     const text = 'я'.repeat(30_000)
     const location = 'вул. Вигадана, 1, Київ'
     const raw = activity(id, { person_id: 903, note: text, location: { value: location } })

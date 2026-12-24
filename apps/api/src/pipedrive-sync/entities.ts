@@ -21,14 +21,6 @@ import {
   upsertOrganization,
 } from './contacts.ts'
 import {
-  DEAL_PRODUCTS_BATCH,
-  dealProductPages,
-  fetchDealProducts,
-  writeDealProducts,
-} from './deal-products.ts'
-import { dealPages, fetchDeals, upsertDeal } from './deals.ts'
-import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
-import {
   askParticipants,
   otherPersons,
   type ParticipantsAsk,
@@ -38,6 +30,14 @@ import {
   readParticipants,
   writeParticipants,
 } from './deal-participants.ts'
+import {
+  DEAL_PRODUCTS_BATCH,
+  dealProductPages,
+  fetchDealProducts,
+  writeDealProducts,
+} from './deal-products.ts'
+import { dealPages, fetchDeals, upsertDeal } from './deals.ts'
+import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
 import { REJECTED_ISSUES } from './issues.ts'
 import { labelFieldList, personLabels, syncLabelDictionary, writeDealLabels } from './labels.ts'

@@ -415,8 +415,7 @@ async function writeInProject(
     // Ссылка могла остаться от строки, которой уже нет, — переводится.
     await relink(trx, PARTICIPANT_ENTITY, row.id, participantKey(record.id, person))
   }
-  const times = (outcome: ParticipantOutcome, n: number) =>
-    Array.from({ length: n }, () => outcome)
+  const times = (outcome: ParticipantOutcome, n: number) => Array.from({ length: n }, () => outcome)
   return [
     ...times('created', plan.add.length),
     ...times('deleted', plan.remove.length),

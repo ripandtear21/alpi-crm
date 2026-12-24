@@ -961,14 +961,11 @@ function duration(seconds: number): string {
   return `${Math.round(seconds / 360) / 10} ч`
 }
 
-/** Строк без запроса в памяти между записями в архив: в этих строках только номера. */
-const PARTICIPANT_ROWS = 20
-
 /**
  * Дополняет список `deal_participants` сделками, которых в нём нет: в архиве по строке на живую сделку
  * воронки с маршрутом (остальные не пишутся), запрос — только где участников больше одного
- * (deal-participants.ts). Ответы дописываются в архив
- * каждые `step` запросов и при ошибке: повторно не спрашиваются.
+ * (deal-participants.ts). Ответы дописываются в архив каждые `step` запросов (и каждые два `step` строк)
+ * и при ошибке: повторно не спрашиваются.
  */
 async function fillParticipants(
   options: LoadOptions,
@@ -1022,7 +1019,7 @@ async function fillParticipants(
         now += 1
         asked += 1
       }
-      if (asked === step || gathered.length === step * PARTICIPANT_ROWS) await flush()
+      if (asked === step || gathered.length === step * 2) await flush()
     }
   } catch (error) {
     if (gathered.length > 0) await flush()
@@ -1228,10 +1225,7 @@ async function relink(
             for (const raw of added) putId(redo, 'deal_product', recordId(raw) ?? 0)
           }
         }
-        if (
-          def.name === 'deal' &&
-          (await hasList(options.archiveRoot, run, 'deal_participants'))
-        ) {
+        if (def.name === 'deal' && (await hasList(options.archiveRoot, run, 'deal_participants'))) {
           participants = await fetchParticipants(options.client, added)
           if (entities.has('deal_participant')) {
             for (const raw of added) putId(redo, 'deal_participant', recordId(raw) ?? 0)
@@ -1402,7 +1396,13 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     if (def.name === 'deal_participant') {
       for (const list of lists) {
         const exists = await hasList(root, run, list)
-        const { added, ...spent } = await fillParticipants(options, ctx, archive, exists, sameAccount)
+        const { added, ...spent } = await fillParticipants(
+          options,
+          ctx,
+          archive,
+          exists,
+          sameAccount,
+        )
         participants = spent
         archived.push({ list, count: await archive.count(list), fetched: added })
       }

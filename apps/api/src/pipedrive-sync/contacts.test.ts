@@ -5,6 +5,7 @@ import { contactPipedriveInfo } from '../contacts/pipedrive-info.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import {
   type DealIndex,
+  dealIndexer,
   indexDeals,
   mergeLinked,
   type PartySyncContext,
@@ -220,10 +221,10 @@ let ctxContacts: PartySyncContext
 let ctxOrganizations: PartySyncContext
 const users = new Map<number, SyncedUser>()
 
-async function seedProject(code: string, pdPipeline: number): Promise<string> {
+async function seedProject(code: string, pdPipeline: number, fixedId?: string): Promise<string> {
   const { id } = await sync.owner
     .insertInto('project')
-    .values({ code, name: code })
+    .values({ ...(fixedId ? { id: fixedId } : {}), code, name: code })
     .returning('id')
     .executeTakeFirstOrThrow()
   const pipeline = await sync.owner
@@ -586,9 +587,9 @@ describe('преобразование', () => {
 
 describe('проекты записи (projectsOf)', () => {
   it('сделки в воронках ALPI и «Франч» — оба проекта; без сделок — ALPI', async () => {
-    expect(await projectsOf(sync.appDb, 'contact', 901, index)).toEqual([alpi, franch].sort())
+    expect(await projectsOf(sync.appDb, 'contact', 901, index)).toEqual([alpi, franch])
     expect(await projectsOf(sync.appDb, 'contact', 902, index)).toEqual([alpi])
-    expect(await projectsOf(sync.appDb, 'organization', 801, index)).toEqual([alpi, franch].sort())
+    expect(await projectsOf(sync.appDb, 'organization', 801, index)).toEqual([alpi, franch])
     expect(await projectsOf(sync.appDb, 'organization', 802, index)).toEqual([alpi])
   })
 
@@ -1443,4 +1444,26 @@ describe('запись', () => {
     )
     expect(own).toEqual([{ id: inAlpi }])
   })
+})
+
+// Последним: заводит третий проект.
+it('копии пишутся начиная с проекта задач и заметок записи, каким бы ни был id проекта', async () => {
+  const first = await seedProject('first', 77, '00000000-0000-4000-8000-000000000001')
+  const targetsOf = async (deals: [number, number][], participants: number[]) => {
+    const { index: own, addDeal, addParticipants } = dealIndexer()
+    for (const [pipeline_id, person_id] of deals) addDeal({ pipeline_id, person_id, org_id: null })
+    participants.forEach((pipeline_id, i) => {
+      const deal = { id: 9000 + i, person_id: 1, pipeline_id, asked: true }
+      addParticipants({ ...deal, participants: [1, 1900] })
+    })
+    const found = await projectTargets(sync.appDb, 'contact', 1900, own)
+    return found.map((target) => target.projectId)
+  }
+  const inAlpi: [number, number] = [PIPELINE_ALPI, 1900]
+  expect(await targetsOf([[77, 1900], inAlpi], [])).toEqual([alpi, first])
+  expect(await targetsOf([[PIPELINE_FRANCH, 1900]], [77, PIPELINE_ALPI])).toEqual([
+    franch,
+    ...[first, alpi].sort(),
+  ])
+  expect(await targetsOf([], [77])).toEqual([alpi, first])
 })

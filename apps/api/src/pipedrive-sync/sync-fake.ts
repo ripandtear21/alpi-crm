@@ -175,7 +175,9 @@ export function fakeSyncPipedrive(): SyncFake {
           notes: state.notes,
         }
         const found = lists[kind]?.get(id)
-        return found ? ok(kind === 'deals' ? counted(found) : found) : new Response('{}', { status: 404 })
+        return found
+          ? ok(kind === 'deals' ? counted(found) : found)
+          : new Response('{}', { status: 404 })
       }
       const leads = [...state.leads.values()]
       const lists: Record<string, () => Response> = {

@@ -503,6 +503,9 @@ export async function atHome(
  *   сделок, где участвуют её персоны, — тоже нет. На остальные проекты записи они не влияют;
  * - проекты, где копия уже есть (её поставили прежние проходы), — нет;
  * - запись больше никуда не попала — проект по умолчанию, да.
+ * Порядок — по нему копии и пишутся, каждая своей транзакцией: сначала проект, куда попали бы задачи и
+ * заметки записи (tasks.ts, notes.ts: свой, из своих — по умолчанию), потом остальные свои, потом
+ * прочие. Загрузка, прерванная между копиями, не уведёт их в чужой проект.
  * Без `index` (опрос изменений) — только копии в CRM. Воронка без маршрута в счёт не идёт: её
  * сделки — NO_ROUTE.
  */
@@ -525,9 +528,10 @@ export async function projectTargets(
     fallback ??= await defaultProjectId(db)
     return fallback
   }
-  if (index) {
-    for (const target of await dealProjects(db, entity, pipedriveId, index)) put(...target)
-  }
+  const own = index
+    ? await dealProjects(db, entity, pipedriveId, index)
+    : new Map<string, boolean>()
+  for (const target of own) put(...target)
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
   if (targets.size === 0) put(await defaultProject(), true)
@@ -552,9 +556,14 @@ export async function projectTargets(
       for (const projectId of routed(routes, index.participants.get(person))) put(projectId, false)
     }
   }
+  const main = targets.size > 1 ? await defaultProject() : null
+  const rank = (projectId: string) => {
+    if (own.size > 0 && !own.has(projectId)) return 2
+    return projectId === main ? 0 : 1
+  }
   return [...targets]
     .map(([projectId, addOwnerMember]) => ({ projectId, addOwnerMember }))
-    .sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0))
+    .sort((a, b) => rank(a.projectId) - rank(b.projectId) || (a.projectId < b.projectId ? -1 : 1))
 }
 
 /** Проекты записи (`projectTargets`) без признака участия. */
@@ -1048,10 +1057,11 @@ async function moveContacts(
 
 /**
  * Объединение персон: сделки (основной контакт и участники), люди задач и заметки проигравшего
- * контакта — на контакт-победителя, до корзины проигравшего (тикет 16, ревью круга 1). Pipedrive переносит их
- * сам, но версия сделки, задачи и заметки при этом может не меняться — опрос и сверка их не
- * перепишут, и сделка осталась бы на контакте в корзине. Человек задачи, который уже есть у
- * задачи победителем, не дублируется; участник — тоже, и основным контактом той же сделки.
+ * контакта — на контакт-победителя, до корзины проигравшего (тикет 16, ревью круга 1). Pipedrive
+ * переносит их сам, но версия сделки, задачи и заметки при этом может не меняться — опрос и сверка
+ * их не перепишут, и сделка осталась бы на контакте в корзине. Человек задачи, который уже есть у
+ * задачи победителем, не дублируется; участник, который у сделки уже участник или основной
+ * контакт, — тоже.
  */
 async function moveContactRefs(
   trx: Transaction<Database>,

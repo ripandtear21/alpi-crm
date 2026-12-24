@@ -13,7 +13,14 @@ import { deal, person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { dbContent } from './testing/db-content.ts'
-import { type Base, load, loadBench, openBase, type Raw, syncOptions } from './testing/load-bench.ts'
+import {
+  type Base,
+  load,
+  loadBench,
+  openBase,
+  type Raw,
+  syncOptions,
+} from './testing/load-bench.ts'
 
 // Товары, контакты и «Тип закриття» на полном пути — загрузка, повтор, опрос (тикет
 // crm-pipedrive-sync/36): что итог говорит о строках товаров, и что словари доходят до записи.
@@ -29,7 +36,12 @@ const finished = (result: LoadResult | null): LoadResult => {
 }
 const alpiOf = (base: Base) => base.projects.find((p) => p.code === 'alpi')?.id ?? ''
 
-async function linked<T>(base: Base, type: string, id: number | string, table: string): Promise<T[]> {
+async function linked<T>(
+  base: Base,
+  type: string,
+  id: number | string,
+  table: string,
+): Promise<T[]> {
   const { rows } = await sql<T>`
     select t.*, t.id::text as id from external_link l join ${sql.table(table)} t on t.id = l.entity_id::uuid
     where l.entity_type = ${type} and l.external_id = ${String(id)}
@@ -80,12 +92,14 @@ it('строки товаров: итог называет, чего CRM не х
   expect(renderLoadReport(first)).toContain(`## Товары сделок\n\n- ${kept}.\n- ${sums}.`)
 
   const [second] = await linked<Raw>(base, 'deal_product', 7002, 'deal_product')
-  expect({ ...second, quantity: Number(second?.quantity), tax: Number(second?.tax) }).toMatchObject({
-    quantity: 2.5,
-    tax: 20,
-    tax_method: 'exclusive',
-    comment: 'Зі знижкою',
-  })
+  expect({ ...second, quantity: Number(second?.quantity), tax: Number(second?.tax) }).toMatchObject(
+    {
+      quantity: 2.5,
+      tax: 20,
+      tax_method: 'exclusive',
+      comment: 'Зі знижкою',
+    },
+  )
   // Сумма сделки — из Pipedrive (ADR 0003), строки её не меняют.
   const [own] = await linked<Raw>(base, 'deal', 1002, 'deal')
   expect(Number(own?.amount)).toBe(20)
@@ -99,14 +113,26 @@ it('строки товаров: итог называет, чего CRM не х
   expect(five?.custom).toEqual({ [String(closing?.code)]: [option?.id] })
 
   // Повтор — та же база.
-  const before = await dbContent(base.owner, new Date(8.64e15))
+  const unmapped = () =>
+    base.owner
+      .selectFrom('pipedrive_unmapped')
+      .select(['entity_id', 'data'])
+      .orderBy('entity_id')
+      .execute()
+  expect(await unmapped()).toEqual([
+    {
+      entity_id: '1003',
+      data: { deal_products: { 7003: { product_variation_id: 9, is_enabled: false } } },
+    },
+    { entity_id: '1004', data: { deal_products: { 7004: { item_price: -50 } } } },
+  ])
+  const [before, left] = [await dbContent(base.owner, new Date(8.64e15)), await unmapped()]
   finished(await load(base))
   await runPoll(syncOptions(base))
   await runReconcile(syncOptions(base))
   const after = await dbContent(base.owner, new Date(8.64e15))
-  for (const table of ['deal_product', 'deal', 'pipedrive_unmapped']) {
-    expect(after[table], table).toEqual(before[table])
-  }
+  for (const table of ['deal_product', 'deal']) expect(after[table], table).toEqual(before[table])
+  expect(await unmapped()).toEqual(left)
 })
 
 it('метки контакта — названиями из справочника полей персон: в загрузке, опросе и сверке', async () => {

@@ -688,7 +688,13 @@ describe('writeDealProducts', () => {
   })
 
   it('смена товара и перенос строки в другую сделку сохраняют скидку, налог и примечание', async () => {
-    const own = { discount: 5, tax: 7, tax_method: 'inclusive', comments: 'Нотатка', quantity: 1.25 }
+    const own = {
+      discount: 5,
+      tax: 7,
+      tax_method: 'inclusive',
+      comments: 'Нотатка',
+      quantity: 1.25,
+    }
     const kept = {
       quantity: 1.25,
       discount: 5,

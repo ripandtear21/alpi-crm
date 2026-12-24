@@ -707,10 +707,7 @@ async function addMissingParties(
     if (deal.is_deleted === true) continue
     const project = routes.get(Number(deal.pipeline_id))
     if (project === undefined || !ctx.projects.has(project)) continue
-    for (const id of [
-      idField(raw, 'person_id'),
-      ...(participants.get(recordId(raw) ?? 0) ?? []),
-    ]) {
+    for (const id of [idField(raw, 'person_id'), ...(participants.get(recordId(raw) ?? 0) ?? [])]) {
       const person = await ensure('contact', id, project)
       if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
     }

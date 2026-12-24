@@ -300,7 +300,8 @@ describe('pipedrive-sync load', () => {
     // Список сделок — с products_count, товары спрашиваются только у сделок с товарами.
     const dealLists = run.fake.requests.filter((r) => r.path === '/api/v2/deals')
     expect(dealLists.length).toBeGreaterThan(0)
-    for (const r of dealLists) expect(r.query.get('include_fields')).toBe('products_count,participants_count')
+    for (const r of dealLists)
+      expect(r.query.get('include_fields')).toBe('products_count,participants_count')
     const productRequests = run.fake.requests.filter((r) => r.path === '/api/v2/deals/products')
     expect(productRequests.map((r) => r.query.get('deal_ids'))).toEqual([
       '1001,1002,1003,1004,1005',
