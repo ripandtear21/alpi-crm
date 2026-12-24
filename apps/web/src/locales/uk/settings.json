@@ -73,7 +73,8 @@
       "person_field": "Поле людини",
       "organization_field": "Поле організації",
       "activity_field": "Поле задачі",
-      "list": "Список"
+      "list": "Список",
+      "disk": "Диск сервера"
     },
     "columns": {
       "code": "Проблема",
@@ -130,7 +131,8 @@
       "PRODUCT_ARCHIVED": "Товар в архіві CRM",
       "FIELD_TYPE_CHANGED": "Тип поля змінено в Pipedrive",
       "FIELD_DELETED": "Поле видалено в Pipedrive",
-      "INCOMPLETE_LIST": "Pipedrive віддав не весь список"
+      "INCOMPLETE_LIST": "Pipedrive віддав не весь список",
+      "NO_DISK_SPACE": "Нічній звірці не вистачило місця на диску"
     }
   },
   "roles": {

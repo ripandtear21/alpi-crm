@@ -1,0 +1,216 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { sql } from 'kysely'
+import { describe, expect, it } from 'vitest'
+import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { NO_DISK_SPACE } from './issues.ts'
+import { LOAD_TOKEN } from './load-fake.ts'
+import { type ReconcileOptions, runReconcile } from './reconcile.ts'
+import { filesPrefix } from './reconcile-files.ts'
+import { type Base, load, loadBench, NOW, openBase, syncOptions } from './testing/load-bench.ts'
+
+// Временные файлы ночной сверки (тикет crm-pipedrive-sync/40): права, уборка, нехватка места, пропавший и
+// обрезанный файл. Настоящий PostgreSQL против поддельного Pipedrive, данные выдуманные.
+
+loadBench()
+
+const GB = 1024 ** 3
+const reconcile = (base: Base, extra: Partial<ReconcileOptions> = {}) =>
+  runReconcile({ ...syncOptions(base), ...extra })
+
+/** Папки временных файлов базы. */
+async function folders(base: Base): Promise<string[]> {
+  const prefix = await filesPrefix(base.app)
+  return readdirSync(tmpdir())
+    .filter((name) => name.startsWith(prefix))
+    .map((name) => join(tmpdir(), name))
+}
+/** Файлы папки со всеми вложенными. */
+const filesOf = (dir: string) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true }).flatMap((entry) =>
+    entry.isFile() ? [join(entry.parentPath, entry.name)] : [],
+  )
+
+/** Pipedrive, который перед ответом на первую страницу заметок (последний список) вызывает `act`. */
+function beforeNotes(base: Base, act: () => Promise<void>) {
+  let done = false
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (!done && new URL(String(input)).pathname === '/v1/notes') {
+      done = true
+      await act()
+    }
+    return base.fake.fetch(input, init)
+  }) as typeof globalThis.fetch
+  const now = () => NOW.getTime()
+  return createPipedriveClient({ token: LOAD_TOKEN, fetch, sleep: async () => {}, now })
+}
+
+/** Сколько сделок живо в CRM и когда последняя изменилась. */
+async function deals(base: Base) {
+  const { rows } = await sql<{ live: number; at: Date }>`
+    select count(*) filter (where deleted_at is null)::int as live, max(updated_at) as at from deal
+  `.execute(base.owner)
+  return rows[0]
+}
+async function openIssues(base: Base): Promise<string[]> {
+  const { rows } = await sql<{ code: string }>`
+    select code from pipedrive_issue where project_id is null and resolved_at is null order by 1
+  `.execute(base.owner)
+  return rows.map((row) => row.code)
+}
+/** Загруженная база, в чьём Pipedrive с тех пор удалили сделку и поправили другую. */
+async function changedBase(name: string): Promise<Base> {
+  const base = await openBase(name, () => {})
+  await load(base)
+  base.fake.state.deals.delete(1011)
+  base.fake.change('deals', 1012, { update_time: '2026-03-01T10:00:00Z', title: 'Правка' })
+  return base
+}
+
+describe('временные файлы ночной сверки', () => {
+  it('папка и файлы закрыты, после сверки их нет', async () => {
+    const base = await openBase('files_modes', () => {})
+    await load(base)
+    let modes: number[] = []
+    const client = beforeNotes(base, async () => {
+      const [dir = ''] = await folders(base)
+      const files = filesOf(dir)
+      expect(files.map((file) => file.split(/[\\/]/).at(-1))).toEqual(
+        expect.arrayContaining(['deals.jsonl', 'persons.jsonl', 'activities.jsonl']),
+      )
+      modes = [dir, join(dir, NOW.toISOString().slice(0, 10)), ...files].map(
+        (path) => statSync(path).mode & 0o777,
+      )
+    })
+    expect((await reconcile(base, { client })).status).toBe('done')
+    if (process.platform !== 'win32') {
+      expect(new Set(modes.slice(0, 2))).toEqual(new Set([0o700]))
+      expect(new Set(modes.slice(2))).toEqual(new Set([0o600]))
+    }
+    expect(await folders(base)).toEqual([])
+  })
+
+  it('обрыв чтения: папки нет, в CRM ничего не изменилось; следующая ночь доводит до конца', async () => {
+    const base = await changedBase('files_break')
+    const before = await deals(base)
+    const client = beforeNotes(base, async () => {
+      throw new TypeError('мережі немає')
+    })
+    await expect(reconcile(base, { client })).rejects.toThrow('Pipedrive недоступен')
+    expect(await folders(base)).toEqual([])
+    expect(await deals(base)).toEqual(before)
+
+    expect((await reconcile(base)).status).toBe('done')
+    expect((await deals(base))?.live).toBe((before?.live ?? 0) - 1)
+  })
+
+  it.each([
+    ['до начала', 0],
+    ['посреди выгрузки', 5],
+  ])(
+    'места не хватило %s: понятная проблема, в CRM ничего не записано; место появилось — проблема снята',
+    async (_, enough) => {
+      const base = await changedBase(`files_disk_${enough}`)
+      const before = await deals(base)
+      let asked = 0
+      const freeBytes = async () => (++asked > enough ? 1.5 * GB : 3 * GB)
+      await expect(reconcile(base, { freeBytes })).rejects.toThrow(
+        'На диске не хватает места для временных файлов сверки: свободно 1536 МБ, нужно оставить 2048 МБ',
+      )
+      expect(await openIssues(base)).toContain(NO_DISK_SPACE)
+      expect(await folders(base)).toEqual([])
+      expect(await deals(base)).toEqual(before)
+
+      // Предел задают настройкой.
+      expect((await reconcile(base, { freeBytes, minFreeMb: 1024 })).status).toBe('done')
+      expect(await openIssues(base)).not.toContain(NO_DISK_SPACE)
+      expect((await deals(base))?.live).toBe((before?.live ?? 0) - 1)
+    },
+  )
+
+  it('диск заполнился при записи (ENOSPC) — та же проблема', async () => {
+    const base = await changedBase('files_enospc')
+    // Настоящий полный диск не подставить: отказ приходит оттуда, где о диске спрашивают.
+    const freeBytes = async () => {
+      throw Object.assign(new Error('диск полон'), { code: 'ENOSPC' })
+    }
+    await expect(reconcile(base, { freeBytes })).rejects.toThrow('На диске не хватает места')
+    expect(await openIssues(base)).toContain(NO_DISK_SPACE)
+  })
+
+  it.each([
+    ['пропал', (file: string) => rmSync(file)],
+    ['обрезан', (file: string) => truncateSync(file, 2000)],
+  ])('файл сделок %s — сверка остановлена до корзины', async (what, spoil) => {
+    const base = await changedBase(what === 'пропал' ? 'files_lost' : 'files_cut')
+    const before = await deals(base)
+    const client = beforeNotes(base, async () => {
+      const [dir = ''] = await folders(base)
+      const file = filesOf(dir).find((path) => path.endsWith('deals.jsonl')) ?? ''
+      spoil(file)
+    })
+    await expect(reconcile(base, { client })).rejects.toThrow(
+      'Временный файл списка deals пропал или изменился',
+    )
+    expect(await deals(base)).toEqual(before)
+    expect(await folders(base)).toEqual([])
+  })
+
+  it('остатки убитой сверки этой базы убраны, папка другой базы цела', async () => {
+    const base = await openBase('files_left', () => {})
+    await load(base)
+    const left = mkdtempSync(join(tmpdir(), await filesPrefix(base.app)))
+    mkdirSync(join(left, '2026-12-13'))
+    writeFileSync(join(left, '2026-12-13', 'deals.jsonl'), '{"id":1}\n')
+    const other = await openBase('files_left_other', () => {})
+    const foreign = mkdtempSync(join(tmpdir(), await filesPrefix(other.app)))
+    try {
+      expect((await reconcile(base)).status).toBe('done')
+      expect(existsSync(left)).toBe(false)
+      expect(existsSync(foreign)).toBe(true)
+    } finally {
+      rmSync(foreign, { recursive: true })
+    }
+  })
+})
+
+/** Процесс, который завёл папку временных файлов и ждёт; `own` — у него есть и свой обработчик сигнала. */
+function waiting(dir: string, own: boolean) {
+  const script = `
+    import { removeOnSignal } from ${JSON.stringify(new URL('./reconcile-files.ts', import.meta.url).href)}
+    ${own ? "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 50))" : ''}
+    removeOnSignal(process.argv[1])
+    setInterval(() => {}, 1000)
+    console.log('готов')
+  `
+  return spawn(process.execPath, ['--input-type=module', '-e', script, dir], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+}
+
+describe.skipIf(process.platform === 'win32')('остановка сервера', () => {
+  it.each([
+    ['команда reconcile: сигнал останавливает процесс', false, [null, 'SIGTERM']],
+    ['сервер останавливается сам', true, [0, null]],
+  ])('%s, папки уже нет', async (_, own, exit) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reconcile-signal-'))
+    writeFileSync(join(dir, 'deals.jsonl'), '{"id":1}\n')
+    const child = waiting(dir, own)
+    await once(child.stdout, 'data')
+    child.kill('SIGTERM')
+    expect(await once(child, 'exit')).toEqual(exit)
+    expect(existsSync(dir)).toBe(false)
+  })
+})

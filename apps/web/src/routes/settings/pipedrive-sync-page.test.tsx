@@ -230,6 +230,27 @@ describe('экран синхронизации с Pipedrive', () => {
     },
   )
 
+  it.each([
+    ['uk', 'Нічній звірці не вистачило місця на диску'],
+    ['ru', 'Ночной сверке не хватило места на диске'],
+  ] as const)('сверке не хватило диска (%s) — без номера записи', async (language, text) => {
+    const issue = {
+      id: '00000000-0000-4000-8000-000000000080',
+      entity: 'disk',
+      pipedriveId: 'reconcile',
+      code: 'NO_DISK_SPACE',
+      blocking: false,
+      account: true,
+      missing: null,
+      firstSeenAt: minutesAgo(100),
+      lastSeenAt: minutesAgo(100),
+    }
+    const issues = [...sampleIssues(), issue]
+    await renderSync(fakePipedriveSyncApi({ issues }), { language })
+    expect((await screen.findAllByText(text, { exact: false })).length).toBeGreaterThan(0)
+    expect(screen.getByText('Диск сервера')).toBeTruthy()
+  })
+
   it('не администратор проекта — сообщение без данных', async () => {
     await renderSync(fakePipedriveSyncApi({ deny: true }))
     expect((await screen.findByRole('alert')).textContent).toBe(

@@ -252,6 +252,8 @@ export interface PipedriveJobsOptions {
    * (PIPEDRIVE_SYNC_BACKGROUND_SHARE; тикет crm-pipedrive-sync/19). Не задана — 50 (В5).
    */
   backgroundShare?: number
+  /** Сколько места ночная сверка оставляет на диске, МБ (PIPEDRIVE_SYNC_MIN_FREE_MB). Не задано — 2048. */
+  minFreeMb?: number
   /**
    * Хранилище содержимого файлов — то же, что у маршрутов файлов: перенос файлов Pipedrive
    * (тикет crm-pipedrive-sync/20) кладёт в него скачанное. Не задано — файлы не переносятся.
@@ -622,7 +624,12 @@ async function startPipedriveJobs(
     await runSyncJob('pipedrive-poll', () => runPoll({ ...sync(), fieldCache }), pd.token, log)
   })
   await boss.work(PIPEDRIVE_QUEUES.reconcile, polling, async () => {
-    await runSyncJob('pipedrive-reconcile', () => runReconcile(sync()), pd.token, log)
+    await runSyncJob(
+      'pipedrive-reconcile',
+      () => runReconcile({ ...sync(), minFreeMb: pd.minFreeMb }),
+      pd.token,
+      log,
+    )
   })
   await boss.work<RefreshMessage>(PIPEDRIVE_QUEUES.refresh, polling, async (batch) => {
     for (const job of batch) {

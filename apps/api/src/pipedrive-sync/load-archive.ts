@@ -31,16 +31,30 @@ export interface LoadArchive extends ListSource {
   extend(name: ArchiveList, items: readonly unknown[]): Promise<void>
 }
 
+/** Чем архив ночной сверки отличается от архива загрузки (reconcile-files.ts). */
+export interface ArchiveOptions {
+  /** Как дописывать список. */
+  append?: typeof appendList
+  /** Выполняется перед каждой страницей выгрузки и каждой дозаписью. */
+  beforePage?: () => Promise<void>
+}
+
 /** Архив папки `run`; строки с `secret` (токен API) пишутся с `***`. */
-export function loadArchive(root: string, run: string, secret: string): LoadArchive {
+export function loadArchive(
+  root: string,
+  run: string,
+  secret: string,
+  { append = appendList, beforePage = async () => {} }: ArchiveOptions = {},
+): LoadArchive {
   const counts = new Map<ArchiveList, number>()
   /** Короткие списки сущности, выгруженные вместе: описания полей и меток — один ответ. */
   let short: { def: EntityDef; lists: Promise<Partial<Record<ArchiveList, unknown[]>>> } | null =
     null
   const extend = async (name: ArchiveList, items: Iterable<unknown>) => {
+    await beforePage()
     const known = counts.get(name)
     const exists = await hasList(root, run, name)
-    const added = await (exists ? appendList : writeList)(root, run, name, items, secret)
+    const added = await (exists ? append : writeList)(root, run, name, items, secret)
     if (!exists) counts.set(name, added)
     else if (known !== undefined) counts.set(name, known + added)
   }
@@ -63,7 +77,7 @@ export function loadArchive(root: string, run: string, secret: string): LoadArch
       const held = short?.def === def ? (await short.lists)[name] : undefined
       const pages = held ? undefined : def.pages?.[name]?.(client, ctx)
       if (!pages && short?.def !== def) short = { def, lists: def.fetchAll(client, ctx) }
-      const items = pages ? records(pages) : ((await short?.lists)?.[name] ?? [])
+      const items = pages ? records(pages, beforePage) : ((await short?.lists)?.[name] ?? [])
       const count = await writeList(root, run, name, items, secret)
       counts.set(name, count)
       return count
@@ -77,6 +91,12 @@ export function loadArchive(root: string, run: string, secret: string): LoadArch
   }
 }
 
-async function* records(pages: AsyncIterable<unknown[]>): AsyncGenerator<unknown> {
-  for await (const page of pages) yield* page
+async function* records(
+  pages: AsyncIterable<unknown[]>,
+  beforePage: () => Promise<void>,
+): AsyncGenerator<unknown> {
+  for await (const page of pages) {
+    await beforePage()
+    yield* page
+  }
 }

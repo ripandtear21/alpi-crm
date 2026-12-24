@@ -240,8 +240,8 @@ export async function* inParts(
 }
 
 /**
- * Списки, которые загрузка читает записью за записью: по расчёту все вместе — больше 3 ГБ в
- * памяти. Остальные — справочники и описания полей.
+ * Списки, которые загрузка и ночная сверка читают записью за записью: по расчёту все вместе — больше 3 ГБ
+ * в памяти. Остальные — справочники и описания полей.
  */
 export const LONG_LISTS: ReadonlySet<ArchiveList> = new Set<ArchiveList>([
   'organizations',
@@ -255,7 +255,7 @@ export const LONG_LISTS: ReadonlySet<ArchiveList> = new Set<ArchiveList>([
   'notes',
 ])
 
-/** Архив загрузки: длинные списки в памяти не держатся (load-archive.ts). */
+/** Архив загрузки или сверки: длинные списки в памяти не держатся (load-archive.ts). */
 export interface ListSource {
   /** Список целиком; его нет — null. */
   read(name: ArchiveList): Promise<unknown[] | null>
@@ -285,16 +285,20 @@ export interface LoadContext {
   complete: boolean
   /** id записей CRM, которых Pipedrive не отдал ни в списке, ни по id: он отказал (unlistedRecords). */
   unread: Record<'contact' | 'deal', Set<number>>
-  /** Список целиком (пустой, если его нет); у загрузки — только короткий (LONG_LISTS). */
+  /** Список целиком (пустой, если его нет); у загрузки и сверки — только короткий (LONG_LISTS). */
   list(name: ArchiveList): Promise<unknown[]>
-  /** Записи списка по одной, без первых `skip`; у загрузки — из архива, в памяти не остаются. */
+  /** Записи списка по одной, без первых `skip`; из архива — в памяти не остаются. */
   items(name: ArchiveList, skip?: number): AsyncIterable<unknown>
   /** Записей в списке. */
   count(name: ArchiveList): Promise<number>
   /** Строки товаров сделок `deals` в порядке списка `deal_products`. */
   dealLines(deals: ReadonlySet<number>): Promise<unknown[]>
-  /** Заменить список: у опроса и сверки все списки — в памяти. */
+  /** Держать список в памяти: у опроса — все, у сверки — короткие и записи, перечитанные по id. */
   setList(name: ArchiveList, items: unknown[]): void
+  /** Снова список из архива вместо поставленного `setList`. */
+  restoreList(name: ArchiveList): void
+  /** Отдавать записи списка из архива такими, как здесь: id → запись. */
+  replaceRecords(name: ArchiveList, records: ReadonlyMap<number, unknown>): void
   /** Список в архиве дописан: посчитанное по нему — заново. */
   changed(name: ArchiveList): void
   /** Не держать списки, кроме `keep`: следующее обращение прочитает список из архива заново. */
@@ -339,8 +343,8 @@ const FIELD_LISTS: Record<FieldEntity, ArchiveList> = {
 }
 
 /**
- * Контекст записи: списки из `source` — архива загрузки (ListSource) или функции, которая отдаёт
- * список целиком (опрос, сверка: их списки ставит `setList`); всё общее считается при первом
+ * Контекст записи: списки из `source` — архива загрузки или сверки (ListSource) или функции, которая
+ * отдаёт список целиком (опрос: его списки ставит `setList`); всё общее считается при первом
  * обращении. `db` — роль приложения (или транзакция --dry-run, load.ts).
  */
 export function createLoadContext(
@@ -350,9 +354,8 @@ export function createLoadContext(
 ): LoadContext {
   const archive = typeof source === 'function' ? null : source
   const read = typeof source === 'function' ? source : source.read
-  // shortcut: опрос и ночная сверка держат списки в памяти целиком, when сверке не хватит памяти —
-  // читать их, как загрузка, из файлов.
   const lists = new Map<ArchiveList, unknown[]>()
+  const replaced = new Map<ArchiveList, ReadonlyMap<number, unknown>>()
   const once = <T>(fn: () => Promise<T>) => {
     let value: Promise<T> | undefined
     return { get: () => (value ??= fn()), reset: () => (value = undefined) }
@@ -366,8 +369,15 @@ export function createLoadContext(
     return items
   }
   async function* items(name: ArchiveList, skip = 0): AsyncGenerator<unknown> {
-    if (archive && !lists.has(name)) yield* archive.items(name, skip)
-    else {
+    const records = replaced.get(name)
+    if (archive && !lists.has(name)) {
+      if (!records) yield* archive.items(name, skip)
+      else {
+        for await (const raw of archive.items(name, skip)) {
+          yield records.get(recordId(raw) ?? 0) ?? raw
+        }
+      }
+    } else {
       const held = await list(name)
       for (let i = skip; i < held.length; i++) yield held[i]
     }
@@ -444,6 +454,14 @@ export function createLoadContext(
     },
     setList(name, items) {
       lists.set(name, items)
+      changed(name)
+    },
+    restoreList(name) {
+      lists.delete(name)
+      changed(name)
+    },
+    replaceRecords(name, records) {
+      replaced.set(name, records)
       changed(name)
     },
     changed,

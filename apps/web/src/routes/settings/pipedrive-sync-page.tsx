@@ -257,10 +257,10 @@ function PipedriveNumber({ entity, pipedriveId }: { entity: string; pipedriveId:
   const { t } = useTranslation('settings')
   const tx = useDynamicT()
   const url = pipedriveRecordUrl(entity, pipedriveId)
-  const text = t('pipedriveSync.record', {
-    entity: tx(`pipedriveSync.entities.${entity}`, { defaultValue: entity }),
-    id: pipedriveId,
-  })
+  const name = tx(`pipedriveSync.entities.${entity}`, { defaultValue: entity })
+  // Диск сервера (NO_DISK_SPACE) — не запись Pipedrive, номера у него нет.
+  const text =
+    entity === 'disk' ? name : t('pipedriveSync.record', { entity: name, id: pipedriveId })
   return url === null ? (
     <span>{text}</span>
   ) : (
