@@ -330,38 +330,42 @@ describe('удалённое в CRM не возвращается', () => {
     expect(await alive(base)).toEqual(['alpi товар 2 x 1000 скидка 0'])
   })
 
-  it('файл, стёртый очисткой корзины: удалённый ключом не возвращается, убранный переездом — да', async () => {
-    const base = await opened('removed_purged')
-    const alpi = projectOf(base, 'alpi')
-    const purge = () =>
-      withProject(base.app, alpi, (trx) =>
-        filePurger(base.storage).purgeExpired(trx, new Date('2100-01-01')),
-      )
-    const file = async () => (await alive(base)).filter((line) => line.includes('файл'))
-    // Прежнюю копию убрал переезд, корзина её стёрла — сделка вернулась, и файл с ней.
+  /** Очистка корзины ALPI стирает все файлы, что в ней лежат; сколько стёрто. */
+  const purge = (base: Bench) =>
+    withProject(base.app, projectOf(base, 'alpi'), (trx) =>
+      filePurger(base.storage).purgeExpired(trx, new Date('2100-01-01')),
+    )
+  const file = async (base: Bench) => (await alive(base)).filter((line) => line.includes('файл'))
+
+  it('файл убрал переезд, корзина его стёрла — сделка вернулась, и файл с ней', async () => {
+    const base = await opened('purged_moved')
     move(base, 'franch')
     await runPoll(syncOptions(base))
     await files(base)
-    expect(await purge()).toBe(1)
+    expect(await purge(base)).toBe(1)
     move(base, 'alpi', '2026-01-12T10:00:00Z')
     await runPoll(syncOptions(base))
     base.fake.mark()
     await files(base)
-    expect(await file()).toEqual(['alpi файл Договір.pdf'])
+    expect(await file(base)).toEqual(['alpi файл Договір.pdf'])
     expect(downloads(base)).toEqual([])
+  })
 
+  it('файл удалил ключ API, корзина его стёрла — в другом проекте он не появляется', async () => {
+    const base = await opened('purged_removed')
     await sql`
       update file set deleted_at = now(), deleted_by_api_key_id = ${await apiKey(base)}::uuid
       where id = ${await idOf(base, 'alpi', 'file', FILE)}::uuid
     `.execute(base.owner)
-    expect(await purge()).toBe(1)
+    expect(await purge(base)).toBe(1)
     // Pipedrive снова показывает файл среди изменённых, а сделка уезжает.
     addFile(base, FILE, { update_time: '2026-12-14 09:00:00' })
-    move(base, 'franch', '2026-01-13T10:00:00Z')
+    move(base, 'franch')
     await runPoll(syncOptions(base))
+    base.fake.mark()
     for (const _ of [1, 2]) {
       await files(base)
-      expect(await file()).toEqual([])
+      expect(await file(base)).toEqual([])
     }
     expect(downloads(base)).toEqual([])
   })
@@ -385,6 +389,22 @@ describe('удалённое в CRM не возвращается', () => {
     }
   })
 })
+
+/**
+ * Блокировку синхронизации (trySyncLock) держит сессия базы: у оборванного процесса база закрывает сессию
+ * не сразу, и до этого опрос и сверка пропускают свой запуск («busy»).
+ */
+const lockFree = (base: Base) =>
+  vi.waitFor(
+    async () => {
+      const { rows } = await sql`
+        select from pg_locks where locktype = 'advisory' and granted
+          and database = (select oid from pg_database where datname = current_database())
+      `.execute(base.owner)
+      expect(rows).toHaveLength(0)
+    },
+    { timeout: 20_000, interval: 20 },
+  )
 
 describe('обрыв посередине переезда', () => {
   it.each([
@@ -440,9 +460,11 @@ describe('обрыв посередине переезда', () => {
       } finally {
         await db.destroy()
       }
-      await runPoll(syncOptions(base))
-      await runReconcile(syncOptions(base))
-      await files(base, 0)
+      await lockFree(base)
+      // Повтор, который не прошёл («busy»), ничего бы не проверил.
+      expect((await runPoll(syncOptions(base))).status).toBe('done')
+      expect((await runReconcile(syncOptions(base))).status).toBe('done')
+      expect((await files(base, 0)).failed).toEqual([])
       expect(await alive(base), crash.points.at(-1) ?? '').toEqual(corrected(code))
       return crash.points
     }
