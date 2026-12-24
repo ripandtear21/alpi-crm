@@ -47,6 +47,7 @@ Source: пункты 13 и 14 решения владельца 2026-12-24 (`.sc
 - [ ] Замер на 10 тыс. сделок.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/zz-bulk-bench.test.ts` exit 0, временный замер удалён; числа в «Результате» · mac - · c729ef3dbed70cba61ab58d86d7efa0202327edc
 - [ ] Снимки 390 и 1440 px, обе темы: выбор действия, перенос с полями, итог с ошибками. Данные выдуманные.
+  - evidence: screenshot pass · 16 снимков .scratch/crm-deals/evidence/29-*.png, 390 и 1440 px, обе темы; экран на выдуманных данных, без сервера · mac dev · 85d56dc729651e5ef108ff0e2b0195e66ccddd1b
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: массовая правка, деньги, права), по снимкам — вид.
