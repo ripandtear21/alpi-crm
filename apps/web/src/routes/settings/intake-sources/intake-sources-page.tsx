@@ -1,9 +1,9 @@
 import {
   can,
-  INTAKE_DEAL_MODES,
   type IntakeDealMode,
   type IntakeSourceCreateInput,
   type IntakeSourceSummary,
+  type IntakeSourceUpdateInput,
   type IntakeSourceWithKey,
   MAX_INTAKE_SOURCE_NAME_LENGTH,
   type RolePermissions,
@@ -27,7 +27,8 @@ import { type Notice, NoticeLine } from '../directory-controls.tsx'
 import { InboundJournal } from './inbound-journal.tsx'
 import { InboundReplay } from './inbound-replay.tsx'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
-import { useDateFormat, useErrorText } from './intake-sources-format.ts'
+import { useDateFormat, useErrorText, useFieldName } from './intake-sources-format.ts'
+import { DealModeField, FieldsDialog, SettingsDialog } from './source-dialogs.tsx'
 import '../directory.css'
 import './intake-sources.css'
 
@@ -36,8 +37,9 @@ import './intake-sources.css'
 // - Экран и пункт меню — по праву «інтеграції: дивитися»; без него — «немає доступу». Кнопка
 //   создания — по праву «створювати», смена ключа, отключение и включение — «змінювати». Каждое
 //   действие проверяет и сервер.
-// - Куда идёт регистрация (тикет crm-intake/13) — в открытую сделку клиента или всегда в новую:
-//   видно в карточке источника, выбирается при создании и в окне «Змінити угоду для реєстрації».
+// - Название, воронка, этап новой сделки и куда идёт регистрация (тикеты crm-intake/13 и 16) видны в
+//   карточке источника и меняются в окне «Налаштувати»; соответствия «ключ заявки → поле сделки» —
+//   в окне «Поля угоди» (source-dialogs.tsx). Неработающее соответствие отмечено и в карточке.
 // - Ключ источника показывается один раз — в окне после создания и после смены ключа; живёт
 //   только в состоянии окна и пропадает, когда окно закрыли. В списке — первые 12 символов.
 // - Журнал источника (сырые тела с персональными данными) — внутри карточки источника, на том же
@@ -51,6 +53,7 @@ const DOCS_URL = '/api/v1/docs'
 type ConfirmAction = 'reissue' | 'disable' | 'enable'
 type Confirm = { action: ConfirmAction; source: IntakeSourceSummary } | null
 type Issued = IntakeSourceWithKey & { rotated: boolean }
+type Editing = { what: 'settings' | 'fields'; source: IntakeSourceSummary } | null
 
 export function IntakeSourcesPage({ api }: { api: IntakeSourcesApi }) {
   const { t } = useTranslation('intake-sources')
@@ -104,7 +107,7 @@ function IntakeSourcesEditor({
   const [creating, setCreating] = useState(false)
   const [confirm, setConfirm] = useState<Confirm>(null)
   const [issued, setIssued] = useState<Issued | null>(null)
-  const [choosing, setChoosing] = useState<IntakeSourceSummary | null>(null)
+  const [editing, setEditing] = useState<Editing>(null)
   const [openLog, setOpenLog] = useState<string | null>(null)
   const allowed = {
     create: can(permissions, 'integrations', 'create'),
@@ -152,6 +155,21 @@ function IntakeSourcesEditor({
     }
   }
 
+  const editProps = (source: IntakeSourceSummary) => ({
+    api,
+    projectId,
+    source,
+    pending: change.isPending,
+    onClose: () => setEditing(null),
+    onSubmit: async (input: IntakeSourceUpdateInput) => {
+      const saved = (await change.mutateAsync(() =>
+        api.update(projectId, source.id, input),
+      )) as IntakeSourceSummary
+      setEditing(null)
+      setNotice({ kind: 'status', text: t('done.saved', { name: saved.name }) })
+    },
+  })
+
   const page = loadFailed(list) ? (
     <section>
       <h1>{t('title')}</h1>
@@ -183,7 +201,7 @@ function IntakeSourcesEditor({
           logOpen={openLog === source.id}
           onToggleLog={() => setOpenLog(openLog === source.id ? null : source.id)}
           onConfirm={(action) => setConfirm({ action, source })}
-          onChooseDeal={() => setChoosing(source)}
+          onEdit={(what) => setEditing({ what, source })}
         >
           <InboundJournal api={api} projectId={projectId} source={source} />
         </SourceCard>
@@ -212,17 +230,9 @@ function IntakeSourcesEditor({
           }}
         />
       )}
-      {choosing && (
-        <DealModeDialog
-          source={choosing}
-          pending={change.isPending}
-          onClose={() => setChoosing(null)}
-          onSubmit={async (dealMode) => {
-            await change.mutateAsync(() => api.update(projectId, choosing.id, { dealMode }))
-            setChoosing(null)
-            setNotice({ kind: 'status', text: t('done.dealMode', { name: choosing.name }) })
-          }}
-        />
+      {editing?.what === 'settings' && <SettingsDialog {...editProps(editing.source)} />}
+      {editing?.what === 'fields' && (
+        <FieldsDialog {...editProps(editing.source)} permissions={permissions} />
       )}
       {confirm && (
         <Dialog
@@ -259,7 +269,7 @@ function SourceCard({
   logOpen,
   onToggleLog,
   onConfirm,
-  onChooseDeal,
+  onEdit,
   children,
 }: {
   source: IntakeSourceSummary
@@ -268,11 +278,12 @@ function SourceCard({
   logOpen: boolean
   onToggleLog: () => void
   onConfirm: (action: ConfirmAction) => void
-  onChooseDeal: () => void
+  onEdit: (what: 'settings' | 'fields') => void
   children: ReactNode
 }) {
   const { t } = useTranslation('intake-sources')
   const date = useDateFormat()
+  const fieldName = useFieldName()
   const enabled = source.disabledAt === null
   const logId = useId()
   return (
@@ -289,8 +300,39 @@ function SourceCard({
       <dl className="intake-sources__facts">
         <dt>{t('facts.pipeline')}</dt>
         <dd>{source.pipeline.name}</dd>
+        <dt>{t('stage.label')}</dt>
+        <dd>
+          {source.stage?.deleted ? (
+            <>
+              {t('stage.first')}{' '}
+              <Badge tone="danger">{t('stage.deleted', { name: source.stage.name })}</Badge>
+            </>
+          ) : (
+            (source.stage?.name ?? t('stage.first'))
+          )}
+        </dd>
         <dt>{t('dealMode.label')}</dt>
         <dd>{t(`dealMode.${source.dealMode}`)}</dd>
+        <dt>{t('fields.label')}</dt>
+        <dd>
+          {source.fields.length === 0 ? (
+            t('fields.none')
+          ) : (
+            <ul className="intake-sources__fields">
+              {source.fields.map((mapping) => (
+                <li key={mapping.id}>
+                  <code>{mapping.key}</code> →{' '}
+                  {mapping.hidden
+                    ? t('fields.hidden')
+                    : (mapping.field && fieldName(mapping.field)) || t('fields.deleted')}
+                  {mapping.problem && (
+                    <Badge tone="danger">{t(`fields.badge.${mapping.problem}`)}</Badge>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </dd>
         <dt>{t('facts.key')}</dt>
         <dd>
           <code>{source.keyPrefix}…</code>
@@ -319,8 +361,11 @@ function SourceCard({
         </Button>
         {canEdit && (
           <>
-            <Button size="sm" disabled={pending} onClick={onChooseDeal}>
-              {t('actions.chooseDeal')}
+            <Button size="sm" disabled={pending} onClick={() => onEdit('settings')}>
+              {t('actions.settings')}
+            </Button>
+            <Button size="sm" disabled={pending} onClick={() => onEdit('fields')}>
+              {t('actions.fields')}
             </Button>
             <Button size="sm" disabled={pending} onClick={() => onConfirm('reissue')}>
               {t('actions.reissueKey')}
@@ -344,88 +389,6 @@ function SourceCard({
       </div>
       {logOpen && <div id={logId}>{children}</div>}
     </article>
-  )
-}
-
-/** Куда идёт регистрация: в открытую сделку клиента или всегда в новую. */
-function DealModeField({
-  value,
-  onChange,
-}: {
-  value: IntakeDealMode
-  onChange: (value: IntakeDealMode) => void
-}) {
-  const { t } = useTranslation('intake-sources')
-  return (
-    <Field label={t('dealMode.label')} hint={t(`dealMode.hint.${value}`)}>
-      <Select value={value} onChange={(event) => onChange(event.target.value as IntakeDealMode)}>
-        {INTAKE_DEAL_MODES.map((mode) => (
-          <option key={mode} value={mode}>
-            {t(`dealMode.${mode}`)}
-          </option>
-        ))}
-      </Select>
-    </Field>
-  )
-}
-
-function DealModeDialog({
-  source,
-  pending,
-  onClose,
-  onSubmit,
-}: {
-  source: IntakeSourceSummary
-  pending: boolean
-  onClose: () => void
-  onSubmit: (dealMode: IntakeDealMode) => Promise<void>
-}) {
-  const { t } = useTranslation('intake-sources')
-  const errorText = useErrorText()
-  const [dealMode, setDealMode] = useState(source.dealMode)
-  const [error, setError] = useState<string | null>(null)
-  const title = t('dealMode.title', { name: source.name })
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setError(null)
-    try {
-      await onSubmit(dealMode)
-    } catch (failure) {
-      setError(errorText(failure))
-    }
-  }
-
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={title}
-      footer={
-        <>
-          <Button variant="quiet" onClick={onClose}>
-            {t('form.cancel')}
-          </Button>
-          <Button type="submit" form="intake-source-deal-form" variant="primary" busy={pending}>
-            {t('dealMode.submit')}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id="intake-source-deal-form"
-        className="intake-sources__form"
-        aria-label={title}
-        onSubmit={submit}
-      >
-        {error && (
-          <p className="ui-notice" role="alert">
-            {error}
-          </p>
-        )}
-        <DealModeField value={dealMode} onChange={setDealMode} />
-      </form>
-    </Dialog>
   )
 }
 

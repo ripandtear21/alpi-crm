@@ -1,0 +1,436 @@
+import {
+  type FieldDefinitionSummary,
+  INTAKE_DEAL_MODES,
+  INTAKE_FIELD_KEYS,
+  type IntakeDealMode,
+  type IntakeSourceField,
+  type IntakeSourceSummary,
+  type IntakeSourceUpdateInput,
+  MAX_INTAKE_FIELD_KEY_LENGTH,
+  MAX_INTAKE_SOURCE_FIELDS,
+  MAX_INTAKE_SOURCE_NAME_LENGTH,
+  type RolePermissions,
+} from '@alpi/shared'
+import { useQuery } from '@tanstack/react-query'
+import { type FormEvent, type ReactNode, useId, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { Button } from '../../../ui/button.tsx'
+import { Dialog } from '../../../ui/dialog.tsx'
+import { Field, Input, Select } from '../../../ui/field.tsx'
+import type { IntakeSourcesApi } from './intake-sources-api.ts'
+import { useErrorText, useFieldName } from './intake-sources-format.ts'
+
+// Окна настройки источника (тикет crm-intake/16): название, воронка, этап и куда идёт регистрация —
+// в одном окне, соответствия «ключ заявки → поле сделки» — в другом. Отказ API остаётся в окне вместе
+// с введённым.
+
+type Submit = (input: IntakeSourceUpdateInput) => Promise<void>
+
+/** Куда идёт регистрация: в открытую сделку клиента или всегда в новую. */
+export function DealModeField({
+  value,
+  onChange,
+}: {
+  value: IntakeDealMode
+  onChange: (value: IntakeDealMode) => void
+}) {
+  const { t } = useTranslation('intake-sources')
+  return (
+    <Field label={t('dealMode.label')} hint={t(`dealMode.hint.${value}`)}>
+      <Select value={value} onChange={(event) => onChange(event.target.value as IntakeDealMode)}>
+        {INTAKE_DEAL_MODES.map((mode) => (
+          <option key={mode} value={mode}>
+            {t(`dealMode.${mode}`)}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  )
+}
+
+/** Окно с формой: кнопки внизу, отказ API — над полями. `input` null — форма не заполнена. */
+function FormDialog({
+  title,
+  pending,
+  onClose,
+  onSubmit,
+  input,
+  children,
+}: {
+  title: string
+  pending: boolean
+  onClose: () => void
+  onSubmit: Submit
+  input: () => IntakeSourceUpdateInput | null
+  children: ReactNode
+}) {
+  const { t } = useTranslation('intake-sources')
+  const errorText = useErrorText()
+  const formId = useId()
+  const [error, setError] = useState<string | null>(null)
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    const change = input()
+    if (change === null) return
+    setError(null)
+    if (Object.keys(change).length === 0) {
+      onClose()
+      return
+    }
+    try {
+      await onSubmit(change)
+    } catch (failure) {
+      setError(errorText(failure))
+    }
+  }
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={title}
+      footer={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            {t('form.cancel')}
+          </Button>
+          <Button type="submit" form={formId} variant="primary" busy={pending}>
+            {t('settings.submit')}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        className="intake-sources__form"
+        aria-label={title}
+        onSubmit={submit}
+        noValidate
+      >
+        {error && (
+          <p className="ui-notice" role="alert">
+            {error}
+          </p>
+        )}
+        {children}
+      </form>
+    </Dialog>
+  )
+}
+
+/** Название, воронка, этап новой сделки и куда идёт регистрация. В API уходит только изменённое. */
+export function SettingsDialog({
+  api,
+  projectId,
+  source,
+  pending,
+  onClose,
+  onSubmit,
+}: {
+  api: IntakeSourcesApi
+  projectId: string
+  source: IntakeSourceSummary
+  pending: boolean
+  onClose: () => void
+  onSubmit: Submit
+}) {
+  const { t } = useTranslation('intake-sources')
+  const pipelines = useQuery({
+    queryKey: projectQueryKey(projectId, 'pipelines'),
+    queryFn: () => api.pipelines(projectId),
+    retry: false,
+  })
+  const current = { pipelineId: source.pipeline.id, stageId: source.stage?.id ?? null }
+  const [name, setName] = useState(source.name)
+  const [pipelineId, setPipelineId] = useState(current.pipelineId)
+  const [stageId, setStageId] = useState(current.stageId)
+  const [dealMode, setDealMode] = useState(source.dealMode)
+  const [missing, setMissing] = useState(false)
+
+  const list = pipelines.data ?? []
+  const own = list.find((pipeline) => pipeline.id === current.pipelineId)
+  // Другую воронку — только действующую; своя показывается и из архива, и пока список не пришёл.
+  const choices = [
+    ...(own?.archivedAt === null
+      ? []
+      : [
+          {
+            id: current.pipelineId,
+            name: own
+              ? t('settings.archivedPipeline', { name: source.pipeline.name })
+              : source.pipeline.name,
+          },
+        ]),
+    ...list.filter((pipeline) => pipeline.archivedAt === null),
+  ]
+  const stages = list.find((pipeline) => pipeline.id === pipelineId)?.stages ?? []
+  const lost = source.stage && pipelineId === current.pipelineId ? source.stage : null
+  const noStages = stages.length === 0 && pipelines.isSuccess
+
+  const input = (): IntakeSourceUpdateInput | null => {
+    if (name.trim() === '') {
+      setMissing(true)
+      return null
+    }
+    const moved = pipelineId !== current.pipelineId || stageId !== current.stageId
+    return {
+      ...(name.trim() === source.name ? {} : { name: name.trim() }),
+      ...(moved ? { pipelineId, stageId } : {}),
+      ...(dealMode === source.dealMode ? {} : { dealMode }),
+    }
+  }
+
+  return (
+    <FormDialog
+      title={t('settings.title', { name: source.name })}
+      pending={pending}
+      onClose={onClose}
+      onSubmit={onSubmit}
+      input={input}
+    >
+      <Field
+        label={t('form.name')}
+        error={missing && name.trim() === '' ? t('form.required') : undefined}
+      >
+        <Input
+          value={name}
+          maxLength={MAX_INTAKE_SOURCE_NAME_LENGTH}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </Field>
+      <Field label={t('form.pipeline')} hint={t('settings.pipelineHint')}>
+        <Select
+          value={pipelineId}
+          onChange={(event) => {
+            setPipelineId(event.target.value)
+            setStageId(event.target.value === current.pipelineId ? current.stageId : null)
+          }}
+        >
+          {choices.map((pipeline) => (
+            <option key={pipeline.id} value={pipeline.id}>
+              {pipeline.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field
+        label={t('stage.label')}
+        hint={
+          lost?.deleted && stageId === lost.id
+            ? t('stage.deletedHint')
+            : noStages
+              ? t('stage.none')
+              : undefined
+        }
+      >
+        <Select
+          value={stageId ?? ''}
+          onChange={(event) => setStageId(event.target.value === '' ? null : event.target.value)}
+        >
+          <option value="">{t('stage.first')}</option>
+          {lost && !stages.some((stage) => stage.id === lost.id) && (
+            <option value={lost.id}>
+              {lost.deleted ? t('stage.deleted', { name: lost.name }) : lost.name}
+            </option>
+          )}
+          {stages.map((stage) => (
+            <option key={stage.id} value={stage.id}>
+              {stage.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <DealModeField value={dealMode} onChange={setDealMode} />
+      {pipelines.isError && (
+        <p className="ui-notice" role="alert">
+          {t('settings.pipelinesFailed')}
+        </p>
+      )}
+    </FormDialog>
+  )
+}
+
+/** Строка окна соответствий: `saved` — прежнее соответствие, пока его не меняли. */
+interface Row {
+  uid: number
+  saved: IntakeSourceField | null
+  key: string
+  fieldId: string
+}
+
+/** Можно ли роли направить значения в поле: своё право смотреть его и не «только чтение» группы. */
+const offered = (field: FieldDefinitionSummary, permissions: RolePermissions) =>
+  field.archivedAt === null &&
+  field.purgeRequestedAt === null &&
+  permissions.fieldGroups[field.groupId] !== 'read'
+
+/**
+ * Соответствия «ключ заявки → поле сделки». Нетронутая строка уходит в API по id: так сохраняются и
+ * соответствие с полем, которого роль не видит, и неработающее. Неработающему поле выбирают заново.
+ */
+export function FieldsDialog({
+  api,
+  projectId,
+  permissions,
+  source,
+  pending,
+  onClose,
+  onSubmit,
+}: {
+  api: IntakeSourcesApi
+  projectId: string
+  permissions: RolePermissions
+  source: IntakeSourceSummary
+  pending: boolean
+  onClose: () => void
+  onSubmit: Submit
+}) {
+  const { t } = useTranslation('intake-sources')
+  const fieldName = useFieldName()
+  const listId = useId()
+  const fields = useQuery({
+    queryKey: [...projectQueryKey(projectId, 'intake-sources'), 'deal-fields'],
+    queryFn: () => api.dealFields(projectId),
+    retry: false,
+  })
+  const keys = useQuery({
+    queryKey: [...projectQueryKey(projectId, 'intake-sources'), source.id, 'keys'],
+    queryFn: () => api.keys(projectId, source.id),
+    retry: false,
+  })
+  const nextUid = useRef(source.fields.length)
+  const [rows, setRows] = useState<Row[]>(() =>
+    source.fields.map((saved, uid) => ({
+      uid,
+      saved,
+      key: saved.key,
+      fieldId: saved.problem === null ? (saved.field?.id ?? '') : '',
+    })),
+  )
+  const [missing, setMissing] = useState(false)
+  const choices = (fields.data ?? [])
+    .filter((field) => offered(field, permissions))
+    .map((field) => ({ field, name: fieldName(field) }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  // Ключи этого источника — первыми, дальше постоянные поля заявки.
+  const hints = [...new Set([...(keys.data ?? []), ...INTAKE_FIELD_KEYS])]
+
+  const edit = (uid: number, change: Partial<Pick<Row, 'key' | 'fieldId'>>) =>
+    setRows(rows.map((row) => (row.uid === uid ? { ...row, saved: null, ...change } : row)))
+  const input = (): IntakeSourceUpdateInput | null => {
+    if (rows.some((row) => !row.saved && (row.key.trim() === '' || row.fieldId === ''))) {
+      setMissing(true)
+      return null
+    }
+    const same =
+      rows.length === source.fields.length &&
+      rows.every((row, i) => row.saved !== null && row.saved.id === source.fields[i]?.id)
+    if (same) return {}
+    return {
+      fields: rows.map(({ saved, key, fieldId }) => (saved ? { id: saved.id } : { key, fieldId })),
+    }
+  }
+
+  return (
+    <FormDialog
+      title={t('fields.title', { name: source.name })}
+      pending={pending}
+      onClose={onClose}
+      onSubmit={onSubmit}
+      input={input}
+    >
+      <p className="directory__hint">{t('fields.hint')}</p>
+      {fields.isError && (
+        <p className="ui-notice" role="alert">
+          {t('fields.loadFailed')}
+        </p>
+      )}
+      {rows.length === 0 && <p>{t('fields.empty')}</p>}
+      <datalist id={listId}>
+        {hints.map((key) => (
+          <option key={key} value={key} />
+        ))}
+      </datalist>
+      {rows.length > 0 && (
+        <ul className="intake-sources__mappings">
+          {rows.map((row, i) => {
+            const { saved } = row
+            const chosen = choices.find(({ field }) => field.id === row.fieldId)?.field
+            const elsewhere =
+              chosen && chosen.pipelines !== 'all' && !chosen.pipelines.includes(source.pipeline.id)
+            const broken = saved?.problem
+              ? t(`fields.problem.${saved.problem}`, {
+                  name: saved.field ? fieldName(saved.field) : '',
+                })
+              : undefined
+            return (
+              <li key={row.uid} aria-label={t('fields.row', { n: i + 1 })}>
+                <Field
+                  label={t('fields.key')}
+                  error={missing && row.key.trim() === '' ? t('form.required') : undefined}
+                >
+                  <Input
+                    value={row.key}
+                    list={listId}
+                    readOnly={saved?.hidden}
+                    maxLength={MAX_INTAKE_FIELD_KEY_LENGTH}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(event) => edit(row.uid, { key: event.target.value })}
+                  />
+                </Field>
+                {saved?.hidden ? (
+                  <p className="intake-sources__mapping-hidden">{t('fields.hidden')}</p>
+                ) : (
+                  <Field
+                    label={t('fields.field')}
+                    hint={elsewhere ? t('fields.otherPipeline') : undefined}
+                    error={
+                      broken ??
+                      (missing && !saved && row.fieldId === '' ? t('form.required') : undefined)
+                    }
+                  >
+                    <Select
+                      value={row.fieldId}
+                      onChange={(event) => edit(row.uid, { fieldId: event.target.value })}
+                    >
+                      <option value="">{t('fields.choose')}</option>
+                      {/* Поле есть в соответствии, но списка ещё нет или роль его не меняет. */}
+                      {!chosen && saved?.field && saved.problem === null && (
+                        <option value={saved.field.id}>{fieldName(saved.field)}</option>
+                      )}
+                      {choices.map(({ field, name }) => (
+                        <option key={field.id} value={field.id}>
+                          {name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
+                <Button
+                  variant="quiet"
+                  aria-label={t('fields.removeKey', { key: row.key })}
+                  onClick={() => setRows(rows.filter((item) => item.uid !== row.uid))}
+                >
+                  {t('fields.remove')}
+                </Button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <div className="directory__row">
+        <Button
+          disabled={rows.length >= MAX_INTAKE_SOURCE_FIELDS}
+          onClick={() => {
+            const uid = nextUid.current++
+            setRows([...rows, { uid, saved: null, key: '', fieldId: '' }])
+          }}
+        >
+          {t('fields.add')}
+        </Button>
+      </div>
+    </FormDialog>
+  )
+}

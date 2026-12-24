@@ -404,7 +404,7 @@ describe('источники регистраций', () => {
       expect(stored.rows[0]?.key_hash).toBe(createHash('sha256').update(second).digest('hex'))
     })
 
-    it('роль приложения не читает отпечаток ключа и не меняет название и воронку', async () => {
+    it('роль приложения не читает отпечаток ключа и не меняет, кто создал источник', async () => {
       const { source } = await createSource()
       await expect(
         withProject(h.appDb, projectA, (trx) =>
@@ -413,7 +413,7 @@ describe('источники регистраций', () => {
       ).rejects.toThrow(/permission denied/)
       await expect(
         withProject(h.appDb, projectA, (trx) =>
-          sql`update intake_source set name = 'Інша назва' where id = ${source.id}`.execute(trx),
+          sql`update intake_source set created_by = 'x' where id = ${source.id}`.execute(trx),
         ),
       ).rejects.toThrow(/permission denied/)
       await expect(

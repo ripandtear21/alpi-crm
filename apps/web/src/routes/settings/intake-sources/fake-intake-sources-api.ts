@@ -1,11 +1,14 @@
 import {
+  type FieldDefinitionSummary,
   fullPermissions,
   type InboundReplayStatus,
   type InboundRequestView,
+  type IntakeSourceField,
   type IntakeSourceSummary,
   type PipelineSummary,
   type RolePermissions,
 } from '@alpi/shared'
+import { fakeField } from '../fields/fake-fields-api.ts'
 import { RolesApiError } from '../roles-api.ts'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
 
@@ -14,11 +17,15 @@ import type { IntakeSourcesApi } from './intake-sources-api.ts'
 // пользователя; `isAdmin` — администратор ли он (иначе ход «провести заново» отвечает 403, как
 // API); `replayRunningPolls` — сколько запросов хода после запуска задача ещё «идёт»;
 // `replayFails` — задача кончается сбоем («не завершилось»); `replayStatusError` — запрос хода
-// отвечает этим кодом (не 403); `calls` — что вызывали.
+// отвечает этим кодом (не 403); `calls` — что вызывали. `fields` — поля сделки проекта для
+// соответствий (тикет crm-intake/16), `keyNames` — ключи из последних заявок.
 
 export interface FakeIntakeSourcesApi extends IntakeSourcesApi {
   sources: IntakeSourceSummary[]
   journal: Map<string, InboundRequestView[]>
+  fields: FieldDefinitionSummary[]
+  pipelineList: PipelineSummary[]
+  keyNames: string[]
   calls: { method: string; sourceId?: string; input?: unknown }[]
   /** Ключи, которые выдал подставной API (создание и смена ключа). */
   issuedKeys: string[]
@@ -41,15 +48,25 @@ function fakeKey(): string {
 
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 
-function pipeline(name: string, archivedAt: string | null = null): PipelineSummary {
+function pipeline(
+  name: string,
+  archivedAt: string | null = null,
+  stages: string[] = [],
+): PipelineSummary {
+  const id = fakeUuid('9700')
   return {
-    id: fakeUuid('9700'),
+    id,
     code: name,
     name,
     position: 1,
     isUpsell: false,
     archivedAt,
-    stages: [],
+    stages: stages.map((stage, i) => ({
+      id: fakeUuid('9701'),
+      pipelineId: id,
+      name: stage,
+      position: i + 1,
+    })),
   }
 }
 
@@ -62,7 +79,9 @@ function source(
     id: fakeUuid('9800'),
     name,
     pipeline: { id: pipelineOf.id, name: pipelineOf.name },
+    stage: null,
     dealMode: 'open_deal',
+    fields: [],
     keyPrefix: fakeKey().slice(0, 12),
     createdAt: ago(10 * DAY_MS),
     createdBy: AUTHOR,
@@ -87,6 +106,7 @@ function request(
     eventId: null,
     result: null,
     warnings: [],
+    fieldIssues: [],
     replayOf: null,
     ...fields,
   }
@@ -161,7 +181,8 @@ export function fakeIntakeSourcesApi({
   replayFails?: boolean
   replayStatusError?: number | null
 } = {}): FakeIntakeSourcesApi {
-  const sales = pipeline('Продажі')
+  const sales = pipeline('Продажі', null, ['Новий', 'Зателефонувати'])
+  const events = pipeline('Заходи', null, ['Заявка', 'Підтверджено'])
   const archived = pipeline('Стара воронка', ago(DAY_MS))
   const webinar = source('Лендинг вебінару', sales, { lastUsedAt: ago(10 * 60 * 1000) })
   const tilda = source('Tilda: старі форми', sales, {
@@ -169,6 +190,13 @@ export function fakeIntakeSourcesApi({
     disabledBy: AUTHOR,
   })
   const sources = [webinar, tilda]
+  const pipelineList = [sales, events, archived]
+  const fields = [
+    fakeField({ id: fakeUuid('9702'), nameUk: 'Місто', nameRu: 'Город' }),
+    fakeField({ id: fakeUuid('9702'), nameUk: 'Бюджет', type: 'number', pipelines: [events.id] }),
+    fakeField({ id: fakeUuid('9702'), nameUk: 'Старе поле', archivedAt: ago(DAY_MS) }),
+  ]
+  const keyNames = ['course', 'utm_source']
   const journal = new Map<string, InboundRequestView[]>([
     [webinar.id, sampleJournal(webinar.id)],
     [tilda.id, []],
@@ -193,17 +221,22 @@ export function fakeIntakeSourcesApi({
   return {
     sources,
     journal,
+    fields,
+    pipelineList,
+    keyNames,
     calls,
     issuedKeys,
     access: async () => ({ userId: AUTHOR.id, teamId: null, isAdmin, permissions }),
     list: async () => sources.map((s) => ({ ...s })),
-    pipelines: async () => [sales, archived],
+    pipelines: async () => pipelineList,
+    dealFields: async () => structuredClone(fields),
+    keys: async () => [...keyNames],
     create: async (_projectId, input) => {
       calls.push({ method: 'create', input })
       if (sources.some((s) => s.name === input.name)) {
         throw new RolesApiError(409, 'INTAKE_SOURCE_NAME_TAKEN')
       }
-      const chosen = [sales, archived].find((p) => p.id === input.pipelineId) ?? sales
+      const chosen = pipelineList.find((p) => p.id === input.pipelineId) ?? sales
       const created = source(input.name, chosen, {
         createdAt: new Date().toISOString(),
         dealMode: input.dealMode ?? 'open_deal',
@@ -215,7 +248,23 @@ export function fakeIntakeSourcesApi({
     update: async (_projectId, id, input) => {
       calls.push({ method: 'update', sourceId: id, input })
       const target = find(id)
-      target.dealMode = input.dealMode
+      if (input.name !== undefined) target.name = input.name
+      if (input.dealMode !== undefined) target.dealMode = input.dealMode
+      if (input.pipelineId !== undefined) {
+        const chosen = pipelineList.find((p) => p.id === input.pipelineId) ?? sales
+        const stage = chosen.stages.find((item) => item.id === input.stageId)
+        target.pipeline = { id: chosen.id, name: chosen.name }
+        target.stage = stage ? { id: stage.id, name: stage.name, deleted: false } : null
+      }
+      if (input.fields !== undefined) {
+        target.fields = input.fields.flatMap((item): IntakeSourceField[] => {
+          if ('id' in item) return target.fields.filter((saved) => saved.id === item.id)
+          const field = fields.find((candidate) => candidate.id === item.fieldId)
+          return field
+            ? [{ id: fakeUuid('9703'), key: item.key, field, hidden: false, problem: null }]
+            : []
+        })
+      }
       return { ...target }
     },
     reissueKey: async (_projectId, id) => {

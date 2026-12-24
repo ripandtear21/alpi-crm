@@ -197,6 +197,7 @@
       "open_deal": "{{name}}: у відкриту угоду клієнта",
       "new_deal": "{{name}}: завжди нова угода"
     },
+    "sourceSettings": "{{name}}: змінено налаштування",
     "caughtUp": "{{url}}: події з {{since}}, у черзі: {{n}}",
     "replayStarted": "вхідні з {{since}}",
     "replayFinished": "вхідні з {{since}}: прийнято {{accepted}}, повторів {{repeats}}, помилок {{errors}}, без реєстрації {{unmatched}}",

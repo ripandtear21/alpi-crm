@@ -19,7 +19,7 @@ import { Button } from '../../../ui/button.tsx'
 import { Skeleton } from '../../../ui/feedback.tsx'
 import { Field, Select } from '../../../ui/field.tsx'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
-import { useDateFormat, useErrorText } from './intake-sources-format.ts'
+import { useDateFormat, useErrorText, useFieldName } from './intake-sources-format.ts'
 
 // Журнал входящих источника (тикет crm-intake/07) внутри его карточки: запросы за 30 дней,
 // новые сверху, фильтр по итогу, подгрузка курсором. Строка раскрывается с сырым телом — в нём
@@ -120,6 +120,7 @@ function InboundItem({ request }: { request: InboundRequestView }) {
   const { t } = useTranslation(['intake-sources', 'common'])
   const date = useDateFormat('medium')
   const code = useProjectCode()
+  const fieldName = useFieldName()
   const [open, setOpen] = useState(false)
   const bodyId = useId()
   const titleId = useId()
@@ -178,6 +179,21 @@ function InboundItem({ request }: { request: InboundRequestView }) {
             ),
           )}
         </div>
+      )}
+      {request.fieldIssues.length > 0 && (
+        <ul className="intake-sources__fields" aria-label={t('journal.fieldIssues.title')}>
+          {request.fieldIssues.map((issue, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: строка журнала не меняется, ключ заявки в ней повторяется
+            <li key={i}>
+              <code>{issue.key}</code> →{' '}
+              {issue.reason === null
+                ? t('journal.fieldIssues.hidden')
+                : issue.field
+                  ? `${fieldName(issue.field)}: ${t(`journal.fieldIssues.${issue.reason}`)}`
+                  : t('journal.fieldIssues.field_deleted')}
+            </li>
+          ))}
+        </ul>
       )}
       <div className="directory__row">
         <Button
