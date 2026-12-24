@@ -5,7 +5,7 @@ import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from 
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { defaultProjectId } from './contacts.ts'
 import { withSyncProject } from './context.ts'
-import { calendarDate, linkedParty, NO_CONTACT, UNKNOWN_CURRENCY } from './deals.ts'
+import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   fillCustomValues,
   mapCustomValues,
@@ -35,9 +35,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   лида, — обычная сделка deals.ts.
 // - Правила как у сделок (тикет 11): валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY; нет живой
 //   копии контакта — PENDING_LINK (блокирующая), организации — PENDING_LINK (не блокирующая);
-//   лид без персоны — NO_CONTACT (заглушки, как у сделки, у лида нет). Другие открытые сделки
-//   контакта в воронке лиду не мешают (тикет crm-deals/17). Проблемы — без названий, ключ — id
-//   лида.
+//   лид без персоны — сделка без контакта (тикет 35). Другие открытые сделки контакта в воронке лиду
+//   не мешают (тикет crm-deals/17). Проблемы — без названий, ключ — id лида.
 // - Версия — `update_time` лида в `deal.updated_at` (UPDATE в транзакции синхронизации: триггер
 //   deal_touch её не сдвигает). pipedrive_apply_source_times (0059) принимает только записи со
 //   ссылкой `deal`, поэтому `created_at` сделки-лида — время записи, а `add_time` лида — в
@@ -51,6 +50,9 @@ const LEAD_LABEL_COLOR = 'blue'
 
 /** Сущность лида в проблемах и `pipedrive_unmapped` (тип ссылки — тоже `lead`). */
 const ENTITY = 'lead'
+
+/** Проблема прежней загрузки «лид без персоны» (до тикета 35): больше не поднимается. */
+const NO_CONTACT = 'NO_CONTACT'
 
 /** Проблемы лида в проекте: закрываются, когда лид записан или ушёл в корзину. */
 const LEAD_ISSUE_CODES = [UNKNOWN_CURRENCY, NO_CONTACT, PENDING_LINK] as const
@@ -235,7 +237,16 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
   if (id === null) return null
   const row = await trx
     .selectFrom('deal')
-    .select(['id', 'updated_at', 'deleted_at', 'deleted_by', 'pipeline_id', 'organization_id'])
+    .select([
+      'id',
+      'updated_at',
+      'deleted_at',
+      'deleted_by',
+      'pipeline_id',
+      'primary_contact_id',
+      'trashed_contact_id',
+      'organization_id',
+    ])
     .where('id', '=', id)
     .forUpdate()
     .executeTakeFirst()
@@ -411,14 +422,9 @@ async function writeLead(
     ? { pipelineId: row.pipeline_id, stageId: null }
     : await mainStage(trx, projectId)
   let pendingBlocking = target === null
-  let contactId: string | null = null
-  if (pd.personPipedriveId === null) {
-    verdict(NO_CONTACT, false)
-  } else {
-    issues.resolve.push(key(NO_CONTACT))
-    contactId = await linkedParty(trx, 'contact', pd.personPipedriveId)
-    if (contactId === null) pendingBlocking = true
-  }
+  issues.resolve.push(key(NO_CONTACT))
+  const contact = await dealContact(trx, row, pd.personPipedriveId)
+  if (contact === null) pendingBlocking = true
   let organizationId: string | null = null
   let pending = false
   if (pd.organizationPipedriveId !== null) {
@@ -432,7 +438,7 @@ async function writeLead(
     issues.resolve.push(key(PENDING_LINK))
   }
 
-  if (blocked || target === null || contactId === null) {
+  if (blocked || target === null || contact === null) {
     return { id: row?.id ?? null, outcome: 'blocked' }
   }
   const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
@@ -454,7 +460,7 @@ async function writeLead(
     amount: pd.amount,
     currency: pd.currency,
     owner_id: owner.ownerId,
-    primary_contact_id: contactId,
+    primary_contact_id: contact.contactId,
     organization_id: organizationId,
     won_at: null,
     lost_at: null,
@@ -469,6 +475,7 @@ async function writeLead(
       .updateTable('deal')
       .set({
         ...values,
+        trashed_contact_id: contact.trashedContactId,
         archived_at: null,
         deleted_at: null,
         deleted_by: null,

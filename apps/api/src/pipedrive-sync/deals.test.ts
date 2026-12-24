@@ -9,17 +9,16 @@ import {
   type DealSyncContext,
   fetchDeals,
   mergeLinked,
-  NO_CONTACT_STUB_NAME,
-  stubContactKey,
   toDeal,
   trashLinked,
   upsertDeal,
 } from './deals.ts'
-import { NO_LOST_REASON, PIPEDRIVE_LOST_REASON_GROUP, syncDictionaries } from './dictionaries.ts'
+import { PIPEDRIVE_LOST_REASON_GROUP, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
 import { raiseIssue } from './links.ts'
 import { setRoute } from './routes.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
+import { oldNoReason, oldStub } from './testing/old-load.ts'
 import { type SyncedUser, upsertUser } from './users.ts'
 
 // Сделки из Pipedrive (тикет crm-pipedrive-sync/11): запись 1:1 с датами Pipedrive в проект
@@ -510,9 +509,12 @@ describe('запись', () => {
     ])
     expect(await reasonName(lost.lost_reason_id)).toBe(`${PIPEDRIVE_LOST_REASON_GROUP} / Дорого`)
     const noReason = await dealIn(1004)
-    expect(await reasonName(noReason.lost_reason_id)).toBe(
-      `${PIPEDRIVE_LOST_REASON_GROUP} / ${NO_LOST_REASON}`,
-    )
+    expect([noReason.status, noReason.lost_reason_id, noReason.lost_reason_text]).toEqual([
+      'lost',
+      null,
+      null,
+    ])
+    expect(await openIssues(1004)).toEqual([])
 
     // Архивная открытая сделка того же контакта в той же воронке, что и открытая 1001.
     const archived = await dealIn(1005)
@@ -635,23 +637,15 @@ describe('запись', () => {
     }
   })
 
-  it('без контакта (NO_CONTACT), валюта PLN, воронка без маршрута — проблемы, строк нет', async () => {
+  it('валюта PLN, воронка без маршрута — проблемы, строк нет', async () => {
     const before = await dealCount()
-    const [noContact] = await upsert(deal(1020, { person_id: null }), { noContact: 'issue' })
     const [pln] = await upsert(deal(1021, { person_id: 913, currency: 'PLN' }))
     const [noRoute] = await upsert(
       deal(1022, { person_id: 914, pipeline_id: PIPELINE_NO_ROUTE, stage_id: 31 }),
     )
-    expect([noContact?.outcome, pln?.outcome, noRoute?.outcome]).toEqual([
-      'blocked',
-      'blocked',
-      'blocked',
-    ])
+    expect([pln?.outcome, noRoute?.outcome]).toEqual(['blocked', 'blocked'])
     expect(noRoute?.projectId).toBeNull()
     expect(await dealCount()).toBe(before)
-    expect(await openIssues(1020)).toEqual([
-      { code: 'NO_CONTACT', project_id: alpi, blocking: true },
-    ])
     expect(await openIssues(1021)).toEqual([
       { code: 'UNKNOWN_CURRENCY', project_id: alpi, blocking: true },
     ])
@@ -682,29 +676,151 @@ describe('запись', () => {
     expect(await openIssues(1003)).toEqual([])
   })
 
-  it('контакт-заглушка (В11): своя у каждой сделки; у сделки появился контакт — заглушка в корзине', async () => {
-    await upsert(deal(1030, { person_id: null }))
-    await upsert(deal(1031, { person_id: null }))
-    const a = await dealIn(1030)
-    const b = await dealIn(1031)
-    expect(a.primary_contact_id).not.toBe(b.primary_contact_id)
-    expect(a.primary_contact_id).toBe(await linked('contact', stubContactKey(1030), alpi))
-    const stub = await sync.owner
-      .selectFrom('contact')
-      .select(['first_name', 'deleted_at'])
-      .where('id', '=', a.primary_contact_id)
-      .executeTakeFirstOrThrow()
-    expect(stub).toEqual({ first_name: NO_CONTACT_STUB_NAME, deleted_at: null })
-    expect(await openIssues(1030)).toEqual([])
+  describe('контакт сделки (тикет 35)', () => {
+    const contactCount = async () => {
+      const row = await sync.owner
+        .selectFrom('contact')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .executeTakeFirstOrThrow()
+      return Number(row.n)
+    }
+    const contactOf = async (id: number) => {
+      const row = await dealIn(id)
+      return [row.primary_contact_id, row.trashed_contact_id]
+    }
 
-    await upsert(deal(1030, { person_id: 915, update_time: T2 }))
-    expect((await dealIn(1030)).primary_contact_id).toBe(await linked('contact', 915, alpi))
-    const trashed = await sync.owner
-      .selectFrom('contact')
-      .select('deleted_at')
-      .where('id', '=', a.primary_contact_id)
-      .executeTakeFirstOrThrow()
-    expect(trashed.deleted_at).not.toBeNull()
+    it('без персоны — сделка без контакта; персону добавили — контакт стоит, убрали — снят', async () => {
+      const contacts = await contactCount()
+      const [created] = await upsert(deal(1030, { person_id: null }))
+      expect(created?.outcome).toBe('created')
+      expect(await contactOf(1030)).toEqual([null, null])
+      expect([await openIssues(1030), await contactCount()]).toEqual([[], contacts])
+      expect((await upsert(deal(1030, { person_id: null })))[0]?.outcome).toBe('unchanged')
+
+      const contact = await linked('contact', 915, alpi)
+      await upsert(deal(1030, { person_id: 915, update_time: T2 }))
+      expect(await contactOf(1030)).toEqual([contact, null])
+      await upsert(deal(1030, { person_id: null, update_time: T3 }))
+      expect(await contactOf(1030)).toEqual([null, null])
+      expect(await copies(1030)).toHaveLength(1)
+    })
+
+    it('персоны ещё нет в CRM — PENDING_LINK и прежний контакт, а не пустой', async () => {
+      await upsert(deal(1031, { person_id: 916 }))
+      const [write] = await upsert(deal(1031, { person_id: 959, update_time: T2 }))
+      expect(write?.outcome).toBe('blocked')
+      expect(await contactOf(1031)).toEqual([await linked('contact', 916, alpi), null])
+      expect(await openIssues(1031)).toEqual([
+        { code: 'PENDING_LINK', project_id: alpi, blocking: true },
+      ])
+    })
+
+    it('контакт удалил пользователь CRM, оставив сделку, — сделке он не возвращается', async () => {
+      await upsert(deal(1032, { person_id: 917 }))
+      const contact = (await linked('contact', 917, alpi)) ?? ''
+      // Как удаление контакта с keep (deals/dependents.ts).
+      await sync.owner
+        .updateTable('deal')
+        .set({ primary_contact_id: null, trashed_contact_id: contact })
+        .where('id', '=', (await dealIn(1032)).id)
+        .execute()
+      const setDeleted = (deleted_at: Date | null) =>
+        sync.owner
+          .updateTable('contact')
+          .set({ deleted_at, deleted_by: deleted_at && sync.userId })
+          .where('id', '=', contact)
+          .execute()
+      await setDeleted(new Date())
+      const [write] = await upsert(deal(1032, { person_id: 917, value: 7, update_time: T2 }))
+      expect(write?.outcome).toBe('updated')
+      expect(await contactOf(1032)).toEqual([null, contact])
+      expect(await openIssues(1032)).toEqual([])
+      // Новая версия персоны вернула контакт из корзины — сделка всё равно без него.
+      await setDeleted(null)
+      await upsert(deal(1032, { person_id: 917, value: 8, update_time: T3 }))
+      expect(await contactOf(1032)).toEqual([null, contact])
+      // Другая персона — уже новая связь.
+      await upsert(deal(1032, { person_id: 918, update_time: T4 }))
+      expect(await contactOf(1032)).toEqual([await linked('contact', 918, alpi), null])
+    })
+  })
+
+  describe('проигрыш без причины (тикет 35)', () => {
+    const lost = (id: number, extra: Record<string, unknown> = {}) =>
+      deal(id, { person_id: 919, status: 'lost', lost_time: T1, ...extra })
+    const reasonOf = async (id: number) => {
+      const row = await dealIn(id)
+      return [row.lost_reason_id, row.lost_reason_text, row.lost_comment]
+    }
+    /** Человек меняет поля проигрыша в CRM: строки журнала — как у сервиса сделок. */
+    const edit = async (
+      id: number,
+      set: { reason?: string | null; text?: string; note?: string },
+    ) => {
+      const { id: dealId } = await dealIn(id)
+      await sync.owner
+        .updateTable('deal')
+        .set({
+          ...('reason' in set ? { lost_reason_id: set.reason ?? null } : {}),
+          ...(set.text ? { lost_reason_text: set.text } : {}),
+          ...(set.note ? { lost_comment: set.note } : {}),
+        })
+        .where('id', '=', dealId)
+        .execute()
+      const changes = [
+        ['lostReasonId', set.reason],
+        ['lostReasonText', set.text],
+        ['lostComment', set.note],
+      ] as const
+      for (const [field, after] of changes) {
+        if (after === undefined) continue
+        await sync.owner
+          .insertInto('change_log')
+          .values({
+            project_id: alpi,
+            actor_id: sync.userId,
+            entity_type: 'deal',
+            entity_id: dealId,
+            field,
+            after: JSON.stringify(after),
+          })
+          .execute()
+      }
+    }
+
+    it('«Без причини» прежней загрузки снимает повтор той же версии; причина из Pipedrive остаётся', async () => {
+      await upsert(lost(1095))
+      await upsert(lost(1096, { lost_reason: 'Дорого' }))
+      await oldNoReason(sync.owner, alpi, 1095)
+      const kept = await reasonOf(1096)
+      expect((await upsert(lost(1095)))[0]?.outcome).toBe('unchanged')
+      expect((await upsert(lost(1096, { lost_reason: 'Дорого' })))[0]?.outcome).toBe('unchanged')
+      expect(await reasonOf(1095)).toEqual([null, null, null])
+      expect(kept[0]).not.toBeNull()
+      expect(await reasonOf(1096)).toEqual(kept)
+    })
+
+    it('причину поставил человек — пустая причина Pipedrive её не снимает, непустая заменяет', async () => {
+      const chosen = await linked('lost_reason', 'Дорого', alpi)
+      await upsert(lost(1097))
+      const none = await oldNoReason(sync.owner, alpi, 1097)
+      await edit(1097, { reason: chosen, note: 'Подзвонити восени' })
+      await upsert(lost(1097, { value: 5, update_time: T2 }))
+      expect(await reasonOf(1097)).toEqual([chosen, null, 'Подзвонити восени'])
+      // «Без причини» выбрал сам человек.
+      await edit(1097, { reason: none })
+      await upsert(lost(1097, { value: 5, update_time: T2 }))
+      expect((await reasonOf(1097))[0]).toBe(none)
+
+      await upsert(lost(1098))
+      await edit(1098, { text: 'Своя причина' })
+      await upsert(lost(1098, { value: 5, update_time: T2 }))
+      expect(await reasonOf(1098)).toEqual([null, 'Своя причина', null])
+      await upsert(lost(1098, { lost_reason: 'Дорого', update_time: T3 }))
+      expect(await reasonOf(1098)).toEqual([chosen, null, null])
+      await upsert(deal(1098, { person_id: 919, update_time: T4 }))
+      expect(await reasonOf(1098)).toEqual([null, null, null])
+    })
   })
 
   it('контакт и организация ещё не пришли — PENDING_LINK; пришли — та же версия досвязывается', async () => {
@@ -987,34 +1103,111 @@ describe('запись', () => {
     expect((await dealIn(1154)).organization_id).toBeNull()
   })
 
-  it('заглушка уходит в корзину вместе со сделкой: удаление, перенос, проигрыш объединения; восстановление её возвращает', async () => {
-    const stubOf = async (dealPd: number, projectId: string = alpi) => {
-      const id = await linked('contact', stubContactKey(dealPd), projectId)
+  describe('контакты-заглушки прежней загрузки (тикет 35)', () => {
+    /** Сделка без персоны с заглушкой прежней загрузки; возвращает id заглушки. */
+    const withStub = async (id: number, extra: Record<string, unknown> = {}) => {
+      await upsert(deal(id, { person_id: null, ...extra }))
+      return oldStub(sync.owner, alpi, id)
+    }
+    const isLive = async (contactId: string) => {
       const row = await sync.owner
         .selectFrom('contact')
         .select('deleted_at')
-        .where('id', '=', id ?? '')
+        .where('id', '=', contactId)
         .executeTakeFirstOrThrow()
-      return row.deleted_at === null ? 'live' : 'trashed'
+      return row.deleted_at === null
     }
-    await upsert(deal(1160, { person_id: null }))
-    await upsert(deal(1160, { person_id: null, status: 'deleted', update_time: T2 }))
-    expect(await stubOf(1160)).toBe('trashed')
-    await upsert(deal(1160, { person_id: null, update_time: T3 }))
-    expect((await dealIn(1160)).deleted_at).toBeNull()
-    expect(await stubOf(1160)).toBe('live')
+    const rename = async (contactId: string) => {
+      await sync.owner
+        .updateTable('contact')
+        .set({ first_name: 'Ірина' })
+        .where('id', '=', contactId)
+        .execute()
+      await sync.owner
+        .insertInto('change_log')
+        .values({
+          project_id: alpi,
+          actor_id: sync.userId,
+          entity_type: 'contact',
+          entity_id: contactId,
+          field: 'firstName',
+          after: JSON.stringify('Ірина'),
+        })
+        .execute()
+    }
 
-    await upsert(deal(1161, { person_id: null }))
-    await upsert(
-      deal(1161, { person_id: null, pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }),
-    )
-    expect(await stubOf(1161)).toBe('trashed')
-    expect(await stubOf(1161, franch)).toBe('live')
+    it('нетронутая — в корзину, сделка без контакта: и той же версией, и новой', async () => {
+      const [same, newer] = [await withStub(1160), await withStub(1161)]
+      expect((await upsert(deal(1160, { person_id: null })))[0]?.outcome).toBe('unchanged')
+      await upsert(deal(1161, { person_id: null, update_time: T2 }))
+      for (const [id, stub] of [
+        [1160, same],
+        [1161, newer],
+      ] as const) {
+        expect([(await dealIn(id)).primary_contact_id, await isLive(stub)]).toEqual([null, false])
+      }
+    })
 
-    await upsert(deal(1162, { person_id: null }))
-    await upsert(deal(1163, { person_id: 927, status: 'won', won_time: T1 }))
-    await mergeLinked(sync.appDb, 1162, 1163)
-    expect(await stubOf(1162)).toBe('trashed')
+    it('уходит в корзину и со сделкой: удаление, перенос, проигрыш объединения, копия у победителя', async () => {
+      const [gone, moved, loser, kept] = [
+        await withStub(1162),
+        await withStub(1163),
+        await withStub(1164),
+        await withStub(1330),
+      ]
+      await upsert(deal(1162, { person_id: null, status: 'deleted', update_time: T2 }))
+      const franchStage = { pipeline_id: PIPELINE_FRANCH, stage_id: 21 }
+      await upsert(deal(1163, { person_id: null, ...franchStage, update_time: T2 }))
+      expect((await dealIn(1163, franch)).primary_contact_id).toBeNull()
+      await upsert(deal(1165, { person_id: 927, status: 'won', won_time: T1 }))
+      await mergeLinked(sync.appDb, 1164, 1165)
+      // Копии победителя в проекте нет — копия проигравшей с её заглушкой становится его копией.
+      await mergeLinked(sync.appDb, 1330, 1331)
+      expect(await Promise.all([gone, moved, loser, kept].map(isLive))).toEqual([
+        false,
+        false,
+        false,
+        true,
+      ])
+      expect(await trashLinked(sync.appDb, 1331, new Date(T2))).toEqual([alpi])
+      expect(await isLive(kept)).toBe(false)
+    })
+
+    it('правленую загрузка не трогает; персона появилась — контакт сделки её, заглушка цела', async () => {
+      const stub = await withStub(1166)
+      await rename(stub)
+      await upsert(deal(1166, { person_id: null }))
+      await upsert(deal(1166, { person_id: null, update_time: T2 }))
+      expect([(await dealIn(1166)).primary_contact_id, await isLive(stub)]).toEqual([stub, true])
+      await upsert(deal(1166, { person_id: 928, update_time: T3 }))
+      expect((await dealIn(1166)).primary_contact_id).toBe(await linked('contact', 928, alpi))
+      expect(await isLive(stub)).toBe(true)
+    })
+
+    it('к заглушке привязали заметку или свою сделку — она тоже правленая', async () => {
+      const [noted, sold] = [await withStub(1167), await withStub(1168)]
+      await sync.owner
+        .insertInto('note')
+        .values({ project_id: alpi, contact_id: noted, text: 'Дзвонила', author_id: sync.userId })
+        .execute()
+      await sync.owner
+        .insertInto('deal')
+        .values({
+          project_id: alpi,
+          title: 'Угода CRM',
+          pipeline_id: (await linked('pipeline', PIPELINE_ALPI, alpi)) ?? '',
+          stage_id: (await linked('stage', 11, alpi)) ?? '',
+          primary_contact_id: sold,
+        })
+        .execute()
+      for (const [id, stub] of [
+        [1167, noted],
+        [1168, sold],
+      ] as const) {
+        await upsert(deal(id, { person_id: null }))
+        expect([(await dealIn(id)).primary_contact_id, await isLive(stub)]).toEqual([stub, true])
+      }
+    })
   })
 
   it('копия контакта в корзине — не связь: PENDING_LINK, сделки нет', async () => {
@@ -1156,33 +1349,6 @@ describe('запись', () => {
     expect(await openIssues(1310)).toEqual([])
   })
 
-  it('заглушка в корзину: копию раньше убрал пользователь CRM; копия проигравшей у победителя', async () => {
-    const stubOf = async (dealPd: number) => {
-      const id = await linked('contact', stubContactKey(dealPd), alpi)
-      const row = await sync.owner
-        .selectFrom('contact')
-        .select('deleted_at')
-        .where('id', '=', id ?? '')
-        .executeTakeFirstOrThrow()
-      return row.deleted_at === null ? 'live' : 'trashed'
-    }
-    await upsert(deal(1320, { person_id: null }))
-    await sync.owner
-      .updateTable('deal')
-      .set({ deleted_at: sql`now()` })
-      .where('id', '=', (await dealIn(1320)).id)
-      .execute()
-    await upsert(deal(1320, { person_id: null, status: 'deleted', update_time: T2 }))
-    expect(await stubOf(1320)).toBe('trashed')
-
-    // Копии победителя в проекте нет — копия проигравшей с её заглушкой становится его копией.
-    await upsert(deal(1330, { person_id: null }))
-    await mergeLinked(sync.appDb, 1330, 1331)
-    expect(await stubOf(1330)).toBe('live')
-    expect(await trashLinked(sync.appDb, 1331, new Date(T2))).toEqual([alpi])
-    expect(await stubOf(1330)).toBe('trashed')
-  })
-
   it('организация в корзине — не связь; сделке в корзине та же версия организацию не досвязывает', async () => {
     const org = (await linked('organization', 801, alpi)) ?? ''
     await sync.owner
@@ -1321,7 +1487,14 @@ describe('запись', () => {
     expect(write?.outcome).toBe('created')
     expect((await dealIn(1110)).custom).toEqual({})
     expect(await sync.owner.selectFrom('webhook_event').select('id').execute()).toEqual([])
-    expect(await sync.owner.selectFrom('change_log').select('id').execute()).toEqual([])
+    // Строки с автором — правки людей из тестов выше.
+    expect(
+      await sync.owner
+        .selectFrom('change_log')
+        .select('id')
+        .where('actor_id', 'is', null)
+        .execute(),
+    ).toEqual([])
   })
 
   it('ожидаемая дата с годом 0000 — сделка пишется без даты, проход идёт дальше', async () => {

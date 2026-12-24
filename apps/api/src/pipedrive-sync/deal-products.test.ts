@@ -50,7 +50,7 @@ const catalog = [
   { id: DELETED, name: 'Старий', is_deleted: true },
 ]
 
-/** Сделка Pipedrive v2: открытая в ALPI без контакта (заглушка) и ответственного, сумма 100. */
+/** Сделка Pipedrive v2: открытая в ALPI без контакта и ответственного, сумма 100. */
 function deal(id: number, extra: Record<string, unknown> = {}) {
   return {
     id,
@@ -195,7 +195,7 @@ beforeAll(async () => {
     activityTypes: [],
     products: catalog,
   })
-  ctx = { db: sync.appDb, users: new Map(), fields: new Map(), noContact: 'stub' }
+  ctx = { db: sync.appDb, users: new Map(), fields: new Map() }
   for (const raw of [
     deal(1001, { products_count: 2 }),
     deal(1002),

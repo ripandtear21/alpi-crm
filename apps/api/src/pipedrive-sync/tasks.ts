@@ -20,7 +20,7 @@ import {
 } from './pd-schema.ts'
 import {
   PRIORITY_WORDS,
-  priorityEdited,
+  priorityEditedAt,
   priorityLeft,
   setLeftPriority,
   type TaskPriorities,
@@ -44,7 +44,10 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   задачи в проекте нет — задача пишется без них, PENDING_LINK не блокирующая; та же версия
 //   Pipedrive потом досвязывает.
 // - Дата и время Pipedrive (`due_date`, `due_time` — UTC, `duration`) — в часовом поясе проекта
-//   (`project.timezone`), как время задач CRM. Без `due_time` — задача на день.
+//   (`project.timezone`), как время задач CRM. Без `due_time` — задача на день. Без даты (или с
+//   неверной) — задача без даты и времени (решение владельца 2026-12-24, crm-mvp/spec.md, 13.0.5;
+//   тикет 35); время без даты CRM не хранит — оно в `pipedrive_unmapped`. День создания, который
+//   прежняя загрузка ставила вместо даты, снимает и та же версия (clearInventedDate).
 // - Изменение применяется, только если `update_time` новее `updated_at` копии. Время создания и
 //   изменения — из Pipedrive (applySourceTimes); выполнение — `marked_as_done_time`.
 // - Запись — withSyncProject: триггер deal_touch не сдвигает `updated_at` сделки, событий
@@ -55,7 +58,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   в Pipedrive задачу та же версия не вернёт.
 // - Важность — по справочнику полей задач (task-priority.ts). Непонятый номер ждёт в
 //   `pipedrive_unmapped`; вариант стал понятен — важность дописывает любая версия, и старая
-//   (fillPriority). Важность, которую меняли в CRM, не меняет и новая версия Pipedrive.
+//   (fillPriority). Важность, которую меняли в CRM, не меняет и новая версия Pipedrive; у копий в
+//   разных проектах — самая поздняя правка (lastEdited).
 // - Удаление в Pipedrive — копии в корзину, их `updated_at` = время удаления: более старая
 //   версия их не вернёт. Задачи в Pipedrive не объединяются.
 // - Проблемы — в транзакции записи (issues.ts), только id и код.
@@ -188,6 +192,9 @@ export function toTask(raw: unknown, priorities: TaskPriorities = PRIORITY_WORDS
   if (pd.due_time && dueTime === null) unmapped.due_time = pd.due_time
   const durationMinutes = pd.duration ? minutesOf(pd.duration) : null
   if (pd.duration && durationMinutes === null) unmapped.duration = pd.duration
+  // Срока без даты в CRM нет.
+  if (dueDate === null && pd.due_time) unmapped.due_time = pd.due_time
+  if (dueDate === null && pd.duration) unmapped.duration = pd.duration
 
   const variant = priorities.find(pd.priority)
   if (variant?.priority === null) unmapped.priority = pd.priority
@@ -271,28 +278,25 @@ function zoned(instant: Date, timeZone: string): { date: string; time: string } 
   }
 }
 
-/** Сроки задачи CRM в часовом поясе проекта. */
+/** Сроки задачи CRM в часовом поясе проекта; задача без даты — все пустые. */
 interface Schedule {
-  start_date: string
+  start_date: string | null
   start_time: string | null
-  end_date: string
+  end_date: string | null
   end_time: string | null
 }
+const NO_SCHEDULE: Schedule = { start_date: null, start_time: null, end_date: null, end_time: null }
 
 /**
  * Сроки задачи Pipedrive в поясе проекта `timeZone`. С `due_time` — начало (дата и время UTC) и
  * конец через длительность; без длительности — без конца, как задача CRM без `endTime`. Без
- * `due_time` — задача на день `due_date`. Без даты — пока на день создания: в CRM дата
- * необязательна (crm-tasks/16), загрузку меняет crm-pipedrive-sync/35.
+ * `due_time` — задача на день `due_date`. Без даты — без сроков.
  */
 export function scheduleOf(
-  pd: Pick<PdTask, 'dueDate' | 'dueTime' | 'durationMinutes' | 'createdAt'>,
+  pd: Pick<PdTask, 'dueDate' | 'dueTime' | 'durationMinutes'>,
   timeZone: string,
 ): Schedule {
-  if (pd.dueDate === null) {
-    const { date } = zoned(pd.createdAt, timeZone)
-    return { start_date: date, start_time: null, end_date: date, end_time: null }
-  }
+  if (pd.dueDate === null) return NO_SCHEDULE
   if (pd.dueTime === null) {
     return { start_date: pd.dueDate, start_time: null, end_date: pd.dueDate, end_time: null }
   }
@@ -359,8 +363,9 @@ async function taskRow(trx: Transaction<Database>, pipedriveId: number) {
       'deleted_by',
       'deleted_by_api_key_id',
       'organization_id',
+      'start_date',
       'priority',
-      priorityEdited(sql.ref('task.id')).as('priority_edited'),
+      priorityEditedAt(sql.ref('task.id')).as('priority_edited_at'),
       priorityLeft(
         { id: sql.ref('task.id'), priority: sql.ref('task.priority') },
         sql`${String(pipedriveId)}`,
@@ -570,23 +575,41 @@ async function fillPriority(
 }
 
 /**
+ * День создания, который прежняя загрузка поставила задаче без даты, — снять. Только живой задаче и
+ * той же версией: правка в CRM сдвигает `updated_at`, и дату, которую поставил человек, она не тронет.
+ */
+async function clearInventedDate(trx: Transaction<Database>, pd: PdTask, row: TaskRow) {
+  if (pd.dueDate !== null || row.start_date === null) return
+  await trx.updateTable('task').set(NO_SCHEDULE).where('id', '=', row.id).execute()
+  await writeUnmappedSection(trx, 'task', String(pd.pipedriveId), STANDARD_FIELDS_KEY, pd.unmapped)
+}
+
+/** Копия задачи, важность которой меняли в CRM последней; не меняли ни у одной — undefined. */
+function lastEdited(copies: readonly (TaskRow | null)[]): TaskRow | undefined {
+  const at = (row: TaskRow) => row.priority_edited_at?.getTime() ?? 0
+  return copies
+    .flatMap((row) => (row?.priority_edited_at ? [row] : []))
+    .sort((a, b) => at(b) - at(a))[0]
+}
+
+/**
  * Задача `pd` в проекте `projectId`, который она получила по своим данным (транзакция
  * `withSyncProject`). Проверки — до первой записи: заблокированная задача ничего не меняет (и
  * участие ответственного не заводится). Блокирующие проблемы закрывает только состоявшаяся
- * запись. `liveElsewhere` — в другом проекте живая копия задачи: копия здесь в корзине той же
- * версии — перенос обратно, она возвращается. `editedElsewhere` — копия другого проекта (и в
- * корзине), важность которой меняли в CRM: переносится с задачей.
+ * запись. `elsewhere` — копии задачи в других проектах, и в корзине. Живая среди них — копия здесь в
+ * корзине той же версии возвращается (перенос обратно). Важность, которую меняли в CRM, переносится с
+ * задачей.
  */
 async function writeTask(
   trx: Transaction<Database>,
   ctx: TaskSyncContext,
   projectId: string,
   pd: PdTask,
-  liveElsewhere: boolean,
-  editedElsewhere: Pick<TaskRow, 'priority'> | undefined,
+  elsewhere: readonly (TaskRow | null)[],
   issues: PendingIssues,
 ): Promise<TargetWrite> {
   const row = await taskRow(trx, pd.pipedriveId)
+  const liveElsewhere = elsewhere.some((copy) => copy !== null && copy.deleted_at === null)
   if (row && !isNewer(pd.updatedAt, row.updated_at)) {
     const same = sameTime(pd.updatedAt, row.updated_at)
     const live = row.deleted_at === null
@@ -597,6 +620,7 @@ async function writeTask(
       if (live && same && (await hasOpenIssue(trx, pd.pipedriveId, PENDING_LINK))) {
         await fillPendingLinks(trx, projectId, pd, row, issues)
       }
+      if (live && same) await clearInventedDate(trx, pd, row)
       await fillPriority(trx, ctx, pd.pipedriveId, row)
       return { id: row.id, outcome: 'unchanged', current: live }
     }
@@ -643,7 +667,7 @@ async function writeTask(
     .select('timezone')
     .where('id', '=', projectId)
     .executeTakeFirstOrThrow()
-  const edited = row?.priority_edited ? row : editedElsewhere
+  const edited = lastEdited([row, ...elsewhere])
   const values = {
     type_id: type.id,
     subject: pd.subject ?? type.name,
@@ -780,12 +804,10 @@ export async function upsertTask(ctx: TaskSyncContext, raw: unknown): Promise<Ta
   if (deletedByUser(own, elsewhere, pd.updatedAt)) {
     return [{ projectId, id: own?.id ?? null, outcome: 'unchanged' }, ...(await retireOthers(true))]
   }
-  const liveElsewhere = elsewhere.some((row) => row !== null && row.deleted_at === null)
-  const editedElsewhere = elsewhere.find((row) => row?.priority_edited) ?? undefined
   const issues = newIssues(pd.updatedAt)
   const { current, ...write } = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, async () => {
-      const done = await writeTask(trx, ctx, projectId, pd, liveElsewhere, editedElsewhere, issues)
+      const done = await writeTask(trx, ctx, projectId, pd, elsewhere, issues)
       if (done.current) issues.resolve.push(accountKey)
       return done
     }),

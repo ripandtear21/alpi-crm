@@ -2,7 +2,7 @@ import { withProject } from '@alpi/db'
 import type { FieldEntity } from '@alpi/shared'
 import { sql } from 'kysely'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
-import { isOpenDeal, NO_CONTACT, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
+import { isOpenDeal, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   type EntityResult,
   entityDef,
@@ -21,6 +21,7 @@ import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
 import { NOTE_TEXT_INVALID } from './notes.ts'
 import { isNewer, pdTime } from './pd-schema.ts'
+import { editedStubDeals } from './stub-contacts.ts'
 import { type PriorityVariant, taskPriorities } from './task-priority.ts'
 import { NO_OWNER } from './tasks.ts'
 
@@ -67,6 +68,8 @@ export const USER_DELETED = 'удалена в CRM пользователем'
 export const PARENT_DELETED = 'её запись удалил пользователь CRM'
 export const SYNC_TRASHED = 'в корзине CRM, а в Pipedrive жива'
 export const PIPELINE_SKIPPED = 'воронку решено не переносить'
+/** Контакт прежней загрузки у сделки без контакта, который правили в CRM (stub-contacts.ts). */
+export const STUB_EDITED = 'контакт-заглушку исправили в CRM'
 export const NO_PRODUCT_LINES = 'товаров сделки нет в архиве'
 const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
 const OWNER_UNLISTED = 'ответственного нет в списке пользователей'
@@ -118,7 +121,6 @@ export const REASONS: Record<string, Reason> = {
     'верните воронке маршрут (route unskip, route set) или удалите сделку в CRM, когда зеркало снимут',
   ),
   [NO_OWNER]: reason('loss', 'review', NO, 'назначьте ответственного в Pipedrive'),
-  [NO_CONTACT]: reason('loss', 'review', NO, 'добавьте контакт в Pipedrive'),
   [NOTE_TEXT_INVALID]: reason('loss', 'review', NO, 'исправьте текст заметки в Pipedrive'),
   [REJECTED_ISSUES.DL001]: rejected('этап удалён: перенесите сделку на живой этап'),
   [REJECTED_ISSUES.DL002]: rejected('верните причину проигрыша из архива CRM'),
@@ -146,6 +148,12 @@ export const REASONS: Record<string, Reason> = {
   [SYNC_TRASHED]: reason('loss', 'loss', NO, 'верните запись из корзины CRM'),
   [USER_DELETED]: reason('note', 'note', NO, 'загрузка её не возвращает'),
   [PARENT_DELETED]: reason('note', 'note', NO, 'сначала верните запись из корзины CRM'),
+  [STUB_EDITED]: reason(
+    'note',
+    'note',
+    NO,
+    'загрузка контакт не трогает: оставьте его или удалите в CRM',
+  ),
   [PIPELINE_SKIPPED]: plain,
   [UNMAPPED_FIELD]: plain,
   'нет маршрута': plain,
@@ -728,6 +736,12 @@ export async function checkLists(
     }
     if (list === 'deal_products') {
       for (const id of withoutLines) addCase(NO_PRODUCT_LINES, false, String(id))
+    }
+    if (list === 'deals') {
+      for (const projectId of ctx.projects) {
+        const ids = await withProject(ctx.db, projectId, editedStubDeals)
+        for (const id of ids) addCase(STUB_EDITED, false, id)
+      }
     }
     // Ошибки прежних запусков, чьи id состояние не сохранило (load.ts, MAX_SAVED_FAILED).
     const unlisted = Math.min(out.missing, result?.unlisted ?? 0)

@@ -7,8 +7,6 @@ import {
   type DictionariesInput,
   fetchDictionaries,
   lostReasonId,
-  NO_LOST_REASON,
-  PIPEDRIVE_LOST_REASON_GROUP,
   PIPELINE_CODE_TAKEN,
   rottingDays,
   splitLostReason,
@@ -293,7 +291,7 @@ describe('справочники Pipedrive', () => {
     ])
   })
 
-  it('причины «АІ 3 Дорого» и «Франч | Ціна | Дорого» разложены на группу и причину; «Без причини» есть в каждом проекте', async () => {
+  it('причины «АІ 3 Дорого» и «Франч | Ціна | Дорого» разложены на группу и причину; «Без причини» не заводится', async () => {
     expect(splitLostReason('АІ 3 Дорого')).toEqual({ group: 'АІ 3', reason: 'Дорого' })
     expect(splitLostReason('AI 6: Не цільовий')).toEqual({ group: 'АІ 6', reason: 'Не цільовий' })
     expect(splitLostReason('Франч | Ціна | Дорого')).toEqual({ group: 'Ціна', reason: 'Дорого' })
@@ -305,11 +303,10 @@ describe('справочники Pipedrive', () => {
     expect(splitLostReason('АІ 7 Дорого')).toEqual({ group: 'Pipedrive', reason: 'АІ 7 Дорого' })
     expect(splitLostReason(`Дуже ${'довга '.repeat(30)}`).reason).toHaveLength(80)
 
-    const noReason = `${PIPEDRIVE_LOST_REASON_GROUP} / ${NO_LOST_REASON}`
     expect(await lostReasons(sync.projects.a.id)).toEqual(
-      ['АІ 3 / Дорого', noReason, 'Pipedrive / Не відповідає'].sort(),
+      ['АІ 3 / Дорого', 'Pipedrive / Не відповідає'].sort(),
     )
-    expect(await lostReasons(sync.projects.b.id)).toEqual([noReason, 'Ціна / Дорого'].sort())
+    expect(await lostReasons(sync.projects.b.id)).toEqual(['Ціна / Дорого'])
 
     await withSyncProject(sync.appDb, sync.projects.b.id, async (trx) => {
       const id = await lostReasonId(trx, ' Франч | Ціна | Дорого ')
@@ -319,13 +316,6 @@ describe('справочники Pipedrive', () => {
         .where('id', '=', id ?? '')
         .executeTakeFirst()
       expect(row?.name).toBe('Дорого')
-      const none = await lostReasonId(trx, null)
-      const noRow = await trx
-        .selectFrom('lost_reason')
-        .select('name')
-        .where('id', '=', none ?? '')
-        .executeTakeFirst()
-      expect(noRow?.name).toBe(NO_LOST_REASON)
       // Причина другого проекта здесь не видна.
       expect(await lostReasonId(trx, 'АІ 3 Дорого')).toBeNull()
     })

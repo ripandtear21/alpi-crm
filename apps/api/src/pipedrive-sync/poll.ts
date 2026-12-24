@@ -21,6 +21,8 @@ import {
   type EntityResult,
   emptyResult,
   entityDef,
+  fetchFieldLists,
+  fetchTaskFields,
   idField,
   isNotFound,
   type LoadClient,
@@ -30,6 +32,7 @@ import {
   mergeResult,
   pipedriveStatus,
   recordId,
+  refused,
   updateTime,
 } from './entities.ts'
 import { queueDealHistory } from './history-state.ts'
@@ -365,7 +368,17 @@ export async function prepareContext(
   const now = opts.now()
   const fresh = cache.at !== null && now.getTime() - cache.at.getTime() < FIELDS_EVERY_MS
   if (!fresh) {
-    cache.lists = await fields.fetchAll(opts.client, ctx)
+    const known = cache.lists.activity_fields ?? []
+    cache.lists = await fetchFieldLists(opts.client, async (client) => {
+      try {
+        return await fetchTaskFields(client)
+      } catch (error) {
+        // Справочник нужен только важности задач: без него опрос и сверка идут дальше (тикет 35).
+        if (pipedriveEndsPass(error) || !refused(error)) throw error
+        opts.log(`Справочник полей задач не прочитан: ${(error as Error).message}`)
+        return known
+      }
+    })
     cache.at = now
   }
   for (const list of fields.lists) ctx.setList(list, cache.lists[list] ?? [])

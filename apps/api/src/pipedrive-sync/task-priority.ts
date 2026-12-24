@@ -117,9 +117,9 @@ export const PRIORITY_WORDS: TaskPriorities = taskPriorities([])
 
 // ─── Важность в базе ─────────────────────────────────────────────────────────────────────────
 
-/** Меняли ли важность задачи `taskId` в CRM: люди, ключи API, откат истории. */
-export const priorityEdited = (taskId: RawBuilder<string>) => sql<boolean>`exists (
-  select 1 from change_log c
+/** Когда важность задачи `taskId` в последний раз меняли в CRM: люди, ключи API, откат истории. */
+export const priorityEditedAt = (taskId: RawBuilder<string>) => sql<Date | null>`(
+  select max(c.occurred_at) from change_log c
   where c.entity_type = 'task' and c.entity_id = ${taskId} and c.field = 'priority'
 )`
 
@@ -133,7 +133,7 @@ export const priorityLeft = (
 ) => sql<unknown>`case when ${t.priority} is null then (
   select u.data -> ${sql.lit(STANDARD_FIELDS_KEY)} -> 'priority' from pipedrive_unmapped u
   where u.entity_type = 'task' and u.entity_id = ${pipedriveId}
-    and not ${priorityEdited(t.id)}
+    and ${priorityEditedAt(t.id)} is null
 ) end`
 
 /** Ставит важность задаче `taskId`: номер из `pipedrive_unmapped` понят и больше там не нужен. */

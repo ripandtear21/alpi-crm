@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { DEAL_CURRENCIES, type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
-import { lostReasonId } from './dictionaries.ts'
+import { lostReasonId, lostReasonKey, noLostReasonId } from './dictionaries.ts'
 import {
   fillCustomValues,
   mapCustomValues,
@@ -27,14 +27,7 @@ import {
   withIssues,
   withRejectedIssue,
 } from './issues.ts'
-import {
-  findLinked,
-  notNewerThan,
-  PIPEDRIVE_SOURCE,
-  raiseIssue,
-  relink,
-  resolveIssue,
-} from './links.ts'
+import { findLinked, notNewerThan, raiseIssue, relink, resolveIssue } from './links.ts'
 import {
   isNewer,
   optionalIdSchema,
@@ -46,6 +39,7 @@ import {
   timeSchema,
 } from './pd-schema.ts'
 import { findRoute } from './routes.ts'
+import { stubState, trashStub } from './stub-contacts.ts'
 import {
   mergeLinkedCopies,
   projectIds,
@@ -65,12 +59,16 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   прежняя версия (с прежним ответственным) остаётся.
 // - Контакт и организация — их копии в проекте сделки по ссылкам (тикет 09). Копии контакта
 //   нет — PENDING_LINK (блокирующая), организации нет — сделка без неё и PENDING_LINK (не
-//   блокирующая); следующий проход досвязывает.
+//   блокирующая); следующий проход досвязывает. Контакта нет в самом Pipedrive — сделка без контакта
+//   (решение владельца 2026-12-24, crm-mvp/spec.md, 13.0.5; тикет 35). Контакт, который удалил
+//   пользователь CRM, оставив сделку, ей не возвращается (dealContact).
+// - Проигрыш без причины — без причины; причину, которую поставил человек в CRM, пустая причина
+//   Pipedrive не снимает (lostByHuman). Заглушку контакта и «Без причини» прежней загрузки снимает и
+//   повтор той же версии (clearInvented).
 // - Правила CRM (spec.md, «Конфликты») — проблемы: запись не пишется и не меняется частично,
-//   прежняя версия в CRM остаётся. Валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY (В13). Сделка
-//   без контакта — контакт-заглушка или NO_CONTACT (В11, NO_CONTACT_MODE). Открытых сделок у
-//   контакта в воронке может быть сколько угодно, и все пишутся открытыми (тикет crm-deals/17,
-//   отменил В12).
+//   прежняя версия в CRM остаётся. Валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY (В13). Открытых
+//   сделок у контакта в воронке может быть сколько угодно, и все пишутся открытыми (тикет
+//   crm-deals/17, отменил В12).
 // - Воронка из списка «не переносить» (routes.ts) — сделка не пишется и проблемой не считается.
 // - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` сделки.
 //   Время (`created_at`, `updated_at`, `stage_changed_at`) — из Pipedrive (applySourceTimes);
@@ -85,25 +83,9 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 // - Проблемы поднимаются в транзакции записи сделки (withIssues, issues.ts): без названий и
 //   имён — только id и код.
 
-/**
- * Сделка Pipedrive без контакта (В11): `stub` — контакт-заглушка NO_CONTACT_STUB_NAME, своя у
- * каждой сделки (сделки без контакта — разных людей, а не одного); `issue` — блокирующая проблема NO_CONTACT, сделка не пишется.
- */
-export type NoContactMode = 'stub' | 'issue'
-
-/**
- * В11, решение владельца 2026-12-04 (вариант а): заглушка, если пробный прогон покажет немного
- * таких сделок; много — `issue` и новый тикет до первичной загрузки.
- */
-export const NO_CONTACT_MODE: NoContactMode = 'stub'
-
-/** Имя контакта-заглушки (В11). */
-export const NO_CONTACT_STUB_NAME = 'з Pipedrive без контакту'
-
 /** Проблемы сделки (spec.md, «Модель данных»). */
 export const UNKNOWN_CURRENCY = 'UNKNOWN_CURRENCY'
 export const NO_ROUTE = 'NO_ROUTE'
-export const NO_CONTACT = 'NO_CONTACT'
 
 /**
  * Проблемы сделки в проекте: закрываются, когда сделка записана, удалена или слита. Проблемы меток
@@ -112,7 +94,6 @@ export const NO_CONTACT = 'NO_CONTACT'
  */
 const DEAL_ISSUE_CODES = [
   UNKNOWN_CURRENCY,
-  NO_CONTACT,
   PENDING_LINK,
   DEAL_LABEL_LIMIT,
   PENDING_LABEL,
@@ -169,7 +150,7 @@ export interface PdDeal {
   organizationPipedriveId: number | null
   wonAt: Date | null
   lostAt: Date | null
-  /** Текст причины проигрыша Pipedrive (ссылка `lost_reason`, тикет 07). */
+  /** Текст причины проигрыша Pipedrive (ссылка `lost_reason`, тикет 07); null — причины нет. */
   lostReason: string | null
   /** `YYYY-MM-DD`. */
   expectedCloseDate: string | null
@@ -231,7 +212,7 @@ export function toDeal(raw: unknown): PdDeal {
     organizationPipedriveId: pd.org_id,
     wonAt: status === 'won' ? (pdTime(pd.won_time) ?? closedAt) : null,
     lostAt: status === 'lost' ? (pdTime(pd.lost_time) ?? closedAt) : null,
-    lostReason: pd.lost_reason ?? null,
+    lostReason: lostReasonKey(pd.lost_reason) || null,
     expectedCloseDate,
     createdAt,
     updatedAt,
@@ -278,8 +259,6 @@ export interface DealSyncContext {
   users: ReadonlyMap<number, SyncedUser>
   /** Описания пользовательских полей сделок (`fetchPdFields`, fields.ts): ключ → поле. */
   fields: ReadonlyMap<string, PdField>
-  /** Сделка без контакта (В11); не задано — NO_CONTACT_MODE. */
-  noContact?: NoContactMode
   /** Воронки, которые владелец решил не переносить (routes.ts). */
   skippedPipelines?: ReadonlySet<number>
   /** Проекты синхронизации (зеркала): корзина и перенос копий — только в них; не задано — все. */
@@ -334,7 +313,9 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
       'deleted_at',
       'archived_at',
       'primary_contact_id',
+      'trashed_contact_id',
       'organization_id',
+      'lost_reason_id',
     ])
     .where('id', '=', id)
     .forUpdate()
@@ -389,7 +370,7 @@ async function hasDealIssues(trx: Transaction<Database>, pipedriveId: number): P
  * Копия сделки уходит из проекта транзакции: удалена в Pipedrive (`deletion`) или перенесена в
  * воронку другого проекта. Не основной id копии — снимается только его ссылка (unlinkMerged,
  * trash-links.ts). Копия новее версии `updatedAt` — не трогается. Иначе копия в корзину вместе
- * со своей заглушкой (В11), и её `updated_at` = `updatedAt`: более старая живая версия её из
+ * с нетронутой заглушкой контакта, и её `updated_at` = `updatedAt`: более старая живая версия её из
  * корзины не вернёт. Та же версия кладёт в корзину и копию, которую вернули из корзины мимо
  * синхронизации: повтор переноса доделывает прерванный. При удалении снимаются и ссылки
  * перенесённых в копию id (unlinkAbsorbed); при переносе они остаются. `trashed` — копия ушла в
@@ -406,7 +387,7 @@ async function retireCopy(
   if (updatedAt !== null && isNewer(row.updated_at, updatedAt)) return 'unchanged'
   const moved = await trashRow(trx, ENTITY, row.id)
   // И когда копию раньше убрал в корзину пользователь CRM: сделки в Pipedrive здесь больше нет.
-  await trashStubContact(trx, row.primary_contact_id)
+  await trashStub(trx, row.primary_contact_id)
   if (deletion) await unlinkAbsorbed(trx, ENTITY, row.id, pipedriveId)
   if (updatedAt !== null && isNewer(updatedAt, row.updated_at)) {
     await applySourceTimes(trx, 'deal', row.id, { updated_at: updatedAt })
@@ -435,56 +416,6 @@ async function retireIn(
     if (!newer) await resolveDealIssues(trx, pipedriveId, updatedAt)
     return { id: row?.id ?? null, outcome }
   })
-}
-
-/** Ключ ссылки контакта-заглушки сделки: не число, поэтому не номер Pipedrive в карточке. */
-const STUB_KEY_PREFIX = 'no-person:'
-export const stubContactKey = (dealPipedriveId: number) => `${STUB_KEY_PREFIX}${dealPipedriveId}`
-
-/** Контакт-заглушка сделки в проекте транзакции (В11): есть — живой, нет — новый. */
-async function ensureStubContact(
-  trx: Transaction<Database>,
-  projectId: string,
-  dealPipedriveId: number,
-): Promise<string> {
-  const key = stubContactKey(dealPipedriveId)
-  const linked = await findLinked(trx, 'contact', key)
-  if (linked !== null) {
-    const restored = await trx
-      .updateTable('contact')
-      .set({ deleted_at: null, deleted_by: null })
-      .where('id', '=', linked)
-      .returning('id')
-      .executeTakeFirst()
-    if (restored) return restored.id
-  }
-  const inserted = await trx
-    .insertInto('contact')
-    .values({ project_id: projectId, first_name: NO_CONTACT_STUB_NAME })
-    .returning('id')
-    .executeTakeFirstOrThrow()
-  // Ссылки нет — создаётся; ведёт на стёртую очисткой корзины заглушку — переводится.
-  await relink(trx, 'contact', inserted.id, key)
-  return inserted.id
-}
-
-/**
- * Контакт сделки `contactId` больше ей не нужен (у сделки другой контакт, сделка ушла из
- * проекта): заглушка — в корзину, настоящий контакт не трогается. Заглушка ищется по контакту, а
- * не по id Pipedrive сделки: после объединения копия победителя держит заглушку проигравшей.
- */
-async function trashStubContact(trx: Transaction<Database>, contactId: string | null) {
-  if (contactId === null) return
-  const stub = await trx
-    .selectFrom('external_link')
-    .select('id')
-    .where('entity_type', '=', 'contact')
-    .where('source', '=', PIPEDRIVE_SOURCE)
-    .where('entity_id', '=', contactId)
-    .where('external_id', 'like', `${STUB_KEY_PREFIX}%`)
-    .executeTakeFirst()
-  if (!stub) return
-  await trashRow(trx, 'contact', contactId)
 }
 
 /**
@@ -535,13 +466,87 @@ async function onTrashedContact(trx: Transaction<Database>, row: DealRow): Promi
   return contact !== undefined
 }
 
+/** Контакт сделки по персоне Pipedrive. */
+export interface DealContact {
+  /** null — сделка без контакта. */
+  contactId: string | null
+  /** Контакт в корзине, который вернётся сделке вместе с ним (`deal.trashed_contact_id`). */
+  trashedContactId: string | null
+}
+
+/**
+ * Контакт для сделки или лида `row` (null — ещё не записаны). Персоны в Pipedrive нет — без контакта;
+ * правленую заглушку сделка сохраняет (stub-contacts.ts). Персона есть — её живая копия; этот контакт
+ * удалил пользователь CRM и оставил сделку — она остаётся без него. null — копии персоны нет или она в
+ * корзине: PENDING_LINK, а не молча пустой контакт.
+ *
+ * shortcut: удалённый пользователем контакт помнит `deal.trashed_contact_id`. Очистка корзины через 30
+ * дней стирает контакт и эту память, сверка заводит его заново, и новая версия сделки его получит;
+ * понадобится помнить дольше — отдельный столбец.
+ */
+export async function dealContact(
+  trx: Transaction<Database>,
+  row: { primary_contact_id: string | null; trashed_contact_id: string | null } | null,
+  personPipedriveId: number | null,
+): Promise<DealContact | null> {
+  if (personPipedriveId === null) {
+    const current = row?.primary_contact_id ?? null
+    const kept = (await stubState(trx, current)) === 'edited'
+    return { contactId: kept ? current : null, trashedContactId: null }
+  }
+  const linked = await findLinked(trx, 'contact', personPipedriveId)
+  if (linked !== null && linked === row?.trashed_contact_id) {
+    return { contactId: null, trashedContactId: linked }
+  }
+  const contactId = await linkedParty(trx, 'contact', personPipedriveId)
+  return contactId === null ? null : { contactId, trashedContactId: null }
+}
+
+type LostField = 'lostReasonId' | 'lostReasonText' | 'lostComment'
+
+/**
+ * Что из причины проигрыша поставил человек: значение из журнала CRM ещё стоит у сделки. Строки
+ * журнала с `source` — история из Pipedrive (history.ts).
+ */
+async function lostByHuman(trx: Transaction<Database>, dealId: string): Promise<Set<LostField>> {
+  const { rows } = await sql<{ field: LostField }>`
+    select distinct l.field from deal d
+    join change_log l on l.entity_type = 'deal' and l.entity_id = d.id and l.source is null
+    where d.id = ${dealId} and l.after = case l.field
+      when 'lostReasonId' then to_jsonb(d.lost_reason_id::text)
+      when 'lostReasonText' then to_jsonb(d.lost_reason_text)
+      when 'lostComment' then to_jsonb(d.lost_comment)
+    end
+  `.execute(trx)
+  return new Set(rows.map((row) => row.field))
+}
+
+/**
+ * Снимает с живой сделки то, что придумала прежняя загрузка, а человек не менял: заглушку контакта и
+ * «Без причини». Версия записи не важна: таких значений Pipedrive не присылал ни в какой.
+ */
+async function clearInvented(trx: Transaction<Database>, row: DealRow, pd: PdDeal): Promise<void> {
+  const contactId = row.primary_contact_id
+  if (pd.personPipedriveId === null && (await stubState(trx, contactId)) === 'untouched') {
+    await trx
+      .updateTable('deal')
+      .set({ primary_contact_id: null })
+      .where('id', '=', row.id)
+      .execute()
+    await trashStub(trx, contactId)
+  }
+  if (row.lost_reason_id === null || pd.lostReason !== null) return
+  if (row.lost_reason_id !== (await noLostReasonId(trx))) return
+  if ((await lostByHuman(trx, row.id)).has('lostReasonId')) return
+  await trx.updateTable('deal').set({ lost_reason_id: null }).where('id', '=', row.id).execute()
+}
+
 /** Что запись знает о связях сделки в проекте после проверок. */
 interface Resolved {
   pipelineId: string
   stageId: string
   lostReasonId: string | null
-  /** id контакта; `stub` — заглушка, заводится при записи. */
-  contact: string | 'stub'
+  contact: DealContact
   organizationId: string | null
 }
 
@@ -554,7 +559,7 @@ async function check(
   trx: Transaction<Database>,
   projectId: string,
   pd: PdDeal,
-  noContact: NoContactMode,
+  row: DealRow | null,
   issues: PendingIssues,
 ): Promise<Resolved | null> {
   const key = (code: string) => dealKey(projectId, pd.pipedriveId, code)
@@ -592,20 +597,13 @@ async function check(
   if (!stageOk) pendingBlocking = true
 
   let reasonId: string | null = null
-  if (pd.status === 'lost') {
+  if (pd.status === 'lost' && pd.lostReason !== null) {
     reasonId = await lostReasonId(trx, pd.lostReason)
     if (reasonId === null) pendingBlocking = true
   }
 
-  let contact: string | 'stub' | null = null
-  if (pd.personPipedriveId === null) {
-    verdict(NO_CONTACT, noContact === 'stub')
-    if (noContact === 'stub') contact = 'stub'
-  } else {
-    issues.resolve.push(key(NO_CONTACT))
-    contact = await linkedParty(trx, 'contact', pd.personPipedriveId)
-    if (contact === null) pendingBlocking = true
-  }
+  const contact = await dealContact(trx, row, pd.personPipedriveId)
+  if (contact === null) pendingBlocking = true
 
   let organizationId: string | null = null
   if (pd.organizationPipedriveId !== null) {
@@ -651,6 +649,7 @@ async function writeDeal(
     !(contactTrashed && sameTime(pd.updatedAt, row.updated_at))
   ) {
     const live = row.deleted_at === null
+    if (live) await clearInvented(trx, row, pd)
     // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать. Только
     // живой сделке и только той же версией: в более старой версии организация могла быть другой.
     if (
@@ -682,15 +681,12 @@ async function writeDeal(
   }
 
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
-  const resolved = await check(trx, projectId, pd, ctx.noContact ?? NO_CONTACT_MODE, issues)
+  const resolved = await check(trx, projectId, pd, row, issues)
   if (resolved === null) return blocked
   const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
   if (owner.blocked) return blocked
 
-  const contactId =
-    resolved.contact === 'stub'
-      ? await ensureStubContact(trx, projectId, pd.pipedriveId)
-      : resolved.contact
+  const { contactId, trashedContactId } = resolved.contact
   const mapped = await mapCustomValues(trx, 'deal', raw, ctx.fields)
   issues.raise.push(...unmappedFieldIssues(projectId, ENTITY, mapped.unmappedFields))
 
@@ -715,20 +711,25 @@ async function writeDeal(
   if (row) {
     id = row.id
     // Этап и время входа в него — одним UPDATE: триггер deal_stage_entry берёт время из строки.
+    // Причины в Pipedrive нет — поставленное человеком остаётся (undefined Kysely не пишет).
+    const unexplained = pd.status === 'lost' && pd.lostReason === null
+    const human = unexplained ? await lostByHuman(trx, id) : new Set<LostField>()
     await trx
       .updateTable('deal')
       .set({
         ...values,
+        trashed_contact_id: trashedContactId,
         stage_changed_at: pd.stageChangedAt,
         archived_at: pd.archivedAt,
-        lost_reason_text: null,
-        lost_comment: null,
+        lost_reason_id: human.has('lostReasonId') ? undefined : resolved.lostReasonId,
+        lost_reason_text: human.has('lostReasonText') ? undefined : null,
+        lost_comment: human.has('lostComment') ? undefined : null,
         deleted_at: null,
         deleted_by: null,
       })
       .where('id', '=', id)
       .execute()
-    if (row.primary_contact_id !== contactId) await trashStubContact(trx, row.primary_contact_id)
+    if (row.primary_contact_id !== contactId) await trashStub(trx, row.primary_contact_id)
   } else {
     // `archived_at` роль приложения при вставке не пишет (0010_deals, DEAL_INSERTABLE).
     const inserted = await trx
@@ -911,7 +912,7 @@ export async function trashLinked(
  * проигравшей `loserPipedriveId` её ссылки (и id, слитые в неё раньше) переводятся на копию
  * победителя `winnerPipedriveId`, её задачи — на сделку-победителя (Pipedrive переносит их сам,
  * но версия задачи при этом может не меняться, и запись задачи той же версии её не перенесла бы;
- * тикет 16, ревью круга 1), проигравшая — в корзину вместе со своей заглушкой (В11). Заметки
+ * тикет 16, ревью круга 1), проигравшая — в корзину вместе с нетронутой заглушкой. Заметки
  * так не переводятся (у роли приложения нет права менять `note.deal_id`): заметку на сделке в
  * корзине ночная сверка перечитывает, и запись заметки той же версии переносит её. Копии
  * победителя в проекте нет — копия проигравшей становится его копией и остаётся живой.
@@ -938,7 +939,7 @@ export async function mergeLinked(
           .where('deal_id', '=', loser.id)
           .execute()
       },
-      afterTrash: (trx, loser) => trashStubContact(trx, loser.primary_contact_id),
+      afterTrash: (trx, loser) => trashStub(trx, loser.primary_contact_id),
     },
     loserPipedriveId,
     winnerPipedriveId,

@@ -210,6 +210,36 @@ describe('загрузка, опрос и сверка', () => {
     expect(await left(base)).toEqual({ '3006': 264, '3007': 264, '3008': 999 })
   })
 
+  it.each([403, 402])(
+    'Pipedrive справочник не отдаёт (%s) — опрос и сверка идут дальше, причина в журнале (тикет 35)',
+    async (code) => {
+      const base = await openBase(`priority_refused_${code}`, setPriorities)
+      await load(base)
+      base.fake.change('deals', 1001, { title: 'Нова назва', update_time: '2026-12-14T08:59:00Z' })
+      Object.assign(base.fake, { failPath: TASK_FIELDS_PATH, failStatus: code })
+      const logs: string[] = []
+      const options = { ...syncOptions(base), log: (m: string) => logs.push(m) }
+      expect((await runPoll(options)).status).toBe('done')
+      expect((await runReconcile(options)).status).toBe('done')
+      const refused = logs.filter((m) => m.startsWith('Справочник полей задач не прочитан'))
+      expect(refused).toHaveLength(2)
+      expect(refused[0]).toContain(String(code))
+      const { rows } = await sql`select 1 from deal where title = 'Нова назва'`.execute(base.owner)
+      expect(rows).toHaveLength(1)
+      expect(await inCrm(base)).toEqual(priorities(EXPECTED))
+    },
+  )
+
+  it.each([401, 429, 500])(
+    'сбой справочника (%s) — опрос прерывается, как раньше',
+    async (code) => {
+      const base = await openBase(`priority_broken_${code}`, () => {})
+      await load(base)
+      Object.assign(base.fake, { failPath: TASK_FIELDS_PATH, failStatus: code })
+      await expect(runPoll(syncOptions(base))).rejects.toThrow(String(code))
+    },
+  )
+
   it('загруженная с пустой важностью получает её от повтора загрузки и от сверки той же версией', async () => {
     const base = await openBase('priority_refill', setPriorities)
     base.fake.state.activityFields = []
@@ -345,6 +375,26 @@ describe('архив, снятый до того, как справочник с
     base.fake.state.activityFields = TASK_FIELDS
     const result = finished(await load(base))
     expect(result.resumed).toBe(true)
+    expect(await inCrm(base)).toEqual(priorities(EXPECTED))
+  })
+
+  it('Pipedrive снова отказал — записанные задачи не переписываются, а место помнит, что важности в них нет (тикет 35)', async () => {
+    const base = await openBase('old_archive_refused_again', setPriorities)
+    const goOn = await stopAt(base, 'note', 4001)
+    base.fake.state.activityFields = []
+    expect(await load(base)).toBeNull()
+    forgetDictionary(base)
+    base.fake.state.activityFields = TASK_FIELDS
+    Object.assign(base.fake, { failPath: TASK_FIELDS_PATH, failStatus: 403 })
+    const logs: string[] = []
+    // Вторая попытка снова обрывается на заметке.
+    expect(await load(base, { log: (m: string) => logs.push(m) })).toBeNull()
+    expect(logs).not.toContain('Запись: task')
+    expect(await inCrm(base)).toEqual(onlyWords())
+
+    await goOn()
+    base.fake.failPath = null
+    finished(await load(base))
     expect(await inCrm(base)).toEqual(priorities(EXPECTED))
   })
 })

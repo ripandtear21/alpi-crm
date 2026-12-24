@@ -32,14 +32,14 @@ import { listRoutes, type PipedriveRoute } from './routes.ts'
 //   сделок (и на этап не ссылается правило обязательности поля); иначе — проблема
 //   DELETED_IN_USE, запись остаётся.
 // - Причина проигрыша — по уникальным текстам `lost_reason` сделок воронок проекта; группа и
-//   причина — по префиксам (`splitLostReason`), ссылка — по тексту. «Без причини» в группе
-//   «Pipedrive» есть в каждом проекте маршрута (spec.md, «Подтверждено владельцем 2026-12-04»).
+//   причина — по префиксам (`splitLostReason`), ссылка — по тексту. Проигрыш без причины так и
+//   остаётся без неё (решение владельца 2026-12-24, crm-mvp/spec.md, 13.0.5; тикет 35).
 // - Тип задачи — в каждый проект маршрута; отключённый в Pipedrive — архивный.
 // - Товар — в каждый проект маршрута (или в выбранные); удалённый в Pipedrive — архивный.
 
-/** Группа причин без иерархии и причины «Без причини». */
+/** Группа причин без иерархии. */
 export const PIPEDRIVE_LOST_REASON_GROUP = 'Pipedrive'
-/** Причина проигранной сделки, у которой в Pipedrive причины нет. */
+/** Причина, которую прежняя загрузка придумывала проигрышу без причины (снимает deals.ts). */
 export const NO_LOST_REASON = 'Без причини'
 
 /** Проблема: удалённая в Pipedrive воронка или этап ещё нужны CRM (сделки, правила полей). */
@@ -431,12 +431,11 @@ async function ensureLostReason(
 }
 
 /**
- * Причины проигрыша проекта транзакции: «Без причини» в группе «Pipedrive» и причина на каждый
- * текст (`splitLostReason`), ссылка `lost_reason` — по тексту (`lostReasonKey`). Текст, чья
- * раскладка изменилась, переводится на новую причину (`relink`). Возвращает число текстов.
+ * Причины проигрыша проекта транзакции: причина на каждый текст (`splitLostReason`), ссылка
+ * `lost_reason` — по тексту (`lostReasonKey`). Текст, чья раскладка изменилась, переводится на новую
+ * причину (`relink`). Возвращает число текстов.
  */
 async function syncLostReasons(trx: Transaction<Database>, texts: Iterable<string>) {
-  await ensureLostReason(trx, PIPEDRIVE_LOST_REASON_GROUP, NO_LOST_REASON)
   let count = 0
   for (const text of new Set([...texts].map(lostReasonKey).filter((t) => t !== ''))) {
     const { group, reason } = splitLostReason(text)
@@ -448,14 +447,17 @@ async function syncLostReasons(trx: Transaction<Database>, texts: Iterable<strin
 
 /**
  * id причины проигрыша CRM для текста `lost_reason` сделки Pipedrive (для тикета 11) в проекте
- * транзакции: пустой текст — «Без причини», иначе — по ссылке; ссылки нет — `null`.
+ * транзакции — по ссылке; ссылки нет — `null`.
  */
 export async function lostReasonId(
   trx: Transaction<Database>,
-  text: string | null | undefined,
+  text: string,
 ): Promise<string | null> {
-  const key = lostReasonKey(text)
-  if (key !== '') return findLinked(trx, 'lost_reason', key)
+  return findLinked(trx, 'lost_reason', lostReasonKey(text))
+}
+
+/** id причины NO_LOST_REASON в проекте транзакции; прежняя загрузка её не заводила — `null`. */
+export async function noLostReasonId(trx: Transaction<Database>): Promise<string | null> {
   const row = await trx
     .selectFrom('lost_reason as r')
     .innerJoin('lost_reason_group as g', 'g.id', 'r.group_id')

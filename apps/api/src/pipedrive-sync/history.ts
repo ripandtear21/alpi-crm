@@ -14,7 +14,7 @@ import {
 import { sqlState } from '../roles/roles.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate } from './deals.ts'
-import { lostReasonId } from './dictionaries.ts'
+import { lostReasonId, lostReasonKey } from './dictionaries.ts'
 import { isNotFound, pipedriveStatus } from './entities.ts'
 import { customValueMapper, fetchPdFields, isEmpty, type PdField, pdInt } from './fields.ts'
 import {
@@ -253,7 +253,9 @@ const SYSTEM_FIELDS: Readonly<Record<string, { field: string; value: Convert }>>
   lost_reason: {
     field: 'lostReasonId',
     value: async (raw, m) =>
-      isEmpty(raw) ? null : ((await lostReasonId(m.trx, String(raw))) ?? undefined),
+      lostReasonKey(String(raw ?? '')) === ''
+        ? null
+        : ((await lostReasonId(m.trx, String(raw))) ?? undefined),
   },
 }
 

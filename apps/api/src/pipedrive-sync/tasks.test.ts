@@ -404,15 +404,18 @@ describe('преобразование', () => {
     // Года 0000 у PostgreSQL нет (тикет crm-integrations-api/28).
     const zero = toTask(activity(4, { due_date: '0000-01-01' }))
     expect([zero.dueDate, zero.unmapped]).toEqual([null, { due_date: '0000-01-01' }])
+    // Время без даты CRM не хранит — оно в служебной таблице.
+    const timeOnly = toTask(activity(5, { due_date: null, due_time: '07:30', duration: '00:45' }))
+    expect(timeOnly.unmapped).toEqual({ due_time: '07:30', duration: '00:45' })
+    expect(toTask(activity(6, { due_date: null })).unmapped).toEqual({})
     expect(toTask(activity(2, { subject: '   ' })).subject).toBeNull()
     expect(toTask(activity(3, { owner_id: 0 })).ownerPipedriveId).toBeNull()
   })
 
-  it('сроки — в часовом поясе проекта; без времени — на день; без даты — день создания', () => {
+  it('сроки — в часовом поясе проекта; без времени — на день; без даты — без сроков', () => {
     const base = { dueDate: '2025-03-10', dueTime: '07:30:00', durationMinutes: 45 }
-    const createdAt = new Date(T1)
     // Зима: Киев UTC+2.
-    expect(scheduleOf({ ...base, createdAt }, 'Europe/Kyiv')).toEqual({
+    expect(scheduleOf(base, 'Europe/Kyiv')).toEqual({
       start_date: '2025-03-10',
       start_time: '09:30:00',
       end_date: '2025-03-10',
@@ -421,7 +424,7 @@ describe('преобразование', () => {
     // Лето: UTC+3, через полночь — следующий день.
     expect(
       scheduleOf(
-        { dueDate: '2025-07-01', dueTime: '22:30:00', durationMinutes: 120, createdAt },
+        { dueDate: '2025-07-01', dueTime: '22:30:00', durationMinutes: 120 },
         'Europe/Kyiv',
       ),
     ).toEqual({
@@ -430,27 +433,23 @@ describe('преобразование', () => {
       end_date: '2025-07-02',
       end_time: '03:30:00',
     })
-    expect(scheduleOf({ ...base, durationMinutes: null, createdAt }, 'UTC')).toEqual({
+    expect(scheduleOf({ ...base, durationMinutes: null }, 'UTC')).toEqual({
       start_date: '2025-03-10',
       start_time: '07:30:00',
       end_date: '2025-03-10',
       end_time: null,
     })
-    expect(scheduleOf({ ...base, dueTime: null, createdAt }, 'Europe/Kyiv')).toEqual({
+    expect(scheduleOf({ ...base, dueTime: null }, 'Europe/Kyiv')).toEqual({
       start_date: '2025-03-10',
       start_time: null,
       end_date: '2025-03-10',
       end_time: null,
     })
-    expect(
-      scheduleOf(
-        { ...base, dueDate: null, createdAt: new Date('2025-03-01T23:30:00Z') },
-        'Europe/Kyiv',
-      ),
-    ).toEqual({
-      start_date: '2025-03-02',
+    // Время и длительность без даты срока не дают.
+    expect(scheduleOf({ ...base, dueDate: null }, 'Europe/Kyiv')).toEqual({
+      start_date: null,
       start_time: null,
-      end_date: '2025-03-02',
+      end_date: null,
       end_time: null,
     })
   })
@@ -803,25 +802,26 @@ describe('запись', () => {
     expect(await openIssues(5008)).toEqual([])
   })
 
-  it('срок с годом 0000 — задача пишется на день создания, проход идёт дальше', async () => {
+  it('срок с годом 0000 — задача пишется без даты, проход идёт дальше', async () => {
     const writes = [
       ...(await upsertTask(ctx, activity(5090, { person_id: 903, due_date: '0000-01-01' }))),
       ...(await upsertTask(ctx, activity(5091, { person_id: 903 }))),
     ]
     expect(writes.map((w) => w.outcome)).toEqual(['created', 'created'])
+    expect((await taskIn(5090, alpi)).start).toBeNull()
     expect(await openIssues('due_date', 'activity_field')).toEqual([
       { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
     ])
   })
 
-  it('срок с годом вне границ — задача на день создания, проблема с исходным значением', async () => {
+  it('срок с годом вне границ — задача без даты, проблема с исходным значением', async () => {
     for (const [id, due_date] of [
       [5092, '0026-03-10'],
       [5093, '20265-03-10'],
     ] as const) {
       const [write] = await upsertTask(ctx, activity(id, { person_id: 903, due_date }))
       expect(write?.outcome).toBe('created')
-      expect((await taskIn(id, alpi)).start).toBe(T1.slice(0, 10))
+      expect((await taskIn(id, alpi)).start).toBeNull()
       expect(await openIssues(`due_date:${due_date}`, 'activity_field')).toEqual([
         { code: 'UNMAPPED_FIELD', project_id: alpi, blocking: false },
       ])
@@ -835,6 +835,72 @@ describe('запись', () => {
     }
   })
 
+  describe('задача без даты (тикет 35)', () => {
+    const NONE = [null, null, null, null]
+    const schedule = async (id: number) => {
+      const t = await taskIn(id, alpi)
+      return [t.start, t.start_time, t.end, t.end_time]
+    }
+    const kept = async (id: number) =>
+      (
+        await sync.owner
+          .selectFrom('pipedrive_unmapped')
+          .select('data')
+          .where('entity_type', '=', 'task')
+          .where('entity_id', '=', String(id))
+          .executeTakeFirst()
+      )?.data
+    const timed = { person_id: 903, due_date: '2025-03-10', due_time: '07:30', duration: '00:45' }
+
+    it('без даты — без даты и времени; дата появилась — стоит, исчезла — снята', async () => {
+      await upsertTask(ctx, activity(5110, { person_id: 903, due_date: null }))
+      expect(await schedule(5110)).toEqual(NONE)
+      expect(await openIssues(5110)).toEqual([])
+      await upsertTask(ctx, activity(5110, { ...timed, update_time: T3 }))
+      expect(await schedule(5110)).toEqual(['2025-03-10', '09:30:00', '2025-03-10', '10:15:00'])
+      await upsertTask(ctx, activity(5110, { person_id: 903, due_date: null, update_time: T4 }))
+      expect(await schedule(5110)).toEqual(NONE)
+    })
+
+    it('время без даты — задача без сроков, время в служебной таблице', async () => {
+      await upsertTask(ctx, activity(5111, { ...timed, due_date: null }))
+      expect(await schedule(5111)).toEqual(NONE)
+      expect(await kept(5111)).toEqual({
+        standard_fields: { due_time: '07:30', duration: '00:45' },
+      })
+    })
+
+    it('день создания от прежней загрузки снимает повтор той же версии; дату, которую поставили в CRM, — нет', async () => {
+      const invent = (id: number, extra: Record<string, unknown> = {}) =>
+        sql`
+          update task set start_date = '2025-03-01', end_date = '2025-03-01',
+            updated_at = ${extra.at ?? sql`updated_at`}
+          where id = (select entity_id::uuid from external_link
+            where entity_type = 'task' and external_id = ${String(id)})
+        `.execute(sync.owner)
+      const [none, bad] = [
+        activity(5112, { ...timed, due_date: null }),
+        activity(5113, { person_id: 903, due_date: '2025-02-30' }),
+      ]
+      for (const task of [none, bad]) {
+        await upsertTask(ctx, task)
+        await invent(task.id)
+        const before = (await taskIn(task.id, alpi)).updated_at
+        const [write] = await upsertTask(ctx, task)
+        expect(write?.outcome).toBe('unchanged')
+        expect(await schedule(task.id)).toEqual(NONE)
+        expect((await taskIn(task.id, alpi)).updated_at).toEqual(before)
+      }
+      expect(await kept(5112)).toEqual({
+        standard_fields: { due_time: '07:30', duration: '00:45' },
+      })
+      // Правка в CRM сдвигает время изменения задачи.
+      await invent(5112, { at: T4 })
+      await upsertTask(ctx, none)
+      expect((await schedule(5112))[0]).toBe('2025-03-01')
+    })
+  })
+
   describe('важность (тикет 38)', () => {
     const rule = (label: string) => ({
       ...ctx,
@@ -843,8 +909,12 @@ describe('запись', () => {
     const priorityIn = async (id: number, projectId: string) =>
       (await taskIn(id, projectId)).priority
     /** Важность меняют в CRM: в журнале остаётся строка, как от сервиса задач. */
-    const editPriority = async (id: number, priority: 'low' | null) => {
-      const taskId = await linked('task', id, alpi)
+    const editPriority = async (
+      id: number,
+      priority: 'low' | 'medium' | null,
+      projectId = alpi,
+    ) => {
+      const taskId = await linked('task', id, projectId)
       await sync.owner
         .updateTable('task')
         .set({ priority })
@@ -853,7 +923,7 @@ describe('запись', () => {
       await sync.owner
         .insertInto('change_log')
         .values({
-          project_id: alpi,
+          project_id: projectId,
           entity_type: 'task',
           entity_id: taskId ?? '',
           field: 'priority',
@@ -925,6 +995,32 @@ describe('запись', () => {
         expect(await priorityIn(id, franch)).toBe(priority)
       },
     )
+
+    it('сделку перенесли и вернули — важность из самой поздней правки, а не из старой копии', async () => {
+      const id = 5106
+      const move = (franchAt: boolean, update_time: string) =>
+        upsertDeal(
+          dealCtx,
+          deal(id, {
+            person_id: 905,
+            ...(franchAt ? { pipeline_id: PIPELINE_FRANCH, stage_id: 21 } : {}),
+            update_time,
+          }),
+        )
+      const task = activity(id, { deal_id: id, person_id: 905, priority: 263 })
+      await move(false, T1)
+      await upsertTask(rule('High'), task)
+      await editPriority(id, 'low')
+      await move(true, T3)
+      await upsertTask(rule('High'), task)
+      await editPriority(id, 'medium', franch)
+      await move(false, T4)
+      await upsertTask(rule('High'), task)
+      expect(await priorityIn(id, alpi)).toBe('medium')
+      // И новая версия задачи.
+      await upsertTask(rule('High'), { ...task, update_time: T4 })
+      expect(await priorityIn(id, alpi)).toBe('medium')
+    })
   })
 
   it('копия в другом проекте новее версии — версия устаревшая, ничего не пишется', async () => {
