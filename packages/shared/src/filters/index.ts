@@ -1204,13 +1204,27 @@ export function parseColumns(
  * Фильтр без условий по пользовательским полям, которых нет в каталоге `custom` (поле в архиве,
  * удалено или скрыто от того, кто открыл фильтр): так открывается сохранённый фильтр —
  * условие не применяется, интерфейс показывает «умова недоступна» (решено без владельца,
- * подтвердить). `removed` — сколько условий убрано.
+ * подтвердить). Так же — условия о воронках, этапах и сделках `closed`, закрытых роли (тикет
+ * crm-build/33); из списка значений уходят только они. `removed` — сколько условий убрано.
  */
 export function withoutUnavailable(
   filter: FilterGroup,
   custom: readonly CustomFilterField[],
+  closed: ReadonlySet<string>,
 ): { filter: FilterGroup; removed: number } {
   let removed = 0
+  const isClosed = (value: unknown) => typeof value === 'string' && closed.has(value.toLowerCase())
+  /** Условие без закрытых значений; undefined — кроме них, в нём ничего нет. */
+  const open = (item: FilterCondition): FilterCondition | undefined => {
+    const { value } = item
+    if (Array.isArray(value)) {
+      const left = value.filter((one) => !isClosed(one))
+      if (left.length === value.length) return item
+      return left.length === 0 ? undefined : { ...item, value: left as FilterValue }
+    }
+    const names = typeof value === 'object' ? Object.values(value) : [value]
+    return names.some(isClosed) ? undefined : item
+  }
   const keep = (group: FilterGroup): FilterGroup => {
     const { op, items } = groupParts(group)
     const kept: FilterNode[] = []
@@ -1224,8 +1238,9 @@ export function withoutUnavailable(
         continue
       }
       const ref = parseAnyCustomRef(item.field)
-      if (ref && !findCustomField(custom, ref.key, ref.via)) removed += 1
-      else kept.push(item)
+      const shown = ref && !findCustomField(custom, ref.key, ref.via) ? undefined : open(item)
+      if (shown) kept.push(shown)
+      else removed += 1
     }
     return op === 'and' ? { and: kept } : { or: kept }
   }

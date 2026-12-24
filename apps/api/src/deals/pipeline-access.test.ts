@@ -16,6 +16,7 @@ import {
   startApiHarness,
   type Target,
 } from '../testing/api-harness.ts'
+import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../members/transfer-records.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { DEAL_BULK_REGISTRY } from './bulk.ts'
 
@@ -76,7 +77,6 @@ const NO_DEALS = new Set([
   'DELETE /teams/:id',
   'GET /audit/actors',
   'POST /v1/filters',
-  'GET /v1/filters/:id',
   'PATCH /v1/filters/:id',
   'DELETE /v1/filters/:id',
   'PUT /v1/filters/:id/favorite',
@@ -90,7 +90,6 @@ const NO_DEALS = new Set([
   'DELETE /v1/filter-favorites/users/:userId',
   'PUT /v1/filter-favorites/teams/:teamId',
   'DELETE /v1/filter-favorites/teams/:teamId',
-  'GET /v1/filter-pins',
   'PUT /v1/filter-pins/order',
   'GET /v1/lost-reasons',
   'POST /v1/lost-reasons',
@@ -201,6 +200,7 @@ interface World {
   taskType: string
   endpoint: string
   undo: string
+  filter: string
   apiKey: string
   manager: string
 }
@@ -224,10 +224,13 @@ const closedDeal =
   ]
 const nothing = () => ({})
 
+/** Журнал растёт от самих проверок: выгрузка — его строка. */
+const AUDIT = '/audit?limit=100'
+
 /** Ничего не меняющие запросы: их ответы сравнивает и второй проход. */
 const READS: Checks = {
   'GET /members': () => [{ path: '/members' }, { path: '/members?include=records' }],
-  'GET /audit': () => [{ path: '/audit?limit=100' }],
+  'GET /audit': () => [{ path: AUDIT }, { path: `${AUDIT}&action=api_key.request` }],
   'GET /v1/bulk-jobs': () => [{ path: '/v1/bulk-jobs' }],
   'GET /v1/bulk-jobs/:id': () => [{ path: `/v1/bulk-jobs/${randomUUID()}`, status: 404 }],
   'GET /v1/history/operations': () => [{ path: '/v1/history/operations' }],
@@ -240,6 +243,7 @@ const READS: Checks = {
     { path: `/v1/deals${query({ ...all, contact: w.contact })}`, status: 200 },
     { path: `/v1/deals${query({ ...all, organization: w.organization })}`, status: 200 },
     { path: `/v1/deals${query({ ...all, owner: w.manager })}`, status: 200 },
+    { path: `/v1/deals${query({ ...all, filter_id: w.filter })}`, status: 200 },
     {
       path: `/v1/deals${query({ ...all, filter: where('pipeline', 'eq', w.hidden.pipeline) })}`,
       status: 200,
@@ -347,6 +351,8 @@ const READS: Checks = {
     { path: `/v1/organizations/${w.organization}/timeline`, status: 200 },
   ],
   'GET /v1/filters': () => [{ path: '/v1/filters?type=deals', status: 200 }],
+  'GET /v1/filters/:id': (w) => [{ path: `/v1/filters/${w.filter}`, status: 200 }],
+  'GET /v1/filter-pins': () => [{ path: '/v1/filter-pins?type=deals' }],
   'GET /v1/trash': () =>
     ['deal', 'contact', 'organization', 'task', 'note', 'file'].map((type) => ({
       path: `/v1/trash?type=${type}`,
@@ -657,7 +663,7 @@ const WRITES: Checks = {
     { path: `/v1/pipelines/${w.hidden.pipeline}`, body: { name: 'Інша' }, status: 404 },
   ],
   'PUT /v1/pipelines/:id/card-fields': (w) => [
-    { path: `/v1/pipelines/${w.hidden.pipeline}/card-fields`, body: { ids: [] }, status: 404 },
+    { path: `/v1/pipelines/${w.hidden.pipeline}/card-fields`, body: { fieldIds: [] }, status: 404 },
   ],
   'POST /v1/pipelines/:id/stages': (w) => [
     { path: `/v1/pipelines/${w.hidden.pipeline}/stages`, body: { name: 'Етап' }, status: 404 },
@@ -867,7 +873,13 @@ describe('воронка, закрытая роли, не видна ни в о�
     app = createApp({
       auth: h.auth,
       db: h.appDb,
-      bulk: { actions: new Map(DEAL_BULK_REGISTRY), enqueue: async () => {} },
+      bulk: {
+        actions: new Map([
+          ...DEAL_BULK_REGISTRY,
+          [MEMBER_TRANSFER_ACTION, transferMemberRecords],
+        ]),
+        enqueue: async () => {},
+      },
     })
     admin = await h.signIn('owner')
     chief = await h.signIn()
@@ -1015,7 +1027,20 @@ describe('воронка, закрытая роли, не видна ни в о�
     expect(byKey.status).toBe(200)
     // Отчёт отмены, где скрытая сделка вернулась: операция — того, кто смотрит.
     const undo = await undoReport(chief.id, hidden.deal)
-    world = { ...base, hidden, undo }
+    // Общий фильтр администратора: условия называют закрытую воронку, её этап и сделку.
+    const filter = await create('/v1/filters', {
+      type: 'deals',
+      name: 'Спільний',
+      visibility: 'project',
+      conditions: {
+        or: [
+          { field: 'pipeline', op: 'in', value: [open.id, closed.id] },
+          { field: 'stage', op: 'eq', value: hidden.stage },
+          { field: 'stageEntered', op: 'eq', value: { stage: hidden.otherStage } },
+        ],
+      },
+    })
+    world = { ...base, hidden, undo, filter: filter.id }
   })
 
   /** Отмена от имени `actorId`, в отчёте которой — сделка `dealId`. */
@@ -1133,6 +1158,7 @@ describe('воронка, закрытая роли, не видна ни в о�
       `/v1/tasks/${world.hidden.task}`,
       `/v1/fields/${world.field}`,
       `/v1/history/undos/${world.undo}`,
+      `/v1/filters/${world.filter}`,
       '/audit?limit=100',
       `/v1/webhook-endpoints/${world.endpoint}/deliveries`,
     ]) {
@@ -1166,6 +1192,7 @@ describe('воронка, закрытая роли, не видна ни в о�
       const changed = [...after[who].answers].flatMap(([request, answer]) => {
         const old = before[who].answers.get(request)
         // Маршруты со случайным id сравнивать не с чем.
+        if (request === `GET ${AUDIT}`) return []
         return old === undefined || old === answer ? [] : [{ request, old, answer }]
       })
       expect(changed).toEqual([])
