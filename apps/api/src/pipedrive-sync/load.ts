@@ -23,6 +23,12 @@ import {
 } from './archive.ts'
 import { DEFAULT_PROJECT_CODE, defaultProjectId as findDefaultProject } from './contacts.ts'
 import { trySyncLock } from './context.ts'
+import {
+  askParticipants,
+  PARTICIPANTS_TOKENS,
+  participantsAsk,
+  participantsSeconds,
+} from './deal-participants.ts'
 import { fetchDealProducts } from './deal-products.ts'
 import {
   createLoadContext,
@@ -31,6 +37,7 @@ import {
   type EntityResult,
   emptyResult,
   entityDef,
+  fetchParticipants,
   idField,
   isNotFound,
   LOAD_ENTITIES,
@@ -48,12 +55,14 @@ import {
 } from './entities.ts'
 import { FIELD_ENTITY_NAMES, PIPEDRIVE_FIELD_GROUP } from './field-groups.ts'
 import { closeFilledFields, syncFieldPipelines } from './fields.ts'
+import { DAILY_TOKENS } from './history.ts'
 import { PENDING_LINK } from './issues.ts'
 import { type LoadArchive, loadArchive } from './load-archive.ts'
 import {
   type CaseLevel,
   type CheckCase,
   checkLists,
+  type LineCheck,
   type ListCheck,
   type LoadCheck,
   type PipelineCheck,
@@ -111,6 +120,12 @@ import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 //   решает человек, — отдельно (loadReviews).
 // - Важность задач (тикет 38): итог называет, какой вариант Pipedrive стал какой важностью CRM и
 //   какие не перенесены, с числом задач (prioritySummary); код выхода от этого не меняется.
+// - Участники сделок (тикет 36) — единственный список, который выгружается запросом на сделку: часами и
+//   сотнями тысяч единиц лимита. Он пишется в архив частями (fillParticipants), и продолжение
+//   спрашивает только сделки, которых в нём ещё нет. Расход и время — в журнале до первого запроса и
+//   в итоге (participantsSummary).
+// - Строки товаров (тикет 36): итог называет, чего в них CRM не хранит, и сколько строк не сошлось с
+//   суммой из Pipedrive (linesSummary); код выхода от этого не меняется.
 // - Группы полей (тикет 34): итог называет ключи полей без пары в таблице групп и их число
 //   (ungroupedSummary); код выхода от этого не меняется.
 // - Память не растёт с числом записей: длинные списки выгружаются сразу в файл и читаются из него
@@ -209,6 +224,13 @@ export interface LoadResult {
    * полей задач в архиве есть. null — задачи не записаны.
    */
   priorities: { dictionary: boolean; variants: PriorityCheck[] } | null
+  /**
+   * Участники сделок: сделок, за участниками которых ходили (все запуски), из них в этом запуске и
+   * сколько секунд. null — список не выгружали.
+   */
+  participants: { asked: number; now: number; seconds: number } | null
+  /** Строки товаров, записанные в CRM: что в них не так, как в Pipedrive. null — не записаны. */
+  lines: LineCheck | null
   /** Записанные поля без пары в таблице групп (field-groups.ts): ключи Pipedrive. */
   ungrouped: LoadCheck['ungrouped']
   pipelines: PipelineRow[]
@@ -926,6 +948,89 @@ async function putUserErrors(ctx: LoadContext, progress: LoadState): Promise<voi
   progress.results.set('user', { ...result, failed: [...result.failed, ...failed] })
 }
 
+// ─── Участники сделок ────────────────────────────────────────────────────────────────────────
+
+const percent = (part: number, whole: number) => Math.round((part * 1000) / whole) / 10
+/** Расход лимита на участников `deals` сделок. */
+const participantsCost = (deals: number) =>
+  `${deals * PARTICIPANTS_TOKENS} единиц лимита (${percent(deals * PARTICIPANTS_TOKENS, DAILY_TOKENS)} % дневных ${DAILY_TOKENS})`
+/** Время словами: до двух минут — секунды, до двух часов — минуты, дальше — часы. */
+function duration(seconds: number): string {
+  if (seconds < 120) return `${seconds} с`
+  if (seconds < 7200) return `${Math.ceil(seconds / 60)} мин`
+  return `${Math.round(seconds / 360) / 10} ч`
+}
+
+/** Строк без запроса в памяти между записями в архив: в этих строках только номера. */
+const PARTICIPANT_ROWS = 20
+
+/**
+ * Дополняет список `deal_participants` сделками, которых в нём нет: в архиве по строке на живую сделку,
+ * запрос — только где участников больше одного (deal-participants.ts). Ответы дописываются в архив
+ * каждые `step` запросов и при ошибке: повторно не спрашиваются.
+ */
+async function fillParticipants(
+  options: LoadOptions,
+  ctx: LoadContext,
+  archive: LoadArchive,
+  exists: boolean,
+  sameAccount: () => Promise<void>,
+): Promise<{ now: number; seconds: number; added: boolean }> {
+  const list = 'deal_participants'
+  const step = options.placeStep ?? PLACE_STEP
+  const known = new Set<number>()
+  for await (const raw of ctx.items(list)) known.add(recordId(raw) ?? 0)
+  async function* absent() {
+    const seen = new Set(known)
+    for await (const raw of ctx.items('deals')) {
+      const found = participantsAsk(raw)
+      if (!found || seen.has(found.record.id)) continue
+      seen.add(found.record.id)
+      yield found
+    }
+  }
+  let rows = 0
+  let wanted = 0
+  for await (const { ask } of absent()) {
+    rows += 1
+    if (ask) wanted += 1
+  }
+  if (rows === 0 && exists) return { now: 0, seconds: 0, added: false }
+  if (wanted > 0) {
+    await sameAccount()
+    options.log(
+      `Выгрузка из Pipedrive: ${list} — сделок с участниками ${wanted}, по запросу на сделку: ${participantsCost(wanted)}, не меньше ${duration(participantsSeconds(wanted))}`,
+    )
+  }
+  const from = options.now().getTime()
+  let gathered: unknown[] = []
+  let now = 0
+  let asked = 0
+  const flush = async () => {
+    const part = gathered
+    gathered = []
+    asked = 0
+    await archive.extend(list, part)
+  }
+  try {
+    for await (const found of absent()) {
+      gathered.push(found.ask ? await askParticipants(options.client, found) : found.record)
+      if (found.ask) {
+        now += 1
+        asked += 1
+      }
+      if (asked === step || gathered.length === step * PARTICIPANT_ROWS) await flush()
+    }
+  } catch (error) {
+    if (gathered.length > 0) await flush()
+    throw error
+  }
+  if (gathered.length > 0 || rows === 0) await flush()
+  ctx.changed(list)
+  const seconds = Math.ceil((options.now().getTime() - from) / 1000)
+  return { now, seconds, added: true }
+}
+
 // ─── Досвязывание ────────────────────────────────────────────────────────────────────────────
 
 /** Открытые PENDING_LINK проектов загрузки и аккаунта: сущность проблемы → id Pipedrive. */
@@ -969,18 +1074,20 @@ const hasId = (sets: IdSets, name: LoadEntity, id: number) => sets.get(name)?.ha
 const sumSizes = (sets: IdSets) => [...sets.values()].reduce((sum, ids) => sum + ids.size, 0)
 
 /**
- * Контакты и организации дочитанных сделок и организации дочитанных контактов (`redo`): их копии
- * нужны в проекте сделки, а при своей записи они о ней не знали.
+ * Контакты (и участники) и организации дочитанных сделок и организации дочитанных контактов (`redo`):
+ * их копии нужны в проекте сделки, а при своей записи они о ней не знали.
  */
 async function partiesOf(ctx: LoadContext, redo: IdSets): Promise<IdSets> {
   const parties: IdSets = new Map()
-  for (const def of [entityDef('deal'), entityDef('contact')]) {
+  for (const def of [entityDef('deal'), entityDef('deal_participant'), entityDef('contact')]) {
     const ids = new Set([...(redo.get(def.name) ?? []), ...(parties.get(def.name) ?? [])])
     const list = idList(def)
     if (ids.size === 0 || list === null) continue
     for await (const raw of ctx.items(list)) {
       if (!ids.has(recordId(raw) ?? 0)) continue
       for (const [name, refs] of Object.entries(def.references(raw))) {
+        // Сделку переписывать из-за её участников незачем.
+        if (name === 'deal') continue
         for (const id of refs) putId(parties, name as LoadEntity, id)
       }
     }
@@ -1016,8 +1123,10 @@ async function waitingRecords(
     for (const id of ids) {
       putId(work, def.name, id)
       const own = refs.get(id)
-      // Строк товаров ждёт сделка, которой нет в архиве: дочитать сделку.
-      if (!own && def.name === 'deal_product') need('deal', id)
+      // Товаров или участников ждёт сделка, которой нет в архиве: дочитать сделку.
+      if (!own && (def.name === 'deal_product' || def.name === 'deal_participant')) {
+        need('deal', id)
+      }
       for (const [ref, refIds] of Object.entries(own ?? {})) {
         const refDef = entityDef(ref as LoadEntity)
         if (!entities.has(refDef.name) || idList(refDef) === null) continue
@@ -1045,10 +1154,12 @@ async function waitingRecords(
  * запись досвязалась только сейчас (сделка дочитана на проходе 1, её контакт — на проходе 2,
  * задача сделки — после них).
  *
- * С дочитанной сделкой дочитываются её строки товаров, если их список уже выгружен (записаны они
- * или ещё нет): второй раз его не выгружают. Справочники и поля после дочитывания пишутся ещё раз, до самих записей: причина
+ * С дочитанной сделкой дочитываются её строки товаров и участники, если их списки уже выгружены
+ * (записаны они или ещё нет): второй раз их не выгружают. Справочники и поля после дочитывания пишутся ещё раз, до самих записей: причина
  * проигрыша, каталог товаров и поля заводятся по данным сделок, персон и организаций. Контакт и
- * организация дочитанной сделки — тоже ещё раз и раньше неё: в её проекте их копий могло не быть.
+ * организация дочитанной сделки — тоже ещё раз и раньше неё: в её проекте их копий могло не быть. Так
+ * же — контакты участников, которых ждёт сделка: их копии могла записать загрузка без списка участников
+ * (`--entities contact`).
  *
  * Досвязываются все записанные сущности загрузки, а не только выбранные в этом запуске: прерванное
  * досвязывание прошлого запуска — их. Дочитанная запись сначала в `redo` состояния, потом в
@@ -1107,16 +1218,30 @@ async function relink(
         if (added.length === 0) continue
         fetched = true
         let lines: unknown[] = []
+        let participants: unknown[] = []
         if (def.name === 'deal' && (await hasList(options.archiveRoot, run, 'deal_products'))) {
           lines = await fetchDealProducts(options.client, added)
           if (entities.has('deal_product')) {
             for (const raw of added) putId(redo, 'deal_product', recordId(raw) ?? 0)
           }
         }
+        if (
+          def.name === 'deal' &&
+          (await hasList(options.archiveRoot, run, 'deal_participants'))
+        ) {
+          participants = await fetchParticipants(options.client, added)
+          if (entities.has('deal_participant')) {
+            for (const raw of added) putId(redo, 'deal_participant', recordId(raw) ?? 0)
+          }
+        }
         await save()
-        // Строки — раньше сделки: прерванное между ними дочитает сделку ещё раз, а сделку без её
-        // строк в архиве уже ничто не выдало бы.
-        for (const [to, items] of [['deal_products', lines] as const, [list, added] as const]) {
+        // Строки и участники — раньше сделки: прерванное между ними дочитает сделку ещё раз, а сделку
+        // без её строк в архиве уже ничто не выдало бы.
+        for (const [to, items] of [
+          ['deal_products', lines] as const,
+          ['deal_participants', participants] as const,
+          [list, added] as const,
+        ]) {
           if (items.length === 0) continue
           await archive.append(to, items)
           ctx.changed(to)
@@ -1127,8 +1252,12 @@ async function relink(
       for (const name of ['dictionary', 'field'] as const) {
         if (entities.has(name)) await entityDef(name).write(ctx)
       }
-      for (const [name, ids] of await partiesOf(ctx, redo))
-        for (const id of ids) putId(work, name, id)
+    }
+    const known: IdSets = new Map(fetched || interrupted ? redo : [])
+    const participants = [known, work].flatMap((sets) => [...(sets.get('deal_participant') ?? [])])
+    known.set('deal_participant', new Set(participants))
+    for (const [name, ids] of await partiesOf(ctx, known)) {
+      for (const id of ids) putId(work, name, id)
     }
 
     for (const def of ENTITIES) {
@@ -1264,8 +1393,18 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // незаписанного — потеря (load-check.ts).
   if ((['task', 'note'] as const).some((name) => requested.has(name))) needed.add('deals')
   const archived: LoadResult['archived'] = []
+  let participants: Omit<NonNullable<LoadResult['participants']>, 'asked'> | null = null
   for (const def of ENTITIES) {
     const lists = def.lists.filter((l) => needed.has(l))
+    if (def.name === 'deal_participant') {
+      for (const list of lists) {
+        const exists = await hasList(root, run, list)
+        const { added, ...spent } = await fillParticipants(options, ctx, archive, exists, sameAccount)
+        participants = spent
+        archived.push({ list, count: await archive.count(list), fetched: added })
+      }
+      continue
+    }
     const missing: ArchiveList[] = []
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
     // Записанные без своего справочника (LATE_LISTS) — ещё раз: важность задач и метки контактов в
@@ -1471,6 +1610,8 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       dictionary: await hasList(root, run, 'activity_fields'),
       variants: check.priorities,
     },
+    participants: participants && { asked: check.asked, ...participants },
+    lines: check.lines,
     ungrouped: check.ungrouped,
     pipelines: await pipelineRows(ctx),
     issues: await openIssues(db, options.projects),
@@ -1690,6 +1831,39 @@ function prioritySection(result: LoadResult): string[] {
   return lines
 }
 
+/** Участники сделок строкой: сколько стоила их выгрузка. */
+export function participantsSummary({ participants }: LoadResult): string[] {
+  if (participants === null) return []
+  const { asked, now, seconds } = participants
+  return [
+    `Участники сделок: спрошено сделок ${asked} — ${participantsCost(asked)}; в этом запуске ${now} за ${duration(seconds)}. У остальных участник один — основной контакт`,
+  ]
+}
+
+/** Строки товаров: чего CRM не хранит и где её сумма строки не та, что в Pipedrive. */
+export function linesSummary({ lines }: LoadResult): string[] {
+  if (lines === null) return []
+  const out: string[] = []
+  const kinds = Object.entries(lines.leftovers).map(([kind, n]) => `${kind} — ${n}`)
+  if (kinds.length > 0) {
+    out.push(
+      `Строки товаров, у которых часть данных осталась в служебной таблице: ${kinds.join('; ')}`,
+    )
+  }
+  if (lines.differing === 0) return out
+  const sums = Object.entries(lines.cents).map(([currency, cents]) => `${money(cents)} ${currency}`)
+  const why = [
+    lines.otherDiscount > 0
+      ? `${lines.otherDiscount} сошлись бы, если бы скидка суммой считалась по другому правилу (AMOUNT_DISCOUNT_RULE)`
+      : '',
+    lines.untaxed > 0 ? `${lines.untaxed} — без налога` : '',
+  ].filter((part) => part !== '')
+  out.push(
+    `Сумма строки товара не та, что в Pipedrive: строк ${lines.differing} из ${lines.compared}, разница всего ${sums.join(', ')}${why.length > 0 ? `; ${why.join(', ')}` : ''}. Строки записаны, сумма сделки — из Pipedrive. Сделки: ${lines.deals.join(', ')}${lines.differing > lines.deals.length ? ' и другие' : ''}`,
+  )
+  return out
+}
+
 /** Поля без пары в таблице групп: сколько и какие — ключами, без названий. */
 export function ungroupedSummary({ ungrouped }: LoadResult): string[] {
   if (ungrouped.length === 0) return []
@@ -1756,9 +1930,12 @@ export function renderLoadReport(result: LoadResult): string {
     for (const e of result.relink.entities) lines.push(`| ${e.name} | ${outcomes(e.outcomes)} |`)
   }
   lines.push(...checkTable(result.checks), ...caseTable(result), ...prioritySection(result))
-  const ungrouped = ungroupedSummary(result)
-  if (ungrouped.length > 0) {
-    lines.push('', '## Группы полей', '', ...ungrouped.map((line) => `- ${line}.`))
+  for (const [title, summary] of [
+    ['Товары сделок', linesSummary(result)],
+    ['Участники сделок', participantsSummary(result)],
+    ['Группы полей', ungroupedSummary(result)],
+  ] as const) {
+    if (summary.length > 0) lines.push('', `## ${title}`, '', ...summary.map((l) => `- ${l}.`))
   }
   lines.push(
     '',
@@ -1816,6 +1993,8 @@ export function loadSummary(result: LoadResult): string[] {
     ...result.unrouted.filter((p) => p.skipped).map(unroutedLine),
     ...casesOf(result, 'note').map(caseLine),
     ...prioritySummary(result),
+    ...linesSummary(result),
+    ...participantsSummary(result),
     ...ungroupedSummary(result),
   )
   return lines

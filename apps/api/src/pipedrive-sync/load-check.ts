@@ -2,6 +2,14 @@ import { withProject } from '@alpi/db'
 import type { FieldEntity } from '@alpi/shared'
 import { sql } from 'kysely'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
+import {
+  otherPersons,
+  PARTICIPANT_ENTITY,
+  participantKey,
+  participantsOf,
+  participantsSettled,
+} from './deal-participants.ts'
+import { checkLineSum, lineLeftovers, toDealProduct } from './deal-products.ts'
 import { isOpenDeal, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   type EntityResult,
@@ -44,7 +52,10 @@ import { NO_OWNER } from './tasks.ts'
 // - Повтор id в списке — та же запись: считается в `repeated`, а не второй раз.
 // - Поле Pipedrive записывается, только когда у него есть значения (entities.ts, filledByProject).
 // - Тем же проходом считаются записанные задачи по вариантам важности (тикет 38) и записанные поля,
-//   которым не нашлась группа в таблице (тикет 34).
+//   которым не нашлась группа в таблице (тикет 34), и записанные строки товаров — чего в них CRM не
+//   хранит и сошлась ли их сумма с Pipedrive (тикет 36).
+// - Участники (тикет 36): строка списка — сделка. Записана, когда участники её копии такие, какими их
+//   записала бы загрузка; спрашивать участников у сделки с одним контактом незачем (NO_PARTICIPANTS).
 // - Итог — числа и id Pipedrive, без данных записей.
 
 /** Номеров записей в итоге на список и причину. */
@@ -71,6 +82,8 @@ export const PIPELINE_SKIPPED = 'воронку решено не перенос
 /** Контакт, который прежняя загрузка завела сделке без контакта, ещё жив (stub-contacts.ts). */
 export const STUB_LEFT = 'контакт-заглушка прежней загрузки остался'
 export const NO_PRODUCT_LINES = 'товаров сделки нет в архиве'
+export const NO_PARTICIPANTS = 'других участников нет'
+const DEAL_GONE = 'сделки уже нет в Pipedrive'
 const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
 const OWNER_UNLISTED = 'ответственного нет в списке пользователей'
 const PIPELINE_MISSING = 'воронка не записана'
@@ -165,6 +178,8 @@ export const REASONS: Record<string, Reason> = {
   [DICTIONARY_ONLY]: plain,
   'пишется товарами сделки': plain,
   'у сделок нет товаров': plain,
+  [NO_PARTICIPANTS]: plain,
+  [DEAL_GONE]: plain,
 }
 
 const UNKNOWN_REASON = rejected(
@@ -207,8 +222,28 @@ export interface PipelineCheck {
   skipped: boolean
 }
 
+/** Записанные строки товаров против Pipedrive (deal-products.ts). */
+export interface LineCheck {
+  /** Чего строка CRM не хранит (lineLeftovers) → строк. */
+  leftovers: Record<string, number>
+  /** Строк, у которых Pipedrive назвал сумму, и из них с другой суммой в CRM. */
+  compared: number
+  differing: number
+  /** Разница этих строк по модулю, в копейках: валюта → сумма. */
+  cents: Record<string, number>
+  /** Из `differing`: сошлись бы по другому правилу скидки суммой; без налога. */
+  otherDiscount: number
+  untaxed: number
+  /** Первые MAX_IDS сделок таких строк. */
+  deals: string[]
+}
+
 export interface LoadCheck {
   lists: ListCheck[]
+  /** null — товары сделок не записаны. */
+  lines: LineCheck | null
+  /** Сделок, за участниками которых ходили в Pipedrive. */
+  asked: number
   /** Воронки из списка «не переносить» — все; остальные без маршрута — с открытыми сделками. */
   pipelines: PipelineCheck[]
   /** Записанных задач по вариантам важности Pipedrive; null — задачи не записаны. */
@@ -244,11 +279,12 @@ const TABLES = {
   lead: { table: 'deal', keys: false },
   task: { table: 'task', keys: true },
   note: { table: 'note', keys: true },
-  // Своей корзины у строки товара нет: она там же, где её сделка.
+  // Своей корзины у строки товара и участника нет: они там же, где их сделка.
   deal_product: { table: 'deal', keys: false },
+  deal_participant: { table: 'deal', keys: false },
 } as const
 type CopyLink = keyof typeof TABLES
-type RecordLink = Exclude<CopyLink, 'deal_product'>
+type RecordLink = Exclude<CopyLink, 'deal_product' | 'deal_participant'>
 
 const FIELD_ISSUES = {
   deal_fields: ['deal', 'deal_field'],
@@ -330,8 +366,8 @@ async function copyStates(
 ): Promise<Map<string | number, CopyState>> {
   const { table, keys } = TABLES[link]
   const record =
-    link === 'deal_product'
-      ? sql`left join deal_product p on p.id = l.entity_id::uuid left join deal t on t.id = p.deal_id`
+    link === 'deal_product' || link === 'deal_participant'
+      ? sql`left join ${sql.table(link)} p on p.id = l.entity_id::uuid left join deal t on t.id = p.deal_id`
       : sql`left join ${sql.table(table)} t on t.id = l.entity_id::uuid`
   const byUser = keys
     ? sql`t.deleted_by is not null or t.deleted_by_api_key_id is not null`
@@ -605,6 +641,32 @@ export async function checkLists(
         return deletedDeals.has(deal) ? { skipped: 'сделка удалена в Pipedrive' } : 'missing'
       }
     }
+    if (list === 'deal_participants') {
+      const rows = await copyStates(ctx, PARTICIPANT_ENTITY)
+      const deals = await copies('deal')
+      const projects = projectsOf(ctx)
+      return async (raw, id) => {
+        const record = participantsOf(raw)
+        if (!record) return 'missing'
+        if (record.participants === null) return { skipped: DEAL_GONE }
+        const persons = otherPersons(record)
+        if (persons.length === 0) return { skipped: NO_PARTICIPANTS }
+        const deal = deals.get(record.id)
+        if (deal === BY_USER) return { skipped: PARENT_DELETED }
+        const code = blockingCode(`${PARTICIPANT_ENTITY}:${id}`)
+        if (code !== undefined) return { skipped: code }
+        if (skippedDeals.has(record.id)) return { skipped: PIPELINE_SKIPPED }
+        if (deletedDeals.has(record.id)) return { skipped: 'сделка удалена в Pipedrive' }
+        if (persons.every((person) => isLive(rows.get(participantKey(record.id, person))))) {
+          return 'written'
+        }
+        // Не все строки свои: участника слили с другим, добавили или убрали в CRM.
+        if (deal === undefined || !isLive(deal)) return 'missing'
+        if (deal === SEVERAL) return 'written'
+        const settled = await participantsSettled(ctx.db, projects[deal] ?? '', record)
+        return settled ? 'written' : 'missing'
+      }
+    }
     if (list === 'users') {
       const rows = await ctx.db.selectFrom('user').select('email').execute()
       const emails = new Set(rows.map((row) => row.email.toLowerCase()))
@@ -676,6 +738,33 @@ export async function checkLists(
 
   const ungrouped = new Map<FieldEntity, string[]>()
 
+  const lines: LineCheck = {
+    leftovers: {},
+    compared: 0,
+    differing: 0,
+    cents: {},
+    otherDiscount: 0,
+    untaxed: 0,
+    deals: [],
+  }
+  const checkLine = (raw: Raw) => {
+    for (const kind of lineLeftovers(toDealProduct(raw))) {
+      lines.leftovers[kind] = (lines.leftovers[kind] ?? 0) + 1
+    }
+    const sum = checkLineSum(raw)
+    if (sum === null) return
+    lines.compared += 1
+    if (sum.cents === null) return
+    lines.differing += 1
+    const currency = typeof raw.currency === 'string' ? raw.currency : 'без валюты'
+    lines.cents[currency] = (lines.cents[currency] ?? 0) + Math.abs(sum.cents)
+    if (sum.hint === 'discount') lines.otherDiscount += 1
+    if (sum.hint === 'tax') lines.untaxed += 1
+    const deal = String(raw.deal_id)
+    if (lines.deals.length < MAX_IDS && !lines.deals.includes(deal)) lines.deals.push(deal)
+  }
+  let asked = 0
+
   async function check(list: ArchiveList, entity: LoadEntity): Promise<ListCheck> {
     const out: ListCheck = {
       list,
@@ -708,6 +797,7 @@ export async function checkLists(
       const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
       note(list, raw)
       if (list === 'deal_products') withoutLines.delete(idField(raw, 'deal_id') ?? 0)
+      if (list === 'deal_participants' && raw.asked === true) asked += 1
       out.records += 1
       const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
       const key = idKey(id)
@@ -726,6 +816,7 @@ export async function checkLists(
       }
       out[verdict] += 1
       if (verdict === 'written' && list === 'activities') countPriority(raw.priority)
+      if (verdict === 'written' && list === 'deal_products') checkLine(raw)
       if (verdict === 'written' && has(FIELD_ISSUES, list)) {
         const [owner] = FIELD_ISSUES[list]
         const field = { name: String(raw.name), type: String(raw.type) }
@@ -759,7 +850,14 @@ export async function checkLists(
   }
   // Списки, по которым судят другие, — первыми; из них нужны и те, что сами не сверяются.
   const wanted = new Set<ArchiveList>()
-  const byDeals: LoadEntity[] = ['dictionary', 'field', 'deal_product', 'task', 'note']
+  const byDeals: LoadEntity[] = [
+    'dictionary',
+    'field',
+    'deal_product',
+    'deal_participant',
+    'task',
+    'note',
+  ]
   if (byDeals.some((name) => state.written.has(name))) wanted.add('deals')
   if (dealFields) for (const l of ['persons', 'organizations', 'leads'] as const) wanted.add(l)
   const checks = new Map<ArchiveList, ListCheck>()
@@ -772,6 +870,8 @@ export async function checkLists(
   }
   return {
     lists: ARCHIVE_LISTS.flatMap((list) => checks.get(list) ?? []),
+    lines: state.written.has('deal_product') ? lines : null,
+    asked,
     pipelines: [...pipelines.values()].sort((a, b) => a.id - b.id),
     priorities: state.written.has('task') ? [...priorities.values()] : null,
     ungrouped: [...ungrouped].map(([entity, keys]) => ({ entity, keys })),

@@ -77,12 +77,6 @@ export const DEAL_PRODUCTS_BATCH = 100
 
 export const DEAL_PRODUCTS_PATH = '/api/v2/deals/products'
 
-/**
- * Поле сделки v2, без которого все сделки запрашиваются за товарами: `include_fields` списка
- * сделок (тикет 15, probe.ts).
- */
-export const DEAL_PRODUCTS_INCLUDE_FIELDS = 'products_count'
-
 /** Сущность проблем; тип ссылки строки. */
 const ENTITY = DEAL_PRODUCT_ENTITY
 
@@ -287,7 +281,7 @@ export function checkLineSum(
 /**
  * Страницы строк товаров сделок Pipedrive, пачками по DEAL_PRODUCTS_BATCH сделок. Спрашиваются
  * только живые сделки с `products_count > 0` или без `products_count` (список сделок прочитан без
- * `include_fields`, DEAL_PRODUCTS_INCLUDE_FIELDS): у сделки с 0 товаров состав и так известен.
+ * `include_fields`, DEAL_INCLUDE_FIELDS): у сделки с 0 товаров состав и так известен.
  * Сначала читаются все сделки: в памяти — только их id.
  */
 export async function* dealProductPages(

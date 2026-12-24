@@ -22,13 +22,21 @@ import {
 } from './contacts.ts'
 import {
   DEAL_PRODUCTS_BATCH,
-  DEAL_PRODUCTS_INCLUDE_FIELDS,
   dealProductPages,
   fetchDealProducts,
   writeDealProducts,
 } from './deal-products.ts'
 import { dealPages, fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
+import {
+  askParticipants,
+  otherPersons,
+  type ParticipantsAsk,
+  participantsAsk,
+  participantsView,
+  readParticipants,
+  writeParticipants,
+} from './deal-participants.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
 import { REJECTED_ISSUES } from './issues.ts'
 import { labelFieldList, personLabels, syncLabelDictionary, writeDealLabels } from './labels.ts'
@@ -85,6 +93,7 @@ export const LOAD_ENTITIES = [
   'deal',
   'lead',
   'deal_product',
+  'deal_participant',
   'task',
   'note',
 ] as const
@@ -231,6 +240,7 @@ export const LONG_LISTS: ReadonlySet<ArchiveList> = new Set<ArchiveList>([
   'leads',
   'archived_leads',
   'deal_products',
+  'deal_participants',
   'activities',
   'notes',
 ])
@@ -358,6 +368,7 @@ export function createLoadContext(
     const indexer = dealIndexer()
     for await (const raw of items('deals')) indexer.addDeal(raw)
     for await (const raw of items('persons')) indexer.addPerson(raw)
+    for await (const raw of items('deal_participants')) indexer.addParticipants(raw)
     return { ...indexer.index, complete: true }
   })
   const routes = once(async () => {
@@ -377,7 +388,7 @@ export function createLoadContext(
     return found
   })
   const changed = (name: ArchiveList) => {
-    if (name === 'deals' || name === 'persons') index.reset()
+    if (name === 'deals' || name === 'persons' || name === 'deal_participants') index.reset()
     if (name === 'deals') skippedDeals.reset()
     if (name === 'deal_products') lines.reset()
   }
@@ -516,6 +527,23 @@ async function allPages(pages: AsyncIterable<unknown[]>): Promise<unknown[]> {
   const items: unknown[] = []
   for await (const page of pages) items.push(...page)
   return items
+}
+
+/** Счётчики сделки v2, без которых за товарами и участниками спрашиваются все сделки. */
+const DEAL_INCLUDE_FIELDS = 'products_count,participants_count'
+
+/** Строки участников живых сделок `rawDeals`; повтор сделки (открытые и архив) — последняя. */
+export async function fetchParticipants(
+  client: Pick<LoadClient, 'get'>,
+  rawDeals: Iterable<unknown> | AsyncIterable<unknown>,
+): Promise<unknown[]> {
+  const asks = new Map<number, ParticipantsAsk | null>()
+  for await (const raw of rawDeals) asks.set(recordId(raw) ?? 0, participantsAsk(raw))
+  const rows: unknown[] = []
+  for (const found of asks.values()) {
+    if (found) rows.push(found.ask ? await askParticipants(client, found) : found.record)
+  }
+  return rows
 }
 
 /** Справочник полей задач: в нём названия вариантов важности. */
@@ -869,18 +897,17 @@ export const ENTITIES: readonly EntityDef[] = [
     needs: ['users', 'deal_fields', 'deals'],
     cursorList: 'deals',
     issueEntity: 'deal',
-    // include_fields=products_count: без него за товарами спрашиваются все сделки (тикет 12).
     ...fetchBoth({
-      deals: (client) => dealPages(client, { include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS }),
+      deals: (client) => dealPages(client, { include_fields: DEAL_INCLUDE_FIELDS }),
     }),
     fetchChanged: async (client, since) => ({
       deals: await fetchDeals(client, {
-        include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS,
+        include_fields: DEAL_INCLUDE_FIELDS,
         ...v2Since(since),
       }),
     }),
     fetchOne: (client, id) =>
-      client.get(`/api/v2/deals/${id}`, { include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS }),
+      client.get(`/api/v2/deals/${id}`, { include_fields: DEAL_INCLUDE_FIELDS }),
     references: (raw) => {
       const refs: References = {}
       const person = idField(raw, 'person_id')
@@ -974,7 +1001,7 @@ export const ENTITIES: readonly EntityDef[] = [
     ...fetchBoth({ deal_products: (client, ctx) => dealProductPages(client, ctx.items('deals')) }),
     async fetchChanged(client, since) {
       const deals = await fetchDeals(client, {
-        include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS,
+        include_fields: DEAL_INCLUDE_FIELDS,
         ...v2Since(since),
       })
       return { deal_products: await fetchDealProducts(client, deals) }
@@ -1025,6 +1052,43 @@ export const ENTITIES: readonly EntityDef[] = [
               })
             }
           }
+        }
+      })
+    },
+  },
+  {
+    name: 'deal_participant',
+    linkTypes: ['deal_participant'],
+    lists: ['deal_participants'],
+    needs: ['deals', 'deal_participants'],
+    // Номер строки списка — сделка: по ней же проблема и досвязывание.
+    cursorList: 'deal_participants',
+    issueEntity: 'deal_participant',
+    // Загрузка выгружает список сама, частями (load.ts, fillParticipants).
+    fetchAll: async (client, ctx) => ({
+      deal_participants: await fetchParticipants(client, ctx.items('deals')),
+    }),
+    async fetchChanged(client, since) {
+      const query = { include_fields: DEAL_INCLUDE_FIELDS, ...v2Since(since) }
+      return { deal_participants: await fetchParticipants(client, await fetchDeals(client, query)) }
+    },
+    fetchOne: null,
+    references: (raw) => {
+      const record = readParticipants(raw)
+      return { deal: [record.id], contact: otherPersons(record) }
+    },
+    async write(ctx, only, progress) {
+      const skipped = await ctx.skippedDeals()
+      return writeInSteps(ctx, 'deal_participants', only, progress, async (part, result) => {
+        const records = part.map(readParticipants)
+        const view = await participantsView(
+          ctx.db,
+          records.map((record) => record.id),
+        )
+        for (const record of records) {
+          await recordWrite(result, record.id, () =>
+            writeParticipants(ctx.db, record, view, ctx.projects, skipped.has(record.id)),
+          )
         }
       })
     },
@@ -1131,8 +1195,8 @@ export function entityDef(name: LoadEntity): EntityDef {
  * Заполненность полей по проектам (тикет 08 — «поле заводится в проекте, где у него есть
  * значения»): ключи `<проект>:<сущность CRM>` → ключи полей с непустыми значениями. Сделка — в
  * проекте маршрута своей воронки, активный лид — в проекте по умолчанию; персона и организация — в проектах их сделок (организация —
- * ещё и персон), без сделок — в проекте по умолчанию, как projectTargets (contacts.ts) без
- * старых копий: на первичной загрузке их нет.
+ * ещё и персон), без сделок — в проекте по умолчанию, и ещё в проектах сделок, где персона —
+ * участник, как projectTargets (contacts.ts) без старых копий: на первичной загрузке их нет.
  */
 async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string>>> {
   const routes = await ctx.routes()
@@ -1162,7 +1226,9 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
   }
   const personProjects = (id: number) => {
     const own = viaDeals(index.persons.get(id))
-    return own.size > 0 ? own : new Set([fallback])
+    if (own.size === 0) own.add(fallback)
+    for (const project of viaDeals(index.participants.get(id))) own.add(project)
+    return own
   }
   for await (const raw of ctx.items('persons')) {
     for (const project of personProjects(recordId(raw) ?? 0)) fill(project, 'contact', raw)

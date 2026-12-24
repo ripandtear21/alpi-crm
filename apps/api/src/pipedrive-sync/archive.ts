@@ -44,6 +44,9 @@ export const ARCHIVE_LISTS = [
   'leads',
   'archived_leads',
   'deal_products',
+  // Участники (тикет 36): строка на сделку, только номера (deal-participants.ts). Список растёт по
+  // мере выгрузки: на каждую сделку — свой запрос.
+  'deal_participants',
   'activities',
   'notes',
 ] as const

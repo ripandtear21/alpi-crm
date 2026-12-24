@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { MAX_KEYS, phoneRow } from '../contacts/phones.ts'
 import { CONTACT_INFO_KEY, type ContactPipedriveInfo } from '../contacts/pipedrive-info.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
+import { otherPersons, participantsOf } from './deal-participants.ts'
 import {
   fillCustomValues,
   mapCustomValues,
@@ -332,6 +333,8 @@ export interface DealIndex {
   persons: Map<number, ReadonlySet<number>>
   /** id организации → id воронок её сделок. */
   organizations: Map<number, ReadonlySet<number>>
+  /** id персоны → id воронок сделок, где она — участник, а не основной контакт (тикет 36). */
+  participants: Map<number, ReadonlySet<number>>
   /** id организации → id её персон. */
   organizationPersons: Map<number, Set<number>>
   /**
@@ -346,6 +349,7 @@ export function dealIndexer() {
   const index: DealIndex = {
     persons: new Map(),
     organizations: new Map(),
+    participants: new Map(),
     organizationPersons: new Map(),
   }
   // Разных наборов воронок — единицы, а персон — 150 тысяч: набор хранится один на всех.
@@ -367,6 +371,12 @@ export function dealIndexer() {
       if (deal.is_deleted) return
       if (deal.person_id) add(index.persons, deal.person_id, deal.pipeline_id)
       if (deal.org_id) add(index.organizations, deal.org_id, deal.pipeline_id)
+    },
+    /** Строка списка `deal_participants`. */
+    addParticipants(raw: unknown): void {
+      const record = participantsOf(raw)
+      if (!record || record.pipeline_id === null) return
+      for (const person of otherPersons(record)) add(index.participants, person, record.pipeline_id)
     },
     /** Нужны `id`, `org_id`. */
     addPerson(raw: unknown): void {
@@ -409,6 +419,19 @@ export interface ProjectTarget {
   addOwnerMember: boolean
 }
 
+/** Проекты воронок `pipelines` по маршрутам `routes` (воронка → проект). */
+function routed(routes: ReadonlyMap<number, string>, pipelines: ReadonlySet<number> | undefined) {
+  const found = new Set<string>()
+  for (const pipeline of pipelines ?? []) {
+    const project = routes.get(pipeline)
+    if (project) found.add(project)
+  }
+  return found
+}
+
+const routesOf = async (db: Kysely<Database>) =>
+  new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
+
 /** Проекты сделок записи по указателю (сделок её персон — тоже) → право завести участие владельцу. */
 async function dealProjects(
   db: Kysely<Database>,
@@ -417,15 +440,8 @@ async function dealProjects(
   index: DealIndex,
 ): Promise<Map<string, boolean>> {
   const targets = new Map<string, boolean>()
-  const routes = new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
-  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
-    const found = new Set<string>()
-    for (const pipeline of pipelines ?? []) {
-      const project = routes.get(pipeline)
-      if (project) found.add(project)
-    }
-    return found
-  }
+  const routes = await routesOf(db)
+  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => routed(routes, pipelines)
   const own = viaDeals(
     entity === 'contact' ? index.persons.get(pipedriveId) : index.organizations.get(pipedriveId),
   )
@@ -483,6 +499,8 @@ export async function atHome(
  * - проекты маршрутов воронок её сделок по указателю `index` (из архива) — да;
  * - у организации — проекты её персон (их сделок; персона без сделок — проект по умолчанию) —
  *   нет: организация попала туда только ради копии контакта;
+ * - проекты сделок, где персона — участник, а не основной контакт, — нет; у организации — проекты
+ *   сделок, где участвуют её персоны, — тоже нет. На остальные проекты записи они не влияют;
  * - проекты, где копия уже есть (её поставили прежние проходы), — нет;
  * - запись больше никуда не попала — проект по умолчанию, да.
  * Без `index` (опрос изменений) — только копии в CRM. Воронка без маршрута в счёт не идёт: её
@@ -525,6 +543,14 @@ export async function projectTargets(
     targets.has(await defaultProject())
   ) {
     put(await defaultProject(), true)
+  }
+  if (index && index.participants.size > 0) {
+    const routes = await routesOf(db)
+    const persons =
+      entity === 'contact' ? [pipedriveId] : (index.organizationPersons.get(pipedriveId) ?? [])
+    for (const person of persons) {
+      for (const projectId of routed(routes, index.participants.get(person))) put(projectId, false)
+    }
   }
   return [...targets]
     .map(([projectId, addOwnerMember]) => ({ projectId, addOwnerMember }))
@@ -1021,11 +1047,11 @@ async function moveContacts(
 }
 
 /**
- * Объединение персон: сделки (основной контакт), люди задач и заметки проигравшего контакта — на
- * контакт-победителя, до корзины проигравшего (тикет 16, ревью круга 1). Pipedrive переносит их
+ * Объединение персон: сделки (основной контакт и участники), люди задач и заметки проигравшего
+ * контакта — на контакт-победителя, до корзины проигравшего (тикет 16, ревью круга 1). Pipedrive переносит их
  * сам, но версия сделки, задачи и заметки при этом может не меняться — опрос и сверка их не
  * перепишут, и сделка осталась бы на контакте в корзине. Человек задачи, который уже есть у
- * задачи победителем, не дублируется.
+ * задачи победителем, не дублируется; участник — тоже, и основным контактом той же сделки.
  */
 async function moveContactRefs(
   trx: Transaction<Database>,
@@ -1037,6 +1063,17 @@ async function moveContactRefs(
     .set({ primary_contact_id: winner.id })
     .where('primary_contact_id', '=', loser.id)
     .execute()
+  await sql`
+    update deal_participant p set contact_id = ${winner.id}::uuid
+    where p.contact_id = ${loser.id}::uuid
+      and not exists (
+        select 1 from deal_participant o where o.deal_id = p.deal_id and o.contact_id = ${winner.id}::uuid
+      )
+      and not exists (
+        select 1 from deal d where d.id = p.deal_id and d.primary_contact_id = ${winner.id}::uuid
+      )
+  `.execute(trx)
+  await trx.deleteFrom('deal_participant').where('contact_id', '=', loser.id).execute()
   await trx
     .insertInto('task_contact')
     .columns(['project_id', 'task_id', 'contact_id'])
