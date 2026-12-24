@@ -606,15 +606,16 @@ describe('контакты, организации, заметки и справ
         const remove = await client.api('DELETE', `/v1/contacts/${contactA}/notes/${note}`)
         expect(remove.status).toBe(403)
       }
-      // Пользователь с правом «удалять» не меняет заметку ключа (только автор), но удалить может.
+      // Пользователь с правом «удалять» меняет и удаляет заметку ключа, автор — по-прежнему ключ
+      // (тикет crm-deals/30).
       expect(
-        (
+        await json<NoteView>(
           await admin.api('PUT', `/v1/contacts/${contactA}/notes/${created.id}`, {
             project: projectA,
             body: { text: 'Адмін' },
-          })
-        ).status,
-      ).toBe(403)
+          }),
+        ),
+      ).toMatchObject({ text: 'Адмін', authorApiKeyId: full.id, editedByName: expect.any(String) })
       const keyNote = await json<NoteView>(
         await full.api('POST', `/v1/contacts/${contactA}/notes`, {
           body: { text: 'Видалить адміністратор' },
@@ -628,9 +629,15 @@ describe('контакты, организации, заметки и справ
           })
         ).status,
       ).toBe(204)
+      // Удаление человеком — тоже корзина.
       expect(
-        await h.owner.selectFrom('note').select('id').where('id', '=', keyNote.id).execute(),
-      ).toEqual([])
+        await h.owner
+          .selectFrom('note')
+          .select(['deleted_by', 'deleted_by_api_key_id'])
+          .where('id', '=', keyNote.id)
+          .where('deleted_at', 'is not', null)
+          .execute(),
+      ).toEqual([{ deleted_by: admin.id, deleted_by_api_key_id: null }])
 
       const edited = await json<NoteView>(
         await full.api('PATCH', `/v1/contacts/${contactA}/notes/${created.id}`, {

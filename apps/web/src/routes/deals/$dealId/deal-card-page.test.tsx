@@ -860,7 +860,7 @@ describe('карточка сделки: лента', () => {
     expect(timeline.items.filter((item) => item.kind === 'note')).toHaveLength(3)
   })
 
-  it('заметка ключа API — название ключа с пометкой «ключ API», без «Змінити»', async () => {
+  it('заметка ключа API — название ключа с пометкой «ключ API»; с правом «видаляти» её можно изменить', async () => {
     await renderCard({
       timeline: fakeTimelineApi([
         {
@@ -880,7 +880,7 @@ describe('карточка сделки: лента', () => {
     })
     const [item] = within(await historyList()).getAllByRole('listitem')
     expect(item?.textContent).toContain('Інтеграція n8n (ключ API)')
-    expect(within(item as HTMLElement).queryByRole('button', { name: 'Змінити' })).toBeNull()
+    expect(within(item as HTMLElement).getByRole('button', { name: 'Змінити' })).toBeTruthy()
   })
 
   it('файл больше 25 МБ отклоняется до отправки', async () => {

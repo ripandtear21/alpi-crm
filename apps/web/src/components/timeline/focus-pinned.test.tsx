@@ -251,10 +251,11 @@ describe('закреплённые заметки: «Історія» и «Фо�
     })
   })
 
-  it('без права менять запись: ни «Закріпити», ни «Змінити», ни «Відкріпити»', async () => {
+  it('без права менять запись: ни «Закріпити», ни «Відкріпити»; «Змінити» — только чужую по праву «видаляти»', async () => {
     const timeline = fakeTimelineApi([note('Своя закріплена'), note('Чужа вільна', OTHER)])
     await timeline.pinNote('project-1', 'deals', ids.deal, timeline.items[0]?.id ?? '', true)
-    // Право «видаляти» чужие заметки без права менять запись: удалить можно, закрепить — нет.
+    // Право «видаляти» без права менять запись: чужую заметку можно изменить и удалить (тикет
+    // crm-deals/30), закрепить — нет.
     renderCard({ timeline, canWrite: false, canDeleteOthers: true })
     const card = await pinnedCard('Своя закріплена')
     expect(within(card).queryByRole('button', { name: 'Змінити' })).toBeNull()
@@ -268,7 +269,7 @@ describe('закреплённые заметки: «Історія» и «Фо�
         .getAllByRole('menuitem')
         .map((item) => item.textContent),
     ).toEqual(['Видалити нотатку'])
-    expect(within(free).queryByRole('button', { name: 'Змінити' })).toBeNull()
+    expect(within(free).getByRole('button', { name: 'Змінити', hidden: true })).toBeTruthy()
     // Счётчик — у поля заметки, а его без права нет.
     expect(screen.queryByText(/Закріплено \d+\/100/)).toBeNull()
   })

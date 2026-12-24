@@ -1,6 +1,5 @@
 import { fullPermissions, type Page } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { TimelinePage } from '../timeline/timeline.ts'
 import {
   type ApiHarness,
   type Method,
@@ -9,6 +8,7 @@ import {
 } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
+import type { TimelinePage } from '../timeline/timeline.ts'
 import type { NoteVersion, NoteView } from './notes.ts'
 
 // Чужая заметка (тикет crm-deals/30; .scratch/crm-mvp/spec.md, 13.0.5, пункт 26) на настоящем
@@ -155,8 +155,10 @@ describe('чужая заметка', () => {
       expect(Date.parse(edited.editedAt ?? '')).toBeGreaterThanOrEqual(
         Date.parse(created.createdAt),
       )
-      const list = await json<Page<NoteView>>(await call(author, 'GET', `/v1/deals/${dealId}/notes`))
-      expect(list.data).toEqual([edited])
+      const list = await json<Page<NoteView>>(
+        await call(author, 'GET', `/v1/deals/${dealId}/notes`),
+      )
+      expect(list.data).toMatchObject([edited])
       const timeline = await json<TimelinePage>(
         await call(author, 'GET', `/v1/deals/${dealId}/timeline?type=note`),
       )
@@ -310,7 +312,12 @@ describe('чужая заметка', () => {
       })
       expect((await call(author, 'POST', `${path}/restore`)).status).toBe(403)
       expect((await call(head, 'POST', `${path}/restore`)).status).toBe(200)
-      expect(await json<NoteView>(await call(author, 'GET', path))).toEqual(edited)
+      expect(await json<NoteView>(await call(author, 'GET', path))).toMatchObject({
+        text: 'Виправлено',
+        authorId: author.id,
+        editedAt: edited.editedAt,
+        editedByName: 'Олена Керівна',
+      })
       expect((await json<Page<NoteVersion>>(await history(author, path))).data).toHaveLength(1)
     })
 

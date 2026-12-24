@@ -359,11 +359,12 @@ describe('слияние контактов с откатом', () => {
         ],
         phones: [fresh],
         emails: [e2],
-        deals: 1,
-        participations: 1,
+        // Чужие сделки перейдут, но числа их не видно — только признак (тикет crm-deals/30).
+        deals: 0,
+        participations: 0,
         notes: 1,
         files: 1,
-        dealsOutOfScope: 2,
+        dealsHidden: true,
       })
       // Предпросмотр ничего не пишет.
       expect((await contactRow(second.id))?.merged_into_id).toBeNull()

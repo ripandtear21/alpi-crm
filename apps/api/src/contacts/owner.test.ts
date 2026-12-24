@@ -234,14 +234,18 @@ describe('владелец контакта и организации', () => {
       ).rejects.toThrow(/contact_owner_fkey/)
     })
 
-    it('владелец не расширяет охват: контакт чужого владельца менеджер «свої» не видит', async () => {
+    // Прежде владелец охвата не давал (тикет crm-pipedrive-look/46); отменено 2026-12-24, 13.0.5,
+    // тикет crm-deals/30. Все места — owner-scope.test.ts.
+    it('владение открывает контакт: менеджер «свої» видит созданный другим, но свой, а чужой — нет', async () => {
       const foreign = await json<ContactView>(
         await contact(colleague, { ownerId: manager.id }),
         201,
       )
       expect(foreign.ownerId).toBe(manager.id)
       const res = await call(manager, 'GET', `/v1/contacts/${foreign.id}`)
-      expect(res.status).toBe(404)
+      expect(res.status).toBe(200)
+      const theirs = await json<ContactView>(await contact(colleague), 201)
+      expect((await call(manager, 'GET', `/v1/contacts/${theirs.id}`)).status).toBe(404)
     })
   })
 
@@ -356,7 +360,10 @@ describe('владелец контакта и организации', () => {
 
     it('контакты: «я» у менеджера — он сам (в его охвате)', async () => {
       const own = await json<ContactView>(await contact(manager, { firstName: `${tag} свій` }), 201)
-      expect(await contactIds(manager, { field: 'owner', op: 'eq', value: 'me' })).toEqual([own.id])
+      expect(await contactIds(manager, { field: 'owner', op: 'eq', value: 'me' })).toEqual(
+        // Контакт, созданный другим, но с ним во владельцах, — тоже его (тикет crm-deals/30).
+        [mine, own.id].sort(),
+      )
     })
 
     it('организации: «Власник = я» и «порожньо»', async () => {

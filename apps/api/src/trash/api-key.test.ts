@@ -283,6 +283,7 @@ describe('корзина по ключу API', () => {
         deals: [expect.objectContaining({ id: deals })],
         choices: ['keep', 'trash'],
         registrations: 0,
+        registrationsHidden: false,
       })
       expect(await refusal(await full.api('DELETE', `/v1/contacts/${contacts}`))).toMatchObject({
         status: 409,
