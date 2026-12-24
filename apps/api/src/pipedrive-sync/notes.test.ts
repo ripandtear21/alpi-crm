@@ -672,7 +672,7 @@ describe('запись', () => {
     expect(await noteCount()).toBe(count)
   })
 
-  it('сделку перенесли в другой проект — та же версия заметки доделывает перенос', async () => {
+  it('сделку перенесли в другой проект — любая версия заметки доделывает перенос', async () => {
     await upsertNote(ctx(), note(5070, { deal_id: 1006, update_time: T2 }))
     const old = await noteIn(5070, alpi)
     // Сделка ушла во «Франч»: в ALPI её копия в корзине, во «Франче» — новая.
@@ -686,17 +686,21 @@ describe('запись', () => {
         update_time: '2025-02-01T08:00:00Z',
       }),
     )
-    // Старая версия ничего не делает.
-    const stale = await upsertNote(ctx(), note(5070, { deal_id: 1006, update_time: T1 }))
-    expect(stale.map((w) => w.outcome)).toEqual(['unchanged'])
-    expect((await noteCopies(5070)).size).toBe(1)
-
-    const writes = await upsertNote(ctx(), note(5070, { deal_id: 1006, update_time: T2 }))
+    // Опоздавшая версия переносит копию новее себя, но не меняет её (тикет 41).
+    const writes = await upsertNote(
+      ctx(),
+      note(5070, { deal_id: 1006, content: '<p>Старе</p>', update_time: T1 }),
+    )
     expect(writes.map((w) => [w.projectId, w.outcome])).toEqual([
       [franch, 'created'],
       [alpi, 'trashed'],
     ])
-    expect((await noteIn(5070, franch)).deal_id).toBe(await linkedOrThrow('deal', 1006, franch))
+    const moved = await noteIn(5070, franch)
+    expect([moved.deal_id, moved.text, iso(moved.updated_at)]).toEqual([
+      await linkedOrThrow('deal', 1006, franch),
+      old.text,
+      at(T2),
+    ])
     expect((await noteById(old.id)).deleted_at).not.toBeNull()
     // Повтор — без изменений.
     const again = await upsertNote(ctx(), note(5070, { deal_id: 1006, update_time: T2 }))

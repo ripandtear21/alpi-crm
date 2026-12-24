@@ -111,6 +111,9 @@ export const STANDARD_FIELDS_KEY = 'standard_fields'
  */
 export const DEAL_PRODUCTS_KEY = 'deal_products'
 
+/** Ключ `pipedrive_unmapped.data` задачи и заметки, приехавших из другого проекта (carried.ts). */
+export const CARRIED_KEY = 'carried'
+
 /** Путь описаний полей сущности CRM в API v2. */
 const PD_FIELD_PATHS: Record<FieldEntity, string> = {
   deal: '/api/v2/dealFields',
@@ -869,6 +872,7 @@ export type UnmappedSection =
   | typeof CUSTOM_FIELDS_KEY
   | typeof STANDARD_FIELDS_KEY
   | typeof DEAL_PRODUCTS_KEY
+  | typeof CARRIED_KEY
   /** Метки и мессенджеры персоны (ContactPipedriveInfo): их показывает карточка контакта. */
   | typeof CONTACT_INFO_KEY
 

@@ -25,6 +25,7 @@ import {
   isoMicros,
   timeKey,
 } from '../filters/page.ts'
+import { memberName } from '../members/active-member.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import {
   ENTITY_COLUMN,
@@ -116,7 +117,10 @@ export interface NoteView {
   updatedAt: string
   /** Когда текст меняли последний раз; null — не меняли (тикет crm-deals/30). */
   editedAt: string | null
-  /** Кто изменил последним: имя пользователя или название ключа. */
+  /**
+   * Кто изменил последним: имя пользователя или название ключа; null — он в этом проекте не состоит
+   * (memberName).
+   */
   editedByName: string | null
   /** Закреплена с этого момента; null — не закреплена (тикет crm-pipedrive-look/02). */
   pinnedAt: string | null
@@ -197,7 +201,9 @@ function selectNotes(c: Ctx, entity: EntityRef, { trashed = false, start = false
     ])
     .select((start ? noteStartOf('note.text') : sql<string>`note.text`).as('text'))
     .select(sql<string | null>`coalesce("user".name, api_key.name)`.as('author_name'))
-    .select(sql<string | null>`coalesce(editor.name, editor_key.name)`.as('editor_name'))
+    .select(
+      sql<string | null>`coalesce(${memberName('editor')}, editor_key.name)`.as('editor_name'),
+    )
     .select(isoMicros('note.created_at').as('cursor_at'))
     .where(ENTITY_COLUMN[entity.type], '=', entity.id)
     .where('note.deleted_at', trashed ? 'is not' : 'is', null)

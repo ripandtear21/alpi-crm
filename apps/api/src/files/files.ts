@@ -22,6 +22,7 @@ import {
 import { emitAttachedEvent } from '../events/attached-events.ts'
 import { decodePageCursor, encodePageCursor, isoMicros } from '../filters/page.ts'
 import { problem } from '../http/problem.ts'
+import { memberName } from '../members/active-member.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
 import {
@@ -36,7 +37,8 @@ import {
   targetValues,
 } from '../timeline/entity.ts'
 import { restoreAttached, trashAttached } from '../trash/attached.ts'
-import { deleteContentAfterCommit } from './content.ts'
+import { trashedBySomeone } from '../trash/mark.ts'
+import { deleteContentAfterCommit, rememberRemoved } from './content.ts'
 import { readExternalUrl } from './external-url.ts'
 import { fileRoutes, MAX_FILE_BYTES, MAX_FILE_NAME_LENGTH } from './openapi.ts'
 import { contentTypeSniffer } from './sniff.ts'
@@ -97,7 +99,7 @@ export interface FileView {
   authorId: string | null
   /** Автор — ключ API; иначе null. */
   authorApiKeyId: string | null
-  /** Имя пользователя или название ключа. */
+  /** Имя пользователя или название ключа; null — автор в этом проекте не состоит (memberName). */
   authorName: string | null
   createdAt: string
 }
@@ -138,7 +140,7 @@ function selectFiles(c: Ctx, entity: EntityRef, { trashed = false } = {}) {
     .leftJoin('user', 'user.id', 'file.author_id')
     .leftJoin('api_key', 'api_key.id', 'file.author_api_key_id')
     .selectAll('file')
-    .select(sql<string | null>`coalesce("user".name, api_key.name)`.as('author_name'))
+    .select(sql<string | null>`coalesce(${memberName('user')}, api_key.name)`.as('author_name'))
     .select(isoMicros('file.created_at').as('cursor_at'))
     .where(ENTITY_COLUMN[entity.type], '=', entity.id)
     .where('file.deleted_at', trashed ? 'is not' : 'is', null)
@@ -443,7 +445,10 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
     .executeTakeFirst()
   deleteContentAfterCommit(c.get('db'), storage, file)
   // Одновременное второе удаление строки уже не нашло — второго события нет.
-  if (numDeletedRows > 0n) await emitAttachedEvent(authorOf(c), 'file.trashed', file.id, file)
+  if (numDeletedRows > 0n) {
+    await rememberRemoved(c.get('db'), [file.id])
+    await emitAttachedEvent(authorOf(c), 'file.trashed', file.id, file)
+  }
   return ok(null)
 }
 
@@ -472,6 +477,7 @@ async function purgeFile(c: Ctx, type: EntityType, storage: FileStorage): Promis
   if (!found.ok) return found
   const { file } = found.value
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
+  if (trashedBySomeone(file)) await rememberRemoved(c.get('db'), [file.id])
   deleteContentAfterCommit(c.get('db'), storage, file)
   return ok(null)
 }
