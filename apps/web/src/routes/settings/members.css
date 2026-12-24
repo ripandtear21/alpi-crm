@@ -201,3 +201,35 @@
 .transfer-dialog p {
   margin: 0;
 }
+
+/* Ключи API отключённого: название и последнее использование, «Відкликати» справа; длинное
+   название переносится, а кнопка остаётся на месте. */
+.member-keys,
+.member-keys ul {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.member-keys h3 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+
+.member-keys ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.member-keys li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-3);
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
+.member-keys li .members__hint {
+  display: block;
+}

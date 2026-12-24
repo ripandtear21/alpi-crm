@@ -32,6 +32,8 @@ export interface ApiKeysApi {
   /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
   access(projectId: string): Promise<ProjectAccess>
   list(projectId: string): Promise<ApiKeySummary[]>
+  /** Действующие ключи, которые создал пользователь (тикет crm-build/29). */
+  activeOf(projectId: string, userId: string): Promise<ApiKeySummary[]>
   roles(projectId: string): Promise<RoleSummary[]>
   create(projectId: string, input: ApiKeyCreateInput): Promise<ApiKeyWithSecret>
   reissue(projectId: string, keyId: string): Promise<ApiKeyWithSecret>
@@ -75,6 +77,8 @@ export function createApiKeysApi(
   return {
     access: projectAccess(fetchImpl),
     list: (projectId) => send(projectId, 'GET', '/v1/api-keys'),
+    activeOf: (projectId, userId) =>
+      send(projectId, 'GET', `/v1/api-keys?activeOf=${encodeURIComponent(userId)}`),
     roles: (projectId) => send(projectId, 'GET', '/roles'),
     create: (projectId, input) => send(projectId, 'POST', '/v1/api-keys', input),
     reissue: (projectId, keyId) => send(projectId, 'POST', `/v1/api-keys/${keyId}/reissue`),
