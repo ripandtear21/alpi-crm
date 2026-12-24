@@ -13,7 +13,7 @@ Kind: pr · Epic: crm-integrations-api · Ticket: 30 · PR: - · Language: ru
 
 ## 2. Автор файла — человек или ключ, ровно один
 
-Code: `packages/db/migrations/0086_file_api_key_author.ts:21-28` · key lines: 24, 25, 26, 27
+Code: `packages/db/migrations/0086_file_api_key_author.ts:22-29` · key lines: 25, 26, 27, 28
 ```ts
   await sql`
     alter table file
@@ -33,7 +33,7 @@ Code: `packages/db/migrations/0086_file_api_key_author.ts:21-28` · key lines: 2
 
 ## 3. Ключ убирает файл в корзину, а не стирает
 
-Code: `apps/api/src/files/files.ts:426-441` · key lines: 427, 433, 434, 436
+Code: `apps/api/src/files/files.ts:424-439` · key lines: 425, 431, 432, 434
 ```ts
   const { entity, file } = found.value
   if (!entityCan(c, type, ownedBy(c, file) ? 'edit' : 'delete')) {
@@ -43,7 +43,7 @@ Code: `apps/api/src/files/files.ts:426-441` · key lines: 427, 433, 434, 436
   if (!writable.ok) return writable
   const actor = c.get('actor')
   if (actor.type === 'api_key') {
-    const deletedAt = await trashAttached(c.get('db'), 'file', file.id, actor)
+    const deletedAt = await trashAttached(c.get('db'), 'file', file.id, requestAuthor(actor))
     if (!deletedAt) return refuse(404, 'FILE_NOT_FOUND')
     await recordTrash(c, file.id, null, deletedAt)
     return ok(null)
@@ -140,7 +140,7 @@ Code: `apps/api/src/history/undo/engine.ts:373-386` · key lines: 377, 379, 382,
 
 ## 7. Участники и основной контакт проверяются вместе
 
-Code: `apps/api/src/history/key-undo/deal-people.ts:138-148` · key lines: 145, 146, 147
+Code: `apps/api/src/history/key-undo/deal-people.ts:140-150` · key lines: 147, 148, 149
 ```ts
 function refusalOf(
   field: PeopleField,
@@ -161,18 +161,72 @@ function refusalOf(
 - Требование: [Что сделать, п. 2 и 9](../issues/30-api-missing-actions.md#что-сделать)
 - Риски и пробелы test-ов: предпросмотр показывает участников числом и ролями, без имён.
 
-## 8. Что сознательно не меняли
+## 8. Перенесённый номер не пропадает у обоих контактов
+
+Code: `apps/api/src/history/key-undo/contact-keys.ts:329-334` · key lines: 332, 333
+```ts
+    const keeps = (id: string, slot: string): boolean => {
+      const draft = drafts.get(id)
+      const back = draft?.back.get(slot.slice(0, slot.indexOf(':')) as KeyField)
+      if (back) return back.has(slot)
+      return draft?.leaves === undefined && (holders.get(slot)?.has(id) ?? false)
+    }
+```
+
+- Что делает: решает, останется ли телефон или email у контакта после отмены. Контакт, которого отмена сама вернёт из корзины, считается хозяином номера, а тот, кого она в корзину кладёт, — нет.
+- Почему здесь: `history/key-undo/` назван в тикете. Перенос номера между контактами решает эта же часть.
+- Без него: ключ перенёс телефон с одного контакта на другой и убрал второй, а первый потом правил человек. Отмена вернула бы второй контакт уже без номера, и его не было бы ни у кого.
+- Требование: [Что сделать, п. 9](../issues/30-api-missing-actions.md#что-сделать)
+- Риски и пробелы test-ов: случай проверен отдельно для телефона и для email. Номер, который был и у третьего контакта, проверяют прежние тесты.
+
+## 9. Товар ключа уходит из сделки раньше её возврата
+
+Code: `apps/api/src/history/key-undo/parts.ts:342-365` · key lines: 349, 355, 360
+```ts
+  async settle(trx, plans, operationIds) {
+    const ids = plans.flatMap((p) => (p.action.kind === 'trash' ? [p.ref.entityId] : []))
+    if (ids.length === 0) return [...plans]
+    const lines = await lineRows(trx, ids)
+      .innerJoin('deal', 'deal.id', 'deal_product.deal_id')
+      .where('deal.deleted_at', 'is not', null)
+      .execute()
+    const own = await trashedByOperations(
+      trx,
+      'deal',
+      lines.map((line) => line.deal_id),
+      operationIds,
+    )
+    const closed = new Set(lines.flatMap((line) => (own.has(line.deal_id) ? [] : [line.id])))
+    return plans.map((plan) =>
+      closed.has(plan.ref.entityId)
+        ? {
+            ref: plan.ref,
+            items: [skipWhole(plan.ref, 'TRASHED_AFTER')],
+            action: { kind: 'none' },
+          }
+        : plan,
+    )
+  },
+```
+
+- Что делает: сделку убрали сами отменяемые запросы ключа — его товар уходит из неё ещё в корзине. Убрал кто-то другой — строка остаётся, и предпросмотр говорит то же.
+- Почему здесь: у каждого вида записи своя часть отмены, строки товаров — эта.
+- Без него: ключ добавил товар в сделку и убрал её. Отмена получала отказ на строке, потом возвращала сделку с товаром ключа и изменённой суммой, а повторить отмену нельзя.
+- Требование: [Что сделать, п. 9](../issues/30-api-missing-actions.md#что-сделать)
+- Риски и пробелы test-ов: сделка с сотнями строк не проверялась на скорость.
+
+## 10. Что сознательно не меняли
 
 - Человек стирает файл сразу, как раньше.
 - Ключу по-прежнему закрыты окончательное удаление, очистка и список корзины, люди, роли, ключи, адреса событий, объединение и массовые действия.
 - Права ролей, изоляция проектов, скрытые группы полей, режим зеркала и предел частоты запросов.
 - Синхронизация с Pipedrive: запись, убранная ключом, ведёт себя как убранная человеком.
 
-## 9. Как проверено
+## 11. Как проверено
 
 - Тесты затронутых модулей — по одному файлу, у каждого exit 0. Полный `pnpm test` локально не запускался, его выполняет CI.
 - Новые файлы тестов: `files/api-key.test.ts`, `trash/api-key.test.ts`, `history/key-undo/actions.test.ts`, `packages/db/src/file-api-key-author.test.ts`.
-- Мутанты своих правил: 8 мест сломано по одному, на каждое тест стал красным.
+- Мутанты своих правил: 16 мест сломано по одному, на каждое тест стал красным.
 - `gate fast` — exit 0.
 - Снимки на тестовом стенде с выдуманными данными: `evidence/30-file-*.png` (390 и 1440 px, обе темы), `evidence/30-trash-1440-*.png`.
 
@@ -180,7 +234,7 @@ function refusalOf(
 
 1. Почему ключ убирает файл в корзину, хотя человек с теми же правами стирает его сразу?
    - Ответ: изменение ключа должно отменяться, а стёртое содержимое вернуть неоткуда.
-   - Строки: `apps/api/src/files/files.ts:433-440`
+   - Строки: `apps/api/src/files/files.ts:431-438`
 2. Сервис прислал файл с `Idempotency-Key` и получил отказ до чтения файла. Что будет, если повторить запрос с тем же значением и исправить его?
    - Ответ: он выполнится как новый: отпечатка файла нет, и запись о первом запросе удалена.
    - Строки: `apps/api/src/http/idempotency.ts:264-268`

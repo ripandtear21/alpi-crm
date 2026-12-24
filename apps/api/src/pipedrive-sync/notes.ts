@@ -13,6 +13,7 @@ import { z } from 'zod'
 import { findNoteImages } from '../notes/images.ts'
 import { MAX_PINNED_NOTES } from '../notes/openapi.ts'
 import type { PipedriveClient, Query } from '../pipedrive-filters/client.ts'
+import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { atHome, defaultProjectId, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
@@ -737,9 +738,7 @@ async function writeNote(
               deal_id: kind === 'deal' ? recordId : null,
               contact_id: kind === 'contact' ? recordId : null,
             }),
-        deleted_at: null,
-        deleted_by: null,
-        deleted_by_api_key_id: null,
+        ...OUT_OF_TRASH,
       })
       .where('id', '=', id)
       .execute()

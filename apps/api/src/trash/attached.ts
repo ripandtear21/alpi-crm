@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { UUID } from '../contacts/http.ts'
+import { trashedBy } from './mark.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
 // кладёт откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05) и удаление ключом
@@ -14,31 +15,22 @@ import { UUID } from '../contacts/http.ts'
 export const ATTACHED_TYPES = ['note', 'file'] as const
 export type AttachedType = (typeof ATTACHED_TYPES)[number]
 
-/** Кто кладёт в корзину: пользователь (`user.id`; null — неизвестно) или ключ API. */
-export type TrashedBy = string | null | { apiKeyId: string }
-
 /**
- * Кладёт заметку или файл `id` в корзину от имени `deletedBy`: пользователь (null — неизвестно)
- * или ключ API. `db` — транзакция проекта: RLS показывает только его строки. Охват и права проверяет
- * вызывающий (движок отката, маршрут записи), он же блокирует запись до вложения. Время
- * корзины — положено; null — такой живой заметки или файла нет (уже в корзине, стёрта, другой
- * проект).
+ * Кладёт заметку или файл `id` в корзину от имени `author`: пользователь или ключ API. `db` —
+ * транзакция проекта: RLS показывает только его строки. Охват и права проверяет вызывающий (движок
+ * отката, маршрут записи), он же блокирует запись до вложения. Время корзины — положено; null —
+ * такой живой заметки или файла нет (уже в корзине, стёрта, другой проект).
  */
 export async function trashAttached(
   db: Kysely<Database>,
   type: AttachedType,
   id: string,
-  deletedBy: TrashedBy,
+  author: Parameters<typeof trashedBy>[0],
 ): Promise<Date | null> {
   if (!UUID.test(id)) return null
-  const byKey = typeof deletedBy === 'object' && deletedBy !== null
   const row = await db
     .updateTable(type)
-    .set({
-      deleted_at: sql`now()`,
-      deleted_by: byKey ? null : deletedBy,
-      deleted_by_api_key_id: byKey ? deletedBy.apiKeyId : null,
-    })
+    .set({ deleted_at: sql`now()`, ...trashedBy(author) })
     .where('id', '=', id.toLowerCase())
     .where('deleted_at', 'is', null)
     .returning('deleted_at')

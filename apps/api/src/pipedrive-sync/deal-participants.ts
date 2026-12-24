@@ -3,6 +3,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
 import { PIPEDRIVE_REQUESTS_PER_SECOND } from '../pipedrive-filters/client.ts'
+import { trashedBySomeone } from '../trash/mark.ts'
 import { withSyncProject } from './context.ts'
 import { isNotFound, type LoadClient } from './entities.ts'
 import {
@@ -192,10 +193,11 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
     id: string
     pipedrive_id: string
     live: boolean
-    by_user: boolean
+    deleted_by: string | null
+    deleted_by_api_key_id: string | null
   }>`
     select d.id, l.external_id as pipedrive_id, d.deleted_at is null as live,
-      coalesce(d.deleted_by, d.deleted_by_api_key_id::text) is not null as by_user
+      d.deleted_by, d.deleted_by_api_key_id
     from external_link l join deal d on d.id = l.entity_id::uuid
     where l.entity_type = 'deal' and l.source = ${PIPEDRIVE_SOURCE}
       and l.external_id = any(${wanted})
@@ -242,7 +244,7 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
     new Set(list.map((row) => Number(row.pipedrive_id)))
   return {
     live: ids(deals),
-    trashed: ids(copies.filter((copy) => !copy.live && copy.by_user)),
+    trashed: ids(copies.filter(trashedBySomeone)),
     linked: ids(deals.filter((d) => linkedDeals.has(d.id))),
     issues: ids(open),
   }

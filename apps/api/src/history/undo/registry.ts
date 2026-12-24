@@ -208,6 +208,11 @@ export interface UndoHandlerPart {
   prefix?: string
   /** Вид записи откатывается только у массовых операций (даёт основа записи). */
   bulkOnly?: boolean
+  /**
+   * Возвращается раньше основы записи: без этих полей запись из корзины не вернуть (у сделки —
+   * основной контакт, нынешний может сам лежать в корзине).
+   */
+  beforeBase?: boolean
   /** Группы полей этой части, которые возвращаются только вместе. */
   linked?: readonly (readonly string[])[]
   /** Поля из `fields`, которые возвращаются только у массовых операций. */
@@ -235,7 +240,8 @@ export class UndoRegistryError extends Error {
 
 /**
  * Реестр из частей. `revert` собранного обработчика делит значения по частям полей и зовёт части
- * в порядке списка (основа с корзиной — первой: запись сначала возвращается из корзины).
+ * в порядке списка (основа с корзиной — первой: запись сначала возвращается из корзины; раньше неё —
+ * только части с `beforeBase`).
  */
 export function buildUndoRegistry(parts: readonly UndoHandlerPart[]): UndoRegistry {
   const byType = new Map<string, UndoHandlerPart[]>()
@@ -363,10 +369,11 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
     }
   }
   if (parts.some((part) => part.revert)) {
+    const order = [...parts].sort((a, b) => Number(!a.beforeBase) - Number(!b.beforeBase))
     handler.revert = async (trx, id, values, ctx, pending) => {
       const unknown = values.find((v) => !ownerOf(v.field))
       if (unknown) throw new Error(`откат «${type}»: поле ${unknown.field} без обработчика`)
-      for (const part of parts) {
+      for (const part of order) {
         const own = values.filter((v) => ownerOf(v.field) === part)
         if (own.length > 0) await part.revert?.(trx, id, own, ctx, pending)
       }

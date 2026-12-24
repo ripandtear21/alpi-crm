@@ -6,9 +6,18 @@ import type { ChangeAuthor } from '../change-log/record.ts'
 // не оба сразу. Оба пусты — автор неизвестен: убрала синхронизация с Pipedrive или система.
 
 /** Автор отметки корзины; время ставит вызывающий. */
-export function trashedBy({ actorId, actorApiKeyId }: ChangeAuthor) {
+export function trashedBy({
+  actorId,
+  actorApiKeyId,
+}: Pick<ChangeAuthor, 'actorId' | 'actorApiKeyId'>) {
   return { deleted_by: actorId, deleted_by_api_key_id: actorApiKeyId ?? null }
 }
+
+/** Убрал человек или ключ API, а не синхронизация с Pipedrive или система. */
+export const trashedBySomeone = (row: {
+  deleted_by: string | null
+  deleted_by_api_key_id: string | null
+}) => (row.deleted_by ?? row.deleted_by_api_key_id) !== null
 
 /** Запись не в корзине. База не даёт забыть автора: он бывает только вместе с временем. */
 export const OUT_OF_TRASH = {

@@ -23,7 +23,8 @@ import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import type { TimelinePage } from '../timeline/timeline.ts'
 import type { TrashPage } from '../trash/routes.ts'
-import { type FileView, MAX_FILE_BYTES } from './files.ts'
+import type { FileView } from './files.ts'
+import { MAX_FILE_BYTES } from './openapi.ts'
 
 // Файлы по ключу API (тикет crm-integrations-api/30): список, скачать, приложить, ссылка, корзина и
 // возврат — с правами роли и в проекте ключа; автор файла — ключ, и после отзыва ключа тоже; повтор с

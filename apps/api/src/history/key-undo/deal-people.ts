@@ -24,6 +24,8 @@ import { returningFromTrash } from '../undo/returning.ts'
 //   CONTACT_NOT_FOUND; основной и участник сразу — CONTACT_IS_PARTICIPANT или CONTACT_IS_PRIMARY.
 //   Прежнее «контакта нет» возвращается всегда.
 // - Контакт, который отмена сама вернёт из корзины, предпросмотр считает вернувшимся.
+// - Люди возвращаются раньше самой сделки (`beforeBase`): из корзины её не вернуть, пока там её
+//   нынешний основной контакт (deals/deals.ts, restoreDeal).
 // - Строки контактов держит блокировка порции (undo/locks.ts), строку сделки — план.
 
 /** Участник, как в истории и ответах API (deals/store.ts, DealParticipantView). */
@@ -152,6 +154,7 @@ const isPeopleField = (field: string): field is PeopleField => FIELDS.some((f) =
 export const DEAL_PEOPLE_UNDO_PART: UndoHandlerPart = {
   entityType: 'deal',
   fields: new Set(FIELDS),
+  beforeBase: true,
   async inspect(trx, records, ctx, operationIds, { lock }) {
     const people = await peopleOf(
       trx,

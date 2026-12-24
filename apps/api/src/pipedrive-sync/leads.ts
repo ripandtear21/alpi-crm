@@ -3,7 +3,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
-import { OUT_OF_TRASH } from '../trash/mark.ts'
+import { OUT_OF_TRASH, trashedBySomeone } from '../trash/mark.ts'
 import { defaultProjectId } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
@@ -371,9 +371,7 @@ async function writeLead(
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
   const comeBack =
-    row?.deleted_at != null &&
-    (row.deleted_by ?? row.deleted_by_api_key_id) === null &&
-    sameTime(pd.updatedAt, row.updated_at)
+    row?.deleted_at != null && !trashedBySomeone(row) && sameTime(pd.updatedAt, row.updated_at)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !comeBack) {
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.

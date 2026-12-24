@@ -152,7 +152,11 @@ describe('корзина заметок и файлов', () => {
     project = projectA,
     by: string | null = admin.id,
   ) =>
-    withProject(h.appDb, project, async (trx) => (await trashAttached(trx, type, id, by)) !== null)
+    withProject(
+      h.appDb,
+      project,
+      async (trx) => (await trashAttached(trx, type, id, { actorId: by })) !== null,
+    )
 
   async function trashIds(user: SignedInUser, type: 'note' | 'file', project = projectA) {
     const page = await json<TrashPage>(

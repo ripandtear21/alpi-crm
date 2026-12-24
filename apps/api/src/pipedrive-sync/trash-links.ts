@@ -1,6 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely'
 import { pipedriveIds } from '../contacts/contacts.ts'
+import { trashedBySomeone } from '../trash/mark.ts'
 import { withSyncProject } from './context.ts'
 import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
 
@@ -83,7 +84,7 @@ export function deletedByUser(
   )
   return (
     !same.some((copy) => copy?.deleted_at === null) &&
-    same.some((copy) => (copy?.deleted_by ?? copy?.deleted_by_api_key_id ?? null) !== null)
+    same.some((copy) => copy !== null && trashedBySomeone(copy))
   )
 }
 

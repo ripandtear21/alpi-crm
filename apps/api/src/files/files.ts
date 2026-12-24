@@ -67,8 +67,6 @@ import { contentTypeSniffer } from './sniff.ts'
 // файла на другом сайте (Google Drive). Содержимого у CRM нет: сервер по адресу не ходит, скачивание
 // такого файла — 409 FILE_IS_LINK, а удаление, корзина и окончательное стирание хранилище не трогают.
 
-export { MAX_FILE_BYTES }
-
 export type FilesErrorCode =
   | EntityErrorCode
   /** Нет имени файла (`?name=`) или адреса ссылки, или они не годятся: `details.path`. */
@@ -431,7 +429,7 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   if (!writable.ok) return writable
   const actor = c.get('actor')
   if (actor.type === 'api_key') {
-    const deletedAt = await trashAttached(c.get('db'), 'file', file.id, actor)
+    const deletedAt = await trashAttached(c.get('db'), 'file', file.id, requestAuthor(actor))
     if (!deletedAt) return refuse(404, 'FILE_NOT_FOUND')
     await recordTrash(c, file.id, null, deletedAt)
     return ok(null)

@@ -66,7 +66,7 @@ describe('файл-ссылка', () => {
   const addLink = (name = 'Програма курсу', url = LINK) =>
     send<FileView>('POST', `${files()}/link`, { name, url }, 201)
   const toTrash = (id: string) =>
-    withProject(h.appDb, project, (trx) => trashAttached(trx, 'file', id, admin.id))
+    withProject(h.appDb, project, (trx) => trashAttached(trx, 'file', id, { actorId: admin.id }))
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_file_link')

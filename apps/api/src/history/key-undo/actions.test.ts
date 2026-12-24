@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
 import type { BulkActionRegistry } from '../../bulk/registry.ts'
 import { type BulkJobMessage, runBulkJob } from '../../bulk/runner.ts'
+import type { ContactView } from '../../contacts/contacts.ts'
 import type { DealView } from '../../deals/store.ts'
 import type { FileView } from '../../files/files.ts'
 import { localDiskStorage } from '../../storage/storage.ts'
@@ -143,6 +144,40 @@ describe('отмена новых действий ключа', () => {
     const text = await res.text()
     expect(res.status, `${method} ${url}: ${text}`).toBeLessThan(300)
     return (text === '' ? null : JSON.parse(text)) as T
+  }
+
+  /** Строки товаров и сумма сделки. */
+  async function money(id: string) {
+    const { amount } = await h.owner
+      .selectFrom('deal')
+      .select('amount')
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow()
+    const lines = await h.owner
+      .selectFrom('deal_product')
+      .select('id')
+      .where('deal_id', '=', id)
+      .execute()
+    return { amount: Number(amount), lines: lines.length }
+  }
+
+  async function product(): Promise<string> {
+    const { id } = await h.owner
+      .insertInto('product')
+      .values({ project_id: project, name: `Товар ${++counter}`, price_eur: '50' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return id
+  }
+
+  /** Номера (или email) живых контактов `ids`. */
+  async function liveKeys(field: 'phones' | 'emails', ids: string[]): Promise<string[][]> {
+    const lists: string[][] = []
+    for (const id of ids) {
+      if (await inTrash('contacts', id)) continue
+      lists.push((await send<ContactView>(admin, 'GET', `/contacts/${id}`))[field])
+    }
+    return lists
   }
 
   async function upload(key: KeyClient, dealId: string): Promise<string> {
@@ -484,6 +519,211 @@ describe('отмена новых действий ключа', () => {
       expect(outcomes(report, target)).toEqual({ primaryContactId: 'CHANGED_AFTER' })
       expect((await people(target)).primary).toBe(chosen)
     })
+  })
+
+  describe('перенос номера и корзина', () => {
+    const VALUES = {
+      phones: { moved: '+380670000101', other: '+380670000102' },
+      emails: { moved: 'moved@example.com', other: 'other@example.com' },
+    }
+
+    /** Ключ переносит номер с первого контакта на второй; у первого потом правит номера человек. */
+    async function moveKey(
+      field: 'phones' | 'emails',
+      key: KeyClient,
+      from: string,
+      to: string,
+    ): Promise<void> {
+      await send(key, 'PATCH', `/contacts/${from}`, { [field]: [] })
+      await send(key, 'PATCH', `/contacts/${to}`, { [field]: [VALUES[field].moved] })
+    }
+
+    it.each(['phones', 'emails'] as const)(
+      'ключ перенёс %s и убрал нового хозяина: прежнему не вернуть — остаётся у возвращённого',
+      async (field) => {
+        const key = await newKey()
+        const [from, to] = [await contact(), await contact()]
+        await send(admin, 'PATCH', `/contacts/${from}`, { [field]: [VALUES[field].moved] })
+        await moveKey(field, key, from, to)
+        await send(key, 'DELETE', `/contacts/${to}`)
+        await send(admin, 'PATCH', `/contacts/${from}`, { [field]: [VALUES[field].other] })
+
+        const report = await undo(key)
+        expect(outcomes(report, from)).toEqual({ [field]: 'CHANGED_AFTER' })
+        expect(outcomes(report, to)).toEqual({
+          deletedAt: 'reverted',
+          [field]: 'CONTACT_KEY_NOT_RETURNED',
+        })
+        expect(await liveKeys(field, [from, to])).toEqual([
+          [VALUES[field].other],
+          [VALUES[field].moved],
+        ])
+        await h.owner.deleteFrom('contact').where('id', 'in', [from, to]).execute()
+      },
+    )
+
+    it.each(['phones', 'emails'] as const)(
+      'никто потом не правил: %s снова у прежнего контакта, новый — без него',
+      async (field) => {
+        const key = await newKey()
+        const [from, to] = [await contact(), await contact()]
+        await send(admin, 'PATCH', `/contacts/${from}`, { [field]: [VALUES[field].moved] })
+        await moveKey(field, key, from, to)
+        await send(key, 'DELETE', `/contacts/${to}`)
+
+        const report = await undo(key)
+        expect(outcomes(report, from)).toEqual({ [field]: 'reverted' })
+        expect(outcomes(report, to)).toEqual({ deletedAt: 'reverted', [field]: 'reverted' })
+        expect(await liveKeys(field, [from, to])).toEqual([[VALUES[field].moved], []])
+        await h.owner.deleteFrom('contact').where('id', 'in', [from, to]).execute()
+      },
+    )
+
+    it('ключ вернул контакт из корзины и отдал ему номер: прежнему не вернуть — контакт остаётся живым', async () => {
+      const key = await newKey()
+      const [from, to] = [await contact(), await contact()]
+      const { moved, other } = VALUES.phones
+      await send(admin, 'PATCH', `/contacts/${from}`, { phones: [moved] })
+      await send(admin, 'DELETE', `/contacts/${to}`)
+      await send(key, 'POST', `/contacts/${to}/restore`)
+      await moveKey('phones', key, from, to)
+      await send(admin, 'PATCH', `/contacts/${from}`, { phones: [other] })
+
+      const report = await undo(key)
+      expect(outcomes(report, to)).toEqual({
+        deletedAt: 'CONTACT_KEY_NOT_RETURNED',
+        phones: 'CONTACT_KEY_NOT_RETURNED',
+      })
+      expect(await liveKeys('phones', [from, to])).toEqual([[other], [moved]])
+      await h.owner.deleteFrom('contact').where('id', 'in', [from, to]).execute()
+    })
+  })
+
+  describe('внутри сделки, которую ключ потом убрал', () => {
+    it('товар ключа и его сумма уходят, сделка возвращается', async () => {
+      const key = await newKey()
+      const target = await deal(await contact(), { amount: '900' })
+      await send(key, 'PATCH', `/deals/${target}`, { amount: 100 })
+      await send(key, 'POST', `/deals/${target}/products`, {
+        productId: await product(),
+        quantity: 2,
+      })
+      expect(await money(target)).toEqual({ amount: 100, lines: 1 })
+      await send(key, 'DELETE', `/deals/${target}`)
+
+      const report = await undo(key)
+      expect(outcomes(report, target)).toMatchObject({ deletedAt: 'reverted', amount: 'reverted' })
+      expect(await inTrash('deals', target)).toBe(false)
+      expect(await money(target)).toEqual({ amount: 900, lines: 0 })
+      expect(report.items.filter((i) => i.entityType === 'deal_product')).toMatchObject([
+        { outcome: 'reverted' },
+      ])
+    })
+
+    it('сделку убрали вместе с контактом — товар ключа всё равно уходит', async () => {
+      const key = await newKey()
+      const person = await contact()
+      const target = await deal(person, { amount: '900' })
+      await send(key, 'POST', `/deals/${target}/products`, {
+        productId: await product(),
+        quantity: 1,
+      })
+      await send(key, 'DELETE', `/contacts/${person}?deals=trash&confirm=${target}`)
+      await undo(key)
+      expect(await inTrash('deals', target)).toBe(false)
+      expect(await money(target)).toEqual({ amount: 900, lines: 0 })
+    })
+
+    it('сделку убрал человек — товар ключа в ней не трогается, предпросмотр говорит то же', async () => {
+      const key = await newKey()
+      const target = await deal(await contact())
+      await send(key, 'POST', `/deals/${target}/products`, {
+        productId: await product(),
+        quantity: 1,
+      })
+      await send(admin, 'DELETE', `/deals/${target}`)
+      const report = await undo(key)
+      expect(report.items.filter((i) => i.entityType === 'deal_product')).toMatchObject([
+        { outcome: 'skipped', reason: 'TRASHED_AFTER' },
+      ])
+      expect((await money(target)).lines).toBe(1)
+    })
+
+    it('созданная ключом сделка с товаром, которую он сам убрал, остаётся в корзине', async () => {
+      const key = await newKey()
+      const created = await send<DealView>(key, 'POST', '/deals', {
+        title: 'Від ключа',
+        pipelineId: pipeline.id,
+      })
+      await send(key, 'POST', `/deals/${created.id}/products`, {
+        productId: await product(),
+        quantity: 1,
+      })
+      await send(key, 'DELETE', `/deals/${created.id}`)
+      const report = await undo(key)
+      expect(outcomes(report, created.id)).toEqual({ запись: 'reverted' })
+      expect(await inTrash('deals', created.id)).toBe(true)
+    })
+
+    it('заметка, файл, участник и название — всё прежнее', async () => {
+      const key = await newKey()
+      const target = await deal(await contact())
+      const participant = await contact()
+      const removed = await addLink(admin, target)
+      await send(admin, 'POST', `/deals/${target}/participants`, { contactId: participant })
+      const before = await people(target)
+      const { title } = await send<DealView>(admin, 'GET', `/deals/${target}`)
+
+      await send(key, 'POST', `/deals/${target}/notes`, { text: 'Від ключа' })
+      const link = await addLink(key, target)
+      await send(key, 'DELETE', `/deals/${target}/files/${removed.id}`)
+      await send(key, 'DELETE', `/deals/${target}/participants/${participant}`)
+      await send(key, 'PATCH', `/deals/${target}`, { title: 'Змінив ключ' })
+      await send(key, 'DELETE', `/deals/${target}`)
+
+      const report = await undo(key)
+      expect(report.items.filter((item) => item.outcome !== 'reverted')).toEqual([])
+      expect((await send<DealView>(admin, 'GET', `/deals/${target}`)).title).toBe(title)
+      expect(await people(target)).toEqual(before)
+      expect(await inTrash('files', link.id)).toBe(true)
+      expect(await inTrash('files', removed.id)).toBe(false)
+      const notes = await h.owner
+        .selectFrom('note')
+        .select('deleted_at')
+        .where('deal_id', '=', target)
+        .execute()
+      expect(notes).toEqual([{ deleted_at: expect.any(Date) }])
+    })
+
+    it('ключ сменил основной контакт, убрал сделку, а потом нового — сделка возвращается с прежним', async () => {
+      const key = await newKey()
+      const person = await contact()
+      const target = await deal(person)
+      const created = await send<{ id: string }>(key, 'POST', '/contacts', { firstName: 'Новий' })
+      await send(key, 'PATCH', `/deals/${target}`, { primaryContactId: created.id })
+      await send(key, 'DELETE', `/deals/${target}`)
+      await send(key, 'DELETE', `/contacts/${created.id}`)
+
+      const report = await undo(key)
+      expect(outcomes(report, target)).toEqual({
+        deletedAt: 'reverted',
+        primaryContactId: 'reverted',
+      })
+      expect(await inTrash('deals', target)).toBe(false)
+      expect((await people(target)).primary).toBe(person)
+    })
+  })
+
+  it('контакт, который ключ сам создал и убрал, не возвращается: предпросмотр не обещает его сделке', async () => {
+    const key = await newKey()
+    const created = await send<{ id: string }>(key, 'POST', '/contacts', { firstName: 'Новий' })
+    const target = await deal(await contact())
+    await send(admin, 'PATCH', `/deals/${target}`, { primaryContactId: created.id })
+    await send(key, 'PATCH', `/deals/${target}`, { primaryContactId: null })
+    await send(key, 'DELETE', `/contacts/${created.id}`)
+    const report = await undo(key)
+    expect(outcomes(report, target)).toEqual({ primaryContactId: 'CONTACT_NOT_FOUND' })
+    expect(await inTrash('contacts', created.id)).toBe(true)
   })
 
   describe('допродажа', () => {

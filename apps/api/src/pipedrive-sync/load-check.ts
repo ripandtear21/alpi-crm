@@ -1,6 +1,7 @@
 import { withProject } from '@alpi/db'
 import type { FieldEntity } from '@alpi/shared'
 import { sql } from 'kysely'
+import { trashedBySomeone } from '../trash/mark.ts'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
 import {
   otherPersons,
@@ -374,14 +375,15 @@ async function copyStates(
     const rows = byPages((after) =>
       withProject(ctx.db, projectId, async (trx) => {
         // Страница ссылок — до соединения: иначе каждая перечитывала бы всю таблицу записей.
-        const page = await sql<{ id: string; state: 'live' | 'user' | 'sync' | null }>`
+        const page = await sql<{
+          id: string
+          live: boolean | null
+          deleted_by: string | null
+          deleted_by_api_key_id: string | null
+        }>`
           select l.external_id as id,
-            case
-              when t.id is null then null
-              when t.deleted_at is null then 'live'
-              when t.deleted_by is not null or t.deleted_by_api_key_id is not null then 'user'
-              else 'sync'
-            end as state
+            case when t.id is not null then t.deleted_at is null end as live,
+            t.deleted_by, t.deleted_by_api_key_id
           from (
             select external_id, entity_id from external_link
             where project_id = ${projectId} and source = ${PIPEDRIVE_SOURCE}
@@ -395,12 +397,12 @@ async function copyStates(
         return page.rows
       }),
     )
-    for await (const { id, state } of rows) {
-      if (state === null) continue
+    for await (const { id, live, ...trash } of rows) {
+      if (live === null) continue
       const key = idKey(id)
       const known = found.get(key)
-      if (state === 'live') found.set(key, isLive(known) ? SEVERAL : at)
-      else found.set(key, Math.max(known ?? BY_SYNC, state === 'user' ? BY_USER : BY_SYNC))
+      if (live) found.set(key, isLive(known) ? SEVERAL : at)
+      else found.set(key, Math.max(known ?? BY_SYNC, trashedBySomeone(trash) ? BY_USER : BY_SYNC))
     }
   }
   return found

@@ -21,6 +21,7 @@ import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
 import { MAX_AMOUNT } from '../deals/store.ts'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
+import { trashedBySomeone } from '../trash/mark.ts'
 import { withSyncProject } from './context.ts'
 import { DEAL_PRODUCTS_KEY, writeUnmappedSection } from './fields.ts'
 import {
@@ -406,9 +407,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
       )
       .execute()
     const liveSet = new Set(copies.filter((r) => r.deleted_at === null).map((r) => r.id))
-    const trashedSet = new Set(
-      copies.filter((r) => (r.deleted_by ?? r.deleted_by_api_key_id) !== null).map((r) => r.id),
-    )
+    const trashedSet = new Set(copies.filter(trashedBySomeone).map((r) => r.id))
     const withLines = new Set(
       liveSet.size === 0
         ? []

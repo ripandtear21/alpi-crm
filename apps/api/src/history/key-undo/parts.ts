@@ -8,6 +8,7 @@ import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
 import { OUT_OF_TRASH } from '../../trash/mark.ts'
+import { skipWhole } from '../undo/engine.ts'
 import {
   CONTACT_UNDO_BASE,
   DEAL_UNDO_BASE,
@@ -22,6 +23,7 @@ import {
   type UndoRecordState,
   UndoRefusal,
 } from '../undo/registry.ts'
+import { trashedByOperations } from '../undo/returning.ts'
 
 // Части обработчиков движка отката для отката ключа за период (тикеты crm-history/05, 11;
 // .scratch/crm-history/spec.md, «Как идёт откат», «Откат изменений ключа за период»; пункты 2,
@@ -38,7 +40,8 @@ import {
 // - строка товаров — удаляется, как удаление строки руками (deals/lines.ts, removeLine): с
 //   историей `products` сделки от имени того, кто откатывает; право — «сделки: изменять» и
 //   охват сделки; правка — строка истории `products` этой сделки (решено без владельца —
-//   подтвердить);
+//   подтвердить). Сделку потом убрал в корзину сам ключ — строка уходит из неё ещё в корзине,
+//   раньше возврата суммы и самой сделки; убрал кто-то другой — TRASHED_AFTER;
 // - сделка, контакт, организация — заметка или файл, добавленные к ним после создания (строки
 //   товаров сделки — уже строки истории `products`); сделка и контакт — ещё регистрация,
 //   привязанная к ним: приём регистраций (intake/process.ts) пишет её без строки истории записи.
@@ -136,7 +139,7 @@ function attachedBase(table: AttachedType, notFound: string): UndoHandlerPart {
       return allowed
     },
     async trash(trx, id, ctx) {
-      if (!(await trashAttached(trx, table, id, ctx.actorId))) throw new UndoRefusal(notFound)
+      if (!(await trashAttached(trx, table, id, ctx))) throw new UndoRefusal(notFound)
     },
   }
 }
@@ -250,7 +253,7 @@ export const FILE_UNDO_BASE: UndoHandlerPart = {
       if (!(await FILE_BASE.inScope?.(trx, [id], ctx, 'trash'))?.has(id)) {
         throw new UndoRefusal('PERMISSION_DENIED')
       }
-      const deletedAt = await trashAttached(trx, 'file', id, ctx.actorId)
+      const deletedAt = await trashAttached(trx, 'file', id, ctx)
       await recordChanges(author, { type: 'file', id }, [
         { field: 'deletedAt', before: null, after: deletedAt?.toISOString() },
       ])
@@ -262,8 +265,8 @@ export const FILE_UNDO_BASE: UndoHandlerPart = {
 function lineRows(trx: Transaction<Database>, ids: readonly string[]) {
   return trx
     .selectFrom('deal_product')
-    .select(['id', 'deal_id'])
-    .where('id', 'in', [...ids])
+    .select(['deal_product.id', 'deal_product.deal_id'])
+    .where('deal_product.id', 'in', [...ids])
 }
 
 /** Правка из запроса: время и автор — пользователь, ключ API или источник регистраций. */
@@ -336,10 +339,34 @@ export const DEAL_PRODUCT_UNDO_BASE: UndoHandlerPart = {
     const deals = await inScope(trx, [...new Set(rows.map((r) => r.deal_id))], ctx, 'revert')
     return new Set(rows.filter((r) => deals.has(r.deal_id)).map((r) => r.id))
   },
+  async settle(trx, plans, operationIds) {
+    const ids = plans.flatMap((p) => (p.action.kind === 'trash' ? [p.ref.entityId] : []))
+    if (ids.length === 0) return [...plans]
+    const lines = await lineRows(trx, ids)
+      .innerJoin('deal', 'deal.id', 'deal_product.deal_id')
+      .where('deal.deleted_at', 'is not', null)
+      .execute()
+    const own = await trashedByOperations(
+      trx,
+      'deal',
+      lines.map((line) => line.deal_id),
+      operationIds,
+    )
+    const closed = new Set(lines.flatMap((line) => (own.has(line.deal_id) ? [] : [line.id])))
+    return plans.map((plan) =>
+      closed.has(plan.ref.entityId)
+        ? {
+            ref: plan.ref,
+            items: [skipWhole(plan.ref, 'TRASHED_AFTER')],
+            action: { kind: 'none' },
+          }
+        : plan,
+    )
+  },
   async trash(trx, id, ctx) {
     const line = await lineRows(trx, [id]).executeTakeFirst()
     if (!line) throw new UndoRefusal('LINE_NOT_FOUND')
-    refused(await removeLine(dealContextOf(trx, ctx), line.deal_id, id))
+    refused(await removeLine(dealContextOf(trx, ctx), line.deal_id, id, { inTrash: true }))
   },
   async editAfter(trx, id, since, operationIds) {
     const line = await lineRows(trx, [id]).executeTakeFirst()

@@ -159,6 +159,15 @@ async function rejoinDeals(
     .execute()
 }
 
+/** Убрать созданное и вернуть в корзину то, что операция из неё достала, — одно действие. */
+type TrashRecord = NonNullable<UndoHandlerPart['trash']>
+
+const undoTrashDeal: TrashRecord = async (trx, id, ctx) =>
+  refused(await trashDeal(dealContextOf(trx, ctx), id))
+
+const undoTrashOrganization: TrashRecord = async (trx, id, ctx) =>
+  refused(await trashOrganization(organizationContext(trx, ctx), id))
+
 export const DEAL_UNDO_BASE: UndoHandlerPart = {
   entityType: 'deal',
   // Корзину сделок кладёт и снимает массовая операция `deals.trash` и её откат.
@@ -186,11 +195,9 @@ export const DEAL_UNDO_BASE: UndoHandlerPart = {
   revert: (trx, id, values, ctx) =>
     revertTrash(trx, 'deal', id, values, ctx, {
       restore: async () => refused(await restoreDeal(dealContextOf(trx, ctx), id)),
-      trash: async () => refused(await trashDeal(dealContextOf(trx, ctx), id)),
+      trash: () => undoTrashDeal(trx, id, ctx),
     }),
-  async trash(trx, id, ctx) {
-    refused(await trashDeal(dealContextOf(trx, ctx), id))
-  },
+  trash: undoTrashDeal,
 }
 
 export const CONTACT_UNDO_BASE: UndoHandlerPart = {
@@ -266,11 +273,9 @@ export const ORGANIZATION_UNDO_BASE: UndoHandlerPart = {
   revert: (trx, id, values, ctx) =>
     revertTrash(trx, 'organization', id, values, ctx, {
       restore: async () => refused(await restoreOrganization(organizationContext(trx, ctx), id)),
-      trash: async () => refused(await trashOrganization(organizationContext(trx, ctx), id)),
+      trash: () => undoTrashOrganization(trx, id, ctx),
     }),
-  async trash(trx, id, ctx) {
-    refused(await trashOrganization(organizationContext(trx, ctx), id))
-  },
+  trash: undoTrashOrganization,
 }
 
 /** Основы записей с корзиной: первыми в списке частей (index.ts). */
