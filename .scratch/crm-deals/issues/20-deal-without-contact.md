@@ -1,7 +1,8 @@
 # Сделка без контакта: база и API
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T06:12Z
+PR: #483
 Risk: high
 Blocked by: 18
 Source: пункт 5 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -51,17 +52,24 @@ Source: пункт 5 решения владельца 2026-12-24 (`.scratch/crm
 
 - [ ] Тесты: создание только с названием, только с организацией; снять и вернуть контакт; пустое название — отказ; допродажа без контакта.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/without-contact.test.ts` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
+  - evidence: review pass · PR #483 · - - · 5530ea5b03e5451ccfdfb124b317e520ed5f09a2
 - [ ] Тесты удаления контакта: оставить, удалить вместе, без указания варианта, сделки вне доступа; восстановление, когда контакт сделки уже заменили; окончательное удаление; очистка корзины не зависает.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals apps/api/src/contacts apps/api/src/trash apps/api/src/merge` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
+  - evidence: review pass · PR #483 · - - · 5530ea5b03e5451ccfdfb124b317e520ed5f09a2
 - [ ] Тесты списка и канбана: три страницы с пустыми контактами без пропусков и повторов; фильтры «пусто», «не пусто», «равно», «не равно»; выгрузка.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/without-contact.test.ts apps/api/src/export` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
+  - evidence: review pass · PR #483 · - - · 5530ea5b03e5451ccfdfb124b317e520ed5f09a2
 - [ ] Тесты слияния сделок и контактов с откатом, истории и отмены изменений ключа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/merge apps/api/src/history` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
+  - evidence: review pass · PR #483 · - - · 5530ea5b03e5451ccfdfb124b317e520ed5f09a2
 - [ ] Тест события с пустым контактом; тест изоляции проектов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/without-contact.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
+  - evidence: review pass · PR #483 · - - · 5530ea5b03e5451ccfdfb124b317e520ed5f09a2
 - [ ] Миграция вперёд и назад, отказ отката на новых данных.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/deal-without-contact.test.ts` exit 0 · mac - · 385652f15346fb45666631a61ac2ca912533685e
+  - evidence: review pass · PR #483 · - - · 5530ea5b03e5451ccfdfb124b317e520ed5f09a2
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51518780649 · ci - · 5530ea5b03e5451ccfdfb124b317e520ed5f09a2
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: удаление данных, видимость, миграция).
 
