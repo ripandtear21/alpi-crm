@@ -8,7 +8,11 @@ import {
   type RoleSummary,
 } from '@alpi/shared'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { Ctx } from '../contacts/http.ts'
+import { closedRefs } from '../filters/closed-refs.ts'
+import type { HistoryOperationsPage, UndoStartedResponse } from '../history/routes.ts'
 import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../members/transfer-records.ts'
+import { requestPipelines } from '../middleware/permissions.ts'
 import {
   type ApiHarness,
   type Method,
@@ -215,6 +219,139 @@ describe('доступ роли к воронкам: настройка и де�
       await json(put(roles.manager, [open.id, closed.id]))
       await json(put(roles.manager, [open.id]))
     })
+  })
+
+  it('роли нет — ни одной воронки, а не «все»', async () => {
+    const deal = await dealOf(open.id)
+    const values: Record<string, unknown> = {
+      actor: { type: 'user', userId: `nobody-${randomUUID()}` },
+      db: h.owner,
+    }
+    const noRole = { get: (name: string) => values[name], set: () => {} } as unknown as Ctx
+    expect(await requestPipelines(noRole)).toEqual([])
+    const refs = await closedRefs(noRole, [
+      {
+        and: [
+          { field: 'pipeline', op: 'eq', value: open.id },
+          { field: 'stage', op: 'eq', value: open.stage },
+          { field: 'deal', op: 'eq', value: deal },
+        ],
+      },
+    ])
+    expect([...refs].sort()).toEqual([open.id, open.stage, deal].sort())
+  })
+
+  it('поле: те же воронки в другом порядке — не правка чужого', async () => {
+    const second = await pipelineOf('Відкрита друга')
+    await setPipelines([open.id, second.id])
+    const group = await make('/v1/field-groups', { entity: 'deal', nameUk: 'Група', nameRu: 'Группа' })
+    const field = await make('/v1/fields', {
+      groupId: group.id,
+      type: 'text',
+      nameUk: 'Бюджет',
+      nameRu: 'Бюджет',
+      pipelines: [open.id, second.id, closed.id],
+      required: {
+        mode: 'stages',
+        stages: [open, second, closed].map(({ id, stage }) => ({ pipelineId: id, stageId: stage })),
+      },
+    })
+    const path = `/v1/fields/${field.id}`
+    const before = await json<Record<string, unknown>>(call(admin, 'GET', path))
+    const stages = [second, open].map(({ id, stage }) => ({ pipelineId: id, stageId: stage }))
+    const same = { pipelines: [second.id, open.id], required: { mode: 'stages', stages } }
+    expect(await json(call(chief, 'PUT', path, { nameUk: 'Кошторис', ...same }))).toMatchObject({
+      nameUk: 'Кошторис',
+    })
+    expect(await json(call(admin, 'GET', path))).toEqual({ ...before, nameUk: 'Кошторис' })
+    // Список короче — уже правка, а целиком поле роль не видит.
+    expect(await refusal(await call(chief, 'PUT', path, { pipelines: [open.id] }))).toEqual([
+      403,
+      'EXCEEDS_OWN_PERMISSIONS',
+    ])
+    // Дальше сделки создаются без этого поля.
+    await json(call(admin, 'PUT', path, { required: { mode: 'none' } }))
+  })
+
+  it('журнал: запрос ключа о закрытой сделке скрыт, как бы ни прислали её id', async () => {
+    const deal = await dealOf(closed.id)
+    const key = await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
+    const sent = await key.api('PATCH', `/v1/deals/${deal.toUpperCase()}`, { body: { amount: 7 } })
+    expect(sent.status).toBe(200)
+    const log = async (user: SignedInUser) =>
+      (await (await call(user, 'GET', '/audit?limit=100&action=api_key.request')).text()).toLowerCase()
+    expect(await log(admin)).toContain(deal)
+    expect(await log(chief)).not.toContain(deal)
+  })
+
+  it('отмена операции: ответ запуска — как предпросмотр, без закрытых; итог операции везде один', async () => {
+    const [visible, moved] = [await dealOf(open.id), await dealOf(open.id)]
+    const job = await bulk.bulk(chief, DEAL_BULK_ACTIONS.archive, [visible, moved])
+    expect(job.errors).toEqual([])
+    // Сделка ушла в закрытую воронку уже после операции.
+    await json(call(admin, 'POST', `/v1/deals/${moved}/move`, { pipelineId: closed.id }))
+    const path = `/v1/history/operations/${await bulk.operationOf(job.id)}/undo`
+    const ask = <T>(address: string, status: number) =>
+      json<T>(chief.call(bulk.app, 'POST', address, { project }), status)
+    const preview = await ask<UndoStartedResponse['preview']>(`${path}/preview`, 200)
+    expect(preview.records.reverted + preview.records.skipped).toBe(1)
+    const started = await ask<UndoStartedResponse>(path, 202)
+    expect(started.preview).toEqual({
+      records: preview.records,
+      fields: preview.fields,
+      skipped: preview.skipped,
+    })
+
+    await bulk.run(started.bulkJobId)
+    const report = await json<{ total: number; processed: number; counts: typeof preview }>(
+      call(chief, 'GET', `/v1/history/undos/${started.undoId}`),
+    )
+    expect(report.counts.records).toEqual(preview.records)
+    const operations = await json<HistoryOperationsPage>(
+      call(chief, 'GET', '/v1/history/operations'),
+    )
+    const listed = operations.data.find((item) => item.bulkJobId === started.bulkJobId)
+    const task = await bulk.details(chief, started.bulkJobId)
+    for (const { total, processed } of [report, listed ?? report, task]) {
+      expect([total, processed]).toEqual([2, 2])
+    }
+    expect(listed?.id).toBe(started.undoId)
+  })
+
+  it('обязательные поля закрытой воронки: перенос с `fill` — 404, контакт не меняется', async () => {
+    const required = `/v1/pipelines/${closed.id}/required-fields`
+    const rules = [{ field: 'contactPhone', stageId: closed.stage }]
+    await json(call(admin, 'PUT', required, { rules }))
+    const contact = await contactOf({ ownerId: manager.id })
+    const hidden = await dealOf(open.id, { contactId: contact })
+    const deal = await dealOf(open.id, { contactId: contact })
+    await json(
+      call(admin, 'POST', `/v1/deals/${hidden}/move`, {
+        pipelineId: closed.id,
+        stageId: closed.other,
+        fill: { contactPhone: '+380700000021' },
+      }),
+    )
+    const phones = async () =>
+      (await json<{ phones: string[] }>(call(admin, 'GET', `/v1/contacts/${contact}`))).phones
+    const before = await phones()
+    const fill = { contactPhone: '+380700000022' }
+    for (const [path, body, code] of [
+      ['stage', { stageId: closed.stage, fill }, 'DEAL_NOT_FOUND'],
+      ['win', { fill }, 'DEAL_NOT_FOUND'],
+    ] as const) {
+      expect([path, await refusal(await call(chief, 'POST', `/v1/deals/${hidden}/${path}`, body))])
+        .toEqual([path, [404, code]])
+    }
+    const move = await call(chief, 'POST', `/v1/deals/${deal}/move`, {
+      pipelineId: closed.id,
+      stageId: closed.stage,
+      fill,
+    })
+    expect(await refusal(move)).toEqual([404, 'PIPELINE_NOT_FOUND'])
+    expect(await phones()).toEqual(before)
+    expect((await dealRow(deal)).pipeline_id).toBe(open.id)
+    await json(call(admin, 'PUT', required, { rules: [] }))
   })
 
   it('в каждом проекте действует роль этого проекта', async () => {
@@ -482,8 +619,11 @@ describe('доступ роли к воронкам: настройка и де�
     const unread = async () =>
       (await json<{ count: number }>(call(manager, 'GET', '/v1/notifications/unread-count'))).count
     const texts = async () => (await call(manager, 'GET', '/v1/notifications')).text()
-    const before = await unread()
-    await h.owner
+    const read = async (body: { ids?: string[] }) =>
+      (await json<{ updated: number }>(call(manager, 'POST', '/v1/notifications/read', body)))
+        .updated
+    await read({})
+    const { id } = await h.owner
       .insertInto('notification')
       .values({
         project_id: project,
@@ -491,12 +631,18 @@ describe('доступ роли к воронкам: настройка и де�
         kind: 'repeat_registration',
         registration_id: registration.id,
       })
-      .execute()
-    expect(await unread()).toBe(before)
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    expect(await unread()).toBe(0)
     expect(await texts()).not.toContain(deal)
+    // «Позначити все прочитаним» о ней не говорит и её не гасит — ни разом, ни по id.
+    expect(await read({})).toBe(0)
+    expect(await read({ ids: [id] })).toBe(0)
     await setPipelines('all')
-    expect(await unread()).toBe(before + 1)
+    expect(await unread()).toBe(1)
     expect(await texts()).toContain(deal)
+    expect(await read({ ids: [id] })).toBe(1)
+    expect(await unread()).toBe(0)
   })
 
   it('назначить ответственного, которому воронка закрыта, можно: ответ предупреждает', async () => {
@@ -520,5 +666,49 @@ describe('доступ роли к воронкам: настройка и де�
       ownerId: manager.id,
     })
     expect(created.warnings).toEqual(['OWNER_PIPELINE_HIDDEN'])
+
+    // Ответственный из обязательных полей этапа, выигрыша и переноса (тикет crm-fields/11).
+    for (const [from, path, body] of [
+      [closed, 'stage', { stageId: closed.other }],
+      [closed, 'win', {}],
+      [open, 'move', { pipelineId: closed.id }],
+    ] as const) {
+      const free = await dealOf(from.id, { ownerId: null })
+      const answer = await json<DealAnswer>(
+        call(admin, 'POST', `/v1/deals/${free}/${path}`, {
+          ...body,
+          fill: { ownerId: manager.id },
+        }),
+      )
+      expect([path, answer.ownerId, answer.warnings]).toEqual([
+        path,
+        manager.id,
+        ['OWNER_PIPELINE_HIDDEN'],
+      ])
+    }
+  })
+
+  it('предупреждения о контакте и о сделке — в одном ответе', async () => {
+    const gone = await h.signIn()
+    await join(gone, project, managerPermissions())
+    await h.owner
+      .updateTable('project_member')
+      .set({ disabled_at: new Date() })
+      .where('project_id', '=', project)
+      .where('user_id', '=', gone.id)
+      .execute()
+    const key = await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
+    const answer = await json<DealAnswer>(
+      key.api('POST', '/v1/deals', {
+        body: {
+          title: 'Угода з ключа',
+          pipelineId: closed.id,
+          contact: { firstName: 'Новий', ownerId: gone.id },
+          ownerId: manager.id,
+        },
+      }),
+      201,
+    )
+    expect([...(answer.warnings ?? [])].sort()).toEqual(['OWNER_DISABLED', 'OWNER_PIPELINE_HIDDEN'])
   })
 })

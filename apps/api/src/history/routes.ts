@@ -111,7 +111,11 @@ export interface UndoProgress {
   target: { operationId: string } | { apiKeyId: string; from: string; to: string }
   bulkJobId: string
   status: BulkJobStatus
-  /** Записей в откате, обработано. */
+  /**
+   * Записей в откате, обработано — итог самой операции, тот же, что в списке операций и в
+   * `/v1/bulk-jobs/:id`: вместе со сделками, которых читающий не видит (тикет crm-build/33). Числа
+   * `counts` и строки — без них.
+   */
   total: number | null
   processed: number
   /** Почему откат остановился целиком (`status = 'failed'`). */
@@ -342,24 +346,6 @@ async function reportCounts(
   return counts
 }
 
-/**
- * Сколько сделок воронок, закрытых роли, уже в отчёте: из чисел хода они вычитаются. Раздела
- * слияний в этих числах нет.
- */
-async function closedDealCount(
-  db: Kysely<Database>,
-  undoId: string,
-  pipelines: PipelineAccess,
-): Promise<number> {
-  if (pipelines === 'all') return 0
-  const { rows } = await sql<{ n: number }>`
-    select count(distinct entity_id)::int as n from history_undo_item
-    where undo_id = ${undoId} and entity_type <> ${MERGE_SECTION_ENTITY}
-      and ${aboutClosedDeal(pipelines)}
-  `.execute(db)
-  return rows[0]?.n ?? 0
-}
-
 /** Прогресс и отчёт отката: тот, кто откатывает, и администратор; остальным — 404. */
 async function undoProgress(c: Ctx) {
   const id = c.req.param('id') ?? ''
@@ -449,7 +435,6 @@ async function undoProgress(c: Ctx) {
           },
     mergedIntoId: row.merged_into_id,
   }))
-  const closed = await closedDealCount(db, id, pipelines)
   return c.json<UndoProgress>({
     id: undo.id,
     actorId: undo.actor_id ?? '',
@@ -462,8 +447,8 @@ async function undoProgress(c: Ctx) {
         },
     bulkJobId: undo.bulk_job_id,
     status: undo.status,
-    total: undo.total === null ? null : undo.total - closed,
-    processed: Math.max(0, undo.processed - closed),
+    total: undo.total,
+    processed: undo.processed,
     failure: undo.failure,
     startedAt: iso(undo.started_at),
     finishedAt: iso(undo.finished_at),

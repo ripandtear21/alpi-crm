@@ -376,13 +376,11 @@ export async function updateTask(
   const before = found.value
   // Сделку закрытой воронки ответ не называет (withoutClosedDeals), и форма присылает её пустой:
   // это «не менялась», а не «отвязать» (тикет crm-build/33).
-  const closed = await closedDealIds(ctx.db, ctx.viewer.pipelines, [before.deal_id])
   const { dealId, ...rest } = input
-  const prepared = await prepare(
-    ctx,
-    dealId === undefined || (dealId === null && closed.size > 0) ? rest : { ...rest, dealId },
-    before,
-  )
+  const hidden =
+    dealId === null &&
+    (await closedDealIds(ctx.db, ctx.viewer.pipelines, [before.deal_id])).size > 0
+  const prepared = await prepare(ctx, hidden ? rest : input, before)
   if (!prepared.ok) return prepared
   const { values, contactIds } = prepared.value
   const changed = (Object.keys(values) as (keyof TaskValues)[]).filter(

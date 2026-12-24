@@ -275,12 +275,25 @@ async function loadFields(
   })
 }
 
-/** Поле `id` той же транзакции: для ответа — глазами роли запроса, `whole` — целиком. */
-async function fieldSummary(c: Ctx, id: string, whole = false): Promise<FieldDefinitionSummary> {
-  const access = whole ? 'all' : editorPermissions(c).pipelines
+/** Поле `id` той же транзакции для ответа — глазами роли запроса. */
+async function fieldSummary(c: Ctx, id: string): Promise<FieldDefinitionSummary> {
+  const access = editorPermissions(c).pipelines
   const [field] = await loadFields(c.get('db'), access, { ids: [id], includeArchived: true })
   if (!field) throw new Error('поле пропало в той же транзакции')
   return field
+}
+
+/**
+ * Видимость или обязательность поля для сравнения: воронки в них — набор, порядок присланного списка
+ * ничего не значит.
+ */
+function unordered(value: FieldPipelines | FieldRequirement | undefined): string | undefined {
+  if (Array.isArray(value)) return JSON.stringify([...value].sort())
+  if (typeof value === 'object' && 'mode' in value && value.mode === 'stages') {
+    const stages = value.stages.map(({ pipelineId, stageId }) => `${pipelineId}:${stageId}`)
+    return JSON.stringify({ mode: value.mode, stages: stages.sort() })
+  }
+  return JSON.stringify(value)
 }
 
 /**
@@ -688,20 +701,22 @@ async function updateField(c: Ctx, deps: FieldsDeps) {
   const row = await lockField(c)
   if (!row) return fail(c, notFound())
   if (row.purge_requested_at !== null) return fail(c, refuse(409, 'FIELD_PURGE_PENDING'))
-  const current = await fieldSummary(c, row.id, true)
+  // Целиком, с закрытыми роли воронками: по нему проверки и запись.
+  const [current] = await loadFields(db, 'all', { ids: [row.id], includeArchived: true })
   // Правила закрытых воронок роль не видит и не меняет: присланное без изменений — не правка, а
   // правка целого списка стёрла бы их (тикет crm-build/33).
   const { pipelines: access } = editorPermissions(c)
-  const seen = fieldForPipelines(current, access) ?? current
-  const edited = <T>(sent: T | undefined, visible: T) =>
-    JSON.stringify(sent) === JSON.stringify(visible) ? undefined : sent
+  const seen = current && fieldForPipelines(current, access)
+  if (!current || !seen) return fail(c, notFound())
+  const edited = <T extends FieldPipelines | FieldRequirement>(sent: T | undefined, visible: T) =>
+    unordered(sent) === unordered(visible) ? undefined : sent
   const pipelinesInput = edited(pipelinesSent, seen.pipelines)
   const requiredInput = edited(requiredSent, seen.required)
   for (const [key, sent] of [
     ['pipelines', pipelinesInput],
     ['required', requiredInput],
   ] as const) {
-    if (sent !== undefined && JSON.stringify(seen[key]) !== JSON.stringify(current[key])) {
+    if (sent !== undefined && unordered(seen[key]) !== unordered(current[key])) {
       return fail(c, refuse(403, 'EXCEEDS_OWN_PERMISSIONS', { path: key }))
     }
   }

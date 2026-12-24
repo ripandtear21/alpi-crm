@@ -179,11 +179,14 @@ async function withTitles<A extends AuditEntry['action']>(
   }
 }
 
-/** Сделка, о которой строка журнала `l`: сама запись, запись заметки или путь запроса ключа. */
+/**
+ * Сделка, о которой строка журнала `l`: сама запись, запись заметки или путь запроса ключа — id в нём
+ * таким, каким его прислали, и заглавными буквами тоже.
+ */
 const ROW_DEAL = sql`(case
   when l.entity_type = 'deal' then l.entity_id
   when l.details ->> 'recordType' = 'deal' then l.details ->> 'recordId'
-  when l.action = 'api_key.request' then substring(l.details ->> 'path' from
+  when l.action = 'api_key.request' then substring(lower(l.details ->> 'path') from
     '/deals/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})')
   end)::uuid`
 

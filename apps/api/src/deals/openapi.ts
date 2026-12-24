@@ -526,7 +526,10 @@ const Fill = z
     ownerId: z
       .string()
       .optional()
-      .openapi({ description: 'Права — как у действия «сменить ответственного»' }),
+      .openapi({
+        description:
+          'Права — как у действия «сменить ответственного», предупреждение в `warnings` тоже',
+      }),
     products: z.array(NewLineSchema).max(MAX_NEW_DEAL_LINES).optional().openapi({
       description: 'Новые строки товаров; прежние остаются',
     }),

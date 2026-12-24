@@ -37,12 +37,13 @@ export function ownerInScope(owner: RawBuilder<unknown>, scope: Scope, viewer: V
   }
 }
 
-/** Условие «воронка `pipeline` открыта роли». */
+/** Условие «воронка `pipeline` открыта роли»; пустой список (роли нет) не открывает ни одной. */
 export function pipelineInAccess(
   pipeline: RawBuilder<unknown>,
   access: PipelineAccess,
 ): RawBuilder<SqlBool> {
   if (access === 'all') return sql<SqlBool>`true`
+  if (access.length === 0) return sql<SqlBool>`false`
   return sql<SqlBool>`${pipeline} in (${sql.join(access)})`
 }
 
@@ -88,7 +89,7 @@ export async function closedDealIds(
     .selectFrom('deal')
     .select('id')
     .where('id', 'in', asked)
-    .where('pipeline_id', 'not in', access)
+    .where(sql<SqlBool>`not ${pipelineInAccess(sql.ref('pipeline_id'), access)}`)
     .execute()
   return new Set(rows.map((row) => row.id))
 }

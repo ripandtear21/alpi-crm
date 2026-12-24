@@ -1,7 +1,6 @@
 import {
   DEFAULT_KANBAN_SORT,
   type KanbanSort,
-  type PipelineAccess,
   parseFilterColumns,
   parseKanbanSort,
   SAVED_FILTER_TYPES,
@@ -12,8 +11,8 @@ import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
 import { pipelineInAccess } from '../deals/scope.ts'
 import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
-import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
-import { findPipeline } from '../pipelines/access.ts'
+import { type PermissionsEnv, requestAccess, requestPipelines } from '../middleware/permissions.ts'
+import { findActivePipeline } from '../pipelines/access.ts'
 
 // Настройки вида пользователя в проекте (тикеты crm-filters/24, crm-pipedrive-look/13):
 // `/v1/view-settings` (снаружи — /api/v1/view-settings). Хранятся на сервере за пользователем в
@@ -149,13 +148,8 @@ function settingsOf(row: SettingsRow | undefined): ViewSettings {
   }
 }
 
-/** Воронки роли запроса; маршруты вида открыты каждому участнику, роль здесь читается впервые. */
-async function pipelinesOf(c: Ctx): Promise<PipelineAccess> {
-  return (await requestAccess(c))?.permissions.pipelines ?? []
-}
-
 async function readSettings(c: Ctx): Promise<ViewSettings> {
-  const pipelines = await pipelinesOf(c)
+  const pipelines = await requestPipelines(c)
   const row = await c
     .get('db')
     .selectFrom('view_setting as v')
@@ -212,17 +206,14 @@ function parseChange(body: Record<string, unknown> | null): Result<Change> {
   return Object.keys(change).length === 0 ? invalid('') : ok(change)
 }
 
-/** Воронка проекта, открытая роли и не в архиве. */
-async function activePipeline(c: Ctx, id: string): Promise<boolean> {
-  const pipeline = await findPipeline(c.get('db'), await pipelinesOf(c), id)
-  return pipeline !== undefined && pipeline.archived_at === null
-}
-
 async function saveSettings(c: Ctx): Promise<Result<ViewSettings>> {
   const parsed = parseChange(await readBody(c))
   if (!parsed.ok) return parsed
   const change = parsed.value
-  if (typeof change.pipelineId === 'string' && !(await activePipeline(c, change.pipelineId))) {
+  if (
+    typeof change.pipelineId === 'string' &&
+    !(await findActivePipeline(c.get('db'), await requestPipelines(c), change.pipelineId))
+  ) {
     return invalid('kanbanPipelineId')
   }
   const selection =

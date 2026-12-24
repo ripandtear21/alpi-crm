@@ -1037,9 +1037,9 @@ export async function startUndo(
   const undoId = randomUUID()
   const ctx = await undoContext(trx, undoId, request.actorId, access as MemberAccess)
   const refs = await orderedRecords(trx, registry, operationIds)
-  const preview = countItems(
-    (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items),
-  )
+  const planned = (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items)
+  // Ответ — те же числа, что у предпросмотра: о сделках закрытых воронок ни слова (тикет crm-build/33).
+  const preview = countItems(await withoutClosedDeals(trx, ctx.viewer.pipelines, planned))
 
   const job = await trx
     .insertInto('bulk_job')
@@ -1083,7 +1083,8 @@ export async function startUndo(
       ...targetDetails(request.target),
       operations: operationIds.length,
       bulkJobId: job.id,
-      preview,
+      // Журналу — полный итог операции.
+      preview: countItems(planned),
       sections: sectionItems.length,
     },
   })

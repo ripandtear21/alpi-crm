@@ -35,7 +35,7 @@ import { pipelineInAccess } from '../deals/scope.ts'
 import { groupVisible } from '../fields/access.ts'
 import { omitFromIdempotentReplay } from '../http/idempotency.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
-import { findPipeline } from '../pipelines/access.ts'
+import { findActivePipeline } from '../pipelines/access.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { selectMappings } from './deal-fields.ts'
 import { mappingView, seesDealFields } from './field-view.ts'
@@ -186,11 +186,9 @@ function sessionUser(c: Ctx): string {
 
 const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)
 
-/** Есть ли в проекте действующая воронка `id`, открытая роли. */
-async function pipelineActive(c: Ctx, id: string): Promise<boolean> {
-  const pipeline = await findPipeline(c.get('db'), permissionsOf(c).pipelines, id)
-  return pipeline !== undefined && pipeline.archived_at === null
-}
+/** Действующая воронка `id`, открытая роли запроса. */
+const activePipeline = (c: Ctx, id: string) =>
+  findActivePipeline(c.get('db'), permissionsOf(c).pipelines, id)
 
 async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   const body = await readBody(c)
@@ -207,7 +205,7 @@ async function createSource(c: Ctx): Promise<Result<IntakeSourceWithKey>> {
   const db = c.get('db')
   // Воронка — своего проекта (row-level security) и не в архиве: в архивную воронку новые
   // сделки приёма не ставятся (решено без владельца — подтвердить).
-  if (!(await pipelineActive(c, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
+  if (!(await activePipeline(c, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
 
   const userId = sessionUser(c)
   const issued = issueIntakeKey()
@@ -350,7 +348,7 @@ async function nextPlace(
 ): Promise<Result<{ pipelineId: string; stageId: string | null }>> {
   const pipelineId = change.pipelineId ?? before.pipeline.id
   const moved = pipelineId !== before.pipeline.id
-  if (moved && !(await pipelineActive(c, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
+  if (moved && !(await activePipeline(c, pipelineId))) return refuse(422, 'PIPELINE_NOT_FOUND')
   const current = moved ? null : (before.stage?.id ?? null)
   const stageId = change.stageId === undefined ? current : change.stageId
   if (stageId !== null && stageId !== current) {

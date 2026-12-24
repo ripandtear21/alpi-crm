@@ -4,7 +4,7 @@ import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
 import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
 import { validCursorValue } from '../filters/page.ts'
-import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
+import { type PermissionsEnv, requestAccess, requestPipelines } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 import {
@@ -261,7 +261,7 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
 }
 
 async function unreadCount(c: Ctx): Promise<UnreadCount> {
-  const access = await requestAccess(c)
+  const pipelines = await requestPipelines(c)
   const row = await c
     .get('db')
     .selectFrom('notification')
@@ -269,17 +269,16 @@ async function unreadCount(c: Ctx): Promise<UnreadCount> {
     .where('project_id', '=', c.get('projectId'))
     .where('user_id', '=', recipientOf(c))
     .where('read_at', 'is', null)
-    .where(
-      aboutOpenDeal(
-        sql.ref('notification.registration_id'),
-        access?.permissions.pipelines ?? 'all',
-      ),
-    )
+    .where(aboutOpenDeal(sql.ref('notification.registration_id'), pipelines))
     .executeTakeFirstOrThrow()
   return { count: Number(row.n) }
 }
 
-/** `{ ids }` — эти свои, `{}` — все свои непрочитанные. Чужие и несуществующие id пропускаются. */
+/**
+ * `{ ids }` — эти свои, `{}` — все свои непрочитанные. Чужие и несуществующие id пропускаются, и
+ * уведомления о сделке закрытой воронки тоже: `updated` о них не говорит, и откроют воронку — они
+ * останутся непрочитанными (тикет crm-build/33).
+ */
 async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
   const body = await readBody(c)
   if (!body) return invalid('ids')
@@ -293,6 +292,7 @@ async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
   ) {
     return invalid('ids')
   }
+  const pipelines = await requestPipelines(c)
   let query = c
     .get('db')
     .updateTable('notification')
@@ -300,6 +300,7 @@ async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
     .where('project_id', '=', c.get('projectId'))
     .where('user_id', '=', recipientOf(c))
     .where('read_at', 'is', null)
+    .where(aboutOpenDeal(sql.ref('notification.registration_id'), pipelines))
   if (ids !== undefined) query = query.where('id', 'in', ids as string[])
   const result = await query.executeTakeFirst()
   return ok({ updated: Number(result.numUpdatedRows) })

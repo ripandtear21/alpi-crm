@@ -29,7 +29,8 @@ import { DEAL_BULK_REGISTRY } from './bulk.ts'
 //
 // Проверяются двое: роль со всеми правами и охватом «все», но одной воронкой, и менеджер, который
 // сам ответственный за скрытые сделки. Примет нет ни в одном ответе; числа проверяет второй проход:
-// в закрытую воронку добавляются ещё сделки, и ответы не меняются ни на знак.
+// в закрытую воронку добавляются ещё сделки, и ответы не меняются ни на знак. У чтений оба прохода — в
+// одном проекте, у действий — в двух одинаковых: действие второй раз в том же проекте отвечает иначе.
 // Имена, названия и номера — выдуманные.
 
 /** Название с приметой: по ней же ищут поиск и фильтры. */
@@ -139,9 +140,7 @@ const NO_DEALS = new Set([
   'POST /v1/api-keys/:id/revoke',
   'GET /v1/webhook-endpoints/event-types',
   'GET /v1/webhook-endpoints/alerts',
-  'GET /v1/webhook-endpoints',
   'POST /v1/webhook-endpoints',
-  'GET /v1/webhook-endpoints/:id',
   'PATCH /v1/webhook-endpoints/:id',
   'DELETE /v1/webhook-endpoints/:id',
   'POST /v1/webhook-endpoints/:id/enable',
@@ -381,6 +380,10 @@ const READS: Checks = {
   'GET /v1/pipelines/:id/card-fields': (w) => [
     { path: `/v1/pipelines/${w.hidden.pipeline}/card-fields`, status: 404 },
   ],
+  'GET /v1/pipelines/:id/required-fields': (w) => [
+    { path: `/v1/pipelines/${w.hidden.pipeline}/required-fields`, status: 404 },
+    { path: `/v1/pipelines/${w.open.pipeline}/required-fields`, status: 200 },
+  ],
   'GET /v1/pipelines/:id/aggregates': (w) => [
     { path: `/v1/pipelines/${w.hidden.pipeline}/aggregates`, status: 404 },
     { path: `/v1/pipelines/${w.open.pipeline}/aggregates`, status: 200 },
@@ -423,6 +426,11 @@ const READS: Checks = {
   ],
   'GET /v1/fields': () => [{ path: '/v1/fields?entity=deal', status: 200 }],
   'GET /v1/fields/:id': (w) => [{ path: `/v1/fields/${w.field}`, status: 200 }],
+  // Число доставок за сутки — без событий закрытых воронок.
+  'GET /v1/webhook-endpoints': () => [{ path: '/v1/webhook-endpoints', status: 200 }],
+  'GET /v1/webhook-endpoints/:id': (w) => [
+    { path: `/v1/webhook-endpoints/${w.endpoint}`, status: 200 },
+  ],
   'GET /v1/webhook-endpoints/:id/deliveries': (w) => [
     { path: `/v1/webhook-endpoints/${w.endpoint}/deliveries`, status: 200 },
   ],
@@ -494,13 +502,24 @@ const WRITES: Checks = {
       body: { stageId: w.hidden.otherStage },
       status: 404,
     },
+    {
+      path: `/v1/deals/${w.hidden.deal}/stage`,
+      body: { stageId: w.hidden.otherStage, fill: { contactPhone: '+380700000009' } },
+      status: 404,
+    },
     { path: `/v1/deals/${w.open.deal}/stage`, body: { stageId: w.hidden.stage } },
   ],
   'POST /v1/deals/:id/owner': closedDeal(
     () => '/owner',
     () => ({ ownerId: null }),
   ),
-  'POST /v1/deals/:id/win': closedDeal(() => '/win', nothing),
+  'POST /v1/deals/:id/win': (w) => [
+    ...closedDeal(() => '/win', nothing)(w),
+    ...closedDeal(
+      () => '/win',
+      () => ({ fill: { contactEmail: 'novyi@example.com' } }),
+    )(w),
+  ],
   'POST /v1/deals/:id/lose': closedDeal(
     () => '/lose',
     () => ({ lostReasonText: 'Дорого' }),
@@ -517,6 +536,16 @@ const WRITES: Checks = {
     {
       path: `/v1/deals/${w.open.deal}/move`,
       body: { pipelineId: w.hidden.pipeline },
+      status: 404,
+    },
+    // Обязательные поля закрытого этапа отказ не называет: воронки для роли нет.
+    {
+      path: `/v1/deals/${w.open.deal}/move`,
+      body: {
+        pipelineId: w.hidden.pipeline,
+        stageId: w.hidden.otherStage,
+        fill: { contactPhone: '+380700000009' },
+      },
       status: 404,
     },
   ],
@@ -694,6 +723,18 @@ const WRITES: Checks = {
   ],
   'PUT /v1/pipelines/:id/card-fields': (w) => [
     { path: `/v1/pipelines/${w.hidden.pipeline}/card-fields`, body: { fieldIds: [] }, status: 404 },
+  ],
+  'PUT /v1/pipelines/:id/required-fields': (w) => [
+    {
+      path: `/v1/pipelines/${w.hidden.pipeline}/required-fields`,
+      body: { rules: [] },
+      status: 404,
+    },
+    {
+      path: `/v1/pipelines/${w.open.pipeline}/required-fields`,
+      body: { rules: [{ field: 'amount', stageId: w.hidden.stage }] },
+      status: 400,
+    },
   ],
   'POST /v1/pipelines/:id/stages': (w) => [
     { path: `/v1/pipelines/${w.hidden.pipeline}/stages`, body: { name: 'Етап' }, status: 404 },
@@ -901,6 +942,25 @@ describe('воронка, закрытая роли, не видна ни в о�
     }
   }
 
+  /** Доставка адресу каждого события сделки `dealId`: их пишет фоновая задача, в тесте её нет. */
+  const deliver = (endpointId: string, dealId: string) =>
+    h.owner
+      .insertInto('webhook_delivery')
+      .columns(['project_id', 'event_id', 'endpoint_id', 'state', 'succeeded_at'])
+      .expression(
+        h.owner
+          .selectFrom('webhook_event as e')
+          .where('e.entity_id', '=', dealId)
+          .select([
+            'e.project_id',
+            'e.id',
+            sql<string>`${endpointId}::uuid`.as('endpoint_id'),
+            sql<string>`'succeeded'`.as('state'),
+            sql<Date>`now()`.as('succeeded_at'),
+          ]),
+      )
+      .execute()
+
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_pipeline_access')
     app = createApp({
@@ -914,6 +974,11 @@ describe('воронка, закрытая роли, не видна ни в о�
     admin = await h.signIn('owner')
     chief = await h.signIn()
     manager = await h.signIn()
+    await newWorld()
+  })
+
+  /** Проект с открытой и закрытой воронкой; дальше запросы идут в него. */
+  async function newWorld() {
     project = (await h.createProject(admin, 'Воронки ролей')).id
 
     async function pipeline(name: string, stages: string[]) {
@@ -926,6 +991,13 @@ describe('воронка, закрытая роли, не видна ни в о�
     }
     const open = await pipeline('Відкрита', ['Перший', 'Другий'])
     const closed = await pipeline(`${SECRET} воронка`, [`${SECRET} етап`, `${SECRET} етап 2`])
+    // Правило закрытого этапа: журнал и отказы его не называют.
+    await json(
+      send(admin, 'PUT', `/v1/pipelines/${closed.id}/required-fields`, {
+        rules: [{ field: 'contactEmail', stageId: closed.stages[1] }],
+      }),
+      200,
+    )
     await memberWith(chief, limited(fullPermissions(), [open.id]))
     await memberWith(manager, limited(managerPermissions(), [open.id]))
 
@@ -1034,22 +1106,7 @@ describe('воронка, закрытая роли, не видна ни в о�
         startDate: '2030-01-11',
       })
     ).id
-    // Доставки пишет фоновая задача, в тесте её нет: события обеих сделок стоят в журнале адреса.
-    await h.owner
-      .insertInto('webhook_delivery')
-      .columns(['project_id', 'event_id', 'endpoint_id', 'next_attempt_at'])
-      .expression(
-        h.owner
-          .selectFrom('webhook_event as e')
-          .where('e.entity_id', 'in', [openDeal.id, hidden.deal])
-          .select([
-            'e.project_id',
-            'e.id',
-            sql<string>`${endpoint.id}::uuid`.as('endpoint_id'),
-            sql<Date>`now()`.as('next_attempt_at'),
-          ]),
-      )
-      .execute()
+    for (const deal of [openDeal.id, hidden.deal]) await deliver(endpoint.id, deal)
     // Правка скрытой сделки ключом API: её видят отмена изменений ключа и журнал.
     const byKey = await key.call(app, 'PATCH', `/v1/deals/${hidden.deal}`, {
       body: { amount: SECRET_AMOUNT + 1 },
@@ -1099,7 +1156,21 @@ describe('воронка, закрытая роли, не видна ни в о�
       },
     })
     world = { ...base, hidden, undo, merge: merge.id, filter: filter.id }
-  })
+  }
+
+  /** Ещё скрытые сделки со всем, что к ним привязано: ответы роли от них не меняются. */
+  async function addHidden() {
+    const more = await hiddenDeal(world, world.hidden)
+    await create('/v1/deals', {
+      title: `${SECRET} у черзі`,
+      pipelineId: world.hidden.pipeline,
+      contactId: world.contact,
+      ownerId: null,
+    })
+    await deliver(world.endpoint, more.deal)
+    const byKey = await key.call(app, 'PATCH', `/v1/deals/${more.deal}`, { body: { amount: 5 } })
+    expect(byKey.status).toBe(200)
+  }
 
   /**
    * Отмена от имени `actorId`: сделка `dealId` вернулась, `mergedId` слита в неё; в разделе слияний —
@@ -1210,7 +1281,8 @@ describe('воронка, закрытая роли, не видна ни в о�
       for (const { path, body, status } of probes(world)) {
         const res = await send(user, method, path, body)
         const text = await res.text()
-        answers.set(`${method} ${path}`, `${res.status} ${text}`)
+        const sent = body === undefined ? '' : ` ${JSON.stringify(body)}`
+        answers.set(`${method} ${path}${sent}`, `${res.status} ${text}`)
         const seen = leaks(`${path} ${JSON.stringify(body ?? null)}`, text)
         if (seen.length > 0) found.push({ route, path, leaks: seen, text: text.slice(0, 400) })
         if (res.status >= 500 || (strict && status !== undefined && res.status !== status)) {
@@ -1248,6 +1320,16 @@ describe('воронка, закрытая роли, не видна ни в о�
     ]) {
       expect([path, (await seen(path)).length > 0]).toEqual([path, true])
     }
+    const finished = async (user: SignedInUser) => {
+      const list = await json<{ deliveries24h: { finished: number } }[]>(
+        send(user, 'GET', '/v1/webhook-endpoints'),
+        200,
+      )
+      return list[0]?.deliveries24h.finished ?? 0
+    }
+    const shown = await finished(chief)
+    expect(shown).toBeGreaterThan(0)
+    expect(await finished(admin)).toBeGreaterThan(shown)
   })
 
   it('лента открытой сделки: ни имени человека другого проекта, ни ссылки на скрытую сделку', async () => {
@@ -1317,16 +1399,7 @@ describe('воронка, закрытая роли, не видна ни в о�
     expect(before.chief.found).toEqual([])
     expect(before.manager.found).toEqual([])
 
-    const more = await hiddenDeal(world, world.hidden)
-    await create('/v1/deals', {
-      title: `${SECRET} у черзі`,
-      pipelineId: world.hidden.pipeline,
-      contactId: world.contact,
-      ownerId: null,
-    })
-    expect(
-      (await key.call(app, 'PATCH', `/v1/deals/${more.deal}`, { body: { amount: 5 } })).status,
-    ).toBe(200)
+    await addHidden()
 
     const after = await both()
     for (const who of ['chief', 'manager'] as const) {
@@ -1341,7 +1414,17 @@ describe('воронка, закрытая роли, не видна ни в о�
     }
   })
 
-  it('действия: скрытую сделку не меняют и не называют', async () => {
+  /** Ответ без того, чем отличаются два одинаковых проекта: id, время и коды воронок. */
+  const shape = (text: string) =>
+    text
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'id')
+      .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, 'час')
+      .replace(/\b(pa\d+|new[0-9a-f]{6})\b/g, 'код')
+
+  /** Все действия двумя ролями в новом проекте; `more` — в нём ещё и скрытые сделки addHidden. */
+  async function actions(more: boolean) {
+    await newWorld()
+    if (more) await addHidden()
     const rows = () =>
       h.owner
         .selectFrom('deal')
@@ -1352,12 +1435,23 @@ describe('воронка, закрытая роли, не видна ни в о�
         .execute()
     const before = await rows()
     // Метку стирает последний запрос главной роли, поэтому менеджер — первым.
-    expect((await probe(manager, WRITES, false)).found).toEqual([])
-    expect((await probe(chief, WRITES, true)).found).toEqual([])
+    const byManager = await probe(manager, WRITES, false)
+    const byChief = await probe(chief, WRITES, true)
+    expect(byManager.found).toEqual([])
+    expect(byChief.found).toEqual([])
     const after = await rows()
     // «Виконано» у задачи сдвигает время обновления её сделки — это задача исполнителя.
     const withoutTouch = (deals: typeof before) =>
       deals.map((deal) => ({ ...deal, updated_at: null }))
     expect(withoutTouch(after)).toEqual(withoutTouch(before))
-  })
+    return [byManager, byChief].map(({ answers }) =>
+      [...answers].map(([request, answer]) => [shape(request), shape(answer)]),
+    )
+  }
+
+  it('действия: скрытую сделку не меняют и не называют; ещё скрытые сделки не меняют ни одного ответа', async () => {
+    const before = await actions(false)
+    expect(before.flat().length).toBeGreaterThan(100)
+    expect(await actions(true)).toEqual(before)
+  }, 180_000)
 })

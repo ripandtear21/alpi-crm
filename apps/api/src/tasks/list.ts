@@ -2,7 +2,7 @@ import { can, NOTE_PREVIEW_LENGTH, type Page, textStart } from '@alpi/shared'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, ok, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { closedDealIds } from '../deals/scope.ts'
+import { dealInClosedPipeline } from '../deals/scope.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -253,11 +253,8 @@ export async function listTasks(
   }
   if (query.deal !== undefined) {
     // Сделка закрытой воронки — как несуществующая: задач по ней нет (тикет crm-build/33).
-    const closed = await closedDealIds(ctx.db, ctx.viewer.pipelines, [query.deal])
-    rows =
-      closed.size > 0
-        ? rows.where(sql<boolean>`false`)
-        : rows.where('task.deal_id', '=', query.deal)
+    const closed = dealInClosedPipeline(sql`${query.deal}::uuid`, ctx.viewer.pipelines)
+    rows = rows.where('task.deal_id', '=', query.deal).where(sql<boolean>`not ${closed}`)
   }
   if (query.organization !== undefined) {
     rows = rows.where('task.organization_id', '=', query.organization)

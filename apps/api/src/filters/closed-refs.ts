@@ -1,7 +1,7 @@
 import { type FilterGroup, pipelineAllowed } from '@alpi/shared'
 import type { Ctx } from '../contacts/http.ts'
 import { closedDealIds } from '../deals/scope.ts'
-import { requestAccess } from '../middleware/permissions.ts'
+import { requestPipelines } from '../middleware/permissions.ts'
 
 // Сохранённый фильтр называет воронки, этапы и сделки по id, а общий фильтр мог сохранить тот, кому
 // открыты все воронки. Условие о закрытом роли не применяется и в ответ не попадает — как условие
@@ -14,7 +14,7 @@ export async function closedRefs(
   c: Ctx,
   filters: readonly FilterGroup[],
 ): Promise<ReadonlySet<string>> {
-  const pipelines = (await requestAccess(c))?.permissions.pipelines ?? 'all'
+  const pipelines = await requestPipelines(c)
   if (pipelines === 'all') return new Set()
   const named = [...new Set(JSON.stringify(filters).toLowerCase().match(UUIDS) ?? [])]
   if (named.length === 0) return new Set()
