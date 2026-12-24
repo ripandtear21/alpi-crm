@@ -7,7 +7,7 @@ import { BUSY_ATTEMPTS, retryBusy } from './busy-retry.ts'
 
 // Повтор изменения, которому помешала одновременная транзакция (тикет crm-build/27), на настоящем
 // PostgreSQL. Помеху изображает ошибка базы с тем же SQLSTATE: транзакция после неё — как после
-// настоящей. Две сцепившиеся транзакции — в tasks/bulk.test.ts и deals/transfer-tasks.test.ts.
+// настоящей. Две сцепившиеся транзакции — в deals/transfer-tasks.test.ts.
 
 /** Предел, до которого попытки не доходят: их число не зависит от скорости компьютера. */
 const UNHURRIED_MS = 60_000

@@ -200,6 +200,15 @@ export interface ListOwner {
   name: string
 }
 
+/** Запись массовой операции с ошибкой; `title` — null, если смотрящий её не видит. */
+export interface BulkJobError {
+  position: number
+  recordId: string
+  title: string | null
+  code: string
+  message: string | null
+}
+
 /** Массовая операция (apps/api/src/bulk/routes.ts). */
 export interface BulkJob {
   id: string
@@ -209,7 +218,7 @@ export interface BulkJob {
   processed: number
   failed: number
   failure: string | null
-  errors?: { position: number; recordId: string; code: string; message: string | null }[]
+  errors?: BulkJobError[]
 }
 
 export interface BulkStart {

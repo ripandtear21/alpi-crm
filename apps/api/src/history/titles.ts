@@ -6,9 +6,11 @@ import { shownName } from '../contacts/shown-name.ts'
 import { dealInScope } from '../deals/scope.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
+import { taskReadPredicate } from '../tasks/scope.ts'
 
-// Названия записей строк отчёта отката (тикет crm-build/16): сделка — название, контакт — имя
-// и фамилия, организация — название. Название получает только запись, которую автор запроса
+// Названия записей строк отчёта отката (тикет crm-build/16) и записей с ошибкой массовой операции
+// (тикет crm-tasks/17): сделка — название, контакт — имя и фамилия, организация — название, задача —
+// тема. Название получает только запись, которую автор запроса
 // видит сам, по тем же правилам, что корзина (trash/routes.ts): право «смотреть» её часть
 // системы и охват чтения; слитая сделка и слитый контакт скрыты. Запись в корзине в охвате —
 // с названием, но телефон или email в имени контакта из корзины закрыт, как в списке сделок
@@ -33,7 +35,7 @@ export async function recordsInTrash(
   const found = new Map<string, UndoRowTrash>()
   const idsOf = (type: string) =>
     refs.flatMap((ref) => (ref.entityType === type ? [ref.entityId] : []))
-  for (const type of ['deal', 'contact', 'organization'] as const) {
+  for (const type of ['deal', 'contact', 'organization', 'task'] as const) {
     const ids = idsOf(type).filter((id) => titles.has(titleKey(type, id)))
     if (ids.length === 0) continue
     const rows = await c
@@ -97,7 +99,8 @@ export async function recordTitles(
   const deals = idsOf('deal')
   const contacts = idsOf('contact')
   const organizations = idsOf('organization')
-  if (deals.length + contacts.length + organizations.length === 0) return titles
+  const tasks = idsOf('task')
+  if (deals.length + contacts.length + organizations.length + tasks.length === 0) return titles
   const access = await requestAccess(c)
   if (!access) return titles
   const { permissions } = access
@@ -146,6 +149,19 @@ export async function recordTitles(
           .$if(live, (qb) => qb.where('deleted_at', 'is', null))
           .execute()
       ).map((row) => ({ id: titleKey('organization', row.id), title: row.name })),
+    )
+  }
+  if (tasks.length > 0) {
+    rows.push(
+      ...(
+        await db
+          .selectFrom('task')
+          .select(['id', 'subject'])
+          .where('id', 'in', tasks)
+          .where(taskReadPredicate({ permissions, viewer }))
+          .$if(live, (qb) => qb.where('deleted_at', 'is', null))
+          .execute()
+      ).map((row) => ({ id: titleKey('task', row.id), title: row.subject })),
     )
   }
   for (const row of rows) if (row.title.trim() !== '') titles.set(row.id, row.title)

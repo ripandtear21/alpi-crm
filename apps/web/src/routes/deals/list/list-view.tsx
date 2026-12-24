@@ -673,14 +673,19 @@ export function ListView<E extends FilterEntity>({
     : t('countUnknown')
   // «Все по фильтру» — весь выбор одним деревом: API массовых операций не принимает filter_id.
   const byFilter = bulkFilter(menu, saved.data ?? [])
+  /** Снимает и «все по фильтру», и отмеченные до него строки: иначе повторный запуск пошёл бы по ним. */
+  const clearSelection = () => {
+    setSelected(new Set())
+    setAllByFilter(false)
+  }
   const selection: SelectionActions | null =
     allByFilter && byFilter
-      ? { selection: { filter: byFilter }, total, clear: () => setAllByFilter(false) }
+      ? { selection: { filter: byFilter }, total, clear: clearSelection }
       : selected.size > 0
         ? {
             selection: { ids: [...selected] },
             total: String(selected.size),
-            clear: () => setSelected(new Set()),
+            clear: clearSelection,
           }
         : null
 
@@ -836,14 +841,7 @@ export function ListView<E extends FilterEntity>({
               {t('select.allByFilter', { total })}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="quiet"
-            onClick={() => {
-              setSelected(new Set())
-              setAllByFilter(false)
-            }}
-          >
+          <Button size="sm" variant="quiet" onClick={clearSelection}>
             {t('select.clear')}
           </Button>
           {renderSelection?.(selection, access.data)}

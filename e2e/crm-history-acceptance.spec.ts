@@ -12,7 +12,7 @@ import { type StackInfo, seedUser } from './support/env.ts'
 import { startStack } from './support/stack-process.ts'
 
 // Экраны сценария приёмки эпика crm-history (.scratch/crm-history/spec.md, «Приёмка
-// владельцем»; тикеты crm-history/10 и 14) на данных pnpm seed: «Скасувати» в окне массовой
+// владельцем»; тикеты crm-history/10 и 14) на данных pnpm seed: «Скасувати дію» в окне массовой
 // операции, предпросмотр и отчёт отката (шаги 1–4), «Історія операцій» после отката (шаги 3, 6),
 // откат изменений ключа за период на экране ключей API (шаги spec 7–8а — тест 9) и экран ключей
 // у менеджера (шаг 10).
@@ -194,7 +194,7 @@ test.describe
       await adminContext?.close()
     })
 
-    test('1–4. Массовый архив 20 сделок, «Скасувати» в окне операции: предпросмотр 19/1, прогресс и отчёт с ручной правкой', async () => {
+    test('1–4. Массовый архив 20 сделок, «Скасувати дію» в окне операции: предпросмотр 19/1, прогресс и отчёт с ручной правкой', async () => {
       await manager.goto('/p/alpi/deals/list')
       await applyFilter(manager, [{ field: 'Назва', op: 'містить', value: TAG, kind: 'text' }])
       expect(await listCount(manager)).toBe(BULK_SIZE)
@@ -209,7 +209,7 @@ test.describe
       await expect(bulk.getByText(`Готово: оброблено ${BULK_SIZE}, з помилкою 0.`)).toBeVisible({
         timeout: 60_000,
       })
-      const undo = bulk.getByRole('button', { name: 'Скасувати', exact: true })
+      const undo = bulk.getByRole('button', { name: 'Скасувати дію', exact: true })
       await expect(undo).toBeVisible()
 
       // Шаг 2, пока окно открыто: менеджер руками снимает архив с одной сделки и архивирует

@@ -1,157 +1,171 @@
-import { z } from '@hono/zod-openapi'
-import { sql } from 'kysely'
-import { diffFields, recordChanges } from '../change-log/record.ts'
-import { ok, refuse, UUID } from '../contacts/http.ts'
-import { emitTaskEvent } from '../events/task-events.ts'
-import { retryBusy } from '../http/busy-retry.ts'
-import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import type { Database } from '@alpi/db'
+import { can, isCalendarDay, MAX_TASK_SHIFT_DAYS } from '@alpi/shared'
+import type { Transaction } from 'kysely'
+import {
+  applied,
+  type CardOutcome,
+  extraParam,
+  parsedParams,
+  problemFrom,
+} from '../bulk/refusals.ts'
+import type { BulkAction, BulkContext, BulkProblem } from '../bulk/registry.ts'
+import { ok, refuse } from '../contacts/http.ts'
+import { addDays } from '../rates/dates.ts'
 import { taskWritePredicate } from './scope.ts'
 import {
   checkTaskOwner,
   lockDealsOfTasks,
   type Result,
-  selectTasks,
-  TASK_LOGGED_FIELDS,
   type TaskContext,
-  type TaskRow,
-  taskView,
-  withCurrentPeople,
+  taskContextOf,
+  writableTask,
 } from './store.ts'
+import { completeTask, updateTask } from './tasks.ts'
 
-// Массовые «виконано» и «передати» экрана «Задачі» (тикет crm-tasks/09; .scratch/crm-tasks/spec.md,
-// «Решено без владельца — подтвердить», «Массовые „виконано“ и „передати“»): `POST /v1/tasks/bulk`.
+// Массовые действия экрана «Задачі» (тикет crm-tasks/17): выполнить, передать, поставить или снять
+// дату, сдвинуть срок на N дней — действия каркаса crm-deals/04 (bulk/runner.ts): порции, ход, журнал
+// ошибок, повтор после обрыва, права инициатора заново на каждой порции. Прежний синхронный
+// `POST /v1/tasks/bulk` (до 500 задач, всё или ничего, без отмены) убран: отменено 2026-12-24,
+// 13.0.5.
 //
-// - Только сессией (без apiKeyRoute): ключ API получает 403 API_KEY_NOT_ALLOWED. Право —
-//   «задачи: изменять» (requirePermission маршрута, tasks.ts).
-// - Синхронно, до MAX_BULK_TASKS задач, одной транзакцией запроса, без фоновой операции и без
-//   отката (в эпик crm-history задачи не входят).
-// - Все или ничего: хотя бы одна выбранная задача не в охвате записи — 403 PERMISSION_DENIED со
-//   списком таких id в `details.ids`, и не меняется ни одна. Несуществующая, в корзине, из
-//   другого проекта и вне охвата чтения попадают в тот же список: ответ не выдаёт, есть ли задача.
-// - Все проверки — до первой записи: ответ 4xx фиксирует транзакцию запроса.
-// - История и события — по каждой изменённой задаче, как у одиночных изменений (tasks.ts):
-//   «виконано» — doneAt и task.completed; «передати» — ownerId и task.updated. Уже выполненная
-//   задача и задача, у которой ответственный уже тот же, не меняются и ничего не пишут.
-// - «Передати»: новый ответственный — любой действующий участник проекта, как одиночная передача
-//   (checkTaskOwner, тикет crm-tasks/14: 422 OWNER_NOT_MEMBER); охват записи решает только, какие
-//   выбранные задачи можно передать (список отказа выше); ему — одно уведомление «вам
-//   передали N задач» (notifyTaskAssignment), где N — число реально переданных; себе — ничего.
-// - Взаимная блокировка с чужой транзакцией — ещё попытка целиком, а не 500; попытки кончились —
-//   503 RECORDS_BUSY (http/busy-retry.ts; тикеты crm-build/25, 27).
+// - Каждую задачу меняют функции её карточки (tasks.ts): те же правила значений, история и события.
+//   Дата переносит и конец, время остаётся; напоминание считается от даты и времени задачи
+//   (notifications/reminders.ts) и переходит вместе с ними.
+// - Право — «задачи: изменять», «массовых операций» не нужно; задача вне охвата изменения, в корзине
+//   или чужая — в журнал (OUT_OF_SCOPE), остальные меняются.
+// - Сдвиг задачи без даты — TASK_HAS_NO_DATE в журнале: в итоге видно, какие задачи не сдвинулись.
+// - Новому ответственному — одно уведомление на операцию (bulk/runner.ts, notifyMovedTasks).
+// - Выбор — только список id: экран загружает отобранные задачи сам. Решено исполнителем.
+// - Отмена — history/bulk-undo/owners.ts.
 
-/** Наибольшее число задач в одном массовом действии. */
-export const MAX_BULK_TASKS = 500
+export const TASK_BULK_ACTIONS = {
+  complete: 'tasks.complete',
+  assign: 'tasks.assign',
+  date: 'tasks.date',
+  shift: 'tasks.shift',
+} as const
 
-export const BULK_TASK_ACTIONS = ['complete', 'assign'] as const
-export type BulkTaskAction = (typeof BULK_TASK_ACTIONS)[number]
+type Params = Record<string, unknown>
 
-const Ids = z.array(z.string().min(1).max(100)).min(1).max(MAX_BULK_TASKS)
+const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 
-/** Тело `POST /v1/tasks/bulk`; ошибка схемы — 400 INVALID_TASK с `details.path`. */
-export const BulkTasksBodySchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('complete'), ids: Ids }),
-  z.strictObject({ action: z.literal('assign'), ids: Ids, ownerId: z.string().min(1).max(100) }),
-])
-
-export type BulkTasksInput = z.infer<typeof BulkTasksBodySchema>
-
-/** Ответ: id задач, которые действие изменило (уже выполненные и уже свои — не входят). */
-export interface BulkTasksResponse {
-  changed: string[]
-}
+/** Функции карточки — от имени инициатора операции. */
+const contextOf = (trx: Transaction<Database>, ctx: BulkContext) =>
+  taskContextOf(trx, { ...ctx, actorId: ctx.initiatorId })
 
 /**
- * Выбранные задачи, которые можно менять, — заблокированные до конца транзакции (по порядку id:
- * два встречных массовых действия не ждут друг друга по кругу). Чужие строки не читаются и не
- * блокируются: охват — в самом запросе. `completing` — «виконано»: сначала сделки этих задач.
+ * Задачи из `ids`, которые инициатор может менять, — под блокировкой до первой записи порции, по
+ * порядку id. `completing` — «виконано»: до них — их сделки, у которых оно сдвигает «час оновлення».
  */
-async function writableTasks(
-  ctx: TaskContext,
+async function writable(
+  trx: Transaction<Database>,
   ids: readonly string[],
+  ctx: BulkContext,
   completing: boolean,
-): Promise<TaskRow[]> {
-  const valid = ids.filter((id) => UUID.test(id))
-  if (valid.length === 0) return []
-  if (completing) await lockDealsOfTasks(ctx, valid)
-  const rows = (await selectTasks(ctx.db)
-    .where('task.id', 'in', valid)
-    .where('task.project_id', '=', ctx.projectId)
-    .where('task.deleted_at', 'is', null)
-    .where(taskWritePredicate(ctx))
-    .orderBy('task.id')
-    .forUpdate()
-    .execute()) as TaskRow[]
-  return withCurrentPeople(ctx, rows)
-}
-
-/**
- * Выполняет массовое действие транзакцией запроса `ctx.db`; после взаимной блокировки — снова.
- * `retryForMs` — предел повторов (http/busy-retry.ts).
- */
-export function bulkTasks(
-  ctx: TaskContext,
-  input: BulkTasksInput,
-  retryForMs?: number,
-): Promise<Result<BulkTasksResponse>> {
-  return retryBusy(ctx.db, () => changeTasks(ctx, input), retryForMs)
-}
-
-async function changeTasks(
-  ctx: TaskContext,
-  input: BulkTasksInput,
-): Promise<Result<BulkTasksResponse>> {
-  // id — строчными, как их отдаёт база; повторы — одна задача.
-  const ids = [...new Set(input.ids.map((id) => id.toLowerCase()))]
-  const rows = await writableTasks(ctx, ids, input.action === 'complete')
-  const found = new Set(rows.map((row) => row.id))
-  const denied = ids.filter((id) => !found.has(id))
-  if (denied.length > 0) return refuse(403, 'PERMISSION_DENIED', { ids: denied })
-
-  let targets: TaskRow[]
-  if (input.action === 'assign') {
-    const owner = await checkTaskOwner(ctx, input.ownerId)
-    if (!owner.ok) return owner
-    targets = rows.filter((row) => row.owner_id !== input.ownerId)
-  } else {
-    targets = rows.filter((row) => row.done_at === null)
-  }
-  const changed = targets.map((row) => row.id)
-  if (changed.length === 0) return ok({ changed })
-
-  await ctx.db
-    .updateTable('task')
-    .set(
-      input.action === 'assign'
-        ? { owner_id: input.ownerId, updated_at: sql`now()` }
-        : { done_at: sql`now()`, done_by: ctx.actorId, result: null, updated_at: sql`now()` },
-    )
-    .where('id', 'in', changed)
+): Promise<ReadonlySet<string>> {
+  if (ids.length === 0) return new Set()
+  const task = contextOf(trx, ctx)
+  if (completing) await lockDealsOfTasks(task, ids)
+  const rows = await trx
+    .selectFrom('task')
+    .select('id')
+    .where('id', 'in', [...ids])
     .where('project_id', '=', ctx.projectId)
+    .where('deleted_at', 'is', null)
+    .where(taskWritePredicate(task))
+    .orderBy('id')
+    .forUpdate()
     .execute()
-
-  const after = new Map(
-    ((await selectTasks(ctx.db).where('task.id', 'in', changed).execute()) as TaskRow[]).map(
-      (row) => [row.id, row],
-    ),
-  )
-  for (const before of targets) {
-    const row = after.get(before.id)
-    if (!row) throw new Error(`задача ${before.id} пропала в своей же транзакции`)
-    await recordChanges(
-      ctx,
-      { type: 'task', id: row.id },
-      diffFields(taskView(before), taskView(row), TASK_LOGGED_FIELDS),
-    )
-    await emitTaskEvent(ctx, input.action === 'assign' ? 'updated' : 'completed', row)
-  }
-  if (input.action === 'assign') {
-    await notifyTaskAssignment(ctx.db, {
-      projectId: ctx.projectId,
-      recipientId: input.ownerId,
-      taskIds: changed,
-      actorId: ctx.actorId,
-      actorApiKeyId: ctx.actorApiKeyId,
-    })
-  }
-  return ok({ changed })
+  return new Set(rows.map((row) => row.id))
 }
+
+interface TaskChange<T> {
+  /** Параметр действия; нет — действие без данных. */
+  key?: string
+  /** Разбор параметров: и при запуске, и на каждой задаче. */
+  read(params: Params): Result<T>
+  /** Проверка параметров по базе при запуске. */
+  check?(
+    input: Pick<TaskContext, 'db' | 'projectId' | 'permissions'>,
+    value: T,
+  ): Promise<Result<unknown>>
+  /** «Виконано»: порции нужны и сделки её задач (writable). */
+  completing?: boolean
+  /** Изменить одну задачу. */
+  change(ctx: TaskContext, id: string, value: T): Promise<CardOutcome<unknown>>
+}
+
+/** Действие с правом «задачи: изменять» поверх функции карточки. */
+function taskChange<T>({
+  key,
+  read,
+  check,
+  completing = false,
+  change,
+}: TaskChange<T>): BulkAction {
+  return {
+    authorize: (permissions) => can(permissions, 'tasks', 'edit'),
+    async validate({ params, filter, ...input }): Promise<BulkProblem | null> {
+      if (filter !== undefined) return 'ожидается список id задач'
+      const extra = extraParam('INVALID_TASK', params, key === undefined ? [] : [key])
+      if (extra) return extra
+      const value = read(params)
+      if (!value.ok) return problemFrom(value)
+      return check ? problemFrom(await check(input, value.value)) : null
+    },
+    select: () => Promise.reject(new Error('массовое действие с задачами: выбор только по id')),
+    inScope: (trx, ids, ctx) => writable(trx, ids, ctx, completing),
+    async apply(trx, id, ctx) {
+      applied(await change(contextOf(trx, ctx), id, parsedParams(read(ctx.params))))
+    },
+  }
+}
+
+const completeTasks = taskChange<null>({
+  read: () => ok(null),
+  completing: true,
+  change: (ctx, id) => completeTask(ctx, id, undefined),
+})
+
+const assignTasks = taskChange<string>({
+  key: 'ownerId',
+  read: ({ ownerId }) =>
+    typeof ownerId === 'string' && ownerId !== '' ? ok(ownerId) : invalid('ownerId'),
+  check: checkTaskOwner,
+  change: (ctx, id, ownerId) => updateTask(ctx, id, { ownerId }, { notify: false }),
+})
+
+/** `startDate`: день или null — снять дату вместе с концом и временем. */
+const dateTasks = taskChange<string | null>({
+  key: 'startDate',
+  read: ({ startDate }) =>
+    startDate === null || isCalendarDay(startDate) ? ok(startDate) : invalid('startDate'),
+  change: (ctx, id, startDate) => updateTask(ctx, id, { startDate }),
+})
+
+/** `days`: на сколько дней позже; отрицательное — раньше. */
+const shiftTasks = taskChange<number>({
+  key: 'days',
+  read: ({ days }) =>
+    typeof days === 'number' &&
+    Number.isInteger(days) &&
+    days !== 0 &&
+    Math.abs(days) <= MAX_TASK_SHIFT_DAYS
+      ? ok(days)
+      : invalid('days'),
+  async change(ctx, id, days) {
+    const found = await writableTask(ctx, id)
+    if (!found.ok) return found
+    const { start_date } = found.value
+    if (start_date === null) return refuse(422, 'TASK_HAS_NO_DATE')
+    return updateTask(ctx, id, { startDate: addDays(start_date, days) })
+  },
+})
+
+/** Действия экрана «Задачі» для реестра массовых операций (index.ts). */
+export const TASK_BULK_REGISTRY: ReadonlyArray<readonly [string, BulkAction]> = [
+  [TASK_BULK_ACTIONS.complete, completeTasks],
+  [TASK_BULK_ACTIONS.assign, assignTasks],
+  [TASK_BULK_ACTIONS.date, dateTasks],
+  [TASK_BULK_ACTIONS.shift, shiftTasks],
+]

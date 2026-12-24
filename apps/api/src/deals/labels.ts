@@ -104,7 +104,7 @@ export async function insertDealLabels(
  * Поставить сделке метки `add` и снять `remove` (все — из справочника, иначе 404): одна запись истории
  * `labels` и «Час оновлення». Стоящая и так метка не ставится, отсутствующая не снимается; менять
  * нечего — сделка не трогается. Ответ — строка сделки. Зовут маршруты меток, массовые действия
- * (bulk-change.ts) и их отмена (history/bulk-undo/labels.ts).
+ * (bulk-change.ts) и их отмена (history/bulk-undo/deal-fields.ts).
  */
 export async function changeDealLabels(
   ctx: DealContext,

@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { isConcurrencyFailure } from '../../bulk/registry.ts'
+import { dealTriggerCode } from '../../deals/store.ts'
 import {
   planRecords,
   type RecordPlan,
@@ -18,18 +19,13 @@ import { writeItems } from './report.ts'
 // посередине. Отказ одной записи отменяет сделанное в группе; группа считается заново уже с этим
 // отказом — номер не забирают у одного контакта, если другой его не получил.
 
-/** SQLSTATE триггеров сделки (migrations/0010_deals.ts) — тем же кодом, что у правки сделки. */
-const TRIGGER_CODES: Partial<Record<string, string>> = {
-  DL001: 'STAGE_DELETED',
-  DL002: 'LOST_REASON_ARCHIVED',
-}
-
 /** Код отказа записи: UndoRefusal — его код, ошибка базы — DB_<SQLSTATE>, прочее — FAILED. */
 export function refusalCode(error: unknown): string {
   if (error instanceof UndoRefusal && /^[A-Z][A-Z0-9_]{0,59}$/.test(error.code)) return error.code
   const state = (error as { code?: unknown } | null)?.code
   if (typeof state === 'string' && /^[0-9A-Z]{5}$/.test(state)) {
-    return TRIGGER_CODES[state] ?? `DB_${state}`
+    // Отказ триггера сделки — тем же кодом, что у правки сделки.
+    return dealTriggerCode(error) ?? `DB_${state}`
   }
   return 'FAILED'
 }

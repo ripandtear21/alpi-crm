@@ -1,6 +1,6 @@
 import { parseFilter } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,22 +17,25 @@ import {
   fakeTasksApi,
   FAKE_TASK_IDS as ids,
 } from '../../components/task-form/fake-tasks-api.ts'
-import type { Task } from '../../components/task-form/tasks-api.ts'
+import { type Task, TasksApiError } from '../../components/task-form/tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
 import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
+import { type FakeHistoryApi, fakeHistoryApi } from '../settings/history/fake-history-api.ts'
+import { HistoryApiProvider } from '../settings/history/history-api.tsx'
 import { type FakeTasksScreenApi, fakeTasksScreenApi } from './fake-tasks-screen-api.ts'
+import { TASK_BULK_ACTIONS, type TaskBulkAction } from './tasks-bulk.tsx'
 import { TasksPage } from './tasks-page.tsx'
-import { BulkTasksError, screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
+import { screenQueryParams, type TasksScreenQuery } from './tasks-screen-api.ts'
 import type { TasksSearch } from './tasks-selection.ts'
 import { expectedToolbarRows, toolbarShape } from './tasks-toolbar-shape.ts'
 
 // Экран «Задачі» (тикет crm-tasks/09): быстрые фильтры, фильтр по типу, меню «Фільтр» в режиме
 // задач (тикет crm-filters/18: «Власники», команды, сохранённые фильтры задач, редактор),
 // колонки (скрытая остаётся скрытой после перезагрузки), сортировка, «виконано» одной задачи,
-// окно задачи, массовые «Виконано» и «Передати». «Сегодня» подставного клиента — пятница
+// окно задачи, массовые действия (тикет crm-tasks/17). «Сегодня» подставного клиента — пятница
 // 2026-12-04; неделя — с понедельника 2026-11-30. Имена и темы — выдуманные.
 
 // 13 колонок по умолчанию (тикет crm-pipedrive-look/36) — почти вдвое больше ячеек: под нагрузкой
@@ -80,12 +83,14 @@ function add(subject: string, fields: Partial<Task> = {}): Task {
 function renderPage({
   preferences,
   language = 'uk',
+  history = fakeHistoryApi(),
   ...props
 }: {
   search?: TasksSearch
   onSearchChange?: (search: TasksSearch) => void
   preferences?: PreferencesApi
   language?: Language
+  history?: FakeHistoryApi
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -93,13 +98,15 @@ function renderPage({
       <QueryClientProvider client={queryClient}>
         <FormatProvider api={preferences} userId={ids.me} projectId={PROJECT}>
           <TasksApiProvider api={tasks}>
-            <TasksPage
-              api={screenApi}
-              projectId={PROJECT}
-              projectCode="ALPI"
-              userId={ids.me}
-              {...props}
-            />
+            <HistoryApiProvider api={history}>
+              <TasksPage
+                api={screenApi}
+                projectId={PROJECT}
+                projectCode="ALPI"
+                userId={ids.me}
+                {...props}
+              />
+            </HistoryApiProvider>
           </TasksApiProvider>
         </FormatProvider>
       </QueryClientProvider>
@@ -549,14 +556,14 @@ describe('экран «Задачі»: колонки и сортировка', 
   it('сервер отказал в переносе (400) — старый выбор удаляется; не ответил (5xx) — остаётся до следующего открытия', async () => {
     const legacy = `alpi.tasks.columns.${ids.me}`
     window.localStorage.setItem(legacy, JSON.stringify(['subject', 'done']))
-    screenApi.failColumnSaves = new BulkTasksError(503, 'UNAVAILABLE', null, [])
+    screenApi.failColumnSaves = new TasksApiError(503, 'UNAVAILABLE', null)
     const first = renderPage()
     await waitFor(() => expect(screenApi.calls.saveColumns).toHaveLength(1))
     await act(async () => {})
     expect(window.localStorage.getItem(legacy)).not.toBeNull()
 
     first.unmount()
-    screenApi.failColumnSaves = new BulkTasksError(400, 'INVALID_VIEW_SETTING', 'columns.0', [])
+    screenApi.failColumnSaves = new TasksApiError(400, 'INVALID_VIEW_SETTING', 'columns.0')
     const second = renderPage()
     await waitFor(() => expect(screenApi.calls.saveColumns).toHaveLength(2))
     await waitFor(() => expect(window.localStorage.getItem(legacy)).toBeNull())
@@ -647,98 +654,257 @@ describe('экран «Задачі»: действия', () => {
     expect(await screen.findByRole('dialog', { name: 'Змінити задачу' })).toBeTruthy()
   })
 
-  it('выбрать три задачи — «Виконано»: одно массовое действие, задачи уходят из списка', async () => {
-    renderPage()
+  /** Отметить строки `subjects`. */
+  async function pick(...subjects: string[]) {
     await shownSubjects()
-    const chosen = ['Вчорашній дзвінок', 'Недільна задача', 'Кілька днів']
-    for (const subject of chosen) {
+    for (const subject of subjects) {
       await userEvent.click(screen.getByRole('checkbox', { name: `Вибрати «${subject}»` }))
     }
+  }
+
+  /** Окно «Масова дія» с выбранным действием. */
+  async function openBulk(action: TaskBulkAction) {
+    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
+    await userEvent.click(within(bar).getByRole('button', { name: 'Масова дія' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Масова дія' }))
+    await userEvent.selectOptions(dialog.getByRole('combobox', { name: 'Дія' }), action)
+    return dialog
+  }
+  type Opened = Awaited<ReturnType<typeof openBulk>>
+
+  const launch = (dialog: Opened) =>
+    userEvent.click(dialog.getByRole('button', { name: 'Запустити' }))
+  /** Закрыть окно кнопкой подвала (крестик в шапке называется так же). */
+  const close = (dialog: Opened) =>
+    userEvent.click(dialog.getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement)
+  const taskOf = (subject: string) => tasks.tasks.find((t) => t.subject === subject) as Task
+  const idsOf = (...subjects: string[]) => subjects.map((subject) => taskOf(subject).id)
+
+  it('выбрать три задачи — «Позначити виконаними»: число до запуска, одна операция, задачи уходят из списка', async () => {
+    renderPage()
+    const chosen = ['Вчорашній дзвінок', 'Недільна задача', 'Кілька днів']
+    await pick(...chosen)
     const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
     expect(within(bar).getByText('Вибрано: 3')).toBeTruthy()
-    await userEvent.click(within(bar).getByRole('button', { name: 'Виконано' }))
-    await waitFor(() => expect(screenApi.calls.bulk).toHaveLength(1))
-    const [request] = screenApi.calls.bulk
-    expect(request?.action).toBe('complete')
-    expect([...(request?.ids ?? [])].sort()).toEqual(
-      tasks.tasks
-        .filter((t) => chosen.includes(t.subject))
-        .map((t) => t.id)
-        .sort(),
-    )
-    expect(await screen.findByText('Виконано задач: 3')).toBeTruthy()
+
+    const dialog = await openBulk('tasks.complete')
+    expect(dialog.getByText('Записів: 3')).toBeTruthy()
+    await launch(dialog)
+
+    expect(await dialog.findByText('Готово: оброблено 3, з помилкою 0.')).toBeTruthy()
+    expect(screenApi.calls.bulk).toEqual([
+      { action: 'tasks.complete', selection: { ids: idsOf(...chosen) } },
+    ])
+    await close(dialog)
     await expectSubjects(['Сьогоднішній дзвінок', 'Завтрашня зустріч', 'Наступний понеділок'])
     expect(screen.queryByRole('region', { name: 'Дії з вибраними' })).toBeNull()
   })
 
-  it('выбрать две — «Передати» другому менеджеру', async () => {
+  it('«Передати» другому менеджеру: задачи уходят из «моих»', async () => {
     renderPage()
-    await shownSubjects()
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Завтрашня зустріч»' }))
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Наступний понеділок»' }))
-    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
-    await userEvent.click(within(bar).getByRole('button', { name: 'Передати' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Передати задачі' })
-    await userEvent.selectOptions(
-      within(dialog).getByRole('combobox', { name: 'Новий відповідальний' }),
-      'Олена Колега',
-    )
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Передати' }))
-    await waitFor(() => expect(screenApi.calls.bulk).toHaveLength(1))
-    expect(screenApi.calls.bulk[0]).toMatchObject({ action: 'assign', ownerId: ids.olena })
-    expect(screenApi.calls.bulk[0]?.ids).toHaveLength(2)
-    expect(await screen.findByText('Передано задач: 2')).toBeTruthy()
-    // Фильтр — «мои»: переданные уходят из списка.
+    const chosen = ['Завтрашня зустріч', 'Наступний понеділок']
+    await pick(...chosen)
+    const dialog = await openBulk('tasks.assign')
+    const owner = await dialog.findByRole('combobox', { name: 'Новий відповідальний' })
+    expect(dialog.getByRole('button', { name: 'Запустити' })).toHaveProperty('disabled', true)
+    await userEvent.selectOptions(owner, 'Олена Колега')
+    await launch(dialog)
+    expect(await dialog.findByText('Готово: оброблено 2, з помилкою 0.')).toBeTruthy()
+    expect(screenApi.calls.bulk).toEqual([
+      {
+        action: 'tasks.assign',
+        selection: { ids: idsOf(...chosen) },
+        params: { ownerId: ids.olena },
+      },
+    ])
+    await close(dialog)
     await waitFor(async () => expect(await shownSubjects()).not.toContain('Завтрашня зустріч'))
   })
 
-  it('задача вне охвата записи — отказ всей операции: ничего не изменено, выбор остаётся', async () => {
+  it('кому передать, не прочиталось — ошибка и «повторить»', async () => {
+    const { owners } = tasks
+    tasks.owners = async () => {
+      throw new TasksApiError(500, '', null)
+    }
     renderPage()
-    await shownSubjects()
-    const denied = tasks.tasks.find((t) => t.subject === 'Кілька днів')
-    if (denied) screenApi.denied.add(denied.id)
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Вчорашній дзвінок»' }))
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Кілька днів»' }))
-    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
-    await userEvent.click(within(bar).getByRole('button', { name: 'Виконано' }))
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toContain('Кілька днів')
-    expect(tasks.tasks.filter((t) => t.doneAt !== null).map((t) => t.subject)).toEqual([
-      'Виконана сьогодні',
+    await pick('Кілька днів')
+    const dialog = await openBulk('tasks.assign')
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'Не вдалося завантажити дані для цієї дії.',
+    )
+    tasks.owners = owners
+    await userEvent.click(dialog.getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await dialog.findByRole('combobox', { name: 'Новий відповідальний' })).toBeTruthy()
+  })
+
+  it('перенести на дату и снять дату', async () => {
+    renderPage()
+    await pick('Сьогоднішній дзвінок')
+    const dated = await openBulk('tasks.date')
+    expect(dated.getByRole('button', { name: 'Запустити' })).toHaveProperty('disabled', true)
+    fireEvent.change(dated.getByLabelText('Нова дата'), { target: { value: '2027-01-15' } })
+    await launch(dated)
+    await dated.findByText('Готово: оброблено 1, з помилкою 0.')
+    expect(taskOf('Сьогоднішній дзвінок')).toMatchObject({
+      ...{ startDate: '2027-01-15', startTime: '10:00', endDate: '2027-01-15' },
+    })
+    await close(dated)
+
+    await pick('Сьогоднішній дзвінок')
+    const cleared = await openBulk('tasks.date')
+    await userEvent.click(cleared.getByRole('checkbox', { name: 'Прибрати дату' }))
+    expect(cleared.getByText('Час початку й закінчення теж зникне.')).toBeTruthy()
+    await launch(cleared)
+    await cleared.findByText('Готово: оброблено 1, з помилкою 0.')
+    expect(screenApi.calls.bulk.map((call) => call.params)).toEqual([
+      { startDate: '2027-01-15' },
+      { startDate: null },
     ])
-    expect(within(bar).getByText('Вибрано: 2')).toBeTruthy()
   })
 
   it.each([
-    ['uk', 'Записи саме змінював хтось інший. Спробуйте ще раз.'],
-    ['ru', 'Записи в это время менял кто-то ещё. Попробуйте снова.'],
-  ] as const)(
-    'записи всё время меняет кто-то ещё (503 RECORDS_BUSY), %s: просьба повторить, выбор остаётся (тикет crm-build/27)',
-    async (language, message) => {
-      const t = createI18n(language).getFixedT(language, 'tasks')
-      screenApi.bulk = async () => {
-        throw new BulkTasksError(503, 'RECORDS_BUSY', null, [])
-      }
-      renderPage({ language })
-      await userEvent.click(
-        await screen.findByRole('checkbox', {
-          name: t('screen.select.row', { subject: 'Кілька днів' }),
-        }),
-      )
-      const bar = screen.getByRole('region', { name: t('screen.select.actions') })
-      await userEvent.click(within(bar).getByRole('button', { name: t('screen.bulk.complete') }))
-      expect((await screen.findByRole('alert')).textContent).toContain(message)
+    ['Пізніше', 3],
+    ['Раніше', -3],
+  ] as const)('сдвиг «%s» на 3 дня уходит числом %i', async (direction, days) => {
+    renderPage()
+    await pick('Завтрашня зустріч')
+    const dialog = await openBulk('tasks.shift')
+    await userEvent.selectOptions(dialog.getByRole('combobox', { name: 'Напрям' }), direction)
+    await userEvent.type(dialog.getByLabelText('На скільки днів'), '3')
+    await launch(dialog)
+    await dialog.findByText('Готово: оброблено 1, з помилкою 0.')
+    expect(screenApi.calls.bulk[0]).toMatchObject({ action: 'tasks.shift', params: { days } })
+  })
 
-      await userEvent.click(within(bar).getByRole('button', { name: t('screen.bulk.assign') }))
-      const dialog = await screen.findByRole('dialog', { name: t('screen.assign.title') })
-      await userEvent.selectOptions(within(dialog).getByRole('combobox'), 'Олена Колега')
-      await userEvent.click(within(dialog).getByRole('button', { name: t('screen.assign.submit') }))
-      expect((await within(dialog).findByRole('alert')).textContent).toContain(message)
-      expect(within(bar).getByText(t('screen.select.count', { count: 1 }))).toBeTruthy()
-    },
-  )
+  it.each(['0', '1.5', '-2', '3651', 'багато'])('сдвиг на «%s» дней не уходит', async (value) => {
+    renderPage()
+    await pick('Завтрашня зустріч')
+    const dialog = await openBulk('tasks.shift')
+    await userEvent.type(dialog.getByLabelText('На скільки днів'), value)
+    await launch(dialog)
+    expect(dialog.getByRole('alert').textContent).toBe('Введіть ціле число від 1 до 3650.')
+    expect(screenApi.calls.bulk).toEqual([])
+  })
 
-  it('больше 500 выбранных — действия недоступны, запроса нет', async () => {
+  it('в итоге видно, какие задачи не изменились и почему: без даты и вне охвата', async () => {
+    add('Колись потім', { startDate: null, endDate: null, startTime: null, endTime: null })
+    renderPage()
+    screenApi.denied.add(taskOf('Кілька днів').id)
+    await pick('Вчорашній дзвінок', 'Кілька днів', 'Колись потім')
+    const dialog = await openBulk('tasks.shift')
+    await userEvent.type(dialog.getByLabelText('На скільки днів'), '1')
+    await launch(dialog)
+    await dialog.findByText('Готово: оброблено 3, з помилкою 2.')
+    const errors = within(dialog.getByRole('region', { name: /Записи з помилкою/ }))
+    expect(errors.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Кілька днів — поза вашим охопленням',
+      'Колись потім — у задачі немає дати, зсувати нічого',
+    ])
+    expect(taskOf('Вчорашній дзвінок').startDate).toBe('2026-12-04')
+  })
+
+  it('ответ потерялся: второе нажатие показывает ту же операцию', async () => {
+    renderPage()
+    await pick('Кілька днів')
+    const dialog = await openBulk('tasks.complete')
+    screenApi.idempotency.loseNext = true
+    await launch(dialog)
+    expect((await dialog.findByRole('alert')).textContent).toBe('Не вдалося запустити дію.')
+    await launch(dialog)
+    expect(await dialog.findByText('Готово: оброблено 1, з помилкою 0.')).toBeTruthy()
+    expect(screenApi.calls.bulk).toHaveLength(1)
+  })
+
+  it('окно закрыли, не запустив, — выбор остаётся', async () => {
+    renderPage()
+    await pick('Кілька днів')
+    const dialog = await openBulk('tasks.complete')
+    await userEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    expect(screen.getByText('Вибрано: 1')).toBeTruthy()
+    expect(screenApi.calls.bulk).toEqual([])
+  })
+
+  it('окно закрыли до конца операции: выбор снят, а список обновляется, когда она закончилась', async () => {
+    renderPage()
+    await pick('Завтрашня зустріч')
+    const { bulkJob } = screenApi.bulk
+    let finished = false
+    screenApi.bulk.bulkJob = async (...args) => {
+      const job = await bulkJob(...args)
+      return finished ? job : { ...job, status: 'running', processed: 0 }
+    }
+    const dialog = await openBulk('tasks.shift')
+    await userEvent.type(dialog.getByLabelText('На скільки днів'), '3')
+    await launch(dialog)
+    expect(await dialog.findByText('Виконано 0 з 1')).toBeTruthy()
+    await close(dialog)
+    expect(screen.queryByRole('dialog', { name: 'Масова дія' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Дії з вибраними' })).toBeNull()
+
+    const reads = screenApi.calls.list.length
+    finished = true
+    await waitFor(() => expect(screenApi.calls.list.length).toBeGreaterThan(reads), {
+      timeout: 5000,
+    })
+  })
+
+  it('окно закрыли, пока ответа на запуск нет: выбор снят, список обновляется после операции', async () => {
+    renderPage()
+    await pick('Завтрашня зустріч')
+    const { startBulk } = screenApi.bulk
+    let answer = () => {}
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    screenApi.bulk.startBulk = async (...args) => {
+      await answered
+      return startBulk(...args)
+    }
+    const dialog = await openBulk('tasks.complete')
+    await launch(dialog)
+    await userEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    expect(screen.queryByRole('region', { name: 'Дії з вибраними' })).toBeNull()
+
+    answer()
+    await waitFor(async () => expect(await shownSubjects()).not.toContain('Завтрашня зустріч'))
+  })
+
+  it('«Скасувати дію» в итоге открывает отмену этой операции', async () => {
+    const history = fakeHistoryApi()
+    renderPage({ history })
+    await pick('Кілька днів')
+    const dialog = await openBulk('tasks.complete')
+    await launch(dialog)
+    await dialog.findByText('Готово: оброблено 1, з помилкою 0.')
+    await userEvent.click(dialog.getByRole('button', { name: 'Скасувати дію' }))
+    expect(
+      await screen.findByRole('dialog', { name: 'Скасувати: Позначення задач виконаними' }),
+    ).toBeTruthy()
+    await waitFor(() =>
+      expect(history.calls.find((c) => c.method === 'operationOfJob')?.args).toEqual([
+        PROJECT,
+        'bulk-1',
+      ]),
+    )
+  })
+
+  it('без права «задачі: змінювати» действия нет; без «массовых операций» — есть', async () => {
+    screenApi.permissions.standalone = []
+    const allowed = renderPage()
+    await pick('Кілька днів')
+    const dialog = await openBulk('tasks.date')
+    const actions = within(dialog.getByRole('combobox', { name: 'Дія' })).getAllByRole('option')
+    expect(actions).toHaveLength(TASK_BULK_ACTIONS.length)
+    allowed.unmount()
+
+    screenApi.permissions.actions.tasks = ['view']
+    renderPage()
+    await pick('Кілька днів')
+    expect(screen.getByText('Вибрано: 1')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Масова дія' })).toBeNull()
+  })
+
+  it('больше 500 выбранных — одной операцией', async () => {
     for (let i = 0; i < 495; i += 1) {
       add(`Масова ${String(i).padStart(3, '0')}`, {
         startDate: '2026-12-09',
@@ -754,18 +920,11 @@ describe('экран «Задачі»: действия', () => {
       timeout: 10_000,
     })
     await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі' }))
-    const bar = screen.getByRole('region', { name: 'Дії з вибраними' })
-    expect(within(bar).getByText('Вибрано: 501')).toBeTruthy()
-    expect(within(bar).getByRole('status').textContent).toContain('не більше 500')
-    expect(within(bar).getByRole('button', { name: 'Виконано' })).toHaveProperty('disabled', true)
-    expect(within(bar).getByRole('button', { name: 'Передати' })).toHaveProperty('disabled', true)
-    // Ровно 500 — можно.
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Вибрати «Масова 000»' }))
-    expect(within(bar).getByText('Вибрано: 500')).toBeTruthy()
-    expect(within(bar).queryByRole('status')).toBeNull()
-    await userEvent.click(within(bar).getByRole('button', { name: 'Виконано' }))
-    await waitFor(() => expect(screenApi.calls.bulk).toHaveLength(1))
-    expect(screenApi.calls.bulk[0]?.ids).toHaveLength(500)
+    const dialog = await openBulk('tasks.complete')
+    expect(dialog.getByText('Записів: 501')).toBeTruthy()
+    await launch(dialog)
+    expect(await dialog.findByText('Готово: оброблено 501, з помилкою 0.')).toBeTruthy()
+    expect(screenApi.calls.bulk).toHaveLength(1)
   }, 30_000)
 })
 

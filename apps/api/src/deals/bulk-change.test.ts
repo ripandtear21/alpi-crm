@@ -1,22 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import type { Database } from '@alpi/db'
 import {
   fullPermissions,
   ROLE_TEMPLATES,
   type RolePermissions,
   type UndoReportItem,
 } from '@alpi/shared'
-import type { Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createApp } from '../app.ts'
 import type { BulkAction, BulkActionRegistry } from '../bulk/registry.ts'
-import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
-import { type BulkJobMessage, runBulkJob } from '../bulk/runner.ts'
-import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
-import type { UndoProgress, UndoStartedResponse } from '../history/routes.ts'
-import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
+import { type BulkJobDetails, type BulkJobSummary, MAX_SELECTED_IDS } from '../bulk/routes.ts'
+import type { UndoProgress } from '../history/routes.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
+import { bulkOperations } from '../testing/bulk.ts'
 import { DEAL_CHANGE_REGISTRY } from './bulk-change.ts'
 
 // Массовые действия карточки сделки и их отмена (тикет crm-deals/29) на настоящем PostgreSQL:
@@ -46,8 +41,7 @@ describe('массовые действия карточки сделки', () =
   let admin: SignedInUser
   let head: SignedInUser
   let manager: SignedInUser
-  let app: ReturnType<typeof createApp>
-  let actions: BulkActionRegistry
+  let ops: ReturnType<typeof bulkOperations>
   let project: string
   let foreign: string
   let main: { id: string; stages: string[] }
@@ -58,22 +52,14 @@ describe('массовые действия карточки сделки', () =
   let typeId: string
   let group: string
   let counter = 0
-  const queued: BulkJobMessage[] = []
-  const enqueue = async (_trx: Transaction<Database>, message: BulkJobMessage) => {
-    queued.push(message)
-  }
 
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_bulk_change')
-    actions = new Map([
-      ...DEAL_CHANGE_REGISTRY,
-      [HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)],
-    ])
-    app = createApp({ auth: h.auth, db: h.appDb, bulk: { actions, enqueue } })
     admin = await h.signIn('owner')
     head = await h.signIn()
     manager = await h.signIn()
     project = (await h.createProject(admin, 'Масові зміни')).id
+    ops = bulkOperations(h, DEAL_CHANGE_REGISTRY, project)
     foreign = (await h.createProject(admin, 'Чужий')).id
     await h.addMember(project, head.id, 'head')
     await h.addMember(project, manager.id, 'manager')
@@ -178,7 +164,7 @@ describe('массовые действия карточки сделки', () =
 
   async function createGroup(projectId: string): Promise<string> {
     const created = await json<{ id: string }>(
-      await admin.call(app, 'POST', '/v1/field-groups', {
+      await admin.call(ops.app, 'POST', '/v1/field-groups', {
         project: projectId,
         body: { entity: 'deal', nameUk: `Група ${++counter}` },
       }),
@@ -194,7 +180,7 @@ describe('массовые действия карточки сделки', () =
     required?: Record<string, unknown>,
   ) =>
     json<{ id: string }>(
-      await admin.call(app, 'POST', '/v1/fields', {
+      await admin.call(ops.app, 'POST', '/v1/fields', {
         project: projectId,
         body: {
           groupId,
@@ -286,7 +272,7 @@ describe('массовые действия карточки сделки', () =
   /** Сделка, как её отдаёт API: всё, что могли поменять действия. */
   async function snapshot(id: string): Promise<Snapshot> {
     const deal = await json<Snapshot>(
-      await admin.call(app, 'GET', `/v1/deals/${id}`, { project }),
+      await admin.call(ops.app, 'GET', `/v1/deals/${id}`, { project }),
       200,
     )
     const { pipelineId, stageId, status, wonAt, lostAt, lostReasonId, lostReasonText } = deal
@@ -306,58 +292,18 @@ describe('массовые действия карточки сделки', () =
 
   // ---- Операции -------------------------------------------------------------------------------
 
-  const launch = (
-    who: SignedInUser,
-    action: string,
-    ids: readonly string[],
-    params: Record<string, unknown> = {},
-    projectId = project,
-  ) =>
-    who.call(app, 'POST', '/v1/bulk-jobs', {
-      project: projectId,
-      body: { action, selection: { ids }, params },
-    })
-
-  const messageOf = (bulkJobId: string) =>
-    queued.find((m) => m.bulkJobId === bulkJobId) as BulkJobMessage
-
-  const details = async (jobId: string) =>
-    json<BulkJobDetails>(await admin.call(app, 'GET', `/v1/bulk-jobs/${jobId}`, { project }))
+  const details = (jobId: string) => ops.details(admin, jobId)
 
   /** Операция от имени `who`, выполненная до конца порциями по 2; её итог с журналом ошибок. */
-  async function bulk(
-    who: SignedInUser,
-    action: string,
-    ids: readonly string[],
-    params: Record<string, unknown> = {},
-  ): Promise<BulkJobDetails> {
-    const job = await json<BulkJobSummary>(await launch(who, action, ids, params), 202)
-    await runBulkJob(h.appDb, actions, messageOf(job.id), { batchSize: 2 })
-    const done = await details(job.id)
+  async function bulk(...args: Parameters<typeof ops.bulk>): Promise<BulkJobDetails> {
+    const done = await ops.bulk(...args)
     expect(done.status).toBe('done')
     return done
   }
 
-  const operationOf = async (jobId: string) =>
-    (
-      await h.owner
-        .selectFrom('history_operation')
-        .select('id')
-        .where('bulk_job_id', '=', jobId)
-        .executeTakeFirstOrThrow()
-    ).id
-
-  /** Отмена операции задачи `jobId` администратором; отчёт. */
+  /** Отмена операции задачи `jobId`, по умолчанию администратором; отчёт. */
   async function undo(jobId: string, who = admin): Promise<UndoProgress> {
-    const operation = await operationOf(jobId)
-    const started = await json<UndoStartedResponse>(
-      await who.call(app, 'POST', `/v1/history/operations/${operation}/undo`, { project }),
-      202,
-    )
-    await runBulkJob(h.appDb, actions, messageOf(started.bulkJobId), { batchSize: 2 })
-    const report = await json<UndoProgress>(
-      await who.call(app, 'GET', `/v1/history/undos/${started.undoId}?limit=200`, { project }),
-    )
+    const report = await ops.undo(who, jobId)
     expect(report.status).toBe('done')
     return report
   }
@@ -520,9 +466,9 @@ describe('массовые действия карточки сделки', () =
       const url = `/v1/deals/${edited}${path}`
       if (c.action === 'deals.label_add') {
         // Повторно поставленная метка — не правка: человек снимает её и ставит снова.
-        await admin.call(app, 'DELETE', url, { project })
+        await admin.call(ops.app, 'DELETE', url, { project })
       }
-      await json(await admin.call(app, method, url, { project, ...(body ? { body } : {}) }))
+      await json(await admin.call(ops.app, method, url, { project, ...(body ? { body } : {}) }))
       const mine = await snapshot(edited)
 
       const report = await undo(job.id)
@@ -536,11 +482,11 @@ describe('массовые действия карточки сделки', () =
 
     it('без права на действие — 403; сделка вне охвата — OUT_OF_SCOPE и не меняется', async () => {
       const [mine = ''] = await seedCase(1)
-      expect((await launch(manager, c.action, [mine], c.params())).status).toBe(403)
+      expect((await ops.launch(manager, c.action, [mine], c.params())).status).toBe(403)
       const reader = await limitedHead((p) => {
         p.actions.deals = ['view']
       })
-      expect((await launch(reader, c.action, [mine], c.params())).status).toBe(403)
+      expect((await ops.launch(reader, c.action, [mine], c.params())).status).toBe(403)
 
       const narrow = await limitedHead((p) => {
         p.scopes.deals.write = 'own'
@@ -557,9 +503,9 @@ describe('массовые действия карточки сделки', () =
       const ids = await seedCase(4)
       const before = await snapshot(ids[3] ?? '')
       const who = await limitedHead(() => {})
-      const job = await json<BulkJobSummary>(await launch(who, c.action, ids, c.params()), 202)
+      const job = await json<BulkJobSummary>(await ops.launch(who, c.action, ids, c.params()), 202)
       await expect(
-        runBulkJob(h.appDb, actions, messageOf(job.id), {
+        ops.run(job.id, {
           batchSize: 2,
           signal: AbortSignal.abort(),
         }),
@@ -569,7 +515,7 @@ describe('массовые действия карточки сделки', () =
       permissions.actions.deals = ['view']
       await setRole(who.id, await createRole(h, project, permissions))
 
-      await runBulkJob(h.appDb, actions, messageOf(job.id), { batchSize: 2 })
+      await ops.run(job.id, { batchSize: 2 })
 
       expect(codes(await details(job.id))).toEqual(['PERMISSION_DENIED', 'PERMISSION_DENIED'])
       expect(await snapshot(ids[0] ?? '')).toEqual({ ...before, ...c.after() })
@@ -592,11 +538,31 @@ describe('массовые действия карточки сделки', () =
         project,
         await createRole(h, project, fullPermissions()),
       )
-      const res = await key.call(app, 'POST', '/v1/bulk-jobs', {
+      const res = await key.call(ops.app, 'POST', '/v1/bulk-jobs', {
         body: { action: c.action, selection: { ids: [alien] }, params: c.params() },
       })
       expect(await json<{ code: string }>(res, 403)).toMatchObject({ code: 'API_KEY_NOT_ALLOWED' })
     })
+  })
+
+  // ---- Выбор ----------------------------------------------------------------------------------
+
+  it('выбор из 10 000 сделок запускается одним запросом', async () => {
+    const ids = Array.from({ length: MAX_SELECTED_IDS }, () => randomUUID())
+    const job = await json<BulkJobSummary>(await ops.launch(head, 'deals.reopen', ids), 202)
+    const { selection } = await h.owner
+      .selectFrom('bulk_job')
+      .select('selection')
+      .where('id', '=', job.id)
+      .executeTakeFirstOrThrow()
+    expect(selection).toEqual({ ids })
+  })
+
+  it('id заглавными буквами — та же сделка, один раз', async () => {
+    const [id = ''] = await seed(1, { status: 'won' })
+    const job = await bulk(head, 'deals.reopen', [id.toUpperCase(), id])
+    expect(job).toMatchObject({ total: 1, failed: 0 })
+    expect((await snapshot(id)).status).toBe('open')
   })
 
   // ---- Правила значений -----------------------------------------------------------------------
@@ -605,7 +571,7 @@ describe('массовые действия карточки сделки', () =
     const refused = async (action: string, params: Record<string, unknown>, who = head) => {
       const [id = ''] = await seed(1)
       const body = await json<{ code: string; detail: string; details?: { code: string } }>(
-        await launch(who, action, [id], params),
+        await ops.launch(who, action, [id], params),
         400,
       )
       expect(body.code).toBe('INVALID_PARAMS')
@@ -684,7 +650,14 @@ describe('массовые действия карточки сделки', () =
       const [empty = ''] = await seed(1, { pipeline: other })
       const [filled = ''] = await seed(1, { pipeline: other, custom: { contract: 'Д-2' } })
       const job = await bulk(head, 'deals.win', [empty, filled])
-      expect(job.errors).toMatchObject([{ recordId: empty, code: 'STAGE_REQUIREMENTS_MISSING' }])
+      // Журнал называет сделку её названием (тикет crm-tasks/17).
+      const { title } = await json<{ title: string }>(
+        await head.call(ops.app, 'GET', `/v1/deals/${empty}`, { project }),
+        200,
+      )
+      expect(job.errors).toMatchObject([
+        { recordId: empty, title, code: 'STAGE_REQUIREMENTS_MISSING' },
+      ])
       expect(job.errors[0]?.message).toContain('contract')
       expect((await snapshot(empty)).status).toBe('open')
       expect((await snapshot(filled)).status).toBe('won')
@@ -692,7 +665,7 @@ describe('массовые действия карточки сделки', () =
 
     it('проигрыш без причины, когда проект её требует, — LOST_REASON_REQUIRED', async () => {
       const settings = (lostReasonRequired: boolean) =>
-        admin.call(app, 'PUT', '/project/settings', { project, body: { lostReasonRequired } })
+        admin.call(ops.app, 'PUT', '/project/settings', { project, body: { lostReasonRequired } })
       await json(await settings(true))
       try {
         const ids = await seed(1)
@@ -761,7 +734,7 @@ describe('массовые действия карточки сделки', () =
       .returning('id')
       .executeTakeFirstOrThrow()
     await json(
-      await admin.call(app, 'POST', `/v1/deals/${id}/products`, {
+      await admin.call(ops.app, 'POST', `/v1/deals/${id}/products`, {
         project,
         body: { productId: product.id, quantity: 2, unitPrice: 40 },
       }),
@@ -887,6 +860,28 @@ describe('массовые действия карточки сделки', () =
       ])
     })
 
+    it('метку, которую поставила операция, уже удалили из справочника — отмена проходит', async () => {
+      const doomed = await createLabel(project)
+      const ids = await seed(2, { labelIds: [labels[0] ?? ''] })
+      const job = await bulk(head, 'deals.label_add', ids, { labelId: doomed })
+      await h.owner.deleteFrom('deal_label').where('id', '=', doomed).execute()
+
+      expect((await undo(job.id)).counts.records).toEqual({ reverted: 2, skipped: 0 })
+      for (const id of ids) expect((await snapshot(id)).labelIds).toEqual([labels[0]])
+    })
+
+    it('поле итога, которого операция не меняла, сменили до неё мимо истории — отмена проходит', async () => {
+      const [id = ''] = await seed(1)
+      await bulk(head, 'deals.lose', [id], { lostReasonId: reasonId })
+      // Так пишет перенос из Pipedrive: в истории осталась прежняя причина.
+      await h.owner.updateTable('deal').set({ lost_reason_id: null }).where('id', '=', id).execute()
+      const before = await snapshot(id)
+      const job = await bulk(head, 'deals.win', [id])
+
+      expect((await undo(job.id)).counts.records).toEqual({ reverted: 1, skipped: 0 })
+      expect(await snapshot(id)).toEqual(before)
+    })
+
     it('право на сделки отняли до отмены — NO_PERMISSION, сделка не меняется', async () => {
       const who = await limitedHead(() => {})
       const [id = ''] = await seed(1)
@@ -955,11 +950,11 @@ describe('массовые действия карточки сделки', () =
 
     it('без «задачи: создавать» — 403; сделка вне охвата изменения — OUT_OF_SCOPE', async () => {
       const ids = await seed(1)
-      expect((await launch(manager, 'deals.task', ids, template())).status).toBe(403)
+      expect((await ops.launch(manager, 'deals.task', ids, template())).status).toBe(403)
       const noTasks = await limitedHead((p) => {
         p.actions.tasks = ['view', 'edit']
       })
-      expect((await launch(noTasks, 'deals.task', ids, template())).status).toBe(403)
+      expect((await ops.launch(noTasks, 'deals.task', ids, template())).status).toBe(403)
       const narrow = await limitedHead((p) => {
         p.scopes.deals.write = 'own'
       })
@@ -973,16 +968,16 @@ describe('массовые действия карточки сделки', () =
       const tasks = await tasksOf(ids)
       const taskOf = (index: number) => tasks.find((t) => t.deal_id === ids[index])?.id ?? ''
       await json(
-        await admin.call(app, 'PATCH', `/v1/tasks/${taskOf(0)}`, {
+        await admin.call(ops.app, 'PATCH', `/v1/tasks/${taskOf(0)}`, {
           project,
           body: { note: 'Після обіду' },
         }),
       )
       await json(
-        await admin.call(app, 'POST', `/v1/tasks/${taskOf(1)}/complete`, { project, body: {} }),
+        await admin.call(ops.app, 'POST', `/v1/tasks/${taskOf(1)}/complete`, { project, body: {} }),
       )
       await json(
-        await admin.call(app, 'POST', `/v1/deals/${ids[2]}/owner`, {
+        await admin.call(ops.app, 'POST', `/v1/deals/${ids[2]}/owner`, {
           project,
           body: { ownerId: head.id },
         }),
@@ -1014,7 +1009,7 @@ describe('массовые действия карточки сделки', () =
     /** Действие, которое на `victim` один раз падает взаимной блокировкой — уже после записи. */
     function flaky(action: string, victim: string): BulkActionRegistry {
       let failed = false
-      const original = actions.get(action) as BulkAction
+      const original = ops.actions.get(action) as BulkAction
       const wrapped: BulkAction = {
         ...original,
         async apply(trx, id, ctx) {
@@ -1025,7 +1020,7 @@ describe('массовые действия карточки сделки', () =
           }
         },
       }
-      return new Map([...actions, [action, wrapped]])
+      return new Map([...ops.actions, [action, wrapped]])
     }
 
     it.each([
@@ -1042,18 +1037,17 @@ describe('массовые действия карточки сделки', () =
             : action === 'deals.move'
               ? { pipelineId: other.id }
               : {}
-        const job = await json<BulkJobSummary>(await launch(head, action, ids, params), 202)
+        const job = await json<BulkJobSummary>(await ops.launch(head, action, ids, params), 202)
         const broken = flaky(action, ids[3] ?? '')
-        const message = messageOf(job.id)
         const options = { batchSize: 2 }
         const stop = { ...options, signal: AbortSignal.abort() }
         // Первая порция прошла, и обработчик остановили; вторую откатила взаимная блокировка.
-        await expect(runBulkJob(h.appDb, broken, message, stop)).rejects.toThrow('остановлен')
-        await expect(runBulkJob(h.appDb, broken, message, options)).rejects.toThrow('deadlock')
+        await expect(ops.run(job.id, stop, broken)).rejects.toThrow('остановлен')
+        await expect(ops.run(job.id, options, broken)).rejects.toThrow('deadlock')
         expect(await details(job.id)).toMatchObject({ status: 'running', processed: 2 })
-        await runBulkJob(h.appDb, broken, message, options)
+        await ops.run(job.id, options, broken)
         // Повтор законченной операции ничего не делает.
-        await runBulkJob(h.appDb, broken, message, options)
+        await ops.run(job.id, options, broken)
 
         expect(await details(job.id)).toMatchObject({ status: 'done', processed: 5, failed: 0 })
         if (kind === 'task') {
@@ -1073,12 +1067,8 @@ describe('массовые действия карточки сделки', () =
 
     it('повтор запроса запуска с тем же Idempotency-Key — та же операция', async () => {
       const ids = await seed(1)
-      const start = () =>
-        head.call(app, 'POST', '/v1/bulk-jobs', {
-          project,
-          headers: { 'idempotency-key': 'bulk-task-1' },
-          body: { action: 'deals.task', selection: { ids }, params: { typeId } },
-        })
+      const headers = { 'idempotency-key': 'bulk-task-1' }
+      const start = () => ops.launch(head, 'deals.task', ids, { typeId }, { headers })
       const first = await json<BulkJobSummary>(await start(), 202)
       const second = await json<BulkJobSummary>(await start(), 202)
       expect(second.id).toBe(first.id)

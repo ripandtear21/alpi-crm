@@ -14,6 +14,7 @@ import { startJobs } from './jobs/jobs.ts'
 import { stopApi } from './jobs/shutdown.ts'
 import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from './members/transfer-records.ts'
 import { localDiskStorage } from './storage/storage.ts'
+import { TASK_BULK_REGISTRY } from './tasks/bulk.ts'
 import { trashPurgers } from './trash/purgers.ts'
 
 const env = readApiEnv()
@@ -46,6 +47,7 @@ const bulkActions: BulkActionRegistry = new Map([
   [MEMBER_TRANSFER_ACTION, transferMemberRecords],
   ...DEAL_BULK_REGISTRY,
   ...DEAL_CHANGE_REGISTRY,
+  ...TASK_BULK_REGISTRY,
   // Откат — внутреннее действие: запускает движок отката, не POST /v1/bulk-jobs.
   [HISTORY_UNDO_ACTION, undoBulkAction(undoHandlers)],
 ])
