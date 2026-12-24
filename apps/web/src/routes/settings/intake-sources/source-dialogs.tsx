@@ -1,4 +1,5 @@
 import {
+  can,
   fieldGroupAccess,
   INTAKE_DEAL_MODES,
   INTAKE_FIELD_KEYS,
@@ -308,7 +309,11 @@ export function FieldsDialog({
   const [missing, setMissing] = useState(false)
   const choices = (fields.data ?? [])
     // Поле, которое роль сама менять не может, API не примет.
-    .filter((f) => fieldGroupAccess(permissions, { id: f.groupId, entity: f.entity }) === 'edit')
+    .filter(
+      (f) =>
+        can(permissions, 'deals', 'edit') &&
+        fieldGroupAccess(permissions, { id: f.groupId, entity: f.entity }) === 'edit',
+    )
     .map((field) => ({ field, name: fieldName(field) }))
     .sort((a, b) => a.name.localeCompare(b.name))
   // Ключи этого источника — первыми, дальше постоянные поля заявки.
@@ -358,6 +363,8 @@ export function FieldsDialog({
             const chosen = choices.find(({ field }) => field.id === row.fieldId)?.field
             const elsewhere =
               chosen && chosen.pipelines !== 'all' && !chosen.pipelines.includes(source.pipeline.id)
+            // Поле соответствия роль сама не меняет: ключ к нему API тоже не примет.
+            const locked = saved?.problem === null && fields.isSuccess && !chosen
             const broken = saved?.problem
               ? t(`fields.problem.${saved.problem}`, {
                   name: saved.field ? fieldName(saved.field) : '',
@@ -372,7 +379,7 @@ export function FieldsDialog({
                   <Input
                     value={row.key}
                     list={listId}
-                    readOnly={saved?.hidden}
+                    readOnly={saved?.hidden || locked}
                     maxLength={MAX_INTAKE_FIELD_KEY_LENGTH}
                     autoCapitalize="off"
                     autoComplete="off"

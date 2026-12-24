@@ -260,7 +260,7 @@ export async function fieldIssuesFor(
 
 ## 8. Какие поля можно выбрать
 
-Code: `apps/api/src/intake/sources.ts:364-397` · key lines: 372, 384, 390, 392, 396
+Code: `apps/api/src/intake/sources.ts:365-400` · key lines: 373, 385, 391, 393, 399
 ```ts
 async function checkFields(
   c: Ctx,
@@ -290,7 +290,9 @@ async function checkFields(
     const group = { id: field.group_id, entity: 'deal' } as const
     if (!seesDealFields(permissions) || !groupVisible(permissions, group)) continue
     // Поле, которое роль сама менять не может, через источник заполнять нельзя тоже.
-    if (fieldGroupAccess(permissions, group) !== 'edit') return refuse(403, 'PERMISSION_DENIED')
+    if (!can(permissions, 'deals', 'edit') || fieldGroupAccess(permissions, group) !== 'edit') {
+      return refuse(403, 'PERMISSION_DENIED')
+    }
     types.set(field.id, field.type)
   }
   const unknown = fieldIds.find((id) => !types.has(id))
@@ -305,7 +307,7 @@ async function checkFields(
 
 ## 9. Окно «Поля угоди»
 
-Code: `apps/web/src/routes/settings/intake-sources/source-dialogs.tsx:317-332` · key lines: 318, 321, 327, 329, 330
+Code: `apps/web/src/routes/settings/intake-sources/source-dialogs.tsx:322-337` · key lines: 323, 326, 332, 334, 335
 ```tsx
   const edit = (uid: number, change: Partial<Pick<Row, 'key' | 'fieldId'>>) =>
     setRows(rows.map((row) => (row.uid === uid ? { ...row, saved: null, ...change } : row)))

@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
+  can,
   fieldGroupAccess,
   INTAKE_FIELD_KEYS,
   type IntakeSourceField,
@@ -389,7 +390,9 @@ async function checkFields(
     const group = { id: field.group_id, entity: 'deal' } as const
     if (!seesDealFields(permissions) || !groupVisible(permissions, group)) continue
     // Поле, которое роль сама менять не может, через источник заполнять нельзя тоже.
-    if (fieldGroupAccess(permissions, group) !== 'edit') return refuse(403, 'PERMISSION_DENIED')
+    if (!can(permissions, 'deals', 'edit') || fieldGroupAccess(permissions, group) !== 'edit') {
+      return refuse(403, 'PERMISSION_DENIED')
+    }
     types.set(field.id, field.type)
   }
   const unknown = fieldIds.find((id) => !types.has(id))

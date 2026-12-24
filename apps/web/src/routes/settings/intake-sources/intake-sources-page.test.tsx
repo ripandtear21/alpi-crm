@@ -569,20 +569,43 @@ describe('экран источников: настройка (тикет crm-in
     expect(source.fields).toEqual([theirs])
   })
 
-  it('поле, которое роль сама менять не может, не предлагается: «только чтение» группы и нет «сделки: изменять»', async () => {
+  it('поле из группы «только чтение» не предлагается, ключ к нему не правится', async () => {
     const permissions = fullPermissions()
-    permissions.actions.deals = ['view']
     const api = fakeIntakeSourcesApi({ permissions })
+    const [source] = api.sources
     const [city, budget] = api.fields
-    if (!city || !budget) throw new Error('нет полей')
+    if (!source || !city || !budget) throw new Error('нет полей')
     budget.groupId = '00000000-0000-4000-9704-000000000001'
+    permissions.fieldGroups[city.groupId] = 'read'
     permissions.fieldGroups[budget.groupId] = 'edit'
+    source.fields = [{ id: 'map-1', key: 'city', field: city, hidden: false, problem: null }]
     await renderAt('/settings/intake-sources', { permissions, api })
     const { dialog } = await openDialog('Поля угоди')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
-    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    const [first, field] = within(dialog).getAllByRole('combobox', { name: /Поле угоди/ })
+    if (!first || !field) throw new Error('нет строк')
     await within(field).findByRole('option', { name: 'Бюджет' })
     expect(within(field).queryByRole('option', { name: 'Місто' })).toBeNull()
+    expect((first as HTMLSelectElement).value).toBe(city.id)
+    const keys = within(dialog).getAllByRole('combobox', { name: /Ключ у реєстрації/ })
+    expect(keys.map((key) => (key as HTMLInputElement).readOnly)).toEqual([true, false])
+  })
+
+  it('роли без «сделки: изменять» поля не предлагаются, даже если группа ей открыта', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.deals = ['view']
+    const api = fakeIntakeSourcesApi({ permissions })
+    const [source] = api.sources
+    const [city] = api.fields
+    if (!source || !city) throw new Error('нет поля')
+    permissions.fieldGroups[city.groupId] = 'edit'
+    source.fields = [{ id: 'map-1', key: 'city', field: city, hidden: false, problem: null }]
+    await renderAt('/settings/intake-sources', { permissions, api })
+    const { dialog } = await openDialog('Поля угоди')
+    const key = within(dialog).getByRole('combobox', { name: /Ключ у реєстрації/ })
+    await waitFor(() => expect((key as HTMLInputElement).readOnly).toBe(true))
+    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    expect(within(field).getAllByRole('option')).toHaveLength(2)
   })
 
   it('журнал: каждое незаполненное поле — с причиной, скрытое — без названия', async () => {

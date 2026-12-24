@@ -20,6 +20,7 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { problemOf } from '../testing/problem.ts'
+import { handleRegistration } from './journal.ts'
 
 // Настройка источника заявок (тикет crm-intake/16): название, воронка и этап меняются; значения
 // заявки идут в поля сделки по соответствиям; из-за соответствий приём не отказывает. Настоящий
@@ -280,6 +281,21 @@ describe('настройка источника заявок', () => {
           .where('id', '=', source.source.id)
           .execute(),
       ).rejects.toThrow(/intake_source_stage_fkey/)
+    })
+
+    it('воронку сменили после проверки ключа — заявка идёт в открытую сделку новой воронки', async () => {
+      const source = await createSource()
+      // Источник, каким его запомнила проверка ключа: до смены воронки.
+      const checked = { id: source.source.id, projectId: project }
+      await update(source, { pipelineId: second.id })
+      const phone = `+38067${randomInt(1_000_000, 9_999_999)}`
+      const { deal_id } = await register(source, {}, phone)
+      const answer = await handleRegistration(
+        h.appDb,
+        checked,
+        JSON.stringify({ event_id: `set-${++counter}`, phone }),
+      )
+      expect(answer.body).toMatchObject({ deal_id, deal_created: false })
     })
 
     it('этап удалён — заявка принята на первый этап с предупреждением; воронка в архиве — отказ, как раньше', async () => {
@@ -681,7 +697,7 @@ describe('настройка источника заявок', () => {
   describe('права, скрытые группы и проекты', () => {
     async function memberWith(
       actions: ('view' | 'create' | 'edit')[],
-      fieldGroups: Record<string, 'hidden' | 'read'> = {},
+      fieldGroups: Record<string, 'hidden' | 'read' | 'edit'> = {},
       deals: ('view' | 'edit')[] = ['view', 'edit'],
     ): Promise<SignedInUser> {
       const user = await h.signIn()
@@ -789,6 +805,15 @@ describe('настройка источника заявок', () => {
         looker,
       )
       expect(lookOnly.status).toBe(403)
+      // Группа открыта явно, но саму сделку роль не меняет — отказ тот же.
+      const opened = await memberWith(['view', 'edit'], { [group]: 'edit' }, ['view'])
+      const noDeals = await change(
+        source,
+        { fields: [{ key: 'x', fieldId: open.id }] },
+        project,
+        opened,
+      )
+      expect(noDeals.status).toBe(403)
       // Скрытая группа отвечает ей как всем: такого поля нет.
       const blind = await memberWith(['view', 'edit'], { [hidden]: 'hidden' }, ['view'])
       const unseen = await change(
