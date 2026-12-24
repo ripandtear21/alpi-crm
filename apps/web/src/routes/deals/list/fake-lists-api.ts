@@ -421,9 +421,7 @@ export function fakeListsApi(
   }
   /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
   const keyed = (key: string | undefined, body: unknown, run: () => void): Promise<void> =>
-    key === undefined
-      ? (async () => run())()
-      : api.idempotency.run(key, body, async () => run())
+    key === undefined ? (async () => run())() : api.idempotency.run(key, body, async () => run())
   /** Сделка, которую роль может менять (как сервер: право «угоди: змінювати»), иначе отказ. */
   const editableDeal = (dealId: string): DealRow => {
     const deal = api.rows.deals.find((d) => d.id === dealId)

@@ -564,34 +564,37 @@ describe('обязательные системные поля сделки', ()
     it.each([
       ['ключ API', false],
       ['пользователь', true],
-    ])('%s: повтор с тем же Idempotency-Key после успеха — тот же ответ, строки не задваиваются', async (_name, session) => {
-      const at = await place('products')
-      const who = session
-        ? admin
-        : await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
-      const id = await deal(at)
-      const headers = { 'Idempotency-Key': randomUUID() }
-      const send = async () =>
-        json<DealView>(
-          await who.call(ops.app, 'POST', `/v1/deals/${id}/stage`, {
-            project,
-            headers,
-            body: {
-              stageId: at.stages[1],
-              fill: { products: [{ productId: product, quantity: 2, unitPrice: 5 }] },
-            },
-          }),
-        )
-      const first = await send()
-      expect(first.products).toHaveLength(1)
-      expect(await send()).toEqual(first)
-      const lines = await h.owner
-        .selectFrom('deal_product')
-        .select('quantity')
-        .where('deal_id', '=', id)
-        .execute()
-      expect(lines).toHaveLength(1)
-    })
+    ])(
+      '%s: повтор с тем же Idempotency-Key после успеха — тот же ответ, строки не задваиваются',
+      async (_name, session) => {
+        const at = await place('products')
+        const who = session
+          ? admin
+          : await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
+        const id = await deal(at)
+        const headers = { 'Idempotency-Key': randomUUID() }
+        const send = async () =>
+          json<DealView>(
+            await who.call(ops.app, 'POST', `/v1/deals/${id}/stage`, {
+              project,
+              headers,
+              body: {
+                stageId: at.stages[1],
+                fill: { products: [{ productId: product, quantity: 2, unitPrice: 5 }] },
+              },
+            }),
+          )
+        const first = await send()
+        expect(first.products).toHaveLength(1)
+        expect(await send()).toEqual(first)
+        const lines = await h.owner
+          .selectFrom('deal_product')
+          .select('quantity')
+          .where('deal_id', '=', id)
+          .execute()
+        expect(lines).toHaveLength(1)
+      },
+    )
   })
 
   describe('не проверяется', () => {

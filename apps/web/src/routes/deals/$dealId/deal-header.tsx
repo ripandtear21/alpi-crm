@@ -9,6 +9,11 @@ import {
   type CustomValues,
   useCustomFieldsApi,
 } from '../../../components/custom-fields/custom-fields-api.tsx'
+import {
+  AlreadyFilledError,
+  type FillAttempt,
+  type FilledValues,
+} from '../../../components/custom-fields/fill-attempt.ts'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
 import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'

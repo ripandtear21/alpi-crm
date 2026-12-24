@@ -235,9 +235,7 @@ export function fakeDealCardApi({
   }
   /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
   const keyed = (key: string | undefined, body: unknown, run: () => DealCard): Promise<DealCard> =>
-    key === undefined
-      ? (async () => run())()
-      : api.idempotency.run(key, body, async () => run())
+    key === undefined ? (async () => run())() : api.idempotency.run(key, body, async () => run())
   const total = (found: DealCard) =>
     Math.round(found.products.reduce((sum, line) => sum + line.total, 0) * 100) / 100
 

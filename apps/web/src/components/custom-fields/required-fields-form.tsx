@@ -20,12 +20,7 @@ import {
   requiredDrafts,
   splitByAccess,
 } from './required-fields.ts'
-import {
-  type DealFill,
-  type FilledDeal,
-  useSystemFieldName,
-  useSystemFieldsForm,
-} from './system-fields-form.tsx'
+import { type FilledDeal, useSystemFieldName, useSystemFieldsForm } from './system-fields-form.tsx'
 import './custom-fields.css'
 
 // Форма заполнения обязательных полей (тикет crm-fields/04; spec.md MVP, раздел 5.1): канбан и

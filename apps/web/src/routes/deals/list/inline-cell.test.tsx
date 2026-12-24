@@ -330,7 +330,6 @@ describe('правка в ячейке списка сделок (тикет crm
       await waitFor(() => expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull())
       expect(alert()).toBeNull()
     })
-
   })
 
   // Тикет crm-fields/11: любой отказ повтора — в самом окне, введённое в нём остаётся.
@@ -352,42 +351,47 @@ describe('правка в ячейке списка сделок (тикет crm
     ],
     ['отказ без своего текста', new ListsApiError(500, 'INTERNAL'), 'Етап не змінено. Спробуйте'],
     ['обрыв сети', new TypeError('Failed to fetch'), 'Етап не змінено: Немає мережі.'],
-  ])('отказ повтора из окна обязательных полей: %s — окно открыто, введённое на месте', async (_name, failure, message) => {
-    const online = vi
-      .spyOn(window.navigator, 'onLine', 'get')
-      .mockReturnValue(failure instanceof ListsApiError)
-    const { api } = setup()
-    api.stageRequirements[LIST_STAGE_CALL] = ['budget']
-    await renderList(api)
-    fireEvent.click(await pencil('Альфа', 'Етап'))
-    const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
-    fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
-    fireEvent.keyDown(stage, { key: 'Enter' })
-    const dialog = await screen.findByRole('dialog', { name: /Заповніть поля/ })
-    const budget = within(dialog).getByRole('textbox', { name: /Поле budget/ }) as HTMLInputElement
-    fireEvent.change(budget, { target: { value: '15 000' } })
-    api.failNext = failure
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    expect((await within(dialog).findByRole('alert')).textContent).toContain(message)
-    expect(budget.isConnected).toBe(true)
-    expect(budget.value).toBe('15 000')
-    expect(api.rows.deals.find((d) => d.title === 'Альфа')?.stageId).not.toBe(LIST_STAGE_CALL)
+  ])(
+    'отказ повтора из окна обязательных полей: %s — окно открыто, введённое на месте',
+    async (_name, failure, message) => {
+      const online = vi
+        .spyOn(window.navigator, 'onLine', 'get')
+        .mockReturnValue(failure instanceof ListsApiError)
+      const { api } = setup()
+      api.stageRequirements[LIST_STAGE_CALL] = ['budget']
+      await renderList(api)
+      fireEvent.click(await pencil('Альфа', 'Етап'))
+      const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
+      fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
+      fireEvent.keyDown(stage, { key: 'Enter' })
+      const dialog = await screen.findByRole('dialog', { name: /Заповніть поля/ })
+      const budget = within(dialog).getByRole('textbox', {
+        name: /Поле budget/,
+      }) as HTMLInputElement
+      fireEvent.change(budget, { target: { value: '15 000' } })
+      api.failNext = failure
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      expect((await within(dialog).findByRole('alert')).textContent).toContain(message)
+      expect(budget.isConnected).toBe(true)
+      expect(budget.value).toBe('15 000')
+      expect(api.rows.deals.find((d) => d.title === 'Альфа')?.stageId).not.toBe(LIST_STAGE_CALL)
 
-    online.mockRestore()
-    // Сервер всё записал, а ответ потерялся: повтор с тем же ключом второй раз ничего не пишет.
-    api.idempotency.loseNext = true
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    await waitFor(() =>
-      expect(api.rows.deals.find((d) => d.title === 'Альфа')?.stageId).toBe(LIST_STAGE_CALL),
-    )
-    await within(dialog).findByText('Етап не змінено. Спробуйте ще раз.')
-    const written = updates(api, 'changeDealStage').length
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(updates(api, 'changeDealStage')).toHaveLength(written)
-  })
+      online.mockRestore()
+      // Сервер всё записал, а ответ потерялся: повтор с тем же ключом второй раз ничего не пишет.
+      api.idempotency.loseNext = true
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() =>
+        expect(api.rows.deals.find((d) => d.title === 'Альфа')?.stageId).toBe(LIST_STAGE_CALL),
+      )
+      await within(dialog).findByText('Етап не змінено. Спробуйте ще раз.')
+      const written = updates(api, 'changeDealStage').length
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('Дзвінок'))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(updates(api, 'changeDealStage')).toHaveLength(written)
+    },
+  )
 
   it('своё текстовое поле: Enter сохраняет; ответственный — выбор из списка', async () => {
     const { api, deal } = setup()

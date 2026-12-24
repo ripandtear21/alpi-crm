@@ -507,9 +507,11 @@ const FILL_BUSY =
 /** Системные поля сделки, которые бывают обязательными (тикет crm-fields/11), вместе с действием. */
 const Fill = z
   .strictObject({
-    amount: Amount.nullable().optional().openapi({
-      description: `${AMOUNT_NUMBER} 0 — тоже заполненная сумма. null — сумма не указана: поле не заполняется, прежняя сумма остаётся`,
-    }),
+    amount: Amount.nullable()
+      .optional()
+      .openapi({
+        description: `${AMOUNT_NUMBER} 0 — тоже заполненная сумма. null — сумма не указана: поле не заполняется, прежняя сумма остаётся`,
+      }),
     expectedCloseDate: z.string().optional().openapi({ format: 'date' }),
     organizationId: Id.optional(),
     primaryContactId: Id.optional(),
@@ -543,9 +545,11 @@ const CreateBodySchema = z.strictObject({
   }),
   contact: NewContactSchema.optional(),
   organizationId: Id.nullable().optional(),
-  amount: Amount.nullable().optional().openapi({
-    description: `${AMOUNT_NUMBER} Не передана или null — не указана: в ответе 0, но обязательную на этапе сумму она не заполняет; 0 — заполняет`,
-  }),
+  amount: Amount.nullable()
+    .optional()
+    .openapi({
+      description: `${AMOUNT_NUMBER} Не передана или null — не указана: в ответе 0, но обязательную на этапе сумму она не заполняет; 0 — заполняет`,
+    }),
   currency: Currency.optional().openapi({ description: 'По умолчанию EUR' }),
   ownerId: OwnerId.optional().openapi({
     description:
@@ -578,9 +582,11 @@ const CreateBodySchema = z.strictObject({
 
 const PatchBodySchema = z.strictObject({
   title: Title.optional(),
-  amount: Amount.nullable().optional().openapi({
-    description: `${AMOUNT_NUMBER} null — стереть: в ответе 0, и обязательная на этапе сумма снова не заполнена; 0 — указанный ноль, он её заполняет`,
-  }),
+  amount: Amount.nullable()
+    .optional()
+    .openapi({
+      description: `${AMOUNT_NUMBER} null — стереть: в ответе 0, и обязательная на этапе сумма снова не заполнена; 0 — указанный ноль, он её заполняет`,
+    }),
   currency: Currency.optional(),
   expectedCloseDate: CloseDate.optional(),
   organizationId: Id.nullable().optional(),

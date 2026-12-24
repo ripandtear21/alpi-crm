@@ -183,9 +183,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
 
   /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
   const keyed = (key: string | undefined, body: unknown, run: () => void): Promise<void> =>
-    key === undefined
-      ? (async () => run())()
-      : api.idempotency.run(key, body, async () => run())
+    key === undefined ? (async () => run())() : api.idempotency.run(key, body, async () => run())
 
   function find(id: string): BoardDeal {
     const deal = api.deals.find((d) => d.id === id)
