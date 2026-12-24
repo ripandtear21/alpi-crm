@@ -35,6 +35,7 @@ import { emitEvent } from '../events/emit.ts'
 import { changesCustom, customInsert, customUpdate, finishCustom } from '../fields/values.ts'
 import { lockActiveMember, memberIdByEmail } from '../members/active-member.ts'
 import { notifyRepeatRegistration } from '../notifications/notifications.ts'
+import { findListValue } from '../value-lists/value-lists.ts'
 import type { IntakeSource } from './auth.ts'
 import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 
@@ -51,7 +52,8 @@ import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 //    ни номера, ни email — новый контакт: по имени он не ищется, и такие заявки друг друга не ждут.
 // 3. Найденный контакт блокируется (FOR NO KEY UPDATE) и ищется ещё раз: за время ожидания его могли
 //    слить, удалить, отдать его телефон другому или изменить другого с тем же номером — тогда
-//    поиск заново (lockMatched). Пустое заполняется, заполненное не перезаписывается.
+//    поиск заново (lockMatched). Пустое заполняется, заполненное не перезаписывается. Язык общения
+//    (`language`, тикет crm-tasks/19) — из справочника проекта; нет такого — предупреждение.
 // 4. Сделка: открытая неархивная сделка контакта в воронке источника, из нескольких — последняя
 //    изменённая (lockOpenDeal, FOR UPDATE), иначе новая на этапе, выбранном у источника (не выбран
 //    или удалён — на первом). Воронка, этап и выбор ниже читаются в этой же транзакции: настройку
@@ -192,17 +194,19 @@ async function lockMatched(
  * (такое считается пустым, решено без владельца — подтвердить); номер — если у контакта его ещё
  * нет (найден по email, а номер короче 9 цифр, resolveContact); email — если его нет ни у кого;
  * email у другого контакта — отметка «возможный дубль» со ссылкой на него (если отметки ещё
- * нет). Изменения — в историю с автором-источником.
+ * нет); язык `language` — если у контакта он не указан. Изменения — в историю с автором-источником.
  */
 async function fillContact(
   author: ChangeAuthor,
   row: ContactRow,
   reg: ParsedRegistration,
+  language: string | null,
 ): Promise<void> {
   const trx = author.db
   const keys = await keysOfContact(trx, row.id)
   const before = {
     firstName: row.first_name,
+    language: row.language,
     possibleDuplicate: row.possible_duplicate,
     phones: keys.phones,
     emails: keys.emails,
@@ -232,15 +236,22 @@ async function fillContact(
       : {}
   const after = {
     firstName,
+    language: row.language ?? language,
     possibleDuplicate: row.possible_duplicate || duplicateOf !== null,
     phones,
     emails,
   }
-  const changes = diffFields(before, after, ['firstName', 'possibleDuplicate', 'phones', 'emails'])
+  const changes = diffFields(before, after, [
+    'firstName',
+    'language',
+    'possibleDuplicate',
+    'phones',
+    'emails',
+  ])
   if (changes.length === 0) return
   await trx
     .updateTable('contact')
-    .set({ first_name: firstName, ...mark, updated_at: sql`now()` })
+    .set({ first_name: firstName, language: after.language, ...mark, updated_at: sql`now()` })
     .where('id', '=', row.id)
     .execute()
   if (phones !== keys.phones) await replaceContactKeys(author, row.id, { phones })
@@ -255,11 +266,12 @@ async function fillContact(
  * А (как ручное создание). Телефона нет или он короче 9 цифр, email — у А: регистрация в А; такой
  * номер контакта не находит, и каждая заявка человека создавала бы нового. С номером Б совпали
  * только последние 9 цифр — новый контакт с отметкой со ссылкой на Б. `shared` — номер у
- * нескольких контактов.
+ * нескольких контактов. `language` — код языка из справочника проекта.
  */
 async function resolveContact(
   author: ChangeAuthor,
   reg: ParsedRegistration,
+  language: string | null,
 ): Promise<{ row: ContactRow; created: boolean; shared: boolean }> {
   const phones = reg.phone === null ? [] : [reg.phone]
   const emails = reg.email === null ? [] : [reg.email]
@@ -269,6 +281,7 @@ async function resolveContact(
     if (match === null || (match.by === 'email' && phoneFinds)) {
       const row = await insertContact(author, {
         firstName: sentName(reg.text) ?? keyName(reg.phone, reg.email),
+        language,
         phones,
         emails,
         duplicateOf:
@@ -279,7 +292,7 @@ async function resolveContact(
     }
     const locked = await lockMatched(author.db, match, { phones, emails })
     if (!locked) continue
-    await fillContact(author, locked, reg)
+    await fillContact(author, locked, reg, language)
     const row = await author.db
       .selectFrom('contact')
       .selectAll()
@@ -481,8 +494,13 @@ export async function processRegistration(
     reg.phone === null ? [] : [reg.phone],
     reg.email === null ? [] : [reg.email],
   )
-  const contact = await resolveContact(author, reg)
+  const language =
+    reg.language === null
+      ? null
+      : await findListValue(trx, source.projectId, 'contactLanguages', reg.language)
+  const contact = await resolveContact(author, reg, language)
   const warnings = [...reg.warnings]
+  if (reg.language !== null && language === null) warnings.push('LANGUAGE_UNKNOWN')
   if (contact.shared) warnings.push('PHONE_SHARED')
   const deal = await resolveDeal(author, source, contact.row, reg, warnings)
   if (!deal.ok) return deal

@@ -1,4 +1,3 @@
-import type { TaskResult } from '@alpi/shared'
 import {
   type Task,
   type TaskChange,
@@ -56,7 +55,7 @@ export interface FakeTasksApi extends TasksApi {
     list: TaskListQuery[]
     create: TaskInput[]
     update: { taskId: string; change: TaskChange }[]
-    complete: { taskId: string; result: TaskResult | null }[]
+    complete: { taskId: string; result: string | null }[]
     reopen: string[]
   }
   failNextWith: { status: number; code: string; path?: string } | null

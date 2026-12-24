@@ -46,7 +46,10 @@ export const REGISTRATION_TEXT_FIELDS = {
 
 type TextField = keyof typeof REGISTRATION_TEXT_FIELDS
 
-/** Все известные ключи тела; остальные — в `extra`. */
+/**
+ * Все известные ключи тела; остальные — в `extra`. `language` (язык контакта, тикет crm-tasks/19) —
+ * среди остальных: столбца у регистрации нет, и присланное остаётся в `extra`.
+ */
 export const REGISTRATION_BODY_FIELDS = [
   'event_id',
   'phone',
@@ -80,6 +83,8 @@ export type RegistrationErrorCode =
  * - CONTACT_KEYS_MISSING — ни номера, ни email, по которым можно связаться: новый контакт без них;
  * - OWNER_NOT_FOUND — `owner_email` не участник проекта или отключён: новая сделка без
  *   ответственного;
+ * - LANGUAGE_UNKNOWN — языка из `language` нет в справочнике проекта или он в архиве: язык контакта
+ *   остаётся как был, присланное — в `extra` (тикет crm-tasks/19);
  * - STAGE_DELETED — этап, выбранный у источника, удалён: новая сделка на первом этапе воронки;
  * - DEAL_FIELDS_SKIPPED — часть значений не попала в поля сделки. Какие и почему — только в журнале
  *   входящих (`fieldIssues`): источнику поля и варианты CRM не раскрываются;
@@ -93,6 +98,7 @@ export const REGISTRATION_WARNINGS = [
   'PHONE_SHARED',
   'CONTACT_KEYS_MISSING',
   'OWNER_NOT_FOUND',
+  'LANGUAGE_UNKNOWN',
   'STAGE_DELETED',
   'DEAL_FIELDS_SKIPPED',
   'RECORDS_DELETED',
@@ -140,6 +146,8 @@ export interface ParsedRegistration {
   ownerEmailRaw: string | null
   /** `owner_email` прислан (любой): не найден участник — предупреждение OWNER_NOT_FOUND. */
   ownerGiven: boolean
+  /** Язык общения как прислан: код или название из справочника проекта; null — не прислан. */
+  language: string | null
   text: Record<TextField, string | null>
   extra: Record<string, unknown>
   warnings: RegistrationWarning[]
@@ -328,6 +336,11 @@ export function parseRegistration(body: unknown): RegistrationParse {
   const registeredAt = registeredAtOf(registeredRaw)
   if (registeredRaw !== null && registeredAt === null) extra.registered_at = body.registered_at
   const ownerRaw = field('owner_email')
+  const language = scalarText(body.language)
+  // Объект или список языком быть не может.
+  if (language === undefined && body.language !== undefined && body.language !== null) {
+    warnings.push('LANGUAGE_UNKNOWN')
+  }
 
   return {
     ok: true,
@@ -341,6 +354,7 @@ export function parseRegistration(body: unknown): RegistrationParse {
       ownerEmail: ownerRaw === null ? null : normalizeEmail(ownerRaw),
       ownerEmailRaw: ownerRaw,
       ownerGiven: body.owner_email !== undefined && body.owner_email !== null,
+      language: language ?? null,
       text,
       extra: storableJson(extra) as Record<string, unknown>,
       warnings,

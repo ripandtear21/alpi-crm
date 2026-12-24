@@ -4,8 +4,11 @@ import {
   type FieldGroupSummary,
   type FieldOptionSummary,
   fullPermissions,
+  type ListValue,
   type ProductSummary,
   type UndoPreview,
+  VALUE_LIST_KEYS,
+  VALUE_LIST_PATHS,
 } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
@@ -24,9 +27,9 @@ import { HISTORY_UNDO_ACTION, undoBulkAction } from '../undo/action.ts'
 import type { UndoStarted } from '../undo/engine.ts'
 
 // «Скасувати зміни ключа» для справочников (тикет crm-integrations-api/31): товары каталога, варианты
-// списков, метки — в том числе когда запись после ключа менял человек. Правки — запросами ключа,
-// отмена — через маршруты и исполнитель массовых операций, на настоящем PostgreSQL ролью приложения.
-// У каждого теста свой ключ. Названия — выдуманные.
+// списков, метки, результаты задач и языки контакта (тикет crm-tasks/19) — в том числе когда запись
+// после ключа менял человек. Правки — запросами ключа, отмена — через маршруты и исполнитель массовых
+// операций, на настоящем PostgreSQL ролью приложения. У каждого теста свой ключ. Названия — выдуманные.
 
 describe('отмена правок справочников ключом', () => {
   let h: ApiHarness
@@ -290,6 +293,77 @@ describe('отмена правок справочников ключом', () =
       expect(outcomes(report, renamed.id)).toEqual({ nameUk: 'FIELD_PURGE_PENDING' })
       expect(outcomes(report, created.id)).toEqual({ запись: 'FIELD_PURGE_PENDING' })
       expect((await option(created.id, doomed))?.archivedAt).toBeNull()
+    })
+  })
+
+  describe.each(VALUE_LIST_KEYS)('значение справочника %s', (list) => {
+    const path = `/${VALUE_LIST_PATHS[list]}`
+    const add = (who: KeyClient | SignedInUser) =>
+      send<ListValue>(who, 'POST', path, { nameUk: `Значення ${++counter}`, nameRu: 'Значение' })
+    const change = (who: KeyClient | SignedInUser, id: string, body: object) =>
+      send<ListValue>(who, 'PUT', `${path}/${id}`, body)
+    const value = async (id: string) =>
+      (await send<ListValue[]>(admin, 'GET', `${path}?archived=true`)).find(
+        (item) => item.id === id,
+      )
+
+    it('названия и архив — прежние, созданное ключом — в архив; в отчёте — название', async () => {
+      const key = await newKey()
+      const before = await add(admin)
+      await change(key, before.id, { nameUk: 'Від ключа', nameRu: null })
+      await change(key, before.id, { archived: true })
+      const created = await add(key)
+
+      const report = await undo(key)
+      expect(await value(before.id)).toEqual(before)
+      expect(await value(created.id)).toEqual({ ...created, archivedAt: expect.any(String) })
+      expect(outcomes(report, before.id)).toEqual({
+        nameUk: 'reverted',
+        nameRu: 'reverted',
+        archivedAt: 'reverted',
+      })
+      expect(report.items.find((item) => item.entityId === created.id)).toMatchObject({
+        title: created.nameUk,
+      })
+    })
+
+    it('потом менял человек — его название и созданное ключом значение остаются', async () => {
+      const key = await newKey()
+      const renamed = await add(admin)
+      await change(key, renamed.id, { nameUk: 'Від ключа' })
+      await change(admin, renamed.id, { nameUk: 'Від людини' })
+      const created = await add(key)
+      await change(admin, created.id, { nameUk: 'Людина залишила' })
+
+      const report = await undo(key)
+      expect(outcomes(report, renamed.id)).toEqual({ nameUk: 'CHANGED_AFTER' })
+      expect(await value(renamed.id)).toMatchObject({ nameUk: 'Від людини' })
+      expect(outcomes(report, created.id)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
+      expect((await value(created.id))?.archivedAt).toBeNull()
+    })
+
+    it('у откатывающего отняли роль администратора — ничего не меняется, в отчёте NO_PERMISSION', async () => {
+      const key = await newKey()
+      const created = await add(key)
+      const second = await h.signIn('user')
+      await h.addMember(project, second.id, 'admin')
+      const job = await answer<UndoStarted>(await request(key, 'undo', second), 202)
+      const limited = await createRole(h, project, { ...fullPermissions(), standalone: [] })
+      await h.owner
+        .updateTable('project_member')
+        .set({ role_id: limited })
+        .where('project_id', '=', project)
+        .where('user_id', '=', second.id)
+        .execute()
+      const message = queued.find((m) => m.bulkJobId === job.bulkJobId)
+      await runBulkJob(h.appDb, actions, message as BulkJobMessage, { batchSize: 10 })
+
+      expect(await value(created.id)).toEqual(created)
+      const report = await answer<UndoProgress>(
+        await second.call(app, 'GET', `/v1/history/undos/${job.undoId}?limit=200`, { project }),
+        200,
+      )
+      expect(outcomes(report, created.id)).toEqual({ запись: 'NO_PERMISSION' })
     })
   })
 

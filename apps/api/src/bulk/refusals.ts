@@ -11,7 +11,7 @@ import { type BulkProblem, BulkRecordError } from './registry.ts'
 
 /**
  * Отказы карточек, до которых массовые действия не доходят: корзина, люди и товары сделки, поля
- * контакта, фильтр списка. Новый код карточки идёт либо сюда, либо в BULK_RECORD_CODES — с текстом
+ * контакта, фильтр списка, результат задачи (массовое «виконано» его не ставит). Новый код карточки идёт либо сюда, либо в BULK_RECORD_CODES — с текстом
  * на двух языках: без этого не соберётся CardOutcome.
  */
 type CardOnlyCode =
@@ -37,6 +37,8 @@ type CardOnlyCode =
   | 'CONTACT_NOT_FOUND'
   | 'CONTACT_MERGED'
   | 'CONTACT_HAS_DEALS'
+  | 'CONTACT_LANGUAGE_ARCHIVED'
+  | 'TASK_RESULT_ARCHIVED'
   | 'ORGANIZATION_NOT_FOUND'
   | 'FILTER_NOT_FOUND'
   | 'FILTER_TYPE_MISMATCH'

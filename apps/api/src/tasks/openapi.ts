@@ -5,7 +5,6 @@ import {
   NOTE_PREVIEW_LENGTH,
   TASK_BUSY_VALUES,
   TASK_PRIORITIES,
-  TASK_RESULTS,
 } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { UnavailableConditionsSchema } from '../contacts/openapi.ts'
@@ -20,6 +19,7 @@ import {
   pageSchema,
   pathParams,
 } from '../openapi/openapi.ts'
+import { listValueCode } from '../value-lists/openapi.ts'
 
 // Задачи для ключа API и сессии (тикет crm-tasks/04; .scratch/crm-tasks/spec.md, «API и
 // события») в описании OpenAPI. Каждый маршрут — keyRoute (openapi/openapi.ts): отметка
@@ -163,7 +163,7 @@ export const TaskSchema = z
     doneBy: z.string().nullable().openapi({
       description: 'Кто отметил выполненной (id пользователя); null — ключ API или открыта',
     }),
-    result: z.enum(TASK_RESULTS).nullable().openapi({ description: 'Результат выполненной' }),
+    result: listValueCode('Результат выполненной', 'task-results').nullable(),
     createdBy: z
       .string()
       .nullable()
@@ -366,8 +366,9 @@ const PatchBodySchema = z.strictObject({
 })
 
 const CompleteBodySchema = z.strictObject({
-  result: z.enum(TASK_RESULTS).nullable().optional().openapi({
-    description: 'Результат: Підключено, Голосове повідомлення, Не відповідає, Завершено…',
+  result: z.string().nullable().optional().openapi({
+    description:
+      'Результат: код из справочника `GET /v1/task-results`. Кода нет — 400 INVALID_TASK, значение в архиве — 422 TASK_RESULT_ARCHIVED',
   }),
 })
 

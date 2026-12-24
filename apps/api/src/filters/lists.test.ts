@@ -11,6 +11,7 @@ import {
   parseFilter,
   ROLE_TEMPLATES,
   type SavedFilterResponse,
+  STARTER_VALUES,
   VALUELESS_OPERATORS,
 } from '@alpi/shared'
 import { sql } from 'kysely'
@@ -314,7 +315,7 @@ describe('списки и фильтры', () => {
           case 'user':
             return `${injected} u${n}`
           case 'enum':
-            return spec.values?.at(-1) ?? ''
+            return (spec.list ? STARTER_VALUES[spec.list].at(-1)?.code : spec.values?.at(-1)) ?? ''
           case 'number':
             return 4242.5 + n
           case 'date':

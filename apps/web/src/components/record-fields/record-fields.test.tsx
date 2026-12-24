@@ -35,6 +35,8 @@ import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import { CurrentProjectProvider } from '../project-switcher/current-project.tsx'
 import { PROJECT_ALPI } from '../project-switcher/fake-projects-api.ts'
+import { fakeValueListsApi, slowValueListsApi } from '../value-lists/fake-value-lists-api.ts'
+import { type ValueListsApi, ValueListsApiProvider } from '../value-lists/value-lists-api.tsx'
 import { RecordFields, type RecordFieldsMode } from './record-fields.tsx'
 
 // Поля контакта с правкой на месте (тикет crm-pipedrive-look/30): стандартные поля и свои поля
@@ -74,10 +76,13 @@ function setup({
   api = fakeContactsApi(),
   permissions = fullPermissions(),
   mode,
+  values = fakeValueListsApi(),
 }: {
   api?: FakeContactsApi
   permissions?: RolePermissions
   mode?: RecordFieldsMode
+  /** Справочники: языки контакта. */
+  values?: ValueListsApi
 } = {}) {
   /** Что ушло в API правкой: поля запроса изменения контакта. */
   const inputs: ContactInput[] = []
@@ -98,7 +103,7 @@ function setup({
   })
   const initial = api.contacts[0]
   if (!initial) throw new Error('нужен хотя бы один контакт')
-  const queryClient = new QueryClient()
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rootRoute = createRootRoute({
     component: () => (
       <CurrentProjectProvider projects={[PROJECT_ALPI]} code="alpi" queryClient={queryClient}>
@@ -117,7 +122,9 @@ function setup({
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
         <CustomFieldsApiProvider api={fields}>
-          <RouterProvider router={router} />
+          <ValueListsApiProvider api={values}>
+            <RouterProvider router={router} />
+          </ValueListsApiProvider>
         </CustomFieldsApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -344,9 +351,32 @@ describe('поля контакта: правка на месте', () => {
     const { inputs, user } = setup()
     await user.click(await pencil('Мова спілкування'))
     const form = await screen.findByRole('form', { name: 'Мова спілкування' })
+    await within(form).findByRole('option', { name: 'Російська' })
     await user.selectOptions(within(form).getByLabelText('Мова спілкування'), 'Російська')
     await user.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
+    expect((await pencil('Мова спілкування')).textContent).toContain('Російська')
+    expect(inputs).toEqual([{ language: 'ru' }])
+  })
+
+  it('языки загружаются — сказано под полем; отказ — ошибка и повтор, черновик на месте', async () => {
+    const { api: values, fail } = slowValueListsApi()
+    const { inputs, user } = setup({ values })
+    await user.click(await pencil('Мова спілкування'))
+    const form = await screen.findByRole('form', { name: 'Мова спілкування' })
+    expect(within(form).getByRole('status').textContent).toBe('Завантаження…')
+
+    fail()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Не вдалося завантажити список значень.',
+    )
+    expect(within(form).queryByRole('status')).toBeNull()
+
+    await user.click(within(form).getByRole('button', { name: 'Спробувати ще раз' }))
+    await within(form).findByRole('option', { name: 'Російська' })
+    expect(within(form).queryByRole('alert')).toBeNull()
+    await user.selectOptions(within(form).getByLabelText('Мова спілкування'), 'Російська')
+    await user.click(within(form).getByRole('button', { name: 'Зберегти' }))
     expect((await pencil('Мова спілкування')).textContent).toContain('Російська')
     expect(inputs).toEqual([{ language: 'ru' }])
   })

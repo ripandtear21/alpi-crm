@@ -1,10 +1,16 @@
-import { type FieldEntity, formatPhone, type UndoPreviewField } from '@alpi/shared'
+import {
+  type FieldEntity,
+  formatPhone,
+  type UndoPreviewField,
+  type ValueListKey,
+} from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { fieldsQueryKey } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fields-api.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { rawValue } from '../../../components/timeline/raw-value.ts'
+import { useValueList } from '../../../components/value-lists/value-lists-api.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { formatCustomValue } from '../../deals/list/custom-values.ts'
 import { useHistoryApi } from './history-api.tsx'
@@ -57,6 +63,10 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
     return <Change change={change} text={() => t('timeline:values.contact')} />
   if (field === 'organizationId')
     return <OrganizationChange projectId={projectId} change={change} />
+  if (field === 'result' || field === 'language') {
+    const list = field === 'result' ? 'taskResults' : 'contactLanguages'
+    return <ListChange projectId={projectId} change={change} list={list} />
+  }
   const text = (value: unknown): string => {
     // Имён участников предпросмотр не присылает: сколько их и какие у них роли.
     if (field === 'participants' && Array.isArray(value)) {
@@ -93,6 +103,20 @@ function Change({ change, text }: { change: Values; text: (value: unknown) => st
   const { t } = useTranslation('history')
   const shown = (value: unknown) => (isEmpty(value) ? t('dialog.emptyValue') : text(value))
   return t('dialog.change', { from: shown(change.from), to: shown(change.to) })
+}
+
+/** Результат задачи и язык контакта — названиями из справочника проекта (тикет crm-tasks/19). */
+function ListChange({
+  projectId,
+  change,
+  list,
+}: {
+  projectId: string
+  change: Values
+  list: ValueListKey
+}) {
+  const values = useValueList(projectId, list)
+  return <Change change={change} text={(code) => `«${values.name(String(code))}»`} />
 }
 
 /** Организации сделки — названиями; закрытая, удалённая или в корзине — «інша організація». */
