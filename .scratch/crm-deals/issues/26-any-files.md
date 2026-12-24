@@ -32,10 +32,14 @@ CRM принимает файлы только 13 видов. Нельзя пр�
 
 - [ ] Тесты: аудио, видео, zip, .doc, .xls, HEIC, неизвестный вид — приняты и скачиваются тем же содержимым; больше предела — отказ, как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/files apps/api/src/timeline/records.test.ts apps/api/src/pipedrive-sync/files.test.ts` exit 0 · mac - · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
 - [ ] Тесты безопасности: HTML, SVG, HTML с именем «фото.jpg», картинка с HTML внутри — хранятся и отдаются так, что браузер их не откроет страницей; такой файл нельзя вставить картинкой в заметку.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/files apps/api/src/timeline/records.test.ts apps/api/src/notes/formatted.test.ts` exit 0 · mac - · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/files/sniff.test.ts --maxWorkers 1` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
 - [ ] Тест прав: файл записи вне доступа и чужого проекта не скачать.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts` exit 0 · mac - · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/timeline/records.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 975c2be26199b512a194310ac6f919388ef59f3e
 - [ ] Снимки 390 и 1440 px, обе темы: список файлов разных видов, предупреждение. Данные выдуманные.
   - evidence: screenshot pass · 12 снимков .scratch/crm-deals/evidence/26-*.png, настоящий интерфейс на поддельных ответах API · mac dev · 010e69ef7fa3a57d1925ce5e19bed05efd084b21
 - [ ] `pnpm verify` зелёный (CI).
