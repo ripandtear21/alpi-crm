@@ -88,7 +88,7 @@ import {
 } from '../pipedrive-sync/routes.ts'
 import { runViewSettings, viewSettingsSummary } from '../pipedrive-sync/view-settings.ts'
 import { sqlState } from '../roles/roles.ts'
-import { limitLoadHeap } from './load-heap.ts'
+import { limitHeap } from './load-heap.ts'
 
 /** Нет токена: где его задать (probe и load). */
 const TOKEN_MISSING =
@@ -647,7 +647,7 @@ function isMain(): boolean {
 }
 
 if (isMain()) {
-  limitLoadHeap(process.argv[2])
+  limitHeap(process.argv[2])
   process.exitCode = await runPipedriveSyncCli(process.argv.slice(2), {
     env: process.env,
     // pnpm запускает скрипт из папки пакета; INIT_CWD — папка, откуда его вызвали.
