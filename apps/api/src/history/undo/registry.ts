@@ -108,6 +108,13 @@ export interface UndoEntityHandler {
   /** Вид откатывается только у массовых операций; изменённое ключом API — NOT_UNDOABLE. */
   readonly bulkOnly?: boolean
   /**
+   * Поля из `fields`, которые возвращаются только у массовых операций (тикет crm-deals/29): статус,
+   * воронка, метки сделки. У отката ключа они — как поля не из `fields`: NOT_UNDOABLE.
+   */
+  readonly bulkFields: ReadonlySet<string>
+  /** Группы сверх `linked` у массовых операций: поле → имя группы. */
+  readonly bulkLinked: ReadonlyMap<string, string>
+  /**
    * Сверка полей `inspected` перед возвратом: значения сейчас и отказы. `lock` — это откат: строки
    * записей заблокированы, а записи, которые он обрабатывает раньше, уже обработаны; иначе —
    * предпросмотр. `operationIds` — откатываемые операции и сам откат.
@@ -203,6 +210,10 @@ export interface UndoHandlerPart {
   bulkOnly?: boolean
   /** Группы полей этой части, которые возвращаются только вместе. */
   linked?: readonly (readonly string[])[]
+  /** Поля из `fields`, которые возвращаются только у массовых операций. */
+  bulkFields?: ReadonlySet<string>
+  /** Группы полей этой части, которые возвращаются вместе только у массовых операций. */
+  bulkLinked?: readonly (readonly string[])[]
   /** Сверка полей этой части; часть с `inspect` получает только свои значения. */
   inspect?: UndoEntityHandler['inspect']
   states?: UndoEntityHandler['states']
@@ -285,13 +296,34 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
     owners.get(field) ??
     parts.find((part) => part.prefix !== undefined && field.startsWith(part.prefix))
   const linked = new Map<string, string>()
+  const bulkLinked = new Map<string, string>()
   for (const part of parts) {
-    for (const group of part.linked ?? []) {
-      for (const field of group) {
-        if (!part.fields?.has(field) || !part.inspect || linked.has(field)) {
-          throw new UndoRegistryError(`откат «${type}»: группа с полем ${field} не из своей части`)
+    for (const [groups, map] of [
+      [part.linked, linked],
+      [part.bulkLinked, bulkLinked],
+    ] as const) {
+      for (const group of groups ?? []) {
+        for (const field of group) {
+          // Второе поле группы, которого операции не меняли, сверяется: без `inspect` нечем. Массовое
+          // действие со своей группой меняет её целиком или поле, у которого пары нет.
+          const inspected = part.inspect !== undefined || map === bulkLinked
+          if (
+            !part.fields?.has(field) ||
+            !inspected ||
+            linked.has(field) ||
+            bulkLinked.has(field)
+          ) {
+            throw new UndoRegistryError(
+              `откат «${type}»: группа с полем ${field} не из своей части`,
+            )
+          }
+          map.set(field, group[0] ?? field)
         }
-        linked.set(field, group[0] ?? field)
+      }
+    }
+    for (const field of part.bulkFields ?? []) {
+      if (!part.fields?.has(field)) {
+        throw new UndoRegistryError(`откат «${type}»: поле ${field} не из своей части`)
       }
     }
   }
@@ -304,6 +336,8 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
       inspectors,
     ),
     linked,
+    bulkFields: new Set(parts.flatMap((part) => [...(part.bulkFields ?? [])])),
+    bulkLinked,
     ...(parts.some((part) => part.bulkOnly) ? { bulkOnly: true } : {}),
     states,
     inScope,

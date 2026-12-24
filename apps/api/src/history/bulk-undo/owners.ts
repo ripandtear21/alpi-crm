@@ -1,7 +1,9 @@
 import { can } from '@alpi/shared'
 import { emitTaskEvent } from '../../events/task-events.ts'
 import { taskWritePredicate } from '../../tasks/scope.ts'
+import { trashTask } from '../../tasks/tasks.ts'
 import { columnFieldsPart, ownerRefusals, refuseField } from '../key-undo/fields.ts'
+import { actionFor, refused } from '../undo/records.ts'
 import type { UndoHandlerPart } from '../undo/registry.ts'
 
 // Отмена передачи записей участника (тикет crm-build/28, members/transfer-records.ts): прежний
@@ -14,6 +16,8 @@ import type { UndoHandlerPart } from '../undo/registry.ts'
 // - Выполненная задача остаётся у нового ответственного: TASK_DONE, как у задач сделки.
 // - Задачи, которые менял ключ API, по-прежнему не откатываются (`bulkOnly`;
 //   .scratch/crm-tasks/spec.md).
+// - Задача, которую массовое действие создало сделке (тикет crm-deals/29), уходит в корзину; кто-то
+//   её уже правил, выполнил или передал — остаётся (движок, CHANGED_AFTER_CREATE).
 
 const OWNER_FIELD = {
   ownerId: {
@@ -29,7 +33,7 @@ const CONTACT_OWNER_UNDO_PART = columnFieldsPart({
   refusals: (trx, records, _ctx, _operationIds, { lock }) => ownerRefusals(trx, records, lock),
 })
 
-/** Состояние задачи и право на неё: «задачи: изменять» и охват изменения. */
+/** Состояние задачи, право на неё (изменять или удалять) с охватом изменения и корзина. */
 const TASK_UNDO_BASE: UndoHandlerPart = {
   entityType: 'task',
   bulkOnly: true,
@@ -44,9 +48,9 @@ const TASK_UNDO_BASE: UndoHandlerPart = {
       rows.map((row) => [row.id, { kind: row.deleted_at === null ? 'live' : 'trashed' }]),
     )
   },
-  async inScope(trx, ids, { access, viewer }) {
+  async inScope(trx, ids, { access, viewer }, purpose) {
     const { permissions } = access
-    if (ids.length === 0 || !can(permissions, 'tasks', 'edit')) return new Set()
+    if (ids.length === 0 || !can(permissions, 'tasks', actionFor(purpose))) return new Set()
     const rows = await trx
       .selectFrom('task')
       .select('id')
@@ -54,6 +58,11 @@ const TASK_UNDO_BASE: UndoHandlerPart = {
       .where(taskWritePredicate({ permissions, viewer }))
       .execute()
     return new Set(rows.map((row) => row.id))
+  },
+  async trash(trx, id, { projectId, actorId, access, viewer }) {
+    const { permissions } = access
+    const task = { db: trx, projectId, actorId, actorApiKeyId: null, permissions, viewer }
+    refused(await trashTask(task, id))
   },
 }
 

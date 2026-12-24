@@ -348,6 +348,41 @@ describe('карточка сделки: статусы', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  // Перенос в другую воронку (тикет crm-deals/29): отказ раньше показывался строкой в окне.
+  it('перенос в воронку с обязательным полем завершается из формы заполнения', async () => {
+    const api = fakeDealCardApi()
+    const target = api.pipelineList.find((item) => item.id === UPSELL_PIPELINE_ID)?.stages[0]
+    if (!target) throw new Error('нет этапа воронки допродаж')
+    api.required = { [target.id]: ['budget'] }
+    const group = fieldGroup()
+    const fields = fakeCustomFieldsApi({
+      groups: [group],
+      fields: [fieldDef({ groupId: group.id, code: 'budget', nameUk: 'Бюджет' })],
+    })
+    await renderCard({ api, fields })
+    const before = api.deals[0]?.pipelineId
+    fireEvent.click(screen.getByRole('button', { name: /^Воронка ALPI → / }))
+    const move = await screen.findByRole('dialog', { name: 'Воронка й етап' })
+    fireEvent.change(within(move).getByRole('combobox', { name: 'Воронка' }), {
+      target: { value: UPSELL_PIPELINE_ID },
+    })
+    fireEvent.click(within(move).getByRole('button', { name: 'Перенести' }))
+
+    const form = await screen.findByRole('dialog', {
+      name: `Заповніть поля для етапу «${target.name}»`,
+    })
+    expect(screen.queryByRole('dialog', { name: 'Воронка й етап' })).toBeNull()
+    expect(api.deals[0]?.pipelineId).toBe(before)
+    fireEvent.change(await within(form).findByRole('textbox', { name: 'Бюджет' }), {
+      target: { value: '700' },
+    })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(api.deals[0]?.pipelineId).toBe(UPSELL_PIPELINE_ID))
+    expect(api.deals[0]?.stageId).toBe(target.id)
+    expect(api.sentCustom).toEqual([{ budget: '700' }])
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
   it('поле группы «только чтение» в форме заполнения — без правки, с пояснением, не отправляется', async () => {
     const api = fakeDealCardApi()
     api.required = { [STAGES.decision]: ['budget', 'contract'] }
@@ -3248,6 +3283,7 @@ describe('карточка сделки: шапка в одну строку и 
     name: 'Олена Коваль',
     roleId: 'manager',
     teamId: null,
+    teamIds: [],
     acceptsNewDeals: true,
     disabled: false,
   }

@@ -17,6 +17,7 @@ import {
 import type { ExpressionBuilder, Kysely } from 'kysely'
 import type { RequestActor } from '../api-keys/actor.ts'
 import { likePattern, UUID } from '../contacts/http.ts'
+import { teamIdsOf } from '../members/member-teams.ts'
 import type { MemberAccess } from '../roles/access.ts'
 
 // Сохранённые фильтры: кто видит и кто меняет (тикет crm-filters/04; .scratch/crm-filters/
@@ -39,11 +40,11 @@ import type { MemberAccess } from '../roles/access.ts'
 // пользователь с «общими фильтрами» и ключ с «общими фильтрами» и охватом сделок «все».
 
 /**
- * Кто смотрит фильтры: пользователь (с его командой в проекте и признаком администратора
+ * Кто смотрит фильтры: пользователь (с его командами в проекте и признаком администратора
  * проекта) или ключ API (команды нет; роль ключа-администратора видимость не расширяет).
  */
 export type SavedFilterViewer =
-  | { type: 'user'; userId: string; teamId: string | null; isAdmin: boolean }
+  | { type: 'user'; userId: string; teamIds: readonly string[]; isAdmin: boolean }
   | { type: 'api_key'; apiKeyId: string }
 
 /** Строка saved_filter, как её читают маршруты. */
@@ -86,7 +87,7 @@ export const SAVED_FILTER_COLUMNS = [
 ] as const
 
 /**
- * Смотрящий по автору запроса: у пользователя — его команда в текущем проекте и администратор
+ * Смотрящий по автору запроса: у пользователя — его команды в текущем проекте и администратор
  * ли его роль.
  */
 export async function savedFilterViewer(
@@ -100,13 +101,13 @@ export async function savedFilterViewer(
     .leftJoin('role as r', (join) =>
       join.onRef('r.id', '=', 'm.role_id').onRef('r.project_id', '=', 'm.project_id'),
     )
-    .select(['m.team_id', 'r.is_admin'])
+    .select(['r.is_admin', teamIdsOf('m').as('team_ids')])
     .where('m.user_id', '=', actor.userId)
     .executeTakeFirst()
   return {
     type: 'user',
     userId: actor.userId,
-    teamId: row?.team_id ?? null,
+    teamIds: row?.team_ids ?? [],
     isAdmin: row?.is_admin === true,
   }
 }
@@ -119,9 +120,9 @@ function visibleTo(eb: ExpressionBuilder<Database, 'saved_filter'>, viewer: Save
   // Администратор — team любой команды проекта (проект ограничила row-level security).
   const ofTeam = viewer.isAdmin
     ? [eb('visibility', '=', 'team')]
-    : viewer.teamId === null
+    : viewer.teamIds.length === 0
       ? []
-      : [eb.and([eb('visibility', '=', 'team'), eb('team_id', '=', viewer.teamId)])]
+      : [eb.and([eb('visibility', '=', 'team'), eb('team_id', 'in', viewer.teamIds)])]
   return eb.or([eb('visibility', '=', 'project'), eb('owner_id', '=', viewer.userId), ...ofTeam])
 }
 

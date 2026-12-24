@@ -3,8 +3,18 @@ import { can, isCalendarDay } from '@alpi/shared'
 import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { contactScopePredicate } from '../../contacts/scope.ts'
-import { DEAL_CURRENCIES, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../../deals/store.ts'
+import { lostReasonUsable } from '../../deals/deals.ts'
+import {
+  DEAL_CURRENCIES,
+  DEAL_STATUSES,
+  MAX_AMOUNT,
+  MAX_LOST_COMMENT_LENGTH,
+  MAX_LOST_REASON_TEXT_LENGTH,
+  MAX_TITLE_LENGTH,
+  reloadDeal,
+} from '../../deals/store.ts'
 import { enqueueDuplicateScan } from '../../duplicates/queue.ts'
+import { emitDealChanges } from '../../events/deal-events.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
 import { isoOrNull } from '../../pipelines/directory.ts'
 import {
@@ -23,8 +33,9 @@ import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 // и фамилия контакта (тикет crm-history/15, ответ владельца от 2026-12-23), дата закрытия и
 // организация сделки, поля организации (тикет 16), основной контакт сделки (тикет crm-deals/20) —
 // здесь, как и даты создания, выигрыша и проигрыша сделки (тикет crm-deals/28); телефоны и email
-// контакта — contact-keys.ts, свои поля — custom.ts. Массовые операции этих
-// полей не меняют.
+// контакта — contact-keys.ts, свои поля — custom.ts. Теми же правилами
+// отменяются массовые действия с суммой, датой закрытия, статусом и своим полем сделки (тикет
+// crm-deals/29; прежнее «массовые операции этих полей не меняют» — отменено 2026-12-24, 13.0.5).
 //
 // - К какому значению вернуть, где конфликт и что пропустить, решает движок (undo/engine.ts); все
 //   поля здесь — сверяемые (`inspect`): чужая правка после первого изменения ключа и значение,
@@ -40,6 +51,10 @@ import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 //   migrations/0010), и закрытая ключом сделка остаётся закрытой с её датой. Правку самой даты
 //   возвращает (`withStatus`; прежнее «дату выигрыша и проигрыша откат не возвращает» — отменено
 //   2026-12-24, 13.0.5, тикет crm-deals/28).
+// - Массовые «выиграть», «проиграть» и «открыть заново» отменяются целиком (тикет crm-deals/29):
+//   статус, его даты, причина и комментарий проигрыша — одна группа, одной записью (CLOSING_FIELDS).
+//   Причины больше нет — LOST_REASON_NOT_FOUND, она в архиве — LOST_REASON_ARCHIVED; сделке некуда
+//   открыться, этап удалён — STAGE_DELETED. У ключа итог сделки по-прежнему не возвращается.
 // - Организация сделки возвращается, если она есть, не в корзине и у откатывающего есть право
 //   «организации: смотреть»; иначе один отказ на все случаи — ORGANIZATION_NOT_FOUND: ответ не
 //   говорит, есть ли она. Строку организации держит блокировка порции (undo/locks.ts).
@@ -66,7 +81,8 @@ interface ColumnField {
   /**
    * Значение появляется и снимается вместе со статусом сделки, а его откат не возвращает: поле
    * отдаётся, только если до изменений и сейчас оно одинаково пустое или заполненное, иначе движок
-   * отвечает NOT_UNDOABLE, как у `status`.
+   * отвечает NOT_UNDOABLE, как у `status`. Возвращается и сам статус (массовая операция) — годится
+   * любое.
    */
   withStatus?: true
 }
@@ -76,6 +92,9 @@ interface ColumnFields {
   /** Имя поля в API и в истории → столбец. */
   fields: Record<string, ColumnField>
   linked?: readonly (readonly string[])[]
+  /** Только у массовых операций (undo/registry.ts). */
+  bulkFields?: readonly string[]
+  bulkLinked?: readonly (readonly string[])[]
   /** Отказы сверх проверки значения: id записи → поле → код. */
   refusals?: (
     trx: Transaction<Database>,
@@ -87,7 +106,12 @@ interface ColumnFields {
   /** Поля, значений которых откатывающий не видит. */
   hidden?: (ctx: UndoContext) => readonly string[]
   /** После записи: то же, что делает обычная правка сверх самой записи. */
-  written?: (trx: Transaction<Database>, id: string, ctx: UndoContext) => Promise<void>
+  written?: (
+    trx: Transaction<Database>,
+    id: string,
+    ctx: UndoContext,
+    changes: readonly FieldChange[],
+  ) => Promise<void>
 }
 
 /** Значения полей `fields` записей `ids`: id → поле → значение, как в истории. */
@@ -119,11 +143,13 @@ async function currentValues(
 
 /** Часть обработчика для полей, которые лежат в столбцах записи. */
 export function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
-  const { entityType, fields, linked, refusals, hidden, written } = config
+  const { entityType, fields, linked, bulkFields, bulkLinked, refusals, hidden, written } = config
   return {
     entityType,
     fields: new Set(Object.keys(fields)),
     ...(linked ? { linked } : {}),
+    ...(bulkFields ? { bulkFields: new Set(bulkFields) } : {}),
+    ...(bulkLinked ? { bulkLinked } : {}),
     async inspect(trx, records, ctx, operationIds, options): Promise<UndoInspection> {
       const current = await currentValues(
         trx,
@@ -138,7 +164,10 @@ export function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
           new Map(
             values.flatMap(({ field, value }): [string, UndoFieldState][] => {
               const now = current.get(id)?.get(field)
-              if (fields[field]?.withStatus && (value === null) !== (now === null)) return []
+              const alone = !values.some((v) => v.field === 'status')
+              if (alone && fields[field]?.withStatus && (value === null) !== (now === null)) {
+                return []
+              }
               const refusal = fields[field]?.valid(value)
                 ? refused?.get(id)?.get(field)
                 : 'INVALID_VALUE'
@@ -180,7 +209,7 @@ export function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
         { type: entityType, id },
         changes,
       )
-      await written?.(trx, id, ctx)
+      await written?.(trx, id, ctx, changes)
     },
   }
 }
@@ -378,6 +407,40 @@ async function contactRefusals(
 
 const isMoment = (value: unknown) => typeof value === 'string' && !Number.isNaN(Date.parse(value))
 
+/** Поля, которые меняются только вместе: статус сделки, его дата, причина и комментарий проигрыша. */
+const LOSS_FIELDS = ['lostReasonId', 'lostReasonText', 'lostComment'] as const
+const CLOSING_FIELDS = ['status', 'wonAt', 'lostAt', ...LOSS_FIELDS] as const
+
+/** Каким сделкам не вернуть прежний итог: причины больше нет или этап открытой сделки удалён. */
+async function closingRefusals(
+  trx: Transaction<Database>,
+  records: readonly UndoInspectRecord[],
+  refusals: Refusals,
+): Promise<void> {
+  const reasons = wantedValues(records, 'lostReasonId').filter(({ value }) => UUID.test(value))
+  for (const reasonId of new Set(reasons.map(({ value }) => value))) {
+    const usable = await lostReasonUsable(trx, reasonId)
+    if (usable.ok) continue
+    for (const { id, value } of reasons) {
+      if (value === reasonId) refuseField(refusals, id, 'lostReasonId', usable.code)
+    }
+  }
+  const opening = wantedValues(records, 'status').filter(({ value }) => value === 'open')
+  if (opening.length === 0) return
+  const homeless = await trx
+    .selectFrom('deal')
+    .innerJoin('stage', 'stage.id', 'deal.stage_id')
+    .select('deal.id')
+    .where(
+      'deal.id',
+      'in',
+      opening.map(({ id }) => id),
+    )
+    .where('stage.deleted_at', 'is not', null)
+    .execute()
+  for (const { id } of homeless) refuseField(refusals, id, 'status', 'STAGE_DELETED')
+}
+
 /** Дата выигрыша или проигрыша. */
 const closingDate = (column: string): ColumnField => ({
   column,
@@ -415,19 +478,45 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
     createdAt: { column: 'created_at', read: isoOrNull, valid: isMoment },
     wonAt: closingDate('won_at'),
     lostAt: closingDate('lost_at'),
+    status: {
+      column: 'status',
+      valid: (value) => DEAL_STATUSES.some((status) => status === value),
+    },
+    lostReasonId: { column: 'lost_reason_id', valid: isIdOrNull },
+    lostReasonText: {
+      column: 'lost_reason_text',
+      valid: (value) => value === null || isText(value, MAX_LOST_REASON_TEXT_LENGTH),
+    },
+    lostComment: {
+      column: 'lost_comment',
+      valid: (value) => value === null || isText(value, MAX_LOST_COMMENT_LENGTH),
+    },
   },
   linked: [MONEY_FIELDS],
+  bulkFields: ['status', ...LOSS_FIELDS],
+  bulkLinked: [CLOSING_FIELDS],
   async refusals(trx, records, ctx, operationIds, options) {
     const refusals: Refusals = new Map()
     await moneyRefusals(trx, records, operationIds, options, refusals)
     await organizationRefusals(trx, records, ctx, refusals)
     await contactRefusals(trx, records, ctx, refusals)
+    await closingRefusals(trx, records, refusals)
     return refusals
   },
   hidden: (ctx) => [
     ...(seesOrganizations(ctx) ? [] : ['organizationId']),
     ...(seesContacts(ctx) ? [] : ['primaryContactId']),
   ],
+  async written(trx, id, ctx, changes) {
+    const status = changes.find(({ field }) => field === 'status')
+    if (!status) return
+    const after = await reloadDeal({ db: trx }, id)
+    await emitDealChanges(
+      { db: trx, projectId: ctx.projectId, actorId: ctx.actorId },
+      { ...after, status: String(status.before) },
+      after,
+    )
+  },
 })
 
 /** Имя, фамилия, должность и день рождения контакта. */

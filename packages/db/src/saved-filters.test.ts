@@ -105,10 +105,8 @@ describe('модель сохранённых фильтров (0039_saved_filte
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectId)
-        .where('user_id', '=', 'mate')
+        .insertInto('team_member')
+        .values({ project_id: projectId, team_id: team.id, user_id: 'mate' })
         .execute()
       return team.id
     })
@@ -400,10 +398,8 @@ describe('модель сохранённых фильтров (0039_saved_filte
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: created.id })
-        .where('project_id', '=', projectId)
-        .where('user_id', '=', 'south')
+        .insertInto('team_member')
+        .values({ project_id: projectId, team_id: created.id, user_id: 'south' })
         .execute()
       return created.id
     })

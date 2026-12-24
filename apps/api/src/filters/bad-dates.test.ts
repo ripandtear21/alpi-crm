@@ -155,6 +155,7 @@ describe('неверные даты', () => {
         params: {},
         filter: later(value),
         db: h.appDb,
+        projectId: '',
         permissions: fullPermissions(),
       })
     for (const value of BAD) expect(await problem(value), value).toContain('.and.0.value')

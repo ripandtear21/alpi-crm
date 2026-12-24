@@ -43,6 +43,14 @@ import type { FieldViewer } from './access.ts'
 /** Значения записи по коду поля, как в колонке `custom`. */
 export type CustomValues = Record<string, unknown>
 
+/**
+ * Значение поля `code`; нет — null. Только собственный ключ: код поля бывает и `constructor`, а такое
+ * свойство есть у каждого объекта.
+ */
+export function customValue(values: CustomValues, code: string): unknown {
+  return Object.hasOwn(values, code) ? (values[code] ?? null) : null
+}
+
 /** `custom` из тела запроса: undefined — не передан; null — не объект (ответ 400). */
 export function readCustomInput(value: unknown): CustomValues | undefined | null {
   if (value === undefined) return undefined
@@ -201,7 +209,7 @@ export function checkCustom(
   for (const code of codes) {
     const field = byCode.get(code)
     if (!field) continue
-    const previous = current[code] ?? null
+    const previous = customValue(current, code)
     // Значение не меняют — проверять нечего: проверки могли стать строже, чем при его записи
     // (год 0000, тикет crm-integrations-api/28), и старое значение не должно мешать другой правке.
     // Пустое поле проверяется всегда: Infinity (1e999 в JSON) canonical записал бы как null.

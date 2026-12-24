@@ -110,7 +110,6 @@ import {
   dealView,
   findDeal,
   guardedWrite,
-  LOGGED_FIELDS,
   lockDealChains,
   lockDealContacts,
   MAX_LOST_COMMENT_LENGTH,
@@ -119,6 +118,7 @@ import {
   mergedDealIds,
   type Result,
   reloadDeal,
+  rowChanges,
   shareContacts,
   writableDeal,
 } from './store.ts'
@@ -188,7 +188,7 @@ function readCurrency(value: unknown): DealCurrency | undefined {
 }
 
 /** Поля сделки, общие для создания и изменения; отсутствующее поле не меняется. */
-interface DealFields {
+export interface DealFields {
   title?: string
   amount?: number
   currency?: DealCurrency
@@ -219,7 +219,7 @@ const FIELD_KEYS = [
   'custom',
 ] as const
 
-function readFields(
+export function readFields(
   body: Record<string, unknown>,
   { existing = false }: { existing?: boolean } = {},
 ): Result<DealFields> {
@@ -272,7 +272,10 @@ function readFields(
   return ok(fields)
 }
 
-function unknownKey(body: Record<string, unknown>, allowed: readonly string[]): string | null {
+export function unknownKey(
+  body: Record<string, unknown>,
+  allowed: readonly string[],
+): string | null {
   return Object.keys(body).find((key) => !allowed.includes(key)) ?? null
 }
 
@@ -429,12 +432,7 @@ async function newDealOwner(ctx: DealContext, requested: string | null): Promise
  * полям. Сменился ответственный — открытые задачи прежнего идут за сделкой, новому — одно
  * уведомление о них.
  */
-async function applyChange(
-  ctx: DealContext,
-  row: DealRow,
-  set: DealSet,
-): Promise<Result<DealView>> {
-  const before = await dealView(ctx, row)
+async function applyChange(ctx: DealContext, row: DealRow, set: DealSet): Promise<Result<DealRow>> {
   const written = await guardedWrite(ctx, () =>
     ctx.db
       .updateTable('deal')
@@ -444,8 +442,7 @@ async function applyChange(
   )
   if (!written.ok) return written
   const updated = await reloadDeal(ctx, row.id)
-  const after = await dealView(ctx, updated)
-  await recordChanges(ctx, { type: 'deal', id: row.id }, diffFields(before, after, LOGGED_FIELDS))
+  await recordChanges(ctx, { type: 'deal', id: row.id }, rowChanges(row, updated))
   await emitDealChanges(ctx, row, updated)
   if (updated.owner_id !== null && updated.owner_id !== row.owner_id) {
     await notifyTaskAssignment(ctx.db, {
@@ -456,7 +453,7 @@ async function applyChange(
       actorApiKeyId: ctx.actorApiKeyId ?? null,
     })
   }
-  return ok(after)
+  return ok(updated)
 }
 
 /** Действие над сделкой, которую пользователь может менять: `change` решает, что поменять. */
@@ -464,15 +461,19 @@ async function changeDeal(
   ctx: DealContext,
   id: string,
   change: (row: DealRow) => Promise<Result<DealSet | null>>,
-): Promise<Result<DealView>> {
+): Promise<Result<DealRow>> {
   const found = await writableDeal(ctx, id)
   if (!found.ok) return found
   const set = await change(found.value)
   if (!set.ok) return set
   // null — менять нечего (сделка уже в нужном состоянии).
-  if (set.value === null) return ok(await dealView(ctx, found.value))
+  if (set.value === null) return found
   return applyChange(ctx, found.value, set.value)
 }
+
+/** Ответ маршрута: сделка после действия. Массовым действиям (bulk-change.ts) он не нужен. */
+const viewed = async (ctx: DealContext, changed: Result<DealRow>): Promise<Result<DealView>> =>
+  changed.ok ? ok(await dealView(ctx, changed.value)) : changed
 
 /**
  * Смена ответственного `attempt` с повтором после взаимной блокировки (http/busy-retry.ts). Свои
@@ -481,7 +482,7 @@ async function changeDeal(
  * заканчивает, и следующая попытка видит его запись. Поэтому все блокировки, и до сделки тоже, —
  * внутри `attempt`.
  */
-const changeOwner = (ctx: DealContext, attempt: () => Promise<Result<DealView>>) =>
+const changeOwner = (ctx: DealContext, attempt: () => Promise<Result<DealRow>>) =>
   retryBusy(ctx.db, attempt)
 
 // ---- Создание -------------------------------------------------------------------------------
@@ -614,10 +615,10 @@ async function insertDeal(
   const set = await deal.close(row, customAfter({}, custom.value))
   if (!set.ok) return set
   const closed = await applyChange(ctx, row, set.value ?? {})
-  return closed.ok ? ok({ ...closed.value, ...warnings }) : closed
+  return closed.ok ? ok({ ...(await dealView(ctx, closed.value)), ...warnings }) : closed
 }
 
-const LOSS_KEYS = ['lostReasonId', 'lostReasonText', 'lostComment'] as const
+export const LOSS_KEYS = ['lostReasonId', 'lostReasonText', 'lostComment'] as const
 
 const CREATE_KEYS = [
   ...FIELD_KEYS,
@@ -878,6 +879,16 @@ async function updateDeal(
   const customInput = readCustomInput(body.custom)
   if (customInput === null) return invalid('custom')
   if (Object.keys(input).length === 0 && customInput === undefined) return invalid('')
+  return viewed(ctx, await editDeal(ctx, id, input, customInput))
+}
+
+/** Записать разобранные поля сделки: `PUT`, `PATCH` и массовые действия (bulk-change.ts). */
+export async function editDeal(
+  ctx: DealContext,
+  id: string,
+  input: DealFields,
+  customInput?: CustomValues,
+): Promise<Result<DealRow>> {
   let custom: CustomWrite | undefined
   const change = async (row: DealRow): Promise<Result<DealSet | null>> => {
     const set: DealSet = {}
@@ -972,16 +983,18 @@ async function checkRequirements(
  * Действие, которое ставит сделку на этап или выигрывает её, вместе со значениями
  * пользовательских полей из того же запроса (`customInput`): `place` получает сделку и её
  * значения после записи и решает, что поменять; значения пишутся той же записью, с историей.
+ * `customInput` функцией — значения зависят от самой сделки (массовый перенос заполняет пустые).
  */
 async function placeDeal(
   ctx: DealContext,
   id: string,
-  customInput: CustomValues | undefined,
+  customInput: CustomValues | undefined | ((row: DealRow) => CustomValues),
   place: (row: DealRow, custom: CustomValues) => Promise<Result<DealSet | null>>,
-): Promise<Result<DealView>> {
+): Promise<Result<DealRow>> {
   let custom: CustomWrite | undefined
   const changed = await changeDeal(ctx, id, async (row) => {
-    const prepared = await prepareCustom(ctx, 'deal', row.custom, customInput ?? {})
+    const input = typeof customInput === 'function' ? customInput(row) : (customInput ?? {})
+    const prepared = await prepareCustom(ctx, 'deal', row.custom, input)
     if (!prepared.ok) return prepared
     // Поле «всегда» не очищается ни на одном пути, как в updateDeal: проверка до `place`, потому
     // что `place` ничего не проверяет, когда сделка уже стоит там, куда её ставят (тот же этап,
@@ -1033,7 +1046,7 @@ async function changeStage(
   if (!parsed.ok) return parsed
   const stageId = readUuid(parsed.value.body.stageId)
   if (stageId === undefined) return invalid('stageId')
-  return placeDeal(ctx, id, parsed.value.custom, async (row, custom) => {
+  const changed = await placeDeal(ctx, id, parsed.value.custom, async (row, custom) => {
     if (row.stage_id === stageId) return ok(null)
     const stage = await liveStage(ctx, row.pipeline_id, stageId)
     if (!stage.ok) return stage
@@ -1041,6 +1054,7 @@ async function changeStage(
     if (!required.ok) return required
     return ok({ stage_id: stageId, stage_changed_at: sql`now()` })
   })
+  return viewed(ctx, changed)
 }
 
 /**
@@ -1071,7 +1085,7 @@ async function winSet(
   return ok({ status: 'won', won_at: wonAt ?? sql`now()`, lost_at: null, ...LOST_CLEARED })
 }
 
-/** `POST /v1/deals/:id/win`: winSet. */
+/** `POST /v1/deals/:id/win`: winDeal. */
 async function win(
   c: Ctx,
   ctx: DealContext,
@@ -1082,19 +1096,31 @@ async function win(
   if (!parsed.ok) return parsed
   const dates = readFields({ wonAt: parsed.value.body.wonAt })
   if (!dates.ok) return dates
-  return placeDeal(ctx, id, parsed.value.custom, (row, custom) =>
-    winSet(ctx, row, custom, requirements, dates.value.wonAt),
-  )
+  const { custom } = parsed.value
+  return viewed(ctx, await winDeal(ctx, id, dates.value.wonAt, { custom, requirements }))
+}
+
+/** Выиграть сделку (winSet) вместе со значениями своих полей: маршрут и массовое действие. */
+export function winDeal(
+  ctx: DealContext,
+  id: string,
+  wonAt: string | undefined,
+  {
+    custom,
+    requirements = CUSTOM_FIELD_REQUIREMENTS,
+  }: { custom?: CustomValues | undefined; requirements?: StageRequirements } = {},
+): Promise<Result<DealRow>> {
+  return placeDeal(ctx, id, custom, (row, values) => winSet(ctx, row, values, requirements, wonAt))
 }
 
 /** Причина и комментарий из тела проигрыша; поля нет — undefined, null — снять. */
-interface Loss {
+export interface Loss {
   reasonId: string | null | undefined
   reasonText: string | null | undefined
   comment: string | null | undefined
 }
 
-function readLoss(body: Record<string, unknown>): Result<Loss> {
+export function readLoss(body: Record<string, unknown>): Result<Loss> {
   const { lostReasonId, lostReasonText, lostComment } = body
   const reasonId = lostReasonId == null ? lostReasonId : readUuid(lostReasonId)
   if (reasonId === undefined && lostReasonId !== undefined) return invalid('lostReasonId')
@@ -1110,6 +1136,23 @@ function readLoss(body: Record<string, unknown>): Result<Loss> {
     return refuse(422, 'LOST_REASON_CONFLICT', { path: 'lostReasonText' })
   }
   return ok({ reasonId, reasonText, comment })
+}
+
+/** Причина `reasonId` есть в справочнике проекта, и ни она, ни её группа не в архиве. */
+export async function lostReasonUsable(
+  db: DealContext['db'],
+  reasonId: string,
+): Promise<Result<null>> {
+  const reason = await db
+    .selectFrom('lost_reason as r')
+    .innerJoin('lost_reason_group as g', 'g.id', 'r.group_id')
+    .select(['r.archived_at as reason_archived', 'g.archived_at as group_archived'])
+    .where('r.id', '=', reasonId)
+    .executeTakeFirst()
+  if (!reason) return refuse(422, 'LOST_REASON_NOT_FOUND', { path: 'lostReasonId' })
+  return reason.reason_archived === null && reason.group_archived === null
+    ? ok(null)
+    : refuse(422, 'LOST_REASON_ARCHIVED', { path: 'lostReasonId' })
 }
 
 /**
@@ -1159,22 +1202,14 @@ async function loseSet(
     return ok(null)
   }
   if (reasonId != null && row.lost_reason_id !== reasonId) {
-    const reason = await ctx.db
-      .selectFrom('lost_reason as r')
-      .innerJoin('lost_reason_group as g', 'g.id', 'r.group_id')
-      .select(['r.archived_at as reason_archived', 'g.archived_at as group_archived'])
-      .where('r.id', '=', reasonId)
-      .executeTakeFirst()
-    if (!reason) return refuse(422, 'LOST_REASON_NOT_FOUND', { path: 'lostReasonId' })
-    if (reason.reason_archived !== null || reason.group_archived !== null) {
-      return refuse(422, 'LOST_REASON_ARCHIVED', { path: 'lostReasonId' })
-    }
+    const usable = await lostReasonUsable(ctx.db, reasonId)
+    if (!usable.ok) return usable
   }
   if (wasLost) return ok(sameDate ? set : { ...set, lost_at: lostAt })
   return ok({ ...set, status: 'lost', lost_at: lostAt ?? sql`now()`, won_at: null })
 }
 
-/** `POST /v1/deals/:id/lose`: loseSet. */
+/** `POST /v1/deals/:id/lose`: loseDeal. */
 async function lose(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   // null — запрос совсем без тела: проигрыш без причины. Тело не в JSON сюда не доходит — отказ
   // схемы маршрута (400 или 415), иначе присланная причина молча пропала бы.
@@ -1185,7 +1220,17 @@ async function lose(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealVi
   if (!loss.ok) return loss
   const dates = readFields({ lostAt: body.lostAt })
   if (!dates.ok) return dates
-  return changeDeal(ctx, id, (row) => loseSet(ctx, row, loss.value, dates.value.lostAt))
+  return viewed(ctx, await loseDeal(ctx, id, loss.value, dates.value.lostAt))
+}
+
+/** Проиграть сделку (loseSet): маршрут и массовое действие. */
+export function loseDeal(
+  ctx: DealContext,
+  id: string,
+  loss: Loss,
+  lostAt: string | undefined,
+): Promise<Result<DealRow>> {
+  return changeDeal(ctx, id, (row) => loseSet(ctx, row, loss, lostAt))
 }
 
 /**
@@ -1193,7 +1238,7 @@ async function lose(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealVi
  * won_at и lost_at снимаются (остаются в истории).
  * Сделка остаётся на своём этапе (решено без владельца — подтвердить).
  */
-function reopen(ctx: DealContext, id: string) {
+export function reopenDeal(ctx: DealContext, id: string): Promise<Result<DealRow>> {
   return changeDeal(ctx, id, async (row) =>
     ok(
       row.status === 'open'
@@ -1204,11 +1249,12 @@ function reopen(ctx: DealContext, id: string) {
 }
 
 /** Архив — отметка: в любом статусе, статус и этап не меняются. */
-function setArchived(ctx: DealContext, id: string, archived: boolean) {
-  return changeDeal(ctx, id, async (row) => {
+async function setArchived(ctx: DealContext, id: string, archived: boolean) {
+  const changed = await changeDeal(ctx, id, async (row) => {
     if ((row.archived_at !== null) === archived) return ok(null)
     return ok({ archived_at: archived ? sql`now()` : null })
   })
+  return viewed(ctx, changed)
 }
 
 /**
@@ -1224,7 +1270,7 @@ async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result
   const fields = readFields({ ownerId: body.ownerId })
   if (!fields.ok) return fields
   const requested = fields.value.ownerId ?? null
-  return changeOwner(ctx, () =>
+  const changed = await changeOwner(ctx, () =>
     changeDeal(ctx, id, async (row) => {
       if (requested === row.owner_id) return ok(null)
       const owner = await resolveOwner(ctx, requested, row.owner_id)
@@ -1232,12 +1278,25 @@ async function assignOwner(c: Ctx, ctx: DealContext, id: string): Promise<Result
       return ok({ owner_id: owner.value })
     }),
   )
+  return viewed(ctx, changed)
 }
 
-/**
- * Перенос в другую воронку своего проекта: выбранный этап новой воронки или её первый.
- * Требования — этапа новой воронки, по полям, видимым в ней; `custom` — как у смены этапа.
- */
+/** Куда перенести сделку: воронка и её этап (нет — первый). */
+export interface MoveTarget {
+  pipelineId: string
+  stageId?: string | undefined
+}
+
+/** Воронка и этап переноса из тела запроса или данных массового действия. */
+export function readMoveTarget(body: Record<string, unknown>): Result<MoveTarget> {
+  const pipelineId = readUuid(body.pipelineId)
+  if (pipelineId === undefined) return invalid('pipelineId')
+  const stageId = body.stageId === undefined ? undefined : readUuid(body.stageId)
+  if (body.stageId !== undefined && stageId === undefined) return invalid('stageId')
+  return ok({ pipelineId, stageId })
+}
+
+/** `POST /v1/deals/:id/move`: placeInPipeline. */
 async function moveDeal(
   c: Ctx,
   ctx: DealContext,
@@ -1246,12 +1305,24 @@ async function moveDeal(
 ): Promise<Result<DealView>> {
   const parsed = await actionBody(c, ['pipelineId', 'stageId'])
   if (!parsed.ok) return parsed
-  const { body } = parsed.value
-  const pipelineId = readUuid(body.pipelineId)
-  if (pipelineId === undefined) return invalid('pipelineId')
-  const stageId = body.stageId === undefined ? undefined : readUuid(body.stageId)
-  if (body.stageId !== undefined && stageId === undefined) return invalid('stageId')
-  return placeDeal(ctx, id, parsed.value.custom, async (row, custom) => {
+  const { body, custom } = parsed.value
+  const target = readMoveTarget(body)
+  if (!target.ok) return target
+  return viewed(ctx, await placeInPipeline(ctx, id, target.value, custom, requirements))
+}
+
+/**
+ * Перенос в другую воронку своего проекта: выбранный этап новой воронки или её первый.
+ * Требования — этапа новой воронки, по полям, видимым в ней; `customInput` — как у placeDeal.
+ */
+export function placeInPipeline(
+  ctx: DealContext,
+  id: string,
+  { pipelineId, stageId }: MoveTarget,
+  customInput: CustomValues | undefined | ((row: DealRow) => CustomValues),
+  requirements: StageRequirements = CUSTOM_FIELD_REQUIREMENTS,
+): Promise<Result<DealRow>> {
+  return placeDeal(ctx, id, customInput, async (row, custom) => {
     const place = await placement(ctx, pipelineId, stageId)
     if (!place.ok) return place
     if (place.value.pipelineId === row.pipeline_id && place.value.stageId === row.stage_id) {
@@ -1664,7 +1735,10 @@ export function dealsRoutes({
   )
   app.openapi(
     reopenRoute,
-    async (c) => typed(respond(c, await reopen(await dealContext(c), id(c)))),
+    async (c) => {
+      const ctx = await dealContext(c)
+      return typed(respond(c, await viewed(ctx, await reopenDeal(ctx, id(c)))))
+    },
     dealInputHook,
   )
   app.openapi(
@@ -1687,12 +1761,18 @@ export function dealsRoutes({
   const labelId = (c: Ctx) => c.req.param('labelId') ?? ''
   app.openapi(
     putDealLabelRoute,
-    async (c) => typed(respond(c, await putDealLabel(await dealContext(c), id(c), labelId(c)))),
+    async (c) => {
+      const ctx = await dealContext(c)
+      return typed(respond(c, await viewed(ctx, await putDealLabel(ctx, id(c), labelId(c)))))
+    },
     dealInputHook,
   )
   app.openapi(
     deleteDealLabelRoute,
-    async (c) => typed(respond(c, await deleteDealLabel(await dealContext(c), id(c), labelId(c)))),
+    async (c) => {
+      const ctx = await dealContext(c)
+      return typed(respond(c, await viewed(ctx, await deleteDealLabel(ctx, id(c), labelId(c)))))
+    },
     dealInputHook,
   )
   app.post('/:id/take', edit, async (c) =>
@@ -1757,10 +1837,8 @@ export function dealsRoutes({
   )
   app.post('/:id/apply-products-total', edit, async (c) => {
     const ctx = await dealContext(c)
-    return respond(
-      c,
-      await changeDeal(ctx, c.req.param('id'), (row) => productsTotalChange(ctx, row)),
-    )
+    const changed = await changeDeal(ctx, id(c), (row) => productsTotalChange(ctx, row))
+    return respond(c, await viewed(ctx, changed))
   })
   return app
 }

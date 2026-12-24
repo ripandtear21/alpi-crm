@@ -280,10 +280,8 @@ describe('пользовательские поля в списках и фил�
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectA)
-        .where('user_id', '=', manager.id)
+        .insertInto('team_member')
+        .values({ project_id: projectA, team_id: team.id, user_id: manager.id })
         .execute()
       return team.id
     })
@@ -1104,6 +1102,7 @@ describe('пользовательские поля в списках и фил�
           { and: [{ field: 'custom.num', op: 'eq', value: 9 }] },
           {
             bulkJobId: randomUUID(),
+            projectId: projectA,
             initiatorId: admin.id,
             access,
             viewer: await resolveViewer(trx, admin.id, PROJECT_TEAMS),

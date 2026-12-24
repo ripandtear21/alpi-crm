@@ -60,6 +60,7 @@ export type {
   SessionTable,
   StageTable,
   SystemAuditLogTable,
+  TeamMemberTable,
   TeamTable,
   TwoFactorTable,
   UserTable,

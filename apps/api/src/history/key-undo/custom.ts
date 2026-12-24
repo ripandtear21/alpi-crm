@@ -12,6 +12,7 @@ import {
   changesCustom,
   checkCustom,
   customUpdate,
+  customValue,
   finishCustom,
   loadCustomRules,
   prepareCustom,
@@ -37,6 +38,26 @@ import {
 //   обязательным, а до ключа было пустым.
 // - Код и значения скрытого поля не отдаются ни предпросмотром, ни отчётом (history/hidden-fields.ts).
 
+/**
+ * Воронка, в которую массовая отмена возвращает перенесённую сделку (тикет crm-deals/29): значения,
+ * заполненные переносом, проверяются на обязательность в ней, а не в нынешней.
+ */
+async function returningPipelines(
+  trx: Transaction<Database>,
+  ids: readonly string[],
+  operationIds: readonly string[],
+): Promise<Map<string, string>> {
+  const { rows } = await sql<{ entity_id: string; pipeline_id: string }>`
+    select c.entity_id, c.before #>> '{}' as pipeline_id from change_log c
+    join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
+      and o.kind = 'bulk'
+    where c.entity_type = 'deal' and c.field = 'pipelineId'
+      and c.entity_id = any(${[...ids]}::uuid[])
+      and c.operation_id = any(${[...operationIds]}::uuid[])
+  `.execute(trx)
+  return new Map(rows.map((row) => [row.entity_id, row.pipeline_id]))
+}
+
 /** Значения `custom` записей и, у сделки, её воронка: от неё зависит обязательность. */
 async function customRows(
   trx: Transaction<Database>,
@@ -60,13 +81,14 @@ function customFieldsPart(entity: FieldEntity): UndoHandlerPart {
   return {
     entityType: entity,
     prefix: CUSTOM_HISTORY_PREFIX,
-    async inspect(trx, records, ctx, _operationIds, { lock }) {
+    async inspect(trx, records, ctx, operationIds, { lock }) {
       const viewer = { db: trx, permissions: ctx.access.permissions }
-      const rows = await customRows(
-        trx,
-        entity,
-        records.map((r) => r.id),
-      )
+      const ids = records.map((r) => r.id)
+      const rows = await customRows(trx, entity, ids)
+      const returning =
+        entity === 'deal'
+          ? await returningPipelines(trx, ids, operationIds)
+          : new Map<string, string>()
       const rules = await loadCustomRules(
         viewer,
         entity,
@@ -84,14 +106,15 @@ function customFieldsPart(entity: FieldEntity): UndoHandlerPart {
           const code = codeOf(field)
           const checked = checkCustom(rules, row.custom, { [code]: value })
           own.set(field, {
-            current: row.custom[code] ?? null,
+            current: customValue(row.custom, code),
             ...(checked.ok ? {} : { refusal: checked.code }),
             ...(!checked.ok && checked.code === 'CUSTOM_FIELD_UNKNOWN'
               ? { unavailable: true }
               : {}),
           })
           if (checked.ok && checked.value.removed.length > 0) {
-            cleared.set(row.pipelineId, [...(cleared.get(row.pipelineId) ?? []), { id, field }])
+            const pipelineId = returning.get(id) ?? row.pipelineId
+            cleared.set(pipelineId, [...(cleared.get(pipelineId) ?? []), { id, field }])
           }
         }
         states.set(id, own)

@@ -28,6 +28,7 @@ import {
 import { createApiKey, createRole as createKeyRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import { totp } from '../testing/totp.ts'
+import { teamIdsOf } from './member-teams.ts'
 
 // Участники проекта: список, добавление существующего и нового пользователя, назначение роли и
 // команды, отключение участия — на настоящем PostgreSQL, API ходит ролью приложения.
@@ -81,10 +82,16 @@ describe('участники проекта', () => {
 
   async function member(userId: string, id = projectId) {
     return h.owner
-      .selectFrom('project_member')
-      .select(['role_id', 'team_id', 'accepts_new_deals', 'disabled_at', 'disabled_by'])
-      .where('project_id', '=', id)
-      .where('user_id', '=', userId)
+      .selectFrom('project_member as m')
+      .select([
+        'm.role_id',
+        teamIdsOf('m').as('team_ids'),
+        'm.accepts_new_deals',
+        'm.disabled_at',
+        'm.disabled_by',
+      ])
+      .where('m.project_id', '=', id)
+      .where('m.user_id', '=', userId)
       .executeTakeFirst()
   }
 
@@ -114,6 +121,7 @@ describe('участники проекта', () => {
         name: 'Власник',
         roleId: roleId('admin'),
         teamId: null,
+        teamIds: [],
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
@@ -333,8 +341,6 @@ describe('участники проекта', () => {
             after: {
               roleId: roleId('manager'),
               roleName: 'Менеджер',
-              teamId: null,
-              teamName: null,
             },
           },
         },
@@ -703,7 +709,7 @@ describe('участники проекта', () => {
       )
       expect((await member(systemOwner.id))?.disabled_at).toBeNull()
       expect((await member(y.id))?.disabled_at).toBeNull()
-      expect((await member(x.id))?.team_id).toBeNull()
+      expect((await member(x.id))?.team_ids).toEqual([])
       // Участника с узкой ролью — можно.
       expect((await asX('POST', `/members/${n.id}/disable`)).status).toBe(200)
       expect((await asX('POST', `/members/${n.id}/enable`)).status).toBe(200)
@@ -757,6 +763,10 @@ describe('участники проекта', () => {
           await asX('PUT', `/members/${userId}/team`, { teamId: team.id }),
           'TEAMS_ADMIN_ONLY',
         )
+        await expectDenied(
+          await asX('POST', `/members/${userId}/teams`, { add: [team.id], remove: [] }),
+          'TEAMS_ADMIN_ONLY',
+        )
       }
       await expectDenied(
         await asX('PUT', `/teams/${team.id}`, { name: 'Інша' }),
@@ -769,7 +779,7 @@ describe('участники проекта', () => {
         .where('id', '=', team.id)
         .executeTakeFirstOrThrow()
       expect(stored).toEqual({ name: 'Захоплення', lead_user_id: y.id })
-      for (const userId of [agent, n.id, x.id]) expect((await member(userId))?.team_id).toBeNull()
+      for (const userId of [agent, n.id, x.id]) expect((await member(userId))?.team_ids).toEqual([])
     })
   })
 
@@ -833,10 +843,10 @@ describe('участники проекта', () => {
         })
       }
       expect(await member(otherUser.id, other)).toMatchObject({
-        team_id: otherTeam.id,
+        team_ids: [otherTeam.id],
         disabled_at: null,
       })
-      expect((await member(local.id))?.team_id).toBeNull()
+      expect((await member(local.id))?.team_ids).toEqual([])
       const stored = await h.owner
         .selectFrom('team')
         .select('name')
@@ -1392,6 +1402,7 @@ describe('участники проекта', () => {
       ['POST', '/members/new', { email: 'a@example.test', name: 'A', roleId: roleId('manager') }],
       ['PUT', `/members/${manager.id}/role`, { roleId: roleId('manager') }],
       ['PUT', `/members/${manager.id}/team`, { teamId: null }],
+      ['POST', `/members/${manager.id}/teams`, { add: [], remove: [crypto.randomUUID()] }],
       ['PUT', `/members/${manager.id}/accepts-new-deals`, { acceptsNewDeals: false }],
       ['POST', `/members/${manager.id}/disable`, undefined],
       ['POST', `/members/${manager.id}/enable`, undefined],

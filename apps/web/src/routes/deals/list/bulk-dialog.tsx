@@ -1,12 +1,13 @@
-import type { FilterGroup, PipelineSummary, RolePermissions } from '@alpi/shared'
+import type { FilterGroup, RolePermissions } from '@alpi/shared'
 import { can, hasStandalone } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { type ComponentType, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   projectHref,
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
+import { useCreateAttempt } from '../../../create-attempt.ts'
 import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -14,28 +15,69 @@ import { Notice, Progress } from '../../../ui/feedback.tsx'
 import { Field, Select } from '../../../ui/field.tsx'
 import { useHistoryApi } from '../../settings/history/history-api.tsx'
 import { operationUndo, UndoDialog } from '../../settings/history/undo-dialog.tsx'
-import { type BulkJob, type ListOwner, type ListsApi, ListsApiError } from './lists-api.ts'
+import {
+  AmountForm,
+  type BulkFormProps,
+  type BulkParams,
+  type BulkSources,
+  CloseDateForm,
+  FieldForm,
+  LabelForm,
+  LoseForm,
+  MoveForm,
+  OwnerForm,
+  PlainForm,
+  StageForm,
+  TaskTemplateForm,
+  WinForm,
+} from './bulk-forms.tsx'
+import { type BulkJob, type BulkStart, type ListsApi, ListsApiError } from './lists-api.ts'
 import './lists.css'
 
 // Массовая дія над вибраними угодами або над усім результатом фільтра (тикет crm-deals/12):
 // дію виконує сервер фоновою задачею (каркас тикета 04), діалог показує прогрес і журнал
 // записів з помилкою. Кнопки дій без права приховані; перевіряє кожен запит усе одно сервер.
 // Після завершення — «Скасувати»: вікно відкату операції (тикет crm-history/07) замість цього.
+// Дані дії збирає її форма (bulk-forms.tsx, тикет crm-deals/29). Запуск іде з `Idempotency-Key`:
+// повторне натискання після втраченої відповіді другої операції не запускає (create-attempt.ts).
 
-export const BULK_ACTIONS = [
-  'deals.archive',
-  'deals.unarchive',
-  'deals.assign',
-  'deals.stage',
-  'deals.trash',
-] as const
-export type BulkActionCode = (typeof BULK_ACTIONS)[number]
+/** Дії в порядку списку та форми їхніх даних. */
+const FORMS = {
+  'deals.archive': PlainForm,
+  'deals.unarchive': PlainForm,
+  'deals.assign': OwnerForm,
+  'deals.stage': StageForm,
+  'deals.move': MoveForm,
+  'deals.win': WinForm,
+  'deals.lose': LoseForm,
+  'deals.reopen': PlainForm,
+  'deals.label_add': LabelForm,
+  'deals.label_remove': LabelForm,
+  'deals.field': FieldForm,
+  'deals.amount': AmountForm,
+  'deals.close_date': CloseDateForm,
+  'deals.task': TaskTemplateForm,
+  'deals.trash': PlainForm,
+} satisfies Record<string, ComponentType<BulkFormProps>>
+
+export type BulkActionCode = keyof typeof FORMS
+export const BULK_ACTIONS = Object.keys(FORMS) as BulkActionCode[]
+
+/** Операцію запустила попередня спроба, відповідь на яку не дійшла. */
+class AlreadyStartedError extends Error {
+  readonly job: BulkJob
+  constructor(job: BulkJob) {
+    super('Операцію запустила попередня спроба')
+    this.job = job
+  }
+}
 
 /** Дії, доступні правам: «масові операції» плюс право самої дії. */
 export function allowedBulkActions(permissions: RolePermissions): BulkActionCode[] {
   if (!hasStandalone(permissions, 'bulk_operations')) return []
   return BULK_ACTIONS.filter((action) => {
     if (action === 'deals.trash') return can(permissions, 'deals', 'delete')
+    if (action === 'deals.task') return can(permissions, 'tasks', 'create')
     if (action === 'deals.assign') {
       return can(permissions, 'deals', 'edit') && hasStandalone(permissions, 'transfer_deals')
     }
@@ -52,8 +94,7 @@ export function BulkDialog({
   selection,
   total,
   actions,
-  pipelines,
-  owners,
+  sources,
   onClose,
   onFinished,
 }: {
@@ -63,8 +104,7 @@ export function BulkDialog({
   /** Скільки записів вибрано, текстом: за фільтром — лічильник списку («10 000+»). */
   total: string
   actions: BulkActionCode[]
-  pipelines: PipelineSummary[]
-  owners: ListOwner[]
+  sources: BulkSources
   onClose: () => void
   onFinished: () => void
 }) {
@@ -74,8 +114,8 @@ export function BulkDialog({
   const history = useHistoryApi()
   const code = useProjectCode()
   const [action, setAction] = useState<BulkActionCode>(actions[0] ?? 'deals.archive')
-  const [owner, setOwner] = useState('')
-  const [stage, setStage] = useState('')
+  const attempt = useCreateAttempt<BulkStart, BulkJob>((job) => new AlreadyStartedError(job))
+  const [earlier, setEarlier] = useState(false)
   const [jobId, setJobId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -96,36 +136,37 @@ export function BulkDialog({
     retry: false,
   })
 
-  const needsOwner = action === 'deals.assign'
-  const needsStage = action === 'deals.stage'
-  const ready = (!needsOwner || owner !== '') && (!needsStage || stage !== '')
+  /** Чому операцію не запущено. */
+  function refusalText(caught: unknown): string {
+    if (!(caught instanceof ListsApiError)) return offlineText(caught) ?? t('bulk.startFailed')
+    if (caught.status === 403) return t('bulk.noAccess')
+    const reason = caught.details.code
+    if (typeof reason !== 'string') return t('bulk.startFailed')
+    return t('bulk.refused', {
+      reason: t(`bulk.errors.${reason}` as 'bulk.errors.FAILED', { defaultValue: reason }),
+    })
+  }
 
-  async function start() {
+  async function start(params?: BulkParams) {
     setBusy(true)
     setError(null)
     try {
-      const params = needsOwner
-        ? { ownerId: owner === 'queue' ? null : owner }
-        : needsStage
-          ? { stageId: stage }
-          : undefined
-      const started = await api.startBulk(projectId, {
-        action,
-        selection,
-        ...(params ? { params } : {}),
-      })
+      const started = await attempt.create(
+        { action, selection, ...(params ? { params } : {}) },
+        (input, key) => api.startBulk(projectId, input, key),
+      )
       setJobId(started.id)
     } catch (caught) {
-      setError(
-        caught instanceof ListsApiError && caught.status === 403
-          ? t('bulk.noAccess')
-          : (offlineText(caught) ?? t('bulk.startFailed')),
-      )
+      if (caught instanceof AlreadyStartedError) {
+        setEarlier(true)
+        setJobId(caught.job.id)
+      } else setError(refusalText(caught))
     } finally {
       setBusy(false)
     }
   }
 
+  const ActionForm = FORMS[action]
   const current = job.data
   const finished = current?.status === 'done' || current?.status === 'failed'
   // Откатывать есть что, только если хоть одна запись изменена.
@@ -136,7 +177,7 @@ export function BulkDialog({
       <UndoDialog
         projectId={projectId}
         title={tHistory('dialog.titleOf', {
-          action: tHistory(`actions.${action}`),
+          action: tHistory(`actions.${(current?.action ?? action) as BulkActionCode}`),
         })}
         actions={operationUndo(history, projectId, { bulkJobId: jobId })}
         onClose={onClose}
@@ -151,16 +192,7 @@ export function BulkDialog({
       onClose={onClose}
       title={t('bulk.title')}
       footer={
-        jobId === null ? (
-          <>
-            <Button variant="quiet" onClick={onClose}>
-              {t('bulk.cancel')}
-            </Button>
-            <Button variant="primary" disabled={!ready || busy} onClick={() => void start()}>
-              {t('bulk.start')}
-            </Button>
-          </>
-        ) : (
+        jobId === null ? undefined : (
           <>
             {undoable && (
               <Button variant="secondary" onClick={() => setUndoing(true)}>
@@ -184,7 +216,10 @@ export function BulkDialog({
           <Field label={t('bulk.action')}>
             <Select
               value={action}
-              onChange={(event) => setAction(event.target.value as BulkActionCode)}
+              onChange={(event) => {
+                setAction(event.target.value as BulkActionCode)
+                setError(null)
+              }}
             >
               {actions.map((code) => (
                 <option key={code} value={code}>
@@ -193,39 +228,18 @@ export function BulkDialog({
               ))}
             </Select>
           </Field>
-          {needsOwner && (
-            <Field label={t('bulk.owner')}>
-              <Select value={owner} onChange={(event) => setOwner(event.target.value)}>
-                <option value="">—</option>
-                <option value="queue">{t('bulk.queue')}</option>
-                {owners.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
-          {needsStage && (
-            <Field label={t('bulk.stage')}>
-              <Select value={stage} onChange={(event) => setStage(event.target.value)}>
-                <option value="">—</option>
-                {pipelines.map((pipeline) => (
-                  <optgroup key={pipeline.id} label={pipeline.name}>
-                    {pipeline.stages.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </Select>
-            </Field>
-          )}
-          {error && <Notice kind="alert">{error}</Notice>}
+          <ActionForm
+            key={action}
+            sources={sources}
+            busy={busy}
+            error={error}
+            onCancel={onClose}
+            onStart={(params) => void start(params)}
+          />
         </div>
       ) : (
         <div className="bulk-progress">
+          {earlier && <Notice kind="status">{t('bulk.earlier')}</Notice>}
           <Progress
             label={t('bulk.progressLabel')}
             {...(current?.total ? { value: current.processed, max: current.total } : {})}

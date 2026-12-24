@@ -12,7 +12,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { audit } from '../../audit/record.ts'
 import type { BulkJobMessage } from '../../bulk/runner.ts'
-import { DELETED_FIELD } from '../../change-log/record.ts'
+import { CREATED_FIELD, DELETED_FIELD } from '../../change-log/record.ts'
 import { loadMemberAccess, type MemberAccess } from '../../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../../roles/scope.ts'
 import { describeOperation, type UndoTarget } from '../operation.ts'
@@ -282,8 +282,8 @@ function anyOf(column: string, ids: readonly string[]) {
  * Записи, которые трогали операции `operationIds`, в порядке отката. Задачи массовой операции
  * перешли вместе со сделками и возвращаются вместе с ними (bulk-undo/deal-fields.ts): своих записей
  * у них нет — кроме задач, которые выбрала сама операция (`task:<id>` в её выборе: передача записей
- * участника, members/transfer-records.ts). Задачи, которые менял ключ API, остаются — в отчёте
- * NOT_UNDOABLE.
+ * участника, members/transfer-records.ts), и созданных ею (CREATED_FIELD; тикет crm-deals/29).
+ * Задачи, которые менял ключ API, остаются — в отчёте NOT_UNDOABLE.
  */
 export async function touchedRecords(
   trx: Kysely<Database>,
@@ -307,6 +307,10 @@ export async function touchedRecords(
           join bulk_job j on j.id = o.bulk_job_id
           cross join unnest(j.record_ids) as k (key)
           where ${anyOf('o.id', operationIds)} and k.key like 'task:%')`,
+        sql<boolean>`(operation_id, entity_id) in (
+          select c.operation_id, c.entity_id from change_log c
+          where ${anyOf('c.operation_id', operationIds)} and c.entity_type = 'task'
+            and c.field = ${CREATED_FIELD})`,
       ]),
     )
     .execute()
@@ -492,7 +496,11 @@ export async function planRecords(
   for (const type of types) {
     const group = refs.filter((r) => r.entityType === type)
     const handler = registry.get(type)
-    if (!handler || (handler.bulkOnly && !(await isBulk(trx, operationIds)))) {
+    const bulk =
+      handler !== undefined &&
+      (handler.bulkOnly || handler.bulkFields.size > 0) &&
+      (await isBulk(trx, operationIds))
+    if (!handler || (handler.bulkOnly && !bulk)) {
       for (const ref of group) {
         plans.set(recordKey(ref), {
           ref,
@@ -502,7 +510,8 @@ export async function planRecords(
       }
       continue
     }
-    for (const plan of await planGroup(trx, handler, ctx, operationIds, type, group, lock)) {
+    const options = { lock, bulk }
+    for (const plan of await planGroup(trx, handler, ctx, operationIds, type, group, options)) {
       plans.set(recordKey(plan.ref), plan)
     }
   }
@@ -510,7 +519,7 @@ export async function planRecords(
 }
 
 /** Откатывается массовая операция: она одна, у отката ключа все операции — его запросы. */
-async function isBulk(
+export async function isBulk(
   trx: Transaction<Database>,
   operationIds: readonly string[],
 ): Promise<boolean> {
@@ -546,22 +555,30 @@ async function planGroup(
   operationIds: readonly string[],
   type: string,
   group: readonly RecordRef[],
-  lock: boolean,
+  { lock, bulk }: { lock: boolean; bulk: boolean },
 ): Promise<RecordPlan[]> {
+  const linked = bulk ? new Map([...handler.linked, ...handler.bulkLinked]) : handler.linked
+  const returnable = (field: string) =>
+    handler.fields.has(field) && (bulk || !handler.bulkFields.has(field))
+  const inspects = (field: string) => handler.inspected.has(field) && returnable(field)
   const ids = group.map((r) => r.entityId)
   const inIds = sql.join(ids)
   const states = await handler.states(trx, ids, { lock })
 
-  // Созданное откатываемыми операциями: id → время создания.
+  // Созданное откатываемыми операциями: id → время создания. Задачи в history_operation_created не
+  // попадают — о них говорит строка истории CREATED_FIELD.
+  const createdRows = sql<{ entity_id: string; created_at: Date }>`
+    select entity_id, created_at from history_operation_created
+    where entity_type = ${type} and entity_id in (${inIds}) and ${anyOf('operation_id', operationIds)}
+    union all
+    select entity_id, coalesce(recorded_at, occurred_at) from change_log
+    where entity_type = ${type} and entity_id in (${inIds}) and ${anyOf('operation_id', operationIds)}
+      and field = ${CREATED_FIELD}
+  `
   const created = new Map<string, Date>()
-  const createdRows = await trx
-    .selectFrom('history_operation_created')
-    .select(['entity_id', 'created_at'])
-    .where('entity_type', '=', type as never)
-    .where('entity_id', 'in', ids)
-    .where(anyOf('operation_id', operationIds))
-    .execute()
-  for (const row of createdRows) created.set(row.entity_id, new Date(row.created_at))
+  for (const row of (await createdRows.execute(trx)).rows) {
+    created.set(row.entity_id, new Date(row.created_at))
+  }
 
   const createdIds = ids.filter((id) => created.has(id))
   const changedIds = ids.filter((id) => !created.has(id))
@@ -580,11 +597,11 @@ async function planGroup(
   // совпадает с ним (поменяли и вернули). Такое поле возвращать не нужно — обработчик его не
   // получает, в отчёте оно вернувшееся. У связанных полей отсчёт общий — с первой строки операций по
   // любому из них: второе поле пары человек мог сменить раньше, чем его тронули операции.
-  const groupOf = (field: string) => handler.linked.get(field) ?? field
+  const groupOf = (field: string) => linked.get(field) ?? field
   const touched = sql`
     grp as (
       select g.field, g.name
-      from unnest(${[...handler.linked.keys()]}::text[], ${[...handler.linked.values()]}::text[])
+      from unnest(${[...linked.keys()]}::text[], ${[...linked.values()]}::text[])
         as g (field, name)
     ), own as (
       select o.entity_id, coalesce(g.name, o.field) as name, min(${at('o.')}) as first_at,
@@ -658,7 +675,8 @@ async function planGroup(
     conflicts.get(`${id}/${groupOf(field)}`)
 
   // Второе поле пары, которое откатываемые операции не меняли: id → поле → значение по истории.
-  const partners = await untouchedPartners(trx, type, handler.linked, targetFields)
+  const inspectedGroups = new Map([...linked].filter(([field]) => inspects(field)))
+  const partners = await untouchedPartners(trx, type, inspectedGroups, targetFields)
 
   // Сверка: значения сейчас и отказы обработчика — под той же блокировкой, что и возврат.
   const inspection = await handler.inspect?.(
@@ -666,7 +684,7 @@ async function planGroup(
     changedIds.flatMap((id) => {
       if (!states.has(id)) return []
       const values = [...(targetFields.get(id) ?? [])].flatMap(([field, target]) =>
-        handler.inspected.has(field) ? [{ field, value: target.before }] : [],
+        inspects(field) ? [{ field, value: target.before }] : [],
       )
       for (const [field, value] of partners.get(id) ?? []) values.push({ field, value })
       return values.length > 0 ? [{ id, values }] : []
@@ -685,9 +703,7 @@ async function planGroup(
       select distinct on (c.entity_id) c.id, c.entity_id, c.field, ${at('c.')} as occurred_at,
         c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
       from change_log c
-      join history_operation_created h
-        on h.entity_type = c.entity_type and h.entity_id = c.entity_id
-          and ${anyOf('h.operation_id', operationIds)}
+      join (${createdRows}) h on h.entity_id = c.entity_id
       where c.entity_type = ${type} and c.entity_id in (${sql.join(createdIds)})
         and (c.operation_id is null or not ${anyOf('c.operation_id', ownIds)})
         and ${at('c.')} > h.created_at and c.source is null
@@ -775,7 +791,7 @@ async function planGroup(
     const inspected = inspection?.get(id)
     const problems = new Map<string, FieldProblem>()
     for (const [field, target] of fields) {
-      if (!handler.inspected.has(field) || problems.has(groupOf(field))) continue
+      if (!inspects(field) || problems.has(groupOf(field))) continue
       const problem = fieldProblem(target, inspected?.get(field))
       if (problem) problems.set(groupOf(field), problem)
     }
@@ -790,7 +806,7 @@ async function planGroup(
     for (const [field, target] of [...fields].sort(([a], [b]) => a.localeCompare(b))) {
       const conflict = conflictOf(id, field)
       const problem = problems.get(groupOf(field))
-      const skippedChange = handler.inspected.has(field) ? { change: null } : {}
+      const skippedChange = inspects(field) ? { change: null } : {}
       if (conflict) {
         items.push(
           item(ref, field, {
@@ -805,7 +821,7 @@ async function planGroup(
         items.push(item(ref, field, { outcome: 'skipped', ...problem, ...skippedChange }))
       } else if (target.settled) {
         items.push(item(ref, field, { outcome: 'reverted', reason: null }))
-      } else if (!handler.revert || !handler.fields.has(field)) {
+      } else if (!handler.revert || !returnable(field)) {
         items.push(item(ref, field, { outcome: 'skipped', reason: 'NOT_UNDOABLE' }))
       } else {
         const state = inspected?.get(field)

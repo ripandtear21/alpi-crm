@@ -270,9 +270,15 @@ export async function writeProject(
       }
       return inserted.map((r) => r.id)
     })
-    const teamOf = new Map(
-      plan.teams.flatMap((t) => t.memberKeys.map((key) => [key, teams.ids.get(t.key) ?? null])),
-    )
+    const teamsOf = new Map<string, string[]>()
+    for (const team of plan.teams) {
+      const teamId = teams.ids.get(team.key)
+      if (!teamId) continue
+      for (const key of team.memberKeys) {
+        const id = userId(key)
+        teamsOf.set(id, [...(teamsOf.get(id) ?? []), teamId])
+      }
+    }
     const members = [
       { key: adminKey, userKey: adminKey, role: 'admin' },
       ...plan.members.map((m) => ({ key: m.userKey, ...m })),
@@ -286,14 +292,23 @@ export async function writeProject(
             project_id: pid,
             user_id: userId(item.userKey),
             role_id: roleId(item.role),
-            team_id: teamOf.get(item.userKey) ?? null,
             created_by: adminId,
           })),
         )
         // Участник, добавленный руками раньше, остаётся как есть и ссылкой seed не помечается.
         .onConflict((oc) => oc.doNothing())
-        .returning('id')
+        .returning(['id', 'user_id'])
         .execute()
+      // Состав команд — вместе с участием: повторный seed не возвращает того, кого убрали руками.
+      const joined = inserted.flatMap((r) =>
+        (teamsOf.get(r.user_id) ?? []).map((teamId) => ({
+          project_id: pid,
+          team_id: teamId,
+          user_id: r.user_id,
+          created_by: adminId,
+        })),
+      )
+      if (joined.length > 0) await db.insertInto('team_member').values(joined).execute()
       return inserted.map((r) => r.id)
     })
 
@@ -568,6 +583,7 @@ export async function writeProject(
 const ANALYZED_TABLES = [
   'team',
   'project_member',
+  'team_member',
   'product',
   'organization',
   'contact',

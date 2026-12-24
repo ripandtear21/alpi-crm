@@ -28,6 +28,13 @@ export type ChangeLogEntity = 'contact' | 'organization' | 'deal' | 'registratio
  */
 export const DELETED_FIELD = 'deleted'
 
+/**
+ * Поле строки истории «запись создана массовой операцией» (`false → true`; тикет crm-deals/29):
+ * задачи, созданной массовым действием со сделками. По ней отмена операции находит, что убрать в
+ * корзину; ручное создание её не пишет.
+ */
+export const CREATED_FIELD = 'created'
+
 /** Изменение одного поля; значения — то, что API отдаёт в ответе (JSON). */
 export interface FieldChange {
   /** Имя поля в API: firstName, phones, deletedAt… */

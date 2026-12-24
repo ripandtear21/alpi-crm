@@ -30,6 +30,7 @@ import { OpenDealsHint } from '../open-deals-hint.tsx'
 import type { DealCard, UpsellInput } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
+import type { Placing } from './deal-header.tsx'
 import { contactName } from './deal-sidebar.tsx'
 
 // Диалоги карточки: «Позначити як програну» (общее с канбаном окно), выигрыш с датой, допродажа (воронка и
@@ -266,8 +267,20 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   )
 }
 
-/** «Воронка → Етап»: другая воронка (и этап в ней) или другой этап этой же. */
-export function MoveDialog({ card, onClose }: { card: DealCardModel; onClose: () => void }) {
+/**
+ * «Воронка → Етап»: другая воронка (и этап в ней) или другой этап этой же. `place` отвечает отказом
+ * для показа в окне или null: перенесено либо открыта форма обязательных полей нового этапа, и
+ * перенос завершается из неё (тикет crm-deals/29).
+ */
+export function MoveDialog({
+  card,
+  place,
+  onClose,
+}: {
+  card: DealCardModel
+  place: (stage: string, action: Placing) => Promise<unknown>
+  onClose: () => void
+}) {
   const { t } = useTranslation('deal-card')
   const pipelines = card.pipelines.filter(
     (pipeline) => pipeline.archivedAt === null || pipeline.id === card.deal.pipelineId,
@@ -281,10 +294,11 @@ export function MoveDialog({ card, onClose }: { card: DealCardModel; onClose: ()
     event.preventDefault()
     if (stageId === '') return
     const { api, projectId, deal } = card
-    const failure = await card.act(() =>
+    const stage = pipeline?.stages.find((item) => item.id === stageId)
+    const failure = await place(stage?.name ?? '', (custom) =>
       pipelineId === deal.pipelineId
-        ? api.changeStage(projectId, deal.id, stageId)
-        : api.move(projectId, deal.id, pipelineId, stageId),
+        ? api.changeStage(projectId, deal.id, stageId, custom)
+        : api.move(projectId, deal.id, pipelineId, stageId, custom),
     )
     if (failure) setError(failure)
     else onClose()

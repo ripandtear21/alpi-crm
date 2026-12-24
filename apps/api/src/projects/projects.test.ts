@@ -381,9 +381,16 @@ describe('проекты и контекст проекта', () => {
       const inA = await both.api('GET', '/project/access', { project: projectA.id })
       expect(inA.status).toBe(200)
       const accessA = (await inA.json()) as ProjectAccess
-      expect(Object.keys(accessA).sort()).toEqual(['isAdmin', 'permissions', 'teamId', 'userId'])
+      expect(Object.keys(accessA).sort()).toEqual([
+        'isAdmin',
+        'permissions',
+        'teamId',
+        'teams',
+        'userId',
+      ])
       expect(accessA.userId).toBe(both.id)
       expect(accessA.teamId).toBeNull()
+      expect(accessA.teams).toEqual([])
       // Менеджер: без «передачи сделок» и без удаления сделок.
       expect(accessA.permissions.standalone).not.toContain('transfer_deals')
       expect(accessA.permissions.actions.deals).toEqual(['view', 'create', 'edit'])
@@ -454,30 +461,30 @@ describe('проекты и контекст проекта', () => {
           .returning('id')
           .executeTakeFirstOrThrow()
         await trx
-          .updateTable('project_member')
-          .set({ team_id: team.id })
-          .where('project_id', '=', projectA.id)
-          .where('user_id', 'in', [both.id, onlyA.id])
+          .insertInto('team_member')
+          .values(
+            [both.id, onlyA.id].map((userId) => ({
+              project_id: projectA.id,
+              team_id: team.id,
+              user_id: userId,
+            })),
+          )
           .execute()
         return team
       })
       try {
         const inA = await both.api('GET', '/project/access', { project: projectA.id })
         expect(inA.status).toBe(200)
-        expect(((await inA.json()) as ProjectAccess).teamId).toBe(teamA.id)
+        expect(await inA.json()).toMatchObject({
+          teamId: teamA.id,
+          teams: [{ id: teamA.id, name: 'Команда А' }],
+        })
         // В B у того же пользователя команды нет — null, не команда проекта A.
         const inB = await both.api('GET', '/project/access', { project: projectB.id })
         expect(inB.status).toBe(200)
-        expect(((await inB.json()) as ProjectAccess).teamId).toBeNull()
+        expect(await inB.json()).toMatchObject({ teamId: null, teams: [] })
       } finally {
-        await owner.transaction().execute(async (trx) => {
-          await trx
-            .updateTable('project_member')
-            .set({ team_id: null })
-            .where('project_id', '=', projectA.id)
-            .execute()
-          await trx.deleteFrom('team').where('id', '=', teamA.id).execute()
-        })
+        await owner.deleteFrom('team').where('id', '=', teamA.id).execute()
       }
     })
 
