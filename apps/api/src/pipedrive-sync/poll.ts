@@ -63,7 +63,9 @@ import { projectsWithLink } from './trash-links.ts'
 //   опрос и каждое перечитывание, до очереди pipedrive_inbox — это 5 запросов; поэтому
 //   /v1/recents для типов задач не нужен. Описания полей и справочник полей задач (варианты
 //   важности, task-priority.ts) — раз в час (FieldCache процесса): им запись полей, а между ними —
-//   те же описания для значений.
+//   те же описания для значений. Час считается, когда поля записаны: проход, который оборвался раньше,
+//   оставляет чтение следующему. Значение, которое пришло раньше своего поля, дописывает запись полей
+//   (fields.ts, fillWaiting).
 // - Участники (тикет 36) — у изменённых сделок воронок с маршрутом, где их больше одного: запрос на
 //   сделку. Их контакты без копии в проекте сделки дочитываются вместе с её контактом.
 // - Изменённые сделки дают ещё один проход: задачи и заметки сделок, у которых есть копия в другом
@@ -124,6 +126,7 @@ export const FIELDS_EVERY_MS = 60 * 60 * 1000
 
 /** Описания полей между опросами одного процесса: читаются раз в час. */
 export interface FieldCache {
+  /** Когда прочитаны описания, по которым записаны поля; null — таких нет. */
   at: Date | null
   lists: Partial<Record<ArchiveList, unknown[]>>
 }
@@ -378,13 +381,13 @@ export async function refreshRecord(
  * Контекст записи проектов `projects`: пользователи и справочники (воронки, этапы, типы задач,
  * товары) — из Pipedrive каждый запуск, до очереди pipedrive_inbox и перечитывания: задаче
  * нужны типы задач, иначе она ждала бы тип (PENDING_LINK). Описания полей — из FieldCache, если
- * им меньше часа, иначе из Pipedrive. `fieldsFetched` — описания прочитаны сейчас (опрос пишет
- * поля).
+ * им меньше часа, иначе из Pipedrive. `writeFields` — описания прочитаны сейчас: записать поля, и только
+ * после этого описания свежие; null — писать нечего.
  */
 export async function prepareContext(
   opts: SyncOptions,
   projects: ReadonlySet<string>,
-): Promise<{ ctx: LoadContext; fieldsFetched: boolean }> {
+): Promise<{ ctx: LoadContext; writeFields: (() => Promise<EntityResult>) | null }> {
   const ctx = createLoadContext(opts.db, projects, async () => null)
   ctx.fresh = true
   const put = (lists: Partial<Record<ArchiveList, unknown[]>>) => {
@@ -397,6 +400,7 @@ export async function prepareContext(
   const now = opts.now()
   const fresh = cache.at !== null && now.getTime() - cache.at.getTime() < FIELDS_EVERY_MS
   if (!fresh) {
+    cache.at = null
     const known = cache.lists.activity_fields ?? []
     cache.lists = await fetchFieldLists(opts.client, async (client) => {
       try {
@@ -409,10 +413,14 @@ export async function prepareContext(
         return known
       }
     })
-    cache.at = now
   }
   for (const list of fields.lists) ctx.setList(list, cache.lists[list] ?? [])
-  return { ctx, fieldsFetched: !fresh }
+  const writeFields = async () => {
+    const result = await fields.write(ctx)
+    cache.at = now
+    return result
+  }
+  return { ctx, writeFields: fresh ? null : writeFields }
 }
 
 // ─── Курсоры ─────────────────────────────────────────────────────────────────────────────────
@@ -505,7 +513,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     return skipped('no-load')
   }
   await stopOnWrongRoutes(opts)
-  const { ctx, fieldsFetched } = await prepareContext(opts, projects)
+  const { ctx, writeFields } = await prepareContext(opts, projects)
   const failed: RecordFailure[] = []
   const inbox = await processInbox(opts, ctx, failed)
 
@@ -540,7 +548,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
 
   await done('user', await ctx.list('users'), (await ctx.users()).result)
   await done('dictionary', [], await writeDictionaries(ctx))
-  if (fieldsFetched) await done('field', [], await entityDef('field').write(ctx))
+  if (writeFields) await done('field', [], await writeFields())
   for (const name of ['organization', 'contact'] as const) {
     if (!polled.has(name)) continue
     await done(name, changed.get(LIST_OF[name]) ?? [], await entityDef(name).write(ctx))
@@ -832,7 +840,9 @@ export async function runRefresh(
   if (projects.size === 0) return 'no-mirror'
   const run = await trySyncLock(opts.db, async () => {
     await stopOnWrongRoutes(opts)
-    const { ctx } = await prepareContext(opts, projects)
+    const { ctx, writeFields } = await prepareContext(opts, projects)
+    // Иначе каждое перечитывание до ближайшего опроса читало бы описания заново.
+    await writeFields?.()
     return refreshRecord(opts, ctx, entity, pipedriveId)
   })
   if (!run.locked) throw new SyncBusy('запись синхронизации Pipedrive занята: повтор позже')
