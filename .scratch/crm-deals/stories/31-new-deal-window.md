@@ -28,7 +28,7 @@ export async function insertNewLines(
 
 ## 3. Сделка находится по имени клиента, если клиент виден
 
-Code: `apps/api/src/search/search.ts:204-246` · key lines: 217, 224, 241
+Code: `apps/api/src/search/search.ts:224-266` · key lines: 237, 244, 261
 ```ts
 export function dealsByNameQuery(
   db: Kysely<Database>,
@@ -192,7 +192,7 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:442-465` · key lines: 445,
    - Строки: `apps/api/src/deals/lines.ts:227-234`
 2. Менеджер видит все сделки, а контакты — только свои. Найдёт ли он чужую сделку по имени её клиента?
    - Ответ: нет. Имя ищется только среди контактов, которые он видит; по названию сделка найдётся.
-   - Строки: `apps/api/src/search/search.ts:204-246`
+   - Строки: `apps/api/src/search/search.ts:224-266`
 3. Почему пустая цена товара не уходит в запросе?
    - Ответ: её ставит сервер из каталога в валюте сделки. Нет цены и в каталоге — окно просит её ввести до отправки.
    - Строки: `apps/web/src/components/deal-products/new-deal-products.tsx:52-73`
