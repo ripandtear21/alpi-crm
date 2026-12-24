@@ -196,3 +196,26 @@
 .task-dialog {
   --dialog-w: 880px;
 }
+
+/* «Більше не показувати» и подсказка — слева в подвале окна «Запланувати наступну задачу»; на узком
+   экране — своей строкой над кнопками (тикет crm-tasks/20). */
+.next-task-off {
+  display: grid;
+  justify-items: start;
+  flex: 1 1 18rem;
+  max-width: 26rem;
+}
+
+/* Подпись кнопки — по левому краю подсказки под ней. */
+.next-task-off .ui-button {
+  margin-left: calc(-1 * var(--s-2));
+}
+
+.next-task-off__note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-meta);
+}
+.next-task-off__note[role="alert"] {
+  color: var(--danger);
+}

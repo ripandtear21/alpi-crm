@@ -1641,7 +1641,8 @@ export interface ViewSettingTable {
 }
 
 /**
- * Личные настройки пользователя (migrations/0047_user_preferences.ts): строка на пользователя,
+ * Личные настройки пользователя (migrations/0047_user_preferences.ts, 0091_next_task_window.ts):
+ * строка на пользователя,
  * общая для всех проектов, без RLS — запрос ограничивает `user_id` сессии. Строки нет — значения
  * по умолчанию (packages/shared/src/preferences).
  */
@@ -1653,6 +1654,10 @@ export interface UserPreferenceTable {
   date_format: Generated<string>
   /** '24h' | '12h'. */
   time_format: Generated<string>
+  /** Показывать окно «Запланувати наступну задачу». */
+  next_task_prompt: Generated<boolean>
+  /** Срок в этом окне: 0–30 рабочих дней. */
+  next_task_days: Generated<number>
   updated_at: Timestamp
 }
 
