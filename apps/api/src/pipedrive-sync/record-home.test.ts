@@ -163,6 +163,62 @@ describe('проект задачи и заметки без сделки', () =
     expect(rows[0]?.n, 'правки записаны').toBe(CASES.length * 2)
   })
 
+  it('CRM не приняла сделки «Франча» — загрузка и сверка судят по Pipedrive: ALPI не достаётся ничего', async () => {
+    const TASKS = [3990, 3991]
+    const NOTES = [4990, 4991]
+    const LEADS = [940, 941].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-000000000${n}`)
+    const raws = (extra: Record<string, unknown>) => [
+      lead(LEADS[0] ?? '', { person_id: 940, owner_id: OWNER, ...extra }),
+      lead(LEADS[1] ?? '', { person_id: null, organization_id: 809, owner_id: OWNER, ...extra }),
+    ]
+    const base = await openBase('home_blocked', (state) => {
+      const { deals, activities, notes, persons, organizations } = state
+      organizations.set(809, { ...organizations.get(805), id: 809, name: 'Організація 809' })
+      persons.set(940, person(940))
+      // Валюты ZZZ CRM не знает: сделки остаются в проблемах.
+      const blocked = { ...deals.get(1002), currency: 'ZZZ', products_count: 0 }
+      deals.set(1940, { ...blocked, id: 1940, person_id: 940, org_id: null })
+      deals.set(1941, { ...blocked, id: 1941, person_id: null, org_id: 809 })
+      const on = [
+        { deal_id: null, person_id: 940, org_id: null },
+        { deal_id: null, person_id: null, org_id: 809 },
+      ]
+      for (const [i, of] of on.entries()) {
+        const participants = of.person_id ? [{ person_id: of.person_id, primary: true }] : []
+        const id = TASKS[i] ?? 0
+        activities.set(id, { ...activities.get(3001), ...of, id, owner_id: OWNER, participants })
+        const note = NOTES[i] ?? 0
+        notes.set(note, { ...notes.get(4011), ...of, id: note, user_id: OWNER })
+      }
+      for (const raw of raws({})) state.leads.set(String(raw.id), raw)
+    })
+    const found = async () => {
+      const { rows } = await sql<{ line: string }>`
+        select concat_ws(' ', l.external_id, d.owner_id) as line from external_link l
+          join deal d on d.id::text = l.entity_id where l.external_id like '5f1d2c3b%'
+        union select 'участник ' || p.code from external_link l
+          join project_member m on m.user_id = l.entity_id join project p on p.id = m.project_id
+          where l.entity_type = 'user' and l.external_id = ${String(OWNER)}
+        order by 1
+      `.execute(base.owner)
+      const lines = rows.map((row) => row.line)
+      for (const [i, task] of TASKS.entries()) {
+        lines.push(await places(base, task, NOTES[i] ?? 0))
+      }
+      return lines
+    }
+    // Лиды — без ответственного: участие он получает только там, где его задачи и заметки.
+    const right = [...LEADS, 'участник franch', at('franch'), at('franch')]
+    await load(base)
+    expect(await found(), 'загрузка').toEqual(right)
+    for (const [i, task] of TASKS.entries()) edit(base, task, NOTES[i] ?? 0, 11)
+    for (const raw of raws({ update_time: '2026-01-11T10:00:00Z' })) {
+      base.fake.state.leads.set(String(raw.id), raw)
+    }
+    await reconcile(base)
+    expect(await found(), 'сверка').toEqual(right)
+  })
+
   it.each([
     ['посторонняя сделка исчезла', 'home_gone'],
     ['сделки и людей «Франча» отдали только по id', 'home_unlisted'],
@@ -195,7 +251,13 @@ describe('проект задачи и заметки без сделки', () =
       }
       for (const day of [11, 12]) {
         for (const i of CASES.keys()) edit(base, taskOf(i), noteOf(i), day)
+        base.fake.mark()
         await reconcile(base)
+        if (name === 'home_gone') {
+          // По id пропавшую читают один раз, а после удаления — ни разу.
+          const asked = base.fake.paths().filter((path) => path === '/api/v2/deals/1049')
+          expect(asked).toHaveLength(day === 11 ? 1 : 0)
+        }
         expect(await all(base)).toEqual(expected)
         expect(await around(base)).toEqual(before)
       }

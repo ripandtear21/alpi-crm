@@ -4,7 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
-import { defaultProjectId, homeProjects, ownerIn } from './contacts.ts'
+import { defaultProjectId, homeProjects, ownerIn, type PartyHomes } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
 import {
@@ -212,6 +212,8 @@ export interface LeadSyncContext {
   fields: ReadonlyMap<string, PdField>
   /** Проект лидов; не задан — проект по умолчанию (defaultProjectId). */
   projectId?: string
+  /** Дом человека и компании лида; не задано — по сделкам в CRM (homeProjects). */
+  homes?: PartyHomes
   /** Лиды прочитаны только что, а не из архива загрузки (LoadContext.fresh). */
   fresh?: boolean
 }
@@ -360,7 +362,11 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
  * Клиент лида `pd` (персона, без неё — организация) — из другого проекта: его дом (homeProjects) не в
  * проекте лида `projectId`, и копия здесь — ради лида.
  */
-async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): Promise<boolean> {
+async function isVisiting(
+  { db, homes = (entity, id) => homeProjects(db, entity, id, null) }: LeadSyncContext,
+  projectId: string,
+  pd: PdLead,
+): Promise<boolean> {
   const [entity, id] =
     pd.personPipedriveId !== null
       ? (['contact', pd.personPipedriveId] as const)
@@ -368,7 +374,7 @@ async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): 
   if (id === null) return false
   const copies = await projectsWithLink(db, entity, id)
   if (!copies.some((copy) => copy !== projectId)) return false
-  return !(await homeProjects(db, entity, id, null)).has(projectId)
+  return !(await homes(entity, id)).has(projectId)
 }
 
 /**
@@ -581,7 +587,7 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
     return [await retireIn(ctx.db, projectId, pd.pipedriveId, pd.updatedAt)]
   }
   const issues = newIssues()
-  const visiting = await isVisiting(ctx.db, projectId, pd)
+  const visiting = await isVisiting(ctx, projectId, pd)
   const write = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues, visiting)),
   )

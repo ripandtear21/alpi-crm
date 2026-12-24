@@ -189,12 +189,13 @@ async function reconcile(
   const missingBefore = await takeMissingLeads(db)
   const { ctx } = await prepareContext({ db, client, now, log }, projects)
   ctx.complete = true
+  const read: ReadById = { contact: new Map(), deal: new Map() }
   for (const def of ENTITIES) {
     if (def.name === 'user' || def.name === 'dictionary' || def.name === 'field') continue
     const lists = await def.fetchAll(opts.client, ctx)
     for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])
     if (def.name === 'contact' || def.name === 'deal') {
-      ctx.complete = (await completeList(opts, ctx, def, def.name)) && ctx.complete
+      ctx.complete = (await completeList(opts, ctx, def, def.name, read)) && ctx.complete
     }
   }
 
@@ -240,7 +241,7 @@ async function reconcile(
       entities.push(entry)
     } else if (isRefreshEntity(def.name) && def.cursorList !== null) {
       const list = def.cursorList
-      entities.push(await compare(opts, ctx, def, def.name, list, dealProjects, failed))
+      entities.push(await compare(opts, ctx, def, def.name, list, dealProjects, failed, read))
     }
     // Списки, которые следующим шагам не нужны, — отпустить; воронки и этапы — до итога.
     const keep = new Set(ENTITIES.slice(i + 1).flatMap((later) => later.needs))
@@ -276,6 +277,9 @@ function goneIds(
   return { gone, suspicious: gone.length > SUSPICIOUS_GONE && gone.length > live / 5, live }
 }
 
+/** Прочитанное по id до записи (completeList): удаление той же ночью (compare) второй раз не спрашивает. */
+type ReadById = Record<'contact' | 'deal', Map<number, unknown>>
+
 /**
  * Дописывает в список `entity` записи с живой копией и сделки с открытой проблемой, которых Pipedrive в
  * нём не отдал, а по id отдаёт: сделку, которую вернули из архива между чтениями двух её списков, нет ни
@@ -287,6 +291,7 @@ async function completeList(
   ctx: LoadContext,
   def: EntityDef,
   entity: 'contact' | 'deal',
+  read: ReadById,
 ): Promise<boolean> {
   const list = def.cursorList as ArchiveList
   const records = await ctx.list(list)
@@ -299,7 +304,11 @@ async function completeList(
   const found: unknown[] = []
   for (const id of new Set([...gone, ...issues])) {
     if (listed.has(id)) continue
-    const raw = await oneRecord(unread, entity, id, () => fetchRecord(opts.client, entity, id))
+    const raw = await oneRecord(unread, entity, id, async () => {
+      const answer = (await fetchRecord(opts.client, entity, id)) ?? null
+      read[entity].set(id, answer)
+      return answer
+    })
     const alive = recordId(raw) === id && (raw as { is_deleted?: unknown }).is_deleted !== true
     if (alive && idField(raw, 'merged_to_id') === null) found.push(raw)
   }
@@ -378,6 +387,7 @@ async function compare(
   list: ArchiveList,
   dealProjects: Map<number, string>,
   failed: RecordFailure[],
+  read: ReadById,
 ): Promise<ReconcileEntity> {
   const records = await ctx.list(list)
   // Перечитывание сделки заменяет и списки товаров и участников: следующим шагам нужны полные.
@@ -432,17 +442,19 @@ async function compare(
     )
     return entry
   }
+  const refresh = (id: number) => {
+    const known = entity === 'contact' || entity === 'deal' ? read[entity].get(id) : undefined
+    return oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id, known))
+  }
   for (const id of gone) {
-    const outcome = await oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id))
+    const outcome = await refresh(id)
     if (outcome !== null) entry.gone[outcome] += 1
   }
   // Сделка с открытой проблемой, которой нет ни в списке, ни среди живых копий (в CRM её так и не
   // записали или убрали в корзину): удалённую и слитую перечитывание узнаёт и закрывает её проблемы.
   const waiting = new Set(entity === 'deal' ? await dealIssueIds(opts.db, issues) : [])
   for (const id of [...pd.keys(), ...gone]) waiting.delete(id)
-  for (const id of waiting) {
-    await oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id))
-  }
+  for (const id of waiting) await refresh(id)
   // Перечитывание заменило список сущности одной записью: следующим шагам нужен полный.
   if (gone.length + waiting.size > 0) {
     ctx.setList(list, records)

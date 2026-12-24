@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 37 · PR: - · Language: ru
 
 ## 2. Копия контакта там, где его лид
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:464-481` · key lines: 474, 479
+Code: `apps/api/src/pipedrive-sync/contacts.ts:469-486` · key lines: 479, 484
 ```ts
 export function neededProjects(
   entity: PartyEntity,
@@ -39,9 +39,13 @@ export function neededProjects(
 
 ## 3. Ответственный лида доступа не получает
 
-Code: `apps/api/src/pipedrive-sync/leads.ts:363-372` · key lines: 370, 371
+Code: `apps/api/src/pipedrive-sync/leads.ts:365-378` · key lines: 376, 377
 ```ts
-async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): Promise<boolean> {
+async function isVisiting(
+  { db, homes = (entity, id) => homeProjects(db, entity, id, null) }: LeadSyncContext,
+  projectId: string,
+  pd: PdLead,
+): Promise<boolean> {
   const [entity, id] =
     pd.personPipedriveId !== null
       ? (['contact', pd.personPipedriveId] as const)
@@ -49,7 +53,7 @@ async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): 
   if (id === null) return false
   const copies = await projectsWithLink(db, entity, id)
   if (!copies.some((copy) => copy !== projectId)) return false
-  return !(await homeProjects(db, entity, id, null)).has(projectId)
+  return !(await homes(entity, id)).has(projectId)
 }
 ```
 
@@ -101,7 +105,7 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:679-683` · key lines: 680, 682
 
 ## 6. Сверка не спрашивает лишнего
 
-Code: `apps/api/src/pipedrive-sync/reconcile.ts:345-354` · key lines: 345, 347, 351
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:354-363` · key lines: 354, 356, 360
 ```ts
     const home = found.find((c) => c.projectId === routes.get(idField(raw, 'pipeline_id') ?? 0))
     const comesBack =
@@ -123,7 +127,7 @@ Code: `apps/api/src/pipedrive-sync/reconcile.ts:345-354` · key lines: 345, 347,
 
 ## 7. Один «дом» у загрузки, опроса и сверки
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:607-618` · key lines: 614, 616
+Code: `apps/api/src/pipedrive-sync/contacts.ts:612-623` · key lines: 619, 621
 ```ts
 export async function homeProjects(
   db: Kysely<Database>,
@@ -143,17 +147,18 @@ export async function homeProjects(
 - Почему здесь: условие управляющей сессии: одно правило, а не два. Опрос видит только изменённое и по выгрузке судить не может.
 - Без него: после правки в Pipedrive опрос переносил бы задачу клиента «Франча» в ALPI и делал её ответственного участником ALPI.
 - Требование: [Что не менять](../issues/37-trial-load-new-data.md#что-не-менять)
-- Риски и пробелы test-ов: `record-home.test.ts`: девять видов записей проходят загрузку, опрос и сверку; последняя сделка удалена или перенесена; сделку удалил человек.
+- Риски и пробелы test-ов: `record-home.test.ts`: девять видов записей проходят загрузку, опрос и сверку; сделки, которых CRM не приняла; последняя сделка удалена или перенесена; сделку удалил человек.
 
 ## 8. Список Pipedrive, которому можно верить
 
-Code: `apps/api/src/pipedrive-sync/reconcile.ts:285-308` · key lines: 295, 302, 307
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:289-317` · key lines: 300, 308, 316
 ```ts
 async function completeList(
   opts: SyncOptions,
   ctx: LoadContext,
   def: EntityDef,
   entity: 'contact' | 'deal',
+  read: ReadById,
 ): Promise<boolean> {
   const list = def.cursorList as ArchiveList
   const records = await ctx.list(list)
@@ -166,7 +171,11 @@ async function completeList(
   const found: unknown[] = []
   for (const id of new Set([...gone, ...issues])) {
     if (listed.has(id)) continue
-    const raw = await oneRecord(unread, entity, id, () => fetchRecord(opts.client, entity, id))
+    const raw = await oneRecord(unread, entity, id, async () => {
+      const answer = (await fetchRecord(opts.client, entity, id)) ?? null
+      read[entity].set(id, answer)
+      return answer
+    })
     const alive = recordId(raw) === id && (raw as { is_deleted?: unknown }).is_deleted !== true
     if (alive && idField(raw, 'merged_to_id') === null) found.push(raw)
   }
@@ -179,11 +188,11 @@ async function completeList(
 - Почему здесь: по списку сделок решается, где быть всем остальным записям, поэтому проверка стоит до первой записи. Указатель строится сразу после неё, один раз на всю сверку.
 - Без него: удаление одной посторонней сделки уводило задачи клиентов «Франча» в ALPI: указатель перестраивался из уже отпущенного, пустого списка. Это нашло ревью.
 - Требование: [Что не менять](../issues/37-trial-load-new-data.md#что-не-менять)
-- Риски и пробелы test-ов: `record-home.test.ts`: сделка исчезла; отдана только по номеру; не прочиталась; список пришёл пустым. Пропавшую запись сверка читает дважды — здесь и при удалении.
+- Риски и пробелы test-ов: `record-home.test.ts`: сделка исчезла; отдана только по номеру; не прочиталась; список пришёл пустым. Прочитанное здесь удаление той же ночью второй раз не спрашивает.
 
 ## 9. Поиск по индексу под защитой строк
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:514-516` · key lines: 516
+Code: `apps/api/src/pipedrive-sync/contacts.ts:519-521` · key lines: 521
 ```ts
 const linksOf = (type: 'deal' | 'contact', ids: RawBuilder<unknown>) =>
   sql`select l.external_id, l.entity_id from external_link l where l.entity_type = ${type}
@@ -305,7 +314,7 @@ export async function* compareContent(
    - Строки: `apps/api/src/pipedrive-sync/deals.ts:679-683`
 2. У человека сделки во «Франче» и лид в ALPI. Куда попадёт его задача без сделки и почему?
    - Ответ: Во «Франч». Копия в ALPI заведена ради лида, своих сделок там нет, а «дом» считается только по своим сделкам.
-   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:607-618`
+   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:612-623`
 3. Почему нельзя узнать удаление в CRM по пустому полю «кто удалил»?
    - Ответ: У удаления ключом API оно тоже пустое. Различает журнал: удаление в CRM туда пишет, синхронизация нет.
    - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:96-106`

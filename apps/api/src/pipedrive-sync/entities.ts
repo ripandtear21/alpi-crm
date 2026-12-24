@@ -15,6 +15,7 @@ import {
   defaultProjectId,
   homeProjects,
   neededProjects,
+  type PartyEntity,
   type PartyHomes,
   type PartySyncContext,
   projectTargets,
@@ -378,11 +379,18 @@ export function createLoadContext(
   const fieldMaps = new Map<FieldEntity, Promise<ReadonlyMap<string, PdField>>>()
   const index = once(async () => {
     const indexer = dealIndexer()
-    for await (const raw of items('deals')) indexer.addDeal(raw)
-    for await (const raw of items('persons')) indexer.addPerson(raw)
+    const homes = new Set<PartyEntity>()
+    for await (const raw of items('deals')) {
+      if (ctx.complete) homes.add('contact')
+      indexer.addDeal(raw)
+    }
+    for await (const raw of items('persons')) {
+      if (homes.has('contact')) homes.add('organization')
+      indexer.addPerson(raw)
+    }
     for await (const raw of items('deal_participants')) indexer.addParticipants(raw)
     for await (const raw of items('leads')) indexer.addLead(raw)
-    return { ...indexer.index, complete: ctx.complete }
+    return { ...indexer.index, complete: ctx.complete, homes }
   })
   const routes = once(async () => {
     const all: PipedriveRoute[] = await listRoutes(db)
@@ -691,16 +699,14 @@ export interface EntityDef {
 const noRefs = (): References => ({})
 
 /**
- * PartyHomes контекста `ctx`. Указатель неполный (опрос) или без персон, по которым судится организация, —
- * по сделкам в CRM.
+ * PartyHomes контекста `ctx`. Указатель этого не знает (опрос; организация без списка персон) — по сделкам
+ * в CRM.
  */
 const homesOf =
   (ctx: LoadContext): PartyHomes =>
   async (entity, id) => {
     const index = await ctx.index()
-    const full =
-      index.complete === true && (entity === 'contact' || (await ctx.count('persons')) > 0)
-    return homeProjects(ctx.db, entity, id, full ? index : null)
+    return homeProjects(ctx.db, entity, id, index.homes?.has(entity) ? index : null)
   }
 
 /** Цели копии организации или контакта — только проекты загрузки (долг тикета 15). */
@@ -995,6 +1001,7 @@ export const ENTITIES: readonly EntityDef[] = [
         users: (await ctx.users()).map,
         fields: await ctx.fields('deal'),
         projectId,
+        homes: homesOf(ctx),
         fresh: ctx.fresh,
       }
       for (const list of ['leads', 'archived_leads'] as const) {

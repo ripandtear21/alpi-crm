@@ -345,15 +345,16 @@ export async function writeRecords(
  * Перечитывает запись по id и пишет её обычным путём: нет в Pipedrive — удаление, объединена
  * (`merged_to_id`) — объединение, иначе запись (удалённая `is_deleted` — тоже удаление, его
  * делает запись модуля сущности с временем удаления). Корзина и объединение — в проектах
- * контекста (проекты зеркала).
+ * контекста (проекты зеркала). `known` — запись, которую этот проход по id уже прочитал (null — её нет).
  */
 export async function refreshRecord(
   opts: SyncOptions,
   ctx: LoadContext,
   entity: RefreshEntity,
   id: number,
+  known?: unknown,
 ): Promise<'trashed' | 'merged' | 'written' | 'skipped'> {
-  const raw = await fetchRecord(opts.client, entity, id)
+  const raw = known === undefined ? await fetchRecord(opts.client, entity, id) : known
   if (raw === null || raw === undefined) {
     await trashRecord(opts.db, entity, id, ctx.projects)
     return 'trashed'
