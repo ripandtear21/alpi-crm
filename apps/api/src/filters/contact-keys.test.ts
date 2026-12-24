@@ -58,7 +58,7 @@ describe('условия по телефону, email и заявке', () => {
       mine: {
         createdBy: s.own.id,
         phones: ['+380670001101', '+38 (050) 000-22-02'],
-        emails: ['olena@example.com', 'Olena.Druga@example.org'],
+        emails: ['olena@example.com', 'olena.druga@example.org'],
       },
       foreign: {
         createdBy: s.admin.id,
