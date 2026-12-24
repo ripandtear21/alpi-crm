@@ -857,7 +857,15 @@ describe('откат изменений ключа API за период', () =>
         const deal = await json<DealView>(
           await who.call(app, 'POST', `/v1/deals/${dealId}/products`, {
             project: projectA,
-            body: { productId: product.id, quantity: 1 },
+            body: {
+              productId: product.id,
+              quantity: 2.5,
+              discount: 1.5,
+              discountType: 'amount',
+              tax: 20,
+              taxMethod: 'exclusive',
+              comment: 'Рядок ключа',
+            },
           }),
           201,
         )
@@ -923,6 +931,45 @@ describe('откат изменений ключа API за период', () =>
       expect(report.counts).toEqual(counts)
     })
 
+    it('ключ изменил скидку, налог, примечание и количество чужой строки — «не відкочується», строка как у ключа; прежние значения — в истории', async () => {
+      const key = await newKey()
+      const { dealId, lineId } = await keyLine(key)
+      const [before] = (
+        await json<DealView>(
+          await admin.call(app, 'GET', `/v1/deals/${dealId}`, { project: projectA }),
+        )
+      ).products
+      const from = new Date()
+      const change = { quantity: 0.5, discount: 7, discountType: 'percentage', comment: 'Інша' }
+      const changed = await json<DealView>(
+        await key.call(app, 'PUT', `/v1/deals/${dealId}/products/${lineId}`, {
+          project: projectA,
+          body: change,
+        }),
+      )
+      expect(changed.products[0]).toMatchObject({ ...change, tax: 20 })
+      const to = after()
+
+      const report = await undoKey(key.id, from, to)
+
+      expect(itemsOf(report.items, dealId)).toEqual([
+        expect.objectContaining({ field: 'products', outcome: 'skipped', reason: 'NOT_UNDOABLE' }),
+      ])
+      const now = await json<DealView>(
+        await admin.call(app, 'GET', `/v1/deals/${dealId}`, { project: projectA }),
+      )
+      expect(now.products).toEqual(changed.products)
+      const logged = await h.owner
+        .selectFrom('change_log')
+        .select('before')
+        .where('entity_id', '=', dealId)
+        .where('field', '=', 'products')
+        .orderBy('occurred_at', 'desc')
+        .limit(1)
+        .executeTakeFirst()
+      expect(logged?.before).toEqual([before])
+    })
+
     it('строку товаров ключа человек потом менял (строки товаров сделки) — «змінено після створення», строка осталась', async () => {
       const key = await newKey()
       const [dealId] = await seedDeals(1)
@@ -961,7 +1008,7 @@ describe('откат изменений ключа API за период', () =>
         .select('quantity')
         .where('id', '=', lineId)
         .executeTakeFirst()
-      expect(line).toEqual({ quantity: 3 })
+      expect(line).toEqual({ quantity: '3.000000' })
       expect(itemsOf(report.items, lineId)).toEqual([
         expect.objectContaining({
           reason: 'CHANGED_AFTER_CREATE',

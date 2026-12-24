@@ -452,9 +452,17 @@ describe('pnpm seed', () => {
       expect(products.every((p) => p.price_eur && p.price_uah && p.price_usd)).toBe(true)
       const lines = await h.owner
         .selectFrom('deal_product')
-        .select('deal_id')
+        .select(['deal_id', 'quantity', 'discount_type', 'tax_method', 'comment'])
+        .select(sql<number>`discount::float8`.as('discount'))
         .where('project_id', '=', alpi)
         .execute()
+      // Скидка процентом, скидка суммой с налогом и дробь (тикет crm-deals/22) — по одной строке.
+      expect(lines.filter((l) => l.discount > 0).map((l) => l.discount_type)).toHaveLength(2)
+      expect(lines.filter((l) => l.tax_method === 'exclusive')).toEqual([
+        expect.objectContaining({ discount: 49.5, discount_type: 'amount' }),
+      ])
+      expect(lines.filter((l) => Number(l.quantity) === 2.5)).toHaveLength(1)
+      expect(lines.filter((l) => l.comment !== null)).toHaveLength(2)
       expect(lines.length).toBeGreaterThan(0)
       expect(lines.length).toBeLessThan(alpiDeals.length / 2)
 

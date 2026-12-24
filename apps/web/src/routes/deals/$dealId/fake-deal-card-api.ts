@@ -1,5 +1,6 @@
 import {
   type LostReasonGroupSummary,
+  lineTotal,
   type MemberSummary,
   type PipelineSummary,
   type ProductSummary,
@@ -22,6 +23,15 @@ import {
 // Подставной клиент карточки сделки для тестов: данные в памяти и правила API, которые
 // проверяет экран — сделка вне охвата отвечает 404, проигрыш без причины или с двумя — 422, «Підставити»
 // ставит сумму строк. `calls` — какие изменения ушли в API.
+
+/** Строка без скидки, налога и примечания. */
+const NO_TERMS = {
+  discount: 0,
+  discountType: 'percentage',
+  tax: 0,
+  taxMethod: 'none',
+  comment: null,
+} as const
 
 /** Выигрыш и повторное открытие снимают причину и комментарий проигрыша, как API. */
 const LOST_CLEARED = { lostReasonId: null, lostReasonText: null, lostComment: null } as const
@@ -137,6 +147,7 @@ export function sampleDeal(overrides: Partial<DealCard> = {}): DealCard {
         name: 'Курс',
         quantity: 2,
         unitPrice: 100,
+        ...NO_TERMS,
         total: 200,
       },
     ],
@@ -429,7 +440,8 @@ export function fakeDealCardApi({
           name: product?.name ?? '?',
           quantity: input.quantity,
           unitPrice,
-          total: unitPrice * input.quantity,
+          ...NO_TERMS,
+          total: lineTotal({ quantity: input.quantity, unitPrice }),
         })
         found.productsTotal = total(found)
       })
@@ -439,7 +451,7 @@ export function fakeDealCardApi({
         const line = found.products.find((item) => item.id === lineId)
         if (!line) return
         Object.assign(line, lineChange)
-        line.total = line.quantity * line.unitPrice
+        line.total = lineTotal(line)
         found.productsTotal = total(found)
       })
     },

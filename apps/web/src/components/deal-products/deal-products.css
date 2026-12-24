@@ -19,6 +19,7 @@
   align-items: center;
   gap: var(--s-2);
   min-height: 32px;
+  flex: 1 1 100%;
 }
 
 .deal-products__line {
@@ -55,6 +56,66 @@
 .deal-products__sum {
   font-variant-numeric: tabular-nums;
   margin-left: auto;
+}
+
+/* Сумма и кнопки строки переносятся вместе, прижаты вправо. */
+.deal-products__end {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  margin-left: auto;
+}
+
+.deal-products__line-form .deal-products__name {
+  flex-basis: 100px;
+}
+
+/* Скидка, налог и примечание (тикет crm-deals/22) — своей строкой под товаром. */
+.deal-products__terms {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+}
+
+.deal-products__term {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.deal-products__term > span {
+  min-width: 48px;
+}
+
+.deal-products__term .ui-select {
+  width: auto;
+}
+
+.deal-products__terms .deal-products__comment-input {
+  flex: 1 1 100%;
+  min-height: 52px;
+}
+
+.deal-products__comment {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.deal-products__problem {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--danger);
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--ff-text);
 }
 
 .deal-products__total,

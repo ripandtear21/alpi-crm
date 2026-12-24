@@ -1,5 +1,5 @@
 import { type FieldPreset, PROJECT_PRESETS, type PresetKey } from '@alpi/db'
-import type { ProductCurrency } from '@alpi/shared'
+import type { DiscountType, ProductCurrency, TaxMethod } from '@alpi/shared'
 import { addFilters, emptyFilters, type FiltersPlan } from './filters-plan.ts'
 import {
   addHistory,
@@ -118,6 +118,18 @@ export interface PlannedContact {
 
 export type DealStatus = 'open' | 'won' | 'lost'
 
+/** Строка товара сделки; без скидки и налога — просто количество и цена. */
+export interface PlannedLine {
+  productKey: string
+  quantity: number
+  unitPrice: number
+  discount?: number
+  discountType?: DiscountType
+  tax?: number
+  taxMethod?: TaxMethod
+  comment?: string
+}
+
 export interface PlannedDeal {
   key: string
   title: string
@@ -141,7 +153,7 @@ export interface PlannedDeal {
   stageChangedAt: Date
   closedAt: Date | null
   archived: boolean
-  lines: { productKey: string; quantity: number; unitPrice: number }[]
+  lines: PlannedLine[]
   participants: { contactKey: string; role: string }[]
   /** Значения пользовательских полей по коду (стартовые поля проекта); пусто — не заполнены. */
   custom: Record<string, PlannedFieldValue>
@@ -298,8 +310,26 @@ export function buildSeedPlan(options: PlanOptions = {}): SeedPlan {
   addNotes(alpi, { authorKey: 'manager-02', now })
   addNotes(franch, { authorKey: null, now })
   addDealsWithoutContact(franch, now)
+  addLineTerms(alpi)
 
   return { users, adminKey, projects: [alpi, franch] }
+}
+
+/** Скидка, налог и дробь для первых строк товаров плана (addLineTerms). */
+const LINE_TERMS: Partial<PlannedLine>[] = [
+  { discount: 10, discountType: 'percentage', comment: 'Знижка за ранню оплату' },
+  { discount: 49.5, discountType: 'amount', tax: 20, taxMethod: 'exclusive' },
+  { quantity: 2.5, comment: 'Дві з половиною години консультації' },
+]
+
+/**
+ * Скидка, налог, примечание и дробное количество (тикет crm-deals/22) — у первых трёх открытых
+ * сделок с товарами. Без генератора; сумма сделки прежняя (ADR 0003), «Сума по товарах» с ней
+ * расходится.
+ */
+function addLineTerms(project: ProjectPlan): void {
+  const lines = project.deals.filter((d) => d.status === 'open').flatMap((d) => d.lines)
+  for (const [i, terms] of LINE_TERMS.entries()) Object.assign(lines[i] ?? {}, terms)
 }
 
 /**
