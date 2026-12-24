@@ -319,13 +319,16 @@ function marketing(
   }
 }
 
-/** Как форма прислала телефон: E.164, национальный вид или цифры с кодом 380. */
+/**
+ * Как форма прислала телефон: E.164, национальный вид или цифры — с кодом страны отдельно: без
+ * него номер с кодом 070 — номер неизвестной страны (phoneKey из @alpi/shared).
+ */
 function rawPhone(random: Random, e164: string): { phoneRaw: string; dialCode: string | null } {
   switch (random.weighted([50, 30, 20])) {
     case 0:
       return { phoneRaw: e164, dialCode: null }
     case 1:
-      return { phoneRaw: national(e164), dialCode: null }
+      return { phoneRaw: national(e164), dialCode: '+380' }
     default:
       return { phoneRaw: e164.slice(4), dialCode: '+380' }
   }
@@ -562,7 +565,8 @@ function phoneFixtures(profile: IntakeProfile): PlannedContact[] {
 
 /**
  * Журнал входящих за последние 30 дней: новые люди и люди плана (принятые), повторы тех же
- * тел, ошибки 400 без телефона и email, просмотры вебинара своих регистраций и без регистрации.
+ * тел, принятые с пометками (неполный номер, номер у нескольких, без контактов — тикет
+ * crm-intake/15), ошибки 400 без event_id, просмотры вебинара своих регистраций и без регистрации.
  * Время получения — равномерно по 30 дням; повтор и просмотр — после своей регистрации.
  */
 function journal(
@@ -654,6 +658,24 @@ function journal(
   }
   const accepted = [...entries]
 
+  // Заявки с пометками: неполный номер, номер у троих (phoneFixtures) и совсем без контактов.
+  const marked: [key: string, fields: Record<string, string>][] = [
+    ['phone-incomplete', { name: 'Оксана Вигадана', phone: '070 12 34' }],
+    ['phone-shared', { name: 'Спільний номер', phone: phoneOf(profile.phones.fixtures + 30) }],
+    ['no-contacts', {}],
+  ]
+  for (const [i, [key, fields]] of marked.entries()) {
+    entries.push({
+      key: `inbound-${key}`,
+      sourceKey: webinarSource.key,
+      channel: 'registration',
+      body: { event_id: `seed-in-${key}`, ...fields, form: 'Форма з помилкою' },
+      // Раньше сегодняшнего дня: e2e/acceptance.spec.ts ждёт, что новых сделок сегодня нет.
+      receivedAt: new Date(now.getTime() - (i + 2) * DAY),
+      expected: { status: 201, outcome: 'accepted' },
+    })
+  }
+
   for (let i = 1; i <= count(JOURNAL.repeats); i++) {
     const original = random.pick(accepted)
     entries.push({
@@ -672,9 +694,8 @@ function journal(
       key: `inbound-error-${i}`,
       sourceKey: source.key,
       channel: 'registration',
-      // Без телефона и email — 400 CONTACT_KEYS_REQUIRED.
+      // Без event_id — 400 INVALID_EVENT_ID.
       body: {
-        event_id: `seed-in-error-${i}`,
         name: p.firstName,
         ...Object.fromEntries(Object.entries(text).filter(([, v]) => v !== null)),
         ...extra,

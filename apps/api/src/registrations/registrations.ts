@@ -1,5 +1,14 @@
 import type { Database } from '@alpi/db'
-import { can, type Page, type Scope } from '@alpi/shared'
+import {
+  can,
+  contactMarks,
+  normalizeEmail,
+  type Page,
+  phoneLinkKey,
+  type RegistrationMark,
+  registrationPhone,
+  type Scope,
+} from '@alpi/shared'
 import type { z } from '@hono/zod-openapi'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, type SqlBool, sql } from 'kysely'
@@ -14,6 +23,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
+import { sharedPhoneKeys } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
 import {
@@ -58,6 +68,10 @@ import {
 // - Те же поля закрыты у контакта в корзине, при любом охвате, пока его не восстановят (тикет
 //   crm-integrations-api/16). Имя, телефон и email — решение владельца 2026-12-21; остальные —
 //   подтверждено владельцем 2026-12-22.
+// - Пометки `warnings` (тикет crm-intake/15) в базе не хранятся: «номер неполный» и «без контактов»
+//   видны из самой регистрации, «номер у нескольких» — как сейчас в контактах (sharedPhoneKeys):
+//   объединили контакты — пометка ушла. Предупреждения на момент приёма — в журнале входящих,
+//   30 дней. Скрыты вместе с персональными данными.
 // - Выгрузка за период — в порядке прихода (created_at, id), курсор — до микросекунд. created_at —
 //   начало транзакции приёма, а видна строка после её фиксации: зафиксированную позже соседней с
 //   большим created_at курсор, уже прошедший соседнюю, пропустит. Поэтому описание маршрута велит
@@ -130,9 +144,23 @@ async function visibleContacts(reader: Reader, ids: string[]): Promise<Set<strin
   return new Set(rows.map((row) => row.id))
 }
 
+/** Номер регистрации, по которому приём искал контакт; null — его нет. */
+const phoneOf = (row: Row): string | null =>
+  row.phone ?? (row.phone_raw === null ? null : registrationPhone(row.phone_raw, row.dial_code))
+
+/** Пометки регистрации: что проверить менеджеру; `shared` — ответ sharedPhoneKeys. */
+function marksOf(row: Row, shared: ReadonlySet<string>): RegistrationMark[] {
+  const phone = phoneOf(row)
+  // Неразобранный email лежит в столбце как прислан.
+  const email = row.email === null ? null : normalizeEmail(row.email)
+  const marks = contactMarks({ phone, phoneRaw: row.phone_raw, email })
+  const key = phone === null ? null : phoneLinkKey(phone)
+  return key !== null && shared.has(key) ? [...marks, 'PHONE_SHARED'] : marks
+}
+
 const iso = (value: Date | null) => (value === null ? null : new Date(value).toISOString())
 
-function toView(row: Row, contactVisible: boolean): RegistrationView {
+function toView(row: Row, contactVisible: boolean, shared: ReadonlySet<string>): RegistrationView {
   const person = <T>(value: T) => (contactVisible ? value : null)
   return {
     id: row.id,
@@ -168,6 +196,7 @@ function toView(row: Row, contactVisible: boolean): RegistrationView {
     fbc: row.fbc,
     userAgent: row.user_agent,
     extra: contactVisible ? row.extra : {},
+    warnings: contactVisible ? marksOf(row, shared) : [],
     // Просмотр вебинара (тикет crm-intake/08, миграция 0030): null view_updated_at — просмотра не
     // было. Лишние ключи платформы (view_extra) скрыты вне охвата контактов, как `extra`.
     view:
@@ -188,7 +217,11 @@ async function toViews(reader: Reader, rows: Row[]): Promise<RegistrationView[]>
     reader,
     rows.map((row) => row.contact_id),
   )
-  return rows.map((row) => toView(row, contacts.has(row.contact_id)))
+  const shared = await sharedPhoneKeys(
+    reader.db,
+    rows.flatMap((row) => (contacts.has(row.contact_id) ? (phoneOf(row) ?? []) : [])),
+  )
+  return rows.map((row) => toView(row, contacts.has(row.contact_id), shared))
 }
 
 async function getRegistration(c: Ctx, id: string): Promise<Result<RegistrationView>> {

@@ -256,9 +256,9 @@ async function ownersOf(
   c: Ctx,
   type: SavedFilterType = 'deals',
 ): Promise<FavoriteTarget[]> {
-  if (type === 'tasks') return taskOwners(await taskContext(c), 'filter')
+  if (type === 'tasks') return taskOwners(await taskContext(c), 'filter', true)
   if (!can(req.access.permissions, 'deals', 'view')) return []
-  return dealOwners(await dealContext(c))
+  return dealOwners(await dealContext(c), 'filter', true)
 }
 
 /**
@@ -304,7 +304,7 @@ export function filterFavoritesRoutes() {
             rows.filter((row) => visible.has(row.id)),
           )
         : []
-      const owners = new Map((await ownersOf(req, c, type.value)).map((o) => [o.id, o.name]))
+      const owners = new Map((await ownersOf(req, c, type.value)).map((o) => [o.id, o]))
       const users = await db
         .selectFrom('filter_favorite')
         .select('target_user_id')
@@ -330,10 +330,10 @@ export function filterFavoritesRoutes() {
         .executeTakeFirst()
       return c.json<FilterFavoritesResponse>({
         filters,
-        // Человек вне «Власники» (охват сузился, участие отключено) не отдаётся.
+        // Человек вне «Власники» (охват сузился, отключён и записей за ним нет) не отдаётся.
         users: users.flatMap(({ target_user_id: id }) => {
-          const name = id === null ? undefined : owners.get(id)
-          return id === null || name === undefined ? [] : [{ id, name }]
+          const owner = id === null ? undefined : owners.get(id)
+          return owner === undefined ? [] : [owner]
         }),
         teams,
         all: all !== undefined,

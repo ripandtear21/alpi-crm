@@ -511,15 +511,14 @@ export function tasksRoutes({ busyRetryForMs }: { busyRetryForMs?: number | unde
   )
   app.openapi(
     taskOwnersRoute,
-    async (c) =>
-      typed(
-        c.json(
-          await taskOwners(
-            await taskContext(c),
-            (c.req.valid('query') as { for: (typeof OWNERS_MODES)[number] }).for,
-          ),
-        ),
-      ),
+    async (c) => {
+      const query = c.req.valid('query') as {
+        for: (typeof OWNERS_MODES)[number]
+        withDisabled?: 'true' | 'false'
+      }
+      const withDisabled = query.withDisabled === 'true'
+      return typed(c.json(await taskOwners(await taskContext(c), query.for, withDisabled)))
+    },
     hook,
   )
   // Массовые действия экрана «Задачі» (bulk.ts) — только сессией, вне описания OpenAPI.

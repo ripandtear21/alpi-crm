@@ -12,6 +12,7 @@ import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
 import { describeOperation } from '../history/operation.ts'
 import type { UndoProgress, UndoStartedResponse } from '../history/routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
+import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../members/transfer-records.ts'
 import { loadMemberAccess } from '../roles/access.ts'
 import {
   type ApiHarness,
@@ -23,7 +24,7 @@ import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { deadlockOnEvents } from '../testing/deadlock.ts'
 import { problemOf } from '../testing/problem.ts'
 import { assignDeals, DEAL_BULK_REGISTRY } from './bulk.ts'
-import { TRANSFER_DEALS_ACTION, transferDeals } from './transfer.ts'
+import { transferDeals } from './transfer.ts'
 
 // Открытые задачи идут за сделкой (тикет crm-pipedrive-look/85): невыполненные задачи прежнего
 // ответственного переходят новому на всех путях передачи, отмена массовой передачи возвращает
@@ -54,7 +55,7 @@ describe('открытые задачи идут за сделкой', () => {
   beforeAll(async () => {
     h = await startApiHarness('alpi_test_transfer_tasks')
     actions = new Map([
-      [TRANSFER_DEALS_ACTION, transferDeals],
+      [MEMBER_TRANSFER_ACTION, transferMemberRecords],
       ...DEAL_BULK_REGISTRY,
       [HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)],
     ])
@@ -86,6 +87,16 @@ describe('открытые задачи идут за сделкой', () => {
         user_id: blind.id,
         role_id: await createRole(h, project, permissions),
       })
+      .execute()
+    // Передача записей участника — ещё и по праву «користувачі та ролі: змінювати».
+    const staff = structuredClone(ROLE_TEMPLATES.find((t) => t.key === 'head')?.permissions)
+    if (!staff) throw new Error('нет шаблона «керівник»')
+    staff.actions.users_roles = ['view', 'edit']
+    await h.owner
+      .updateTable('project_member')
+      .set({ role_id: await createRole(h, project, staff) })
+      .where('project_id', '=', project)
+      .where('user_id', '=', head.id)
       .execute()
     key = await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
     pipeline = (
@@ -259,8 +270,9 @@ describe('открытые задачи идут за сделкой', () => {
   }
 
   async function startTransferAll(who: SignedInUser, userId: string, toUserId: string | null) {
-    const path = `/v1/members/${userId}/transfer-deals`
-    return (await json<BulkJobSummary>(await call(who, 'POST', path, { toUserId }), 202)).id
+    const path = `/v1/members/${userId}/transfer`
+    const body = { kinds: ['deals'], toUserIds: toUserId === null ? [] : [toUserId] }
+    return (await json<BulkJobSummary>(await call(who, 'POST', path, body), 202)).id
   }
 
   const operationOf = async (bulkJobId: string) =>
@@ -593,7 +605,7 @@ describe('открытые задачи идут за сделкой', () => {
         expect(await owners(joined)).toEqual([third.id])
       })
 
-      it('прежний ответственный второй сделки отключён: её задачи остаются у нового', async () => {
+      it('прежний ответственный второй сделки отключён: её задачи возвращаются и ему', async () => {
         const user = await h.signIn()
         await h.addMember(project, user.id, 'manager')
         const [kept, merged] = [await dealOf(from.id), await dealOf(user.id)]
@@ -605,7 +617,7 @@ describe('открытые задачи идут за сделкой', () => {
 
         await undo(head, bulkJobId)
         expect(await dealOwner(kept)).toBe(from.id)
-        expect(await owners(own, joined)).toEqual([from.id, to.id])
+        expect(await owners(own, joined)).toEqual([from.id, user.id])
       })
 
       it('прежний ответственный второй сделки вне охвата откатывающего: её задачи остаются', async () => {
@@ -665,18 +677,15 @@ describe('открытые задачи идут за сделкой', () => {
         expect(await owners(joined)).toEqual([to.id])
       })
 
-      it('прежний ответственный отключён: сделка пропущена, задачи остаются у нового', async () => {
+      it('прежний ответственный отключён: сделки с задачами всё равно возвращаются ему', async () => {
         const { user, deals, tasks } = await leaving(2)
         const job = await startTransferAll(head, user.id, to.id)
         await run(job)
         await json(await call(admin, 'POST', `/members/${user.id}/disable`))
         const report = await undo(admin, job)
-        expect(report.items.map((item) => item.detail)).toEqual([
-          'OWNER_NOT_MEMBER',
-          'OWNER_NOT_MEMBER',
-        ])
-        for (const id of deals) expect(await dealOwner(id)).toBe(to.id)
-        expect(await owners(...tasks)).toEqual([to.id, to.id])
+        expect(report.counts.records).toEqual({ reverted: 2, skipped: 0 })
+        for (const id of deals) expect(await dealOwner(id)).toBe(user.id)
+        expect(await owners(...tasks)).toEqual([user.id, user.id])
       })
 
       it('сделку потом передали третьему: отмена не трогает ни её, ни задачи', async () => {
@@ -1182,7 +1191,7 @@ describe('открытые задачи идут за сделкой', () => {
       expect(await owners(task)).toEqual([from.id])
     })
 
-    it('новому ответственному передают раньше: отключение ждёт и отказывает, задачи — его', async () => {
+    it('новому ответственному передают раньше: отключение ждёт, задачи — его', async () => {
       const receiver = await newManager()
       const deal = await dealOf(from.id)
       const task = await taskOf(deal, from.id)
@@ -1197,7 +1206,7 @@ describe('открытые задачи идут за сделкой', () => {
         await Promise.race([lockWaiters(2), disabling])
       })
       await json((await giving) as Response)
-      expect((await disabling)?.status).toBe(409)
+      expect((await disabling)?.status).toBe(200)
       expect(await owners(task)).toEqual([receiver.id])
     })
   })

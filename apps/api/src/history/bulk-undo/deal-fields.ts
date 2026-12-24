@@ -43,7 +43,9 @@ import {
 //   а не переход; удалённый этап — STAGE_DELETED, этап другой воронки — STAGE_NOT_IN_PIPELINE;
 // - прежний ответственный возвращается, только если у откатывающего есть право «передача
 //   сделок» и прежний ответственный в его охвате изменения (иначе NO_PERMISSION), и если тот
-//   ещё участник проекта (иначе OWNER_NOT_MEMBER — в том числе после отключения участника);
+//   участник проекта (иначе OWNER_NOT_MEMBER). Отключённому сделка возвращается тоже: отмена
+//   передачи ставит всё как было, а его записи видны в счётчике и передаются снова (тикет
+//   crm-build/28; прежде — OWNER_NOT_MEMBER, отменено 2026-12-24, 13.0.5);
 //   прежний ответственный null — сделка возвращается в общую очередь.
 
 /** Поля сделки, которые возвращает эта часть (имена API, как `change_log.field`). */
@@ -124,7 +126,7 @@ async function revertOwner(
   if (!inWriteScope(value, ctx)) {
     throw new UndoRefusal('PERMISSION_DENIED')
   }
-  if (value !== null && !(await lockActiveMember(trx, value))) {
+  if (value !== null && !(await lockActiveMember(trx, value, { allowDisabled: true }))) {
     throw new UndoRefusal('OWNER_NOT_MEMBER')
   }
   return {
@@ -193,7 +195,9 @@ async function revertDeal(
       author,
       ctx.undoId,
       id,
-      async (ownerId) => inWriteScope(ownerId, ctx) && (await lockActiveMember(trx, ownerId)),
+      async (ownerId) =>
+        inWriteScope(ownerId, ctx) &&
+        (await lockActiveMember(trx, ownerId, { allowDisabled: true })),
     )
   }
 }

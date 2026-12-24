@@ -331,16 +331,13 @@ describe('приём регистраций', () => {
   })
 
   describe('проверка тела', () => {
-    it('без event_id — 400; без верного телефона и email — 400; неверный телефон при верном email — 201 с PHONE_INVALID и исходным телефоном', async () => {
+    it('без event_id и не JSON — 400; неполный номер — 201 с PHONE_INVALID, номер у контакта как прислан', async () => {
       const before = await countOf('registration')
       const noEvent = await register({ phone: fakePhone() })
       expect(noEvent.status).toBe(400)
       expect(await problemOf(noEvent)).toEqual({ code: 'INVALID_EVENT_ID' })
       const longEvent = await register({ event_id: 'x'.repeat(256), phone: fakePhone() })
       expect(await problemOf(longEvent)).toEqual({ code: 'INVALID_EVENT_ID' })
-      const noKeys = await register({ event_id: eventId(), phone: '12', email: 'не email' })
-      expect(noKeys.status).toBe(400)
-      expect(await problemOf(noKeys)).toEqual({ code: 'CONTACT_KEYS_REQUIRED' })
       const notJson = await register('{"event_id": ')
       expect(await problemOf(notJson)).toEqual({ code: 'INVALID_REGISTRATION' })
       expect(await countOf('registration')).toBe(before)
@@ -356,7 +353,7 @@ describe('приём регистраций', () => {
         '067-12',
         email,
       ])
-      expect(await keysOf(answer.contact_id ?? '')).toEqual({ phones: [], emails: [email] })
+      expect(await keysOf(answer.contact_id ?? '')).toEqual({ phones: ['067-12'], emails: [email] })
     })
 
     it('registered_at с годом вне 1–9999 по UTC — 201, в столбце null, как прислано — в extra; годы 1 и 9999 — в столбце', async () => {
@@ -1084,7 +1081,7 @@ describe('приём регистраций', () => {
         expect((await dealRow(answer.deal_id ?? '')).owner_id).toBeNull()
       })
 
-      it('приняли раньше — отключение ждёт и отвечает HAS_OPEN_DEALS', async () => {
+      it('приняли раньше — отключение ждёт, сделка остаётся за отключённым', async () => {
         const receiver = await h.signIn()
         await h.addMember(projectA, receiver.id, 'manager')
         let disabling: Promise<Response> | undefined
@@ -1103,9 +1100,7 @@ describe('приём регистраций', () => {
         })
         const answer = await accepted(await (pending as Promise<Response>))
         expect((await dealRow(answer.deal_id ?? '')).owner_id).toBe(receiver.id)
-        const refused = (await disabling) as Response
-        expect(refused.status).toBe(409)
-        expect(await refused.json()).toEqual({ code: 'HAS_OPEN_DEALS', details: { count: 1 } })
+        expect((await disabling)?.status).toBe(200)
       })
     })
 

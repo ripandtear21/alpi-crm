@@ -11,6 +11,7 @@ import {
 } from '../filters/page.ts'
 import { type TaskListFilter, taskFilterWhere } from '../filters/tasks.ts'
 import { recordTitles, titleKey } from '../history/titles.ts'
+import { listedOwner } from '../members/active-member.ts'
 import type { DONE_FILTERS, OWNERS_MODES, TASK_INCLUDES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
 import {
@@ -71,6 +72,8 @@ const PERIOD_DAYS: Record<
 export interface TaskOwner {
   id: string
   name: string
+  /** Участие отключено; только с `withDisabled`. */
+  disabled?: true
 }
 
 export interface TaskListQuery {
@@ -333,19 +336,21 @@ export async function listTasks(
  * Ответственные задач: действующие участники проекта по имени. `write` — кого роль может
  * назначить ответственным: всех, охват записи не сужает (taskOwnerAllowed, тикет crm-tasks/14);
  * `filter` — чьи задачи она видит (охват чтения задач). Охват сделок здесь ни при чём
- * (GET /v1/deals/owners — он).
+ * (GET /v1/deals/owners — он). `withDisabled` — как у сделок (deals/board.ts, dealOwners).
  */
 export async function taskOwners(
   ctx: TaskContext,
   mode: (typeof OWNERS_MODES)[number],
+  withDisabled = false,
 ): Promise<TaskOwner[]> {
   let query = ctx.db
     .selectFrom('project_member as m')
     .innerJoin('user as u', 'u.id', 'm.user_id')
-    .select(['u.id', 'u.name'])
+    .select(['u.id', 'u.name', sql<boolean>`m.disabled_at is not null`.as('disabled')])
     .where('m.project_id', '=', ctx.projectId)
-    .where('m.disabled_at', 'is', null)
+    .where(listedOwner(withDisabled && mode === 'filter'))
   if (mode === 'write' && !taskOwnerAllowed(ctx)) return []
   if (mode === 'filter') query = query.where(taskReadPredicate(ctx, sql.ref('m.user_id')))
-  return query.orderBy('u.name').orderBy('u.id').execute()
+  const rows = await query.orderBy('u.name').orderBy('u.id').execute()
+  return rows.map(({ id, name, disabled }) => ({ id, name, ...(disabled ? { disabled } : {}) }))
 }

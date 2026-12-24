@@ -1,5 +1,11 @@
 import type { Database } from '@alpi/db'
-import { internationalPhone, PHONE_LINK_DIGITS, phoneKey, type Scope } from '@alpi/shared'
+import {
+  internationalPhone,
+  PHONE_LINK_DIGITS,
+  phoneKey,
+  phoneLinkKey,
+  type Scope,
+} from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import type { Viewer } from '../roles/scope.ts'
 import { contactScopePredicate } from './scope.ts'
@@ -137,6 +143,23 @@ export const liveContacts = (db: Kysely<Database>) =>
     .selectFrom('contact')
     .where('contact.deleted_at', 'is', null)
     .where('contact.merged_into_id', 'is', null)
+
+/** Ключи (phoneLinkKey) тех из номеров `phones`, которые есть у нескольких контактов проекта. */
+export async function sharedPhoneKeys(
+  db: Kysely<Database>,
+  phones: readonly string[],
+): Promise<Set<string>> {
+  const keys = [...new Set(phones.flatMap((phone) => phoneLinkKey(phone) ?? []))]
+  if (keys.length === 0) return new Set()
+  const rows = await liveContacts(db)
+    .innerJoin('contact_phone as k', 'k.contact_id', 'contact.id')
+    .select('k.phone_key')
+    .where('k.phone_key', 'in', keys)
+    .groupBy('k.phone_key')
+    .having(sql<boolean>`count(distinct k.contact_id) > 1`)
+    .execute()
+  return new Set(rows.map((row) => row.phone_key))
+}
 
 /** Id контактов с номером `key`: полное совпадение, индекс contact_phone_key_idx. */
 export const withPhoneKey = (key: string) =>

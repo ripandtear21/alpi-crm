@@ -58,6 +58,13 @@
   align-items: center;
 }
 
+/* Команда временно без тимлида. */
+.members__no-lead {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--ask);
+}
+
 .members__password {
   box-shadow:
     inset 2px 0 0 var(--accent-solid),
@@ -73,7 +80,21 @@
   user-select: all;
 }
 
-/* Диалог передачи сделок: рамку, затемнение и заголовок даёт общий Dialog (ui/dialog.tsx). */
+/* Сколько записей осталось за отключённым. */
+.members__records {
+  display: block;
+  margin-block: var(--s-1);
+  font-size: var(--fs-small);
+}
+
+.members__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: var(--s-1);
+}
+
+/* Диалог передачи записей: рамку, затемнение и заголовок даёт общий Dialog (ui/dialog.tsx). */
 .transfer-dialog .ui-dialog__title {
   overflow-wrap: anywhere;
 }
@@ -86,11 +107,46 @@
   gap: var(--s-2);
 }
 
-.transfer-dialog__form label {
+/* Подпись над полем; .members — чтобы пересилить строчный вид подписей из settings.css. */
+.members .transfer-dialog__form label:not(.ui-check) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: stretch;
+  gap: var(--s-1);
+}
+
+.transfer-dialog fieldset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: stretch;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.transfer-dialog legend {
+  margin-bottom: var(--s-2);
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+
+/* Людей может быть много: список прокручивается сам, кнопка остаётся на виду. */
+.transfer-dialog__people {
   display: flex;
   flex-direction: column;
   align-self: stretch;
-  gap: var(--s-1);
+  gap: var(--s-2);
+  max-height: 14rem;
+  padding-left: var(--s-5);
+  overflow-y: auto;
+}
+
+.transfer-dialog__progress > [role="status"] {
+  align-self: stretch;
 }
 
 .transfer-dialog progress {

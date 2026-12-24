@@ -15,6 +15,7 @@
     },
     "allOwners": "Усі",
     "me": "Я",
+    "disabledOwner": "{{name}} (вимкнений)",
     "teams": "Команди",
     "people": "Люди",
     "newFilter": "+ Новий фільтр",

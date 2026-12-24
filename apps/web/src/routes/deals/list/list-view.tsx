@@ -32,6 +32,11 @@ import {
   filterMenuKeys,
   useSavedFilters,
 } from '../../../components/filter-menu/filter-menu-queries.ts'
+import {
+  filterOwnersQuery,
+  useAssignees,
+  useFilterOwners,
+} from '../../../components/filter-menu/filter-owners.ts'
 import { QuickConditions } from '../../../components/filter-menu/quick-conditions.tsx'
 import {
   ALL_SELECTION,
@@ -308,16 +313,15 @@ export function ListView<E extends FilterEntity>({
     queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
-  const people = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'owners'),
-    queryFn: () => api.owners(projectId),
-    retry: false,
+  const people = useAssignees(
+    filterOwnersQuery(api.menu, projectId),
     // У контактов и организаций участники — варианты своего поля «користувач» при правке в
     // ячейке (тикет crm-pipedrive-look/18); страницы этих списков уже читают тот же ключ.
-    enabled: ownersTab || entity !== 'deals',
-  })
+    ownersTab || entity !== 'deals',
+  )
+  const filterOwners = useFilterOwners(api.menu, projectId, ownersTab)
   const owners: OwnerDirectory | undefined = ownersTab
-    ? { users: people.data ?? [], teams: teams.data ?? [] }
+    ? { users: filterOwners, teams: teams.data ?? [] }
     : undefined
 
   const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null
@@ -500,7 +504,7 @@ export function ListView<E extends FilterEntity>({
     fields: customFields,
     relatedFields,
     pipelines: pipelines ?? [],
-    owners: people.data ?? [],
+    owners: people ?? [],
     columnLabel,
     onFailed: showFailure,
     onTransferred: (text) => setNotice({ kind: 'status', text, autoHide: true }),
@@ -512,7 +516,7 @@ export function ListView<E extends FilterEntity>({
     projectId,
     access: access.data,
     fields: customFields,
-    owners: people.data ?? [],
+    owners: people ?? [],
     columnLabel,
     onFailed: showFailure,
   })

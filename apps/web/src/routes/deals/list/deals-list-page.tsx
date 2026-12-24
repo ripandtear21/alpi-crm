@@ -20,6 +20,12 @@ import { CreateWindowHost } from '../../../components/create-window/create-windo
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import { LabelChips } from '../../../components/deal-labels/label-chips.tsx'
 import { labelsOf } from '../../../components/deal-labels/label-stripe.tsx'
+import {
+  filterOwnersQuery,
+  useAssignees,
+  useFilterOwners,
+  useOwnerOptions,
+} from '../../../components/filter-menu/filter-owners.ts'
 import { RecordLookupProvider } from '../../../components/filter-menu/record-picker.tsx'
 import { CreateToolbar } from '../../../components/organization-form/create-toolbar.tsx'
 import {
@@ -377,11 +383,8 @@ function DealsListBody({
     queryFn: () => api.pipelines(projectId),
     retry: false,
   })
-  const owners = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'owners'),
-    queryFn: () => api.owners(projectId),
-    retry: false,
-  })
+  const assignees = useAssignees(filterOwnersQuery(api.menu, projectId))
+  const ownerOptions = useOwnerOptions(useFilterOwners(api.menu, projectId))
   // Команды — у условия «належить команді» (тот же запрос, что у меню «Фільтр» списка).
   const teams = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'teams'),
@@ -513,7 +516,7 @@ function DealsListBody({
   })
   const directories = useConditionDirectories(api.menu, projectId)
   const options = {
-    ...dealFilterOptions(pipelines.data ?? [], owners.data ?? [], {
+    ...dealFilterOptions(pipelines.data ?? [], ownerOptions, {
       teams: teams.data ?? [],
       ...directories,
     }),
@@ -591,7 +594,7 @@ function DealsListBody({
             selection={selection}
             access={access}
             pipelines={pipelines.data ?? []}
-            owners={owners.data ?? []}
+            owners={assignees ?? []}
             closed={opened.closed}
           />
         )}
@@ -602,7 +605,7 @@ function DealsListBody({
           projectId={projectId}
           pipelines={creating.pipelines}
           pipelineId={creating.pipelineId}
-          owners={owners.data}
+          owners={assignees}
           userId={userId}
           onClose={() => setCreating(null)}
           onCreated={(deal) => {

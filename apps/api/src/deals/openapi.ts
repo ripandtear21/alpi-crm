@@ -3,6 +3,7 @@ import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
 import {
+  OwnerWarningsOut,
   PipedriveIdOut,
   PipedriveIdQuery,
   UnavailableConditionsSchema,
@@ -190,6 +191,7 @@ export const DealSchema = z
     amount: z.number(),
     currency: Currency,
     ownerId: z.string().nullable().openapi({ description: 'null — общая очередь' }),
+    warnings: OwnerWarningsOut,
     primaryContactId: Id.nullable().openapi({
       description: 'Основной контакт; null — у сделки нет контакта',
     }),
@@ -414,7 +416,7 @@ const CreateBodySchema = z.strictObject({
   currency: Currency.optional().openapi({ description: 'По умолчанию EUR' }),
   ownerId: OwnerId.optional().openapi({
     description:
-      'Ответственный; по умолчанию у ключа — общая очередь. Назначить кого-то — право «передача сделок»',
+      'Ответственный; по умолчанию у ключа — общая очередь. Назначить кого-то — право «передача сделок». Участник отключён — сделка создаётся в общей очереди, в ответе `warnings: ["OWNER_DISABLED"]`; не участник проекта — 422 OWNER_NOT_MEMBER',
   }),
   expectedCloseDate: CloseDate.optional(),
   custom: Custom.optional(),

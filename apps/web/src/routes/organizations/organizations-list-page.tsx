@@ -10,6 +10,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { OrganizationRecord } from '../../components/contact-form/contacts-api.ts'
 import { recordRights } from '../../components/contact-form/record-rights.ts'
+import { useFilterOwners, useOwnerOptions } from '../../components/filter-menu/filter-owners.ts'
 import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
 import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
 import { CreateToolbar } from '../../components/organization-form/create-toolbar.tsx'
@@ -71,11 +72,7 @@ function OrganizationsListBody({
   const { t } = useTranslation('lists')
   const format = useFormat()
   const code = useProjectCode()
-  const owners = useQuery({
-    queryKey: projectQueryKey(projectId, 'lists', 'owners'),
-    queryFn: () => api.owners(projectId),
-    retry: false,
-  })
+  const owners = useOwnerOptions(useFilterOwners(api.menu, projectId))
   // Воронки, этапы и команды — для условий по сделкам организации (тикет crm-filters/22).
   const pipelines = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'pipelines'),
@@ -150,7 +147,7 @@ function OrganizationsListBody({
           }
           columns={columns}
           defaultSort="name:asc"
-          options={relatedFilterOptions(pipelines.data ?? [], owners.data ?? [], {
+          options={relatedFilterOptions(pipelines.data ?? [], owners, {
             teams: teams.data ?? [],
             ...directories,
           })}

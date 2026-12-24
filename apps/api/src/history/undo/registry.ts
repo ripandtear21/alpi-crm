@@ -105,6 +105,8 @@ export interface UndoEntityHandler {
    * пропуска одного поля группы — причина пропуска всех.
    */
   readonly linked: ReadonlyMap<string, string>
+  /** Вид откатывается только у массовых операций; изменённое ключом API — NOT_UNDOABLE. */
+  readonly bulkOnly?: boolean
   /**
    * Сверка полей `inspected` перед возвратом: значения сейчас и отказы. `lock` — это откат: строки
    * записей заблокированы, а записи, которые он обрабатывает раньше, уже обработаны; иначе —
@@ -197,6 +199,8 @@ export interface UndoHandlerPart {
   fields?: ReadonlySet<string>
   /** Начало имён полей, которых заранее не перечислить: `custom.` — свои поля проекта. */
   prefix?: string
+  /** Вид записи откатывается только у массовых операций (даёт основа записи). */
+  bulkOnly?: boolean
   /** Группы полей этой части, которые возвращаются только вместе. */
   linked?: readonly (readonly string[])[]
   /** Сверка полей этой части; часть с `inspect` получает только свои значения. */
@@ -300,6 +304,7 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
       inspectors,
     ),
     linked,
+    ...(parts.some((part) => part.bulkOnly) ? { bulkOnly: true } : {}),
     states,
     inScope,
     ...(trash ? { trash } : {}),

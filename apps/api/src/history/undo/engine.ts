@@ -72,9 +72,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * Порядок видов записей при откате: сначала то, что лежит внутри сделки, потом сделки, потом
- * контакты и организации — созданный операцией контакт уходит в корзину после её сделок.
+ * контакты и организации — созданный операцией контакт уходит в корзину после её сделок. Отдельные
+ * задачи — последними.
  */
-const ENTITY_ORDER = ['deal_product', 'note', 'file', 'deal', 'contact', 'organization']
+const ENTITY_ORDER = ['deal_product', 'note', 'file', 'deal', 'contact', 'organization', 'task']
 
 /** Поля-состояния: значение — время, но важно только, есть ли оно (в корзине, в архиве). */
 const STATE_FIELDS = ['deletedAt', 'archivedAt'] as const
@@ -280,7 +281,9 @@ function anyOf(column: string, ids: readonly string[]) {
 /**
  * Записи, которые трогали операции `operationIds`, в порядке отката. Задачи массовой операции
  * перешли вместе со сделками и возвращаются вместе с ними (bulk-undo/deal-fields.ts): своих записей
- * у них нет. Задачи, которые менял ключ API, остаются — в отчёте NOT_UNDOABLE.
+ * у них нет — кроме задач, которые выбрала сама операция (`task:<id>` в её выборе: передача записей
+ * участника, members/transfer-records.ts). Задачи, которые менял ключ API, остаются — в отчёте
+ * NOT_UNDOABLE.
  */
 export async function touchedRecords(
   trx: Kysely<Database>,
@@ -298,6 +301,12 @@ export async function touchedRecords(
         eb('operation_id', 'not in', (sub) =>
           sub.selectFrom('history_operation').select('id').where('kind', '=', 'bulk'),
         ),
+        sql<boolean>`(operation_id, entity_id) in (
+          select o.id, split_part(k.key, ':', 2)::uuid
+          from history_operation o
+          join bulk_job j on j.id = o.bulk_job_id
+          cross join unnest(j.record_ids) as k (key)
+          where ${anyOf('o.id', operationIds)} and k.key like 'task:%')`,
       ]),
     )
     .execute()
@@ -483,7 +492,7 @@ export async function planRecords(
   for (const type of types) {
     const group = refs.filter((r) => r.entityType === type)
     const handler = registry.get(type)
-    if (!handler) {
+    if (!handler || (handler.bulkOnly && !(await isBulk(trx, operationIds)))) {
       for (const ref of group) {
         plans.set(recordKey(ref), {
           ref,
@@ -498,6 +507,21 @@ export async function planRecords(
     }
   }
   return refs.map((ref) => plans.get(recordKey(ref)) as RecordPlan)
+}
+
+/** Откатывается массовая операция: она одна, у отката ключа все операции — его запросы. */
+async function isBulk(
+  trx: Transaction<Database>,
+  operationIds: readonly string[],
+): Promise<boolean> {
+  const row = await trx
+    .selectFrom('history_operation')
+    .select('id')
+    .where(anyOf('id', operationIds))
+    .where('kind', '=', 'bulk')
+    .limit(1)
+    .executeTakeFirst()
+  return row !== undefined
 }
 
 /** Планы, согласованные между собой (registry.ts, `settle`), в порядке выполнения. */

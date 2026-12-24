@@ -499,6 +499,20 @@ describe('меню «Фільтр»', () => {
     expect(trigger('Команда 1')).toBeTruthy()
   })
 
+  it('отключённый, за которым есть записи, — в списке людей с пометкой, выбирается (тикет crm-build/28)', async () => {
+    const gone = { id: 'user-gone', name: 'Колишній', disabled: true } as const
+    const { user, selections } = setup({
+      owners: { ...MENU_OWNERS, users: [...MENU_OWNERS.users, gone] },
+    })
+    await user.click(trigger())
+    await user.click(within(popup()).getByRole('tab', { name: 'Власники' }))
+    await user.click(
+      await within(popup()).findByRole('menuitemradio', { name: 'Колишній (вимкнений)' }),
+    )
+    expect(selections).toEqual([{ kind: 'owner', userId: 'user-gone' }])
+    expect(trigger('Колишній (вимкнений)')).toBeTruthy()
+  })
+
   it('контакты: без вкладки «Власники», кнопка — «Усі контакти»', async () => {
     const contactsFilter = fakeFilter({ name: 'Київ', type: 'contacts' })
     const { user } = setup({ filters: [contactsFilter, HOT], type: 'contacts', owners: null })

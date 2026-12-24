@@ -1319,6 +1319,23 @@ describe('файлы Pipedrive: доработка круга 1', () => {
     expect(cancelled).toBe(true)
   })
 
+  it('строка файла не записалась — отказ по файлу, содержимое из хранилища убрано', async () => {
+    addFile(7983, { deal_id: 1009 })
+    await fresh({ complete: true, retry: [7983] })
+    const before = storedObjects()
+    await sql`alter table file add constraint test_refused check (size < 0) not valid`.execute(
+      owner,
+    )
+    try {
+      const run = await runFiles(options({ now: () => DAY_6 }))
+      expect(run.failed).toContainEqual({ id: 7983, code: expect.any(String) })
+    } finally {
+      await sql`alter table file drop constraint test_refused`.execute(owner)
+    }
+    expect(downloads(7983)).toBe(1)
+    expect(storedObjects()).toEqual(before)
+  })
+
   it('запись списка не той формы с id — отказ PD_BAD_RECORD в failures', async () => {
     pdFiles.set(7991, { ...pdFile(7991), file_name: 12345, update_time: '2026-12-19 08:50:00' })
     await fresh({ complete: false, start: 0 })
