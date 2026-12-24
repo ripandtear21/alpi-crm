@@ -588,6 +588,161 @@ describe('слияние сделок', () => {
       expect(back.mergedDeal.products.map((p) => p.unitPrice)).toEqual([15])
       expect(back.skipped).toEqual([])
     })
+
+    describe('скидка, налог, примечание и дробное количество строки (тикет crm-deals/22)', () => {
+      const terms = {
+        quantity: 2.5,
+        tax: 20,
+        taxMethod: 'exclusive',
+        comment: 'Умова менеджера',
+      }
+
+      /** Пара сделок: у второй, в валюте `currency`, строка по 12 и со скидкой `discount`. */
+      async function withLine(currency: string, discount: object) {
+        const deals = await pair({ survivor: { amount: 100 }, merged: { amount: 500, currency } })
+        const { products } = await json<DealView>(
+          await call(admin, 'POST', `/v1/deals/${deals.merged.id}/products`, {
+            productId: product,
+            unitPrice: 12,
+            ...terms,
+            ...discount,
+          }),
+          201,
+        )
+        return { ...deals, line: products[0] }
+      }
+
+      it('та же валюта: строка переходит со всеми полями, откат возвращает её', async () => {
+        const discount = { discount: 3, discountType: 'amount' }
+        const { survivor, merged, line } = await withLine('EUR', discount)
+        expect(line).toMatchObject({ ...terms, ...discount, total: 32.4 })
+        const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+        expect(done.deal).toMatchObject({ amount: 100, productsTotal: 32.4, products: [line] })
+        const back = await json<DealUndoResult>(await undo(done.merge.id))
+        expect(back.deal.products).toEqual([])
+        expect(back.mergedDeal.products).toEqual([line])
+        expect(back.skipped).toEqual([])
+      })
+
+      it('другая валюта: скидка суммой меняется в доле цены (12 USD → 10 EUR, 3 → 2,50), откат возвращает', async () => {
+        const { survivor, merged, line } = await withLine('USD', {
+          discount: 3,
+          discountType: 'amount',
+        })
+        const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+        // (2,5 × 10 − 2,5) × 1,2 = 27.
+        const moved = { ...line, unitPrice: 10, discount: 2.5, total: 27 }
+        expect(done.deal).toMatchObject({ amount: 100, productsTotal: 27, products: [moved] })
+        const back = await json<DealUndoResult>(await undo(done.merge.id))
+        expect(back.mergedDeal.products).toEqual([line])
+        expect(back.skipped).toEqual([])
+      })
+
+      it('другая валюта: процент не меняется; скидку, поставленную слиянием, поменяли — откат строку не трогает', async () => {
+        const percent = await withLine('USD', { discount: 10 })
+        const first = await json<DealMergeResult>(
+          await merge(percent.survivor.id, percent.merged.id),
+        )
+        expect(first.deal.products).toEqual([
+          { ...percent.line, unitPrice: 10, discount: 10, total: 27 },
+        ])
+
+        const amount = await withLine('USD', { discount: 3, discountType: 'amount' })
+        const second = await json<DealMergeResult>(
+          await merge(amount.survivor.id, amount.merged.id),
+        )
+        const path = `/v1/deals/${amount.survivor.id}/products/${amount.line?.id}`
+        await json(await call(admin, 'PUT', path, { discount: 1 }))
+        const back = await json<DealUndoResult>(await undo(second.merge.id))
+        expect(back.deal.products).toEqual([
+          expect.objectContaining({ unitPrice: 10, discount: 1 }),
+        ])
+        expect(back.mergedDeal.products).toEqual([])
+        expect(back.skipped).toEqual([expect.objectContaining({ reason: 'changed' })])
+      })
+
+      /** Слить пару, поправить строку в оставшейся (`change`) и откатить слияние. */
+      async function undoAfter(deals: Awaited<ReturnType<typeof withLine>>, change: object | null) {
+        const done = await json<DealMergeResult>(await merge(deals.survivor.id, deals.merged.id))
+        const path = `/v1/deals/${deals.survivor.id}/products/${deals.line?.id}`
+        if (change) await json(await call(admin, 'PUT', path, change))
+        return json<DealUndoResult>(await undo(done.merge.id))
+      }
+      const CHANGED = [expect.objectContaining({ kind: 'deal_product', reason: 'changed' })]
+
+      it.each([
+        ['скидки не было', { quantity: 1, discount: 0 }],
+        ['был процент', { quantity: 1, discount: 10 }],
+        ['скидка суммой была нулём', { quantity: 1, discount: 0, discountType: 'amount' }],
+      ])(
+        'другая валюта, %s: после слияния поставили скидку суммой — откат строку не трогает',
+        async (_name, was) => {
+          const deals = await withLine('USD', was)
+          const set = { discount: 9, discountType: 'amount' }
+          const back = await undoAfter(deals, set)
+          expect(back.deal.products).toEqual([expect.objectContaining({ unitPrice: 10, ...set })])
+          expect(back.mergedDeal.products).toEqual([])
+          expect(back.skipped).toEqual(CHANGED)
+        },
+      )
+
+      it('слияние, записанное до скидок: без скидки строка возвращается, со скидкой суммой — нет', async () => {
+        for (const change of [null, { discount: 9, discountType: 'amount' }]) {
+          const deals = await withLine('USD', { quantity: 1 })
+          const done = await json<DealMergeResult>(await merge(deals.survivor.id, deals.merged.id))
+          // Такой вид записи был до тикета crm-deals/22: только цена до слияния и после.
+          const old = JSON.stringify({ unitPrice: '12.00', convertedPrice: '10.00' })
+          await sql`
+            update merge_moved_item set value = ${old}::jsonb
+            where merge_id = ${done.merge.id} and kind = 'deal_product'
+          `.execute(h.owner)
+          const path = `/v1/deals/${deals.survivor.id}/products/${deals.line?.id}`
+          if (change) await json(await call(admin, 'PUT', path, change))
+          const back = await json<DealUndoResult>(await undo(done.merge.id))
+          expect(back.mergedDeal.products).toEqual(change ? [] : [deals.line])
+          expect(back.skipped).toEqual(change ? CHANGED : [])
+        }
+      })
+
+      it('другая валюта: поменяли количество — строка возвращается, только если прежняя скидка в неё помещается', async () => {
+        const discount = { discount: 0.05, discountType: 'amount' }
+        const fits = await undoAfter(await withLine('USD', discount), { quantity: 1 })
+        expect(fits.mergedDeal.products).toEqual([
+          expect.objectContaining({ quantity: 1, unitPrice: 12, ...discount }),
+        ])
+        expect(fits.skipped).toEqual([])
+        // 0,05 USD → 0,04 EUR: в 0,004 × 10 EUR помещается, 0,05 в 0,004 × 12 USD — уже нет.
+        const large = await undoAfter(await withLine('USD', discount), { quantity: 0.004 })
+        expect(large.deal.products).toEqual([
+          expect.objectContaining({ quantity: 0.004, unitPrice: 10, discount: 0.04 }),
+        ])
+        expect(large.mergedDeal.products).toEqual([])
+        expect(large.skipped).toEqual(CHANGED)
+      })
+
+      it('другая валюта: скидка в копейку стала нулём, после слияния поставили процент — откат строку не трогает', async () => {
+        const deals = await withLine('USD', { discount: 0.01, discountType: 'amount' })
+        const percent = { discount: 10, discountType: 'percentage' }
+        const back = await undoAfter(deals, percent)
+        expect(back.deal.products).toEqual([expect.objectContaining({ unitPrice: 10, ...percent })])
+        expect(back.mergedDeal.products).toEqual([])
+        expect(back.skipped).toEqual(CHANGED)
+      })
+
+      it('скидка была больше строки ещё до слияния (цену снизил перенос) — откат возвращает строку как была', async () => {
+        const deals = await withLine('USD', { discount: 3, discountType: 'amount' })
+        await h.owner
+          .updateTable('deal_product')
+          .set({ discount: 40 })
+          .where('id', '=', deals.line?.id ?? '')
+          .execute()
+        const back = await undoAfter(deals, null)
+        expect(back.mergedDeal.products).toEqual([
+          expect.objectContaining({ quantity: 2.5, unitPrice: 12, discount: 40 }),
+        ])
+        expect(back.skipped).toEqual([])
+      })
+    })
   })
 
   // ---- Сделка без контакта (тикет crm-deals/20) ------------------------------------------------

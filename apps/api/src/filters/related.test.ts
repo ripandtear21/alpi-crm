@@ -758,6 +758,17 @@ describe('условия по задачам и товарам сделки (crm
       expect(
         await run({ field: 'product.createdAt', op: 'eq', value: { relative: 'today' } }),
       ).toEqual(ids(onlyStart, onlyPro, both))
+      // Дробь — в значении условия и в строке (тикет crm-deals/22).
+      const [hours, more] = await seed(pipeline, [
+        { products: [{ product: start, quantity: 2.5, price: 40.55 }] },
+        { products: [{ product: start, quantity: 2.500001, price: 40.56 }] },
+      ])
+      const line = (field: string, op: string, value: number) => run({ field, op, value })
+      expect(await line('product.quantity', 'eq', 2.5)).toEqual(ids(hours))
+      expect(await line('product.quantity', 'gt', 2.5)).toEqual(ids(onlyPro, more))
+      expect(await line('product.quantity', 'lt', 2.5)).toEqual(ids(onlyStart, both))
+      expect(await line('product.price', 'eq', 40.55)).toEqual(ids(hours))
+      expect(await line('product.price', 'lte', 40.56)).toEqual(ids(hours, more))
       // Каждое условие — своя строка: у both START — 2 шт., PRO — 1 шт.
       expect(
         await run({

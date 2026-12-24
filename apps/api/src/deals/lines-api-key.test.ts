@@ -251,6 +251,11 @@ describe('строки товаров сделки по ключу API', () => {
           name: 'Пакет «Старт»',
           quantity: 2,
           unitPrice: 4200.5,
+          discount: 0,
+          discountType: 'percentage',
+          tax: 0,
+          taxMethod: 'none',
+          comment: null,
           total: 8401,
           createdAt: expect.stringMatching(ISO),
         },
@@ -329,7 +334,7 @@ describe('строки товаров сделки по ключу API', () => {
       const before = await linesOf(id)
       for (const [method, path, body, field] of [
         ['POST', list, { productId, quantity: 0 }, 'quantity'],
-        ['POST', list, { productId, quantity: 1.5 }, 'quantity'],
+        ['POST', list, { productId, quantity: 1.0000001 }, 'quantity'],
         ['POST', list, { productId, quantity: 1_000_001 }, 'quantity'],
         ['POST', list, { productId }, 'quantity'],
         ['POST', list, { quantity: 1 }, 'productId'],
@@ -337,7 +342,9 @@ describe('строки товаров сделки по ключу API', () => {
         ['POST', list, { productId, quantity: 1, unitPrice: -1 }, 'unitPrice'],
         ['POST', list, { productId, quantity: 1, unitPrice: 1.005 }, 'unitPrice'],
         ['POST', list, { productId, quantity: 1, unitPrice: '5' }, 'unitPrice'],
-        ['POST', list, { productId, quantity: 1, discount: 5 }, 'discount'],
+        ['POST', list, { productId, quantity: 1, discount: 101 }, 'discount'],
+        ['POST', list, { productId, quantity: 1, vat: 5 }, 'vat'],
+        ['PUT', line, { taxMethod: 'top' }, 'taxMethod'],
         ['PUT', line, { quantity: 0 }, 'quantity'],
         ['PUT', line, { unitPrice: 1.005 }, 'unitPrice'],
         ['PUT', line, { productId: booking.id }, 'productId'],
@@ -638,7 +645,7 @@ describe('строки товаров сделки по ключу API', () => {
       {
         route: 'put /deals/{id}/products/{lineId}',
         headers: [],
-        request: { quantity: 1, unitPrice: 2100 },
+        request: { quantity: 1, unitPrice: 2100, discount: 10, discountType: 'percentage' },
         success: [['200', withLine]],
       },
     ])

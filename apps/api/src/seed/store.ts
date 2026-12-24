@@ -522,6 +522,11 @@ export async function writeProject(
               product_id: productId,
               quantity: line.quantity,
               unit_price: line.unitPrice,
+              discount: line.discount ?? 0,
+              discount_type: line.discountType ?? 'percentage',
+              tax: line.tax ?? 0,
+              tax_method: line.taxMethod ?? 'none',
+              comment: line.comment ?? null,
               created_by: adminId,
             },
           }

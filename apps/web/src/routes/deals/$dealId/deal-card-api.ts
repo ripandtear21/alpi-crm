@@ -1,4 +1,5 @@
 import {
+  type DiscountType,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENT_REPLAYED_HEADER,
   type LostReasonGroupSummary,
@@ -8,12 +9,14 @@ import {
   type ProjectAccess,
   type ProjectSettings,
   readPage,
+  type TaxMethod,
 } from '@alpi/shared'
 import type { PhoneDetails } from '../../../components/contact-form/contacts-api.ts'
 import type {
   MembersSource,
   ProjectOwner,
 } from '../../../components/custom-fields/project-members.ts'
+import type { LineValues } from '../../../components/deal-products/deal-products.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
 import { type OpenDeals, openDealsPath } from '../open-deals-hint.tsx'
@@ -39,8 +42,19 @@ export interface DealProductLine {
   name: string
   quantity: number
   unitPrice: number
+  /** Процент или сумма в валюте сделки — по `discountType`; 0 — нет. */
+  discount: number
+  discountType: DiscountType
+  /** Ставка в процентах; как действует — `taxMethod`. */
+  tax: number
+  taxMethod: TaxMethod
+  comment: string | null
+  /** Сумма строки со скидкой и налогом «сверху». */
   total: number
 }
+
+/** Правка строки: что не передано, остаётся. */
+export type LineChange = Partial<LineValues>
 
 /** Сделка, как её отдаёт API (DealView в apps/api/src/deals/store.ts). */
 export interface DealCard {
@@ -235,7 +249,7 @@ export interface DealCardApi extends MembersSource {
     projectId: string,
     dealId: string,
     lineId: string,
-    change: { quantity?: number; unitPrice?: number },
+    change: LineChange,
   ): Promise<DealCard>
   removeLine(projectId: string, dealId: string, lineId: string): Promise<void>
   /** «Підставити»: сумма сделки := сумма строк товаров. */

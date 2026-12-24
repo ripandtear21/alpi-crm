@@ -227,7 +227,7 @@ async function lines(pipedriveId: number, projectId = alpi) {
     .select([
       'dp.id as id',
       'p.name as product',
-      'dp.quantity as quantity',
+      sql<number>`dp.quantity::float8`.as('quantity'),
       'dp.unit_price as price',
       'dp.created_at as createdAt',
       'l.entity_type as linkType',

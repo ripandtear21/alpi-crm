@@ -97,6 +97,7 @@ const migrationNames = [
   '0075_phones_as_entered',
   '0076_team_without_lead',
   '0077_deal_without_contact',
+  '0078_line_discount_tax_comment',
   '0079_fields_from_pipedrive',
 ]
 
@@ -467,7 +468,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0079–0024 (поля из Pipedrive, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0079–0024 (поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -477,6 +478,7 @@ describe('схема и изоляция проектов', () => {
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
           ['0079_fields_from_pipedrive', 'Down', 'Success'],
+          ['0078_line_discount_tax_comment', 'Down', 'Success'],
           ['0077_deal_without_contact', 'Down', 'Success'],
           ['0076_team_without_lead', 'Down', 'Success'],
           ['0075_phones_as_entered', 'Down', 'Success'],
@@ -597,6 +599,7 @@ describe('схема и изоляция проектов', () => {
           ['0075_phones_as_entered', 'Success'],
           ['0076_team_without_lead', 'Success'],
           ['0077_deal_without_contact', 'Success'],
+          ['0078_line_discount_tax_comment', 'Success'],
           ['0079_fields_from_pipedrive', 'Success'],
         ])
       } finally {
@@ -3482,6 +3485,7 @@ describe('схема и изоляция проектов', () => {
           ['0075_phones_as_entered', 'Success'],
           ['0076_team_without_lead', 'Success'],
           ['0077_deal_without_contact', 'Success'],
+          ['0078_line_discount_tax_comment', 'Success'],
           ['0079_fields_from_pipedrive', 'Success'],
         ])
         const { rows } = await sql<{
