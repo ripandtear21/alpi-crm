@@ -9,7 +9,8 @@ import {
   savedListFilter,
 } from '../contacts/list.ts'
 import type { TaskScopeRole } from '../tasks/scope.ts'
-import { compileFilter, projectTimezone, readFilterParam } from './compile.ts'
+import type { TimeZones } from '../time-zone/zones.ts'
+import { compileFilter, readFilterParam } from './compile.ts'
 import { type CatalogField, loadConditionCatalog, mentionsCustom } from './custom.ts'
 
 // Фильтр списка задач (тикет crm-filters/17; .scratch/crm-filters/spec.md, «Фильтры задач»,
@@ -35,8 +36,6 @@ export interface TaskListFilter {
   filter: FilterGroup
   /** Пользовательские поля сделки, контакта и организации, видимые роли (loadConditionCatalog). */
   custom: readonly CatalogField[]
-  /** Часовой пояс проекта: в нём считаются относительные даты. */
-  timezone: string
   /** Только с `filter_id`: сколько условий сохранённого фильтра не применено. */
   unavailableConditions?: number
 }
@@ -71,7 +70,6 @@ export async function readTaskListFilter(
   return ok({
     filter,
     custom,
-    timezone: await projectTimezone(db, c.get('projectId')),
     ...(applied ? { unavailableConditions: applied.value.unavailableConditions } : {}),
   })
 }
@@ -87,11 +85,12 @@ export function taskFilterWhere(
   list: TaskListFilter,
   viewer: TaskFilterViewer,
   now: Date,
+  zones: TimeZones,
 ): RawBuilder<SqlBool> {
   return compileFilter('tasks', list.filter, {
     actorId: viewer.actorId,
     custom: list.custom,
-    timezone: list.timezone,
+    zones,
     now,
     tasks: { permissions: viewer.permissions, viewer: viewer.viewer },
   })

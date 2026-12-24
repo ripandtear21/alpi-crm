@@ -20,6 +20,7 @@ import type { ContactListPage } from '../contacts/list.ts'
 import type { DealsPage } from '../deals/board.ts'
 import type { OrganizationListPage } from '../organizations/list.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter, dealRottenSinceSql } from './compile.ts'
 
 /** Часовой пояс проектов по умолчанию (migrations/0001_project_isolation.ts). */
@@ -293,7 +294,7 @@ describe('списки и фильтры', () => {
                 { field: 'createdAt', op: 'lt', value: '2026-01-01T00:00:00Z' },
               ],
             },
-            { actorId: 'me-id', timezone: KYIV },
+            { actorId: 'me-id', zones: zonesOf(KYIV, null) },
           ),
         )
         .compile()
@@ -369,7 +370,7 @@ describe('списки и фильтры', () => {
             const { sql: text, parameters } = h.appDb
               .selectFrom(tables[entity])
               .select('id')
-              .where(compileFilter(entity, parsed.filter, { actorId: 'me-id', timezone: KYIV }))
+              .where(compileFilter(entity, parsed.filter, { actorId: 'me-id', zones: zonesOf(KYIV, null) }))
               .compile()
             if (VALUELESS_OPERATORS.includes(op) || spec.type === 'boolean') continue
             const flat = parameters.flatMap((p) => (Array.isArray(p) ? p : [p]))
@@ -397,7 +398,7 @@ describe('списки и фильтры', () => {
           compileFilter(
             'deals',
             { and: [{ field: 'owner', op: 'eq', value: 'me' }] },
-            { actorId: 'viewer-marker', timezone: KYIV },
+            { actorId: 'viewer-marker', zones: zonesOf(KYIV, null) },
           ),
         )
         .compile()
@@ -1024,7 +1025,7 @@ describe('списки и фильтры', () => {
         .where(
           compileFilter('deals', parsed.filter, {
             actorId: admin.id,
-            timezone,
+            zones: zonesOf(timezone, null),
             now: new Date(now),
           }),
         )
@@ -1130,7 +1131,7 @@ describe('списки и фильтры', () => {
         .where(
           compileFilter('deals', filter, {
             actorId: 'me-id',
-            timezone: 'Asia/Kolkata',
+            zones: zonesOf('Asia/Kolkata', null),
             now: new Date(NOW),
           }),
         )

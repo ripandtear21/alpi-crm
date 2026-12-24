@@ -37,7 +37,7 @@ import { type CustomNames, customCell, customHeaders, loadCustomNames } from '..
 import { exportPortions } from '../export/portion.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import { closedRefs } from '../filters/closed-refs.ts'
-import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
+import { compileFilter, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
   afterPosition,
@@ -61,6 +61,15 @@ import {
   savedFilterViewer,
 } from '../saved-filters/store.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
+import {
+  cursorZone,
+  exportZone,
+  ownDay,
+  pageZones,
+  requestZones,
+  type TimeZones,
+  viewerClockSql,
+} from '../time-zone/zones.ts'
 import { listValueNames } from '../value-lists/value-lists.ts'
 import { BIRTHDAY_DAY } from './birthdays.ts'
 import { type Ctx, fail, type Outcome, ok, type Refusal, readLimit, refuse, UUID } from './http.ts'
@@ -250,8 +259,8 @@ export interface ContactListQuery {
   filter: FilterGroup | undefined
   /** Пользовательские поля, которые видит пользователь (filters/custom.ts). */
   custom: readonly CatalogField[]
-  /** Часовой пояс проекта: в нём фильтр считает относительные даты (тикет crm-filters/13). */
-  timezone: string
+  /** Пояса запроса (time-zone/zones.ts): «сегодня» фильтра и день задачи — смотрящего. */
+  zones: TimeZones
   sort: ContactSort
   cursor?: PagePosition
   limit: number
@@ -351,11 +360,13 @@ export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQu
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
   const counted = readCounted(c.req.query('columns'), custom)
   if (!counted.ok) return counted
-  const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
+  // Список дочитывается в поясе первой страницы (time-zone/zones.ts).
+  const zones = await pageZones(c.get('db'), await requestZones(c), rawCursor)
+  if (!zones) return invalid('cursor')
   return ok({
     filter: bothFilters(filter.filter, applied?.value.filter),
     custom,
-    timezone,
+    zones,
     sort,
     limit,
     counted: counted.value,
@@ -367,7 +378,7 @@ export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQu
 /** Контакты в охвате, не в корзине, по фильтру. */
 function baseQuery(
   ctx: ContactListContext,
-  { filter, custom, timezone }: Pick<ContactListQuery, 'filter' | 'custom' | 'timezone'>,
+  { filter, custom, zones }: Pick<ContactListQuery, 'filter' | 'custom' | 'zones'>,
 ) {
   let query = ctx.db
     .selectFrom('contact')
@@ -378,7 +389,7 @@ function baseQuery(
     // (тикет crm-filters/22): без них построитель закрывает их по умолчанию.
     const tasks = { permissions: ctx.permissions, viewer: ctx.viewer }
     query = query.where(
-      compileFilter('contacts', filter, { actorId: ctx.actorId, custom, timezone, tasks }),
+      compileFilter('contacts', filter, { actorId: ctx.actorId, custom, zones, tasks }),
     )
   }
   return query
@@ -390,10 +401,10 @@ function baseQuery(
  */
 export async function contactListRows(
   ctx: ContactListContext,
-  { filter, custom: catalog, timezone, sort, cursor, limit }: ContactListQuery,
+  { filter, custom: catalog, zones, sort, cursor, limit }: ContactListQuery,
 ) {
   const key = sortKey(sort, catalog)
-  let query = baseQuery(ctx, { filter, custom: catalog, timezone })
+  let query = baseQuery(ctx, { filter, custom: catalog, zones })
     .selectAll('contact')
     // Имя владельца — тем же запросом, без запроса на строку.
     .select(OWNER_NAME.as('owner_name'))
@@ -410,7 +421,11 @@ export async function contactListRows(
   const last = page.at(-1)
   const nextCursor =
     rows.length > limit && last
-      ? encodePageCursor(sortName(sort), { v: last.sort_value, id: last.id })
+      ? encodePageCursor(sortName(sort), {
+          v: last.sort_value,
+          id: last.id,
+          ...cursorZone(zones),
+        })
       : null
   return { rows: page, next_cursor: nextCursor }
 }
@@ -426,6 +441,7 @@ export async function loadCounted(
   ctx: ContactListContext,
   ids: readonly string[],
   columns: readonly ContactCountedColumn[],
+  zones: TimeZones,
 ): Promise<Map<string, ContactCounted>> {
   const result = new Map<string, ContactCounted>()
   if (ids.length === 0 || columns.length === 0) return result
@@ -433,7 +449,7 @@ export async function loadCounted(
   const wantTask = columns.includes('nextTaskDate')
   const [deals, tasks] = await Promise.all([
     wantDeals ? countDeals(ctx, ids) : new Map<string, { open: number; closed: number }>(),
-    wantTask ? nextTaskDates(ctx, ids) : new Map<string, string | null>(),
+    wantTask ? nextTaskDates(ctx, ids, zones) : new Map<string, string | null>(),
   ])
   for (const id of ids) {
     const counted: ContactCounted = {}
@@ -481,11 +497,19 @@ async function countDeals(
  * запросом с группировкой: задачи не в корзине, в охвате чтения задач (без права «задачі:
  * дивитись» — ни одной). Просроченная задача — тоже ближайшая, как в Pipedrive. Задачи есть, но все
  * без даты — null; задач нет — контакта в ответе нет.
+ *
+ * Это один день без времени, поэтому своими часами его экран не покажет: у задачи со временем это
+ * день смотрящего (тикет crm-build/34).
  */
 async function nextTaskDates(
   ctx: ContactListContext,
   ids: readonly string[],
+  zones: TimeZones,
 ): Promise<Map<string, string | null>> {
+  const day = ownDay(zones)
+    ? sql`least(min(t.start_date) filter (where t.start_time is null),
+        cast(${viewerClockSql(sql`min(t.start_date + t.start_time)`, zones)} as date))`
+    : sql`min(t.start_date)`
   const rows = await ctx.db
     .selectFrom('task_contact as tc')
     .innerJoin('task as t', (join) =>
@@ -493,7 +517,7 @@ async function nextTaskDates(
     )
     .select('tc.contact_id')
     // date — текстом: иначе драйвер сдвинет её часовым поясом.
-    .select(sql<string | null>`to_char(min(t.start_date), 'YYYY-MM-DD')`.as('start_date'))
+    .select(sql<string | null>`to_char(${day}, 'YYYY-MM-DD')`.as('start_date'))
     .where('tc.contact_id', 'in', ids)
     .where('t.done_at', 'is', null)
     .where('t.deleted_at', 'is', null)
@@ -548,7 +572,7 @@ export async function listContactsPage(
     'contact',
     page.map((row) => row.custom),
   )
-  const counted = await loadCounted(ctx, ids, query.counted ?? [])
+  const counted = await loadCounted(ctx, ids, query.counted ?? [], query.zones)
   return {
     data: page.map((row, index) => ({
       id: row.id,
@@ -576,7 +600,7 @@ export async function listContactsPage(
 
 export async function countContacts(
   ctx: ContactListContext,
-  query: Pick<ContactListQuery, 'filter' | 'custom' | 'timezone'>,
+  query: Pick<ContactListQuery, 'filter' | 'custom' | 'zones'>,
 ): Promise<ListCount> {
   return countRows(ctx.db, baseQuery(ctx, query).select('contact.id'))
 }
@@ -658,7 +682,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
   const ctx = await contactListContext(c)
   const query = await readContactListQuery(c)
   if (!query.ok) return fail(c, query)
-  const { filter, custom: catalog, timezone, sort, cursor: start, counted = [] } = query.value
+  const { filter, custom: catalog, zones, sort, cursor: start, counted = [] } = query.value
   const chosen = readColumns('contacts', c.req.query('columns'), catalog)
   if (!chosen.ok) {
     return fail(
@@ -676,7 +700,13 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
   const languages = await listValueNames(ctx.db, c.get('projectId'), 'contactLanguages')
   await recordInRequest(c, {
     action: 'export.downloaded',
-    details: { list: 'contacts', columns, sort: sortName(sort), ...(filter ? { filter } : {}) },
+    details: {
+      list: 'contacts',
+      columns,
+      sort: sortName(sort),
+      ...(filter ? { filter } : {}),
+      ...exportZone(zones),
+    },
   })
   const portion = exportPortions(c, rootDb)
   async function* rows(): AsyncGenerator<string> {
@@ -693,7 +723,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
           {
             filter,
             custom: catalog,
-            timezone,
+            zones,
             sort,
             limit: EXPORT_BATCH,
             // Только колонки выгрузки (readContactListQuery разобрал те же `columns`).

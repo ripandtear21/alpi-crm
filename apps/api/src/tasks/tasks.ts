@@ -17,7 +17,13 @@ import { type PermissionsEnv, requirePermission } from '../middleware/permission
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { checkListValue } from '../value-lists/value-lists.ts'
-import { listTasks, type TaskListQuery, taskOwners, withLinkNames } from './list.ts'
+import {
+  listTasks,
+  type TaskListQuery,
+  taskListZones,
+  taskOwners,
+  withLinkNames,
+} from './list.ts'
 import {
   completeTaskRoute,
   createTaskRoute,
@@ -111,7 +117,7 @@ interface TaskValues {
 }
 
 /** Дата `date`, сдвинутая на столько дней, на сколько `to` позже `from`. */
-function shiftDate(date: string, from: string, to: string): string {
+export function shiftDate(date: string, from: string, to: string): string {
   const delta = Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)
   return new Date(Date.parse(`${date}T00:00:00Z`) + delta).toISOString().slice(0, 10)
 }
@@ -539,7 +545,15 @@ export function tasksRoutes() {
       const filter = await readTaskListFilter(c)
       if (!filter.ok) return typed(fail(c, filter))
       const query = c.req.valid('query') as TaskListQuery
-      const page = await listTasks(await taskContext(c), query, undefined, filter.value)
+      const zones = await taskListZones(c, query.cursor, filter.value !== undefined)
+      if (!zones.ok) return typed(fail(c, zones))
+      const page = await listTasks(
+        await taskContext(c),
+        query,
+        zones.value,
+        undefined,
+        filter.value,
+      )
       return typed(
         respond(
           c,

@@ -11,6 +11,7 @@ import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import { compileFilter } from '../filters/compile.ts'
 import { createPipedriveClient, type PipedriveClient } from '../pipedrive-filters/client.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { withSyncProject } from './context.ts'
 import { guardRepeatedPages } from './entities.ts'
 import {
@@ -259,7 +260,7 @@ async function stageWas(projectId: string, stageId: string): Promise<string[]> {
   const parsed = parseFilter('deals', { and: [{ field: 'stage', op: 'was', value: [stageId] }] })
   expect(parsed.ok).toBe(true)
   if (!parsed.ok) return []
-  const where = compileFilter('deals', parsed.filter, { actorId: null, timezone: 'Europe/Kyiv' })
+  const where = compileFilter('deals', parsed.filter, { actorId: null, zones: zonesOf('Europe/Kyiv', null) })
   const rows = await withProject(app, projectId, (trx) =>
     trx.selectFrom('deal').select('deal.id as id').where(where).execute(),
   )

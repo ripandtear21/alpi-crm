@@ -5,6 +5,7 @@ import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { type BoardDeal, type DealsPage, listDealsPage } from './board.ts'
 
 // Основной контакт с телефонами и email в строке списка сделок (`include=contact`, тикет
@@ -395,7 +396,7 @@ describe('include=contact в списке сделок', () => {
           {
             status: 'any',
             archived: 'false',
-            timezone: 'Europe/Kyiv',
+            zones: zonesOf('Europe/Kyiv', null),
             pipelineId: pipeline.id,
           },
           { limit, sort: { column: 'title', direction: 'asc' }, includeContact },

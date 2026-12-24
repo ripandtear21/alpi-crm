@@ -5,18 +5,10 @@
 export type IsoDate = string
 
 /**
- * Дата «сегодня» в часовом поясе `timezone` (IANA, например `Europe/Kyiv`) на момент `now`.
+ * Дата «сегодня» в часовом поясе — общий модуль сервера и экрана (packages/shared/src/time-zone).
  * Часы подставляются в тестах; `rateOn` сегодняшнюю дату не вычисляет — её передаёт вызывающий.
  */
-export function todayIn(timezone: string, now: Date = new Date()): IsoDate {
-  // Локаль en-CA форматирует дату как ГГГГ-ММ-ДД.
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now)
-}
+export { todayIn } from '@alpi/shared'
 
 /** Дата на `days` дней позже (отрицательное — раньше). */
 export function addDays(date: IsoDate, days: number): IsoDate {

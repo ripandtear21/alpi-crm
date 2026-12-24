@@ -24,6 +24,7 @@ import { loadMemberAccess } from '../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { problemFields } from '../testing/problem.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 import { loadFilterCatalog } from './custom.ts'
 
@@ -671,7 +672,7 @@ describe('пользовательские поля в списках и фил�
                 { field: `custom.${field.rng?.id}`, op: 'includes', value: '2026-04-24' },
               ],
             },
-            { actorId: 'me-id', custom: catalog, timezone: KYIV },
+            { actorId: 'me-id', custom: catalog, zones: zonesOf(KYIV, null) },
           ),
         )
         .compile()
@@ -1071,7 +1072,7 @@ describe('пользовательские поля в списках и фил�
           compileFilter(
             'deals',
             { and: [{ field: `custom.${field.one?.id}`, op: 'in', value: [o1 ?? ''] }] },
-            { actorId: admin.id, custom: catalog, timezone: KYIV },
+            { actorId: admin.id, custom: catalog, zones: zonesOf(KYIV, null) },
           ),
         )
         .compile()
@@ -1614,7 +1615,7 @@ describe('пользовательские поля в списках и фил�
             compileFilter(
               'deals',
               { and: [{ field: `custom.${numC}`, op: 'eq', value: 4242 }] },
-              { actorId: admin.id, custom: catalog, timezone: KYIV },
+              { actorId: admin.id, custom: catalog, zones: zonesOf(KYIV, null) },
             ),
           )
           .explain('json')

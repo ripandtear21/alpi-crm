@@ -9,6 +9,7 @@ import {
 } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 
 // Встроенные фильтры сделок (тикет crm-filters/06) на настоящем PostgreSQL: проект, созданный
@@ -222,7 +223,7 @@ describe('встроенные фильтры сделок', () => {
         .selectFrom('deal')
         .select('deal.id')
         .where(
-          compileFilter('deals', filter, { actorId: admin.id, timezone: KYIV, now: new Date(now) }),
+          compileFilter('deals', filter, { actorId: admin.id, zones: zonesOf(KYIV, null), now: new Date(now) }),
         )
         .execute(),
     )

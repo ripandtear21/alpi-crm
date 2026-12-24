@@ -132,7 +132,7 @@ async function prepare(
 ): Promise<BulkAction | null> {
   const job = await trx
     .selectFrom('bulk_job')
-    .select(['id', 'project_id', 'initiator_id', 'action', 'selection', 'params'])
+    .select(['id', 'project_id', 'initiator_id', 'action', 'selection', 'params', 'time_zone'])
     .select(['record_ids', 'status'])
     .where('id', '=', bulkJobId)
     .forUpdate()
@@ -200,6 +200,7 @@ async function runPortion(
       'project_id',
       'initiator_id',
       'params',
+      'time_zone',
       'status',
       'processed',
       'total',
@@ -336,6 +337,7 @@ async function context(
     project_id: string
     initiator_id: string
     params: Record<string, unknown>
+    time_zone: string | null
   },
   access: MemberAccess,
 ): Promise<BulkContext> {
@@ -346,5 +348,6 @@ async function context(
     access,
     viewer: await resolveViewer(trx, job.initiator_id, PROJECT_TEAMS, access.permissions.pipelines),
     params: job.params,
+    timeZone: job.time_zone,
   }
 }

@@ -43,12 +43,17 @@ describe('разбор изменения настроек', () => {
         value: { nextTaskDays },
       })
     }
+    for (const timeZone of ['Europe/Kiev', 'America/Argentina/Buenos_Aires', 'UTC', null]) {
+      expect(parsePreferencesUpdate({ timeZone })).toEqual({ ok: true, value: { timeZone } })
+    }
     const all = {
       language: 'ru',
       dateFormat: 'us',
       timeFormat: '12h',
       nextTaskPrompt: false,
       nextTaskDays: 5,
+      timeZone: 'Europe/Madrid',
+      timeZoneOffered: 'Asia/Tokyo',
     }
     expect(parsePreferencesUpdate(all)).toEqual({ ok: true, value: all })
   })
@@ -76,6 +81,13 @@ describe('разбор изменения настроек', () => {
       [{ nextTaskDays: 1.5 }, 'nextTaskDays'],
       [{ nextTaskDays: '1' }, 'nextTaskDays'],
       [{ nextTaskDays: null }, 'nextTaskDays'],
+      [{ timeZone: '' }, 'timeZone'],
+      [{ timeZone: 'Europe/Atlantis' }, 'timeZone'],
+      // JavaScript их понимает, а PostgreSQL — иначе: `+03:00` у него к западу, `EET` — без лета.
+      [{ timeZone: '+03:00' }, 'timeZone'],
+      [{ timeZone: 'EET' }, 'timeZone'],
+      [{ timeZoneOffered: null }, 'timeZoneOffered'],
+      [{ projectTimeZone: 'Europe/Madrid' }, 'projectTimeZone'],
       [{ dateFormat: 'us', theme: 'dark' }, 'theme'],
       [{ userId: 'someone-else', language: 'ru' }, 'userId'],
     ]

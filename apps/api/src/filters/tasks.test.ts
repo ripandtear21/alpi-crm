@@ -9,6 +9,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskScopeRole } from '../tasks/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 
 // Условия фильтра задач (тикет crm-filters/17): поля задачи, её сделки `deal.*`, любого контакта
@@ -204,7 +205,7 @@ describe('условия фильтра задач (crm-filters/17)', () => {
         .where(
           compileFilter('tasks', parsed.filter, {
             actorId: who.actorId,
-            timezone: KYIV,
+            zones: zonesOf(KYIV, null),
             now: new Date(NOW),
             tasks: who.tasks,
           }),

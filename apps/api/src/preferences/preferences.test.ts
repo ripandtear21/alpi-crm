@@ -17,7 +17,13 @@ const DEFAULTS: UserPreferences = {
   // Прежнее поведение окна «Запланувати наступну задачу» (тикет crm-tasks/20).
   nextTaskPrompt: true,
   nextTaskDays: 1,
+  timeZone: null,
+  timeZoneOffered: null,
+  projectTimeZone: null,
 }
+
+/** То же, когда запрос — в проекте: ответ называет его пояс (тикет crm-build/34). */
+const IN_PROJECT: UserPreferences = { ...DEFAULTS, projectTimeZone: 'Europe/Kyiv' }
 
 describe('личные настройки по сессии', () => {
   let h: ApiHarness
@@ -96,7 +102,7 @@ describe('личные настройки по сессии', () => {
 
   it('строки нет — значения по умолчанию, строка не создаётся', async () => {
     expect(await read(alice)).toEqual(DEFAULTS)
-    expect(await read(alice, projectUk)).toEqual(DEFAULTS)
+    expect(await read(alice, projectUk)).toEqual(IN_PROJECT)
     expect(await rowsOf(alice.id)).toEqual([])
   })
 
@@ -107,7 +113,7 @@ describe('личные настройки по сессии', () => {
     expect(saved).toEqual({ ...DEFAULTS, language: 'ru', dateFormat: 'us', timeFormat: '12h' })
     expect(await read(alice)).toEqual(saved)
     // Настройки общие для всех проектов пользователя.
-    expect(await read(alice, projectUk)).toEqual(saved)
+    expect(await read(alice, projectUk)).toEqual({ ...saved, projectTimeZone: 'Europe/Kyiv' })
     const again = await newSession(alice)
     expect(await read(again)).toEqual(saved)
 
@@ -262,14 +268,14 @@ describe('личные настройки по сессии', () => {
     })
 
     it('язык не выбран — project.default_locale текущего проекта; без проекта — украинский', async () => {
-      expect(await read(carol, projectRu)).toEqual({ ...DEFAULTS, language: 'ru' })
-      expect(await read(carol, projectUk)).toEqual(DEFAULTS)
+      expect(await read(carol, projectRu)).toEqual({ ...IN_PROJECT, language: 'ru' })
+      expect(await read(carol, projectUk)).toEqual(IN_PROJECT)
       expect(await read(carol)).toEqual(DEFAULTS)
       // Сохранение форматов язык не фиксирует: он по-прежнему из проекта.
       expect(
         await json<UserPreferences>(await save(carol, { dateFormat: 'us' }, projectRu)),
-      ).toEqual({ ...DEFAULTS, language: 'ru', dateFormat: 'us' })
-      expect(await read(carol, projectUk)).toEqual({ ...DEFAULTS, dateFormat: 'us' })
+      ).toEqual({ ...IN_PROJECT, language: 'ru', dateFormat: 'us' })
+      expect(await read(carol, projectUk)).toEqual({ ...IN_PROJECT, dateFormat: 'us' })
       expect((await rowsOf(carol.id))[0]?.language).toBeNull()
     })
 
@@ -279,7 +285,7 @@ describe('личные настройки по сессии', () => {
       await json(await save(carol, { language: 'ru' }))
       expect((await read(carol, projectUk)).language).toBe('ru')
       expect(await json<UserPreferences>(await save(carol, { language: null }, projectRu))).toEqual(
-        { ...DEFAULTS, language: 'ru', dateFormat: 'us' },
+        { ...IN_PROJECT, language: 'ru', dateFormat: 'us' },
       )
       expect((await read(carol, projectUk)).language).toBe('uk')
     })

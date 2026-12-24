@@ -32,6 +32,11 @@ export type ProjectEnv = {
       projectId: string
       /** Кто выполняет запрос: пользователь или ключ API (тикет crm-api/01). */
       actor: RequestActor
+      /**
+       * Личный пояс автора (`user_preference.time_zone`, тикет crm-build/34); null — не выбран или
+       * это ключ API: действует пояс проекта (time-zone/zones.ts).
+       */
+      timeZone: string | null
       /** Транзакция с выставленным проектом: все запросы обработчика — через неё. */
       db: Transaction<Database>
     }
@@ -73,17 +78,20 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
         // project_id в условии — не замена политике, а вторая линия: решение о доступе не
         // держится на одном механизме.
         const row = await trx
-          .selectFrom('project_member')
-          .select('id')
-          .where('project_id', '=', projectId)
-          .where('user_id', '=', session.user.id)
+          .selectFrom('project_member as m')
+          // Личный пояс — тем же запросом: лишнего нет ни у кого (тикет crm-build/34).
+          .leftJoin('user_preference as p', 'p.user_id', 'm.user_id')
+          .select(['m.id', 'p.time_zone'])
+          .where('m.project_id', '=', projectId)
+          .where('m.user_id', '=', session.user.id)
           // Отключённое участие (тикет crm-foundation/06) — как его отсутствие.
-          .where('disabled_at', 'is', null)
+          .where('m.disabled_at', 'is', null)
           .executeTakeFirst()
         if (!row) return
         member = true
         c.set('projectId', projectId)
         c.set('actor', { type: 'user', userId: session.user.id })
+        c.set('timeZone', row.time_zone)
         c.set('db', trx)
         if (SAFE_METHODS.has(c.req.method)) await limitReadQueries(trx, readTimeoutMs)
         await next()
@@ -163,6 +171,7 @@ async function apiKeyProjectContext(
     await withProject(db, apiKey.projectId, async (trx) => {
       c.set('projectId', apiKey.projectId)
       c.set('actor', { type: 'api_key', apiKeyId: apiKey.id })
+      c.set('timeZone', null)
       c.set('db', trx)
       const operationId = SAFE_METHODS.has(c.req.method) ? null : randomUUID()
       if (operationId) {

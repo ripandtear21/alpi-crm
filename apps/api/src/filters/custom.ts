@@ -30,7 +30,7 @@ import {
   relativeDayRange,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { todayIn } from '../rates/dates.ts'
+import { type TimeZones, viewerToday } from '../time-zone/zones.ts'
 import type { SortKey } from './page.ts'
 
 // Пользовательские поля в фильтре, колонках, сортировке и выгрузке списков (тикет
@@ -273,16 +273,16 @@ export function meOf(actorId: string | null): string {
   return actorId
 }
 
-/** Часовой пояс проекта и момент запроса: по ним считаются относительные даты. */
+/** Пояса запроса и его момент: по ним считаются относительные даты. */
 export interface FilterClock {
-  timezone: string
+  zones: TimeZones
   now: Date
 }
 
 /**
  * Условие по пользовательскому полю `field` (условие уже проверено parseFilter с каталогом).
  * `me` — id того, кто смотрит список: значение «я» у поля «пользователь»; null — ключ API.
- * `clock` — пояс проекта и момент запроса для относительных дат (тикет crm-filters/13).
+ * `clock` — пояса и момент запроса для относительных дат (тикет crm-filters/13).
  */
 export function compileCustomCondition(
   table: RecordTable,
@@ -309,7 +309,7 @@ export function compileCustomCondition(
   if (condition.op === 'empty') return sql<SqlBool>`(not ${value.present})`
   if (condition.op === 'not_empty') return value.present
   if (isRelativeDate(condition.value)) {
-    // Дата пользовательского поля — текст ГГГГ-ММ-ДД: границы — дни в поясе проекта, тоже текстом.
+    // Дата пользовательского поля — текст ГГГГ-ММ-ДД: границы — дни смотрящего, тоже текстом.
     const build = relativeDaySql(condition.op, condition.value, clock)
     main = build(value.text)
     // «Не …» включает записи без значения, а «час неактивності» зависит от этапа каждой сделки:
@@ -414,11 +414,10 @@ export function compileCustomCondition(
 
 // ---- Относительные даты (тикет crm-filters/13) ---------------------------------------------
 //
-// Правило (packages/shared/src/filters/relative.ts) считается на момент запроса `now` в поясе
-// проекта: промежуток дней `[начало, конец)` — полночи этих дней в поясе проекта, момент — сам
-// момент. Пояс, дни и момент — параметры запроса. Здесь, а не в compile.ts: те же выражения
-// нужны условиям по пользовательским полям (compileCustomCondition), а compile.ts импортирует
-// этот файл.
+// Правило (packages/shared/src/filters/relative.ts) считается на момент запроса `now`: «сегодня» —
+// день смотрящего (time-zone/zones.ts, тикет crm-build/34), «час неактивности» — пояс проекта.
+// Пояс, дни и момент — параметры запроса. Здесь, а не в compile.ts: те же выражения нужны
+// условиям по пользовательским полям (compileCustomCondition), а compile.ts импортирует этот файл.
 
 const zone = (timezone: string) => sql`cast(${timezone} as text)`
 const instant = (now: Date) => sql`cast(${now.toISOString()} as timestamptz)`
@@ -528,22 +527,22 @@ export function pointCondition(
 
 /**
  * Условие по дате-дню пользовательского поля или дню рождения контакта (текст ГГГГ-ММ-ДД,
- * сравнивается как текст) с относительной датой `value`: для выражения значения в `custom` и для столбца копии. Момент
- * сравнивается своим днём в поясе проекта.
+ * сравнивается как текст) с относительной датой `value`: для выражения значения в `custom` и для
+ * столбца копии. «Зараз» — днём смотрящего, «час неактивності» — днём в поясе проекта.
  */
 export function relativeDaySql(
   op: FilterOperator,
   value: RelativeDate,
-  { timezone, now }: FilterClock,
+  { zones, now }: FilterClock,
 ): (column: RawBuilder<unknown>) => RawBuilder<SqlBool> {
   if (isRelativeMoment(value)) {
     const day =
       value.relative === 'now'
-        ? asText(todayIn(timezone, now))
-        : sql`to_char(${rottingThresholdSql(now, timezone)} at time zone ${zone(timezone)}, ${asText('YYYY-MM-DD')})`
+        ? asText(viewerToday(zones, now))
+        : sql`to_char(${rottingThresholdSql(now, zones.project)} at time zone ${zone(zones.project)}, ${asText('YYYY-MM-DD')})`
     return (column) => pointCondition(column, op, day)
   }
-  const { start, end } = relativeDayRange(value, todayIn(timezone, now))
+  const { start, end } = relativeDayRange(value, viewerToday(zones, now))
   return (column) =>
     rangeCondition(
       column,

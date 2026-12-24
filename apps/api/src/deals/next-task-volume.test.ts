@@ -2,6 +2,7 @@ import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { nextTaskStateSql } from './next-task.ts'
 
 // Фильтр «Наступна задача» на большом объёме (тикет crm-tasks/16): состояние метки не читает проект
@@ -86,7 +87,7 @@ describe(`фильтр следующей задачи: ${DEALS} сделок`, 
     }
     const plan = await withProject(h.appDb, project, (trx) =>
       sql`explain (costs off) select deal.id from deal
-        where ${nextTaskStateSql(new Date(), 'Europe/Kyiv')} = 'none'`.execute(trx),
+        where ${nextTaskStateSql(new Date(), zonesOf('Europe/Kyiv', null))} = 'none'`.execute(trx),
     )
     expect(JSON.stringify(plan.rows)).not.toMatch(/ on project\b/)
   })
@@ -104,7 +105,7 @@ describe(`фильтр следующей задачи: ${DEALS} сделок`, 
         withProject(h.appDb, project, (trx) =>
           which === 'новый'
             ? sql`select count(*) from deal where deal.status = 'open'
-                and ${nextTaskStateSql(new Date(), 'Europe/Kyiv')} = 'none'`.execute(trx)
+                and ${nextTaskStateSql(new Date(), zonesOf('Europe/Kyiv', null))} = 'none'`.execute(trx)
             : sql`select count(*) from deal where deal.status = 'open' and
                 (select min(t.start_date + coalesce(t.start_time, time '23:59:59.999999'))
                   at time zone 'Europe/Kyiv' from task t where t.project_id = deal.project_id

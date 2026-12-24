@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { SignedInUser } from '../testing/api-harness.ts'
 import { type DealList, startDealList } from '../testing/deal-list-seed.ts'
 import { problemOf } from '../testing/problem.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { type BoardDeal, type DealsPage, listDealsPage } from './board.ts'
 
 // Колонки «дата закриття», «Час оновлення», товары и последняя заявка в списке сделок и выгрузка
@@ -355,7 +356,7 @@ describe('колонки и выгрузка списка сделок', () => {
             scope: { read: 'all', write: 'all' },
             viewer: { userId: s.admin.id, teamUserIds: [], pipelines: 'all' },
           },
-          { status: 'any', archived: 'any', custom: [], timezone: 'Europe/Kyiv' },
+          { status: 'any', archived: 'any', custom: [], zones: zonesOf('Europe/Kyiv', null) },
           { limit, sort: { column: 'title', direction: 'asc' }, columns },
         )
         return { rows: page.data.length, queries }
