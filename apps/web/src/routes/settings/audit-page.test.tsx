@@ -340,6 +340,28 @@ describe('экран журнала', () => {
     )
   })
 
+  it('источник: изменилось другое — «змінено налаштування» (тикет crm-intake/16)', async () => {
+    const updated = {
+      id: '00000000-0000-4000-8000-000000000099',
+      occurredAt: '2026-12-23T12:01:00.000Z',
+      actor: null,
+      apiKey: null,
+      ip: null,
+      action: 'intake_source.updated' as const,
+      entityType: 'intake_source',
+      entityId: '00000000-0000-4000-8000-000000000096',
+      entityName: null,
+      details: {
+        before: { name: 'Консультації', dealMode: 'open_deal' },
+        after: { name: 'Консультації 2', dealMode: 'open_deal' },
+      },
+    }
+    await renderAudit('uk', fakeAuditApi({ first: [updated] }))
+    expect((await rows())[0]).toMatch(
+      /\| Змінено джерело реєстрацій \| Консультації 2: змінено налаштування$/,
+    )
+  })
+
   it('сохранённые фильтры (тикет crm-filters/04): название; у изменения — «было → стало»', async () => {
     const entry = {
       occurredAt: '2026-12-03T12:00:00.000Z',

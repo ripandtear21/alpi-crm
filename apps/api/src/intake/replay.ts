@@ -108,7 +108,6 @@ interface ReplayRow {
   body: string
   source_id: string
   project_id: string
-  pipeline_id: string
   /** Время прихода с микросекундами (курсор). */
   at: string
 }
@@ -124,7 +123,7 @@ function replayBatch(
 ): Promise<ReplayRow[]> {
   return withProject(db, message.projectId, async (trx) => {
     const { rows } = await sql<ReplayRow>`
-      select r.id, r.channel, r.body, s.id as source_id, s.project_id, s.pipeline_id,
+      select r.id, r.channel, r.body, s.id as source_id, s.project_id,
         to_char(r.received_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at
       from inbound_request r
       join intake_source s on s.id = r.intake_source_id and s.project_id = r.project_id
@@ -158,7 +157,7 @@ export async function replayInbound(
   for (;;) {
     const rows = await replayBatch(db, message, last)
     for (const row of rows) {
-      const source = { id: row.source_id, projectId: row.project_id, pipelineId: row.pipeline_id }
+      const source = { id: row.source_id, projectId: row.project_id }
       const handle = row.channel === WEBINAR_VIEW_CHANNEL ? handleWebinarView : handleRegistration
       const answer = await handle(db, source, row.body, { replayOf: row.id })
       counts[answer.outcome]++

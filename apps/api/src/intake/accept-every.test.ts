@@ -374,7 +374,7 @@ describe('заявка принимается всегда', () => {
         })
         .returning('id')
         .executeTakeFirstOrThrow()
-      const intake = { id: source.source.id, projectId: project, pipelineId }
+      const intake = { id: source.source.id, projectId: project }
       const answer = await handleRegistration(h.appDb, intake, raw, { replayOf: id })
       expect([answer.status, answer.outcome]).toEqual([201, 'accepted'])
       const again = await handleRegistration(h.appDb, intake, raw, { replayOf: id })

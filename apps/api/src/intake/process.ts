@@ -28,12 +28,14 @@ import {
   findEmailContact,
   findTailContact,
 } from '../contacts/match.ts'
-import { finishNewDeal, insertDealRow, placement } from '../deals/deals.ts'
+import { finishNewDeal, insertDealRow, type Placement, placement } from '../deals/deals.ts'
 import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
-import { lockActiveMember } from '../members/active-member.ts'
+import { changesCustom, customInsert, customUpdate, finishCustom } from '../fields/values.ts'
+import { lockActiveMember, memberIdByEmail } from '../members/active-member.ts'
 import type { IntakeSource } from './auth.ts'
+import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 
 // Обработка регистрации (тикет crm-intake/06; .scratch/crm-intake/spec.md, «Приём регистраций»;
 // ADR 0003) — одна транзакция проекта источника (`trx`), автор всех изменений — источник:
@@ -50,8 +52,12 @@ import type { IntakeSource } from './auth.ts'
 //    слить, удалить, отдать его телефон другому или изменить другого с тем же номером — тогда
 //    поиск заново (lockMatched). Пустое заполняется, заполненное не перезаписывается.
 // 4. Сделка: открытая неархивная сделка контакта в воронке источника, из нескольких — последняя
-//    изменённая (lockOpenDeal, FOR UPDATE), иначе новая на первом этапе воронки. Существующей
-//    сделке ничего не меняется (ADR 0003). Вторую открытую сделку база не запрещает (тикет
+//    изменённая (lockOpenDeal, FOR UPDATE), иначе новая на этапе, выбранном у источника (не выбран
+//    или удалён — на первом). Воронка, этап и выбор ниже читаются в этой же транзакции: настройку
+//    могли сменить после проверки ключа.
+//    Значения заявки идут в поля сделки по соответствиям источника (тикет crm-intake/16,
+//    intake/deal-fields.ts): у существующей сделки заполняются только пустые, остальное, и этап
+//    тоже, не меняется (ADR 0003). Вторую открытую сделку база не запрещает (тикет
 //    crm-deals/17): две одновременные регистрации одного человека не создают две сделки только
 //    потому, что вторая ждёт первую на ключах контакта или на его строке.
 //    У источника с выбором «всегда новая сделка» (deal_mode, тикет crm-intake/13) сделка всегда
@@ -72,6 +78,8 @@ export type ProcessResult =
       status: 200 | 201
       outcome: 'accepted' | 'repeat'
       body: RegistrationAccepted
+      /** Значения, не попавшие в поля сделки: только для журнала, источнику не отвечаются. */
+      fieldIssues: StoredFieldIssue[]
     }
   | { ok: false; status: 422; code: 'PIPELINE_ARCHIVED' | 'PIPELINE_HAS_NO_STAGES' }
 
@@ -140,6 +148,7 @@ async function repeated(
       contact_created: false,
       warnings: row.id === null || row.deal_id === null ? ['RECORDS_DELETED'] : [],
     },
+    fieldIssues: [],
   }
 }
 
@@ -288,7 +297,7 @@ async function resolveContact(
 function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: string) {
   return trx
     .selectFrom('deal')
-    .select('id')
+    .select(['id', 'custom'])
     .where('primary_contact_id', '=', contactId)
     .where('pipeline_id', '=', pipelineId)
     .where('status', '=', 'open')
@@ -307,13 +316,8 @@ function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: stri
  * до конца транзакции (lockActiveMember); нет — null.
  */
 async function memberByEmail(trx: Kysely<Database>, email: string): Promise<string | null> {
-  const row = await trx
-    .selectFrom('user as u')
-    .innerJoin('project_member as m', 'm.user_id', 'u.id')
-    .select('u.id')
-    .where(sql<string>`lower(u.email)`, '=', email)
-    .executeTakeFirst()
-  return row && (await lockActiveMember(trx, row.id)) ? row.id : null
+  const id = await memberIdByEmail(trx, email)
+  return id !== null && (await lockActiveMember(trx, id)) ? id : null
 }
 
 /**
@@ -352,28 +356,40 @@ async function dealTitle(
   return cutText(`${who} · ${what}`, MAX_TITLE_LENGTH)
 }
 
-/**
- * Открытая сделка контакта для регистрации; null — нужна новая: открытой нет или источник всегда
- * создаёт новую. Выбор читается здесь, а не вместе с ключом: «провести заново» (replay.ts) ключа
- * не проверяет.
- */
-async function openDeal(
-  trx: Kysely<Database>,
-  source: IntakeSource,
-  contactId: string,
-): Promise<{ id: string } | null> {
-  const { deal_mode } = await trx
+/** Воронка, этап и выбор сделки источника, как они настроены сейчас. */
+const sourceSettings = (trx: Kysely<Database>, source: IntakeSource) =>
+  trx
     .selectFrom('intake_source')
-    .select('deal_mode')
+    .select(['pipeline_id', 'stage_id', 'deal_mode'])
     .where('id', '=', source.id)
     .executeTakeFirstOrThrow()
-  if (deal_mode === 'new_deal') return null
-  return (await lockOpenDeal(trx, contactId, source.pipelineId)) ?? null
+
+/**
+ * Куда ставится новая сделка источника: выбранный этап, а не выбран или удалён (предупреждение
+ * STAGE_DELETED) — первый.
+ */
+async function newDealPlacement(
+  trx: Kysely<Database>,
+  settings: { pipeline_id: string; stage_id: string | null },
+  warnings: RegistrationWarning[],
+): Promise<{ ok: true; value: Placement } | Extract<ProcessResult, { ok: false }>> {
+  const { pipeline_id: pipelineId, stage_id: stageId } = settings
+  let place = await placement({ db: trx }, pipelineId, stageId ?? undefined)
+  if (!place.ok && place.code === 'STAGE_NOT_FOUND') {
+    place = await placement({ db: trx }, pipelineId, undefined)
+    warnings.push('STAGE_DELETED')
+  }
+  if (place.ok) return place
+  // Воронку источника удалить нельзя (внешний ключ): остаются архив и «нет этапов».
+  const code =
+    place.code === 'PIPELINE_HAS_NO_STAGES' ? 'PIPELINE_HAS_NO_STAGES' : 'PIPELINE_ARCHIVED'
+  return { ok: false, status: 422, code }
 }
 
 /**
- * Сделка регистрации (шаг 4 тикета): открытая сделка контакта в воронке источника или новая на
- * первом этапе. Ответственный — участник с `owner_email`, только у новой сделки (пункт 5).
+ * Сделка регистрации (шаг 4 тикета): открытая сделка контакта в воронке источника — пустые поля
+ * заполняются из заявки, с историей — или новая. Ответственный — участник с `owner_email`, только
+ * у новой сделки (пункт 5).
  */
 async function resolveDeal(
   author: ChangeAuthor,
@@ -381,20 +397,31 @@ async function resolveDeal(
   contact: ContactRow,
   reg: ParsedRegistration,
   warnings: RegistrationWarning[],
-): Promise<{ ok: true; id: string; created: boolean } | Extract<ProcessResult, { ok: false }>> {
+): Promise<
+  | { ok: true; id: string; created: boolean; fieldIssues: StoredFieldIssue[] }
+  | Extract<ProcessResult, { ok: false }>
+> {
   const trx = author.db
-  const open = await openDeal(trx, source, contact.id)
-  if (open) return { ok: true, id: open.id, created: false }
-  const place = await placement(author, source.pipelineId, undefined)
-  if (!place.ok) {
-    // Воронку источника удалить нельзя (внешний ключ): остаются архив и «нет этапов».
-    return {
-      ok: false,
-      status: 422,
-      code:
-        place.code === 'PIPELINE_HAS_NO_STAGES' ? 'PIPELINE_HAS_NO_STAGES' : 'PIPELINE_ARCHIVED',
+  const settings = await sourceSettings(trx, source)
+  const open =
+    settings.deal_mode === 'new_deal'
+      ? undefined
+      : await lockOpenDeal(trx, contact.id, settings.pipeline_id)
+  const fields = await prepareDealFields(trx, source, reg, open?.custom ?? {})
+  if (fields.issues.length > 0) warnings.push('DEAL_FIELDS_SKIPPED')
+  if (open) {
+    if (changesCustom(fields.write)) {
+      await trx
+        .updateTable('deal')
+        .set({ custom: customUpdate(fields.write), updated_at: sql`now()` })
+        .where('id', '=', open.id)
+        .execute()
+      await finishCustom(author, { type: 'deal', id: open.id }, fields.write, { history: true })
     }
+    return { ok: true, id: open.id, created: false, fieldIssues: fields.issues }
   }
+  const place = await newDealPlacement(trx, settings, warnings)
+  if (!place.ok) return place
   const title = await dealTitle(trx, source, contact, reg.text)
   const ownerId = reg.ownerEmail === null ? null : await memberByEmail(trx, reg.ownerEmail)
   const { id } = await insertDealRow(author, {
@@ -402,10 +429,11 @@ async function resolveDeal(
     placement: place.value,
     contactId: contact.id,
     ownerId,
+    custom: customInsert(fields.write),
   })
   if (reg.ownerGiven && ownerId === null) warnings.push('OWNER_NOT_FOUND')
-  await finishNewDeal(author, id)
-  return { ok: true, id, created: true }
+  await finishNewDeal(author, id, fields.write)
+  return { ok: true, id, created: true, fieldIssues: fields.issues }
 }
 
 /** Обрабатывает регистрацию `reg` источника `source` транзакцией проекта `trx`. */
@@ -510,5 +538,6 @@ export async function processRegistration(
       contact_created: contact.created,
       warnings,
     },
+    fieldIssues: deal.fieldIssues,
   }
 }

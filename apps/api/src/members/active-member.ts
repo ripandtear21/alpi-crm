@@ -36,6 +36,17 @@ export async function lockActiveMember(
   return member !== undefined
 }
 
+/** id участника текущего проекта (и отключённого) с email `email` в нижнем регистре; нет — null. */
+export async function memberIdByEmail(db: Kysely<Database>, email: string): Promise<string | null> {
+  const row = await db
+    .selectFrom('user as u')
+    .innerJoin('project_member as m', 'm.user_id', 'u.id')
+    .select('u.id')
+    .where(sql<string>`lower(u.email)`, '=', email)
+    .executeTakeFirst()
+  return row?.id ?? null
+}
+
 /**
  * Условие на `project_member as m` для списков ответственных: действующие участники, а с
  * `withDisabled` — и отключённые, за которыми ещё есть записи (тикет crm-build/28). Второе — только

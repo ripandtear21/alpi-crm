@@ -47,6 +47,63 @@
   }
 }
 
+/* Соответствия «ключ → поле» в карточке и причины в журнале: по строке на каждое. */
+.intake-sources__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.intake-sources__fields .ui-badge {
+  margin-inline-start: var(--s-1);
+}
+
+/* Окно соответствий: ключ, поле и «убрать» в ряд, на телефоне — друг под другом. */
+.intake-sources__mappings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.intake-sources__mappings > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  align-items: start;
+  padding-bottom: var(--s-3);
+  border-bottom: 1px solid var(--line);
+}
+
+/* Кнопка — на линии полей: над ней нет подписи. */
+.intake-sources__mappings > li > .ui-button {
+  margin-top: 2rem;
+}
+
+.intake-sources__mapping-hidden {
+  margin: 1.75rem 0 0;
+  color: var(--ink-2);
+}
+
+@media (max-width: 40rem) {
+  .intake-sources__mappings > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .intake-sources__mappings > li > .ui-button,
+  .intake-sources__mapping-hidden {
+    justify-self: start;
+    margin-top: 0;
+  }
+}
+
 .intake-sources code {
   overflow-wrap: anywhere;
 }

@@ -1,9 +1,11 @@
 import type {
+  FieldDefinitionSummary,
   InboundOutcome,
   InboundReplayQueued,
   InboundReplayStatus,
   InboundRequestView,
   IntakeSourceCreateInput,
+  IntakeSourceKeys,
   IntakeSourceSummary,
   IntakeSourceUpdateInput,
   IntakeSourceWithKey,
@@ -32,7 +34,11 @@ export interface IntakeSourcesApi {
   /** Воронки проекта: для выбора воронки нового источника. */
   pipelines(projectId: string): Promise<PipelineSummary[]>
   create(projectId: string, input: IntakeSourceCreateInput): Promise<IntakeSourceWithKey>
-  /** Меняет, куда идёт регистрация (тикет crm-intake/13). */
+  /** Действующие поля сделки, которые видит роль; без права смотреть сделки — пусто (403). */
+  dealFields(projectId: string): Promise<FieldDefinitionSummary[]>
+  /** Ключи из последних заявок источника — подсказка для соответствий. */
+  keys(projectId: string, sourceId: string): Promise<string[]>
+  /** Меняет название, воронку, этап, куда идёт регистрация и соответствия полей. */
   update(
     projectId: string,
     sourceId: string,
@@ -84,6 +90,16 @@ export function createIntakeSourcesApi(
     pipelines: (projectId) => send(projectId, 'GET', '/v1/pipelines'),
     create: (projectId, input) => send(projectId, 'POST', base, input),
     update: (projectId, id, input) => send(projectId, 'PATCH', `${base}/${id}`, input),
+    dealFields: async (projectId) => {
+      try {
+        return await send<FieldDefinitionSummary[]>(projectId, 'GET', '/v1/fields?entity=deal')
+      } catch (error) {
+        if (error instanceof RolesApiError && error.status === 403) return []
+        throw error
+      }
+    },
+    keys: async (projectId, id) =>
+      (await send<IntakeSourceKeys>(projectId, 'GET', `${base}/${id}/keys`)).keys,
     reissueKey: (projectId, id) => send(projectId, 'POST', `${base}/${id}/reissue-key`),
     disable: (projectId, id) => send(projectId, 'POST', `${base}/${id}/disable`),
     enable: (projectId, id) => send(projectId, 'POST', `${base}/${id}/enable`),

@@ -126,7 +126,7 @@ describe('экран источников: права', () => {
     expect(screen.queryByRole('button', { name: 'Створити джерело' })).toBeNull()
     // Куда идёт регистрация — видно всем, кто видит источник; меняет только «змінювати».
     expect(card.textContent).toContain('У відкриту угоду клієнта')
-    for (const name of ['Змінити угоду для реєстрації', 'Змінити ключ', 'Вимкнути']) {
+    for (const name of ['Налаштувати', 'Поля угоди', 'Змінити ключ', 'Вимкнути']) {
       expect(within(card).queryByRole('button', { name })).toBeNull()
     }
     expect(within(card).getByRole('button', { name: 'Журнал вхідних' })).toBeTruthy()
@@ -261,16 +261,17 @@ describe('экран источников: ключ', () => {
 const LOAD_FAILED = 'Не вдалося завантажити джерела. Оновіть сторінку.'
 
 describe('экран источников: куда идёт регистрация (тикет crm-intake/13)', () => {
-  const OPEN = 'Змінити угоду для реєстрації'
+  const OPEN = 'Налаштувати'
+  const DEAL_MODE = { name: 'Угода для реєстрації' }
 
   it('выбор меняется в окне источника: карточка показывает новый, API получает его один раз', async () => {
     const api = await renderAt('/settings/intake-sources')
     const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
     fireEvent.click(within(card).getByRole('button', { name: OPEN }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Угода для реєстрації — «Лендинг вебінару»',
+      name: 'Налаштування джерела «Лендинг вебінару»',
     })
-    const select = within(dialog).getByRole('combobox', { name: 'Угода для реєстрації' })
+    const select = within(dialog).getByRole('combobox', DEAL_MODE)
     expect((select as HTMLSelectElement).value).toBe('open_deal')
     expect(dialog.textContent).toContain('якщо їх кілька — до останньої зміненої')
     fireEvent.change(select, { target: { value: 'new_deal' } })
@@ -279,7 +280,7 @@ describe('экран источников: куда идёт регистрац�
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
 
     expect(
-      await screen.findByText('Збережено, куди йдуть реєстрації джерела «Лендинг вебінару».'),
+      await screen.findByText('Налаштування джерела «Лендинг вебінару» збережено.'),
     ).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(card.textContent).toContain('Завжди нова угода'))
@@ -297,7 +298,7 @@ describe('экран источников: куда идёт регистрац�
     const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
     fireEvent.click(within(card).getByRole('button', { name: OPEN }))
     const dialog = await screen.findByRole('dialog')
-    const select = within(dialog).getByRole('combobox') as HTMLSelectElement
+    const select = within(dialog).getByRole('combobox', DEAL_MODE) as HTMLSelectElement
     fireEvent.change(select, { target: { value: 'new_deal' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     expect(await within(dialog).findByText('Немає права на цю дію.')).toBeTruthy()
@@ -312,7 +313,7 @@ describe('экран источников: куда идёт регистрац�
     const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
     fireEvent.click(within(card).getByRole('button', { name: OPEN }))
     const dialog = await screen.findByRole('dialog')
-    const select = within(dialog).getByRole('combobox') as HTMLSelectElement
+    const select = within(dialog).getByRole('combobox', DEAL_MODE) as HTMLSelectElement
     fireEvent.change(select, { target: { value: 'new_deal' } })
     const broken = async () => {
       throw new RolesApiError(500, 'INTERNAL')
@@ -347,7 +348,7 @@ describe('экран источников: куда идёт регистрац�
       name: 'Продажі',
     })) as HTMLOptionElement
     fireEvent.change(pipelines, { target: { value: option.value } })
-    const select = within(dialog).getByRole('combobox', { name: 'Угода для реєстрації' })
+    const select = within(dialog).getByRole('combobox', DEAL_MODE)
     expect((select as HTMLSelectElement).value).toBe('open_deal')
     fireEvent.change(select, { target: { value: 'new_deal' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
@@ -366,9 +367,272 @@ describe('экран источников: куда идёт регистрац�
     await renderAt('/settings/intake-sources', { language: 'ru' })
     const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
     expect(card.textContent).toContain('Сделка для регистрацииВ открытую сделку клиента')
-    fireEvent.click(within(card).getByRole('button', { name: 'Изменить сделку для регистрации' }))
+    fireEvent.click(within(card).getByRole('button', { name: 'Настроить' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByRole('option', { name: 'Всегда новая сделка' })).toBeTruthy()
+  })
+})
+
+describe('экран источников: настройка (тикет crm-intake/16)', () => {
+  const pick = (box: HTMLElement, name: string) =>
+    fireEvent.change(box, {
+      target: {
+        value: (within(box).getByRole('option', { name }) as HTMLOptionElement).value,
+      },
+    })
+  const openDialog = async (button: string) => {
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    fireEvent.click(within(card).getByRole('button', { name: button }))
+    return { card, dialog: await screen.findByRole('dialog') }
+  }
+  const save = (dialog: HTMLElement) =>
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+  const updates = (api: FakeIntakeSourcesApi) =>
+    api.calls.filter((c) => c.method === 'update').map((c) => c.input)
+
+  it('название, воронка и этап меняются; уходит только изменённое, карточка показывает новое', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const { dialog } = await openDialog('Налаштувати')
+    const pipeline = within(dialog).getByRole('combobox', { name: 'Воронка' })
+    await within(pipeline).findByRole('option', { name: 'Заходи' })
+    // Архивной воронки в выборе нет: источник стоит не в ней.
+    expect(within(pipeline).queryByRole('option', { name: /Стара воронка/ })).toBeNull()
+    const stage = within(dialog).getByRole('combobox', { name: 'Етап нової угоди' })
+    pick(stage, 'Зателефонувати')
+    // Другая воронка — свои этапы, прежний выбор сброшен на первый.
+    pick(pipeline, 'Заходи')
+    expect((stage as HTMLSelectElement).value).toBe('')
+    expect(within(stage).queryByRole('option', { name: 'Зателефонувати' })).toBeNull()
+    pick(stage, 'Підтверджено')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Назва/ }), {
+      target: { value: 'Лендинг заходу' },
+    })
+    save(dialog)
+    const card = await screen.findByRole('article', { name: 'Лендинг заходу' })
+    expect(card.textContent).toContain('ВоронкаЗаходи')
+    expect(card.textContent).toContain('Етап нової угодиПідтверджено')
+    const events = api.pipelineList[1]
+    expect(updates(api)).toEqual([
+      { name: 'Лендинг заходу', pipelineId: events?.id, stageId: events?.stages[1]?.id },
+    ])
+  })
+
+  it('другая воронка без выбора этапа — её первый этап, прежний этап с ней не уходит', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [sales, events] = api.pipelineList
+    const chosen = sales?.stages[1]
+    if (!source || !chosen) throw new Error('нет этапа')
+    source.stage = { id: chosen.id, name: chosen.name, deleted: false }
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Налаштувати')
+    const pipeline = within(dialog).getByRole('combobox', { name: 'Воронка' })
+    await within(pipeline).findByRole('option', { name: 'Заходи' })
+    pick(pipeline, 'Заходи')
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([{ pipelineId: events?.id, stageId: null }])
+  })
+
+  it('ничего не изменили — запроса нет; пустое название — причина у поля', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const { dialog } = await openDialog('Налаштувати')
+    const name = within(dialog).getByRole('textbox', { name: /Назва/ })
+    fireEvent.change(name, { target: { value: ' ' } })
+    save(dialog)
+    expect(await within(dialog).findByText('Заповніть поле')).toBeTruthy()
+    fireEvent.change(name, { target: { value: 'Лендинг вебінару' } })
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([])
+  })
+
+  it('этап удалён, воронка в архиве — видно в карточке и окне; название меняется без них', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const archived = api.pipelineList[2]
+    if (!source || !archived) throw new Error('нет источника')
+    source.pipeline = { id: archived.id, name: archived.name }
+    source.stage = { id: '00000000-0000-4000-9701-999999999999', name: 'Дзвінок', deleted: true }
+    await renderAt('/settings/intake-sources', { api })
+    const { card, dialog } = await openDialog('Налаштувати')
+    expect(card.textContent).toContain('Перший етап воронки «Дзвінок» видалено')
+    expect(
+      await within(dialog).findByRole('option', { name: /Стара воронка \(в архіві\)/ }),
+    ).toBeTruthy()
+    expect(dialog.textContent).toContain('Цей етап видалено')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Назва/ }), {
+      target: { value: 'Стара форма' },
+    })
+    save(dialog)
+    await screen.findByRole('article', { name: 'Стара форма' })
+    expect(updates(api)).toEqual([{ name: 'Стара форма' }])
+  })
+
+  it('соответствие добавляется: ключи-подсказки, архивного поля нет, пустая строка — причина', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const { dialog } = await openDialog('Поля угоди')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+    const row = within(dialog).getByRole('listitem', { name: 'Відповідність 1' })
+    save(dialog)
+    expect(await within(row).findAllByText('Заповніть поле')).toHaveLength(2)
+    const key = within(row).getByRole('combobox', { name: /Ключ у реєстрації/ }) as HTMLInputElement
+    await waitFor(() => {
+      const hints = [...(key.list?.options ?? [])].map((option) => option.value)
+      expect(hints.slice(0, 2)).toEqual(['course', 'utm_source'])
+      expect(hints).toContain('webinar')
+      expect(hints.filter((hint) => hint === 'utm_source')).toHaveLength(1)
+    })
+    fireEvent.change(key, { target: { value: 'budget ' } })
+    const field = within(row).getByRole('combobox', { name: /Поле угоди/ })
+    expect(within(field).queryByRole('option', { name: 'Старе поле' })).toBeNull()
+    pick(field, 'Бюджет')
+    // Поле не из воронки источника — подсказка, не запрет.
+    expect(row.textContent).toContain('У воронці джерела це поле не показується.')
+    save(dialog)
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    await waitFor(() => expect(card.textContent).toContain('budget  → Бюджет'))
+    expect(updates(api)).toEqual([
+      { fieldsBefore: [], fields: [{ key: 'budget ', fieldId: api.fields[1]?.id }] },
+    ])
+  })
+
+  it('сломанное и скрытое соответствия: отмечены, нетронутые уходят по id, убранного нет', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [city, , old] = api.fields
+    if (!source || !city || !old) throw new Error('нет полей')
+    source.fields = [
+      { id: 'map-1', key: 'old', field: old, hidden: false, problem: 'field_archived' },
+      { id: 'map-2', key: 'secret', field: null, hidden: true, problem: null },
+      { id: 'map-3', key: 'city', field: city, hidden: false, problem: null },
+    ]
+    await renderAt('/settings/intake-sources', { api })
+    const { card, dialog } = await openDialog('Поля угоди')
+    expect(card.textContent).toContain('old → Старе полене працює: поле в архіві')
+    expect(card.textContent).toContain('secret → поле, якого ваша роль не бачить')
+    const [broken, hidden] = within(dialog).getAllByRole('listitem') as [HTMLElement, HTMLElement]
+    expect(broken.textContent).toContain('Поле «Старе поле» в архіві')
+    expect(
+      (within(broken).getByRole('combobox', { name: /Поле угоди/ }) as HTMLSelectElement).value,
+    ).toBe('')
+    expect(within(hidden).queryByRole('combobox', { name: /Поле угоди/ })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Прибрати «city»' }))
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([
+      { fieldsBefore: ['map-1', 'map-2', 'map-3'], fields: [{ id: 'map-1' }, { id: 'map-2' }] },
+    ])
+  })
+
+  it('у поля сменился тип — поле надо выбрать ещё раз, тогда соответствие уходит новым', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [city] = api.fields
+    if (!source || !city) throw new Error('нет поля')
+    source.fields = [
+      { id: 'map-1', key: 'city', field: city, hidden: false, problem: 'field_type_changed' },
+    ]
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Поля угоди')
+    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    await within(field).findByRole('option', { name: 'Місто' })
+    expect((field as HTMLSelectElement).value).toBe('')
+    expect(dialog.textContent).toContain('Поле «Місто» змінило тип')
+    pick(field, 'Місто')
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([
+      { fieldsBefore: ['map-1'], fields: [{ key: 'city', fieldId: city.id }] },
+    ])
+  })
+
+  it('соответствия успел изменить другой — причина в окне, введённое на месте, чужая правка цела', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [city] = api.fields
+    if (!source || !city) throw new Error('нет поля')
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Поля угоди')
+    const theirs = { id: 'map-9', key: 'theirs', field: city, hidden: false, problem: null }
+    source.fields = [theirs]
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+    const key = within(dialog).getByRole('combobox', { name: /Ключ у реєстрації/ })
+    fireEvent.change(key, { target: { value: 'mine' } })
+    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    await within(field).findByRole('option', { name: 'Місто' })
+    pick(field, 'Місто')
+    save(dialog)
+    expect(await within(dialog).findByText(/тим часом змінив хтось інший/)).toBeTruthy()
+    expect((key as HTMLInputElement).value).toBe('mine')
+    expect((field as HTMLSelectElement).value).toBe(city.id)
+    expect(source.fields).toEqual([theirs])
+  })
+
+  it('поле из группы «только чтение» не предлагается, ключ к нему не правится', async () => {
+    const permissions = fullPermissions()
+    const api = fakeIntakeSourcesApi({ permissions })
+    const [source] = api.sources
+    const [city, budget] = api.fields
+    if (!source || !city || !budget) throw new Error('нет полей')
+    budget.groupId = '00000000-0000-4000-9704-000000000001'
+    permissions.fieldGroups[city.groupId] = 'read'
+    permissions.fieldGroups[budget.groupId] = 'edit'
+    source.fields = [{ id: 'map-1', key: 'city', field: city, hidden: false, problem: null }]
+    await renderAt('/settings/intake-sources', { permissions, api })
+    const { dialog } = await openDialog('Поля угоди')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+    const [first, field] = within(dialog).getAllByRole('combobox', { name: /Поле угоди/ })
+    if (!first || !field) throw new Error('нет строк')
+    await within(field).findByRole('option', { name: 'Бюджет' })
+    expect(within(field).queryByRole('option', { name: 'Місто' })).toBeNull()
+    expect((first as HTMLSelectElement).value).toBe(city.id)
+    const keys = within(dialog).getAllByRole('combobox', { name: /Ключ у реєстрації/ })
+    expect(keys.map((key) => (key as HTMLInputElement).readOnly)).toEqual([true, false])
+  })
+
+  it('роли без «сделки: изменять» поля не предлагаются, даже если группа ей открыта', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.deals = ['view']
+    const api = fakeIntakeSourcesApi({ permissions })
+    const [source] = api.sources
+    const [city] = api.fields
+    if (!source || !city) throw new Error('нет поля')
+    permissions.fieldGroups[city.groupId] = 'edit'
+    source.fields = [{ id: 'map-1', key: 'city', field: city, hidden: false, problem: null }]
+    await renderAt('/settings/intake-sources', { permissions, api })
+    const { dialog } = await openDialog('Поля угоди')
+    const key = within(dialog).getByRole('combobox', { name: /Ключ у реєстрації/ })
+    await waitFor(() => expect((key as HTMLInputElement).readOnly).toBe(true))
+    const field = within(dialog).getByRole('combobox', { name: /Поле угоди/ })
+    expect(within(field).getAllByRole('option')).toHaveLength(2)
+  })
+
+  it('журнал: каждое незаполненное поле — с причиной, скрытое — без названия', async () => {
+    const api = fakeIntakeSourcesApi()
+    const row = api.journal.get(api.sources[0]?.id ?? '')?.[1]
+    const [city] = api.fields
+    if (!row || !city) throw new Error('нет строки')
+    row.warnings = ['STAGE_DELETED', 'DEAL_FIELDS_SKIPPED']
+    row.fieldIssues = [
+      { key: 'city', field: city, reason: 'unknown_option' },
+      { key: 'gone', field: null, reason: 'field_deleted' },
+      { key: 'secret', field: null, reason: null },
+    ]
+    await renderAt('/settings/intake-sources', { api })
+    const log = await openJournal()
+    const list = await within(log).findByRole('list', { name: 'Не записано в поля угоди' })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([
+      'city → Місто: такого варіанта немає в списку',
+      'gone → поле видалено',
+      'secret → не записано в поле, якого ваша роль не бачить',
+    ])
+    expect(log.textContent).toContain('етап джерела видалено')
+    expect(log.textContent).toContain('не всі поля угоди заповнено')
   })
 })
 

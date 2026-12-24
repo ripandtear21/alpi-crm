@@ -25,6 +25,8 @@
     "PHONE_SHARED": "номер у нескольких клиентов",
     "CONTACT_KEYS_MISSING": "без контактов",
     "OWNER_NOT_FOUND": "ответственный не найден",
+    "STAGE_DELETED": "этап источника удалён",
+    "DEAL_FIELDS_SKIPPED": "не все поля сделки заполнены",
     "RECORDS_DELETED": "записи уже удалены"
   },
   "stale": {
