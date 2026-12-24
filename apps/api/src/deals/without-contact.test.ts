@@ -390,6 +390,18 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       expect((await getDeal(deal.id)).participants.map((p) => p.contactId)).toEqual([contact.id])
     })
 
+    it('восстановление: контакт пришёл слиянием из другой сделки — остаётся он', async () => {
+      const [contact, other] = [await createContact(), await createContact()]
+      const deal = await createDeal({ contactId: contact.id })
+      const second = await createDeal({ contactId: other.id })
+      expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
+      await json(
+        await call(admin, 'POST', `/v1/deals/${deal.id}/merge`, { merge_deal_id: second.id }),
+      )
+      expect((await json<RestoredContactView>(await restore(contact.id))).returnedDeals).toBe(0)
+      expect((await stored(deal.id))?.primary).toBe(other.id)
+    })
+
     it('право: вариант — тот, что пользователь сделал бы со сделкой сам; иначе 403', async () => {
       const cases = [
         { user: keeper, allowed: 'keep', denied: 'trash' },
@@ -582,6 +594,18 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       expect(
         (await json<RestoredContactView>(await restore(contact.id, keeper))).returnedDeals,
       ).toBe(1)
+    })
+
+    it('контакт вернула в работу синхронизация: сделка, которая его помнит, его не открывает', async () => {
+      const contact = await createContact()
+      await createDeal({ contactId: contact.id, ownerId: keeper.id })
+      expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
+      await h.owner
+        .updateTable('contact')
+        .set({ deleted_at: null, deleted_by: null })
+        .where('id', '=', contact.id)
+        .execute()
+      expect((await call(keeper, 'GET', `/v1/contacts/${contact.id}`)).status).toBe(404)
     })
 
     it('восстановить контакт нельзя, если он вернётся и чужой сделке', async () => {
