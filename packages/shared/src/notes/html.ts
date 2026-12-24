@@ -16,7 +16,7 @@ import sanitizeHtml from 'sanitize-html'
 // MAX_NOTE_SPAN. Каноничный вид — `<table><tr><td>…</td></tr></table>`: thead, tbody и tfoot
 // снимаются, ячейки thead становятся th, пустые строки и таблицы без ячеек исчезают. Содержимое
 // таблицы вне ячеек (подпись caption, текст между строками) — отдельной ячейкой; строка или ячейка
-// не на месте (без таблицы, внутри начертания) — переносом строки, как div (normalizeBlocks).
+// без таблицы — переносом строки, как div (normalizeBlocks).
 //
 // Библиотека — sanitize-html (разбор — htmlparser2): белый список тегов, атрибутов и схем адресов,
 // одна и та же в Node и в браузере, без DOM. DOMPurify в Node требует jsdom, а под happy-dom в
@@ -201,7 +201,8 @@ export function sanitizeNoteHtml(html: string, options: SanitizeNoteOptions = {}
  * и стек разбора не растёт дальше предела. Глубину считают обработчики onOpenTag и onCloseTag
  * самой sanitize-html — они видят ровно её разбор, включая повторный разбор содержимого
  * удалённого `<iframe>` как HTML (htmlparser2 читает его как сырой текст, и разбор до очистки
- * этой вложенности не видит).
+ * этой вложенности не видит). null — и если глубже предела результат: недостающие строки и ячейки
+ * таблиц добавляют уровни, а такую заметку потом не приняла бы ни правка, ни откат.
  */
 export function sanitizeNoteInput(
   input: NoteInput,
@@ -219,7 +220,8 @@ export function sanitizeNoteInput(
         depth -= 1
       },
     })
-    return canonical(clean)
+    const html = canonical(clean)
+    return collectImageRefs(html, MAX_NOTE_DEPTH) && html
   } catch (error) {
     if (error instanceof TooDeep) return null
     throw error
@@ -277,17 +279,17 @@ interface OpenTable {
   written: boolean
   /** Строка `<tr>` написана и не закрыта. */
   row: boolean
-  /**
-   * Открытая ячейка. `implied` — её нет во входе: она держит содержимое вне ячеек; `inner` —
-   * сколько тегов в ней открыто (с открытыми закрыть её нельзя).
-   */
-  cell: { tag: 'td' | 'th'; implied: boolean; inner: number } | null
+  /** Открытая ячейка и открытые в ней теги: ячейка закрывается вместе с ними. */
+  cell: { tag: 'td' | 'th'; inner: OpenBlock[] } | null
   /** Внутри `<thead>`: ячейки — th. */
   head: boolean
 }
 
-/** Как закрыть элемент разбора normalizeBlocks. */
-type OpenBlock = 'line' | 'skip' | 'head' | 'table' | 'row' | 'cell' | 'tag'
+/** Открытый элемент разбора normalizeBlocks: `kind` — как его закрыть. */
+interface OpenBlock {
+  name: string
+  kind: 'line' | 'skip' | 'section' | 'table' | 'row' | 'cell' | 'tag'
+}
 
 /**
  * Строки и таблицы очищенного HTML — в каноничный вид.
@@ -330,17 +332,24 @@ function normalizeBlocks(html: string): string {
   const tables: OpenTable[] = []
   let slots = MAX_NOTE_SPAN_SLOTS
 
-  const openCell = (table: OpenTable, tag: 'td' | 'th', implied: boolean, spans = '') => {
+  const openCell = (table: OpenTable, tag: 'td' | 'th', spans = '') => {
     if (!table.written) out += '<table>'
     if (!table.row) out += '<tr>'
     table.written = true
     table.row = true
-    table.cell = { tag, implied, inner: 0 }
+    table.cell = { tag, inner: [] }
     out += `<${tag}${spans}>`
     startLine()
   }
+  // Новая ячейка или строка закрывает прошлую вместе с тегами, которые в ней не закрыли
+  // (`<td><p>A<td>`), — как браузер; их закрытие в разборе потом ничего не пишет.
   const closeCell = (table: OpenTable) => {
-    if (table.cell) out += `</${table.cell.tag}>`
+    if (!table.cell) return
+    for (const block of table.cell.inner.reverse()) {
+      out += `</${block.name}>`
+      block.kind = 'skip'
+    }
+    out += `</${table.cell.tag}>`
     table.cell = null
   }
   const closeRow = (table: OpenTable) => {
@@ -349,16 +358,9 @@ function normalizeBlocks(html: string): string {
     table.row = false
   }
   /** Содержимое в таблице, но вне ячейки, — в свою ячейку. */
-  const placeContent = (): OpenTable | undefined => {
+  const placeContent = () => {
     const table = tables.at(-1)
-    if (table && !table.cell) openCell(table, 'td', true)
-    return table
-  }
-  /** Таблица, в которой здесь может начаться строка или ячейка; иначе — undefined. */
-  const tableHere = (): OpenTable | undefined => {
-    const table = tables.at(-1)
-    const cell = table?.cell
-    return !cell || (cell.implied && cell.inner === 0) ? table : undefined
+    if (table && !table.cell) openCell(table, 'td')
   }
   const spansOf = (attribs: Record<string, string>): string => {
     const columns = readSpan(attribs.colspan)
@@ -368,7 +370,7 @@ function normalizeBlocks(html: string): string {
     return (columns > 1 ? ` colspan="${columns}"` : '') + (rows > 1 ? ` rowspan="${rows}"` : '')
   }
 
-  const openBlock = (name: string, attribs: Record<string, string>): OpenBlock => {
+  const openBlock = (name: string, attribs: Record<string, string>): OpenBlock['kind'] => {
     switch (name) {
       case 'div':
         return 'line'
@@ -380,19 +382,19 @@ function normalizeBlocks(html: string): string {
       case 'tbody':
       case 'tfoot':
       case 'tr': {
-        const table = tableHere()
+        const table = tables.at(-1)
         if (!table) return 'line'
         closeRow(table)
         if (name === 'tr') return 'row'
         table.head = name === 'thead'
-        return table.head ? 'head' : 'skip'
+        return 'section'
       }
       case 'td':
       case 'th': {
-        const table = tableHere()
+        const table = tables.at(-1)
         if (!table) return 'line'
         closeCell(table)
-        openCell(table, table.head ? 'th' : name, false, spansOf(attribs))
+        openCell(table, table.head ? 'th' : name, spansOf(attribs))
         return 'cell'
       }
     }
@@ -402,22 +404,22 @@ function normalizeBlocks(html: string): string {
     // Перенос между строками таблицы не виден.
     const inTable = tables.at(-1)
     if (name === 'br' && inTable && !inTable.cell) return 'skip'
-    const table = placeContent()
+    placeContent()
     if (LINE_BLOCK_TAGS.has(name)) startLine()
     else lineBreak()
     out += raw
     if (name === 'br') atLineStart = true
     else if (name === 'img') atLineStart = false
     if (name === 'br' || name === 'img') return 'skip'
-    if (table?.cell) table.cell.inner += 1
     return 'tag'
   }
 
   const parser = new Parser(
     {
       onopentag(name, attribs) {
-        const block = openBlock(name, attribs)
-        if (block === 'line') boundary = true
+        const block = { name, kind: openBlock(name, attribs) }
+        if (block.kind === 'line') boundary = true
+        if (block.kind === 'tag') tables.at(-1)?.cell?.inner.push(block)
         open.push(block)
       },
       ontext(text) {
@@ -434,18 +436,18 @@ function normalizeBlocks(html: string): string {
         atLineStart = false
       },
       onclosetag(name) {
-        const block = open.pop()
+        const block = open.pop()?.kind
         if (block === 'line') boundary = true
         const table = tables.at(-1)
         if (block === 'tag') {
           out += `</${name}>`
-          if (table?.cell) table.cell.inner -= 1
+          table?.cell?.inner.pop()
           if (LINE_BLOCK_TAGS.has(name)) startLine()
         }
         if (!table) return
         if (block === 'cell') closeCell(table)
         else if (block === 'row') closeRow(table)
-        else if (block === 'head') {
+        else if (block === 'section') {
           closeRow(table)
           table.head = false
         } else if (block === 'table') {
@@ -643,7 +645,8 @@ export function textStart(text: string, limit: number): { text: string; truncate
 /**
  * Начало очищенного HTML заметки для ленты и списков: до NOTE_PREVIEW_LENGTH символов, теги
  * закрыты, оборванный тег или ссылка на символ в конце убраны. На вход годится и начало текста
- * из базы, если оно длиннее предела хотя бы на символ: `left(text, NOTE_PREVIEW_LENGTH + 1)`.
+ * из базы, если оно длиннее предела хотя бы на символ: его читает noteStartOf (apps/api,
+ * notes/start.ts).
  */
 export function notePreview(clean: string): { text: string; truncated: boolean } {
   const start = textStart(clean, NOTE_PREVIEW_LENGTH)

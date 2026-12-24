@@ -33,7 +33,7 @@ function apiWith(text: string): FakeTimelineApi {
     occurredAt: at,
     actorId: ids.me,
     actorName: 'Я Менеджер',
-    note: { text, updatedAt: at },
+    note: { text, truncated: false, updatedAt: at },
   }
   return fakeTimelineApi([item])
 }
@@ -145,6 +145,40 @@ describe('длинная заметка', () => {
     expect(card.textContent).toContain('Початок розмови')
   })
 
+  // Перенос картинок Pipedrive меняет текст, а время правки — нет (convertNote).
+  it.each([
+    ['длинная, уже раскрытая', LONG, true],
+    ['короткая', '<p>Коротка</p>', false],
+  ])(
+    'текст сменился без времени правки: %s — редактор открыт с новым',
+    async (_name, text, expand) => {
+      const api = apiWith(text)
+      renderTimeline(api)
+      const card = await historyCard()
+      if (expand) {
+        await userEvent.click(within(card).getByRole('button', { name: 'Показати повністю' }))
+        await within(card).findByRole('button', { name: 'Згорнути' })
+      }
+      const item = api.items[0]
+      if (item?.note) item.note.text = `${text}<p>Дописано на сервері</p>`
+      await userEvent.click(within(card).getByRole('button', { name: 'Змінити' }))
+      const editor = await within(card).findByRole('textbox', { name: 'Текст нотатки' })
+      expect(editor.textContent).toContain('Дописано на сервері')
+    },
+  )
+
+  it('весь текст уже читали, а свежий не загрузился — прежний в редактор не попадает', async () => {
+    const api = apiWith(LONG)
+    renderTimeline(api)
+    const card = await historyCard()
+    await userEvent.click(within(card).getByRole('button', { name: 'Показати повністю' }))
+    await within(card).findByRole('button', { name: 'Згорнути' })
+    vi.spyOn(api, 'note').mockRejectedValue(new TimelineApiError(500, 'INTERNAL'))
+    await userEvent.click(within(card).getByRole('button', { name: 'Змінити' }))
+    await within(card).findByRole('alert')
+    expect(within(card).queryByRole('textbox')).toBeNull()
+  })
+
   it('лента перечиталась с новым временем заметки — набранное в редакторе остаётся', async () => {
     const api = apiWith(LONG)
     const client = renderTimeline(api)
@@ -153,7 +187,8 @@ describe('длинная заметка', () => {
     const editor = await within(card).findByRole('textbox', { name: 'Текст нотатки' })
     editor.append('набране')
     const item = api.items[0]
-    if (item?.note) item.note = { text: LONG, updatedAt: '2026-12-02T10:00:00.000Z' }
+    if (item?.note)
+      item.note = { text: LONG, truncated: false, updatedAt: '2026-12-02T10:00:00.000Z' }
     await client.invalidateQueries()
     expect(within(card).getByRole('textbox', { name: 'Текст нотатки' })).toBe(editor)
     expect(editor.textContent).toContain('набране')

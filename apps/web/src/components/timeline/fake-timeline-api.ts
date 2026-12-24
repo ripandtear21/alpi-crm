@@ -110,6 +110,7 @@ export function fakeTimelineApi(
       createdAt: item.occurredAt,
       updatedAt: item.note?.updatedAt ?? item.occurredAt,
       pinnedAt: api.pinned.get(item.id) ?? null,
+      truncated: false,
     }
   }
 
@@ -151,12 +152,12 @@ export function fakeTimelineApi(
         occurredAt: at,
         actorId: api.actor.id,
         actorName: api.actor.name,
-        note: { text, updatedAt: at },
+        note: { text, truncated: false, updatedAt: at },
       })
     },
     async updateNote(_projectId, _entity, _id, noteId, text) {
       const found = note(noteId)
-      found.note = { text, updatedAt: new Date().toISOString() }
+      found.note = { text, truncated: false, updatedAt: new Date().toISOString() }
     },
     async deleteNote(_projectId, _entity, _id, noteId) {
       note(noteId)

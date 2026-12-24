@@ -1,15 +1,10 @@
 import type { Database } from '@alpi/db'
-import {
-  NOTE_PREVIEW_LENGTH,
-  type RolePermissions,
-  type TaskBusy,
-  type TaskPriority,
-  type TaskResult,
-} from '@alpi/shared'
+import type { RolePermissions, TaskBusy, TaskPriority, TaskResult } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
+import { textStartOf } from '../notes/start.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import { taskInScope, taskOwnerAllowed, taskWritePredicate } from './scope.ts'
 
@@ -127,7 +122,7 @@ export interface TaskRow {
 
 /**
  * Запрос строк задач со всеми полями ответа (таблица `task` без псевдонима). `noteStart` — вместо
- * всей заметки начало для списка (list.ts): на символ больше предела, чтобы увидеть продолжение.
+ * всей заметки начало для списка (list.ts).
  */
 export function selectTasks(db: Kysely<Database>, { noteStart = false } = {}) {
   return db
@@ -151,10 +146,9 @@ export function selectTasks(db: Kysely<Database>, { noteStart = false } = {}) {
       'task.deleted_at',
     ])
     .select([
-      (noteStart
-        ? sql<string | null>`left(task.note, ${NOTE_PREVIEW_LENGTH + 1})`
-        : sql<string | null>`task.note`
-      ).as('note'),
+      (noteStart ? textStartOf<string | null>('task.note') : sql<string | null>`task.note`).as(
+        'note',
+      ),
       sql<string>`to_char(task.start_date, 'YYYY-MM-DD')`.as('start_date'),
       sql<string | null>`to_char(task.start_time, 'HH24:MI')`.as('start_time'),
       sql<string>`to_char(task.end_date, 'YYYY-MM-DD')`.as('end_date'),

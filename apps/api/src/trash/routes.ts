@@ -1,11 +1,11 @@
 import type { Database } from '@alpi/db'
 import {
   can,
-  NOTE_PREVIEW_LENGTH,
   notePreview,
   noteToPlainText,
   type Page,
   type Resource,
+  textStart,
 } from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
@@ -20,6 +20,7 @@ import {
   timeKey,
 } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { noteStartOf } from '../notes/start.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 import type { EntityRef } from '../timeline/entity.ts'
@@ -108,11 +109,11 @@ const NOTE_TITLE_LENGTH = 120
  * Название заметки в корзине: её текст без разметки (note.text — HTML, тикет
  * crm-pipedrive-look/45), пробелы и переносы — один пробел, первые NOTE_TITLE_LENGTH символов
  * (кодовых точек, как `left` в PostgreSQL: эмодзи не режется пополам). На вход — начало
- * заметки (NOTE_PREVIEW_LENGTH): разбирать ради названия 100 000 символов незачем.
+ * заметки (noteStartOf): разбирать ради названия 100 000 символов незачем.
  */
 function noteTrashTitle(html: string): string {
   const text = noteToPlainText(notePreview(html).text).replace(/\s+/g, ' ')
-  return [...text].slice(0, NOTE_TITLE_LENGTH).join('')
+  return textStart(text, NOTE_TITLE_LENGTH).text
 }
 
 /** Заметки или файлы в корзине, чья запись видна автору запроса. */
@@ -133,12 +134,7 @@ async function attachedRows(
   let query = db
     .selectFrom(table)
     .select(['a.id', 'a.deleted_by', 'a.deal_id', 'a.contact_id', 'a.organization_id'])
-    .select(
-      (type === 'note'
-        ? sql<string>`left(a.text, ${NOTE_PREVIEW_LENGTH + 1})`
-        : sql<string>`a.name`
-      ).as('title'),
-    )
+    .select((type === 'note' ? noteStartOf('a.text') : sql<string>`a.name`).as('title'))
     .select(key.text.as('deleted_at'))
     .select(
       (type === 'note'

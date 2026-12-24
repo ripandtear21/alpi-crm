@@ -28,7 +28,7 @@ function note(n: number): TimelineItem {
     occurredAt: at,
     actorId: ids.me,
     actorName: 'Я Менеджер',
-    note: { text: `Нотатка ${n}`, updatedAt: at },
+    note: { text: `Нотатка ${n}`, truncated: false, updatedAt: at },
   }
 }
 

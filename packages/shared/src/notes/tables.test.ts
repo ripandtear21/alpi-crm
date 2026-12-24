@@ -152,7 +152,23 @@ describe('испорченные и вложенные таблицы: стру�
     [
       'строка внутри жирного',
       '<table><b><tr><td>а</td><td>б</td></tr></b></table>',
-      '<table><tr><td><b>а<br>б</b></td></tr></table>',
+      '<table><tr><td><b></b></td></tr><tr><td>а</td><td>б</td></tr></table>',
+    ],
+    [
+      'абзацы и ячейки без закрытия',
+      '<table><tr><td><p>A<td><p>B<tr><td><p>C<th><p>D</table>E',
+      '<table><tr><td><p>A</p></td><td><p>B</p></td></tr><tr><td><p>C</p></td><th><p>D</p></th></tr></table>E',
+    ],
+    [
+      'список, цитата и начертание в ячейках без закрытия',
+      '<table><thead><tr><td><b><i>A<td>B<tbody><tr><td><ul><li>C<td><blockquote>D</table>',
+      '<table><tr><th><b><i>A</i></b></th><th>B</th></tr>' +
+        '<tr><td><ul><li>C</li></ul></td><td><blockquote>D</blockquote></td></tr></table>',
+    ],
+    [
+      'содержимое после ячейки внутри незакрытого абзаца',
+      '<table><tr><td><p>A<td>B</td>C</p></td><td>D</td></tr></table>',
+      '<table><tr><td><p>A</p></td><td>B</td><td>C</td><td>D</td></tr></table>',
     ],
     ['пустая', 'а<table></table><table><tr></tr></table>б', 'аб'],
     ['вложенная', cell(`x${cell('y')}z`), cell(`x${cell('y')}z`)],
@@ -168,6 +184,14 @@ describe('испорченные и вложенные таблицы: стру�
     const fits = Math.floor(MAX_NOTE_DEPTH / 3)
     expect(noteHtmlFromInput(nested(fits))).toBe(nested(fits))
     expect(noteHtmlFromInput(nested(fits + 1))).toBeNull()
+  })
+
+  it('недостающие ячейки углубляют результат: глубже предела — отказ, иначе заметку можно сохранить снова', () => {
+    const deep = (n: number) => `${'<b>'.repeat(n)}<table>x`
+    const html = noteHtmlFromInput(deep(MAX_NOTE_DEPTH - 3))
+    expect(html).toContain('<table><tr><td>x</td></tr></table>')
+    expect(noteHtmlFromInput(html ?? '')).toBe(html)
+    expect(noteHtmlFromInput(deep(MAX_NOTE_DEPTH - 2))).toBeNull()
   })
 
   it('таблица без текста — пустая заметка', () => {
@@ -236,6 +260,7 @@ describe('время очистки на худшем вводе растёт л
 
   it.each<[string, (n: number) => string]>([
     ['ячейки без закрытия', (n) => `<table>${repeat('<td>', n)}`],
+    ['незакрытый абзац в ячейках', (n) => repeat('<table><tr><td><p>x<td><p>y</table>', n)],
     ['ячейки без таблицы', (n) => repeat('<td>', n)],
     ['строки', (n) => `<table>${repeat('<tr><td>x</td></tr>', n)}</table>`],
     ['самые вложенные таблицы подряд', (n) => repeat(NESTED, n)],

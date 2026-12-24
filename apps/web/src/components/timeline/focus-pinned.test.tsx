@@ -33,7 +33,7 @@ function note(text: string, actorId: string = ids.me): TimelineItem {
     occurredAt: at,
     actorId,
     actorName: actorId === ids.me ? 'Я Менеджер' : 'Олена Коваль',
-    note: { text, updatedAt: at },
+    note: { text, truncated: false, updatedAt: at },
   }
 }
 

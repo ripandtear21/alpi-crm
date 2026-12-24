@@ -1,10 +1,4 @@
-import {
-  NOTE_PREVIEW_LENGTH,
-  notePreview,
-  type Page,
-  type TaskResult,
-  type TaskTypeIcon,
-} from '@alpi/shared'
+import { notePreview, type Page, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql } from 'kysely'
@@ -15,6 +9,7 @@ import { filesRoutes } from '../files/files.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
+import { noteStartOf } from '../notes/start.ts'
 import { requestViewer } from '../roles/scope.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
@@ -247,7 +242,7 @@ function branch(
       return sql`
         select 'note'::text as kind, n.id, n.created_at as occurred_at, n.author_id as actor_id,
           n.author_api_key_id as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after,
-          left(n.text, ${NOTE_PREVIEW_LENGTH + 1}) as text, n.updated_at,
+          ${noteStartOf('n.text')} as text, n.updated_at,
           null::text as name, null::text as content_type, null::bigint as size,
           null::uuid as merged_deal_id, null::uuid as operation_id
         from note n

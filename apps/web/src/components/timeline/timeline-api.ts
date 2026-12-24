@@ -51,7 +51,7 @@ export interface TimelineItem {
   /** `operation` — операция истории, которой сделано изменение (тикет crm-history/07). */
   change?: { field: string; before: unknown; after: unknown; operation?: TimelineOperation }
   /** `truncated` — в `text` только начало длинной заметки; вся — `note()`. */
-  note?: { text: string; truncated?: boolean; updatedAt: string }
+  note?: { text: string; truncated: boolean; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
   task?: TimelineTask
 }
@@ -98,7 +98,7 @@ export interface Note {
   /** Закреплена с этого момента; null — не закреплена. */
   pinnedAt: string | null
   /** В списке закреплённых — только начало длинной заметки; вся — `note()`. */
-  truncated?: boolean
+  truncated: boolean
 }
 
 export interface TimelinePage {

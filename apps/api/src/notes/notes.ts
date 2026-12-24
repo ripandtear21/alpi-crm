@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { MAX_NOTE_LENGTH, NOTE_PREVIEW_LENGTH, notePreview, type Page } from '@alpi/shared'
+import { MAX_NOTE_LENGTH, notePreview, type Page } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
@@ -32,6 +32,7 @@ import {
 import { trashAttached } from '../trash/attached.ts'
 import { readNoteText } from './note-text.ts'
 import { MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
+import { noteStartOf } from './start.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
@@ -74,7 +75,7 @@ import { MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 // проходит readText (readNoteText): одна очистка, длина и вложенность входа проверяются до неё,
 // длина очищенного HTML — сразу после; картинки — только файлы-картинки проекта.
 //
-// Длинные заметки (тикет crm-deals/24): список читает из базы только начало текста (`left`) и
+// Длинные заметки (тикет crm-deals/24): список читает из базы только начало текста (noteStartOf) и
 // отдаёт его с `truncated: true`; весь текст — GET одной заметки, ответы записи и закрепления.
 
 export type NotesErrorCode =
@@ -156,12 +157,7 @@ function selectNotes(c: Ctx, entity: EntityRef, { trashed = false, start = false
       'note.deleted_at',
       'note.pinned_at',
     ])
-    .select(
-      (start
-        ? sql<string>`left(note.text, ${NOTE_PREVIEW_LENGTH + 1})`
-        : sql<string>`note.text`
-      ).as('text'),
-    )
+    .select((start ? noteStartOf('note.text') : sql<string>`note.text`).as('text'))
     .select(sql<string | null>`coalesce("user".name, api_key.name)`.as('author_name'))
     .select(isoMicros('note.created_at').as('cursor_at'))
     .where(ENTITY_COLUMN[entity.type], '=', entity.id)

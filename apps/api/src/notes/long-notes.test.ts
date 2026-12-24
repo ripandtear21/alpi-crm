@@ -212,6 +212,20 @@ describe('длинные заметки', () => {
       expectStart(byKey.data.find((note) => note.id === noteId))
     })
 
+    it('в начале только ссылка с адресом длиннее предела — начало из текста без тегов', async () => {
+      const href = `https://example.com/?q=${'a'.repeat(NOTE_PREVIEW_LENGTH)}`
+      const link = `<p><a href="${href}">Запис &amp; розмова</a></p><p>далі</p>`
+      const note = await json<NoteView>(await call('POST', notes, { text: link }), 201)
+      expect(note.text).toBe(link)
+      const start = { truncated: true, text: expect.stringMatching(/^Запис &amp; розмова\s+далі$/) }
+      const feed = await json<TimelinePage>(
+        await call('GET', `/v1/deals/${dealId}/timeline?type=note`),
+      )
+      expect(feed.data.find((item) => item.id === note.id)?.note).toMatchObject(start)
+      const list = await json<Page<NoteView>>(await call('GET', notes))
+      expect(list.data.find((item) => item.id === note.id)).toMatchObject(start)
+    })
+
     it('короткая заметка в ленте и списке — целиком, truncated: false', async () => {
       const { id } = await json<NoteView>(await call('POST', notes, { text: 'Коротка' }), 201)
       const feed = await json<TimelinePage>(

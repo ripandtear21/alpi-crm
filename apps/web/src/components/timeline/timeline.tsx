@@ -207,7 +207,7 @@ export function Timeline(props: TimelineProps) {
 }
 
 /** Картинки заметок записи: загрузка файлом этой записи и содержимое файла CRM для превью. */
-export function useNoteImages({ api, projectId, entity, id }: TimelineRecord): NoteImages {
+function useNoteImages({ api, projectId, entity, id }: TimelineRecord): NoteImages {
   return useMemo(
     () => ({
       async upload(file: File) {
@@ -744,18 +744,17 @@ export function PinIcon() {
 type NoteStart = Pick<Note, 'text' | 'updatedAt' | 'truncated'>
 
 /**
- * Заметка целиком (тикет crm-deals/24): у короткой — текст из ленты, у длинной — запрос одной
- * заметки, когда он нужен (`wanted`). Ключ — с временем правки: после неё текст читается заново.
+ * Заметка целиком (тикет crm-deals/24): запрос одной заметки, когда он нужен (`wanted`). Ключ — с
+ * временем правки: после неё текст читается заново.
  */
 function useFullNote(record: TimelineRecord, noteId: string, note: NoteStart, wanted: boolean) {
   const { api, projectId, entity, id } = record
-  const query = useQuery({
+  return useQuery({
     queryKey: [...timelineQueryKey(projectId, entity, id), 'note', noteId, note.updatedAt],
     queryFn: () => api.note(projectId, entity, id, noteId),
-    enabled: wanted && note.truncated === true,
+    enabled: wanted,
     retry: false,
   })
-  return note.truncated ? { ...query, text: query.data?.text } : { ...query, text: note.text }
 }
 
 /** Текст заметки: длинная — начало и «Показати повністю», весь текст — по нажатию. */
@@ -767,15 +766,12 @@ export function NoteText({
   const { t } = useTranslation('timeline')
   const images = useNoteImages(record)
   const [wanted, setWanted] = useState(false)
-  const full = useFullNote(record, noteId, note, wanted)
-  const shown = wanted && full.text !== undefined
+  const full = useFullNote(record, noteId, note, wanted && note.truncated)
+  const text = wanted && note.truncated ? full.data?.text : undefined
+  const shown = text !== undefined
   return (
     <>
-      <NoteHtml
-        className="timeline__note"
-        html={shown ? (full.text ?? '') : note.text}
-        images={images}
-      />
+      <NoteHtml className="timeline__note" html={text ?? note.text} images={images} />
       {note.truncated && (
         <div className="timeline__actions">
           <Button
@@ -809,15 +805,22 @@ interface NoteEditProps extends TimelineRecord {
 }
 
 /**
- * «Змінити» заметки. Редактор открывается только со всем текстом: сохранённое начало длинной
- * заметки стёрло бы её конец.
+ * «Змінити» заметки. Редактор открывается только со свежим ответом сервера, и у короткой: в ленте
+ * у длинной только начало, а перенос картинок Pipedrive меняет текст без времени правки
+ * (convertNote, pipedrive-sync/notes.ts) — сохранение прежнего текста стёрло бы конец или картинки.
  */
 export function NoteEditForm(props: NoteEditProps) {
   const { t } = useTranslation('timeline')
-  const { text, isError } = useFullNote(props, props.noteId, props.note, true)
+  const { data, isError, isSuccess, isFetchedAfterMount } = useFullNote(
+    props,
+    props.noteId,
+    props.note,
+    true,
+  )
+  const text = isSuccess && isFetchedAfterMount ? data.text : undefined
   // Текст, с которым открыт редактор, держится до конца правки: лента перечиталась с новым
   // временем заметки — набранное не пропадает.
-  const [opened, setOpened] = useState(text)
+  const [opened, setOpened] = useState<string>()
   if (opened === undefined && text !== undefined) setOpened(text)
   if (opened !== undefined) return <NoteEditFields {...props} html={opened} />
   return (
