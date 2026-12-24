@@ -43,6 +43,8 @@ describe('файл-ссылка', () => {
     put: () => refuse('put'),
     stream: () => refuse('stream'),
     delete: () => refuse('delete'),
+    // Ночная уборка объектов без строки: их нет.
+    async *list() {},
   }
 
   const call = (who: SignedInUser, method: Method, path: string, body?: unknown, of = project) =>

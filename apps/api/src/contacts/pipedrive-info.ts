@@ -2,7 +2,7 @@ import type { Database } from '@alpi/db'
 import { z } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
 import { PIPEDRIVE_SOURCE } from '../pipedrive-sync/links.ts'
-import { recordWithMerged } from '../trash/unmapped.ts'
+import { contactChains } from './chains.ts'
 
 // Блок «Из Pipedrive» карточки контакта (тикет crm-deals/23): метки и мессенджеры персоны — только
 // для показа. Своей таблицы у них нет: они лежат в разделе CONTACT_INFO_KEY строки
@@ -62,7 +62,7 @@ export async function contactPipedriveInfo(
   // Цепочка — отдельным запросом, а id — готовым текстом: приведение `id::text` под row-level
   // security в условие индекса external_link_record_idx не попадает, и на 150 тыс. контактов
   // карточка читала бы все ссылки проекта (план — pipedrive-info-plan.test.ts).
-  const ids = await recordWithMerged(db, { type: 'contact', id })
+  const ids = (await contactChains(db, [id])).get(id) ?? [id]
   const { rows } = await sql<{ info: unknown }>`
     select u.data -> ${CONTACT_INFO_KEY}::text as info
     from external_link l

@@ -170,3 +170,25 @@ Code: `apps/web/src/routes/contacts/$contactId/contact-card-page.tsx:470-495` ·
 3. В новой сделке набрали «Мар» в поиске контакта и нажали «Створити угоду». Что произойдёт и почему?
    - Ответ: сделка не создастся, появится просьба выбрать контакт или очистить поле. Иначе набранное имя пропало бы без предупреждения.
    - Строки: `apps/web/src/routes/deals/new-deal-dialog.tsx:355-364`
+
+## 10. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> PR #486, узкая перепроверка головы 06453321: все четыре замечания исправлены. Контакт и организация, выбранные в списке с клавиатуры, сохраняются.
+>
+> Act on: none
+> CI: прогон 51522856527 на b1c1e5bf — зелёный.
+>
+> Could not verify: живой браузер, программа чтения с экрана, вид подсказки в узкой колонке
+> Consider: `apps/web/src/routes/deals/list/inline-cell.tsx:894` — в списке контактов у ячейки «Организация» нет подсказки о сохранении и возврата фокуса после «×» (low)
+> Noted: none
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 214030
+
+Code: `apps/web/src/routes/deals/list/inline-cell.tsx:894-894` · key lines: 894
+
+```tsx
+            <RecordPicker
+```

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { afterCommit, afterRollback, type Database } from '@alpi/db'
+import { afterRollback, type Database } from '@alpi/db'
 import { isRecognizedFileType, OCTET_STREAM } from '@alpi/shared'
 import { Hono } from 'hono'
 import type { Selectable } from 'kysely'
@@ -29,6 +29,7 @@ import {
   entityFor,
   targetValues,
 } from '../timeline/entity.ts'
+import { deleteContentAfterCommit } from './content.ts'
 import { readExternalUrl } from './external-url.ts'
 import { contentTypeSniffer } from './sniff.ts'
 
@@ -327,10 +328,7 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   const writable = await entityFor(c, type, entity.id, 'write')
   if (!writable.ok) return writable
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
-  // Содержимое — только после фиксации: запрос откатится — строка вернётся, а файл нет. У
-  // файла-ссылки содержимого нет.
-  const key = file.storage_key
-  if (key !== null) afterCommit(c.get('db'), () => storage.delete(key))
+  deleteContentAfterCommit(c.get('db'), storage, file)
   return ok(null)
 }
 
@@ -362,8 +360,7 @@ async function purgeFile(c: Ctx, type: EntityType, storage: FileStorage): Promis
   if (!found.ok) return found
   const { file } = found.value
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
-  const key = file.storage_key
-  if (key !== null) afterCommit(c.get('db'), () => storage.delete(key))
+  deleteContentAfterCommit(c.get('db'), storage, file)
   return ok(null)
 }
 

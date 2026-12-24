@@ -75,15 +75,20 @@ describe('должность, день рождения и блок «Из Piped
   const card = (id: string, who: Client = admin) =>
     send<ContactCardView>(who, 'GET', `/v1/contacts/${id}`)
 
-  /** Данные персоны Pipedrive контакта `contactId` — как их запишет загрузка. */
-  async function pipedrive(contactId: string, data: unknown, projectId = project): Promise<string> {
+  /** Данные Pipedrive контакта (или сделки) `recordId` — как их запишет загрузка. */
+  async function pipedrive(
+    recordId: string,
+    data: unknown,
+    projectId = project,
+    type: 'contact' | 'deal' = 'contact',
+  ): Promise<string> {
     const external = String(++pipedriveId)
     await h.owner
       .insertInto('external_link')
       .values({
         project_id: projectId,
-        entity_type: 'contact',
-        entity_id: contactId,
+        entity_type: type,
+        entity_id: recordId,
         source: 'pipedrive',
         external_id: external,
       })
@@ -92,7 +97,7 @@ describe('должность, день рождения и блок «Из Piped
       .insertInto('pipedrive_unmapped')
       .values({
         project_id: projectId,
-        entity_type: 'contact',
+        entity_type: type,
         entity_id: external,
         data: JSON.stringify(data),
       })
@@ -626,7 +631,13 @@ describe('должность, день рождения и блок «Из Piped
       // В корзине всё ещё на месте: восстановление вернёт контакт целиком.
       expect(await rows()).toHaveLength(4)
 
-      await send(admin, 'DELETE', `/v1/contacts/${survivor}/permanent`, undefined, 204)
+      await send(
+        admin,
+        'DELETE',
+        `/v1/contacts/${survivor.toUpperCase()}/permanent`,
+        undefined,
+        204,
+      )
       expect(await rows()).toEqual([keptExternal])
       const ids = [survivor, merged, nested]
       const left = await sql<{ n: number }>`
@@ -635,6 +646,37 @@ describe('должность, день рождения и блок «Из Piped
       `.execute(h.owner)
       expect(left.rows[0]?.n).toBe(0)
       expect((await card(kept)).fromPipedrive?.labels).toEqual(['Жива'])
+    })
+
+    it('окончательное удаление сделки стирает служебные строки её и слитых в неё, id в адресе — в любом регистре', async () => {
+      const createDeal = async (title: string) =>
+        (await send<{ id: string }>(admin, 'POST', '/v1/deals', { title, ...stage }, 201)).id
+      const [survivor, merged, nested, kept] = [
+        await createDeal('Перша'),
+        await createDeal('Друга'),
+        await createDeal('Третя'),
+        await createDeal('Жива'),
+      ]
+      const external: string[] = []
+      for (const id of [survivor, merged, nested]) {
+        external.push(await pipedrive(id, { custom_fields: { a1: 'Вигадане' } }, project, 'deal'))
+      }
+      const keptExternal = await pipedrive(kept, { custom_fields: {} }, project, 'deal')
+      for (const [to, from] of [
+        [merged, nested],
+        [survivor, merged],
+      ]) {
+        await send(admin, 'POST', `/v1/deals/${to}/merge`, { merge_deal_id: from })
+      }
+      await send(admin, 'DELETE', `/v1/deals/${survivor}`, undefined, 204)
+      await send(admin, 'DELETE', `/v1/deals/${survivor.toUpperCase()}/permanent`, undefined, 204)
+      const rows = await h.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('entity_id')
+        .where('entity_type', '=', 'deal')
+        .where('entity_id', 'in', [...external, keptExternal])
+        .execute()
+      expect(rows).toEqual([{ entity_id: keptExternal }])
     })
 
     it('очистка корзины через 30 дней стирает то же самое', async () => {

@@ -54,27 +54,6 @@ export async function purgeOrphanUnmapped(
 }
 
 /**
- * Запись `entity` и все слитые в неё (по цепочке merged_into_id): вместе с ней их стирает
- * purge_from_trash (миграции 0026 и 0027). Читать до стирания.
- */
-export async function recordWithMerged(
-  trx: Kysely<Database>,
-  entity: { type: string; id: string },
-): Promise<string[]> {
-  if (entity.type !== 'contact' && entity.type !== 'deal') return [entity.id]
-  const table = sql.table(entity.type)
-  const { rows } = await sql<{ id: string }>`
-    with recursive chain(id) as (
-      select cast(${entity.id} as uuid)
-      union
-      select r.id from ${table} r join chain on r.merged_into_id = chain.id
-    )
-    select id from chain
-  `.execute(trx)
-  return rows.map((row) => row.id)
-}
-
-/**
  * Строки pipedrive_unmapped записей `ids` типа `type` — по всем их ссылкам Pipedrive (у слитой
  * копии их несколько). Окончательное удаление из корзины вручную (purgeFromTrash,
  * change-log/record.ts): в той же транзакции, что и стирание.
