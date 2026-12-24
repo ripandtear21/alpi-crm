@@ -90,6 +90,7 @@ const migrationNames = [
   '0068_intake_source_deal_mode',
   '0069_external_link_record_idx',
   '0070_pipedrive_pipeline_skip',
+  '0071_task_note_length',
   '0072_task_without_date',
 ]
 
@@ -468,6 +469,7 @@ describe('схема и изоляция проектов', () => {
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
           ['0072_task_without_date', 'Down', 'Success'],
+          ['0071_task_note_length', 'Down', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Down', 'Success'],
           ['0069_external_link_record_idx', 'Down', 'Success'],
           ['0068_intake_source_deal_mode', 'Down', 'Success'],
@@ -574,6 +576,7 @@ describe('схема и изоляция проектов', () => {
           ['0068_intake_source_deal_mode', 'Success'],
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
+          ['0071_task_note_length', 'Success'],
           ['0072_task_without_date', 'Success'],
         ])
       } finally {
@@ -3443,6 +3446,7 @@ describe('схема и изоляция проектов', () => {
           ['0068_intake_source_deal_mode', 'Success'],
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
+          ['0071_task_note_length', 'Success'],
           ['0072_task_without_date', 'Success'],
         ])
         const { rows } = await sql<{

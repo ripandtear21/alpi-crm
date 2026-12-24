@@ -167,6 +167,15 @@ describe('метка следующей задачи сделки', () => {
     return new Map(body.data.map((deal) => [deal.id, deal]))
   }
 
+  /** id сделок воронки, у которых фильтр «Наступна задача» — `value`. */
+  async function foundBy(pipeline: Pipeline, value: string, now = NOON): Promise<string[]> {
+    const filter = encodeURIComponent(
+      JSON.stringify({ and: [{ field: 'nextTask', op: 'eq', value }] }),
+    )
+    const path = `/v1/deals?pipeline=${pipeline.id}&status=any&filter=${filter}`
+    return (await page(admin, path, now)).data.map((d) => d.id).sort()
+  }
+
   const stateOf = (deals: Map<string, BoardDeal>, id: string | undefined) =>
     deals.get(id ?? '')?.nextTask?.state ?? deals.get(id ?? '')?.nextTask
 
@@ -251,16 +260,7 @@ describe('метка следующей задачи сделки', () => {
     expect(deals.get(doneOnly?.id ?? '')?.nextTask).toEqual({ state: 'none' })
     expect(deals.get(won?.id ?? '')?.nextTask).toBeNull()
 
-    const found = async (value: string) => {
-      const filter = encodeURIComponent(
-        JSON.stringify({ and: [{ field: 'nextTask', op: 'eq', value }] }),
-      )
-      const body = await page(
-        admin,
-        `/v1/deals?pipeline=${pipeline.id}&status=any&filter=${filter}`,
-      )
-      return body.data.map((d) => d.id).sort()
-    }
+    const found = (value: string) => foundBy(pipeline, value)
     expect(await found('none')).toEqual([none?.id, doneOnly?.id].sort())
     expect(await found('undated')).toEqual([undated?.id])
     expect(await found('future')).toEqual([both?.id])
@@ -299,6 +299,10 @@ describe('метка следующей задачи сделки', () => {
     const after = await byId(admin, pipeline, '2026-03-10T22:01:00Z')
     expect(stateOf(after, dayTask?.id)).toBe('overdue')
     expect(stateOf(after, earlyNext?.id)).toBe('today')
+    // Фильтр берёт пояс параметром, а не из проекта: он сходится с меткой по обе стороны полуночи.
+    expect(await foundBy(pipeline, 'overdue', '2026-03-10T21:59:00Z')).toEqual([])
+    expect(await foundBy(pipeline, 'overdue', '2026-03-10T22:01:00Z')).toEqual([dayTask?.id])
+    expect(await foundBy(pipeline, 'today', '2026-03-10T22:01:00Z')).toEqual([earlyNext?.id])
   })
 
   describe('сортировка «Наступна задача» и курсор', () => {

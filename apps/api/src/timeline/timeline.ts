@@ -1,4 +1,4 @@
-import type { Page, TaskResult, TaskTypeIcon } from '@alpi/shared'
+import { notePreview, type Page, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { sql } from 'kysely'
@@ -9,6 +9,7 @@ import { filesRoutes } from '../files/files.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
+import { noteStartOf } from '../notes/start.ts'
 import { requestViewer } from '../roles/scope.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
@@ -34,7 +35,9 @@ import {
 // не переносятся — таблица только добавляется): у таких строк `mergedDealId`, экран помечает их
 // «зі злитої угоди». После отката слияния — снова только свои.
 //
-// Заметки и файлы в корзине (тикет crm-history/02) в ленту не попадают.
+// Заметки и файлы в корзине (тикет crm-history/02) в ленту не попадают. Длинная заметка (тикет
+// crm-deals/24) приходит началом (notePreview) с `truncated: true`; весь текст —
+// `GET …/notes/:noteId` с теми же правами.
 //
 // У изменения, сделанного операцией истории (массовая операция, запрос ключа API, откат), —
 // `change.operation`: её вид и, у отката одной операции, откаченная операция с действием её
@@ -74,7 +77,8 @@ export interface TimelineItem {
     mergedDealId?: string
     operation?: TimelineOperation
   }
-  note?: { text: string; updatedAt: string }
+  /** `truncated` — в `text` только начало длинной заметки. */
+  note?: { text: string; truncated: boolean; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
   task?: TimelineTask
 }
@@ -238,7 +242,8 @@ function branch(
     case 'note':
       return sql`
         select 'note'::text as kind, n.id, n.created_at as occurred_at, n.author_id as actor_id,
-          n.author_api_key_id as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after, n.text, n.updated_at,
+          n.author_api_key_id as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after,
+          ${noteStartOf('n.text')} as text, n.updated_at,
           null::text as name, null::text as content_type, null::bigint as size,
           null::uuid as merged_deal_id, null::uuid as operation_id
         from note n
@@ -307,7 +312,10 @@ function item(row: TimelineRow): TimelineItem {
     case 'note':
       return {
         ...base,
-        note: { text: row.text ?? '', updatedAt: new Date(row.updated_at ?? 0).toISOString() },
+        note: {
+          ...notePreview(row.text ?? ''),
+          updatedAt: new Date(row.updated_at ?? 0).toISOString(),
+        },
       }
     case 'file':
       return {

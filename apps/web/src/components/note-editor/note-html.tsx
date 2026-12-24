@@ -18,7 +18,7 @@ import './note-editor.css'
 // nofollow". Картинка — превью файла CRM (содержимое — `images.load`): по ширине ленты, не выше
 // 240 px, нажатие открывает файл в новой вкладке; файл удалён или недоступен — подпись
 // «Зображення недоступне». Внешних адресов картинок в очищенном тексте нет, браузер их не
-// запрашивает.
+// запрашивает. Таблица (тикет crm-deals/24) прокручивается в своём блоке: страница не шире экрана.
 
 export interface NoteHtmlProps {
   /** HTML заметки, как его отдал API. */
@@ -43,6 +43,8 @@ const PLAIN_TAGS = new Set([
   'ol',
   'li',
   'blockquote',
+  'tbody',
+  'tr',
 ])
 
 export function NoteHtml({ html, images, className }: NoteHtmlProps) {
@@ -92,11 +94,33 @@ function renderNode(
       <NoteImage key={key} imageRef={ref} alt={element.getAttribute('alt') ?? ''} images={images} />
     ) : null
   }
+  if (tag === 'table') return <NoteTable key={key}>{children}</NoteTable>
+  if (tag === 'td' || tag === 'th') {
+    const Cell = tag
+    const { colSpan, rowSpan } = element as HTMLTableCellElement
+    return (
+      <Cell key={key} colSpan={colSpan} rowSpan={rowSpan}>
+        {children}
+      </Cell>
+    )
+  }
   if (PLAIN_TAGS.has(tag)) {
     const Tag = tag as 'p'
     return tag === 'br' ? <br key={key} /> : <Tag key={key}>{children}</Tag>
   }
   return children
+}
+
+/** Блок прокрутки таблицы: с клавиатуры — стрелками, поэтому в него можно перейти. */
+function NoteTable({ children }: { children: ReactNode }) {
+  const { t } = useTranslation('timeline')
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: группа — блок прокрутки, а не набор полей
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: прокрутка широкой таблицы с клавиатуры
+    <div className="note-html__table" role="group" aria-label={t('note.table')} tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  )
 }
 
 function NoteImage({

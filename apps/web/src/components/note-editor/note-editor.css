@@ -42,6 +42,42 @@
   text-decoration-color: currentColor;
 }
 
+/* Таблица (тикет crm-deals/24): столбец не уже самого длинного слова, широкая — с прокруткой в
+   своём блоке; в редакторе прокручивается само поле. */
+.note-html__table {
+  max-width: 100%;
+  margin: 0 0 var(--s-2);
+  overflow-x: auto;
+}
+.note-html__table:focus-visible {
+  outline: var(--focus-w) solid var(--accent-line);
+  outline-offset: -2px;
+}
+.note-html table {
+  border-collapse: collapse;
+}
+.note-editor__area table {
+  margin: 0 0 var(--s-2);
+}
+.note-html td,
+.note-html th {
+  min-width: 48px;
+  max-width: 320px;
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--line-2);
+  overflow-wrap: break-word;
+  text-align: left;
+  vertical-align: top;
+}
+.note-html th {
+  background: var(--hover);
+  font-weight: 600;
+}
+.note-html td > :last-child,
+.note-html th > :last-child {
+  margin-bottom: 0;
+}
+
 /* Картинка — превью по ширине ленты, не выше 240 px. */
 .note-html__image-link {
   display: inline-block;
@@ -74,6 +110,8 @@
 /* Редактор */
 .note-editor {
   display: grid;
+  /* Широкая таблица прокручивается в поле, а не растягивает его. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
 }
@@ -151,7 +189,7 @@
 .note-editor__area {
   min-height: 84px;
   max-height: 480px;
-  overflow-y: auto;
+  overflow: auto;
   padding: var(--s-2) var(--s-3);
   color: var(--ink);
   outline: none;

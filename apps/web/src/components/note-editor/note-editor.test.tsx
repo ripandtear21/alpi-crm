@@ -242,6 +242,91 @@ describe('NoteEditor: вставка из буфера', () => {
   })
 })
 
+// Тикет crm-deals/24: таблицу редактор показывает и не теряет, создавать её нечем, кроме вставки.
+describe('NoteEditor: таблица', () => {
+  const TABLE =
+    '<table><tr><th colspan="2">Курс</th></tr><tr><td>Англійська</td><td>300 €</td></tr></table>'
+
+  it('правка текста рядом и в ячейке сохраняет таблицу', () => {
+    const { editor, last } = renderEditor(`<p>Привіт</p>${TABLE}`)
+    expect(editor.querySelectorAll('td')).toHaveLength(2)
+    const cell = editor.querySelector('td') as HTMLElement
+    cell.append(' А1')
+    fireEvent.input(editor)
+    expect(last()).toBe(`<p>Привіт</p>${TABLE.replace('Англійська', 'Англійська А1')}`)
+  })
+
+  it('начертание, ссылка и список внутри ячейки — таблица цела', async () => {
+    const { editor, last } = renderEditor(TABLE)
+    select(editor, 'Англійська')
+    await userEvent.click(screen.getByRole('button', { name: 'Жирний' }))
+    expect(last()).toBe(TABLE.replace('Англійська', '<b>Англійська</b>'))
+    select(editor, '300 €')
+    await userEvent.click(screen.getByRole('button', { name: 'Маркований список' }))
+    expect(last()).toContain('<td><ul><li>300 €</li></ul></td></tr></table>')
+  })
+
+  it('выделение через ячейки: начертание, список и ссылка таблицу не рвут', async () => {
+    const { editor, onChange } = renderEditor(TABLE)
+    const across = () => {
+      const [first, second] = [...editor.querySelectorAll('td')]
+      const range = document.createRange()
+      range.setStart(first?.firstChild as Node, 3)
+      range.setEnd(second?.firstChild as Node, 2)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+    }
+    const before = editor.innerHTML
+    across()
+    await userEvent.click(screen.getByRole('button', { name: 'Жирний' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Маркований список' }))
+    expect(editor.innerHTML).toBe(before)
+    expect(onChange).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Посилання' }))
+    await userEvent.type(screen.getByRole('textbox', { name: 'Адреса посилання' }), 'example.com')
+    await userEvent.click(screen.getByRole('button', { name: 'Додати посилання' }))
+    expect(editor.querySelectorAll('tr')).toHaveLength(2)
+    expect(editor.querySelector('td a')?.textContent).toBe('example.com')
+  })
+
+  it('вставка таблицы из буфера: стили и чужое убраны, таблица на месте', () => {
+    const { editor, last } = renderEditor('')
+    paste(editor, {
+      html:
+        '<meta charset="utf-8"><style>td{color:red}</style><table width="900" style="x"><colgroup><col></colgroup><tbody>' +
+        '<tr height="20"><td style="width:100px" onclick="x()">А</td><td>Б<script>x()</script></td></tr></tbody></table>',
+    })
+    expect(last()).toBe('<table><tr><td>А</td><td>Б</td></tr></table>')
+    expect(editor.querySelectorAll('td')).toHaveLength(2)
+  })
+})
+
+describe('NoteEditor: предел длины', () => {
+  it('далеко от предела счётчика нет, у предела — счётчик, за ним — отказ с лишним числом', () => {
+    const { editor } = renderEditor('')
+    expect(screen.queryByText(/символів/)).toBeNull()
+    const type = (length: number) => {
+      editor.textContent = 'ї'.repeat(length)
+      fireEvent.input(editor)
+    }
+    type(90_000)
+    expect(screen.getByRole('status').textContent?.replace(/\s/g, ' ')).toBe(
+      '90 000 з 100 000 символів разом із форматуванням',
+    )
+    type(100_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+    type(100_250)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('alert').textContent?.replace(/\s/g, ' ')).toBe(
+      'Задовго: 100 250 символів разом із форматуванням, можна до 100 000. Приберіть 250.',
+    )
+    expect(editor.getAttribute('aria-invalid')).toBe('true')
+    type(5)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
 describe('NoteEditor: доступность', () => {
   it('axe без нарушений', async () => {
     renderEditor('<p>Привіт <b>світ</b></p>', fakeImages())

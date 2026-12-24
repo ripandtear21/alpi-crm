@@ -10,7 +10,7 @@ import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 // меняются, стартовый фильтр «без задач» меняется только там, где его не правили, откат с задачами
 // без даты отказывает и ничего не меняет. Имена — выдуманные.
 
-const BEFORE = '0070_pipedrive_pipeline_skip'
+const BEFORE = '0071_task_note_length'
 const MIGRATION = '0072_task_without_date'
 
 const OPEN = { field: 'status', op: 'eq', value: 'open' }

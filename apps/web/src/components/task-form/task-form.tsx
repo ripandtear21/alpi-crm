@@ -15,6 +15,7 @@ import { DialogActions } from '../../ui/dialog.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
 import { DateInput, finishedOnly, UNFINISHED, useDateProblem } from '../date-input/date-input.tsx'
+import { useLengthLimit } from '../note-editor/use-length-limit.ts'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { DayColumn, type DayColumnTask } from '../task-calendar/day-column.tsx'
 import { TaskTypeChips } from '../task-type-chips/task-type-chips.tsx'
@@ -241,6 +242,8 @@ function TaskFormBody({
   }
 
   const undated = draft.startDate === ''
+  // Без maxLength у поля: оно молча обрезает вставленный текст (тикет crm-deals/24).
+  const noteLimit = useLengthLimit(draft.note.trim().length, MAX_TASK_NOTE_LENGTH, 'text')
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -254,6 +257,7 @@ function TaskFormBody({
       }
     }
     if (endsBeforeStart(draft)) return setInvalid(t('errors.endBeforeStart'))
+    if (noteLimit.error) return setInvalid(`${t('form.note')}: ${noteLimit.error}`)
     save.mutate(draft)
   }
 
@@ -398,10 +402,9 @@ function TaskFormBody({
             </Select>
           </Field>
         </div>
-        <Field label={t('form.note')}>
+        <Field label={t('form.note')} {...noteLimit}>
           <Textarea
             rows={3}
-            maxLength={MAX_TASK_NOTE_LENGTH}
             value={draft.note}
             onChange={(event) => set('note', event.target.value)}
           />

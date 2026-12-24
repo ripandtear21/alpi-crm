@@ -9,7 +9,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { findNoteImages } from '../notes/images.ts'
-import { MAX_NOTE_INPUT_LENGTH, MAX_NOTE_LENGTH, MAX_PINNED_NOTES } from '../notes/openapi.ts'
+import { MAX_PINNED_NOTES } from '../notes/openapi.ts'
 import type { PipedriveClient, Query } from '../pipedrive-filters/client.ts'
 import { atHome, defaultProjectId, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
@@ -80,6 +80,11 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   а освободилось место (открепили, удалили, увели к другой записи) — его занимает самая ранняя
 //   из ждущих. Заметки CRM без ссылки Pipedrive, закреплённые в CRM, место занимают, но не
 //   вытесняются. Закрепление — update заметки: «Час оновлення» сделки не сдвигается.
+
+// Пределы загрузки прежние: API принимает заметки до 100 000 знаков (тикет crm-deals/24), а
+// загрузку на новые пределы переводит тикет crm-pipedrive-sync/36.
+const MAX_NOTE_LENGTH = 20_000
+const MAX_NOTE_INPUT_LENGTH = 100_000
 
 /** Сущность Pipedrive в проблемах, ссылках и `pipedrive_unmapped`. */
 const ENTITY = 'note'

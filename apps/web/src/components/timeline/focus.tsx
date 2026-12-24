@@ -8,7 +8,6 @@ import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Menu } from '../../ui/menu.tsx'
 import { useCreateWindow } from '../create-window/create-window.tsx'
-import { NoteHtml } from '../note-editor/note-html.tsx'
 import { TaskDialog } from '../task-form/task-dialog.tsx'
 import { todayIso } from '../task-form/task-draft.ts'
 import { useTaskErrorText } from '../task-form/task-errors.ts'
@@ -17,10 +16,10 @@ import { tasksQueryKey, useTasksApi } from '../task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../task-form/use-complete-task.ts'
 import {
   NoteEditForm,
+  NoteText,
   type TimelineRecord,
   timelineQueryKey,
   useErrorText,
-  useNoteImages,
   usePinNote,
   usePinnedNotes,
   useTimelineCanWrite,
@@ -194,7 +193,6 @@ function PinnedNote({
   const { t } = useTranslation('timeline')
   const format = useFormat()
   const errorText = useErrorText()
-  const images = useNoteImages(record)
   const queryClient = useQueryClient()
   const canWrite = useTimelineCanWrite()
   const unpin = usePinNote(record, note.id)
@@ -235,7 +233,7 @@ function PinnedNote({
           <NoteEditForm
             {...record}
             noteId={note.id}
-            html={note.text}
+            note={note}
             onSaved={() => {
               setEditing(false)
               queryClient.invalidateQueries({
@@ -245,7 +243,7 @@ function PinnedNote({
             onCancel={() => setEditing(false)}
           />
         ) : (
-          !collapsed && <NoteHtml className="timeline__note" html={note.text} images={images} />
+          !collapsed && <NoteText {...record} noteId={note.id} note={note} />
         )}
         {unpin.isError && (
           <p className="ui-notice" role="alert">

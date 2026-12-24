@@ -30,7 +30,7 @@ function note(text: string): TimelineItem {
     occurredAt: at,
     actorId: 'user-1',
     actorName: 'Власник',
-    note: { text, updatedAt: at },
+    note: { text, truncated: false, updatedAt: at },
   }
 }
 

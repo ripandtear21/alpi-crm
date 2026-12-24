@@ -74,6 +74,26 @@ async function save(api: FakeTasksApi) {
 }
 
 describe('Форма задачи: запрос создания', () => {
+  // Тикет crm-deals/24: поле не обрезает вставленное молча — лишнее видно, и задача не уходит.
+  it('заметка: 100 000 символов уходит целиком, длиннее — отказ с числом лишних', async () => {
+    const api = fakeTasksApi()
+    renderForm(api)
+    await form()
+    const field = () => screen.getByLabelText('Нотатка')
+    setValue('Нотатка', 'ї'.repeat(100_001))
+    expect(field().getAttribute('aria-invalid')).toBe('true')
+    await userEvent.click(screen.getByRole('button', { name: 'Зберегти' }))
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts.map((alert) => alert.textContent?.replace(/\s/g, ' '))).toEqual([
+      'Задовго: 100 001 символів, можна до 100 000. Приберіть 1.',
+      'Нотатка: Задовго: 100 001 символів, можна до 100 000. Приберіть 1.',
+    ])
+    expect(api.calls.create).toHaveLength(0)
+
+    setValue('Нотатка', 'ї'.repeat(100_000))
+    expect((await save(api))?.note).toHaveLength(100_000)
+  })
+
   it('задача на время: тип, тема, дата, «з — по», сделка с контактом и организацией', async () => {
     const api = fakeTasksApi()
     renderForm(api)

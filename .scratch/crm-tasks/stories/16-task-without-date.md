@@ -122,7 +122,7 @@ Code: `packages/db/migrations/0072_task_without_date.ts:73-76` · key lines: 74,
 
 ## 8. Форма: дату убирают и возвращают
 
-Code: `apps/web/src/components/task-form/task-form.tsx:347-357` · key lines: 354
+Code: `apps/web/src/components/task-form/task-form.tsx:351-361` · key lines: 358
 ```tsx
           <Checkbox
             className="task-form__undated"
@@ -170,7 +170,7 @@ export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChang
 - `pnpm vitest run packages/db/src/task-without-date.test.ts --maxWorkers 1 --testTimeout 60000` — exit 0: миграция вперёд и назад, отказ отката.
 - Замер на 600 тысячах задач (`apps/api/src/tasks/list-volume.test.ts`) — exit 0, числа в «Результате» тикета.
 - Замер фильтра «немає задач» на 220 тысячах сделок (`apps/api/src/deals/next-task-volume.test.ts`) — exit 0.
-- `gate fast` — exit 0. Десять мутантов — красные.
+- `gate fast` — exit 0. Одиннадцать мутантов — красные.
 - Снимки 1440 и 390 px, обе темы: `.scratch/crm-tasks/evidence/16-*.png`. Полный набор и e2e проверяет CI.
 
 ## Проверить себя

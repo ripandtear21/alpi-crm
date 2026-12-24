@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
-import { fullPermissions, MAX_NOTE_DEPTH } from '@alpi/shared'
+import { fullPermissions, MAX_NOTE_DEPTH, MAX_NOTE_INPUT_LENGTH } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Method, RequestOptions } from '../testing/api-harness.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
@@ -227,15 +227,28 @@ describe('заметки с форматированием', () => {
     }
   })
 
-  it('предел — 20 000 символов очищенного HTML', async () => {
+  it('предел — 100 000 символов очищенного HTML, украинские буквы; длиннее — 400 с причиной', async () => {
     const dealId = await createDeal()
-    // 20 000 символов после очистки — можно, хотя на входе их больше (style удаляется).
-    const fits = `<b style="color:red">${'а'.repeat(20_000 - 7)}</b>`
-    const ok = await json<NoteView>(await addNote(session, dealId, fits), 201)
-    expect(ok.text).toHaveLength(20_000)
-    const over = await addNote(session, dealId, `<b>${'а'.repeat(20_001 - 7)}</b>`)
-    expect(over.status).toBe(400)
-    expect(await problemOf(over)).toMatchObject({ code: 'INVALID_NOTE' })
+    const letters = 'ї'.repeat(100_000)
+    const plain = await json<NoteView>(await addNote(session, dealId, letters), 201)
+    expect(plain.text).toBe(letters)
+    // 100 000 символов после очистки — можно, хотя на входе их больше (style удаляется).
+    const fits = `<b style="color:red">${'а'.repeat(100_000 - 7)}</b>`
+    const ok = await json<NoteView>(await addNote(key, dealId, fits), 201)
+    expect(ok.text).toHaveLength(100_000)
+    expect(await stored(ok.id)).toHaveLength(100_000)
+
+    const tooLong = {
+      code: 'INVALID_NOTE',
+      details: { path: 'text', reason: 'too_long', max: 100_000 },
+    }
+    for (const text of [`${letters}ї`, `<b>${'а'.repeat(100_001 - 7)}</b>`]) {
+      const over = await addNote(session, dealId, text)
+      expect(over.status).toBe(400)
+      expect(await problemOf(over)).toMatchObject(tooLong)
+    }
+    const input = await addNote(session, dealId, 'x'.repeat(MAX_NOTE_INPUT_LENGTH + 1))
+    expect(await problemOf(input)).toMatchObject(tooLong)
   })
 
   it('картинка из файла сделки этого проекта остаётся; другого проекта, несуществующего, PDF, в корзине — удаляется, текст остаётся', async () => {
@@ -330,7 +343,7 @@ describe('заметки с форматированием', () => {
   })
 
   // Находка max-review PR #237: «<b>»×33 333 (~100 КБ, лимит тела его пропускает) проходил пять
-  // очисток sanitize-html, и только потом — предел 20 000; один запрос держал API 12–15 с.
+  // очисток sanitize-html, и только потом — предел длины; один запрос держал API 12–15 с.
   // Теперь вложенность глубже MAX_NOTE_DEPTH отклоняется до очистки, очистка — одна, длина
   // очищенного HTML проверяется сразу после неё. Бюджет — с запасом на медленный CI.
   describe('пределы входа: вложенность до очистки, одна очистка на запись', () => {
@@ -409,18 +422,22 @@ describe('заметки с форматированием', () => {
       expect(text.text).toBe('List&lt;Item&gt; '.repeat(MAX_NOTE_DEPTH * 2).trim())
     })
 
-    it('100 КБ без глубокой вложенности, длиннее 20 000 после очистки — 400 после одной очистки', async () => {
-      const dealId = await createDeal()
-      // Латиница: кириллица — два байта в UTF-8, и тело длиннее MAX_BODY_BYTES (413).
-      const input = '<b>x</b>'.repeat(12_500)
-      expect(input.length).toBe(100_000)
+    it.each([
+      ['без вложенности', '<b>x</b>'],
+      ['таблицы без закрытия ячеек', '<table><tr><td>x<td>y</table>'],
+    ])(
+      '300 000 символов %s, длиннее предела после очистки — 400 после одной очистки',
+      async (_name, unit) => {
+        const dealId = await createDeal()
+        const input = unit.repeat(Math.floor(MAX_NOTE_INPUT_LENGTH / unit.length))
 
-      const { res, ms } = await timed(() => addNote(session, dealId, input))
+        const { res, ms } = await timed(() => addNote(session, dealId, input))
 
-      await expectRefused(res)
-      expect(sanitizeRuns.count).toBe(1)
-      expect(ms).toBeLessThan(2 * BUDGET_MS)
-    })
+        await expectRefused(res)
+        expect(sanitizeRuns.count).toBe(1)
+        expect(ms).toBeLessThan(2 * BUDGET_MS)
+      },
+    )
 
     it('одна очистка на запись: с картинками проекта и чужими, HTML и простой текст', async () => {
       const dealId = await createDeal()

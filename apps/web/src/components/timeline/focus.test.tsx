@@ -181,7 +181,11 @@ describe('«Фокус» на карточке сделки', () => {
           occurredAt: '2026-12-02T10:00:00.000Z',
           actorId: ids.me,
           actorName: 'Я Менеджер',
-          note: { text: 'Нотатка про угоду', updatedAt: '2026-12-02T10:00:00.000Z' },
+          note: {
+            text: 'Нотатка про угоду',
+            truncated: false,
+            updatedAt: '2026-12-02T10:00:00.000Z',
+          },
         },
       ],
       { tasks },

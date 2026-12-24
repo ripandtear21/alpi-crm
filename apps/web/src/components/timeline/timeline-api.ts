@@ -50,7 +50,8 @@ export interface TimelineItem {
   actorName: string | null
   /** `operation` — операция истории, которой сделано изменение (тикет crm-history/07). */
   change?: { field: string; before: unknown; after: unknown; operation?: TimelineOperation }
-  note?: { text: string; updatedAt: string }
+  /** `truncated` — в `text` только начало длинной заметки; вся — `note()`. */
+  note?: { text: string; truncated: boolean; updatedAt: string }
   file?: { name: string; contentType: string; size: number }
   task?: TimelineTask
 }
@@ -97,6 +98,8 @@ export interface Note {
   updatedAt: string
   /** Закреплена с этого момента; null — не закреплена. */
   pinnedAt: string | null
+  /** В списке закреплённых — только начало длинной заметки; вся — `note()`. */
+  truncated: boolean
 }
 
 export interface TimelinePage {
@@ -131,6 +134,8 @@ export interface TimelineApi {
     id: string,
     query?: TimelineQuery,
   ): Promise<TimelinePage>
+  /** Одна заметка целиком (тикет crm-deals/24). */
+  note(projectId: string, entity: TimelineEntity, id: string, noteId: string): Promise<Note>
   addNote(projectId: string, entity: TimelineEntity, id: string, text: string): Promise<void>
   updateNote(
     projectId: string,
@@ -227,6 +232,10 @@ export function createTimelineApi(
       // Страница `/api/v1` — `{ data, next_cursor }` (тикет crm-api/02); у первой — и `counts`.
       const body = (await res.json()) as Page<TimelineItem> & { counts?: TimelineCounts }
       return { ...readPage(body), ...(body.counts ? { counts: body.counts } : {}) }
+    },
+    async note(projectId, entity, id, noteId) {
+      const path = `${base(entity, id)}/notes/${encodeURIComponent(noteId)}`
+      return (await (await send(projectId, 'GET', path)).json()) as Note
     },
     async addNote(projectId, entity, id, text) {
       await send(projectId, 'POST', `${base(entity, id)}/notes`, { json: { text } })
