@@ -154,6 +154,7 @@ const NO_DEALS = new Set([
   'POST /v1/inbound/replay',
   'GET /v1/pipedrive-sync/status',
   'GET /v1/pipedrive-sync/issues',
+  'POST /v1/pipedrive-sync/issues/:id/close',
   // Заметки и файлы контакта и организации: сделок в ответе нет, доступ — по самой записи.
   ...['contacts', 'organizations'].flatMap((records) => [
     `GET /v1/${records}/:id/notes`,

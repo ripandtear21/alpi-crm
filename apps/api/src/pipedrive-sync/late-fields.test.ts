@@ -1,6 +1,10 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { sql } from 'kysely'
 import { describe, expect, it, vi } from 'vitest'
 import { createPipedriveClient, PipedriveTimeout } from '../pipedrive-filters/client.ts'
+import { localDiskStorage } from '../storage/storage.ts'
 import { withSyncProject } from './context.ts'
 import { DEAL_PRODUCTS_KEY, writeUnmappedSection } from './fields.ts'
 import { CITY_KEY, LOAD_TOKEN, SOURCE_KEY, TASK_FIELDS } from './load-fake.ts'
@@ -8,7 +12,7 @@ import { type FieldCache, newFieldCache, runPoll, runRefresh } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { lead } from './sync-fake.ts'
 import { type Base, load, loadBench, NOW, openBase, syncOptions } from './testing/load-bench.ts'
-import { idOf, projectOf } from './testing/moved-deal.ts'
+import { addFile, FILE, files, idOf, projectOf } from './testing/moved-deal.ts'
 import { openIssueLines } from './testing/record-sets.ts'
 
 // Поле или вариант появились в Pipedrive между чтениями описаний, а их значение пришло раньше (тикет
@@ -324,6 +328,20 @@ describe('поле и вариант появились между чтения�
     expect(await unmapped(base)).toEqual([])
   })
 
+  it('поле «Constructor»: код совпал с именем свойства объекта — значение не теряется', async () => {
+    const { base, cache } = await opened('late_constructor')
+    base.fake.extra.dealFields.push(field(NEW, 'Constructor', 'varchar'))
+    setDeals(base, { 1003: { [NEW]: 'Значення' } })
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+    const { rows } = await sql<{ code: string }>`
+      select code from field_definition where name_uk = 'Constructor'
+    `.execute(base.owner)
+    expect(rows).toEqual([{ code: 'constructor' }])
+    expect(await valuesOf(base, 'deal', 1003)).toEqual({ Constructor: 'Значення' })
+    expect(await waiting(base)).toEqual([])
+  })
+
   it('ждёт только запись в корзине — поле не заводится', async () => {
     const { base, cache } = await opened('late_trash')
     describeNew(base)
@@ -449,18 +467,29 @@ describe('чего дописывание не трогает', () => {
     const { base, cache } = await opened('late_edited')
     describeNew(base)
     const second = { [WAY]: 2 }
-    setDeals(base, { 1003: second, 1005: second, 1007: second, 1009: second })
+    // Другие разделы служебной строки сделки пишутся и после правки: её они не отменяют.
+    const later = [1005, 1011, 1013, 1015]
+    const numbers = [1003, 1007, 1009, ...later]
+    setDeals(base, Object.fromEntries(numbers.map((id) => [id, second])))
     await pollWithin(base, cache)
-    // Раздел товаров сделки пишется и после правки: тот же, он её не отменяет.
-    const products = () =>
+    const products = (id: number, lines: Record<string, unknown>) =>
       withSyncProject(base.app, projectOf(base, 'alpi'), (trx) =>
-        writeUnmappedSection(trx, 'deal', '1005', DEAL_PRODUCTS_KEY, { '7005': { tax: 1 } }),
+        writeUnmappedSection(trx, 'deal', String(id), DEAL_PRODUCTS_KEY, lines),
       )
-    await products()
+    const line = { '7005': { tax: 1 } }
+    for (const id of later) await products(id, line)
     await edit(base, 1003, 'Спосіб', 'Перший')
-    await edit(base, 1005, 'Спосіб', 'Перший')
-    await edit(base, 1005, 'Спосіб', null)
-    await products()
+    for (const id of later) {
+      await edit(base, id, 'Спосіб', 'Перший')
+      await edit(base, id, 'Спосіб', null)
+    }
+    // Товары прежние, изменились, их больше нет; файл больше предела.
+    await products(1005, line)
+    await products(1011, { '7005': { tax: 2 } })
+    await products(1013, {})
+    addFile(base, FILE, { deal_id: 1015, file_size: 10 ** 9 })
+    const storage = localDiskStorage(mkdtempSync(join(tmpdir(), 'pipedrive-late-')))
+    expect((await files({ ...base, storage })).files).toMatchObject({ link: 1 })
     // Правка другого поля дописыванию не мешает.
     await edit(base, 1007, 'Місто', 'Київ')
     // Значение без строки журнала — тоже не чужое.
@@ -471,7 +500,7 @@ describe('чего дописывание не трогает', () => {
 
     await runPoll(options(base, cache, 61))
     expect(await valuesOf(base, 'deal', 1003)).toEqual({ Спосіб: 'Перший' })
-    expect(await valuesOf(base, 'deal', 1005)).toEqual({})
+    for (const id of later) expect(await valuesOf(base, 'deal', id), String(id)).toEqual({})
     expect(await valuesOf(base, 'deal', 1007)).toEqual({ Місто: 'Київ', Спосіб: 'Другий' })
     expect(await valuesOf(base, 'deal', 1009)).toEqual({ Спосіб: 'Перший' })
     // Отменённое правкой больше не ждёт, проблема закрыта.

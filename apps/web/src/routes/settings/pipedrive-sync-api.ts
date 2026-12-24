@@ -1,10 +1,10 @@
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 
 // Запросы экрана «Синхронізація з Pipedrive» (тикет crm-pipedrive-sync/21) к API
-// (apps/api/src/pipedrive-sync/status-routes.ts): `/api/v1/pipedrive-sync/status` и
-// `/api/v1/pipedrive-sync/issues`, в контексте проекта, по сессии; только администратору проекта
-// (иначе 403). Формы ответа — как в apps/api/src/pipedrive-sync/status.ts. В ответах только id,
-// коды, числа и время.
+// (apps/api/src/pipedrive-sync/status-routes.ts): `/api/v1/pipedrive-sync/status`,
+// `/api/v1/pipedrive-sync/issues` и закрытие проблемы, в контексте проекта, по сессии; только
+// администратору проекта (иначе 403). Формы ответа — как в apps/api/src/pipedrive-sync/status.ts.
+// В ответах только id, коды, числа и время.
 
 export type SyncWarning = 'POLL_STALE' | 'WEBHOOK_SILENT'
 
@@ -56,17 +56,30 @@ export interface SyncStatus {
   } | null
 }
 
+/** Созданное в CRM, что осталось у прежней копии сделки: сколько чего. */
+export interface LeftRecords {
+  notes: number
+  tasks: number
+  files: number
+  products: number
+  participants: number
+  fields: number
+}
+
 export interface SyncIssue {
   id: string
   /** Сущность Pipedrive: `deal`, `person`, `activity`… */
   entity: string
-  pipedriveId: string
+  /** Номер записи; у прежней копии сделки, объединённой в Pipedrive, его нет — null. */
+  pipedriveId: string | null
   code: string
   blocking: boolean
   /** Проблема аккаунта без проекта. */
   account: boolean
   /** INCOMPLETE_LIST — сколько записей CRM не пришло в списке Pipedrive; у остальных null. */
   missing?: number | null
+  /** CRM_RECORDS_LEFT — что осталось у прежней копии; у остальных и когда копии уже нет — null. */
+  left?: LeftRecords | null
   firstSeenAt: string
   lastSeenAt: string
 }
@@ -84,6 +97,8 @@ export interface IssueFilter {
 export interface PipedriveSyncApi {
   status(projectId: string): Promise<SyncStatus>
   issues(projectId: string, filter: IssueFilter): Promise<SyncIssuePage>
+  /** Закрыть проблему CRM_RECORDS_LEFT. */
+  closeIssue(projectId: string, id: string): Promise<void>
 }
 
 /** Отказ API с кодом ответа (`PERMISSION_DENIED`…). */
@@ -101,8 +116,9 @@ export class PipedriveSyncApiError extends Error {
 export function createPipedriveSyncApi(
   fetchImpl: typeof fetch = (...args) => fetch(...args),
 ): PipedriveSyncApi {
-  async function get<T>(projectId: string, path: string): Promise<T> {
+  async function request(projectId: string, path: string, method = 'GET'): Promise<Response> {
     const res = await fetchImpl(`/api${path}`, {
+      method,
       headers: projectHeaders(projectId),
       credentials: 'same-origin',
     })
@@ -113,8 +129,11 @@ export function createPipedriveSyncApi(
         typeof payload?.code === 'string' ? payload.code : '',
       )
     }
-    return (await res.json()) as T
+    return res
   }
+
+  const get = async <T>(projectId: string, path: string) =>
+    (await (await request(projectId, path)).json()) as T
 
   return {
     status: (projectId) => get(projectId, '/v1/pipedrive-sync/status'),
@@ -125,6 +144,9 @@ export function createPipedriveSyncApi(
       const query = params.size > 0 ? `?${params}` : ''
       return get(projectId, `/v1/pipedrive-sync/issues${query}`)
     },
+    closeIssue: async (projectId, id) => {
+      await request(projectId, `/v1/pipedrive-sync/issues/${id}/close`, 'POST')
+    },
   }
 }
 
@@ -133,8 +155,8 @@ export function createPipedriveSyncApi(
  * вошедшего пользователя): сделка, человек, организация, товар. Строки товаров сделки — сама
  * сделка. У остальных сущностей (задачи, заметки, пользователи) ссылки нет — только номер.
  */
-export function pipedriveRecordUrl(entity: string, pipedriveId: string): string | null {
-  if (!/^\d+$/.test(pipedriveId)) return null
+export function pipedriveRecordUrl(entity: string, pipedriveId: string | null): string | null {
+  if (pipedriveId === null || !/^\d+$/.test(pipedriveId)) return null
   const path: Record<string, string> = {
     deal: 'deal',
     deal_product: 'deal',

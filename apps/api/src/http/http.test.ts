@@ -639,6 +639,7 @@ describe('общие правила /api/v1', () => {
       expect(sessionOnly.sort()).toEqual([
         'get /pipedrive-sync/issues',
         'get /pipedrive-sync/status',
+        'post /pipedrive-sync/issues/{id}/close',
       ])
 
       // С ключом описание тоже открыто: оно до проверки ключа.
