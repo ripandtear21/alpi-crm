@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { detectContentType } from './sniff.ts'
+import { contentTypeSniffer, detectContentType } from './sniff.ts'
 
-// Тип файла по содержимому (тикет crm-deals/07): сигнатура решает, расширение — нет.
+// Тип файла по содержимому (тикеты crm-deals/07 и 26): сигнатура решает, расширение — нет;
+// неопознанное и опасное — application/octet-stream.
+
+const OCTET_STREAM = 'application/octet-stream'
 
 const bytes = (...parts: (string | number[])[]) =>
   Uint8Array.from(
@@ -67,13 +70,15 @@ describe('detectContentType', () => {
       ).toBe(type)
     }
     // Архив ZIP, но не документ; OpenDocument не из списка.
-    expect(detectContentType(Uint8Array.from(zipEntry('photo.jpg', 'x')), 'a.docx')).toBe(undefined)
+    expect(detectContentType(Uint8Array.from(zipEntry('photo.jpg', 'x')), 'a.docx')).toBe(
+      OCTET_STREAM,
+    )
     expect(
       detectContentType(
         Uint8Array.from(zipEntry('mimetype', 'application/vnd.oasis.opendocument.graphics')),
         'a.odg',
       ),
-    ).toBe(undefined)
+    ).toBe(OCTET_STREAM)
   })
 
   it('текст и CSV: CSV отличает только имя', () => {
@@ -86,8 +91,8 @@ describe('detectContentType', () => {
     ).toBe('text/plain')
   })
 
-  it('не принимает HTML, SVG, XML, двоичное, старый Office и пустой файл', () => {
-    const rejected = [
+  it('HTML, SVG, XML, сценарий, двоичное и старый Office — application/octet-stream', () => {
+    const unrecognized = [
       bytes('<!DOCTYPE html><html><script>alert(1)</script>'),
       bytes('\xef\xbb\xbf  <html>'),
       bytes('<svg xmlns="http://www.w3.org/2000/svg"/>'),
@@ -96,8 +101,52 @@ describe('detectContentType', () => {
       bytes([0x00, 0x01, 0x02, 0x03]),
       bytes('MZ', [0x90, 0x00]),
       bytes([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
-      new Uint8Array(0),
+      bytes('#!/bin/sh\necho x\n'),
+      bytes('ID3', [3, 0, 0, 0]),
     ]
-    for (const head of rejected) expect(detectContentType(head, 'file.pdf')).toBe(undefined)
+    for (const head of unrecognized) expect(detectContentType(head, 'file.pdf')).toBe(OCTET_STREAM)
+  })
+
+  it('сценарий без признаков в содержимом выдаёт расширение: простым текстом он не станет', () => {
+    const script = bytes('@echo off\r\nstart calc\r\n')
+    for (const name of ['запуск.bat', 'a.JS', 'сторінка.html', 'a.ps1. ']) {
+      expect(detectContentType(script, name), name).toBe(OCTET_STREAM)
+    }
+    expect(detectContentType(script, 'нотатки.txt')).toBe('text/plain')
+  })
+})
+
+describe('картинка с разметкой страницы внутри', () => {
+  const jpeg = [0xff, 0xd8, 0xff, 0xe0]
+  const pixels = Array.from({ length: 100_000 }, (_, i) => (i * 7) % 60)
+
+  it('в начале, после 64 КБ и в самом конце — application/octet-stream', () => {
+    const page = '<html><script>alert(1)</script></html>'
+    for (const [where, content] of [
+      ['комментарий GIF', bytes('GIF89a/*', page, '*/', pixels)],
+      ['после пикселей', bytes(jpeg, pixels, page)],
+      ['короткий тег в начале', bytes(jpeg, '<svg/onload=alert(1)>', pixels)],
+      ['WebP', bytes('RIFF', [0, 0, 0, 0], 'WEBPVP8 ', '<!DOCTYPE html>')],
+    ] as const) {
+      expect(detectContentType(content, 'фото.jpg'), where).toBe(OCTET_STREAM)
+    }
+  })
+
+  it('тег на границе кусков и сигнатура, пришедшая по байту, — тоже', () => {
+    const content = bytes('GIF89a', pixels.slice(0, 50), '<script>alert(1)</script>')
+    for (const size of [1, 5, 58, 61]) {
+      const sniffer = contentTypeSniffer('фото.gif')
+      for (let at = 0; at < content.length; at += size) {
+        sniffer.push(content.subarray(at, at + size))
+      }
+      expect(sniffer.type(), `куски по ${size}`).toBe(OCTET_STREAM)
+    }
+  })
+
+  it('обычное фото с XMP и настройками печати macOS остаётся картинкой', () => {
+    const xmp =
+      '<?xpacket begin=""?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF/></x:xmpmeta>' +
+      '<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" ""><plist/>'
+    expect(detectContentType(bytes(jpeg, xmp, pixels), 'фото.jpg')).toBe('image/jpeg')
   })
 })

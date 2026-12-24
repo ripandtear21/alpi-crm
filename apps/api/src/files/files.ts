@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from '@alpi/db'
+import { isRecognizedFileType, OCTET_STREAM } from '@alpi/shared'
 import { Hono } from 'hono'
 import type { Selectable } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
@@ -18,7 +19,7 @@ import {
   entityFor,
   targetValues,
 } from '../timeline/entity.ts'
-import { detectContentType, SNIFF_BYTES } from './sniff.ts'
+import { contentTypeSniffer } from './sniff.ts'
 
 // Файлы к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/files`. Права — как у заметок (notes/notes.ts): смотреть — кто видит
@@ -30,9 +31,11 @@ import { detectContentType, SNIFF_BYTES } from './sniff.ts'
 // потоком прямо в хранилище, без разбора формы и без новой зависимости.
 // - Предел — 25 МБ: Content-Length больше — 413 сразу; без него — 413, как только пришёл лишний
 //   байт: недописанный объект хранилище удаляет, на диск целиком такой файл не попадает.
-// - Тип — по содержимому (files/sniff.ts), Content-Type запроса и расширение не важны.
+// - Вид — любой (тикет crm-deals/26); тип — по содержимому (files/sniff.ts), Content-Type запроса
+//   не важен. Неопознанное и опасное — application/octet-stream.
 // - Имя файла — только для показа и Content-Disposition; ключ объекта — id проекта и id файла.
-// Скачивание — всегда вложением, с nosniff и запретом исполнять содержимое (CSP sandbox).
+// Скачивание — всегда вложением, с nosniff и запретом исполнять содержимое (CSP sandbox): страницей
+// на адресе CRM файл не открывается. Другого маршрута с содержимым файлов нет.
 
 /** Наибольший файл: 25 МБ (тот же предел — в таблице file). */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -46,8 +49,6 @@ export type FilesErrorCode =
   | 'FILE_NOT_FOUND'
   /** 413: больше MAX_FILE_BYTES; `details.maxBytes`. */
   | 'FILE_TOO_LARGE'
-  /** 415: тип по содержимому не из разрешённых (files/sniff.ts). */
-  | 'UNSUPPORTED_FILE_TYPE'
 
 type Result<T> = Outcome<T, FilesErrorCode>
 
@@ -125,11 +126,15 @@ export function attachmentDisposition(name: string): string {
 
 class TooLarge extends Error {}
 
-/** Тело запроса по кускам; больше `max` байт — TooLarge. `counter.bytes` — сколько прочитано. */
+/**
+ * Тело запроса по кускам; больше `max` байт — TooLarge. `counter.bytes` — сколько прочитано;
+ * `onChunk` видит каждый кусок.
+ */
 async function* limitedBody(
   body: ReadableStream<Uint8Array>,
   max: number,
   counter: { bytes: number },
+  onChunk: (chunk: Uint8Array) => void,
 ): AsyncGenerator<Uint8Array, void, undefined> {
   const reader = body.getReader()
   let finished = false
@@ -142,22 +147,13 @@ async function* limitedBody(
       }
       counter.bytes += value.byteLength
       if (counter.bytes > max) throw new TooLarge()
+      onChunk(value)
       yield value
     }
   } finally {
-    // Остаток тела не нужен (отказ по типу или размеру): поток закрывается.
+    // Остаток тела не нужен (отказ по размеру или ошибка хранилища): поток закрывается.
     if (!finished) await reader.cancel().catch(() => undefined)
   }
-}
-
-function concat(chunks: readonly Uint8Array[], length: number): Uint8Array {
-  const out = new Uint8Array(length)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
 }
 
 const tooLarge = (c: Ctx) =>
@@ -177,43 +173,20 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   const body = c.req.raw.body
   if (!body) return fail(c, refuse(422, 'FILE_EMPTY'))
 
-  // Начало файла — в памяти, для определения типа; остальное — потоком в хранилище.
   const counter = { bytes: 0 }
-  const chunks = limitedBody(body, MAX_FILE_BYTES, counter)
-  const head: Uint8Array[] = []
-  let finished = false
-  try {
-    while (counter.bytes < SNIFF_BYTES) {
-      const next = await chunks.next()
-      if (next.done) {
-        finished = true
-        break
-      }
-      head.push(next.value)
-    }
-  } catch (error) {
-    if (error instanceof TooLarge) return tooLarge(c)
-    throw error
-  }
-  if (counter.bytes === 0) return fail(c, refuse(422, 'FILE_EMPTY'))
-  const contentType = detectContentType(concat(head, counter.bytes).subarray(0, SNIFF_BYTES), name)
-  if (!contentType) {
-    await chunks.return()
-    return problem(c, 415, 'UNSUPPORTED_FILE_TYPE' satisfies FilesErrorCode)
-  }
-
-  async function* whole(): AsyncGenerator<Uint8Array> {
-    yield* head
-    if (!finished) yield* chunks
-  }
+  const sniffer = contentTypeSniffer(name)
   const id = randomUUID()
   const projectId = c.get('projectId')
   const key = objectKey(projectId, id)
   try {
-    await storage.put(key, whole())
+    await storage.put(key, limitedBody(body, MAX_FILE_BYTES, counter, sniffer.push))
   } catch (error) {
     if (error instanceof TooLarge) return tooLarge(c)
     throw error
+  }
+  if (counter.bytes === 0) {
+    await storage.delete(key)
+    return fail(c, refuse(422, 'FILE_EMPTY'))
   }
   // Повторная проверка с блокировкой FOR SHARE до конца транзакции — прямо перед записью строки:
   // за время потока запись могли слить (тикеты crm-intake/01 и 02), убрать в корзину или вывести
@@ -233,7 +206,7 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
         project_id: projectId,
         ...targetValues(entity.value),
         name,
-        content_type: contentType,
+        content_type: sniffer.type(),
         size: counter.bytes,
         storage_key: key,
         author_id: c.get('session').user.id,
@@ -279,7 +252,8 @@ async function downloadFile(c: Ctx, type: EntityType, storage: FileStorage): Pro
   const { file } = found.value
   const content = await storage.stream(file.storage_key)
   return c.body(content, 200, {
-    'Content-Type': file.content_type,
+    // Тип в базе не из опознаваемых (прежняя запись, перенос) в заголовок не попадает.
+    'Content-Type': isRecognizedFileType(file.content_type) ? file.content_type : OCTET_STREAM,
     'Content-Length': String(file.size),
     'Content-Disposition': attachmentDisposition(file.name),
     'X-Content-Type-Options': 'nosniff',

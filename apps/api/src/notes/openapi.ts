@@ -50,7 +50,7 @@ export function isNoteWrite(method: string, path: string): boolean {
 const NOTE_TEXT_DESCRIPTION =
   'HTML из белого списка, очищается сервером: p, br, b/strong, i/em, u, s/strike, ul, ol, li, ' +
   'blockquote, a (href — http, https, mailto, tel), img (src — путь файла CRM этого проекта ' +
-  '`/v1/{deals|contacts|organizations}/<id>/files/<id>`, картинка JPEG, PNG, WebP или GIF; alt). ' +
+  '`/v1/{deals|contacts|organizations}/<id>/files/<id>`, картинка JPEG, PNG, WebP или GIF по содержимому; alt). ' +
   `Таблица — table, tr, th, td с colspan и rowspan до ${MAX_NOTE_SPAN}; thead, tbody и tfoot ` +
   'снимаются, ячейки thead становятся th. Остальное удаляется, текст остаётся. Простой текст ' +
   `без тегов сохраняется экранированным, переносы строк — <br>. Не больше ${MAX_NOTE_INPUT_LENGTH} символов на входе, теги вложены не ` +

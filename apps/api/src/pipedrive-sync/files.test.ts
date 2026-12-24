@@ -8,6 +8,7 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { MAX_FILE_BYTES } from '../files/files.ts'
+import { detectContentType } from '../files/sniff.ts'
 import { createPipedriveClient, PipedriveRedirect } from '../pipedrive-filters/client.ts'
 import { localDiskStorage } from '../storage/storage.ts'
 import { guardRepeatedPages } from './entities.ts'
@@ -19,7 +20,6 @@ import {
   FILES_STATE_ENTITY,
   type FilesJobOptions,
   filesState,
-  OCTET_STREAM,
   runFiles,
   updateFilesState,
 } from './files.ts'
@@ -197,6 +197,13 @@ const ascii = (text: string) => new TextEncoder().encode(text)
 const pdfBytes = (id: number) =>
   ascii(`%PDF-1.4\n% Вигаданий файл ${id}\n${'x'.repeat(40)}\n%%EOF\n`)
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8)
+
+/** Файлы 5013–5015: имя → содержимое. */
+const SAME_RULE = {
+  'дзвінок.mp3': Uint8Array.of(0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 1),
+  'фото.gif': ascii('GIF89a/*<script>alert(1)</script>*/'),
+  'запуск.bat': ascii('@echo off'),
+}
 
 /** Добавляет файл в фейк: запись списка и содержимое. */
 function addFile(id: number, extra: Raw = {}, content: Uint8Array = pdfBytes(id)): void {
@@ -385,6 +392,10 @@ beforeAll(async () => {
     { deal_id: 1003, file_name: 'evil.png' },
     ascii('<html><script>alert(1)</script></html>'),
   )
+  // Виды, которых загрузка CRM раньше не принимала (crm-deals/26): правило у них общее.
+  addFile(5013, { deal_id: 1003, file_name: 'дзвінок.mp3' }, SAME_RULE['дзвінок.mp3'])
+  addFile(5014, { deal_id: 1003, file_name: 'фото.gif' }, SAME_RULE['фото.gif'])
+  addFile(5015, { deal_id: 1003, file_name: 'запуск.bat' }, SAME_RULE['запуск.bat'])
   declaredType.set(5012, 'image/png')
   declaredType.set(5001, 'text/html')
 
@@ -516,7 +527,19 @@ describe('файлы Pipedrive: перенос фоном', () => {
 
   it('тип файла — по содержимому: HTML под именем картинки — application/octet-stream', async () => {
     const [evil] = await fileOf(5012)
-    expect(evil?.content_type).toBe(OCTET_STREAM)
+    expect(evil?.content_type).toBe('application/octet-stream')
+  })
+
+  it('любой вид: звук, картинка со страницей внутри и сценарий перенесены, вид — как у загрузки CRM', async () => {
+    for (const [index, [name, content]] of Object.entries(SAME_RULE).entries()) {
+      const [file] = await fileOf(5013 + index)
+      expect(file, name).toMatchObject({
+        name,
+        size: String(content.length),
+        content_type: 'application/octet-stream',
+      })
+      expect(file?.content_type, name).toBe(detectContentType(content, name))
+    }
   })
 
   it('картинка заметки скачана раньше остальных — заметка пересобрана: img с путём файла CRM того же проекта, pipedrive_unmapped снят; внешних адресов нет', async () => {
