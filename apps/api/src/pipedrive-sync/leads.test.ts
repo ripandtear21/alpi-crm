@@ -215,7 +215,7 @@ beforeAll(async () => {
   ctx = { db: sync.appDb, users, fields: new Map(dealFields.map((f) => [f.key, f])) }
 
   const index = indexDeals([deal(1905, 905)], persons)
-  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of organizations) {
     await upsertOrganization(
       partyCtx,
@@ -516,7 +516,7 @@ describe('лиды Pipedrive', () => {
     // Персона 999 пришла в CRM — та же версия лида досвязывается, PENDING_LINK закрыта.
     const late = person(999)
     await upsertContact(
-      { db: sync.appDb, users, fields: new Map<string, PdField>() },
+      { db: sync.appDb, users, fields: new Map<string, PdField>(), labels: new Map() },
       late,
       await projectTargets(sync.appDb, 'contact', late.id, indexDeals([], [late])),
     )

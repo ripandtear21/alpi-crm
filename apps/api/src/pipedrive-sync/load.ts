@@ -982,18 +982,17 @@ async function fillParticipants(
   async function* absent() {
     const seen = new Set(known)
     for await (const raw of ctx.items('deals')) {
-      const found = participantsAsk(raw)
-      if (!found || seen.has(found.record.id)) continue
-      if (!routes.has(found.record.pipeline_id ?? 0)) continue
-      seen.add(found.record.id)
-      yield found
+      const record = participantsAsk(raw, routes)
+      if (!record || seen.has(record.id)) continue
+      seen.add(record.id)
+      yield record
     }
   }
   let rows = 0
   let wanted = 0
-  for await (const { ask } of absent()) {
+  for await (const { asked } of absent()) {
     rows += 1
-    if (ask) wanted += 1
+    if (asked) wanted += 1
   }
   if (rows === 0 && exists) return { now: 0, seconds: 0, added: false }
   if (wanted > 0) {
@@ -1013,9 +1012,9 @@ async function fillParticipants(
     await archive.extend(list, part)
   }
   try {
-    for await (const found of absent()) {
-      gathered.push(found.ask ? await askParticipants(options.client, found) : found.record)
-      if (found.ask) {
+    for await (const record of absent()) {
+      gathered.push(await askParticipants(options.client, record))
+      if (record.asked) {
         now += 1
         asked += 1
       }
@@ -1226,7 +1225,7 @@ async function relink(
           }
         }
         if (def.name === 'deal' && (await hasList(options.archiveRoot, run, 'deal_participants'))) {
-          participants = await fetchParticipants(options.client, added)
+          participants = await fetchParticipants(options.client, await ctx.routes(), added)
           if (entities.has('deal_participant')) {
             for (const raw of added) putId(redo, 'deal_participant', recordId(raw) ?? 0)
           }

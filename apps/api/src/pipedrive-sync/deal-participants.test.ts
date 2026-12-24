@@ -80,22 +80,23 @@ const changeDeal = (base: Base, id: number, time: string, extra = {}) =>
 
 describe('участники сделок', () => {
   it('спрашиваются только сделки, где участников больше одного или их число неизвестно; ответ — только номера', async () => {
-    const ask = (extra: Record<string, unknown>) => participantsAsk(deal(1, extra))?.ask
+    const routes = new Map([[1, 'alpi']])
+    const row = (extra?: Record<string, unknown>) => participantsAsk(deal(1, extra), routes)
+    const ask = (extra: Record<string, unknown>) => row(extra)?.asked
     expect(ask({ participants_count: 1 })).toBe(false)
     expect(ask({ participants_count: 3 })).toBe(true)
     expect(ask({ participants_count: undefined })).toBe(true)
     expect(ask({ participants_count: 0 })).toBe(false)
     // Единственный участник сделки без основного контакта — не он.
     expect(ask({ participants_count: 1, person_id: null })).toBe(true)
-    expect(participantsAsk(deal(1, { is_deleted: true }))).toBeNull()
-    expect(participantsAsk({ id: 'x' })).toBeNull()
+    expect(row({ is_deleted: true })).toBeNull()
+    expect(participantsAsk({ id: 'x' }, routes)).toBeNull()
+    // Воронка без маршрута: сделки в CRM нет, её участники не нужны.
+    expect(row({ pipeline_id: 2, participants_count: 3 })).toBeNull()
 
-    const answer = (items: unknown) =>
-      askParticipants(
-        { get: async () => items },
-        { ask: true, record: participantsAsk(deal(1))?.record ?? expect.fail('сделка') },
-      )
-    const own = { id: 1001, person_id: 901, pipeline_id: 1, asked: false }
+    const record = row({ participants_count: 3 }) ?? expect.fail('сделка')
+    const answer = (items: unknown) => askParticipants({ get: async () => items }, record)
+    const own = { id: 1001, person_id: 901, pipeline_id: 1, asked: true }
     const item = (value: number, active = true) => ({
       person_id: { value, name: 'Вигадана', active_flag: active },
     })
@@ -359,6 +360,19 @@ describe('участники сделок', () => {
     expect(await issues(parts)).toEqual(await issues(whole))
   })
 
+  it('дочитанная сделка воронки без маршрута: её участников не спрашивают и не ждут', async () => {
+    const base = await openBase('unrouted', (state) => {
+      state.byId.set('deals/1060', deal(61, { id: 1060, person_id: 901, pipeline_id: 77 }))
+      state.participants.set(1060, [901, 903])
+      state.notes.set(4060, { ...state.notes.get(4002), id: 4060, deal_id: 1060 })
+    })
+    base.fake.mark()
+    await loaded(base)
+    expect(base.fake.paths()).toContain('/api/v2/deals/1060')
+    expect(asked(base)).toEqual([])
+    expect(await issues(base)).toEqual([])
+  })
+
   it('дочитанная сделка приходит с участниками; ответ не той формы — ошибка записи, а не всей загрузки', async () => {
     const base = await openBase('late', (state) => {
       state.byId.set('deals/1060', deal(61, { id: 1060, person_id: 901 }))
@@ -380,5 +394,81 @@ describe('участники сделок', () => {
       failed: 1,
       missing: 0,
     })
+  })
+
+  it('сверка: сделку правил или убрал в корзину человек — её участников не спрашивают каждую ночь, проблем нет', async () => {
+    const base = await openBase('human', (state) => {
+      state.participants.set(1003, [903, 901])
+      state.participants.set(1005, [905, 901])
+      state.participants.set(1007, [907, 990])
+    })
+    await loaded(base)
+    expect(await issues(base)).toEqual(['deal_participant 1007 PENDING_LINK блокирует'])
+    await sql`update deal set updated_at = now() where id = ${await idOf(base, 'deal', 1003)}::uuid`.execute(
+      base.owner,
+    )
+    for (const id of [1005, 1007]) {
+      await sql`update deal set deleted_at = now(), deleted_by = (select id from "user" limit 1)
+        where id = ${await idOf(base, 'deal', id)}::uuid`.execute(base.owner)
+    }
+    base.fake.mark()
+    await runReconcile(syncOptions(base))
+    // Открытая проблема — ещё один запрос, и она закрыта: в корзине ждать участников некому.
+    expect(asked(base)).toEqual([1007])
+    expect(await issues(base)).toEqual([])
+    base.fake.mark()
+    await runReconcile(syncOptions(base))
+    expect(asked(base)).toEqual([])
+    expect(await issues(base)).toEqual([])
+    // Повтор загрузки проходит по всем сделкам: и он проблему не открывает.
+    const again = await loaded(base)
+    expect(await issues(base)).toEqual([])
+    expect(loadFailures(again)).toEqual([])
+    // Правка в Pipedrive новее — спрашивается.
+    changeDeal(base, 1005, '2099-01-10T10:00:00Z')
+    base.fake.mark()
+    await runReconcile(syncOptions(base))
+    expect(asked(base)).toEqual([1005])
+  })
+
+  it('сделку удалили, слили или её больше нет в Pipedrive — проблемы участников закрыты', async () => {
+    const base = await openBase('gone', (state) => {
+      for (const n of [3, 5, 7, 9]) state.participants.set(1000 + n, [900 + n, 990])
+      // Этапа нет: сделка в CRM не записана, её проблема — без проекта.
+      state.deals.set(1011, deal(11, { stage_id: 99_999 }))
+      state.participants.set(1011, [911, 901])
+    })
+    await loaded(base)
+    const open = (id: number) => `deal_participant ${id} PENDING_LINK блокирует`
+    expect(await issues(base)).toEqual([1003, 1005, 1007, 1009, 1011].map(open))
+    // У 1009 и проблема без проекта: участников не удалось прочитать.
+    base.fake.failPath = '/v1/deals/1009/participants'
+    changeDeal(base, 1009, T4)
+    await runPoll(syncOptions(base))
+    base.fake.failPath = null
+    expect((await issues(base)).filter((line) => line === open(1009))).toHaveLength(2)
+
+    changeDeal(base, 1003, T5, { is_deleted: true, status: 'deleted' })
+    await runPoll(syncOptions(base))
+    expect(await issues(base)).not.toContain(open(1003))
+    base.fake.merge('deals', 1005, 1013)
+    base.fake.remove('deals', 1007)
+    base.fake.remove('deals', 1009)
+    base.fake.remove('deals', 1011)
+    await runReconcile(syncOptions(base))
+    expect(await issues(base)).toEqual([])
+  })
+
+  it('Pipedrive не знает участников сделки (404) — прежняя проблема закрыта', async () => {
+    const base = await openBase('unknown', (state) => state.participants.set(1003, [903, 990]))
+    await loaded(base)
+    expect(await issues(base)).toHaveLength(1)
+    const { fetch } = base.fake
+    base.fake.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).includes('/1003/participants')
+        ? new Response('{}', { status: 404 })
+        : fetch(input, init)) as typeof globalThis.fetch
+    await runReconcile(syncOptions(base))
+    expect(await issues(base)).toEqual([])
   })
 })

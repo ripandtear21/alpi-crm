@@ -409,7 +409,12 @@ describe('метки сделок из Pipedrive', () => {
       .where('project_id', '=', alpi)
       .where('code', '=', `pd-${PIPELINE_ALPI}`)
       .execute()
-    const partyCtx = { db: sync.appDb, users: (await ctx.users()).map, fields: new Map() }
+    const partyCtx = {
+      db: sync.appDb,
+      users: (await ctx.users()).map,
+      fields: new Map(),
+      labels: new Map(),
+    }
     const index = indexDeals([], [LEAD_PERSON])
     await upsertContact(
       partyCtx,

@@ -1,11 +1,12 @@
 import type { Database } from '@alpi/db'
-import { isCalendarDay, MAX_JOB_TITLE_LENGTH, normalizeEmail, phoneText } from '@alpi/shared'
+import { cutText, MAX_JOB_TITLE_LENGTH, normalizeEmail, phoneText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { MAX_KEYS, phoneRow } from '../contacts/phones.ts'
 import { CONTACT_INFO_KEY, type ContactPipedriveInfo } from '../contacts/pipedrive-info.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { otherPersons, participantsOf } from './deal-participants.ts'
+import { calendarDate } from './deals.ts'
 import {
   fillCustomValues,
   mapCustomValues,
@@ -15,7 +16,14 @@ import {
   unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
+import {
+  flushIssues,
+  newIssues,
+  PENDING_LABEL,
+  PENDING_LINK,
+  type PendingIssues,
+  withIssues,
+} from './issues.ts'
 import { findLinked, relink } from './links.ts'
 import {
   isNewer,
@@ -70,8 +78,9 @@ import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 //   pipedrive-info.ts). Приходят они в списке персон без дополнительного параметра, должность, день
 //   рождения и мессенджеры — если в аккаунте включена синхронизация контактов
 //   (https://developers.pipedrive.com/docs/api/v1/Persons, getPersons); названия меток — варианты
-//   поля меток персоны в `personFields`. Негодный день рождения контакту не мешает: он — в
-//   `pipedrive_unmapped` и в проблеме UNMAPPED_FIELD (STANDARD_DATES, fields.ts). Тикет 36.
+//   поля меток персоны в `personFields`, метка без названия — PENDING_LABEL. Негодный день рождения
+//   контакту не мешает: он — в `pipedrive_unmapped` и в проблеме UNMAPPED_FIELD (STANDARD_DATES,
+//   fields.ts). Тикет 36.
 // - Проблемы поднимаются в транзакции записи копии (withIssues, issues.ts): без имён,
 //   телефонов и email — только id и код.
 
@@ -151,7 +160,7 @@ function fit(
   const trimmed = (value ?? '').trim()
   if (trimmed === '') return { value: null, overflow: false }
   if (trimmed.length <= max) return { value: trimmed, overflow: false }
-  return { value: trimmed.slice(0, max).trimEnd(), overflow: true }
+  return { value: cutText(trimmed, max).trimEnd(), overflow: true }
 }
 
 /** Общее у организации и контакта после преобразования. */
@@ -296,13 +305,11 @@ export function toPerson(raw: unknown, labels: PersonLabels = new Map()): PdPers
   const jobTitle = fit(typeof pd.job_title === 'string' ? pd.job_title : null, MAX_JOB_TITLE_LENGTH)
   if (jobTitle.overflow) unmapped.job_title = pd.job_title
   const day = typeof pd.birthday === 'string' ? pd.birthday.trim() : pd.birthday
-  // Время после дня (`2000-12-31 00:00:00`) к дню рождения не относится.
-  const birthday = typeof day === 'string' ? day.slice(0, 10) : null
-  const born = isCalendarDay(birthday) ? birthday : null
-  if (day && born === null) unmapped.birthday = pd.birthday
+  const birthday = typeof day === 'string' ? calendarDate(day) : null
+  if (day && birthday === null) unmapped.birthday = pd.birthday
   const labelIds: unknown[] = Array.isArray(pd.label_ids) ? [...new Set(pd.label_ids)] : []
   const names = labelIds.map((id) => labels.get(Number(id))?.trim() ?? '')
-  // Метка без названия в справочнике: номер ждёт его и показан не будет.
+  // Метка без названия в справочнике: номер ждёт его (PENDING_LABEL) и показан не будет.
   const unnamed = labelIds.filter((_, i) => names[i] === '')
   if (unnamed.length > 0) unmapped.label_ids = unnamed
   const named = names.filter((name) => name !== '')
@@ -315,7 +322,7 @@ export function toPerson(raw: unknown, labels: PersonLabels = new Map()): PdPers
     emails: emails.values,
     organizationPipedriveId: pd.org_id ?? null,
     jobTitle: jobTitle.value,
-    birthday: born,
+    birthday,
     info: {
       ...(named.length > 0 ? { labels: named } : {}),
       ...(messengers.length > 0 ? { messengers } : {}),
@@ -420,13 +427,30 @@ export interface ProjectTarget {
 }
 
 /** Проекты воронок `pipelines` по маршрутам `routes` (воронка → проект). */
-function routed(routes: ReadonlyMap<number, string>, pipelines: ReadonlySet<number> | undefined) {
+export function routeProjects(
+  routes: ReadonlyMap<number, string>,
+  pipelines: ReadonlySet<number> | undefined,
+): Set<string> {
   const found = new Set<string>()
   for (const pipeline of pipelines ?? []) {
     const project = routes.get(pipeline)
     if (project) found.add(project)
   }
   return found
+}
+
+/** Проекты сделок, где персона — участник; у организации — где участвуют её персоны. */
+export function participantProjects(
+  entity: PartyEntity,
+  pipedriveId: number,
+  index: DealIndex,
+  routes: ReadonlyMap<number, string>,
+): Set<string> {
+  const persons =
+    entity === 'contact' ? [pipedriveId] : (index.organizationPersons.get(pipedriveId) ?? [])
+  return new Set(
+    [...persons].flatMap((id) => [...routeProjects(routes, index.participants.get(id))]),
+  )
 }
 
 const routesOf = async (db: Kysely<Database>) =>
@@ -441,7 +465,7 @@ async function dealProjects(
 ): Promise<Map<string, boolean>> {
   const targets = new Map<string, boolean>()
   const routes = await routesOf(db)
-  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => routed(routes, pipelines)
+  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => routeProjects(routes, pipelines)
   const own = viaDeals(
     entity === 'contact' ? index.persons.get(pipedriveId) : index.organizations.get(pipedriveId),
   )
@@ -549,12 +573,8 @@ export async function projectTargets(
     put(await defaultProject(), true)
   }
   if (index && index.participants.size > 0) {
-    const routes = await routesOf(db)
-    const persons =
-      entity === 'contact' ? [pipedriveId] : (index.organizationPersons.get(pipedriveId) ?? [])
-    for (const person of persons) {
-      for (const projectId of routed(routes, index.participants.get(person))) put(projectId, false)
-    }
+    const projects = participantProjects(entity, pipedriveId, index, await routesOf(db))
+    for (const projectId of projects) put(projectId, false)
   }
   const main = targets.size > 1 ? await defaultProject() : null
   const rank = (projectId: string) => {
@@ -583,8 +603,8 @@ export interface PartySyncContext {
   users: ReadonlyMap<number, SyncedUser>
   /** Описания пользовательских полей сущности (`fetchPdFields`, fields.ts): ключ → поле. */
   fields: ReadonlyMap<string, PdField>
-  /** Названия меток персон; нет — метки ждут справочника в `pipedrive_unmapped`. */
-  labels?: PersonLabels
+  /** Названия меток персон; организациям не нужны. */
+  labels: PersonLabels
 }
 
 /**
@@ -636,7 +656,7 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
   return { linkedId, row: row ?? null }
 }
 
-/** Проблема PENDING_LINK персоны в проекте больше не о чем (персона удалена или слита). */
+/** Проблемы организации и меток персоны в проекте больше не о чем (персона удалена или слита). */
 function resolvePending(
   issues: PendingIssues,
   entity: PartyEntity,
@@ -644,7 +664,23 @@ function resolvePending(
   projectId: string,
 ) {
   if (entity !== 'contact') return
-  issues.resolve.push({ entity: ISSUE_ENTITY.contact, pipedriveId, projectId, code: PENDING_LINK })
+  const key = { entity: ISSUE_ENTITY.contact, pipedriveId, projectId }
+  issues.resolve.push({ ...key, code: PENDING_LINK }, { ...key, code: PENDING_LABEL })
+}
+
+/**
+ * Метка персоны, названия которой в справочнике ещё нет, — проблема PENDING_LABEL (не блокирующая),
+ * как у сделки (labels.ts): её контакт ночная сверка перепишет уже со свежим справочником.
+ */
+function flagLabels(issues: PendingIssues, pd: PdPerson, projectId: string) {
+  const key = {
+    entity: ISSUE_ENTITY.contact,
+    pipedriveId: pd.pipedriveId,
+    projectId,
+    code: PENDING_LABEL,
+  }
+  if ('label_ids' in pd.unmapped) issues.raise.push({ ...key, blocking: false })
+  else issues.resolve.push(key)
 }
 
 /** Итог записи в одном проекте. */
@@ -921,6 +957,7 @@ export async function upsertContact(
         const id = String(pd.pipedriveId)
         await replaceUnmappedSection(trx, 'contact', id, STANDARD_FIELDS_KEY, pd.unmapped)
         await replaceUnmappedSection(trx, 'contact', id, CONTACT_INFO_KEY, pd.info)
+        flagLabels(issues, pd, projectId)
       }
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)

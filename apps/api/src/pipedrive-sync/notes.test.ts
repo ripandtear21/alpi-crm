@@ -195,7 +195,7 @@ beforeAll(async () => {
     if (synced) users.set(synced.pipedriveId, synced)
   }
   const index = indexDeals(deals, persons)
-  const partyCtx = { db: h.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: h.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of organizations) {
     const targets = await projectTargets(h.appDb, 'organization', raw.id, index)
     await upsertOrganization(partyCtx, raw, targets)

@@ -431,8 +431,13 @@ beforeAll(async () => {
     )
   }
   const catalog = (fields: PdField[]) => new Map(fields.map((f) => [f.key, f]))
-  ctxContacts = { db: sync.appDb, users, fields: catalog(contactCatalog) }
-  ctxOrganizations = { db: sync.appDb, users, fields: catalog(organizationCatalog) }
+  ctxContacts = { db: sync.appDb, users, fields: catalog(contactCatalog), labels: new Map() }
+  ctxOrganizations = {
+    db: sync.appDb,
+    users,
+    fields: catalog(organizationCatalog),
+    labels: new Map(),
+  }
 })
 
 afterAll(async () => {
@@ -560,6 +565,8 @@ describe('преобразование', () => {
       jobTitle: 'я'.repeat(255),
       unmapped: { job_title: long },
     })
+    const emoji = `${'я'.repeat(254)}😀`
+    expect(toPerson({ ...raw, job_title: emoji }).jobTitle).toBe('я'.repeat(254))
     // Нет синхронизации контактов — полей в ответе нет.
     expect(toPerson(persons[0])).toMatchObject({ jobTitle: null, birthday: null, info: {} })
   })
@@ -1380,6 +1387,43 @@ describe('запись', () => {
       .execute()
     await upsertContact(own, raw, list)
     expect((await card()).contact.job_title).toBe('Власниця')
+  })
+
+  it('метки ещё нет в справочнике — проблема; появилась — та же версия пишет название и закрывает её', async () => {
+    const list = targets(alpi)
+    const raw = { ...persons[0], id: 962, org_id: null, update_time: T2, label_ids: [31, 32] }
+    const withLabels = (...labels: [number, string][]) => ({
+      ...ctxContacts,
+      labels: new Map(labels),
+    })
+    const open = async (id: number) =>
+      sync.owner
+        .selectFrom('pipedrive_issue')
+        .select(['entity', 'code', 'blocking'])
+        .where('pipedrive_id', '=', String(id))
+        .where('resolved_at', 'is', null)
+        .execute()
+    const pending = [{ entity: 'person', code: 'PENDING_LABEL', blocking: false }]
+    const [first] = await upsertContact(withLabels([31, 'Постійний']), raw, list)
+    const info = () =>
+      withProject(sync.appDb, alpi, (trx) => contactPipedriveInfo(trx, first?.id ?? ''))
+    expect(await info()).toEqual({ labels: ['Постійний'], messengers: [] })
+    expect(await open(962)).toEqual(pending)
+    const full = withLabels([31, 'Постійний'], [32, 'VIP'])
+    expect(await upsertContact(full, raw, list)).toMatchObject([{ outcome: 'unchanged' }])
+    expect(await info()).toEqual({ labels: ['Постійний', 'VIP'], messengers: [] })
+    expect(await open(962)).toEqual([])
+
+    // Контакт удалили или слили — ждать нечего.
+    for (const [id, gone] of [
+      [963, () => trashLinked(sync.appDb, 'contact', 963)],
+      [964, () => mergeLinked(sync.appDb, 'contact', 964, 962)],
+    ] as const) {
+      await upsertContact(withLabels(), { ...raw, id }, list)
+      expect(await open(id)).toEqual(pending)
+      await gone()
+      expect(await open(id)).toEqual([])
+    }
   })
 
   it('неверный день рождения — проблема без самой даты, контакт записан', async () => {

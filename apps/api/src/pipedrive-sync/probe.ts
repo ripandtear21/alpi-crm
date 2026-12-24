@@ -32,7 +32,6 @@
 import {
   type AmountDiscountRule,
   type FieldEntity,
-  lineTotal,
   MAX_LABELS_PER_DEAL,
   type TaxMethod,
 } from '@alpi/shared'
@@ -51,6 +50,7 @@ import {
   asksDealProducts,
   DEAL_PRODUCTS_BATCH,
   DEAL_PRODUCTS_PATH,
+  sumDiff,
   toDealProduct,
 } from './deal-products.ts'
 import { isOpenDeal } from './deals.ts'
@@ -1040,8 +1040,8 @@ function countLine(stat: DealLineStat, dealId: number, item: Rec): void {
 }
 
 /**
- * Поле `sum` строки против двух вариантов скидки суммой; формула — та же, по которой считает CRM
- * (lineTotal, packages/shared/src/deal-lines.ts). Разница до копейки — округление. Входит ли
+ * Поле `sum` строки против двух вариантов скидки суммой — тем же сравнением, что у загрузки
+ * (sumDiff, deal-products.ts). Входит ли
  * в `sum` налог сверх цены (`tax_method: exclusive`, `tax` — процент), в документации не сказано:
  * сначала сверка без налога, не сошлась — с ним. Налог внутри цены сумму не меняет.
  */
@@ -1056,10 +1056,8 @@ export function matchSum(item: Record<string, unknown>): { match: SumMatch; with
     tax: numberOrNull(item.tax) ?? 0,
   } as const
   const compare = (taxMethod: TaxMethod): SumMatch => {
-    const same = (rule: AmountDiscountRule) => {
-      const total = lineTotal({ ...amounts, taxMethod }, rule)
-      return Math.abs(Math.round(sum * 100) - Math.round(total * 100)) <= 1
-    }
+    const same = (rule: AmountDiscountRule) =>
+      sumDiff({ ...amounts, taxMethod }, sum, rule) === null
     const line = same('line')
     const unit = same('unit')
     return line ? (unit ? 'both' : 'line') : unit ? 'unit' : 'none'

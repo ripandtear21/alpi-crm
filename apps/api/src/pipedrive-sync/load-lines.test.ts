@@ -9,6 +9,7 @@ import {
   loadSummary,
   renderLoadReport,
 } from './load.ts'
+import { SYNC_TRASHED } from './load-check.ts'
 import { deal, person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
@@ -157,6 +158,7 @@ it('метки контакта — названиями из справочни
     ],
     is_custom_field: false,
   })
+  const labelField = base.fake.extra.personFields.at(-1) as { options: Raw[] }
   finished(await load(base))
   const [contact] = await linked<Raw & { id: string }>(base, 'contact', 901, 'contact')
   expect(contact).toMatchObject({ job_title: 'Директор' })
@@ -167,7 +169,33 @@ it('метки контакта — названиями из справочни
   base.fake.change('persons', 901, { label_ids: [41, 42], update_time: T4 })
   await runPoll(syncOptions(base))
   expect(await info()).toEqual({ labels: ['VIP', 'Партнер'], messengers })
+  // Метку завели после чтения справочника: ночная сверка дописывает её без новой правки контакта.
+  base.fake.change('persons', 901, { label_ids: [41, 43], update_time: '2026-01-10T11:00:00Z' })
+  await runPoll(syncOptions(base))
+  expect(await info()).toEqual({ labels: ['VIP'], messengers })
+  labelField.options.push({ id: 43, label: 'Нова' })
+  await runReconcile(syncOptions(base))
+  expect(await info()).toEqual({ labels: ['VIP', 'Нова'], messengers })
   base.fake.change('persons', 901, { label_ids: [], im: [], update_time: '2026-01-11T10:00:00Z' })
   await runReconcile(syncOptions(base))
   expect(await info()).toBeNull()
+})
+
+it('сделка в корзине, хотя в Pipedrive жива: её строки и участники названы, а не «без следа»', async () => {
+  const base = await openBase('binned', (state) => {
+    const [line] = state.dealProducts.values()
+    state.dealProducts.set(7001, { ...line, id: 7001, deal_id: 1001 })
+    state.participants.set(1001, [901, 903])
+  })
+  finished(await load(base))
+  await sql`
+    update deal set deleted_at = now() where id = (
+      select entity_id::uuid from external_link where entity_type = 'deal' and external_id = '1001'
+    )
+  `.execute(base.owner)
+  const again = finished(await load(base))
+  for (const list of ['deal_products', 'deal_participants']) {
+    const check = again.checks.find((c) => c.list === list)
+    expect(check, list).toMatchObject({ missing: 0, skipped: { [SYNC_TRASHED]: 1 } })
+  }
 })

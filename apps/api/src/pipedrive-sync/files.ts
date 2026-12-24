@@ -398,25 +398,25 @@ async function alreadyDone(
       .selectFrom('pipedrive_unmapped')
       .select('id')
       .where(
-        sql<boolean>`data -> ${FILES_KEY}::text -> ${String(pdFileId)}::text ->> 'reason' <> 'remote'`,
+        sql<boolean>`data -> ${FILES_KEY}::text -> ${String(pdFileId)}::text ->> 'reason' <> ${REMOTE}`,
       )
       .executeTakeFirst()
     return row !== undefined
   })
 }
 
-/**
- * Почему файл остался записью-ссылкой; `no_url` — внешний, а открыть его негде. Причину `remote`
- * (внешний) писала прежняя загрузка: такие записи задача переносит в строки файлов.
- */
+/** Почему файл остался записью-ссылкой; `no_url` — внешний, а открыть его негде. */
 export type LinkReason = 'no_url' | 'too_large' | 'empty'
+
+/** Причина «внешний файл» прежней загрузки: такие записи-ссылки задача переносит в строки файлов. */
+const REMOTE = 'remote'
 
 /** Файлы с прежними записями-ссылками `remote` в проекте транзакции. */
 async function remoteLinks(trx: Transaction<Database>): Promise<number[]> {
   const { rows } = await sql<{ id: string }>`
     select distinct f.key as id
     from pipedrive_unmapped u, jsonb_each(u.data -> ${FILES_KEY}::text) f
-    where jsonb_typeof(u.data -> ${FILES_KEY}::text) = 'object' and f.value ->> 'reason' = 'remote'
+    where jsonb_typeof(u.data -> ${FILES_KEY}::text) = 'object' and f.value ->> 'reason' = ${REMOTE}
   `.execute(trx)
   return rows.map((row) => Number(row.id)).sort((a, b) => b - a)
 }
@@ -429,7 +429,7 @@ async function dropRemoteLink(trx: Transaction<Database>, pdFileId: number): Pro
       when (data -> ${FILES_KEY}::text) - ${id} = '{}'::jsonb then data - ${FILES_KEY}::text
       else data #- array[${FILES_KEY}::text, ${id}]
     end
-    where data -> ${FILES_KEY}::text -> ${id} ->> 'reason' = 'remote'
+    where data -> ${FILES_KEY}::text -> ${id} ->> 'reason' = ${REMOTE}
   `.execute(trx)
 }
 

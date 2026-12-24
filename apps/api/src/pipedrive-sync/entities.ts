@@ -16,14 +16,16 @@ import {
   homeProjects,
   type PartyHomes,
   type PartySyncContext,
+  participantProjects,
   projectTargets,
+  routeProjects,
   upsertContact,
   upsertOrganization,
 } from './contacts.ts'
 import {
   askParticipants,
+  type DealParticipants,
   otherPersons,
-  type ParticipantsAsk,
   participantsAsk,
   participantsOf,
   participantsView,
@@ -533,16 +535,17 @@ async function allPages(pages: AsyncIterable<unknown[]>): Promise<unknown[]> {
 /** Счётчики сделки v2, без которых за товарами и участниками спрашиваются все сделки. */
 const DEAL_INCLUDE_FIELDS = 'products_count,participants_count'
 
-/** Строки участников живых сделок `rawDeals`; повтор сделки (открытые и архив) — последняя. */
+/** Строки участников сделок `rawDeals` (participantsAsk); повтор сделки (открытые и архив) — последняя. */
 export async function fetchParticipants(
   client: Pick<LoadClient, 'get'>,
-  rawDeals: Iterable<unknown> | AsyncIterable<unknown>,
+  routes: ReadonlyMap<number, string>,
+  rawDeals: Iterable<unknown>,
 ): Promise<unknown[]> {
-  const asks = new Map<number, ParticipantsAsk | null>()
-  for await (const raw of rawDeals) asks.set(recordId(raw) ?? 0, participantsAsk(raw))
+  const records = new Map<number, DealParticipants | null>()
+  for (const raw of rawDeals) records.set(recordId(raw) ?? 0, participantsAsk(raw, routes))
   const rows: unknown[] = []
-  for (const found of asks.values()) {
-    if (found) rows.push(found.ask ? await askParticipants(client, found) : found.record)
+  for (const record of records.values()) {
+    if (record) rows.push(await askParticipants(client, record))
   }
   return rows
 }
@@ -1201,14 +1204,6 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
     const key = `${projectId}:${entity}`
     filled.set(key, filledFieldKeys([record], filled.get(key)))
   }
-  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
-    const found = new Set<string>()
-    for (const pipeline of pipelines ?? []) {
-      const project = routes.get(pipeline)
-      if (project) found.add(project)
-    }
-    return found
-  }
   for await (const raw of ctx.items('deals')) {
     const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
     if (project) fill(project, 'deal', raw)
@@ -1219,9 +1214,9 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
     fill(fallback, 'deal', { custom_fields: leadCustomFields(raw, dealFields) })
   }
   const personProjects = (id: number) => {
-    const own = viaDeals(index.persons.get(id))
+    const own = routeProjects(routes, index.persons.get(id))
     if (own.size === 0) own.add(fallback)
-    for (const project of viaDeals(index.participants.get(id))) own.add(project)
+    for (const project of participantProjects('contact', id, index, routes)) own.add(project)
     return own
   }
   for await (const raw of ctx.items('persons')) {
@@ -1229,7 +1224,7 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
   }
   for await (const raw of ctx.items('organizations')) {
     const id = recordId(raw) ?? 0
-    const projects = viaDeals(index.organizations.get(id))
+    const projects = routeProjects(routes, index.organizations.get(id))
     for (const person of index.organizationPersons.get(id) ?? []) {
       for (const project of personProjects(person)) projects.add(project)
     }

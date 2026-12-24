@@ -257,7 +257,7 @@ function userOf(pdId: number): string {
 
 async function loadPersons(rawPersons: unknown[]) {
   const index = indexDeals(indexedDeals, rawPersons)
-  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of rawPersons) {
     const id = (raw as { id: number }).id
     await upsertContact(partyCtx, raw, await projectTargets(sync.appDb, 'contact', id, index))
@@ -283,7 +283,7 @@ beforeAll(async () => {
   }
 
   const index = indexDeals(indexedDeals, persons)
-  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of organizations) {
     await upsertOrganization(
       partyCtx,
@@ -426,6 +426,8 @@ describe('преобразование', () => {
       location: 'я'.repeat(1000),
       unmapped: { location: long },
     })
+    const emoji = `${'я'.repeat(999)}😀`
+    expect(toTask(activity(5, { location: emoji })).location).toBe('я'.repeat(999))
     expect(toTask(activity(5, { note: 'я'.repeat(100_000) }))).toMatchObject({
       note: 'я'.repeat(100_000),
       unmapped: {},

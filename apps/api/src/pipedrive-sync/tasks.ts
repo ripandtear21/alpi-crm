@@ -1,5 +1,6 @@
 import { type Database, withProject } from '@alpi/db'
 import {
+  cutText,
   isCalendarDay,
   MAX_TASK_LOCATION_LENGTH,
   MAX_TASK_NOTE_LENGTH,
@@ -188,7 +189,7 @@ function fit(value: string, max: number): { value: string | null; overflow: bool
   const trimmed = value.trim()
   if (trimmed === '') return { value: null, overflow: false }
   if (trimmed.length <= max) return { value: trimmed, overflow: false }
-  return { value: trimmed.slice(0, max).trimEnd(), overflow: true }
+  return { value: cutText(trimmed, max).trimEnd(), overflow: true }
 }
 
 /** Задача Pipedrive v2 в вид CRM; `priorities` — правило важности (не задано — только слова). */

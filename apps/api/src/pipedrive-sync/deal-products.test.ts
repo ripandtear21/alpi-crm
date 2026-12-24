@@ -301,12 +301,26 @@ describe('toDealProduct', () => {
     expect(lineLeftovers(odd)).toEqual([
       'вариация товара',
       'отключённая строка',
-      'количество вне границ CRM',
+      'количество округлено или вне границ CRM',
       'отрицательная цена',
-      'скидка вне границ CRM',
-      'налог вне границ CRM',
+      'скидка округлена или вне границ CRM',
+      'налог округлён или вне границ CRM',
       'примечание длиннее предела',
     ])
+    // Лишние знаки: в строке — округлённое, исходное число — в служебной таблице.
+    const rate = { discount: 33.333333, tax: 7.12345, tax_method: 'inclusive' }
+    const percent = toDealProduct(line(7, 10, BASIC, rate))
+    expect(percent).toMatchObject({ discount: 33.3333, tax: 7.1235 })
+    expect(percent.unmapped).toEqual({ ...rate, discount_type: 'percentage' })
+    expect(lineLeftovers(percent)).toEqual([
+      'скидка округлена или вне границ CRM',
+      'налог округлён или вне границ CRM',
+    ])
+    const third = { discount: 10.005, discount_type: 'amount' }
+    expect(toDealProduct(line(8, 10, BASIC, third))).toMatchObject({
+      discount: 10.01,
+      unmapped: third,
+    })
     // Скидка суммой больше строки: база её пустила бы, а сумма строки стала бы отрицательной.
     const over = line(5, 10, BASIC, { discount: 100.01, discount_type: 'amount' })
     expect(toDealProduct(over)).toMatchObject({ discount: 0, unmapped: { discount: 100.01 } })
@@ -627,6 +641,45 @@ describe('writeDealProducts', () => {
     expect(await linked('deal_product', 7301)).not.toBeNull()
   })
 
+  it('сделку удалили, слили или её нет в Pipedrive — PENDING_LINK строк закрыта вместе со сделкой', async () => {
+    const leave: [number, (raw: ReturnType<typeof deal>) => Promise<unknown>][] = [
+      [3011, (raw) => upsertDeal(ctx, { ...raw, is_deleted: true, update_time: T3 })],
+      [3012, () => trashLinked(sync.appDb, 3012)],
+      [3013, () => mergeLinked(sync.appDb, 3013, 1003)],
+    ]
+    for (const [id, gone] of leave) {
+      const raw = deal(id, { products_count: 1 })
+      pdLines = [line(id, id, LATE + 5)]
+      await pass([raw])
+      await upsertDeal(ctx, raw)
+      await raiseIssue(sync.appDb, {
+        entity: 'deal_product',
+        pipedriveId: id,
+        projectId: alpi,
+        code: 'PENDING_LINK',
+        blocking: true,
+      })
+      expect((await openIssues(id)).map((issue) => issue.project_id)).toEqual([alpi, null])
+      await gone(raw)
+      expect(await openIssues(id)).toEqual([])
+    }
+  })
+
+  it('сделку убрал в корзину человек — её строк никто не ждёт, прежняя проблема закрыта', async () => {
+    const raw = deal(3014, { products_count: 1 })
+    pdLines = [line(3014, 3014, BASIC)]
+    await pass([raw])
+    expect(await openIssues(3014)).toHaveLength(1)
+    await upsertDeal(ctx, raw)
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: sql`now()` })
+      .where('id', '=', await dealId(3014))
+      .execute()
+    expect(await pass([raw])).toEqual([])
+    expect(await openIssues(3014)).toEqual([])
+  })
+
   it('удалённая в Pipedrive сделка — строки не трогаются, её проблемы закрываются', async () => {
     const id = await dealId(1003)
     // Строка 7101 сменила товар на неизвестный каталогу: прежняя строка остаётся, проблема открыта.
@@ -685,6 +738,17 @@ describe('writeDealProducts', () => {
     expect(await find()).toMatchObject({ ...values, discount: 16 })
     expect(await section(1002)).toEqual({ 7502: left })
     expect(await amount()).toBe(before)
+  })
+
+  it('примечание длиннее предела: символ на границе не делится, повтор ничего не меняет', async () => {
+    const raw = deal(1020, { products_count: 1 })
+    await upsertDeal(ctx, raw)
+    const comments = `${'я'.repeat(4999)}😀 далі`
+    pdLines = [line(7520, 1020, BASIC, { comments })]
+    await pass([raw])
+    expect(await lines(await dealId(1020))).toMatchObject([{ comment: 'я'.repeat(4999) }])
+    expect(await section(1020)).toEqual({ 7520: { comments } })
+    expect(await pass([raw])).toEqual([expect.objectContaining({ updated: 0, unchanged: 1 })])
   })
 
   it('смена товара и перенос строки в другую сделку сохраняют скидку, налог и примечание', async () => {

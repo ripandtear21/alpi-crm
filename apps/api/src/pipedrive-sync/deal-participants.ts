@@ -5,7 +5,13 @@ import { pipedriveIds } from '../contacts/contacts.ts'
 import { PIPEDRIVE_REQUESTS_PER_SECOND } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import { isNotFound, type LoadClient } from './entities.ts'
-import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
+import {
+  newIssues,
+  PARTICIPANT_ENTITY,
+  PENDING_LINK,
+  type PendingIssues,
+  withIssues,
+} from './issues.ts'
 import {
   findLinked,
   PIPEDRIVE_SOURCE,
@@ -39,9 +45,6 @@ import { projectIds } from './trash-links.ts'
 //   сверка спросит их снова. Контакт в корзине CRM — не участник и не ожидание: его убрал человек.
 // - Запись — withSyncProject: «Час оновлення» сделки не сдвигается, событий и журнала нет.
 
-/** Сущность проблем (`pipedrive_id` — id сделки) и тип ссылки строки участника. */
-export const PARTICIPANT_ENTITY = 'deal_participant'
-
 /** Единиц лимита на сделку. */
 export const PARTICIPANTS_TOKENS = 10
 
@@ -72,23 +75,22 @@ const participantsSchema = z.object({
 /** Участники одной сделки — строка списка `deal_participants`. */
 export type DealParticipants = z.infer<typeof participantsSchema>
 
-/** Живая сделка Pipedrive: какой была бы её строка без запроса и нужен ли он. */
-export interface ParticipantsAsk {
-  record: DealParticipants
-  ask: boolean
-}
-
 /**
- * Нужен ли запрос участников сделки `raw`; удалённая — null: её участники не меняются. Сделка не той
- * формы — тоже: её не запишет сама запись сделок.
+ * Строка живой сделки `raw` до запроса; `asked` — запрос нужен (askParticipants). Строки нет — null — у
+ * удалённой сделки: её участники не меняются, — у сделки не той формы: её не запишет сама запись
+ * сделок, — и у сделки воронки без маршрута в `routes`: её в CRM нет, и запрос был бы напрасным.
  */
-export function participantsAsk(raw: unknown): ParticipantsAsk | null {
+export function participantsAsk(
+  raw: unknown,
+  routes: ReadonlyMap<number, string>,
+): DealParticipants | null {
   const deal = dealSchema.safeParse(raw).data
   if (!deal || deal.is_deleted === true || deal.status === 'deleted') return null
-  const count = deal.participants_count ?? null
-  const ask = count === null || count > (deal.person_id === null ? 0 : 1)
   const { id, person_id, pipeline_id } = deal
-  return { record: { id, person_id, pipeline_id, asked: ask, participants: [] }, ask }
+  if (!routes.has(pipeline_id ?? 0)) return null
+  const count = deal.participants_count ?? null
+  const asked = count === null || count > (person_id === null ? 0 : 1)
+  return { id, person_id, pipeline_id, asked, participants: [] }
 }
 
 /** Строка списка; не той формы — undefined. */
@@ -113,11 +115,15 @@ const itemSchema = z.object({
   active_flag: z.boolean().nullish(),
 })
 
-/** Строка сделки с её участниками из Pipedrive; сделки там уже нет — `participants` null. */
+/**
+ * Строка сделки `record` (participantsAsk) с её участниками из Pipedrive; запрос не нужен — как есть;
+ * сделки там уже нет — `participants` null.
+ */
 export async function askParticipants(
   client: Pick<LoadClient, 'get'>,
-  { record }: ParticipantsAsk,
+  record: DealParticipants,
 ): Promise<unknown> {
+  if (!record.asked) return record
   let items: unknown
   try {
     // shortcut: одной страницей, when у сделки бывает больше 500 участников — читать getAll (в клиенте
@@ -148,6 +154,8 @@ export async function askParticipants(
 interface ProjectView {
   /** Копия в проекте живая. */
   live: Set<number>
+  /** Копия в проекте в корзине. */
+  trashed: Set<number>
   /** У копии есть свои участники (ссылка `deal_participant`). */
   linked: Set<number>
   /** Открыта PENDING_LINK участников. */
@@ -180,14 +188,15 @@ export async function participantsView(
 
 async function projectView(trx: Transaction<Database>, keys: string[]): Promise<ProjectView> {
   const wanted = sql`cast(${keys} as text[])`
-  const deals = await sql<{ id: string; pipedrive_id: string }>`
-    select d.id, l.external_id as pipedrive_id
+  const { rows: copies } = await sql<{ id: string; pipedrive_id: string; live: boolean }>`
+    select d.id, l.external_id as pipedrive_id, d.deleted_at is null as live
     from external_link l join deal d on d.id = l.entity_id::uuid
     where l.entity_type = 'deal' and l.source = ${PIPEDRIVE_SOURCE}
-      and l.external_id = any(${wanted}) and d.deleted_at is null
+      and l.external_id = any(${wanted})
   `.execute(trx)
+  const deals = copies.filter((copy) => copy.live)
   const rows =
-    deals.rows.length === 0
+    deals.length === 0
       ? []
       : await trx
           .selectFrom('deal_participant')
@@ -195,7 +204,7 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
           .where(
             'deal_id',
             'in',
-            deals.rows.map((d) => d.id),
+            deals.map((d) => d.id),
           )
           .execute()
   // Ссылки — готовыми значениями: приведение uuid к text под row-level security не уходит в индекс.
@@ -226,8 +235,9 @@ async function projectView(trx: Transaction<Database>, keys: string[]): Promise<
   const ids = (list: { pipedrive_id: string }[]) =>
     new Set(list.map((row) => Number(row.pipedrive_id)))
   return {
-    live: ids(deals.rows),
-    linked: ids(deals.rows.filter((d) => linkedDeals.has(d.id))),
+    live: ids(deals),
+    trashed: ids(copies.filter((copy) => !copy.live)),
+    linked: ids(deals.filter((d) => linkedDeals.has(d.id))),
     issues: ids(open),
   }
 }
@@ -258,13 +268,22 @@ export async function writeParticipants(
   projects: ReadonlySet<string>,
   skipped: boolean,
 ): Promise<ParticipantOutcome[]> {
-  // Сделки в Pipedrive уже нет: её копию уберёт удаление сделки, участники — вместе с ней.
-  if (record.participants === null) return []
   const { id } = record
+  // Сделки в Pipedrive уже нет: её копию уберёт удаление сделки, участники — вместе с ней. Ждать их
+  // больше незачем.
+  if (record.participants === null) {
+    for (const [projectId, { issues }] of view.projects) {
+      if (issues.has(id)) await resolveIssue(db, pendingIssue(projectId, id))
+    }
+    if (view.account.has(id)) await resolveIssue(db, pendingIssue(null, id))
+    return []
+  }
   const wanted = otherPersons(record).length
   const outcomes: ParticipantOutcome[] = []
   let copies = 0
-  for (const [projectId, { live, linked, issues }] of view.projects) {
+  let inTrash = false
+  for (const [projectId, { live, trashed, linked, issues }] of view.projects) {
+    if (trashed.has(id)) inTrash = true
     if (!live.has(id)) {
       // Сделки здесь нет (удалена, перенесена): ждать её участников некому.
       if (issues.has(id)) await resolveIssue(db, pendingIssue(projectId, id))
@@ -280,7 +299,8 @@ export async function writeParticipants(
       )),
     )
   }
-  if (copies === 0 && wanted > 0 && !skipped) {
+  // Копию убрали в корзину — ждать участников некому.
+  if (copies === 0 && !inTrash && wanted > 0 && !skipped) {
     await raiseIssue(db, pendingIssue(null, id))
     return ['pending']
   }

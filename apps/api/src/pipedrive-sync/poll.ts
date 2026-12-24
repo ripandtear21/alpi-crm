@@ -295,7 +295,7 @@ async function withSkippedDeals(
 }
 
 /**
- * Участники сделок `raws`, чьи воронки переносятся, — для списка `deal_participants`. Отказ Pipedrive
+ * Участники сделок `raws` (fetchParticipants) — для списка `deal_participants`. Отказ Pipedrive
  * по одной сделке — в `failed`, её участников спросит ночная сверка.
  */
 export async function fetchDealParticipants(
@@ -308,8 +308,10 @@ export async function fetchDealParticipants(
   const found: unknown[] = []
   for (const raw of uniqueById([...raws])) {
     const id = recordId(raw)
-    if (id === null || !routes.has(idField(raw, 'pipeline_id') ?? 0)) continue
-    const own = await oneRecord(failed, 'deal', id, () => fetchParticipants(opts.client, [raw]))
+    if (id === null) continue
+    const own = await oneRecord(failed, 'deal', id, () =>
+      fetchParticipants(opts.client, routes, [raw]),
+    )
     if (own === null) await participantsUnread(opts.db, id)
     else found.push(...own)
   }
@@ -333,7 +335,7 @@ export async function writeRecords(
   if (entity === 'deal') {
     ctx.setList('deal_products', await fetchDealProducts(opts.client, raws))
     mergeResult(result, await entityDef('deal_product').write(ctx, ids))
-    ctx.setList('deal_participants', await fetchParticipants(opts.client, raws))
+    ctx.setList('deal_participants', await fetchParticipants(opts.client, await ctx.routes(), raws))
     mergeResult(result, await entityDef('deal_participant').write(ctx, ids))
   }
   return result

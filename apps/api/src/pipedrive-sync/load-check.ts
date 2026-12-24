@@ -4,7 +4,6 @@ import { sql } from 'kysely'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
 import {
   otherPersons,
-  PARTICIPANT_ENTITY,
   participantKey,
   participantsOf,
   participantsSettled,
@@ -23,7 +22,7 @@ import {
 } from './entities.ts'
 import { tableGroup } from './field-groups.ts'
 import { filledFieldKeys, isPurchaseField, UNMAPPED_FIELD } from './fields.ts'
-import { PENDING_LINK, REJECTED_ISSUES } from './issues.ts'
+import { PARTICIPANT_ENTITY, PENDING_LINK, REJECTED_ISSUES } from './issues.ts'
 import { LABEL_FIELD_KEY } from './labels.ts'
 import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
@@ -84,6 +83,7 @@ export const STUB_LEFT = 'контакт-заглушка прежней заг�
 export const NO_PRODUCT_LINES = 'товаров сделки нет в архиве'
 export const NO_PARTICIPANTS = 'других участников нет'
 const DEAL_GONE = 'сделки уже нет в Pipedrive'
+const DEAL_DELETED = 'сделка удалена в Pipedrive'
 const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
 const OWNER_UNLISTED = 'ответственного нет в списке пользователей'
 const PIPELINE_MISSING = 'воронка не записана'
@@ -171,7 +171,7 @@ export const REASONS: Record<string, Reason> = {
   [UNMAPPED_FIELD]: plain,
   'нет маршрута': plain,
   'удалено в Pipedrive': plain,
-  'сделка удалена в Pipedrive': plain,
+  [DEAL_DELETED]: plain,
   'архивный лид': plain,
   'ни к чему не привязана': plain,
   'нет значений': plain,
@@ -638,7 +638,8 @@ export async function checkLists(
         const code = blockingCode(`deal_product:${deal}`)
         if (code !== undefined) return { skipped: code }
         if (skippedDeals.has(deal)) return { skipped: PIPELINE_SKIPPED }
-        return deletedDeals.has(deal) ? { skipped: 'сделка удалена в Pipedrive' } : 'missing'
+        if (deletedDeals.has(deal)) return { skipped: DEAL_DELETED }
+        return deals.get(deal) === BY_SYNC ? { skipped: SYNC_TRASHED } : 'missing'
       }
     }
     if (list === 'deal_participants') {
@@ -656,7 +657,8 @@ export async function checkLists(
         const code = blockingCode(`${PARTICIPANT_ENTITY}:${id}`)
         if (code !== undefined) return { skipped: code }
         if (skippedDeals.has(record.id)) return { skipped: PIPELINE_SKIPPED }
-        if (deletedDeals.has(record.id)) return { skipped: 'сделка удалена в Pipedrive' }
+        if (deletedDeals.has(record.id)) return { skipped: DEAL_DELETED }
+        if (deal === BY_SYNC) return { skipped: SYNC_TRASHED }
         if (persons.every((person) => isLive(rows.get(participantKey(record.id, person))))) {
           return 'written'
         }

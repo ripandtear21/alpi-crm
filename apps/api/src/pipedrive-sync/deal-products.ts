@@ -2,11 +2,13 @@ import { type Database, withProject } from '@alpi/db'
 import {
   AMOUNT_DISCOUNT_RULE,
   type AmountDiscountRule,
+  cutText,
   DISCOUNT_TYPES,
   type DiscountType,
   discountFits,
   LINE_PERCENT_DECIMALS,
   LINE_QUANTITY_DECIMALS,
+  type LineAmounts,
   lineTotal,
   MAX_LINE_COMMENT_LENGTH,
   MAX_LINE_QUANTITY,
@@ -60,7 +62,7 @@ import { projectIds } from './trash-links.ts'
 //   Проблема ключена id сделки Pipedrive: её исправляют в сделке; закрывается, когда все строки
 //   сделки записаны, сделка удалена или в проекте больше нет её копии.
 // - Чего строка CRM не хранит — вариация, отключённая строка, отрицательная цена, количество, скидка
-//   и налог вне границ, лишние знаки, — в `pipedrive_unmapped` сделки, раздел DEAL_PRODUCTS_KEY; число
+//   и налог вне границ или с лишними знаками, — в `pipedrive_unmapped` сделки, раздел DEAL_PRODUCTS_KEY; число
 //   таких строк по видам называет итог загрузки (LINE_LEFTOVERS, load-check.ts). Скидка, налог и
 //   примечание, которые туда положила прежняя загрузка, та же версия строки переносит в неё саму.
 //   Прежнее «скидка, налог и комментарий — в служебной таблице, количество — вверх» — отменено
@@ -184,8 +186,9 @@ export function toDealProduct(raw: unknown): PdDealProduct {
   if (pd.discount) {
     const own = discountType && discount !== null ? { discount, discountType } : null
     // Скидка больше самой строки (в том числе у цены, которую CRM не хранит) суммы не имеет.
-    if (own && discountFits({ quantity, unitPrice, ...own })) terms = own
-    else {
+    const fits = own && discountFits({ quantity, unitPrice, ...own })
+    if (fits) terms = own
+    if (!fits || own.discount !== pd.discount) {
       unmapped.discount = pd.discount
       unmapped.discount_type = pd.discount_type ?? null
     }
@@ -194,13 +197,14 @@ export function toDealProduct(raw: unknown): PdDealProduct {
   const taxMethod = TAX_METHODS.find((method) => method === (pd.tax_method ?? 'none'))
   const tax = within(pd.tax ?? 0, 100, LINE_PERCENT_DECIMALS)
   const taxed = pd.tax && taxMethod && tax !== null ? { tax, taxMethod } : null
-  if (pd.tax && !taxed) {
+  if (pd.tax && taxed?.tax !== pd.tax) {
     unmapped.tax = pd.tax
     unmapped.tax_method = pd.tax_method ?? null
   }
 
   const text = pd.comments?.trim() ?? ''
-  const comment = text.slice(0, MAX_LINE_COMMENT_LENGTH).trimEnd()
+  // Половинку символа база заменила бы другим знаком, и строка переписывалась бы каждый проход.
+  const comment = cutText(text, MAX_LINE_COMMENT_LENGTH).trimEnd()
   if (text.length > MAX_LINE_COMMENT_LENGTH) unmapped.comments = pd.comments
   if (pd.product_variation_id !== null) unmapped.product_variation_id = pd.product_variation_id
   if (pd.is_enabled === false) unmapped.is_enabled = false
@@ -228,10 +232,10 @@ export function toDealProduct(raw: unknown): PdDealProduct {
 const LINE_LEFTOVERS: Readonly<Record<string, string>> = {
   product_variation_id: 'вариация товара',
   is_enabled: 'отключённая строка',
-  quantity: 'количество вне границ CRM',
+  quantity: 'количество округлено или вне границ CRM',
   item_price: 'цена вне границ CRM',
-  discount: 'скидка вне границ CRM',
-  tax: 'налог вне границ CRM',
+  discount: 'скидка округлена или вне границ CRM',
+  tax: 'налог округлён или вне границ CRM',
   comments: 'примечание длиннее предела',
 }
 
@@ -243,9 +247,18 @@ export function lineLeftovers({ unmapped }: PdDealProduct): string[] {
   })
 }
 
+/**
+ * Разница «CRM − Pipedrive» в копейках между суммой строки `line` по правилу скидки `rule` и полем
+ * `sum`; в пределах копейки — округление, null. Одна на загрузку и пробный прогон (probe.ts).
+ */
+export function sumDiff(line: LineAmounts, sum: number, rule: AmountDiscountRule): number | null {
+  const cents = Math.round(lineTotal(line, rule) * 100) - Math.round(roundDecimal(sum, 2) * 100)
+  return Math.abs(cents) <= 1 ? null : cents
+}
+
 /** Сумма строки CRM против поля `sum` Pipedrive. */
 export interface LineSumCheck {
-  /** Разница «CRM − Pipedrive» в копейках; в пределах копейки — округление, null. */
+  /** sumDiff. */
   cents: number | null
   /** Не сошлась, а с этим сошлась бы: скидка суммой по другому правилу; налог не в `sum`. */
   hint: 'discount' | 'tax' | null
@@ -263,18 +276,13 @@ export function checkLineSum(
   const sum = (raw as { sum?: unknown } | null)?.sum
   if (typeof sum !== 'number') return null
   const line = toDealProduct(raw)
-  const pipedrive = Math.round(roundDecimal(sum, 2) * 100)
-  const differs = (total: number) => {
-    const cents = Math.round(total * 100) - pipedrive
-    return Math.abs(cents) <= 1 ? null : cents
-  }
-  const cents = differs(lineTotal(line, rule))
+  const cents = sumDiff(line, sum, rule)
   if (cents === null) return { cents, hint: null }
   const other = rule === 'line' ? 'unit' : 'line'
-  if (line.discountType === 'amount' && differs(lineTotal(line, other)) === null) {
+  if (line.discountType === 'amount' && sumDiff(line, sum, other) === null) {
     return { cents, hint: 'discount' }
   }
-  const untaxed = differs(lineTotal({ ...line, taxMethod: 'none' }, rule)) === null
+  const untaxed = sumDiff({ ...line, taxMethod: 'none' }, sum, rule) === null
   return { cents, hint: untaxed ? 'tax' : null }
 }
 
@@ -366,6 +374,8 @@ export interface FieldLines {
 interface ProjectView {
   /** id Pipedrive сделки с живой копией в проекте. */
   live: Set<number>
+  /** id Pipedrive сделки с копией в корзине. */
+  trashed: Set<number>
   /** id Pipedrive сделки, у копии которой есть строки со ссылкой `deal_product` или FIELD_LINE. */
   lined: Set<number>
   /** id Pipedrive сделки с открытой проблемой строк товаров (PENDING_LINK, PRODUCT_ARCHIVED). */
@@ -383,19 +393,20 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
     .where('external_id', 'in', keys)
     .execute()
   const live = new Set<number>()
+  const trashed = new Set<number>()
   const lined = new Set<number>()
   if (links.length > 0) {
-    const liveIds = await trx
+    const copies = await trx
       .selectFrom('deal')
-      .select('id')
+      .select(['id', 'deleted_at'])
       .where(
         'id',
         'in',
         links.map((l) => l.entity_id),
       )
-      .where('deleted_at', 'is', null)
       .execute()
-    const liveSet = new Set(liveIds.map((r) => r.id))
+    const liveSet = new Set(copies.filter((r) => r.deleted_at === null).map((r) => r.id))
+    const trashedSet = new Set(copies.filter((r) => r.deleted_at !== null).map((r) => r.id))
     const withLines = new Set(
       liveSet.size === 0
         ? []
@@ -418,6 +429,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
           ).map((r) => r.deal_id),
     )
     for (const link of links) {
+      if (trashedSet.has(link.entity_id)) trashed.add(Number(link.external_id))
       if (!liveSet.has(link.entity_id)) continue
       live.add(Number(link.external_id))
       if (withLines.has(link.entity_id)) lined.add(Number(link.external_id))
@@ -431,7 +443,7 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
     .where('resolved_at', 'is', null)
     .where('pipedrive_id', 'in', keys)
     .execute()
-  return { live, lined, issues: new Set(open.map((r) => Number(r.pipedrive_id))) }
+  return { live, trashed, lined, issues: new Set(open.map((r) => Number(r.pipedrive_id))) }
 }
 
 /** id Pipedrive сделок с открытой PENDING_LINK строк товаров аккаунта (без проекта). */
@@ -515,7 +527,9 @@ async function settleDeal(
   const fromFields = deal.deleted ? 0 : (fieldLines?.count(pdId) ?? 0)
   const wanted = expected.length + fromFields
   let copies = 0
+  let inTrash = false
   for (const [projectId, view] of views) {
+    if (view.trashed.has(pdId)) inTrash = true
     const live = !deal.deleted && view.live.has(pdId)
     if (live) copies += 1
     if (!live) {
@@ -539,7 +553,8 @@ async function settleDeal(
       ),
     )
   }
-  if (copies === 0 && !deal.deleted && !skipped && wanted > 0) {
+  // Копию убрали в корзину — её строк никто не ждёт.
+  if (copies === 0 && !inTrash && !deal.deleted && !skipped && wanted > 0) {
     issues.raise.push({ ...issueKey(null, pdId), blocking: true })
     writes.push({ ...emptyWrite(pdId, null), pending: wanted })
   } else if (accountIssue) {
