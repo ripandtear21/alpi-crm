@@ -32,6 +32,7 @@ import {
   filterMenuKeys,
   useSavedFilters,
 } from '../../../components/filter-menu/filter-menu-queries.ts'
+import { useFilterOwners } from '../../../components/filter-menu/filter-owners.ts'
 import { QuickConditions } from '../../../components/filter-menu/quick-conditions.tsx'
 import {
   ALL_SELECTION,
@@ -316,8 +317,9 @@ export function ListView<E extends FilterEntity>({
     // ячейке (тикет crm-pipedrive-look/18); страницы этих списков уже читают тот же ключ.
     enabled: ownersTab || entity !== 'deals',
   })
+  const filterOwners = useFilterOwners(api.menu, projectId, ownersTab)
   const owners: OwnerDirectory | undefined = ownersTab
-    ? { users: people.data ?? [], teams: teams.data ?? [] }
+    ? { users: filterOwners, teams: teams.data ?? [] }
     : undefined
 
   const chosenId = menu.selection.kind === 'filter' ? menu.selection.id : null

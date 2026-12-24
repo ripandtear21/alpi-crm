@@ -516,7 +516,7 @@ describe('upsertUser и ensureMember', () => {
     ])
   })
 
-  it('тимлида, отключённого в Pipedrive, база отключить не даёт — участие остаётся, проблема не блокирующая', async () => {
+  it('тимлида, отключённого в Pipedrive, отключает и CRM: его команда — временно без тимлида', async () => {
     const project = sync.projects.a
     const email = `teamlead-${randomUUID()}@example.test`
     const lead = await crmUser(email)
@@ -540,18 +540,15 @@ describe('upsertUser и ensureMember', () => {
     })
     const pd = pdUser({ email, active: false })
     const synced = await upsertOk(pd)
-    expect(await ensure(project, synced)).toEqual({
-      userId: lead.id,
-      issue: {
-        entity: 'user',
-        pipedriveId: pd.id,
-        projectId: project.id,
-        code: 'MEMBER_NOT_DISABLED',
-        blocking: false,
-      },
-    })
+    expect(await ensure(project, synced)).toMatchObject({ userId: lead.id, issue: null })
     const [member] = await memberOf(project, lead.id)
-    expect(member?.disabled_at).toBeNull()
+    expect(member?.disabled_at).not.toBeNull()
+    const team = await sync.owner
+      .selectFrom('team')
+      .select('lead_user_id')
+      .where('id', '=', member?.team_id ?? '')
+      .executeTakeFirstOrThrow()
+    expect(team.lead_user_id).toBeNull()
     expect(await userLinks(project, lead.id)).toHaveLength(1)
   })
 

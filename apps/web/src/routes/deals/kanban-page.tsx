@@ -43,6 +43,7 @@ import {
   filterMenuKeys,
   useSavedFilters,
 } from '../../components/filter-menu/filter-menu-queries.ts'
+import { useFilterOwners, useOwnerOptions } from '../../components/filter-menu/filter-owners.ts'
 import { PinnedFilters } from '../../components/filter-menu/pinned-filters.tsx'
 import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
 import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
@@ -567,6 +568,8 @@ function BoardView({
     queryFn: () => api.menu.teams(projectId),
     retry: false,
   })
+  const filterOwners = useFilterOwners(api.menu, projectId)
+  const ownerOptions = useOwnerOptions(filterOwners)
   const saved = useSavedFilters(api.menu, projectId, 'deals')
   // «Сортувати за» (тикет crm-filters/24): адрес или выбор на экране, иначе настройка
   // пользователя на сервере (Board ждёт её ответа), иначе память браузера.
@@ -698,7 +701,7 @@ function BoardView({
   // Товары, типы задач и причины проигрыша — у условий-ссылок, как в списке (тикет crm-filters/32).
   const directories = useConditionDirectories(api.menu, projectId)
   const options = {
-    ...dealFilterOptions(active, owners.data ?? [], { teams: teams.data ?? [], ...directories }),
+    ...dealFilterOptions(active, ownerOptions, { teams: teams.data ?? [], ...directories }),
     ...nextTask.options,
   }
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
@@ -902,7 +905,7 @@ function BoardView({
                   type="deals"
                   selection={menu.selection}
                   onSelect={select}
-                  owners={{ users: owners.data ?? [], teams: teams.data ?? [] }}
+                  owners={{ users: filterOwners, teams: teams.data ?? [] }}
                   userId={userId}
                   onCreate={() => setEditor({ saved: null, value: EMPTY_FILTER })}
                   onEdit={(filter) => setEditor({ saved: filter, value: filter.conditions })}

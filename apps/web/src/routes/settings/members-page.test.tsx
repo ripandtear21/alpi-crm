@@ -183,67 +183,153 @@ describe('экран пользователей', () => {
     expect(screen.queryByRole('region', { name: 'Тимчасовий пароль' })).toBeNull()
   })
 
-  it('отключение с открытыми сделками — текст отказа API (ru)', async () => {
+  /** Подставной API, где за «Олена» числятся записи. */
+  function withRecords(records: FakeMembersApi['records'][string] = { deals: 3, contacts: 4 }) {
     const api = fakeMembersApi()
-    api.failNextWith = 'HAS_OPEN_DEALS'
+    api.records['user-2'] = records
+    return api
+  }
+
+  /** Открыть окно передачи записей «Олена» (uk). */
+  async function openTransfer() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Передати записи: Олена' }))
+    return within(await screen.findByRole('dialog', { name: 'Передати записи: Олена' }))
+  }
+
+  it('отключение — сразу, и с открытыми записями: окно передачи открывается само, счётчик остаётся (ru, тикет crm-build/28)', async () => {
+    const api = withRecords()
     await renderAt('/settings/users', 'ru', api)
     fireEvent.click(await screen.findByRole('button', { name: 'Отключить Олена' }))
-    expect((await screen.findByRole('status')).textContent).toBe(
-      'У пользователя есть открытые сделки. Сначала передайте их другим.',
-    )
-    expect(api.members.find((m) => m.userId === 'user-2')?.disabled).toBe(false)
-    // Без открытых сделок — отключается, кнопка меняется на «включить».
-    fireEvent.click(screen.getByRole('button', { name: 'Отключить Олена' }))
-    expect(await screen.findByRole('button', { name: 'Включить Олена' })).toBeTruthy()
+    const dialog = await screen.findByRole('dialog', { name: 'Передать записи: Олена' })
+    expect(api.members.find((m) => m.userId === 'user-2')?.disabled).toBe(true)
+    // Окно можно закрыть и вернуться: записи видны в строке, «Передать» остаётся.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Закрыть' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const row = await screen.findByRole('row', { name: /Олена/ })
+    expect(row.textContent).toContain('Ещё за пользователем: сделки — 3, контакты — 4')
+    expect(within(row).getByRole('button', { name: 'Включить Олена' })).toBeTruthy()
+    expect(within(row).getByRole('button', { name: 'Передать записи: Олена' })).toBeTruthy()
   })
 
-  it('отключение с открытыми сделками — отказ с их числом (ru)', async () => {
-    const api = fakeMembersApi()
-    api.openDeals['user-2'] = 2
-    await renderAt('/settings/users', 'ru', api)
-    fireEvent.click(await screen.findByRole('button', { name: 'Отключить Олена' }))
-    expect((await screen.findByRole('status')).textContent).toBe(
-      'Открытых сделок у пользователя: 2. Сначала передайте их — кнопка «Передать сделки».',
-    )
-  })
-
-  it('передача сделок менеджеру: прогресс, затем отключение (ru)', async () => {
-    const api = fakeMembersApi()
-    api.openDeals['user-2'] = 3
-    await renderAt('/settings/users', 'ru', api)
-    fireEvent.click(await screen.findByRole('button', { name: 'Передать сделки Олена' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Передать сделки: Олена' })
-    // Получатели — действующие участники, кроме самого пользователя; первым — общая очередь.
-    const to = within(dialog).getByRole('combobox', { name: 'Кому' }) as HTMLSelectElement
-    expect([...to.options].map((o) => o.text)).toEqual([
-      'В общую очередь (без ответственного)',
-      'Власник',
-    ])
-    fireEvent.change(to, { target: { value: 'user-1' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Передать' }))
-    expect(await within(dialog).findByText('Готово: передано 3 из 3.')).toBeTruthy()
-    expect(api.calls.find((c) => c.method === 'transferDeals')?.args).toEqual([
-      'user-2',
-      { toUserId: 'user-1' },
-    ])
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Отключить Олена' }))
-    expect(await screen.findByRole('button', { name: 'Включить Олена' })).toBeTruthy()
+  it('отключён без записей: окна передачи и кнопки «Передати» нет', async () => {
+    const api = await renderAt('/settings/users')
+    fireEvent.click(await screen.findByRole('button', { name: 'Вимкнути Олена' }))
+    expect(await screen.findByRole('button', { name: 'Увімкнути Олена' })).toBeTruthy()
+    expect(api.members.find((m) => m.userId === 'user-2')?.disabled).toBe(true)
     expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Передати записи/ })).toBeNull()
   })
 
-  it('после передачи сделок — «Скасувати»: окно отката передачи (тикет crm-history/07)', async () => {
+  it('отключённый тимлид: команда без тимлида, окно предлагает назначить другого', async () => {
     const api = fakeMembersApi()
-    api.openDeals['user-2'] = 3
-    const history = fakeHistoryApi()
-    await renderAt('/settings/users', 'uk', api, history)
-    fireEvent.click(await screen.findByRole('button', { name: 'Передати угоди Олена' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Передати угоди: Олена' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Передати' }))
-    expect(await within(dialog).findByText('Готово: передано 3 з 3.')).toBeTruthy()
+    api.teams = [
+      { id: 'team-9', name: 'Бета', leadUserId: 'user-2', memberUserIds: ['user-1', 'user-2'] },
+    ]
+    await renderAt('/settings/users', 'uk', api)
+    fireEvent.click(await screen.findByRole('button', { name: 'Вимкнути Олена' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Передати записи: Олена' }))
+    expect(await dialog.findByText('Команда «Бета» залишилася без тімліда.')).toBeTruthy()
+    const lead = dialog.getByRole('combobox', { name: 'Новий тімлід' }) as HTMLSelectElement
+    expect([...lead.options].map((option) => option.text)).toEqual(['—', 'Власник'])
+    fireEvent.change(lead, { target: { value: 'user-1' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Призначити тімліда' }))
+    expect(await dialog.findByText('Команді «Бета» призначено нового тімліда.')).toBeTruthy()
+    expect(api.teams[0]?.leadUserId).toBe('user-1')
+  })
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
-    const undo = await screen.findByRole('dialog', { name: /Передача угод/ })
+  it('передача нескольким поровну: виды выбираются отдельно, ход, оставшееся можно передать следом', async () => {
+    const api = withRecords()
+    const [, olena] = api.members
+    if (olena) api.members.push({ ...olena, userId: 'user-3', name: 'Остап' })
+    if (olena) api.members.push({ ...olena, userId: 'user-4', name: 'Колишній', disabled: true })
+    await renderAt('/settings/users', 'uk', api)
+    const dialog = await openTransfer()
+    // Получатели — действующие участники, кроме самого пользователя; никто не выбран заранее.
+    expect(dialog.getAllByRole('checkbox').map((box) => box.parentElement?.textContent)).toEqual([
+      'Відкриті угоди разом із їхніми задачами: 3',
+      'Контакти: 4',
+      'Власник',
+      'Остап',
+    ])
+    const submit = dialog.getByRole('button', { name: 'Передати' }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Контакти: 4' }))
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Власник' }))
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Остап' }))
+    fireEvent.click(submit)
+    expect(await dialog.findByText('Готово: передано 3 з 3.')).toBeTruthy()
+    expect(api.calls.find((c) => c.method === 'transfer')?.args).toEqual([
+      'user-2',
+      { kinds: ['deals'], toUserIds: ['user-1', 'user-3'] },
+    ])
+
+    fireEvent.click(await dialog.findByRole('button', { name: 'Передати інші записи' }))
+    expect(dialog.queryByRole('checkbox', { name: /^Відкриті угоди/ })).toBeNull()
+    expect(dialog.getByRole('checkbox', { name: 'Контакти: 4' })).toBeTruthy()
+  })
+
+  it('без ответственного: задачи в очередь не уходят', async () => {
+    const api = withRecords({ deals: 1, tasks: 2, organizations: 1 })
+    await renderAt('/settings/users', 'uk', api)
+    const dialog = await openTransfer()
+    fireEvent.click(dialog.getByRole('radio', { name: 'У загальну чергу (без відповідального)' }))
+    const tasks = dialog.getByRole('checkbox', {
+      name: 'Інші відкриті задачі: 2',
+    }) as HTMLInputElement
+    expect(tasks.checked).toBe(false)
+    expect(tasks.disabled).toBe(true)
+    expect(dialog.getByText(/^Задача завжди має відповідального/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
+    expect(await dialog.findByText('Готово: передано 2 з 2.')).toBeTruthy()
+    expect(api.calls.find((c) => c.method === 'transfer')?.args).toEqual([
+      'user-2',
+      { kinds: ['deals', 'organizations'], toUserIds: [] },
+    ])
+  })
+
+  it('отказ передачи — текстом в окне, выбор остаётся', async () => {
+    const api = withRecords()
+    await renderAt('/settings/users', 'uk', api)
+    const dialog = await openTransfer()
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Власник' }))
+    api.failNextWith = 'PROJECT_MIRROR_READ_ONLY'
+    fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
+    expect((await dialog.findByRole('status')).textContent).toContain('дзеркало Pipedrive')
+    expect((dialog.getByRole('checkbox', { name: 'Власник' }) as HTMLInputElement).checked).toBe(
+      true,
+    )
+  })
+
+  it('передача уже идёт: кнопка открывает её ход', async () => {
+    const api = withRecords()
+    const [, olena] = api.members
+    if (olena) olena.transferJobId = 'job-running'
+    api.jobs.set('job-running', {
+      id: 'job-running',
+      status: 'running',
+      total: 7,
+      processed: 5,
+      failed: 0,
+      failure: null,
+    })
+    await renderAt('/settings/users', 'uk', api)
+    fireEvent.click(await screen.findByRole('button', { name: 'Хід передачі: Олена' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Передати записи: Олена' }))
+    expect(await dialog.findByText('Оброблено 5 з 7…')).toBeTruthy()
+    expect(dialog.getByText(/^Вікно можна закрити/)).toBeTruthy()
+    expect(dialog.queryByRole('button', { name: 'Передати' })).toBeNull()
+  })
+
+  it('после передачи — «Скасувати»: окно отката передачи (тикет crm-history/07)', async () => {
+    const history = fakeHistoryApi()
+    await renderAt('/settings/users', 'uk', withRecords(), history)
+    const dialog = await openTransfer()
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Власник' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
+    expect(await dialog.findByText('Готово: передано 7 з 7.')).toBeTruthy()
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    const undo = await screen.findByRole('dialog', { name: /Передача записів користувача/ })
     expect(await within(undo).findByText(/^Повернеться записів:/)).toBeTruthy()
     expect(history.calls.find((c) => c.method === 'operationOfJob')?.args).toEqual([
       expect.any(String),
@@ -252,8 +338,6 @@ describe('экран пользователей', () => {
   })
 
   it('после передачи и после её отмены «Задачі» не показывают прежнее из кэша (тикет crm-pipedrive-look/85)', async () => {
-    const api = fakeMembersApi()
-    api.openDeals['user-2'] = 3
     const history = fakeHistoryApi()
     history.report = [
       {
@@ -268,20 +352,20 @@ describe('экран пользователей', () => {
       },
     ]
     const cache = new QueryClient()
-    await renderAt('/settings/users', 'uk', api, history, cache)
+    await renderAt('/settings/users', 'uk', withRecords(), history, cache)
     // Список «Задач», открытый раньше: экран закрыт, ответ лежит в кэше.
     const tasks = tasksQueryKey(PROJECT_ALPI.id, 'list')
     cache.setQueryData(tasks, ['до передачі'])
-    fireEvent.click(await screen.findByRole('button', { name: 'Передати угоди Олена' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Передати угоди: Олена' })
+    const dialog = await openTransfer()
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Власник' }))
     expect(cache.getQueryData(tasks)).toEqual(['до передачі'])
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Передати' }))
-    expect(await within(dialog).findByText('Готово: передано 3 з 3.')).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
+    expect(await dialog.findByText('Готово: передано 7 з 7.')).toBeTruthy()
     await waitFor(() => expect(cache.getQueryData(tasks)).toBeUndefined())
 
     cache.setQueryData(tasks, ['до скасування'])
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
-    const undo = await screen.findByRole('dialog', { name: /Передача угод/ })
+    fireEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    const undo = await screen.findByRole('dialog', { name: /Передача записів користувача/ })
     const confirm = await within(undo).findByRole('button', { name: 'Скасувати операцію' })
     expect(cache.getQueryData(tasks)).toEqual(['до скасування'])
     fireEvent.click(confirm)
@@ -294,9 +378,9 @@ describe('экран пользователей', () => {
   it('диалог передачи модальный; Escape (событие close) закрывает его', async () => {
     const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
     try {
-      await renderAt('/settings/users', 'ru')
-      fireEvent.click(await screen.findByRole('button', { name: 'Передать сделки Олена' }))
-      const dialog = await screen.findByRole('dialog', { name: 'Передать сделки: Олена' })
+      await renderAt('/settings/users', 'ru', withRecords())
+      fireEvent.click(await screen.findByRole('button', { name: 'Передать записи: Олена' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Передать записи: Олена' })
       expect(showModal).toHaveBeenCalledTimes(1)
       expect(showModal.mock.contexts[0]).toBe(dialog)
       // Escape модального диалога браузер закрывает сам и шлёт close.
@@ -307,73 +391,20 @@ describe('экран пользователей', () => {
     }
   })
 
-  it('другой участник — новый диалог: ход и кнопка отключения прежнего не переходят (ru)', async () => {
-    const api = fakeMembersApi()
-    api.openDeals['user-2'] = 3
-    await renderAt('/settings/users', 'ru', api)
-    fireEvent.click(await screen.findByRole('button', { name: 'Передать сделки Олена' }))
-    const first = await screen.findByRole('dialog', { name: 'Передать сделки: Олена' })
-    fireEvent.click(within(first).getByRole('button', { name: 'Передать' }))
-    expect(await within(first).findByText('Готово: передано 3 из 3.')).toBeTruthy()
+  it('другой участник — новый диалог: ход прежнего не переходит', async () => {
+    const api = withRecords()
+    api.records['user-1'] = { deals: 2 }
+    await renderAt('/settings/users', 'uk', api)
+    const first = await openTransfer()
+    fireEvent.click(first.getByRole('checkbox', { name: 'Власник' }))
+    fireEvent.click(first.getByRole('button', { name: 'Передати' }))
+    expect(await first.findByText('Готово: передано 7 з 7.')).toBeTruthy()
 
     // В браузере страница за модальным диалогом недоступна; здесь кнопку строки нажимаем прямо.
-    fireEvent.click(screen.getByRole('button', { name: 'Передать сделки Власник' }))
-    const second = await screen.findByRole('dialog', { name: 'Передать сделки: Власник' })
-    expect(within(second).getByRole('combobox', { name: 'Кому' })).toBeTruthy()
-    expect(within(second).queryByText('Готово: передано 3 из 3.')).toBeNull()
-    expect(within(second).queryByRole('button', { name: /^Отключить/ })).toBeNull()
-  })
-
-  it('отключение закончилось после закрытия диалога — диалог другого участника остаётся (ru)', async () => {
-    const api = fakeMembersApi()
-    const disable = api.disable
-    let release = () => {}
-    api.disable = (...args) =>
-      new Promise((resolve, reject) => {
-        release = () => disable(...args).then(resolve, reject)
-      })
-    await renderAt('/settings/users', 'ru', api)
-    fireEvent.click(await screen.findByRole('button', { name: 'Передать сделки Олена' }))
-    const first = await screen.findByRole('dialog', { name: 'Передать сделки: Олена' })
-    fireEvent.click(within(first).getByRole('button', { name: 'Передать' }))
-    fireEvent.click(await within(first).findByRole('button', { name: 'Отключить Олена' }))
-    fireEvent.click(within(first).getByRole('button', { name: 'Закрыть' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-
-    fireEvent.click(screen.getByRole('button', { name: 'Передать сделки Власник' }))
-    await screen.findByRole('dialog', { name: 'Передать сделки: Власник' })
-    release()
-    // Олена отключена, а диалог Власника открыт по-прежнему.
-    expect(await screen.findByRole('button', { name: 'Включить Олена' })).toBeTruthy()
-    expect(screen.getByRole('dialog', { name: 'Передать сделки: Власник' })).toBeTruthy()
-  })
-
-  it('в общую очередь; новые сделки за время передачи — отказ отключения с числом (uk)', async () => {
-    const api = fakeMembersApi()
-    api.openDeals['user-2'] = 2
-    await renderAt('/settings/users', 'uk', api)
-    fireEvent.click(await screen.findByRole('button', { name: 'Передати угоди Олена' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Передати угоди: Олена' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Передати' }))
-    expect(await within(dialog).findByText('Готово: передано 2 з 2.')).toBeTruthy()
-    expect(api.calls.find((c) => c.method === 'transferDeals')?.args).toEqual([
-      'user-2',
-      { toUserId: null },
-    ])
-
-    // Поки йшла передача, користувачу дали ще одну угоду.
-    api.openDeals['user-2'] = 1
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Вимкнути Олена' }))
-    expect(
-      await within(dialog).findByText(
-        "Поки йшла передача, у користувача з'явилися нові відкриті угоди: 1. Передайте їх і вимкніть знову.",
-      ),
-    ).toBeTruthy()
-    expect(within(dialog).getByRole('button', { name: 'Передати' })).toBeTruthy()
-    expect(api.members.find((m) => m.userId === 'user-2')?.disabled).toBe(false)
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Закрити' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Передати записи: Власник' }))
+    const second = within(await screen.findByRole('dialog', { name: 'Передати записи: Власник' }))
+    expect(second.getByRole('checkbox', { name: /^Відкриті угоди.*2$/ })).toBeTruthy()
+    expect(second.queryByText('Готово: передано 7 з 7.')).toBeNull()
   })
 })
 
@@ -427,6 +458,18 @@ describe('экран команд', () => {
       .map((li) => li.textContent ?? '')
     expect(items[0]).not.toContain('вимкнений')
     expect(items[1]).toContain('Олена — вимкнений')
+  })
+
+  it('команда без тимлида — с пометкой; новый назначается в списке (тикет crm-build/28)', async () => {
+    const api = fakeMembersApi()
+    api.teams = [{ id: 'team-9', name: 'Бета', leadUserId: null, memberUserIds: ['user-1'] }]
+    await renderAt('/settings/teams', 'uk', api)
+    expect(await screen.findByText(/^Команда без тімліда/)).toBeTruthy()
+    const lead = select('Тімлід команди Бета')
+    expect(lead.selectedOptions[0]?.text).toBe('Без тімліда')
+    fireEvent.change(lead, { target: { value: 'user-1' } })
+    await waitFor(() => expect(screen.queryByText(/^Команда без тімліда/)).toBeNull())
+    expect(api.teams[0]?.leadUserId).toBe('user-1')
   })
 
   it('заголовок по-русски', async () => {

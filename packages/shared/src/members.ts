@@ -21,9 +21,9 @@ export interface MemberSummary {
  */
 export interface MemberListEntry extends MemberSummary {
   hasPassword: boolean
-  /** Сколько записей ещё числится за участником (тикет crm-build/28); только в `GET /members`. */
+  /** Сколько записей ещё числится за участником (тикет crm-build/28); только в `GET /members?include=records`. */
   records?: MemberRecords
-  /** Идущая передача его записей, ход которой смотрящему виден; null — нет. Только в `GET /members`. */
+  /** Идущая передача его записей, ход которой смотрящему виден; null — нет. Там же. */
   transferJobId?: string | null
 }
 

@@ -1,4 +1,11 @@
-import type { MemberListEntry, MemberSummary, RoleSummary, TeamSummary } from '@alpi/shared'
+import {
+  type MemberListEntry,
+  type MemberSummary,
+  type RoleSummary,
+  type TeamSummary,
+  TRANSFER_KINDS,
+  type TransferKind,
+} from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -7,24 +14,27 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { useOfflineText } from '../../offline.ts'
-import { type MembersApi, MembersApiError } from './members-api.ts'
+import type { MembersApi } from './members-api.ts'
 import { type RolesApi, RolesApiError } from './roles-api.ts'
 import { useRoleName } from './roles-page.tsx'
 import { RightsFailed, useSectionRights } from './section-rights.tsx'
-import { TransferDealsDialog } from './transfer-deals-dialog.tsx'
+import { recordsTotal, TransferDialog } from './transfer-dialog.tsx'
 import './members.css'
 import './settings.css'
 import { Button } from '../../ui/button.tsx'
 
 // Настройки → пользователи: участники проекта с ролью, командой, приёмом новых сделок и
-// отключением; передача открытых сделок перед отключением (тикет crm-deals/09, диалог
-// transfer-deals-dialog.tsx); добавление существующего пользователя или новой учётной записи с
+// отключением. Отключение — сразу, а записи (сделки, задачи, контакты, организации) передаются до
+// или после него: у участника видно, сколько их осталось, «Передати» открывает окно
+// (transfer-dialog.tsx, тикет crm-build/28); отключённому с записями или с командой, которую он вёл,
+// окно открывается само. Добавление существующего пользователя или новой учётной записи с
 // временным паролем (показывается один раз); временный пароль участнику без пароля —
 // перенесённому из Pipedrive (тикет crm-pipedrive-sync/06). Что кому можно, решает API (права и
 // правила guard.ts): экран показывает его отказ текстом. Поля и кнопки, на которые прав точно нет,
 // экран не показывает (тикет crm-pipedrive-look/72): менять — «користувачі та ролі: змінювати»,
-// добавлять — «створювати», передавать сделки — «передача угод» и «угоди: змінювати», команды,
-// участие администратора и своё собственное — только администратор.
+// добавлять — «створювати», передавать записи — «змінювати» и право менять записи этого вида
+// (у сделок вдобавок «передача угод»), команды, участие администратора и своё собственное — только
+// администратор.
 
 /** Текст ошибки API: сначала коды участников, затем коды ролей. */
 export function useApiErrorText() {
@@ -34,10 +44,6 @@ export function useApiErrorText() {
     const offline = offlineText(error)
     if (offline) return offline
     const code = error instanceof RolesApiError ? error.code : ''
-    const count = error instanceof MembersApiError ? error.details?.count : undefined
-    if (code === 'HAS_OPEN_DEALS' && typeof count === 'number') {
-      return t('members.errors.HAS_OPEN_DEALS_NUMBER', { number: count })
-    }
     return t(`members.errors.${code}`, {
       defaultValue: t(`roles.errors.${code}`, { defaultValue: t('roles.errors.unknown') }),
     })
@@ -75,7 +81,8 @@ function MembersEditor({
   const teamsKey = projectQueryKey(projectId, 'teams')
   const rolesKey = projectQueryKey(projectId, 'roles')
   const members = useQuery({
-    queryKey: membersKey,
+    // Свой ключ под общим `members`: карточки берут тот же список без числа записей.
+    queryKey: [...membersKey, 'records'],
     queryFn: () => api.list(projectId),
     retry: false,
   })
@@ -93,8 +100,8 @@ function MembersEditor({
   const allowed = rights.actions('users_roles')
   const [message, setMessage] = useState<string | null>(null)
   const [password, setPassword] = useState<{ email: string; value: string } | null>(null)
-  /** Чьи сделки передаются: открыт диалог передачи. */
-  const [transferOf, setTransferOf] = useState<MemberSummary | null>(null)
+  /** Чьи записи передаются и какую команду он вёл до отключения: открыто окно передачи. */
+  const [transfer, setTransfer] = useState<{ userId: string; teamId: string | null } | null>(null)
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: membersKey })
@@ -145,6 +152,29 @@ function MembersEditor({
     change.mutate(action)
   }
 
+  /** Какие записи роль вправе передавать (mayTransfer в apps/api/src/members/transfer-records.ts). */
+  const kinds: TransferKind[] = allowed.edit
+    ? TRANSFER_KINDS.filter(
+        (kind) => rights.can(kind, 'edit') && (kind !== 'deals' || rights.has('transfer_deals')),
+      )
+    : []
+  const transferable = (member: MemberListEntry) =>
+    kinds.some((kind) => (member.records?.[kind] ?? 0) > 0) || Boolean(member.transferJobId)
+
+  /** Отключить сразу; остались записи или команда без тимлида — предложить передачу. */
+  const disable = (member: MemberListEntry) =>
+    run(async () => {
+      const led = rights.isAdmin && teams.data.find((team) => team.leadUserId === member.userId)
+      await api.disable(projectId, member.userId)
+      if (led || transferable(member)) {
+        setTransfer({ userId: member.userId, teamId: led ? led.id : null })
+      }
+    })
+
+  const source = members.data.find((member) => member.userId === transfer?.userId)
+  const ledTeam = teams.data.find((team) => team.id === transfer?.teamId)
+  const leads = new Set(teams.data.map((team) => team.leadUserId))
+
   return (
     <section className="members">
       <h1>{t('members.title')}</h1>
@@ -180,7 +210,7 @@ function MembersEditor({
                 roleName={roleName}
                 editable={editable(member)}
                 teamEditable={rights.isAdmin}
-                transferable={rights.has('transfer_deals') && rights.can('deals', 'edit')}
+                transferable={transferable(member)}
                 pending={change.isPending}
                 onRole={(roleId) => run(() => api.setRole(projectId, member.userId, roleId))}
                 onTeam={(teamId) => run(() => api.setTeam(projectId, member.userId, teamId))}
@@ -188,15 +218,13 @@ function MembersEditor({
                   run(() => api.setAcceptsNewDeals(projectId, member.userId, value))
                 }
                 onToggle={() =>
-                  run(() =>
-                    member.disabled
-                      ? api.enable(projectId, member.userId)
-                      : api.disable(projectId, member.userId),
-                  )
+                  member.disabled
+                    ? run(() => api.enable(projectId, member.userId))
+                    : disable(member)
                 }
                 onTransfer={() => {
                   setMessage(null)
-                  setTransferOf(member)
+                  setTransfer({ userId: member.userId, teamId: null })
                 }}
                 onIssuePassword={() =>
                   run(async () => {
@@ -215,28 +243,33 @@ function MembersEditor({
         </p>
       )}
 
-      {transferOf && (
-        <TransferDealsDialog
+      {source && (
+        <TransferDialog
           // Новый участник — новый диалог: шаг и ход операции прежнего не переходят к нему.
-          key={transferOf.userId}
+          key={source.userId}
           api={api}
           projectId={projectId}
-          member={transferOf}
+          member={source}
           members={members.data}
+          kinds={kinds}
           errorText={errorText}
-          canDisable={editable(transferOf)}
           canUndo={rights.isAdmin || rights.has('bulk_operations')}
-          onClose={() => {
-            setTransferOf(null)
-            // Сделки могли уйти и без отключения: список участников — заново.
-            void refresh()
-          }}
-          onDisabled={async (userId) => {
-            // Отключение могло закончиться, когда диалог уже закрыт и открыт для другого
-            // участника: закрываем только диалог того, кого отключили.
-            setTransferOf((current) => (current?.userId === userId ? null : current))
+          team={
+            ledTeam
+              ? {
+                  summary: ledTeam,
+                  candidates: members.data.filter((m) => !m.disabled && !leads.has(m.userId)),
+                }
+              : null
+          }
+          onAssignLead={async (teamId, leadUserId) => {
+            await api.updateTeam(projectId, teamId, { leadUserId })
             await refresh()
-            setMessage(t('members.saved'))
+          }}
+          onClose={() => {
+            setTransfer(null)
+            // Записи могли уйти: список участников — заново.
+            void refresh()
           }}
         />
       )}
@@ -294,6 +327,7 @@ function MemberRow({
   /** Роль, приём новых сделок, отключение и временный пароль. */
   editable: boolean
   teamEditable: boolean
+  /** Есть что передать, или передача уже идёт. */
   transferable: boolean
   pending: boolean
   onRole: (roleId: string) => void
@@ -361,25 +395,41 @@ function MemberRow({
         />
       </td>
       <td>
-        {member.disabled ? t('members.disabled') : t('members.active')}{' '}
-        {editable && (
-          <Button size="sm" type="button" disabled={pending} onClick={onToggle}>
-            {member.disabled
-              ? t('members.enable', { name: who })
-              : t('members.disable', { name: who })}
-          </Button>
+        {member.disabled ? t('members.disabled') : t('members.active')}
+        {member.disabled && recordsTotal(member.records) > 0 && (
+          <span className="members__records">
+            {t('members.records.left', {
+              list: TRANSFER_KINDS.filter((kind) => (member.records?.[kind] ?? 0) > 0)
+                .map((kind) =>
+                  t(`members.records.${kind}`, { number: member.records?.[kind] ?? 0 }),
+                )
+                .join(', '),
+            })}
+          </span>
         )}
-        {transferable && !member.disabled && (
-          <>
-            {' '}
-            <Button size="sm" type="button" disabled={pending} onClick={onTransfer}>
-              {t('members.transfer.open', { name: who })}
+        <div className="members__actions">
+          {editable && (
+            <Button size="sm" type="button" disabled={pending} onClick={onToggle}>
+              {member.disabled
+                ? t('members.enable', { name: who })
+                : t('members.disable', { name: who })}
             </Button>
-          </>
-        )}
-        {editable && !member.disabled && !member.hasPassword && (
-          <>
-            {' '}
+          )}
+          {transferable && (
+            <Button
+              size="sm"
+              type="button"
+              disabled={pending}
+              aria-label={t(
+                member.transferJobId ? 'members.transfer.progressOf' : 'members.transfer.openOf',
+                { name: who },
+              )}
+              onClick={onTransfer}
+            >
+              {t(member.transferJobId ? 'members.transfer.progress' : 'members.transfer.open')}
+            </Button>
+          )}
+          {editable && !member.disabled && !member.hasPassword && (
             <Button
               size="sm"
               type="button"
@@ -389,8 +439,8 @@ function MemberRow({
             >
               {t('members.issuePassword')}
             </Button>
-          </>
-        )}
+          )}
+        </div>
       </td>
     </tr>
   )

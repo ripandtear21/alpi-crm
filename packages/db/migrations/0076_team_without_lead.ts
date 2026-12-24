@@ -10,6 +10,8 @@ import { type Kysely, sql } from 'kysely'
 //   сотрудников и загрузки из Pipedrive (pipedrive-sync/users.ts). Правило «отключённый — не
 //   тимлид» остаётся: назначить его по-прежнему нельзя (TM001).
 // - Последнего администратора отключить по-прежнему нельзя (AR002, 0004_roles).
+// - Индекс change_log_task_deal_idx: «от какой сделки отвязали задачу» — отмена передачи ищет по нему
+//   задачи своей сделки, а не проходит историю всей операции (tasks/deal-transfer.ts).
 // - Политика проекта и права роли приложения на team прежние (0006_teams): новых таблиц нет.
 // - Откат: пока есть команда без тимлида, отказ с их числом, данные не меняются.
 
@@ -52,6 +54,10 @@ async function leadTrigger(db: Kysely<unknown>, body: string) {
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`alter table team alter column lead_user_id drop not null`.execute(db)
   await leadTrigger(db, LEAD_TRIGGER_BODY.drop)
+  await sql`
+    create index change_log_task_deal_idx on change_log (project_id, (before #>> '{}'))
+      where entity_type = 'task' and field = 'dealId'
+  `.execute(db)
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
@@ -67,6 +73,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
       `откат 0076_team_without_lead невозможен: команд без тимлида — ${without}. Назначьте им тимлида или удалите команды; данные не изменены.`,
     )
   }
+  await sql`drop index change_log_task_deal_idx`.execute(db)
   await leadTrigger(db, LEAD_TRIGGER_BODY.refuse)
   await sql`alter table team alter column lead_user_id set not null`.execute(db)
 }

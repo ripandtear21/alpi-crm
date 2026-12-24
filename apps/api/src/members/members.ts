@@ -86,6 +86,9 @@ export function membersRoutes({ auth }: MembersDeps) {
       .get('/', requirePermission('users_roles', 'view'), async (c) => {
         const db = c.get('db')
         const members = await listMembers(db)
+        // Число записей — только экрану «Користувачі»: карточки берут тот же список ради имён, а
+        // счёт проходит все сделки, задачи, контакты и организации проекта.
+        if (c.req.query('include') !== 'records') return c.json<MemberListEntry[]>(members)
         const records = await memberRecords(db)
         const jobs = await runningTransfers(memberContext(c))
         return c.json<MemberListEntry[]>(

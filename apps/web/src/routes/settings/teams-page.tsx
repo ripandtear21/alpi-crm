@@ -16,7 +16,8 @@ import { Button } from '../../ui/button.tsx'
 
 // Настройки → команды: создать команду с тимлидом, переименовать, сменить тимлида, добавить и
 // убрать участников. Тимлид один и сам состоит в команде, участник — не больше чем в одной
-// команде (держит база); перевод участника из другой команды уводит его оттуда. Меняет команды
+// команде (держит база); перевод участника из другой команды уводит его оттуда. Тимлида отключили —
+// команда временно без него (тикет crm-build/28): у неё пометка, пока не назначат нового. Меняет команды
 // только администратор проекта (checkTeamChange в apps/api/src/roles/guard.ts): остальные с правом
 // «користувачі та ролі» видят состав без кнопок.
 
@@ -41,7 +42,8 @@ function TeamsEditor({ api, projectId }: { api: MembersApi; projectId: string })
   const membersKey = projectQueryKey(projectId, 'members')
   const teamsKey = projectQueryKey(projectId, 'teams')
   const members = useQuery({
-    queryKey: membersKey,
+    // Свой ключ под общим `members`: карточки берут тот же список без числа записей.
+    queryKey: [...membersKey, 'records'],
     queryFn: () => api.list(projectId),
     retry: false,
   })
@@ -188,12 +190,17 @@ function TeamCard({
             <select
               className="ui-select ui-select--sm"
               aria-label={t('teams.leadOf', { name: team.name })}
-              value={team.leadUserId}
+              value={team.leadUserId ?? ''}
               disabled={pending}
               onChange={(event) => onLead(event.target.value)}
             >
-              {/* Тимлид может быть уже отключён на экране пользователей — он всё равно в списке. */}
-              {!members.some((m) => m.userId === team.leadUserId) && (
+              {team.leadUserId === null && (
+                <option value="" disabled>
+                  {t('teams.noLead')}
+                </option>
+              )}
+              {/* Список команд мог отстать от списка участников: тимлид всё равно виден. */}
+              {team.leadUserId !== null && !members.some((m) => m.userId === team.leadUserId) && (
                 <option value={team.leadUserId}>{nameOf(team.leadUserId)}</option>
               )}
               {members.map((m) => (
@@ -206,6 +213,9 @@ function TeamCard({
         </>
       ) : (
         <h2>{team.name}</h2>
+      )}
+      {team.leadUserId === null && (
+        <p className="members__no-lead">{t(editable ? 'teams.noLeadHint' : 'teams.noLead')}</p>
       )}
       <ul aria-label={t('teams.membersOf', { name: team.name })}>
         {team.memberUserIds.map((userId) => (

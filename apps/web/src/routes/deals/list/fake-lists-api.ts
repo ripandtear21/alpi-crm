@@ -746,5 +746,7 @@ export function fakeListsApi(
       api.trashItems = api.trashItems.filter((item) => item.id !== id)
     },
   }
+  // Те же люди, что у `owners`: охват чтения сделок держит сервер.
+  api.menu.dealOwners = async () => api.ownerList
   return api
 }

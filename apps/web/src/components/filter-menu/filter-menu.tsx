@@ -10,6 +10,7 @@ import { Tabs } from '../../ui/tabs.tsx'
 import type { FavoriteRef, FilterMenuApi, OwnerDirectory } from './filter-menu-api.ts'
 import { EditIcon, PinIcon, StarIcon, ViewIcon } from './filter-menu-icons.tsx'
 import { filterMenuKeys, useSavedFilters } from './filter-menu-queries.ts'
+import { useOwnerLabel } from './filter-owners.ts'
 import type { FilterSelection } from './selection.ts'
 import './filter-menu.css'
 
@@ -151,6 +152,12 @@ export function FilterMenu({
   const filterList = filters.data ?? []
   const people = byName(owners?.users ?? [])
   const teams = byName(owners?.teams ?? [])
+  const ownerLabel = useOwnerLabel()
+
+  function ownerName(id: string): string {
+    const owner = owners?.users.find((user) => user.id === id)
+    return owner ? ownerLabel(owner) : t('menu.label')
+  }
 
   function selectionName(): string {
     switch (selection.kind) {
@@ -159,9 +166,7 @@ export function FilterMenu({
       case 'filter':
         return filterList.find((f) => f.id === selection.id)?.name ?? t('menu.label')
       case 'owner':
-        return selection.userId === 'me'
-          ? t('menu.me')
-          : (owners?.users.find((u) => u.id === selection.userId)?.name ?? t('menu.label'))
+        return selection.userId === 'me' ? t('menu.me') : ownerName(selection.userId)
       case 'team':
         return owners?.teams.find((team) => team.id === selection.teamId)?.name ?? t('menu.label')
     }
@@ -256,7 +261,7 @@ export function FilterMenu({
 
   const userRow = (user: FavoriteTarget): Row => ({
     key: `user:${user.id}`,
-    name: user.name,
+    name: ownerLabel(user),
     selection: { kind: 'owner', userId: user.id },
     checked: selection.kind === 'owner' && selection.userId === user.id,
     actions: [starAction({ kind: 'user', id: user.id }, user.name, favoriteUsers.has(user.id))],

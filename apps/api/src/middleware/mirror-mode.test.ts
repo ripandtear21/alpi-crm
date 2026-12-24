@@ -157,7 +157,7 @@ describe('список разделов зеркала', () => {
       'POST /v1/api-keys/:id/undo',
       'POST /v1/deals/:id/merge',
       'POST /v1/merges/:id/undo',
-      'POST /v1/members/:userId/transfer-deals',
+      'POST /v1/members/:userId/transfer',
       'POST /v1/inbound/replay',
     ]) {
       expect(writes, route).toContain(route)
