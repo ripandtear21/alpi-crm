@@ -749,17 +749,17 @@ export function ConditionRow({
     ...(options[field] ?? options.owner ?? []),
   ]
 
-  /** «Між» — два поля, «від» и «до»; `blank` — незаполненная граница. */
-  function betweenControl(
-    inputType: string,
-    blank: string | number,
-    read: (raw: string) => string | number,
-    numeric = false,
-  ) {
+  /**
+   * «Між» — два поля, «від» и «до». Незаполненная граница: у числа — NaN, у остальных — пустая
+   * строка; такой фильтр не проходит parseFilter, и редактор показывает «заповніть значення».
+   */
+  function betweenControl(inputType: string) {
+    const numeric = inputType === 'number'
+    const blank = numeric ? Number.NaN : ''
     const pair = Array.isArray(condition.value) ? condition.value : []
     const setPart = (index: 0 | 1, raw: string) => {
       const next = [pair[0] ?? blank, pair[1] ?? blank]
-      next[index] = read(raw)
+      next[index] = raw === '' ? blank : numeric ? Number(raw) : raw
       set(next as string[] | number[])
     }
     return (
@@ -798,12 +798,7 @@ export function ConditionRow({
           : numeric
             ? 'number'
             : 'text'
-    // Незаполненная граница «між»: у числа — NaN, у даты и времени — пустая строка; такой
-    // фильтр не проходит parseFilter, и редактор показывает «заповніть значення».
-    const blank = numeric ? Number.NaN : ''
-    const read = (raw: string): string | number =>
-      raw === '' ? blank : numeric ? Number(raw) : raw
-    if (condition.op === 'between') return betweenControl(inputType, blank, read, numeric)
+    if (condition.op === 'between') return betweenControl(inputType)
     if (condition.op === 'in_team') return choiceControl(teams, false)
     if (field.type === 'boolean') return booleanControl()
     if (field.type === 'single_option' || field.type === 'multi_option') {
@@ -822,7 +817,7 @@ export function ConditionRow({
       t('editor.value'),
       inputType,
       condition.value,
-      (raw) => set(raw === '' ? undefined : read(raw)),
+      (raw) => set(raw === '' ? undefined : numeric ? Number(raw) : raw),
       numeric,
     )
   }
@@ -926,7 +921,7 @@ export function ConditionRow({
     if (choices) return choiceControl(choices, isList(op))
     // День рождения (тикет crm-deals/23) — тот же ввод, что у своего поля «дата».
     if (spec.type === 'day') {
-      return op === 'between' ? betweenControl('date', '', (raw) => raw) : dayControl(false)
+      return op === 'between' ? betweenControl('date') : dayControl(false)
     }
     if (spec.type === 'date') {
       return (

@@ -1,4 +1,10 @@
-import { formatPhone, normalizeEmail, phoneText, type RolePermissions } from '@alpi/shared'
+import {
+  formatPhone,
+  MAX_JOB_TITLE_LENGTH,
+  normalizeEmail,
+  phoneText,
+  type RolePermissions,
+} from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ComponentProps, type FormEvent, useId, useRef, useState } from 'react'
@@ -395,21 +401,6 @@ export function ContactFormDialog({
           }}
           newRow={() => ({ key: nextKey.current++, value: '' })}
         />
-        <div className="record-form__pair">
-          <Field label={t('form.jobTitle')}>
-            <Input value={jobTitle} onChange={(e) => setJobTitle(e.target.value)} maxLength={255} />
-          </Field>
-          <Field label={t('form.birthday')} error={birthdayError}>
-            <DateInput
-              type="date"
-              value={birthday}
-              onValue={(value) => {
-                setBirthday(value)
-                setBirthdayError(null)
-              }}
-            />
-          </Field>
-        </div>
         <Field label={t('form.language')}>
           <Select
             value={language}
@@ -458,6 +449,26 @@ export function ContactFormDialog({
             />
           </div>
         )}
+        {/* После организации: её открытый список не должен уводить «+ Email» за край окна. */}
+        <div className="record-form__pair">
+          <Field label={t('form.jobTitle')}>
+            <Input
+              value={jobTitle}
+              onChange={(e) => setJobTitle(e.target.value)}
+              maxLength={MAX_JOB_TITLE_LENGTH}
+            />
+          </Field>
+          <Field label={t('form.birthday')} error={birthdayError}>
+            <DateInput
+              type="date"
+              value={birthday}
+              onValue={(value) => {
+                setBirthday(value)
+                setBirthdayError(null)
+              }}
+            />
+          </Field>
+        </div>
         <RequiredFieldInputs
           fields={required}
           drafts={drafts}

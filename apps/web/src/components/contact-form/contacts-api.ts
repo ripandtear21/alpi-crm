@@ -61,9 +61,9 @@ export interface ContactRecord {
    * отдаёт всегда; нет поля — как null (записи старых фейков тестов).
    */
   ownerId?: string | null
-  /** Должность и день рождения ГГГГ-ММ-ДД (тикет crm-deals/23); нет поля — как null. */
-  jobTitle?: string | null
-  birthday?: string | null
+  /** Должность и день рождения ГГГГ-ММ-ДД (тикет crm-deals/23). */
+  jobTitle: string | null
+  birthday: string | null
   /** Метки и мессенджеры из Pipedrive — только для показа; null — нечего показать. */
   fromPipedrive?: {
     labels: string[]

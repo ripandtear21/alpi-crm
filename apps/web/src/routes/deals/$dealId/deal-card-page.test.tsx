@@ -119,7 +119,7 @@ function timelineItems(): TimelineItem[] {
       occurredAt: '2026-11-04T10:00:00.000Z',
       actorId: USER_ID,
       actorName: 'Власник',
-      file: { name: 'договір.pdf', contentType: 'application/pdf', size: 2048 },
+      file: { name: 'договір.pdf', url: null, contentType: 'application/pdf', size: 2048 },
     },
     {
       kind: 'note',
@@ -140,6 +140,8 @@ function contactsOver(api: FakeDealCardApi): FakeContactsApi {
   const contacts = fakeContactsApi({ contacts: [] })
   contacts.contacts = api.contacts.map((contact) =>
     Object.assign(contact, {
+      jobTitle: null,
+      birthday: null,
       language: null,
       createdBy: null,
       createdAt: '2026-11-01T10:00:00.000Z',

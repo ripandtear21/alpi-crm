@@ -3,6 +3,7 @@ import {
   type CustomFieldErrorCode,
   formatPhone,
   isCalendarDay,
+  MAX_JOB_TITLE_LENGTH,
   normalizeEmail,
   PAGE_LIMIT_MAX,
   type Page,
@@ -247,8 +248,6 @@ export const LOGGED_FIELDS = [
 ] as const satisfies readonly (keyof ContactView)[]
 
 const MAX_NAME_LENGTH = 100
-/** Предел должности — как в таблице contact (миграция 0079). */
-const MAX_JOB_TITLE_LENGTH = 255
 /** Наибольшее число телефонов и email у контакта. */
 const MAX_KEYS = 10
 

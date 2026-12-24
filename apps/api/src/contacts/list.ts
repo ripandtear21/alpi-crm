@@ -62,7 +62,7 @@ import {
   savedFilterViewer,
 } from '../saved-filters/store.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
-import { birthdaysOf } from './birthdays.ts'
+import { BIRTHDAY_DAY } from './birthdays.ts'
 import { type Ctx, fail, type Outcome, ok, type Refusal, readLimit, refuse, UUID } from './http.ts'
 import { contactScopePredicate } from './scope.ts'
 
@@ -391,6 +391,7 @@ export async function contactListRows(
     .selectAll('contact')
     // Имя владельца — тем же запросом, без запроса на строку.
     .select(OWNER_NAME.as('owner_name'))
+    .select(BIRTHDAY_DAY.as('birthday_day'))
     .select(key.text.as('sort_value'))
     .orderBy(key.order, sort.direction)
     .orderBy('contact.id', sort.direction)
@@ -542,7 +543,6 @@ export async function listContactsPage(
     page.map((row) => row.custom),
   )
   const counted = await loadCounted(ctx, ids, query.counted ?? [])
-  const birthdays = await birthdaysOf(ctx.db, page)
   return {
     data: page.map((row, index) => ({
       id: row.id,
@@ -554,7 +554,7 @@ export async function listContactsPage(
       organizationName:
         row.organization_id === null ? null : (organizations.get(row.organization_id) ?? null),
       jobTitle: row.job_title,
-      birthday: birthdays.get(row.id) ?? null,
+      birthday: row.birthday_day,
       language: row.language,
       possibleDuplicate: row.possible_duplicate,
       ownerId: row.owner_id,

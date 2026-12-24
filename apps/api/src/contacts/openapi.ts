@@ -1,3 +1,4 @@
+import { MAX_JOB_TITLE_LENGTH } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { requirePermission } from '../middleware/permissions.ts'
 import {
@@ -296,7 +297,10 @@ const Text = (max: number) => z.string().max(max)
 
 const ContactBody = {
   lastName: Text(100).nullable().optional(),
-  jobTitle: Text(255).nullable().optional().openapi({ description: 'Должность; null — очистить' }),
+  jobTitle: Text(MAX_JOB_TITLE_LENGTH)
+    .nullable()
+    .optional()
+    .openapi({ description: 'Должность; null — очистить' }),
   birthday: z.string().nullable().optional().openapi({
     format: 'date',
     description:

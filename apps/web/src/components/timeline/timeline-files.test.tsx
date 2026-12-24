@@ -25,7 +25,7 @@ function file(name: string, contentType: string): TimelineItem {
     occurredAt: `2026-12-${String(n).padStart(2, '0')}T10:00:00.000Z`,
     actorId: 'user-1',
     actorName: 'Власник',
-    file: { name, contentType, size: 2048 },
+    file: { name, url: null, contentType, size: 2048 },
   }
 }
 

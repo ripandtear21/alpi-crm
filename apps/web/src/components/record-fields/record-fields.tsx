@@ -1,4 +1,11 @@
-import { can, formatPhone, normalizeEmail, phoneText, type RolePermissions } from '@alpi/shared'
+import {
+  can,
+  formatPhone,
+  MAX_JOB_TITLE_LENGTH,
+  normalizeEmail,
+  phoneText,
+  type RolePermissions,
+} from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
@@ -342,7 +349,7 @@ function NameRow({
             setDraft(event.target.value)
             setProblem(null)
           }}
-          maxLength={field === 'jobTitle' ? 255 : 100}
+          maxLength={field === 'jobTitle' ? MAX_JOB_TITLE_LENGTH : 100}
           autoFocus
         />
       </Field>

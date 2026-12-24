@@ -239,6 +239,8 @@ describe('должность, день рождения и блок «Из Piped
         for (const zone of ['America/Los_Angeles', 'Pacific/Kiritimati', 'Europe/Kyiv']) {
           process.env.TZ = zone
           expect((await card(id)).birthday, zone).toBe('1990-03-25')
+          const page = await send<ContactListPage>(admin, 'GET', '/v1/contacts/list?limit=200')
+          expect(page.data.find((row) => row.id === id)?.birthday, zone).toBe('1990-03-25')
           const saved = await send<ContactView>(admin, 'PATCH', `/v1/contacts/${id}`, {
             birthday: '1990-03-25',
           })
@@ -504,6 +506,28 @@ describe('должность, день рождения и блок «Из Piped
       await pipedrive(id, { contact_info: 'не объект' })
       await pipedrive(id, { contact_info: { labels: 'не список', messengers: [{ value: 5 }] } })
       expect((await card(id)).fromPipedrive).toBeNull()
+    })
+
+    it('негодный элемент раздела пропускается, остальные видны', async () => {
+      const { id } = await create()
+      await pipedrive(id, {
+        contact_info: {
+          labels: ['Школа', '', 7, null, 'Партнер'],
+          messengers: [
+            { label: 'telegram', value: '@dobra' },
+            { label: 'viber' },
+            'рядок',
+            { label: 5, value: 'skype-1' },
+          ],
+        },
+      })
+      expect((await card(id)).fromPipedrive).toEqual({
+        labels: ['Школа', 'Партнер'],
+        messengers: [
+          { label: 'telegram', value: '@dobra' },
+          { label: null, value: 'skype-1' },
+        ],
+      })
     })
 
     it('событие о контакте несёт только id: ни должности, ни дня рождения', async () => {

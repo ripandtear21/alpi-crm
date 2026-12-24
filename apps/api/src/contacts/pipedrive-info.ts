@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import { z } from '@hono/zod-openapi'
 import { type Kysely, sql } from 'kysely'
 import { PIPEDRIVE_SOURCE } from '../pipedrive-sync/links.ts'
+import { recordWithMerged } from '../trash/unmapped.ts'
 
 // Блок «Из Pipedrive» карточки контакта (тикет crm-deals/23): метки и мессенджеры персоны — только
 // для показа. Своей таблицы у них нет: они лежат в разделе CONTACT_INFO_KEY строки
@@ -32,10 +33,21 @@ export interface ContactPipedriveInfo {
 
 const Text = z.string().trim().min(1)
 
-/** Раздел целиком; список не той формы — пустой: блок показа не ломает карточку. */
+/** Элементы списка по одному: негодный пропускается, остальные остаются; не список — пусто. */
+const each = <T>(item: z.ZodType<T>) =>
+  z
+    .array(z.unknown())
+    .catch([])
+    .transform((list) =>
+      list.flatMap((value) => {
+        const read = item.safeParse(value)
+        return read.success ? [read.data] : []
+      }),
+    )
+
 const InfoSchema = z.object({
-  labels: z.array(Text).catch([]),
-  messengers: z.array(z.object({ label: Text.nullable().catch(null), value: Text })).catch([]),
+  labels: each(Text),
+  messengers: each(z.object({ label: Text.nullable().catch(null), value: Text })),
 })
 
 /**
@@ -47,20 +59,19 @@ export async function contactPipedriveInfo(
   db: Kysely<Database>,
   id: string,
 ): Promise<ContactPipedriveInfo | null> {
+  // Цепочка — отдельным запросом, а id — готовым текстом: приведение `id::text` под row-level
+  // security в условие индекса external_link_record_idx не попадает, и на 150 тыс. контактов
+  // карточка читала бы все ссылки проекта (план — pipedrive-info-plan.test.ts).
+  const ids = await recordWithMerged(db, { type: 'contact', id })
   const { rows } = await sql<{ info: unknown }>`
-    with recursive chain(id) as (
-      select cast(${id} as uuid)
-      union
-      select c.id from contact c join chain on c.merged_into_id = chain.id
-    )
     select u.data -> ${CONTACT_INFO_KEY}::text as info
-    from chain
-    join external_link l
-      on l.entity_type = 'contact' and l.source = ${PIPEDRIVE_SOURCE} and l.entity_id = chain.id::text
+    from external_link l
     join pipedrive_unmapped u
       on u.project_id = l.project_id and u.entity_type = l.entity_type and u.entity_id = l.external_id
-    where u.data ? ${CONTACT_INFO_KEY}::text
-    order by (chain.id = cast(${id} as uuid)) desc, l.created_at, l.external_id
+    where l.entity_type = 'contact' and l.source = ${PIPEDRIVE_SOURCE}
+      and l.entity_id = any(cast(${ids} as text[]))
+      and u.data ? ${CONTACT_INFO_KEY}::text
+    order by (l.entity_id = ${id}) desc, l.created_at, l.external_id
   `.execute(db)
   const labels = new Set<string>()
   const messengers = new Map<string, PipedriveMessenger>()

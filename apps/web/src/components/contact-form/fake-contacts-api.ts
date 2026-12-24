@@ -67,6 +67,8 @@ export function sampleContact(overrides: Partial<ContactRecord> = {}): ContactRe
     id: CONTACT_ID,
     firstName: 'Ірина',
     lastName: 'Мельник',
+    jobTitle: null,
+    birthday: null,
     language: 'uk',
     organizationId: ORGANIZATION_ID,
     possibleDuplicate: false,

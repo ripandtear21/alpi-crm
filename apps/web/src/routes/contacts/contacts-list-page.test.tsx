@@ -141,6 +141,22 @@ describe('«+ Людина» в списке контактов', () => {
     })
   })
 
+  // Список организаций открывается под своим полем: всё, что стоит выше поля, отодвигает его вниз,
+  // и «+ Email» уходила за край окна (e2e/crm-pipedrive-look-acceptance.spec.ts).
+  it('должность и день рождения — после организации', async () => {
+    await renderContacts()
+    fireEvent.click(await screen.findByRole('button', { name: '+ Людина' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Новий контакт' })
+    const organization = within(dialog).getByLabelText('Знайти організацію')
+    for (const label of ['Посада', 'День народження']) {
+      expect(
+        organization.compareDocumentPosition(within(dialog).getByLabelText(label)) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        label,
+      ).toBeTruthy()
+    }
+  })
+
   // Тикет crm-deals/18: телефон у клиентов может повторяться, и второго клиента после потерянного
   // ответа останавливает только Idempotency-Key (create-attempt.ts).
   describe('повтор после потерянного ответа', () => {
