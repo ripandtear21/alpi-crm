@@ -43,6 +43,12 @@ export interface ProjectSummary {
   timezone: string
 }
 
+/** Настройки проекта: в ответе `GET /project` и в `PUT /project/settings` (тикет crm-deals/25). */
+export interface ProjectSettings {
+  /** «Требовать причину проигрыша»: без причины API отвечает 422 LOST_REASON_REQUIRED. */
+  lostReasonRequired: boolean
+}
+
 /**
  * Ответ `GET /project/access`: права самого пользователя в текущем проекте (по роли участника),
  * его команда и администратор ли он. Интерфейс прячет по ним действия без права; проверяет каждый

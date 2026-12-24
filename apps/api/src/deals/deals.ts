@@ -56,6 +56,7 @@ import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { readPrice } from '../products/products.ts'
+import { projectSettings } from '../projects/settings.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
@@ -936,44 +937,54 @@ async function win(
 }
 
 /**
- * Проиграть (тикет crm-pipedrive-look/23): ровно одна причина — из справочника проекта, не
- * архивная и не в архивной группе (`lostReasonId`), или свободным вводом (`lostReasonText`); ни
- * одной — 422 LOST_REASON_REQUIRED, обе — 422 LOST_REASON_CONFLICT. Комментарий `lostComment`
- * необязателен: не прислан — остаётся прежний (у открытой сделки его нет), null или пустая строка —
- * снимается. Этап не меняется. Проигранной сделке можно сменить причину и комментарий: новая
- * причина заменяет прежнюю, lost_at остаётся.
+ * Проиграть (тикеты crm-pipedrive-look/23, crm-deals/25): причина — из справочника проекта, не
+ * архивная и не в архивной группе (`lostReasonId`), или свободным вводом (`lostReasonText`); обе —
+ * 422 LOST_REASON_CONFLICT. Без причины — можно, если проект её не требует (настройка
+ * `lostReasonRequired`, projects/settings.ts): требует — 422 LOST_REASON_REQUIRED. Этап не
+ * меняется.
+ *
+ * Проигранной сделке можно сменить причину и комментарий, lost_at остаётся: новая причина заменяет
+ * прежнюю; причина и комментарий, которых в теле нет, остаются прежними, null (у комментария и
+ * пустая строка) — снимает своё поле. Повтор без причины поэтому не стирает указанную раньше.
+ * Требование не даёт снять причину, а у проигранной без неё другие поля меняются свободно.
  */
 async function lose(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
+  // null — запрос совсем без тела: проигрыш без причины. Тело не в JSON сюда не доходит — отказ
+  // схемы маршрута (400 или 415), иначе присланная причина молча пропала бы.
   const body = (await readBody(c)) ?? {}
   const extra = unknownKey(body, ['lostReasonId', 'lostReasonText', 'lostComment'])
   if (extra !== null) return invalid(extra)
+  const { lostReasonId, lostReasonText, lostComment } = body
   const reasonId =
-    body.lostReasonId === undefined || body.lostReasonId === null
-      ? null
-      : readUuid(body.lostReasonId)
+    lostReasonId === undefined || lostReasonId === null ? null : readUuid(lostReasonId)
   if (reasonId === undefined) return invalid('lostReasonId')
   const reasonText =
-    body.lostReasonText === undefined || body.lostReasonText === null
+    lostReasonText === undefined || lostReasonText === null
       ? null
-      : requiredText(body.lostReasonText, MAX_LOST_REASON_TEXT_LENGTH)
+      : requiredText(lostReasonText, MAX_LOST_REASON_TEXT_LENGTH)
   if (reasonText === undefined) return invalid('lostReasonText')
   const comment =
-    body.lostComment === undefined
-      ? undefined
-      : optionalText(body.lostComment, MAX_LOST_COMMENT_LENGTH)
-  if (body.lostComment !== undefined && comment === undefined) return invalid('lostComment')
+    lostComment === undefined ? undefined : optionalText(lostComment, MAX_LOST_COMMENT_LENGTH)
+  if (lostComment !== undefined && comment === undefined) return invalid('lostComment')
   if (reasonId !== null && reasonText !== null) {
     return refuse(422, 'LOST_REASON_CONFLICT', { path: 'lostReasonText' })
   }
-  if (reasonId === null && reasonText === null) {
-    return refuse(422, 'LOST_REASON_REQUIRED', { path: 'lostReasonId' })
-  }
+  const given = reasonId !== null || reasonText !== null
   return changeDeal(ctx, id, async (row) => {
     const wasLost = row.status === 'lost'
-    const set: DealSet = {
-      lost_reason_id: reasonId,
-      lost_reason_text: reasonText,
-      lost_comment: comment === undefined ? (wasLost ? row.lost_comment : null) : comment,
+    // У открытой и выигранной сделки все три поля пусты (проверка базы deal_lost_reason).
+    const set = {
+      lost_reason_id: given || lostReasonId === null ? reasonId : row.lost_reason_id,
+      lost_reason_text: given || lostReasonText === null ? reasonText : row.lost_reason_text,
+      lost_comment: comment === undefined ? row.lost_comment : comment,
+    } satisfies DealSet
+    const withoutReason = (fields: typeof set) =>
+      fields.lost_reason_id === null && fields.lost_reason_text === null
+    if (withoutReason(set) && !(wasLost && withoutReason(row))) {
+      const { lostReasonRequired } = await projectSettings(ctx.db, ctx.projectId)
+      if (lostReasonRequired) {
+        return refuse(422, 'LOST_REASON_REQUIRED', { path: 'lostReasonId' })
+      }
     }
     if (
       wasLost &&

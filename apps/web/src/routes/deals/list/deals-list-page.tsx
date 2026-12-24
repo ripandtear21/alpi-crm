@@ -480,7 +480,9 @@ function DealsListBody({
     lostAt: { key: 'lostAt', cell: (row) => at(row.lostAt) },
     lostReason: {
       key: 'lostReason',
-      cell: (row) => (row.lostReasonId ? (reasonName.get(row.lostReasonId) ?? '') : ''),
+      // Свободная причина — текстом, как в выгрузке: пустая ячейка — только «без причины».
+      cell: (row) =>
+        row.lostReasonId ? (reasonName.get(row.lostReasonId) ?? '') : (row.lostReasonText ?? ''),
     },
     archivedAt: { key: 'archivedAt', cell: (row) => at(row.archivedAt) },
     nextTask: {
