@@ -11,7 +11,7 @@ CRM сообщала внешним сервисам о новой сделке,
 
 ## 2. События выводятся из истории изменений
 
-Code: `apps/api/src/change-log/record.ts:154-157` · key lines: 156
+Code: `apps/api/src/change-log/record.ts:161-164` · key lines: 163
 ```ts
     .returning('id')
     .executeTakeFirstOrThrow()
@@ -23,11 +23,11 @@ Code: `apps/api/src/change-log/record.ts:154-157` · key lines: 156
 - Почему здесь: тикет называет `change-log/record.ts` — «список изменённых полей уже есть здесь». Через неё идёт каждая правка сделки, контакта, организации и текста заметки.
 - Без него: новый способ править запись молчал бы, пока о событии не вспомнят.
 - Требование: [Что сделать, п. 1 и 4](../issues/32-api-change-events.md#что-сделать)
-- Риски и пробелы test-ов: кто пишет в базу мимо истории, тот и событий не даёт. Так задумано для Pipedrive, но так же молчат смена типа своего поля и его окончательное удаление.
+- Риски и пробелы test-ов: кто пишет в базу мимо истории, тот и событий не даёт. Так задумано для Pipedrive, но так же молчат удаление метки из справочника, смена типа своего поля и его окончательное удаление: описание API советует перечитывать справочники.
 
 ## 3. Изменения копятся до конца транзакции
 
-Code: `apps/api/src/events/record-events.ts:118-135` · key lines: 128, 133
+Code: `apps/api/src/events/record-events.ts:95-112` · key lines: 105, 110
 ```ts
 export function collectChanges(
   author: ChangeAuthor,
@@ -78,7 +78,7 @@ Code: `packages/db/src/project.ts:115-123` · key lines: 120
 
 ## 5. Что откатилось, того не было
 
-Code: `apps/api/src/events/record-events.ts:194-199` · key lines: 196
+Code: `apps/api/src/events/record-events.ts:171-176` · key lines: 173
 ```ts
   const alive = new Set(rows.map((row) => row.id))
   return all.flatMap((record) => {
@@ -96,7 +96,7 @@ Code: `apps/api/src/events/record-events.ts:194-199` · key lines: 196
 
 ## 6. Поле, которое вернулось, не изменилось
 
-Code: `apps/api/src/events/record-events.ts:72-86` · key lines: 77, 83
+Code: `apps/api/src/events/record-events.ts:48-62` · key lines: 53, 59
 ```ts
 export function netChanges(edits: readonly Pick<RecordEdit, 'changes'>[]): NetChanges {
   const net: NetChanges = new Map()
@@ -123,14 +123,19 @@ export function netChanges(edits: readonly Pick<RecordEdit, 'changes'>[]): NetCh
 
 ## 7. Одно событие на запись
 
-Code: `apps/api/src/events/record-events.ts:150-156` · key lines: 153, 155
+Code: `apps/api/src/events/record-events.ts:131-142` · key lines: 136, 138
 ```ts
-  for (const record of edited) {
+  for (const { net, ...record } of edited) {
+    const { author, entity, id } = record
     // Корзину заметки пишет trash/attached.ts: откат кладёт туда и без строки истории.
-    const trash = record.entity === 'note' ? undefined : record.net.get('deletedAt')
-    if (trash && trash.before === null) events.push({ record, kind: 'trashed' })
-    else if (trash && trash.after === null) events.push({ record, kind: 'restored' })
-    else if (!covered.has(record.id)) events.push({ record, kind: 'updated' })
+    const trash = entity === 'note' ? undefined : net.get('deletedAt')
+    if (trash && (trash.before === null || trash.after === null)) {
+      const type = `${entity}.${trash.before === null ? 'trashed' : 'restored'}` as EventType
+      events.push({ author, type, facts: { [`${entity}_id`]: id } })
+    } else if (!covered.has(id)) {
+      const fields = changedFields(entity, net)
+      if (fields.names.length + fields.codes.length > 0) updated.push({ ...record, ...fields })
+    }
   }
 ```
 
@@ -142,16 +147,10 @@ Code: `apps/api/src/events/record-events.ts:150-156` · key lines: 153, 155
 
 ## 8. Имена полей — без значений
 
-Code: `apps/api/src/events/record-events.ts:92-111` · key lines: 97, 106
+Code: `apps/api/src/events/record-events.ts:75-88` · key lines: 76, 83
 ```ts
-export function changedFields(
-  entity: RecordEntity,
-  net: NetChanges,
-): { names: string[]; codes: string[] } {
-  const skipped = new Set(OWN_EVENT_FIELDS[entity])
-  if (entity === 'deal' && net.has('status')) {
-    for (const field of STATUS_FIELDS) skipped.add(field)
-  }
+export function changedFields(entity: RecordEntity, net: NetChanges): FieldNames {
+  const skipped = new Set(entity === 'deal' && net.has('status') ? STATUS_FIELDS : [])
   // Появление отметки «возможный дубль» — contact.possible_duplicate; снятие — изменение поля.
   if (net.get('possibleDuplicate')?.after === true) skipped.add('possibleDuplicate')
   const changed = [...net.keys()].filter((field) => !skipped.has(field))
@@ -177,8 +176,8 @@ export function changedFields(
 Code: `apps/api/src/trash/attached.ts:42-45` · key lines: 44
 ```ts
   if (author.actorId || author.actorApiKeyId) {
-    const emit = type === 'note' ? emitNoteEvent : emitFileEvent
-    await emit({ ...author, db, projectId: row.project_id }, 'trashed', id.toLowerCase(), row)
+    const by = { ...author, db, projectId: row.project_id }
+    await emitAttachedEvent(by, `${type}.trashed`, id.toLowerCase(), row)
   }
 ```
 
@@ -198,8 +197,8 @@ Code: `apps/api/src/trash/attached.ts:62-70` · key lines: 69
     .returning(['project_id', 'deal_id', 'contact_id', 'organization_id'])
     .executeTakeFirst()
   if (!row) return
-  const emit = type === 'note' ? emitNoteEvent : emitFileEvent
-  await emit({ ...author, db, projectId: row.project_id }, 'restored', id, row)
+  const by = { ...author, db, projectId: row.project_id }
+  await emitAttachedEvent(by, `${type}.restored`, id, row)
 }
 ```
 
@@ -209,14 +208,43 @@ Code: `apps/api/src/trash/attached.ts:62-70` · key lines: 69
 - Требование: [Что сделать, п. 1 и 4](../issues/32-api-change-events.md#что-сделать)
 - Риски и пробелы test-ов: в пункте 1 этих двух событий не было, их добавила управляющая сессия.
 
-## 11. Что сознательно не меняли
+## 11. Организацию стёрли насовсем
+
+Code: `apps/api/src/organizations/detach.ts:12-28` · key lines: 13, 18, 21
+```ts
+export async function detachOrganization(author: ChangeAuthor, id: string): Promise<void> {
+  for (const type of ['contact', 'deal'] as const) {
+    const linked = await author.db
+      .selectFrom(type)
+      .select('id')
+      .where('organization_id', '=', id)
+      .orderBy('id')
+      .forUpdate()
+      .execute()
+    await recordChangeOfEach(
+      author,
+      type,
+      linked.map((row) => row.id),
+      { field: 'organizationId', before: id, after: null },
+    )
+  }
+}
+```
+
+- Что делает: до стирания пишет в историю каждого контакта и каждой сделки, что организации у них больше нет. События выводятся из этой истории.
+- Почему здесь: `organizations/` назван в тикете. Функция одна для стирания вручную и для очистки по сроку; у очистки нет автора, поэтому истории она добавляет строку, а событий не шлёт.
+- Без него: внешний ключ обнулил бы организацию у сделок молча. Раньше так и было: в историю попадали только контакты.
+- Требование: [Что сделать, п. 1 и 5](../issues/32-api-change-events.md#что-сделать)
+- Риски и пробелы test-ов: задача этой организации тоже теряет её, но `task.updated` не приходит: прежние события тикет менять запрещает.
+
+## 12. Что сознательно не меняли
 
 - Прежние события, их тело и порядок, подпись, повтор и предел размера.
 - Прежние адреса: каждый хранит свой список типов, новые в нём не отмечены.
 - Права ролей, изоляция проектов, миграции.
 - Загрузка и сверка Pipedrive событий по-прежнему не дают.
 
-## 12. Как проверено
+## 13. Как проверено
 
 - Lint, typecheck и все тесты выполняет CI этого PR. Локально `gate fast` не запускался: управляющая сессия запретила прогоны на машине разработчика.
 - Новый файл тестов — `events/record-events.test.ts`: каждое событие и каждый путь, поиск значений записи в телах, отказ и откат, чужой проект, прежний адрес.
@@ -228,10 +256,10 @@ Code: `apps/api/src/trash/attached.ts:62-70` · key lines: 69
 
 1. Массовое действие меняет 100 сделок одной порцией, и одна из них отказала. Почему о ней не будет события?
    - Ответ: её правка откатилась к точке сохранения вместе со строкой истории, а события пишутся только о строках, которые остались.
-   - Строки: `apps/api/src/events/record-events.ts:194-199`
+   - Строки: `apps/api/src/events/record-events.ts:171-176`
 2. Слияние перенесло метку на оставшуюся сделку. Почему нет `deal.updated`?
    - Ответ: о сделке в этой же транзакции уже сказало `deal.merged`.
-   - Строки: `apps/api/src/events/record-events.ts:150-156`
+   - Строки: `apps/api/src/events/record-events.ts:131-142`
 3. В историю добавили новое поле сделки, а в каталог событий — нет. Что произойдёт?
    - Ответ: событие о нём не скажет, но тест, который сверяет списки, станет красным.
-   - Строки: `apps/api/src/events/record-events.ts:92-111`
+   - Строки: `apps/api/src/events/record-events.ts:75-88`
