@@ -1,8 +1,10 @@
+import type { MemberListEntry } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import {
   fakeProjectsApi,
   PROJECT_ALPI,
@@ -94,7 +96,7 @@ describe('экран пользователей', () => {
     expect(api.calls[0]).toEqual({
       method: 'create',
       args: [
-        { email: 'new@example.test', name: 'Новенький', roleId: MANAGER_ROLE_ID, teamId: null },
+        { email: 'new@example.test', name: 'Новенький', roleId: MANAGER_ROLE_ID, teamIds: [] },
       ],
     })
     fireEvent.click(within(shown).getByRole('button', { name: 'Копіювати пароль' }))
@@ -109,6 +111,7 @@ describe('экран пользователей', () => {
     const transferred = {
       roleId: MANAGER_ROLE_ID,
       teamId: null,
+      teamIds: [],
       acceptsNewDeals: true,
       hasPassword: false,
     }
@@ -408,6 +411,189 @@ describe('экран пользователей', () => {
   })
 })
 
+/** Две команды: «Північ» ведёт Олена, «Південь» — Власник; Тарас — в «Північ». */
+function withTwoTeams(): FakeMembersApi {
+  const api = fakeMembersApi()
+  const [owner, olena] = api.members as [MemberListEntry, MemberListEntry]
+  api.members.push({ ...olena, userId: 'user-3', name: 'Тарас', email: 'taras@example.test' })
+  const taras = api.members[2] as MemberListEntry
+  owner.teamIds = ['south']
+  olena.teamIds = ['north']
+  taras.teamIds = ['north']
+  api.teams = [
+    { id: 'north', name: 'Північ', leadUserId: 'user-2', memberUserIds: ['user-2', 'user-3'] },
+    { id: 'south', name: 'Південь', leadUserId: 'user-1', memberUserIds: ['user-1'] },
+  ]
+  return api
+}
+
+const WARNING = /^Користувач буде в кількох командах/
+
+describe('несколько команд у сотрудника (тикет crm-build/30)', () => {
+  it('пользователи: окно выбора команд предупреждает о видимости, сохраняет разницу; в строке обе команды', async () => {
+    const api = await renderAt('/settings/users', 'uk', withTwoTeams())
+    const row = await screen.findByRole('row', { name: /Тарас/ })
+    fireEvent.click(within(row).getByRole('button', { name: 'Команди користувача: Тарас' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Команди користувача: Тарас' }))
+    expect(dialog.queryByText(WARNING)).toBeNull()
+    expect(dialog.getByRole('button', { name: 'Зберегти' })).toHaveProperty('disabled', true)
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Південь' }))
+    // Кто чьи записи увидит — до сохранения.
+    expect(dialog.getByText(WARNING).textContent).toBe(
+      'Користувач буде в кількох командах, додаємо: «Південь». З охопленням «своєї команди» Тарас бачитиме угоди, задачі й клієнтів усіх їхніх учасників, а учасники з таким охопленням — угоди, задачі й клієнтів цього користувача.',
+    )
+    expect(api.calls).toEqual([])
+    fireEvent.click(dialog.getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() =>
+      expect(api.calls).toEqual([
+        { method: 'changeTeams', args: ['user-3', { add: ['south'], remove: [] }] },
+      ]),
+    )
+    const teams = await screen.findByRole('list', { name: 'Команди: Тарас' })
+    await waitFor(() =>
+      expect(
+        within(teams)
+          .getAllByRole('listitem')
+          .map((li) => li.textContent),
+      ).toEqual(['Північ', 'Південь']),
+    )
+  })
+
+  it('перевод в другую команду — без предупреждения; команду, которую ведёт, не снять', async () => {
+    const api = await renderAt('/settings/users', 'uk', withTwoTeams())
+    fireEvent.click(await screen.findByRole('button', { name: 'Команди користувача: Олена' }))
+    let dialog = within(await screen.findByRole('dialog', { name: 'Команди користувача: Олена' }))
+    expect(dialog.getByRole('checkbox', { name: 'Північ — тімлід' })).toHaveProperty(
+      'disabled',
+      true,
+    )
+    fireEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Команди користувача: Тарас' }))
+    dialog = within(await screen.findByRole('dialog', { name: 'Команди користувача: Тарас' }))
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Північ' }))
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Південь' }))
+    expect(dialog.queryByText(WARNING)).toBeNull()
+    fireEvent.click(dialog.getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() =>
+      expect(api.calls).toEqual([
+        { method: 'changeTeams', args: ['user-3', { add: ['south'], remove: ['north'] }] },
+      ]),
+    )
+  })
+
+  it('пока окно открыто, команду добавил другой администратор — сохранение её не снимает', async () => {
+    const api = withTwoTeams()
+    api.teams.push({ id: 'west', name: 'Захід', leadUserId: null, memberUserIds: [] })
+    const queryClient = new QueryClient()
+    await renderAt('/settings/users', 'uk', api, fakeHistoryApi(), queryClient)
+    fireEvent.click(await screen.findByRole('button', { name: 'Команди користувача: Тарас' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Команди користувача: Тарас' }))
+    const taras = api.members[2] as MemberListEntry
+    taras.teamIds = ['north', 'west']
+    void queryClient.invalidateQueries({ queryKey: projectQueryKey(PROJECT_ALPI.id, 'members') })
+    await waitFor(() =>
+      expect(
+        screen.getByRole('list', { name: 'Команди: Тарас', hidden: true }).textContent,
+      ).toContain('Захід'),
+    )
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Південь' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() =>
+      expect(api.calls).toEqual([
+        { method: 'changeTeams', args: ['user-3', { add: ['south'], remove: [] }] },
+      ]),
+    )
+    expect(taras.teamIds).toEqual(['north', 'west', 'south'])
+  })
+
+  it('новый пользователь сразу в двух командах: предупреждение в форме, обе уходят в запрос', async () => {
+    const api = await renderAt('/settings/users', 'uk', withTwoTeams())
+    const form = within(await screen.findByRole('form', { name: 'Додати користувача' }))
+    fireEvent.change(form.getByLabelText('Email'), { target: { value: 'nova@example.test' } })
+    fireEvent.click(form.getByRole('checkbox', { name: 'Північ' }))
+    expect(form.queryByText(WARNING)).toBeNull()
+    fireEvent.click(form.getByRole('checkbox', { name: 'Південь' }))
+    expect(form.getByText(WARNING)).toBeTruthy()
+    fireEvent.click(form.getByRole('button', { name: 'Додати' }))
+    await waitFor(() =>
+      expect(api.calls[0]?.args).toEqual([
+        {
+          email: 'nova@example.test',
+          name: null,
+          roleId: MANAGER_ROLE_ID,
+          teamIds: ['north', 'south'],
+        },
+      ]),
+    )
+  })
+
+  it('команды: человек из другой команды добавляется после предупреждения; отмена ничего не меняет; выход — только из этой', async () => {
+    const api = await renderAt('/settings/teams', 'uk', withTwoTeams())
+    const south = within(await screen.findByRole('article', { name: 'Південь' }))
+    const add = () => {
+      fireEvent.change(
+        south.getByRole('combobox', { name: 'Додати учасника до команди Південь' }),
+        { target: { value: 'user-3' } },
+      )
+      fireEvent.click(south.getByRole('button', { name: 'Додати' }))
+    }
+    add()
+    const title = 'Ще одна команда: Тарас → Південь'
+    let dialog = within(await screen.findByRole('dialog', { name: title }))
+    expect(dialog.getByText(WARNING)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Скасувати' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls).toEqual([])
+
+    add()
+    dialog = within(await screen.findByRole('dialog', { name: title }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Додати до команди' }))
+    const list = await screen.findByRole('list', { name: 'Учасники команди Південь' })
+    await waitFor(() => expect(list.textContent).toContain('Тарас — також «Північ»'))
+    expect(api.members[2]?.teamIds).toEqual(['north', 'south'])
+
+    fireEvent.click(within(list).getByRole('button', { name: 'Прибрати Тарас' }))
+    await waitFor(() => expect(api.members[2]?.teamIds).toEqual(['north']))
+  })
+
+  it('команды: ведущий одну команду назначается и во вторую — после предупреждения', async () => {
+    const api = await renderAt('/settings/teams', 'uk', withTwoTeams())
+    await screen.findByRole('article', { name: 'Південь' })
+    fireEvent.change(select('Тімлід команди Південь'), { target: { value: 'user-2' } })
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Ще одна команда: Олена → Південь' }),
+    )
+    expect(api.calls).toEqual([])
+    fireEvent.click(dialog.getByRole('button', { name: 'Додати до команди' }))
+    await waitFor(() => expect(select('Тімлід команди Південь').value).toBe('user-2'))
+    expect(api.members[1]?.teamIds).toEqual(['north', 'south'])
+
+    // Новая команда — тоже можно вести ещё одну; предупреждение прямо в форме.
+    const form = within(screen.getByRole('form', { name: 'Нова команда' }))
+    fireEvent.change(form.getByLabelText('Назва'), { target: { value: 'Захід' } })
+    fireEvent.change(form.getByLabelText('Тімлід'), { target: { value: 'user-3' } })
+    expect(form.getByText(WARNING).textContent).toContain('«Захід»')
+  })
+
+  it('отключён тимлид двух команд — окно предлагает нового тимлида каждой', async () => {
+    const api = withTwoTeams()
+    for (const team of api.teams) team.leadUserId = 'user-2'
+    await renderAt('/settings/users', 'uk', api)
+    fireEvent.click(await screen.findByRole('button', { name: 'Вимкнути Олена' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Передати записи: Олена' }))
+    expect(await dialog.findByText('Команда «Північ» залишилася без тімліда.')).toBeTruthy()
+    expect(dialog.getByText('Команда «Південь» залишилася без тімліда.')).toBeTruthy()
+    // Тарас — в «Північ»: «Південь» ему — ещё одна команда.
+    const leads = dialog.getAllByRole('combobox', { name: 'Новий тімлід' })
+    fireEvent.change(leads[0] as HTMLElement, { target: { value: 'user-3' } })
+    expect(dialog.queryByText(WARNING)).toBeNull()
+    fireEvent.change(leads[1] as HTMLElement, { target: { value: 'user-3' } })
+    expect(dialog.getByText(WARNING)).toBeTruthy()
+  })
+})
+
 describe('экран команд', () => {
   it('создать команду с тимлидом и добавить участника', async () => {
     const api = await renderAt('/settings/teams')
@@ -434,8 +620,8 @@ describe('экран команд', () => {
     fireEvent.click(within(team).getByRole('button', { name: 'Додати' }))
     await waitFor(() =>
       expect(api.calls).toContainEqual({
-        method: 'setTeam',
-        args: ['user-1', { teamId: 'team-1' }],
+        method: 'changeTeams',
+        args: ['user-1', { add: ['team-1'], remove: [] }],
       }),
     )
     // Тимлида не убрать из команды кнопкой — только других участников.
@@ -456,7 +642,6 @@ describe('экран команд', () => {
     api.teams = [
       { id: 'team-9', name: 'Бета', leadUserId: 'user-1', memberUserIds: ['user-1', 'user-2'] },
     ]
-    for (const m of api.members) m.teamId = 'team-9'
     const olena = api.members.find((m) => m.userId === 'user-2')
     if (olena) olena.disabled = true
     await renderAt('/settings/teams', 'uk', api)

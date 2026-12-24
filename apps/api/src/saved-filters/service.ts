@@ -36,7 +36,7 @@ import {
 // пути `/v1/saved-filters` (legacy.ts). Видимость и права — store.ts.
 //
 // - Сохранить personal может каждый, кто видит список сущности; team — с правом «общие
-//   фильтры» и только для своей команды, для чужой — ещё и с охватом сделок «все»; project — только
+//   фильтры» и только для своих команд, для чужой — ещё и с охватом сделок «все»; project — только
 //   администратор (тикет crm-filters/41, решение владельца 2026-12-05). Он же один снимает
 //   видимость project; руководителю и тимлиду — 403.
 // - Ключ API: personal — только для себя, project — с «общими фильтрами» и охватом сделок «все»
@@ -144,22 +144,23 @@ async function parseColumns(
 }
 
 /**
- * Команда фильтра с видимостью team: своя (по умолчанию) — с «общими фильтрами»; чужая — ещё и
+ * Команда фильтра с видимостью team: любая своя — с «общими фильтрами»; не названа — первая из
+ * своих, та же, что в `teamId` у `GET /project/access` (тикет crm-build/30); чужая — ещё и
  * с охватом сделок «все», и она должна быть в проекте. У ключа команды нет — 422 NO_TEAM.
  */
 async function teamFor(req: FilterRequest, requested: string | undefined): Promise<Result<string>> {
   if (req.viewer.type === 'api_key') return refuse(422, 'NO_TEAM', { path: 'teamId' })
   if (!hasStandalone(req.access.permissions, 'shared_filters')) return denied()
-  const own = req.viewer.teamId
-  if (requested === undefined || requested.toLowerCase() === own) {
-    return own === null ? refuse(422, 'NO_TEAM', { path: 'teamId' }) : ok(own)
-  }
+  const own = req.viewer.teamIds
+  const chosen = requested === undefined ? own[0] : requested.toLowerCase()
+  if (chosen === undefined) return refuse(422, 'NO_TEAM', { path: 'teamId' })
+  if (own.includes(chosen)) return ok(chosen)
   if (!sharesWithProject(req.access)) return denied()
   const team = await req.c
     .get('db')
     .selectFrom('team')
     .select('id')
-    .where('id', '=', requested.toLowerCase())
+    .where('id', '=', chosen)
     .executeTakeFirst()
   return team ? ok(team.id) : refuse(422, 'TEAM_NOT_FOUND', { path: 'teamId' })
 }

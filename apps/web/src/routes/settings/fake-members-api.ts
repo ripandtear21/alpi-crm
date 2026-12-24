@@ -48,6 +48,7 @@ export function fakeMembersApi({
         name: 'Власник',
         roleId: ADMIN_ROLE_ID,
         teamId: null,
+        teamIds: [],
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
@@ -58,6 +59,7 @@ export function fakeMembersApi({
         name: 'Олена',
         roleId: MANAGER_ROLE_ID,
         teamId: null,
+        teamIds: [],
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
@@ -83,7 +85,8 @@ export function fakeMembersApi({
         email: input.email,
         name: input.email,
         roleId: input.roleId,
-        teamId: input.teamId,
+        teamId: input.teamIds[0] ?? null,
+        teamIds: input.teamIds,
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
@@ -98,7 +101,8 @@ export function fakeMembersApi({
         email: input.email,
         name: input.name,
         roleId: input.roleId,
-        teamId: input.teamId,
+        teamId: input.teamIds[0] ?? null,
+        teamIds: input.teamIds,
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
@@ -107,10 +111,13 @@ export function fakeMembersApi({
       return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-1234567' }
     },
     setRole: (_p, userId, roleId) => change('setRole', userId, { roleId }),
-    setTeam: (_p, userId, teamId) => {
-      const result = change('setTeam', userId, { teamId })
+    async changeTeams(_p, userId, { add, remove }) {
+      record('changeTeams', userId, { add, remove })
+      const member = api.members.find((m) => m.userId === userId)
+      if (!member) throw new RolesApiError(404, 'MEMBER_NOT_FOUND')
+      setTeams(member, [...member.teamIds.filter((id) => !remove.includes(id)), ...add])
       syncTeams()
-      return result
+      return structuredClone(member)
     },
     setAcceptsNewDeals: (_p, userId, value) =>
       change('setAcceptsNewDeals', userId, { acceptsNewDeals: value }),
@@ -162,8 +169,7 @@ export function fakeMembersApi({
       record('createTeam', input)
       const team: TeamSummary = { id: `team-${nextId++}`, ...input, memberUserIds: [] }
       api.teams.push(team)
-      const lead = api.members.find((m) => m.userId === input.leadUserId)
-      if (lead) lead.teamId = team.id
+      joinAsLead(team)
       syncTeams()
       return structuredClone(team)
     },
@@ -172,15 +178,19 @@ export function fakeMembersApi({
       const team = api.teams.find((t) => t.id === teamId)
       if (!team) throw new RolesApiError(404, 'TEAM_NOT_FOUND')
       Object.assign(team, input)
-      const lead = api.members.find((m) => m.userId === team.leadUserId)
-      if (lead) lead.teamId = team.id
+      joinAsLead(team)
       syncTeams()
       return structuredClone(team)
     },
     async removeTeam(_projectId, teamId) {
       record('removeTeam', teamId)
       api.teams = api.teams.filter((t) => t.id !== teamId)
-      for (const m of api.members) if (m.teamId === teamId) m.teamId = null
+      for (const m of api.members) {
+        setTeams(
+          m,
+          m.teamIds.filter((id) => id !== teamId),
+        )
+      }
     },
   }
 
@@ -201,9 +211,22 @@ export function fakeMembersApi({
     return structuredClone(member)
   }
 
+  function setTeams(member: MemberSummary, teamIds: string[]) {
+    member.teamIds = [...new Set(teamIds)]
+    member.teamId = member.teamIds[0] ?? null
+  }
+
+  /** Тимлид входит в свою команду, остальные его команды при нём. */
+  function joinAsLead(team: TeamSummary) {
+    const lead = api.members.find((m) => m.userId === team.leadUserId)
+    if (lead) setTeams(lead, [...lead.teamIds, team.id])
+  }
+
   function syncTeams() {
     for (const team of api.teams) {
-      team.memberUserIds = api.members.filter((m) => m.teamId === team.id).map((m) => m.userId)
+      team.memberUserIds = api.members
+        .filter((m) => m.teamIds.includes(team.id))
+        .map((m) => m.userId)
     }
   }
 

@@ -17,6 +17,7 @@ import { Dialog } from '../../ui/dialog.tsx'
 import { dropMovedTasks } from '../deals/$dealId/handed-over.tsx'
 import { useHistoryApi } from './history/history-api.tsx'
 import { operationUndo, UndoDialog } from './history/undo-dialog.tsx'
+import { joinsOneMore, SeveralTeamsNote } from './member-teams.tsx'
 import type { MembersApi } from './members-api.ts'
 
 // Окно «Передати записи» на экране участников (тикет crm-build/28; прежде — только открытые сделки,
@@ -25,7 +26,8 @@ import type { MembersApi } from './members-api.ts'
 // передача идёт на сервере, а её ход открывается по `transferJobId` списка участников. Права и
 // охват проверяет API; окно показывает его отказ текстом.
 //
-// Участник вёл команду и отключён — вверху окна выбор нового тимлида.
+// Участник вёл команду и отключён — вверху окна выбор нового тимлида, для каждой его команды свой
+// (тикет crm-build/30).
 //
 // Диалог модальный (showModal): пока он открыт, страница за ним недоступна, и передачу другого
 // участника не начать поверх недоконченной. Экран участников вдобавок пересоздаёт диалог на
@@ -54,7 +56,7 @@ export function TransferDialog({
   kinds,
   errorText,
   canUndo,
-  team,
+  teams,
   onAssignLead,
   onClose,
 }: {
@@ -70,8 +72,8 @@ export function TransferDialog({
   errorText: (error: unknown) => string
   /** Право откатить свою массовую операцию (apps/api/src/history/undo/engine.ts, mayUndo). */
   canUndo: boolean
-  /** Команда, которую вёл отключённый участник; null — не вёл или менять команды нельзя. */
-  team: { summary: TeamSummary; candidates: MemberSummary[] } | null
+  /** Команды, которые вёл отключённый участник; пусто — не вёл или менять команды нельзя. */
+  teams: TeamSummary[]
   onAssignLead: (teamId: string, leadUserId: string) => Promise<unknown>
   onClose: () => void
 }) {
@@ -115,6 +117,7 @@ export function TransferDialog({
   const undoable =
     canUndo && transferred && progress !== undefined && progress.processed > progress.failed
   const held = kinds.filter((kind) => (member.records?.[kind] ?? 0) > 0)
+  const others = members.filter((m) => !m.disabled && m.userId !== member.userId)
   return (
     <Dialog
       // Открыт всё время, пока смонтирован: экран участников монтирует диалог на участника.
@@ -126,23 +129,23 @@ export function TransferDialog({
       className="transfer-dialog"
     >
       {member.disabled && <p className="members__hint">{t('members.transfer.disabledHint')}</p>}
-      {team && (
+      {teams.map((team) => (
         <NewLead
-          key={team.summary.id}
-          team={team.summary}
+          key={team.id}
+          team={team}
           formerLeadId={member.userId}
-          candidates={team.candidates}
+          candidates={others}
           errorText={errorText}
-          onAssign={(leadUserId) => onAssignLead(team.summary.id, leadUserId)}
+          onAssign={(leadUserId) => onAssignLead(team.id, leadUserId)}
         />
-      )}
+      ))}
 
       {step.kind === 'choose' &&
         (held.length > 0 ? (
           <TransferForm
             records={member.records}
             kinds={held}
-            recipients={members.filter((m) => !m.disabled && m.userId !== member.userId)}
+            recipients={others}
             errorText={errorText}
             onSubmit={async (input) => {
               const started = await api.transfer(projectId, member.userId, input)
@@ -326,6 +329,7 @@ function NewLead({
   if (team.leadUserId !== null && team.leadUserId !== formerLeadId) {
     return <p role="status">{t('members.transfer.leadAssigned', { team: team.name })}</p>
   }
+  const lead = candidates.find((m) => m.userId === leadUserId)
   return (
     <form
       className="transfer-dialog__form"
@@ -359,6 +363,9 @@ function NewLead({
           ))}
         </select>
       </label>
+      {lead && joinsOneMore(lead, team.id) && (
+        <SeveralTeamsNote name={lead.name || lead.email} teams={[team.name]} />
+      )}
       <Button size="sm" type="submit" disabled={leadUserId === ''} busy={pending}>
         {t('members.transfer.assignLead')}
       </Button>

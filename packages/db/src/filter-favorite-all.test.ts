@@ -65,12 +65,9 @@ describe('«Усі» в «Обране» (0049_filter_favorite_all)', () => {
         .values({ project_id: projectId, name: 'Команда', lead_user_id: 'mate' })
         .returning('id')
         .executeTakeFirstOrThrow()
-      await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectId)
-        .where('user_id', '=', 'mate')
-        .execute()
+      // База здесь — до 0082_several_teams: состав столбцом.
+      await sql`update project_member set team_id = ${team.id}
+        where project_id = ${projectId} and user_id = 'mate'`.execute(trx)
       return team.id
     })
     filterId = (

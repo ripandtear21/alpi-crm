@@ -6,6 +6,7 @@ import { recordInRequest } from '../audit/record.ts'
 import type { AccessEnv } from '../auth/access-guard.ts'
 import { OWNER_ROLE } from '../auth/owner.ts'
 import { problem } from '../http/problem.ts'
+import { memberTeams } from '../members/member-teams.ts'
 import { type PermissionsEnv, requireStandalone } from '../middleware/permissions.ts'
 import { readBody } from '../pipelines/directory.ts'
 import { loadMemberAccess } from '../roles/access.ts'
@@ -135,7 +136,7 @@ export function currentProjectRoutes() {
         }
         return c.json<ProjectSettings>({ lostReasonRequired })
       })
-      // Права самого пользователя в текущем проекте (роль участника), его команда и признак
+      // Права самого пользователя в текущем проекте (роль участника), его команды и признак
       // администратора: интерфейс прячет по ним кнопки, на которые нет права. Только свои права и
       // только этого проекта — сервер всё равно проверяет каждый запрос сам.
       .get('/access', async (c) => {
@@ -143,17 +144,13 @@ export function currentProjectRoutes() {
         const access = await loadMemberAccess(c.get('db'), userId)
         // projectContext уже проверил участие; пропасть оно могло только в этой же транзакции.
         if (!access) return c.json({ code: 'PERMISSION_DENIED' }, 403)
-        // Команда пользователя в этом проекте (project_member под row-level security): форма
-        // сохранения фильтра предлагает по ней «Моя команда» (тикет crm-filters/31).
-        const member = await c
-          .get('db')
-          .selectFrom('project_member')
-          .select('team_id')
-          .where('user_id', '=', userId)
-          .executeTakeFirst()
+        // Команды пользователя в этом проекте (team_member под row-level security): форма
+        // сохранения фильтра предлагает по ним «Моя команда» (тикет crm-filters/31).
+        const teams = await memberTeams(c.get('db'), userId)
         return c.json<ProjectAccess>({
           userId,
-          teamId: member?.team_id ?? null,
+          teamId: teams[0]?.id ?? null,
+          teams,
           isAdmin: access.isAdmin,
           permissions: access.permissions,
         })

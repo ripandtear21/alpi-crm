@@ -20,7 +20,15 @@ export const PROJECT_AUDIT_ACTIONS = [
    * crm-pipedrive-sync/06); самого пароля в записи нет.
    */
   'member.password_issued',
+  /**
+   * Прежние записи: одна команда сменилась другой. С тикета crm-build/30 команд может быть
+   * несколько, и новые записи — `member.team_added` и `member.team_removed`.
+   */
   'member.team_changed',
+  /** Участник добавлен в команду (details.after) — в том числе как её тимлид. */
+  'member.team_added',
+  /** Участник вышел из команды (details.before). Удаление команды — `team.deleted` с её составом. */
+  'member.team_removed',
   'team.created',
   'team.updated',
   'team.deleted',

@@ -224,6 +224,7 @@ export function fakeWebhooksApi({
       return {
         userId: AUTHOR.id,
         teamId: null,
+        teams: [],
         isAdmin: false,
         permissions: structuredClone(permissions),
       }

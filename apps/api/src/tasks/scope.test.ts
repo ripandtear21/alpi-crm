@@ -73,10 +73,14 @@ describe('охват задач', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: north.id })
-        .where('project_id', '=', projectA)
-        .where('user_id', 'in', [users.lead.id, users.mate.id])
+        .insertInto('team_member')
+        .values(
+          [users.lead.id, users.mate.id].map((userId) => ({
+            project_id: projectA,
+            team_id: north.id,
+            user_id: userId,
+          })),
+        )
         .execute()
       const south = await trx
         .insertInto('team')
@@ -84,10 +88,8 @@ describe('охват задач', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: south.id })
-        .where('project_id', '=', projectA)
-        .where('user_id', '=', users.south.id)
+        .insertInto('team_member')
+        .values({ project_id: projectA, team_id: south.id, user_id: users.south.id })
         .execute()
     })
     typeA = await taskType(projectA)

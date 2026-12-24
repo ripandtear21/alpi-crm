@@ -103,11 +103,12 @@ describe('выбор меню → одно дерево', () => {
 })
 
 describe('видимости при сохранении', () => {
+  const ownTeams = (id: string | null) => (id === null ? [] : [{ id, name: 'Франч' }])
   /** Видимости не администратора проекта (`isAdmin: false`) с этими правами и командой. */
   const ofMember = (permissions: RolePermissions, teamId: string | null) =>
-    allowedVisibilities({ permissions, teamId, isAdmin: false })
+    allowedVisibilities({ permissions, teams: ownTeams(teamId), isAdmin: false })
   const ofAdmin = (permissions: RolePermissions, teamId: string | null) =>
-    allowedVisibilities({ permissions, teamId, isAdmin: true })
+    allowedVisibilities({ permissions, teams: ownTeams(teamId), isAdmin: true })
 
   it('без права «общие фильтры» — только «Тільки я», даже в команде', () => {
     expect(ofMember(permissions(false, 'all'), TEAM_ID)).toEqual(['personal'])

@@ -63,6 +63,8 @@ export interface ApiHarness {
   createProject(creator: SignedInUser, name?: string): Promise<ProjectSummary>
   /** Участие в проекте с ролью-шаблоном `templateKey` — служебной ролью. */
   addMember(projectId: string, userId: string, templateKey?: string): Promise<void>
+  /** Команда `name` с тимлидом `lead` и участниками `members` (тимлид — среди них); id команды. */
+  addTeam(projectId: string, name: string, lead: string, members?: string[]): Promise<string>
   stop(): Promise<void>
 }
 
@@ -176,6 +178,27 @@ export async function startApiHarness(appUser: string): Promise<ApiHarness> {
       .execute()
   }
 
+  async function addTeam(projectId: string, name: string, lead: string, members: string[] = []) {
+    return owner.transaction().execute(async (trx) => {
+      const { id } = await trx
+        .insertInto('team')
+        .values({ project_id: projectId, name, lead_user_id: lead })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await trx
+        .insertInto('team_member')
+        .values(
+          [...new Set([lead, ...members])].map((userId) => ({
+            project_id: projectId,
+            team_id: id,
+            user_id: userId,
+          })),
+        )
+        .execute()
+      return id
+    })
+  }
+
   async function request(method: Method, path: string, body?: unknown) {
     return app.request(`${ORIGIN}${path}`, {
       method,
@@ -195,6 +218,7 @@ export async function startApiHarness(appUser: string): Promise<ApiHarness> {
     browser,
     createProject,
     addMember,
+    addTeam,
     async stop() {
       await eventQueue.stop()
       await appDb.destroy()

@@ -49,10 +49,10 @@ describe('API /v1/filters сессией', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: row.id })
-        .where('project_id', '=', projectId)
-        .where('user_id', 'in', members)
+        .insertInto('team_member')
+        .values(
+          members.map((userId) => ({ project_id: projectId, team_id: row.id, user_id: userId })),
+        )
         .execute()
       return row.id
     })
@@ -241,13 +241,13 @@ describe('API /v1/filters сессией', () => {
         }),
         201,
       )
-      const adminTeam = await h.owner
-        .selectFrom('project_member')
+      const adminTeams = await h.owner
+        .selectFrom('team_member')
         .select('team_id')
         .where('project_id', '=', projectA)
         .where('user_id', '=', admin.id)
-        .executeTakeFirstOrThrow()
-      expect(adminTeam.team_id).toBeNull()
+        .execute()
+      expect(adminTeams).toEqual([])
 
       const seen = await list(admin)
       expect(seen.map((f) => f.id)).toEqual(expect.arrayContaining([ofA.id, ofB.id]))

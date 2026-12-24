@@ -14,6 +14,7 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { useOfflineText } from '../../offline.ts'
+import { MemberTeamsDialog, SeveralTeamsNote, TeamCheckboxes, teamsOf } from './member-teams.tsx'
 import type { MembersApi } from './members-api.ts'
 import { type RolesApi, RolesApiError } from './roles-api.ts'
 import { useRoleName } from './roles-page.tsx'
@@ -23,8 +24,8 @@ import './members.css'
 import './settings.css'
 import { Button } from '../../ui/button.tsx'
 
-// Настройки → пользователи: участники проекта с ролью, командой, приёмом новых сделок и
-// отключением. Отключение — сразу, а записи (сделки, задачи, контакты, организации) передаются до
+// Настройки → пользователи: участники проекта с ролью, командами (их может быть несколько, тикет
+// crm-build/30: окно member-teams.tsx), приёмом новых сделок и отключением. Отключение — сразу, а записи (сделки, задачи, контакты, организации) передаются до
 // или после него: у участника видно, сколько их осталось, «Передати» открывает окно
 // (transfer-dialog.tsx, тикет crm-build/28); отключённому с записями или с командой, которую он вёл,
 // окно открывается само. Добавление существующего пользователя или новой учётной записи с
@@ -100,8 +101,10 @@ function MembersEditor({
   const allowed = rights.actions('users_roles')
   const [message, setMessage] = useState<string | null>(null)
   const [password, setPassword] = useState<{ email: string; value: string } | null>(null)
-  /** Чьи записи передаются и какую команду он вёл до отключения: открыто окно передачи. */
-  const [transfer, setTransfer] = useState<{ userId: string; teamId: string | null } | null>(null)
+  /** Чьи записи передаются и какие команды он вёл до отключения: открыто окно передачи. */
+  const [transfer, setTransfer] = useState<{ userId: string; teamIds: string[] } | null>(null)
+  /** Чьи команды выбирают в окне. */
+  const [choosingTeams, setChoosingTeams] = useState<string | null>(null)
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: membersKey })
@@ -164,16 +167,17 @@ function MembersEditor({
   /** Отключить сразу; остались записи или команда без тимлида — предложить передачу. */
   const disable = (member: MemberListEntry) =>
     run(async () => {
-      const led = rights.isAdmin && teams.data.find((team) => team.leadUserId === member.userId)
+      const led = rights.isAdmin
+        ? teams.data.filter((team) => team.leadUserId === member.userId)
+        : []
       await api.disable(projectId, member.userId)
-      if (led || transferable(member)) {
-        setTransfer({ userId: member.userId, teamId: led ? led.id : null })
+      if (led.length > 0 || transferable(member)) {
+        setTransfer({ userId: member.userId, teamIds: led.map((team) => team.id) })
       }
     })
 
   const source = members.data.find((member) => member.userId === transfer?.userId)
-  const ledTeam = teams.data.find((team) => team.id === transfer?.teamId)
-  const leads = new Set(teams.data.map((team) => team.leadUserId))
+  const chooser = members.data.find((member) => member.userId === choosingTeams)
 
   return (
     <section className="members">
@@ -213,7 +217,10 @@ function MembersEditor({
                 transferable={transferable(member)}
                 pending={change.isPending}
                 onRole={(roleId) => run(() => api.setRole(projectId, member.userId, roleId))}
-                onTeam={(teamId) => run(() => api.setTeam(projectId, member.userId, teamId))}
+                onTeams={() => {
+                  setMessage(null)
+                  setChoosingTeams(member.userId)
+                }}
                 onAccepts={(value) =>
                   run(() => api.setAcceptsNewDeals(projectId, member.userId, value))
                 }
@@ -224,7 +231,7 @@ function MembersEditor({
                 }
                 onTransfer={() => {
                   setMessage(null)
-                  setTransfer({ userId: member.userId, teamId: null })
+                  setTransfer({ userId: member.userId, teamIds: [] })
                 }}
                 onIssuePassword={() =>
                   run(async () => {
@@ -243,6 +250,19 @@ function MembersEditor({
         </p>
       )}
 
+      {chooser && (
+        <MemberTeamsDialog
+          key={chooser.userId}
+          member={chooser}
+          teams={teams.data}
+          onSave={(teamsChange) => {
+            setChoosingTeams(null)
+            run(() => api.changeTeams(projectId, chooser.userId, teamsChange))
+          }}
+          onClose={() => setChoosingTeams(null)}
+        />
+      )}
+
       {source && (
         <TransferDialog
           // Новый участник — новый диалог: шаг и ход операции прежнего не переходят к нему.
@@ -254,14 +274,7 @@ function MembersEditor({
           kinds={kinds}
           errorText={errorText}
           canUndo={rights.isAdmin || rights.has('bulk_operations')}
-          team={
-            ledTeam
-              ? {
-                  summary: ledTeam,
-                  candidates: members.data.filter((m) => !m.disabled && !leads.has(m.userId)),
-                }
-              : null
-          }
+          teams={teams.data.filter((team) => transfer?.teamIds.includes(team.id))}
           onAssignLead={async (teamId, leadUserId) => {
             await api.updateTeam(projectId, teamId, { leadUserId })
             await refresh()
@@ -314,7 +327,7 @@ function MemberRow({
   transferable,
   pending,
   onRole,
-  onTeam,
+  onTeams,
   onAccepts,
   onToggle,
   onTransfer,
@@ -331,7 +344,8 @@ function MemberRow({
   transferable: boolean
   pending: boolean
   onRole: (roleId: string) => void
-  onTeam: (teamId: string | null) => void
+  /** Открыть выбор команд. */
+  onTeams: () => void
   onAccepts: (value: boolean) => void
   onToggle: () => void
   onTransfer: () => void
@@ -340,6 +354,7 @@ function MemberRow({
   const { t } = useTranslation('settings')
   const who = member.name || member.email
   const role = roles.find((item) => item.id === member.roleId)
+  const own = teamsOf(member.teamIds, teams)
   return (
     <tr className={member.disabled ? 'members__disabled' : undefined}>
       <th scope="row">
@@ -366,23 +381,27 @@ function MemberRow({
         )}
       </td>
       <td>
-        {teamEditable ? (
-          <select
-            className="ui-select ui-select--sm"
-            aria-label={t('members.teamOf', { name: who })}
-            value={member.teamId ?? ''}
-            disabled={pending}
-            onChange={(event) => onTeam(event.target.value === '' ? null : event.target.value)}
-          >
-            <option value="">{t('members.noTeam')}</option>
-            {teams.map((team) => (
-              <option key={team.id} value={team.id}>
-                {team.name}
-              </option>
-            ))}
-          </select>
+        {own.length === 0 ? (
+          t('members.noTeam')
         ) : (
-          (teams.find((team) => team.id === member.teamId)?.name ?? t('members.noTeam'))
+          <ul className="members__teams" aria-label={t('members.teamsOf', { name: who })}>
+            {own.map((team) => (
+              <li key={team.id}>{team.name}</li>
+            ))}
+          </ul>
+        )}
+        {teamEditable && (
+          <div className="members__actions">
+            <Button
+              size="sm"
+              type="button"
+              disabled={pending}
+              aria-label={t('members.teams.title', { name: who })}
+              onClick={onTeams}
+            >
+              {t('members.teams.open')}
+            </Button>
+          </div>
         )}
       </td>
       <td>
@@ -409,10 +428,16 @@ function MemberRow({
         )}
         <div className="members__actions">
           {editable && (
-            <Button size="sm" type="button" disabled={pending} onClick={onToggle}>
-              {member.disabled
-                ? t('members.enable', { name: who })
-                : t('members.disable', { name: who })}
+            <Button
+              size="sm"
+              type="button"
+              disabled={pending}
+              aria-label={t(member.disabled ? 'members.enableOf' : 'members.disableOf', {
+                name: who,
+              })}
+              onClick={onToggle}
+            >
+              {t(member.disabled ? 'members.enable' : 'members.disable')}
             </Button>
           )}
           {transferable && (
@@ -451,7 +476,7 @@ interface AddInput {
   /** null — существующий пользователь; строка — новая учётная запись с этим именем. */
   name: string | null
   roleId: string
-  teamId: string | null
+  teamIds: string[]
 }
 
 function AddMemberForm({
@@ -469,6 +494,8 @@ function AddMemberForm({
   const { t } = useTranslation('settings')
   const [isNew, setIsNew] = useState(false)
   const [pending, setPending] = useState(false)
+  const [teamIds, setTeamIds] = useState<string[]>([])
+  const chosen = teamsOf(teamIds, teams ?? [])
   // По умолчанию — роль «менеджер», если она есть: её дают чаще всего.
   const defaultRole = roles.find((r) => r.templateKey === 'manager') ?? roles[0]
 
@@ -476,16 +503,18 @@ function AddMemberForm({
     event.preventDefault()
     const formElement = event.currentTarget
     const form = new FormData(formElement)
-    const teamId = String(form.get('teamId') ?? '')
     setPending(true)
     const done = await onSubmit({
       email: String(form.get('email')).trim(),
       name: isNew ? String(form.get('name')).trim() : null,
       roleId: String(form.get('roleId')),
-      teamId: teamId === '' ? null : teamId,
+      teamIds: chosen.map((team) => team.id),
     })
     setPending(false)
-    if (done) formElement.reset()
+    if (done) {
+      formElement.reset()
+      setTeamIds([])
+    }
   }
 
   return (
@@ -526,18 +555,11 @@ function AddMemberForm({
           ))}
         </select>
       </label>
-      {teams && (
-        <label>
-          {t('members.team')}{' '}
-          <select className="ui-select ui-select--sm" name="teamId" defaultValue="">
-            <option value="">{t('members.noTeam')}</option>
-            {teams.map((team) => (
-              <option key={team.id} value={team.id}>
-                {team.name}
-              </option>
-            ))}
-          </select>
-        </label>
+      {teams && teams.length > 0 && (
+        <TeamCheckboxes teams={teams} chosen={teamIds} onChange={setTeamIds} />
+      )}
+      {chosen.length > 1 && (
+        <SeveralTeamsNote name={null} teams={chosen.map((team) => team.name)} />
       )}
       <Button size="sm" type="submit" variant="primary" disabled={pending}>
         {isNew ? t('members.createSubmit') : t('members.addSubmit')}

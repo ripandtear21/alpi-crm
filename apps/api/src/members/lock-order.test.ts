@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import type { TeamSummary } from '@alpi/shared'
+import type { MemberSummary, TeamSummary } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { withSyncProject } from '../pipedrive-sync/context.ts'
@@ -181,6 +181,29 @@ describe('отключение участника и одновременные 
         api(admin, 'POST', `/members/${lead.id}/disable`),
       ])
       expect([removed.status, disabled.status]).toEqual([204, 200])
+    }
+  })
+
+  it('встречные правки команд тимлида двух команд — без взаимной блокировки, обе команды добавлены', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const lead = await newMember('teamlead')
+      const led = [await newTeam(lead.id), await newTeam(lead.id)]
+      const joined = [
+        await newTeam((await newMember('teamlead')).id),
+        await newTeam((await newMember('teamlead')).id),
+      ]
+      const teams = (body: unknown) => api(owner, 'POST', `/members/${lead.id}/teams`, body)
+      const [first, second, disabled, removed] = await Promise.all([
+        teams({ add: [joined[0]] }),
+        teams({ add: [joined[1]] }),
+        api(owner, 'POST', `/members/${lead.id}/disable`),
+        api(owner, 'DELETE', `/teams/${led[0]}`),
+      ])
+      expect([first.status, second.status, disabled.status, removed.status]).toEqual([
+        200, 200, 200, 204,
+      ])
+      const last = (await (await teams({ add: [led[1]] })).json()) as MemberSummary
+      expect([...last.teamIds].sort()).toEqual([led[1], ...joined].sort())
     }
   })
 
