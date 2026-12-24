@@ -267,8 +267,10 @@ describe('что ещё возвращается с контактом', () => {
         with edited as (
           update contact set first_name = 'Правка CRM', updated_at = '2026-01-10T10:00:00Z'
           where id = ${id}::uuid returning *)
-        insert into change_log (project_id, entity_type, entity_id, field, before, after, occurred_at)
-        select project_id, 'contact', id, 'firstName', null, '"Правка CRM"', updated_at from edited
+        insert into change_log
+          (project_id, entity_type, entity_id, field, before, after, occurred_at, actor_id)
+        select project_id, 'contact', id, 'firstName', null, '"Правка CRM"', updated_at,
+          (select id from "user" limit 1) from edited
         returning occurred_at as at
       `.execute(base.owner)
       const list = base.fake.state.persons
@@ -290,6 +292,42 @@ describe('что ещё возвращается с контактом', () => {
         deleted_at: null,
       })
     }
+  })
+
+  it('сделка: правкой считается только строка истории с автором (тикет 41)', async () => {
+    const base = await opened('deal_edited')
+    await load(base)
+    // Одно и то же у двух сделок: у 1003 строку записала система (стёрли её организацию), у 1005 — человек.
+    for (const [id, byUser] of [
+      [1003, false],
+      [1005, true],
+    ] as const) {
+      await sql`
+        insert into change_log
+          (project_id, entity_type, entity_id, field, before, after, occurred_at, actor_id)
+        select l.project_id, 'deal', l.entity_id::uuid, 'organizationId', null, null,
+          '2026-01-10T10:00:00Z', case when ${byUser}::boolean then (select id from "user" limit 1) end
+        from external_link l where l.entity_type = 'deal' and l.external_id = ${String(id)}
+      `.execute(base.owner)
+    }
+    const records = [1003, 1005].map((id) => ({ ...base.fake.state.deals.get(id) }))
+    for (const id of [1003, 1005]) base.fake.remove('deals', id)
+    await reconcile(base)
+    const deals = async () =>
+      (
+        await sql<{ line: string }>`
+          select concat_ws(' ', l.external_id, d.title, case when d.deleted_at is not null then 'в корзине' end)
+            as line
+          from external_link l join deal d on d.id::text = l.entity_id
+          where l.entity_type = 'deal' and l.external_id in ('1003', '1005') order by 1
+        `.execute(base.owner)
+      ).rows.map((row) => row.line)
+    expect(await deals()).toEqual(['1003 Угода 3 в корзине', '1005 Угода 5 в корзине'])
+    for (const record of records) {
+      base.fake.state.deals.set(Number(record.id), { ...record, title: 'З Pipedrive' })
+    }
+    await reconcile(base)
+    expect(await deals()).toEqual(['1003 З Pipedrive', '1005 Угода 5'])
   })
 
   it('заметка, ушедшая к организации, возвращается к контакту; новый участник — тоже', async () => {

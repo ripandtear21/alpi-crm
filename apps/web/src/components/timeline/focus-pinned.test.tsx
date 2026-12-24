@@ -124,6 +124,16 @@ afterEach(() => {
 })
 
 describe('закреплённые заметки: «Історія» и «Фокус»', () => {
+  it('автор из другого проекта, без имени — своя подпись, а не «Система»', async () => {
+    const item = { ...note('<p>З іншого проєкту</p>', 'user-elsewhere'), actorName: null }
+    const timeline = fakeTimelineApi([item])
+    timeline.pinned.set(item.id, item.occurredAt)
+    renderCard({ timeline })
+    const card = await pinnedCard('З іншого проєкту')
+    expect(within(card).getByText('Користувач іншого проєкту')).toBeTruthy()
+    expect(card.textContent).not.toContain('Система')
+  })
+
   it('«Закріпити» в «Історії» — заметка в «Фокусі» сверху, булавка, счётчик; «Відкріпити» — ушла', async () => {
     const timeline = fakeTimelineApi([note('<p>Клієнт любить <b>дзвінки</b></p>')])
     renderCard({ timeline })

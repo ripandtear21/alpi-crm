@@ -41,6 +41,7 @@ import {
   parse,
   pdTime,
   pipedriveIdSchema,
+  sameTime,
   timeSchema,
 } from './pd-schema.ts'
 import { projectIds } from './trash-links.ts'
@@ -69,6 +70,10 @@ import { projectIds } from './trash-links.ts'
 //   Прежнее «скидка, налог и комментарий — в служебной таблице, количество — вверх» — отменено
 //   2026-12-24, 13.0.5, тикет crm-pipedrive-sync/36.
 // - Строку, которую правили в CRM, её время делает новее версии Pipedrive: синхронизация её не трогает.
+//   Сделка переехала в другой проект — строка там пишется такой, какой её оставили в CRM, со временем
+//   правки (crmVersion; тикет 41). Вернулась — своя строка с той же правкой остаётся как была.
+// - Строку, которую удалили в CRM (change_log), синхронизация не возвращает ни в этом проекте, ни в том,
+//   куда переехала сделка; вернёт её только более новая версия строки из Pipedrive (тикет 41).
 // - Запись — `withSyncProject`, мимо HTTP и сервиса строк (deals/lines.ts): без событий CRM, без
 //   журнала, без блокировки зеркала.
 // - Строки из полей брони и пакетов (тикет 27, purchases.ts — FieldLines) пишутся здесь же, в
@@ -381,10 +386,157 @@ interface ProjectView {
   lined: Set<number>
   /** id Pipedrive сделки с открытой проблемой строк товаров (PENDING_LINK, PRODUCT_ARCHIVED). */
   issues: Set<number>
+  /** Строки товаров этих сделок в CRM — и у копий в корзине. */
+  crm: CrmLines
 }
 
-/** Сделки пачки `ids` в проекте транзакции (RLS). */
-async function projectView(trx: Transaction<Database>, ids: number[]): Promise<ProjectView> {
+/** Строка CRM, на которую ведёт ссылка строки Pipedrive. */
+interface CrmLine extends LineRow {
+  /** Номер Pipedrive её товара; null — товар завели в CRM. */
+  productPipedriveId: string | null
+}
+
+/** Что стало в одном проекте со строками Pipedrive; ключ — номер строки. */
+interface CrmLines {
+  rows: Map<string, CrmLine>
+  /** Строки, которые удалили в CRM: когда. */
+  removed: Map<string, Date>
+}
+
+/** Строки `items` сделок `dealIds` (id Pipedrive) в проекте транзакции. */
+async function crmLines(
+  trx: Transaction<Database>,
+  dealIds: readonly number[],
+  items: readonly number[],
+): Promise<CrmLines> {
+  const lines: CrmLines = { rows: new Map(), removed: new Map() }
+  if (items.length === 0) return lines
+  const links = await trx
+    .selectFrom('external_link')
+    .select(['external_id', 'entity_id'])
+    .where('entity_type', '=', ENTITY)
+    .where('source', '=', PIPEDRIVE_SOURCE)
+    .where('external_id', 'in', items.map(String))
+    .execute()
+  if (links.length === 0) return lines
+  const rows = await trx
+    .selectFrom('deal_product as dp')
+    .select([
+      'dp.id',
+      ...LINE_COLUMNS,
+      sql<string | null>`(
+        select min(p.external_id) from external_link p
+        where p.entity_type = 'product' and p.source = ${PIPEDRIVE_SOURCE}
+          and p.entity_id = dp.product_id::text and p.external_id ~ '^[0-9]{1,15}$'
+      )`.as('productPipedriveId'),
+    ])
+    .where(
+      'dp.id',
+      'in',
+      links.map((l) => l.entity_id),
+    )
+    .execute()
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  /** Ссылка есть, строки нет: удалили в CRM или стёрла очистка корзины. */
+  const gone = new Map<string, string>()
+  for (const link of links) {
+    const row = byId.get(link.entity_id)
+    if (row) lines.rows.set(link.external_id, row)
+    else gone.set(link.entity_id, link.external_id)
+  }
+  if (gone.size === 0) return lines
+  // Историю сделки пишет только правка в CRM (deals/lines.ts): список строк до и после.
+  // shortcut: удаление помнит история копии сделки; переехала сделка — её прежнюю копию вместе с
+  // историей через 30 дней стирает очистка корзины, и строка появится снова. When это заметят —
+  // хранить удаление у новой копии.
+  const { rows: removed } = await sql<{ line: string; at: Date }>`
+    select b.value ->> 'id' as line, max(c.occurred_at) as at
+    from change_log c
+      cross join jsonb_array_elements(
+        case jsonb_typeof(c.before) when 'array' then c.before else '[]'::jsonb end
+      ) b
+    where c.entity_type = 'deal' and c.field = 'products'
+      and c.entity_id in (
+        select d.entity_id::uuid from external_link d
+        where d.entity_type = 'deal' and d.source = ${PIPEDRIVE_SOURCE}
+          and d.external_id = any(cast(${dealIds.map(String)} as text[]))
+      )
+      and b.value ->> 'id' = any(cast(${[...gone.keys()]} as text[]))
+      and not coalesce(
+        c.after @> jsonb_build_array(jsonb_build_object('id', b.value -> 'id')), false
+      )
+    group by 1
+  `.execute(trx)
+  for (const { line, at } of removed) {
+    const pipedriveId = gone.get(line)
+    if (pipedriveId !== undefined) lines.removed.set(pipedriveId, new Date(at))
+  }
+  return lines
+}
+
+/**
+ * Строка Pipedrive `item` с учётом того, что с ней сделали в CRM у любой копии сделки (`copies`: проект →
+ * его строки): правка новее версии — строка с её значениями и временем; удаление новее версии и правок —
+ * null. Правку самой копии проекта `projectId` бережёт writeLines.
+ */
+function crmVersion(
+  item: PdDealProduct,
+  copies: Iterable<readonly [string, CrmLines]>,
+  projectId: string | null,
+): PdDealProduct | null {
+  const key = String(item.pipedriveId)
+  let edited: { projectId: string; line: CrmLine; at: Date } | null = null
+  let removedAt: Date | null = null
+  for (const [copyProject, { rows, removed }] of copies) {
+    const line = rows.get(key)
+    const at = line && new Date(line.updatedAt)
+    const than = edited?.at ?? item.updatedAt
+    // Одна правка у двух копий: сделка вернулась, и своя строка целее той, что ездила за сделкой.
+    const own = copyProject === projectId && edited !== null
+    if (line && at && than !== null && (isNewer(at, than) || (own && sameTime(at, than)))) {
+      edited = { projectId: copyProject, line, at }
+    }
+    const gone = removed.get(key)
+    if (gone && (removedAt === null || isNewer(gone, removedAt))) removedAt = gone
+  }
+  const version = edited?.at ?? item.updatedAt
+  if (removedAt !== null && (version === null || !isNewer(version, removedAt))) return null
+  if (edited === null || edited.projectId === projectId) return item
+  const { line, at } = edited
+  return {
+    ...item,
+    productPipedriveId: Number(line.productPipedriveId ?? item.productPipedriveId),
+    quantity: Number(line.quantity),
+    unitPrice: Number(line.unitPrice),
+    discount: Number(line.discount),
+    discountType: line.discountType,
+    tax: Number(line.tax),
+    taxMethod: line.taxMethod,
+    comment: line.comment,
+    updatedAt: at,
+  }
+}
+
+/** Строки `raw` нет в CRM, потому что её там удалили (load-check.ts). */
+export async function lineRemovedInCrm(db: Kysely<Database>, raw: unknown): Promise<boolean> {
+  if (!itemSchema.safeParse(raw).success) return false
+  const item = toDealProduct(raw)
+  const copies: [string, CrmLines][] = []
+  for (const projectId of await projectIds(db)) {
+    const lines = await withProject(db, projectId, (trx) =>
+      crmLines(trx, [item.dealPipedriveId], [item.pipedriveId]),
+    )
+    copies.push([projectId, lines])
+  }
+  return crmVersion(item, copies, null) === null
+}
+
+/** Сделки пачки `ids` в проекте транзакции (RLS); `items` — id Pipedrive их строк товаров. */
+async function projectView(
+  trx: Transaction<Database>,
+  ids: number[],
+  items: readonly number[],
+): Promise<ProjectView> {
   const keys = ids.map(String)
   const links = await trx
     .selectFrom('external_link')
@@ -444,7 +596,13 @@ async function projectView(trx: Transaction<Database>, ids: number[]): Promise<P
     .where('resolved_at', 'is', null)
     .where('pipedrive_id', 'in', keys)
     .execute()
-  return { live, trashed, lined, issues: new Set(open.map((r) => Number(r.pipedrive_id))) }
+  return {
+    live,
+    trashed,
+    lined,
+    issues: new Set(open.map((r) => Number(r.pipedrive_id))),
+    crm: await crmLines(trx, ids, items),
+  }
 }
 
 /** id Pipedrive сделок с открытой PENDING_LINK строк товаров аккаунта (без проекта). */
@@ -490,9 +648,11 @@ export async function writeDealProducts(
   for (let i = 0; i < deals.length; i += DEAL_PRODUCTS_BATCH) {
     const batch = deals.slice(i, i + DEAL_PRODUCTS_BATCH)
     const ids = batch.map((d) => d.pipedriveId)
+    const lineIds = ids.flatMap((id) => (items.get(id) ?? []).map((item) => item.pipedriveId))
     const views = new Map<string, ProjectView>()
     for (const projectId of projects) {
-      views.set(projectId, await withProject(db, projectId, (trx) => projectView(trx, ids)))
+      const view = await withProject(db, projectId, (trx) => projectView(trx, ids, lineIds))
+      views.set(projectId, view)
     }
     for (const deal of batch) {
       const expected = deal.productsCount === 0 ? [] : (items.get(deal.pipedriveId) ?? [])
@@ -527,6 +687,7 @@ async function settleDeal(
   const writes: DealProductsWrite[] = []
   const fromFields = deal.deleted ? 0 : (fieldLines?.count(pdId) ?? 0)
   const wanted = expected.length + fromFields
+  const crm = [...views].map(([projectId, view]) => [projectId, view.crm] as const)
   let copies = 0
   let inTrash = false
   for (const [projectId, view] of views) {
@@ -546,13 +707,13 @@ async function settleDeal(
     // Отказ триггера (товар в архиве, DP001) — проблема строк сделки в этом проекте (тикет 21);
     // записанные строки её закрывают (resolveRejected в writeLines).
     const rejectedKey = { entity: ENTITY, pipedriveId: pdId, projectId }
-    writes.push(
-      await withRejectedIssue(db, rejectedKey, () =>
-        withSyncProject(db, projectId, (trx) =>
-          writeLines(trx, projectId, pdId, expected, issues, fieldLines),
-        ),
+    const lines = expected.flatMap((item) => crmVersion(item, crm, projectId) ?? [])
+    const write = await withRejectedIssue(db, rejectedKey, () =>
+      withSyncProject(db, projectId, (trx) =>
+        writeLines(trx, projectId, pdId, lines, issues, fieldLines),
       ),
     )
+    writes.push({ ...write, unchanged: write.unchanged + expected.length - lines.length })
   }
   // Копию убрал в корзину человек — её строк никто не ждёт; синхронизация — потеря, её видно.
   if (copies === 0 && !inTrash && !deal.deleted && !skipped && wanted > 0) {
@@ -575,20 +736,35 @@ const emptyWrite = (dealPipedriveId: number, projectId: string | null): DealProd
   pending: 0,
 })
 
+/** Значения строки CRM (LINE_COLUMNS). */
+interface LineRow {
+  quantity: string
+  unitPrice: string
+  discount: string
+  discountType: DiscountType
+  tax: string
+  taxMethod: TaxMethod
+  comment: string | null
+  updatedAt: Date | string
+}
+
+const LINE_COLUMNS = [
+  'dp.quantity as quantity',
+  'dp.unit_price as unitPrice',
+  'dp.discount as discount',
+  'dp.discount_type as discountType',
+  'dp.tax as tax',
+  'dp.tax_method as taxMethod',
+  'dp.comment as comment',
+  'dp.updated_at as updatedAt',
+] as const
+
 /** Строка CRM со ссылкой `deal_product` в проекте транзакции. */
-interface LinkedLine {
+interface LinkedLine extends LineRow {
   pipedriveId: string
   id: string
   dealId: string
   productId: string
-  quantity: string
-  unitPrice: string
-  discount: string
-  discountType: string
-  tax: string
-  taxMethod: string
-  comment: string | null
-  updatedAt: Date | string
 }
 
 /** Столбцы строки CRM из строки Pipedrive. */
@@ -708,14 +884,7 @@ async function writeLines(
       'dp.id as id',
       'dp.deal_id as dealId',
       'dp.product_id as productId',
-      'dp.quantity as quantity',
-      'dp.unit_price as unitPrice',
-      'dp.discount as discount',
-      'dp.discount_type as discountType',
-      'dp.tax as tax',
-      'dp.tax_method as taxMethod',
-      'dp.comment as comment',
-      'dp.updated_at as updatedAt',
+      ...LINE_COLUMNS,
     ])
     .where('l.entity_type', '=', ENTITY)
     .where('l.source', '=', PIPEDRIVE_SOURCE)

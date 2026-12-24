@@ -3,11 +3,12 @@ import { sql, type Transaction } from 'kysely'
 import { contactChains, lockContactChains } from '../contacts/chains.ts'
 import { detachContact } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
-import { deleteContentAfterCommit } from '../files/content.ts'
+import { deleteContentAfterCommit, rememberRemoved } from '../files/content.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
 import { detachOrganization } from '../organizations/detach.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { FileStorage } from '../storage/storage.ts'
+import { trashedBySomeone } from './mark.ts'
 import type { PurgeFailed, TrashPurger, TrashRegistry } from './purge.ts'
 import { purgeOrphanUnmapped } from './unmapped.ts'
 
@@ -263,8 +264,12 @@ export function filePurger(storage: FileStorage): TrashPurger {
         const rows = await trx
           .deleteFrom('file')
           .where('deleted_at', '<', cutoff)
-          .returning('storage_key')
+          .returning(['id', 'storage_key', 'deleted_by', 'deleted_by_api_key_id'])
           .execute()
+        await rememberRemoved(
+          trx,
+          rows.filter(trashedBySomeone).map((row) => row.id),
+        )
         for (const row of rows) deleteContentAfterCommit(trx, storage, row)
         return rows.length
       }),
