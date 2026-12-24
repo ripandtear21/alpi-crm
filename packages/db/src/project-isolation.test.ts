@@ -1753,6 +1753,8 @@ describe('схема и изоляция проектов', () => {
         'priority',
         'busy',
         'note',
+        // 0079 (тикет crm-deals/23).
+        'location',
         'owner_id',
         'deal_id',
         'organization_id',
