@@ -16,6 +16,7 @@ import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealsWhere } from './board.ts'
 import { dealInScope, ownerAllowed } from './scope.ts'
+import { dealTriggerCode } from './store.ts'
 
 // Массовые действия списка сделок (тикет crm-deals/12) на каркасе тикета 04 (bulk/runner.ts:
 // порции, прогресс, журнал ошибок, права заново на каждой порции): архивировать, вернуть из
@@ -293,9 +294,6 @@ function readStage(params: Record<string, unknown>): string | undefined {
   return typeof stageId === 'string' && UUID.test(stageId) ? stageId.toLowerCase() : undefined
 }
 
-/** SQLSTATE триггера deal_stage_live (migrations/0010_deals.ts). */
-const STAGE_DELETED = 'DL001'
-
 export const changeDealsStage: BulkAction = {
   ...dealBulkBase,
   requires: { resource: 'deals', action: 'edit' },
@@ -338,10 +336,8 @@ export const changeDealsStage: BulkAction = {
         .where('id', '=', id)
         .execute()
     } catch (error) {
-      if ((error as { code?: unknown }).code === STAGE_DELETED) {
-        throw new BulkRecordError('STAGE_DELETED')
-      }
-      throw error
+      const code = dealTriggerCode(error)
+      throw code === undefined ? error : new BulkRecordError(code)
     }
     await log(trx, deal.project_id, ctx, id, [
       { field: 'stageId', before: deal.stage_id, after: stageId },

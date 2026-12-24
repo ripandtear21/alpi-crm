@@ -3,11 +3,12 @@ import { hasStandalone } from '@alpi/shared'
 import { Hono } from 'hono'
 import type { Transaction } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
+import { recordTitles, titleKey } from '../history/titles.ts'
 import { problem } from '../http/problem.ts'
 import type { PermissionsEnv } from '../middleware/permissions.ts'
 import type { ProjectEnv } from '../middleware/project-context.ts'
 import { loadMemberAccess } from '../roles/access.ts'
-import { type BulkActionRegistry, bulkAllowed, NO_BULK_ACTIONS } from './registry.ts'
+import { type BulkActionRegistry, bulkAllowed, isTaskAction, NO_BULK_ACTIONS } from './registry.ts'
 import type { BulkJobMessage } from './runner.ts'
 
 // Массовые операции (тикет crm-deals/04): `/api/v1/bulk-jobs` (API видит путь без /api).
@@ -17,6 +18,16 @@ import type { BulkJobMessage } from './runner.ts'
 
 /** Наибольшее число записей, выбранных списком id (фильтр не ограничен). */
 export const MAX_SELECTED_IDS = 10_000
+/**
+ * Наибольшее тело запуска: MAX_SELECTED_IDS id по 36 знаков в кавычках, с запятой и пробелом, и
+ * ещё 100 КБ на остальное, как у обычного запроса (app.ts, MAX_BODY_BYTES).
+ */
+export const MAX_BULK_BODY_BYTES = MAX_SELECTED_IDS * 40 + 100 * 1024
+
+/** Запуск массовой операции — единственный запрос, который несёт выбор записей (app.ts). */
+export const isBulkLaunch = (method: string, path: string): boolean =>
+  method === 'POST' && path === '/v1/bulk-jobs'
+
 /** Наибольшее число строк журнала ошибок в ответе. */
 const MAX_ERRORS_IN_RESPONSE = 1_000
 /** Сколько последних операций в списке. */
@@ -49,7 +60,9 @@ export interface BulkJobRecordError {
   /** Место записи в порядке обработки, с нуля. */
   position: number
   recordId: string
-  /** OUT_OF_SCOPE — вне охвата инициатора, PERMISSION_DENIED — нет права, FAILED — сбой. */
+  /** Название записи, если автор запроса её видит (history/titles.ts); иначе null. */
+  title: string | null
+  /** Код из BULK_RECORD_CODES (@alpi/shared): по нему экран показывает причину. */
   code: string
   message: string | null
 }
@@ -134,6 +147,17 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * Какая это запись: у выбора из записей разных видов вид — в самом ключе (`contact:<id>:…`, передача
+ * записей участника), у остальных действий — в их коде. Не разобралась — null.
+ */
+function recordOf(action: string, key: string): { entityType: string; entityId: string } | null {
+  const [entityType = '', entityId = ''] = key.includes(':')
+    ? key.split(':')
+    : [isTaskAction(action) ? 'task' : 'deal', key]
+  return UUID.test(entityId) ? { entityType, entityId } : null
+}
+
 type Selection = { ids: string[] } | { filter: Record<string, unknown> }
 
 function parseSelection(value: unknown): Selection | null {
@@ -144,7 +168,8 @@ function parseSelection(value: unknown): Selection | null {
     const ids = value.ids
     if (ids.length === 0 || ids.length > MAX_SELECTED_IDS) return null
     if (!ids.every((id) => typeof id === 'string' && UUID.test(id))) return null
-    return { ids: [...new Set(ids as string[])] }
+    // Строчными, как id отдаёт база: иначе «A» и «a» — две записи, и одна — вне охвата.
+    return { ids: [...new Set((ids as string[]).map((id) => id.toLowerCase()))] }
   }
   if (isObject(value.filter)) return { filter: value.filter }
   return null
@@ -190,14 +215,23 @@ export function bulkRoutes({ actions, enqueue }: BulkDeps) {
         .orderBy('position')
         .limit(MAX_ERRORS_IN_RESPONSE)
         .execute()
+      const refs = errors.map((e) => recordOf(row.action, e.record_id))
+      const titles = await recordTitles(
+        c,
+        refs.filter((ref) => ref !== null),
+      )
       return c.json<BulkJobDetails>({
         ...summary(row),
-        errors: errors.map((e) => ({
-          position: e.position,
-          recordId: e.record_id,
-          code: e.code,
-          message: e.message,
-        })),
+        errors: errors.map((e, i) => {
+          const ref = refs[i]
+          return {
+            position: e.position,
+            recordId: e.record_id,
+            title: (ref && titles.get(titleKey(ref.entityType, ref.entityId))) ?? null,
+            code: e.code,
+            message: e.message,
+          }
+        }),
       })
     })
     .post('/', async (c) => {

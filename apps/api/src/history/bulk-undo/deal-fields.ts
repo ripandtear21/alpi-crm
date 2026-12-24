@@ -5,12 +5,13 @@ import type { ChangeAuthor, FieldChange } from '../../change-log/record.ts'
 import { recordChanges } from '../../change-log/record.ts'
 import { changeDealLabels, LABELS_HISTORY_FIELD } from '../../deals/labels.ts'
 import { ownerAllowed } from '../../deals/scope.ts'
+import { dealContextOf, dealLabelIds, dealTriggerCode } from '../../deals/store.ts'
 import { emitDealChanges } from '../../events/deal-events.ts'
 import { CUSTOM_HISTORY_PREFIX } from '../../fields/access.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
 import { returnDealTasks } from '../../tasks/deal-transfer.ts'
 import { isBulk, type RecordPlan } from '../undo/engine.ts'
-import { dealContext, refused } from '../undo/records.ts'
+import { refused } from '../undo/records.ts'
 import {
   type UndoContext,
   type UndoFieldValue,
@@ -55,7 +56,9 @@ import {
 //   возвращается и перенос, в том числе в архивную воронку; поля, которые он заполнил, пустеют только
 //   вместе с возвратом: сделка осталась в новой воронке — остаются и они (keepFilled);
 // - метка возвращается сама по себе, а не весь прежний набор: остальные метки сделки могла поменять
-//   синхронизация Pipedrive, у неё строк истории нет; метки в справочнике уже нет — LABEL_NOT_FOUND;
+//   синхронизация Pipedrive, у неё строк истории нет. Снятую метку удалили из справочника — вернуть
+//   нечего, LABEL_NOT_FOUND; удалили поставленную — её на сделке уже нет, отмена проходит (тикет
+//   crm-tasks/17);
 // - прежний ответственный возвращается, только если у откатывающего есть право «передача
 //   сделок» и прежний ответственный в его охвате изменения (иначе NO_PERMISSION), и если тот
 //   участник проекта (иначе OWNER_NOT_MEMBER). Отключённому сделка возвращается тоже: отмена
@@ -67,8 +70,6 @@ import {
 export const DEAL_BULK_UNDO_FIELDS = ['archivedAt', 'pipelineId', 'stageId', 'ownerId'] as const
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-/** SQLSTATE триггера deal_stage_live (migrations/0010_deals.ts). */
-const STAGE_DELETED = 'DL001'
 
 /** Сделка, как её читает откат: то, что меняется, и то, о чём пишутся события. */
 interface DealRow {
@@ -223,8 +224,8 @@ async function revertDeal(
       .where('id', '=', id)
       .execute()
   } catch (error) {
-    if ((error as { code?: unknown }).code === STAGE_DELETED) throw new UndoRefusal('STAGE_DELETED')
-    throw error
+    const code = dealTriggerCode(error)
+    throw code === undefined ? error : new UndoRefusal(code)
   }
   // Автор истории и событий — тот, кто откатывает; operation_id отката ставит база.
   const author: ChangeAuthor = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
@@ -288,10 +289,12 @@ const DEAL_LABELS_UNDO_PART: UndoHandlerPart = {
     const [change] = rows
     if (!change) throw new UndoRefusal('INVALID_VALUE')
     const { before, after } = change
+    // Поставленной метки на сделке уже нет — снимать нечего, даже если её удалили и из справочника.
+    const current = (await dealLabelIds(trx, [id])).get(id) ?? []
     refused(
-      await changeDealLabels(dealContext(trx, ctx), id, {
+      await changeDealLabels(dealContextOf(trx, ctx), id, {
         add: before.filter((label) => !after.includes(label)),
-        remove: after.filter((label) => !before.includes(label)),
+        remove: after.filter((label) => !before.includes(label) && current.includes(label)),
       }),
     )
   },

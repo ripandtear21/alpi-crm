@@ -10,6 +10,7 @@ import { createApp } from '../app.ts'
 import type { FileView } from '../files/files.ts'
 import type { NoteView } from '../notes/notes.ts'
 import { localDiskStorage } from '../storage/storage.ts'
+import { TASK_BULK_REGISTRY } from '../tasks/bulk.ts'
 import {
   type ApiHarness,
   type Method,
@@ -17,6 +18,7 @@ import {
   startApiHarness,
   type Target,
 } from '../testing/api-harness.ts'
+import { bulkOperations } from '../testing/bulk.ts'
 import type { DealView } from './store.ts'
 
 // «Час оновлення» сделки — момент последней активности, как в Pipedrive (тикет crm-filters/21,
@@ -89,6 +91,10 @@ describe('заметка, файл и выполненная задача сдв
 
   const call = (method: Method, url: string, body?: unknown, project = projectA) =>
     admin.call(app, method, url, { project, body })
+
+  /** Массовое «виконано» задач `ids`. */
+  const completeAll = (ids: readonly string[]) =>
+    bulkOperations(h, TASK_BULK_REGISTRY, projectA).bulk(admin, 'tasks.complete', ids)
 
   async function json<T>(res: Response, status: number): Promise<T> {
     expect(res.status, await res.clone().text()).toBe(status)
@@ -194,11 +200,7 @@ describe('заметка, файл и выполненная задача сдв
       ]
       await createTask(untouched.deal)
       for (const { deal } of [first, second, untouched]) await makeOld(deal)
-      const result = await json<{ changed: string[] }>(
-        await call('POST', '/v1/tasks/bulk', { ids, action: 'complete' }),
-        200,
-      )
-      expect(result.changed.sort()).toEqual([...ids].sort())
+      expect(await completeAll(ids)).toMatchObject({ status: 'done', processed: 3, failed: 0 })
       expect((await updatedAt(first.deal)) > OLD).toBe(true)
       expect((await updatedAt(second.deal)) > OLD).toBe(true)
       expect(await updatedAt(untouched.deal)).toBe(OLD)
@@ -391,7 +393,7 @@ describe('заметка, файл и выполненная задача сдв
       expect((await updatedAt(deal)) > OLD).toBe(true)
     })
 
-    it('два массовых «виконано» с задачами одних и тех же сделок в обратном порядке — без 500', async () => {
+    it('два массовых «виконано» с задачами одних и тех же сделок в обратном порядке: оба проходят', async () => {
       // Задачи созданы так, что первое действие встречает сделку x раньше y, второе — наоборот.
       const x = await createDeal()
       const y = await createDeal()
@@ -402,12 +404,10 @@ describe('заметка, файл и выполненная задача сдв
       const held = await holdLock(
         sql`select id from deal where id in (${x.deal}, ${y.deal}) order by id for no key update`,
       )
-      const first = call('POST', '/v1/tasks/bulk', { ids: one, action: 'complete' })
-      const second = call('POST', '/v1/tasks/bulk', { ids: two, action: 'complete' })
+      const both = Promise.all([completeAll(one), completeAll(two)])
       await waitForWaiters(2, 'оба действия ждут сделки')
       await held.release()
-      const statuses = (await Promise.all([first, second])).map((res) => res.status)
-      expect(statuses).toEqual([200, 200])
+      for (const job of await both) expect(job).toMatchObject({ status: 'done', failed: 0 })
       expect((await updatedAt(x.deal)) > OLD).toBe(true)
       expect((await updatedAt(y.deal)) > OLD).toBe(true)
     })

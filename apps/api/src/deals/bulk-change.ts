@@ -1,14 +1,17 @@
 import type { Database } from '@alpi/db'
 import { can, hasStandalone, type RolePermissions } from '@alpi/shared'
-import type { Kysely, Transaction } from 'kysely'
+import type { Kysely } from 'kysely'
 import {
-  type BulkAction,
-  type BulkContext,
-  type BulkProblem,
-  BulkRecordError,
-} from '../bulk/registry.ts'
+  applied,
+  type CardOutcome,
+  extraParam,
+  parsedParams,
+  problemFrom,
+  problemOf,
+} from '../bulk/refusals.ts'
+import type { BulkAction, BulkProblem } from '../bulk/registry.ts'
 import { CREATED_FIELD, recordChanges } from '../change-log/record.ts'
-import type { Outcome } from '../contacts/http.ts'
+import { ok, refuse } from '../contacts/http.ts'
 import {
   type CustomValues,
   checkCustom,
@@ -17,6 +20,7 @@ import {
   readCustomInput,
 } from '../fields/values.ts'
 import { TaskTemplateSchema } from '../tasks/openapi.ts'
+import { taskContextOf } from '../tasks/store.ts'
 import { checkTaskTemplate, createTask, type TaskInput } from '../tasks/tasks.ts'
 import { type BulkInput, dealBulkBase, requirementsText, validateFilter } from './bulk.ts'
 import {
@@ -33,11 +37,10 @@ import {
   readLoss,
   readMoveTarget,
   reopenDeal,
-  unknownKey,
   winDeal,
 } from './deals.ts'
 import { deleteDealLabel, lockLabels, putDealLabel, readLabelIds } from './labels.ts'
-import type { DealContext, Result } from './store.ts'
+import { type DealContext, dealContextOf, type Result } from './store.ts'
 
 // Массовые действия, которые меняют сделку так же, как её карточка (тикет crm-deals/29): выиграть,
 // проиграть, открыть заново, метка, своё поле, сумма с валютой, ожидаемая дата закрытия, задача,
@@ -71,45 +74,6 @@ export const DEAL_CHANGE_ACTIONS = {
 
 type Params = Record<string, unknown>
 
-/** Отказ в запуске: код для экрана, в тексте — код и место ошибки (без названий и значений). */
-const problemOf = (code: string, path?: unknown): BulkProblem => ({
-  code,
-  detail: typeof path === 'string' && path !== '' ? `${code}: ${path}` : code,
-})
-
-const problemFrom = (result: Outcome<unknown, string>): BulkProblem | null =>
-  result.ok ? null : problemOf(result.code, result.details?.path)
-
-const invalidParams = (path: string): BulkProblem => problemOf('INVALID_DEAL', path)
-
-/** Лишний параметр — отказ: опечатка в названии не должна молча изменить меньше заказанного. */
-const extraParam = (params: Params, allowed: readonly string[]): BulkProblem | null => {
-  const extra = unknownKey(params, allowed)
-  return extra === null ? null : invalidParams(extra)
-}
-
-const dealContextOf = (trx: Transaction<Database>, ctx: BulkContext): DealContext => ({
-  db: trx,
-  projectId: ctx.projectId,
-  actorId: ctx.initiatorId,
-  permissions: ctx.access.permissions,
-  scope: ctx.access.permissions.scopes.deals,
-  viewer: ctx.viewer,
-})
-
-/** Значение ответа функции карточки; отказ — ошибка записи с тем же кодом. */
-function required<T>(result: Outcome<T, string>): T {
-  if (result.ok) return result.value
-  const { code, details } = result
-  throw new BulkRecordError(code, requirementsText(code, details))
-}
-
-/** Данные операции, проверенные при запуске; не разобрались — строку bulk_job меняли в обход API. */
-function parsed<T>(result: Result<T>): T {
-  if (result.ok) return result.value
-  throw new Error(`массовое действие: неверные параметры (${result.code})`)
-}
-
 interface DealChange<T> {
   /** Параметры действия. */
   keys: readonly string[]
@@ -118,7 +82,7 @@ interface DealChange<T> {
   /** Проверка параметров по базе при запуске. */
   check?(input: Omit<BulkInput, 'filter' | 'params'>, value: T): Promise<BulkProblem | null>
   /** Изменить одну сделку. */
-  change(ctx: DealContext, id: string, value: T): Promise<Outcome<unknown, string>>
+  change(ctx: DealContext, id: string, value: T): Promise<CardOutcome<unknown>>
 }
 
 /** Действие с правом «сделки: изменять» поверх функции карточки. */
@@ -127,29 +91,25 @@ function dealChange<T>({ keys, read, check, change }: DealChange<T>): BulkAction
     ...dealBulkBase,
     requires: { resource: 'deals', action: 'edit' },
     async validate({ params, ...input }) {
-      const extra = extraParam(params, keys)
+      const extra = extraParam('INVALID_DEAL', params, keys)
       if (extra) return extra
       const value = read(params)
       if (!value.ok) return problemFrom(value)
       return (await check?.(input, value.value)) ?? validateFilter(input)
     },
     async apply(trx, id, ctx) {
-      required(await change(dealContextOf(trx, ctx), id, parsed(read(ctx.params))))
+      const deal = dealContextOf(trx, { ...ctx, actorId: ctx.initiatorId })
+      applied(await change(deal, id, parsedParams(read(ctx.params))), requirementsText)
     },
   }
 }
 
-const refusal = (path: string): Result<never> => ({
-  ok: false,
-  status: 400,
-  code: 'INVALID_DEAL',
-  details: { path },
-})
+const invalid = (path: string) => refuse(400, 'INVALID_DEAL', { path })
 
 /** Поля сделки из параметров; без хотя бы одного из `needed` — отказ. */
 function readNeeded(params: Params, needed: readonly (keyof DealFields)[]): Result<DealFields> {
   const missing = needed.find((key) => params[key] === undefined)
-  return missing === undefined ? readFields(params) : refusal(missing)
+  return missing === undefined ? readFields(params) : invalid(missing)
 }
 
 export const winDeals = dealChange<DealFields>({
@@ -164,7 +124,7 @@ export const loseDeals = dealChange<{ loss: Loss; lostAt: string | undefined }>(
     const loss = readLoss(params)
     if (!loss.ok) return loss
     const dates = readFields({ lostAt: params.lostAt })
-    return dates.ok ? { ok: true, value: { loss: loss.value, lostAt: dates.value.lostAt } } : dates
+    return dates.ok ? ok({ loss: loss.value, lostAt: dates.value.lostAt }) : dates
   },
   check: async ({ db }, { loss }) =>
     loss.reasonId == null ? null : problemFrom(await lostReasonUsable(db, loss.reasonId)),
@@ -173,7 +133,7 @@ export const loseDeals = dealChange<{ loss: Loss; lostAt: string | undefined }>(
 
 export const reopenDeals = dealChange<null>({
   keys: [],
-  read: () => ({ ok: true, value: null }),
+  read: () => ok(null),
   change: (ctx, id) => reopenDeal(ctx, id),
 })
 
@@ -182,9 +142,8 @@ const labelChange = (change: DealChange<string>['change']) =>
     keys: ['labelId'],
     read(params) {
       const ids = readLabelIds([params.labelId])
-      if (!ids.ok) return refusal('labelId')
-      const [labelId] = ids.value ?? []
-      return labelId === undefined ? refusal('labelId') : { ok: true, value: labelId }
+      const [labelId] = (ids.ok && ids.value) || []
+      return labelId === undefined ? invalid('labelId') : ok(labelId)
     },
     check: async (input, labelId) => problemFrom(await lockLabels(input, [labelId])),
     change,
@@ -196,7 +155,7 @@ export const removeDealsLabel = labelChange(deleteDealLabel)
 /** Значения своих полей из параметров: объект «код → значение». */
 function readCustom(params: Params): Result<CustomValues> {
   const custom = readCustomInput(params.custom)
-  return custom == null ? refusal('custom') : { ok: true, value: custom }
+  return custom == null ? invalid('custom') : ok(custom)
 }
 
 /**
@@ -216,7 +175,7 @@ export const setDealsField = dealChange<CustomValues>({
   keys: ['custom'],
   read(params) {
     const custom = readCustom(params)
-    return custom.ok && Object.keys(custom.value).length === 0 ? refusal('custom') : custom
+    return custom.ok && Object.keys(custom.value).length === 0 ? invalid('custom') : custom
   },
   check: customProblem,
   change: (ctx, id, custom) => editDeal(ctx, id, {}, custom),
@@ -243,8 +202,8 @@ export const moveDeals = dealChange<{ target: MoveTarget; custom: CustomValues }
     if (custom && !custom.ok) return custom
     const values = custom?.value ?? {}
     // Перенос только заполняет пустое: очистить им поле нельзя.
-    if (Object.values(values).some((value) => value === null)) return refusal('custom')
-    return { ok: true, value: { target: target.value, custom: values } }
+    if (Object.values(values).some((value) => value === null)) return invalid('custom')
+    return ok({ target: target.value, custom: values })
   },
   async check(input, { target, custom }) {
     const place = await placement(input, target.pipelineId, target.stageId)
@@ -285,15 +244,8 @@ export const createDealsTask: BulkAction = {
       .select('owner_id')
       .where('id', '=', id)
       .executeTakeFirstOrThrow()
-    const task = {
-      db: trx,
-      projectId: ctx.projectId,
-      actorId: ctx.initiatorId,
-      actorApiKeyId: null,
-      permissions: ctx.access.permissions,
-      viewer: ctx.viewer,
-    }
-    const created = required(
+    const task = taskContextOf(trx, { ...ctx, actorId: ctx.initiatorId })
+    const created = applied(
       await createTask(
         task,
         {

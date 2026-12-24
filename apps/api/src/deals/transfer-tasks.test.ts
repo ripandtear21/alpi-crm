@@ -6,7 +6,7 @@ import { sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
-import type { BulkJobSummary } from '../bulk/routes.ts'
+import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
 import { type BulkJobMessage, failBulkJob, runBulkJob } from '../bulk/runner.ts'
 import { UNDO_REGISTRY } from '../history/bulk-undo/registry.ts'
 import { describeOperation } from '../history/operation.ts'
@@ -14,6 +14,7 @@ import type { UndoProgress, UndoStartedResponse } from '../history/routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../history/undo/action.ts'
 import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../members/transfer-records.ts'
 import { loadMemberAccess } from '../roles/access.ts'
+import { TASK_BULK_REGISTRY } from '../tasks/bulk.ts'
 import {
   type ApiHarness,
   type Method,
@@ -57,6 +58,7 @@ describe('открытые задачи идут за сделкой', () => {
     actions = new Map([
       [MEMBER_TRANSFER_ACTION, transferMemberRecords],
       ...DEAL_BULK_REGISTRY,
+      ...TASK_BULK_REGISTRY,
       [HISTORY_UNDO_ACTION, undoBulkAction(UNDO_REGISTRY)],
     ])
     const enqueue = async (_trx: Transaction<Database>, message: BulkJobMessage) => {
@@ -257,16 +259,19 @@ describe('открытые задачи идут за сделкой', () => {
       ...(signal ? { signal } : {}),
     })
 
-  async function startAssign(who: SignedInUser, ids: string[], ownerId: string | null) {
-    const job = await json<BulkJobSummary>(
-      await call(who, 'POST', '/v1/bulk-jobs', {
-        action: 'deals.assign',
-        selection: { ids },
-        params: { ownerId },
-      }),
-      202,
-    )
-    return job.id
+  async function startBulk(who: SignedInUser, action: string, ids: string[], params = {}) {
+    const body = { action, selection: { ids }, params }
+    return (await json<BulkJobSummary>(await call(who, 'POST', '/v1/bulk-jobs', body), 202)).id
+  }
+
+  const startAssign = (who: SignedInUser, ids: string[], ownerId: string | null) =>
+    startBulk(who, 'deals.assign', ids, { ownerId })
+
+  /** Массовое действие с задачами — до конца; ответ — её итог с журналом ошибок. */
+  async function bulkTasks(who: SignedInUser, action: string, ids: string[], params = {}) {
+    const job = await startBulk(who, action, ids, params)
+    await run(job)
+    return call(who, 'GET', `/v1/bulk-jobs/${job}`)
   }
 
   async function startTransferAll(who: SignedInUser, userId: string, toUserId: string | null) {
@@ -775,10 +780,7 @@ describe('открытые задачи идут за сделкой', () => {
     // таблицу, передача приходит, пока задача уже заблокирована.
     it.each([
       ['одиночное', (id: string) => call(from, 'POST', `/v1/tasks/${id}/complete`)],
-      [
-        'массовое',
-        (id: string) => call(from, 'POST', '/v1/tasks/bulk', { action: 'complete', ids: [id] }),
-      ],
+      ['массовое', (id: string) => bulkTasks(from, 'tasks.complete', [id])],
     ] as const)(
       '%s «виконано» и передача: оба успешны, выполненная остаётся',
       async (_, complete) => {
@@ -900,16 +902,13 @@ describe('открытые задачи идут за сделкой', () => {
               }
           expect((await action.inScope(trx, order, ctx)).size).toBe(2)
           await action.apply(trx, order[0] ?? '', ctx)
-          assigning = call(holder, 'POST', '/v1/tasks/bulk', {
-            action: 'assign',
-            ids: tasks,
-            ownerId: third.id,
-          })
+          assigning = bulkTasks(holder, 'tasks.assign', tasks, { ownerId: third.id })
           await lockWaiters(1)
           await action.apply(trx, order[1] ?? '', ctx)
         })
         // Порция закончилась первой: задачи уже не его.
-        expect((await assigning)?.status).toBe(403)
+        const { errors } = await json<BulkJobDetails>((await assigning) as Response)
+        expect(errors.map((e) => e.code)).toEqual(['OUT_OF_SCOPE', 'OUT_OF_SCOPE'])
         expect(await owners(...tasks)).toEqual([receiver.id, receiver.id])
       },
     )

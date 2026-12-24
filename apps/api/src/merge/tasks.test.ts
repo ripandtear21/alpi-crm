@@ -3,6 +3,7 @@ import { fullPermissions } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { up as moveLeftTasks } from '../../../../packages/db/migrations/0066_merged_tasks.ts'
+import { TASK_BULK_REGISTRY } from '../tasks/bulk.ts'
 import {
   type ApiHarness,
   type Method,
@@ -10,6 +11,7 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
+import { bulkOperations } from '../testing/bulk.ts'
 import { problemOf } from '../testing/problem.ts'
 import type { UndoSkip } from './registry.ts'
 
@@ -696,17 +698,18 @@ describe('задачи при слиянии', () => {
       expect(await peopleOf(task)).toEqual([merged])
     })
 
+    /** Массовое действие с задачей — до конца; ответ — её итог. */
+    async function bulk(action: string, id: string, params = {}): Promise<Response> {
+      const ops = bulkOperations(h, TASK_BULK_REGISTRY, project)
+      const job = await ops.bulk(admin, action, [id], params)
+      expect(job).toMatchObject({ status: 'done', failed: 0 })
+      return Response.json(job)
+    }
+
     it.each([
       ['тема', (id: string) => call('PATCH', `/v1/tasks/${id}`, { subject: 'Нова тема' })],
-      [
-        'массовое «виконано»',
-        (id: string) => call('POST', '/v1/tasks/bulk', { action: 'complete', ids: [id] }),
-      ],
-      [
-        'массовая передача',
-        (id: string) =>
-          call('POST', '/v1/tasks/bulk', { action: 'assign', ids: [id], ownerId: own.id }),
-      ],
+      ['массовое «виконано»', (id: string) => bulk('tasks.complete', id)],
+      ['массовая передача', (id: string) => bulk('tasks.assign', id, { ownerId: own.id })],
     ])('%s: проходит, люди — от слияния, лишней записи о людях нет', async (_name, edit) => {
       const { survivor, merged, task, res } = await duringMerge((_second, id) => edit(id))
       await json(res)

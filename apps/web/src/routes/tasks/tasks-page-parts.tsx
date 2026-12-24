@@ -1,16 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CreateButton } from '../../components/page-toolbar/page-toolbar.tsx'
 import { projectHref } from '../../components/project-switcher/current-project.tsx'
-import { tasksQueryKey, useTasksApi } from '../../components/task-form/tasks-api-context.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
-import { Dialog } from '../../ui/dialog.tsx'
-import { Field, Select } from '../../ui/field.tsx'
 
 // Части экрана «Задачі» (тикет crm-tasks/09): выпадающий фильтр с несколькими значениями,
-// окно «Передати задачі», начало панели списка и календаря (тикет crm-pipedrive-look/52).
+// начало панели списка и календаря (тикет crm-pipedrive-look/52).
 
 /** Вид экрана задач. */
 export type TasksView = 'list' | 'calendar'
@@ -134,67 +130,5 @@ export function MultiFilter({
         </fieldset>
       )}
     </div>
-  )
-}
-
-/**
- * «Передати задачі»: новый ответственный — из тех, кого роль может назначить
- * (`GET /v1/tasks/owners?for=write`).
- */
-export function AssignDialog({
-  projectId,
-  count,
-  busy,
-  error,
-  onSubmit,
-  onClose,
-}: {
-  projectId: string
-  count: number
-  busy: boolean
-  error: ReactNode
-  onSubmit: (ownerId: string) => void
-  onClose: () => void
-}) {
-  const { t } = useTranslation('tasks')
-  const api = useTasksApi()
-  const [ownerId, setOwnerId] = useState('')
-  const owners = useQuery({
-    queryKey: tasksQueryKey(projectId, 'owners', 'write'),
-    queryFn: () => api.owners(projectId),
-  })
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={t('screen.assign.title')}
-      footer={
-        <>
-          <Button variant="quiet" onClick={onClose}>
-            {t('screen.assign.cancel')}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={ownerId === ''}
-            busy={busy}
-            onClick={() => onSubmit(ownerId)}
-          >
-            {t('screen.assign.submit')}
-          </Button>
-        </>
-      }
-    >
-      <p>{t('screen.assign.count', { count })}</p>
-      <Field label={t('screen.assign.owner')} error={error}>
-        <Select value={ownerId} onChange={(event) => setOwnerId(event.target.value)}>
-          <option value="">{t('screen.assign.choose')}</option>
-          {(owners.data ?? []).map((owner) => (
-            <option key={owner.id} value={owner.id}>
-              {owner.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
-    </Dialog>
   )
 }

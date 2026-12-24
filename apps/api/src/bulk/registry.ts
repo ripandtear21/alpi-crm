@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import {
   type Action,
+  type BulkRecordCode,
   can,
   hasStandalone,
   type Resource,
@@ -32,10 +33,10 @@ export interface BulkContext {
 
 /** Ошибка действия по одной записи: запись не меняется, код и текст идут в журнал операции. */
 export class BulkRecordError extends Error {
-  /** Код вида ARCHIVED, STAGE_NOT_FOUND: заглавные латинские буквы, цифры и «_». */
-  readonly code: string
+  /** Код с текстом на экране (@alpi/shared, BULK_RECORD_CODES). */
+  readonly code: BulkRecordCode
 
-  constructor(code: string, message?: string) {
+  constructor(code: BulkRecordCode, message?: string) {
     super(message ?? code)
     this.name = 'BulkRecordError'
     this.code = code
@@ -71,7 +72,7 @@ export function isConcurrencyFailure(error: unknown): boolean {
  * Отказ в запуске: текст для `detail` ответа или ещё и код причины (`details.code`), если экран
  * объясняет её сам (тикет crm-deals/29).
  */
-export type BulkProblem = string | { code: string; detail: string }
+export type BulkProblem = string | { code: BulkRecordCode; detail: string }
 
 /** Массовое действие. Все методы получают транзакцию проекта: RLS показывает только его строки. */
 export interface BulkAction {
@@ -154,6 +155,11 @@ export interface BulkAction {
     job: BulkJobInfo,
   ): Promise<void>
 }
+
+/** Начало кодов массовых действий с задачами (tasks/bulk.ts); записи остальных действий — сделки. */
+export const TASK_ACTION_PREFIX = 'tasks.'
+
+export const isTaskAction = (action: string): boolean => action.startsWith(TASK_ACTION_PREFIX)
 
 /** Массовая операция для `operation` и `finish`. */
 export interface BulkJobInfo {

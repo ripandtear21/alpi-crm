@@ -27,6 +27,8 @@ import { type OpenDeals, openDealsPath } from './open-deals-hint.tsx'
 
 export const DEAL_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
 export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
+/** Сумма, как её вводят и принимает API: до 12 цифр и две после запятой. */
+export const DEAL_AMOUNT_INPUT = /^\d{1,12}([.,]\d{1,2})?$/
 export type DealStatus = 'open' | 'won' | 'lost'
 
 /**

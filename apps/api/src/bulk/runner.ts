@@ -1,4 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
+import type { BulkJobFailure } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { bulkOperationId, closeOperation, describeOperation } from '../history/operation.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
@@ -49,26 +50,6 @@ const MAX_MESSAGE = 500
 /** Пределы столбцов bulk_job_error (migrations/0007_jobs_bulk.ts). */
 const MAX_RECORD_ID = 100
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,59}$/
-
-/**
- * Почему операция остановилась целиком (`bulk_job.failure`): коды для клиента.
- * - ACTION_NOT_REGISTERED — действия больше нет в реестре;
- * - PERMISSION_DENIED — фильтр нечем развернуть: у инициатора нет прав на действие;
- * - INITIATOR_BANNED — учётную запись инициатора заблокировал владелец системы;
- * - PROCESSING_FAILED — задача упала после всех повторов pg-boss (в том числе процесс убит, и
- *   срок задачи истёк): её отметку ставит обработчик очереди мёртвых задач (jobs/jobs.ts);
- * - RECORDS_BUSY — то же, но последней попытке помешала одновременная транзакция: записи меняет
- *   кто-то ещё, и запустить действие можно снова (тикет crm-build/25);
- * - FILTER_UNAVAILABLE — фильтр не разворачивается правами инициатора на момент старта: поле
- *   условия с запуска ушло в архив или стало скрытым (BulkSelectionError из `select`).
- */
-export type BulkJobFailure =
-  | 'ACTION_NOT_REGISTERED'
-  | 'PERMISSION_DENIED'
-  | 'INITIATOR_BANNED'
-  | 'PROCESSING_FAILED'
-  | 'RECORDS_BUSY'
-  | 'FILTER_UNAVAILABLE'
 
 export interface RunOptions {
   batchSize?: number
