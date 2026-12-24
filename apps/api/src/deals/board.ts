@@ -43,6 +43,7 @@ import {
   type SortKey,
   timeKey,
 } from '../filters/page.ts'
+import { listedOwner } from '../members/active-member.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { rateOn } from '../rates/store.ts'
@@ -253,6 +254,8 @@ export interface DealTotals {
 export interface DealOwner {
   id: string
   name: string
+  /** Участие отключено; только с `withDisabled`. */
+  disabled?: true
 }
 
 /** Дополнительное условие на строку `deal` (фильтры списка, тикет 12). */
@@ -1319,20 +1322,23 @@ export async function dealTotals(
  * `GET /v1/deals/owners`: действующие участники проекта по имени. `filter` (без параметра) — чьи
  * сделки пользователь видит по охвату (свои — только он сам, команда — его команда, все — все).
  * `write` — кому он может передать **свою** сделку: всем (deals.ts, resolveOwner; тикет
- * crm-pipedrive-look/78); без права «сделки: изменять» — никому.
+ * crm-pipedrive-look/78); без права «сделки: изменять» — никому. `withDisabled` — вместе с
+ * отключёнными, за которыми ещё есть записи (тикет crm-build/28): их выбирают в фильтрах.
  */
 export async function dealOwners(
   ctx: DealContext,
   mode: 'filter' | 'write' = 'filter',
+  withDisabled = false,
 ): Promise<DealOwner[]> {
   if (mode === 'write' && !can(ctx.permissions, 'deals', 'edit')) return []
   let query = ctx.db
     .selectFrom('project_member as m')
     .innerJoin('user as u', 'u.id', 'm.user_id')
-    .select(['u.id', 'u.name'])
-    .where('m.disabled_at', 'is', null)
+    .select(['u.id', 'u.name', sql<boolean>`m.disabled_at is not null`.as('disabled')])
+    .where(listedOwner(withDisabled && mode === 'filter'))
   if (mode === 'filter') {
     query = query.where(ownerInScope(sql.ref('m.user_id'), ctx.scope.read, ctx.viewer))
   }
-  return query.orderBy('u.name').orderBy('u.id').execute()
+  const rows = await query.orderBy('u.name').orderBy('u.id').execute()
+  return rows.map(({ id, name, disabled }) => ({ id, name, ...(disabled ? { disabled } : {}) }))
 }

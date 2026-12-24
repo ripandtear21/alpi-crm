@@ -102,7 +102,10 @@ export interface FilterMenuApi {
     input: PatchSavedFilterInput,
   ): Promise<SavedFilterResponse>
   deleteFilter(projectId: string, id: string): Promise<void>
-  /** Люди «Власники» фильтра сделок: охват чтения сделок (`GET /v1/deals/owners`). */
+  /**
+   * Люди «Власники» фильтра сделок: охват чтения сделок (`GET /v1/deals/owners`), и отключённые, за
+   * которыми ещё есть записи (тикет crm-build/28).
+   */
   dealOwners(projectId: string): Promise<FavoriteTarget[]>
   /** Команды проекта (`GET /v1/teams`). */
   teams(projectId: string): Promise<FavoriteTarget[]>
@@ -199,7 +202,7 @@ export function createFilterMenuApi(
     deleteFilter: async (projectId, id) => {
       await request(projectId, 'DELETE', `/filters/${id}`)
     },
-    dealOwners: (projectId) => json(projectId, 'GET', '/deals/owners'),
+    dealOwners: (projectId) => json(projectId, 'GET', '/deals/owners?withDisabled=true'),
     teams: async (projectId) =>
       (await json<TeamSummary[]>(projectId, 'GET', '/teams')).map(({ id, name }) => ({ id, name })),
     products: async (projectId) =>

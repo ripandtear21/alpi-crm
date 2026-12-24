@@ -21,7 +21,21 @@ export interface MemberSummary {
  */
 export interface MemberListEntry extends MemberSummary {
   hasPassword: boolean
+  /** Сколько записей ещё числится за участником (тикет crm-build/28); только в `GET /members?include=records`. */
+  records?: MemberRecords
+  /** Идущая передача его записей, ход которой смотрящему виден; null — нет. Там же. */
+  transferJobId?: string | null
 }
+
+/**
+ * Что передаётся от участника (тикет crm-build/28): открытые сделки вместе с их задачами, открытые
+ * задачи не по этим сделкам, контакты и организации, где он владелец.
+ */
+export const TRANSFER_KINDS = ['deals', 'tasks', 'contacts', 'organizations'] as const
+export type TransferKind = (typeof TRANSFER_KINDS)[number]
+
+/** Число записей, которые ещё за участником; вида, который роль не смотрит, здесь нет. */
+export type MemberRecords = Partial<Record<TransferKind, number>>
 
 /**
  * Участник проекта в справочнике `GET /api/v1/users` (тикет crm-api/04): для ключа API и
@@ -52,8 +66,8 @@ export interface CreatedMemberResponse {
 export interface TeamSummary {
   id: string
   name: string
-  /** Тимлид: участник этой команды. */
-  leadUserId: string
+  /** Тимлид: участник этой команды; null — его отключили, нового ещё не назначили. */
+  leadUserId: string | null
   /** Участники команды, тимлид среди них. */
   memberUserIds: string[]
 }
@@ -66,8 +80,11 @@ export interface TeamSummary {
 export interface ProjectTeam {
   id: string
   name: string
-  /** Тимлид. Только ключу API и сессии с правом «пользователи и роли: смотреть». */
-  leadUserId?: string
+  /**
+   * Тимлид; null — команда временно без него. Только ключу API и сессии с правом «пользователи и
+   * роли: смотреть».
+   */
+  leadUserId?: string | null
   /** Участники, тимлид среди них. Только ключу API и сессии с «пользователи и роли: смотреть». */
   memberUserIds?: string[]
 }
@@ -80,9 +97,7 @@ export type MembersErrorCode =
   | 'MEMBER_EXISTS'
   /** Учётная запись с таким email уже есть: добавьте существующего пользователя. */
   | 'EMAIL_TAKEN'
-  /** У участника есть открытые сделки: сначала передайте их. */
-  | 'HAS_OPEN_DEALS'
-  /** Участник ведёт команду: сначала назначьте команде другого тимлида. */
+  /** Участника, который ведёт команду, не перевести в другую: сначала назначьте другого тимлида. */
   | 'MEMBER_IS_TEAM_LEAD'
   | 'INVALID_TEAM'
   | 'TEAM_NOT_FOUND'
@@ -91,7 +106,7 @@ export type MembersErrorCode =
   | 'LEADS_OTHER_TEAM'
   /** Тимлидом назначен отключённый участник. */
   | 'TEAM_LEAD_DISABLED'
-  /** Получатель сделок не участник проекта или его участие отключено (тикет crm-deals/09). */
+  /** Получатель записей не участник проекта или его участие отключено (тикет crm-deals/09). */
   | 'OWNER_NOT_MEMBER'
   /** Временный пароль — только учётной записи без пароля (тикет crm-pipedrive-sync/06). */
   | 'MEMBER_HAS_PASSWORD'
@@ -106,23 +121,25 @@ export type MembersErrorCode =
    */
   | 'MEMBER_IN_OTHER_PROJECTS'
 
-/** Тело `POST /v1/members/:userId/transfer-deals`: кому передать; null — в общую очередь. */
-export interface TransferDealsRequest {
-  toUserId: string | null
+/** Тело `POST /v1/members/:userId/transfer` (тикет crm-build/28). */
+export interface MemberTransferRequest {
+  kinds: TransferKind[]
+  /** Кому: одному или нескольким поровну; пусто — без ответственного (кроме задач). */
+  toUserIds: string[]
 }
 
 /**
- * Ход массовой операции — часть ответа `GET /v1/bulk-jobs/:id` и запуска передачи сделок
+ * Ход массовой операции — часть ответа `GET /v1/bulk-jobs/:id` и запуска передачи записей
  * (apps/api/src/bulk/routes.ts, BulkJobSummary), которую показывает диалог передачи.
  */
 export interface BulkJobProgress {
   id: string
   status: 'queued' | 'running' | 'done' | 'failed'
-  /** Сделок всего; null — выбор ещё не развёрнут. */
+  /** Записей всего; null — выбор ещё не развёрнут. */
   total: number | null
   /** Обработано, с ошибкой — тоже. */
   processed: number
-  /** С ошибкой: эти сделки не переданы. */
+  /** С ошибкой: эти записи не переданы. */
   failed: number
   /** Почему операция остановилась целиком. */
   failure: string | null

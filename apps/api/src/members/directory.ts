@@ -46,9 +46,9 @@ const TeamSchema = z
   .object({
     id: IdSchema,
     name: z.string(),
-    leadUserId: z.string().optional().openapi({
+    leadUserId: z.string().nullable().optional().openapi({
       description:
-        'Тимлид — участник этой команды. Ключу API и сессии с правом «пользователи и роли: смотреть»',
+        'Тимлид — участник этой команды; null — тимлида отключили, нового ещё не назначили. Ключу API и сессии с правом «пользователи и роли: смотреть»',
     }),
     memberUserIds: z.array(z.string()).optional().openapi({
       description:

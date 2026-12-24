@@ -22,6 +22,7 @@ import {
   filterMenuKeys,
   useSavedFilters,
 } from '../../components/filter-menu/filter-menu-queries.ts'
+import { useOwnerOptions } from '../../components/filter-menu/filter-owners.ts'
 import { QuickConditions } from '../../components/filter-menu/quick-conditions.tsx'
 import { RecordLookupProvider } from '../../components/filter-menu/record-picker.tsx'
 import {
@@ -294,7 +295,8 @@ export function TasksPage({
   // Товары, причины проигрыша и метки — у условий «Угода: Товар», «Угода: Причина програшу»
   // (crm-filters/32), «Угода: Мітки» (crm-pipedrive-look/27).
   const { products, lostReasons, labels } = useConditionDirectories(api.menu, projectId)
-  const options = taskFilterOptions(pipelines.data ?? [], filterOwners.data ?? [], {
+  const ownerOptions = useOwnerOptions(filterOwners.data ?? [])
+  const options = taskFilterOptions(pipelines.data ?? [], ownerOptions, {
     teams: teams.data ?? [],
     taskTypes: taskTypes.data ?? [],
     products,

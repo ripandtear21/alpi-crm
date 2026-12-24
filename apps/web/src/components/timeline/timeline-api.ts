@@ -298,7 +298,7 @@ export function createTimelineApi(
       return tasks
     },
     async taskOwners(projectId) {
-      const res = await send(projectId, 'GET', '/tasks/owners?for=filter')
+      const res = await send(projectId, 'GET', '/tasks/owners?for=filter&withDisabled=true')
       return (await res.json()) as TaskOwner[]
     },
     async deleteTask(projectId, taskId) {

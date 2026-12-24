@@ -177,7 +177,7 @@ export function createHistoryApi(
       >(projectId, 'GET', `/history/undos/${encodeURIComponent(undoId)}${query}`)
       return { ...rest, nextCursor: next_cursor }
     },
-    people: (projectId) => json(projectId, 'GET', '/deals/owners'),
+    people: (projectId) => json(projectId, 'GET', '/deals/owners?withDisabled=true'),
     organization: (projectId, id) => json(projectId, 'GET', `/organizations/${id}`),
   }
   return api

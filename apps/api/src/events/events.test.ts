@@ -16,8 +16,8 @@ import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
 import type { ContactView } from '../contacts/contacts.ts'
 import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import type { DealView } from '../deals/store.ts'
-import { TRANSFER_DEALS_ACTION, transferDeals } from '../deals/transfer.ts'
 import { type Jobs, startJobs } from '../jobs/jobs.ts'
+import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../members/transfer-records.ts'
 import {
   type ApiHarness,
   type Method,
@@ -34,7 +34,7 @@ import { WEBHOOK_FANOUT_QUEUE } from './queue.ts'
 // на настоящем PostgreSQL, API ходит ролью приложения. Все данные — выдуманные.
 
 const ACTIONS: BulkActionRegistry = new Map([
-  [TRANSFER_DEALS_ACTION, transferDeals],
+  [MEMBER_TRANSFER_ACTION, transferMemberRecords],
   ...DEAL_BULK_REGISTRY,
 ])
 
@@ -551,8 +551,9 @@ describe('события', () => {
       const deal = await createDeal(manager)
       await newEvents()
       const transfer = await json<BulkJobSummary>(
-        await call(admin, 'POST', `/v1/members/${manager.id}/transfer-deals`, {
-          toUserId: admin.id,
+        await call(admin, 'POST', `/v1/members/${manager.id}/transfer`, {
+          kinds: ['deals'],
+          toUserIds: [admin.id],
         }),
         202,
       )

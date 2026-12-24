@@ -135,7 +135,7 @@ const OwnerIn = (record: 'контакта' | 'организации') =>
     .nullable()
     .optional()
     .openapi({
-      description: `Владелец ${record} — действующий участник проекта (id пользователя), иначе 422 OWNER_NOT_MEMBER; null — снять. При создании без поля: сессией — тот, кто создаёт, ключом — без владельца. Изменение пишется в историю (поле ownerId)`,
+      description: `Владелец ${record} — действующий участник проекта (id пользователя), иначе 422 OWNER_NOT_MEMBER; null — снять. При создании без поля: сессией — тот, кто создаёт, ключом — без владельца. Ключ создаёт запись с отключённым участником — она создаётся без владельца, в ответе warnings: ["OWNER_DISABLED"]. Изменение пишется в историю (поле ownerId)`,
       example: EXAMPLE_IDS.owner,
     })
 
@@ -157,6 +157,12 @@ const PhoneDetailsSchema = z
     }),
   })
   .openapi('ContactPhone')
+
+/** Предупреждение ответа о созданной записи (contacts/owner.ts, OwnerWarnings). */
+export const OwnerWarningsOut = z.array(z.literal('OWNER_DISABLED')).optional().openapi({
+  description:
+    'Только в ответе на создание ключом API: OWNER_DISABLED — участник из `ownerId` отключён, запись создана без ответственного',
+})
 
 export const ContactSchema = z
   .object({
@@ -202,6 +208,7 @@ export const OrganizationSchema = z
     website: z.string().nullable(),
     custom: CustomOut,
     ownerId: OwnerOut('организация'),
+    warnings: OwnerWarningsOut,
     pipedriveId: PipedriveIdOut,
     createdBy: CreatedBy,
     createdAt: IsoTimeSchema,
@@ -242,6 +249,7 @@ const ContactCardSchema = ContactSchema.extend({
 
 /** Контакт в ответе на создание и изменение: ещё и у кого есть его номера. */
 const SavedContactSchema = ContactCardSchema.extend({
+  warnings: OwnerWarningsOut,
   phoneMatches: z
     .array(
       z.object({

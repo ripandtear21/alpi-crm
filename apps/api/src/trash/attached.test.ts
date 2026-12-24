@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { withProject } from '@alpi/db'
 import { fullPermissions, type RolePermissions } from '@alpi/shared'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { sql } from 'kysely'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
 import type { FileView } from '../files/files.ts'
 import type { NoteView } from '../notes/notes.ts'
@@ -130,19 +131,19 @@ describe('корзина заметок и файлов', () => {
     return json<NoteView>(res, 201)
   }
 
-  async function addFile(dealId: string, project = projectA) {
+  function upload(user: SignedInUser, dealId: string, project: string, to: Target) {
     const target: Target = {
       request: (input, init) => {
         const headers = new Headers(init.headers)
         headers.set('content-type', 'application/octet-stream')
-        return app.request(input, { ...init, headers, body: text('вміст файлу') })
+        return to.request(input, { ...init, headers, body: text('вміст файлу') })
       },
     }
-    const res = await admin.call(target, 'POST', `/v1/deals/${dealId}/files?name=a.txt`, {
-      project,
-    })
-    return json<FileView>(res, 201)
+    return user.call(target, 'POST', `/v1/deals/${dealId}/files?name=a.txt`, { project })
   }
+
+  const addFile = async (dealId: string, project = projectA) =>
+    json<FileView>(await upload(admin, dealId, project, app), 201)
 
   /** В корзину — как движок отката: функцией, в транзакции проекта. */
   const toTrash = (
@@ -727,6 +728,166 @@ describe('корзина заметок и файлов', () => {
       expect(notes).not.toContain(byUser.id)
       expect(notes).not.toContain(byKey.id)
       expect(await trashIds(admin, 'file')).not.toContain(file.id)
+    })
+  })
+
+  // Тикет crm-build/28: запрос человека, которого отключили на ходу, откатывается — строка файла и
+  // его содержимое остаются вместе или не остаются вовсе.
+  describe('содержимое файла и исход запроса', () => {
+    const disable = async (userId: string) =>
+      expect(
+        (await admin.api('POST', `/members/${userId}/disable`, { project: projectA })).status,
+      ).toBe(200)
+
+    /** Запрос `start` к файлу `fileId` ждёт его строку; пока ждёт, `userId` отключают. */
+    async function disabledMeanwhile(
+      userId: string,
+      fileId: string,
+      start: () => Promise<Response>,
+    ): Promise<Response> {
+      let pending: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        await trx.selectFrom('file').select('id').where('id', '=', fileId).forUpdate().execute()
+        pending = start()
+        await expect
+          .poll(async () => {
+            const { rows } = await sql<{ n: number }>`
+              select count(*)::int as n from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`.execute(h.owner)
+            return rows[0]?.n
+          })
+          .toBe(1)
+        await disable(userId)
+      })
+      return pending as Promise<Response>
+    }
+
+    it.each([
+      ['удаления', ''],
+      ['окончательного удаления из корзины', '/permanent'],
+    ])('отключили во время %s: 403, файл и содержимое на месте', async (_label, suffix) => {
+      const user = await memberWithRole(projectA, fullPermissions())
+      const deal = await createDeal(projectA, null)
+      const file = await addFile(deal)
+      const url = `/v1/deals/${deal}/files/${file.id}`
+      if (suffix) expect(await toTrash('file', file.id)).toBe(true)
+      const res = await disabledMeanwhile(user.id, file.id, () =>
+        call(user, 'DELETE', `${url}${suffix}`),
+      )
+      expect(res.status).toBe(403)
+      if (suffix) expect((await call(admin, 'POST', `${url}/restore`)).status).toBe(200)
+      const download = await call(admin, 'GET', url)
+      expect(download.status).toBe(200)
+      expect(await download.text()).toBe('вміст файлу')
+    })
+
+    it('отключили во время загрузки: 403, ни строки, ни содержимого', async () => {
+      const user = await memberWithRole(projectA, fullPermissions())
+      const deal = await createDeal(projectA, null)
+      const before = await storedFiles()
+      let stored = 0
+      const slow = createApp({
+        auth: h.auth,
+        db: h.appDb,
+        storage: {
+          ...storage,
+          async put(objectKey, content) {
+            await storage.put(objectKey, content)
+            stored = (await storedFiles()).length
+            await disable(user.id)
+          },
+        },
+      })
+      expect((await upload(user, deal, projectA, slow)).status).toBe(403)
+      expect(stored).toBe(before.length + 1)
+      expect(await storedFiles()).toEqual(before)
+      expect(await json<FileView[]>(await call(admin, 'GET', `/v1/deals/${deal}/files`))).toEqual(
+        [],
+      )
+    })
+
+    it('хранилище не стёрло содержимое: файл удалён, ответ прежний, сбой — в журнале процесса', async () => {
+      const deal = await createDeal(projectA, null)
+      const file = await addFile(deal)
+      const broken = createApp({
+        auth: h.auth,
+        db: h.appDb,
+        storage: { ...storage, delete: () => Promise.reject(new Error('сховище не відповідає')) },
+      })
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const res = await admin.call(broken, 'DELETE', `/v1/deals/${deal}/files/${file.id}`, {
+          project: projectA,
+        })
+        expect(res.status).toBe(204)
+        expect(logged).toHaveBeenCalledTimes(1)
+      } finally {
+        logged.mockRestore()
+      }
+      expect(await rowExists('file', file.id)).toBe(false)
+    })
+
+    it('контакт восстановили, пока очистка его ждала: он цел, а просроченный файл стёрт с содержимым', async () => {
+      const deal = await createDeal(projectA, null)
+      const file = await addFile(deal)
+      expect(await toTrash('file', file.id)).toBe(true)
+      const { primary_contact_id: contact } = await h.owner
+        .selectFrom('deal')
+        .select('primary_contact_id')
+        .where('id', '=', deal)
+        .executeTakeFirstOrThrow()
+      const url = `/v1/contacts/${contact}`
+      expect((await call(admin, 'DELETE', `${url}?deals=keep`)).status).toBe(204)
+      const object = path.join(projectA, file.id)
+      let purging: Promise<unknown> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`update contact set deleted_at = null, deleted_by = null
+          where id = ${contact}`.execute(trx)
+        await sql`update deal set primary_contact_id = ${contact}, trashed_contact_id = null
+          where id = ${deal}`.execute(trx)
+        purging = purgeProjectTrash(
+          h.appDb,
+          projectA,
+          trashPurgers(storage),
+          new Date(Date.now() + (TRASH_RETENTION_DAYS + 1) * DAY_MS),
+        )
+        await expect
+          .poll(async () => {
+            const { rows } = await sql<{ n: number }>`
+              select count(*)::int as n from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`.execute(h.owner)
+            return rows[0]?.n
+          })
+          .toBe(1)
+        // Строка файла уже удалена, но не зафиксирована: содержимое ещё на месте.
+        expect(await storedFiles()).toContain(object)
+      })
+      await purging
+      expect(await rowExists('file', file.id)).toBe(false)
+      expect(await storedFiles()).not.toContain(object)
+      expect(await json(await call(admin, 'GET', `/v1/deals/${deal}`))).toMatchObject({
+        primaryContactId: contact,
+      })
+    })
+
+    it('очистка корзины откатилась — содержимое файлов на месте', async () => {
+      const deal = await createDeal(projectA, null)
+      const file = await addFile(deal)
+      expect(await toTrash('file', file.id)).toBe(true)
+      const purgers = new Map([
+        ...trashPurgers(storage),
+        ['сбой', { purgeExpired: () => Promise.reject(new Error('сбой очистки')) }] as const,
+      ])
+      await expect(
+        purgeProjectTrash(
+          h.appDb,
+          projectA,
+          purgers,
+          new Date(Date.now() + (TRASH_RETENTION_DAYS + 1) * DAY_MS),
+        ),
+      ).rejects.toThrow('сбой очистки')
+      expect(await rowExists('file', file.id)).toBe(true)
+      expect(await storedFiles()).toContain(path.join(projectA, file.id))
     })
   })
 })

@@ -1081,7 +1081,7 @@ describe('приём регистраций', () => {
         expect((await dealRow(answer.deal_id ?? '')).owner_id).toBeNull()
       })
 
-      it('приняли раньше — отключение ждёт и отвечает HAS_OPEN_DEALS', async () => {
+      it('приняли раньше — отключение ждёт, сделка остаётся за отключённым', async () => {
         const receiver = await h.signIn()
         await h.addMember(projectA, receiver.id, 'manager')
         let disabling: Promise<Response> | undefined
@@ -1100,9 +1100,7 @@ describe('приём регистраций', () => {
         })
         const answer = await accepted(await (pending as Promise<Response>))
         expect((await dealRow(answer.deal_id ?? '')).owner_id).toBe(receiver.id)
-        const refused = (await disabling) as Response
-        expect(refused.status).toBe(409)
-        expect(await refused.json()).toEqual({ code: 'HAS_OPEN_DEALS', details: { count: 1 } })
+        expect((await disabling)?.status).toBe(200)
       })
     })
 

@@ -13,8 +13,8 @@ import {
 } from '../testing/api-harness.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import {
-  type ContactSearchPage,
   type ContactCardView,
+  type ContactSearchPage,
   type ContactView,
   lockContactKeys,
   type SavedContactView,

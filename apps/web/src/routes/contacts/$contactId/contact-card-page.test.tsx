@@ -157,7 +157,7 @@ async function editField(field: string) {
 
 // Тикет crm-deals/23: метки и мессенджеры персоны Pipedrive — только показ, внизу колонки данных.
 describe('блок «З Pipedrive»', () => {
-  const withInfo = (fromPipedrive: ContactRecord['fromPipedrive']) =>
+  const withInfo = (fromPipedrive: NonNullable<ContactRecord['fromPipedrive']> | null) =>
     fakeContactsApi({ contacts: [sampleContact({ fromPipedrive })] })
 
   it('метки и мессенджеры с подписями; правки в блоке нет', async () => {
@@ -186,8 +186,8 @@ describe('блок «З Pipedrive»', () => {
     expect(await axeViolations(block)).toEqual([])
   })
 
-  it.each([null, undefined])('нечего показать (%s) — блока нет', async (info) => {
-    await renderCard({ api: withInfo(info) })
+  it('нечего показать — блока нет', async () => {
+    await renderCard({ api: withInfo(null) })
     expect(screen.queryByText('З Pipedrive')).toBeNull()
   })
 })

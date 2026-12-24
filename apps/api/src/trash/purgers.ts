@@ -1,4 +1,4 @@
-import type { Database } from '@alpi/db'
+import { afterCommit, type Database } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
 import { detachContact } from '../deals/dependents.ts'
@@ -178,12 +178,11 @@ export function filePurger(storage: FileStorage): TrashPurger {
         .where('deleted_at', '<', cutoff)
         .returning('storage_key')
         .execute()
-      // shortcut: объекты удаляются до фиксации транзакции очистки; если фиксация сорвётся,
-      // файлы останутся в корзине без содержимого (вернуть такой — скачивание 500), а следующий
-      // запуск сотрёт строки (удаление объекта повторять можно). Перенести на «после фиксации»,
-      // когда у транзакции проекта (withProject) появится такой крючок — как у files.ts, deleteFile.
-      // У файла-ссылки объекта в хранилище нет.
-      for (const { storage_key: key } of rows) if (key !== null) await storage.delete(key)
+      // После фиксации, как у files.ts, deleteFile: очистка откатится — файлы останутся целыми. У
+      // файла-ссылки содержимого нет.
+      for (const { storage_key: key } of rows) {
+        if (key !== null) afterCommit(trx, () => storage.delete(key))
+      }
       return rows.length
     },
   }

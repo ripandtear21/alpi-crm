@@ -1,4 +1,4 @@
-import { type Database, withProject } from '@alpi/db'
+import type { Database } from '@alpi/db'
 import {
   type ConditionEntity,
   can,
@@ -36,6 +36,7 @@ import {
   customHeaders,
   loadCustomNames,
 } from '../export/custom.ts'
+import { exportPortions } from '../export/portion.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
@@ -671,6 +672,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
     action: 'export.downloaded',
     details: { list: 'contacts', columns, sort: sortName(sort), ...(filter ? { filter } : {}) },
   })
+  const portion = exportPortions(c, rootDb)
   async function* rows(): AsyncGenerator<string> {
     yield UTF8_BOM +
       csvHeader(columns, language, {
@@ -679,7 +681,7 @@ export async function exportContacts(c: Ctx, rootDb: Kysely<Database>): Promise<
       })
     let cursor = start
     while (true) {
-      const { page, names } = await withProject(rootDb, ctx.projectId, async (trx) => {
+      const { page, names } = await portion(async (trx) => {
         const page = await listContactsPage(
           { ...ctx, db: trx },
           {

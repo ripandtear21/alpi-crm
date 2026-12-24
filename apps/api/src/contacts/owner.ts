@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
+import { isDisabledMember, isUserId } from '../members/active-member.ts'
 import { type Outcome, ok, refuse } from './http.ts'
 
 // Владелец контакта и организации (тикет crm-pipedrive-look/46; GLOSSARY.md — «Владелец
@@ -14,16 +15,16 @@ import { type Outcome, ok, refuse } from './http.ts'
 //   кто может изменять запись (решение тикета: право «контакты / организации: изменять»).
 // - При создании без поля: сессией — тот, кто создаёт; ключом API — без владельца
 //   (defaultOwner).
+// - Ключ API создаёт запись с отключённым участником (тикет crm-build/28): запись создаётся без
+//   владельца, в ответе `warnings: ["OWNER_DISABLED"]`. Человека отключили, а автоматизация о нём
+//   ещё помнит, — заявка из-за этого не теряется. Сессии и правке существующей записи — отказ.
 
 export type OwnerErrorCode = 'OWNER_NOT_MEMBER'
-
-/** Наибольшая длина id пользователя (как у ответственного сделки, deals/deals.ts). */
-const MAX_USER_ID = 100
 
 /** Значение `ownerId` из тела запроса: undefined — поля нет, null — снять; не годится — false. */
 export function readOwnerId(value: unknown): string | null | undefined | false {
   if (value === undefined || value === null) return value
-  return typeof value === 'string' && value !== '' && value.length <= MAX_USER_ID ? value : false
+  return isUserId(value) ? value : false
 }
 
 /**
@@ -57,4 +58,43 @@ export async function checkOwner(
     .where('disabled_at', 'is', null)
     .executeTakeFirst()
   return member ? ok(requested) : refuse(422, 'OWNER_NOT_MEMBER')
+}
+
+/** Предупреждение ответа о созданной записи; нет — всё как в запросе. */
+export interface OwnerWarnings {
+  warnings?: ['OWNER_DISABLED']
+}
+
+/** Владелец новой записи и предупреждение о нём. */
+export interface NewOwner extends OwnerWarnings {
+  ownerId: string | null
+}
+
+/**
+ * Владелец или ответственный новой записи по итогу проверки `owner`. Ключ API (`actorId` null) назвал
+ * отключённого `requested` — запись без него и предупреждение: заявка не теряется.
+ */
+export async function newOwner<E extends { ok: false; code: string }>(
+  db: Kysely<Database>,
+  owner: { ok: true; value: string | null } | E,
+  requested: string | null | undefined,
+  actorId: string | null,
+): Promise<{ ok: true; value: NewOwner } | E> {
+  if (owner.ok) return ok({ ownerId: owner.value })
+  const disabled =
+    owner.code === 'OWNER_NOT_MEMBER' &&
+    actorId === null &&
+    !!requested &&
+    (await isDisabledMember(db, requested))
+  return disabled ? ok({ ownerId: null, warnings: ['OWNER_DISABLED'] }) : owner
+}
+
+/** Владелец новой записи: `requested` из запроса автора `actorId` (null — ключ API). */
+export async function checkNewOwner(
+  db: Kysely<Database>,
+  requested: string | null | undefined,
+  actorId: string | null,
+): Promise<Outcome<NewOwner, OwnerErrorCode>> {
+  const owner = await checkOwner(db, defaultOwner(requested, actorId), undefined)
+  return newOwner(db, owner, requested, actorId)
 }

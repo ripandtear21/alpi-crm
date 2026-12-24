@@ -13,8 +13,10 @@ import {
 import { Hono } from 'hono'
 import { sql } from 'kysely'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { type AccessEnv, accessGuard } from '../auth/access-guard.ts'
-import { projectContext } from '../middleware/project-context.ts'
+import { accessGuard } from '../auth/access-guard.ts'
+import type { Ctx } from '../contacts/http.ts'
+import { exportPortions } from '../export/portion.ts'
+import { type ProjectEnv, projectContext } from '../middleware/project-context.ts'
 import { withSyncProject } from '../pipedrive-sync/context.ts'
 import { ensureMember, upsertUser } from '../pipedrive-sync/users.ts'
 import {
@@ -26,8 +28,6 @@ import {
 import { createApiKey, createRole as createKeyRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import { totp } from '../testing/totp.ts'
-import { membersRoutes } from './members.ts'
-import type { OpenDealsChecker } from './open-deals.ts'
 
 // Участники проекта: список, добавление существующего и нового пользователя, назначение роли и
 // команды, отключение участия — на настоящем PostgreSQL, API ходит ролью приложения.
@@ -105,9 +105,9 @@ describe('участники проекта', () => {
 
   describe('список и добавление', () => {
     it('список: роль, команда, приём сделок, отключён ли', async () => {
-      const res = await asAdmin('GET', '/members')
+      const res = await asAdmin('GET', '/members?include=records')
       expect(res.status).toBe(200)
-      const list = (await res.json()) as MemberSummary[]
+      const list = (await res.json()) as MemberListEntry[]
       expect(list.find((m) => m.userId === systemOwner.id)).toEqual({
         userId: systemOwner.id,
         email: systemOwner.email,
@@ -117,6 +117,8 @@ describe('участники проекта', () => {
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
+        records: { deals: 0, tasks: 0, contacts: 0, organizations: 0 },
+        transferJobId: null,
       })
     })
 
@@ -413,48 +415,150 @@ describe('участники проекта', () => {
   })
 
   describe('отключение участия', () => {
-    let calls: string[]
-    let openDeals: number
-    // Приложение с подставной проверкой открытых сделок: те же слои, что в createApp.
-    let withStub: Target
+    const sessionsOf = async (userId: string) =>
+      (await h.owner.selectFrom('session').select('id').where('user_id', '=', userId).execute())
+        .length
 
-    beforeAll(() => {
-      const stub: OpenDealsChecker = {
-        async countOpenDeals(_db, userId) {
-          calls.push(userId)
-          return openDeals
-        },
-      }
-      withStub = new Hono<AccessEnv>()
-        .use('*', accessGuard(h.auth))
-        .use('*', projectContext(h.appDb))
-        .route('/members', membersRoutes({ auth: h.auth, openDeals: stub }))
+    it('в другом проекте отключённый работает с той же сессией; последнего участия нет — сессии завершены', async () => {
+      const user = await newMember()
+      const other = (await h.createProject(systemOwner, 'Другий проєкт')).id
+      await h.addMember(other, user.id, 'manager')
+
+      expect((await asAdmin('POST', `/members/${user.id}/disable`)).status).toBe(200)
+      expect((await user.api('GET', '/project', { project: projectId })).status).toBe(403)
+      expect((await user.api('GET', '/project', { project: other })).status).toBe(200)
+      expect(await sessionsOf(user.id)).toBeGreaterThan(0)
+
+      const last = await systemOwner.api('POST', `/members/${user.id}/disable`, { project: other })
+      expect(last.status).toBe(200)
+      expect(await sessionsOf(user.id)).toBe(0)
+      expect((await user.api('GET', '/project', { project: other })).status).toBe(401)
     })
 
-    const disable = (userId: string) =>
-      systemOwner.call(withStub, 'POST', `/members/${userId}/disable`, { project: projectId })
+    /** Приложение с маршрутами, которые ждут `during`: запрос начат до отключения. */
+    function slowApp(during: () => Promise<unknown>): Target {
+      return new Hono<ProjectEnv>()
+        .use('*', accessGuard(h.auth))
+        .use('*', projectContext(h.appDb))
+        .get('/slow', async (c) => {
+          await during()
+          return c.json({ ok: true })
+        })
+        .post('/slow', async (c) => {
+          await c
+            .get('db')
+            .insertInto('contact')
+            .values({ project_id: projectId, first_name: 'Повільний запит' })
+            .execute()
+          await during()
+          return c.json({ ok: true }, 201)
+        }) as unknown as Target
+    }
+    const slowContacts = async () =>
+      (
+        await h.owner
+          .selectFrom('contact')
+          .select('id')
+          .where('first_name', '=', 'Повільний запит')
+          .execute()
+      ).length
 
-    it('вызывает проверку открытых сделок и отказывает, если они есть', async () => {
+    it('запись, начатая до отключения, не сохраняется: 403; без отключения сохраняется', async () => {
       const user = await newMember()
-      calls = []
-      openDeals = 2
-      expect(await body(await disable(user.id))).toEqual({
-        status: 409,
-        body: { code: 'HAS_OPEN_DEALS', details: { count: 2 } },
-      })
-      expect(calls).toEqual([user.id])
-      expect((await member(user.id))?.disabled_at).toBeNull()
-      expect((await user.api('GET', '/project', { project: projectId })).status).toBe(200)
+      const post = (target: Target) => user.call(target, 'POST', '/slow', { project: projectId })
+      const refused = await post(
+        slowApp(async () => {
+          expect((await asAdmin('POST', `/members/${user.id}/disable`)).status).toBe(200)
+        }),
+      )
+      expect(await refusal(refused)).toEqual({ status: 403, body: { code: 'PROJECT_FORBIDDEN' } })
+      expect(await slowContacts()).toBe(0)
 
-      openDeals = 0
-      const res = await disable(user.id)
-      expect(res.status).toBe(200)
-      expect(((await res.json()) as MemberSummary).disabled).toBe(true)
-      expect(calls).toEqual([user.id, user.id])
+      const active = await newMember()
+      const saved = await active.call(
+        slowApp(async () => {}),
+        'POST',
+        '/slow',
+        { project: projectId },
+      )
+      expect(saved.status).toBe(201)
+      expect(await slowContacts()).toBe(1)
+    })
+
+    it('выгрузка, начатая до отключения, обрывается на следующей порции', async () => {
+      const user = await newMember()
+      const context: Record<string, unknown> = {
+        projectId,
+        actor: { type: 'user', userId: user.id },
+      }
+      const portion = exportPortions(
+        { get: (key: string) => context[key] } as unknown as Ctx,
+        h.appDb,
+      )
+      const contacts = () =>
+        portion((trx) => trx.selectFrom('contact').select('id').limit(1).execute())
+      await expect(contacts()).resolves.toBeInstanceOf(Array)
+      expect((await asAdmin('POST', `/members/${user.id}/disable`)).status).toBe(200)
+      await expect(contacts()).rejects.toThrow('доступ к проекту закончился')
+    })
+
+    it('открытые сделки отключению не мешают: число записей — в списке участников', async () => {
+      const user = await newMember()
+      const place = await h.owner
+        .selectFrom('stage')
+        .select(['id', 'pipeline_id'])
+        .where('project_id', '=', projectId)
+        .executeTakeFirst()
+      const pipelineId =
+        place?.pipeline_id ??
+        (
+          await h.owner
+            .insertInto('pipeline')
+            .values({ project_id: projectId, code: 'leave', name: 'Воронка', position: 1 })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+        ).id
+      const stageId =
+        place?.id ??
+        (
+          await h.owner
+            .insertInto('stage')
+            .values({ project_id: projectId, pipeline_id: pipelineId, name: 'Етап', position: 1 })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+        ).id
+      const contact = await h.owner
+        .insertInto('contact')
+        .values({ project_id: projectId, first_name: 'Клієнт', owner_id: user.id })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .insertInto('deal')
+        .values({
+          project_id: projectId,
+          title: 'Угода',
+          pipeline_id: pipelineId,
+          stage_id: stageId,
+          owner_id: user.id,
+          primary_contact_id: contact.id,
+        })
+        .execute()
+      expect((await asAdmin('POST', `/members/${user.id}/disable`)).status).toBe(200)
+      const list = (await (
+        await asAdmin('GET', '/members?include=records')
+      ).json()) as MemberListEntry[]
+      expect(list.find((m) => m.userId === user.id)).toMatchObject({
+        disabled: true,
+        records: { deals: 1, tasks: 0, contacts: 1, organizations: 0 },
+        transferJobId: null,
+      })
     })
 
     it('отключённый не входит в проект (403) и не видит его в списке; включение возвращает', async () => {
       const user = await newMember()
+      // Есть ещё проект: иначе отключение завершило бы и сессию.
+      const other = (await h.createProject(systemOwner, 'Ще один проєкт')).id
+      await h.addMember(other, user.id, 'manager')
       const res = await asAdmin('POST', `/members/${user.id}/disable`)
       expect(res.status).toBe(200)
       const row = await member(user.id)

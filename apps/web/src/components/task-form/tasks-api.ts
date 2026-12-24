@@ -78,6 +78,8 @@ export interface TaskListQuery {
 export interface TaskOwner {
   id: string
   name: string
+  /** Отключён, но за ним ещё есть записи (тикет crm-build/28); только в списке для фильтра. */
+  disabled?: true
 }
 
 /** Сделка, человек или организация у задачи — с подписью. */

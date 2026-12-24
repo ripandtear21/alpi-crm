@@ -72,8 +72,11 @@ export interface TeamTable {
   id: Generated<string>
   project_id: string
   name: string
-  /** id учётной записи тимлида: участник проекта с `team_id` этой команды. */
-  lead_user_id: string
+  /**
+   * id учётной записи тимлида: участник проекта с `team_id` этой команды. null — тимлида отключили,
+   * нового ещё не назначили (migrations/0076_team_without_lead.ts).
+   */
+  lead_user_id: string | null
   created_at: Timestamp
   updated_at: Timestamp
   created_by: string | null
@@ -507,6 +510,11 @@ export interface ChangeLogTable {
    * pipedrive_replace_deal_history), null — своя строка CRM. Роль приложения столбец не пишет.
    */
   source: ColumnType<'pipedrive' | null, never, never>
+  /**
+   * Сделка, от которой отвязали задачу (`before` поля `dealId`), — для поиска по индексу
+   * (migrations/0076_team_without_lead.ts); у остальных строк null. Ставит триггер.
+   */
+  task_deal_before: ColumnType<string | null, never, never>
 }
 
 /** Вид операции: массовая операция, изменяющий запрос ключа API, откат. */

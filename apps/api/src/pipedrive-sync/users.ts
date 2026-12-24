@@ -4,7 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import {
   LAST_ADMIN,
   lockAccount,
-  MEMBER_IS_TEAM_LEAD,
+  lockLedTeam,
   normalizeEmail,
   normalizeName,
   setTransactionProject,
@@ -255,8 +255,8 @@ export async function upsertUser(
  * порядок «сначала `"user"`, потом участие» — как у ensureMember и выдачи пароля.
  *
  * - Отключён (`disable`): включённые участия во всех проектах зеркала отключаются
- *   (`disabled_by` null — отключила синхронизация). Отключить не дала база (тимлид, последний
- *   администратор) — участие остаётся, в проекте поднимается `MEMBER_NOT_DISABLED`.
+ *   (`disabled_by` null — отключила синхронизация). Тимлида база снимает с его команды
+ *   (0076_team_without_lead); последнего администратора отключить не даёт — участие остаётся, в проекте поднимается `MEMBER_NOT_DISABLED`.
  *   Включённых участий не осталось ни в одном проекте — сессии учётной записи удаляются.
  * - Снова активен: участия проектов зеркала, отключённые синхронизацией (`disabled_by` null; у
  *   отключённого администратором проекта там его id), включаются обратно. У такой учётной
@@ -293,6 +293,7 @@ async function switchMemberships(
       continue
     }
     if (project.pipedrive_mirror) {
+      await lockLedTeam(trx, userId)
       try {
         await inSavepoint(trx, () =>
           members()
@@ -302,7 +303,7 @@ async function switchMemberships(
         )
       } catch (error) {
         const state = sqlState(error)
-        if (state !== MEMBER_IS_TEAM_LEAD && state !== LAST_ADMIN) throw error
+        if (state !== LAST_ADMIN) throw error
         await raiseIssue(trx, {
           ...key,
           projectId: project.id,
@@ -349,8 +350,8 @@ async function bannedBySync(trx: Transaction<Database>, user: SyncedUser): Promi
  *   (ADR 0001), поэтому доступ в этот проект решает его администратор, а не синхронизация. Свой
  *   пароль — участие включённое (spec.md: активный — включённое).
  * - Участие есть — роль и команда не меняются; отключён в Pipedrive — участие отключается,
- *   обратно не включается. Отключить не дала база (тимлид, последний администратор) — участие
- *   остаётся, проблема `MEMBER_NOT_DISABLED` (не блокирующая): решает администратор. Учётную
+ *   обратно не включается. Тимлид при этом перестаёт вести команду; последнего администратора
+ *   база отключить не даёт — участие остаётся, проблема `MEMBER_NOT_DISABLED` (не блокирующая): решает администратор. Учётную
  *   запись, которую заблокировала синхронизация, ensureMember не отключает: её участия
  *   переключила смена состояния (`switchMemberships`), и включённое теперь участие включил
  *   администратор (тикет 16, правило ревью круга 1).
@@ -389,6 +390,8 @@ export async function ensureMember(
       .where('user_id', '=', user.userId)
       .forUpdate()
       .executeTakeFirst()
+  // Отключение снимает тимлида с команды: её строка — раньше участника, как у members/service.ts.
+  if (!user.active) await lockLedTeam(trx, user.userId)
   let member = await findMember()
   let problem: PipedriveIssue | null = null
   if (!member) {
@@ -435,7 +438,7 @@ export async function ensureMember(
       )
     } catch (error) {
       const state = sqlState(error)
-      if (state !== MEMBER_IS_TEAM_LEAD && state !== LAST_ADMIN) throw error
+      if (state !== LAST_ADMIN) throw error
       problem = issue('MEMBER_NOT_DISABLED', false)
     }
   }

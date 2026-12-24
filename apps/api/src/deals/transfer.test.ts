@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { MemberSummary, TeamSummary } from '@alpi/shared'
+import type { TeamSummary } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
 import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
@@ -9,9 +9,9 @@ import { problemOf } from '../testing/problem.ts'
 import { NO_TRASH_PURGERS } from '../trash/purge.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from './transfer.ts'
 
-// Передача сделок участника (тикет crm-deals/09): настоящая проверка открытых сделок при
-// отключении и передача массовой операцией — на настоящем PostgreSQL, API и обработчик pg-boss
-// ходят ролью приложения. Имена — вымышленные.
+// Передача сделок участника действием deals.transfer через POST /v1/bulk-jobs (тикет crm-deals/09)
+// — на настоящем PostgreSQL, API и обработчик pg-boss ходят ролью приложения. Передача всех записей
+// участника из настроек — members/transfer.test.ts. Имена — вымышленные.
 
 const ACTIONS = new Map([[TRANSFER_DEALS_ACTION, transferDeals]])
 
@@ -152,19 +152,20 @@ describe('передача сделок участника', () => {
     return new Set(rows.map((r) => r.owner_id))
   }
 
-  function disable(user: SignedInUser, projectId: string, userId: string) {
-    return user.call(app, 'POST', `/members/${userId}/disable`, { project: projectId })
-  }
-
-  function transfer(user: SignedInUser, projectId: string, userId: string, body: unknown) {
-    return user.call(app, 'POST', `/v1/members/${userId}/transfer-deals`, {
+  function transfer(
+    user: SignedInUser,
+    projectId: string,
+    userId: string,
+    body: Record<string, unknown>,
+  ) {
+    return user.call(app, 'POST', '/v1/bulk-jobs', {
       project: projectId,
-      body,
+      body: {
+        action: TRANSFER_DEALS_ACTION,
+        selection: { filter: {} },
+        params: { fromUserId: userId, ...body },
+      },
     })
-  }
-
-  async function reply(res: Response) {
-    return { status: res.status, body: (await res.json()) as unknown }
   }
 
   /** Отказ маршрута /api/v1 (RFC 9457): статус и тело без общей части (type, title, status). */
@@ -199,37 +200,7 @@ describe('передача сделок участника', () => {
     return waitFinished(user, projectId, started.id)
   }
 
-  describe('проверка открытых сделок при отключении', () => {
-    it('открытая сделка — отказ с их числом', async () => {
-      const user = await member(projectA)
-      await insertDeals(projectA, user, 2)
-      expect(await reply(await disable(admin, projectA, user))).toEqual({
-        status: 409,
-        body: { code: 'HAS_OPEN_DEALS', details: { count: 2 } },
-      })
-    })
-
-    it('одна только архивная открытая сделка — отказ: архив — отметка, а не статус', async () => {
-      const user = await member(projectA)
-      await insertDeals(projectA, user, 1, 'archived')
-      expect(await reply(await disable(admin, projectA, user))).toEqual({
-        status: 409,
-        body: { code: 'HAS_OPEN_DEALS', details: { count: 1 } },
-      })
-    })
-
-    it('выигранные, проигранные и удалённые в корзину — отключение разрешено', async () => {
-      const user = await member(projectA)
-      await insertDeals(projectA, user, 1, 'won')
-      await insertDeals(projectA, user, 1, 'lost')
-      await insertDeals(projectA, user, 1, 'trashed')
-      const res = await disable(admin, projectA, user)
-      expect(res.status).toBe(200)
-      expect(((await res.json()) as MemberSummary).disabled).toBe(true)
-    })
-  })
-
-  it('300 открытых сделок менеджеру: массовая операция, история у каждой, затем отключение', async () => {
+  it('300 открытых сделок менеджеру: массовая операция, история у каждой', async () => {
     const from = await member(projectA)
     const to = await member(projectA)
     const open = await insertDeals(projectA, from, 300)
@@ -258,7 +229,7 @@ describe('передача сделок участника', () => {
       expect(entry).toMatchObject({ field: 'ownerId', before: from, after: to, actor_id: admin.id })
     }
 
-    // Запуск — в журнале опасных действий: кто, чьи сделки и кому.
+    // Запуск — в журнале опасных действий.
     const audit = await h.owner
       .selectFrom('audit_log')
       .select(['project_id', 'actor_id', 'action', 'entity_type', 'details'])
@@ -272,27 +243,9 @@ describe('передача сделок участника', () => {
       details: {
         action: TRANSFER_DEALS_ACTION,
         selection: 'filter',
-        fromUserId: from,
-        toUserId: to,
-        count: 301,
       },
     })
-
-    const disabled = await disable(admin, projectA, from)
-    expect(disabled.status).toBe(200)
   }, 60_000)
-
-  it('сделка, появившаяся после передачи, — отказ отключения с числом новых', async () => {
-    const from = await member(projectA)
-    const to = await member(projectA)
-    await insertDeals(projectA, from, 3)
-    expect(await transferAndWait(admin, projectA, from, to)).toMatchObject({ processed: 3 })
-    await insertDeals(projectA, from, 1)
-    expect(await reply(await disable(admin, projectA, from))).toEqual({
-      status: 409,
-      body: { code: 'HAS_OPEN_DEALS', details: { count: 1 } },
-    })
-  })
 
   it('в общую очередь: ответственный снимается, сделки видны менеджеру с охватом «свои»', async () => {
     const from = await member(projectA)
@@ -370,21 +323,6 @@ describe('передача сделок участника', () => {
       expect(await owners(deals)).toEqual(new Set([mate2]))
     })
 
-    it('тимлид не передаёт сделки участнику другой команды и не трогает сделки вне охвата', async () => {
-      const own = await insertDeals(projectA, mate, 1)
-      const foreign = await insertDeals(projectA, outsider, 1)
-      expect(await refusal(await transfer(lead, projectA, mate, { toUserId: outsider }))).toEqual({
-        status: 403,
-        body: { code: 'PERMISSION_DENIED' },
-      })
-      expect(await refusal(await transfer(lead, projectA, outsider, { toUserId: mate }))).toEqual({
-        status: 403,
-        body: { code: 'PERMISSION_DENIED' },
-      })
-      expect(await owners(own)).toEqual(new Set([mate]))
-      expect(await owners(foreign)).toEqual(new Set([outsider]))
-    })
-
     /** Запуск передачи через общий POST /v1/bulk-jobs и конец операции. */
     async function bulkTransferAndWait(
       selection: unknown,
@@ -427,42 +365,9 @@ describe('передача сделок участника', () => {
         expect(await owners(own)).toEqual(new Set([from]))
       }
     })
-
-    it('получатель из другого проекта или отключённый — 422', async () => {
-      const from = await member(projectA)
-      const deals = await insertDeals(projectA, from, 1)
-      const elsewhere = await member(projectB)
-      expect(await refusal(await transfer(admin, projectA, from, { toUserId: elsewhere }))).toEqual(
-        {
-          status: 422,
-          body: { code: 'OWNER_NOT_MEMBER' },
-        },
-      )
-      const gone = await member(projectA)
-      expect((await disable(admin, projectA, gone)).status).toBe(200)
-      expect(await refusal(await transfer(admin, projectA, from, { toUserId: gone }))).toEqual({
-        status: 422,
-        body: { code: 'OWNER_NOT_MEMBER' },
-      })
-      expect(await owners(deals)).toEqual(new Set([from]))
-    })
-
-    it('неверное тело и чужой участник', async () => {
-      const from = await member(projectA)
-      expect((await transfer(admin, projectA, from, {})).status).toBe(400)
-      expect((await transfer(admin, projectA, from, { toUserId: 5 })).status).toBe(400)
-      expect((await transfer(admin, projectA, from, { toUserId: from })).status).toBe(400)
-      const elsewhere = await member(projectB)
-      expect(await refusal(await transfer(admin, projectA, elsewhere, { toUserId: null }))).toEqual(
-        {
-          status: 404,
-          body: { code: 'MEMBER_NOT_FOUND' },
-        },
-      )
-    })
   })
 
-  it('изоляция: проверка и передача в проекте A не видят сделок того же участника в проекте B', async () => {
+  it('изоляция: передача в проекте A не видят сделок того же участника в проекте B', async () => {
     const user = await newUser()
     await h.addMember(projectA, user, 'manager')
     await h.addMember(projectB, user, 'manager')
@@ -470,10 +375,6 @@ describe('передача сделок участника', () => {
     const inB = await insertDeals(projectB, user, 3)
     const to = await member(projectA)
 
-    expect(await reply(await disable(admin, projectA, user))).toEqual({
-      status: 409,
-      body: { code: 'HAS_OPEN_DEALS', details: { count: 2 } },
-    })
     const job = await transferAndWait(admin, projectA, user, to)
     expect(job).toMatchObject({ status: 'done', total: 2, processed: 2, failed: 0 })
     expect(await owners(inA)).toEqual(new Set([to]))
@@ -481,11 +382,5 @@ describe('передача сделок участника', () => {
     expect(
       await h.owner.selectFrom('change_log').select('id').where('entity_id', 'in', inB).execute(),
     ).toEqual([])
-
-    expect((await disable(admin, projectA, user)).status).toBe(200)
-    expect(await reply(await disable(admin, projectB, user))).toEqual({
-      status: 409,
-      body: { code: 'HAS_OPEN_DEALS', details: { count: 3 } },
-    })
   })
 })
