@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { lockContactKeys } from '../contacts/contacts.ts'
+import { contactPipedriveInfo } from '../contacts/pipedrive-info.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import {
   type DealIndex,
+  dealIndexer,
   indexDeals,
   mergeLinked,
   type PartySyncContext,
@@ -220,10 +223,10 @@ let ctxContacts: PartySyncContext
 let ctxOrganizations: PartySyncContext
 const users = new Map<number, SyncedUser>()
 
-async function seedProject(code: string, pdPipeline: number): Promise<string> {
+async function seedProject(code: string, pdPipeline: number, fixedId?: string): Promise<string> {
   const { id } = await sync.owner
     .insertInto('project')
-    .values({ code, name: code })
+    .values({ ...(fixedId ? { id: fixedId } : {}), code, name: code })
     .returning('id')
     .executeTakeFirstOrThrow()
   const pipeline = await sync.owner
@@ -430,8 +433,13 @@ beforeAll(async () => {
     )
   }
   const catalog = (fields: PdField[]) => new Map(fields.map((f) => [f.key, f]))
-  ctxContacts = { db: sync.appDb, users, fields: catalog(contactCatalog) }
-  ctxOrganizations = { db: sync.appDb, users, fields: catalog(organizationCatalog) }
+  ctxContacts = { db: sync.appDb, users, fields: catalog(contactCatalog), labels: new Map() }
+  ctxOrganizations = {
+    db: sync.appDb,
+    users,
+    fields: catalog(organizationCatalog),
+    labels: new Map(),
+  }
 })
 
 afterAll(async () => {
@@ -520,6 +528,51 @@ describe('преобразование', () => {
     expect([person.firstName, person.lastName]).toEqual(['Прізвище', null])
   })
 
+  it('должность, день рождения, метки названиями и мессенджеры; негодное контакту не мешает', () => {
+    const labels = new Map([
+      [31, 'Постійний'],
+      [32, ' VIP '],
+    ])
+    const raw = {
+      ...persons[0],
+      job_title: ' Директор ',
+      birthday: '1990-02-28 00:00:00',
+      label_ids: [31, 32, 31, 99],
+      im: [
+        { value: ' osoba_test ', primary: false, label: 'telegram' },
+        { value: '', primary: true, label: 'skype' },
+        'не об’єкт',
+        { value: 'osoba.test', primary: true, label: null },
+      ],
+    }
+    const person = toPerson(raw, labels)
+    expect(person).toMatchObject({ jobTitle: 'Директор', birthday: '1990-02-28' })
+    expect(person.info).toEqual({
+      labels: ['Постійний', 'VIP'],
+      messengers: [
+        { label: null, value: 'osoba.test' },
+        { label: 'telegram', value: 'osoba_test' },
+      ],
+    })
+    // Метка, которой нет в справочнике, ждёт его под номером и не показывается.
+    expect(person.unmapped).toMatchObject({ label_ids: [99] })
+    for (const birthday of ['1990-02-30', '0001-01-01', 'вчора', 19900228]) {
+      expect(toPerson({ ...raw, birthday })).toMatchObject({
+        birthday: null,
+        unmapped: { birthday },
+      })
+    }
+    const long = 'я'.repeat(256)
+    expect(toPerson({ ...raw, job_title: long })).toMatchObject({
+      jobTitle: 'я'.repeat(255),
+      unmapped: { job_title: long },
+    })
+    const emoji = `${'я'.repeat(254)}😀`
+    expect(toPerson({ ...raw, job_title: emoji }).jobTitle).toBe('я'.repeat(254))
+    // Нет синхронизации контактов — полей в ответе нет.
+    expect(toPerson(persons[0])).toMatchObject({ jobTitle: null, birthday: null, info: {} })
+  })
+
   it('удалённая персона не тянет организацию в свои проекты', () => {
     const own = indexDeals(
       [],
@@ -543,9 +596,9 @@ describe('преобразование', () => {
 
 describe('проекты записи (projectsOf)', () => {
   it('сделки в воронках ALPI и «Франч» — оба проекта; без сделок — ALPI', async () => {
-    expect(await projectsOf(sync.appDb, 'contact', 901, index)).toEqual([alpi, franch].sort())
+    expect(await projectsOf(sync.appDb, 'contact', 901, index)).toEqual([alpi, franch])
     expect(await projectsOf(sync.appDb, 'contact', 902, index)).toEqual([alpi])
-    expect(await projectsOf(sync.appDb, 'organization', 801, index)).toEqual([alpi, franch].sort())
+    expect(await projectsOf(sync.appDb, 'organization', 801, index)).toEqual([alpi, franch])
     expect(await projectsOf(sync.appDb, 'organization', 802, index)).toEqual([alpi])
   })
 
@@ -1284,6 +1337,110 @@ describe('запись', () => {
     })
   }
 
+  it('должность, день рождения, метки и мессенджеры: блок карточки их читает, повтор ничего не меняет', async () => {
+    const own = { ...ctxContacts, labels: new Map([[31, 'Постійний']]) }
+    const list = targets(alpi)
+    const raw = {
+      ...persons[0],
+      id: 960,
+      org_id: null,
+      update_time: T2,
+      job_title: 'Директор',
+      birthday: '1990-02-28',
+      label_ids: [31],
+      im: [{ value: 'osoba_test', primary: true, label: 'telegram' }],
+    }
+    // Прежняя загрузка этих полей не читала: та же версия дописывает их.
+    const { job_title: _, birthday: __, label_ids: ___, im: ____, ...before } = raw
+    const [first] = await upsertContact(own, before, list)
+    const id = first?.id ?? ''
+    const card = () =>
+      withProject(sync.appDb, first?.projectId ?? '', async (trx) => ({
+        info: await contactPipedriveInfo(trx, id),
+        contact: await trx
+          .selectFrom('contact')
+          .select(['job_title', 'updated_at'])
+          .select(sql<string>`birthday::text`.as('birthday'))
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow(),
+        section: await trx
+          .selectFrom('pipedrive_unmapped')
+          .select(['data', 'updated_at'])
+          .where('entity_type', '=', 'contact')
+          .where('entity_id', '=', '960')
+          .executeTakeFirst(),
+      }))
+    expect((await card()).info).toBeNull()
+    expect(await upsertContact(own, raw, list)).toMatchObject([{ outcome: 'unchanged' }])
+    const filled = await card()
+    expect(filled.contact).toMatchObject({ job_title: 'Директор', birthday: '1990-02-28' })
+    expect(filled.info).toEqual({
+      labels: ['Постійний'],
+      messengers: [{ label: 'telegram', value: 'osoba_test' }],
+    })
+    await upsertContact(own, raw, list)
+    expect(await card()).toEqual(filled)
+
+    // Правка человека в CRM новее версии Pipedrive: та же версия её не трогает.
+    await sync.owner
+      .updateTable('contact')
+      .set({ job_title: 'Власниця', updated_at: new Date() })
+      .where('id', '=', id)
+      .execute()
+    await upsertContact(own, raw, list)
+    expect((await card()).contact.job_title).toBe('Власниця')
+  })
+
+  it('метки ещё нет в справочнике — проблема; появилась — та же версия пишет название и закрывает её', async () => {
+    const list = targets(alpi)
+    const raw = { ...persons[0], id: 962, org_id: null, update_time: T2, label_ids: [31, 32] }
+    const withLabels = (...labels: [number, string][]) => ({
+      ...ctxContacts,
+      labels: new Map(labels),
+    })
+    const open = async (id: number) =>
+      sync.owner
+        .selectFrom('pipedrive_issue')
+        .select(['entity', 'code', 'blocking'])
+        .where('pipedrive_id', '=', String(id))
+        .where('resolved_at', 'is', null)
+        .execute()
+    const pending = [{ entity: 'person', code: 'PENDING_LABEL', blocking: false }]
+    const [first] = await upsertContact(withLabels([31, 'Постійний']), raw, list)
+    const info = () =>
+      withProject(sync.appDb, alpi, (trx) => contactPipedriveInfo(trx, first?.id ?? ''))
+    expect(await info()).toEqual({ labels: ['Постійний'], messengers: [] })
+    expect(await open(962)).toEqual(pending)
+    const full = withLabels([31, 'Постійний'], [32, 'VIP'])
+    expect(await upsertContact(full, raw, list)).toMatchObject([{ outcome: 'unchanged' }])
+    expect(await info()).toEqual({ labels: ['Постійний', 'VIP'], messengers: [] })
+    expect(await open(962)).toEqual([])
+
+    // Контакт удалили или слили — ждать нечего.
+    for (const [id, gone] of [
+      [963, () => trashLinked(sync.appDb, 'contact', 963)],
+      [964, () => mergeLinked(sync.appDb, 'contact', 964, 962)],
+    ] as const) {
+      await upsertContact(withLabels(), { ...raw, id }, list)
+      expect(await open(id)).toEqual(pending)
+      await gone()
+      expect(await open(id)).toEqual([])
+    }
+  })
+
+  it('неверный день рождения — проблема без самой даты, контакт записан', async () => {
+    const list = targets(alpi)
+    const raw = { ...persons[0], id: 961, org_id: null, birthday: '0190-02-28' }
+    expect(await upsertContact(ctxContacts, raw, list)).toMatchObject([{ outcome: 'created' }])
+    const issues = await sync.owner
+      .selectFrom('pipedrive_issue')
+      .select(['pipedrive_id', 'code', 'blocking'])
+      .where('entity', '=', 'person_field')
+      .where('pipedrive_id', 'like', 'birthday%')
+      .execute()
+    expect(issues).toEqual([{ pipedrive_id: 'birthday', code: 'UNMAPPED_FIELD', blocking: false }])
+  })
+
   it('исходящих событий нет, change_log пуст, пометок «возможный дубль» нет', async () => {
     const events = await sync.owner.selectFrom('webhook_event').select('id').execute()
     expect(events).toEqual([])
@@ -1443,4 +1600,26 @@ describe('запись', () => {
       expect(await viewer(view)).toBeNull()
     })
   })
+})
+
+// Последним: заводит третий проект.
+it('копии пишутся начиная с проекта задач и заметок записи, каким бы ни был id проекта', async () => {
+  const first = await seedProject('first', 77, '00000000-0000-4000-8000-000000000001')
+  const targetsOf = async (deals: [number, number][], participants: number[]) => {
+    const { index: own, addDeal, addParticipants } = dealIndexer()
+    for (const [pipeline_id, person_id] of deals) addDeal({ pipeline_id, person_id, org_id: null })
+    participants.forEach((pipeline_id, i) => {
+      const deal = { id: 9000 + i, person_id: 1, pipeline_id, asked: true }
+      addParticipants({ ...deal, participants: [1, 1900] })
+    })
+    const found = await projectTargets(sync.appDb, 'contact', 1900, own)
+    return found.map((target) => target.projectId)
+  }
+  const inAlpi: [number, number] = [PIPELINE_ALPI, 1900]
+  expect(await targetsOf([[77, 1900], inAlpi], [])).toEqual([alpi, first])
+  expect(await targetsOf([[PIPELINE_FRANCH, 1900]], [77, PIPELINE_ALPI])).toEqual([
+    franch,
+    ...[first, alpi].sort(),
+  ])
+  expect(await targetsOf([], [77])).toEqual([alpi, first])
 })

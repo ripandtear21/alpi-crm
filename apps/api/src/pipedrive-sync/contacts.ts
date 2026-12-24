@@ -1,20 +1,31 @@
 import type { Database } from '@alpi/db'
-import { normalizeEmail, phoneText } from '@alpi/shared'
+import { cutText, MAX_JOB_TITLE_LENGTH, normalizeEmail, phoneText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { lockContactKeys } from '../contacts/contacts.ts'
 import { MAX_KEYS, phoneRow } from '../contacts/phones.ts'
+import { CONTACT_INFO_KEY, type ContactPipedriveInfo } from '../contacts/pipedrive-info.ts'
 import { linkWebinarViews } from '../intake/webinar-link.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
+import { otherPersons, participantsOf } from './deal-participants.ts'
+import { calendarDate } from './deals.ts'
 import {
   fillCustomValues,
   mapCustomValues,
   type PdField,
+  replaceUnmappedSection,
   STANDARD_FIELDS_KEY,
   unmappedFieldIssues,
   writeUnmappedSection,
 } from './fields.ts'
-import { flushIssues, newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
+import {
+  flushIssues,
+  newIssues,
+  PENDING_LABEL,
+  PENDING_LINK,
+  type PendingIssues,
+  withIssues,
+} from './issues.ts'
 import { findLinked, relink } from './links.ts'
 import {
   isNewer,
@@ -64,6 +75,14 @@ import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 // - Чему нет места в CRM (телефон без цифр, длиннее 100 знаков или сверх предела на контакт; email,
 //   который не разбирается; имя или адрес длиннее предела), — в `pipedrive_unmapped` записи под ключом STANDARD_FIELDS_KEY; значения
 //   пользовательских полей — там же под `custom_fields` (mapCustomValues, fields.ts).
+// - Должность и день рождения — поля контакта; метки (названиями) и мессенджеры — раздел
+//   CONTACT_INFO_KEY той же строки: его показывает блок «З Pipedrive» карточки (contacts/
+//   pipedrive-info.ts). Приходят они в списке персон без дополнительного параметра, должность, день
+//   рождения и мессенджеры — если в аккаунте включена синхронизация контактов
+//   (https://developers.pipedrive.com/docs/api/v1/Persons, getPersons); названия меток — варианты
+//   поля меток персоны в `personFields`, метка без названия — PENDING_LABEL. Негодный день рождения
+//   контакту не мешает: он — в `pipedrive_unmapped` и в проблеме UNMAPPED_FIELD (STANDARD_DATES,
+//   fields.ts). Тикет 36.
 // - Проблемы поднимаются в транзакции записи копии (withIssues, issues.ts): без имён,
 //   телефонов и email — только id и код.
 
@@ -112,6 +131,11 @@ const personSchema = z.object({
   org_id: pipedriveIdSchema.nullish(),
   phones: valueList,
   emails: valueList,
+  // Негодное здесь контакта не останавливает: разбирают contactInfo и toPerson.
+  im: z.unknown().optional(),
+  label_ids: z.unknown().optional(),
+  job_title: z.unknown().optional(),
+  birthday: z.unknown().optional(),
   add_time: timeSchema,
   update_time: timeSchema,
   is_deleted: z.boolean().nullish(),
@@ -138,7 +162,7 @@ function fit(
   const trimmed = (value ?? '').trim()
   if (trimmed === '') return { value: null, overflow: false }
   if (trimmed.length <= max) return { value: trimmed, overflow: false }
-  return { value: trimmed.slice(0, max).trimEnd(), overflow: true }
+  return { value: cutText(trimmed, max).trimEnd(), overflow: true }
 }
 
 /** Общее у организации и контакта после преобразования. */
@@ -172,7 +196,15 @@ export interface PdPerson extends PartyBase {
   /** В нижнем регистре, основной — первым. */
   emails: string[]
   organizationPipedriveId: number | null
+  jobTitle: string | null
+  /** `ГГГГ-ММ-ДД`. */
+  birthday: string | null
+  /** Раздел CONTACT_INFO_KEY: только непустые части. */
+  info: Partial<ContactPipedriveInfo>
 }
+
+/** Названия меток персон: id варианта Pipedrive → название (поле меток в `personFields`). */
+export type PersonLabels = ReadonlyMap<number, string>
 
 /** Организация Pipedrive v2 (`/api/v2/organizations`) в вид CRM. */
 export function toOrganization(raw: unknown): PdOrganization {
@@ -241,8 +273,20 @@ function toPhones(list: z.infer<typeof valueList>): { values: PdPhone[]; rejecte
   return { values, rejected }
 }
 
-/** Персона Pipedrive v2 (`/api/v2/persons`) в вид CRM. */
-export function toPerson(raw: unknown): PdPerson {
+const messengerSchema = z.object({ value: z.string(), label: text.catch(null) })
+
+/** Мессенджеры персоны (`im`): основной — первым; элемент не той формы или пустой пропускается. */
+function toMessengers(im: unknown): ContactPipedriveInfo['messengers'] {
+  const items = (Array.isArray(im) ? im : []).flatMap((item: unknown) => {
+    const read = messengerSchema.safeParse(item)
+    const primary = (item as { primary?: unknown } | null)?.primary === true
+    return read.success ? [{ ...read.data, primary }] : []
+  })
+  return listed(items).map(({ value, label }) => ({ label, value }))
+}
+
+/** Персона Pipedrive v2 (`/api/v2/persons`) в вид CRM; `labels` — названия меток. */
+export function toPerson(raw: unknown, labels: PersonLabels = new Map()): PdPerson {
   const pd = parse(personSchema, 'person', raw)
   const unmapped: Record<string, unknown> = {}
   let first = fit(pd.first_name, PERSON_NAME_MAX)
@@ -260,6 +304,18 @@ export function toPerson(raw: unknown): PdPerson {
   const emails = toEmails(pd.emails)
   if (phones.rejected.length > 0) unmapped.phones = phones.rejected
   if (emails.rejected.length > 0) unmapped.emails = emails.rejected
+  const jobTitle = fit(typeof pd.job_title === 'string' ? pd.job_title : null, MAX_JOB_TITLE_LENGTH)
+  if (jobTitle.overflow) unmapped.job_title = pd.job_title
+  const day = typeof pd.birthday === 'string' ? pd.birthday.trim() : pd.birthday
+  const birthday = typeof day === 'string' ? calendarDate(day) : null
+  if (day && birthday === null) unmapped.birthday = pd.birthday
+  const labelIds: unknown[] = Array.isArray(pd.label_ids) ? [...new Set(pd.label_ids)] : []
+  const names = labelIds.map((id) => labels.get(Number(id))?.trim() ?? '')
+  // Метка без названия в справочнике: номер ждёт его (PENDING_LABEL) и показан не будет.
+  const unnamed = labelIds.filter((_, i) => names[i] === '')
+  if (unnamed.length > 0) unmapped.label_ids = unnamed
+  const named = names.filter((name) => name !== '')
+  const messengers = toMessengers(pd.im)
   return {
     pipedriveId: pd.id,
     firstName: first.value ?? `Pipedrive ${pd.id}`,
@@ -267,6 +323,12 @@ export function toPerson(raw: unknown): PdPerson {
     phones: phones.values,
     emails: emails.values,
     organizationPipedriveId: pd.org_id ?? null,
+    jobTitle: jobTitle.value,
+    birthday,
+    info: {
+      ...(named.length > 0 ? { labels: named } : {}),
+      ...(messengers.length > 0 ? { messengers } : {}),
+    },
     ownerPipedriveId: pd.owner_id,
     ...pdTimes('person', pd.id, pd.add_time, pd.update_time),
     deleted: pd.is_deleted === true,
@@ -280,6 +342,8 @@ export interface DealIndex {
   persons: Map<number, ReadonlySet<number>>
   /** id организации → id воронок её сделок. */
   organizations: Map<number, ReadonlySet<number>>
+  /** id персоны → id воронок сделок, где она — участник, а не основной контакт (тикет 36). */
+  participants: Map<number, ReadonlySet<number>>
   /** id организации → id её персон. */
   organizationPersons: Map<number, Set<number>>
   /**
@@ -294,6 +358,7 @@ export function dealIndexer() {
   const index: DealIndex = {
     persons: new Map(),
     organizations: new Map(),
+    participants: new Map(),
     organizationPersons: new Map(),
   }
   // Разных наборов воронок — единицы, а персон — 150 тысяч: набор хранится один на всех.
@@ -315,6 +380,12 @@ export function dealIndexer() {
       if (deal.is_deleted) return
       if (deal.person_id) add(index.persons, deal.person_id, deal.pipeline_id)
       if (deal.org_id) add(index.organizations, deal.org_id, deal.pipeline_id)
+    },
+    /** Строка списка `deal_participants`. */
+    addParticipants(raw: unknown): void {
+      const record = participantsOf(raw)
+      if (!record || record.pipeline_id === null) return
+      for (const person of otherPersons(record)) add(index.participants, person, record.pipeline_id)
     },
     /** Нужны `id`, `org_id`. */
     addPerson(raw: unknown): void {
@@ -357,6 +428,36 @@ export interface ProjectTarget {
   addOwnerMember: boolean
 }
 
+/** Проекты воронок `pipelines` по маршрутам `routes` (воронка → проект). */
+export function routeProjects(
+  routes: ReadonlyMap<number, string>,
+  pipelines: ReadonlySet<number> | undefined,
+): Set<string> {
+  const found = new Set<string>()
+  for (const pipeline of pipelines ?? []) {
+    const project = routes.get(pipeline)
+    if (project) found.add(project)
+  }
+  return found
+}
+
+/** Проекты сделок, где персона — участник; у организации — где участвуют её персоны. */
+export function participantProjects(
+  entity: PartyEntity,
+  pipedriveId: number,
+  index: DealIndex,
+  routes: ReadonlyMap<number, string>,
+): Set<string> {
+  const persons =
+    entity === 'contact' ? [pipedriveId] : (index.organizationPersons.get(pipedriveId) ?? [])
+  return new Set(
+    [...persons].flatMap((id) => [...routeProjects(routes, index.participants.get(id))]),
+  )
+}
+
+const routesOf = async (db: Kysely<Database>) =>
+  new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
+
 /** Проекты сделок записи по указателю (сделок её персон — тоже) → право завести участие владельцу. */
 async function dealProjects(
   db: Kysely<Database>,
@@ -365,15 +466,8 @@ async function dealProjects(
   index: DealIndex,
 ): Promise<Map<string, boolean>> {
   const targets = new Map<string, boolean>()
-  const routes = new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
-  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
-    const found = new Set<string>()
-    for (const pipeline of pipelines ?? []) {
-      const project = routes.get(pipeline)
-      if (project) found.add(project)
-    }
-    return found
-  }
+  const routes = await routesOf(db)
+  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => routeProjects(routes, pipelines)
   const own = viaDeals(
     entity === 'contact' ? index.persons.get(pipedriveId) : index.organizations.get(pipedriveId),
   )
@@ -431,8 +525,13 @@ export async function atHome(
  * - проекты маршрутов воронок её сделок по указателю `index` (из архива) — да;
  * - у организации — проекты её персон (их сделок; персона без сделок — проект по умолчанию) —
  *   нет: организация попала туда только ради копии контакта;
+ * - проекты сделок, где персона — участник, а не основной контакт, — нет; у организации — проекты
+ *   сделок, где участвуют её персоны, — тоже нет. На остальные проекты записи они не влияют;
  * - проекты, где копия уже есть (её поставили прежние проходы), — нет;
  * - запись больше никуда не попала — проект по умолчанию, да.
+ * Порядок — по нему копии и пишутся, каждая своей транзакцией: сначала проект, куда попали бы задачи и
+ * заметки записи (tasks.ts, notes.ts: свой, из своих — по умолчанию), потом остальные свои, потом
+ * прочие. Загрузка, прерванная между копиями, не уведёт их в чужой проект.
  * Без `index` (опрос изменений) — только копии в CRM. Воронка без маршрута в счёт не идёт: её
  * сделки — NO_ROUTE.
  */
@@ -455,9 +554,10 @@ export async function projectTargets(
     fallback ??= await defaultProjectId(db)
     return fallback
   }
-  if (index) {
-    for (const target of await dealProjects(db, entity, pipedriveId, index)) put(...target)
-  }
+  const own = index
+    ? await dealProjects(db, entity, pipedriveId, index)
+    : new Map<string, boolean>()
+  for (const target of own) put(...target)
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
   if (targets.size === 0) put(await defaultProject(), true)
@@ -474,9 +574,18 @@ export async function projectTargets(
   ) {
     put(await defaultProject(), true)
   }
+  if (index && index.participants.size > 0) {
+    const projects = participantProjects(entity, pipedriveId, index, await routesOf(db))
+    for (const projectId of projects) put(projectId, false)
+  }
+  const main = targets.size > 1 ? await defaultProject() : null
+  const rank = (projectId: string) => {
+    if (own.size > 0 && !own.has(projectId)) return 2
+    return projectId === main ? 0 : 1
+  }
   return [...targets]
     .map(([projectId, addOwnerMember]) => ({ projectId, addOwnerMember }))
-    .sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0))
+    .sort((a, b) => rank(a.projectId) - rank(b.projectId) || (a.projectId < b.projectId ? -1 : 1))
 }
 
 /** Проекты записи (`projectTargets`) без признака участия. */
@@ -496,6 +605,8 @@ export interface PartySyncContext {
   users: ReadonlyMap<number, SyncedUser>
   /** Описания пользовательских полей сущности (`fetchPdFields`, fields.ts): ключ → поле. */
   fields: ReadonlyMap<string, PdField>
+  /** Названия меток персон; организациям не нужны. */
+  labels: PersonLabels
 }
 
 /**
@@ -547,7 +658,7 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
   return { linkedId, row: row ?? null }
 }
 
-/** Проблема PENDING_LINK персоны в проекте больше не о чем (персона удалена или слита). */
+/** Проблемы организации и меток персоны в проекте больше не о чем (персона удалена или слита). */
 function resolvePending(
   issues: PendingIssues,
   entity: PartyEntity,
@@ -555,7 +666,23 @@ function resolvePending(
   projectId: string,
 ) {
   if (entity !== 'contact') return
-  issues.resolve.push({ entity: ISSUE_ENTITY.contact, pipedriveId, projectId, code: PENDING_LINK })
+  const key = { entity: ISSUE_ENTITY.contact, pipedriveId, projectId }
+  issues.resolve.push({ ...key, code: PENDING_LINK }, { ...key, code: PENDING_LABEL })
+}
+
+/**
+ * Метка персоны, названия которой в справочнике ещё нет, — проблема PENDING_LABEL (не блокирующая),
+ * как у сделки (labels.ts): её контакт ночная сверка перепишет уже со свежим справочником.
+ */
+function flagLabels(issues: PendingIssues, pd: PdPerson, projectId: string) {
+  const key = {
+    entity: ISSUE_ENTITY.contact,
+    pipedriveId: pd.pipedriveId,
+    projectId,
+    code: PENDING_LABEL,
+  }
+  if ('label_ids' in pd.unmapped) issues.raise.push({ ...key, blocking: false })
+  else issues.resolve.push(key)
 }
 
 /** Итог записи в одном проекте. */
@@ -720,14 +847,14 @@ export async function upsertOrganization(
 
 /**
  * Телефоны копии — как в Pipedrive (основной — первым): номера, подписи и то, чего CRM не хранит.
- * Уже такие — не переписываются (`false`). Поиск дублей не зовётся.
+ * Уже такие — не переписываются. Поиск дублей не зовётся.
  */
 async function writePhones(
   trx: Transaction<Database>,
   projectId: string,
   contactId: string,
   pd: PdPerson,
-): Promise<boolean> {
+): Promise<void> {
   const rows = pd.phones.map(({ phone, label }, i) => ({
     project_id: projectId,
     contact_id: contactId,
@@ -745,10 +872,21 @@ async function writePhones(
       (old) =>
         old.phone === row.phone && old.label === row.label && old.is_primary === row.is_primary,
     )
-  if (stored.length === rows.length && rows.every(same)) return false
+  if (stored.length === rows.length && rows.every(same)) return
   await trx.deleteFrom('contact_phone').where('contact_id', '=', contactId).execute()
   if (rows.length > 0) await trx.insertInto('contact_phone').values(rows).execute()
-  return true
+}
+
+/** Должность и день рождения копии — как в Pipedrive; уже такие не переписываются. */
+async function writeJobAndBirthday(trx: Transaction<Database>, id: string, pd: PdPerson) {
+  await trx
+    .updateTable('contact')
+    .set({ job_title: pd.jobTitle, birthday: pd.birthday })
+    .where('id', '=', id)
+    .where(
+      sql<boolean>`(job_title, birthday) is distinct from (${pd.jobTitle}, ${pd.birthday}::date)`,
+    )
+    .execute()
 }
 
 /** Email копии — как в Pipedrive (основной — первым); поиск дублей не зовётся. */
@@ -811,24 +949,22 @@ export async function upsertContact(
   raw: unknown,
   targets: readonly ProjectTarget[],
 ): Promise<PartyWrite[]> {
-  const pd = toPerson(raw)
+  const pd = toPerson(raw, ctx.labels)
   const writes: PartyWrite[] = []
   for (const target of targets) {
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
     const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
-      const writeStandard = () =>
-        writeUnmappedSection(
-          trx,
-          'contact',
-          String(pd.pipedriveId),
-          STANDARD_FIELDS_KEY,
-          pd.unmapped,
-        )
       // До строки контакта, как у приёма: иначе разминулись бы с просмотром вебинара, который
       // приходит сейчас (intake/webinar-link.ts).
       const phones = pd.phones.map((key) => key.phone)
       await lockContactKeys({ db: trx, projectId }, phones, pd.emails)
+      const writeSections = async () => {
+        const id = String(pd.pipedriveId)
+        await replaceUnmappedSection(trx, 'contact', id, STANDARD_FIELDS_KEY, pd.unmapped)
+        await replaceUnmappedSection(trx, 'contact', id, CONTACT_INFO_KEY, pd.info)
+        flagLabels(issues, pd, projectId)
+      }
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
       if (row && !isNewer(pd.updatedAt, row.updated_at)) {
@@ -837,11 +973,11 @@ export async function upsertContact(
           const own = { projectId, id: row.id, entity: 'contact' } as const
           await fillCustomValues(trx, own, raw, ctx.fields, issues)
           // Прежняя загрузка писала номера в E.164 без подписи, а непривычные — в служебную
-          // таблицу (тикет 35).
-          if (await writePhones(trx, projectId, row.id, pd)) {
-            await writeStandard()
-            await linkWebinarViews(trx, projectId, row.id)
-          }
+          // таблицу (тикет 35); должность, день рождения, метки и мессенджеры не читала (36).
+          await writePhones(trx, projectId, row.id, pd)
+          await linkWebinarViews(trx, projectId, row.id)
+          await writeJobAndBirthday(trx, row.id, pd)
+          await writeSections()
         }
         // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать.
         if (row.organization_id === null && pd.organizationPipedriveId !== null) {
@@ -866,6 +1002,8 @@ export async function upsertContact(
         last_name: pd.lastName,
         organization_id: organizationId,
         owner_id: owner.ownerId,
+        job_title: pd.jobTitle,
+        birthday: pd.birthday,
         custom: JSON.stringify(mapped.custom),
       }
       let id: string
@@ -889,7 +1027,7 @@ export async function upsertContact(
       await writePhones(trx, projectId, id, pd)
       await replaceEmails(trx, projectId, id, pd)
       await linkWebinarViews(trx, projectId, id)
-      await writeStandard()
+      await writeSections()
       await applySourceTimes(trx, 'contact', id, {
         created_at: pd.createdAt,
         updated_at: pd.updatedAt,
@@ -963,11 +1101,12 @@ async function moveContacts(
 }
 
 /**
- * Объединение персон: сделки (основной контакт), люди задач и заметки проигравшего контакта — на
- * контакт-победителя, до корзины проигравшего (тикет 16, ревью круга 1). Pipedrive переносит их
- * сам, но версия сделки, задачи и заметки при этом может не меняться — опрос и сверка их не
- * перепишут, и сделка осталась бы на контакте в корзине. Человек задачи, который уже есть у
- * задачи победителем, не дублируется.
+ * Объединение персон: сделки (основной контакт и участники), люди задач и заметки проигравшего
+ * контакта — на контакт-победителя, до корзины проигравшего (тикет 16, ревью круга 1). Pipedrive
+ * переносит их сам, но версия сделки, задачи и заметки при этом может не меняться — опрос и сверка
+ * их не перепишут, и сделка осталась бы на контакте в корзине. Человек задачи, который уже есть у
+ * задачи победителем, не дублируется; участник, который у сделки уже участник или основной
+ * контакт, — тоже.
  */
 async function moveContactRefs(
   trx: Transaction<Database>,
@@ -979,6 +1118,17 @@ async function moveContactRefs(
     .set({ primary_contact_id: winner.id })
     .where('primary_contact_id', '=', loser.id)
     .execute()
+  await sql`
+    update deal_participant p set contact_id = ${winner.id}::uuid
+    where p.contact_id = ${loser.id}::uuid
+      and not exists (
+        select 1 from deal_participant o where o.deal_id = p.deal_id and o.contact_id = ${winner.id}::uuid
+      )
+      and not exists (
+        select 1 from deal d where d.id = p.deal_id and d.primary_contact_id = ${winner.id}::uuid
+      )
+  `.execute(trx)
+  await trx.deleteFrom('deal_participant').where('contact_id', '=', loser.id).execute()
   await trx
     .insertInto('task_contact')
     .columns(['project_id', 'task_id', 'contact_id'])

@@ -247,7 +247,7 @@ const indexedDeals = [
 /** Персоны и организации — в проекты их сделок, как первичная загрузка (тикет 09). */
 async function loadParties(rawPersons: unknown[], rawOrganizations: unknown[]) {
   const index = indexDeals(indexedDeals, rawPersons)
-  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: sync.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of rawOrganizations) {
     const id = (raw as { id: number }).id
     await upsertOrganization(

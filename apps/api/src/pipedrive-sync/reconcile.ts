@@ -1,6 +1,7 @@
 import { type Database, withProject } from '@alpi/db'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import type { ArchiveList } from './archive.ts'
+import { participantProjects } from './contacts.ts'
 import { trySyncLock } from './context.ts'
 import { calendarDate } from './deals.ts'
 import {
@@ -16,11 +17,13 @@ import {
   updateTime,
 } from './entities.ts'
 import { queueDealHistory } from './history-state.ts'
+import { DEAL_PRODUCT_ENTITY, PARTICIPANT_ENTITY } from './issues.ts'
 import { trashLinked as trashLead } from './leads.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
-import { sameTime } from './pd-schema.ts'
+import { isNewer, sameTime } from './pd-schema.ts'
 import { type PipelineRow, pipelineRows } from './pipeline-report.ts'
 import {
+  fetchDealParticipants,
   isRefreshEntity,
   logUnwritten,
   mirrorProjects,
@@ -62,6 +65,11 @@ import { projectIds } from './trash-links.ts'
 //   не записи Pipedrive: сверка их не трогает, убирает заглушки загрузка.
 // - Товары сделок пишутся по всем сделкам: удаление строки товара и строка, которую не
 //   записали (товара не было в каталоге), догоняются (долг тикета 12).
+// - Сделка с открытой проблемой (своей, строк товаров, участников), которой нет ни в списке, ни среди
+//   живых копий, перечитывается по id: у удалённой и слитой проблемы закрываются.
+// - Участники сделок (тикет 36) — запрос на сделку, поэтому не у всех (staleParticipants): у сделок без
+//   копии и новее копии, с открытой проблемой участников и у части тех, где их число в CRM не то, что в
+//   Pipedrive. Контакту участника (и его организации) без копии в проекте сделки она пишется.
 // - Лиды (тикет 17): лид по id не перечитывается (клиент не пускает путь с uuid), поэтому
 //   удаление подтверждается двумя сверками подряд: живые копии лидов, которых нет ни в активных,
 //   ни в архивных в этой и в прошлой сверке (`leadsMissing` итога), — в корзину до записи сделок
@@ -84,6 +92,9 @@ export const FAILED_IN_REPORT = 200
 
 /** Сколько исчезнувших из Pipedrive записей сущности перечитывать без подозрений. */
 export const SUSPICIOUS_GONE = 200
+
+/** Сколько сделок без других признаков спрашивать за ночь из-за одного лишь числа участников. */
+export const PARTICIPANTS_SAMPLE = 500
 
 /** Копия записи Pipedrive в проекте CRM. */
 interface Copy {
@@ -179,6 +190,10 @@ async function reconcile(
   }
 
   const failed: RecordFailure[] = []
+  // До контактов: по участникам решается, в каких проектах нужны их копии.
+  const stale = await staleParticipants(opts, ctx)
+  ctx.setList('deal_participants', await fetchDealParticipants(opts, ctx, stale, failed))
+
   const entities: ReconcileEntity[] = []
   entities.push(report('user', (await ctx.users()).result, (await ctx.list('users')).length))
   entities.push(report('dictionary', await entityDef('dictionary').write(ctx)))
@@ -201,6 +216,9 @@ async function reconcile(
       entities.push(report('deal_product', await def.write(ctx), deals.length))
       // Итог по воронкам — после записи всех сделок (и сделок-лидов) с товарами.
       pipelines = await pipelineRows(ctx)
+    } else if (def.name === 'deal_participant') {
+      const asked = (await ctx.list('deal_participants')).length
+      entities.push(report('deal_participant', await def.write(ctx), asked))
     } else if (def.name === 'lead') {
       // Лиды — все (запись по версии): лид, ждавший контакт (PENDING_LINK; досвязывание
       // загрузки лиды не повторяет — id лида uuid), дописывается.
@@ -224,6 +242,56 @@ async function reconcile(
 }
 
 /**
+ * Сделки, чьих участников перечитать: спрашивать всех — до 2,2 млн единиц лимита за ночь.
+ * Обязательно — с открытой проблемой участников, без копии и с версией Pipedrive новее самой новой копии.
+ * Копия новее Pipedrive — её правил человек; копия в корзине — тоже копия: ни та, ни другая не повод
+ * спрашивать каждую ночь. Ещё не больше PARTICIPANTS_SAMPLE сделок, где у живой копии другое число
+ * участников: Pipedrive мог поменять их, не тронув время сделки. Участника, которого добавили или убрали
+ * в CRM, число не прощает никогда, поэтому берутся случайные: иначе каждую ночь спрашивались бы одни и те же.
+ */
+async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<unknown[]> {
+  const issues = await openIssueIds(opts.db, entityDef(PARTICIPANT_ENTITY))
+  const copies = await crmCopies(opts.db, 'deal')
+  const counts = new Map<string, number>()
+  for (const projectId of ctx.projects) {
+    const rows = await withProject(opts.db, projectId, (trx) =>
+      trx
+        .selectFrom('deal_participant')
+        .select(['deal_id', (eb) => eb.fn.countAll<number>().as('n')])
+        .groupBy('deal_id')
+        .execute(),
+    )
+    for (const row of rows) counts.set(row.deal_id, Number(row.n))
+  }
+  const stale: unknown[] = []
+  const differing: unknown[] = []
+  for (const raw of await ctx.list('deals')) {
+    const id = recordId(raw)
+    if (id === null) continue
+    const found = copies.get(id) ?? []
+    // Ссылка могла пережить запись (очистка корзины): копии нет — нет и времени.
+    const times = found.flatMap((c) => (c.updatedAt ? [c.updatedAt.getTime()] : []))
+    const time = updateTime(raw)
+    const changed = time !== null && isNewer(time, new Date(Math.max(...times)))
+    if (issues.has(id) || times.length === 0 || changed) {
+      stale.push(raw)
+      continue
+    }
+    const live = found.filter((c) => c.live)
+    const { participants_count: count, person_id: person } = raw as Record<string, unknown>
+    if (typeof count !== 'number') continue
+    const others = Math.max(0, count - (person ? 1 : 0))
+    if (live.some((c) => (counts.get(c.entityId) ?? 0) !== others)) differing.push(raw)
+  }
+  // Случайные PARTICIPANTS_SAMPLE — перестановкой с конца (Фишер — Йетс).
+  for (let left = PARTICIPANTS_SAMPLE; left > 0 && differing.length > 0; left--) {
+    const at = Math.floor(Math.random() * differing.length)
+    stale.push(...differing.splice(at, 1))
+  }
+  return stale
+}
+
+/**
  * Сверка записей сущности `entity` по копиям CRM: записать заново те, что требуют (needsWrite),
  * и перечитать по id живые копии, которых нет в полном списке Pipedrive.
  */
@@ -237,8 +305,9 @@ async function compare(
   failed: RecordFailure[],
 ): Promise<ReconcileEntity> {
   const records = await ctx.list(list)
-  // Перечитывание сделки заменяет и список товаров: следующему шагу нужен полный.
+  // Перечитывание сделки заменяет и списки товаров и участников: следующим шагам нужны полные.
   const dealProducts = entity === 'deal' ? await ctx.list('deal_products') : []
+  const dealParticipants = entity === 'deal' ? await ctx.list('deal_participants') : []
   const copies = await crmCopies(opts.db, entity)
   if (entity === 'deal') {
     for (const [id, found] of copies) {
@@ -253,6 +322,7 @@ async function compare(
     if (id !== null) pd.set(id, raw)
   }
   const owners = await ownerProjects(ctx, entity)
+  const participating = await missingProjects(ctx, entity)
   const priorities = taskPriorities(entity === 'task' ? await ctx.list('activity_fields') : [])
   /** Номер важности, который ждал справочника, теперь понятен: запись её исправит. */
   const understood = (c: Copy) =>
@@ -264,6 +334,7 @@ async function compare(
     const found = copies.get(id) ?? []
     if (
       found.some(understood) ||
+      participating(id, found) ||
       needsWrite(entity, raw, found, issues.has(id), dealProjects, owners(id, found))
     ) {
       toWrite.add(id)
@@ -302,10 +373,20 @@ async function compare(
     const outcome = await oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id))
     if (outcome !== null) entry.gone[outcome] += 1
   }
+  // Сделка с открытой проблемой, которой нет ни в списке, ни среди живых копий (в CRM её так и не
+  // записали или убрали в корзину): удалённую и слитую перечитывание узнаёт и закрывает её проблемы.
+  const waiting = new Set(entity === 'deal' ? await dealIssueIds(opts.db, issues) : [])
+  for (const id of [...pd.keys(), ...gone]) waiting.delete(id)
+  for (const id of waiting) {
+    await oneRecord(failed, entity, id, () => refreshRecord(opts, ctx, entity, id))
+  }
   // Перечитывание заменило список сущности одной записью: следующим шагам нужен полный.
-  if (gone.length > 0) {
+  if (gone.length + waiting.size > 0) {
     ctx.setList(list, records)
-    if (entity === 'deal') ctx.setList('deal_products', dealProducts)
+    if (entity === 'deal') {
+      ctx.setList('deal_products', dealProducts)
+      ctx.setList('deal_participants', dealParticipants)
+    }
   }
   return entry
 }
@@ -341,6 +422,23 @@ async function ownerProjects(
     }
     return projects
   }
+}
+
+/**
+ * Нет ли у контакта или организации копии в проекте сделки, где он (у организации — её персона) —
+ * участник, по перечитанным сделкам: она нужна, даже если версия записи не менялась.
+ */
+async function missingProjects(
+  ctx: LoadContext,
+  entity: RefreshEntity,
+): Promise<(id: number, copies: Copy[]) => boolean> {
+  if (entity !== 'contact' && entity !== 'organization') return () => false
+  const index = await ctx.index()
+  const routes = await ctx.routes()
+  return (id, copies) =>
+    [...participantProjects(entity, id, index, routes)].some(
+      (project) => ctx.projects.has(project) && !copies.some((c) => c.projectId === project),
+    )
 }
 
 /**
@@ -545,6 +643,13 @@ async function crmCopies(
     }
   }
   return copies
+}
+
+/** id Pipedrive сделок с открытой проблемой: своей (`own`), строк товаров или участников. */
+async function dealIssueIds(db: Kysely<Database>, own: ReadonlySet<number>): Promise<Set<number>> {
+  const lines = await openIssueIds(db, entityDef(DEAL_PRODUCT_ENTITY))
+  const participants = await openIssueIds(db, entityDef(PARTICIPANT_ENTITY))
+  return new Set([...own, ...lines, ...participants])
 }
 
 /** id Pipedrive записей сущности с открытой проблемой — в любом проекте и без проекта. */

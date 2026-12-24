@@ -2,6 +2,7 @@ import {
   type ArchiveList,
   appendList,
   countList,
+  hasList,
   listItems,
   lookupList,
   readList,
@@ -26,6 +27,8 @@ export interface LoadArchive extends ListSource {
   fetch(name: ArchiveList, def: EntityDef, client: LoadClient, ctx: LoadContext): Promise<number>
   /** Дописывает в список записи, которых в нём ещё нет (по id, каждая один раз). */
   append(name: ArchiveList, items: readonly unknown[]): Promise<void>
+  /** Дописывает новые записи, не перечитывая список; списка нет — создаёт. */
+  extend(name: ArchiveList, items: readonly unknown[]): Promise<void>
 }
 
 /** Архив папки `run`; строки с `secret` (токен API) пишутся с `***`. */
@@ -34,7 +37,15 @@ export function loadArchive(root: string, run: string, secret: string): LoadArch
   /** Короткие списки сущности, выгруженные вместе: описания полей и меток — один ответ. */
   let short: { def: EntityDef; lists: Promise<Partial<Record<ArchiveList, unknown[]>>> } | null =
     null
+  const extend = async (name: ArchiveList, items: Iterable<unknown>) => {
+    const known = counts.get(name)
+    const exists = await hasList(root, run, name)
+    const added = await (exists ? appendList : writeList)(root, run, name, items, secret)
+    if (!exists) counts.set(name, added)
+    else if (known !== undefined) counts.set(name, known + added)
+  }
   return {
+    extend,
     async read(name) {
       // Не «прочитать всё-таки целиком»: на полном объёме это гигабайты.
       if (LONG_LISTS.has(name)) throw new Error(`список ${name} читается только по записи`)
@@ -61,9 +72,7 @@ export function loadArchive(root: string, run: string, secret: string): LoadArch
       const fresh = new Map<number | null, unknown>(items.map((raw) => [recordId(raw), raw]))
       for await (const raw of listItems(root, run, name)) fresh.delete(recordId(raw))
       if (fresh.size === 0) return
-      const known = counts.get(name)
-      const added = await appendList(root, run, name, fresh.values(), secret)
-      if (known !== undefined) counts.set(name, known + added)
+      await extend(name, fresh.values())
     },
   }
 }

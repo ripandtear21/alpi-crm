@@ -11,6 +11,7 @@ import {
   PERSONS,
   PIPELINES,
   PRODUCTS,
+  participantItems,
   person,
   STAGES,
   TASK_FIELDS,
@@ -32,6 +33,8 @@ export interface SyncFakeState {
   persons: Map<number, Raw>
   deals: Map<number, Raw>
   dealProducts: Map<number, Raw>
+  /** Участники сделки по её id: персоны, с основным контактом; нет — один он. */
+  participants: Map<number, number[]>
   activities: Map<number, Raw>
   notes: Map<number, Raw>
   /** Лиды (id — uuid): активные и архивные (`is_archived`). */
@@ -101,6 +104,7 @@ export function fakeSyncPipedrive(): SyncFake {
     persons: byIdMap([...PERSONS, person(FAKE_LEAD_PERSON)]),
     deals: byIdMap(DEALS),
     dealProducts: byIdMap(DEAL_PRODUCTS),
+    participants: new Map(),
     activities: byIdMap(ACTIVITIES),
     notes: byIdMap(NOTES),
     leads: new Map([[FAKE_LEAD_ID, lead(FAKE_LEAD_ID)]]),
@@ -140,8 +144,21 @@ export function fakeSyncPipedrive(): SyncFake {
       const cursorList = (items: unknown[]) => ok(items, { next_cursor: null })
       const v1List = (items: unknown[]) =>
         ok(items, { pagination: { more_items_in_collection: false } })
-      const deals = [...state.deals.values()]
+      // Число участников Pipedrive считает сам.
+      const counted = (deal: Raw): Raw => {
+        const own = state.participants.get(Number(deal.id))
+        return own ? { ...deal, participants_count: own.length } : deal
+      }
+      const deals = [...state.deals.values()].map(counted)
 
+      const participants = /^\/v1\/deals\/(\d+)\/participants$/.exec(path)
+      if (participants) {
+        const id = Number(participants[1])
+        const deal = state.deals.get(id) ?? state.byId.get(`deals/${id}`)
+        if (!deal) return new Response('{}', { status: 404 })
+        const main = deal.person_id ? [Number(deal.person_id)] : []
+        return v1List(participantItems(state.participants.get(id) ?? main))
+      }
       const one = /^\/(?:api\/v2|v1)\/(persons|organizations|deals|activities|notes)\/(\d+)$/.exec(
         path,
       )
@@ -149,7 +166,7 @@ export function fakeSyncPipedrive(): SyncFake {
         const kind = one[1] ?? ''
         const id = Number(one[2])
         const override = state.byId.get(`${kind}/${id}`)
-        if (override) return ok(override)
+        if (override) return ok(kind === 'deals' ? counted(override) : override)
         const lists: Record<string, Map<number, Raw>> = {
           persons: state.persons,
           organizations: state.organizations,
@@ -158,7 +175,9 @@ export function fakeSyncPipedrive(): SyncFake {
           notes: state.notes,
         }
         const found = lists[kind]?.get(id)
-        return found ? ok(found) : new Response('{}', { status: 404 })
+        return found
+          ? ok(kind === 'deals' ? counted(found) : found)
+          : new Response('{}', { status: 404 })
       }
       const leads = [...state.leads.values()]
       const lists: Record<string, () => Response> = {

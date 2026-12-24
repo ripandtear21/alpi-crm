@@ -226,12 +226,18 @@ Code: `apps/api/src/intake/webinar-link.ts:174-207` · key lines: 176, 177, 183,
 
 ## 7. Загрузка из Pipedrive зовёт ту же привязку
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:828-832` · key lines: 831
+Code: `apps/api/src/pipedrive-sync/contacts.ts:958-968` · key lines: 961
 ```ts
       // До строки контакта, как у приёма: иначе разминулись бы с просмотром вебинара, который
       // приходит сейчас (intake/webinar-link.ts).
       const phones = pd.phones.map((key) => key.phone)
       await lockContactKeys({ db: trx, projectId }, phones, pd.emails)
+      const writeSections = async () => {
+        const id = String(pd.pipedriveId)
+        await replaceUnmappedSection(trx, 'contact', id, STANDARD_FIELDS_KEY, pd.unmapped)
+        await replaceUnmappedSection(trx, 'contact', id, CONTACT_INFO_KEY, pd.info)
+        flagLabels(issues, pd, projectId)
+      }
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
 ```
 

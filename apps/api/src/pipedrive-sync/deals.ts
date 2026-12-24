@@ -19,6 +19,7 @@ import {
   DEAL_PRODUCT_ENTITY,
   DEAL_REJECTED_ISSUES,
   newIssues,
+  PARTICIPANT_ENTITY,
   PENDING_LABEL,
   PENDING_LINK,
   type PendingIssues,
@@ -326,8 +327,8 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
 type DealRow = NonNullable<Awaited<ReturnType<typeof dealRow>>>
 
 /**
- * Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES) и отказ DP001 её строк товаров
- * (PRODUCT_ARCHIVED) в проекте транзакции; с версией
+ * Закрывает открытые проблемы сделки (DEAL_ISSUE_CODES), её строк товаров (PENDING_LINK, отказ
+ * DP001) и участников (PENDING_LINK) в проекте транзакции; с версией
  * `version` — только проблемы без версии или не новее её (тикет 16): проблему, которую подняла
  * более новая версия, старая не закрывает.
  */
@@ -342,15 +343,32 @@ async function resolveDealIssues(
     .where((eb) =>
       eb.or([
         eb.and([eb('entity', '=', ENTITY), eb('code', 'in', [...DEAL_ISSUE_CODES])]),
-        // Отказ DP001 строк товаров (тикет 21): сделка ушла из проекта (удалена, слита,
-        // перенесена) — её строки здесь больше не пишутся, и сверка ушедшую сделку не перечитает.
-        eb.and([eb('entity', '=', DEAL_PRODUCT_ENTITY), eb('code', '=', PRODUCT_ARCHIVED)]),
+        // Проблемы строк товаров (тикет 21) и участников (тикет 36): сделка ушла из проекта (удалена,
+        // слита, перенесена) — их здесь больше не пишут, и сверка ушедшую сделку не перечитает.
+        eb.and([
+          eb('entity', '=', DEAL_PRODUCT_ENTITY),
+          eb('code', 'in', [PENDING_LINK, PRODUCT_ARCHIVED]),
+        ]),
+        eb.and([eb('entity', '=', PARTICIPANT_ENTITY), eb('code', '=', PENDING_LINK)]),
       ]),
     )
     .where('pipedrive_id', '=', String(pipedriveId))
     .where('resolved_at', 'is', null)
     .where(notNewerThan(version))
     .execute()
+}
+
+/**
+ * Закрывает проблемы сделки без проекта: воронка без маршрута, строки товаров и участники, которым
+ * некуда было лечь. Для сделки, которой в Pipedrive больше нет или чью воронку не переносят. `db` —
+ * и транзакция: одним запросом, вместе с её записью.
+ */
+async function resolveAccountIssues(db: Kysely<Database>, pipedriveId: number): Promise<void> {
+  await sql`
+    select pipedrive_account_issue_resolve(k.entity, ${String(pipedriveId)}, k.code, null)
+    from (values (${ENTITY}, ${NO_ROUTE}), (${DEAL_PRODUCT_ENTITY}, ${PENDING_LINK}),
+      (${PARTICIPANT_ENTITY}, ${PENDING_LINK})) k(entity, code)
+  `.execute(db)
 }
 
 /** Есть ли открытые проблемы сделки (DEAL_ISSUE_CODES) в проекте транзакции. */
@@ -400,7 +418,7 @@ async function retireCopy(
  * закрываются, и когда копии нет (сделку там так и не записали); не закрываются, если копия
  * новее версии `updatedAt` — сделка там жива, проблемы её. Закрываются только проблемы не новее
  * `updatedAt` (версия у проблемы — тикет 16): проблему более новой версии, которую не записали,
- * повтор этой не закрывает.
+ * повтор этой не закрывает. При удалении — и проблемы без проекта.
  */
 async function retireIn(
   db: Kysely<Database>,
@@ -413,7 +431,10 @@ async function retireIn(
     const row = await dealRow(trx, pipedriveId)
     const outcome = row ? await retireCopy(trx, row, pipedriveId, updatedAt, deletion) : 'skipped'
     const newer = row !== null && updatedAt !== null && isNewer(row.updated_at, updatedAt)
-    if (!newer) await resolveDealIssues(trx, pipedriveId, updatedAt)
+    if (!newer) {
+      await resolveDealIssues(trx, pipedriveId, updatedAt)
+      if (deletion) await resolveAccountIssues(trx, pipedriveId)
+    }
     return { id: row?.id ?? null, outcome }
   })
 }
@@ -797,7 +818,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
       ctx.skippedPipelines?.has(pd.pipelinePipedriveId) &&
       !(await hasLiveCopy(ctx, pd.pipedriveId))
     ) {
-      await resolveIssue(ctx.db, dealKey(null, pd.pipedriveId, NO_ROUTE))
+      await resolveAccountIssues(ctx.db, pd.pipedriveId)
       for (const projectId of await projectIds(ctx.db, ctx.projects)) {
         await withSyncProject(ctx.db, projectId, (trx) =>
           resolveDealIssues(trx, pd.pipedriveId, pd.updatedAt),
@@ -936,7 +957,10 @@ export async function mergeLinked(
       entity: ENTITY,
       row: dealRow,
       // И в проекте без копии проигравшей: там могла остаться проблема её последней версии.
-      beforeLinkCheck: (trx, loser) => resolveDealIssues(trx, loser),
+      beforeLinkCheck: async (trx, loser) => {
+        await resolveDealIssues(trx, loser)
+        await resolveAccountIssues(trx, loser)
+      },
       beforeTrash: async (trx, loser, winner) => {
         await trx
           .updateTable('task')
