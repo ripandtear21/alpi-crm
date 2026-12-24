@@ -239,6 +239,49 @@ export function checkCustom(
   return ok(write)
 }
 
+/** Значения одной записи, которые встанут в новую (copyableCustom), и чего в них нет. */
+export interface CopyableCustom {
+  input: CustomValues
+  /** Поле скрыто от роли или только для чтения, в архиве, удаляется, меняет тип. */
+  fieldsDropped: boolean
+  /** Значение больше не ставится: вариант в архиве, участник отключён. */
+  valuesDropped: boolean
+}
+
+/**
+ * Значения `source` записи для новой записи той же сущности (копия сделки, тикет crm-deals/32):
+ * остаётся то, что автор запроса мог бы ввести сам, — по одному коду, теми же правилами checkCustom.
+ * У поля со списком остаются варианты, которые ещё ставятся. Что именно не вошло, ответ не называет:
+ * поле могло быть скрыто от роли.
+ */
+export async function copyableCustom(
+  viewer: FieldViewer,
+  entity: FieldEntity,
+  source: CustomValues,
+): Promise<CopyableCustom> {
+  const rules = await loadCustomRules(viewer, entity, [source])
+  const input: CustomValues = {}
+  let fieldsDropped = false
+  let valuesDropped = false
+  for (const [code, value] of Object.entries(source)) {
+    const checked = checkCustom(rules, {}, { [code]: value })
+    if (checked.ok) {
+      input[code] = value
+      continue
+    }
+    if (checked.code !== 'CUSTOM_FIELD_INVALID') {
+      fieldsDropped = true
+      continue
+    }
+    valuesDropped = true
+    const rest = Array.isArray(value)
+      ? value.filter((item) => checkCustom(rules, {}, { [code]: [item] }).ok)
+      : []
+    if (rest.length > 0) input[code] = rest
+  }
+  return { input, fieldsDropped, valuesDropped }
+}
+
 /** Есть ли что писать в `custom`. */
 export function changesCustom(write: CustomWrite): boolean {
   return write.changes.length > 0

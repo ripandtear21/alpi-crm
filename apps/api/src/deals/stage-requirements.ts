@@ -34,7 +34,10 @@ export const CUSTOM_FIELD_REQUIREMENTS: StageRequirements = {
   },
 }
 
-/** Требований нет (тесты, которым обязательность не нужна). */
+/**
+ * Требований нет: копия сделки (тикет crm-deals/32) — незаполненное её не останавливает, карточка
+ * показывает его, как у других сделок, — и тесты, которым обязательность не нужна.
+ */
 export const NO_STAGE_REQUIREMENTS: StageRequirements = {
   async missingFields() {
     return NOTHING_MISSING

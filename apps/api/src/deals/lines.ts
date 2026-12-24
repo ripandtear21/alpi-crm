@@ -55,6 +55,7 @@ import {
 // - Создание сделки принимает строки сразу (`products` в `POST /v1/deals`, тикет crm-deals/31) — с
 //   теми же правами и проверками. Отказ называет строку: `details.path` — `products.<номер с
 //   нуля>.<поле>`. В историю они, как и остальные поля новой сделки, не пишутся.
+// - Копия сделки и допродажа с товарами (тикет crm-deals/32) берут строки исходной: linesToCopy.
 
 const invalid = (path: string) => refuse(400, 'INVALID_DEAL', { path })
 
@@ -180,8 +181,51 @@ async function changeLines(
   return ok({ ...after, updatedAt: new Date(updated_at).toISOString() })
 }
 
-/** Новая строка; цены нет — из каталога. */
-export type NewLine = LineInput & { productId: string; quantity: number }
+/**
+ * Новая строка; цены нет — из каталога. `stored` — строка другой сделки проекта (linesToCopy): скидка
+ * уже записана и проверку новой строки не проходит заново.
+ */
+export type NewLine = LineInput & { productId: string; quantity: number; stored?: true }
+
+/**
+ * Строки сделки `dealId` для копии и допродажи (тикет crm-deals/32): те же количество, цена, скидка,
+ * налог и примечание, в том же порядке. Строк с архивным товаром нет — `dropped`. Скидка, которая уже не
+ * помещается в строку (цену снизил перенос), копируется как есть.
+ */
+export async function linesToCopy(
+  ctx: DealContext,
+  dealId: string,
+): Promise<{ lines: NewLine[]; dropped: boolean }> {
+  const rows = await ctx.db
+    .selectFrom('deal_product')
+    .select(['product_id', 'comment'])
+    .select(LINE_AMOUNT_COLUMNS)
+    .where('deal_id', '=', dealId)
+    .orderBy('created_at')
+    .orderBy('id')
+    .execute()
+  if (rows.length === 0) return { lines: [], dropped: false }
+  const live = await ctx.db
+    .selectFrom('product')
+    .select('id')
+    .where('id', 'in', [...new Set(rows.map((row) => row.product_id))])
+    .where('archived_at', 'is', null)
+    .orderBy('id')
+    .forShare()
+    .execute()
+  const ids = new Set(live.map((product) => product.id))
+  const lines = rows
+    .filter((row) => ids.has(row.product_id))
+    .map(
+      (row): NewLine => ({
+        productId: row.product_id,
+        ...lineAmounts(row),
+        comment: row.comment,
+        stored: true,
+      }),
+    )
+  return { lines, dropped: lines.length < rows.length }
+}
 
 function parseNewLine(body: Record<string, unknown>): Result<NewLine> {
   const line = parseLine(body, ['productId', ...LINE_VALUE_FIELDS])
@@ -258,12 +302,14 @@ async function insertLines(
     if (product.archived_at !== null) return { index, refusal: refuse(422, 'PRODUCT_ARCHIVED') }
     const price = line.unitPrice ?? product[PRICE_COLUMN[deal.currency]]
     if (price === null) return { index, refusal: refuse(422, 'PRICE_REQUIRED') }
-    const checked = checkDiscount({
-      quantity: line.quantity,
-      unitPrice: Number(price),
-      discount: line.discount ?? 0,
-      discountType: line.discountType ?? 'percentage',
-    })
+    const checked = line.stored
+      ? ok(null)
+      : checkDiscount({
+          quantity: line.quantity,
+          unitPrice: Number(price),
+          discount: line.discount ?? 0,
+          discountType: line.discountType ?? 'percentage',
+        })
     if (!checked.ok) return { index, refusal: checked }
     rows.push({
       project_id: ctx.projectId,
