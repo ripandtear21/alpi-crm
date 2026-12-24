@@ -151,7 +151,9 @@ describe('имена ответственных без права «корист
     expect(await recordOwnerName(mate, 'contacts', outsider.id)).toEqual(['Чужа Вигадана'])
     // Владелец без контактов в охвате менеджера — строки и имени нет.
     expect(await recordOwnerName(mate, 'contacts', lead.id)).toEqual([])
-    expect(await recordOwnerName(outsider, 'contacts', outsider.id)).toEqual([])
+    // Владелец видит свой контакт, хотя сделка на нём чужая (тикет crm-deals/30), — и только его.
+    expect(await recordOwnerName(outsider, 'contacts', outsider.id)).toEqual(['Чужа Вигадана'])
+    expect(await dealOwnerName(outsider, mate.id)).toEqual([])
   })
 
   it('организация: охвата нет — имя владельца видно каждому, кто смотрит организации', async () => {

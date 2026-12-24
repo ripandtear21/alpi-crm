@@ -71,6 +71,7 @@ export function createFakeDuplicatesApi(
         emails: [],
         deals: 2,
         participations: 0,
+        dealsHidden: false,
         notes: 1,
         files: 0,
         tasks: 4,

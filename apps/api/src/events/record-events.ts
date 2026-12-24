@@ -144,7 +144,7 @@ async function emitRecordEvents(db: Kysely<Database>): Promise<void> {
   const covered = await coveredIds(db, pending)
   const events: { record: Edited; kind: 'trashed' | 'restored' | 'updated' }[] = []
   for (const record of edited) {
-    // Корзину заметки пишет trash/attached.ts: её удаление руками истории не оставляет.
+    // Корзину заметки пишет trash/attached.ts: откат кладёт туда и без строки истории.
     const trash = record.entity === 'note' ? undefined : record.net.get('deletedAt')
     if (trash && trash.before === null) events.push({ record, kind: 'trashed' })
     else if (trash && trash.after === null) events.push({ record, kind: 'restored' })

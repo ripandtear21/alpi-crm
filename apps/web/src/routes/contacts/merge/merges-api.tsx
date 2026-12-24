@@ -36,15 +36,17 @@ export interface MergePreview {
   fields: { field: string; value: unknown }[]
   phones: string[]
   emails: string[]
+  /** Сделки, которые пользователь видит (тикет crm-deals/30). */
   deals: number
   participations: number
+  /** Перейдут и закрытые от него сделки; сколько — API не говорит. */
+  dealsHidden: boolean
   notes: number
   files: number
   /** Задачи, которые пользователь видит (тикет crm-pipedrive-look/88). */
   tasks: number
   /** Перейдут и закрытые от него задачи; сколько — API не говорит. */
   tasksHidden: boolean
-  dealsOutOfScope: number
   duplicateMarkCleared: boolean
   /**
    * Открытые сделки обоих, которые пользователь вправе объединить в том же действии, — по

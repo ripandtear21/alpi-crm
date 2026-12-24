@@ -63,6 +63,7 @@ import {
   type DependentRefusal,
   NO_CONTACT_DEPENDENTS,
 } from './dependents.ts'
+import { type ContactRegistrations, contactRegistrations, hasHiddenRecords } from './hidden.ts'
 import {
   type Ctx,
   fail,
@@ -150,7 +151,11 @@ import { contactScopePredicate } from './scope.ts'
 //   (contacts/openapi.ts); удаление, восстановление и PUT — только сессия. «Свои» контакты
 //   ключа — созданные им (contacts/scope.ts).
 // - Владелец (`ownerId`, тикет crm-pipedrive-look/46, contacts/owner.ts): действующий участник
-//   проекта или null, ставит его тот, кто может создавать и изменять контакт; охват не меняет.
+//   проекта или null, ставит его тот, кто может создавать и изменять контакт. Владельцу и его
+//   команде контакт виден и доступен для изменения (contacts/scope.ts; тикет crm-deals/30), поэтому
+//   сам себе чужой контакт никто не откроет: сменить владельца может лишь тот, кто его уже меняет.
+// - Сделки, задачи и заявки контакта, закрытые от читающего, карточка называет одним признаком
+//   `hasHiddenRecords` — без чисел и названий (contacts/hidden.ts).
 
 export type ContactsErrorCode =
   | 'PERMISSION_DENIED'
@@ -211,7 +216,7 @@ export interface ContactView {
   custom: CustomValues
   /**
    * Владелец контакта (тикет crm-pipedrive-look/46, contacts/owner.ts): участник проекта; null —
-   * нет. На охват видимости не влияет.
+   * нет. Контакт — в его охвате (contacts/scope.ts, OWNER_RULE).
    */
   ownerId: string | null
   /**
@@ -224,10 +229,12 @@ export interface ContactView {
   updatedAt: string
 }
 
-/** Контакт в ответе на запрос по id: ещё и данные Pipedrive, которым в CRM нет поля. */
+/** Контакт в ответе на запрос по id: ещё и данные Pipedrive и признак закрытых записей. */
 export interface ContactCardView extends ContactView {
   /** Метки и мессенджеры персоны, только для чтения (pipedrive-info.ts); null — их нет. */
   fromPipedrive: ContactPipedriveInfo | null
+  /** Есть сделки, задачи или заявки контакта, закрытые от читающего (contacts/hidden.ts). */
+  hasHiddenRecords: boolean
 }
 
 /** Контакт в ответе на создание, изменение и восстановление. */
@@ -593,9 +600,13 @@ export async function contactView(
   return view
 }
 
-/** Карточка контакта `view`, найденного в охвате чтения: ещё и блок «Из Pipedrive». */
+/** Карточка контакта `view`, найденного в охвате чтения: ещё и то, чего нет в списках. */
 async function contactCard(ctx: ContactContext, view: ContactView): Promise<ContactCardView> {
-  return { ...view, fromPipedrive: await contactPipedriveInfo(ctx.db, view.id) }
+  return {
+    ...view,
+    fromPipedrive: await contactPipedriveInfo(ctx.db, view.id),
+    hasHiddenRecords: await hasHiddenRecords(ctx, view.id),
+  }
 }
 
 /** Ответ на запись контакта: карточка и подсказка, у кого ещё есть его номера. */
@@ -1096,26 +1107,22 @@ export async function restoreContact(
 }
 
 /** Что спросить до удаления контакта в корзину (`GET /v1/contacts/:id/removal`). */
-export interface ContactRemoval {
+export interface ContactRemoval extends ContactRegistrations {
   /** Сделки, где контакт основной. */
   deals: { id: string; title: string }[]
   /** Что можно сделать со сделками: `keep` — оставить без контакта, `trash` — удалить вместе с ним. */
   choices: readonly DealsChoice[]
-  /** Сколько заявок сотрётся, если потом удалить контакт из корзины окончательно. */
-  registrations: number
 }
 
-/** Право и отказы — как у самого удаления; ничего не меняет. */
+/**
+ * Право и отказы — как у самого удаления; ничего не меняет. `registrations` — заявки, которые
+ * сотрутся, если потом удалить контакт из корзины окончательно.
+ */
 async function contactRemoval(ctx: ContactContext, id: string): Promise<Result<ContactRemoval>> {
   const found = await removable(ctx, id)
   if (!found.ok) return found
   const { records, choices } = found.value
-  const { registrations } = await ctx.db
-    .selectFrom('registration')
-    .select(sql<number>`count(*)::int`.as('registrations'))
-    .where('contact_id', '=', id)
-    .executeTakeFirstOrThrow()
-  return ok({ deals: dealRefs(records), choices, registrations })
+  return ok({ deals: dealRefs(records), choices, ...(await contactRegistrations(ctx, id)) })
 }
 
 /**

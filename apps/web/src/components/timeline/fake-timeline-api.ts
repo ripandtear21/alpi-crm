@@ -4,6 +4,7 @@ import type { Task } from '../task-form/tasks-api.ts'
 import {
   MAX_PINNED_NOTES,
   type Note,
+  type NoteVersion,
   type TimelineApi,
   TimelineApiError,
   type TimelineEntity,
@@ -24,6 +25,8 @@ import {
 // Закреплённые заметки (тикет crm-pipedrive-look/32) — `pinned`: id заметки → время закрепления.
 // Как API: закрепить можно любую заметку, не больше MAX_PINNED_NOTES (422 PIN_LIMIT_REACHED),
 // заметки нет — 404 NOTE_NOT_FOUND; повтор ничего не меняет; удалённая заметка открепляется.
+//
+// Правка заметки (тикет crm-deals/30) ставит `editedAt` и имя `actor`, прежний текст — в `versions`.
 
 export interface FakeTimelineApi extends TimelineApi {
   items: TimelineItem[]
@@ -35,6 +38,8 @@ export interface FakeTimelineApi extends TimelineApi {
   calls: { deleteTask: string[] }
   /** Закреплённые заметки: id → pinnedAt. */
   pinned: Map<string, string>
+  /** Прежние тексты заметок, новые правки сверху: id заметки → версии. */
+  versions: Map<string, NoteVersion[]>
 }
 
 let counter = 0
@@ -109,6 +114,8 @@ export function fakeTimelineApi(
       authorName: item.actorName,
       createdAt: item.occurredAt,
       updatedAt: item.note?.updatedAt ?? item.occurredAt,
+      editedAt: item.note?.editedAt ?? null,
+      editedByName: item.note?.editedByName ?? null,
       pinnedAt: api.pinned.get(item.id) ?? null,
       truncated: false,
     }
@@ -117,6 +124,7 @@ export function fakeTimelineApi(
   const api: FakeTimelineApi = {
     items: structuredClone(items),
     pinned: new Map(),
+    versions: new Map(),
     uploads: [],
     actor: { id: 'user-1', name: 'Власник' },
     deletedTasks: [],
@@ -157,7 +165,26 @@ export function fakeTimelineApi(
     },
     async updateNote(_projectId, _entity, _id, noteId, text) {
       const found = note(noteId)
-      found.note = { text, truncated: false, updatedAt: new Date().toISOString() }
+      const at = new Date().toISOString()
+      const before = found.note?.text ?? ''
+      // Как API: тот же текст — не правка.
+      if (before === text) {
+        found.note = { ...found.note, text, truncated: false, updatedAt: at }
+        return
+      }
+      const version = { id: fakeId(), text: before, changedAt: at, changedByName: api.actor.name }
+      api.versions.set(noteId, [version, ...(api.versions.get(noteId) ?? [])])
+      found.note = {
+        text,
+        truncated: false,
+        updatedAt: at,
+        editedAt: at,
+        editedByName: api.actor.name,
+      }
+    },
+    async noteVersions(_projectId, _entity, _id, noteId) {
+      note(noteId)
+      return { items: structuredClone(api.versions.get(noteId) ?? []), nextCursor: null }
     },
     async deleteNote(_projectId, _entity, _id, noteId) {
       note(noteId)

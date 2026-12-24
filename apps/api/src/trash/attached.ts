@@ -5,9 +5,10 @@ import { emitFileEvent, emitNoteEvent } from '../events/attached-events.ts'
 import { trashedBy } from './mark.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
-// кладёт откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05) и удаление ключом
+// кладёт откат операции (движок — apps/api/src/history/undo, тикеты 03 и 05), удаление ключом
 // (notes/notes.ts, тикет crm-history/12; files/files.ts, тикет crm-integrations-api/30; кто
-// положил — deleted_by_api_key_id, migrations/0034 и 0086); удаление руками стирает сразу. В корзине
+// положил — deleted_by_api_key_id, migrations/0034 и 0086) и удаление заметки руками (тикет
+// crm-deals/30; кто положил — deleted_by); файл удаление руками стирает сразу. В корзине
 // заметка и файл не видны в ленте, в списках и по id (404), файл не скачивается. Вернуть и стереть
 // окончательно — маршруты записи (`/v1/<раздел>/:id/notes/:noteId/restore` и `…/permanent`, то же
 // у файлов), через 30 дней стирает задача очистки (trash/purgers.ts).

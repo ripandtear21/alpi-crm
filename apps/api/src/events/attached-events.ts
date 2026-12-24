@@ -1,11 +1,11 @@
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { emitEvent } from './emit.ts'
 
-// События заметок и файлов, у которых нет строки в истории изменений (тикет
-// crm-integrations-api/32): создание, удаление и закрепление. Текст заметки в истории есть, и о его
-// правке пишет events/record-events.ts. Факты — id заметки или файла и записи, к которой они
-// прикреплены: без неё их по API не прочитать (`/v1/deals/:id/notes/:noteId`). Текста и названия
-// файла в событии нет.
+// События заметок и файлов, которых не вывести из истории изменений (тикет
+// crm-integrations-api/32): создание, закрепление и удаление — откат убирает созданное в корзину без
+// строки истории. О правке текста заметки пишет events/record-events.ts. Факты — id заметки или
+// файла и записи, к которой они прикреплены: без неё их по API не прочитать
+// (`/v1/deals/:id/notes/:noteId`). Текста и названия файла в событии нет.
 
 /** Запись, к которой прикреплены заметка или файл: заполнен один из id. */
 export interface AttachedTo {
@@ -40,16 +40,15 @@ export async function emitFileEvent(
   await emitEvent(author, `file.${kind}`, { file_id: id, ...targets(to) })
 }
 
-/** Поле `field` заметки изменилось, а в историю это не пишется. */
-export async function emitNoteUpdated(
+/** Заметку закрепили или открепили. */
+export async function emitNotePinned(
   author: ChangeAuthor,
   id: string,
   to: AttachedTo,
-  field: 'text' | 'pinnedAt',
 ): Promise<void> {
   await emitEvent(author, 'note.updated', {
     note_id: id,
     ...targets(to),
-    changed_fields: [field],
+    changed_fields: ['pinnedAt'],
   })
 }
