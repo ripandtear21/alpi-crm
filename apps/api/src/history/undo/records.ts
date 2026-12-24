@@ -42,9 +42,10 @@ function stateOf(row: {
 }
 
 /** Действие части системы, которое нужно для `purpose`: вернуть поля — изменять, убрать — удалять. */
-const actionFor = (purpose: UndoPurpose) => (purpose === 'trash' ? 'delete' : 'edit')
+export const actionFor = (purpose: UndoPurpose) => (purpose === 'trash' ? 'delete' : 'edit')
 
-function dealContext(trx: Transaction<Database>, ctx: UndoContext): DealContext {
+/** Контекст функций сделок от имени того, кто откатывает. */
+export function dealContext(trx: Transaction<Database>, ctx: UndoContext): DealContext {
   const { permissions } = ctx.access
   return {
     db: trx,

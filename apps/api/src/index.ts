@@ -6,6 +6,7 @@ import { createAddressWatch } from './auth/client-address.ts'
 import type { BulkActionRegistry } from './bulk/registry.ts'
 import { readApiEnv } from './config.ts'
 import { DEAL_BULK_REGISTRY } from './deals/bulk.ts'
+import { DEAL_CHANGE_REGISTRY } from './deals/bulk-change.ts'
 import { TRANSFER_DEALS_ACTION, transferDeals } from './deals/transfer.ts'
 import { UNDO_REGISTRY } from './history/bulk-undo/registry.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from './history/undo/action.ts'
@@ -44,6 +45,7 @@ const bulkActions: BulkActionRegistry = new Map([
   [TRANSFER_DEALS_ACTION, transferDeals],
   [MEMBER_TRANSFER_ACTION, transferMemberRecords],
   ...DEAL_BULK_REGISTRY,
+  ...DEAL_CHANGE_REGISTRY,
   // Откат — внутреннее действие: запускает движок отката, не POST /v1/bulk-jobs.
   [HISTORY_UNDO_ACTION, undoBulkAction(undoHandlers)],
 ])

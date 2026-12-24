@@ -30,7 +30,7 @@ import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 // многоточием), ответственный (смена — из меню у имени), «Виграно» / «Програно» или статус с
 // «Відкрити знову» и «Створити допродаж», «…» (архив, удаление); 2) путь этапов на всю ширину —
 // нажатие меняет этап; 3) «Воронка → Етап» — смена воронки (тикет crm-pipedrive-look/53).
-// Отказ 422 смены этапа или выигрыша о незаполненных обязательных полях (тикет crm-fields/04)
+// Отказ 422 смены этапа, переноса или выигрыша о незаполненных обязательных полях (тикет crm-fields/04)
 // открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями. После
 // выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08). У проигранной
 // — причина (из справочника или свободная) на плашке и комментарий под «Воронка → Етап»
@@ -44,7 +44,7 @@ const QUEUE = ''
 type Opened = 'win' | 'lose' | 'upsell' | 'move' | 'remove' | 'merge' | null
 
 /** Действие, которое может потребовать обязательные поля: значения формы уходят с ним. */
-type Placing = (custom?: CustomValues) => Promise<DealCard>
+export type Placing = (custom?: CustomValues) => Promise<DealCard>
 
 /** Открытая форма заполнения. */
 interface Filling {
@@ -96,7 +96,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const id = deal.id
 
   /**
-   * Смена этапа или выигрыш: отказ о незаполненных обязательных полях открывает форму, её
+   * Смена этапа, перенос или выигрыш: отказ о незаполненных обязательных полях открывает форму, её
    * «Зберегти» повторяет действие со значениями; другой отказ — ответом.
    */
   const tryPlace = async (
@@ -243,7 +243,13 @@ export function DealHeader({ card }: { card: DealCardModel }) {
       )}
       {opened === 'lose' && <LoseDialog card={card} onClose={close} />}
       {opened === 'upsell' && <UpsellDialog card={card} onClose={close} />}
-      {opened === 'move' && <MoveDialog card={card} onClose={close} />}
+      {opened === 'move' && (
+        <MoveDialog
+          card={card}
+          place={(stage, action) => tryPlace(t('fill.stage', { stage }), action)}
+          onClose={close}
+        />
+      )}
       {opened === 'remove' && <DeleteDialog card={card} onClose={close} />}
       {opened === 'merge' && (
         <MergeDealDialog projectId={projectId} deal={deal} onClose={close} onMerged={merged} />

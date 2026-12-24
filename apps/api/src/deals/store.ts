@@ -10,7 +10,7 @@ import {
 } from '@alpi/shared'
 import { type Kysely, type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
-import type { ChangeAuthor } from '../change-log/record.ts'
+import { type ChangeAuthor, diffFields, type FieldChange } from '../change-log/record.ts'
 import { type ContactsErrorCode, pipedriveIds } from '../contacts/contacts.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
 import type { FieldViewer } from '../fields/access.ts'
@@ -482,6 +482,43 @@ export function lineAmounts(
   }
 }
 
+/** Поля ответа, которые лежат в самой строке сделки: без запросов к базе. */
+function rowFields(row: DealRow) {
+  return {
+    id: row.id,
+    title: row.title,
+    pipelineId: row.pipeline_id,
+    stageId: row.stage_id,
+    status: row.status as DealStatus,
+    lostReasonId: row.lost_reason_id,
+    lostReasonText: row.lost_reason_text,
+    lostComment: row.lost_comment,
+    amount: Number(row.amount),
+    currency: row.currency as DealCurrency,
+    ownerId: row.owner_id,
+    primaryContactId: row.primary_contact_id,
+    organizationId: row.organization_id,
+    wonAt: isoOrNull(row.won_at),
+    lostAt: isoOrNull(row.lost_at),
+    stageChangedAt: iso(row.stage_changed_at),
+    expectedCloseDate: row.expected_close_date,
+    archivedAt: isoOrNull(row.archived_at),
+    deletedAt: isoOrNull(row.deleted_at),
+    createdBy: row.created_by,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  }
+}
+
+/**
+ * «Было → стало» между двумя состояниями строки сделки (LOGGED_FIELDS). Участники живут в своей таблице
+ * и пишутся отдельно (deals.ts, changeParticipants).
+ */
+export function rowChanges(before: DealRow, after: DealRow): FieldChange[] {
+  const fields = LOGGED_FIELDS.filter((field) => field !== 'participants')
+  return diffFields(rowFields(before), rowFields(after), fields)
+}
+
 /**
  * Ответ API для строк сделок: участники, строки товаров, метки и id Pipedrive — одним запросом на
  * всех.
@@ -537,28 +574,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
   const labels = await dealLabelIds(db, ids)
   const pipedrive = await pipedriveIds(db, 'deal', ids)
   return rows.map((row, index) => ({
-    id: row.id,
-    title: row.title,
-    pipelineId: row.pipeline_id,
-    stageId: row.stage_id,
-    status: row.status as DealStatus,
-    lostReasonId: row.lost_reason_id,
-    lostReasonText: row.lost_reason_text,
-    lostComment: row.lost_comment,
-    amount: Number(row.amount),
-    currency: row.currency as DealCurrency,
-    ownerId: row.owner_id,
-    primaryContactId: row.primary_contact_id,
-    organizationId: row.organization_id,
-    wonAt: isoOrNull(row.won_at),
-    lostAt: isoOrNull(row.lost_at),
-    stageChangedAt: iso(row.stage_changed_at),
-    expectedCloseDate: row.expected_close_date,
-    archivedAt: isoOrNull(row.archived_at),
-    deletedAt: isoOrNull(row.deleted_at),
-    createdBy: row.created_by,
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
+    ...rowFields(row),
     participants: byDeal.get(row.id) ?? [],
     products: linesByDeal.get(row.id) ?? [],
     productsTotal: sumLineTotals((linesByDeal.get(row.id) ?? []).map((line) => line.total)),

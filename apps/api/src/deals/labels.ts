@@ -5,9 +5,7 @@ import { ok, refuse, UUID } from '../contacts/http.ts'
 import {
   type DealContext,
   type DealRow,
-  type DealView,
   dealLabelIds,
-  dealView,
   type Result,
   reloadDeal,
   writableDeal,
@@ -61,7 +59,7 @@ export function readLabelIds(raw: unknown): Result<string[] | undefined> {
  * транзакции; хоть одной нет — 404 LABEL_NOT_FOUND.
  */
 export async function lockLabels(
-  ctx: DealContext,
+  ctx: Pick<DealContext, 'db' | 'projectId'>,
   labelIds: readonly string[],
 ): Promise<Result<null>> {
   if (labelIds.length === 0) return ok(null)
@@ -102,72 +100,49 @@ export async function insertDealLabels(
     .execute()
 }
 
-/** Сделка, которую можно менять, её метка из справочника и метки сделки до изменения. */
-interface LabelTarget {
-  row: DealRow
-  labelId: string
-  before: string[]
-}
-
-/** Общее начало PUT и DELETE: сделка (404, 403), потом метка (404). */
-async function labelTarget(
+/**
+ * Поставить сделке метки `add` и снять `remove` (все — из справочника, иначе 404): одна запись истории
+ * `labels` и «Час оновлення». Стоящая и так метка не ставится, отсутствующая не снимается; менять
+ * нечего — сделка не трогается. Ответ — строка сделки. Зовут маршруты меток, массовые действия
+ * (bulk-change.ts) и их отмена (history/bulk-undo/labels.ts).
+ */
+export async function changeDealLabels(
   ctx: DealContext,
   dealId: string,
-  labelId: string,
-): Promise<Result<LabelTarget>> {
+  { add = [], remove = [] }: { add?: readonly string[]; remove?: readonly string[] },
+): Promise<Result<DealRow>> {
   const found = await writableDeal(ctx, dealId)
   if (!found.ok) return found
-  if (!UUID.test(labelId)) return refuse(404, 'LABEL_NOT_FOUND')
-  const label = labelId.toLowerCase()
-  const locked = await lockLabels(ctx, [label])
+  const { id } = found.value
+  const locked = await lockLabels(ctx, [...add, ...remove])
   if (!locked.ok) return locked
-  const before = (await dealLabelIds(ctx.db, [found.value.id])).get(found.value.id) ?? []
-  return ok({ row: found.value, labelId: label, before })
+  const before = (await dealLabelIds(ctx.db, [id])).get(id) ?? []
+  const added = add.map((label) => label.toLowerCase()).filter((label) => !before.includes(label))
+  const removed = remove
+    .map((label) => label.toLowerCase())
+    .filter((label) => before.includes(label))
+  if (added.length + removed.length === 0) return found
+  if (added.length > 0 && before.length - removed.length + added.length > MAX_LABELS_PER_DEAL) {
+    return refuse(422, 'DEAL_LABEL_LIMIT_REACHED')
+  }
+  if (removed.length > 0) {
+    await ctx.db
+      .deleteFrom('deal_label_link')
+      .where('deal_id', '=', id)
+      .where('label_id', 'in', removed)
+      .execute()
+  }
+  await insertDealLabels(ctx, id, added)
+  await ctx.db.updateTable('deal').set({ updated_at: sql`now()` }).where('id', '=', id).execute()
+  const after = (await dealLabelIds(ctx.db, [id])).get(id) ?? []
+  await recordChanges(ctx, { type: 'deal', id }, [{ field: LABELS_HISTORY_FIELD, before, after }])
+  return ok(await reloadDeal(ctx, id))
 }
 
-/** После изменения меток: «Час оновлення», история `labels` и ответ — сделка. */
-async function labelsChanged(ctx: DealContext, target: LabelTarget): Promise<DealView> {
-  await ctx.db
-    .updateTable('deal')
-    .set({ updated_at: sql`now()` })
-    .where('id', '=', target.row.id)
-    .execute()
-  const after = await dealView(ctx, await reloadDeal(ctx, target.row.id))
-  await recordChanges(ctx, { type: 'deal', id: target.row.id }, [
-    { field: LABELS_HISTORY_FIELD, before: target.before, after: after.labelIds },
-  ])
-  return after
-}
+/** Поставить метку: `PUT /v1/deals/:id/labels/:labelId` и массовое действие. */
+export const putDealLabel = (ctx: DealContext, dealId: string, labelId: string) =>
+  changeDealLabels(ctx, dealId, { add: [labelId] })
 
-/** `PUT /v1/deals/:id/labels/:labelId` — поставить метку. */
-export async function putDealLabel(
-  ctx: DealContext,
-  dealId: string,
-  labelId: string,
-): Promise<Result<DealView>> {
-  const target = await labelTarget(ctx, dealId, labelId)
-  if (!target.ok) return target
-  const { row, before } = target.value
-  if (before.includes(target.value.labelId)) return ok(await dealView(ctx, row))
-  if (before.length >= MAX_LABELS_PER_DEAL) return refuse(422, 'DEAL_LABEL_LIMIT_REACHED')
-  await insertDealLabels(ctx, row.id, [target.value.labelId])
-  return ok(await labelsChanged(ctx, target.value))
-}
-
-/** `DELETE /v1/deals/:id/labels/:labelId` — снять метку. */
-export async function deleteDealLabel(
-  ctx: DealContext,
-  dealId: string,
-  labelId: string,
-): Promise<Result<DealView>> {
-  const target = await labelTarget(ctx, dealId, labelId)
-  if (!target.ok) return target
-  const { row, before } = target.value
-  if (!before.includes(target.value.labelId)) return ok(await dealView(ctx, row))
-  await ctx.db
-    .deleteFrom('deal_label_link')
-    .where('deal_id', '=', row.id)
-    .where('label_id', '=', target.value.labelId)
-    .execute()
-  return ok(await labelsChanged(ctx, target.value))
-}
+/** Снять метку: `DELETE /v1/deals/:id/labels/:labelId` и массовое действие. */
+export const deleteDealLabel = (ctx: DealContext, dealId: string, labelId: string) =>
+  changeDealLabels(ctx, dealId, { remove: [labelId] })
