@@ -809,6 +809,28 @@ describe('список сделок', () => {
     expect(await screen.findByText('Нічого не знайдено. Змініть фільтр.')).toBeTruthy()
   }, 15000)
 
+  it('операция по «всем по фильтру»: после закрытия окна не остаются и отмеченные строки', async () => {
+    const api = fakeListsApi({
+      deals: Array.from({ length: 5 }, (_, i) => fakeDealRow({ title: `Угода ${i}` })),
+    })
+    api.pageSize = 2
+    api.bulkStep = 0
+    await renderAt('/deals/list', api)
+    await waitFor(async () => expect(await titles()).toHaveLength(2))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Вибрати всі 5 за фільтром' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Запустити' }))
+    expect(await within(dialog).findByText('Виконано 0 з 5')).toBeTruthy()
+    fireEvent.click(
+      within(dialog).getAllByRole('button', { name: 'Закрити' }).at(-1) as HTMLElement,
+    )
+    await waitFor(() => expect(screen.queryByText('Вибрано всі за фільтром: 5')).toBeNull())
+    expect(screen.queryByText('Вибрано: 2')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Масова дія' })).toBeNull()
+  }, 15000)
+
   it('окно закрыли до конца операции: выбор снят, а список обновляется, когда она закончилась', async () => {
     const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Одна' })] })
     api.bulkStep = 0
