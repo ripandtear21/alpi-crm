@@ -25,6 +25,7 @@ import { Timeline, timelineQueryKey } from '../../../components/timeline/timelin
 import type { TimelineApi } from '../../../components/timeline/timeline-api.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
 import { Skeleton } from '../../../ui/feedback.tsx'
+import { useOwnerWarning } from '../owner-warning.ts'
 import {
   type ContactCard,
   type DealCard,
@@ -181,6 +182,7 @@ export function DealCardScreen({
    * времени менялась в кэше. null — не передавали или она видна.
    */
   const [handed, setHanded] = useState<{ to: string; gone: boolean; reads: number } | null>(null)
+  const warnOwner = useOwnerWarning()
   const dealReads = () => queryClient.getQueryState(dealKey)?.dataUpdateCount ?? 0
   const deal = useQuery({
     queryKey: dealKey,
@@ -331,6 +333,7 @@ export function DealCardScreen({
     let unread = false
     const failure = await act(async () => {
       const changed = await api.update(projectId, dealId, { ownerId })
+      warnOwner(changed, name)
       // Видна ли ещё сделка, знает сервер: состава команд у клиента нет.
       try {
         await api.deal(projectId, dealId)

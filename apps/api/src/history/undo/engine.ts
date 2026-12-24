@@ -24,7 +24,7 @@ import type {
   UndoFieldValue,
   UndoRegistry,
 } from './registry.ts'
-import { countItems, type PlannedItem, writeItems } from './report.ts'
+import { countItems, type PlannedItem, withoutClosedDeals, writeItems } from './report.ts'
 import { returningFromTrash } from './returning.ts'
 
 // Движок отката операций истории (тикет crm-history/03; .scratch/crm-history/spec.md, «Как идёт
@@ -412,7 +412,7 @@ export async function undoContext(
     undoId,
     actorId,
     access,
-    viewer: await resolveViewer(trx, actorId, PROJECT_TEAMS),
+    viewer: await resolveViewer(trx, actorId, PROJECT_TEAMS, access.permissions.pipelines),
   }
 }
 
@@ -977,7 +977,7 @@ export interface UndoPreviewPlan extends UndoCounts {
  * Предпросмотр: тот же расчёт, что у отката, без записи — сколько записей и полей вернётся и
  * сколько пропущено по каждой причине. `trx` — транзакция проекта; после вызова она только на
  * чтение (SET TRANSACTION READ ONLY): предпросмотр ничего не пишет. Отказы базы при выполнении
- * (REFUSED) предпросмотр не предсказывает.
+ * (REFUSED) предпросмотр не предсказывает. О сделках воронок, закрытых роли, не говорит и числами.
  */
 export async function previewUndo(
   trx: Transaction<Database>,
@@ -992,7 +992,8 @@ export async function previewUndo(
   const ctx = await undoContext(trx, randomUUID(), request.actorId, access as MemberAccess)
   const { operationIds } = resolved.value
   const refs = await orderedRecords(trx, registry, operationIds)
-  const items = (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items)
+  const planned = (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items)
+  const items = await withoutClosedDeals(trx, ctx.viewer.pipelines, planned)
   const changes = items.flatMap(({ laterChangeId, change, ...row }) =>
     change === undefined ? [] : [{ ...row, change }],
   )
@@ -1036,9 +1037,9 @@ export async function startUndo(
   const undoId = randomUUID()
   const ctx = await undoContext(trx, undoId, request.actorId, access as MemberAccess)
   const refs = await orderedRecords(trx, registry, operationIds)
-  const preview = countItems(
-    (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items),
-  )
+  const planned = (await planAll(trx, registry, ctx, operationIds, refs)).flatMap((p) => p.items)
+  // Ответ — те же числа, что у предпросмотра: о сделках закрытых воронок ни слова (тикет crm-build/33).
+  const preview = countItems(await withoutClosedDeals(trx, ctx.viewer.pipelines, planned))
 
   const job = await trx
     .insertInto('bulk_job')
@@ -1082,7 +1083,8 @@ export async function startUndo(
       ...targetDetails(request.target),
       operations: operationIds.length,
       bulkJobId: job.id,
-      preview,
+      // Журналу — полный итог операции.
+      preview: countItems(planned),
       sections: sectionItems.length,
     },
   })

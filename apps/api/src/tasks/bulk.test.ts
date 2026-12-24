@@ -492,7 +492,7 @@ describe('массовые действия с задачами', () => {
         {
           ...{ db: trx, projectId: project, actorId: admin.id, actorApiKeyId: null },
           permissions: fullPermissions(),
-          viewer: { userId: admin.id, teamUserIds: [] },
+          viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
         },
         id,
         undefined,

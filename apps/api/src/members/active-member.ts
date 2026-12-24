@@ -1,5 +1,7 @@
 import type { Database } from '@alpi/db'
+import type { PipelineAccess } from '@alpi/shared'
 import { type Kysely, type SqlBool, sql } from 'kysely'
+import { pipelineInAccess } from '../deals/scope.ts'
 
 /** Больше символов в id пользователя не бывает (id Better Auth — 32 символа). */
 const MAX_USER_ID = 100
@@ -61,12 +63,15 @@ export async function memberIdByEmail(db: Kysely<Database>, email: string): Prom
 /**
  * Условие на `project_member as m` для списков ответственных: действующие участники, а с
  * `withDisabled` — и отключённые, за которыми ещё есть записи (тикет crm-build/28). Второе — только
- * для фильтров: назначить отключённого нельзя.
+ * для фильтров: назначить отключённого нельзя. Сделки воронок, закрытых `pipelines` (воронки роли
+ * того, кто смотрит), записями не считаются (тикет crm-build/33).
  */
-export const listedOwner = (withDisabled: boolean) =>
+export const listedOwner = (withDisabled: boolean, pipelines: PipelineAccess) =>
   withDisabled
     ? sql<SqlBool>`(m.disabled_at is null
-        or exists (select 1 from deal r where r.owner_id = m.user_id and r.deleted_at is null)
+        or exists (
+          select 1 from deal r where r.owner_id = m.user_id and r.deleted_at is null
+            and ${pipelineInAccess(sql.ref('r.pipeline_id'), pipelines)})
         or exists (select 1 from task r where r.owner_id = m.user_id and r.deleted_at is null)
         or exists (select 1 from contact r where r.owner_id = m.user_id and r.deleted_at is null)
         or exists (

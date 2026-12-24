@@ -353,7 +353,7 @@ describe('колонки и выгрузка списка сделок', () => {
             actorId: s.admin.id,
             permissions: fullPermissions(),
             scope: { read: 'all', write: 'all' },
-            viewer: { userId: s.admin.id, teamUserIds: [] },
+            viewer: { userId: s.admin.id, teamUserIds: [], pipelines: 'all' },
           },
           { status: 'any', archived: 'any', custom: [], timezone: 'Europe/Kyiv' },
           { limit, sort: { column: 'title', direction: 'asc' }, columns },

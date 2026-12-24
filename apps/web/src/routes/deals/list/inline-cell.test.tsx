@@ -435,6 +435,7 @@ describe('правка в ячейке списка сделок (тикет crm
     api.updateDeal = async (...args) => {
       await update(...args)
       api.rows.deals = api.rows.deals.filter((row) => row.ownerId === LIST_ME.id)
+      return { warnings: ['OWNER_PIPELINE_HIDDEN'] }
     }
     const queryClient = await renderList(api)
     // Эти экраны открывали раньше: «назад» не должно показать их прежние данные.
@@ -460,6 +461,12 @@ describe('правка в ячейке списка сделок (тикет crm
     fireEvent.keyDown(owner, { key: 'Enter' })
     expect(
       await screen.findByText('Угоду «Альфа» передано. Новий відповідальний — Остап Тестовий.'),
+    ).toBeTruthy()
+    // Воронка закрыта роли нового ответственного (тикет crm-build/33) — уведомление.
+    expect(
+      screen.getByText(
+        'Відповідальний — Остап Тестовий. Воронку закрито для ролі цього учасника: угоди він не побачить.',
+      ),
     ).toBeTruthy()
     expect(seen.filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)).toEqual([])
     expect(screen.queryByRole('row', { name: /Альфа/ })).toBeNull()
@@ -701,6 +708,34 @@ describe('правка в ячейке списка сделок (тикет crm
       fill: { amount: 1200 },
     })
     expect(api.rows.deals.find((d) => d.id === deal.id)?.stageId).toBe(LIST_STAGE_CALL)
+  })
+
+  it('ответственный из формы полей сделки не увидит — уведомление (тикет crm-build/33)', async () => {
+    const { api } = setup()
+    api.failNext = new ListsApiError(422, 'STAGE_REQUIREMENTS_MISSING', {
+      fields: [],
+      names: [],
+      hiddenCount: 0,
+      system: [{ code: 'ownerId', fillable: true }],
+    })
+    const change = api.changeDealStage.bind(api)
+    api.changeDealStage = async (...args) => ({
+      ...(await change(...args)),
+      warnings: ['OWNER_PIPELINE_HIDDEN'],
+    })
+    await renderList(api)
+    fireEvent.click(await pencil('Альфа', 'Етап'))
+    const stage = within(await rowOf('Альфа')).getByRole('combobox', { name: 'Етап' })
+    fireEvent.change(stage, { target: { value: LIST_STAGE_CALL } })
+    fireEvent.keyDown(stage, { key: 'Enter' })
+    const dialog = await screen.findByRole('dialog', { name: /Заповніть поля для етапу «Дзвінок»/ })
+    const owner = within(dialog).getByLabelText('Відповідальний *') as HTMLSelectElement
+    await waitFor(() => expect(owner.options.length).toBeGreaterThan(1))
+    fireEvent.change(owner, { target: { value: LIST_COLLEAGUE.id } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+    expect(
+      await screen.findByText(/Відповідальний — Остап Тестовий\. Воронку закрито/),
+    ).toBeTruthy()
   })
 
   it('с клавиатуры: Tab до ячейки суммы, Enter, ввод, Enter', async () => {

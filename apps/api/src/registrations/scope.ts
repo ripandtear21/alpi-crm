@@ -1,6 +1,6 @@
 import { can, type RolePermissions } from '@alpi/shared'
 import { type RawBuilder, type SqlBool, sql } from 'kysely'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import type { Viewer } from '../roles/scope.ts'
 
 /**
@@ -20,5 +20,5 @@ export function registrationReadPredicate({
   const scope = permissions.scopes.deals.read
   return sql<SqlBool>`case when r.deal_id is null then ${scope === 'all' ? sql`true` : sql`false`}
     else d.deleted_at is null and d.merged_into_id is null
-      and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)} end`
+      and ${dealInScope(dealColumns('d'), scope, viewer)} end`
 }
