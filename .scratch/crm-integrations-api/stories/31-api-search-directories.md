@@ -211,3 +211,24 @@ Code: `apps/web/src/routes/settings/members-page.tsx:252-257` · key lines: 254,
 3. У роли ключа нет права смотреть контакты. Что вернёт ему поиск по телефону клиента?
    - Ответ: пустой раздел контактов без отказа: права проверяются у каждого раздела отдельно.
    - Строки: `apps/api/src/search/search.ts:323-329`
+
+## 11. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Узкая перепроверка bb3febaa: предпросмотр отмены меток и вариантов совпадает с итогом, восстановление контакта перечитывает телефоны и email после блокировки, у товара, созданного ключом, в истории есть название и цены.
+> Act on: none
+> CI: прогон 51641322680 на bb3febaa — зелёный.
+>
+> Could not verify: настоящая одновременная отмена ключа и восстановление контакта — тест заменяет отмену прямой правкой email
+> Consider: `apps/api/src/history/key-undo/directories.ts:339` — при двух переименованиях подряд («А»→«А1», «Б»→«А») возврат названия зависит от порядка id: одна метка может остаться «А1»; предпросмотр это показывает
+> Noted: none
+> Dismissed: none
+> Review depth: low — узкая перепроверка, scale 2026-12
+> Review tokens: 79815
+
+Code: `apps/api/src/history/key-undo/directories.ts:339-339` · key lines: 339
+
+```ts
+    if ((holders.get(key) ?? ref.entityId) !== ref.entityId) return withoutName(plan, action.values)
+```

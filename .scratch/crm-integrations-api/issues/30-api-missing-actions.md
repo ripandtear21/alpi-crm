@@ -1,7 +1,8 @@
 # API: действия, которых не хватает внешним сервисам
 
 Type: task
-Status: open 2026-12-24T14:00Z
+Status: done 2026-12-24T18:38Z
+PR: #507
 Risk: high
 Blocked by: None
 Source: пункты 24 и 29 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -42,17 +43,24 @@ Source: пункты 24 и 29 решения владельца 2026-12-24 (`.sc
 
 - [ ] На каждое действие этого тикета (файлы, участники, корзина, допродажа) тесты: роль с правом, без права, чужой охват, чужой проект, скрытое поле, режим зеркала, повтор запроса.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/api-key.test.ts` exit 0 · mac - · 7526c0928244b1ade32abbc1c4fa8ad6ac940049
+  - evidence: review pass · PR #507 · - - · 78049c8d83eb629bb1f35ac1658a534303df0aa7
 - [ ] Файл ключа: виден на экране с названием ключа, удаляется, отменяется; ключ отозван — файл и автор остаются.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/files/api-key.test.ts` exit 0 · mac - · 7526c0928244b1ade32abbc1c4fa8ad6ac940049
+  - evidence: review pass · PR #507 · - - · 78049c8d83eb629bb1f35ac1658a534303df0aa7
 - [ ] Тест отмены на каждое действие этого тикета, в том числе когда запись после ключа менял человек.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/actions.test.ts` exit 0 · mac - · 7526c0928244b1ade32abbc1c4fa8ad6ac940049
+  - evidence: review pass · PR #507 · - - · 78049c8d83eb629bb1f35ac1658a534303df0aa7
 - [ ] Тест: окончательно удалить, очистить корзину, управлять людьми и ключами ключ не может.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/api-key.test.ts` exit 0 · mac - · 7526c0928244b1ade32abbc1c4fa8ad6ac940049
+  - evidence: review pass · PR #507 · - - · 78049c8d83eb629bb1f35ac1658a534303df0aa7
 - [ ] Миграция вперёд и назад на существующих файлах.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/file-api-key-author.test.ts` exit 0 · mac - · 7526c0928244b1ade32abbc1c4fa8ad6ac940049
+  - evidence: review pass · PR #507 · - - · 78049c8d83eb629bb1f35ac1658a534303df0aa7
 - [ ] Снимки 390 и 1440 px, обе темы: файл с автором-ключом.
   - evidence: screenshot pass · 6 снимков .scratch/crm-integrations-api/evidence/30-*.png, 390 и 1440 px, обе темы, тестовый стенд с выдуманными данными · mac dev · 7526c0928244b1ade32abbc1c4fa8ad6ac940049
+  - evidence: review pass · PR #507 · - - · 78049c8d83eb629bb1f35ac1658a534303df0aa7
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51632917156 · ci - · 78049c8d83eb629bb1f35ac1658a534303df0aa7
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: права ключа и потеря данных), по снимкам — вид.
 
