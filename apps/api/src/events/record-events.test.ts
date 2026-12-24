@@ -698,6 +698,8 @@ describe('события об изменении записей', () => {
 
     it('контакты: о них — contact.merged и contact.unmerged, о сделке — deal.updated', async () => {
       const [survivor, second] = [await contact(), await contact()]
+      // Номер перейдёт к оставшемуся: его поля меняются, но об этом уже сказало contact.merged.
+      await send(admin, 'PUT', `/contacts/${second}`, { phones: ['+380671230034'] })
       const id = await deal({ primary_contact_id: second })
       const moved: Sent = ['deal.updated', id, ['primaryContactId']]
       let merge = ''
@@ -714,6 +716,8 @@ describe('события об изменении записей', () => {
       const person = await contact()
       const survivor = await deal({ primary_contact_id: person })
       const second = await deal({ primary_contact_id: person, title: `${FAKE.title} 4` })
+      // Метка перейдёт к оставшейся сделке — отдельного deal.updated об этом нет.
+      await send(admin, 'PUT', `/deals/${second}/labels/${label}`)
       let merge = ''
       await check(user(admin), async () => {
         merge = await mergeInto(`/deals/${survivor}`, { merge_deal_id: second })
@@ -781,6 +785,16 @@ describe('события об изменении записей', () => {
         }),
       ).rejects.toBe(failure)
       expect(await fresh()).toEqual([])
+    })
+
+    it('правка записи, которая в корзине, события не даёт', async () => {
+      const id = await deal()
+      await send(admin, 'DELETE', `/deals/${id}`)
+      await check(
+        user(admin),
+        () => withProject(h.appDb, project, (trx) => edit(trx, id, [title('А', 'Б')])),
+        [],
+      )
     })
 
     it('две правки одной транзакции — одно событие; откатившаяся точка сохранения и возврат значения — ни одного', async () => {
