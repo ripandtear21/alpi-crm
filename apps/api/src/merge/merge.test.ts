@@ -614,6 +614,23 @@ describe('слияние контактов с откатом', () => {
       expect(await stored(second.id)).toEqual(before.second)
     })
 
+    it('слияние, записанное до подписей номеров (crm-deals/18), откатывается: номер возвращается', async () => {
+      const survivor = await createContact({ phones: [fakePhone()] })
+      const own = fakePhone()
+      const second = await createContact({ phones: [own] })
+      const { merge: record } = await merged(survivor.id, second.id)
+      await sql`
+        update merge_moved_item set value = value - 'label'
+        where merge_id = ${record.id} and kind = 'phone'
+      `.execute(h.owner)
+      const result = await ok<UndoResult>(await undo(admin, record.id))
+      expect(result.skipped).toEqual([])
+      expect(result.mergedContact).toMatchObject({
+        phones: [own],
+        phoneDetails: [{ phone: own, label: null }],
+      })
+    })
+
     it('возвращает ровно перешедшее; появившееся после слияния остаётся; изменённое поле — в итоге', async () => {
       const own = fakePhone()
       const movedPhone = fakePhone()

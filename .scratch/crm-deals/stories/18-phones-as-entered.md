@@ -35,7 +35,7 @@ export function phoneKey(input: string): string | null {
 
 ## 3. Поиск по номеру: точные совпадения отдельно от похожих
 
-Code: `apps/api/src/contacts/contacts.ts:1036-1060` · key lines: 1036, 1051, 1052, 1058
+Code: `apps/api/src/contacts/contacts.ts:1054-1078` · key lines: 1054, 1069, 1070, 1076
 ```ts
   const matched = key === undefined ? others : others.where('contact.id', 'in', withPhoneKey(key))
   const visible = async (query: typeof matched) =>
@@ -106,7 +106,7 @@ export async function hiddenAmong(
 
 ## 5. Одновременные записи: блокировка по последним 9 цифрам
 
-Code: `apps/api/src/contacts/contacts.ts:559-573` · key lines: 566, 569, 571
+Code: `apps/api/src/contacts/contacts.ts:560-574` · key lines: 567, 570, 572
 ```ts
 export async function lockContactKeys(
   author: Pick<ChangeAuthor, 'db' | 'projectId'>,
@@ -157,7 +157,7 @@ function commonPhones(contactId: string | null): RawBuilder<unknown> {
 
 ## 7. Подпись номера переживает правку списка
 
-Code: `apps/api/src/contacts/contacts.ts:593-606` · key lines: 598, 602
+Code: `apps/api/src/contacts/contacts.ts:594-607` · key lines: 599, 603
 ```ts
 function keptLabels(
   rows: readonly { phone: string; phone_key: string; label: string | null }[],
@@ -221,7 +221,7 @@ Email остался уникальным. Приём заявок и загру
    - Строки: `apps/api/src/contacts/phones.ts:116-119`
 2. Два запроса одновременно создают контакты с «0671234567» и «+380671234567». Что не даёт им разойтись?
    - Ответ: оба ждут одну блокировку: последние 9 цифр у этих записей одинаковы. Второй увидит контакт первого и назовёт его в ответе.
-   - Строки: `apps/api/src/contacts/contacts.ts:559-573`
+   - Строки: `apps/api/src/contacts/contacts.ts:560-574`
 3. Что ответит CRM на поиск «612345678», если в базе есть «+34612345678»?
    - Ответ: контакт придёт в `possibleMatches`, а не в `data`: ключи разные, совпали только последние 9 цифр.
-   - Строки: `apps/api/src/contacts/contacts.ts:1036-1060`
+   - Строки: `apps/api/src/contacts/contacts.ts:1054-1078`
