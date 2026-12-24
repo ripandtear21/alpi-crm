@@ -9,8 +9,9 @@ import {
   type UnlinkedViewItem,
   type WebinarViewAccepted,
 } from '@alpi/shared'
-import { sql } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { down, up } from '../../../../packages/db/migrations/0083_webinar_views_of_contact.ts'
 import { purgeInbound } from '../jobs/inbound-purge.ts'
 import {
   type ApiHarness,
@@ -22,6 +23,7 @@ import {
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import type { TimelineItem } from '../timeline/timeline.ts'
+import { waitingViews } from './webinar-link.ts'
 
 // Просмотры вебинара у клиента (тикет crm-intake/17) на настоящем PostgreSQL: просмотр хранится
 // всегда, привязывается к клиенту — сразу или когда тот появится, — показан в лентах, переживает
@@ -236,7 +238,6 @@ describe('просмотры вебинара у клиента', () => {
         startedAt: '2026-12-01T10:00:00.000Z',
         finishedAt: '2026-12-01T11:00:00.000Z',
         minutes: 58,
-        extra: { percent: 91 },
         phone: '067 111-22 33',
         dialCode: '+380',
         email: 'Nova.Hliadachka@Example.com',
@@ -263,6 +264,21 @@ describe('просмотры вебинара у клиента', () => {
       await createContact({ emails: [email] })
       const event = await watch({ email, webinar: webinarName() })
       expect(await ownerOf(event)).toEqual({ contact: null, registration: null })
+    })
+
+    it('номер похож на чей-то последними 9 цифрами, а email — у другого: просмотр ждёт', async () => {
+      const phone = fakePhone()
+      const email = fakeEmail()
+      await createContact({ phones: [phone] })
+      await createContact({ emails: [email] })
+      const event = await watch({ phone: phone.slice(4), email, webinar: webinarName() })
+      expect(await ownerOf(event)).toEqual({ contact: null, registration: null })
+      // Email — у того же клиента, что похожий номер: просмотр его.
+      const own = fakeEmail()
+      const second = fakePhone()
+      const contact = await createContact({ phones: [second], emails: [own] })
+      const his = await watch({ phone: second.slice(4), email: own, webinar: webinarName() })
+      expect(await ownerOf(his)).toEqual({ contact, registration: null })
     })
 
     it('совпали только последние 9 цифр — без заявки и общего email не угадывается; номер одного, email другого — решает номер', async () => {
@@ -354,7 +370,7 @@ describe('просмотры вебинара у клиента', () => {
       email_key: null,
     }
 
-    it('создан вручную, ключом API, заявкой; телефон и email просмотра стёрты, время прихода прежнее', async () => {
+    it('создан вручную, ключом API, заявкой; телефон просмотра стёрт, незнакомый email остался, время прихода прежнее', async () => {
       const key = await createApiKey(
         h,
         admin,
@@ -380,7 +396,12 @@ describe('просмотры вебинара у клиента', () => {
         const before = await viewRow(event)
         expect(before?.contact_id).toBeNull()
         const contact = await appear(phone)
-        expect(await viewRow(event)).toEqual({ ...before, ...cleared, contact_id: contact })
+        expect(await viewRow(event)).toEqual({
+          ...before,
+          ...cleared,
+          email: before?.email,
+          contact_id: contact,
+        })
         expect((await unlinked()).data.map((item) => item.eventId)).not.toContain(event)
       }
     })
@@ -460,6 +481,78 @@ describe('просмотры вебинара у клиента', () => {
       expect(await ownerOf(waiting)).toEqual({ contact: byEmail.contact_id, registration: null })
     })
 
+    it('чего у клиента нет — телефон или email просмотра — остаётся у просмотра и видно под остальными полями; что есть — стёрто', async () => {
+      const [phone, second] = [fakePhone(), fakePhone()]
+      const [email, stranger] = [fakeEmail(), `Neznaiomyi.${fakeEmail()}`]
+      const webinar = webinarName()
+      const keys = async (event: string) => {
+        const row = await viewRow(event)
+        return [row?.phone, row?.dial_code, row?.email, row?.phone_key, row?.email_key]
+      }
+      const contact = await createContact({ phones: [phone], emails: [email] })
+      const local = second.slice(4)
+      // Сразу при приёме: по номеру и по email; телефон, который не разобрать, — тоже.
+      const byPhone = await watch({ phone, email: stranger, webinar })
+      const byEmail = await watch({ phone: '12', dial_code: '+380', email, webinar })
+      const known = await watch({ phone, email: email.toUpperCase(), webinar })
+      expect((await ownerOf(byPhone))?.contact).toBe(contact)
+      expect(await keys(byPhone)).toEqual([null, null, stranger, null, null])
+      expect((await ownerOf(byEmail))?.contact).toBe(contact)
+      expect(await keys(byEmail)).toEqual(['12', '+380', null, null, null])
+      expect(await keys(known)).toEqual([null, null, null, null, null])
+      // И при поздней привязке, и у просмотра с заявкой.
+      const lateEmail = fakeEmail()
+      const late = await watch({ phone: local, dial_code: '+380', email: lateEmail, webinar })
+      const added = await createContact({ emails: [lateEmail] })
+      expect((await ownerOf(late))?.contact).toBe(added)
+      expect(await keys(late)).toEqual([local, '+380', null, null, null])
+      const reg = await register({ phone: second, webinar })
+      const registered = await watch({ phone: second, email: stranger, webinar }, reg)
+      expect(await keys(registered)).toEqual([null, null, stranger, null, null])
+
+      expect((await timeline('contacts', added))[0]?.webinarView).toMatchObject({
+        phone: local,
+        dialCode: '+380',
+        email: null,
+      })
+      expect((await timeline('contacts', contact)).map((i) => i.webinarView?.email)).toEqual([
+        null,
+        null,
+        stranger,
+      ])
+      // Лента сделки: без доступа к контакту остатка не видно.
+      const noContacts = await memberWith((p) => {
+        p.actions.contacts = []
+      })
+      expect((await timeline('deals', reg.deal_id))[0]?.webinarView?.email).toBe(stranger)
+      expect((await timeline('deals', reg.deal_id, noContacts))[0]?.webinarView).toMatchObject({
+        phone: null,
+        dialCode: null,
+        email: null,
+        extra: null,
+      })
+      expect((await call('DELETE', `/contacts/${contact}`)).status).toBe(204)
+      expect((await call('DELETE', `/contacts/${contact}/permanent`)).status).toBe(204)
+      expect(await viewRow(byPhone)).toBeUndefined()
+    })
+
+    it('ждущие просмотры клиента ищутся по обоим индексам, а не чтением всех', async () => {
+      const contact = await createContact({ phones: [fakePhone()], emails: [fakeEmail()] })
+      await sql`
+        insert into webinar_view (project_id, intake_source_id, webinar, phone_key, email_key)
+        select ${project}, ${source.source.id}, 'Замір', '+38050' || n, 'plan-' || n || '@example.com'
+        from generate_series(1000000, 1020000) n
+      `.execute(h.owner)
+      await sql`analyze webinar_view, contact_phone, contact_email`.execute(h.owner)
+      const plan = await withProject(h.appDb, project, (trx) =>
+        waitingViews(trx, contact).explain('json'),
+      )
+      await sql`delete from webinar_view where webinar = 'Замір'`.execute(h.owner)
+      const text = JSON.stringify(plan)
+      expect(text).toContain('webinar_view_unlinked_phone_idx')
+      expect(text).toContain('webinar_view_unlinked_email_idx')
+    })
+
     it('общий номер — остаётся ничьим; дубли слили — просмотр у оставшегося', async () => {
       const phone = fakePhone()
       const a = await createContact({ phones: [phone] })
@@ -505,6 +598,68 @@ describe('просмотры вебинара у клиента', () => {
       await json(await call('POST', `/merges/${merge.id}/undo`))
       expect((await ownerOf(event))?.contact).toBe(merged)
       expect(await timeline('contacts', survivor)).toEqual([])
+    })
+
+    it('слияния до миграции 0083: отмена возвращает и просмотр заявки, по шагам цепочки; отменённое слияние и слияние сделок строк не получают', async () => {
+      const merge = async (survivor: string, merged: string) =>
+        (
+          await json<{ merge: { id: string } }>(
+            await call('POST', `/contacts/${survivor}/merge`, { merge_contact_id: merged }),
+          )
+        ).merge.id
+      const items = async () =>
+        (
+          await sql<{ merge_id: string; event_id: string | null }>`
+            select i.merge_id, v.event_id from merge_moved_item i
+            left join webinar_view v on v.id = i.item_id
+            where i.kind = 'webinar_view'
+          `.execute(h.owner)
+        ).rows
+      const webinar = webinarName()
+      const viewer = async () => {
+        const phone = fakePhone()
+        const reg = await register({ phone, webinar })
+        return { reg, event: await watch({ phone, webinar }, reg) }
+      }
+      const { reg, event } = await viewer()
+      const [a, b] = [await createContact({}), await createContact({})]
+      const first = await merge(b, reg.contact_id)
+      const second = await merge(a, b)
+      const undone = await viewer()
+      const cancelled = await merge(a, undone.reg.contact_id)
+      await json(await call('POST', `/merges/${cancelled}/undo`))
+      // Слияние сделок тоже переносит заявку, но просмотр — запись контакта.
+      const spare = await register({ phone: fakePhone(), webinar: webinarName() })
+      await json(
+        await call('POST', `/deals/${spare.deal_id}/merge`, { merge_deal_id: undone.reg.deal_id }),
+      )
+
+      // База, какой её видит миграция: слияния есть, просмотров и строк о них ещё нет.
+      const left = await h.owner.transaction().execute(async (trx) => {
+        await down(trx as unknown as Kysely<unknown>)
+        const found = await trx
+          .selectFrom('merge_moved_item')
+          .select('id')
+          .where('kind', '=', 'webinar_view')
+          .execute()
+        await up(trx as unknown as Kysely<unknown>)
+        return found
+      })
+      expect(left).toEqual([])
+      const rows = await items()
+      expect(rows.filter((row) => row.event_id === undone.event)).toEqual([])
+      expect(new Set(rows.filter((r) => r.event_id === event).map((r) => r.merge_id))).toEqual(
+        new Set([first, second]),
+      )
+
+      expect((await ownerOf(event))?.contact).toBe(a)
+      await json(await call('POST', `/merges/${second}/undo`))
+      expect((await ownerOf(event))?.contact).toBe(b)
+      await json(await call('POST', `/merges/${first}/undo`))
+      expect(await ownerOf(event)).toEqual({
+        contact: reg.contact_id,
+        registration: reg.registration_id,
+      })
     })
 
     it('в корзине просмотры остаются у контакта; новый просмотр ждёт и привязывается при восстановлении', async () => {
@@ -599,6 +754,9 @@ describe('просмотры вебинара у клиента', () => {
             minutes: null,
             registered: false,
             extra: {},
+            phone: null,
+            dialCode: null,
+            email: null,
           },
         },
         {
@@ -615,6 +773,9 @@ describe('просмотры вебинара у клиента', () => {
             minutes: 60,
             registered: true,
             extra: { percent: 80 },
+            phone: null,
+            dialCode: null,
+            email: null,
           },
         },
       ])

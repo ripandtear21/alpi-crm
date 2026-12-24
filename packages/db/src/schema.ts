@@ -1310,8 +1310,9 @@ export interface IntakeEventTable {
 }
 
 /**
- * Просмотр вебинара (migrations/0083, тикет crm-intake/17). Контакт есть — телефона и email здесь нет;
- * контакта нет — они лежат как пришли, а `phone_key` и `email_key` — ключи поиска.
+ * Просмотр вебинара (migrations/0083, тикет crm-intake/17). Контакта нет — телефон и email лежат как
+ * пришли, а `phone_key` и `email_key` — ключи поиска. Контакт есть — ключей нет, а телефон и email —
+ * только те, которых нет у контакта.
  */
 export interface WebinarViewTable {
   id: Generated<string>

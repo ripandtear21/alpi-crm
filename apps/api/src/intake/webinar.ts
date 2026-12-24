@@ -16,16 +16,17 @@ import { lockContactKeys } from '../contacts/contacts.ts'
 import { ok } from '../contacts/http.ts'
 import {
   findContactMatch,
-  findPhoneOwners,
   findViewOwner,
   findWebinarContact,
+  phoneOwners,
 } from '../contacts/match.ts'
+import { liveContacts } from '../contacts/phones.ts'
 import { emitEvent } from '../events/emit.ts'
 import { retryBusy } from '../http/busy-retry.ts'
 import { problemBody } from '../http/problem.ts'
 import type { IntakeSource } from './auth.ts'
 import { parseJson, writeInbound } from './journal.ts'
-import { lockLatestRegistration, writeRegistrationView } from './webinar-link.ts'
+import { lockLatestRegistration, missingKeys, writeRegistrationView } from './webinar-link.ts'
 
 // Просмотры вебинара (тикет crm-intake/08; .scratch/crm-intake/spec.md, «Просмотры вебинара»;
 // GLOSSARY.md, «Просмотр вебинара»): `POST /api/intake/webinar-views` тем же ключом источника,
@@ -42,7 +43,7 @@ import { lockLatestRegistration, writeRegistrationView } from './webinar-link.ts
 //       из нескольких с номером раньше те, у кого совпал email, затем у кого есть регистрация на
 //       этот вебинар);
 //    б) у него нет регистрации на этот вебинар или никого нет — единственный с такой регистрацией
-//       среди тех, у кого этот номер записан иначе (findPhoneOwners: последние 9 цифр): `dial_code`
+//       среди тех, у кого этот номер записан иначе (phoneOwners: последние 9 цифр): `dial_code`
 //       бывает только у заявки или только у просмотра. Двое — чей просмотр, не угадывается;
 //    в) email просмотра есть у кого-то с этим номером в любой записи — остальные с этим номером не
 //       подходят ни в «а», ни в «б»: у жены и мужа один телефон, просмотр жены не уходит мужу.
@@ -59,7 +60,8 @@ import { lockLatestRegistration, writeRegistrationView } from './webinar-link.ts
 //    в change_log регистрации с автором-источником.
 // 5. Не найдена: просмотр — у единственного клиента с этим номером, а если номер ни у кого — с этим
 //    email (findViewOwner). Клиента нет или их двое — просмотр ждёт непривязанным, с телефоном и email
-//    как пришли. Строка журнала — с итогом 'unmatched', ответ 200 с `matched: false`, как раньше.
+//    как пришли. У просмотра клиента остаются только те из них, которых у клиента нет (missingKeys).
+//    Строка журнала — с итогом 'unmatched', ответ 200 с `matched: false`, как раньше.
 // 6. Событие webinar.viewed — одно на просмотр, при приёме.
 
 /** Канал журнала для просмотров вебинара. */
@@ -110,12 +112,9 @@ async function repeated(
 
 /** Живой ли контакт; если да — заблокирован от слияния и удаления до конца транзакции. */
 async function lockLiveContact(trx: Kysely<Database>, contactId: string): Promise<boolean> {
-  const row = await trx
-    .selectFrom('contact')
-    .select('id')
-    .where('id', '=', contactId)
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
+  const row = await liveContacts(trx)
+    .select('contact.id')
+    .where('contact.id', '=', contactId)
     .forShare()
     .executeTakeFirst()
   return row !== undefined
@@ -145,7 +144,7 @@ async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) 
   }
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
     const match = await findContactMatch(trx, keys, { webinar: view.webinar })
-    const owners = view.phone === null ? [] : await findPhoneOwners(trx, view.phone, view.email)
+    const owners = view.phone === null ? [] : (await phoneOwners(trx, view.phone, view.email)).ids
     // Номер у найденного тот же, а email просмотра — у другого с этим номером: просмотр не его.
     if (match !== null && (match.by === 'email' || owners.includes(match.contactId))) {
       const found = await lockContactRegistration(trx, match.contactId, view.webinar)
@@ -223,7 +222,7 @@ export async function processWebinarView(
             phone_key: view.phone === null ? null : phoneLinkKey(view.phone),
             email_key: view.email,
           }
-        : {}),
+        : await missingKeys(trx, contactId, view.sent)),
     })
     .returning('id')
     .executeTakeFirstOrThrow()

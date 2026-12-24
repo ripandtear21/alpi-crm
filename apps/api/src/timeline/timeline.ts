@@ -4,7 +4,6 @@ import { Hono } from 'hono'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope } from '../deals/scope.ts'
 import { mergedDealIds } from '../deals/store.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import { filesRoutes } from '../files/files.ts'
@@ -12,7 +11,8 @@ import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
 import { noteStartOf } from '../notes/start.ts'
-import { requestViewer } from '../roles/scope.ts'
+import { registrationInScope } from '../registrations/scope.ts'
+import { requestViewer, type Viewer } from '../roles/scope.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
 import {
@@ -37,7 +37,8 @@ import {
 // Просмотры вебинара (тикет crm-intake/17) — по времени прихода. У контакта — все его; просмотр с
 // регистрацией виден тому, кто видит её сделку, как сама регистрация (registrations.ts). У сделки —
 // просмотры её регистраций и просмотры основного контакта без регистрации, если он в охвате чтения.
-// Остальные поля просмотра (`extra`) — только там, где виден сам контакт. У организации их нет.
+// Остальные поля просмотра (`extra`, телефон и email) — только там, где виден сам контакт. У
+// организации просмотров нет.
 //
 // Лента сделки показывает и изменения сделок, слитых в неё (тикет crm-intake/02; строки change_log
 // не переносятся — таблица только добавляется): у таких строк `mergedDealId`, экран помечает их
@@ -104,6 +105,10 @@ export interface TimelineWebinarView {
   registered: boolean
   /** Остальные поля просмотра; null — контакт вне охвата чтения. */
   extra: Record<string, unknown> | null
+  /** Как пришли — только те, которых нет у контакта; видны вместе с `extra`. */
+  phone: string | null
+  dialCode: string | null
+  email: string | null
 }
 
 /**
@@ -187,6 +192,9 @@ interface TimelineRow {
   view_finished_at: Date | null
   view_minutes: number | null
   view_registered: boolean | null
+  view_phone: string | null
+  view_dial_code: string | null
+  view_email: string | null
 }
 
 /** Что из просмотров вебинара видно читающему ленту. */
@@ -197,15 +205,11 @@ interface ViewsAccess {
   dealContactId: string | null
 }
 
-async function viewsAccess(c: Ctx, entity: EntityRef): Promise<ViewsAccess> {
+async function viewsAccess(c: Ctx, entity: EntityRef, viewer: Viewer): Promise<ViewsAccess> {
   const db = c.get('db')
-  const viewer = await requestViewer(db, c.get('actor'))
   const { permissions } = c.get('access')
-  const scope = permissions.scopes.deals.read
   const registration = can(permissions, 'deals', 'view')
-    ? sql`case when r.deal_id is null then ${scope === 'all' ? sql`true` : sql`false`}
-        else d.deleted_at is null and d.merged_into_id is null
-          and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)} end`
+    ? registrationInScope(permissions.scopes.deals.read, viewer)
     : sql`false`
   if (entity.type !== 'deal' || !can(permissions, 'contacts', 'view')) {
     return { registration, dealContactId: null }
@@ -431,11 +435,14 @@ function item(row: TimelineRow): TimelineItem {
           type: { name: row.task_type_name ?? '', icon: row.task_type_icon ?? 'task' },
           startDate: row.task_start_date,
           startTime: row.task_start_time,
-          doneAt: row.task_done_at === null ? null : new Date(row.task_done_at).toISOString(),
+          doneAt: isoOrNull(row.task_done_at),
           result: row.task_result,
         },
       }
-    case 'webinar_view':
+    case 'webinar_view': {
+      // null — контакт не виден (viewColumns): тогда не видны и телефон с email.
+      const extra = row.after as Record<string, unknown> | null
+      const personal = (value: string | null) => (extra === null ? null : value)
       return {
         ...base,
         webinarView: {
@@ -444,9 +451,13 @@ function item(row: TimelineRow): TimelineItem {
           finishedAt: isoOrNull(row.view_finished_at),
           minutes: row.view_minutes,
           registered: row.view_registered ?? false,
-          extra: row.after as Record<string, unknown> | null,
+          extra,
+          phone: personal(row.view_phone),
+          dialCode: personal(row.view_dial_code),
+          email: personal(row.view_email),
         },
       }
+    }
   }
 }
 
@@ -478,23 +489,25 @@ async function timeline(
     : []
   // Охват задач нужен задачам ленты и числам первой страницы (они не зависят от `type`).
   const firstPage = cursor === undefined
-  const taskScope: TaskScopeRole | null =
-    kinds.includes('task') || firstPage
-      ? {
-          permissions: c.get('access').permissions,
-          viewer: await requestViewer(c.get('db'), c.get('actor')),
-        }
+  const needsTasks = kinds.includes('task') || firstPage
+  const viewer =
+    needsTasks || kinds.includes('webinar_view')
+      ? await requestViewer(c.get('db'), c.get('actor'))
       : null
+  const taskScope: TaskScopeRole | null =
+    needsTasks && viewer ? { permissions: c.get('access').permissions, viewer } : null
   const mergedIds =
     type === 'deal' && kinds.includes('change')
       ? await mergedDealIds(c.get('db'), entity.value.id)
       : []
-  const views = kinds.includes('webinar_view') ? await viewsAccess(c, entity.value) : null
+  const views =
+    kinds.includes('webinar_view') && viewer ? await viewsAccess(c, entity.value, viewer) : null
   const { rows } = await sql<TimelineRow>`
     select t.*, coalesce(u.name, k.name, src.name) as actor_name,
       wv.webinar as view_webinar, wv.started_at as view_started_at,
       wv.finished_at as view_finished_at, wv.minutes as view_minutes,
-      wv.registration_id is not null as view_registered,
+      wv.registration_id is not null as view_registered, wv.phone as view_phone,
+      wv.dial_code as view_dial_code, wv.email as view_email,
       o.kind as operation_kind, o.undo_of_id, uj.action as undo_of_action,
       tk.subject as task_subject, tt.name as task_type_name, tt.icon as task_type_icon,
       to_char(tk.start_date, 'YYYY-MM-DD') as task_start_date,

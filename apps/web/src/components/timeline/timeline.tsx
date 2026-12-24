@@ -22,6 +22,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { Format } from '../../format/format.ts'
 import { useFormat } from '../../format/format-provider.tsx'
+import { valueText } from '../../format/value-text.ts'
 import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -546,23 +547,34 @@ function WebinarViewBody({ view }: { view: NonNullable<TimelineItem['webinarView
     view.minutes !== null && t('webinarView.minutes', { n: format.formatNumber(view.minutes) }),
     !view.registered && t('webinarView.noRegistration'),
   ].filter((fact) => typeof fact === 'string')
-  const extra = Object.entries(view.extra ?? {})
+  const data: [string, string][] = Object.entries(view.extra ?? {}).map(([key, value]) => [
+    key,
+    valueText(value),
+  ])
+  const field = (key: string, value: string, label = key) => (
+    <div key={key}>
+      <dt>{label}:</dt>
+      <dd>{value}</dd>
+    </div>
+  )
   return (
     <>
       <p className="timeline__view">
         {t('kind.webinar_view')}: <b>{view.webinar}</b>
       </p>
       {facts.length > 0 && <p className="timeline__task-result">{facts.join(' · ')}</p>}
-      {extra.length > 0 && (
+      {(data.length > 0 || view.phone || view.email) && (
         <details className="timeline__view-data">
           <summary>{t('webinarView.data')}</summary>
           <dl>
-            {extra.map(([key, value]) => (
-              <div key={key}>
-                <dt>{key}:</dt>
-                <dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd>
-              </div>
-            ))}
+            {view.phone &&
+              field(
+                'phone',
+                [view.dialCode, view.phone].filter(Boolean).join(' '),
+                t('webinarView.phone'),
+              )}
+            {view.email && field('email', view.email, t('webinarView.email'))}
+            {data.map(([key, value]) => field(key, value))}
           </dl>
         </details>
       )}

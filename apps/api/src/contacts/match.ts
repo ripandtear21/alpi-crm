@@ -13,7 +13,7 @@ import { liveContacts, withPhoneTail } from './phones.ts'
 // берётся тот, у кого совпал и email, иначе последний изменённый; время равное — больший id, как
 // у открытых сделок приёма (intake/process.ts). Ни имя, ни сделки на выбор не влияют. Совпали
 // только последние 9 цифр — это другой контакт, «возможный дубль» (findTailContact); просмотру
-// вебинара такой контакт подходит (findPhoneOwners; правило просмотра — intake/webinar.ts).
+// вебинара такой контакт подходит (phoneOwners; правило просмотра — intake/webinar.ts).
 //
 // Ищет среди контактов текущего проекта (row-level security) вне корзины и не слитых с другим
 // (тикет crm-intake/01: скрытый контакт совпадением не считается), без учёта охвата: что
@@ -179,7 +179,7 @@ export async function findTailContact(db: Kysely<Database>, phone: string): Prom
  * `email` просмотра есть у кого-то из них — остальные с этим номером другие люди (жена и муж) и не
  * возвращаются. Нет ни у кого — email ничего не решает. `sure` — те, у кого тот же ключ или этот email.
  */
-async function phoneOwners(db: Kysely<Database>, phone: string, email: string | null) {
+export async function phoneOwners(db: Kysely<Database>, phone: string, email: string | null) {
   const key = phoneLinkKey(phone)
   if (key === null) return { ids: [], sure: [] }
   const rows = await liveContacts(db)
@@ -200,28 +200,20 @@ async function phoneOwners(db: Kysely<Database>, phone: string, email: string | 
   return { ids: idsOf(owners), sure: idsOf(owners.filter((row) => row.phone_key === key)) }
 }
 
-/** Контакты с номером `phone` просмотра вебинара — правило phoneOwners. */
-export async function findPhoneOwners(
-  db: Kysely<Database>,
-  phone: string,
-  email: string | null,
-): Promise<string[]> {
-  return (await phoneOwners(db, phone, email)).ids
-}
-
 /**
  * Чей просмотр вебинара, если регистрация не нашлась (тикет crm-intake/17): единственный контакт с
  * этим номером, а если номер ни у кого — единственный с этим email. Номер решает, email выбирает
  * только среди тех, у кого он есть. Совпали лишь последние 9 цифр — не тот же клиент, если нет и
- * общего email. Подходят двое — null: чужому просмотр не достаётся.
+ * общего email; но и владелец email тогда не подходит: номер похож на чужой. Подходят двое — null:
+ * чужому просмотр не достаётся.
  */
 export async function findViewOwner(
   db: Kysely<Database>,
   keys: { phone: string | null; email: string | null },
 ): Promise<string | null> {
   if (keys.phone !== null) {
-    const { sure } = await phoneOwners(db, keys.phone, keys.email)
-    if (sure.length > 0) return sure.length === 1 ? (sure[0] ?? null) : null
+    const { ids, sure } = await phoneOwners(db, keys.phone, keys.email)
+    if (ids.length > 0) return sure.length === 1 ? (sure[0] ?? null) : null
   }
   if (keys.email === null) return null
   const rows = await liveContacts(db)

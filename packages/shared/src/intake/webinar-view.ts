@@ -71,7 +71,7 @@ export interface ParsedWebinarView {
   phone: string | null
   /** Email в нижнем регистре; null — не прислан или не разобран. */
   email: string | null
-  /** Телефон, код страны и email, как пришли: их хранит просмотр, для которого нет клиента. */
+  /** Телефон, код страны и email, как пришли: просмотр хранит их, пока их не хранит клиент. */
   sent: { phone: string | null; dialCode: string | null; email: string | null }
   webinar: string
   /** ISO 8601; null — не прислано или не разобрано (тогда как прислано — в `extra`). */
@@ -118,7 +118,6 @@ export interface UnlinkedViewItem {
   startedAt: string | null
   finishedAt: string | null
   minutes: number | null
-  extra: Record<string, unknown>
   /** Как пришли от источника. */
   phone: string | null
   dialCode: string | null

@@ -68,6 +68,10 @@ export interface TimelineWebinarView {
   registered: boolean
   /** Остальные поля просмотра; null — контакт пользователю не виден. */
   extra: Record<string, unknown> | null
+  /** Как пришли от источника — только те, которых нет у клиента. */
+  phone: string | null
+  dialCode: string | null
+  email: string | null
 }
 
 /**

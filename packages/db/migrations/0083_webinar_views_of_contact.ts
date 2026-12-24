@@ -6,8 +6,9 @@ import { type Kysely, sql } from 'kysely'
 // - webinar_view — каждый просмотр: контакт, название вебинара как пришло, время, код события,
 //   регистрация, если нашлась. registration.view_* (0030) остаются: там последний просмотр заявки.
 // - Контакта ещё нет — contact_id пуст, а телефон, код страны и email лежат как пришли; phone_key и
-//   email_key — ключи поиска. Привязка стирает все пять: дальше их хранит контакт
-//   (webinar_view_person_check). Непривязанный старше года удаляет ночная очистка (роли — DELETE).
+//   email_key — ключи поиска. Привязка стирает ключи и то, что у контакта уже есть; телефон или email,
+//   которых у него нет, остаются у просмотра (webinar_view_person_check). Непривязанный старше года
+//   удаляет ночная очистка (роли — DELETE).
 // - Контакт стёрли окончательно — его просмотры уходят каскадом, как заявки. Непривязанные просмотры
 //   с его номером или email, которых больше ни у кого нет, стирает триггер contact_unlinked_views_purge:
 //   иначе личные данные человека пережили бы его удаление. Триггер — потому что контакт стирают и
@@ -20,8 +21,12 @@ import { type Kysely, sql } from 'kysely'
 // прихода — view_updated_at, источник и код события — последнего события просмотра этой регистрации
 // (нет его — источник регистрации, код пуст). Просмотры без регистрации раньше не хранились.
 //
-// Откат удаляет таблицу и уведомления о повторной заявке. Последний просмотр каждой заявки остаётся в
-// регистрации, остальные просмотры теряются.
+// Прежние слияния контактов (ADR 0005): заявка уже у оставшегося, а в merge_moved_item — строка о ней.
+// Просмотру этой заявки пишется такая же строка в каждое неотменённое слияние, которое её перенесло (их
+// несколько, если сливали цепочкой): отмена вернёт просмотр вместе с заявкой, как после 0083.
+//
+// Откат удаляет таблицу, строки слияний о просмотрах и уведомления о повторной заявке. Последний
+// просмотр каждой заявки остаётся в регистрации, остальные просмотры теряются.
 
 const KINDS = ['task_reminder', 'task_assigned']
 const REPEAT = 'repeat_registration'
@@ -55,7 +60,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       constraint webinar_view_person_check check (
         case when contact_id is null
           then registration_id is null and num_nonnulls(phone_key, email_key) > 0
-          else num_nonnulls(phone, dial_code, email, phone_key, email_key) = 0
+          else num_nonnulls(phone_key, email_key) = 0
         end
       ),
       foreign key (project_id, intake_source_id) references intake_source (project_id, id),
@@ -79,6 +84,15 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       limit 1
     ) e on true
     where r.view_updated_at is not null and r.webinar is not null
+  `.execute(db)
+  await sql`
+    insert into merge_moved_item (project_id, merge_id, kind, item_id)
+    select i.project_id, i.merge_id, 'webinar_view', v.id
+    from webinar_view v
+    join merge_moved_item i on i.project_id = v.project_id and i.kind = 'registration'
+      and i.item_id = v.registration_id
+    join merge_record m on m.project_id = i.project_id and m.id = i.merge_id
+    where m.entity_type = 'contact' and m.undone_at is null
   `.execute(db)
   // Лента контакта; лента сделки — по регистрации.
   await sql`
@@ -113,6 +127,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       on webinar_view to alpi_app
   `.execute(db)
 
+  // join contact: контакты, стёртые той же командой раньше этого, уже удалены, а их номера — ещё нет
+  // (каскад идёт после команды).
   await sql`
     create function contact_unlinked_views_purge() returns trigger
       language plpgsql
@@ -194,4 +210,5 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`drop trigger contact_unlinked_views_purge on contact`.execute(db)
   await sql`drop function contact_unlinked_views_purge()`.execute(db)
   await sql`drop table webinar_view`.execute(db)
+  await sql`delete from merge_moved_item where kind = 'webinar_view'`.execute(db)
 }

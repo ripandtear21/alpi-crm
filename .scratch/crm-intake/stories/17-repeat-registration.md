@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-intake · Ticket: 17 · PR: - · Language: ru
 
 ## 2. База: просмотр либо у клиента, либо ждёт
 
-Code: `packages/db/migrations/0083_webinar_views_of_contact.ts:37-65` · key lines: 42, 49, 56, 57, 58, 62
+Code: `packages/db/migrations/0083_webinar_views_of_contact.ts:42-70` · key lines: 47, 54, 61, 62, 63, 67
 ```ts
     create table webinar_view (
       id uuid primary key default gen_random_uuid(),
@@ -32,7 +32,7 @@ Code: `packages/db/migrations/0083_webinar_views_of_contact.ts:37-65` · key lin
       constraint webinar_view_person_check check (
         case when contact_id is null
           then registration_id is null and num_nonnulls(phone_key, email_key) > 0
-          else num_nonnulls(phone, dial_code, email, phone_key, email_key) = 0
+          else num_nonnulls(phone_key, email_key) = 0
         end
       ),
       foreign key (project_id, intake_source_id) references intake_source (project_id, id),
@@ -42,15 +42,15 @@ Code: `packages/db/migrations/0083_webinar_views_of_contact.ts:37-65` · key lin
     )
 ```
 
-- Что делает: каждый просмотр — отдельная строка. У просмотра клиента телефона и email нет: их хранит контакт. У ждущего они обязаны быть, иначе его нечем найти. Контакт удалили — просмотры уходят с ним. Составные ссылки не дают связать записи разных проектов.
-- Почему здесь: тикет требует отдельную таблицу с изоляцией проектов. Правило «телефон только у ждущего» проверяет база, а не только код.
-- Без него: личные данные клиента лежали бы в двух местах и остались бы в просмотре после правки карточки.
+- Что делает: каждый просмотр — отдельная строка. У ждущего обязан быть ключ поиска — номер или email, иначе его нечем найти. У просмотра клиента ключей нет, а телефон и email лежат, только если их нет у контакта. Контакт удалили — просмотры уходят с ним. Составные ссылки не дают связать записи разных проектов.
+- Почему здесь: тикет требует отдельную таблицу с изоляцией проектов. Что просмотр либо ждёт, либо у клиента, проверяет база, а не только код.
+- Без него: просмотр клиента мог бы остаться среди ждущих и уйти к другому человеку с тем же номером.
 - Требование: [Что сделать](../issues/17-repeat-registration.md#что-сделать)
-- Риски и пробелы test-ов: миграция проверена вперёд на базе с просмотрами, назад и ещё раз вперёд. Откат теряет все просмотры, кроме последнего у каждой заявки.
+- Риски и пробелы test-ов: миграция проверена вперёд на базе с просмотрами, назад и ещё раз вперёд. Откат теряет все просмотры, кроме последнего у каждой заявки. Прежним слияниям миграция дописывает строки о просмотрах — в этом же файле, ниже фрагмента; тест отменяет такое слияние по шагам.
 
 ## 3. База: удалили человека — ушли и ждущие просмотры
 
-Code: `packages/db/migrations/0083_webinar_views_of_contact.ts:117-145` · key lines: 119, 126, 127, 131
+Code: `packages/db/migrations/0083_webinar_views_of_contact.ts:133-161` · key lines: 135, 142, 143, 147
 ```ts
     create function contact_unlinked_views_purge() returns trigger
       language plpgsql
@@ -91,7 +91,7 @@ Code: `packages/db/migrations/0083_webinar_views_of_contact.ts:117-145` · key l
 
 ## 4. Приём просмотра
 
-Code: `apps/api/src/intake/webinar.ts:196-242` · key lines: 196, 198, 203, 204, 218, 230
+Code: `apps/api/src/intake/webinar.ts:195-241` · key lines: 195, 197, 202, 203, 217, 225, 229
 ```ts
   if (!claimed) return repeated(trx, source, view.eventId)
 
@@ -123,7 +123,7 @@ Code: `apps/api/src/intake/webinar.ts:196-242` · key lines: 196, 198, 203, 204,
             phone_key: view.phone === null ? null : phoneLinkKey(view.phone),
             email_key: view.email,
           }
-        : {}),
+        : await missingKeys(trx, contactId, view.sent)),
     })
     .returning('id')
     .executeTakeFirstOrThrow()
@@ -150,15 +150,15 @@ Code: `apps/api/src/intake/webinar.ts:196-242` · key lines: 196, 198, 203, 204,
 
 ## 5. Чей просмотр
 
-Code: `apps/api/src/contacts/match.ts:218-235` · key lines: 223, 224, 226, 232, 234
+Code: `apps/api/src/contacts/match.ts:210-227` · key lines: 215, 216, 218, 224, 226
 ```ts
 export async function findViewOwner(
   db: Kysely<Database>,
   keys: { phone: string | null; email: string | null },
 ): Promise<string | null> {
   if (keys.phone !== null) {
-    const { sure } = await phoneOwners(db, keys.phone, keys.email)
-    if (sure.length > 0) return sure.length === 1 ? (sure[0] ?? null) : null
+    const { ids, sure } = await phoneOwners(db, keys.phone, keys.email)
+    if (ids.length > 0) return sure.length === 1 ? (sure[0] ?? null) : null
   }
   if (keys.email === null) return null
   const rows = await liveContacts(db)
@@ -176,11 +176,11 @@ export async function findViewOwner(
 - Почему здесь: правила поиска контакта уже лежат в этом файле. Тикет велит не привязывать просмотр при общем номере.
 - Без него: просмотр жены мог бы попасть в карточку мужа с тем же телефоном.
 - Требование: [Что сделать](../issues/17-repeat-registration.md#что-сделать)
-- Риски и пробелы test-ов: совпали только последние 9 цифр и нет общего email — просмотр ждёт. Это решение исполнителя.
+- Риски и пробелы test-ов: совпали только последние 9 цифр и нет общего email — просмотр ждёт, даже если email есть у другого клиента. Это решение исполнителя.
 
 ## 6. Клиент появился — просмотр его
 
-Code: `apps/api/src/intake/webinar-link.ts:127-160` · key lines: 129, 130, 136, 146, 148
+Code: `apps/api/src/intake/webinar-link.ts:174-207` · key lines: 176, 177, 183, 193, 195
 ```ts
   for (const view of views) {
     const phone = viewPhone(view.phone, view.dial_code)
@@ -191,11 +191,11 @@ Code: `apps/api/src/intake/webinar-link.ts:127-160` · key lines: 129, 130, 136,
       .set({
         contact_id: contactId,
         registration_id: registration?.id ?? null,
-        phone: null,
-        dial_code: null,
-        email: null,
-        phone_key: null,
-        email_key: null,
+        ...(await missingKeys(trx, contactId, {
+          phone: view.phone,
+          dialCode: view.dial_code,
+          email: view.email,
+        })),
       })
       .where('id', '=', view.id)
       .execute()
@@ -218,7 +218,7 @@ Code: `apps/api/src/intake/webinar-link.ts:127-160` · key lines: 129, 130, 136,
   }
 ```
 
-- Что делает: для каждого ждущего просмотра с номером или email клиента заново решает, чей он, привязывает и стирает телефон с email. Находит заявку, которая пришла раньше просмотра; последний просмотр в ней меняется, только если этот новее.
+- Что делает: для каждого ждущего просмотра с номером или email клиента заново решает, чей он, привязывает и стирает телефон и email, которые у клиента уже есть (`missingKeys`). Находит заявку, которая пришла раньше просмотра; последний просмотр в ней меняется, только если этот новее.
 - Почему здесь: тикет требует одну привязку на все способы появления клиента, поэтому это отдельная функция.
 - Без него: старый просмотр, найденный позже, затёр бы в заявке более новый.
 - Требование: [Что сделать](../issues/17-repeat-registration.md#что-сделать)
@@ -239,7 +239,7 @@ Code: `apps/api/src/pipedrive-sync/contacts.ts:828-832` · key lines: 831
 - Почему здесь: загрузка пишет номера своим кодом, мимо общей записи контакта. Порядок «ключи, потом контакт» тот же, что у приёма.
 - Без него: загрузка и просмотр, пришедшие одновременно, могли бы разминуться, и просмотр остался бы без клиента.
 - Требование: [Что сделать](../issues/17-repeat-registration.md#что-сделать)
-- Риски и пробелы test-ов: поручение просило один вызов; блокировка — вторая строка, она добавлена ради порядка. Одновременность проверена на создании по API, для загрузки отдельного теста нет.
+- Риски и пробелы test-ов: поручение просило один вызов; блокировка — вторая строка, она добавлена ради порядка. Одновременность проверена отдельным тестом загрузки.
 
 ## 8. Уведомление ответственному
 
@@ -319,7 +319,7 @@ Code: `apps/api/src/notifications/routes.ts:199-228` · key lines: 199, 200, 209
 
 ## 10. Просмотры в ленте
 
-Code: `apps/api/src/timeline/timeline.ts:233-254` · key lines: 240, 244, 248, 251
+Code: `apps/api/src/timeline/timeline.ts:237-258` · key lines: 244, 248, 252, 255
 ```ts
 function viewsBranch(type: EntityType, id: string, access: ViewsAccess | null) {
   if (type === 'contact' && access) {
@@ -359,18 +359,18 @@ function viewsBranch(type: EntityType, id: string, access: ViewsAccess | null) {
 
 - `gate fast` — код выхода 0.
 - Изменённые файлы тестов API, базы и экрана — код выхода 0. Соседние модули прогнаны до слияния свежего main; два ожидания, устаревших из-за нового события и новых полей ответа, исправлены. Новые файлы — `apps/api/src/intake/webinar-contact.test.ts`, `apps/api/src/intake/repeat-registration.test.ts`, `packages/db/src/webinar-views-of-contact.test.ts`, `apps/web/src/components/timeline/timeline-webinar-views.test.tsx`.
-- Тесты написаны после кода; что они ловят, проверено порчей: тридцать пять правил испорчены по очереди — права на просмотры, ленту и уведомление, слияние, удаление контакта, общий номер и email, повтор события, одновременный приход, срок хранения, разделение проектов. Сразу падали тридцать один раз; для четырёх (один email у двоих, заявка позже просмотра и два правила очистки по email при удалении контакта) тесты дописаны, теперь падают и они.
+- Тесты написаны после кода; что они ловят, проверено порчей: тридцать пять правил испорчены по очереди — права на просмотры, ленту и уведомление, слияние, удаление контакта, общий номер и email, повтор события, одновременный приход, срок хранения, разделение проектов. Сразу падали тридцать один раз; для четырёх (один email у двоих, заявка позже просмотра и два правила очистки по email при удалении контакта) тесты дописаны, теперь падают и они. Тесты на замечания проверки PR сначала падали; испорчены ещё одиннадцать правил доработки, пойманы все.
 - Снимки `17-*.png`: уведомление, лента контакта и сделки, просмотры без клиента; 390 и 1440 px, светлая тема на украинском, тёмная на русском. Горизонтальной прокрутки нет.
-- Не проверено здесь: полный набор тестов и e2e, их запускает CI; миграция на копии настоящих данных.
+- Не проверено здесь: полный набор тестов и e2e, их запускает CI; миграция и её время на копии настоящих данных. Строки «Телефон» и «Email» под «Усі дані» проверены тестом экрана, снимок с ними не делался.
 
 ## Проверить себя
 
 1. Просмотр пришёл с номером, который записан у мужа и у жены, без email. Где он окажется и что должно случиться, чтобы он стал чьим-то?
    - Ответ: ждёт без клиента: подходят двое, а чужому просмотр не достаётся. Привяжется, когда контакты сольют или когда номер останется у одного и в его карточке сохранят номер.
-   - Строки: `apps/api/src/contacts/match.ts:218-235`
+   - Строки: `apps/api/src/contacts/match.ts:210-227`
 2. Сервис прислал просмотр раньше, чем появился клиент. Сколько событий `webinar.viewed` он получит и что в них будет о клиенте?
    - Ответ: одно, при приёме, с `contact_id: null`. Поздняя привязка события не пишет.
-   - Строки: `apps/api/src/intake/webinar.ts:196-242`
+   - Строки: `apps/api/src/intake/webinar.ts:195-241`
 3. Ответственный получил уведомление, а потом сделку передали другому. Что он увидит в колокольчике, если ему видны только свои сделки?
    - Ответ: уведомление останется, но вместо сделки и формы — «Угода недоступна»: доступ проверяется при чтении.
    - Строки: `apps/api/src/notifications/routes.ts:199-228`

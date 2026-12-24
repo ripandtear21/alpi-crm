@@ -264,7 +264,7 @@ describe('просмотры вебинара у клиента (0083_webinar_vi
     await inside(0, (trx) => trx.deleteFrom('webinar_view').where('id', '=', id).execute())
   })
 
-  it('права роли приложения: содержание просмотра не меняется; форма строки: у клиента нет телефона, без клиента — есть чем искать', async () => {
+  it('права роли приложения: содержание просмотра не меняется; форма строки: у клиента нет ключей поиска, без клиента — есть чем искать', async () => {
     await expect(
       inside(0, (trx) =>
         trx
@@ -277,13 +277,23 @@ describe('просмотры вебинара у клиента (0083_webinar_vi
       {},
       { phone: '123' },
       { phone_key: '670000001', registration_id: withView },
-      { contact_id: project(0).contact, phone: '0670000001' },
+      { contact_id: project(0).contact, phone_key: '670000001' },
       { contact_id: project(0).contact, email_key: 'a@example.com' },
     ]) {
       await expect(inside(0, (trx) => insertView(trx, 0, values))).rejects.toThrow(
         /webinar_view_person_check/,
       )
     }
+    // Телефон и email, которых у клиента нет, остаются у просмотра.
+    const { id } = await inside(0, (trx) =>
+      insertView(trx, 0, {
+        contact_id: project(0).contact,
+        phone: '0670000001',
+        dial_code: '+380',
+        email: 'A@example.com',
+      }),
+    )
+    await owner.deleteFrom('webinar_view').where('id', '=', id).execute()
   })
 
   it('уведомление о повторной заявке — только с заявкой своего проекта и без задачи; уходит вместе с заявкой', async () => {

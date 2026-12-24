@@ -1,5 +1,11 @@
 import type { Database } from '@alpi/db'
-import { viewPhone } from '@alpi/shared'
+import {
+  normalizeEmail,
+  type ParsedWebinarView,
+  phoneKey,
+  registrationPhone,
+  viewPhone,
+} from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { type ChangeAuthor, diffFields, recordChanges } from '../change-log/record.ts'
 import { findViewOwner, sameWebinar } from '../contacts/match.ts'
@@ -97,6 +103,64 @@ export async function writeRegistrationView(
 }
 
 /**
+ * Телефон с кодом страны и email просмотра, которых у контакта `contactId` нет, — как прислано: их
+ * просмотр хранит и у клиента, иначе они пропали бы. Номер сравнивается по ключу (phoneKey): совпали
+ * только последние 9 цифр — остаётся и он. Ключей поиска у просмотра клиента нет.
+ */
+export async function missingKeys(
+  trx: Kysely<Database>,
+  contactId: string,
+  sent: ParsedWebinarView['sent'],
+) {
+  const phone = sent.phone === null ? null : registrationPhone(sent.phone, sent.dialCode)
+  const { rows } = await sql<{ has_phone: boolean; has_email: boolean }>`
+    select
+      exists (
+        select from contact_phone
+        where contact_id = ${contactId} and phone_key = ${phone === null ? null : phoneKey(phone)}
+      ) as has_phone,
+      exists (
+        select from contact_email
+        where contact_id = ${contactId}
+          and email = ${sent.email === null ? null : normalizeEmail(sent.email)}
+      ) as has_email
+  `.execute(trx)
+  const has = rows[0]
+  const keepPhone = sent.phone !== null && !has?.has_phone
+  return {
+    phone: keepPhone ? sent.phone : null,
+    dial_code: keepPhone ? sent.dialCode : null,
+    email: has?.has_email ? null : sent.email,
+    phone_key: null,
+    email_key: null,
+  }
+}
+
+/**
+ * Ждущие просмотры с номером или email контакта `contactId`, старые — первыми. `= any (array(…))`, а
+ * не `in (select …)`: два подзапроса через `or` читали бы все ждущие просмотры проекта, а запрос идёт
+ * при каждом сохранении контакта и каждой персоне Pipedrive.
+ */
+export function waitingViews(trx: Kysely<Database>, contactId: string) {
+  return trx
+    .selectFrom('webinar_view')
+    .selectAll()
+    .where('contact_id', 'is', null)
+    .where(
+      sql<boolean>`(
+        phone_key = any (array(
+          select k.phone_key from contact_phone k where k.contact_id = ${contactId}
+        ))
+        or email_key = any (array(
+          select k.email from contact_email k where k.contact_id = ${contactId}
+        ))
+      )`,
+    )
+    .orderBy('created_at')
+    .orderBy('id')
+}
+
+/**
  * Привязывает к контакту `contactId` ждущие просмотры с его номером или email — только те, что
  * наверняка его (findViewOwner). Регистрация — последняя на этот вебинар из пришедших до просмотра;
  * её последний просмотр меняется, если этот новее. Строку контакта уже заблокировал вызывающий.
@@ -106,24 +170,7 @@ export async function linkWebinarViews(
   projectId: string,
   contactId: string,
 ): Promise<void> {
-  const views = await trx
-    .selectFrom('webinar_view')
-    .selectAll()
-    .where('contact_id', 'is', null)
-    .where((eb) =>
-      eb.or([
-        eb('phone_key', 'in', (sub) =>
-          sub.selectFrom('contact_phone').select('phone_key').where('contact_id', '=', contactId),
-        ),
-        eb('email_key', 'in', (sub) =>
-          sub.selectFrom('contact_email').select('email').where('contact_id', '=', contactId),
-        ),
-      ]),
-    )
-    .orderBy('created_at')
-    .orderBy('id')
-    .forUpdate()
-    .execute()
+  const views = await waitingViews(trx, contactId).forUpdate().execute()
   for (const view of views) {
     const phone = viewPhone(view.phone, view.dial_code)
     if ((await findViewOwner(trx, { phone, email: view.email_key })) !== contactId) continue
@@ -133,11 +180,11 @@ export async function linkWebinarViews(
       .set({
         contact_id: contactId,
         registration_id: registration?.id ?? null,
-        phone: null,
-        dial_code: null,
-        email: null,
-        phone_key: null,
-        email_key: null,
+        ...(await missingKeys(trx, contactId, {
+          phone: view.phone,
+          dialCode: view.dial_code,
+          email: view.email,
+        })),
       })
       .where('id', '=', view.id)
       .execute()

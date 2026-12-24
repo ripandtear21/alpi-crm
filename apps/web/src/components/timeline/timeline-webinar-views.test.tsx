@@ -25,6 +25,9 @@ const view = (fields: Partial<NonNullable<TimelineItem['webinarView']>> = {}): T
     minutes: 58,
     registered: true,
     extra: { percent: 91, buttons: ['купити'] },
+    phone: null,
+    dialCode: null,
+    email: null,
     ...fields,
   },
 })
@@ -62,7 +65,17 @@ it('показывает вебинар, начало, минуты, источ�
   const data = within(card).getByText('Усі дані').closest('details') as HTMLElement
   expect(data.textContent).toContain('percent:91')
   expect(data.textContent).toContain('buttons:["купити"]')
+  expect(data.textContent).not.toContain('Телефон')
   expect(await axeViolations(card)).toEqual([])
+})
+
+it('телефон и email, которых у клиента нет, — под «Усі дані», даже если других полей нет', async () => {
+  const card = await renderView(
+    view({ extra: {}, phone: '067 000 00 00', dialCode: '+380', email: 'Inshyi@example.com' }),
+  )
+  const data = within(card).getByText('Усі дані').closest('details') as HTMLElement
+  expect(data.textContent).toContain('Телефон:+380 067 000 00 00')
+  expect(data.textContent).toContain('Email:Inshyi@example.com')
 })
 
 it('нет регистрации — пометка; контакт не виден или полей нет — «Усі дані» нет; тексты по-русски', async () => {

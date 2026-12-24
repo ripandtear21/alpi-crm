@@ -916,7 +916,6 @@ describe('просмотры вебинара без клиента (тикет 
         startedAt: '2026-12-01T10:00:00.000Z',
         finishedAt: null,
         minutes: 58,
-        extra: {},
         phone: '067 000 00 00',
         dialCode: '+380',
         email: 'olena@example.com',

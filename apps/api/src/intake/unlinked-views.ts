@@ -30,14 +30,13 @@ export async function unlinkedViewsPage(
     started_at: Date | null
     finished_at: Date | null
     minutes: number | null
-    extra: Record<string, unknown>
     phone: string | null
     dial_code: string | null
     email: string | null
     created_at: Date
     cursor_at: string
   }>`
-    select id, event_id, webinar, started_at, finished_at, minutes, extra, phone, dial_code, email,
+    select id, event_id, webinar, started_at, finished_at, minutes, phone, dial_code, email,
       created_at,
       to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from webinar_view
@@ -58,7 +57,6 @@ export async function unlinkedViewsPage(
       startedAt: iso(row.started_at),
       finishedAt: iso(row.finished_at),
       minutes: row.minutes,
-      extra: row.extra,
       phone: row.phone,
       dialCode: row.dial_code,
       email: row.email,

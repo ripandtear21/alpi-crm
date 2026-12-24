@@ -25,7 +25,6 @@ import {
 } from '../contacts/http.ts'
 import { sharedPhoneKeys } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope } from '../deals/scope.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -48,6 +47,7 @@ import {
   type RegistrationSchema,
   SCOPED_PERIOD_DAYS,
 } from './openapi.ts'
+import { registrationInScope } from './scope.ts'
 
 // Чтение регистраций (тикет crm-intake/09): `/v1/registrations/:id`, `/v1/deals/:id/registrations`
 // и `/v1/contacts/:id/registrations`; открыты ключу API и карточкам apps/web. Выгрузка за период —
@@ -118,11 +118,7 @@ function selectVisible({ db, dealScope, viewer }: Reader) {
     .selectAll('r')
     .select(['s.name as source_name', 'd.title as deal_title'])
     .select(isoMicros('r.created_at').as('cursor_at'))
-    .where(
-      sql<SqlBool>`case when r.deal_id is null then ${dealScope === 'all' ? sql`true` : sql`false`}
-        else d.deleted_at is null and d.merged_into_id is null
-          and ${dealInScope(sql.ref('d.owner_id'), dealScope, viewer)} end`,
-    )
+    .where(registrationInScope(dealScope, viewer))
 }
 
 type Row = Awaited<ReturnType<ReturnType<typeof selectVisible>['executeTakeFirstOrThrow']>>
