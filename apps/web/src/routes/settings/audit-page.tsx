@@ -258,6 +258,13 @@ function useSummary() {
         return `${text(entry.details.pipeline)}: ${t('summary.reordered')}`
       case 'lost_reason.reordered':
         return `${text(entry.details.group)}: ${t('summary.reordered')}`
+      // Тикет crm-deals/25: настройки проекта — пока одна, «Вимагати причину програшу».
+      case 'project.settings_updated':
+        return t(
+          after.lostReasonRequired === true
+            ? 'summary.lostReasonRequired'
+            : 'summary.lostReasonOptional',
+        )
       case 'project.preset_applied':
         return t('summary.presetApplied', { preset: text(entry.details.preset) })
       // Тикет crm-fields/01: конструктор полей; в подробностях — название (и код) поля.

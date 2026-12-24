@@ -7,6 +7,7 @@ import type {
   Page,
   PipelineSummary,
   ProjectAccess,
+  ProjectSettings,
 } from '@alpi/shared'
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAYED_HEADER, readPage } from '@alpi/shared'
 import {
@@ -29,10 +30,15 @@ export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
 export type DealStatus = 'open' | 'won' | 'lost'
 
 /**
- * Тело проигрыша (тикет crm-pipedrive-look/23): ровно одна причина — из справочника
- * (`lostReasonId`) или свободным вводом (`lostReasonText`); комментарий необязателен.
+ * Тело проигрыша (тикет crm-pipedrive-look/23): причина — из справочника (`lostReasonId`),
+ * свободным вводом (`lostReasonText`) или никакой, если проект её не требует (тикет
+ * crm-deals/25); комментарий необязателен.
  */
-export type LoseInput = ({ lostReasonId: string } | { lostReasonText: string }) & {
+export type LoseInput = (
+  | { lostReasonId: string }
+  | { lostReasonText: string }
+  | { lostReasonId?: never; lostReasonText?: never }
+) & {
   lostComment?: string
 }
 
@@ -200,6 +206,8 @@ export class DealsApiError extends Error {
 export interface DealsApi {
   pipelines(projectId: string): Promise<PipelineSummary[]>
   lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
+  /** Настройка проекта «Вимагати причину програшу» (`GET /project`). */
+  lostReasonRequired(projectId: string): Promise<boolean>
   owners(projectId: string): Promise<DealOwner[]>
   /** Пользовательские поля сделки, видимые пользователю, без архивных. */
   fields(projectId: string): Promise<FieldDefinitionSummary[]>
@@ -300,6 +308,9 @@ export function createDealsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
   return {
     pipelines: (projectId) => send(projectId, 'GET', '/pipelines'),
     lostReasons: (projectId) => send(projectId, 'GET', '/lost-reasons'),
+    lostReasonRequired: async (projectId) =>
+      (await send<ProjectSettings>(projectId, 'GET', '/project', undefined, '/api'))
+        .lostReasonRequired,
     owners: (projectId) => send(projectId, 'GET', '/deals/owners'),
     fields: (projectId) => send(projectId, 'GET', '/fields?entity=deal'),
     contactFields: (projectId) => send(projectId, 'GET', '/fields?entity=contact'),

@@ -86,6 +86,7 @@ export function fakeDealRow(fields: Partial<DealRow> = {}): DealRow {
     organizationId: null,
     organizationName: null,
     lostReasonId: null,
+    lostReasonText: null,
     createdAt: '2026-11-01T10:00:00.000Z',
     wonAt: null,
     lostAt: null,

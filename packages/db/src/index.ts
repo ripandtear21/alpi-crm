@@ -46,6 +46,7 @@ export type {
   PipedriveUnmappedTable,
   PipelineTable,
   ProjectMemberTable,
+  ProjectSettingTable,
   ProjectTable,
   RateLimitTable,
   RoleTable,

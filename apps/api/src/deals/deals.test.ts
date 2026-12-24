@@ -960,12 +960,10 @@ describe('сделки', () => {
   })
 
   describe('статусы', () => {
-    it('проигрыш без причины, с архивной или в архивной группе — 422', async () => {
+    it('проигрыш с архивной причиной, в архивной группе или чужой — 422', async () => {
       const contact = await createContact(admin, 'Програш')
       const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
       for (const [body, code] of [
-        [{}, 'LOST_REASON_REQUIRED'],
-        [{ lostReasonId: null }, 'LOST_REASON_REQUIRED'],
         [{ lostReasonId: dirA.archivedReason }, 'LOST_REASON_ARCHIVED'],
         [{ lostReasonId: dirA.reasonInArchivedGroup }, 'LOST_REASON_ARCHIVED'],
         [{ lostReasonId: dirB.reason }, 'LOST_REASON_NOT_FOUND'],
@@ -978,11 +976,6 @@ describe('сделки', () => {
       expect(same.status).toBe('open')
 
       // База держит то же правило без API.
-      await expect(
-        inProject(projectA, (trx) =>
-          sql`update deal set status = 'lost', lost_at = now() where id = ${deal.id}`.execute(trx),
-        ),
-      ).rejects.toMatchObject({ code: '23514' })
       await expect(
         inProject(projectA, (trx) =>
           sql`update deal set status = 'lost', lost_at = now(), lost_reason_id = ${dirA.archivedReason}
@@ -1075,7 +1068,7 @@ describe('сделки', () => {
         expect(await listed(deal.id)).toMatchObject(expected)
       })
 
-      it('обе причины — 422 LOST_REASON_CONFLICT, ни одной — 422 LOST_REASON_REQUIRED; сделка не меняется', async () => {
+      it('обе причины — 422 LOST_REASON_CONFLICT; сделка не меняется', async () => {
         const contact = await createContact(admin, 'Обидві')
         const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
         for (const [body, code] of [
@@ -1084,8 +1077,6 @@ describe('сделки', () => {
             { lostReasonId: dirA.reason, lostReasonText: 'Дорого', lostComment: 'Так' },
             'LOST_REASON_CONFLICT',
           ],
-          [{ lostComment: 'Лише коментар' }, 'LOST_REASON_REQUIRED'],
-          [{ lostReasonId: null, lostReasonText: null }, 'LOST_REASON_REQUIRED'],
         ] as const) {
           const res = await act(admin, deal.id, 'lose', body)
           expect([JSON.stringify(body), res.status]).toEqual([JSON.stringify(body), 422])

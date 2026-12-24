@@ -264,6 +264,7 @@ describe('проекты и контекст проекта', () => {
         ...created,
         timezone: 'Asia/Tokyo',
         pipedriveMirror: false,
+        lostReasonRequired: false,
       })
     })
 
@@ -369,7 +370,11 @@ describe('проекты и контекст проекта', () => {
     it('участнику текущий проект отвечает 200', async () => {
       const res = await onlyA.api('GET', '/project', { project: projectA.id })
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ ...projectA, pipedriveMirror: false })
+      expect(await res.json()).toEqual({
+        ...projectA,
+        pipedriveMirror: false,
+        lostReasonRequired: false,
+      })
     })
 
     it('права пользователя — по его роли в текущем проекте, без чужих данных', async () => {

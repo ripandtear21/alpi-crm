@@ -248,13 +248,33 @@ async function renderCard({
 const historyList = () => screen.findByRole('list', { name: 'Історія' })
 
 describe('карточка сделки: статусы', () => {
-  it('«Програно» без причины не отправляется; после проигрыша видны причина и «Відкрити знову»', async () => {
+  it('«Програно» без причины (тикет crm-deals/25): в шапке — «Програно», возврат в открытые', async () => {
     const { api } = await renderCard()
+    fireEvent.click(screen.getByRole('button', { name: 'Програно' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Позначити як програну' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals[0]).toMatchObject({
+      status: 'lost',
+      lostReasonId: null,
+      lostReasonText: null,
+    })
+    expect(screen.getByText('Програно')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Відкрити знову' }))
+    await screen.findByRole('button', { name: 'Програно' })
+    expect(api.calls).toEqual(['lose', 'reopen'])
+  })
+
+  it('проект требует причину: «Програно» без неё не отправляется; после проигрыша видны причина и «Відкрити знову»', async () => {
+    const required = fakeDealCardApi()
+    required.reasonRequired = true
+    const { api } = await renderCard({ api: required })
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(TITLE)
 
     fireEvent.click(screen.getByRole('button', { name: 'Програно' }))
     // Общее с канбаном окно (тикет crm-pipedrive-look/24, проверки — routes/deals/lost-dialog.test.tsx).
     const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+    await within(dialog).findByRole('combobox', { name: 'Причина програшу' })
     const submit = within(dialog).getByRole('button', { name: 'Позначити як програну' })
     expect((submit as HTMLButtonElement).disabled).toBe(true)
     fireEvent.submit(dialog.querySelector('form') as HTMLFormElement)

@@ -13,10 +13,11 @@ import './kanban.css'
 // «Причина програшу» — список с поиском, плоский: «Група | Причина», только действующие
 // (архивные причины и группы не предлагаются), в порядке справочника. Если введённого текста
 // в списке нет — пункт «Інша причина: <текст>»: причина свободным вводом уходит как
-// `lostReasonText` (тикет 23). Комментарий необязателен. Без выбранной причины кнопка
-// недоступна и запрос не уходит — как и API, который без причины отвечает 422. Справочник
-// загружен целиком, поэтому список открывается сразу, без ввода текста; ввод его сужает
-// (тикет crm-pipedrive-look/69).
+// `lostReasonText` (тикет 23). Комментарий необязателен. Справочник загружен целиком, поэтому
+// список открывается сразу, без ввода текста; ввод его сужает (тикет crm-pipedrive-look/69).
+// Причину можно пропустить (тикет crm-deals/25), кроме проекта, который её требует: там без
+// выбранной причины кнопка недоступна — как и API отвечает 422. Введённый, но не выбранный текст
+// кнопку закрывает всегда: иначе он молча пропал бы.
 
 /** Пределы API (apps/api/src/deals/store.ts): свободная причина и комментарий. */
 const MAX_REASON_TEXT_LENGTH = 200
@@ -43,6 +44,7 @@ const normalize = (text: string) => text.trim().toLocaleLowerCase()
 
 export function LostDialog({
   groups,
+  reasonRequired,
   busy = false,
   error,
   onClose,
@@ -50,6 +52,8 @@ export function LostDialog({
 }: {
   /** undefined — справочник ещё загружается. */
   groups: LostReasonGroupSummary[] | undefined
+  /** Проект требует причину (lost-reason-required.ts); ответа ещё нет — false, решает API. */
+  reasonRequired: boolean
   /** Запрос уже ушёл: кнопка занята. */
   busy?: boolean
   /** Отказ API под полями (карточка сделки показывает его в окне). */
@@ -92,11 +96,17 @@ export function LostDialog({
     setChoice({ kind: 'reason', id: option.id })
   }
 
+  const blocked = choice === null && (reasonRequired || text !== '')
+
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (choice === null) return
+    if (blocked) return
     const reason =
-      choice.kind === 'reason' ? { lostReasonId: choice.id } : { lostReasonText: choice.text }
+      choice === null
+        ? {}
+        : choice.kind === 'reason'
+          ? { lostReasonId: choice.id }
+          : { lostReasonText: choice.text }
     const note = comment.trim()
     onSubmit(note === '' ? reason : { ...reason, lostComment: note })
   }
@@ -112,13 +122,7 @@ export function LostDialog({
           <Button variant="secondary" onClick={onClose}>
             {t('lost.cancel')}
           </Button>
-          <Button
-            variant="danger-solid"
-            type="submit"
-            form={formId}
-            disabled={choice === null}
-            busy={busy}
-          >
+          <Button variant="danger-solid" type="submit" form={formId} disabled={blocked} busy={busy}>
             {t('lost.submit')}
           </Button>
         </>
@@ -129,7 +133,7 @@ export function LostDialog({
       ) : (
         <form id={formId} className="kanban-form" onSubmit={submit} noValidate>
           <Combobox
-            label={t('lost.reason')}
+            label={reasonRequired ? t('lost.reason') : t('lost.reasonOptional')}
             value={query}
             onValueChange={(value) => {
               setQuery(value)
