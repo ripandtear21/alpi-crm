@@ -197,14 +197,27 @@ describe('обязательные системные поля (0089_required_sy
     await expect(insert({ field: 'title' })).rejects.toThrow(
       /system_field_required_stage_field_values/,
     )
-    // Этап другой воронки проекта не пускает ключ, а этап чужого проекта для правила не существует.
+    // Действующий этап, но другой воронки проекта — отказ внешнего ключа.
     const next = await createPipeline(project, 'c')
     await expect(insert({ field: 'ownerId', stage_id: next.stages[0] })).rejects.toThrow(
       /foreign key/,
     )
+    // Этап чужого проекта роль приложения не видит: отвечает триггер. Владельцу базы виден и он —
+    // тогда отказывает ключ, в котором есть проект.
     await expect(insert({ field: 'ownerId', stage_id: foreign.stages[0] })).rejects.toMatchObject({
       code: 'FD004',
     })
+    await expect(
+      owner
+        .insertInto('system_field_required_stage')
+        .values({
+          project_id: project,
+          pipeline_id: pipeline.id,
+          field: 'ownerId',
+          stage_id: foreign.stages[0],
+        })
+        .execute(),
+    ).rejects.toThrow(/foreign key/)
     const trash = (stage: string) =>
       owner.updateTable('stage').set({ deleted_at: new Date() }).where('id', '=', stage).execute()
     // На втором этапе — правило и своего поля: снимаем его, чтобы проверить новое.
@@ -241,9 +254,27 @@ describe('обязательные системные поля (0089_required_sy
       { field: 'products', stage_id: null },
     ])
     expect(await seen(other)).toEqual([])
-    await expect(insert({ field: 'ownerId', stage_id: null }, other)).rejects.toThrow(
-      /row-level security/,
+    // Этап действующий и виден проекту `other`: триггер его пропускает, чужую строку не пускает
+    // именно политика таблицы (with check). Без этапа — тоже она.
+    for (const stage_id of [foreign.stages[0], null]) {
+      await expect(insert({ field: 'ownerId', stage_id }, other)).rejects.toThrow(
+        /row-level security/,
+      )
+    }
+    // И свою строку в чужой проект не переписать.
+    await expect(
+      withProject(app, project, (trx) =>
+        trx
+          .updateTable('system_field_required_stage')
+          .set({ project_id: other })
+          .where('field', '=', 'products')
+          .execute(),
+      ),
+    ).rejects.toThrow(/row-level security/)
+    const changed = await withProject(app, other, (trx) =>
+      trx.updateTable('system_field_required_stage').set({ stage_id: null }).executeTakeFirst(),
     )
+    expect(changed.numUpdatedRows).toBe(0n)
     const removed = await withProject(app, other, (trx) =>
       trx.deleteFrom('system_field_required_stage').executeTakeFirstOrThrow(),
     )
