@@ -14,6 +14,7 @@ import { serve } from '@hono/node-server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
 import type { BulkActionRegistry } from '../bulk/registry.ts'
+import type { BulkJobDetails, BulkJobSummary } from '../bulk/routes.ts'
 import { runSeed } from '../cli/seed.ts'
 import type { BoardDeal, DealsPage } from '../deals/board.ts'
 import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
@@ -29,6 +30,7 @@ import type {
 import { readCredentials, type SeedCredential } from '../seed/users.ts'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
 import type { TaskTypeSummary } from '../task-types/task-types.ts'
+import { TASK_BULK_REGISTRY } from '../tasks/bulk.ts'
 import type { TaskView } from '../tasks/store.ts'
 import {
   type ApiHarness,
@@ -157,6 +159,18 @@ describe('приёмка crm-tasks: задачи от карточки до ко
 
   const until = (check: () => Promise<void> | void, timeout = 60_000) =>
     vi.waitFor(check, { timeout, interval: 250 })
+
+  /** Массовое действие: выполняет очередь, как в приложении; итог — с журналом ошибок. */
+  async function bulk(who: Session, action: string, ids: string[], params = {}) {
+    const body = { action, selection: { ids }, params }
+    const { id } = await json<BulkJobSummary>(await who.api('POST', '/v1/bulk-jobs', { body }), 202)
+    let job: BulkJobDetails | undefined
+    await until(async () => {
+      job = await json<BulkJobDetails>(await who.api('GET', `/v1/bulk-jobs/${id}`))
+      expect(job.status).toBe('done')
+    })
+    return job as BulkJobDetails
+  }
 
   /** Вход пользователя seed паролем и кодом 2FA из файла учётных данных. */
   async function signIn(credential: SeedCredential): Promise<Session> {
@@ -331,11 +345,11 @@ describe('приёмка crm-tasks: задачи от карточки до ко
       ),
     ).toBe(0)
 
-    // Реестр массовых действий — как в index.ts (задачам он не нужен: их «Виконано» и
-    // «Передати» синхронны, POST /v1/tasks/bulk).
+    // Реестр массовых действий — как в index.ts.
     const bulkActions: BulkActionRegistry = new Map([
       [TRANSFER_DEALS_ACTION, transferDeals],
       ...DEAL_BULK_REGISTRY,
+      ...TASK_BULK_REGISTRY,
     ])
     // Приёмник событий — http на 127.0.0.1: разрешено, как WEBHOOK_ALLOW_INSECURE_URLS=1 в тестах.
     const webhooks: WebhookDeliveryOptions = {
@@ -696,23 +710,18 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     completedIds = free.slice(0, 3).map((t) => t.id)
     transferredIds = free.slice(3, 5).map((t) => t.id)
 
-    const completed = await json<{ changed: string[] }>(
-      await manager.api('POST', '/v1/tasks/bulk', {
-        body: { action: 'complete', ids: completedIds },
-      }),
-    )
-    expect([...completed.changed].sort()).toEqual([...completedIds].sort())
+    expect(await bulk(manager, 'tasks.complete', completedIds)).toMatchObject({
+      processed: 3,
+      failed: 0,
+    })
     const doneNow = await tasks(manager, { done: 'true' })
     for (const id of completedIds) expect(doneNow.map((t) => t.id)).toContain(id)
 
     // «Передати» — сам менеджер с охватом «свои»: ответственным можно поставить любого
     // действующего участника проекта (тикет crm-tasks/14).
-    const transferred = await json<{ changed: string[] }>(
-      await manager.api('POST', '/v1/tasks/bulk', {
-        body: { action: 'assign', ids: transferredIds, ownerId: recipient.id },
-      }),
-    )
-    expect([...transferred.changed].sort()).toEqual([...transferredIds].sort())
+    expect(
+      await bulk(manager, 'tasks.assign', transferredIds, { ownerId: recipient.id }),
+    ).toMatchObject({ processed: 2, failed: 0 })
     const theirs = await tasks(recipient)
     for (const id of transferredIds) expect(theirs.map((t) => t.id)).toContain(id)
     // Переданные задачи ушли из охвата менеджера: в списке их нет, карточка — 404.
@@ -922,15 +931,14 @@ describe('приёмка crm-tasks: задачи от карточки до ко
     )
     const own = list.find((t) => t.doneAt === null)
     if (!own) throw new Error('у менеджера нет открытой задачи')
-    const refused = await problem(
-      await manager.api('POST', '/v1/tasks/bulk', {
-        body: { action: 'complete', ids: [own.id, foreign] },
-      }),
-      403,
-    )
-    expect(refused).toMatchObject({ code: 'PERMISSION_DENIED', details: { ids: [foreign] } })
-    // Все или ничего: своя задача из того же запроса не выполнена.
-    const still = await json<TaskView>(await manager.api('GET', `/v1/tasks/${own.id}`))
-    expect(still.doneAt).toBeNull()
+    // Массовое действие чужую задачу не меняет и её темы не называет; своя выполнена.
+    const { errors } = await bulk(manager, 'tasks.complete', [own.id, foreign])
+    expect(errors.map((e) => [e.recordId, e.code, e.title])).toEqual([
+      [foreign, 'OUT_OF_SCOPE', null],
+    ])
+    const doneAt = async (who: Session, id: string) =>
+      (await json<TaskView>(await who.api('GET', `/v1/tasks/${id}`))).doneAt
+    expect(await doneAt(manager, own.id)).not.toBeNull()
+    expect(await doneAt(admin, foreign)).toBeNull()
   })
 })

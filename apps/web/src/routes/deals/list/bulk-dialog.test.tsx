@@ -4,7 +4,7 @@ import {
   type PipelineSummary,
   type RolePermissions,
 } from '@alpi/shared'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -12,10 +12,14 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fieldDef, fieldGroup } from '../../../components/custom-fields/fake-custom-fields-api.ts'
-import { DealLabelsApiProvider } from '../../../components/deal-labels/deal-labels-api.tsx'
+import {
+  DealLabelsApiError,
+  DealLabelsApiProvider,
+} from '../../../components/deal-labels/deal-labels-api.tsx'
 import { fakeDealLabelsApi } from '../../../components/deal-labels/fake-deal-labels-api.ts'
 import { CurrentProjectProvider } from '../../../components/project-switcher/current-project.tsx'
 import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects-api.ts'
@@ -29,6 +33,7 @@ import {
   type BulkActionCode,
   BulkDialog,
 } from './bulk-dialog.tsx'
+import type { BulkSources } from './bulk-forms.tsx'
 import {
   type FakeListsApi,
   fakeDealRow,
@@ -101,42 +106,70 @@ const permissions = (): RolePermissions => {
   return { ...all, fieldGroups: { ...all.fieldGroups, [locked.id]: 'read' } }
 }
 
+type Directory = 'fields' | 'lostReasons' | 'labels'
+
 interface Options {
   api?: FakeListsApi
   language?: 'uk' | 'ru'
   reasonRequired?: boolean
+  /** Справочник, первое чтение которого не удалось. */
+  broken?: Directory
+}
+
+/** Справочник экрана: прочитан заранее, а `broken` — со второго раза. */
+function useDirectory<T>(name: Directory, value: T, broken: Directory | undefined) {
+  const [reads] = useState({ count: 0 })
+  return useQuery({
+    queryKey: [name],
+    queryFn: async () => {
+      reads.count += 1
+      if (reads.count === 1) throw new Error('нет ответа')
+      return value
+    },
+    ...(broken === name ? {} : { initialData: value, enabled: false }),
+  })
+}
+
+function Dialog({ api, ids, options }: { api: FakeListsApi; ids: string[]; options: Options }) {
+  const sources: BulkSources = {
+    projectId: PROJECT,
+    permissions: permissions(),
+    pipelines: PIPELINES,
+    owners: [LIST_ME, LIST_COLLEAGUE],
+    lostReasons: useDirectory('lostReasons', [], options.broken),
+    lostReasonRequired: async () => options.reasonRequired ?? false,
+    fields: useDirectory('fields', FIELDS, options.broken),
+  }
+  return (
+    <BulkDialog
+      api={api}
+      projectId={PROJECT}
+      selection={{ ids }}
+      total={String(ids.length)}
+      actions={BULK_ACTIONS}
+      sources={sources}
+      onClose={() => {}}
+      onFinished={() => {}}
+    />
+  )
 }
 
 async function open(action: BulkActionCode, options: Options = {}) {
   const deals = [fakeDealRow({ title: 'Альфа' }), fakeDealRow({ title: 'Бета' })]
   const api = options.api ?? fakeListsApi({ deals })
   const ids = api.rows.deals.map((deal) => deal.id)
-  const sources = {
-    projectId: PROJECT,
-    permissions: permissions(),
-    pipelines: PIPELINES,
-    owners: [LIST_ME, LIST_COLLEAGUE],
-    lostReasons: [],
-    lostReasonRequired: async () => options.reasonRequired ?? false,
-    fields: FIELDS,
-  }
-  const queryClient = new QueryClient()
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rootRoute = createRootRoute({
     component: () => (
       <CurrentProjectProvider projects={[PROJECT_ALPI]} code="alpi" queryClient={queryClient}>
-        <BulkDialog
-          api={api}
-          projectId={PROJECT}
-          selection={{ ids }}
-          total={String(ids.length)}
-          actions={BULK_ACTIONS}
-          sources={sources}
-          onClose={() => {}}
-          onFinished={() => {}}
-        />
+        <Dialog api={api} ids={ids} options={options} />
       </CurrentProjectProvider>
     ),
   })
+  const labelsApi = fakeDealLabelsApi({
+    labels: [{ id: LABEL, name: 'Гаряча', color: 'red', position: 1 }],
+  })
+  if (options.broken === 'labels') labelsApi.failNext = new DealLabelsApiError(500, '')
   const router = createRouter({
     routeTree: rootRoute,
     history: createMemoryHistory({ initialEntries: ['/'] }),
@@ -144,11 +177,7 @@ async function open(action: BulkActionCode, options: Options = {}) {
   render(
     <I18nextProvider i18n={createI18n(options.language ?? 'uk')}>
       <QueryClientProvider client={queryClient}>
-        <DealLabelsApiProvider
-          api={fakeDealLabelsApi({
-            labels: [{ id: LABEL, name: 'Гаряча', color: 'red', position: 1 }],
-          })}
-        >
+        <DealLabelsApiProvider api={labelsApi}>
           <TasksApiProvider api={fakeTasksApi()}>
             <RouterProvider router={router} />
           </TasksApiProvider>
@@ -348,6 +377,24 @@ describe('перенос в другую воронку', () => {
   })
 })
 
+describe('справочник формы не прочитан', () => {
+  it.each([
+    ['deals.field', 'fields', 'Поле'],
+    ['deals.move', 'fields', 'Воронка'],
+    ['deals.lose', 'lostReasons', "Коментар (необов'язково)"],
+    ['deals.label_add', 'labels', 'Мітка'],
+  ] as const)('%s: ошибка и «повторить», после него — форма', async (action, broken, field) => {
+    const { dialog } = await open(action, { broken })
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'Не вдалося завантажити дані для цієї дії.',
+    )
+    expect(dialog.queryByRole('progressbar')).toBeNull()
+    fireEvent.click(dialog.getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await dialog.findByLabelText(field)).toBeTruthy()
+    expect(dialog.queryByRole('alert')).toBeNull()
+  })
+})
+
 describe('массовое действие: отказ, повтор и итог', () => {
   it('сервер отказал до запуска — причина в окне, введённое на месте', async () => {
     const opened = await open('deals.label_add')
@@ -386,35 +433,56 @@ describe('массовое действие: отказ, повтор и ито�
     await expectSent(opened, 'deals.reopen')
   })
 
-  it('итог с ошибками: число и причина у каждой записи', async () => {
+  it.each([
+    [500, 'сбой сервера — ход спрашивают дальше', true],
+    [404, 'операцию больше не видно — перестают', false],
+  ])('чтение хода ответило %i: %s', async (status, _, goesOn) => {
+    const api = fakeListsApi({ deals: [fakeDealRow()] })
+    const { bulkJob } = api
+    let reads = 0
+    api.bulkJob = async (...args) => {
+      reads += 1
+      if (reads === 1) throw new ListsApiError(status, '')
+      return bulkJob(...args)
+    }
+    const opened = await open('deals.reopen', { api })
+    await run(opened)
+    await waitFor(() => expect(reads).toBe(1))
+    // Следующий вопрос был бы через секунду.
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    expect(reads).toBe(goesOn ? 2 : 1)
+    expect(opened.dialog.queryByText('Готово: оброблено 1, з помилкою 0.') !== null).toBe(goesOn)
+  })
+
+  it('итог с ошибками: у каждой записи — название и причина; чужая и незнакомый код — без кодов', async () => {
     const api = fakeListsApi({ deals: [fakeDealRow(), fakeDealRow(), fakeDealRow()] })
     const poll = api.bulkJob
     api.bulkJob = async (...args) => ({
       ...(await poll(...args)),
-      failed: 2,
-      errors: [
-        {
-          position: 1,
-          recordId: api.rows.deals[0]?.id ?? '',
-          code: 'STAGE_REQUIREMENTS_MISSING',
-          message: null,
-        },
-        {
-          position: 2,
-          recordId: api.rows.deals[1]?.id ?? '',
-          code: 'CUSTOM_FIELD_READ_ONLY',
-          message: null,
-        },
-      ],
+      failed: 3,
+      errors: (
+        [
+          ['Альфа', 'STAGE_REQUIREMENTS_MISSING'],
+          [null, 'OUT_OF_SCOPE'],
+          ['Гама', 'SOMETHING_NEW'],
+        ] as const
+      ).map(([title, code], position) => ({
+        ...{ position, title, code, message: null },
+        recordId: api.rows.deals[position]?.id ?? '',
+      })),
     })
     const opened = await open('deals.reopen', { api })
     await run(opened)
-    expect(await opened.dialog.findByText('Готово: оброблено 3, з помилкою 2.')).toBeTruthy()
+    expect(await opened.dialog.findByText('Готово: оброблено 3, з помилкою 3.')).toBeTruthy()
     const errors = within(opened.dialog.getByRole('region', { name: /Записи з помилкою/ }))
     expect(errors.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      expect.stringContaining('не заповнені обов’язкові поля етапу'),
-      expect.stringContaining('ваша роль може лише переглядати це поле'),
+      'Альфа — не заповнені обов’язкові поля етапу',
+      'запис, недоступний вам — поза вашим охопленням',
+      'Гама — збій',
     ])
+    expect(errors.getByRole('link', { name: 'Альфа' }).getAttribute('href')).toBe(
+      `/p/alpi/deals/${opened.ids[0]}`,
+    )
   })
 
   it.each(['uk', 'ru'] as const)('подписи всех действий есть (%s)', async (language) => {

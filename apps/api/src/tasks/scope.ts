@@ -66,7 +66,7 @@ export function taskReadPredicate(
 /**
  * Условие WHERE «задачу можно менять»: в охвате чтения И в охвате записи — как taskInScope(…,
  * 'write') для уже прочитанной строки. Массовые действия (bulk.ts) читают им только те задачи,
- * которые вправе менять; остальные выбранные id — отказ всей операции.
+ * которые вправе менять; остальные выбранные id идут в журнал ошибок операции.
  */
 export function taskWritePredicate(
   ctx: TaskScopeRole,
@@ -101,7 +101,7 @@ export function taskInScope(
  * может уйти из охвата того, кто её передал. Участник ли новый ответственный и не отключён ли —
  * проверяет вызывающий (store.ts, checkTaskOwner).
  */
-export function taskOwnerAllowed(ctx: TaskScopeRole): boolean {
+export function taskOwnerAllowed(ctx: Pick<TaskScopeRole, 'permissions'>): boolean {
   return can(ctx.permissions, 'tasks', 'view')
 }
 

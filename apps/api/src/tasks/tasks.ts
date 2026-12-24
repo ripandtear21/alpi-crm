@@ -15,7 +15,6 @@ import { emitTaskEvent } from '../events/task-events.ts'
 import { readTaskListFilter } from '../filters/tasks.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
-import { BulkTasksBodySchema, bulkTasks } from './bulk.ts'
 import { listTasks, type TaskListQuery, taskOwners, withLinkNames } from './list.ts'
 import {
   completeTaskRoute,
@@ -359,10 +358,12 @@ export async function createTask(
   return ok(taskView(row))
 }
 
-async function updateTask(
+/** Изменить задачу. `notify: false` — новому ответственному сообщит вызывающий, как у createTask. */
+export async function updateTask(
   ctx: TaskContext,
   id: string,
   input: TaskInput,
+  { notify = true }: { notify?: boolean } = {},
 ): Promise<Result<TaskView>> {
   // Сделка новой привязки — до строки задачи (deal-transfer.ts, порядок блокировок). Можно ли к
   // ней привязать, отвечает prepare: он же проверяет остальное.
@@ -383,7 +384,7 @@ async function updateTask(
     .where('id', '=', before.id)
     .execute()
   if (contactIds) await replaceContacts(ctx, before.id, contactIds)
-  if (changed.includes('owner_id')) await notifyOwner(ctx, values.owner_id, before.id)
+  if (notify && changed.includes('owner_id')) await notifyOwner(ctx, values.owner_id, before.id)
   return ok(await finish(ctx, before, 'updated'))
 }
 
@@ -391,7 +392,7 @@ async function updateTask(
  * Отметить выполненной: время — сейчас, кто — пользователь (у ключа — null). Уже выполненная
  * не меняется; переданный другой `result` заменяет прежний — это изменение задачи.
  */
-async function completeTask(
+export async function completeTask(
   ctx: TaskContext,
   id: string,
   result: TaskResult | null | undefined,
@@ -508,10 +509,11 @@ const noContent = (c: Ctx, outcome: Result<null>) =>
 
 /**
  * Маршруты задач: `/v1/tasks`. Открытые ключу — `openapi()` с keyRoute (openapi.ts); их же
- * вызывает сессия. Массовые действия (bulk.ts), восстановление и окончательное удаление — только
- * сессией: ключ получает 403 API_KEY_NOT_ALLOWED. Порядок регистрации — порядок разбора: `owners` — до `/:id`.
+ * вызывает сессия. Восстановление и окончательное удаление — только сессией: ключ получает 403
+ * API_KEY_NOT_ALLOWED. Порядок регистрации — порядок разбора: `owners` — до `/:id`. Массовые
+ * действия (bulk.ts) — `/v1/bulk-jobs`.
  */
-export function tasksRoutes({ busyRetryForMs }: { busyRetryForMs?: number | undefined } = {}) {
+export function tasksRoutes() {
   const app = new OpenAPIHono<PermissionsEnv>()
   const hook = refusalHook('INVALID_TASK')
   const id = (c: Ctx) => c.req.param('id') ?? ''
@@ -544,16 +546,6 @@ export function tasksRoutes({ busyRetryForMs }: { busyRetryForMs?: number | unde
     },
     hook,
   )
-  // Массовые действия экрана «Задачі» (bulk.ts) — только сессией, вне описания OpenAPI.
-  app.post('/bulk', requirePermission('tasks', 'edit'), async (c) => {
-    const body: unknown = await c.req.json().catch(() => undefined)
-    const parsed = BulkTasksBodySchema.safeParse(body)
-    if (!parsed.success) {
-      const [issue] = parsed.error.issues
-      return fail(c, refuse(400, 'INVALID_TASK', { path: issue?.path.map(String).join('.') ?? '' }))
-    }
-    return respond(c, await bulkTasks(await taskContext(c), parsed.data, busyRetryForMs))
-  })
   app.openapi(
     getTaskRoute,
     async (c) => {

@@ -305,10 +305,15 @@ test.describe
       }
       const selection = manager.getByRole('region', { name: 'Дії з вибраними' })
       await expect(selection).toContainText('Вибрано: 3')
-      await selection.getByRole('button', { name: 'Виконано', exact: true }).click()
-      await expect(
-        manager.getByRole('status').filter({ hasText: 'Виконано задач: 3' }),
-      ).toBeVisible()
+      await selection.getByRole('button', { name: 'Масова дія' }).click()
+      const bulk = manager.getByRole('dialog', { name: 'Масова дія' })
+      await expect(bulk).toContainText('Записів: 3')
+      await bulk.getByLabel('Дія').selectOption('tasks.complete')
+      await bulk.getByRole('button', { name: 'Запустити' }).click()
+      await expect(bulk.getByText('Готово: оброблено 3, з помилкою 0.')).toBeVisible({
+        timeout: 60_000,
+      })
+      await bulk.getByRole('button', { name: 'Закрити', exact: true }).last().click()
       for (const subject of subjects) {
         await expect(manager.locator(`tr[data-subject="${subject}"]`)).toHaveCount(0)
       }
@@ -352,10 +357,11 @@ test.describe
       const ids = others.slice(0, 2).map((t) => t.id)
       expect(ids).toHaveLength(2)
       await json(
-        await admin.request.post('/api/v1/tasks/bulk', {
+        await admin.request.post('/api/v1/bulk-jobs', {
           headers: headers(),
-          data: { action: 'assign', ids, ownerId: managerId },
+          data: { action: 'tasks.assign', selection: { ids }, params: { ownerId: managerId } },
         }),
+        202,
       )
 
       const bell = manager.getByRole('button', { name: 'Сповіщення' })

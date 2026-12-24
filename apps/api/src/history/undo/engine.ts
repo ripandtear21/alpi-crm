@@ -11,6 +11,7 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { audit } from '../../audit/record.ts'
+import { isTaskAction, TASK_ACTION_PREFIX } from '../../bulk/registry.ts'
 import type { BulkJobMessage } from '../../bulk/runner.ts'
 import { CREATED_FIELD, DELETED_FIELD } from '../../change-log/record.ts'
 import { loadMemberAccess, type MemberAccess } from '../../roles/access.ts'
@@ -162,14 +163,17 @@ const fail = (status: UndoFailure['status'], code: UndoErrorCode): UndoFailure =
   code,
 })
 
-/** Чью операцию откатывают: массовую (её инициатор) или ключа API. */
-export type UndoSubject = { kind: 'bulk'; initiatorId: string } | { kind: 'api_key' }
+/** Чью операцию откатывают: массовую (её инициатор и действие) или ключа API. */
+export type UndoSubject =
+  | { kind: 'bulk'; initiatorId: string; action: string | null }
+  | { kind: 'api_key' }
 
 /**
  * Право начать (и продолжать на каждой порции) откат: массовую операцию — её инициатор с
  * правом «массовые операции» или администратор проекта; изменения ключа — только
  * администратор (пункт 4). Инициатор без «массовых операций» — нет (решено без владельца —
- * подтвердить).
+ * подтвердить); операцию с задачами он откатывает и без них: для запуска они тоже не нужны (тикет
+ * crm-tasks/17).
  */
 export function mayUndo(
   access: MemberAccess | null,
@@ -181,9 +185,25 @@ export function mayUndo(
   return (
     subject.kind === 'bulk' &&
     subject.initiatorId === actorId &&
-    hasStandalone(access.permissions, 'bulk_operations')
+    (hasStandalone(access.permissions, 'bulk_operations') ||
+      (subject.action !== null && isTaskAction(subject.action)))
   )
 }
+
+/** Действие массовой операции строки history_operation; у операции другого вида — null. */
+export const operationAction = sql<string | null>`(
+  select j.action from bulk_job j where j.id = history_operation.bulk_job_id
+)`
+
+/** Чья операция: её вид, автор и действие (operationAction). */
+export const subjectOf = (op: {
+  kind: string
+  actor_id: string | null
+  action: string | null
+}): UndoSubject =>
+  op.kind === 'bulk'
+    ? { kind: 'bulk', initiatorId: op.actor_id ?? '', action: op.action }
+    : { kind: 'api_key' }
 
 /** Проект текущей транзакции (withProject). */
 export async function currentProject(trx: Kysely<Database>): Promise<string> {
@@ -214,13 +234,13 @@ async function resolveTarget(
         'undone_by',
         'finished_at',
         sql<boolean>`undo_until < now()`.as('expired'),
+        operationAction.as('action'),
       ])
       .where('id', '=', target.operationId)
     const op = await (lock ? query.forUpdate() : query).executeTakeFirst()
     if (!op) return fail(404, 'OPERATION_NOT_FOUND')
     if (op.kind === 'undo') return fail(409, 'UNDO_NOT_UNDOABLE')
-    const subject: UndoSubject =
-      op.kind === 'bulk' ? { kind: 'bulk', initiatorId: op.actor_id ?? '' } : { kind: 'api_key' }
+    const subject = subjectOf(op)
     if (!mayUndo(access, actorId, subject)) return fail(403, 'UNDO_FORBIDDEN')
     if (op.undone_by !== null) return fail(409, 'OPERATION_ALREADY_UNDONE')
     if (op.finished_at === null) return fail(409, 'OPERATION_IN_PROGRESS')
@@ -282,7 +302,8 @@ function anyOf(column: string, ids: readonly string[]) {
  * Записи, которые трогали операции `operationIds`, в порядке отката. Задачи массовой операции
  * перешли вместе со сделками и возвращаются вместе с ними (bulk-undo/deal-fields.ts): своих записей
  * у них нет — кроме задач, которые выбрала сама операция (`task:<id>` в её выборе: передача записей
- * участника, members/transfer-records.ts), и созданных ею (CREATED_FIELD; тикет crm-deals/29).
+ * участника, members/transfer-records.ts), созданных ею (CREATED_FIELD; тикет crm-deals/29) и
+ * изменённых массовым действием с самими задачами (`tasks.*`; тикет crm-tasks/17).
  * Задачи, которые менял ключ API, остаются — в отчёте NOT_UNDOABLE.
  */
 export async function touchedRecords(
@@ -311,6 +332,9 @@ export async function touchedRecords(
           select c.operation_id, c.entity_id from change_log c
           where ${anyOf('c.operation_id', operationIds)} and c.entity_type = 'task'
             and c.field = ${CREATED_FIELD})`,
+        sql<boolean>`operation_id in (
+          select o.id from history_operation o join bulk_job j on j.id = o.bulk_job_id
+          where ${anyOf('o.id', operationIds)} and starts_with(j.action, ${TASK_ACTION_PREFIX}))`,
       ]),
     )
     .execute()
@@ -675,7 +699,10 @@ async function planGroup(
     conflicts.get(`${id}/${groupOf(field)}`)
 
   // Второе поле пары, которое откатываемые операции не меняли: id → поле → значение по истории.
-  const inspectedGroups = new Map([...linked].filter(([field]) => inspects(field)))
+  // Группы массовых операций (`bulkLinked`) сюда не входят: их действие меняет поля группы, которым
+  // есть куда меняться, а остальные могли разойтись с историей ещё до операции — отмена их не
+  // касается (тикет crm-tasks/17). Правку такого поля после операции видно по истории (conflictOf).
+  const inspectedGroups = new Map([...handler.linked].filter(([field]) => inspects(field)))
   const partners = await untouchedPartners(trx, type, inspectedGroups, targetFields)
 
   // Сверка: значения сейчас и отказы обработчика — под той же блокировкой, что и возврат.

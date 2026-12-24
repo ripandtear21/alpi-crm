@@ -43,6 +43,7 @@ import { dropMovedTasks } from '../$dealId/handed-over.tsx'
 import type { DealsApi } from '../deals-api.ts'
 import { NewDealDialog } from '../new-deal-dialog.tsx'
 import { allowedBulkActions, BulkDialog } from './bulk-dialog.tsx'
+import type { Directory } from './bulk-forms.tsx'
 import { dealFilterOptions, nextTaskFilter, useConditionDirectories } from './filter-options.ts'
 import {
   EMPTY_MENU_STATE,
@@ -603,7 +604,7 @@ function DealsListBody({
             access={access}
             pipelines={pipelines.data ?? []}
             owners={assignees ?? []}
-            lostReasons={lostReasons.data}
+            lostReasons={lostReasons}
             lostReasonRequired={dealsApi.lostReasonRequired}
             closed={opened.closed}
           />
@@ -686,14 +687,13 @@ function DealBulk({
   access: ProjectAccess
   pipelines: PipelineSummary[]
   owners: ListOwner[]
-  lostReasons: LostReasonGroupSummary[] | undefined
+  lostReasons: Directory<LostReasonGroupSummary[]>
   lostReasonRequired: DealsApi['lostReasonRequired']
   closed: boolean
 }) {
   const { t } = useTranslation('lists')
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const [finished, setFinished] = useState(false)
   // Поля сделки — формам «своё поле» и «перенос»; тот же кэш, что у карточки сделки.
   const fields = useQuery({
     queryKey: fieldsQueryKey(projectId, 'deal'),
@@ -726,10 +726,9 @@ function DealBulk({
             owners,
             lostReasons,
             lostReasonRequired,
-            fields: fields.data,
+            fields,
           }}
           onFinished={() => {
-            setFinished(true)
             // Массовая передача уносит и открытые задачи сделок.
             dropMovedTasks(queryClient, projectId)
             void queryClient.invalidateQueries({
@@ -739,9 +738,10 @@ function DealBulk({
               queryKey: projectQueryKey(projectId, 'deals'),
             })
           }}
-          onClose={() => {
+          onClose={(launched) => {
             setOpen(false)
-            if (finished) selection.clear()
+            // Второй запуск по тому же выбору повторил бы действие.
+            if (launched) selection.clear()
           }}
         />
       )}

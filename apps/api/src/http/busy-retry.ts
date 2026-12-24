@@ -4,10 +4,10 @@ import { type Kysely, sql } from 'kysely'
 import { isConcurrencyFailure } from '../bulk/registry.ts'
 import { type Outcome, refuse } from '../contacts/http.ts'
 
-// Повтор изменения, которому помешала одновременная транзакция (тикет crm-build/27): массовые
-// действия с задачами (tasks/bulk.ts) и смена ответственного сделки (deals/deals.ts). Слияние
-// отвечает отказом сразу (merge/store.ts, deadlockRefusal), порции массовых операций повторяет
-// очередь (bulk/runner.ts).
+// Повтор изменения, которому помешала одновременная транзакция (тикет crm-build/27): смена
+// ответственного сделки (deals/deals.ts) и приём регистраций (intake/). Слияние отвечает отказом
+// сразу (merge/store.ts, deadlockRefusal), порции массовых операций повторяет очередь
+// (bulk/runner.ts).
 
 /** Наибольшее число попыток вместе с первой. */
 export const BUSY_ATTEMPTS = 5

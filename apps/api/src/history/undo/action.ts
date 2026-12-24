@@ -12,11 +12,13 @@ import type { OperationDescription } from '../operation.ts'
 import {
   HISTORY_UNDO_ACTION,
   mayUndo,
+  operationAction,
   orderedRecords,
   parseRecordKey,
   type RecordRef,
   recordKey,
   skipWhole,
+  subjectOf,
   type UndoSubject,
   undoContext,
 } from './engine.ts'
@@ -113,12 +115,13 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     const operationIds = await targetsOf(trx, undo.id)
     let subject: UndoSubject = { kind: 'api_key' }
     if (undo.undo_of_id) {
-      const target = await trx
-        .selectFrom('history_operation')
-        .select(['kind', 'actor_id'])
-        .where('id', '=', undo.undo_of_id)
-        .executeTakeFirstOrThrow()
-      if (target.kind === 'bulk') subject = { kind: 'bulk', initiatorId: target.actor_id ?? '' }
+      subject = subjectOf(
+        await trx
+          .selectFrom('history_operation')
+          .select(['kind', 'actor_id', operationAction.as('action')])
+          .where('id', '=', undo.undo_of_id)
+          .executeTakeFirstOrThrow(),
+      )
     }
     return {
       ctx: await undoContext(trx, undo.id, bulk.initiatorId, bulk.access),

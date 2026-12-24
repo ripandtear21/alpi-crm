@@ -6,7 +6,7 @@ import { contactScopePredicate } from '../../contacts/scope.ts'
 import { restoreDeal, trashDeal } from '../../deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from '../../deals/dependents.ts'
 import { dealInScope } from '../../deals/scope.ts'
-import type { DealContext } from '../../deals/store.ts'
+import { dealContextOf } from '../../deals/store.ts'
 import { type OrganizationContext, trashOrganization } from '../../organizations/organizations.ts'
 import {
   type UndoContext,
@@ -43,19 +43,6 @@ function stateOf(row: {
 
 /** Действие части системы, которое нужно для `purpose`: вернуть поля — изменять, убрать — удалять. */
 export const actionFor = (purpose: UndoPurpose) => (purpose === 'trash' ? 'delete' : 'edit')
-
-/** Контекст функций сделок от имени того, кто откатывает. */
-export function dealContext(trx: Transaction<Database>, ctx: UndoContext): DealContext {
-  const { permissions } = ctx.access
-  return {
-    db: trx,
-    projectId: ctx.projectId,
-    actorId: ctx.actorId,
-    permissions,
-    scope: permissions.scopes.deals,
-    viewer: ctx.viewer,
-  }
-}
 
 /** Контекст функций контактов от имени того, кто откатывает. */
 export function contactContext(trx: Transaction<Database>, ctx: UndoContext): ContactContext {
@@ -109,7 +96,7 @@ export const DEAL_UNDO_BASE: UndoHandlerPart = {
         .where('id', '=', id)
         .executeTakeFirstOrThrow()
       if ((current.deleted_at === null) === (value === null)) continue
-      const deal = dealContext(trx, ctx)
+      const deal = dealContextOf(trx, ctx)
       if (value === null) {
         // Операция положила сделку в корзину — откат возвращает (право «корзина: изменять»).
         if (!can(ctx.access.permissions, 'trash', 'edit'))
@@ -126,7 +113,7 @@ export const DEAL_UNDO_BASE: UndoHandlerPart = {
     }
   },
   async trash(trx, id, ctx) {
-    refused(await trashDeal(dealContext(trx, ctx), id))
+    refused(await trashDeal(dealContextOf(trx, ctx), id))
   },
 }
 

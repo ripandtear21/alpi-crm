@@ -40,6 +40,7 @@ import { useSearchReady } from '../../use-settled.ts'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './create-attempt.tsx'
 import {
   type ContactOption,
+  DEAL_AMOUNT_INPUT,
   DEAL_CURRENCIES,
   type DealCurrency,
   type DealOwner,
@@ -76,8 +77,6 @@ import './new-deal-dialog.css'
 // «Ім'я»), метки — закрытым выбором с чипами (LabelSelect), список открывается под ним.
 // «Стан і дати» (тикет crm-deals/28) — внизу, свёрнуто, только с правом менять сделки, которого для
 // них требует и API: дата создания, сразу выигранная или проигранная сделка, её дата и причина.
-
-const AMOUNT = /^\d{1,12}([.,]\d{1,2})?$/
 
 function contactName(contact: { firstName: string; lastName: string | null }): string {
   return [contact.firstName, contact.lastName].filter(Boolean).join(' ')
@@ -391,7 +390,7 @@ export function NewDealDialog({
       return
     }
     const sum = amount.trim() === '' ? '0' : amount.trim()
-    if (!AMOUNT.test(sum)) {
+    if (!DEAL_AMOUNT_INPUT.test(sum)) {
       setError({ text: t('newDeal.amountInvalid') })
       return
     }

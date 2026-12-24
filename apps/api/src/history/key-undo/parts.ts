@@ -3,7 +3,7 @@ import { can, type UndoLaterEdit } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
-import type { DealContext } from '../../deals/store.ts'
+import { dealContextOf } from '../../deals/store.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
@@ -222,19 +222,6 @@ function lineRows(trx: Transaction<Database>, ids: readonly string[]) {
     .where('id', 'in', [...ids])
 }
 
-/** Контекст функций сделок от имени того, кто откатывает (как undo/records.ts). */
-function dealContext(trx: Transaction<Database>, ctx: UndoContext): DealContext {
-  const { permissions } = ctx.access
-  return {
-    db: trx,
-    projectId: ctx.projectId,
-    actorId: ctx.actorId,
-    permissions,
-    scope: permissions.scopes.deals,
-    viewer: ctx.viewer,
-  }
-}
-
 /** Правка из запроса: время и автор — пользователь, ключ API или источник регистраций. */
 interface EditRow {
   at: Date
@@ -308,7 +295,7 @@ export const DEAL_PRODUCT_UNDO_BASE: UndoHandlerPart = {
   async trash(trx, id, ctx) {
     const line = await lineRows(trx, [id]).executeTakeFirst()
     if (!line) throw new UndoRefusal('LINE_NOT_FOUND')
-    refused(await removeLine(dealContext(trx, ctx), line.deal_id, id))
+    refused(await removeLine(dealContextOf(trx, ctx), line.deal_id, id))
   },
   async editAfter(trx, id, since, operationIds) {
     const line = await lineRows(trx, [id]).executeTakeFirst()
