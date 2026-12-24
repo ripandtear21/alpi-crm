@@ -440,12 +440,14 @@ function RemoveContactDialog({
   const queryClient = useQueryClient()
   const groupName = useId()
   const removalKey = projectQueryKey(projectId, 'contact-removal', contact.id)
-  // gcTime 0: окно открыли снова — спрашиваем заново, а не показываем прежний список.
+  // gcTime 0: окно открыли снова — спрашиваем заново, а не показываем прежний список. В открытом
+  // окне список сам не меняется (staleTime): новый приходит отказом 409, с пояснением.
   const removal = useQuery({
     queryKey: removalKey,
     queryFn: () => api.contactRemoval(projectId, contact.id),
     retry: false,
     gcTime: 0,
+    staleTime: Number.POSITIVE_INFINITY,
   })
   const [picked, setPicked] = useState<DealsChoice>('keep')
   const [changed, setChanged] = useState(false)

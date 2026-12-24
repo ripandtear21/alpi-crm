@@ -2091,6 +2091,23 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     return dialog
   }
 
+  it('слияние сделок без контакта (тикет crm-deals/21): в поиске только состояние, слова «null» нет', async () => {
+    const api = twoDeals()
+    for (const deal of api.deals) deal.primaryContactId = null
+    await renderCard({ api, merges: fakeDealMergesApi({ cards: api }) })
+    fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: "Об'єднати з…" }))
+    const dialog = await screen.findByRole('dialog', { name: "Об'єднати угоди" })
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Друга угода' }), {
+      target: { value: 'Петро' },
+    })
+    const option = await within(dialog).findByRole('option', { name: new RegExp(SECOND) })
+    expect(option.textContent).toBe(`${SECOND}Відкрита`)
+    fireEvent.mouseDown(option)
+    await within(dialog).findByRole('region', { name: 'Що перейде' })
+    expect(dialog.textContent).not.toContain('null')
+  })
+
   it("«Об'єднати з…»: направление, «Поміняти місцями», предпросмотр, отказ, слияние и откат из списка", async () => {
     const api = twoDeals()
     const merges = fakeDealMergesApi({

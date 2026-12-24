@@ -432,6 +432,25 @@ describe('карточка контакта: удаление', () => {
     )
   })
 
+  it('возврат на вкладку список в открытом окне молча не меняет; открытое снова окно спрашивает заново', async () => {
+    const api = withTwoDeals()
+    const asked = vi.spyOn(api, 'contactRemoval')
+    const { dialog } = await openDialog(api)
+    await within(dialog).findAllByRole('radio')
+    api.deals.push(sampleDeal({ title: 'Ірина — нова' }))
+    fireEvent(window, new Event('visibilitychange'))
+    await new Promise((done) => setTimeout(done, 50))
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(within(dialog).queryByText('Ірина — нова')).toBeNull()
+
+    press(dialog, 'Скасувати')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await chooseMore('Видалити')
+    const again = await screen.findByRole('dialog', { name: 'Видалити контакт?' })
+    expect(await within(again).findByText('Ірина — нова')).toBeTruthy()
+    expect(asked).toHaveBeenCalledTimes(2)
+  })
+
   it('сделка появилась, пока окно без выбора было открыто, — окно спрашивает, что с ней сделать', async () => {
     const api = fakeContactsApi()
     const { dialog } = await openDialog(api)
