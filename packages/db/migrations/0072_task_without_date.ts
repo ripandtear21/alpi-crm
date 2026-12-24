@@ -10,6 +10,8 @@ import { type Kysely, sql } from 'kysely'
 //   пуста» теперь верно и для сделки, у которой задача есть, но без даты. Условие заменяется на
 //   «следующая задача — немає задач»: оно находит то же, что раньше. Меняются функция триггера
 //   (новые проекты) и строки, условия которых никто не правил; изменённые людьми не тронуты.
+//   Перенесённый из Pipedrive (source_pipedrive_id) не тронут тоже: повторный перенос вернул бы
+//   прежнее условие (apps/api/src/pipedrive-filters).
 //   Снимок условий — из packages/shared/src/saved-filters/builtin.ts, совпадение проверяет
 //   apps/api/src/filters/builtin.test.ts.
 //
@@ -69,7 +71,7 @@ async function replaceWithoutTasks(
     .execute(db)
   await sql`
     update saved_filter set filter = cast(${JSON.stringify(after)} as jsonb)
-    where builtin_key = 'open_without_tasks'
+    where builtin_key = 'open_without_tasks' and source_pipedrive_id is null
       and filter = cast(${JSON.stringify(before)} as jsonb)
   `.execute(db)
 }

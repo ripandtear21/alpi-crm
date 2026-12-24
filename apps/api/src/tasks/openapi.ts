@@ -256,11 +256,12 @@ const CreateBodySchema = z.strictObject({
   }),
   startDate: DateValue.nullable().optional().openapi({
     description:
-      'Дата начала; нет или null — задача без даты. Без неё `endDate`, `startTime` и `endTime` тоже не передаются (или null), иначе 400 с именем поля',
+      'Дата начала; нет или null — задача без даты. Без неё `endDate`, `startTime` и `endTime` тоже не передаются (или null), иначе 400: с `endDate` — path `startDate` (пустая дата из двух), со временем — `startTime` или `endTime`',
   }),
   startTime: TimeValue.nullable().optional(),
   endDate: DateValue.nullable().optional().openapi({
-    description: 'По умолчанию — startDate; null — только без startDate',
+    description:
+      'По умолчанию — startDate; null — только без startDate, иначе 400 с path `endDate`',
   }),
   endTime: TimeValue.nullable().optional().openapi({ description: 'Только вместе с startTime' }),
   priority: z.enum(TASK_PRIORITIES).nullable().optional(),
@@ -285,11 +286,11 @@ const PatchBodySchema = z.strictObject({
       'null — снять дату: вместе с ней снимаются конец и время. Дату можно поставить и позже — задаче без даты',
   }),
   startTime: TimeValue.nullable().optional().openapi({
-    description: 'null — без времени; время без даты — 400',
+    description: 'null — без времени; время без даты — 400 с path `startTime`',
   }),
   endDate: DateValue.nullable().optional().openapi({
     description:
-      'null — только вместе с пустой startDate: одна дата из двух не бывает пустой (400)',
+      'Одна дата из двух не бывает пустой, 400 называет пустую: null у задачи с датой — path `endDate`, дата у задачи без startDate — path `startDate`',
   }),
   endTime: TimeValue.nullable().optional(),
   priority: z.enum(TASK_PRIORITIES).nullable().optional(),

@@ -121,7 +121,8 @@ type Period = Pick<TaskValues, 'start_date' | 'start_time' | 'end_date' | 'end_t
  * (crm-pipedrive-look/87).
  *
  * Задача без даты (тикет crm-tasks/16): `startDate: null` снимает дату вместе с концом и временем;
- * присланные с ним дата конца или время — отказ, как и пустая дата конца при заданном начале.
+ * присланные с ним дата конца или время — отказ, как и пустая дата конца при заданном начале. Отказ
+ * называет пустую дату из двух (`endDate` без начала — `startDate`) или само лишнее время.
  */
 function periodOf(input: TaskInput, before: TaskRow | undefined): Result<Period> {
   const start = input.startDate === undefined ? (before?.start_date ?? null) : input.startDate

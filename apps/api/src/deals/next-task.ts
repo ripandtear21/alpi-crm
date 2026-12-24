@@ -41,26 +41,20 @@ const TASK_START = sql`(t.start_date + coalesce(t.start_time, time '23:59:59.999
 const OPEN_TASK_OF_DEAL = sql`t.project_id = deal.project_id and t.deal_id = deal.id
   and t.done_at is null and t.deleted_at is null`
 
-/** «Сейчас» `now` в часовом поясе проекта строки `table` (timestamp без пояса). */
-function localNow(now: Date, table: 'deal' | 't'): RawBuilder<unknown> {
-  return sql`(cast(${now.toISOString()} as timestamptz) at time zone
-    (select p.timezone from project p where p.id = ${sql.ref(`${table}.project_id`)}))`
-}
+/** «Сейчас» `now` в часовом поясе `zone` (timestamp без пояса). */
+const localNow = (now: Date, zone: RawBuilder<unknown>) =>
+  sql`(cast(${now.toISOString()} as timestamptz) at time zone ${zone})`
+
+// Значения состояний — параметрами, как все значения фильтра (filters/compile.ts): текст запроса не
+// содержит значений из белого списка поля.
+const state = (value: NextTaskState) => sql`cast(${value} as text)`
 
 /**
- * Состояние по началу ближайшей задачи `start` (null — у открытых задач нет дат) и местному «сейчас»
- * `now`; `none` — условие «открытых задач нет».
+ * Состояние сделки, у которой открытые задачи есть, — по началу ближайшей `start` (null — у них нет
+ * дат) и местному «сейчас» `now`.
  */
-function stateByStart(
-  start: RawBuilder<unknown>,
-  now: RawBuilder<unknown>,
-  none: RawBuilder<unknown> = sql`false`,
-) {
-  // Значения состояний — параметрами, как все значения фильтра (filters/compile.ts): текст
-  // запроса не содержит значений из белого списка поля.
-  const state = (value: NextTaskState) => sql`cast(${value} as text)`
+function stateByStart(start: RawBuilder<unknown>, now: RawBuilder<unknown>) {
   return sql<NextTaskState>`(case
-    when ${none} then ${state('none')}
     when ${start} is null then ${state('undated')}
     when ${start} < ${now} then ${state('overdue')}
     when ${start} < cast(${now} as date) + 1 then ${state('today')}
@@ -76,15 +70,17 @@ function nextStart(): RawBuilder<unknown> {
 /**
  * Состояние метки сделки строки `deal` на момент `now` выражением SQL: 'none' | 'undated' |
  * 'future' | 'today' | 'overdue'; у не открытой сделки — null. Для фильтра «Наступна задача».
+ * `timezone` — пояс проекта: параметром, а не чтением проекта на каждую сделку (замер —
+ * next-task-volume.test.ts).
  */
-export function nextTaskStateSql(now: Date): RawBuilder<NextTaskState | null> {
+export function nextTaskStateSql(now: Date, timezone: string): RawBuilder<NextTaskState | null> {
   // Один подзапрос на сделку: агрегат без группировки всегда даёт строку (min — null, если задач с
   // датой нет, count — 0, если нет никаких), и начало ближайшей задачи вычисляется один раз.
-  const state = stateByStart(sql.ref('x.start'), sql.ref('x.now'), sql`x.tasks = 0`)
+  const dated = stateByStart(sql.ref('x.start'), localNow(now, sql`cast(${timezone} as text)`))
   return sql<NextTaskState | null>`(case when deal.status = 'open' then
-    (select ${state} from (select min(${TASK_START}) as start, count(*) as tasks,
-      ${localNow(now, 'deal')} as now
-      from task t where ${OPEN_TASK_OF_DEAL}) x) end)`
+    (select case when x.tasks = 0 then ${state('none')} else ${dated} end
+      from (select min(${TASK_START}) as start, count(*) as tasks
+        from task t where ${OPEN_TASK_OF_DEAL}) x) end)`
 }
 
 /**
@@ -120,13 +116,14 @@ export async function loadNextTasks(
     else result.set(deal.id, null)
   }
   if (open.length === 0) return result
+  const zone = sql`(select p.timezone from project p where p.id = t.project_id)`
   const rows = await ctx.db
     .selectFrom('task as t')
     .distinctOn('t.deal_id')
     .select(['t.deal_id', 't.id', 't.type_id', 't.owner_id'])
     .select(sql<string | null>`to_char(t.start_date, 'YYYY-MM-DD')`.as('start_date'))
     .select(sql<string | null>`to_char(t.start_time, 'HH24:MI')`.as('start_time'))
-    .select(stateByStart(TASK_START, localNow(now, 't')).as('state'))
+    .select(stateByStart(TASK_START, localNow(now, zone)).as('state'))
     .where('t.deal_id', 'in', open)
     .where('t.done_at', 'is', null)
     .where('t.deleted_at', 'is', null)

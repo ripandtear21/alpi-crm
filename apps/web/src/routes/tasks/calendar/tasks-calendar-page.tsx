@@ -231,10 +231,11 @@ export function TasksCalendarPage({
 
   const tasks = list.data?.tasks ?? []
   const undated = undatedList.data?.tasks ?? []
+  const allTasks = [...tasks, ...undated]
   const loading = list.isPending || list.isPlaceholderData
   const permissions = access.data?.permissions
   const writable = new Set((writeOwners.data ?? []).map((owner) => owner.id))
-  const ownerOf = new Map([...tasks, ...undated].map((task) => [task.id, task.ownerId] as const))
+  const ownerOf = new Map(allTasks.map((task) => [task.id, task.ownerId] as const))
   const canEdit = permissions !== undefined && can(permissions, 'tasks', 'edit')
   const canCreate = permissions !== undefined && can(permissions, 'tasks', 'create')
   /** Право записи задачи: «задачі: змінювати» и ответственный в охвате записи. */
@@ -256,7 +257,7 @@ export function TasksCalendarPage({
 
   /** Перенос: только задачи с правом записи; без изменений — без запроса. */
   const drop = (taskId: string, target: TaskDropTarget) => {
-    const task = [...tasks, ...undated].find((row) => row.id === taskId)
+    const task = allTasks.find((row) => row.id === taskId)
     if (!task || !canWrite(task)) return
     const change = taskMove(task, target)
     const same = (Object.keys(change) as (keyof TaskChange)[]).every(

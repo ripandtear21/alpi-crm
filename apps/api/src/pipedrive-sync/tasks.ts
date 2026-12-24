@@ -282,7 +282,8 @@ interface Schedule {
 /**
  * Сроки задачи Pipedrive в поясе проекта `timeZone`. С `due_time` — начало (дата и время UTC) и
  * конец через длительность; без длительности — без конца, как задача CRM без `endTime`. Без
- * `due_time` — задача на день `due_date`. Без даты — на день создания (в CRM дата обязательна).
+ * `due_time` — задача на день `due_date`. Без даты — пока на день создания: в CRM дата
+ * необязательна (crm-tasks/16), загрузку меняет crm-pipedrive-sync/35.
  */
 export function scheduleOf(
   pd: Pick<PdTask, 'dueDate' | 'dueTime' | 'durationMinutes' | 'createdAt'>,

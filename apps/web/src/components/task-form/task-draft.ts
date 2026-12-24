@@ -144,7 +144,6 @@ export function withStartTime(draft: TaskDraft, startTime: string): TaskDraft {
 
 /** Конец раньше начала — форма не отправляет такую задачу. */
 export function endsBeforeStart(draft: TaskDraft): boolean {
-  if (draft.startDate === '') return false
   if (draft.endDate < draft.startDate) return true
   const duration = durationOf(draft)
   return duration !== null && duration < 0

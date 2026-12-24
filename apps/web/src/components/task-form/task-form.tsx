@@ -257,7 +257,7 @@ function TaskFormBody({
     save.mutate(draft)
   }
 
-  const duration = undated ? null : durationOf(draft)
+  const duration = durationOf(draft)
   const durations: number[] = [...DURATION_OPTIONS]
   if (duration !== null && duration > 0 && !durations.includes(duration)) {
     durations.push(duration)

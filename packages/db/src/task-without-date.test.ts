@@ -24,6 +24,8 @@ describe('задача без даты (0072_task_without_date)', () => {
   let project: string
   /** Проект, в котором стартовый фильтр «без задач» правил человек. */
   let edited: string
+  /** Проект, в котором стартовый фильтр «без задач» перенесён из Pipedrive. */
+  let imported: string
   let type: string
   let counter = 0
 
@@ -51,6 +53,13 @@ describe('задача без даты (0072_task_without_date)', () => {
       .execute()
     edited = (await createProject(db, { code: 'edited', name: 'Проєкт із правкою' })).id
     await setFilter(edited, EDITED_FILTER)
+    imported = (await createProject(db, { code: 'imported', name: 'Проєкт із перенесенням' })).id
+    await db
+      .updateTable('saved_filter')
+      .set({ source_pipedrive_id: 501 })
+      .where('project_id', '=', imported)
+      .where('builtin_key', '=', 'open_without_tasks')
+      .execute()
     type = (
       await db
         .insertInto('task_type')
@@ -136,9 +145,10 @@ describe('задача без даты (0072_task_without_date)', () => {
     }
   })
 
-  it('стартовый фильтр «без задач»: нетронутый и у нового проекта — «немає задач», правленый — прежний', async () => {
+  it('стартовый фильтр «без задач»: нетронутый и у нового проекта — «немає задач»; правленый и перенесённый из Pipedrive — прежние', async () => {
     expect(await filterOf(project)).toEqual(NEW_FILTER)
     expect(await filterOf(edited)).toEqual(EDITED_FILTER)
+    expect(await filterOf(imported)).toEqual(OLD_FILTER)
     const fresh = await createProject(db, { code: 'fresh', name: 'Новий проєкт' })
     expect(await filterOf(fresh.id)).toEqual(NEW_FILTER)
   })

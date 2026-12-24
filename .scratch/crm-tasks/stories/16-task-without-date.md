@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-tasks · Ticket: 16 · PR: - · Language: ru
 
 ## 2. База: обе даты или ни одной
 
-Code: `packages/db/migrations/0072_task_without_date.ts:77-88` · key lines: 82, 83, 87
+Code: `packages/db/migrations/0072_task_without_date.ts:79-90` · key lines: 84, 85, 89
 ```ts
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`
@@ -32,7 +32,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 ## 3. API: что значит пустая дата в запросе
 
-Code: `apps/api/src/tasks/tasks.ts:126-136` · key lines: 128, 129, 130, 132
+Code: `apps/api/src/tasks/tasks.ts:127-137` · key lines: 129, 130, 131, 133
 ```ts
 function periodOf(input: TaskInput, before: TaskRow | undefined): Result<Period> {
   const start = input.startDate === undefined ? (before?.start_date ?? null) : input.startDate
@@ -87,44 +87,38 @@ const overdueAt = (now: RawBuilder<unknown>) => sql<boolean>`(task.done_at is nu
 
 ## 6. Следующая задача: новое состояние
 
-Code: `apps/api/src/deals/next-task.ts:54-68` · key lines: 63, 64
+Code: `apps/api/src/deals/next-task.ts:76-84` · key lines: 79, 81, 82
 ```ts
-function stateByStart(
-  start: RawBuilder<unknown>,
-  now: RawBuilder<unknown>,
-  none: RawBuilder<unknown> = sql`false`,
-) {
-  // Значения состояний — параметрами, как все значения фильтра (filters/compile.ts): текст
-  // запроса не содержит значений из белого списка поля.
-  const state = (value: NextTaskState) => sql`cast(${value} as text)`
-  return sql<NextTaskState>`(case
-    when ${none} then ${state('none')}
-    when ${start} is null then ${state('undated')}
-    when ${start} < ${now} then ${state('overdue')}
-    when ${start} < cast(${now} as date) + 1 then ${state('today')}
-    else ${state('future')} end)`
+export function nextTaskStateSql(now: Date, timezone: string): RawBuilder<NextTaskState | null> {
+  // Один подзапрос на сделку: агрегат без группировки всегда даёт строку (min — null, если задач с
+  // датой нет, count — 0, если нет никаких), и начало ближайшей задачи вычисляется один раз.
+  const dated = stateByStart(sql.ref('x.start'), localNow(now, sql`cast(${timezone} as text)`))
+  return sql<NextTaskState | null>`(case when deal.status = 'open' then
+    (select case when x.tasks = 0 then ${state('none')} else ${dated} end
+      from (select min(${TASK_START}) as start, count(*) as tasks
+        from task t where ${OPEN_TASK_OF_DEAL}) x) end)`
 }
 ```
-- Что делает: выбирает состояние сделки. Параметр `none` отвечает на вопрос «открытых задач нет совсем», а `start` — начало ближайшей задачи с датой. Если задачи есть, а начала нет, состояние — `undated`, его читают метка, канбан, список и фильтр.
-- Почему здесь: тикет называет файл в «Where in code»; одно выражение кормит и ответ API, и фильтр, поэтому метка и отбор не расходятся.
+- Что делает: строит состояние сделки для фильтра. `count(*)` отвечает, есть ли открытые задачи вообще, `min` — когда начинается ближайшая с датой. Задач нет — `none`; остальное решает `stateByStart`: задачи есть, а начала нет — `undated`.
+- Почему здесь: тикет называет файл в «Where in code»; `stateByStart` общая у фильтра и у метки в ответе API, поэтому они не расходятся. Пояс проекта — параметром: чтение проекта на каждую сделку замедляло фильтр на 43–60 % (220 тысяч сделок).
 - Без него: пустое начало по-прежнему значило бы «задач нет», и менеджер видел бы предупреждение на сделке, где дело есть.
 - Требование: [Что сделать](../issues/16-task-without-date.md#что-сделать), пункт 6; [Done when](../issues/16-task-without-date.md#done-when), пункт 3
 - Риски и пробелы test-ов: мутант без ветки `undated` красный (`apps/api/src/deals/next-task.test.ts`). Фильтр человека «дата следующей задачи пуста» теперь находит и сделки с задачей без даты: такие фильтры не переписываются.
 
 ## 7. Стартовый фильтр: только нетронутые строки
 
-Code: `packages/db/migrations/0072_task_without_date.ts:71-74` · key lines: 72, 73
+Code: `packages/db/migrations/0072_task_without_date.ts:73-76` · key lines: 74, 75
 ```ts
     update saved_filter set filter = cast(${JSON.stringify(after)} as jsonb)
-    where builtin_key = 'open_without_tasks'
+    where builtin_key = 'open_without_tasks' and source_pipedrive_id is null
       and filter = cast(${JSON.stringify(before)} as jsonb)
   `.execute(db)
 ```
-- Что делает: заменяет условие «дата следующей задачи пуста» на «задач нет» там, где оно осталось таким, каким его создала CRM.
+- Что делает: заменяет условие «дата следующей задачи пуста» на «задач нет» там, где оно осталось таким, каким его создала CRM. Фильтр, перенесённый из Pipedrive, не меняется: повторный перенос вернул бы прежнее условие.
 - Почему здесь: сохранённые фильтры должны работать как раньше (тикет, пункт 5), а смысл прежнего условия изменился вместе с пустыми датами.
 - Без него: фильтр «Усі відкриті без задач» показывал бы сделки, у которых задача есть.
 - Требование: [Что сделать](../issues/16-task-without-date.md#что-сделать), пункт 5
-- Риски и пробелы test-ов: мутант без сравнения с прежним условием красный: он переписал бы фильтр, который человек уже изменил.
+- Риски и пробелы test-ов: мутанты без сравнения с прежним условием и без проверки переноса красные.
 
 ## 8. Форма: дату убирают и возвращают
 
@@ -175,7 +169,8 @@ export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChang
 - `pnpm vitest run apps/api/src/tasks/without-date.test.ts --maxWorkers 1 --testTimeout 60000` — exit 0: создание, снятие, отказы, страницы, просроченность, напоминание.
 - `pnpm vitest run packages/db/src/task-without-date.test.ts --maxWorkers 1 --testTimeout 60000` — exit 0: миграция вперёд и назад, отказ отката.
 - Замер на 600 тысячах задач (`apps/api/src/tasks/list-volume.test.ts`) — exit 0, числа в «Результате» тикета.
-- `gate fast` — exit 0. Восемь мутантов — красные.
+- Замер фильтра «немає задач» на 220 тысячах сделок (`apps/api/src/deals/next-task-volume.test.ts`) — exit 0.
+- `gate fast` — exit 0. Десять мутантов — красные.
 - Снимки 1440 и 390 px, обе темы: `.scratch/crm-tasks/evidence/16-*.png`. Полный набор и e2e проверяет CI.
 
 ## Проверить себя
@@ -187,5 +182,5 @@ export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChang
    - Ответ: она пропала бы из отбора `overdue=false`: отрицание `null` — снова `null`, а такие строки условие не пропускает.
    - Строки: `apps/api/src/tasks/list.ts:153-157`
 3. Человек изменил условия стартового фильтра «Усі відкриті без задач». Что с ним сделает миграция?
-   - Ответ: ничего. Она меняет строку, только если условия совпадают с теми, что создала CRM.
-   - Строки: `packages/db/migrations/0072_task_without_date.ts:71-74`
+   - Ответ: ничего. Она меняет строку, только если условия совпадают с теми, что создала CRM, и фильтр не перенесён из Pipedrive.
+   - Строки: `packages/db/migrations/0072_task_without_date.ts:73-76`

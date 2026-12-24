@@ -331,13 +331,13 @@ curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0001-note-v2' "$CR
 - Создать без даты — не передавать `startDate` или передать `null`.
 - Поставить дату — `PATCH /v1/tasks/{id}` с `startDate`; без `endDate` задача кончается в тот же день.
 - Снять дату — `PATCH` с `"startDate": null`: вместе с ней снимаются дата конца и время.
-- Время без даты и одна дата из двух — `400 INVALID_TASK`; место — в `details.path`: `startTime`,
-  `endTime`, `startDate` или `endDate`.
-- В списке по сроку (порядок по умолчанию) такие задачи идут после всех задач с датой. С `from`, `to` или `overdue=true` их нет в
+- Одна дата из двух — `400 INVALID_TASK`, `details.path` называет пустую: `endDate` без `startDate` —
+  `startDate`, `"endDate": null` у задачи с датой — `endDate`. Время без даты — `startTime` или
+  `endTime`, то есть само лишнее время.
+- Задачи без даты идут в списке после всех задач с датой. С `from`, `to` или `overdue=true` их нет в
   ответе.
 - Сделка, у которой открыты только задачи без даты, отдаёт `nextTask` с `state: "undated"` и
-  `startDate: null`; `state: "none"` — открытых задач нет совсем. В строке контакта в этом случае
-  `nextTaskDate` пуст, а `nextTaskUndated` — `true`.
+  `startDate: null`; `state: "none"` — открытых задач нет совсем.
 - Событие `task.*` дат не несёт: в нём id задачи. Даты читайте запросом З6 — там они могут быть
   `null`.
 
