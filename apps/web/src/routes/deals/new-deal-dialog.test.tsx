@@ -38,7 +38,13 @@ import { MergesApiProvider } from '../contacts/merge/merges-api.tsx'
 import { fakeRegistrationsApi } from './$dealId/registrations/fake-registrations-api.ts'
 import { RegistrationsApiProvider } from './$dealId/registrations/registrations-api.tsx'
 import { DealsApiError } from './deals-api.ts'
-import { type FakeDealsApi, fakeDeal, fakeDealsApi, ORGANIZATION_ID } from './fake-deals-api.ts'
+import {
+  type FakeDealsApi,
+  fakeDeal,
+  fakeDealsApi,
+  ORGANIZATION_ID,
+  PIPELINE_ID,
+} from './fake-deals-api.ts'
 
 // Окно «Нова угода» (тикет crm-pipedrive-look/22): организация (по умолчанию — организация
 // выбранного контакта, новая — из поиска), ожидаемая дата закрытия и метки уходят в
@@ -938,5 +944,141 @@ describe('окно «Нова угода»: подписи как в форме 
     for (const text of ["Ім'я", 'Прізвище']) {
       expect(label(text)?.className, text).toBe('ui-field__label')
     }
+  })
+})
+
+describe('«Стан і дати» (тикет crm-deals/28)', () => {
+  const type = (form: HTMLElement, label: string, value: string) =>
+    fireEvent.change(within(form).getByLabelText(label), { target: { value } })
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
+  const created = (api: FakeDealsApi) => api.calls.find((call) => call.action === 'create')?.value
+
+  it('свёрнуто; без изменений в запросе нет ни статуса, ни дат', async () => {
+    const { api, form } = await openDialog()
+    const summary = await within(form).findByText('Стан і дати')
+    expect((summary.closest('details') as HTMLDetailsElement).open).toBe(false)
+    type(form, 'Назва', 'Звичайна')
+    submit()
+    await waitFor(() => expect(created(api)).toBeTruthy())
+    for (const key of ['status', 'createdAt', 'wonAt', 'lostAt']) {
+      expect(created(api)).not.toHaveProperty(key)
+    }
+  })
+
+  it('сразу выигранная задним числом: статус и обе даты — моментами в поясе проекта', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.click(await within(form).findByText('Стан і дати'))
+    type(form, 'Назва', 'Минулий місяць')
+    type(form, 'Дата створення', '2026-10-20T12:30')
+    type(form, 'Стан', 'won')
+    type(form, 'Дата виграшу', '2026-11-02T12:30')
+    submit()
+    await waitFor(() =>
+      expect(created(api)).toMatchObject({
+        status: 'won',
+        createdAt: '2026-10-20T09:30:00.000Z',
+        wonAt: '2026-11-02T10:30:00.000Z',
+      }),
+    )
+  })
+
+  it.each([
+    ['won', 'Дата виграшу'],
+    ['lost', 'Дата програшу'],
+  ])(
+    'недописанная дата в свёрнутом разделе (%s): раздел раскрыт, ошибка у поля, фокус в нём',
+    async (status, label) => {
+      const { api, form } = await openDialog()
+      const summary = await within(form).findByText('Стан і дати')
+      const section = summary.closest('details') as HTMLDetailsElement
+      type(form, 'Назва', 'Недописана')
+      type(form, 'Стан', status)
+      const closing = within(form).getByLabelText(label)
+      typePart(closing)
+      expect(section.open).toBe(false)
+      submit()
+      await waitFor(() => expect(closing.getAttribute('aria-invalid')).toBe('true'))
+      expect(section.open).toBe(true)
+      expect(document.activeElement).toBe(closing)
+
+      // Недописаны обе — фокус в первой по форме.
+      section.open = false
+      const since = within(form).getByLabelText('Дата створення')
+      typePart(since)
+      submit()
+      await waitFor(() => expect(since.getAttribute('aria-invalid')).toBe('true'))
+      expect(section.open).toBe(true)
+      expect(document.activeElement).toBe(since)
+      expect(created(api)).toBeUndefined()
+
+      typeWhole(since, '2026-10-20T12:30')
+      typeWhole(closing, '2026-11-02T12:30')
+      submit()
+      await waitFor(() =>
+        expect(created(api)).toMatchObject({ status, createdAt: '2026-10-20T09:30:00.000Z' }),
+      )
+    },
+  )
+
+  it('сразу выигранная требует полей с правилом «при виграші», открытая — нет', async () => {
+    const api = fakeDealsApi()
+    api.customFields = [
+      fieldDef({
+        groupId: 'g',
+        code: 'contract',
+        nameUk: 'Договір',
+        required: { mode: 'stages', stages: [{ pipelineId: PIPELINE_ID, stageId: null }] },
+      }),
+    ]
+    const { form } = await openDialog({ api })
+    await within(form).findByText('Стан і дати')
+    type(form, 'Назва', 'З договором')
+    expect(within(form).queryByRole('textbox', { name: 'Договір' })).toBeNull()
+    type(form, 'Стан', 'won')
+    const contract = await within(form).findByRole('textbox', { name: 'Договір' })
+    submit()
+    expect(await within(form).findByText('Заповніть поле.')).toBeTruthy()
+    expect(created(api)).toBeUndefined()
+    fireEvent.change(contract, { target: { value: '№ 7' } })
+    submit()
+    await waitFor(() =>
+      expect(created(api)).toMatchObject({ status: 'won', custom: { contract: '№ 7' } }),
+    )
+  })
+
+  it('проигранная: обязательная причина ждёт выбора, затем уходит с датой и комментарием', async () => {
+    const api = fakeDealsApi()
+    api.reasonRequired = true
+    const { form } = await openDialog({ api })
+    fireEvent.click(await within(form).findByText('Стан і дати'))
+    type(form, 'Назва', 'Програна')
+    type(form, 'Стан', 'lost')
+    const reason = await within(form).findByRole('combobox', { name: 'Причина програшу' })
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Виберіть причину програшу зі списку.',
+    )
+    expect(created(api)).toBeUndefined()
+    fireEvent.change(reason, { target: { value: 'Переїхав' } })
+    fireEvent.mouseDown(await within(form).findByRole('option', { name: 'Інша причина: Переїхав' }))
+    type(form, 'Дата програшу', '2026-11-02T12:30')
+    type(form, "Коментар (необов'язково)", 'Навесні')
+    submit()
+    await waitFor(() =>
+      expect(created(api)).toMatchObject({
+        status: 'lost',
+        lostAt: '2026-11-02T10:30:00.000Z',
+        lostReasonText: 'Переїхав',
+        lostComment: 'Навесні',
+      }),
+    )
+  })
+
+  it('без права менять сделки раздела нет', async () => {
+    const api = fakeDealsApi()
+    api.me.permissions.actions.deals = ['view', 'create']
+    const { form } = await openDialog({ api })
+    await within(form).findByRole('button', { name: /^Мітки / })
+    expect(within(form).queryByText('Стан і дати')).toBeNull()
   })
 })

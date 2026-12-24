@@ -44,6 +44,7 @@ const KNOWN_FIELDS = [
   'organizationId',
   'wonAt',
   'lostAt',
+  'createdAt',
   'expectedCloseDate',
   'archivedAt',
   'deletedAt',
@@ -104,6 +105,7 @@ export function useDescribeChange({
         return format.formatDate(text)
       case 'wonAt':
       case 'lostAt':
+      case 'createdAt':
       case 'archivedAt':
       case 'deletedAt':
         return format.formatDateTime(text)
