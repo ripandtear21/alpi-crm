@@ -9,7 +9,7 @@ import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 // меняются, отключение тимлида оставляет команду без него, последний администратор — по-прежнему
 // отказ, откат с командой без тимлида отказывает и ничего не меняет. Имена — выдуманные.
 
-const BEFORE = '0074_seven_card_fields'
+const BEFORE = '0075_phones_as_entered'
 const MIGRATION = '0076_team_without_lead'
 
 describe('команда без тимлида (0076_team_without_lead)', () => {
