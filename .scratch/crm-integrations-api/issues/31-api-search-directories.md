@@ -37,9 +37,13 @@ Source: пункт 24 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] На каждое действие тесты: роль с правом, без права, чужой охват, чужой проект, скрытое поле, режим зеркала, повтор запроса.
+  - evidence: test-run pass · `pnpm vitest run --shard=1/6` … `--shard=6/6` exit 0, CI 51635268461: products, fields, contacts/api-key.test.ts, deal-labels.test.ts, search.test.ts, crm-integrations-api.acceptance.test.ts · linux - · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
 - [ ] Тест отмены на каждое новое действие, в том числе когда запись после ключа менял человек.
+  - evidence: test-run pass · `pnpm vitest run --shard=1/6` … `--shard=6/6` exit 0, CI 51635268461: history/key-undo/directories.test.ts, 5 поломок отмены пойманы в запуске 51630921888 · linux - · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
 - [ ] Снимки 390 и 1440 px, обе темы: галочка с пояснением.
+  - evidence: screenshot pass · 4 снимка .scratch/crm-integrations-api/evidence/31-accepts-*.png, 390 и 1440 px, обе темы, тестовый стенд с выдуманными данными · linux dev · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: test-run pass · `pnpm lint`, `pnpm typecheck` и `pnpm vitest run` по частям exit 0, CI 51635268461, ci-ok success · linux - · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: права ключа и потеря данных), по снимкам — вид.
 

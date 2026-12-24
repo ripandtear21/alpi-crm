@@ -155,7 +155,7 @@ Code: `apps/web/src/routes/settings/members-page.tsx:252-257` · key lines: 254,
 - Lint, typecheck и все тесты выполнил CI этого PR. Локально `gate fast` не запускался: управляющая сессия запретила прогоны на машине разработчика.
 - Новый файл тестов: `history/key-undo/directories.test.ts`. Права, чужой проект, зеркало и повтор запроса — в `products/api-key.test.ts`, `fields/api-key.test.ts`, `deal-labels/deal-labels.test.ts`, `search/search.test.ts`.
 - Приёмка эпика `acceptance/crm-integrations-api.acceptance.test.ts` проверяет новые действия и ключом другого проекта.
-- Мутанты своих правил: 7 мест сломано по одному на GitHub, на каждое тест стал красным.
+- Мутанты своих правил: 9 мест сломано по одному на GitHub, на каждое тест стал красным. Два из них — долг тикета 30: телефоны и email контакта, который остался в корзине (`history/key-undo/contact-keys.ts`, тесты в `actions.test.ts`).
 - Снимки на тестовом стенде с выдуманными данными: `evidence/31-accepts-*.png` (390 и 1440 px, обе темы).
 
 ## Проверить себя
