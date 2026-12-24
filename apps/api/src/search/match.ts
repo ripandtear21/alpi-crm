@@ -132,7 +132,42 @@ export async function matchingAmong(
   return new Set(rows.map((row) => row.id))
 }
 
-/** Контакты под запрос в охвате чтения, вне корзины: первые `limit`. */
+/** Со стольких совпадений номер или email — частый запрос: «380» есть почти у каждого клиента. */
+const FREQUENT_MATCHES = 5_000
+/** Среди скольких первых по порядку выдачи записей частый запрос ищется сначала. */
+export const NEAREST_ROWS = 3_000
+
+/** Частый ли запрос: часть номера или email, которая есть у тысяч клиентов. */
+async function isFrequent(db: Kysely<Database>, match: ContactMatch): Promise<boolean> {
+  if (match.kind !== 'phone-digits' && match.kind !== 'email') return false
+  const view = match.kind === 'email' ? 'contact_email_search' : 'contact_phone_search'
+  const { rows } = await sql<{ count: number }>`
+    select count(*)::int as count from (
+      select id from ${sql.table(view)} where text like ${match.pattern} limit ${FREQUENT_MATCHES}
+    ) found`.execute(db)
+  return (rows[0]?.count ?? 0) >= FREQUENT_MATCHES
+}
+
+/**
+ * Первые `count` строк поиска по телефону или email. У частого запроса охват пришлось бы проверить
+ * у каждого из ста с лишним тысяч совпавших клиентов, поэтому сначала он ищется среди первых
+ * NEAREST_ROWS записей в порядке выдачи (`build(true)`): набралось — остальные всё равно стояли бы
+ * ниже. Не набралось — полный поиск, выдача от этого шага не зависит (phones-plan.test.ts).
+ */
+export async function nearestRows<T>(
+  db: Kysely<Database>,
+  match: ContactMatch,
+  build: (nearest: boolean) => { execute(): Promise<T[]> },
+  count = GROUP_ROWS,
+): Promise<T[]> {
+  if (await isFrequent(db, match)) {
+    const rows = await build(true).execute()
+    if (rows.length >= count) return rows
+  }
+  return build(false).execute()
+}
+
+/** Контакты под запрос в охвате чтения, вне корзины: первые `limit`; `nearest` — nearestRows. */
 export function contactsQuery(
   db: Kysely<Database>,
   match: ContactMatch,
@@ -140,6 +175,7 @@ export function contactsQuery(
   viewer: Viewer,
   matches: TextMatches = 'all',
   limit = GROUP_ROWS,
+  nearest = false,
 ) {
   let ordered = db
     .selectFrom('contact')
@@ -147,6 +183,14 @@ export function contactsQuery(
     .where('id', 'in', contactCandidates(match, matches))
     .where('deleted_at', 'is', null)
     .where((eb) => contactScopePredicate(eb, scope, viewer))
+  if (nearest) {
+    ordered = ordered.where(
+      'id',
+      'in',
+      sql<string>`(select id from contact where deleted_at is null
+        order by first_name, last_name, id limit ${NEAREST_ROWS})`,
+    )
+  }
   // Телефон и email совпадают целиком или подстрокой — похожесть имени тут ни при чём.
   if (match.kind === 'text') {
     ordered = ordered.orderBy(sql`word_similarity(${match.q}, ${CONTACT_NAME})`, 'desc')

@@ -258,6 +258,16 @@ describe('поиск клиента в окнах', () => {
     expect(found).not.toHaveProperty('contact')
   })
 
+  it('слияние сделок: в ответе только сделки — контактов и организаций нет', async () => {
+    for (const q of ['Ганна', '067 123 45 67']) {
+      const path = `/v1/search?deals_by_contact=true&q=${encodeURIComponent(q)}`
+      const body = (await (await admin.api('GET', path, { project })).json()) as SearchResponse
+      expect(ids(body.deals.items), q).toEqual([myDeal])
+      const none = { items: [], hasMore: false }
+      expect(body, q).toMatchObject({ contacts: none, organizations: none })
+    }
+  })
+
   it('сделка без контакта находится по названию и по номеру Pipedrive, контакт — null; чужая — нет', async () => {
     const title = 'Франчайзі 90210'
     const own = await deal(title, null, manager.id)
