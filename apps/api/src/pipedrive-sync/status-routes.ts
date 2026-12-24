@@ -122,7 +122,7 @@ const STATUS_EXAMPLE = {
   lastReconcileAt: '2026-12-14T00:00:00.000Z',
   lastWebhookAt: null,
   warnings: [],
-  issues: { open: 2, blocking: 1, codes: [{ code: 'NO_CONTACT', open: 2, blocking: 1 }] },
+  issues: { open: 2, blocking: 1, codes: [{ code: 'UNKNOWN_CURRENCY', open: 2, blocking: 1 }] },
   report: {
     at: '2026-12-14T00:00:00.000Z',
     rows: [
@@ -173,7 +173,7 @@ const IssueSchema = z
   .openapi('PipedriveSyncIssue')
 
 const IssuesQuerySchema = PageQuerySchema.extend({
-  code: z.string().regex(ISSUE_CODE).optional().openapi({ example: 'NO_CONTACT' }),
+  code: z.string().regex(ISSUE_CODE).optional().openapi({ example: 'UNKNOWN_CURRENCY' }),
 })
 
 export const syncIssuesRoute = createRoute({
@@ -195,7 +195,7 @@ export const syncIssuesRoute = createRoute({
             id: '3f6b2c1e-8a4d-4e7f-9b21-5c0d7e9a1b42',
             entity: 'deal',
             pipedriveId: '4815',
-            code: 'NO_CONTACT',
+            code: 'UNKNOWN_CURRENCY',
             blocking: true,
             account: false,
             firstSeenAt: '2026-12-10T08:00:00.000Z',

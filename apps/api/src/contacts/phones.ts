@@ -19,6 +19,9 @@ import { contactScopePredicate } from './scope.ts'
 // кого-то есть, и имя менеджера его открытой сделки («клиент уже в работе у …», spec.md, раздел 4).
 // Номер короче 9 цифр (внутренний, неполный) двух клиентов не связывает: подсказки о нём нет.
 
+/** Наибольшее число телефонов и email у контакта. */
+export const MAX_KEYS = 10
+
 /** Столбцы contact_phone номера `phone`, уже проверенного (phoneText из @alpi/shared). */
 export function phoneRow(phone: string): { phone: string; phone_key: string } {
   const key = phoneKey(phone)

@@ -345,7 +345,7 @@ describe('строка товара и «Час оновлення» сделк�
       update_time: T1,
       products_count: 1,
     }
-    await upsertDeal({ db: h.appDb, users: new Map(), fields: new Map(), noContact: 'stub' }, raw)
+    await upsertDeal({ db: h.appDb, users: new Map(), fields: new Map() }, raw)
     const { entity_id: id } = await h.owner
       .selectFrom('external_link')
       .select('entity_id')

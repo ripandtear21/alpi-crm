@@ -1,8 +1,8 @@
 import type { Database } from '@alpi/db'
-import { normalizeEmail, normalizePhone } from '@alpi/shared'
+import { normalizeEmail, phoneText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
-import { phoneRow } from '../contacts/phones.ts'
+import { MAX_KEYS, phoneRow } from '../contacts/phones.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import {
   fillCustomValues,
@@ -57,8 +57,10 @@ import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 // - Запись идёт мимо HTTP и сервиса контактов: без событий CRM (`webhook_event`), без журнала
 //   (`change_log`) и без поиска дублей — пометку «возможный дубль» ставит только приём
 //   регистраций. Время — из Pipedrive (`applySourceTimes`).
-// - Чему нет места в CRM (телефон или email, который не разбирается; имя или адрес длиннее
-//   предела), — в `pipedrive_unmapped` записи под ключом STANDARD_FIELDS_KEY; значения
+// - Телефон — как в Pipedrive, вместе с подписью: страна не подставляется, общий номер — у каждого
+//   контакта (решение владельца 2026-12-24, crm-mvp/spec.md, 13.0.5; тикет 35).
+// - Чему нет места в CRM (телефон без цифр, длиннее 100 знаков или сверх предела на контакт; email,
+//   который не разбирается; имя или адрес длиннее предела), — в `pipedrive_unmapped` записи под ключом STANDARD_FIELDS_KEY; значения
 //   пользовательских полей — там же под `custom_fields` (mapCustomValues, fields.ts).
 // - Проблемы поднимаются в транзакции записи копии (withIssues, issues.ts): без имён,
 //   телефонов и email — только id и код.
@@ -79,12 +81,14 @@ const ISSUE_ENTITY: Record<PartyEntity, string> = {
 const ORGANIZATION_NAME_MAX = 200
 const PERSON_NAME_MAX = 100
 const ADDRESS_MAX = 500
+/** Предел столбца `contact_phone.label` (0075). */
+const PHONE_LABEL_MAX = 100
 
 // Записи Pipedrive v2: только нужные поля, остальное отбрасывается (схемы id и времени —
 // pd-schema.ts; id пользователя 0 и null у Pipedrive — «нет»).
 const text = z.string().nullish()
 const valueList = z
-  .array(z.object({ value: z.string().nullish(), primary: z.boolean().nullish() }))
+  .array(z.object({ value: text, primary: z.boolean().nullish(), label: text }))
   .nullish()
 
 const organizationSchema = z.object({
@@ -152,11 +156,17 @@ export interface PdOrganization extends PartyBase {
   address: string | null
 }
 
+export interface PdPhone {
+  /** Как в Pipedrive, без пробелов по краям. */
+  phone: string
+  label: string | null
+}
+
 export interface PdPerson extends PartyBase {
   firstName: string
   lastName: string | null
-  /** E.164, основной — первым; номер как в Pipedrive и подпись — тикет crm-pipedrive-sync/35. */
-  phones: string[]
+  /** Основной — первым, не больше MAX_KEYS. */
+  phones: PdPhone[]
   /** В нижнем регистре, основной — первым. */
   emails: string[]
   organizationPipedriveId: number | null
@@ -185,25 +195,46 @@ export function toOrganization(raw: unknown): PdOrganization {
   }
 }
 
-/**
- * Телефоны или email персоны: основной Pipedrive — первым, без повторов; что не разбирается —
- * в `rejected`.
- */
-function keys(
-  list: z.infer<typeof valueList>,
-  normalize: (value: string) => string | null,
-): { values: string[]; rejected: string[] } {
-  const items = [...(list ?? [])].sort(
-    (a, b) => Number(b.primary === true) - Number(a.primary === true),
-  )
+/** Непустые телефоны или email персоны: основной Pipedrive — первым. */
+function listed(list: z.infer<typeof valueList>): { value: string; label: string | null }[] {
+  return [...(list ?? [])]
+    .sort((a, b) => Number(b.primary === true) - Number(a.primary === true))
+    .map((item) => ({ value: (item.value ?? '').trim(), label: item.label?.trim() || null }))
+    .filter((item) => item.value !== '')
+}
+
+/** Email персоны без повторов; что не разбирается — в `rejected`. */
+function toEmails(list: z.infer<typeof valueList>): { values: string[]; rejected: string[] } {
   const values: string[] = []
   const rejected: string[] = []
-  for (const item of items) {
-    const raw = (item.value ?? '').trim()
-    if (raw === '') continue
-    const value = normalize(raw)
+  for (const { value: raw } of listed(list)) {
+    const value = normalizeEmail(raw)
     if (value === null) rejected.push(raw)
     else if (!values.includes(value)) values.push(value)
+  }
+  return { values, rejected }
+}
+
+/**
+ * Телефоны персоны. В `rejected` — чего CRM не хранит: номер без цифр, длиннее предела или сверх
+ * MAX_KEYS, подпись длиннее предела, вторая подпись того же номера. Подпись остаётся при номере.
+ */
+function toPhones(list: z.infer<typeof valueList>): { values: PdPhone[]; rejected: unknown[] } {
+  const values: PdPhone[] = []
+  const rejected: unknown[] = []
+  for (const { value, label } of listed(list)) {
+    const reject = () => rejected.push(label === null ? value : { value, label })
+    const phone = phoneText(value)
+    const fits = label !== null && label.length <= PHONE_LABEL_MAX ? label : null
+    const known = values.find((item) => item.phone === phone)
+    if (known) {
+      known.label ??= fits
+      if (label !== null && known.label !== label) reject()
+    } else if (phone === null || values.length === MAX_KEYS) reject()
+    else {
+      values.push({ phone, label: fits })
+      if (fits !== label) reject()
+    }
   }
   return { values, rejected }
 }
@@ -223,8 +254,8 @@ export function toPerson(raw: unknown): PdPerson {
   if (first.overflow || last.overflow) {
     unmapped.name = { name: pd.name, first_name: pd.first_name, last_name: pd.last_name }
   }
-  const phones = keys(pd.phones, normalizePhone)
-  const emails = keys(pd.emails, normalizeEmail)
+  const phones = toPhones(pd.phones)
+  const emails = toEmails(pd.emails)
   if (phones.rejected.length > 0) unmapped.phones = phones.rejected
   if (emails.rejected.length > 0) unmapped.emails = emails.rejected
   return {
@@ -685,28 +716,47 @@ export async function upsertOrganization(
   return writes
 }
 
-/** Телефоны и email копии — как в Pipedrive (основной — первым); поиск дублей не зовётся. */
-async function replaceKeys(
+/**
+ * Телефоны копии — как в Pipedrive (основной — первым): номера, подписи и то, чего CRM не хранит.
+ * Уже такие — не переписываются (`false`). Поиск дублей не зовётся.
+ */
+async function writePhones(
+  trx: Transaction<Database>,
+  projectId: string,
+  contactId: string,
+  pd: PdPerson,
+): Promise<boolean> {
+  const rows = pd.phones.map(({ phone, label }, i) => ({
+    project_id: projectId,
+    contact_id: contactId,
+    ...phoneRow(phone),
+    label,
+    is_primary: i === 0,
+  }))
+  const stored = await trx
+    .selectFrom('contact_phone')
+    .select(['phone', 'label', 'is_primary'])
+    .where('contact_id', '=', contactId)
+    .execute()
+  const same = (row: (typeof rows)[number]) =>
+    stored.some(
+      (old) =>
+        old.phone === row.phone && old.label === row.label && old.is_primary === row.is_primary,
+    )
+  if (stored.length === rows.length && rows.every(same)) return false
+  await trx.deleteFrom('contact_phone').where('contact_id', '=', contactId).execute()
+  if (rows.length > 0) await trx.insertInto('contact_phone').values(rows).execute()
+  return true
+}
+
+/** Email копии — как в Pipedrive (основной — первым); поиск дублей не зовётся. */
+async function replaceEmails(
   trx: Transaction<Database>,
   projectId: string,
   contactId: string,
   pd: PdPerson,
 ): Promise<void> {
-  await trx.deleteFrom('contact_phone').where('contact_id', '=', contactId).execute()
   await trx.deleteFrom('contact_email').where('contact_id', '=', contactId).execute()
-  if (pd.phones.length > 0) {
-    await trx
-      .insertInto('contact_phone')
-      .values(
-        pd.phones.map((phone, i) => ({
-          project_id: projectId,
-          contact_id: contactId,
-          ...phoneRow(phone),
-          is_primary: i === 0,
-        })),
-      )
-      .execute()
-  }
   if (pd.emails.length > 0) {
     await trx
       .insertInto('contact_email')
@@ -765,6 +815,14 @@ export async function upsertContact(
     const { projectId } = target
     const issues = newIssues(pd.updatedAt)
     const copy = async (trx: Transaction<Database>): Promise<CopyWrite> => {
+      const writeStandard = () =>
+        writeUnmappedSection(
+          trx,
+          'contact',
+          String(pd.pipedriveId),
+          STANDARD_FIELDS_KEY,
+          pd.unmapped,
+        )
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
       if (row && !isNewer(pd.updatedAt, row.updated_at)) {
@@ -772,6 +830,9 @@ export async function upsertContact(
         if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
           const own = { projectId, id: row.id, entity: 'contact' } as const
           await fillCustomValues(trx, own, raw, ctx.fields, issues)
+          // Прежняя загрузка писала номера в E.164 без подписи, а непривычные — в служебную
+          // таблицу (тикет 35).
+          if (await writePhones(trx, projectId, row.id, pd)) await writeStandard()
         }
         // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать.
         if (row.organization_id === null && pd.organizationPipedriveId !== null) {
@@ -816,14 +877,9 @@ export async function upsertContact(
         // Ссылки нет — создаётся; ведёт на стёртую очисткой корзины запись — переводится.
         await relink(trx, 'contact', id, pd.pipedriveId)
       }
-      await replaceKeys(trx, projectId, id, pd)
-      await writeUnmappedSection(
-        trx,
-        'contact',
-        String(pd.pipedriveId),
-        STANDARD_FIELDS_KEY,
-        pd.unmapped,
-      )
+      await writePhones(trx, projectId, id, pd)
+      await replaceEmails(trx, projectId, id, pd)
+      await writeStandard()
       await applySourceTimes(trx, 'contact', id, {
         created_at: pd.createdAt,
         updated_at: pd.updatedAt,

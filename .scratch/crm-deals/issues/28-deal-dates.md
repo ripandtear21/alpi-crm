@@ -1,7 +1,8 @@
 # Даты создания, выигрыша и проигрыша сделки
 
 Type: task
-Status: open 2026-12-24T06:20Z
+Status: done 2026-12-24T07:55Z
+PR: #491
 Risk: high
 Blocked by: 20, 25
 Source: пункт 15 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -39,18 +40,25 @@ Source: пункт 15 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты API: выигрыш и проигрыш вчерашним числом; правка каждой даты; дата не того статуса; будущее; создание сразу выигранной и проигранной с событиями по порядку.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deal-dates.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
+  - evidence: review pass · PR #491 · - - · 57a3ec0c53563d1452c1e232da3ad274d1962693
 - [ ] Прежние запросы без дат работают как раньше.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
+  - evidence: review pass · PR #491 · - - · 57a3ec0c53563d1452c1e232da3ad274d1962693
 - [ ] Тесты: порядок списка, фильтр по дате выигрыша и отчёт за период берут новую дату.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deal-dates.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
+  - evidence: review pass · PR #491 · - - · 57a3ec0c53563d1452c1e232da3ad274d1962693
 - [ ] Тесты истории и отмены изменений ключа; роль без права менять сделку — отказ.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts apps/api/src/deals/deal-dates.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
+  - evidence: review pass · PR #491 · - - · 57a3ec0c53563d1452c1e232da3ad274d1962693
 - [ ] Миграция вперёд и назад, если она есть.
   - evidence: test-run pass · `pnpm vitest run packages/db/src/deal-created-at.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
+  - evidence: review pass · PR #491 · - - · 57a3ec0c53563d1452c1e232da3ad274d1962693
 - [ ] Снимки 390 и 1440 px, обе темы: правка даты в карточке, окна выигрыша и проигрыша, новая сделка с датами. Данные выдуманные.
   - evidence: screenshot pass · .scratch/crm-deals/evidence/28-card-390-light-uk.png · mac dev · babb2fe2fb18b1347345538a23f396b39cc79f26
   - evidence: screenshot pass · 24 снимка .scratch/crm-deals/evidence/28-*.png, 390 и 1440 px, обе темы, выдуманные данные без сервера · mac dev · babb2fe2fb18b1347345538a23f396b39cc79f26
+  - evidence: review pass · PR #491 · - - · 57a3ec0c53563d1452c1e232da3ad274d1962693
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51536431281 · ci - · 57a3ec0c53563d1452c1e232da3ad274d1962693
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: отчёты и суммы), по снимкам — вид.
 

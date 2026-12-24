@@ -41,9 +41,9 @@ import {
   mergeResult,
   ownerOf,
   PLACE_STEP,
-  pipedriveStatus,
   type References,
   recordId,
+  refused,
   type WritePlace,
 } from './entities.ts'
 import { FIELD_ENTITY_NAMES, PIPEDRIVE_FIELD_GROUP } from './field-groups.ts'
@@ -634,15 +634,6 @@ async function companyOf(client: LoadClient): Promise<number | null> {
     if (isNotFound(error)) return null
     throw error
   }
-}
-
-/**
- * Pipedrive ответил отказом, который повтор не исправит (4xx, кроме 429): нет доступа, токен или
- * аккаунт уже не действуют. Сбой, лимит и обрыв связи — не он: загрузка остановится и продолжится.
- */
-function refused(error: unknown): boolean {
-  const status = pipedriveStatus(error)
-  return status !== null && status >= 400 && status < 500 && status !== 429
 }
 
 /** Почему сущность нельзя продолжить с места `place`; null — можно. */
@@ -1268,8 +1259,10 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     const lists = def.lists.filter((l) => needed.has(l))
     const missing: ArchiveList[] = []
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
-    // Записанные без справочника задачи — ещё раз: важность в них пуста.
-    if (missing.includes('activity_fields') && written.delete('task')) await save()
+    // Записанные без справочника задачи — ещё раз: важность в них пуста. Из записанных они уходят до
+    // выгрузки (обрыв после неё их не потеряет) и возвращаются, если Pipedrive снова отказал.
+    const again = missing.includes('activity_fields') && written.delete('task')
+    if (again) await save()
     // Нет только справочника полей задач — так в архивах, снятых до тикета 38: загрузка идёт и без него.
     const optional = missing.join() === 'activity_fields'
     if (missing.length > 0) {
@@ -1281,6 +1274,10 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
         if (!optional || !refused(error)) throw error
         options.log(`Справочник полей задач не выгружен: ${(error as Error).message}`)
         missing.length = 0
+        if (again) {
+          written.add('task')
+          await save()
+        }
       }
     }
     for (const l of lists) {
@@ -1636,8 +1633,12 @@ export function prioritySummary({ priorities }: LoadResult): string[] {
   const lost = used.filter((v) => v.priority === null)
   if (lost.length > 0) {
     const total = lost.reduce((sum, v) => sum + v.tasks, 0)
+    // Без вариантов важности загрузка стоящую важность не трогает (task-priority.ts).
+    const now = priorities.variants.every((v) => v.label === null)
+      ? 'У новых задач она в CRM пустая, у прежних осталась как была'
+      : 'В CRM она у них пустая'
     lines.push(
-      `Важность не перенесена, задач: ${total} (${lost.map((v) => `вариант ${variantName(v)} — ${v.tasks}`).join('; ')}). В CRM она у них пустая, номера сохранены`,
+      `Важность не перенесена, задач: ${total} (${lost.map((v) => `вариант ${variantName(v)} — ${v.tasks}`).join('; ')}). ${now}, номера сохранены`,
     )
   }
   if (!priorities.dictionary) {

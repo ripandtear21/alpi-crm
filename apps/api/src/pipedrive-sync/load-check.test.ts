@@ -8,6 +8,7 @@ import {
   REASONS,
   reasonOf,
   SEVERAL_COPIES,
+  STUB_LEFT,
   USER_DELETED,
   WRONG_PROJECT,
 } from './load-check.ts'
@@ -16,6 +17,8 @@ import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { skipPipeline } from './routes.ts'
 import { readSyncStatus } from './status.ts'
+import { lead } from './sync-fake.ts'
+import { dbContent } from './testing/db-content.ts'
 import {
   type Base,
   load,
@@ -24,8 +27,10 @@ import {
   openBase,
   type State,
   setSettings,
+  stopAt,
   syncOptions,
 } from './testing/load-bench.ts'
+import { oldNoReason, oldStub } from './testing/old-load.ts'
 import { openIssueLines, recordSets } from './testing/record-sets.ts'
 
 // Что первичная загрузка говорит о незаписанном (тикет crm-pipedrive-sync/31): причины сверки, список
@@ -301,6 +306,139 @@ describe('живая копия не в своём проекте', () => {
     expect(Object.keys(await check(base, run)).filter((name) => name.startsWith('deals'))).toEqual(
       [],
     )
+  })
+})
+
+describe('чего в Pipedrive нет, загрузка не придумывает (тикет 35)', () => {
+  const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000035'
+  const lost = { status: 'lost', lost_reason: null, lost_time: T3, close_time: T3 }
+  /** Сделки 1081–1083, 1085 и лид без персоны, 1083 проиграна без причины; задача 3081 без даты. */
+  const withGaps = (state: State) => {
+    const none = { person_id: null, products_count: 0 }
+    state.deals.set(1081, deal(81, { ...none, status: 'open' }))
+    state.deals.set(1082, deal(82, { ...none, status: 'open' }))
+    state.deals.set(1083, deal(83, { ...none, ...lost }))
+    state.deals.set(1085, deal(85, { ...none, status: 'open' }))
+    state.leads.set(LEAD, lead(LEAD, { person_id: null }))
+    state.activities.set(3081, {
+      ...state.activities.get(3001),
+      id: 3081,
+      deal_id: 1081,
+      due_date: null,
+    })
+  }
+  const gaps = async (base: Base) => {
+    const { rows } = await sql<Record<string, unknown>>`
+      select l.external_id as id, d.primary_contact_id as contact, d.lost_reason_id as reason
+      from deal d join external_link l on l.entity_id = d.id::text
+        and l.entity_type in ('deal', 'lead')
+      where l.external_id in ('1081', '1082', '1083', '1085', ${LEAD}) order by 1
+    `.execute(base.owner)
+    return rows
+  }
+  const taskStart = async (base: Base) => {
+    const { rows } = await sql<{ start: string | null }>`
+      select t.start_date::text as start from task t join external_link l
+        on l.entity_id = t.id::text and l.entity_type = 'task' where l.external_id = '3081'
+    `.execute(base.owner)
+    return rows.map((row) => row.start)
+  }
+  const EMPTY = ['1081', '1082', '1083', '1085', LEAD].map((id) => ({
+    id,
+    contact: null,
+    reason: null,
+  }))
+  const project = (base: Base, code: string) => base.projects.find((p) => p.code === code)?.id ?? ''
+
+  it('чистая база: сделки и лид без контакта, задача без даты; «без следа» — 0; повтор, опрос и сверка ничего не меняют', async () => {
+    const base = await openBase('gaps', withGaps)
+    const since = new Date()
+    const first = await loaded(base)
+    expect([loadFailures(first), loadReviews(first)]).toEqual([[], []])
+    expect(loadSummary(first).join('\n')).not.toContain(STUB_LEFT)
+    expect(first.checks.map((c) => [c.list, c.missing])).toEqual(
+      first.checks.map((c) => [c.list, 0]),
+    )
+    expect(await gaps(base)).toEqual(EMPTY)
+    expect(await taskStart(base)).toEqual([null])
+
+    // Время последнего просмотра проблемы и состояние опроса — не данные CRM.
+    const content = async () => {
+      const {
+        pipedrive_issue: _,
+        pipedrive_cursor: __,
+        ...rest
+      } = await dbContent(base.owner, since)
+      return rest
+    }
+    const before = await content()
+    const second = await loaded(base)
+    for (const { name, result } of second.entities) {
+      if (!['contact', 'deal', 'lead', 'task'].includes(name)) continue
+      expect(Object.keys(result.outcomes), name).toEqual(['unchanged'])
+    }
+    expect(await content()).toEqual(before)
+    expect((await runPoll(syncOptions(base))).status).toBe('done')
+    expect((await runReconcile(syncOptions(base))).status).toBe('done')
+    expect(await content()).toEqual(before)
+  })
+
+  it('пробная база прежней загрузки: придуманное снято, правленая заглушка цела, она и ничья названы; обрыв и продолжение — то же', async () => {
+    const base = await openBase('old_trial', withGaps)
+    await loaded(base)
+    const [alpi, franch] = [project(base, 'alpi'), project(base, 'franch')]
+    const untouched = await oldStub(base.owner, alpi, 1081)
+    const kept = await oldStub(base.owner, franch, 1082)
+    const { id: user } = await base.owner
+      .selectFrom('user')
+      .select('id')
+      .limit(1)
+      .executeTakeFirstOrThrow()
+    await base.owner
+      .insertInto('note')
+      .values({ project_id: franch, contact_id: kept, text: 'Дзвонила', author_id: user })
+      .execute()
+    await oldNoReason(base.owner, alpi, 1083)
+    // Сделке 1085 заглушку сняли в CRM: она живая, нетронутая и ничья.
+    const orphan = await oldStub(base.owner, alpi, 1085)
+    await base.owner
+      .updateTable('deal')
+      .set({ primary_contact_id: null })
+      .where('primary_contact_id', '=', orphan)
+      .execute()
+    await sql`
+      update task set start_date = '2025-03-01', end_date = '2025-03-01'
+      where id = (select entity_id::uuid from external_link
+        where entity_type = 'task' and external_id = '3081')
+    `.execute(base.owner)
+
+    // Сделка 1084 — новая: обрыв на ней, когда прежние три уже записаны.
+    base.fake.state.deals.set(1084, deal(84, { status: 'open', person_id: 901 }))
+    const goOn = await stopAt(base, 'deal', 1084)
+    expect(await load(base)).toBeNull()
+    await goOn()
+    const result = await loaded(base)
+    expect(result.resumed).toBe(true)
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
+    // Порядок проектов — по их случайным id.
+    const named = new RegExp(`deals: ${STUB_LEFT} — 2 \\(id (1082, 1085|1085, 1082)\\)`)
+    expect(loadSummary(result).join('\n')).toMatch(named)
+    const cleaned = EMPTY.map((row) => (row.id === '1082' ? { ...row, contact: kept } : row))
+    const check = async () => {
+      expect(await gaps(base)).toEqual(cleaned)
+      expect(await taskStart(base)).toEqual([null])
+      const stubs = await base.owner
+        .selectFrom('contact')
+        .select(['id', 'deleted_at'])
+        .where('id', 'in', [untouched, kept])
+        .execute()
+      expect(stubs.find((c) => c.id === untouched)?.deleted_at).not.toBeNull()
+      expect(stubs.find((c) => c.id === kept)?.deleted_at).toBeNull()
+    }
+    await check()
+    // Повтор ничего не меняет и называет её снова.
+    expect(loadSummary(await loaded(base)).join('\n')).toMatch(named)
+    await check()
   })
 })
 
