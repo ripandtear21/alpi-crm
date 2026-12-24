@@ -1042,9 +1042,11 @@ function FileBody({
   return (
     <>
       {file.url ? (
-        <p className="timeline__file">
-          <span aria-hidden="true">🔗</span>
-          {external ? <ExternalLink href={external.href}>{file.name}</ExternalLink> : file.name}
+        <p className="timeline__file timeline__file--link">
+          <span>
+            <span aria-hidden="true">🔗 </span>
+            {external ? <ExternalLink href={external.href}>{file.name}</ExternalLink> : file.name}
+          </span>
           {external && <span className="timeline__file-site">{external.hostname}</span>}
         </p>
       ) : (

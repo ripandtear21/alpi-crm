@@ -164,7 +164,7 @@ Pipedrive нет. Читающие сервисы можно переводит�
 | К3 | `POST /v1/persons` | `POST /v1/contacts` | Имя раздельно: `firstName`, `lastName`. `owner_id` → `ownerId`. Первый телефон и email — основные. Телефон есть у другого клиента — контакт всё равно создаётся, у кого номер ещё есть — в `phoneMatches`. `ownerId` отключённого — как в С1 |
 | К4 | `GET /api/v2/persons` | `GET /v1/contacts?filter_id=` | Списка всех контактов без условия нет: нужен `phone`, `email`, `pipedrive_id` или сохранённый фильтр контактов |
 | К5 | `POST /api/v2/persons` | `POST /v1/contacts` | Как К3 |
-| К6 | `GET /api/v2/persons/{id}` | `GET /v1/contacts/{id}` | `phones` и `emails` — массивы строк, основной первым. Телефон — как его ввели, может быть без «+»; международный вид — `phoneDetails[].international` или `null` |
+| К6 | `GET /api/v2/persons/{id}` | `GET /v1/contacts/{id}` | `phones` и `emails` — массивы строк, основной первым. Телефон — как его ввели, может быть без «+»; международный вид — `phoneDetails[].international` или `null`. `job_title` → `jobTitle`, `birthday` → `birthday`; метки и мессенджеры — см. «Должность, день рождения и данные из Pipedrive» ниже |
 | К7 | `GET /v1/persons/{id}/deals?status=…` | `GET /v1/deals?contact=<id>` | `contact` находит и сделки, где человек только участник; только основной контакт — `primary_contact`. `status=all_not_deleted` → `status=any`. Воронку отбирает сервер: `pipeline=` |
 | К8 | `GET /api/v2/deals?person_id=[&status=open]` | `GET /v1/deals?primary_contact=<id>&status=open` | Как К7 |
 
@@ -195,6 +195,16 @@ curl -H "$AUTH" "$CRM/api/v1/deals?contact=$CONTACT&status=any"
 # К8 → 200
 curl -H "$AUTH" "$CRM/api/v1/deals?primary_contact=$CONTACT&status=open"
 ```
+
+**Должность, день рождения и данные из Pipedrive.**
+
+- `jobTitle` — текст до 255 символов, `birthday` — день `ГГГГ-ММ-ДД` без времени и пояса, год от
+  1800 до 2999. Оба поля есть в каждом ответе с контактом, пишутся `POST` и `PATCH`, `null` очищает.
+  Дата с временем или несуществующий день — `400 INVALID_CONTACT`.
+- `fromPipedrive` — метки и мессенджеры, перенесённые из Pipedrive: `{"labels": [], "messengers":
+  [{"label": "telegram", "value": "@example"}]}` или `null`. Только чтение и только в карточке:
+  `GET /v1/contacts/{id}` и ответы на создание, правку и возврат из корзины. В списках и поиске
+  этого поля нет.
 
 ### Сделки
 
@@ -313,7 +323,7 @@ curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0001-note-v2' "$CR
 
 | № | Pipedrive | CRM | Что иначе |
 |---|---|---|---|
-| З1 | `POST /v1/activities`, `POST /api/v2/activities` | `POST /v1/tasks` | Тип — `typeId` из `GET /v1/task-types`, а не слово. `ownerId` ключу обязателен. Дата и время — раздельно, в поясе проекта. Даты может не быть, см. «Задача без даты» ниже |
+| З1 | `POST /v1/activities`, `POST /api/v2/activities` | `POST /v1/tasks` | Тип — `typeId` из `GET /v1/task-types`, а не слово. `ownerId` ключу обязателен. Дата и время — раздельно, в поясе проекта. Даты может не быть, см. «Задача без даты» ниже. `location` — место: текст или адрес встречи до 1 000 символов, `null` — нет |
 | З2 | то же, закрытая активность «звонок» | `POST /v1/tasks`, затем `POST /v1/tasks/{id}/complete` | Два запроса; итог — в `result`: `connected`, `no_answer`, `voicemail`… |
 | З3 | `GET /v1/deals/{id}/activities?done=0` | `GET /v1/tasks?deal=<id>&done=false` | — |
 | З4 | `GET /v1/activities/collection` | `GET /v1/tasks?done=false` | Курсор есть. Отбор: `owner`, `type`, `from`, `to`, `overdue`; `period=undated` — только без даты. Заметка задачи (`note`, простой текст до 100 000 символов) длиннее 4 000 приходит началом, с `noteTruncated: true`; вся — в `GET /v1/tasks/{id}` |
@@ -775,6 +785,7 @@ curl -X POST -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0002-note' "$CRM/ap
   по содержимому: SVG, другой файл с именем картинки и картинка с разметкой страницы внутри удаляются.
 - **Сами файлы** ключу недоступны: загрузка, список и скачивание (`/v1/deals/<id>/files`) отвечают
   `403 API_KEY_NOT_ALLOWED`. Сотрудник прикладывает файл любого вида до 25 МБ на экране CRM.
+  Файл-ссылка на внешний адрес `https` (`/files/link`) ключу тоже недоступна.
 - **Таблица** сохраняется простой: строки, ячейки, заголовки и объединение ячеек (`colspan`,
   `rowspan` до 100, большее число уменьшается). `thead`, `tbody`, `tfoot` снимаются, ячейки `thead`
   становятся `th`. Размеры, цвета и рамки удаляются.
