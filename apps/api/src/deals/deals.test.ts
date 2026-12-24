@@ -1391,9 +1391,14 @@ describe('сделки', () => {
         organizationId: org.id,
         amount: 900,
       })
-      const notWon = await act(admin, source.id, 'upsell')
-      expect(notWon.status).toBe(409)
-      expect(await problemOf(notWon)).toEqual({ code: 'DEAL_NOT_WON' })
+      // Из открытой — так же (прежний отказ DEAL_NOT_WON отменил тикет crm-deals/32).
+      const early = await json<DealView>(
+        await expectStatus(await act(admin, source.id, 'upsell'), 201),
+      )
+      expect(early).toMatchObject({ pipelineId: dirA.upsell.id, status: 'open', amount: 0 })
+      expect(await json<DealView>(await call(admin, 'GET', `/v1/deals/${source.id}`))).toEqual(
+        source,
+      )
 
       const won = await json<DealView>(await act(admin, source.id, 'win'))
       // Чужую выигранную сделку менеджер не видит — и допродажу из неё не создаст.
