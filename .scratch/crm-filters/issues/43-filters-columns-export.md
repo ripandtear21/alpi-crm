@@ -42,10 +42,13 @@ Source: пункты 19 и 20 решения владельца 2026-12-24 (`.sc
   - evidence: test-run pass · vitest: deal-list-columns, contact-keys, list-columns, lists — код 0 · mac - · ed10b525
 - [ ] Тест: у каждой колонки списка есть вывод в выгрузке, значение то же.
   - evidence: test-run pass · vitest apps/api/src/deals/list-columns.test.ts — код 0 · mac - · ed10b525
+  - evidence: test-run pass · vitest list-columns, доработка — код 0 · mac - · fb1fd118
 - [ ] Тесты утечки: чужой контакт не находится ни списком, ни счётчиком, ни итогом, ни массовым действием, ни выгрузкой.
   - evidence: test-run pass · vitest apps/api/src/filters/contact-keys.test.ts — код 0 · mac - · fec79dac
+  - evidence: test-run pass · vitest contact-keys и trashed-contact, доработка — код 0 · mac - · fb1fd118
 - [ ] Тест апострофа: телефоны без него, формулы с ним.
   - evidence: test-run pass · vitest apps/api/src/export/csv.test.ts — код 0 · mac - · ed10b525
+  - evidence: test-run pass · vitest csv, доработка — код 0 · mac - · fb1fd118
 - [ ] Прежние сохранённые фильтры проходят без изменений.
   - evidence: test-run pass · vitest filters/index, deal-records, lists — код 0 · mac - · ed10b525
 - [ ] Таблица скорости на полном объёме.
@@ -86,7 +89,7 @@ Source: пункты 19 и 20 решения владельца 2026-12-24 (`.sc
 
 **Скорость**
 
-Замер на GitHub Actions: запуск [51585112526](https://github.com/ripandtear21/alpi-crm/actions/runs/51585112526), временная ветка `bench/crm-filters-43`, коммит `316f8c82d21f7214cdeaee349f880b56568fda44` (в main не вливается). Измерен код отборов и колонок этой ветки; после замера он не менялся, менялись только тесты и слит main.
+Замер на GitHub Actions: запуск [51585112526](https://github.com/ripandtear21/alpi-crm/actions/runs/51585112526), временная ветка `bench/crm-filters-43`, коммит `316f8c82d21f7214cdeaee349f880b56568fda44` (в main не вливается). Таблица снята до доработки: тогда вебинар, UTM Content и UTM Term проверялись с охватом контакта. Теперь этой проверки нет, и строки «вебинар…» и «UTM Content / Term…» устарели; остальные условия те же, полный номер теперь сравнивается одинаково длинной строкой цифр. Повторный замер — запуск [51597191399](https://github.com/ripandtear21/alpi-crm/actions/runs/51597191399), коммит `1d649216706e9bc22ad66616b87972cd9b7ee4ca`; его таблица — в сводке запуска.
 
 - Администратор, менеджер с охватом «свои» и тимлид с охватом «команда»: все новые отборы отвечают до 1 с, отдельно и вместе с обычными. **Кроме одного:** у администратора «вебінар містить», которому подходят все заявки проекта. Страница — 1,8 с, счётчик — 2,1 с, итог — 1,3 с. С обычными условиями — 0,1 с.
 - Сверх тикета измерен четвёртый доступ: сделки «все», контакты «свои». Дольше 1 с у него пять отборов: «телефон є» (счётчик и итог), «вебінар дорівнює» (итог, 1,01 с), «вебінар містить», «UTM term порожньо» и «телефон ИЛИ email ИЛИ вебинар». Худшая страница — 4,0 с («вебінар містить»).
@@ -167,9 +170,9 @@ Source: пункты 19 и 20 решения владельца 2026-12-24 (`.sc
 
 **Проверки**
 
-- `gate fast` — код 0 (`lint` и `typecheck`), после слияния с main `3fab9011`.
-- `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, код 0, после слияния: `apps/api/src/filters/contact-keys.test.ts` — утечки по списку, канбану, счётчику, итогу, сводке, выгрузке и массовому действию через новое общее окно.
-- То же, код 0, до слияния с main: `packages/shared/src/filters/{index,sort,deal-list-columns,deal-related-columns,contact-columns,contact-organization}.test.ts`; `apps/api/src/export/csv.test.ts`; `apps/api/src/deals/{list-columns,related-columns,trashed-contact-columns,sort,list-actions}.test.ts`; `apps/api/src/filters/{lists,deal-records}.test.ts`; `apps/web/src/components/filter-menu/condition-row.test.tsx`; `apps/web/src/routes/deals/list/lists.test.tsx`.
-- Порчи кода: убран охват контакта у `contact.phone` и `contact.email`, убран охват у `registration.webinar` — обе поймал `contact-keys.test.ts`. Порчи UTM Term, колонок заявки, апострофа и «телефон без цифр» не прогнаны: очередь местных тестов стояла дольше 15 минут.
-- Снимки 390 и 1440 px, светлая тема на украинском и тёмная на русском: `.scratch/crm-filters/evidence/43-*.png`. Лишней ширины страницы нет, отбор по телефону меняется с клавиатуры. Сняты до слияния с main.
-- Оставлено CI: `pnpm verify`, e2e, повтор `lists.test.tsx` после слияния (в нём новый тест окна массовых действий с отбором по телефону — локально не прогнан), `filter-editor.test.tsx`, `view-settings.test.ts`.
+- `gate fast` — код 0 (`lint` и `typecheck`).
+- `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, код 0, после доработки: `apps/api/src/filters/{contact-keys,trashed-contact,lists}.test.ts`, `apps/api/src/deals/{list-columns,related-columns}.test.ts`, `apps/api/src/export/csv.test.ts`, `apps/api/src/search/search.test.ts`, `packages/shared/src/phone.test.ts`, `packages/shared/src/filters/{index,deal-list-columns}.test.ts`, `apps/web/src/components/filter-menu/{quick-conditions,condition-row}.test.tsx`, `apps/web/src/routes/deals/list/lists.test.tsx`.
+- То же, код 0, до доработки: `packages/shared/src/filters/{sort,deal-related-columns,contact-columns,contact-organization}.test.ts`, `apps/api/src/deals/{trashed-contact-columns,sort,list-actions}.test.ts`, `apps/api/src/filters/deal-records.test.ts`.
+- Пять порч кода, каждую поймал тест: снят охват контакта у телефона и email, полный номер ищется просто по цифрам, телефон без цифр принят сервером, быстрое условие без цифр снимается, минус в начале считается телефоном.
+- Снимки 390 и 1440 px, светлая тема на украинском и тёмная на русском: `.scratch/crm-filters/evidence/43-*.png`. Лишней ширины страницы нет, отбор по телефону меняется с клавиатуры. Сняты до доработки; подсказки «Введіть хоча б одну цифру номера.» на них нет.
+- Оставлено CI: `pnpm verify`, e2e, `filter-editor.test.tsx`, `view-settings.test.ts`.

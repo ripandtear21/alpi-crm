@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-filters · Ticket: 43 · PR: - · Language: ru
 
 ## 2. Телефон и email: все номера и адреса контакта
 
-Code: `apps/api/src/filters/compile.ts:450-461` · key lines: 454, 459
+Code: `apps/api/src/filters/compile.ts:453-464` · key lines: 457, 462
 
 ```ts
 function contactKeyCondition(kind: keyof typeof CONTACT_KEYS) {
@@ -30,66 +30,69 @@ function contactKeyCondition(kind: keyof typeof CONTACT_KEYS) {
 - Почему здесь: тикет называет этот файл и требует учитывать все номера и адреса. Проверки охвата в этой функции нет: её ставит `relatedRecordCondition` в том же файле, одну для всех полей `contact.*`.
 - Без него: условие по телефону пришлось бы сравнивать с записью «как введено», и скобки или пробелы мешали бы найти номер.
 - Требование: [Что сделать](../issues/43-filters-columns-export.md#что-сделать)
-- Риски и пробелы test-ов: часть номера ищется перебором всех номеров проекта, индекса нет. Время на полном объёме — в «Результате» тикета.
+- Риски и пробелы test-ов: новый индекс для поиска по части номера не добавлен. Время на полном объёме — в «Результате» тикета.
 
-## 3. Вебинар и метки — только у заявки видимого контакта
+## 3. Полный номер — по правилу быстрого поиска
 
-Code: `apps/api/src/filters/compile.ts:574-579` · key lines: 578
+Code: `packages/shared/src/phone.ts:183-186` · key lines: 184, 185
 
 ```ts
-    'registration.webinar': {
-      column: ref('r.webinar'),
-      cast: 'text',
-      via: 'registration',
-      inContactScope: true,
-    },
+export function phoneQuery(input: string): { full: string } | { part: string } {
+  const full = internationalPhone(input)
+  return full === null ? { part: phoneSearchDigits(input) } : { full }
+}
 ```
 
-- Что делает: признак `inContactScope` добавляет к условию проверку, что контакт заявки в охвате читателя и не в корзине. Такой же признак у UTM Content и UTM Term. Заявка вне охвата не подходит ни одному оператору, и «пусто» тоже.
-- Почему здесь: тикет требует, чтобы отбор по заявке видел только контакты в охвате. Признак уже был у адреса страницы заявки.
-- Без него: сотрудник с чужой сделкой узнавал бы вебинар чужого клиента по счётчику списка.
+- Что делает: полный номер приводит к международному виду, от части номера оставляет цифры.
+- Почему здесь: быстрый поиск уже так ищет, и теперь у него и у отбора одно правило.
+- Без него: «+380 (067) 123-45-67» дал бы цифры с лишним нулём, и отбор нашёл бы ноль сделок.
 - Требование: [Что сделать](../issues/43-filters-columns-export.md#что-сделать)
-- Риски и пробелы test-ов: прежние условия (UTM Source, UTM Medium, UTM Campaign, форма, дата заявки) охват контакта не проверяют: так их описывает ADR 0007, и пункт 8 тикета велит оставить прежние фильтры как есть. Вопрос владельцу записан в «Результате».
+- Риски и пробелы test-ов: своё поле типа «телефон» ищет часть номера по прежнему правилу, лишний ноль там по-прежнему мешает. Это было до тикета.
 
-## 4. Колонки последней заявки
+## 4. Вебинар и метки — без охвата контакта
 
-Code: `apps/api/src/deals/list-columns.ts:50-91` · key lines: 55, 75, 77, 82
+Code: `apps/api/src/filters/compile.ts:576-579` · key lines: 577, 579
+
+```ts
+    // Вебинар и две метки (тикет crm-filters/43) — у всех заявок сделки, как остальные метки.
+    'registration.webinar': { column: ref('r.webinar'), cast: 'text', via: 'registration' },
+    'registration.utmContent': { column: ref('r.utm_content'), cast: 'text', via: 'registration' },
+    'registration.utmTerm': { column: ref('r.utm_term'), cast: 'text', via: 'registration' },
+```
+
+- Что делает: условия смотрят любую заявку сделки, как прежние метки UTM. Проверки контакта у них нет.
+- Почему здесь: управляющая сессия решила, что вебинар и метки видит каждый, кто видит сделку. Так же их показывает карточка сделки. Решение записано в ADR 0007.
+- Без него: новые метки вели бы себя иначе, чем UTM Campaign рядом с ними.
+- Требование: [Результат](../issues/43-filters-columns-export.md#результат)
+- Риски и пробелы test-ов: телефон, email и адрес страницы заявки остаются закрытыми. Тест проверяет, что в той же строке и в файле они пустые.
+
+## 5. Колонки последней заявки
+
+Code: `apps/api/src/deals/list-columns.ts:47-76` · key lines: 55, 67
 
 ```ts
 export async function lastRegistrations(
-  ctx: DealContext,
+  { db }: Pick<DealContext, 'db'>,
   dealIds: readonly string[],
   fields: readonly DealRegistrationField[],
 ): Promise<Map<string, DealLastRegistration>> {
-  if (dealIds.length === 0 || !can(ctx.permissions, 'contacts', 'view')) return new Map()
-  const rows = await ctx.db
-    .selectFrom('registration as r')
-    .distinctOn('r.deal_id')
+  if (dealIds.length === 0) return new Map()
+  const rows = await db
+    .selectFrom('registration')
+    .distinctOn('deal_id')
     .select([
-      'r.deal_id',
-      'r.webinar',
-      'r.utm_source as utmSource',
-      'r.utm_medium as utmMedium',
-      'r.utm_campaign as utmCampaign',
-      'r.utm_content as utmContent',
-      'r.utm_term as utmTerm',
+      'deal_id',
+      'webinar',
+      'utm_source as utmSource',
+      'utm_medium as utmMedium',
+      'utm_campaign as utmCampaign',
+      'utm_content as utmContent',
+      'utm_term as utmTerm',
     ])
-    .where('r.deal_id', 'in', [...dealIds])
-    .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom('contact')
-          .select('contact.id')
-          .where(sql<SqlBool>`contact.id = r.contact_id`)
-          .where('contact.deleted_at', 'is', null)
-          .where((inner) =>
-            contactScopePredicate(inner, ctx.permissions.scopes.contacts.read, ctx.viewer),
-          ),
-      ),
-    )
-    .orderBy('r.deal_id')
-    .orderBy('r.created_at', 'desc')
-    .orderBy('r.id', 'desc')
+    .where('deal_id', 'in', [...dealIds])
+    .orderBy('deal_id')
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
     .execute()
   return new Map(
     rows.map((row) => [
@@ -100,15 +103,15 @@ export async function lastRegistrations(
 }
 ```
 
-- Что делает: для сделок страницы берёт одним запросом самую новую заявку среди видимых читателю. Без права смотреть контакты не отдаёт ничего.
-- Почему здесь: тикет просит вебинар и UTM последней заявки и запрещает показывать чужие контакты.
-- Без него: колонка показывала бы метки заявки чужого контакта, хотя отбор по ним уже закрыт.
+- Что делает: для сделок страницы берёт одним запросом самую новую заявку и оставляет запрошенные поля.
+- Почему здесь: тикет просит вебинар и UTM последней заявки. Доступ к самой сделке уже проверил список.
+- Без него: заявки пришлось бы читать отдельно для каждой сделки.
 - Требование: [Что сделать](../issues/43-filters-columns-export.md#что-сделать)
-- Риски и пробелы test-ов: если последняя заявка принадлежит чужому контакту, читатель видит предыдущую видимую. О том, что есть более новая, экран не говорит.
+- Риски и пробелы test-ов: пустое поле последней заявки значением прошлой не подменяется.
 
-## 5. Товары — одним запросом на страницу
+## 6. Товары — одним запросом на страницу
 
-Code: `apps/api/src/deals/list-columns.ts:22-43` · key lines: 32, 38
+Code: `apps/api/src/deals/list-columns.ts:19-40` · key lines: 29, 35
 
 ```ts
 export async function dealProductSummaries(
@@ -141,9 +144,9 @@ export async function dealProductSummaries(
 - Требование: [Что сделать](../issues/43-filters-columns-export.md#что-сделать)
 - Риски и пробелы test-ов: очень длинный перечень на экране обрезан многоточием, полный текст в подсказке и в выгрузке.
 
-## 6. Выгрузка: у каждой колонки есть значение
+## 7. Выгрузка: у каждой колонки есть значение
 
-Code: `apps/api/src/export/deals.ts:206-219` · key lines: 218
+Code: `apps/api/src/export/deals.ts:193-206` · key lines: 205
 
 ```ts
 function dealCell(
@@ -153,11 +156,11 @@ function dealCell(
   language: ExportLanguage,
   custom: { fields: readonly CatalogField[]; names: CustomNames },
 ): CsvValue {
-  const field = customColumnField(column, custom.fields)
+  const field = customFieldOf(custom.fields, column)
   if (field) {
     return customCell(field, customValues(deal, field.via)[field.code], custom.names, language)
   }
-  // readColumns пропускает только колонки LIST_COLUMNS и поля каталога.
+  // readDealsQuery пропускает только колонки LIST_COLUMNS и поля каталога.
   return DEAL_CELLS[column as keyof typeof DEAL_CELLS](deal, names, language)
 }
 ```
@@ -168,7 +171,7 @@ function dealCell(
 - Требование: [Что сделать](../issues/43-filters-columns-export.md#что-сделать)
 - Риски и пробелы test-ов: даты в файле остались в прежнем виде (время в UTC), на экране — день. Часовой пояс — отдельный тикет.
 
-## 7. Апостроф
+## 8. Апостроф
 
 Code: `apps/api/src/export/csv.ts:39-46` · key lines: 43
 
@@ -183,13 +186,13 @@ export function csvCell(value: CsvValue): string {
 }
 ```
 
-- Что делает: ставит апостроф тексту, который Excel принял бы за формулу. Исключение одно — значение из необязательного «+», цифр, пробелов, скобок и дефисов.
+- Что делает: ставит апостроф тексту, который Excel принял бы за формулу. Исключение одно — телефон: «+», дальше цифры, пробелы, скобки и дефисы.
 - Почему здесь: тикет называет этот файл и описывает, что считать телефоном. Имя клиента приходит снаружи, поэтому остальная защита прежняя.
 - Без него: телефон в файле начинался бы с апострофа, а без защиты формула из имени клиента выполнилась бы при открытии.
 - Требование: [Что сделать](../issues/43-filters-columns-export.md#что-сделать)
 - Риски и пробелы test-ов: значение с минусом в начале телефоном не считается и остаётся с апострофом. Открытие файла в самом Excel не проверялось.
 
-## 8. Экран просит тяжёлые колонки только когда они выбраны
+## 9. Экран просит тяжёлые колонки только когда они выбраны
 
 Code: `apps/web/src/routes/deals/list/list-view.tsx:449-451` · key lines: 450, 451
 
@@ -205,31 +208,47 @@ Code: `apps/web/src/routes/deals/list/list-view.tsx:449-451` · key lines: 450, 
 - Требование: [Скорость](../issues/43-filters-columns-export.md#скорость)
 - Риски и пробелы test-ов: нет известных.
 
-## 9. Что сознательно не меняли
+## 10. Быстрое условие без цифр не снимается молча
+
+Code: `apps/web/src/components/filter-menu/quick-conditions.tsx:121-123` · key lines: 123
+
+```tsx
+  const isBad = (draft: Draft) =>
+    exceededLimit(draft) !== undefined ||
+    ((hasBadDate(draft.value) || hasBadPhone(entity, draft)) && !complete(draft))
+```
+
+- Что делает: телефон без единой цифры считается недописанным условием, как недописанная дата. Прежнее условие остаётся в силе, у поля видна подсказка.
+- Почему здесь: здесь решается, какие быстрые условия уходят в список.
+- Без него: в поле стояло бы «олена», а список и «вибрати всі за фільтром» брали бы все сделки.
+- Требование: [Результат](../issues/43-filters-columns-export.md#результат)
+- Риски и пробелы test-ов: если годного условия в строке ещё не было, список показывает все сделки, как и с недописанной датой.
+
+## 11. Что сознательно не меняли
 
 - Права ролей, изоляцию проектов, row-level security, миграции. Индекс не добавлен.
 - Формат сохранённых фильтров и прежние условия по заявке.
 - Набор колонок по умолчанию и порядок строк.
 - Перенос видов из Pipedrive: новых колонок и условий он пока не знает, это соседний эпик.
 
-## 10. Как проверено
+## 12. Как проверено
 
-- `gate fast` — код 0 (`lint` и `typecheck`), после слияния с main `3fab9011`.
-- `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, код 0, после слияния: `apps/api/src/filters/contact-keys.test.ts` — утечки по списку, канбану, счётчику, итогу, сводке, выгрузке и массовому действию через новое общее окно.
-- То же, код 0, до слияния с main: `packages/shared/src/filters/{index,sort,deal-list-columns,deal-related-columns,contact-columns,contact-organization}.test.ts`; `apps/api/src/export/csv.test.ts`; `apps/api/src/deals/{list-columns,related-columns,trashed-contact-columns,sort,list-actions}.test.ts`; `apps/api/src/filters/{lists,deal-records}.test.ts`; `apps/web/src/components/filter-menu/condition-row.test.tsx`; `apps/web/src/routes/deals/list/lists.test.tsx`.
-- Порчи кода: убран охват контакта у `contact.phone` и `contact.email`, убран охват у `registration.webinar` — обе поймал `contact-keys.test.ts`. Порчи UTM Term, колонок заявки, апострофа и «телефон без цифр» не прогнаны: очередь местных тестов стояла дольше 15 минут.
-- Снимки 390 и 1440 px, светлая тема на украинском и тёмная на русском: `.scratch/crm-filters/evidence/43-*.png`. Лишней ширины страницы нет, отбор по телефону меняется с клавиатуры. Сняты до слияния с main.
-- Оставлено CI: `pnpm verify`, e2e, повтор `lists.test.tsx` после слияния (в нём новый тест окна массовых действий с отбором по телефону — локально не прогнан), `filter-editor.test.tsx`, `view-settings.test.ts`.
-- Скорость: 220 тысяч сделок и 154 тысячи контактов на GitHub Actions. Новые отборы у администратора, менеджера и тимлида — до 1 с, кроме «вебінар містить», которому подходят все заявки: до 2,1 с у администратора. Таблицы — в «Результате» тикета.
+- `gate fast` — код 0 (`lint` и `typecheck`).
+- `pnpm vitest run <файл> --maxWorkers 1 --testTimeout 60000`, код 0, после доработки: `apps/api/src/filters/{contact-keys,trashed-contact,lists}.test.ts`, `apps/api/src/deals/{list-columns,related-columns}.test.ts`, `apps/api/src/export/csv.test.ts`, `apps/api/src/search/search.test.ts`, `packages/shared/src/phone.test.ts`, `packages/shared/src/filters/{index,deal-list-columns}.test.ts`, `apps/web/src/components/filter-menu/{quick-conditions,condition-row}.test.tsx`, `apps/web/src/routes/deals/list/lists.test.tsx`.
+- То же, код 0, до доработки: `packages/shared/src/filters/{sort,deal-related-columns,contact-columns,contact-organization}.test.ts`, `apps/api/src/deals/{trashed-contact-columns,sort,list-actions}.test.ts`, `apps/api/src/filters/deal-records.test.ts`.
+- Пять порч кода, каждую поймал тест: снят охват контакта у телефона и email, полный номер ищется просто по цифрам, телефон без цифр принят сервером, быстрое условие без цифр снимается, минус в начале считается телефоном.
+- Снимки 390 и 1440 px, светлая тема на украинском и тёмная на русском: `.scratch/crm-filters/evidence/43-*.png`. Лишней ширины страницы нет, отбор по телефону меняется с клавиатуры. Сняты до доработки; подсказки «Введіть хоча б одну цифру номера.» на них нет.
+- Оставлено CI: `pnpm verify`, e2e, `filter-editor.test.tsx`, `view-settings.test.ts`.
+- Скорость: 220 тысяч сделок и 154 тысячи контактов на GitHub Actions. Отборы по телефону и email у администратора, менеджера и тимлида — до 1 с. Повторный замер после доработки — запуск 51597191399.
 
 ## Проверить себя
 
 1. Менеджер видит чужую сделку, но не её контакт. Он выбирает «телефон нет» и «телефон содержит 067». Что он получит?
    - Ответ: ни в одном случае этой сделки не будет. Контакт вне охвата не отвечает ни одному оператору, иначе по разнице счётчиков можно было бы узнать номер.
-   - Строки: `apps/api/src/filters/compile.ts:450-461`
-2. У сделки две заявки, последняя — от чужого контакта. Что покажет колонка «Вебінар (остання реєстрація)»?
-   - Ответ: вебинар предыдущей заявки, если её контакт читателю виден. Чужая заявка не считается, как будто её нет.
-   - Строки: `apps/api/src/deals/list-columns.ts:50-91`
+   - Строки: `apps/api/src/filters/compile.ts:453-464`
+2. Тот же менеджер отбирает по вебинару этой сделки. Найдёт ли он её и что увидит в строке?
+   - Ответ: найдёт, и вебинар в колонке будет. Телефон и email в той же строке пустые: метки видит каждый, кто видит сделку, а данные контакта — нет.
+   - Строки: `apps/api/src/filters/compile.ts:576-579`
 3. Кто-то добавит в список ещё одну колонку и забудет про выгрузку. Что произойдёт?
    - Ответ: проверка типов не пройдёт, потому что таблица вывода обязана иметь запись для каждой колонки. Пустого столбца в файле не будет.
-   - Строки: `apps/api/src/export/deals.ts:206-219`
+   - Строки: `apps/api/src/export/deals.ts:193-206`
