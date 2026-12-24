@@ -70,3 +70,11 @@
 .list-cell--editing > * {
   min-width: 0;
 }
+
+/* Как сохранить выбранную запись: в узкой колонке переносится. */
+.list-cell__hint {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-chip);
+  white-space: normal;
+}

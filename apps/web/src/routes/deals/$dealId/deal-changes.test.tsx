@@ -332,6 +332,12 @@ describe('история сделки: организация и основно�
   /** Все запросы завершены: названий больше не прибавится. */
   const settled = (cache: QueryClient) => waitFor(() => expect(cache.isFetching()).toBe(0))
 
+  it('контакт поставлен и убран (тикет crm-deals/21): пустая сторона — прочерк', async () => {
+    const { api } = fakeRecords()
+    show([contact(null, IRYNA), contact(IRYNA, null)], { api })
+    await expectLines(['Контакт: — → Ірина Вигадана', 'Контакт: Ірина Вигадана → —'])
+  })
+
   it('видимая организация — названием, удалённая или закрытая — «інший запис»', async () => {
     const { api } = fakeRecords()
     const cache = show([organization(null, STUDIO), organization(STUDIO, GONE)], { api })

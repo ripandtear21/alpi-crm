@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CONTACT_ID,
   type FakeContactsApi,
@@ -12,7 +12,10 @@ import {
   sampleContact,
 } from '../../components/contact-form/fake-contacts-api.ts'
 import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
-import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
+import {
+  fakeCustomFieldsApi,
+  fieldDef,
+} from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { DealLabelsApiProvider } from '../../components/deal-labels/deal-labels-api.tsx'
 import {
@@ -746,6 +749,100 @@ describe('окно «Нова угода»: предложенное назва�
 
 // Тикет crm-pipedrive-look/58: поля окна на одной сетке — «Новий контакт» справа в строке
 // подписи «Контакт», метки — закрытым выбором, все поля обычной высоты.
+// Тикет crm-deals/21: обязательно только название.
+describe('окно «Нова угода»: без контакта', { timeout: 20_000 }, () => {
+  const typeTitle = (form: HTMLElement, value = 'Франшиза, запит') =>
+    fireEvent.change(within(form).getByRole('textbox', { name: 'Назва' }), { target: { value } })
+  const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  it('только название: сделка создаётся без контакта и организации, об открытых сделках не спрашивали', async () => {
+    const { api, form } = await openDialog()
+    const openDeals = vi.spyOn(api, 'openDeals')
+    typeTitle(form)
+    submit()
+    await closed()
+    const [call] = api.calls
+    expect(call?.value).toMatchObject({ title: 'Франшиза, запит' })
+    expect(call?.value).not.toHaveProperty('contactId')
+    expect(call?.value).not.toHaveProperty('contact')
+    expect(call?.value).not.toHaveProperty('organizationId')
+    expect(api.deals[0]?.primaryContactId).toBeNull()
+    expect(openDeals).not.toHaveBeenCalled()
+  })
+
+  it('имя набрали, а контакт не выбрали — причина в окне, сделка без него молча не создаётся', async () => {
+    const { api, form } = await openDialog()
+    typeTitle(form)
+    const contact = within(form).getByRole('combobox', { name: 'Контакт' })
+    fireEvent.change(contact, { target: { value: 'Мар' } })
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Виберіть контакт зі списку або очистіть поле: угоду можна створити і без контакту.',
+    )
+    expect(api.calls).toEqual([])
+    fireEvent.change(contact, { target: { value: '' } })
+    submit()
+    await closed()
+    expect(api.deals[0]?.primaryContactId).toBeNull()
+  })
+
+  function withCity() {
+    const api = fakeDealsApi()
+    api.contactCustomFields = [
+      fieldDef({
+        groupId: 'contact-group',
+        entity: 'contact',
+        code: 'city',
+        nameUk: 'Місто',
+        required: { mode: 'always' },
+      }),
+    ]
+    return api
+  }
+
+  it('поле нового контакта ввели и стёрли — сделка без контакта; введённое — нужно имя', async () => {
+    const { api, form } = await openDialog({ api: withCity() })
+    typeTitle(form)
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    const city = await within(form).findByRole('textbox', { name: 'Місто' })
+    fireEvent.change(city, { target: { value: 'Львів' } })
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      "Введіть ім'я нового контакту.",
+    )
+    expect(api.calls).toEqual([])
+
+    // Пробелы — тоже пусто: так же их видит сервер.
+    fireEvent.change(city, { target: { value: ' ' } })
+    submit()
+    await closed()
+    expect(api.calls[0]?.value).not.toHaveProperty('contact')
+    expect(api.deals[0]?.primaryContactId).toBeNull()
+  })
+
+  it('«Новий контакт» открыли и не заполнили — без контакта, даже с обязательным полем контакта', async () => {
+    const { api, form } = await openDialog({ api: withCity() })
+    typeTitle(form)
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    submit()
+    await closed()
+    expect(api.calls[0]?.value).not.toHaveProperty('contact')
+    expect(api.calls[0]?.value).not.toHaveProperty('contactId')
+  })
+
+  it('у нового контакта введён только телефон — нужно имя, введённое не пропадает', async () => {
+    const { api, form } = await openDialog()
+    typeTitle(form)
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    fireEvent.change(within(form).getByLabelText('Телефон'), { target: { value: '067 123' } })
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      "Введіть ім'я нового контакту.",
+    )
+    expect(api.calls).toEqual([])
+  })
+})
+
 describe('окно «Нова угода»: одна сетка полей', { timeout: 20_000 }, () => {
   it('«Новий контакт» — в строке подписи «Контакт» и открывает поля нового контакта, как раньше', async () => {
     const { api, form } = await openDialog()

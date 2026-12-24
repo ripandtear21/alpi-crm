@@ -166,6 +166,8 @@ export interface FakeListsApi extends ListsApi {
   /** Пользовательские поля всех сущностей (отдаются по сущности, без архивных). */
   customFields: FieldDefinitionSummary[]
   trashItems: TrashItem[]
+  /** Скольким сделкам вернётся восстановленный контакт: id контакта → число. */
+  returnedDeals: Record<string, number>
   calls: FakeListsCall[]
   /**
    * Колонки списков «на сервере» (настройка вида одного пользователя, тикет
@@ -421,6 +423,7 @@ export function fakeListsApi(
     teamMembers: { [LIST_TEAM]: [LIST_COLLEAGUE.id] },
     customFields: [],
     trashItems: [],
+    returnedDeals: {},
     rates: null,
     calls: [],
     savedColumns: {},
@@ -683,6 +686,12 @@ export function fakeListsApi(
         deal.organizationName =
           api.rows.organizations.find((o) => o.id === change.organizationId)?.name ?? null
       }
+      if (change.primaryContactId !== undefined) {
+        const contact = api.rows.contacts.find((c) => c.id === change.primaryContactId)
+        deal.contactName = contact
+          ? [contact.firstName, contact.lastName].filter(Boolean).join(' ')
+          : null
+      }
       if (custom) deal.custom = withCustom(deal.custom, custom)
     },
     async changeDealStage(_projectId, dealId, stageId, custom) {
@@ -737,6 +746,7 @@ export function fakeListsApi(
         throw error
       }
       api.trashItems = api.trashItems.filter((item) => item.id !== id)
+      return { returnedDeals: api.returnedDeals[id] ?? 0 }
     },
     async purge(_projectId, { type, id }) {
       api.calls.push({ method: 'purge', entity: type, value: id })

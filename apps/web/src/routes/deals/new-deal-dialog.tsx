@@ -2,7 +2,11 @@ import { can, hasPhoneOrEmail, NAMELESS, type PipelineSummary, phoneText } from 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { FieldDraft } from '../../components/custom-fields/field-values.ts'
+import {
+  checkDraft,
+  type FieldDraft,
+  isEmptyFieldValue,
+} from '../../components/custom-fields/field-values.ts'
 import {
   collectRequired,
   type RequiredFieldProblem,
@@ -47,7 +51,8 @@ import {
 import { OpenDealsHint } from './open-deals-hint.tsx'
 import './new-deal-dialog.css'
 
-// Форма «+ Угода» (тикет crm-deals/11): контакт — найти существующий или ввести нового, воронка
+// Форма «+ Угода» (тикет crm-deals/11). Обязательно только название: сделка бывает без контакта и
+// без организации (тикет crm-deals/21). Контакт — найти существующий или ввести нового, воронка
 // и этап, название (предзаполнено «Ім'я Прізвище — »), сумма и валюта, ответственный (по
 // умолчанию я). Контакт ищется по имени, телефону и email; телефон нового сохраняется как введён,
 // подсказки о нём — под полем (PhoneField, тикет crm-deals/19). У выбранного контакта уже есть открытые сделки в воронке — подсказка со ссылками
@@ -210,6 +215,17 @@ export function NewDealDialog({
   // Отдельно от полей сделки: коды полей уникальны только внутри сущности.
   const [contactEdited, setContactEdited] = useState<Record<string, FieldDraft>>({})
   const contactDrafts = { ...requiredDrafts(contactRequired), ...contactEdited }
+  // «Новий контакт» открыли и ничего не ввели (или введённое стёрли) — сделка без контакта.
+  // Недописанное значение — введённое: проверка на него укажет.
+  const createsContact =
+    isNewContact &&
+    ([firstName, lastName, phone].some((value) => value.trim() !== '') ||
+      contactRequired.some((field) => {
+        const draft = contactEdited[field.code]
+        if (draft === undefined) return false
+        const checked = checkDraft(field, draft, { previous: null })
+        return !checked.ok || !isEmptyFieldValue(checked.value)
+      }))
   const [contactProblems, setContactProblems] = useState<Record<string, RequiredFieldProblem>>({})
 
   const text = search.trim()
@@ -336,8 +352,13 @@ export function NewDealDialog({
   async function submit(event: FormEvent) {
     event.preventDefault()
     setError(null)
-    if (isNewContact ? firstName.trim() === '' : chosen === null) {
-      setError({ text: t('newDeal.contactRequired') })
+    if (createsContact && firstName.trim() === '') {
+      setError({ text: t('newDeal.firstNameRequired') })
+      return
+    }
+    // Имя набрали, а контакт из списка не выбрали: молча создать сделку без него нельзя.
+    if (!isNewContact && chosen === null && text !== '') {
+      setError({ text: t('newDeal.contactNotChosen') })
       return
     }
     if (isNewContact && phone.trim() !== '' && phoneText(phone) === null) {
@@ -360,10 +381,10 @@ export function NewDealDialog({
     }
     if (!pipeline) return
     // Описания полей нового контакта ещё грузятся — его поля «всегда» неизвестны: ждём.
-    if (isNewContact && !contactFieldList && contactFields.isPending) return
+    if (createsContact && !contactFieldList && contactFields.isPending) return
     const collected = collectRequired(required, drafts)
     setProblems(collected.ok ? {} : collected.problems)
-    const contactCollected = collectRequired(contactRequired, contactDrafts)
+    const contactCollected = collectRequired(createsContact ? contactRequired : [], contactDrafts)
     setContactProblems(contactCollected.ok ? {} : contactCollected.problems)
     if (!collected.ok || !contactCollected.ok) {
       setError({ text: t('newDeal.requiredFields') })
@@ -381,7 +402,7 @@ export function NewDealDialog({
       amount: Number(sum.replace(',', '.')),
       currency,
       ownerId,
-      ...(isNewContact
+      ...(createsContact
         ? {
             contact: {
               firstName: firstName.trim(),
@@ -392,7 +413,9 @@ export function NewDealDialog({
                 : {}),
             },
           }
-        : { contactId: chosen?.id ?? '' }),
+        : !isNewContact && chosen
+          ? { contactId: chosen.id }
+          : {}),
       ...(Object.keys(collected.custom).length > 0 ? { custom: collected.custom } : {}),
       ...(organization ? { organizationId: organization.id } : {}),
       ...(expectedCloseDate !== '' ? { expectedCloseDate } : {}),

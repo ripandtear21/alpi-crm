@@ -15,6 +15,7 @@ import {
   type ContactRecord,
   type ContactsApi,
   ContactsApiError,
+  type DealsChoice,
   type OrganizationRecord,
   type PhoneMatch,
   type RecordDeal,
@@ -25,7 +26,7 @@ import { findsContact } from './fake-contact-search.ts'
 // которые проверяет экран. Контакт вне охвата или удалённый — 404; телефон хранится как введён, без
 // цифр — 422 INVALID_PHONE с номером поля; такой же номер у других не мешает: ответ называет их в
 // `phoneMatches`, а о клиенте вне охвата (`foreignPhones`) — только менеджера; удаление контакта, основного в сделках, без
-// подтверждения ровно их списка — 409 CONTACT_HAS_DEALS. `calls` — какие изменения ушли в API.
+// выбора или без подтверждения ровно их списка — 409 CONTACT_HAS_DEALS. `calls` — какие изменения ушли в API.
 
 export const CONTACT_ID = '00000000-0000-4000-9400-0000000000c1'
 export const OTHER_CONTACT_ID = '00000000-0000-4000-9400-0000000000c2'
@@ -41,6 +42,12 @@ export interface FakeContactsApi extends ContactsApi {
   deals: RecordDeal[]
   /** Участники сделок: id сделки → id контактов. */
   participants: Record<string, string[]>
+  /** Сделки организации без контакта: id сделки → id организации. */
+  dealOrganizations: Record<string, string>
+  /** Что роль вправе сделать со сделками удаляемого контакта; пусто — 403. */
+  dealsChoices: DealsChoice[]
+  /** Заявки контакта: id контакта → сколько. */
+  registrations: Record<string, number>
   /** Телефоны контактов вне охвата: ключ номера → имя менеджера (null — не в работе). */
   foreignPhones: Record<string, string | null>
   /** Подписи номеров: номер, как введён, → подпись. */
@@ -160,6 +167,17 @@ export function fakeContactsApi({
   }
   /** Ответ на создание и правку. */
   const saved = (record: ContactRecord) => ({ ...view(record), phoneMatches: matches(record) })
+  /** Сделки, где контакт основной, и что с ними вправе сделать роль. */
+  function removal(id: string) {
+    contact(id)
+    const asked = api.deals
+      .filter((deal) => deal.primaryContactId === id)
+      .map(({ id: dealId, title }) => ({ id: dealId, title }))
+    if (asked.length > 0 && api.dealsChoices.length === 0) {
+      throw new ContactsApiError(403, 'PERMISSION_DENIED')
+    }
+    return { deals: asked, choices: [...api.dealsChoices] }
+  }
   const dealsOf = (match: (deal: RecordDeal) => boolean) => ({
     items: structuredClone(api.deals.filter(match)),
     more: false,
@@ -172,6 +190,9 @@ export function fakeContactsApi({
     ],
     deals: structuredClone(deals),
     participants: {},
+    dealOrganizations: {},
+    dealsChoices: ['keep', 'trash'],
+    registrations: {},
     foreignPhones: {},
     phoneLabels: {},
     pipelineList: [
@@ -246,18 +267,34 @@ export function fakeContactsApi({
       api.calls.push(`updateContact:${id}`)
       return saved(found)
     },
-    async removeContact(_projectId, id, confirm) {
-      contact(id)
-      const dependents = api.deals.filter((deal) => deal.primaryContactId === id)
-      const ids = new Set(confirm)
-      if (ids.size !== dependents.length || !dependents.every((deal) => ids.has(deal.id))) {
-        throw new ContactsApiError(409, 'CONTACT_HAS_DEALS', {
-          deals: dependents.map(({ id: dealId, title }) => ({ id: dealId, title })),
-        })
+    async contactRemoval(_projectId, id) {
+      return { ...removal(id), registrations: api.registrations[id] ?? 0 }
+    },
+    async removeContact(_projectId, id, decision) {
+      const { deals: asked, choices } = removal(id)
+      const confirm = decision?.deals === 'trash' ? [...decision.confirm].sort() : []
+      if (asked.length > 0) {
+        if (decision && !choices.includes(decision.deals)) {
+          throw new ContactsApiError(403, 'PERMISSION_DENIED')
+        }
+        const same =
+          confirm.join() ===
+          asked
+            .map((deal) => deal.id)
+            .sort()
+            .join()
+        if (!decision || (decision.deals === 'trash' && !same)) {
+          throw new ContactsApiError(409, 'CONTACT_HAS_DEALS', { deals: asked, choices })
+        }
       }
-      api.calls.push(`removeContact:${id}:${[...confirm].sort().join(',')}`)
+      api.calls.push(['removeContact', id, decision?.deals ?? 'none', ...confirm].join(' '))
       api.contacts = api.contacts.filter((item) => item.id !== id)
-      api.deals = api.deals.filter((deal) => deal.primaryContactId !== id)
+      if (decision?.deals === 'trash') {
+        api.deals = api.deals.filter((deal) => deal.primaryContactId !== id)
+      }
+      for (const deal of api.deals) {
+        if (deal.primaryContactId === id) deal.primaryContactId = null
+      }
     },
     async contactDeals(_projectId, id) {
       return dealsOf(
@@ -299,9 +336,11 @@ export function fakeContactsApi({
       return structuredClone(api.contacts.filter((c) => c.organizationId === id))
     },
     async organizationDeals(_projectId, id) {
-      // У подставных сделок нет организации: сделки организации — сделки её контактов.
+      // Сделки организации — сделки её контактов и названные в `dealOrganizations`.
       const members = new Set(api.contacts.filter((c) => c.organizationId === id).map((c) => c.id))
-      return dealsOf((deal) => members.has(deal.primaryContactId ?? ''))
+      return dealsOf(
+        (deal) => members.has(deal.primaryContactId ?? '') || api.dealOrganizations[deal.id] === id,
+      )
     },
   }
   return api

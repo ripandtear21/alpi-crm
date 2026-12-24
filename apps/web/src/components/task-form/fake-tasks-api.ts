@@ -36,7 +36,8 @@ export interface FakeRecord {
 }
 
 export interface FakeDeal extends FakeRecord {
-  primaryContactId: string
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
   organizationId: string | null
 }
 
@@ -237,7 +238,7 @@ export function fakeTasksApi(): FakeTasksApi {
       if (!deal) return { deal: { id: anchor.id, name: null }, contacts: [], organization: null }
       return {
         deal: { id: deal.id, name: deal.name },
-        contacts: [ref(api.contacts, deal.primaryContactId)],
+        contacts: deal.primaryContactId ? [ref(api.contacts, deal.primaryContactId)] : [],
         organization: deal.organizationId ? ref(api.organizations, deal.organizationId) : null,
       }
     },
