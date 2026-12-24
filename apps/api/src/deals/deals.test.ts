@@ -1461,19 +1461,19 @@ describe('сделки', () => {
   })
 
   describe('допродажа: права', () => {
-    it('исходная сделка — в охвате изменения, её контакт — в охвате контактов', async () => {
+    it('исходная сделка — в охвате чтения, её контакт — в охвате изменения контактов', async () => {
       const contact = await createContact(managerA1, 'Допродаж-охоплення')
       const won = await createDeal(managerA1, { pipelineId: dirA.main.id, contactId: contact.id })
       await expectStatus(await act(managerA1, won.id, 'win'), 200)
 
-      // Видит все сделки, меняет только свои: чужую выигранную видит, но допродать не может.
-      const readOnly = await act(readAll, won.id, 'upsell')
-      expect(readOnly.status).toBe(403)
-      expect(await problemOf(readOnly)).toEqual({ code: 'PERMISSION_DENIED' })
-      // Сделки — все, контакты — свои: контакт сделки коллеги вне охвата контактов.
-      const outOfScope = await act(dealsAll, won.id, 'upsell')
-      expect(outOfScope.status).toBe(404)
-      expect(await problemOf(outOfScope)).toEqual({ code: 'CONTACT_NOT_FOUND' })
+      // Сделки видят все, контакты — свои: сделку коллеги видно, а её контакт допродажа не открывает.
+      // Менять исходную сделку для допродажи не нужно (тикет crm-deals/32): readAll её не меняет.
+      for (const user of [readAll, dealsAll]) {
+        const outOfScope = await act(user, won.id, 'upsell')
+        expect(outOfScope.status).toBe(404)
+        expect(await problemOf(outOfScope)).toEqual({ code: 'CONTACT_NOT_FOUND' })
+        await expectStatus(await call(user, 'GET', `/v1/contacts/${contact.id}`), 404)
+      }
 
       const deals = await h.owner
         .selectFrom('deal')

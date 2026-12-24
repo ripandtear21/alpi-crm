@@ -22,8 +22,13 @@ export interface DealRights {
   take: boolean
   /** Удалить сделку в корзину; удалить чужие заметки и файлы. */
   remove: boolean
-  /** Создать из сделки новую — копию («Дублювати») или допродажу; статус не важен (crm-deals/32). */
+  /**
+   * Создать из сделки новую — копию («Дублювати») или допродажу (тикет crm-deals/32). Статус не
+   * важен, менять исходную сделку не нужно: она не меняется.
+   */
   copy: boolean
+  /** «Перенести товари» в допродаже: товары новой сделки требуют права менять сделки. */
+  copyProducts: boolean
 }
 
 export function dealRights(access: ProjectAccess, deal: Pick<DealCard, 'ownerId'>): DealRights {
@@ -44,6 +49,7 @@ export function dealRights(access: ProjectAccess, deal: Pick<DealCard, 'ownerId'
     release,
     take: edit && deal.ownerId === null,
     remove: can(permissions, 'deals', 'delete') && inScope,
-    copy: can(permissions, 'deals', 'create') && inScope,
+    copy: can(permissions, 'deals', 'create'),
+    copyProducts: can(permissions, 'deals', 'create') && can(permissions, 'deals', 'edit'),
   }
 }

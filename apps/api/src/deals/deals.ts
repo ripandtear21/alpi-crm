@@ -819,28 +819,30 @@ async function upsellSubject(ctx: DealContext, source: DealRow): Promise<Result<
 export type CopiedDeal = DealView & OwnerWarnings & { notCopied: DealCopyPart[] }
 
 /**
- * Сделка, из которой делают копию или допродажу, — в охвате изменения (вне охвата чтения — 404, как
- * несуществующая): новая сделка пользователя ставит её контакты в его охват контактов. Строка
- * заблокирована: пока новая сделка создаётся, исходная не изменится. Её контакты — раньше неё (порядок
- * «контакт, потом сделка», тикет crm-intake/12).
+ * Сделка, из которой делают копию или допродажу, — в охвате чтения (вне его — 404, как
+ * несуществующая). Права её менять не нужно: она не меняется. Доступа к чужому контакту это не даёт:
+ * контакт и участники новой сделки проходят привязку (liveContact, 'bind') — охват чтения и изменения
+ * контактов. Строка заблокирована: пока новая сделка создаётся, исходная не изменится. Её контакты —
+ * раньше неё (порядок «контакт, потом сделка», тикет crm-intake/12).
  */
 async function sourceDeal(ctx: DealContext, id: string): Promise<Result<DealRow>> {
-  if (UUID.test(id)) {
-    const participants = await ctx.db
-      .selectFrom('deal_participant')
-      .select('contact_id')
-      .where('deal_id', '=', id)
-      .execute()
-    const deal = await ctx.db
-      .selectFrom('deal')
-      .select('primary_contact_id')
-      .where('id', '=', id)
-      .executeTakeFirst()
-    const contacts = participants.map((participant) => participant.contact_id)
-    if (deal?.primary_contact_id) contacts.push(deal.primary_contact_id)
-    await shareContacts(ctx.db, contacts)
-  }
-  return writableDeal(ctx, id)
+  if (!UUID.test(id)) return refuse(404, 'DEAL_NOT_FOUND')
+  const participants = await ctx.db
+    .selectFrom('deal_participant')
+    .select('contact_id')
+    .where('deal_id', '=', id)
+    .execute()
+  const deal = await ctx.db
+    .selectFrom('deal')
+    .select('primary_contact_id')
+    .where('id', '=', id)
+    .executeTakeFirst()
+  const contacts = participants.map((participant) => participant.contact_id)
+  if (deal?.primary_contact_id) contacts.push(deal.primary_contact_id)
+  await shareContacts(ctx.db, contacts)
+  const source = await findDeal(ctx, id, ctx.scope.read, true)
+  if (!source || source.deleted_at !== null) return refuse(404, 'DEAL_NOT_FOUND')
+  return ok(source)
 }
 
 /**

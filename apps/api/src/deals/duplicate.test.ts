@@ -92,11 +92,12 @@ describe('копия сделки и допродажа', () => {
     return user
   }
 
-  async function contact(owner: string | null = admin.id): Promise<string> {
+  /** Контакт, который создал `author`: охват «свои» открывает его автору. */
+  async function contact(author = admin.id): Promise<string> {
     counter += 1
     const { id } = await h.owner
       .insertInto('contact')
-      .values({ project_id: project, first_name: `Клієнт ${counter}`, owner_id: owner })
+      .values({ project_id: project, first_name: `Клієнт ${counter}`, created_by: author })
       .returning('id')
       .executeTakeFirstOrThrow()
     return id
@@ -335,7 +336,7 @@ describe('копия сделки и допродажа', () => {
           name: 'a.txt',
           content_type: 'text/plain',
           size: 1,
-          storage_key: `test/${randomUUID()}`,
+          storage_key: `${project}/${randomUUID()}`,
           author_id: admin.id,
         })
         .execute()
@@ -534,14 +535,11 @@ describe('копия сделки и допродажа', () => {
       expect(await duplicate(source.id)).toMatchObject({ ownerId: admin.id, notCopied: ['owner'] })
     })
 
-    it('охват «свои»: своя копируется, чужая — 404, видимая без права менять — 403', async () => {
+    it('охват «свои»: своя копируется, чужая — 404', async () => {
       const source = await deal({ ownerId: manager.id, contactId: await contact(manager.id) })
       expect(await duplicate(source.id, manager)).toMatchObject({
         ownerId: manager.id,
         notCopied: [],
-      })
-      const reader = await member((p) => {
-        p.scopes.deals = { read: 'all', write: 'own' }
       })
       const foreign = await deal()
       const before = await dealCount()
@@ -549,28 +547,79 @@ describe('копия сделки и допродажа', () => {
         const hidden = await act(manager, foreign.id, action)
         expect(hidden.status).toBe(404)
         expect(await problemOf(hidden)).toEqual({ code: 'DEAL_NOT_FOUND' })
-        const readOnly = await act(reader, foreign.id, action)
-        expect(readOnly.status).toBe(403)
-        expect(await problemOf(readOnly)).toEqual({ code: 'PERMISSION_DENIED' })
       }
       expect(await dealCount()).toBe(before)
     })
 
-    it('контакт и участник вне охвата контактов в копию не попадают', async () => {
-      const narrow = await member((p) => {
-        p.scopes.contacts = { read: 'own', write: 'own' }
+    it('сделку видно, а менять нельзя: копия и допродажа создаются, исходная прежняя', async () => {
+      const reader = await member((p) => {
+        p.scopes.deals = { read: 'all', write: 'own' }
       })
-      const source = await deal({ contactId: await contact(), ownerId: admin.id })
-      const own = await contact(narrow.id)
-      for (const contactId of [await contact(), own]) {
-        await send(`/deals/${source.id}/participants`, { contactId })
-      }
-      expect(await duplicate(source.id, narrow)).toMatchObject({
-        primaryContactId: null,
-        participants: [{ contactId: own, role: null }],
-        notCopied: ['contact', 'participants'],
+      const contactId = await contact()
+      const products = [{ productId: (await product()).id, quantity: 1 }]
+      const { id } = await deal({ contactId, products })
+      await send(`/deals/${id}/participants`, { contactId: await contact() })
+      const edit = await reader.api('PATCH', `/v1/deals/${id}`, { project, body: { title: 'Х' } })
+      expect(edit.status).toBe(403)
+      const before = await read(id)
+
+      // Чужого ответственного поставить нельзя: новая сделка была бы вне его охвата изменения.
+      const copy = await duplicate(id, reader)
+      expect(copy).toMatchObject({
+        primaryContactId: contactId,
+        ownerId: reader.id,
+        participants: before.participants,
+        products: [{ quantity: 1 }],
+        notCopied: ['owner'],
       })
+      const made = await json<Copy>(await act(reader, id, 'upsell', { withProducts: true }), 201)
+      expect(made).toMatchObject({ primaryContactId: contactId, ownerId: reader.id, notCopied: [] })
+      expect(made.products).toHaveLength(1)
+      expect(await read(id)).toEqual(before)
     })
+
+    it.each([
+      ['не видит', { read: 'own', write: 'own' }],
+      ['видит, но не вправе ставить', { read: 'all', write: 'own' }],
+    ] as const)(
+      'контакт, которого копирующий %s, копия и допродажа ему не открывают',
+      async (_label, scope) => {
+        const narrow = await member((p) => {
+          p.scopes.deals = { read: 'all', write: 'own' }
+          p.scopes.contacts = scope
+        })
+        const [primary, person, own] = [
+          await contact(),
+          await contact(),
+          await contact(narrow.id),
+        ]
+        const source = await deal({ contactId: primary })
+        for (const contactId of [person, own]) {
+          await send(`/deals/${source.id}/participants`, { contactId })
+        }
+        const statuses = async () => {
+          const found: number[] = []
+          for (const id of [primary, person]) {
+            const seen = await narrow.api('GET', `/v1/contacts/${id}`, { project })
+            const body = { firstName: 'Інший' }
+            const changed = await narrow.api('PATCH', `/v1/contacts/${id}`, { project, body })
+            found.push(seen.status, changed.status)
+          }
+          return found
+        }
+        const before = await statuses()
+        expect(before).toEqual(scope.read === 'all' ? [200, 403, 200, 403] : [404, 404, 404, 404])
+
+        expect(await duplicate(source.id, narrow)).toMatchObject({
+          primaryContactId: null,
+          participants: [{ contactId: own, role: null }],
+          notCopied: ['contact', 'participants', 'owner'],
+        })
+        const refused = await act(narrow, source.id, 'upsell')
+        expect(refused.status).toBe(scope.read === 'all' ? 403 : 404)
+        expect(await statuses()).toEqual(before)
+      },
+    )
 
     it('чужой проект, корзина и несуществующая — 404; лишнее поле в теле — 400', async () => {
       const elsewhere = await createPipeline({ inProject: other })

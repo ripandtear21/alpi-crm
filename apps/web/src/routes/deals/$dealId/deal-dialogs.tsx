@@ -339,7 +339,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             onChange={(event) => setTitle(event.target.value)}
           />
         </Field>
-        {card.deal.products.length > 0 && card.rights.edit && (
+        {card.deal.products.length > 0 && card.rights.copyProducts && (
           <Checkbox
             label={t('upsell.withProducts')}
             checked={withProducts}
