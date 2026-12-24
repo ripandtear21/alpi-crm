@@ -235,7 +235,8 @@ describe('группы новых полей', () => {
     ])
     // Проекты не смешиваются.
     expect(await layout(other)).toEqual([])
-    await sync(other, 'deal', deals.slice(0, 1))
+    // Поле пакета не заводится — и группа «Pipedrive» ради него тоже.
+    await sync(other, 'deal', [...deals.slice(0, 1), field('Пакет послуг', 'enum')])
     expect(await layout(other)).toEqual([['Разное', ['Bitrix ID']]])
     expect(await layout(id)).toHaveLength(6)
   })
