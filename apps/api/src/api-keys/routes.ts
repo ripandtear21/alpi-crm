@@ -44,6 +44,8 @@ import { issueApiKeySecret } from './secret.ts'
 //   же, что выдать её участнику (решено без владельца — подтвердить). По шаблонам ролей это
 //   администратор. Не-администратор, кроме того, не выдаёт ключу роль администратора и роль
 //   шире своей и не перевыпускает и не отзывает такой ключ (правила roles/guard.ts).
+// - `GET ?activeOf=<id пользователя>` — только действующие ключи, которые он создал: окно
+//   отключения сотрудника (тикет crm-build/29). Право то же, что у списка.
 // - Секрет — только в ответе на создание и перевыпуск; в базе — отпечаток и первые 8 символов.
 //   В журнал (api_key.created, api_key.reissued, api_key.revoked) секрет не попадает.
 // - Перевыпуск — новый секрет, старый перестаёт работать сразу (решено без владельца —
@@ -271,7 +273,15 @@ export function apiKeysRoutes() {
   // ответ без него (http/idempotency.ts, omitFromIdempotentReplay).
   return new Hono<PermissionsEnv>()
     .get('/', requirePermission('integrations', 'view'), async (c) => {
+      const activeOf = c.req.query('activeOf')
       const rows = await selectKeys(c.get('db'))
+        .$if(activeOf !== undefined, (query) =>
+          query
+            .where('k.created_by', '=', activeOf ?? '')
+            // Те же условия, что у api_key_by_secret_hash: ключ, по которому запрос пройдёт.
+            .where('k.revoked_at', 'is', null)
+            .where(sql<boolean>`(k.expires_at is null or k.expires_at > now())`),
+        )
         .orderBy(sql`k.revoked_at is not null`)
         .orderBy('k.created_at', 'desc')
         .orderBy('k.id')

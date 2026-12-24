@@ -116,6 +116,12 @@ export function fakeApiKeysApi({
       if (deny) throw new RolesApiError(403, 'PERMISSION_DENIED')
       return structuredClone(api.keys)
     },
+    async activeOf(_projectId, userId) {
+      if (deny) throw new RolesApiError(403, 'PERMISSION_DENIED')
+      return structuredClone(
+        api.keys.filter((k) => k.createdBy.id === userId && k.revokedAt === null),
+      )
+    },
     async roles() {
       return structuredClone(ROLES)
     },
