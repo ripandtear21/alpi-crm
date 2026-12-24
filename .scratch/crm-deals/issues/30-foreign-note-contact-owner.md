@@ -1,7 +1,8 @@
 # Чужая заметка правится, владелец видит свой контакт
 
 Type: task
-Status: open 2026-12-24T12:40Z
+Status: done 2026-12-24T18:38Z
+PR: #514
 Risk: high
 Blocked by: crm-filters/43
 Source: пункт 27 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -38,17 +39,24 @@ Source: пункт 27 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тесты заметки: чужая с правом и без, автор прежний, история, корзина, восстановление, Pipedrive.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209; pipedrive-sync/notes.test.ts (36 tests) — job vitest 1/6, run 51637311362 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
+  - evidence: review pass · PR #514 · - - · fd2288f27726a3bfe5458091d0dd11fbb80ee877
 - [ ] Тест на каждое место из пункта 5: владелец видит контакт и не видит чужих сделок; посторонний не видит ничего.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
+  - evidence: review pass · PR #514 · - - · fd2288f27726a3bfe5458091d0dd11fbb80ee877
 - [ ] Тесты смены владельца, нескольких команд, изоляции проектов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
+  - evidence: review pass · PR #514 · - - · fd2288f27726a3bfe5458091d0dd11fbb80ee877
 - [ ] Миграция вперёд и назад.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/contacts/owner-scope.test.ts apps/api/src/notes packages/db/src/note-edited.test.ts apps/web/src/components/timeline` exit 0, GitHub run 51638428209 · linux - · c69e70978152b2d9b442b0a032e9db72e4f9bf84
+  - evidence: review pass · PR #514 · - - · fd2288f27726a3bfe5458091d0dd11fbb80ee877
 - [ ] Таблица скорости до и после.
   - evidence: test-run pass · GitHub run 51637579440 success, таблица в «Результат»: все запросы до 1 с; поиск в шапке у тимлида с одной командой 503 мс при цели 500 · linux - · 08f7b1bb73bf417c1bbd6abf8252c926beddbe73
+  - evidence: review pass · PR #514 · - - · fd2288f27726a3bfe5458091d0dd11fbb80ee877
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 16 снимков `.scratch/crm-deals/evidence/30-*.png`, экран на выдуманных данных без сервера, GitHub run 51638683471, job «снимки» exit 0 · linux dev · 79f3ee6316675fb0819fe2627b83a50df01df18b · scrub: 2026-12-24
+  - evidence: review pass · PR #514 · - - · fd2288f27726a3bfe5458091d0dd11fbb80ee877
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51643315711 · ci - · fd2288f27726a3bfe5458091d0dd11fbb80ee877
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: видимость личных данных), по снимкам — вид.
 

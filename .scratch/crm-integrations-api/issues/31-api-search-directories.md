@@ -1,7 +1,8 @@
 # API: общий поиск, справочники и «Приймає нові угоди» по ключу
 
 Type: task
-Status: open 2026-12-24T15:00Z
+Status: done 2026-12-24T18:38Z
+PR: #512
 Risk: high
 Blocked by: 30
 Source: пункт 24 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); вторая часть тикета [30](30-api-missing-actions.md); устройство — умолчания управляющей сессии, не слова владельца
@@ -38,12 +39,16 @@ Source: пункт 24 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] На каждое действие тесты: роль с правом, без права, чужой охват, чужой проект, скрытое поле, режим зеркала, повтор запроса.
   - evidence: test-run pass · `pnpm vitest run --shard=1/6` … `--shard=6/6` exit 0, CI 51635268461: products, fields, contacts/api-key.test.ts, deal-labels.test.ts, search.test.ts, crm-integrations-api.acceptance.test.ts · linux - · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
+  - evidence: review pass · PR #512 · - - · bb3febaa2947e764c914c2c047b089d43072f636
 - [ ] Тест отмены на каждое новое действие, в том числе когда запись после ключа менял человек.
   - evidence: test-run pass · `pnpm vitest run --shard=1/6` … `--shard=6/6` exit 0, CI 51635268461: history/key-undo/directories.test.ts, 5 поломок отмены пойманы в запуске 51630921888 · linux - · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
+  - evidence: review pass · PR #512 · - - · bb3febaa2947e764c914c2c047b089d43072f636
 - [ ] Снимки 390 и 1440 px, обе темы: галочка с пояснением.
   - evidence: screenshot pass · 4 снимка .scratch/crm-integrations-api/evidence/31-accepts-*.png, 390 и 1440 px, обе темы, тестовый стенд с выдуманными данными · linux dev · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
+  - evidence: review pass · PR #512 · - - · bb3febaa2947e764c914c2c047b089d43072f636
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: test-run pass · `pnpm lint`, `pnpm typecheck` и `pnpm vitest run` по частям exit 0, CI 51635268461, ci-ok success · linux - · be100b0f4a87e3a8ca9cd72383df67ff0cb638ae
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51641322680 · ci - · bb3febaa2947e764c914c2c047b089d43072f636
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: права ключа и потеря данных), по снимкам — вид.
 
