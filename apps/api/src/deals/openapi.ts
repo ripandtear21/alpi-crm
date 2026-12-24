@@ -119,6 +119,7 @@ const BOARD_DEAL_EXAMPLE = {
   wonAt: null,
   lostAt: null,
   archivedAt: null,
+  expectedCloseDate: '2026-12-01',
   custom: { dzherelo: 'Сайт' },
   nextTask: {
     state: 'today',
@@ -310,6 +311,10 @@ const BoardDealSchema = z
     wonAt: IsoTime.nullable(),
     lostAt: IsoTime.nullable(),
     archivedAt: IsoTime.nullable(),
+    expectedCloseDate: z.string().nullable().openapi({
+      format: 'date',
+      description: 'Ожидаемая дата закрытия, ГГГГ-ММ-ДД; null — не указана',
+    }),
     custom: z.record(z.string(), z.unknown()),
     nextTask: NextTaskSchema.nullable().openapi({
       description: 'Метка следующей задачи; у выигранной и проигранной сделки — null',
@@ -350,6 +355,22 @@ const BoardDealSchema = z
     organizationCustom: z.record(z.string(), z.unknown()).optional().openapi({
       description:
         'Колонки `organization.custom.<код>`: значения пользовательских полей организации сделки по коду — только запрошенные в `columns`; `{}` — организации нет',
+    }),
+    productSummary: z
+      .object({
+        names: z.array(z.string()).openapi({
+          description: 'Названия товаров по порядку строк, без повторов',
+        }),
+        lines: z.number().int().min(0).openapi({ description: 'Число строк товаров' }),
+      })
+      .optional()
+      .openapi({
+        description:
+          'Колонка `products`: товары сделки. Есть, только когда колонка в `columns`; товаров нет — `names` пуст, `lines` 0',
+      }),
+    lastRegistration: z.record(z.string(), z.string().nullable()).nullable().optional().openapi({
+      description:
+        'Колонки `registration.<поле>`: запрошенные поля последней заявки сделки (webinar, utmSource, utmMedium, utmCampaign, utmContent, utmTerm). Есть, когда запрошена хоть одна; null — заявок нет',
     }),
     contact: z
       .object({
@@ -403,7 +424,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   }),
   filter: z.string().optional().openapi({
     description:
-      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит. «Пусто» — причины нет: проигранные без причины и все открытые и выигранные, поэтому добавляйте условие `status`',
+      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит. «Пусто» — причины нет: проигранные без причины и все открытые и выигранные, поэтому добавляйте условие `status`. Поля `contact.phone` («contains» — номер или его часть, важны только цифры) и `contact.email` («contains», «eq») смотрят все номера и адреса основного контакта; контакт в корзине или вне охвата контактов роли им не отвечает. `registration.webinar`, `registration.utmContent`, `registration.utmTerm` смотрят любую заявку сделки. У всех этих полей есть «empty» и «not_empty»',
   }),
   filter_id: Id.optional().openapi({
     description:
@@ -414,7 +435,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   ),
   columns: z.string().optional().openapi({
     description:
-      'Колонки списка через запятую, как у выгрузки: значения полей основного контакта и организации сделки отдаются только для перечисленных — `contact.phone`, `contact.email`, `organization.address`, `organization.website`, `contact.custom.<код>`, `organization.custom.<код>` (свойства contactPhone, contactEmail, contactCustom, organizationAddress, organizationWebsite, organizationCustom). Остальные свойства сделки отдаются всегда. Незнакомая колонка — 400; поле, которого роль не видит (скрытая группа, архив, нет права смотреть контакты или организации), — 422 CUSTOM_FIELD_UNKNOWN. Сортировки по этим колонкам нет',
+      'Колонки списка через запятую, как у выгрузки: значения полей основного контакта и организации сделки отдаются только для перечисленных — `contact.phone`, `contact.email`, `organization.address`, `organization.website`, `contact.custom.<код>`, `organization.custom.<код>` (свойства contactPhone, contactEmail, contactCustom, organizationAddress, organizationWebsite, organizationCustom). Так же, только для перечисленных, — товары `products` (productSummary) и последняя заявка `registration.webinar`, `registration.utmSource`, `registration.utmMedium`, `registration.utmCampaign`, `registration.utmContent`, `registration.utmTerm` (lastRegistration). Остальные свойства сделки отдаются всегда. Незнакомая колонка — 400 с её названием; поле, которого роль не видит (скрытая группа, архив, нет права смотреть контакты или организации), — 422 CUSTOM_FIELD_UNKNOWN. Сортировки по этим колонкам нет',
   }),
   include: z.enum(DEAL_INCLUDES).optional().openapi({
     description:

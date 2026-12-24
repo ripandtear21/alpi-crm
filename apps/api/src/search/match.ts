@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { internationalPhone, isPhoneLike, phoneSearchDigits, type Scope } from '@alpi/shared'
+import { isPhoneLike, phoneQuery, type Scope } from '@alpi/shared'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import { likePattern } from '../contacts/http.ts'
 import { withPhoneKey } from '../contacts/phones.ts'
@@ -44,9 +44,9 @@ export type ContactMatch = { q: string } & (
 export function parseMatch(q: string): ContactMatch {
   if (q.includes('@')) return { q, kind: 'email', pattern: likePattern(q.toLowerCase()) }
   if (isPhoneLike(q)) {
-    const key = internationalPhone(q)
-    if (key !== null) return { q, kind: 'phone', key }
-    return { q, kind: 'phone-digits', pattern: likePattern(phoneSearchDigits(q)) }
+    const phone = phoneQuery(q)
+    if ('full' in phone) return { q, kind: 'phone', key: phone.full }
+    return { q, kind: 'phone-digits', pattern: likePattern(phone.part) }
   }
   return { q, kind: 'text', pattern: likePattern(q) }
 }

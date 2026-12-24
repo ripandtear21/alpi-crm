@@ -35,8 +35,9 @@ describe('колонки полей контакта и организации �
     ])
     for (const column of DEAL_RELATED_COLUMNS) {
       expect(LIST_COLUMNS.deals).toContain(column)
-      expect(parseColumns('contacts', [column])).toEqual({ ok: false })
-      expect(parseColumns('organizations', [column])).toEqual({ ok: false })
+      const refusal = { ok: false, unknownColumn: column }
+      expect(parseColumns('contacts', [column])).toEqual(refusal)
+      expect(parseColumns('organizations', [column])).toEqual(refusal)
     }
     expect(parseColumns('deals', ['title', 'contact.phone', 'organization.website'])).toEqual({
       ok: true,
@@ -77,10 +78,15 @@ describe('колонки полей контакта и организации �
   })
 
   it('колонки контакта и организации только у сделок; `deal.custom.…` и часть интервала — не колонка', () => {
-    expect(parseColumns('contacts', ['contact.custom.misto'], CATALOG)).toEqual({ ok: false })
-    expect(parseColumns('deals', ['deal.custom.dzherelo'], CATALOG)).toEqual({ ok: false })
+    // Незнакомая колонка названа в отказе (тикет crm-filters/43).
+    for (const [entity, column] of [
+      ['contacts', 'contact.custom.misto'],
+      ['deals', 'deal.custom.dzherelo'],
+      ['deals', 'contact.name'],
+    ] as const) {
+      expect(parseColumns(entity, [column], CATALOG)).toEqual({ ok: false, unknownColumn: column })
+    }
     expect(parseColumns('deals', ['contact.custom.misto.start'], CATALOG).ok).toBe(false)
-    expect(parseColumns('deals', ['contact.name'], CATALOG)).toEqual({ ok: false })
   })
 
   it('сортировки по колонкам контакта и организации нет', () => {

@@ -176,6 +176,16 @@ export function phoneSearchDigits(input: string): string {
 }
 
 /**
+ * Что ищет введённый номер: полный — номер целиком (`full`, международный вид), часть номера — её
+ * цифры (`part`). Одно правило у быстрого поиска и отбора по телефону: в полном номере лишний ноль
+ * («+380 (067) …», «+44 (0)20 …») не мешает, а по одним цифрам такой номер не нашёлся бы.
+ */
+export function phoneQuery(input: string): { full: string } | { part: string } {
+  const full = internationalPhone(input)
+  return full === null ? { part: phoneSearchDigits(input) } : { full }
+}
+
+/**
  * Записи номера с ключом `key`, если от записи оставить цифры и «+» перед ними. Для сравнения там,
  * где ключ рядом с номером не хранится (своё поле типа «телефон»).
  */
