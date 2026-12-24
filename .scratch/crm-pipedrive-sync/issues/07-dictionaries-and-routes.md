@@ -13,7 +13,7 @@ Source: решения владельца 2026-12-04 (переход без пе
 1. `apps/api/src/pipedrive-sync/routes.ts` — чтение и запись `pipedrive_route`; подкоманда для CLI (подключает тикет 15) `route set <id воронки Pipedrive> <код проекта> [<код воронки>]` и `route list`.
 2. `apps/api/src/pipedrive-sync/dictionaries.ts`:
    - воронки и этапы (`/api/v2/pipelines`, `/api/v2/stages`) — в проект маршрута: те же названия и порядок; срок неактивности этапа («гниение» Pipedrive) — в `stage.rotting_days` (столбец есть: `packages/db/migrations/0039_saved_filter_model.ts:169`, тикет `crm-filters/14`); удалённая в Pipedrive воронка или этап — архив/корзина CRM, если в них нет сделок, иначе проблема;
-   - причины проигрыша: уникальные тексты `lost_reason` сделок воронок проекта (из архива или выборки) → группа и причина по префиксам («АІ 1…6», «Франч | группа | причина» — `crm-mvp/11`); причина «Без причини» в группе «Pipedrive» (`spec.md`, «Подтверждено владельцем 2026-12-04»); ссылка `lost_reason` — по тексту причины;
+   - причины проигрыша: уникальные тексты `lost_reason` сделок воронок проекта (из архива или выборки) → группа и причина по префиксам («АІ 1…6», «Франч | группа | причина» — `crm-mvp/11`); причина «Без причини» в группе «Pipedrive» (`spec.md`, «Подтверждено владельцем 2026-12-04»; отменено 2026-12-24, 13.0.5, тикет crm-pipedrive-sync/35); ссылка `lost_reason` — по тексту причины;
    - типы задач (`/v1/activityTypes`, с отключёнными — архивными) — в каждый проект маршрута;
    - каталог товаров (`/api/v2/products`) — в каждый проект маршрута, где у сделок есть товары (по умолчанию — во все).
 3. Повтор — обновление по ссылке; переименование в Pipedrive — переименование в CRM.
@@ -27,7 +27,7 @@ Source: решения владельца 2026-12-04 (переход без пе
 
 - [ ] Тест (поддельный Pipedrive): две воронки с маршрутами в ALPI и «Франч» — у каждого проекта своя воронка с этапами в порядке Pipedrive и сроком неактивности этапа.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
-- [ ] Тест: причины «АІ 3 Дорого» и «Франч | Ціна | Дорого» разложены на группу и причину; «Без причини» есть в каждом проекте.
+- [ ] Тест: причины «АІ 3 Дорого» и «Франч | Ціна | Дорого» разложены на группу и причину; «Без причини» есть в каждом проекте (отменено 2026-12-24, 13.0.5, тикет crm-pipedrive-sync/35).
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9
 - [ ] Тест: типы задач с отключёнными — отключённые в архиве.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/dictionaries.test.ts apps/api/src/pipedrive-sync/routes.test.ts` exit 0 · mac - · 12a4ea5b06e6bb90e6317d68943aeab0401a80c9

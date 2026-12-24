@@ -11,6 +11,7 @@ import {
   type Base,
   load,
   loadBench,
+  loadUntil,
   openBase,
   type State,
   stopAt,
@@ -377,6 +378,22 @@ describe('архив, снятый до того, как справочник с
     expect(result.resumed).toBe(true)
     expect(await inCrm(base)).toEqual(priorities(EXPECTED))
   })
+
+  it.each([0, 1, 2, 3])(
+    'справочник дочитан, а продолжение оборвалось до записи задач (точка %i) — важность дописывается (тикет 35)',
+    async (at) => {
+      const base = await openBase(`old_archive_torn_${at}`, setPriorities)
+      const goOn = await stopAt(base, 'note', 4001)
+      base.fake.state.activityFields = []
+      expect(await load(base)).toBeNull()
+      await goOn()
+      forgetDictionary(base)
+      base.fake.state.activityFields = TASK_FIELDS
+      expect(await loadUntil(base, at)).toBeNull()
+      finished(await load(base))
+      expect(await inCrm(base)).toEqual(priorities(EXPECTED))
+    },
+  )
 
   it('Pipedrive снова отказал — записанные задачи не переписываются, а место помнит, что важности в них нет (тикет 35)', async () => {
     const base = await openBase('old_archive_refused_again', setPriorities)

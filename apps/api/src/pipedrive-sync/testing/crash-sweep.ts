@@ -40,14 +40,19 @@ const CHUNKS = 60
 const PARTS = 5
 
 type Raw = Record<string, unknown>
-/** Лиды: контакта 901 с двумя открытыми сделками; не записывается; третий ждёт контакт 905. */
-const LEADS = [1, 2, 3].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-00000000000${n}`)
+/**
+ * Лиды: контакта 901 с двумя открытыми сделками; не записывается; третий ждёт контакт 905; четвёртый —
+ * без персоны.
+ */
+const LEADS = [1, 2, 3, 4].map((n) => `5f1d2c3b-0a1b-4c2d-8e3f-00000000000${n}`)
 /** Поля групп «Метки» и «Franch AI» (тикет crm-pipedrive-sync/34): ключ, название, тип. */
 const GROUPED = [
   [`f${'1'.padStart(39, '0')}`, 'Форма', 'text'],
   [`f${'2'.padStart(39, '0')}`, 'Score', 'double'],
 ] as const
 const won = { status: 'won', won_time: T3, close_time: T3 }
+/** Телефон контакта 901 (load-fake.ts) — и у других контактов, с другой подписью. */
+const SHARED_PHONE = { value: '+380501112233', primary: true, label: 'mobile' }
 
 /**
  * Запись до обрыва ждала связь, а потом получила свою ошибку: её транзакция откатилась, и прежняя
@@ -97,6 +102,11 @@ const FAILED = [
  * другой проект), контакта 998 и организации 803 нет в списках, по id они есть;
  * сделки 9999 и организации 899 нет нигде; воронку 9 не переносят. У контакта 901 в воронке 1 две
  * открытые сделки, 1001 и 1023, и лид — все с заметкой, сделки и с задачей.
+ *
+ * Чего в Pipedrive нет (тикет crm-pipedrive-sync/35): проигранная сделка 1025 — без персоны и без
+ * причины; лид без персоны; задачи 3005 без даты, 3017 с неверной датой, 3023 со временем без даты.
+ * Телефоны: иностранный с подписью, короткий и без цифр — у контакта 908; общий номер — у 901, 907 и
+ * 909.
  */
 function smallPipedrive(): FakePipedrive {
   const fake = fakePipedrive()
@@ -129,9 +139,16 @@ function smallPipedrive(): FakePipedrive {
     person(901, { org_id: 801 }),
     person(905, { org_id: 801 }),
     person(906, { org_id: null }),
-    person(907, { org_id: 803 }),
-    person(908, { org_id: null }),
-    person(909, { org_id: 804, owner_id: 606 }),
+    person(907, { org_id: 803, phones: [SHARED_PHONE] }),
+    person(908, {
+      org_id: null,
+      phones: [
+        { value: '+44 20 7946 0000', label: 'work' },
+        { value: '101', label: 'внутрішній' },
+        { value: 'немає', label: 'home' },
+      ],
+    }),
+    person(909, { org_id: 804, owner_id: 606, phones: [SHARED_PHONE] }),
     person(932, { org_id: null }),
   ])
   state.byId.set('persons/998', person(998, { org_id: 899 }) as Raw)
@@ -154,6 +171,14 @@ function smallPipedrive(): FakePipedrive {
     deal(19, { ...won, person_id: 909, owner_id: 606, products_count: 0 }),
     deal(21, { person_id: 901, pipeline_id: 9, stage_id: 91, products_count: 0 }),
     deal(23, { person_id: 901, products_count: 0 }),
+    deal(25, {
+      status: 'lost',
+      lost_reason: null,
+      lost_time: T3,
+      close_time: T3,
+      person_id: null,
+      products_count: 0,
+    }),
   ])
   const late = { status: 'lost', lost_reason: 'Своя причина', lost_time: T3, close_time: T3 }
   const fetched = { ...late, pipeline_id: 2, stage_id: 21, person_id: 909, products_count: 1 }
@@ -166,19 +191,19 @@ function smallPipedrive(): FakePipedrive {
     { ...line, id: 7099, deal_id: 1099 },
   ])
   state.leads = new Map(
-    LEADS.map((id, i) => [id, lead(id, { person_id: [901, 908, 905][i], add_time: T1 })]),
+    LEADS.map((id, i) => [id, lead(id, { person_id: [901, 908, 905, null][i], add_time: T1 })]),
   )
   const [task] = state.activities.values()
   state.activities = map([
     { ...task, id: 3001, deal_id: 1001 },
     { ...task, id: 3002, deal_id: 1001 },
-    { ...task, id: 3005, deal_id: 1005 },
+    { ...task, id: 3005, deal_id: 1005, due_date: null },
     { ...task, id: 3009, deal_id: null, person_id: 901, org_id: 803 },
     { ...task, id: 3013, deal_id: 1013 },
-    { ...task, id: 3017, deal_id: 1017 },
+    { ...task, id: 3017, deal_id: 1017, due_date: '2025-02-30' },
     { ...task, id: 3019, deal_id: 1001, owner_id: 606 },
     { ...task, id: 3021, deal_id: 1021 },
-    { ...task, id: 3023, deal_id: 1023 },
+    { ...task, id: 3023, deal_id: 1023, due_date: null, due_time: '07:30' },
     { ...task, id: 3099, deal_id: 1099 },
   ])
   const note = [...state.notes.values()][1]
@@ -459,6 +484,21 @@ export function crashSweep(url: string): void {
       expect(records).not.toContain(lost)
     }
     expect(records).toContain('note 4013 | контакт: contact 905')
+    // Чего в Pipedrive нет, того нет и в CRM (тикет 35).
+    expect(expected.records).toContain('alpi | deal 1025 | lost')
+    expect(expected.records).toContain(`alpi | lead ${LEADS[3]} | open`)
+    const rows = (table: string) =>
+      (expected.content[table] ?? []).map((row): Raw => JSON.parse(row))
+    const undated = rows('task').filter((t) => t.start_date === null && t.start_time === null)
+    expect(undated).toHaveLength(3)
+    // Контакт с копиями в двух проектах — в строках дважды.
+    const phones = rows('contact_phone').map((p) => `${p.phone} ${p.label}`)
+    expect([...new Set(phones)].sort()).toEqual([
+      '+380501112233 mobile',
+      '+380501112233 work',
+      '+44 20 7946 0000 work',
+      '101 внутрішній',
+    ])
     expect(records).toContain(`note 4015 | сделка: lead ${LEADS[0]}`)
     const groups = (expected.content.field_group ?? []).map((row) => JSON.parse(row).name_uk)
     expect(groups).toEqual(expect.arrayContaining(['Franch AI', 'Метки', 'Pipedrive']))
