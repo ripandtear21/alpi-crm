@@ -23,10 +23,6 @@
     "none": "—",
     "edit": "Изменить «{{field}}»"
   },
-  "languages": {
-    "uk": "Украинский",
-    "ru": "Русский"
-  },
   "hiddenRecords": "У контакта есть записи, недоступные вам.",
   "fromPipedrive": {
     "title": "Из Pipedrive",
@@ -98,6 +94,7 @@
     "ORGANIZATION_NOT_FOUND": "Организация не найдена или удалена.",
     "OWNER_NOT_MEMBER": "Владельцем может быть только участник проекта.",
     "CONTACT_NOT_FOUND": "Контакт не найден или удалён.",
+    "CONTACT_LANGUAGE_ARCHIVED": "Этот язык в архиве — выберите другой.",
     "INVALID_CONTACT": "Проверьте поля контакта.",
     "unknown": "Не удалось выполнить действие. Попробуйте ещё раз.",
     "REQUIRED_FIELDS_MISSING": "Заполните обязательные поля: {{fields}}."

@@ -107,6 +107,7 @@ const migrationNames = [
   '0085_morning_reminder',
   '0086_file_api_key_author',
   '0087_note_edited',
+  '0088_value_lists',
 ]
 
 /**
@@ -136,7 +137,10 @@ const TASK_TYPE_ICON_KEYS = [
  */
 const DEAL_LABEL_COLOR_KEYS = ['green', 'blue', 'red', 'yellow', 'orange', 'purple', 'pink', 'gray']
 
-/** Значения task.priority, task.busy и task.result — как TASK_PRIORITIES, TASK_BUSY_VALUES, TASK_RESULTS. */
+/**
+ * Значения task.priority и task.busy — как TASK_PRIORITIES, TASK_BUSY_VALUES; начальные коды
+ * справочника результатов (0088_value_lists) — как STARTER_VALUES.taskResults.
+ */
 const TASK_PRIORITY_KEYS = ['low', 'medium', 'high']
 const TASK_BUSY_KEYS = ['busy', 'free']
 const TASK_RESULT_KEYS = [
@@ -271,6 +275,9 @@ const tablesOfMigration = [
   'webinar_view',
   // 0084_sign_in_reset_notice
   'accepted_code',
+  // 0088_value_lists
+  'task_result',
+  'contact_language',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -484,7 +491,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0087–0024 (правка чужой заметки, ключ — автор файла, утреннее напоминание, уведомление о сбросе входа, просмотры вебинара у клиента, настройка источника заявок, правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0088–0024 (справочники результатов задач и языков, правка чужой заметки, ключ — автор файла, утреннее напоминание, уведомление о сбросе входа, просмотры вебинара у клиента, настройка источника заявок, правка даты создания сделки, поля из Pipedrive, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -493,6 +500,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0088_value_lists', 'Down', 'Success'],
           ['0087_note_edited', 'Down', 'Success'],
           ['0086_file_api_key_author', 'Down', 'Success'],
           ['0085_morning_reminder', 'Down', 'Success'],
@@ -633,6 +641,7 @@ describe('схема и изоляция проектов', () => {
           ['0085_morning_reminder', 'Success'],
           ['0086_file_api_key_author', 'Success'],
           ['0087_note_edited', 'Success'],
+          ['0088_value_lists', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -754,6 +763,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'change_log', rls: true, policies: 1 },
         { table: 'contact', rls: true, policies: 1 },
         { table: 'contact_email', rls: true, policies: 1 },
+        { table: 'contact_language', rls: true, policies: 1 },
         { table: 'contact_phone', rls: true, policies: 1 },
         { table: 'custom_value', rls: true, policies: 1 },
         { table: 'deal', rls: true, policies: 1 },
@@ -806,6 +816,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'stage', rls: true, policies: 1 },
         { table: 'task', rls: true, policies: 1 },
         { table: 'task_contact', rls: true, policies: 1 },
+        { table: 'task_result', rls: true, policies: 1 },
         { table: 'task_type', rls: true, policies: 1 },
         { table: 'team', rls: true, policies: 1 },
         { table: 'team_member', rls: true, policies: 1 },
@@ -1490,11 +1501,6 @@ describe('схема и изоляция проектов', () => {
         ['done_by у невыполненной', { done_by: 'user-2' }, 'task_done_by_only_done'],
         ['неизвестный priority', { priority: 'urgent' }, 'task_priority_values'],
         ['неизвестный busy', { busy: 'maybe' }, 'task_busy_values'],
-        [
-          'неизвестный result',
-          { done_at: '2026-12-11T10:00:00Z', result: 'won' },
-          'task_result_values',
-        ],
         ['пустая тема', { subject: '   ' }, 'task_subject_valid'],
         ['тема длиннее 255', { subject: 'т'.repeat(256) }, 'task_subject_valid'],
         ['ни пользователя, ни ключа', { created_by: null }, 'task_one_creator'],
@@ -1505,6 +1511,10 @@ describe('схема и изоляция проектов', () => {
           new RegExp(`violates check constraint "${constraint}"`),
         )
       }
+      // Результата нет в справочнике своего проекта (0088_value_lists).
+      await expect(
+        insertTaskInB({ done_at: '2026-12-11T10:00:00Z', result: 'won' }),
+      ).rejects.toThrow(/violates foreign key constraint "task_result_fkey"/)
       // Кто положил в корзину — только у задачи в корзине и не вместе: пользователь или ключ.
       // Вставить эти столбцы роль приложения не может, поэтому проверки — правкой.
       const target = await insertTaskInB({ subject: 'Корзина' })
@@ -1586,7 +1596,13 @@ describe('схема и изоляция проектов', () => {
         [...TASK_PRIORITY_KEYS].sort(),
       )
       expect(await checkValues('task', 'task_busy_values')).toEqual([...TASK_BUSY_KEYS].sort())
-      expect(await checkValues('task', 'task_result_values')).toEqual([...TASK_RESULT_KEYS].sort())
+      const starter = await owner
+        .selectFrom('task_result')
+        .select('code')
+        .where('project_id', '=', projectB)
+        .orderBy('position')
+        .execute()
+      expect(starter.map((row) => row.code)).toEqual(TASK_RESULT_KEYS)
 
       const fresh = await withProject(app, projectB, async (trx) => {
         const { id } = await trx
@@ -3528,6 +3544,7 @@ describe('схема и изоляция проектов', () => {
           ['0085_morning_reminder', 'Success'],
           ['0086_file_api_key_author', 'Success'],
           ['0087_note_edited', 'Success'],
+          ['0088_value_lists', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

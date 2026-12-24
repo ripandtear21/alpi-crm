@@ -15,7 +15,7 @@ import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
-import { Field, Input, Select } from '../../ui/field.tsx'
+import { Field, Input } from '../../ui/field.tsx'
 import { fieldsQueryKey } from '../custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldDraft } from '../custom-fields/field-values.ts'
@@ -34,10 +34,9 @@ import {
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
+import { ValueListSelect } from '../value-lists/value-lists-api.tsx'
 import {
-  CONTACT_LANGUAGES,
   type ContactInput,
-  type ContactLanguage,
   type ContactRecord,
   type ContactsApi,
   ContactsApiError,
@@ -174,7 +173,7 @@ export function ContactFormDialog({
 
   const [firstName, setFirstName] = useState(contact?.firstName ?? '')
   const [lastName, setLastName] = useState(contact?.lastName ?? '')
-  const [language, setLanguage] = useState<ContactLanguage | ''>(contact?.language ?? '')
+  const [language, setLanguage] = useState(contact?.language ?? '')
   const [jobTitle, setJobTitle] = useState(contact?.jobTitle ?? '')
   const [birthday, setBirthday] = useState(contact?.birthday ?? '')
   const [birthdayError, setBirthdayError] = useState<string | null>(null)
@@ -403,17 +402,14 @@ export function ContactFormDialog({
           newRow={() => ({ key: nextKey.current++, value: '' })}
         />
         <Field label={t('form.language')}>
-          <Select
+          <ValueListSelect
+            projectId={projectId}
+            list="contactLanguages"
+            current={contact?.language ?? null}
+            emptyLabel={t('form.noLanguage')}
             value={language}
-            onChange={(e) => setLanguage(e.target.value as ContactLanguage | '')}
-          >
-            <option value="">{t('form.noLanguage')}</option>
-            {CONTACT_LANGUAGES.map((code) => (
-              <option key={code} value={code}>
-                {t(`languages.${code}`)}
-              </option>
-            ))}
-          </Select>
+            onChange={(e) => setLanguage(e.target.value)}
+          />
         </Field>
         {shownOrganization ? (
           <div className="record-form__organization">

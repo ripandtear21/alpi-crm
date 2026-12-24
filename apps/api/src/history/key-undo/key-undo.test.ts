@@ -746,9 +746,8 @@ describe('откат изменений ключа API за период', () =>
       const to = after()
 
       const counts = await preview(key.id, from, to)
-      expect(counts.fields).toEqual({ reverted: 2, skipped: 3 })
+      expect(counts.fields).toEqual({ reverted: 3, skipped: 2 })
       expect(counts.skipped.CHANGED_AFTER).toBe(2)
-      expect(counts.skipped.NOT_UNDOABLE).toBe(1)
 
       const report = await undoKey(key.id, from, to)
 
@@ -759,14 +758,12 @@ describe('откат изменений ключа API за период', () =>
           reason: 'CHANGED_AFTER',
           laterEdit: expect.objectContaining({ actorId: admin.id, apiKeyId: null }),
         })
-      const notUndoable = (field: string) =>
-        expect.objectContaining({ field, outcome: 'skipped', reason: 'NOT_UNDOABLE' })
       // Порядок строк отчёта — не по полю: сравнение по полю.
       const byField = (id: string) =>
         itemsOf(report.items, id).sort((a, b) => (a.field ?? '').localeCompare(b.field ?? ''))
       expect(byField(contact.id)).toEqual([
         expect.objectContaining({ field: 'firstName', outcome: 'reverted', reason: null }),
-        notUndoable('language'),
+        expect.objectContaining({ field: 'language', outcome: 'reverted', reason: null }),
         changedAfter('lastName'),
       ])
       expect(byField(organization.id)).toEqual([

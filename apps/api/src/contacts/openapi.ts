@@ -11,6 +11,7 @@ import {
   pageSchema,
   pathParams,
 } from '../openapi/openapi.ts'
+import { listValueCode } from '../value-lists/openapi.ts'
 import { DEALS_CHOICES } from './dependents.ts'
 
 // Контакты и организации, открытые ключу API (тикет crm-api/04), в описании OpenAPI. Как у
@@ -179,7 +180,7 @@ export const ContactSchema = z
       format: 'date',
       description: 'День рождения ГГГГ-ММ-ДД — день без времени и часового пояса',
     }),
-    language: z.enum(['uk', 'ru']).nullable().openapi({ description: 'Язык общения' }),
+    language: listValueCode('Язык общения', 'contact-languages').nullable(),
     organizationId: IdSchema.nullable(),
     possibleDuplicate: z.boolean().openapi({
       description: 'Возможный дубль: email совпал с другим контактом',
@@ -318,7 +319,10 @@ const ContactBody = {
       'День рождения ГГГГ-ММ-ДД, год от 1800 до 2999; иначе 400 INVALID_CONTACT. null — очистить',
     example: '1990-03-25',
   }),
-  language: z.enum(['uk', 'ru']).nullable().optional(),
+  language: listValueCode('Язык общения', 'contact-languages').nullable().optional().openapi({
+    description:
+      'Язык общения: код из справочника `GET /v1/contact-languages`; null — очистить. Кода нет — 400 INVALID_CONTACT, значение в архиве — 422 CONTACT_LANGUAGE_ARCHIVED',
+  }),
   organizationId: z.string().nullable().optional().openapi({
     format: 'uuid',
     description: 'Организация своего проекта; null — снять',

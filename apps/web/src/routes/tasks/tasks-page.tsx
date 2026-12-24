@@ -40,6 +40,7 @@ import { useCompleteTask } from '../../components/task-form/use-complete-task.ts
 import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.tsx'
 import { useTaskTypeChoice } from '../../components/task-type-chips/task-type-choice.ts'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
+import { useValueList } from '../../components/value-lists/value-lists-api.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { useReadFailureText } from '../../query-timeout.ts'
 import { Badge } from '../../ui/badge.tsx'
@@ -294,14 +295,13 @@ export function TasksPage({
   })
   // Товары, причины проигрыша и метки — у условий «Угода: Товар», «Угода: Причина програшу»
   // (crm-filters/32), «Угода: Мітки» (crm-pipedrive-look/27).
-  const { products, lostReasons, labels } = useConditionDirectories(api.menu, projectId)
+  const { taskTypes: _own, ...directories } = useConditionDirectories(api.menu, projectId)
+  const results = useValueList(projectId, 'taskResults')
   const ownerOptions = useOwnerOptions(filterOwners.data ?? [])
   const options = taskFilterOptions(pipelines.data ?? [], ownerOptions, {
     teams: teams.data ?? [],
     taskTypes: taskTypes.data ?? [],
-    products,
-    lostReasons,
-    labels,
+    ...directories,
   })
   // «Моя команда» — по своей команде из GET /project/access (тикет crm-filters/31).
   const visibilities: readonly SavedFilterVisibility[] = access.data
@@ -586,7 +586,7 @@ export function TasksPage({
     },
     owner: (task) => clip(ownerNames.get(task.ownerId) ?? ''),
     priority: (task) => (task.priority ? t(`priority.${task.priority}`) : ''),
-    result: (task) => (task.result ? t(`result.${task.result}`) : ''),
+    result: (task) => clip(task.result ? results.name(task.result) : ''),
     note: (task) => (
       <span className="tasks-note" title={task.note || undefined}>
         {task.note ?? ''}

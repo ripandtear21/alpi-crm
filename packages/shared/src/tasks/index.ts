@@ -1,7 +1,8 @@
 // Задачи и типы задач (эпик crm-tasks, тикет 01; .scratch/crm-tasks/spec.md, «Модель данных»):
 // допустимые значения столбцов task и task_type — общие для API (тикеты 02, 04) и экранов
 // (тикеты 05, 09, 10). Те же списки стоят в проверках таблиц migrations/0036_tasks.ts пакета
-// @alpi/db: значение не из списка отклоняет база. Меняются вместе — новой миграцией.
+// @alpi/db: значение не из списка отклоняет база. Меняются вместе — новой миграцией. Результаты
+// выполненной задачи — справочник проекта (value-lists, тикет crm-tasks/19), здесь их нет.
 
 /** Важность задачи (`task.priority`); null — не задана. */
 export const TASK_PRIORITIES = ['low', 'medium', 'high'] as const
@@ -13,22 +14,6 @@ export type TaskBusy = (typeof TASK_BUSY_VALUES)[number]
 
 /** Значение `task.busy` по умолчанию. */
 export const DEFAULT_TASK_BUSY: TaskBusy = 'busy'
-
-/**
- * «Результат» выполненной задачи (`task.result`, пункт 3 решений владельца); null — не указан.
- * Підключено, Голосове повідомлення, Не відповідає, Завершено, Перенесено, Неявка, Скасовано.
- * Список фиксированный, в настройках не меняется.
- */
-export const TASK_RESULTS = [
-  'connected',
-  'voicemail',
-  'no_answer',
-  'completed',
-  'rescheduled',
-  'no_show',
-  'cancelled',
-] as const
-export type TaskResult = (typeof TASK_RESULTS)[number]
 
 /**
  * Значок типа задачи (`task_type.icon`) — ключ `icon_key` Pipedrive (spec.md, «Стартовые типы

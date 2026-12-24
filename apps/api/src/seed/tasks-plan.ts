@@ -1,4 +1,4 @@
-import type { TaskBusy, TaskPriority, TaskResult } from '@alpi/shared'
+import type { TaskBusy, TaskPriority } from '@alpi/shared'
 import { addDays, type IsoDate, todayIn } from '../rates/dates.ts'
 import { STARTER_TASK_TYPES } from '../task-types/starter.ts'
 import type { PlannedContact, PlannedDeal, ProjectPlan } from './plan.ts'
@@ -48,7 +48,7 @@ export interface PlannedTask {
   organizationKey: string | null
   contactKeys: string[]
   /** Выполнена: когда и с каким результатом; null — открыта. */
-  done: { at: Date; result: TaskResult } | null
+  done: { at: Date; result: string } | null
 }
 
 export interface TasksPlan {
@@ -75,7 +75,7 @@ export const FOCUS_SOON_MINUTES = 20
 type TypeInfo = (typeof STARTER_TASK_TYPES)[number]
 
 /** Результаты по значку типа: звонок, встреча, прочее. */
-function resultsFor(type: TypeInfo): readonly TaskResult[] {
+function resultsFor(type: TypeInfo): readonly string[] {
   if (type.icon === 'call') return ['connected', 'voicemail', 'no_answer']
   if (type.icon === 'meeting') return ['completed', 'no_show', 'rescheduled', 'cancelled']
   return ['completed', 'rescheduled', 'cancelled']

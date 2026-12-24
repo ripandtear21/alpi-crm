@@ -18,6 +18,7 @@ type Row = Record<string, unknown>
 /** Столбцы, где бывает момент записи в базу. */
 export const NOW_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   contact: ['created_at', 'updated_at', 'deleted_at'],
+  contact_language: ['created_at', 'updated_at', 'first_used_at'],
   contact_email: ['created_at'],
   contact_phone: ['created_at'],
   deal: ['created_at', 'stage_changed_at', 'archived_at', 'deleted_at'],
@@ -44,6 +45,7 @@ export const NOW_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   saved_filter: ['created_at', 'updated_at'],
   stage: ['created_at', 'updated_at'],
   task: ['deleted_at'],
+  task_result: ['created_at', 'updated_at', 'first_used_at'],
   task_type: ['created_at'],
   user: ['created_at', 'updated_at'],
 }
