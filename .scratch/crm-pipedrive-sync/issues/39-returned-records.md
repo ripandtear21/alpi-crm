@@ -1,7 +1,8 @@
 # Контакты и организации, живые в Pipedrive, возвращаются из корзины сами
 
 Type: task
-Status: open 2026-12-24T10:27Z
+Status: done 2026-12-24T19:42Z
+PR: #509
 Risk: high
 Blocked by: 37
 Source: находка crm-pipedrive-sync/37 (пробная загрузка на выдуманных данных); устройство — умолчания управляющей сессии, не слова владельца
@@ -37,13 +38,18 @@ Source: находка crm-pipedrive-sync/37 (пробная загрузка н
 
 - [ ] Тесты на контакт и организацию: 404 на одну ночь, удалена и восстановлена с тем же и с более старым временем — вернулась со связями.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/returned-parties.test.ts` exit 0 · mac - · 8019576773ed41a4ceba83b29256c3b8c0d575a3
+  - evidence: review pass · PR #509 · - - · d9c90c1f2d918993d0a32386040adf95ecc23f82
 - [ ] Тест сделки: восстановлена с более старым временем.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/trashed-return.test.ts` exit 0 · mac - · 8019576773ed41a4ceba83b29256c3b8c0d575a3
+  - evidence: review pass · PR #509 · - - · d9c90c1f2d918993d0a32386040adf95ecc23f82
 - [ ] Тесты «не возвращается»: человек, ключ API, слияние, старый архив.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/returned-parties.test.ts` и `trashed-return.test.ts` exit 0 · mac - · 8019576773ed41a4ceba83b29256c3b8c0d575a3
+  - evidence: review pass · PR #509 · - - · d9c90c1f2d918993d0a32386040adf95ecc23f82
 - [ ] Тест: следующая ночь без повторных запросов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/returned-parties.test.ts` exit 0 · mac - · 8019576773ed41a4ceba83b29256c3b8c0d575a3
+  - evidence: review pass · PR #509 · - - · d9c90c1f2d918993d0a32386040adf95ecc23f82
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51650026622 · ci - · d9c90c1f2d918993d0a32386040adf95ecc23f82
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: потеря или возврат данных клиентов).
 
