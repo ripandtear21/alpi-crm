@@ -632,9 +632,16 @@ async function crmVersion(
   const main = pd.personPipedriveIds[0]
   persons.sort((a, b) => Number(b === main) - Number(a === main))
   if (deal === null && persons.length === 0 && organization === null) return null
-  // Результат, которого в этом проекте нет, едет дальше, пока выполнение то же.
+  // Результат, которого в этом проекте нет, едет дальше, пока выполнение то же и результат здесь не
+  // правили: пустой после правки оставил человек.
   const lost = waiting?.result
-  if (lost && !values.result && values.done_at && sameTime(new Date(values.done_at), lost.doneAt)) {
+  if (
+    lost &&
+    !values.result &&
+    values.done_at &&
+    sameTime(new Date(values.done_at), lost.doneAt) &&
+    !(await resultEdited(trx, row.id, waiting.version))
+  ) {
     values.result = lost.code
   }
 
@@ -665,6 +672,22 @@ async function crmVersion(
       values,
     },
   }
+}
+
+/** Правили ли результат задачи `taskId` в CRM после `since`; в журнале — микросекунды, в `since` — нет. */
+async function resultEdited(
+  trx: Transaction<Database>,
+  taskId: string,
+  since: string,
+): Promise<boolean> {
+  const { rows } = await sql<{ edited: boolean }>`
+    select exists (
+      select 1 from change_log
+      where entity_type = 'task' and entity_id = ${taskId}::uuid and field = 'result'
+        and source is null and date_trunc('milliseconds', occurred_at) > ${since}::timestamptz
+    ) as edited
+  `.execute(trx)
+  return rows[0]?.edited ?? false
 }
 
 /** Организация и люди задачи в проекте транзакции; `missing` — кого из них нет, `pending` — есть ли такие. */

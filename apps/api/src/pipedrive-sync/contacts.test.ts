@@ -1307,6 +1307,27 @@ describe('запись', () => {
       if (!sample) throw new Error('нет описаний полей')
       const late: PdField = { ...sample, key, name: 'Пізнє поле', type: 'varchar', options: [] }
       await syncProjectFields(sync.appDb, alpi, entity, [late], new Set([key]))
+      // Поле дописывает ждавшие значения сразу (late-fields.test.ts); здесь — как было бы без этого.
+      await sql`
+        with waiting as (
+          select u.id, u.entity_id as value, l.entity_id as record from pipedrive_unmapped u
+          join external_link l on l.project_id = u.project_id and l.entity_type = u.entity_type
+            and l.external_id = u.entity_id
+          where u.project_id = ${alpi}::uuid and u.entity_type = ${entity}
+            and u.entity_id in (${sql.join(ids.map(String))})
+        ), emptied as (
+          update ${sql.table(entity)} t set custom = '{}'::jsonb from waiting w
+          where t.id::text = w.record
+        )
+        update pipedrive_unmapped u set data = u.data || jsonb_build_object(
+          'custom_fields', jsonb_build_object(${key}::text, 'x' || w.value))
+        from waiting w where u.id = w.id
+      `.execute(sync.owner)
+      await sync.owner
+        .updateTable('pipedrive_issue')
+        .set({ resolved_at: null })
+        .where('pipedrive_id', '=', key)
+        .execute()
       const fields = new Map([...own.fields, [key, late]])
       const again = async (id: number, extra?: Record<string, unknown>) => {
         const write = entity === 'contact' ? upsertContact : upsertOrganization

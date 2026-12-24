@@ -841,11 +841,11 @@ describe('метки сделок из Pipedrive', () => {
       fieldCache: cache,
     }
     const first = await prepareContext(opts, new Set([alpi]))
-    expect(first.fieldsFetched).toBe(true)
+    await first.writeFields?.()
     expect(await first.ctx.list('deal_labels')).toEqual([readLabelField(labelField(THREE))])
     requested.length = 0
     const second = await prepareContext(opts, new Set([alpi]))
-    expect(second.fieldsFetched).toBe(false)
+    expect(second.writeFields).toBeNull()
     expect(await second.ctx.list('deal_labels')).toEqual([readLabelField(labelField(THREE))])
     expect(requested).not.toContain('/api/v2/dealFields')
   })
