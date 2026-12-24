@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { useMissingFieldsText } from '../../../components/custom-fields/required-fields-form.tsx'
+import { ParticipantAlreadyCreatedError } from '../../../components/participants/new-participant.ts'
 import { useOfflineText } from '../../../offline.ts'
 import { DealCardApiError } from './deal-card-api.ts'
 
@@ -17,6 +18,9 @@ export function useCardErrorText() {
   return (error: unknown): string => {
     const offline = offlineText(error)
     if (offline) return offline
+    if (error instanceof ParticipantAlreadyCreatedError) {
+      return t('participants.alreadyCreated', { name: error.contactName })
+    }
     const code = error instanceof DealCardApiError ? error.code : ''
     const missing =
       error instanceof DealCardApiError ? readRequiredFieldsMissing(code, error.details) : null

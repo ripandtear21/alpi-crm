@@ -7,6 +7,7 @@ import {
   ROLE_TEMPLATES,
   type RoleTemplateKey,
 } from '@alpi/shared'
+import { findsContact } from '../../../components/contact-form/fake-contact-search.ts'
 import type { ProjectOwner } from '../../../components/custom-fields/project-members.ts'
 import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
 import {
@@ -400,6 +401,9 @@ export function fakeDealCardApi({
         return structuredClone(created)
       }),
     async addParticipant(_projectId, id, contactId, participantRole) {
+      if (deal(id).participants.some((item) => item.contactId === contactId)) {
+        throw new DealCardApiError(409, 'PARTICIPANT_EXISTS')
+      }
       return change(id, 'addParticipant', (found) => {
         found.participants.push({ contactId, role: participantRole })
       })
@@ -466,27 +470,23 @@ export function fakeDealCardApi({
       return structuredClone(found)
     },
     async searchContacts(_projectId, query) {
-      const text = query.toLocaleLowerCase()
-      return structuredClone(
-        api.contacts.filter((item) =>
-          `${item.firstName} ${item.lastName ?? ''}`.toLocaleLowerCase().includes(text),
-        ),
-      )
+      return structuredClone(api.contacts.filter((item) => findsContact(item, query)))
     },
-    async createContact(_projectId, input) {
-      const created: ContactCard = {
-        id: fakeId(),
-        firstName: input.firstName,
-        lastName: input.lastName ?? null,
-        organizationId: null,
-        possibleDuplicate: false,
-        phones: input.phones ?? [],
-        emails: input.emails ?? [],
-        custom: {},
-      }
-      api.contacts.push(created)
-      return structuredClone(created)
-    },
+    createContact: (_projectId, input, key) =>
+      api.idempotency.run(key, input, async () => {
+        const created: ContactCard = {
+          id: fakeId(),
+          firstName: input.firstName,
+          lastName: input.lastName ?? null,
+          organizationId: null,
+          possibleDuplicate: false,
+          phones: input.phones ?? [],
+          emails: input.emails ?? [],
+          custom: {},
+        }
+        api.contacts.push(created)
+        return structuredClone(created)
+      }),
     async organization(_projectId, organizationId) {
       const found = api.organizations.find((item) => item.id === organizationId)
       if (!found) throw new DealCardApiError(404, 'ORGANIZATION_NOT_FOUND')

@@ -6,7 +6,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
@@ -37,7 +37,7 @@ import { PROJECT_ALPI } from '../project-switcher/fake-projects-api.ts'
 import { RecordFields, type RecordFieldsMode } from './record-fields.tsx'
 
 // Поля контакта с правкой на месте (тикет crm-pipedrive-look/30): стандартные поля и свои поля
-// группы, Enter сохраняет, Escape отменяет, дубль телефона — предупреждение со ссылкой, без
+// группы, Enter сохраняет, Escape отменяет, телефон — любой, с подсказками (crm-deals/19), без
 // права — без карандашей. Подставные клиенты контактов и своих полей; имена вымышленные.
 
 const GROUP = fieldGroup({ entity: 'contact', nameUk: 'Про клієнта' })
@@ -165,15 +165,68 @@ describe('поля контакта: правка на месте', () => {
     expect(inputs).toEqual([])
   })
 
-  it('телефон: «067 123 45 67» уходит списком телефонов и показывается ссылкой в E.164', async () => {
+  it('телефон: «067 123 45 67» сохраняется и показывается как введён; набирается с кодом', async () => {
     const { api, inputs, user } = setup()
     await user.click(await pencil('Телефон'))
     const form = await screen.findByRole('form', { name: 'Телефон' })
     await user.type(within(form).getByLabelText('Телефон (основний)'), '067 123 45 67{Enter}')
 
-    expect(await screen.findByRole('link', { name: '+380 67 123 4567' })).toBeTruthy()
+    const link = await screen.findByRole('link', { name: '067 123 45 67' })
+    expect(link.getAttribute('href')).toBe('tel:+380671234567')
     expect(inputs).toEqual([{ phones: ['067 123 45 67'] }])
-    expect(api.contacts[0]?.phones).toEqual(['+380671234567'])
+    expect(api.contacts[0]?.phones).toEqual(['067 123 45 67'])
+  })
+
+  // Тикет crm-deals/19: номер — какой сказал клиент; подсказка не мешает сохранить.
+  it.each([
+    ['иностранный', '612 345 678', null],
+    ['короткий', '12-34', 'Схоже, номер неповний.'],
+    ['с добавочным', '032 212 34 56 доб. 12', null],
+    ['без одной цифры', '067 123 45 6', 'Схоже, номер неповний.'],
+  ])('телефон %s сохраняется одним нажатием', async (_label, phone, hint) => {
+    const { inputs, user } = setup()
+    await user.click(await pencil('Телефон'))
+    const form = await screen.findByRole('form', { name: 'Телефон' })
+    const input = within(form).getByLabelText('Телефон (основний)')
+    await user.type(input, phone)
+    if (hint) expect((await within(form).findByRole('status')).textContent).toBe(hint)
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('link', { name: phone })).toBeTruthy()
+    expect(inputs).toEqual([{ phones: [phone] }])
+  })
+
+  it('номера с подписями; номер у нескольких клиентов — пометка', async () => {
+    const api = fakeContactsApi({
+      contacts: [
+        sampleContact({ phones: ['+380671234567', '032 212 34 56', '12-34'] }),
+        sampleContact({ id: OTHER_CONTACT_ID, firstName: 'Петро', phones: ['0322123456'] }),
+      ],
+    })
+    api.phoneLabels['032 212 34 56'] = 'робочий'
+    const [contact] = api.contacts
+    if (!contact) throw new Error('нет контакта')
+    api.contacts[0] = await api.contact(PROJECT_ALPI.id, contact.id)
+    setup({ api })
+    const link = await screen.findByRole('link', { name: '032 212 34 56' })
+    const list = link.closest('.record-field__list')
+    expect([...(list?.children ?? [])].map((item) => item.textContent)).toEqual([
+      '+380 67 123 4567основний',
+      '032 212 34 56робочий',
+      'Номер є в кількох клієнтів',
+      '12-34',
+    ])
+  })
+
+  it('форму открыли и сохранили без правок — запроса нет, номер не переписан', async () => {
+    const { inputs, user } = setup({
+      api: fakeContactsApi({ contacts: [sampleContact({ phones: ['+380671234567'] })] }),
+    })
+    await user.click(await pencil('Телефон'))
+    const form = await screen.findByRole('form', { name: 'Телефон' })
+    await user.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Телефон' })).toBeNull())
+    expect(inputs).toEqual([])
   })
 
   it('второй телефон можно сделать основным: он уходит первым', async () => {
@@ -187,22 +240,26 @@ describe('поля контакта: правка на месте', () => {
     await user.click(within(form).getByRole('button', { name: 'Зробити основним' }))
     await user.click(within(form).getByRole('button', { name: 'Зберегти' }))
 
-    await waitFor(() => expect(api.contacts[0]?.phones).toEqual(['+380501112233', '+380671234567']))
+    await waitFor(() => expect(api.contacts[0]?.phones).toEqual(['0501112233', '+380671234567']))
   })
 
-  it('неразбираемый телефон — ошибка у своего поля, запрос не уходит', async () => {
+  it('телефон без цифр — причина у своего поля, запрос не уходит', async () => {
     const { inputs, user } = setup()
     await user.click(await pencil('Телефон'))
     const form = await screen.findByRole('form', { name: 'Телефон' })
     const input = within(form).getByLabelText('Телефон (основний)')
-    await user.type(input, '12-34{Enter}')
+    await user.type(input, 'немає{Enter}')
 
-    expect(await within(form).findByText('Не схоже на номер телефону.')).toBeTruthy()
+    expect(
+      await within(form).findByText(
+        'У номері має бути хоча б одна цифра, а весь текст — не довший за 100 знаків.',
+      ),
+    ).toBeTruthy()
     expect(input.getAttribute('aria-invalid')).toBe('true')
     expect(inputs).toEqual([])
   })
 
-  it('дубль телефона — предупреждение со ссылкой «Відкрити існуючий», правка не закрывается', async () => {
+  it('номер есть у другого клиента: подсказка со ссылкой, правка сохраняется, подсказка остаётся у номера', async () => {
     const { api, user } = setup({
       api: fakeContactsApi({
         contacts: [
@@ -213,31 +270,62 @@ describe('поля контакта: правка на месте', () => {
     })
     await user.click(await pencil('Телефон'))
     const form = await screen.findByRole('form', { name: 'Телефон' })
-    await user.type(within(form).getByLabelText('Телефон (основний)'), '(067) 123-45-67{Enter}')
+    await user.type(within(form).getByLabelText('Телефон (основний)'), '(067) 123-45-67')
 
-    const alert = await within(form).findByRole('alert')
-    expect(alert.textContent).toContain('Контакт з цим телефоном уже є.')
-    const link = within(alert).getByRole('link', { name: 'Відкрити існуючий' })
+    const hint = await within(form).findByRole('status')
+    expect(hint.textContent).toBe('Такий номер уже є у клієнта Петро Мельник.')
+    const link = within(hint).getByRole('link', { name: 'Петро Мельник' })
     expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${OTHER_CONTACT_ID}`)
-    expect(within(form).getByLabelText('Телефон (основний)')).toHaveProperty(
-      'value',
-      '(067) 123-45-67',
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(await axeViolations(form)).toEqual([])
+
+    await user.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Телефон' })).toBeNull())
+    expect(api.contacts[0]?.phones).toEqual(['(067) 123-45-67'])
+    expect(screen.getByRole('status').textContent).toBe(
+      'Такий номер уже є у клієнта Петро Мельник.',
     )
-    expect(api.contacts[0]?.phones).toEqual([])
   })
 
-  it('«чужий клієнт» — имя менеджера, без данных чужого контакта', async () => {
-    const api = fakeContactsApi()
-    api.foreignPhones['+380679990011'] = 'Олена Коваль'
-    const { user } = setup({ api })
+  it.each([
+    ['Олена Коваль', 'Такий номер уже є у клієнта, з яким працює Олена Коваль.'],
+    [null, 'Такий номер уже є у клієнта поза вашим доступом.'],
+  ])(
+    'клиент вне доступа (менеджер %s) — без ссылки и данных, номер сохраняется',
+    async (manager, text) => {
+      const api = fakeContactsApi()
+      api.foreignPhones['+380679990011'] = manager
+      const { user } = setup({ api })
+      await user.click(await pencil('Телефон'))
+      const form = await screen.findByRole('form', { name: 'Телефон' })
+      await user.type(within(form).getByLabelText('Телефон (основний)'), '0679990011')
+
+      const hint = await within(form).findByRole('status')
+      expect(hint.textContent).toBe(text)
+      expect(within(hint).queryByRole('link')).toBeNull()
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(api.contacts[0]?.phones).toEqual(['0679990011']))
+    },
+  )
+
+  it('свой же номер контакта — не «другой клиент»; номер ещё дописывают — прежней подсказки нет', async () => {
+    const { user } = setup({
+      api: fakeContactsApi({
+        contacts: [
+          sampleContact({ phones: ['+380671234567'] }),
+          sampleContact({ id: OTHER_CONTACT_ID, firstName: 'Петро', phones: ['+380501112233'] }),
+        ],
+      }),
+    })
     await user.click(await pencil('Телефон'))
     const form = await screen.findByRole('form', { name: 'Телефон' })
-    await user.type(within(form).getByLabelText('Телефон (основний)'), '0679990011{Enter}')
-
-    expect((await within(form).findByRole('alert')).textContent).toBe(
-      'Клієнт уже в роботі у Олена Коваль.',
-    )
-    expect(within(form).queryByRole('link')).toBeNull()
+    const input = within(form).getByLabelText('Телефон (основний)')
+    await new Promise((done) => setTimeout(done, 400))
+    expect(within(form).queryByRole('status')).toBeNull()
+    fireEvent.change(input, { target: { value: '050 111 22 33' } })
+    expect((await within(form).findByRole('status')).textContent).toContain('Петро')
+    fireEvent.change(input, { target: { value: '050 111 22 34' } })
+    expect(within(form).queryByRole('status')).toBeNull()
   })
 
   it('email: второй email добавляется к списку', async () => {

@@ -5,6 +5,7 @@ import { contactName } from '../../../components/contact-form/contact-form.tsx'
 import type { ContactRecord, ContactsApi } from '../../../components/contact-form/contacts-api.ts'
 import { useCustomFieldName } from '../../../components/merge/custom-field-name.ts'
 import { useMergeErrorText } from '../../../components/merge/undo-merge.tsx'
+import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -12,6 +13,7 @@ import { Combobox } from '../../../ui/combobox.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Select } from '../../../ui/field.tsx'
 import { PhoneNumber } from '../../../ui/phone-number.tsx'
+import { useSearchReady } from '../../../use-settled.ts'
 import { dropMovedTasks } from '../../deals/$dealId/handed-over.tsx'
 import {
   type DealPairChoice,
@@ -76,11 +78,12 @@ export function MergeContactDialog({
   const message = useFootMessage()
   const [sending, setSending] = useState(false)
   const text = search.trim()
+  const searchReady = useSearchReady(text)
 
   const suggestions = useQuery({
     queryKey: projectQueryKey(projectId, 'merge', 'contact-search', text),
     queryFn: () => contacts.searchContacts(projectId, text),
-    enabled: chosen === null && text.length >= 2,
+    enabled: searchReady && chosen === null && text.length >= 2,
     retry: false,
   })
   const survivor = chosen && swapped ? chosen : contact
@@ -155,6 +158,7 @@ export function MergeContactDialog({
     >
       {chosen === null ? (
         <Combobox
+          records
           label={t('merge.search')}
           placeholder={t('merge.searchPlaceholder')}
           value={search}
@@ -164,7 +168,7 @@ export function MergeContactDialog({
             .map((c) => ({
               id: c.id,
               label: contactName(c),
-              ...(c.phones[0] ? { hint: <PhoneNumber value={c.phones[0]} /> } : {}),
+              hint: contactHint(c, text),
             }))}
           onSelect={(option) => {
             setChosen(suggestions.data?.find((c) => c.id === option.id) ?? null)

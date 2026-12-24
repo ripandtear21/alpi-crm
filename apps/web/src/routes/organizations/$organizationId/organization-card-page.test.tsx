@@ -35,6 +35,7 @@ import {
 } from '../../../components/timeline/fake-timeline-api.ts'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { typeFast } from '../../../test/typing.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { accessOf } from '../../deals/$dealId/fake-deal-card-api.ts'
 import { fakeDealsApi } from '../../deals/fake-deals-api.ts'
@@ -159,6 +160,16 @@ describe('карточка организации: контакты и сдел�
     expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 123 4567')
   })
 
+  it('поиск контакта: один запрос на набор; «не найдено» — только после ответа', async () => {
+    const { api } = await renderCard({ api: withContacts() })
+    const search = vi.spyOn(api, 'searchContacts')
+    const field = await screen.findByRole('combobox', { name: 'Додати існуючий контакт' })
+    typeFast(field, 'Немає такого')
+    expect(screen.queryByText('Нічого не знайдено')).toBeNull()
+    expect(await screen.findByText('Нічого не знайдено')).toBeTruthy()
+    expect(search.mock.calls.map(([, text]) => text)).toEqual(['Немає такого'])
+  })
+
   it('убрать контакт из организации и добавить существующий', async () => {
     const { api } = await renderCard({ api: withContacts() })
     await screen.findByRole('list', { name: 'Контакти' })
@@ -173,30 +184,25 @@ describe('карточка организации: контакты и сдел�
     expect(await screen.findByRole('link', { name: 'Петро Коваль' })).toBeTruthy()
   })
 
-  it('новый контакт из карточки: «чужий клієнт» — только имя менеджера; иначе создаётся в организации', async () => {
+  it('новый контакт из карточки: номер клиента вне доступа — только имя менеджера; создаётся в организации', async () => {
     const { api } = await renderCard()
     api.foreignPhones['+380679990011'] = 'Олена Коваль'
     fireEvent.click(screen.getByRole('button', { name: '+ Новий контакт' }))
     const form = await screen.findByRole('form', { name: 'Новий контакт' })
     const dialog = screen.getByRole('dialog', { name: 'Новий контакт' })
-    const save = () => fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     fireEvent.change(within(form).getByLabelText("Ім'я"), { target: { value: 'Марта' } })
     fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
       target: { value: '067 999 00 11' },
     })
-    save()
-    expect(await within(form).findByText('Клієнт уже в роботі у Олена Коваль.')).toBeTruthy()
-    expect(api.calls).toEqual([])
-
-    fireEvent.change(within(form).getByLabelText('Телефон (основний)'), {
-      target: { value: '067 555 44 33' },
-    })
-    save()
+    expect(
+      await within(form).findByText('Такий номер уже є у клієнта, з яким працює Олена Коваль.'),
+    ).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
     await waitFor(() => expect(api.calls).toEqual(['createContact']))
     expect(api.contacts.at(-1)).toMatchObject({
       firstName: 'Марта',
       organizationId: ORGANIZATION_ID,
-      phones: ['+380675554433'],
+      phones: ['067 999 00 11'],
     })
     expect(await screen.findByRole('link', { name: 'Марта' })).toBeTruthy()
   })

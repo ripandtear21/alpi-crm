@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   type FakeContactsApi,
   fakeContactsApi,
@@ -54,6 +54,7 @@ import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
 import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { typeFast } from '../../../test/typing.ts'
 import { setViewportWidth } from '../../../test/viewport.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { type FakeDealsApi, fakeDeal, fakeDealsApi } from '../fake-deals-api.ts'
@@ -446,7 +447,7 @@ describe('карточка сделки: контакт и участники', 
     })
     const option = await screen.findByRole('option', { name: /Оксана Бондар/ })
     // Номер в подсказке не переносится посередине строки (тикет crm-build/19).
-    expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380671112233')
+    expect(option.querySelector('.whitespace-nowrap')?.textContent).toBe('+380 67 111 2233')
     fireEvent.mouseDown(option)
     await screen.findByText('Оксана Бондар')
     expect(api.deals[0]?.participants).toEqual([
@@ -464,6 +465,113 @@ describe('карточка сделки: контакт и участники', 
     fireEvent.click(screen.getByRole('button', { name: 'Прибрати Оксана Бондар' }))
     await waitFor(() => expect(screen.queryByText('Оксана Бондар')).toBeNull())
     expect(api.calls).toEqual(['addParticipant', 'updateParticipant', 'removeParticipant'])
+  })
+
+  // Тикет crm-deals/19: два запроса — создать контакт и добавить его; обрыв на любом и повтор не
+  // дают второго клиента.
+  describe('новый контакт участником', () => {
+    async function openNew(api = fakeDealCardApi()) {
+      await renderCard({ api })
+      fireEvent.click(await screen.findByRole('button', { name: '+ Учасник' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Новий контакт' }))
+      const form = screen
+        .getByRole('button', { name: 'Створити й додати' })
+        .closest('form') as HTMLFormElement
+      const fill = (name: string, value: string) =>
+        fireEvent.change(within(form).getByLabelText(name), { target: { value } })
+      const submit = () =>
+        fireEvent.click(within(form).getByRole('button', { name: 'Створити й додати' }))
+      fill('Ім’я', 'Оксана')
+      const before = api.contacts.length
+      const created = () => api.contacts.slice(before).map(({ firstName }) => firstName)
+      const participants = () => api.deals[0]?.participants.length
+      return { api, form, fill, submit, created, participants, was: participants() ?? 0 }
+    }
+
+    it('ответ о создании потерян, повтор — один контакт, один ключ', async () => {
+      const { api, submit, created, participants, was } = await openNew()
+      api.idempotency.loseNext = true
+      submit()
+      await screen.findByRole('alert')
+      expect(created()).toEqual(['Оксана'])
+      expect(participants()).toBe(was)
+
+      submit()
+      await waitFor(() => expect(participants()).toBe(was + 1))
+      expect(created()).toEqual(['Оксана'])
+      expect(api.idempotency.keys).toHaveLength(2)
+      expect(new Set(api.idempotency.keys).size).toBe(1)
+    })
+
+    it.each([
+      ['не дошло', false],
+      ['дошло, а ответ потерян', true],
+    ])('добавление %s, повтор — тот же контакт, один участник', async (_label, reached) => {
+      const { api, submit, created, participants, was } = await openNew()
+      const add = api.addParticipant
+      api.addParticipant = async (...args) => {
+        api.addParticipant = add
+        if (reached) await add(...args)
+        throw new TypeError('Failed to fetch')
+      }
+      submit()
+      await screen.findByRole('alert')
+      // Роль между попытками исправили: действует последняя.
+      const roles = screen.getAllByRole('textbox', { name: 'Роль' })
+      fireEvent.change(roles.at(-1) as HTMLElement, { target: { value: 'Мама' } })
+      submit()
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Створити й додати' })).toBeNull(),
+      )
+      expect(api.deals[0]?.participants.at(-1)?.role).toBe('Мама')
+      expect(created()).toEqual(['Оксана'])
+      expect(participants()).toBe(was + 1)
+      await screen.findByText('Оксана')
+    })
+
+    it('контакт создан, поля исправили — форма говорит о нём, а не молча создаёт второго', async () => {
+      const { api, fill, submit, created, participants, was } = await openNew()
+      const add = api.addParticipant
+      api.addParticipant = async () => {
+        api.addParticipant = add
+        throw new TypeError('Failed to fetch')
+      }
+      submit()
+      await screen.findByRole('alert')
+      fill('Телефон', '067 555 44 33')
+      submit()
+      await waitFor(() =>
+        expect(screen.getByRole('alert').textContent).toContain('попередня спроба'),
+      )
+      expect(created()).toEqual(['Оксана'])
+
+      // Нажали ещё раз, уже зная о первом, — создаётся ещё один, как и сказано в сообщении.
+      submit()
+      await waitFor(() => expect(participants()).toBe(was + 1))
+      expect(created()).toEqual(['Оксана', 'Оксана'])
+      expect(api.contacts.at(-1)?.phones).toEqual(['067 555 44 33'])
+    })
+
+    it.each(['067 555 44 33', '612 345 678', '12-34', '032 212 34 56 доб. 12'])(
+      'телефон «%s» сохраняется как введён',
+      async (phone) => {
+        const { api, fill, submit, participants, was } = await openNew()
+        fill('Телефон', phone)
+        submit()
+        await waitFor(() => expect(participants()).toBe(was + 1))
+        expect(api.contacts.at(-1)?.phones).toEqual([phone])
+      },
+    )
+
+    it('телефон без цифр — причина у поля, контакт не создан', async () => {
+      const { form, fill, submit, created } = await openNew()
+      fill('Телефон', 'не сказав')
+      submit()
+      expect(within(form).getByRole('alert').textContent).toBe(
+        'У номері має бути хоча б одна цифра, а весь текст — не довший за 100 знаків.',
+      )
+      expect(created()).toEqual([])
+    })
   })
 })
 
@@ -1445,6 +1553,20 @@ describe('карточка сделки: блок «Контакт» — все 
     )
   })
 
+  it('новый основной контакт: один запрос на набор', async () => {
+    const api = cardApi()
+    const search = vi.spyOn(api, 'searchContacts')
+    await renderCard({ api, fields: contactFields(api) })
+    const block = await contactBlock()
+    fireEvent.click(await within(block).findByRole('button', { name: 'Дії з контактом' }))
+    fireEvent.click(
+      await within(block).findByRole('menuitem', { name: 'Змінити основний контакт' }),
+    )
+    typeFast(await within(block).findByRole('combobox', { name: 'Знайти контакт' }), 'Петро')
+    await within(block).findByRole('option', { name: /Петро Мельник/ })
+    expect(search.mock.calls.map(([, text]) => text)).toEqual(['Петро'])
+  })
+
   // Находка проверки PR #224: новый основной контакт уже в кэше — заглушки загрузки нет, и без
   // сброса полей открытая правка прежнего контакта сохранялась бы в новый.
   it('смена основного контакта закрывает открытую правку поля: черновик не уходит в новый контакт', async () => {
@@ -1863,6 +1985,121 @@ describe('карточка сделки: слияние (тикет crm-intake/0
         .getAllByRole('listitem')
         .map((item) => item.textContent),
     ).toEqual(lines)
+  })
+
+  // Тикет crm-deals/19: вторая сделка — и по телефону или email клиента; чья она, видно в строке.
+  describe('поиск второй сделки по клиенту', () => {
+    const MARKO_ID = '00000000-0000-4000-9200-0000000000c9'
+    async function searchDeal(query: string, inScope = true) {
+      const api = fakeDealCardApi({
+        deals: [
+          sampleDeal(),
+          sampleDeal({ id: SECOND_ID, title: SECOND, primaryContactId: MARKO_ID }),
+        ],
+      })
+      if (inScope) {
+        api.contacts.push({
+          id: MARKO_ID,
+          firstName: 'Марко',
+          lastName: 'Вигаданий',
+          organizationId: null,
+          possibleDuplicate: false,
+          phones: ['+380671112233', '032 212 34 56'],
+          emails: ['marko@example.test'],
+          custom: {},
+        })
+      }
+      await renderCard({ api, merges: fakeDealMergesApi({ cards: api }) })
+      fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: "Об'єднати з…" }))
+      const dialog = await screen.findByRole('dialog', { name: "Об'єднати угоди" })
+      fireEvent.change(within(dialog).getByRole('combobox', { name: 'Друга угода' }), {
+        target: { value: query },
+      })
+      return dialog
+    }
+
+    it.each([
+      ['часть номера', '111 22', '+380 67 111 2233'],
+      ['номер в другой записи', '(067) 111-22-33', '+380 67 111 2233'],
+      ['второй номер клиента', '212 34', '032 212 34 56'],
+      ['email', 'marko@', 'marko@example.test · +380 67 111 2233'],
+    ])('%s: сделка находится, в строке — клиент и номер', async (_label, query, hint) => {
+      const dialog = await searchDeal(query)
+      const option = await within(dialog).findByRole('option', { name: /Петро/ })
+      expect(option.textContent).toBe(`${SECOND}Марко Вигаданий · ${hint} · Відкрита`)
+    })
+
+    // Две сделки одного клиента: названия начинаются одинаково, различает их конец.
+    it('пара сделок одного клиента: имя не повторяется, конец названия не обрезается', async () => {
+      const contact = {
+        id: MARKO_ID,
+        firstName: 'Світлана',
+        lastName: 'Вигадана',
+        organizationId: null,
+        possibleDuplicate: false,
+        phones: ['+380671112233'],
+        emails: [],
+        custom: {},
+      }
+      const titles = [
+        'Світлана Вигадана — вебінар',
+        'Світлана Вигадана — заявка з сайту',
+        // Название начинается не с имени клиента, а с похожего слова.
+        'Світлана Вигаданаська — курс',
+      ]
+      const api = fakeDealCardApi({
+        deals: [
+          sampleDeal(),
+          ...titles.map((title, n) =>
+            sampleDeal({
+              id: `00000000-0000-4000-9200-0000000000e${n}`,
+              title,
+              primaryContactId: MARKO_ID,
+            }),
+          ),
+        ],
+      })
+      api.contacts.push(contact)
+      await renderCard({ api })
+      fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: "Об'єднати з…" }))
+      const dialog = await screen.findByRole('dialog', { name: "Об'єднати угоди" })
+      fireEvent.change(within(dialog).getByRole('combobox', { name: 'Друга угода' }), {
+        target: { value: '111 22' },
+      })
+      const options = await within(dialog).findAllByRole('option')
+      expect(options.map((option) => option.textContent)).toEqual([
+        `${titles[0]}+380 67 111 2233 · Відкрита`,
+        `${titles[1]}+380 67 111 2233 · Відкрита`,
+        `${titles[2]}Світлана Вигадана · +380 67 111 2233 · Відкрита`,
+      ])
+      const tails = options.map((option) => option.querySelector('.ui-popup__tail')?.textContent)
+      expect(tails.slice(0, 2)).toEqual([' Вигадана — вебінар', ' — заявка з сайту'])
+    })
+
+    it('один запрос на набор', async () => {
+      const api = twoDeals()
+      const merges = fakeDealMergesApi({ cards: api })
+      const search = vi.spyOn(merges, 'searchDeals')
+      await renderCard({ api, merges })
+      fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: "Об'єднати з…" }))
+      const dialog = await screen.findByRole('dialog', { name: "Об'єднати угоди" })
+      typeFast(within(dialog).getByRole('combobox', { name: 'Друга угода' }), 'Петро')
+      await within(dialog).findByRole('option', { name: /Петро/ })
+      expect(search.mock.calls.map(([, text]) => text)).toEqual(['Петро'])
+    })
+
+    it('клиент вне доступа: по номеру сделка не находится, по названию — без клиента', async () => {
+      const dialog = await searchDeal('111 22', false)
+      await within(dialog).findByText('Угод не знайдено')
+      fireEvent.change(within(dialog).getByRole('combobox', { name: 'Друга угода' }), {
+        target: { value: 'Петро' },
+      })
+      const option = await within(dialog).findByRole('option', { name: /Петро/ })
+      expect(option.textContent).toBe(`${SECOND}Відкрита`)
+    })
   })
 
   // Строк нет — это ещё не «ничего не перейдёт»: о полях, закрытых от роли, API не сообщает.

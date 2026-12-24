@@ -1,4 +1,5 @@
-import { normalizePhone } from '@alpi/shared'
+import { isPhoneLike } from '@alpi/shared'
+import { findsContact } from '../contact-form/fake-contact-search.ts'
 import {
   SEARCH_MIN_LENGTH,
   type SearchApi,
@@ -10,7 +11,7 @@ import {
 } from './search-api.ts'
 
 // Подставной клиент быстрого поиска для тестов. Ищет как сервер тикета crm-deals/08 в общих
-// чертах: телефон — по номеру в E.164 (только контакты), текст — подстрокой в названии сделки,
+// чертах: телефон — по номеру или его части (только контакты), текст — подстрокой в названии сделки,
 // имени контакта и названии организации. Охват роли — тоже «на сервере»: сделки, которых нет
 // в `visibleDeals`, в ответ не попадают.
 
@@ -19,7 +20,7 @@ export interface FakeSearchDeal extends SearchDealHit {
 }
 
 export interface FakeSearchContact extends SearchContactHit {
-  /** E.164. */
+  /** Как введены. */
   phones: string[]
 }
 
@@ -27,7 +28,6 @@ export interface FakeSearchApi extends SearchApi {
   calls: { projectId: string; query: string }[]
 }
 
-const PHONE_LIKE = /^\+?[\d\s().-]+$/
 const GROUP_SIZE = 10
 
 function group<T>(rows: T[]) {
@@ -61,13 +61,12 @@ export function fakeSearchApi({
         organizations: group([]),
       }
       if (q.length < SEARCH_MIN_LENGTH) return empty
-      if (PHONE_LIKE.test(q) && /\d/.test(q)) {
-        const e164 = normalizePhone(q)
+      if (isPhoneLike(q)) {
         return {
           ...empty,
           contacts: group(
             contacts
-              .filter((contact) => e164 !== null && contact.phones.includes(e164))
+              .filter((contact) => findsContact(contact, q))
               .map(({ id, firstName, lastName }) => ({ id, firstName, lastName })),
           ),
         }

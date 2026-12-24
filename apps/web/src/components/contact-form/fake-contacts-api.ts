@@ -1,8 +1,12 @@
 import {
+  formatPhone,
+  internationalPhone,
   normalizeEmail,
-  normalizePhone,
   type PipelineSummary,
   type ProjectAccess,
+  phoneKey,
+  phoneLinkKey,
+  phoneText,
 } from '@alpi/shared'
 import { accessOf, USER_ID } from '../../routes/deals/$dealId/fake-deal-card-api.ts'
 import { type FakeIdempotency, fakeIdempotency } from '../../routes/deals/fake-idempotency.ts'
@@ -12,14 +16,15 @@ import {
   type ContactsApi,
   ContactsApiError,
   type OrganizationRecord,
+  type PhoneMatch,
   type RecordDeal,
 } from './contacts-api.ts'
+import { findsContact } from './fake-contact-search.ts'
 
 // Подставной клиент карточек контакта и организации для тестов: данные в памяти и правила API,
-// которые проверяет экран. Контакт вне охвата или удалённый — 404; телефон приводится к E.164,
-// неразбираемый — 422 INVALID_PHONE с номером поля; телефон у видимого контакта — 409
-// CONTACT_EXISTS со ссылкой; телефон «чужого клиента» (`foreignPhones`) — 409
-// CONTACT_OUT_OF_SCOPE только с именем менеджера; удаление контакта, основного в сделках, без
+// которые проверяет экран. Контакт вне охвата или удалённый — 404; телефон хранится как введён, без
+// цифр — 422 INVALID_PHONE с номером поля; такой же номер у других не мешает: ответ называет их в
+// `phoneMatches`, а о клиенте вне охвата (`foreignPhones`) — только менеджера; удаление контакта, основного в сделках, без
 // подтверждения ровно их списка — 409 CONTACT_HAS_DEALS. `calls` — какие изменения ушли в API.
 
 export const CONTACT_ID = '00000000-0000-4000-9400-0000000000c1'
@@ -36,8 +41,10 @@ export interface FakeContactsApi extends ContactsApi {
   deals: RecordDeal[]
   /** Участники сделок: id сделки → id контактов. */
   participants: Record<string, string[]>
-  /** Телефоны контактов вне охвата: E.164 → имя менеджера (null — не в работе). */
+  /** Телефоны контактов вне охвата: ключ номера → имя менеджера (null — не в работе). */
   foreignPhones: Record<string, string | null>
+  /** Подписи номеров: номер, как введён, → подпись. */
+  phoneLabels: Record<string, string>
   pipelineList: PipelineSummary[]
   me: ProjectAccess
   calls: string[]
@@ -101,20 +108,14 @@ export function fakeContactsApi({
     if (!found) throw new ContactsApiError(404, 'ORGANIZATION_NOT_FOUND')
     return found
   }
-  /** Ключи из ввода — как на сервере: E.164 и нижний регистр, проверка совпадений. */
-  function keys(input: ContactInput, selfId: string | null) {
+  /** Ключи из ввода — как на сервере: телефон как введён, email в нижнем регистре. */
+  function keys(input: ContactInput) {
     const phones: string[] = []
     for (const [index, raw] of (input.phones ?? []).entries()) {
-      const phone = normalizePhone(raw)
+      const phone = phoneText(raw)
       if (phone === null) {
         throw new ContactsApiError(422, 'INVALID_PHONE', { path: `phones.${index}` })
       }
-      if (phone in api.foreignPhones) {
-        const managerName = api.foreignPhones[phone]
-        throw new ContactsApiError(409, 'CONTACT_OUT_OF_SCOPE', managerName ? { managerName } : {})
-      }
-      const other = api.contacts.find((c) => c.id !== selfId && c.phones.includes(phone))
-      if (other) throw new ContactsApiError(409, 'CONTACT_EXISTS', { contactId: other.id })
       phones.push(phone)
     }
     const emails: string[] = []
@@ -127,6 +128,38 @@ export function fakeContactsApi({
     }
     return { phones, emails }
   }
+  /** У кого ещё, кроме контакта `selfId`, есть номер. */
+  function holders(phone: string, selfId: string | null): PhoneMatch {
+    const key = phoneKey(phone) ?? ''
+    return {
+      phone,
+      contacts: api.contacts
+        .filter((c) => c.id !== selfId && c.phones.some((other) => phoneKey(other) === key))
+        .map(({ id, firstName, lastName }) => ({ id, firstName, lastName })),
+      hasMore: false,
+      outOfScope: key in api.foreignPhones ? { managerName: api.foreignPhones[key] ?? null } : null,
+    }
+  }
+  const matches = (record: ContactRecord) =>
+    record.phones
+      .filter((phone) => phoneLinkKey(phone) !== null)
+      .map((phone) => holders(phone, record.id))
+      .filter((match) => match.contacts.length > 0 || match.outOfScope !== null)
+  /** Контакт в ответе API: с подробностями номеров. */
+  const view = (record: ContactRecord): ContactRecord => {
+    const shared = new Set(matches(record).map((match) => match.phone))
+    return structuredClone({
+      ...record,
+      phoneDetails: record.phones.map((phone) => ({
+        phone,
+        international: internationalPhone(phone),
+        label: api.phoneLabels[phone] ?? null,
+        shared: shared.has(phone),
+      })),
+    })
+  }
+  /** Ответ на создание и правку. */
+  const saved = (record: ContactRecord) => ({ ...view(record), phoneMatches: matches(record) })
   const dealsOf = (match: (deal: RecordDeal) => boolean) => ({
     items: structuredClone(api.deals.filter(match)),
     more: false,
@@ -140,6 +173,7 @@ export function fakeContactsApi({
     deals: structuredClone(deals),
     participants: {},
     foreignPhones: {},
+    phoneLabels: {},
     pipelineList: [
       {
         id: PIPELINE_ID,
@@ -165,19 +199,18 @@ export function fakeContactsApi({
       return structuredClone(api.pipelineList)
     },
     async contact(_projectId, id) {
-      return structuredClone(contact(id))
+      return view(contact(id))
     },
     async searchContacts(_projectId, query) {
-      const text = query.toLocaleLowerCase()
-      return structuredClone(
-        api.contacts.filter((c) =>
-          `${c.firstName} ${c.lastName ?? ''}`.toLocaleLowerCase().includes(text),
-        ),
-      )
+      return api.contacts.filter((c) => findsContact(c, query)).map(view)
+    },
+    async phoneHolders(_projectId, phone) {
+      const { contacts: found, outOfScope } = holders(phone, null)
+      return { contacts: found, outOfScope }
     },
     createContact: (_projectId, input, key) =>
       api.idempotency.run(key, input, async () => {
-        const { phones, emails } = keys(input, null)
+        const { phones, emails } = keys(input)
         const created: ContactRecord = sampleContact({
           id: fakeId(),
           firstName: input.firstName ?? '',
@@ -189,20 +222,25 @@ export function fakeContactsApi({
         })
         api.contacts.push(created)
         api.calls.push('createContact')
-        return structuredClone(created)
+        return saved(created)
       }),
     async updateContact(_projectId, id, input) {
       const found = contact(id)
-      const { phones, emails } = keys(input, id)
+      const { phones, emails } = keys(input)
       if (input.firstName !== undefined) found.firstName = input.firstName
       if (input.lastName !== undefined) found.lastName = input.lastName
       if (input.language !== undefined) found.language = input.language
       if (input.organizationId !== undefined) found.organizationId = input.organizationId
-      if (input.phones !== undefined) found.phones = phones
+      // Форма прислала номер так, как его показала, — он остаётся как записан.
+      if (input.phones !== undefined) {
+        found.phones = phones.map(
+          (phone) => found.phones.find((stored) => formatPhone(stored) === phone) ?? phone,
+        )
+      }
       if (input.emails !== undefined) found.emails = emails
       if (input.ownerId !== undefined) found.ownerId = input.ownerId
       api.calls.push(`updateContact:${id}`)
-      return structuredClone(found)
+      return saved(found)
     },
     async removeContact(_projectId, id, confirm) {
       contact(id)

@@ -5,7 +5,12 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
-import { CONTACT_ID, fakeContactsApi } from '../../components/contact-form/fake-contacts-api.ts'
+import {
+  CONTACT_ID,
+  type FakeContactsApi,
+  fakeContactsApi,
+  sampleContact,
+} from '../../components/contact-form/fake-contacts-api.ts'
 import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
 import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
@@ -16,12 +21,14 @@ import {
   fakeDealLabelsApi,
 } from '../../components/deal-labels/fake-deal-labels-api.ts'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
+import { ContactsApiProvider } from '../../components/organization-form/contacts-api-context.tsx'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
 import { fakeTimelineApi } from '../../components/timeline/fake-timeline-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
+import { typeFast } from '../../test/typing.ts'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { fakeMergesApi } from '../contacts/merge/fake-merges-api.ts'
 import { MergesApiProvider } from '../contacts/merge/merges-api.tsx'
@@ -42,8 +49,11 @@ async function openDialog({
   api = fakeDealsApi(),
   labels = fakeDealLabelsApi({ labels: [HOT, VIP] }),
   language = 'uk',
+  contacts = fakeContactsApi(),
 }: {
   api?: FakeDealsApi
+  /** Клиент контактов: у кого ещё есть номер нового контакта. */
+  contacts?: FakeContactsApi
   labels?: FakeDealLabelsApi
   language?: Language
 } = {}) {
@@ -60,7 +70,9 @@ async function openDialog({
       <QueryClientProvider client={queryClient}>
         <TasksApiProvider api={fakeTasksApi()}>
           <DealLabelsApiProvider api={labels}>
-            <RouterProvider router={router} />
+            <ContactsApiProvider api={contacts}>
+              <RouterProvider router={router} />
+            </ContactsApiProvider>
           </DealLabelsApiProvider>
         </TasksApiProvider>
       </QueryClientProvider>
@@ -154,7 +166,7 @@ describe('окно «Нова угода»: организация, дата з�
       const api = fakeDealsApi()
       api.me.permissions.actions.organizations = []
       const { form } = await openDialog({ api })
-      let answer = () => {}
+      let answer: (() => void) | undefined
       const search = () =>
         new Promise<never[]>((resolve) => {
           answer = () => resolve([])
@@ -164,12 +176,114 @@ describe('окно «Нова угода»: организация, дата з�
       fireEvent.change(within(form).getByRole('combobox', { name: label }), {
         target: { value: 'Щось' },
       })
-      await new Promise((done) => setTimeout(done, 50))
+      // Запрос уходит после паузы в наборе (тикет crm-deals/19).
+      await waitFor(() => expect(answer).toBeDefined())
       expect(within(form).queryByText('Нічого не знайдено')).toBeNull()
-      answer()
+      answer?.()
       expect(await within(form).findByText('Нічого не знайдено')).toBeTruthy()
     },
   )
+
+  // Тикет crm-deals/19: клиент ищется по имени, телефону и email; телефон нового — как введён.
+  it.each([
+    ['часть номера', '123 45', '+380 67 123 4567'],
+    ['номер в другой записи', '(067) 123-45-67', '+380 67 123 4567'],
+    ['второй номер контакта', '212 34', '032 212 34 56'],
+    ['email', 'marko@', 'marko@example.test · +380 67 123 4567'],
+  ])('поиск контакта, %s: находится, в строке виден номер', async (_label, q, hint) => {
+    const api = fakeDealsApi()
+    const marko = api.contacts.find((item) => item.firstName === 'Марко')
+    if (!marko) throw new Error('нет Марко')
+    marko.phones = ['+380671234567', '032 212 34 56']
+    marko.emails = ['marko@example.test']
+    const { form } = await openDialog({ api })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Контакт' }), {
+      target: { value: q },
+    })
+    const option = await within(form).findByRole('option', { name: /Марко/ })
+    expect(option.textContent).toBe(`Марко Вигаданий${hint}`)
+  })
+
+  it('поиск контакта: один запрос на набор; ответ на прежний текст новый не затирает', async () => {
+    const api = fakeDealsApi()
+    const [marko] = api.contacts
+    if (!marko) throw new Error('нет контакта')
+    const asked: { text: string; answer: (firstName: string) => void }[] = []
+    api.searchContacts = (_projectId, text) =>
+      new Promise((resolve) => {
+        asked.push({
+          text,
+          answer: (firstName) => resolve([{ ...marko, id: firstName, firstName }]),
+        })
+      })
+    const { form } = await openDialog({ api })
+    const search = within(form).getByRole('combobox', { name: 'Контакт' })
+    typeFast(search, 'Марк')
+    await waitFor(() => expect(asked).toHaveLength(1))
+    fireEvent.change(search, { target: { value: 'Марко' } })
+    await waitFor(() => expect(asked.map(({ text }) => text)).toEqual(['Марк', 'Марко']))
+
+    asked[1]?.answer('Свіжий')
+    await within(form).findByRole('option', { name: /Свіжий/ })
+    asked[0]?.answer('Старий')
+    await new Promise((done) => setTimeout(done, 50))
+    expect(within(form).getByRole('option', { name: /Свіжий/ })).toBeTruthy()
+    expect(within(form).queryByRole('option', { name: /Старий/ })).toBeNull()
+  })
+
+  async function newContact(form: HTMLElement, phone: string) {
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    fireEvent.change(within(form).getByRole('textbox', { name: "Ім'я" }), {
+      target: { value: 'Ірина' },
+    })
+    fireEvent.change(within(form).getByLabelText('Телефон'), { target: { value: phone } })
+  }
+
+  it.each([
+    ['украинский', '067 555 44 33'],
+    ['иностранный', '612 345 678'],
+    ['короткий', '12-34'],
+    ['с добавочным', '032 212 34 56 доб. 12'],
+  ])('новый контакт, телефон %s уходит как введён', async (_label, phone) => {
+    const { api, form } = await openDialog()
+    await newContact(form, phone)
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ contact: { phones: [phone] } })
+  })
+
+  it('новый контакт, телефон без цифр: причина у поля, запрос не уходит', async () => {
+    const { api, form } = await openDialog()
+    await newContact(form, 'не сказав')
+    submit()
+    const field = within(form).getByLabelText('Телефон').closest('.ui-field') as HTMLElement
+    expect(within(field).getByRole('alert').textContent).toBe(
+      'У номері має бути хоча б одна цифра, а весь текст — не довший за 100 знаків.',
+    )
+    expect(api.calls).toEqual([])
+    fireEvent.change(within(form).getByLabelText('Телефон'), { target: { value: '12-34' } })
+    expect(within(field).queryByRole('alert')).toBeNull()
+    expect((await within(field).findByRole('status')).textContent).toBe('Схоже, номер неповний.')
+  })
+
+  it('новый контакт: номер есть у других клиентов — подсказка с именами, сделка создаётся', async () => {
+    const contacts = fakeContactsApi({
+      contacts: ['Ганна', 'Петро', 'Олег', 'Марта'].map((firstName, n) =>
+        sampleContact({ id: `contact-${n}`, firstName, lastName: null, phones: ['0671234567'] }),
+      ),
+    })
+    contacts.foreignPhones['+380671234567'] = 'Олена Коваль'
+    const { api, form } = await openDialog({ contacts })
+    await newContact(form, '+380 67 123 45 67')
+    const hint = await within(form).findByRole('status')
+    expect([...hint.children].map((part) => part.textContent)).toEqual([
+      'Такий номер уже є у клієнтів Ганна, Петро, Олег та інших.',
+      'Такий номер уже є у клієнта, з яким працює Олена Коваль.',
+    ])
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals).toHaveLength(1 + fakeDealsApi().deals.length)
+  })
 
   it('новая организация создаётся из поиска и уходит в POST; пустые поля не отправляются', async () => {
     const { api, form } = await openDialog()
@@ -393,7 +507,7 @@ describe('окно «Нова угода»: повтор после потеря
 
   it('сервер отказал — тот же запрос уходит с новым ключом и проходит, когда причины больше нет', async () => {
     const api = fakeDealsApi([])
-    api.failNext = new DealsApiError(409, 'CONTACT_OUT_OF_SCOPE', {})
+    api.failNext = new DealsApiError(403, 'PERMISSION_DENIED')
     const { form } = await openDialog({ api })
     await chooseMarko(form)
     submit()
@@ -492,6 +606,7 @@ describe('окно «Нова угода»: предложенное назва�
         firstName,
         lastName,
         phones: ['+380677654321'],
+        emails: ['olena@example.com'],
         organizationId: null,
       },
     ]

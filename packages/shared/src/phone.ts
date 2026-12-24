@@ -1,4 +1,4 @@
-import { parsePhoneNumberFromString } from 'libphonenumber-js'
+import { parsePhoneNumberFromString, validatePhoneNumberLength } from 'libphonenumber-js'
 import { hasNul } from './nul.ts'
 
 // Телефон и email контакта. Номер хранится и показывается так, как его ввели, страна не
@@ -131,6 +131,40 @@ export function internationalPhone(input: string): string | null {
   return key?.startsWith('+') && validNumber(key.slice(1)) === key ? key : null
 }
 
+/**
+ * Номер без добавочного и без второго номера («032 212 34 56 доб. 12» — «032 212 34 56»): те же
+ * знаки, что в hasExtension.
+ */
+const mainPart = (text: string) => /^\D*(?:\d[^\p{L}#*,;/]*)?/u.exec(text)?.[0] ?? ''
+
+/**
+ * Что набирать по ссылке `tel:` (тикет crm-deals/19): международный вид, если он известен, иначе
+ * цифры как введены. Добавочный не входит: его цифры слились бы с номером. null — цифр нет.
+ */
+export const phoneDial = (input: string): string | null => phoneKey(mainPart(plain(input)))
+
+/**
+ * Номер похож на неполный: подсказка под полем, записать такой номер можно (тикет crm-deals/19).
+ * - с кодом страны — короче, чем бывают номера этой страны;
+ * - без кода — меньше 9 цифр, украинский мобильный («067…») без одной цифры или «380» и меньше 9
+ *   цифр.
+ * Добавочный не считается. Лишняя цифра — не «неполный»: подсказки нет.
+ */
+export function isPhoneIncomplete(input: string): boolean {
+  const key = phoneDial(input)
+  if (key === null) return false
+  const digits = key.replace('+', '')
+  if (key.startsWith('+')) {
+    if (validNumber(digits) !== null) return false
+    const length = validatePhoneNumberLength(key)
+    const short = digits.length < PHONE_LINK_DIGITS
+    return short || length === 'TOO_SHORT' || length === 'INVALID_LENGTH'
+  }
+  if (digits.length < PHONE_LINK_DIGITS) return true
+  const mobile = UA_MOBILE_CODES.includes(digits.slice(0, 3)) && digits.length < 10
+  return mobile || (digits.startsWith('380') && digits.length < 12)
+}
+
 /** Строка поиска или условия — номер телефона, а не текст: цифры, «+» и разделители. */
 export const isPhoneLike = (text: string): boolean => /^[\d\s+().-]+$/.test(text) && /\d/.test(text)
 
@@ -160,8 +194,8 @@ export function phoneSpellings(key: string): string[] {
 
 /**
  * Телефон в E.164 (`+380671234567`) или null, если строка — не номер телефона. Номер без кода
- * страны считается украинским: так по-прежнему разбирают номер загрузка из Pipedrive (до тикета
- * crm-pipedrive-sync/35) и формы (до crm-deals/19).
+ * страны считается украинским: так по-прежнему разбирает номер загрузка из Pipedrive (до тикета
+ * crm-pipedrive-sync/35).
  * Контакт хранит номер как введён и сравнивает номера по phoneKey.
  *
  * shortcut: проверка по длине номера (метаданные libphonenumber-js «min»), а не по шаблонам

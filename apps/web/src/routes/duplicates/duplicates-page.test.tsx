@@ -118,7 +118,8 @@ describe('экран «Дублі»', () => {
   it('телефоны записи — в элементах без переноса, в группе и в окне слияния', async () => {
     const records = [
       { ...contact(1, 'Олена', '2026-01-01T00:00:00.000Z'), emails: ['olena@example.com'] },
-      contact(2, 'Олена', '2025-06-01T00:00:00.000Z', ['+380671234567', '+380501112233']),
+      // Номер без «+» — как введён (тикет crm-deals/19).
+      contact(2, 'Олена', '2025-06-01T00:00:00.000Z', ['+380671234567', '050 111-22-33']),
     ]
     const pair: DuplicateGroup = {
       ...THREE,
@@ -136,7 +137,7 @@ describe('экран «Дублі»', () => {
     const group = await screen.findByRole('article', { name: 'Група схожих записів: 2' })
     expect(shown(group).slice(0, 2)).toEqual([
       { text: '+380671234567 · olena@example.com', phones: ['+380671234567'] },
-      { text: '+380671234567 · +380501112233', phones: ['+380671234567', '+380501112233'] },
+      { text: '+380671234567 · 050 111-22-33', phones: ['+380671234567', '050 111-22-33'] },
     ])
 
     fireEvent.click(within(group).getAllByRole('button', { name: /^Об'єднати/ })[0] as HTMLElement)
@@ -144,10 +145,10 @@ describe('экран «Дублі»', () => {
     const kept = shown(dialog).slice(0, 2)
     expect(kept.map((record) => record.phones)).toEqual([
       ['+380671234567'],
-      ['+380671234567', '+380501112233'],
+      ['+380671234567', '050 111-22-33'],
     ])
     expect(kept[0]?.text).toMatch(/ · \+380671234567 · olena@example\.com$/)
-    expect(kept[1]?.text).toMatch(/ · \+380671234567 · \+380501112233$/)
+    expect(kept[1]?.text).toMatch(/ · \+380671234567 · 050 111-22-33$/)
   })
 
   it("«Об'єднати» группу из трёх: предпросмотр, два слияния в выбранную, откат каждого", async () => {
