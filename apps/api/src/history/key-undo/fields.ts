@@ -84,6 +84,8 @@ interface ColumnField {
   withStatus?: true
   /** Что ещё записать вместе с полем: столбец, который без него не бывает заполнен. */
   alongside?: RawBuilder<unknown>
+  /** То же, когда прежнее значение столбца — в самой истории записи `id` (откат `ctx.undoId`). */
+  recorded?: (id: string, ctx: UndoContext) => RawBuilder<unknown>
 }
 
 interface ColumnFields {
@@ -197,6 +199,7 @@ export function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
         if (before === value) continue
         sets.push(sql`${sql.ref(spec.column)} = ${value}`)
         if (spec.alongside) sets.push(spec.alongside)
+        if (spec.recorded) sets.push(spec.recorded(id, ctx))
         changes.push({ field, before, after: value })
       }
       if (changes.length === 0) return
@@ -411,6 +414,19 @@ const closingDate = (column: string): ColumnField => ({
   withStatus: true,
 })
 
+/**
+ * Отметка «сумму указали явно» (deal.amount_entered, тикет crm-fields/11), какой она была до первой
+ * правки суммы откатываемых операций. У строк истории до миграции 0089 её нет — остаётся нынешняя. В
+ * историю самого отката отметка не пишется: откат не откатывают.
+ */
+const amountEnteredBefore = (id: string, ctx: UndoContext) => sql`amount_entered = coalesce((
+  select c.amount_entered from change_log c
+  join history_operation o on o.id = c.operation_id and o.undone_by = ${ctx.undoId}
+  where c.entity_type = 'deal' and c.entity_id = ${id} and c.field = 'amount'
+  order by coalesce(c.recorded_at, c.occurred_at), c.id
+  limit 1
+), amount_entered)`
+
 /** Название, сумма, валюта, даты и организация сделки. */
 export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'deal',
@@ -421,6 +437,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
       // numeric приходит из базы строкой, а в истории и ответах API сумма — число.
       read: Number,
       valid: (value) => typeof value === 'number' && value >= 0 && value <= MAX_AMOUNT,
+      recorded: amountEnteredBefore,
     },
     currency: {
       column: 'currency',

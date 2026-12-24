@@ -62,6 +62,11 @@ export interface FieldChange {
    * только номера, а отмена возвращает номер вместе с подписью. В ответах API их нет.
    */
   phoneLabels?: Record<string, string>
+  /**
+   * Отметка «сумму указали явно» (deal.amount_entered) до правки суммы сделки (тикет crm-fields/11):
+   * отмена возвращает её вместе с суммой. В ответах API её нет.
+   */
+  amountEntered?: boolean
 }
 
 /**
@@ -139,6 +144,7 @@ function changeRow(
     before: JSON.stringify(change.before ?? null),
     after: JSON.stringify(change.after ?? null),
     phone_labels: change.phoneLabels ? JSON.stringify(change.phoneLabels) : null,
+    amount_entered: change.amountEntered ?? null,
   }
 }
 

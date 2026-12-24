@@ -25,7 +25,7 @@ import { DEAL_CONTACT_DEPENDENTS } from './deals/dependents.ts'
 import { dealListRoutes } from './deals/list-routes.ts'
 import { isDealCreate, MAX_NEW_DEAL_BODY_BYTES } from './deals/openapi.ts'
 import { stageEntriesRoutes } from './deals/stage-entries.ts'
-import { CUSTOM_FIELD_REQUIREMENTS, type StageRequirements } from './deals/stage-requirements.ts'
+import { STAGE_FIELD_REQUIREMENTS, type StageRequirements } from './deals/stage-requirements.ts'
 import { duplicatesRoutes } from './duplicates/routes.ts'
 import type { WebhookDeliveryOptions } from './events/deliver.ts'
 import { type FieldsDeps, NO_FIELD_JOBS } from './fields/common.ts'
@@ -279,7 +279,7 @@ export function createApp({
   stageDeals = OPEN_STAGE_DEALS,
   contactDependents = DEAL_CONTACT_DEPENDENTS,
   storage = NO_FILE_STORAGE,
-  stageRequirements = CUSTOM_FIELD_REQUIREMENTS,
+  stageRequirements = STAGE_FIELD_REQUIREMENTS,
   fields = NO_FIELD_JOBS,
   rateLimit,
   webhooks = NO_WEBHOOKS,

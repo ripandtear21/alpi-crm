@@ -210,11 +210,12 @@ export const moveDeals = dealChange<{ target: MoveTarget; custom: CustomValues }
     return problemFrom(place) ?? customProblem(input, custom)
   },
   change: (ctx, id, { target, custom }) =>
-    placeInPipeline(ctx, id, target, (row) =>
-      Object.fromEntries(
-        Object.entries(custom).filter(([code]) => customValue(row.custom, code) === null),
-      ),
-    ),
+    placeInPipeline(ctx, id, target, {
+      custom: (row) =>
+        Object.fromEntries(
+          Object.entries(custom).filter(([code]) => customValue(row.custom, code) === null),
+        ),
+    }),
 })
 
 export const createDealsTask: BulkAction = {

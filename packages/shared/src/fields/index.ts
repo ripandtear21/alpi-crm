@@ -1,4 +1,5 @@
 import { can, type FieldGroupAccess, type Resource, type RolePermissions } from '../permissions.ts'
+import type { MissingSystemField } from './system.ts'
 import { transliterateUk } from './transliterate.ts'
 
 // Конструктор полей (эпик crm-fields, тикет 01; spec.md MVP, раздел 3.3): группы полей,
@@ -7,6 +8,7 @@ import { transliterateUk } from './transliterate.ts'
 // (проверка запроса); база держит те же правила своими ограничениями
 // (packages/db/migrations/0016_fields.ts — снимок списков отсюда).
 
+export * from './system.ts'
 export { transliterateUk } from './transliterate.ts'
 export * from './values.ts'
 
@@ -370,4 +372,9 @@ export interface RequiredFieldsMissing {
   names: RequiredFieldName[]
   /** Сколько ещё незаполненных полей в группах, скрытых от роли. */
   hiddenCount: number
+  /**
+   * Незаполненные системные поля сделки (тикет crm-fields/11), только у STAGE_REQUIREMENTS_MISSING; нет
+   * таких — ключа нет. Значений и записей здесь нет.
+   */
+  system?: MissingSystemField[]
 }

@@ -530,6 +530,11 @@ export interface ChangeLogTable {
    */
   phone_labels: ColumnType<Record<string, string> | null, string | null | undefined, never>
   /**
+   * Отметка `deal.amount_entered` до правки суммы (migrations/0089_required_system_fields.ts): только у
+   * поля `amount` сделки. null — неизвестна: строка записана раньше или пришла из Pipedrive.
+   */
+  amount_entered: ColumnType<boolean | null, boolean | null | undefined, never>
+  /**
    * Операция, которой сделано изменение (migrations/0031_history_operation.ts); null — ручная
    * правка, приём регистраций, система. Ставит триггер из описания операции в транзакции
    * (apps/api/src/history): при вставке не передаётся, не меняется.
@@ -694,6 +699,11 @@ export interface DealTable {
   lost_comment: string | null
   /** numeric(14, 2): читается строкой, пишется числом или строкой. */
   amount: ColumnType<string, number | string | undefined, number | string>
+  /**
+   * Сумму указали явно, в том числе 0 (migrations/0089_required_system_fields.ts): так «указали 0»
+   * отличается от «не указали». Наружу не отдаётся.
+   */
+  amount_entered: Generated<boolean>
   /** 'EUR' | 'UAH' | 'USD'. */
   currency: Generated<string>
   owner_id: string | null
@@ -1041,6 +1051,15 @@ export interface FieldRequiredStageTable {
   pipeline_id: string
   stage_id: string | null
   required: Generated<'stages'>
+}
+
+/** Системное поле сделки, обязательное с этапа: `stage_id` null — только при выигрыше. */
+export interface SystemFieldRequiredStageTable {
+  project_id: string
+  pipeline_id: string
+  /** Код из REQUIRABLE_SYSTEM_FIELDS (packages/shared/src/fields/system.ts). */
+  field: string
+  stage_id: string | null
 }
 
 /** Вариант списка: id стабилен, удаления нет — только архив. */
@@ -1744,6 +1763,7 @@ export interface Database {
   field_definition: FieldDefinitionTable
   field_pipeline: FieldPipelineTable
   field_required_stage: FieldRequiredStageTable
+  system_field_required_stage: SystemFieldRequiredStageTable
   field_option: FieldOptionTable
   custom_value: CustomValueTable
   pipeline_card_field: PipelineCardFieldTable
