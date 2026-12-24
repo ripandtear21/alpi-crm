@@ -62,8 +62,11 @@ import './timeline.css'
 // значком типа и результатом; невыполненные — в блоке «Фокус» (focus.tsx, проп `focus`).
 //
 // Права приходят пропсами — их считает экран записи: менять запись (добавлять, менять и удалять
-// свои заметки и файлы) и «удалять» эту часть системы (чужие). Сервер проверяет каждый запрос
-// сам; кнопки без права просто не показываются.
+// свои заметки и файлы) и «удалять» эту часть системы (удалять чужие файлы, менять и удалять чужие
+// заметки). Сервер проверяет каждый запрос сам; кнопки без права просто не показываются.
+//
+// Изменённая заметка (тикет crm-deals/30): автор прежний, рядом — «Змінив X» и когда (NoteEdited), под
+// текстом — «Попередні версії» (NoteVersions). Удалённая заметка уходит в корзину проекта.
 //
 // Изменение, сделанное откатом операции (тикет crm-history/07), помечено «скасування операції X»
 // со ссылкой на «Налаштування → Історія операцій»; автор строки — тот, кто откатил.
@@ -94,15 +97,21 @@ export function timelineQueryKey(projectId: string, entity: TimelineEntity, id: 
 /** Запись ленты: клиент, проект, вид и id — всё, что нужно запросам её заметок. */
 export type TimelineRecord = Pick<TimelineProps, 'api' | 'projectId' | 'entity' | 'id'>
 
-/**
- * Право менять запись для блока из пропа `focus` («Фокус», focus.tsx): экраны считают его для
- * ленты (`canWrite`), «Фокус» читает его отсюда — один расчёт на экран. Вне ленты — false.
- */
-const CanWriteContext = createContext(false)
+type TimelineRights = Pick<TimelineProps, 'canWrite' | 'canDeleteOthers'>
 
-export function useTimelineCanWrite(): boolean {
-  return useContext(CanWriteContext)
+/**
+ * Права на запись для блока из пропа `focus` («Фокус», focus.tsx): экраны считают их для ленты,
+ * «Фокус» читает их отсюда — один расчёт на экран. Вне ленты прав нет.
+ */
+const RightsContext = createContext<TimelineRights>({ canWrite: false, canDeleteOthers: false })
+
+export function useTimelineRights(): TimelineRights {
+  return useContext(RightsContext)
 }
+
+/** Своё меняет и удаляет тот, кто может менять запись; чужое — право «удалять». */
+export const canChange = (own: boolean, { canWrite, canDeleteOthers }: TimelineRights): boolean =>
+  own ? canWrite : canDeleteOthers
 
 /** Закреплённые заметки записи: один запрос на «Фокус», булавки «Історії» и счётчик. */
 export function usePinnedNotes({ api, projectId, entity, id }: TimelineRecord) {
@@ -152,7 +161,7 @@ export interface TimelineProps {
   permissions?: RolePermissions
   /** Можно менять запись: добавлять заметки и файлы, менять и удалять свои. */
   canWrite: boolean
-  /** Право «удалять» эту часть системы: чужие заметки и файлы. */
+  /** Право «удалять» эту часть системы: менять и удалять чужие заметки, удалять чужие файлы. */
   canDeleteOthers: boolean
   /**
    * Текст изменения поля записи; без него или если он вернул null — «поле: было → стало»
@@ -173,6 +182,8 @@ export function Timeline(props: TimelineProps) {
   const [filter, setFilter] = useState<Filter>('all')
   const queryClient = useQueryClient()
   const root = timelineQueryKey(props.projectId, props.entity, props.id)
+  const { canWrite, canDeleteOthers } = props
+  const rights = useMemo(() => ({ canWrite, canDeleteOthers }), [canWrite, canDeleteOthers])
   const refresh = () => queryClient.invalidateQueries({ queryKey: root })
   const pages = useHistoryPages(props, filter, root)
   // Числа приходят с первой страницей выбранного фильтра; пока грузится страница другого
@@ -185,7 +196,7 @@ export function Timeline(props: TimelineProps) {
   return (
     <div className="timeline">
       {props.canWrite && <Composer {...props} onAdded={refresh} />}
-      <CanWriteContext.Provider value={props.canWrite}>{props.focus}</CanWriteContext.Provider>
+      <RightsContext.Provider value={rights}>{props.focus}</RightsContext.Provider>
       <section className="timeline__history" aria-labelledby="timeline-history">
         <h2 id="timeline-history" className="timeline__title">
           {t('history')}
@@ -452,11 +463,10 @@ function TimelineRow(
 ) {
   const { t } = useTranslation('timeline')
   const format = useFormat()
-  const { item, items, pinned, currentUserId, canWrite, canDeleteOthers } = props
+  const { item, items, pinned, currentUserId } = props
   const when = format.formatDateTime(item.occurredAt)
   const own = item.actorId !== null && item.actorId === currentUserId
-  // Своё меняет и удаляет тот, кто может менять запись; чужое удаляет право «удалять».
-  const canDelete = own ? canWrite : canDeleteOthers
+  const canDelete = canChange(own, props)
   return (
     <li className={cx('timeline__item', `timeline__item--${item.kind}`)}>
       <span className="timeline__icon" aria-hidden="true">
@@ -464,7 +474,7 @@ function TimelineRow(
       </span>
       <article className="timeline__card" aria-label={t(`kind.${item.kind}`)}>
         {item.kind === 'note' && item.note && (
-          <NoteBody {...props} note={item.note} canEdit={own && canWrite} canDelete={canDelete} />
+          <NoteBody {...props} note={item.note} canChange={canDelete} />
         )}
         {item.kind === 'file' && item.file && (
           <FileBody {...props} file={item.file} canDelete={canDelete} />
@@ -507,6 +517,7 @@ function TimelineRow(
               ? t('apiKeyActor', { name: item.actorName ?? '' })
               : (item.actorName ?? t('system'))}
           </span>
+          {item.note && <NoteEdited note={item.note} />}
         </p>
       </article>
     </li>
@@ -856,6 +867,94 @@ export function NoteText({
   )
 }
 
+type NoteEditMark = Pick<Note, 'editedAt' | 'editedByName'>
+
+/** Кто и когда последним изменил текст: рядом с автором; не меняли — ничего. */
+export function NoteEdited({ note }: { note: NoteEditMark }) {
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
+  if (!note.editedAt) return null
+  const at = format.formatDateTime(note.editedAt)
+  return <span>{t('note.editedBy', { name: note.editedByName ?? t('system'), at })}</span>
+}
+
+/** «Попередні версії» изменённой заметки: прежние тексты по запросу, новые правки сверху. */
+export function NoteVersions({
+  noteId,
+  note,
+  ...record
+}: TimelineRecord & { noteId: string; note: NoteEditMark }) {
+  const { t } = useTranslation('timeline')
+  const [open, setOpen] = useState(false)
+  if (!note.editedAt) return null
+  return (
+    <>
+      <div className="timeline__actions">
+        <Button size="sm" variant="quiet" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {t('note.versions')}
+        </Button>
+      </div>
+      {open && <NoteVersionList {...record} noteId={noteId} editedAt={note.editedAt} />}
+    </>
+  )
+}
+
+function NoteVersionList({
+  noteId,
+  editedAt,
+  ...record
+}: TimelineRecord & { noteId: string; editedAt: string }) {
+  const { api, projectId, entity, id } = record
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
+  const images = useNoteImages(record)
+  // Ключ — с временем правки: после новой правки список читается заново.
+  const pages = useInfiniteQuery({
+    queryKey: [...timelineQueryKey(projectId, entity, id), 'versions', noteId, editedAt],
+    queryFn: ({ pageParam }) => api.noteVersions(projectId, entity, id, noteId, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    retry: false,
+  })
+  if (pages.isPending) return <Progress label={t('note.versionsLoading')} />
+  if (pages.isError) {
+    return (
+      <p className="ui-notice" role="alert">
+        {t('note.versionsFailed')}
+      </p>
+    )
+  }
+  return (
+    <>
+      <ol className="timeline__versions" aria-label={t('note.versions')}>
+        {pages.data.pages
+          .flatMap((page) => page.items)
+          .map((version) => (
+            <li key={version.id}>
+              <p className="timeline__meta">
+                {t('note.replacedBy', {
+                  name: version.changedByName ?? t('system'),
+                  at: format.formatDateTime(version.changedAt),
+                })}
+              </p>
+              <NoteHtml className="timeline__note" html={version.text} images={images} />
+            </li>
+          ))}
+      </ol>
+      {pages.hasNextPage && (
+        <Button
+          size="sm"
+          variant="quiet"
+          busy={pages.isFetchingNextPage}
+          onClick={() => pages.fetchNextPage()}
+        >
+          {t('more')}
+        </Button>
+      )}
+    </>
+  )
+}
+
 interface NoteEditProps extends TimelineRecord {
   noteId: string
   note: NoteStart
@@ -948,12 +1047,12 @@ function NoteBody(
     item: TimelineItem
     note: NonNullable<TimelineItem['note']>
     pinned: boolean
-    canEdit: boolean
-    canDelete: boolean
+    /** Менять и удалять эту заметку (canChange). */
+    canChange: boolean
     onChanged: () => void
   },
 ) {
-  const { api, projectId, entity, id, item, note, pinned, canWrite, canEdit, canDelete } = props
+  const { api, projectId, entity, id, item, note, pinned, canWrite, canChange } = props
   const { onChanged } = props
   const { t } = useTranslation('timeline')
   const errorText = useErrorText()
@@ -980,7 +1079,7 @@ function NoteBody(
           },
         ]
       : []),
-    ...(canDelete
+    ...(canChange
       ? [
           {
             id: 'delete',
@@ -1020,9 +1119,17 @@ function NoteBody(
         noteId={item.id}
         note={note}
       />
-      {(canEdit || menu.length > 0) && (
+      <NoteVersions
+        api={api}
+        projectId={projectId}
+        entity={entity}
+        id={id}
+        noteId={item.id}
+        note={note}
+      />
+      {(canChange || menu.length > 0) && (
         <div className="timeline__actions">
-          {canEdit && (
+          {canChange && (
             <Button size="sm" variant="quiet" onClick={() => setEditing(true)}>
               {t('note.edit')}
             </Button>

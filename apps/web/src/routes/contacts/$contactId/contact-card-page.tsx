@@ -274,6 +274,8 @@ function ContactCardScreen({
             save={async (ownerId) => {
               const saved = await api.updateContact(projectId, record.id, { ownerId })
               queryClient.setQueryData(contactKey, saved)
+              // Новый владелец меняет и видимость (тикет crm-deals/30): контакт мог закрыться.
+              void queryClient.invalidateQueries({ queryKey: contactKey })
               void refreshTimeline()
             }}
           />
@@ -326,6 +328,9 @@ function ContactCardScreen({
               contactId={record.id}
               failed={contactDeals.isError}
             />
+            {/* Владелец видит контакт без чужих сделок, задач и заявок (тикет crm-deals/30):
+                карточка говорит, что они есть, без чисел и названий. */}
+            {record.hasHiddenRecords && <p className="record-card__muted">{t('hiddenRecords')}</p>}
           </section>
           {/* Регистрации по всем сделкам контакта (тикет crm-intake/09): видны тому, кто видит
               сделки. */}
@@ -495,10 +500,11 @@ function RemoveContactDialog({
     return offlineText(failure) ?? t(`errors.${code}`, { defaultValue: t('errors.unknown') })
   }
 
-  const { deals, choices, registrations } = removal.data ?? {
+  const { deals, choices, registrations, registrationsHidden } = removal.data ?? {
     deals: [],
     choices: [],
     registrations: 0,
+    registrationsHidden: false,
   }
   // Выбранное недоступно — единственный доступный вариант.
   const choice = choices.includes(picked) ? picked : choices[0]
@@ -584,6 +590,7 @@ function RemoveContactDialog({
         </>
       )}
       {registrations > 0 && <p>{t('remove.registrations', { count: registrations })}</p>}
+      {registrationsHidden && <p>{t('remove.registrationsHidden')}</p>}
       {changed && (
         <p className="ui-notice" role="status">
           {t('remove.changed')}

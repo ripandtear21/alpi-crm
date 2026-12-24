@@ -17,7 +17,13 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
-import { decodePageCursor, encodePageCursor, isoMicros } from '../filters/page.ts'
+import {
+  afterPosition,
+  decodePageCursor,
+  encodePageCursor,
+  isoMicros,
+  timeKey,
+} from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import {
   ENTITY_COLUMN,
@@ -31,41 +37,46 @@ import {
 } from '../timeline/entity.ts'
 import { trashAttached } from '../trash/attached.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
-import { readNoteText } from './note-text.ts'
+import { editedBy } from './edited.ts'
+import { noteTextFromInput, readNoteText } from './note-text.ts'
 import { MAX_PINNED_NOTES, noteRoutes } from './openapi.ts'
 import { noteStartOf } from './start.ts'
 
 // Заметки к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
 // organizations}/:id/notes`. Читает тот, кто видит запись; добавляет — кто может её менять.
-// Заметку меняет и удаляет её автор (с правом «изменять» запись); чужую удаляет пользователь с
-// правом «удалять» эту часть системы (решено без владельца — подтвердить). Всё — в охвате
-// изменения записи.
+// Заметку меняет и удаляет её автор (с правом «изменять» запись); чужую — пользователь с правом
+// «удалять» эту часть системы (.scratch/crm-mvp/spec.md, 13.0.5, пункт 26; тикет crm-deals/30).
+// Всё — в охвате изменения записи. Автор при правке прежний, а кто и когда изменил текст последним
+// — в `editedAt` и `editedByName` (note.edited_at, edited_by; миграция 0087). Прежнее «чужую заметку
+// удалить можно, исправить нельзя» — отменено 2026-12-24, 13.0.5, тикет crm-deals/30.
 //
 // Ключ API (тикет crm-api/04): список, создание, PATCH и удаление (notes/openapi.ts). Автор
 // заметки ключа — сам ключ (note.author_api_key_id), имя автора — название ключа. Менять и
 // удалять ключ может только свою заметку, чужую — нет даже с правом «удалять» (решено без
-// владельца — подтвердить). PUT — только сессия (apps/web).
+// владельца — подтвердить; тикет crm-deals/30 это не меняет). PUT — только сессия (apps/web).
 //
 // История заметки (change_log, вид 'note'; тикет crm-history/12) — для отката правок и удалений
-// заметки ключом (тикет crm-history/13):
-// - правка ключом — строка `text` «прежний текст → новый» (текст не изменился — строки нет);
+// заметки ключом (тикет crm-history/13) и для показа прежнего текста (тикет crm-deals/30):
+// - правка — строка `text` «прежний текст → новый» (текст не изменился — строки нет);
 //   текст — очищенный HTML заметки, как в note.text (тикет crm-pipedrive-look/45): откат пишет
-//   его обратно в note.text (history/key-undo/parts.ts), простой текст потерял бы форматирование;
-// - удаление ключом кладёт заметку в корзину (trash/attached.ts, кто положил —
-//   note.deleted_by_api_key_id) и пишет `deletedAt` `null → время`; ответ тот же — 204;
+//   его обратно в note.text (history/key-undo/parts.ts), простой текст потерял бы форматирование.
+//   Её читает `GET .../notes/:noteId/history` (только сессия) — прежние тексты, новые сверху;
+// - удаление человеком и ключом кладёт заметку в корзину (trash/attached.ts, кто положил —
+//   note.deleted_by или deleted_by_api_key_id) и пишет `deletedAt` `null → время`; ответ — 204;
 // - восстановление из корзины (по сессии) — `deletedAt` «время → null» у любой заметки: возврат
 //   человеком того, что удалил ключ, — правка после операции, и откат её не трогает.
-// Так запрос ключа становится операцией истории, а заметка — затронутой ею записью (триггер
-// change_log_operation, миграция 0031). Правки и удаление по сессии не пишутся: текст заметки
-// меняет только её автор (ownedBy), операции у сессии нет; удаление по сессии стирает сразу.
-// Строки истории заметки стирает триггер базы вместе со строкой note (миграция 0034): текст не
-// живёт дольше заметки. Строки `updatedAt` и `deleted`, записанные до тикета 12, остаются.
+// Запрос ключа так становится операцией истории, а заметка — затронутой ею записью (триггер
+// change_log_operation, миграция 0031); у сессии операции нет, строки истории пишутся без неё.
+// Прежнее «правки по сессии не пишутся, удаление по сессии стирает сразу» — отменено 2026-12-24,
+// 13.0.5, тикет crm-deals/30. Строки истории заметки стирает триггер базы вместе со строкой note
+// (миграция 0034): текст не живёт дольше заметки. Строки `updatedAt` и `deleted`, записанные до
+// тикета 12, остаются.
 //
 // Закреплённые заметки (тикет crm-pipedrive-look/02; миграция 0051): `PUT` и `DELETE
 // .../notes/:noteId/pin`, `pinned: true` при создании, отбор `?pinned=`. Закрепить и открепить
 // можно любую заметку записи, не только свою, — и пользователем, и ключом: право «изменять»
-// запись (маршрут) и запись в охвате изменения; текст по-прежнему меняет только автор. Повтор
-// ничего не меняет и в журнал не пишется. Кто закрепил, не хранится: закрепление и открепление
+// запись (маршрут) и запись в охвате изменения. Повтор ничего не меняет и в журнал не пишется.
+// Кто закрепил, не хранится: закрепление и открепление
 // пишутся в журнал проекта (note.pinned, note.unpinned) с автором запроса. Это update заметки:
 // триггер deal_touch (0040) его не видит, «Час оновлення» сделки не сдвигается, событий нет.
 // Не больше MAX_PINNED_NOTES живых закреплённых у записи (заметки в корзине не считаются) —
@@ -101,6 +112,10 @@ export interface NoteView {
   authorName: string | null
   createdAt: string
   updatedAt: string
+  /** Когда текст меняли последний раз; null — не меняли (тикет crm-deals/30). */
+  editedAt: string | null
+  /** Кто изменил последним: имя пользователя или название ключа. */
+  editedByName: string | null
   /** Закреплена с этого момента; null — не закреплена (тикет crm-pipedrive-look/02). */
   pinnedAt: string | null
   /** В `text` только начало заметки (notePreview) — бывает только в списке. */
@@ -117,10 +132,25 @@ type NoteRow = Pick<
   | 'updated_at'
   | 'deleted_at'
   | 'pinned_at'
-> & { author_name: string | null; cursor_at: string }
+  | 'edited_at'
+> & { author_name: string | null; editor_name: string | null; cursor_at: string }
+
+/** Прежний текст заметки: каким он был до правки. */
+export interface NoteVersion {
+  /** Строка истории. */
+  id: string
+  /** Очищенный HTML целиком. */
+  text: string
+  /** Когда этот текст заменили и кто; null — заменила загрузка из Pipedrive. */
+  changedAt: string
+  changedByName: string | null
+}
 
 /** Сортировка заметок в курсоре (filters/page.ts): новые сверху. */
 const NOTES_SORT = 'createdAt:desc'
+
+/** Сортировка прежних текстов в курсоре: новые правки сверху. */
+const VERSIONS_SORT = 'changedAt:desc'
 
 const iso = (value: Date | string) => new Date(value).toISOString()
 
@@ -133,14 +163,16 @@ function view(row: NoteRow): NoteView {
     authorName: row.author_name,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    editedAt: row.edited_at === null ? null : iso(row.edited_at),
+    editedByName: row.editor_name,
     pinnedAt: row.pinned_at === null ? null : iso(row.pinned_at),
     truncated: false,
   }
 }
 
 /**
- * Заметки записи с именем автора (пользователя или ключа). Заметки в корзине (тикет
- * crm-history/02) не видны нигде, кроме восстановления и окончательного удаления (`trashed`).
+ * Заметки записи с именами автора и того, кто изменил последним (пользователь или ключ). Заметки
+ * в корзине (тикет crm-history/02) не видны нигде, кроме восстановления и окончательного удаления (`trashed`).
  * `start` — вместо всего текста начало для notePreview.
  */
 function selectNotes(c: Ctx, entity: EntityRef, { trashed = false, start = false } = {}) {
@@ -149,6 +181,8 @@ function selectNotes(c: Ctx, entity: EntityRef, { trashed = false, start = false
     .selectFrom('note')
     .leftJoin('user', 'user.id', 'note.author_id')
     .leftJoin('api_key', 'api_key.id', 'note.author_api_key_id')
+    .leftJoin('user as editor', 'editor.id', 'note.edited_by')
+    .leftJoin('api_key as editor_key', 'editor_key.id', 'note.edited_by_api_key_id')
     .select([
       'note.id',
       'note.author_id',
@@ -157,9 +191,11 @@ function selectNotes(c: Ctx, entity: EntityRef, { trashed = false, start = false
       'note.updated_at',
       'note.deleted_at',
       'note.pinned_at',
+      'note.edited_at',
     ])
     .select((start ? noteStartOf('note.text') : sql<string>`note.text`).as('text'))
     .select(sql<string | null>`coalesce("user".name, api_key.name)`.as('author_name'))
+    .select(sql<string | null>`coalesce(editor.name, editor_key.name)`.as('editor_name'))
     .select(isoMicros('note.created_at').as('cursor_at'))
     .where(ENTITY_COLUMN[entity.type], '=', entity.id)
     .where('note.deleted_at', trashed ? 'is not' : 'is', null)
@@ -277,6 +313,55 @@ async function getNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   return note ? ok(view(note)) : refuse(404, 'NOTE_NOT_FOUND')
 }
 
+/**
+ * Прежние тексты заметки, новые правки сверху, — с теми же правами, что сама заметка. Значение
+ * истории проходит цепочку записи (noteTextFromInput): строки до миграции 0057 — простой текст.
+ */
+async function noteHistory(c: Ctx, type: EntityType): Promise<Result<Page<NoteVersion>>> {
+  const limit = readLimit(c.req.query('limit'))
+  if (limit === undefined) return refuse(400, 'INVALID_NOTE', { path: 'limit' })
+  const rawCursor = c.req.query('cursor')
+  const cursor =
+    rawCursor === undefined ? undefined : decodePageCursor(rawCursor, VERSIONS_SORT, 'timestamptz')
+  if (rawCursor !== undefined && !cursor) return refuse(400, 'INVALID_NOTE', { path: 'cursor' })
+  const note = await getNote(c, type)
+  if (!note.ok) return note
+  const db = c.get('db')
+  const key = timeKey('l.occurred_at')
+  let query = db
+    .selectFrom('change_log as l')
+    .leftJoin('user', 'user.id', 'l.actor_id')
+    .leftJoin('api_key', 'api_key.id', 'l.actor_api_key_id')
+    .select(['l.id', 'l.before', 'l.occurred_at', key.text.as('cursor_at')])
+    .select(sql<string | null>`coalesce("user".name, api_key.name)`.as('actor_name'))
+    .where('l.entity_type', '=', 'note')
+    .where('l.entity_id', '=', note.value.id)
+    .where('l.field', '=', 'text')
+    .orderBy('l.occurred_at', 'desc')
+    .orderBy('l.id', 'desc')
+    .limit(limit + 1)
+  if (cursor) query = query.where(afterPosition(key, 'desc', 'l.id', cursor))
+  const rows = await query.execute()
+  const page = rows.slice(0, limit)
+  const versions: NoteVersion[] = []
+  for (const row of page) {
+    versions.push({
+      id: row.id,
+      text: (await noteTextFromInput(db, c.get('projectId'), row.before)) ?? '',
+      changedAt: iso(row.occurred_at),
+      changedByName: row.actor_name,
+    })
+  }
+  const last = page.at(-1)
+  return ok({
+    data: versions,
+    next_cursor:
+      rows.length > limit && last
+        ? encodePageCursor(VERSIONS_SORT, { v: last.cursor_at, id: last.id })
+        : null,
+  })
+}
+
 async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   const text = await readText(c)
   if (!text.ok) return text
@@ -309,15 +394,17 @@ async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
   )
 }
 
+/** Пользователь с правом «удалять» меняет и удаляет чужие заметки; ключ — только свои. */
+const changesOthers = (c: Ctx, type: EntityType) =>
+  c.get('actor').type === 'user' && entityCan(c, type, 'delete')
+
 /**
- * Заметка записи, которую автор запроса может менять (`action: 'edit'` — только автор) или
- * удалять (`'delete'` — автор или пользователь с правом «удалять»; ключ — только свою). Строка
- * блокируется до конца транзакции.
+ * Заметка записи, которую автор запроса может менять и удалять: свою — с правом «изменять» запись,
+ * чужую — changesOthers. Строка блокируется до конца транзакции.
  */
 async function ownNote(
   c: Ctx,
   type: EntityType,
-  action: 'edit' | 'delete',
 ): Promise<Result<{ entity: EntityRef; note: NoteRow }>> {
   // Строка записи (FOR SHARE) — до строки заметки (тикет crm-intake/12): слияние контактов и
   // сделок держит записи FOR UPDATE и потом переносит их заметки; порядок «заметка, потом
@@ -332,12 +419,8 @@ async function ownNote(
         .executeTakeFirst()
     : undefined
   if (!note) return refuse(404, 'NOTE_NOT_FOUND')
-  const allowed = ownedBy(c, note)
-    ? entityCan(c, type, 'edit')
-    : action === 'delete' && c.get('actor').type === 'user' && entityCan(c, type, 'delete')
-  if (!allowed) {
-    return refuse(403, 'PERMISSION_DENIED')
-  }
+  const allowed = ownedBy(c, note) ? entityCan(c, type, 'edit') : changesOthers(c, type)
+  if (!allowed) return refuse(403, 'PERMISSION_DENIED')
   const writable = await entityFor(c, type, entity.value.id, 'write')
   if (!writable.ok) return writable
   return ok({ entity: entity.value, note })
@@ -353,19 +436,27 @@ async function recordNoteChange(c: Ctx, id: string, change: FieldChange): Promis
 }
 
 async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
+  if (!entityCan(c, type, 'edit') && !changesOthers(c, type)) {
+    return refuse(403, 'PERMISSION_DENIED')
+  }
   const text = await readText(c)
   if (!text.ok) return text
-  const found = await ownNote(c, type, 'edit')
+  const found = await ownNote(c, type)
   if (!found.ok) return found
   const { entity, note } = found.value
-  const updatedAt = new Date()
+  const changed = note.text !== text.value
   await c
     .get('db')
     .updateTable('note')
-    .set({ text: text.value, updated_at: updatedAt })
+    .set({
+      text: text.value,
+      updated_at: new Date(),
+      // Тот же текст — не правка: прежняя отметка остаётся.
+      ...(changed ? editedBy(requestAuthor(c.get('actor'))) : {}),
+    })
     .where('id', '=', note.id)
     .execute()
-  if (c.get('actor').type === 'api_key' && note.text !== text.value) {
+  if (changed) {
     await recordNoteChange(c, note.id, { field: 'text', before: note.text, after: text.value })
   }
   return ok(
@@ -374,16 +465,11 @@ async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
 }
 
 async function deleteNote(c: Ctx, type: EntityType): Promise<Result<null>> {
-  const found = await ownNote(c, type, 'delete')
+  const found = await ownNote(c, type)
   if (!found.ok) return found
   const { id } = found.value.note
-  const actor = c.get('actor')
-  if (actor.type === 'user') {
-    await c.get('db').deleteFrom('note').where('id', '=', id).execute()
-    return ok(null)
-  }
   // Строка заблокирована в ownNote: заметка ещё жива.
-  const deletedAt = await trashAttached(c.get('db'), 'note', id, requestAuthor(actor))
+  const deletedAt = await trashAttached(c.get('db'), 'note', id, requestAuthor(c.get('actor')))
   if (!deletedAt) return refuse(404, 'NOTE_NOT_FOUND')
   await recordNoteChange(c, id, { field: 'deletedAt', before: null, after: iso(deletedAt) })
   return ok(null)
@@ -483,7 +569,8 @@ export function notesRoutes(type: EntityType) {
   app.openapi(routes.update, async (c) => respond(c, await updateNote(c, type)), hook)
   app.openapi(routes.pin, async (c) => respond(c, await pinNote(c, type, true)), hook)
   app.openapi(routes.unpin, async (c) => respond(c, await pinNote(c, type, false)), hook)
-  // Своя заметка удаляется с правом «изменять», чужая — с правом «удалять»: проверка в ownNote.
+  // Своя заметка меняется и удаляется с правом «изменять», чужая — с правом «удалять»: проверка в
+  // ownNote.
   app.openapi(
     routes.remove,
     async (c) => {
@@ -495,7 +582,10 @@ export function notesRoutes(type: EntityType) {
   // Карточка записи apps/web — PUT с теми же правилами, что PATCH; ключу закрыт.
   // Корзина (тикет crm-history/02): только по сессии, как у сделок и контактов.
   return app
-    .put('/:id/notes/:noteId', requirePermission(resource, 'edit'), async (c) =>
+    .get('/:id/notes/:noteId/history', requirePermission(resource, 'view'), async (c) =>
+      respond(c, await noteHistory(c, type)),
+    )
+    .put('/:id/notes/:noteId', requirePermission(resource, 'view'), async (c) =>
       respond(c, await updateNote(c, type)),
     )
     .post('/:id/notes/:noteId/restore', requirePermission('trash', 'edit'), async (c) =>

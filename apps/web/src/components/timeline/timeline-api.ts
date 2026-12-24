@@ -17,6 +17,9 @@ import type { Task, TaskOwner } from '../task-form/tasks-api.ts'
 // apps/api/src/notes/notes.ts): список — `…/notes?pinned=true`, закрепить — `PUT`, открепить —
 // `DELETE …/notes/:noteId/pin`. Строки ленты не знают, закреплена ли заметка: «Історія» берёт это
 // из того же списка закреплённых.
+//
+// Правка текста заметки (тикет crm-deals/30): `editedAt` и `editedByName` — когда и кто изменил
+// последним; прежние тексты — `…/notes/:noteId/history`, новые правки сверху.
 
 /** Вид записи — сегмент пути API. */
 export type TimelineEntity = 'deals' | 'contacts' | 'organizations'
@@ -38,6 +41,13 @@ export interface TimelineOperation {
   undoOf: { id: string; action: string | null } | null
 }
 
+/** Последняя правка текста заметки; не меняли — null или полей нет. */
+export interface NoteEdit {
+  editedAt?: string | null
+  /** Имя пользователя или название ключа. */
+  editedByName?: string | null
+}
+
 /** Строка ленты, как её отдаёт API: поля вида — в `change`, `note`, `file`, `task`, `webinarView`. */
 export interface TimelineItem {
   kind: TimelineKind
@@ -51,7 +61,7 @@ export interface TimelineItem {
   /** `operation` — операция истории, которой сделано изменение (тикет crm-history/07). */
   change?: { field: string; before: unknown; after: unknown; operation?: TimelineOperation }
   /** `truncated` — в `text` только начало длинной заметки; вся — `note()`. */
-  note?: { text: string; truncated: boolean; updatedAt: string }
+  note?: { text: string; truncated: boolean; updatedAt: string } & NoteEdit
   /** `url` — файл-ссылка на внешний адрес `https` (тикет crm-deals/23): без типа и размера. */
   file?: { name: string; url: string | null; contentType: string | null; size: number | null }
   task?: TimelineTask
@@ -104,7 +114,7 @@ export interface TimelineCounts {
 export const MAX_PINNED_NOTES = 100
 
 /** Заметка, как её отдают `…/notes` и `…/notes/:noteId/pin` (apps/api/src/notes/notes.ts, NoteView). */
-export interface Note {
+export interface Note extends NoteEdit {
   id: string
   text: string
   /** Автор-пользователь; null — автор ключ API. */
@@ -118,6 +128,15 @@ export interface Note {
   pinnedAt: string | null
   /** В списке закреплённых — только начало длинной заметки; вся — `note()`. */
   truncated: boolean
+}
+
+/** Прежний текст заметки (apps/api/src/notes/notes.ts, NoteVersion). */
+export interface NoteVersion {
+  id: string
+  text: string
+  /** Когда этот текст заменили и кто; null — загрузка из Pipedrive. */
+  changedAt: string
+  changedByName: string | null
 }
 
 export interface TimelinePage {
@@ -154,6 +173,14 @@ export interface TimelineApi {
   ): Promise<TimelinePage>
   /** Одна заметка целиком (тикет crm-deals/24). */
   note(projectId: string, entity: TimelineEntity, id: string, noteId: string): Promise<Note>
+  /** Прежние тексты заметки страницами, новые правки сверху. */
+  noteVersions(
+    projectId: string,
+    entity: TimelineEntity,
+    id: string,
+    noteId: string,
+    cursor?: string | null,
+  ): Promise<{ items: NoteVersion[]; nextCursor: string | null }>
   addNote(projectId: string, entity: TimelineEntity, id: string, text: string): Promise<void>
   updateNote(
     projectId: string,
@@ -207,6 +234,9 @@ const TASK_FILTER: Record<TimelineEntity, string> = {
 /** Страница списков задач и заметок — наибольшая, что принимает API (PAGE_LIMIT_MAX). */
 const PAGE_LIMIT = 200
 
+/** Прежние тексты заметки приходят целиком, поэтому страница меньше. */
+const VERSIONS_LIMIT = 20
+
 export function createTimelineApi(
   fetchImpl: typeof fetch = (...args) => fetch(...args),
 ): TimelineApi {
@@ -254,6 +284,12 @@ export function createTimelineApi(
     async note(projectId, entity, id, noteId) {
       const path = `${base(entity, id)}/notes/${encodeURIComponent(noteId)}`
       return (await (await send(projectId, 'GET', path)).json()) as Note
+    },
+    async noteVersions(projectId, entity, id, noteId, cursor) {
+      const params = new URLSearchParams({ limit: String(VERSIONS_LIMIT) })
+      if (cursor) params.set('cursor', cursor)
+      const path = `${base(entity, id)}/notes/${encodeURIComponent(noteId)}/history?${params}`
+      return readPage((await (await send(projectId, 'GET', path)).json()) as Page<NoteVersion>)
     },
     async addNote(projectId, entity, id, text) {
       await send(projectId, 'POST', `${base(entity, id)}/notes`, { json: { text } })

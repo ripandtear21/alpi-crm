@@ -15,9 +15,9 @@ import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 /**
  * Чья история: тип сущности в change_log.entity_type. 'registration' — просмотры вебинара
  * (тикет crm-intake/08); удаляется вместе с регистрацией (триггер миграции 0030). 'note' — правка
- * текста (`text`, с прежним текстом) и удаление в корзину ключом API, возврат из корзины
- * (`deletedAt`; тикет crm-history/12, notes/notes.ts); удаляется вместе с заметкой (триггер
- * миграции 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05. 'file' —
+ * текста (`text`, с прежним текстом), удаление в корзину и возврат из неё (`deletedAt`; тикеты
+ * crm-history/12, crm-deals/30, notes/notes.ts); удаляется вместе с заметкой (триггер миграции
+ * 0034). Строки `updatedAt` и `deleted` без текста — от тикета crm-history/05. 'file' —
  * файл убран в корзину ключом API и возвращён (`deletedAt`; тикет crm-integrations-api/30). 'task' —
  * задача (тикет crm-tasks/04, tasks/tasks.ts); удаляется вместе с задачей (триггер миграции 0036).
  */

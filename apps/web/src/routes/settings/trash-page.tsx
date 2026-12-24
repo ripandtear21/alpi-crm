@@ -279,6 +279,7 @@ function TrashTab({
           {(purging.registrations ?? 0) > 0 && (
             <p>{t('trash.purgeRegistrations', { count: purging.registrations })}</p>
           )}
+          {purging.registrationsHidden && <p>{t('trash.purgeRegistrationsHidden')}</p>}
         </Dialog>
       )}
     </div>
