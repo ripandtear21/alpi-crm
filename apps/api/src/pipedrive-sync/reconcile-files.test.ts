@@ -151,15 +151,20 @@ describe('временные файлы ночной сверки', () => {
   })
 
   it.each([
-    ['пропал', (file: string) => rmSync(file)],
-    ['обрезан', (file: string) => truncateSync(file, 2000)],
-  ])('файл сделок %s — сверка остановлена до корзины', async (what, spoil) => {
-    const base = await changedBase(what === 'пропал' ? 'files_lost' : 'files_cut')
+    ['целиком пропал', 'files_lost', 1, (file: string) => rmSync(file)],
+    ['целиком обрезан', 'files_cut', 1, (file: string) => truncateSync(file, 2000)],
+    ['без полей пропал', 'files_lost_short', 0, (file: string) => rmSync(file)],
+    ['без полей обрезан', 'files_cut_short', 0, (file: string) => truncateSync(file, 2000)],
+  ])('файл сделок %s — сверка остановлена до корзины', async (_, name, which, spoil) => {
+    const base = await changedBase(name)
     const before = await deals(base)
     const client = beforeNotes(base, async () => {
       const [dir = ''] = await folders(base)
-      const file = filesOf(dir).find((path) => path.endsWith('deals.jsonl')) ?? ''
-      spoil(file)
+      // Короткий файл меньше полного.
+      const files = filesOf(dir).filter((path) => path.endsWith('deals.jsonl'))
+      files.sort((a, b) => statSync(a).size - statSync(b).size)
+      expect(files).toHaveLength(2)
+      spoil(files[which] ?? '')
     })
     await expect(reconcile(base, { client })).rejects.toThrow(
       'Временный файл списка deals пропал или изменился',

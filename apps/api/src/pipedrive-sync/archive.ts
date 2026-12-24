@@ -378,20 +378,30 @@ function parseLine(run: string, list: ArchiveList, { n, text }: Line): unknown {
   }
 }
 
+/** id записи из начала строки, без разбора JSON; первое поле — не id: null. */
+function lineId(text: string): number | null {
+  const found = /^\{"id":(\d{1,15})[,}]/.exec(text)
+  return found ? Number(found[1]) : null
+}
+
 /**
  * Записи списка по одной, без первых `skip`; файла нет — ни одной. Строка не JSON — ошибка с её
- * номером, без текста.
+ * номером, без текста. `only` — остальные записи можно не отдавать: строки, чей id видно в начале, не
+ * разбираются. Разбор — почти всё время чтения.
  */
 export async function* listItems(
   root: string,
   run: string,
   list: ArchiveList,
   skip = 0,
+  only?: ReadonlySet<number>,
 ): AsyncGenerator<unknown> {
   let passed = 0
   for await (const line of listLines(root, run, list)) {
     passed += 1
-    if (passed > skip) yield parseLine(run, list, line)
+    if (passed <= skip) continue
+    const id = only ? lineId(line.text) : null
+    if (id === null || only?.has(id)) yield parseLine(run, list, line)
   }
 }
 

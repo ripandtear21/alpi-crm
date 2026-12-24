@@ -10,6 +10,7 @@ import {
   type ArchiveList,
   createRun,
   extendList,
+  hasList,
   type ListLookup,
   listsStamp,
   lookupList,
@@ -17,13 +18,16 @@ import {
 } from './archive.ts'
 import { defaultProjectId } from './contacts.ts'
 import { LONG_LISTS, recordId } from './entities.ts'
+import { CUSTOM_FIELDS_KEY } from './fields.ts'
 import { DISK_ENTITY, NO_DISK_SPACE } from './issues.ts'
 import { raiseIssue, resolveIssue } from './links.ts'
-import { type LoadArchive, loadArchive } from './load-archive.ts'
+import { type ArchiveOptions, type LoadArchive, loadArchive } from './load-archive.ts'
 
 // Временные файлы ночной сверки (тикет crm-pipedrive-sync/40): длинные списки Pipedrive лежат в них, а не в
 // памяти, и читаются по записи — тем же архивом, что у загрузки (load-archive.ts).
 //
+// - Сделки, контакты и организации лежат дважды: целиком и без пользовательских полей. Сверка проходит
+//   сделки больше десяти раз, а сами поля нужны трём проходам; разбор JSON — почти всё время чтения.
 // - Это данные клиентов: папка 0700, файлы 0600, содержимое в журнал не пишется. Папка своя у каждого
 //   запуска (mkdtemp), поэтому две сверки не читают одну.
 // - Папка удаляется после сверки, после ошибки и при остановке процесса сигналом. Процесс убили сразу — её
@@ -44,6 +48,12 @@ export interface DiskOptions {
   /** Свободное место на диске папки, байт; подменяется в тестах. */
   freeBytes?: (dir: string) => Promise<number>
 }
+
+/** Списки записей с `custom_fields`: у них есть и короткий файл. */
+const WITH_CUSTOM: ReadonlySet<ArchiveList> = new Set(['deals', 'persons', 'organizations'])
+/** Запись без `custom_fields`: в файл поле undefined не пишется. */
+const withoutCustom = (raw: unknown) =>
+  typeof raw === 'object' && raw !== null ? { ...raw, [CUSTOM_FIELDS_KEY]: undefined } : raw
 
 interface FilesOptions extends DiskOptions {
   db: Kysely<Database>
@@ -163,38 +173,51 @@ async function openFiles(opts: FilesOptions, root: string): Promise<ReconcileFil
     if (free < min) throw new NoDiskSpace(`свободно ${free} МБ, нужно оставить ${min} МБ`)
   }
   await checkDisk()
-  const options = { append: extendList, beforePage: checkDisk }
-  const run = await createRun(root, opts.now())
-  const lists = checkedLists(loadArchive(root, run, '', options), root, run)
+  const folder = async (onPage: ArchiveOptions['onPage']) => {
+    const run = await createRun(root, opts.now())
+    return { run, archive: loadArchive(root, run, '', { append: extendList, onPage }) }
+  }
+  const short = await folder(undefined)
+  const briefs = checkedLists(short.archive, root, short.run)
+  const full = await folder(async (list, items) => {
+    await checkDisk()
+    if (WITH_CUSTOM.has(list)) await briefs.archive.extend(list, items.map(withoutCustom))
+  })
+  const lists = checkedLists(full.archive, root, full.run)
 
   // Прочитанное по id: удалённых в Pipedrive бывает много, а ответ о сделке — килобайты.
-  const answersRun = await createRun(root, opts.now())
-  const answers = loadArchive(root, answersRun, '', options)
+  const answers = await folder(checkDisk)
   const listOf = { contact: 'persons', deal: 'deals' } as const
   const missing = { contact: new Set<number>(), deal: new Set<number>() }
   const kept = { contact: new Set<number>(), deal: new Set<number>() }
   const lookups = new Map<string, Promise<ListLookup>>()
   return {
-    lists: lists.archive,
+    lists: {
+      ...lists.archive,
+      brief: (list) => (WITH_CUSTOM.has(list) ? briefs : lists).archive.items(list, 0),
+    },
     async keepAnswer(entity, id, raw) {
       if (raw === null) {
         missing[entity].add(id)
         return
       }
-      await answers.extend(listOf[entity], [raw])
+      await answers.archive.extend(listOf[entity], [raw])
       kept[entity].add(id)
       lookups.delete(entity)
     },
     async answer(entity, id) {
       if (missing[entity].has(id)) return null
       if (!kept[entity].has(id)) return undefined
-      const lookup =
-        lookups.get(entity) ?? lookupList(root, answersRun, listOf[entity], recordId)
+      const lookup = lookups.get(entity) ?? lookupList(root, answers.run, listOf[entity], recordId)
       lookups.set(entity, lookup)
       return (await (await lookup)(new Set([id])))[0]
     },
     async dropExcept(keep) {
-      for (const list of LONG_LISTS) if (!keep.has(list)) await lists.drop(list)
+      for (const list of LONG_LISTS) {
+        if (keep.has(list)) continue
+        await lists.drop(list)
+        await briefs.drop(list)
+      }
     },
   }
 }
@@ -205,6 +228,8 @@ function checkedLists(archive: LoadArchive, root: string, run: string) {
   const written = new Map<ArchiveList, string | null>()
   const stamp = (list: ArchiveList) => listsStamp(root, run, [list])
   const check = async (list: ArchiveList) => {
+    // Файла ещё не было: первая дозапись его создаст.
+    if (!written.has(list) && !(await hasList(root, run, list))) return
     if (written.get(list) === (await stamp(list))) return
     throw new ArchiveError(
       `Временный файл списка ${list} пропал или изменился: сверка остановлена, по нему ничего не удаляется`,
@@ -212,10 +237,10 @@ function checkedLists(archive: LoadArchive, root: string, run: string) {
   }
   const checked: LoadArchive = {
     ...archive,
-    async *items(list, skip) {
+    async *items(list, skip, only) {
       if (written.get(list) === null) return
       await check(list)
-      yield* archive.items(list, skip)
+      yield* archive.items(list, skip, only)
       await check(list)
     },
     count: async (list) => (written.get(list) === null ? 0 : archive.count(list)),

@@ -287,7 +287,7 @@ async function withSkippedDeals(
   const pipelines = await ctx.skippedPipelines()
   if (pipelines.size === 0) return ctx
   const known = new Set<number | null>()
-  for await (const raw of ctx.items('deals')) known.add(recordId(raw))
+  for await (const raw of ctx.brief('deals')) known.add(recordId(raw))
   const skippedDeals = new Set(await ctx.skippedDeals())
   for (const raw of raws) {
     const id = idField(raw, 'deal_id')

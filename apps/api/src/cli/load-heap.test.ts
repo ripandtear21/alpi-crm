@@ -52,7 +52,9 @@ describe.skipIf(process.platform === 'win32')('предел кучи', () => {
     for (const command of LIMITED) {
       const { status, stdout, stderr } = start([command], heap)
       expect([status, stdout]).toEqual([1, ''])
-      expect(stderr).toContain(`${LOAD_HEAP_ENV} — предел памяти загрузки, пробного прогона и сверки`)
+      expect(stderr).toContain(
+        `${LOAD_HEAP_ENV} — предел памяти загрузки, пробного прогона и сверки`,
+      )
     }
     expect(start(['route'], heap).status).toBe(0)
   })

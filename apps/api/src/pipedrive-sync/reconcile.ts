@@ -470,7 +470,7 @@ async function completeList(
   const { complete, unread } = await unlistedRecords(opts, entity, {
     listed: async () => {
       const ids = new Set<number | null>()
-      for await (const raw of ctx.items(list)) ids.add(recordId(raw))
+      for await (const raw of ctx.brief(list)) ids.add(recordId(raw))
       return ids
     },
     read: async (id) => {
@@ -533,7 +533,7 @@ async function confirmReturned(
     return found.some((c) => c.trashedBySync && c.updatedAt !== null && isNewer(c.updatedAt, time))
   }
   const answers = new Map<number, unknown>()
-  for await (const part of inParts(ctx.items(list), COPIES_STEP)) {
+  for await (const part of inParts(ctx.brief(list), COPIES_STEP)) {
     const copies = await crmCopies(opts.db, entity, part)
     for (const raw of part) {
       const id = recordId(raw)
@@ -563,7 +563,7 @@ async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<u
   const routes = await ctx.routes()
   const stale: unknown[] = []
   const differing: unknown[] = []
-  for await (const part of inParts(ctx.items('deals'), COPIES_STEP)) {
+  for await (const part of inParts(ctx.brief('deals'), COPIES_STEP)) {
     const copies = await crmCopies(opts.db, 'deal', part)
     const counts = await participantCounts(opts.db, ctx.projects, copies)
     for (const raw of part) {
@@ -675,7 +675,7 @@ async function compare(
   /** id всего списка. */
   const listed = new Set<number>()
   const toWrite = new Set<number>()
-  for await (const part of inParts(ctx.items(list), COPIES_STEP)) {
+  for await (const part of inParts(ctx.brief(list), COPIES_STEP)) {
     const copies = await crmCopies(opts.db, entity, part)
     const returned = await returnedContact(ctx, entity, part, copies)
     for (const raw of part) {
