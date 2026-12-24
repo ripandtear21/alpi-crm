@@ -162,7 +162,7 @@ export function NoteEditForm(props: NoteEditProps) {
 
 ## 9. Откат миграции отказывает, а не обрезает
 
-Code: `packages/db/migrations/0073_task_note_length.ts:24-36` · key lines: 26, 29
+Code: `packages/db/migrations/0071_task_note_length.ts:24-36` · key lines: 26, 29
 ```ts
 export async function down(db: Kysely<unknown>): Promise<void> {
   const { rows } = await sql<{ count: string }>`
@@ -171,7 +171,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const over = Number(rows[0]?.count ?? 0)
   if (over > 0) {
     throw new Error(
-      `0073_task_note_length down: ${over} заметок задач длиннее 20 000 символов — предел ` +
+      `0071_task_note_length down: ${over} заметок задач длиннее 20 000 символов — предел ` +
         '20 000 не вернуть; сократите их и повторите откат',
     )
   }

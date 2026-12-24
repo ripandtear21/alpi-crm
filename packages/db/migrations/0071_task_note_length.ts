@@ -28,7 +28,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const over = Number(rows[0]?.count ?? 0)
   if (over > 0) {
     throw new Error(
-      `0073_task_note_length down: ${over} заметок задач длиннее 20 000 символов — предел ` +
+      `0071_task_note_length down: ${over} заметок задач длиннее 20 000 символов — предел ` +
         '20 000 не вернуть; сократите их и повторите откат',
     )
   }

@@ -5,18 +5,18 @@ import { createMigrator } from './migrate.ts'
 import { createProject } from './project.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
-// Заметка задачи до 100 000 символов (тикет crm-deals/24, миграция 0073_task_note_length): прежние
+// Заметка задачи до 100 000 символов (тикет crm-deals/24, миграция 0071_task_note_length): прежние
 // задачи целы, откат отказывает, пока есть более длинная заметка, — и у задачи в корзине. Имена —
 // выдуманные.
 
-const MIGRATION = '0073_task_note_length'
+const MIGRATION = '0071_task_note_length'
 
 describe(`предел заметки задачи (${MIGRATION})`, () => {
   let testDb: TestDatabase
   let db: Kysely<Database>
   let project: string
   let typeId: string
-  /** Миграция перед 0073: номера соседних тикетов сливаются отдельно. */
+  /** Миграция перед 0071: номера соседних тикетов сливаются отдельно. */
   let before: string
 
   beforeAll(async () => {
