@@ -2104,7 +2104,8 @@ describe('карточка сделки: слияние (тикет crm-intake/0
     const option = await within(dialog).findByRole('option', { name: new RegExp(SECOND) })
     expect(option.textContent).toBe(`${SECOND}Відкрита`)
     fireEvent.mouseDown(option)
-    await within(dialog).findByRole('region', { name: 'Що перейде' })
+    await within(dialog).findByText(/^Заповнені поля угоди/)
+    expect(within(dialog).queryByText(/контакт/i)).toBeNull()
     expect(dialog.textContent).not.toContain('null')
   })
 
