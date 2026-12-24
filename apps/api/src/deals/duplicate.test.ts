@@ -92,12 +92,17 @@ describe('копия сделки и допродажа', () => {
     return user
   }
 
-  /** Контакт, который создал `author`: охват «свои» открывает его автору. */
-  async function contact(author = admin.id): Promise<string> {
+  /** Контакт: охват «свои» открывает его автору `author` и владельцу `owner`. */
+  async function contact(author = admin.id, owner: string | null = null): Promise<string> {
     counter += 1
     const { id } = await h.owner
       .insertInto('contact')
-      .values({ project_id: project, first_name: `Клієнт ${counter}`, created_by: author })
+      .values({
+        project_id: project,
+        first_name: `Клієнт ${counter}`,
+        created_by: author,
+        owner_id: owner,
+      })
       .returning('id')
       .executeTakeFirstOrThrow()
     return id
@@ -588,11 +593,7 @@ describe('копия сделки и допродажа', () => {
           p.scopes.deals = { read: 'all', write: 'own' }
           p.scopes.contacts = scope
         })
-        const [primary, person, own] = [
-          await contact(),
-          await contact(),
-          await contact(narrow.id),
-        ]
+        const [primary, person, own] = [await contact(), await contact(), await contact(narrow.id)]
         const source = await deal({ contactId: primary })
         for (const contactId of [person, own]) {
           await send(`/deals/${source.id}/participants`, { contactId })
@@ -620,6 +621,38 @@ describe('копия сделки и допродажа', () => {
         expect(await statuses()).toEqual(before)
       },
     )
+
+    // Владелец видит свой контакт и без сделок (тикет crm-deals/30).
+    it('контакт открыт копирующему только как владельцу: в копии и допродаже он есть', async () => {
+      const holder = await member((p) => {
+        p.scopes.deals = { read: 'all', write: 'own' }
+        p.scopes.contacts = { read: 'own', write: 'own' }
+      })
+      const [primary, person] = [
+        await contact(admin.id, holder.id),
+        await contact(admin.id, holder.id),
+      ]
+      const source = await deal({ contactId: primary })
+      await send(`/deals/${source.id}/participants`, { contactId: person })
+      expect(await duplicate(source.id, holder)).toMatchObject({
+        primaryContactId: primary,
+        participants: [{ contactId: person, role: null }],
+        notCopied: ['owner'],
+      })
+      const made = await json<Copy>(await act(holder, source.id, 'upsell'), 201)
+      expect(made.primaryContactId).toBe(primary)
+
+      // Та же роль, но не владелец: контактов в копии нет.
+      const next = await member((p) => {
+        p.scopes.deals = { read: 'all', write: 'own' }
+        p.scopes.contacts = { read: 'own', write: 'own' }
+      })
+      expect(await duplicate(source.id, next)).toMatchObject({
+        primaryContactId: null,
+        participants: [],
+        notCopied: ['contact', 'participants', 'owner'],
+      })
+    })
 
     it('чужой проект, корзина и несуществующая — 404; лишнее поле в теле — 400', async () => {
       const elsewhere = await createPipeline({ inProject: other })
