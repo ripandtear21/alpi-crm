@@ -18,8 +18,9 @@ import type { ProjectPlan } from './plan.ts'
 export function addRecordOwners(project: ProjectPlan): void {
   const contactOwner = new Map<string, string>()
   for (const deal of project.deals) {
-    if (deal.ownerKey !== null && !contactOwner.has(deal.contactKey)) {
-      contactOwner.set(deal.contactKey, deal.ownerKey)
+    const { contactKey, ownerKey } = deal
+    if (contactKey !== null && ownerKey !== null && !contactOwner.has(contactKey)) {
+      contactOwner.set(contactKey, ownerKey)
     }
   }
   const organizationOwner = new Map<string, string>()

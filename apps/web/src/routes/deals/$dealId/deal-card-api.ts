@@ -57,7 +57,8 @@ export interface DealCard {
   amount: number
   currency: DealCurrency
   ownerId: string | null
-  primaryContactId: string
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
   organizationId: string | null
   wonAt: string | null
   lostAt: string | null

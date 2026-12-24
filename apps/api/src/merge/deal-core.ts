@@ -269,7 +269,7 @@ export async function undoDealMerge(
   if (refused) return refused
   // FOR SHARE: контакт не уйдёт в корзину, пока сделка возвращается (он уже заблокирован в
   // lockDeals — до сделок).
-  if (merged.primary_contact_id !== trashedContactId) {
+  if (merged.primary_contact_id !== null && merged.primary_contact_id !== trashedContactId) {
     const contact = await ctx.db
       .selectFrom('contact')
       .select('id')

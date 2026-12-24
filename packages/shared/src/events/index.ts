@@ -76,8 +76,8 @@ export interface EventDefinition {
 export const EVENT_CATALOG = {
   'deal.created': {
     entity: 'deal',
-    summary: 'Создана сделка',
-    facts: { deal_id: 'uuid', pipeline_id: 'uuid', stage_id: 'uuid', contact_id: 'uuid' },
+    summary: 'Создана сделка; contact_id — её основной контакт или null, если сделка без контакта',
+    facts: { deal_id: 'uuid', pipeline_id: 'uuid', stage_id: 'uuid', contact_id: 'uuid_or_null' },
   },
   'deal.stage_changed': {
     entity: 'deal',

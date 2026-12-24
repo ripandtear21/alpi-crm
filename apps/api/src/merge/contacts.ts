@@ -257,11 +257,11 @@ async function mergeableDeals(ctx: MergeContext, pair: MergePair): Promise<Merge
     .innerJoin('pipeline as p', 'p.id', 'd.pipeline_id')
     .select([
       'd.id',
-      'd.primary_contact_id as contactId',
       'd.owner_id as ownerId',
       'd.pipeline_id as pipelineId',
       'p.name as pipelineName',
     ])
+    .select((eb) => eb.ref('d.primary_contact_id').$notNull().as('contactId'))
     .where('d.primary_contact_id', 'in', [pair.survivorId, pair.mergedId])
     .where('d.status', '=', 'open')
     .where('d.archived_at', 'is', null)

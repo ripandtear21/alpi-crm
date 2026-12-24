@@ -128,13 +128,14 @@ export function DealCard({
           {deal.organizationName}
         </span>
       )}
-      {deal.contactName === null ? (
-        <span className="deal-card__meta">{t('card.contactHidden')}</span>
-      ) : (
-        deal.contactName !== deal.title && (
-          <span className="deal-card__meta">{deal.contactName}</span>
-        )
-      )}
+      {/* Без контакта (тикет crm-deals/20) строки нет; id есть, а имени нет — он вне доступа. */}
+      {deal.contactName === null
+        ? deal.primaryContactId !== null && (
+            <span className="deal-card__meta">{t('card.contactHidden')}</span>
+          )
+        : deal.contactName !== deal.title && (
+            <span className="deal-card__meta">{deal.contactName}</span>
+          )}
       <span className="deal-card__meta deal-card__date">
         <span className="visually-hidden">{t(`card.date.${date}`)}: </span>
         <time dateTime={dateValue}>

@@ -1,41 +1,65 @@
-import type { Database } from '@alpi/db'
 import { can } from '@alpi/shared'
-import { type Kysely, sql } from 'kysely'
-import { recordChanges } from '../change-log/record.ts'
-import type { ContactDependents, DependentsActor } from '../contacts/dependents.ts'
+import { sql } from 'kysely'
+import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import {
+  type ContactDependents,
+  DEALS_CHOICES,
+  type DealsChoice,
+  type DependentsActor,
+} from '../contacts/dependents.ts'
 import { ownerAllowed } from './scope.ts'
 
-// Сделки, где контакт основной, удаляются вместе с ним (ответ владельца, пункт 35): в корзину
-// — с той же отметкой deleted_at, что у контакта; восстановление контакта возвращает именно
-// их (решено без владельца — подтвердить). Сделки, удалённые в корзину раньше и отдельно, при
-// восстановлении контакта остаются в корзине.
+// Сделки, где удаляемый контакт основной (тикет crm-deals/20). Что с ними станет, выбирает
+// пользователь: остаются без контакта (`keep`) или уходят в корзину вместе с ним (`trash`) — с той
+// же отметкой deleted_at. Восстановление контакта возвращает удалённые вместе с ним (решено без
+// владельца — подтвердить), а оставленным — его самого: какой контакт был, помнит
+// `deal.trashed_contact_id`. Сделке уже поставили другой контакт — он остаётся. Сделки, удалённые в
+// корзину раньше и отдельно, остаются в корзине.
+// Прежнее «сделки удаляются только вместе с контактом» (ответ владельца, пункт 35) — отменено
+// 2026-12-24, 13.0.5, тикет crm-deals/20.
 //
-// С каждой сделкой пользователь делает то же, что сделал бы с ней сам, иначе отказ без
-// изменений (контакт остаётся, где был): удалить в корзину и окончательно — право «сделки:
-// удалять» и сделка в охвате изменения; восстановить — сделка в охвате изменения (право
-// «корзина: изменять» проверил маршрут контакта).
+// С каждой сделкой пользователь делает то же, что сделал бы с ней сам, иначе отказ без изменений
+// (контакт остаётся, где был): удалить в корзину — право «сделки: удалять», оставить без контакта
+// — «сделки: изменять», и в обоих случаях сделка в охвате изменения; восстановить — сделка в охвате
+// изменения (право «корзина: изменять» проверил маршрут контакта).
 //
-// Окончательное удаление контакта удаляет окончательно все сделки, где он основной (без
-// основного контакта сделки не бывает), — и удалённые вместе с ним, и удалённые раньше
-// отдельно, вместе с их историей. Из сделок, где он участник, он убирается с записью в их
-// историю (иначе его убрал бы каскад внешнего ключа без следа).
+// Окончательное удаление контакта сделок не удаляет: где он основной (удалённые вместе с ним,
+// слитые), сделка остаётся без контакта, где участник — он убирается; то и другое — с записью в
+// историю сделки (каскад внешнего ключа убрал бы его без следа). Прежнее «окончательное удаление
+// контакта стирает его сделки» — отменено 2026-12-24, 13.0.5, тикет crm-deals/20.
 //
-// Сделки, слитые с другими (тикет crm-intake/02), скрыты: в корзину с контактом не уходят и
-// из неё не возвращаются. Окончательное удаление контакта стирает и их (без основного контакта
-// сделки не бывает) — вместе с записями их слияний, так что откатить такое слияние уже нельзя.
+// Сделки, слитые с другими (тикет crm-intake/02), скрыты: в корзину с контактом не уходят, из неё
+// не возвращаются и контакт сохраняют, пока его не удалят окончательно. Скрытая, которая помнит
+// контакт, получает его при восстановлении молча — откат слияния вернёт её с ним: права на неё не
+// спрашиваются, и в счёт она не идёт.
 
 const iso = (value: Date | string) => new Date(value).toISOString()
 
 /**
- * Окончательно удаляет сделки `ids` по порядку (purge_from_trash), пропуская те, что уже ушли:
- * каждая уносит и слитые в неё. Общее для окончательного удаления контакта вручную (ниже) и
- * фоновой очистки корзины (trash/purgers.ts, CONTACT_PURGER; тикет crm-intake/12). Сделки уже
- * заблокированы вызывающим.
+ * Сделки `ids`, уже заблокированные, остаются без контакта `contactId` — с записью в историю каждой.
+ * `remember` — запомнить контакт: он в корзине, и восстановление вернёт его. Общее для корзины,
+ * окончательного удаления и фоновой очистки (trash/purgers.ts, CONTACT_PURGER).
  */
-export async function purgeDealsLeft(db: Kysely<Database>, ids: readonly string[]) {
+export async function detachContact(
+  actor: ChangeAuthor,
+  contactId: string,
+  ids: readonly string[],
+  { remember = false }: { remember?: boolean } = {},
+): Promise<void> {
+  if (ids.length === 0) return
+  await actor.db
+    .updateTable('deal')
+    .set({
+      primary_contact_id: null,
+      trashed_contact_id: remember ? contactId : null,
+      updated_at: sql`now()`,
+    })
+    .where('id', 'in', [...ids])
+    .execute()
   for (const id of ids) {
-    const left = await db.selectFrom('deal').select('id').where('id', '=', id).executeTakeFirst()
-    if (left) await sql`select purge_from_trash('deal', ${id}::uuid)`.execute(db)
+    await recordChanges(actor, { type: 'deal', id }, [
+      { field: 'primaryContactId', before: contactId, after: null },
+    ])
   }
 }
 
@@ -55,6 +79,20 @@ export function deletable(actor: DependentsActor, deals: readonly { owner_id: st
   )
 }
 
+/** Что пользователь вправе сделать с каждой из сделок удаляемого контакта; сделок нет — любое. */
+function dealsChoices(
+  actor: DependentsActor,
+  deals: readonly { owner_id: string | null }[],
+): readonly DealsChoice[] {
+  if (deals.length === 0) return DEALS_CHOICES
+  const editable =
+    can(actor.permissions, 'deals', 'edit') && deals.every((d) => writable(actor, d.owner_id))
+  return [
+    ...(editable ? ['keep' as const] : []),
+    ...(deletable(actor, deals) ? ['trash' as const] : []),
+  ]
+}
+
 /** Участники сделки — как в ответе API (store.ts, dealViews): для истории «было → стало». */
 async function participantsOf(actor: DependentsActor, dealId: string) {
   const rows = await actor.db
@@ -65,6 +103,43 @@ async function participantsOf(actor: DependentsActor, dealId: string) {
     .orderBy('contact_id')
     .execute()
   return rows.map((p) => ({ contactId: p.contact_id, role: p.role }))
+}
+
+/**
+ * Восстановленный контакт `contactId` — снова основной в сделках, которые его помнят, кроме тех, где
+ * уже другой основной или сам он теперь участник (после слияния сделок): там только стирается
+ * память. Сделки заблокированы вызывающим; возвращает, скольким не скрытым контакт вернулся.
+ */
+async function giveContactBack(actor: DependentsActor, contactId: string): Promise<number> {
+  const back = await actor.db
+    .updateTable('deal')
+    .set({ primary_contact_id: contactId, updated_at: sql`now()` })
+    .where('trashed_contact_id', '=', contactId)
+    .where('primary_contact_id', 'is', null)
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom('deal_participant as p')
+            .select('p.id')
+            .whereRef('p.deal_id', '=', 'deal.id')
+            .where('p.contact_id', '=', contactId),
+        ),
+      ),
+    )
+    .returning(['id', 'merged_into_id'])
+    .execute()
+  for (const { id } of back) {
+    await recordChanges(actor, { type: 'deal', id }, [
+      { field: 'primaryContactId', before: null, after: contactId },
+    ])
+  }
+  await actor.db
+    .updateTable('deal')
+    .set({ trashed_contact_id: null })
+    .where('trashed_contact_id', '=', contactId)
+    .execute()
+  return back.filter((deal) => deal.merged_into_id === null).length
 }
 
 export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
@@ -90,11 +165,11 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       .orderBy('created_at')
       .orderBy('id')
       .execute()
-    if (rows.length === 0) return { records: [], forbidden: false }
-    if (!deletable(actor, rows)) return { records: [], forbidden: true }
+    const choices = dealsChoices(actor, rows)
+    if (choices.length === 0) return { records: [], choices }
     return {
       records: rows.map((r) => ({ type: 'deal' as const, id: r.id, title: r.title })),
-      forbidden: false,
+      choices,
     }
   },
 
@@ -117,61 +192,75 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
     }
   },
 
+  async keep(actor, contactId, dealIds) {
+    await detachContact(actor, contactId, dealIds, { remember: true })
+  },
+
   async restore(actor, contactId) {
+    // Удалена вместе с контактом — отметка та же; у удалённой отдельно она своя.
+    const removedTogether = sql<boolean>`(
+      deal.primary_contact_id = ${contactId} and deal.merged_into_id is null
+      and deal.deleted_at = (select c.deleted_at from contact c where c.id = ${contactId})
+    )`
+    // Удалённые вместе с контактом и помнящие его — одним запросом по id: порядок блокировок.
     const deals = await actor.db
       .selectFrom('deal')
-      .select(['id', 'deleted_at', 'owner_id'])
-      .where('primary_contact_id', '=', contactId)
-      .where('merged_into_id', 'is', null)
-      .where(
-        'deleted_at',
-        '=',
-        sql<Date>`(select c.deleted_at from contact c where c.id = ${contactId})`,
-      )
+      .select(['id', 'deleted_at', 'owner_id', 'primary_contact_id', 'merged_into_id'])
+      .select(removedTogether.as('together'))
+      .where((eb) => eb.or([eb('trashed_contact_id', '=', contactId), removedTogether]))
       .orderBy('id')
       .forUpdate()
       .execute()
-    if (deals.length === 0) return null
-    if (!deals.every((d) => writable(actor, d.owner_id))) return { code: 'PERMISSION_DENIED' }
-    const ids = deals.map((d) => d.id)
-    // Открытая сделка в корзине держит свой этап (pipelines/stage-deals.ts), так что этот
-    // отказ — на случай данных, записанных в обход API: открытой на удалённом этапе сделка
-    // не встанет (триггер deal_stage_live), и лучше 409, чем 500.
-    const blocked = await actor.db
-      .selectFrom('deal as d')
-      .innerJoin('stage as s', 's.id', 'd.stage_id')
-      .select('d.id')
-      .where('d.id', 'in', ids)
-      .where('d.status', '=', 'open')
-      .where('s.deleted_at', 'is not', null)
-      .orderBy('d.id')
-      .limit(1)
-      .executeTakeFirst()
-    if (blocked) return { code: 'STAGE_DELETED', dealId: blocked.id }
-    await actor.db
-      .updateTable('deal')
-      .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
-      .where('id', 'in', ids)
-      .execute()
-    for (const deal of deals) {
-      await recordChanges(actor, { type: 'deal', id: deal.id }, [
-        { field: 'deletedAt', before: deal.deleted_at && iso(deal.deleted_at), after: null },
-      ])
+    if (deals.length === 0) return { refusal: null, returned: 0 }
+    const together = deals.filter((d) => d.together)
+    // Сделка, где уже есть основной контакт, и скрытая слиянием для пользователя не меняются: их
+    // охват не нужен.
+    const waiting = deals.filter((d) => d.primary_contact_id === null && d.merged_into_id === null)
+    if (![...together, ...waiting].every((d) => writable(actor, d.owner_id))) {
+      return { refusal: { code: 'PERMISSION_DENIED' } }
     }
-    return null
+    if (together.length > 0) {
+      const ids = together.map((d) => d.id)
+      // Открытая сделка в корзине держит свой этап (pipelines/stage-deals.ts), так что этот
+      // отказ — на случай данных, записанных в обход API: открытой на удалённом этапе сделка
+      // не встанет (триггер deal_stage_live), и лучше 409, чем 500.
+      const blocked = await actor.db
+        .selectFrom('deal as d')
+        .innerJoin('stage as s', 's.id', 'd.stage_id')
+        .select('d.id')
+        .where('d.id', 'in', ids)
+        .where('d.status', '=', 'open')
+        .where('s.deleted_at', 'is not', null)
+        .orderBy('d.id')
+        .limit(1)
+        .executeTakeFirst()
+      if (blocked) return { refusal: { code: 'STAGE_DELETED', dealId: blocked.id } }
+      await actor.db
+        .updateTable('deal')
+        .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
+        .where('id', 'in', ids)
+        .execute()
+      for (const deal of together) {
+        await recordChanges(actor, { type: 'deal', id: deal.id }, [
+          { field: 'deletedAt', before: deal.deleted_at && iso(deal.deleted_at), after: null },
+        ])
+      }
+    }
+    return { refusal: null, returned: await giveContactBack(actor, contactId) }
   },
 
   async purge(actor, contactId) {
-    // Все сделки контакта — где он основной и где участник — блокируются одним запросом по id,
-    // до первого изменения: двумя заходами (сначала где основной, потом где участник) два
-    // одновременных «стереть» контактов, участников сделок друг друга, взяли бы сделки в
-    // разном порядке — взаимоблокировка.
+    // Все сделки контакта — где он основной, где участник и что его помнят (память очистит внешний
+    // ключ) — блокируются одним запросом по id, до первого изменения: двумя заходами два
+    // одновременных «стереть» контактов, участников сделок друг друга, взяли бы сделки в разном
+    // порядке — взаимоблокировка.
     await actor.db
       .selectFrom('deal')
       .select('id')
       .where((eb) =>
         eb.or([
           eb('primary_contact_id', '=', contactId),
+          eb('trashed_contact_id', '=', contactId),
           eb.exists(
             eb
               .selectFrom('deal_participant as p')
@@ -186,18 +275,17 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       .execute()
     const deals = await actor.db
       .selectFrom('deal')
-      .select(['id', 'owner_id', 'merged_into_id'])
+      .select(['id', 'owner_id'])
       .where('primary_contact_id', '=', contactId)
       .orderBy('id')
-      .forUpdate()
       .execute()
-    if (deals.length > 0 && !deletable(actor, deals)) return { code: 'PERMISSION_DENIED' }
-    // Сначала сделки в корзине: каждая уносит и слитые в неё. Потом скрытые сделки контакта,
-    // слитые в чужие сделки, — те, что ещё остались.
-    await purgeDealsLeft(actor.db, [
-      ...deals.filter((deal) => deal.merged_into_id === null).map((deal) => deal.id),
-      ...deals.filter((deal) => deal.merged_into_id !== null).map((deal) => deal.id),
-    ])
+    // Хватает права на любой из двух исходов: до тикета crm-deals/20 здесь спрашивали «удалять».
+    if (dealsChoices(actor, deals).length === 0) return { code: 'PERMISSION_DENIED' }
+    await detachContact(
+      actor,
+      contactId,
+      deals.map((d) => d.id),
+    )
     // Сделки, где контакт участник: строки сделок блокируются (как при изменении участников в
     // deals.ts), чтобы «было» в истории не устарело до записи.
     const involved = await actor.db

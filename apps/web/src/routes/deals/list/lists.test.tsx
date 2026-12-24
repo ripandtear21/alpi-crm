@@ -129,6 +129,16 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+it('сделка без контакта (тикет crm-deals/20): строка на месте, ячейка контакта пуста и не ссылка', async () => {
+  const api = fakeListsApi({
+    deals: [fakeDealRow({ title: 'Без людини', primaryContactId: null, contactName: null })],
+  })
+  await renderAt('/deals/list', api)
+  expect(await titles()).toEqual(['Без людини'])
+  const links = within(await table()).getAllByRole('link')
+  expect(links.map((link) => link.getAttribute('href')).join()).not.toContain('/contacts/')
+})
+
 describe('счётчик и предел времени (тикет crm-build/24)', () => {
   const deals = () => fakeListsApi({ deals: [fakeDealRow({ title: 'Перша' })] })
 

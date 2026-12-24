@@ -244,6 +244,24 @@ describe('слияние контактов с откатом', () => {
     })
   })
 
+  it('сделки без контакта слияние контактов и его откат не трогают (тикет crm-deals/20)', async () => {
+    const [survivor, second] = [await createContact({}), await createContact({})]
+    const none = await ok<{ id: string }>(
+      await call(admin, 'POST', '/v1/deals', {
+        title: 'Без контакту',
+        pipelineId: (await pipeline()).id,
+      }),
+      201,
+    )
+    const stored = () =>
+      h.owner.selectFrom('deal').selectAll().where('id', '=', none.id).executeTakeFirstOrThrow()
+    const before = await stored()
+    const { merge: record } = await merged(survivor.id, second.id)
+    expect(await stored()).toEqual(before)
+    await ok(await undo(admin, record.id))
+    expect(await stored()).toEqual(before)
+  })
+
   describe('права', () => {
     it('без «контакты: изменять» — 403; на откат — тоже', async () => {
       const a = await createContact({})
@@ -1818,14 +1836,13 @@ describe('слияние контактов с откатом', () => {
       await waitForWaiters(1, 'восстановление ждёт историю')
       const purging = withProject(h.appDb, project, (trx) =>
         CONTACT_PURGER.purgeExpired(trx, new Date(Date.now() + 86_400_000)),
-      ).then(
-        () => null,
-        (error: unknown) => error,
-      )
+      ).catch((error: unknown) => error)
       await waitForWaiters(2, 'очистка ждёт строку контакта')
       await held.release()
       await ok(await restoring)
-      expect(await purging).toMatchObject({ code: 'CL001' })
+      // Очистка пропускает его и доходит до конца. Прежний отказ функции базы (CL001) срывал всю
+      // очистку проекта (тикет crm-deals/20).
+      expect(await purging).toBe(0)
       expect(await contactRow(restored.id)).toMatchObject({ deleted_at: null })
       expect(await contactRow(hidden.id)).toMatchObject({ merged_into_id: restored.id })
       expect(await rowsOf('note', restored.id)).toEqual([note.id])

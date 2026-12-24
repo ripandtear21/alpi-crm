@@ -283,7 +283,7 @@ async function withDealHistory(
   change: () => Promise<void>,
 ) {
   const ids = [...new Set(dealIds)].sort()
-  const before = new Map<string, { primaryContactId: string; participants: unknown }>()
+  const before = new Map<string, { primaryContactId: string | null; participants: unknown }>()
   for (const id of ids) {
     const deal = await actor.db
       .selectFrom('deal')

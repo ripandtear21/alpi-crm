@@ -452,7 +452,7 @@ function DealsListBody({
     contact: {
       key: 'contact',
       cell: (row) =>
-        row.contactName ? (
+        row.contactName && row.primaryContactId ? (
           <Link
             to="/p/$code/contacts/$contactId"
             params={{ code, contactId: row.primaryContactId }}

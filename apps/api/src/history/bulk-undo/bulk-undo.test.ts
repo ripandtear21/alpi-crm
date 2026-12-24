@@ -33,6 +33,7 @@ it('общий реестр отката знает поля всех массо
     'expectedCloseDate',
     'organizationId',
     'ownerId',
+    'primaryContactId',
     'stageId',
     'title',
   ])
@@ -139,7 +140,7 @@ describe('откат массовой операции со сделками', (
       )
       .returning(['id', 'primary_contact_id'])
       .execute()
-    return rows.map((row) => ({ id: row.id, contactId: row.primary_contact_id }))
+    return rows.map((row) => ({ id: row.id, contactId: row.primary_contact_id ?? '' }))
   }
 
   /** Сменить роль участника проекта A служебным подключением. */

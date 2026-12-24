@@ -76,6 +76,11 @@ export interface TrashItem {
    * корзины и путь восстановления (`/v1/<раздел>/:id/notes/:noteId/restore`). У записей — null.
    */
   record: EntityRef | null
+  /**
+   * Контакт (тикет crm-deals/20): сколько его заявок сотрётся вместе с ним при окончательном
+   * удалении. У остальных — null.
+   */
+  registrations: number | null
 }
 
 /** Страница выдачи `/api/v1` (packages/shared, Page). */
@@ -100,6 +105,8 @@ interface Row {
   deal_id?: string | null
   contact_id?: string | null
   organization_id?: string | null
+  /** Заявки контакта; у остальных нет. */
+  registrations?: number
 }
 
 /** Начало текста заметки — её название в корзине. */
@@ -232,6 +239,11 @@ async function trashRows(
         .select(['contact.id', 'contact.deleted_by'])
         .select(sql<string>`concat_ws(' ', contact.first_name, contact.last_name)`.as('title'))
         .select(key.text.as('deleted_at'))
+        .select(
+          sql<number>`(select count(*)::int from registration r where r.contact_id = contact.id)`.as(
+            'registrations',
+          ),
+        )
         .where('contact.deleted_at', 'is not', null)
         .where((eb) => contactScopePredicate(eb, permissions.scopes.contacts.read, viewer))
         .orderBy('contact.deleted_at', 'desc')
@@ -328,6 +340,7 @@ async function listTrash(c: Ctx): Promise<Result<TrashPage>> {
         new Date(row.deleted_at).getTime() + TRASH_RETENTION_DAYS * DAY_MS,
       ).toISOString(),
       record: recordOf(row),
+      registrations: row.registrations ?? null,
     })),
     next_cursor:
       rows.length > limit && last

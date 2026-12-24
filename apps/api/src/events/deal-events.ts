@@ -19,10 +19,10 @@ export interface DealEventState {
   archived_at: Date | string | null
 }
 
-/** Новая сделка: `deal.created`. */
+/** Новая сделка: `deal.created`; у сделки без контакта `contact_id` — null (тикет crm-deals/20). */
 export async function emitDealCreated(
   author: ChangeAuthor,
-  deal: { id: string; pipeline_id: string; stage_id: string; primary_contact_id: string },
+  deal: { id: string; pipeline_id: string; stage_id: string; primary_contact_id: string | null },
 ): Promise<void> {
   await emitEvent(author, 'deal.created', {
     deal_id: deal.id,

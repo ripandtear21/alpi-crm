@@ -856,10 +856,14 @@ function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   return sql<SqlBool>`${scope}`
 }
 
+/** Роль того, кто смотрит, может смотреть контакты; прав не передано — нет. */
+const contactsVisible = ({ tasks: role }: FilterViewer) =>
+  role !== undefined && relatedRecordVisible(role.permissions, 'contact')
+
 /** Сделка сама открывает свой контакт тому, кто смотрит; без права смотреть контакты — нет. */
 function dealShowsContactSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   const role = viewer.tasks
-  if (!role || !relatedRecordVisible(role.permissions, 'contact')) return sql<SqlBool>`false`
+  if (!role || !contactsVisible(viewer)) return sql<SqlBool>`false`
   return dealShowsPrimaryContact(role.permissions.scopes.contacts.read, role.viewer)
 }
 
@@ -879,7 +883,8 @@ function registrationContactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> 
  * Условие по полю связанной записи `via` строки списка `entity`: основного контакта или
  * организации сделки, сделки, контакта или организации задачи, организации и сделок контакта,
  * людей и сделок организации. У контактов и организаций «порожньо» — ни у одной записи (в охвате)
- * нет значения, и записей нет (emptyWithoutRows).
+ * нет значения, и записей нет (emptyWithoutRows). У сделки «порожньо» по полю контакта — и сделка
+ * без контакта (тикет crm-deals/20), как у сделки без организации.
  */
 function relatedRecordCondition(
   entity: ConditionEntity,
@@ -910,6 +915,10 @@ function relatedRecordCondition(
     const inScope = (op: FilterOperator) => exists(inner(op), scope, viewer)
     if (condition.op === 'empty' && (entity === 'contacts' || entity === 'organizations')) {
       return sql<SqlBool>`(not ${inScope('not_empty')})`
+    }
+    // Контакт вне охвата не отвечает и здесь: подходит только сделка, у которой контакта нет.
+    if (condition.op === 'empty' && entity === 'deals' && contactsVisible(viewer)) {
+      return sql<SqlBool>`(deal.primary_contact_id is null or ${inScope('empty')})`
     }
     return inScope(condition.op)
   }

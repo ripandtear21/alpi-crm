@@ -297,7 +297,7 @@ export function fakeContactsApi({
     async organizationDeals(_projectId, id) {
       // У подставных сделок нет организации: сделки организации — сделки её контактов.
       const members = new Set(api.contacts.filter((c) => c.organizationId === id).map((c) => c.id))
-      return dealsOf((deal) => members.has(deal.primaryContactId))
+      return dealsOf((deal) => members.has(deal.primaryContactId ?? ''))
     },
   }
   return api

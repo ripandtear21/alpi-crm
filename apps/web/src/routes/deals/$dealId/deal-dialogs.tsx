@@ -161,7 +161,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             ))}
           </Select>
         </Field>
-        {pipelineId !== '' && (
+        {pipelineId !== '' && card.deal.primaryContactId !== null && (
           <OpenDealsHint
             api={card.api}
             projectId={card.projectId}

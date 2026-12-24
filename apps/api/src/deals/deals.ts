@@ -129,6 +129,8 @@ import {
 //   общей очереди (без ответственного) видит и меняет каждый с правом на сделки.
 // - Контакт привязывается к сделке (основным, участником, в допродаже) только из охвата
 //   изменения контактов: своя сделка сама делает контакт «своим» (contacts/scope.ts).
+// - Основного контакта у сделки может не быть (тикет crm-deals/20): обязательно только название.
+//   Снять и поставить его — `primaryContactId` в `PUT` и `PATCH`.
 // - Ответственный: себя на новую сделку или на сделку очереди («взять в работу») ставит каждый;
 //   свою сделку ответственный передаёт любому действующему участнику проекта (тикет
 //   crm-pipedrive-look/78); любая другая смена ответственного (в том числе в очередь) — право
@@ -188,7 +190,8 @@ interface DealFields {
   expectedCloseDate?: string | null
   /** null — в общую очередь. */
   ownerId?: string | null
-  primaryContactId?: string
+  /** null — сделка без основного контакта. */
+  primaryContactId?: string | null
 }
 
 const FIELD_KEYS = [
@@ -243,7 +246,7 @@ function readFields(
     fields.ownerId = owner
   }
   if (body.primaryContactId !== undefined) {
-    const id = readUuid(body.primaryContactId)
+    const id = body.primaryContactId === null ? null : readUuid(body.primaryContactId)
     if (id === undefined) return invalid('primaryContactId')
     fields.primaryContactId = id
   }
@@ -468,7 +471,7 @@ interface NewDeal {
   title: string
   pipelineId: string
   stageId: string | undefined
-  contactId: string
+  contactId: string | null
   organizationId: string | null
   amount: number
   currency: DealCurrency
@@ -482,7 +485,8 @@ interface NewDeal {
 export interface NewDealRow {
   title: string
   placement: Placement
-  contactId: string
+  /** Основной контакт; null — сделка без контакта. */
+  contactId: string | null
   ownerId: string | null
   organizationId?: string | null
   amount?: number
@@ -546,8 +550,10 @@ async function insertDeal(
     customAfter({}, custom.value),
   )
   if (!required.ok) return required
-  const contact = await liveContact(ctx, deal.contactId, 'bind')
-  if (!contact.ok) return contact
+  if (deal.contactId !== null) {
+    const contact = await liveContact(ctx, deal.contactId, 'bind')
+    if (!contact.ok) return contact
+  }
   if (deal.organizationId !== null && !(await organizationExists(ctx, deal.organizationId))) {
     return refuse(404, 'ORGANIZATION_NOT_FOUND')
   }
@@ -575,9 +581,9 @@ async function insertDeal(
 const CREATE_KEYS = [...FIELD_KEYS, 'pipelineId', 'stageId', 'contactId', 'contact', 'labelIds']
 
 /**
- * Создать сделку с существующим контактом (`contactId`) или новым (`contact` — тело как у
- * `POST /v1/contacts`, нужно право «контакты: создавать»). Ответственный по умолчанию — сам
- * пользователь. Отказ откатывает и созданный для сделки контакт.
+ * Создать сделку с существующим контактом (`contactId`), новым (`contact` — тело как у
+ * `POST /v1/contacts`, нужно право «контакты: создавать») или без контакта. Ответственный по
+ * умолчанию — сам пользователь. Отказ откатывает и созданный для сделки контакт.
  */
 async function createDeal(
   c: Ctx,
@@ -596,19 +602,16 @@ async function createDeal(
   if (pipelineId === undefined) return invalid('pipelineId')
   const stageId = body.stageId === undefined ? undefined : readUuid(body.stageId)
   if (body.stageId !== undefined && stageId === undefined) return invalid('stageId')
-  const hasContactId = body.contactId !== undefined
+  // null — без контакта; `contactId: null` — то же, что поля нет.
+  const contactId = body.contactId == null ? null : readUuid(body.contactId)
+  if (contactId === undefined) return invalid('contactId')
   const newContact = body.contact
-  if (hasContactId === (newContact !== undefined)) return invalid('contactId')
-  const contactId = hasContactId ? readUuid(body.contactId) : undefined
-  if (hasContactId && contactId === undefined) return invalid('contactId')
-  if (
-    !hasContactId &&
-    (typeof newContact !== 'object' || newContact === null || Array.isArray(newContact))
-  ) {
-    return invalid('contact')
-  }
-  if (!hasContactId && !can(ctx.permissions, 'contacts', 'create')) {
-    return refuse(403, 'PERMISSION_DENIED')
+  if (newContact !== undefined) {
+    if (contactId !== null) return invalid('contactId')
+    if (typeof newContact !== 'object' || newContact === null || Array.isArray(newContact)) {
+      return invalid('contact')
+    }
+    if (!can(ctx.permissions, 'contacts', 'create')) return refuse(403, 'PERMISSION_DENIED')
   }
   const custom = readCustomInput(body.custom)
   if (custom === null) return invalid('custom')
@@ -625,7 +628,7 @@ async function createDeal(
   return rollbackOnRefusal(ctx, async () => {
     let id = contactId
     let warnings: OwnerWarnings = {}
-    if (id === undefined) {
+    if (newContact !== undefined) {
       const created = await createContactInRequest(c, newContact as Record<string, unknown>)
       if (!created.ok) return created
       id = created.value.id
@@ -670,10 +673,32 @@ async function rollbackOnRefusal<T>(
 }
 
 /**
+ * Чьё имя в названии допродажи: основной контакт исходной сделки, без него — её организация, без
+ * обоих — название самой сделки (тикет crm-deals/20). Охват контактов здесь не проверяется: это
+ * insertDeal (привязка).
+ */
+async function upsellSubject(ctx: DealContext, source: DealRow): Promise<Result<string>> {
+  if (source.primary_contact_id !== null) {
+    const contact = await liveContact(ctx, source.primary_contact_id, 'any')
+    if (!contact.ok) return contact
+    return ok([contact.value.firstName, contact.value.lastName].filter(Boolean).join(' '))
+  }
+  // Без права смотреть организации имя организации не раскрывается и в названии сделки.
+  if (!can(ctx.permissions, 'organizations', 'view')) return ok(source.title)
+  const organization = await ctx.db
+    .selectFrom('organization')
+    .select('name')
+    .where('id', '=', source.organization_id)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst()
+  return ok(organization?.name ?? source.title)
+}
+
+/**
  * «Створити допродаж» из выигранной сделки: новая открытая сделка с тем же основным контактом
  * и организацией — в воронке допродаж проекта (или выбранной), на её первом этапе (или
  * выбранном); название по умолчанию «Ім'я Прізвище — допродаж» (решено без владельца —
- * подтвердить). Исходная сделка не меняется.
+ * подтвердить; без контакта — upsellSubject). Исходная сделка не меняется.
  */
 async function createUpsell(
   c: Ctx,
@@ -712,12 +737,10 @@ async function createUpsell(
     if (!upsell) return refuse(422, 'UPSELL_PIPELINE_MISSING')
     target = upsell.id
   }
-  // Здесь — только имя для названия; охват контактов проверит insertDeal (привязка).
-  const contact = await liveContact(ctx, source.primary_contact_id, 'any')
-  if (!contact.ok) return contact
-  const name = [contact.value.firstName, contact.value.lastName].filter(Boolean).join(' ')
+  const subject = await upsellSubject(ctx, source)
+  if (!subject.ok) return subject
   // Телефон и email в название не попадают (тикет crm-integrations-api/21).
-  const who = hasPhoneOrEmail(name) ? NAMELESS : name
+  const who = hasPhoneOrEmail(subject.value) ? NAMELESS : subject.value
   return insertDeal(
     ctx,
     {
@@ -739,8 +762,10 @@ async function createUpsell(
 // ---- Изменение полей ------------------------------------------------------------------------
 
 /**
- * Поля `PATCH /v1/deals/:id` (тикет crm-api/03): этап, статус, ответственного, основной контакт
- * и архив он не меняет — у них свои действия (ADR 0003).
+ * Поля `PATCH /v1/deals/:id` (тикет crm-api/03): этап, статус, ответственного и архив он не
+ * меняет — у них свои действия (ADR 0003). Основной контакт меняет: у сделки, созданной без
+ * контакта, ключ иначе не мог бы его поставить (прежний запрет — отменено 2026-12-24, 13.0.5,
+ * тикет crm-deals/20).
  */
 const PATCH_KEYS = [
   'title',
@@ -748,6 +773,7 @@ const PATCH_KEYS = [
   'currency',
   'expectedCloseDate',
   'organizationId',
+  'primaryContactId',
   'custom',
 ] as const
 
@@ -799,16 +825,20 @@ async function updateDeal(
       set.owner_id = owner.value
     }
     if (input.primaryContactId !== undefined && input.primaryContactId !== row.primary_contact_id) {
-      const contact = await liveContact(ctx, input.primaryContactId, 'bind')
-      if (!contact.ok) return contact
-      const participant = await ctx.db
-        .selectFrom('deal_participant')
-        .select('id')
-        .where('deal_id', '=', row.id)
-        .where('contact_id', '=', input.primaryContactId)
-        .executeTakeFirst()
-      if (participant) return refuse(409, 'CONTACT_IS_PARTICIPANT')
+      if (input.primaryContactId !== null) {
+        const contact = await liveContact(ctx, input.primaryContactId, 'bind')
+        if (!contact.ok) return contact
+        const participant = await ctx.db
+          .selectFrom('deal_participant')
+          .select('id')
+          .where('deal_id', '=', row.id)
+          .where('contact_id', '=', input.primaryContactId)
+          .executeTakeFirst()
+        if (participant) return refuse(409, 'CONTACT_IS_PARTICIPANT')
+      }
       set.primary_contact_id = input.primaryContactId
+      // Контакт выбрали руками: прежний из корзины сюда уже не вернётся (deals/dependents.ts).
+      set.trashed_contact_id = null
     }
     // Менять нечего (например, только `custom` с теми же значениями) — сделка не трогается.
     return ok(Object.keys(set).length === 0 ? null : set)
@@ -816,7 +846,7 @@ async function updateDeal(
   const attempt = async () => {
     // Новый основной контакт — до строки сделки (порядок «контакт, потом сделка», тикет
     // crm-intake/12): слияние контактов держит контакт и потом пишет в его сделки.
-    if (input.primaryContactId !== undefined) await shareContacts(ctx.db, [input.primaryContactId])
+    if (input.primaryContactId) await shareContacts(ctx.db, [input.primaryContactId])
     return changeDeal(ctx, id, change)
   }
   const changed = await (input.ownerId === undefined ? attempt() : changeOwner(ctx, attempt))
@@ -1171,7 +1201,7 @@ export async function trashDeal(ctx: DealContext, id: string): Promise<Result<nu
 
 /**
  * Восстановление из корзины: основной контакт не в корзине (иначе 409 CONTACT_IN_TRASH —
- * сначала контакт), этап открытой сделки действует.
+ * сначала контакт; у сделки без контакта проверять нечего), этап открытой сделки действует.
  * Зовут маршрут восстановления и движок отката (history/undo/records.ts).
  */
 export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<DealView>> {
@@ -1181,8 +1211,10 @@ export async function restoreDeal(ctx: DealContext, id: string): Promise<Result<
   if (!found.ok) return found
   const row = found.value
   if (row.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
-  const contact = await liveContact(ctx, row.primary_contact_id, 'any')
-  if (!contact.ok) return refuse(409, 'CONTACT_IN_TRASH')
+  if (row.primary_contact_id !== null) {
+    const contact = await liveContact(ctx, row.primary_contact_id, 'any')
+    if (!contact.ok) return refuse(409, 'CONTACT_IN_TRASH')
+  }
   const written = await guardedWrite(ctx, () =>
     ctx.db
       .updateTable('deal')

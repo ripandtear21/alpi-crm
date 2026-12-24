@@ -582,13 +582,26 @@ describe('pnpm seed', () => {
     )
   })
 
+  it('две сделки «Франча» без контакта: на компанию и только с названием (тикет crm-deals/20)', async () => {
+    const rows = await h.owner
+      .selectFrom('deal')
+      .select(['title', 'organization_id'])
+      .where('primary_contact_id', 'is', null)
+      .orderBy('organization_id')
+      .execute()
+    expect(rows).toEqual([
+      { title: expect.stringContaining('без контакту'), organization_id: expect.any(String) },
+      { title: 'Заявка з виставки — без контакту', organization_id: null },
+    ])
+  })
+
   it('две открытые сделки в воронке — только у контакта, заведённого для этого (тикет crm-deals/17); email только example.com, телефоны тестовые', async () => {
     const { rows: doubles } = await sql<{ key: string; n: number }>`
       select l.external_id as key, count(*)::int as n from deal d
         left join external_link l on l.project_id = d.project_id and l.source = ${SEED_SOURCE}
           and l.entity_type = 'contact' and l.entity_id = d.primary_contact_id::text
       where d.status = 'open' and d.archived_at is null and d.deleted_at is null
-        and d.merged_into_id is null
+        and d.merged_into_id is null and d.primary_contact_id is not null
       group by d.project_id, d.pipeline_id, d.primary_contact_id, l.external_id
       having count(*) > 1
     `.execute(h.owner)
@@ -1559,10 +1572,11 @@ describe('pnpm seed', () => {
       // ручная открытая сделка в той же воронке.
       const d2 = seededDeals.find((d) => d.status === 'open' && d.archived_at === null)
       if (!d2) throw new Error('нет открытой сделки')
-      const c1 = d2.primary_contact_id
+      const c1 = d2.primary_contact_id ?? ''
       const seen = new Set([c1])
       const [d1, d3, d4] = seededDeals.filter(
-        (d) => !seen.has(d.primary_contact_id) && Boolean(seen.add(d.primary_contact_id)),
+        (d) =>
+          !seen.has(d.primary_contact_id ?? '') && Boolean(seen.add(d.primary_contact_id ?? '')),
       )
       if (!d1 || !d3 || !d4) throw new Error('мало сделок')
 

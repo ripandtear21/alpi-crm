@@ -143,6 +143,7 @@
   },
   "contact": {
     "title": "Контакт",
+    "none": "Контакт не указан.",
     "hidden": "Контакт вне вашего доступа.",
     "duplicate": "возможный дубль",
     "actions": "Действия с контактом",
@@ -355,6 +356,7 @@
         "deal_product": "Строка товаров",
         "deal_participant": "Участник",
         "primary_participant": "Контакт второй сделки",
+        "survivor_participant": "Участие контакта в сделке",
         "deal_label": "Метка",
         "note": "Заметка",
         "file": "Файл",

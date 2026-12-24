@@ -86,6 +86,15 @@ describe('карточка сделки на канбане', () => {
     ])
   })
 
+  it('без контакта строки контакта нет; контакт вне доступа — пояснение (тикет crm-deals/20)', () => {
+    const none = renderCard({ primaryContactId: null, contactName: null })
+    expect(within(none).queryByText('контакт поза вашим охопленням')).toBeNull()
+    expect(within(none).getByText('ТОВ Альпі')).toBeTruthy()
+    cleanup()
+    const hidden = renderCard({ contactName: null })
+    expect(within(hidden).getByText('контакт поза вашим охопленням')).toBeTruthy()
+  })
+
   it('полоска меток: названия всех меток сделки в доступном имени и подсказке', () => {
     const card = renderCard({ labelIds: [HOT.id, AFTER_MEETING.id] })
     const stripe = within(card).getByRole('img', { name: 'Після зустрічі, Гаряча' })

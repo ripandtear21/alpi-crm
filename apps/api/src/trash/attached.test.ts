@@ -827,6 +827,49 @@ describe('корзина заметок и файлов', () => {
       expect(await rowExists('file', file.id)).toBe(false)
     })
 
+    it('контакт восстановили, пока очистка его ждала: он цел, а просроченный файл стёрт с содержимым', async () => {
+      const deal = await createDeal(projectA, null)
+      const file = await addFile(deal)
+      expect(await toTrash('file', file.id)).toBe(true)
+      const { primary_contact_id: contact } = await h.owner
+        .selectFrom('deal')
+        .select('primary_contact_id')
+        .where('id', '=', deal)
+        .executeTakeFirstOrThrow()
+      const url = `/v1/contacts/${contact}`
+      expect((await call(admin, 'DELETE', `${url}?deals=keep`)).status).toBe(204)
+      const object = path.join(projectA, file.id)
+      let purging: Promise<unknown> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`update contact set deleted_at = null, deleted_by = null
+          where id = ${contact}`.execute(trx)
+        await sql`update deal set primary_contact_id = ${contact}, trashed_contact_id = null
+          where id = ${deal}`.execute(trx)
+        purging = purgeProjectTrash(
+          h.appDb,
+          projectA,
+          trashPurgers(storage),
+          new Date(Date.now() + (TRASH_RETENTION_DAYS + 1) * DAY_MS),
+        )
+        await expect
+          .poll(async () => {
+            const { rows } = await sql<{ n: number }>`
+              select count(*)::int as n from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`.execute(h.owner)
+            return rows[0]?.n
+          })
+          .toBe(1)
+        // Строка файла уже удалена, но не зафиксирована: содержимое ещё на месте.
+        expect(await storedFiles()).toContain(object)
+      })
+      await purging
+      expect(await rowExists('file', file.id)).toBe(false)
+      expect(await storedFiles()).not.toContain(object)
+      expect(await json(await call(admin, 'GET', `/v1/deals/${deal}`))).toMatchObject({
+        primaryContactId: contact,
+      })
+    })
+
     it('очистка корзины откатилась — содержимое файлов на месте', async () => {
       const deal = await createDeal(projectA, null)
       const file = await addFile(deal)

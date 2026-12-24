@@ -36,7 +36,7 @@ const phone = (value: unknown) => formatPhone(String(value)).replaceAll(' ', ' 
 
 /** «було — стане»; `change` null — значений смотрящему не показывают. */
 export function ChangeText({ projectId, item, name }: ChangeProps) {
-  const { t } = useTranslation('history')
+  const { t } = useTranslation(['history', 'timeline'])
   const format = useFormat()
   const { change } = item
   const field = item.field ?? ''
@@ -52,6 +52,9 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
       />
     )
   }
+  // Имени контакта предпросмотр не присылает: «інший контакт», а не id (тикет crm-deals/20).
+  if (field === 'primaryContactId')
+    return <Change change={change} text={() => t('timeline:values.contact')} />
   if (field === 'organizationId')
     return <OrganizationChange projectId={projectId} change={change} />
   const text = (value: unknown): string => {

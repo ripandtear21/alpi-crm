@@ -361,7 +361,7 @@ export function addIntake(project: ProjectPlan, random: Random, options: IntakeO
   const registrations: PlannedRegistration[] = []
   for (const deal of project.deals) {
     const candidates = sources.filter((s) => s.pipelineCode === deal.pipelineCode)
-    const contact = contacts.get(deal.contactKey)
+    const contact = contacts.get(deal.contactKey ?? '')
     if (candidates.length === 0 || !contact) continue
     const source = candidates[random.weighted(candidates.map((s) => s.weight))]
     if (!source) continue

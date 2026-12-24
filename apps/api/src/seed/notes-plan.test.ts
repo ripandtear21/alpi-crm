@@ -98,8 +98,9 @@ describe('план владельцев контактов и организац
     for (const project of plan.projects) {
       const firstOwner = new Map<string, string>()
       for (const deal of project.deals) {
-        if (deal.ownerKey !== null && !firstOwner.has(deal.contactKey)) {
-          firstOwner.set(deal.contactKey, deal.ownerKey)
+        const { contactKey, ownerKey } = deal
+        if (contactKey !== null && ownerKey !== null && !firstOwner.has(contactKey)) {
+          firstOwner.set(contactKey, ownerKey)
         }
       }
       for (const contact of project.contacts) {

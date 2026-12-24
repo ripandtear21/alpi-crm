@@ -305,6 +305,46 @@ describe('порядок блокировок слияния', () => {
     expect(row).toEqual({ merged_into_id: null })
   })
 
+  it('фоновая очистка корзины не снимает контакт со сделок, если его восстановили, пока она ждала', async () => {
+    const contact = await createContact('Повернеться')
+    const expired = await createContact('Прострочений')
+    const first = await createDeal(contact.id, 'Перша')
+    const second = await createDeal(contact.id, 'Друга')
+    expect((await call('DELETE', `/v1/contacts/${contact.id}?deals=keep`)).status).toBe(204)
+    expect((await call('DELETE', `/v1/contacts/${expired.id}`)).status).toBe(204)
+    const day = 86_400_000
+    await h.owner
+      .updateTable('contact')
+      .set({ deleted_at: new Date(Date.now() - 2 * day) })
+      .where('id', 'in', [contact.id, expired.id])
+      .execute()
+
+    // Восстановление встаёт на сделке, уже держа контакт; очистка выбрала его по отметке корзины.
+    const held = await holdLock(sql`select id from deal where id = ${first.id} for update`)
+    const restoring = call('POST', `/v1/contacts/${contact.id}/restore`)
+    await waitForWaiters(1, 'восстановление ждёт сделку')
+    const purging = withProject(h.appDb, project, (trx) =>
+      CONTACT_PURGER.purgeExpired(trx, new Date(Date.now() - day)),
+    )
+    await waitForWaiters(2, 'очистка ждёт контакт')
+    await held.release()
+    expect(await json(await restoring)).toMatchObject({ returnedDeals: 2 })
+    // Стёрт только контакт, который всё ещё в корзине и просрочен.
+    expect(await purging).toBe(1)
+    const deals = await h.owner
+      .selectFrom('deal')
+      .select('primary_contact_id')
+      .where('id', 'in', [first.id, second.id])
+      .execute()
+    expect(deals.map((d) => d.primary_contact_id)).toEqual([contact.id, contact.id])
+    const left = await h.owner
+      .selectFrom('contact')
+      .select(['id', 'deleted_at'])
+      .where('id', 'in', [contact.id, expired.id])
+      .execute()
+    expect(left).toEqual([{ id: contact.id, deleted_at: null }])
+  })
+
   it('откат слияния сделок одновременно с окончательным удалением оставшейся — без 500', async () => {
     const contact = await createContact('Видалення')
     const kept = await createDeal(contact.id, 'Залишиться')
@@ -367,8 +407,12 @@ describe('порядок блокировок слияния', () => {
       await h.owner.selectFrom('contact').select('id').where('id', '=', contact.id).execute(),
     ).toEqual([])
     expect(
-      await h.owner.selectFrom('deal').select('id').where('id', '=', hiddenDeal.id).execute(),
-    ).toEqual([])
+      await h.owner
+        .selectFrom('deal')
+        .select('primary_contact_id')
+        .where('id', '=', hiddenDeal.id)
+        .execute(),
+    ).toEqual([{ primary_contact_id: null }])
   })
 
   it('взаимоблокировка, которую порядок не покрыл, — 409 MERGE_RETRY без изменений, а не 500', async () => {

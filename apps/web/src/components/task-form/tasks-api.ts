@@ -158,7 +158,8 @@ interface ProblemBody {
 interface DealBody {
   id: string
   title: string
-  primaryContactId: string
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
   organizationId: string | null
 }
 
@@ -290,10 +291,14 @@ export function createTasksApi(fetchImpl: typeof fetch = (...args) => fetch(...a
       const deal = await find<DealBody>(projectId, 'deal', anchor.id)
       if (!deal) return { deal: { id: anchor.id, name: null }, contacts: [], organization: null }
       const [contact, organization] = await Promise.all([
-        contactRef(projectId, deal.primaryContactId),
+        deal.primaryContactId ? contactRef(projectId, deal.primaryContactId) : null,
         deal.organizationId ? organizationRef(projectId, deal.organizationId) : null,
       ])
-      return { deal: { id: deal.id, name: deal.title }, contacts: [contact], organization }
+      return {
+        deal: { id: deal.id, name: deal.title },
+        contacts: contact ? [contact] : [],
+        organization,
+      }
     },
 
     async linkNames(projectId, task) {

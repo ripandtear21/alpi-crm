@@ -450,7 +450,7 @@ async function countDeals(
   if (!can(ctx.permissions, 'deals', 'view')) return new Map()
   const rows = await ctx.db
     .selectFrom('deal')
-    .select('deal.primary_contact_id as contact_id')
+    .select((eb) => eb.ref('deal.primary_contact_id').$notNull().as('contact_id'))
     .select(sql<number>`cast(count(*) filter (where deal.status = 'open') as int)`.as('open'))
     .select(
       sql<number>`cast(count(*) filter (where deal.status in ('won', 'lost')) as int)`.as('closed'),

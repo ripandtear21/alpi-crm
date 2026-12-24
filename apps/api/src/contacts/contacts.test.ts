@@ -18,7 +18,7 @@ import {
   lockContactKeys,
   type SavedContactView,
 } from './contacts.ts'
-import type { ContactDependents } from './dependents.ts'
+import { type ContactDependents, DEALS_CHOICES } from './dependents.ts'
 import { findContactMatch } from './match.ts'
 
 // Контакты и организации (тикет crm-deals/03): изоляция проектов, права и охват, «чужой
@@ -1083,7 +1083,7 @@ describe('контакты и организации', () => {
       let fail = false
       const dependents: ContactDependents = {
         async pending() {
-          return { records: [], forbidden: false }
+          return { records: [], choices: DEALS_CHOICES }
         },
         async trash({ db }, contactId, deletedAt) {
           const row = await db
@@ -1096,9 +1096,12 @@ describe('контакты и организации', () => {
           calls.push(`trash ${contactId}`)
           if (fail) throw new Error('сделки не удалились')
         },
+        async keep(_actor, contactId) {
+          calls.push(`keep ${contactId}`)
+        },
         async restore(_actor, contactId) {
           calls.push(`restore ${contactId}`)
-          return null
+          return { refusal: null, returned: 0 }
         },
         async purge(_actor, contactId) {
           calls.push(`purge ${contactId}`)

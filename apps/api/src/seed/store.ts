@@ -455,7 +455,7 @@ export async function writeProject(
               amount: item.amount,
               currency: item.currency,
               owner_id: ownerId,
-              primary_contact_id: contactId(item.contactKey),
+              primary_contact_id: item.contactKey === null ? null : contactId(item.contactKey),
               organization_id: orgId(item.organizationKey),
               won_at: item.status === 'won' ? item.closedAt : null,
               lost_at: item.status === 'lost' ? item.closedAt : null,

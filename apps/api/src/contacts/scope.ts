@@ -7,7 +7,8 @@ import { scopePredicate, type Viewer } from '../roles/scope.ts'
 // Охват контактов (spec.md, раздел 4; ответ владельца, пункт 13). У контакта нет
 // ответственного: «свой» контакт — основной или участник в доступной пользователю сделке либо
 // созданный им. «Команды» — то же для пользователей его команды. Доступная сделка — не в
-// корзине (или ушла в корзину вместе с контактом), её ответственный в том же охвате (свои /
+// корзине (или ушла в корзину вместе с контактом; контакт в корзине открывает и сделка, оставшаяся
+// без него, — DEAL_RULE), её ответственный в том же охвате (свои /
 // команда) или его нет (общая очередь видна всем, deals/scope.ts). Привязать контакт к сделке
 // можно только из охвата изменения контактов (deals/deals.ts, liveContact). Контакт без создателя и без сделок (придёт из приёма регистраций)
 // виден только в «все».
@@ -35,7 +36,9 @@ export const CREATED_BY_RULE: ContactScopeRule = (eb, scope, viewer) =>
  * пользователь, его команда или никто); слитая сделка скрыта и охвата не даёт (тикет
  * crm-intake/02). Сделка не в корзине — или ушла в корзину вместе с
  * этим контактом (та же отметка deleted_at): так контакт в корзине виден тем же, кому был
- * виден до удаления, и они могут его восстановить.
+ * виден до удаления, и они могут его восстановить. Для того же контакт в корзине открывает и
+ * сделка, которая осталась без него и помнит его (`deal.trashed_contact_id`, тикет crm-deals/20).
+ * Живого контакта сделка без контакта не открывает.
  *
  * Правило разложено на отдельные EXISTS с равенством по id контакта (тикет crm-build/24): так база
  * сама выбирает, идти ли по индексу от контакта (карточка, страница) или один раз собрать контакты
@@ -54,12 +57,18 @@ export const DEAL_RULE: ContactScopeRule = (eb, scope, viewer) => {
     where p.contact_id = contact.id and ${state}
       and d.merged_into_id is null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
   )`
+  const kept = sql<SqlBool>`exists (
+    select 1 from deal d
+    where d.trashed_contact_id = contact.id and d.primary_contact_id is null
+      and d.merged_into_id is null and ${dealInScope(sql.ref('d.owner_id'), scope, viewer)}
+  )`
   const live = sql<SqlBool>`d.deleted_at is null`
   const together = sql<SqlBool>`d.deleted_at = contact.deleted_at`
   return eb.or([
     primary(live),
     participant(live),
-    sql<SqlBool>`(contact.deleted_at is not null and (${primary(together)} or ${participant(together)}))`,
+    sql<SqlBool>`(contact.deleted_at is not null
+      and (${primary(together)} or ${participant(together)} or ${kept}))`,
   ])
 }
 

@@ -55,7 +55,7 @@ describe('поиск клиента в окнах', () => {
     return id
   }
 
-  async function deal(title: string, contactId: string, owner: string): Promise<string> {
+  async function deal(title: string, contactId: string | null, owner: string): Promise<string> {
     const { id } = await h.owner
       .insertInto('deal')
       .values({
@@ -220,6 +220,35 @@ describe('поиск клиента в окнах', () => {
     expect((await search(admin, '067 123 45 67', false)).items).toEqual([])
     const [found] = (await search(admin, 'співу', false)).items
     expect(found).not.toHaveProperty('contact')
+  })
+
+  it('сделка без контакта находится по названию и по номеру Pipedrive, контакт — null; чужая — нет', async () => {
+    const title = 'Франчайзі 90210'
+    const own = await deal(title, null, manager.id)
+    const alien = await deal(`${title} чужа`, null, admin.id)
+    const linked = await deal('Лише назва', null, manager.id)
+    await h.owner
+      .insertInto('external_link')
+      .values({
+        project_id: project,
+        entity_type: 'deal',
+        entity_id: linked,
+        source: 'pipedrive',
+        external_id: '777001',
+      })
+      .execute()
+    for (const byContact of [true, false]) {
+      const found = { id: own, title, status: 'open', archivedAt: null }
+      for (const q of ['франчайзі', '90210']) {
+        const all = (await search(admin, q, byContact)).items
+        expect(ids(all).sort(), q).toEqual([own, alien].sort())
+        expect(await search(manager, q, byContact), q).toEqual({
+          items: [byContact ? { ...found, contact: null } : found],
+          hasMore: false,
+        })
+      }
+      expect(ids((await search(manager, '777001', byContact)).items)).toEqual([linked])
+    }
   })
 
   it('organizationId и limit действуют вместе с q', async () => {

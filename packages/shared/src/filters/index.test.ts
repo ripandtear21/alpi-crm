@@ -57,7 +57,7 @@ const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
   // У названия сделки нет «пусто»: оно обязательно.
   title: TEXT_OPS,
   organization: [...ID_OPS, ...EMPTY],
-  contact: ID_OPS,
+  contact: [...ID_OPS, ...EMPTY],
   createdAt: DATE_OPS,
   updatedAt: DATE_OPS,
   stageChangedAt: DATE_OPS,

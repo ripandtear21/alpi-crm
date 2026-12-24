@@ -55,8 +55,9 @@ export interface BoardDeal {
   ownerName: string | null
   /** Выигранные и проигранные — на канбане только с «Показати закриті угоди» или условием. */
   status: DealStatus
-  primaryContactId: string
-  /** null — контакт вне охвата контактов пользователя. */
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
+  /** null — контакта нет или он вне охвата контактов пользователя. */
   contactName: string | null
   stageChangedAt: string
   /** Организация сделки; null — организации нет или она вне охвата пользователя. */
