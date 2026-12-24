@@ -15,14 +15,17 @@ import type { Task, TaskOwner, TaskTypeSummary } from '../task-form/tasks-api.ts
 import { tasksQueryKey, useTasksApi } from '../task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../task-form/use-complete-task.ts'
 import {
+  canChange,
+  NoteEdited,
   NoteEditForm,
   NoteText,
+  NoteVersions,
   type TimelineRecord,
   timelineQueryKey,
   useErrorText,
   usePinNote,
   usePinnedNotes,
-  useTimelineCanWrite,
+  useTimelineRights,
 } from './timeline.tsx'
 import type { Note, TimelineApi, TimelineEntity } from './timeline-api.ts'
 
@@ -39,9 +42,9 @@ import type { Note, TimelineApi, TimelineEntity } from './timeline-api.ts'
 // Закреплённые заметки (тикет crm-pipedrive-look/32; Pipedrive — docs/research/pipedrive-screens.md
 // §3.4): над задачами — «N закріплених нотаток» и «Сховати всі» (сворачивает карточки до
 // заголовков; выбор помнится до конца сессии вкладки), затем карточки: дата и время, автор,
-// «Згорнути», «Змінити» (своя заметка при праве менять запись — API меняет текст только автору),
-// «Відкріпити» (любая заметка при этом праве), ниже — текст с форматированием. Право менять
-// запись «Фокус» берёт у ленты (useTimelineCanWrite). Закреплённые видны и без права на задачи:
+// «Згорнути», «Змінити» (своя заметка при праве менять запись, чужая — при праве «удалять», тикет
+// crm-deals/30), «Відкріпити» (любая заметка при праве менять запись), ниже — текст с
+// форматированием и «Попередні версії». Права «Фокус» берёт у ленты (useTimelineRights). Закреплённые видны и без права на задачи:
 // тогда в блоке только они, а без них блока нет.
 
 export interface FocusProps {
@@ -194,7 +197,7 @@ function PinnedNote({
   const format = useFormat()
   const errorText = useErrorText()
   const queryClient = useQueryClient()
-  const canWrite = useTimelineCanWrite()
+  const rights = useTimelineRights()
   const unpin = usePinNote(record, note.id)
   const [editing, setEditing] = useState(false)
   const author = note.authorApiKeyId
@@ -207,17 +210,18 @@ function PinnedNote({
           <p className="focus__meta">
             <time dateTime={note.createdAt}>{format.formatDateTime(note.createdAt)}</time>
             <span>{author}</span>
+            <NoteEdited note={note} />
           </p>
           <div className="timeline__actions">
             <Button size="sm" variant="quiet" aria-expanded={!collapsed} onClick={onToggle}>
               {collapsed ? t('focus.expand') : t('focus.collapse')}
             </Button>
-            {own && canWrite && !editing && (
+            {canChange(own, rights) && !editing && (
               <Button size="sm" variant="quiet" onClick={() => setEditing(true)}>
                 {t('note.edit')}
               </Button>
             )}
-            {canWrite && (
+            {rights.canWrite && (
               <Button
                 size="sm"
                 variant="quiet"
@@ -243,7 +247,12 @@ function PinnedNote({
             onCancel={() => setEditing(false)}
           />
         ) : (
-          !collapsed && <NoteText {...record} noteId={note.id} note={note} />
+          !collapsed && (
+            <>
+              <NoteText {...record} noteId={note.id} note={note} />
+              <NoteVersions {...record} noteId={note.id} note={note} />
+            </>
+          )
         )}
         {unpin.isError && (
           <p className="ui-notice" role="alert">

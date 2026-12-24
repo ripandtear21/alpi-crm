@@ -2377,6 +2377,18 @@ describe('корзина', () => {
       const dialog = await screen.findByRole('dialog', { name: 'Видалити остаточно' })
       expect(dialog.textContent).toContain('Разом із контактом зітруться його заявки: 4.')
       expect(dialog.textContent).toContain('Угоди цього контакту не видаляються')
+      expect(dialog.textContent).not.toContain('поза вашим доступом')
+    })
+
+    it('окончательное удаление: о заявках вне доступа — без числа (тикет crm-deals/30)', async () => {
+      const api = fakeListsApi()
+      api.trashItems = [{ ...trashedContact, registrations: 0, registrationsHidden: true }]
+      await renderAt('/settings/trash', api)
+      fireEvent.click(await screen.findByRole('tab', { name: 'Контакти' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Видалити остаточно' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Видалити остаточно' })
+      expect(dialog.textContent).toContain('Є заявки поза вашим доступом. Вони теж зітруться.')
+      expect(dialog.textContent).not.toContain('його заявки:')
     })
 
     it('клиент API читает `returnedDeals` из ответа восстановления', async () => {

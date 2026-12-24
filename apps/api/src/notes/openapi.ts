@@ -82,6 +82,8 @@ const NOTE_EXAMPLE = {
   authorName: 'Інтеграція n8n',
   createdAt: '2026-11-04T10:20:00.000Z',
   updatedAt: '2026-11-04T10:20:00.000Z',
+  editedAt: null,
+  editedByName: null,
   pinnedAt: null,
   truncated: false,
 }
@@ -101,6 +103,13 @@ export const NoteSchema = z
     }),
     createdAt: IsoTimeSchema,
     updatedAt: IsoTimeSchema,
+    editedAt: IsoTimeSchema.nullable().openapi({
+      description:
+        'Когда текст меняли последний раз; null — не меняли или последний текст пришёл из Pipedrive. Автор заметки при правке прежний',
+    }),
+    editedByName: z.string().nullable().openapi({
+      description: 'Кто изменил текст последним: имя пользователя или название ключа API',
+    }),
     pinnedAt: IsoTimeSchema.nullable().openapi({
       description: 'Закреплена с этого момента; null — не закреплена',
     }),
@@ -193,8 +202,9 @@ export function noteRoutes(type: EntityType) {
       path: '/{id}/notes/{noteId}',
       tags,
       summary: `Изменить заметку ${record}`,
-      description: 'Только свою заметку (автор — этот ключ); чужую — 403.',
-      middleware: [requirePermission(resource, 'edit')],
+      description:
+        'Только свою заметку (автор — этот ключ), с правом «изменять» запись; чужую — 403. Прежний текст остаётся в истории заметки.',
+      middleware: [requirePermission(resource, 'view')],
       request: { params: NoteParams, ...jsonBody(NoteBody, { text: 'Передзвонити завтра.' }) },
       responses: noteResponse(200, 'Заметка после изменения'),
     }),
@@ -204,10 +214,10 @@ export function noteRoutes(type: EntityType) {
       tags,
       summary: `Удалить заметку ${record}`,
       description:
-        'Только свою заметку (автор — этот ключ), с правом «изменять» запись; чужую — 403.',
+        'Только свою заметку (автор — этот ключ), с правом «изменять» запись; чужую — 403. Заметка уходит в корзину и через 30 дней стирается.',
       middleware: [requirePermission(resource, 'view')],
       request: { params: NoteParams },
-      responses: { 204: { description: 'Заметка удалена' } },
+      responses: { 204: { description: 'Заметка в корзине' } },
     }),
     pin: keyRoute({
       method: 'put',

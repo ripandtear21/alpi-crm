@@ -225,7 +225,7 @@ describe('заметки, файлы и лента', () => {
       }
     })
 
-    it('чужую заметку менеджер не меняет и не удаляет — 403; автор меняет, «удалять» удаляет', async () => {
+    it('чужую заметку менеджер не меняет и не удаляет — 403; автор меняет, «удалять» меняет и удаляет', async () => {
       // Сделка общей очереди: её видят и меняют оба менеджера.
       const { deal } = await createDeal(projectA, null)
       const created = await call(manager2, 'POST', `/v1/deals/${deal}/notes`, projectA, {
@@ -240,8 +240,14 @@ describe('заметки, файлы и лента', () => {
       expect(edit.status).toBe(403)
       expect(await problemOf(edit)).toEqual({ code: 'PERMISSION_DENIED' })
       expect((await call(manager1, 'DELETE', url, projectA)).status).toBe(403)
-      // Руководитель с правом «удалять» тоже не меняет чужую заметку.
-      expect((await call(head, 'PUT', url, projectA, { text: 'Підміна' })).status).toBe(403)
+      // Руководитель с правом «удалять» меняет и чужую, автор прежний (тикет crm-deals/30).
+      const byHead = await call(head, 'PUT', url, projectA, { text: 'Уточнено' })
+      expect(byHead.status).toBe(200)
+      expect((await byHead.json()) as NoteView).toMatchObject({
+        text: 'Уточнено',
+        authorId: manager2.id,
+        editedAt: expect.any(String),
+      })
 
       const own = await call(manager2, 'PUT', url, projectA, { text: 'Другий дзвінок' })
       expect(own.status).toBe(200)
@@ -952,8 +958,7 @@ describe('заметки, файлы и лента', () => {
         const url = `/v1/deals/${deal}`
         await addNote(url, 'Перша')
         await addNote(url, 'Друга')
-        // Удаление пользователем стирает строку; в корзину кладёт ключ API (crm-history/02) —
-        // здесь корзина ставится прямо в базе: строка жива, но с `deleted_at`.
+        // Корзина ставится прямо в базе: строка жива, но с `deleted_at`.
         const trashedNote = await addNote(url, 'У кошик')
         await h.owner
           .updateTable('note')
@@ -967,7 +972,7 @@ describe('заметки, файлы и лента', () => {
           .set({ deleted_at: new Date(), deleted_by: manager1.id })
           .where('id', '=', trashedFile.id)
           .execute()
-        // Стёртая пользователем заметка тоже не считается.
+        // Удалённая пользователем заметка тоже не считается.
         const erased = await addNote(url, 'Стерта')
         const gone = await call(manager1, 'DELETE', `${url}/notes/${erased.id}`, projectA)
         expect(gone.status).toBe(204)

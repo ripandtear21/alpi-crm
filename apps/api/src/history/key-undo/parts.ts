@@ -4,6 +4,7 @@ import { sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import { dealContextOf } from '../../deals/store.ts'
+import { editedBy } from '../../notes/edited.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
 import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
 import { type AttachedType, trashAttached } from '../../trash/attached.ts'
@@ -46,8 +47,8 @@ import { trashedByOperations } from '../undo/returning.ts'
 //   товаров сделки — уже строки истории `products`); сделка и контакт — ещё регистрация,
 //   привязанная к ним: приём регистраций (intake/process.ts) пишет её без строки истории записи.
 //
-// Заметку, созданную ключом, может менять только её автор (notes/notes.ts, ownedBy) — сам ключ;
-// его правка после периода — строка истории заметки, её движок видит сам.
+// Заметку, созданную ключом, меняют сам ключ и человек с правом «удалять» запись (notes/notes.ts,
+// ownNote; тикет crm-deals/30); правка после периода — строка истории заметки, её движок видит сам.
 //
 // Правку и удаление ключом старой заметки (тикеты 12, 13; ответ владельца 2 от 2026-12-02)
 // движок откатывает по полям, как у сделок: `text` — текст до первой правки ключом в периоде,
@@ -206,7 +207,7 @@ export const NOTE_UNDO_BASE: UndoHandlerPart = {
         if (note.text === text) continue
         await trx
           .updateTable('note')
-          .set({ text, updated_at: new Date() })
+          .set({ text, updated_at: new Date(), ...editedBy(author) })
           .where('id', '=', id)
           .execute()
         await recordChanges(author, { type: 'note', id }, [

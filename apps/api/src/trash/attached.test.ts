@@ -689,12 +689,20 @@ describe('корзина заметок и файлов', () => {
       expect(await noteOperations(note.id)).toEqual(withDelete)
     })
 
-    it('удаление заметки по сессии стирает её историю; операция остаётся', async () => {
+    it('удаление заметки человеком — корзина, история цела; окончательное удаление стирает и её (тикет crm-deals/30)', async () => {
       const deal = await createDeal(projectA, null)
       const { note, operations } = await editedKeyNote(deal)
 
       expect((await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${note.id}`)).status).toBe(204)
+      expect(await rowExists('note', note.id)).toBe(true)
+      expect(await noteHistory(note.id)).toMatchObject([
+        { field: 'text', before: 'Від ключа', actor_api_key_id: key.id },
+        { field: 'deletedAt', before: null, actor_id: admin.id, actor_api_key_id: null },
+      ])
+      expect(await noteOperations(note.id)).toEqual(operations)
 
+      const purged = await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${note.id}/permanent`)
+      expect(purged.status).toBe(204)
       expect(await rowExists('note', note.id)).toBe(false)
       expect(await noteHistory(note.id)).toEqual([])
       expect(await noteOperations(note.id)).toEqual(operations)
@@ -714,25 +722,23 @@ describe('корзина заметок и файлов', () => {
   })
 
   describe('обычное удаление', () => {
-    it('заметка руками (своя и чужая заметка ключа), файл руками — стираются сразу, в корзину не попадают', async () => {
+    it('заметка руками (своя и чужая заметка ключа) — в корзине (тикет crm-deals/30); файл руками стирается сразу', async () => {
       const deal = await createDeal(projectA, null)
       const byUser = await addNote(deal)
       const byKey = await addNote(deal, key)
       const file = await addFile(deal)
 
       expect((await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${byUser.id}`)).status).toBe(204)
-      // Чужую заметку ключа пользователь с правом «удалять» стирает сразу: в корзину кладёт
-      // только удаление ключом.
       expect((await call(admin, 'DELETE', `/v1/deals/${deal}/notes/${byKey.id}`)).status).toBe(204)
       expect((await call(admin, 'DELETE', `/v1/deals/${deal}/files/${file.id}`)).status).toBe(204)
 
-      expect(await rowExists('note', byUser.id)).toBe(false)
-      expect(await rowExists('note', byKey.id)).toBe(false)
+      expect(await rowExists('note', byUser.id)).toBe(true)
+      expect(await rowExists('note', byKey.id)).toBe(true)
       expect(await rowExists('file', file.id)).toBe(false)
       expect(await storedFiles()).not.toContain(path.join(projectA, file.id))
       const notes = await trashIds(admin, 'note')
-      expect(notes).not.toContain(byUser.id)
-      expect(notes).not.toContain(byKey.id)
+      expect(notes).toContain(byUser.id)
+      expect(notes).toContain(byKey.id)
       expect(await trashIds(admin, 'file')).not.toContain(file.id)
     })
   })

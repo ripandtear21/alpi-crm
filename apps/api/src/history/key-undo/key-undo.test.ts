@@ -1341,16 +1341,18 @@ describe('откат изменений ключа API за период', () =>
       ])
     })
 
-    it('после меняли — не трогаем, по полям: удалённую ключом заметку человек вернул из корзины, переписанную тот же ключ переписал после периода — «змінено після операції» с автором; переписанную потом удалили по сессии — «видалено остаточно»', async () => {
+    it('после меняли — не трогаем, по полям: удалённую ключом заметку человек вернул из корзины, переписанную тот же ключ переписал после периода — «змінено після операції» с автором; переписанную человек потом удалил — «у кошику», стёр из корзины — «видалено остаточно»', async () => {
       const key = await newKey()
       const [dealId = ''] = await seedDeals(1)
       const restored = await addNote(key, dealId)
       const rewritten = await addNote(key, dealId)
       const erased = await addNote(key, dealId)
+      const trashed = await addNote(key, dealId)
       await pause()
       const from = new Date()
       await pause()
       await removeNote(key, dealId, restored)
+      await editNote(key, dealId, trashed, 'Правка перед кошиком')
       await editNote(key, dealId, rewritten, 'Правка в періоді')
       await editNote(key, dealId, erased, 'Правка перед видаленням')
       await pause()
@@ -1363,11 +1365,14 @@ describe('откат изменений ключа API за период', () =>
       expect(back.status, await back.text()).toBe(200)
       // (б) Тот же ключ переписал заметку после периода.
       await editNote(key, dealId, rewritten, 'Правка після періоду')
-      // (в) Удаление по сессии стирает заметку вместе с её историей.
-      const del = await admin.call(app, 'DELETE', `/v1/deals/${dealId}/notes/${erased}`, {
-        project: projectA,
-      })
-      expect(del.status, await del.text()).toBe(204)
+      // (в) Человек удаляет заметку в корзину (тикет crm-deals/30), а одну стирает и оттуда —
+      // вместе с её историей.
+      for (const path of [trashed, erased, `${erased}/permanent`]) {
+        const del = await admin.call(app, 'DELETE', `/v1/deals/${dealId}/notes/${path}`, {
+          project: projectA,
+        })
+        expect(del.status, await del.text()).toBe(204)
+      }
 
       const report = await undoKey(key.id, from, to)
 
@@ -1405,7 +1410,11 @@ describe('откат изменений ключа API за период', () =>
         expect.objectContaining({ field: null, outcome: 'skipped', reason: 'PURGED' }),
       ])
       expect(await noteRow(erased)).toBeUndefined()
-      for (const id of [restored, rewritten]) {
+      expect(itemsOf(report.items, trashed)).toEqual([
+        expect.objectContaining({ field: null, outcome: 'skipped', reason: 'TRASHED_AFTER' }),
+      ])
+      expect((await noteRow(trashed))?.text).toBe('Правка перед кошиком')
+      for (const id of [restored, rewritten, trashed]) {
         expect(await undoRows(id, report.started.undoId)).toEqual([])
       }
     })
@@ -1606,7 +1615,7 @@ describe('откат изменений ключа API за период', () =>
       }
     })
 
-    it('правка и удаление заметки по сессии в историю не пишутся', async () => {
+    it('правка и удаление заметки человеком — в истории под его именем, операции ключа нет (тикет crm-deals/30)', async () => {
       const [dealId = ''] = await seedDeals(1)
       const edited = await addNote(admin, dealId)
       const removed = await addNote(admin, dealId)
@@ -1622,10 +1631,17 @@ describe('откат изменений ключа API за период', () =>
 
       const rows = await h.owner
         .selectFrom('change_log')
-        .select('id')
+        .select(['entity_id', 'field', 'actor_id', 'operation_id'])
         .where('entity_id', 'in', [edited, removed])
         .execute()
-      expect(rows).toEqual([])
+      expect(rows).toHaveLength(2)
+      const byAdmin = { actor_id: admin.id, operation_id: null }
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          { ...byAdmin, entity_id: edited, field: 'text' },
+          { ...byAdmin, entity_id: removed, field: 'deletedAt' },
+        ]),
+      )
     })
   })
 
