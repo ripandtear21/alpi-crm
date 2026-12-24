@@ -70,14 +70,15 @@ export interface SyncIssue {
   id: string
   /** Сущность Pipedrive: `deal`, `person`, `activity`… */
   entity: string
-  pipedriveId: string
+  /** Номер записи; у прежней копии сделки, объединённой в Pipedrive, его нет — null. */
+  pipedriveId: string | null
   code: string
   blocking: boolean
   /** Проблема аккаунта без проекта. */
   account: boolean
   /** INCOMPLETE_LIST — сколько записей CRM не пришло в списке Pipedrive; у остальных null. */
   missing?: number | null
-  /** CRM_RECORDS_LEFT — что осталось у прежней копии сделки; у остальных null. */
+  /** CRM_RECORDS_LEFT — что осталось у прежней копии; у остальных и когда копии уже нет — null. */
   left?: LeftRecords | null
   firstSeenAt: string
   lastSeenAt: string
@@ -154,8 +155,8 @@ export function createPipedriveSyncApi(
  * вошедшего пользователя): сделка, человек, организация, товар. Строки товаров сделки — сама
  * сделка. У остальных сущностей (задачи, заметки, пользователи) ссылки нет — только номер.
  */
-export function pipedriveRecordUrl(entity: string, pipedriveId: string): string | null {
-  if (!/^\d+$/.test(pipedriveId)) return null
+export function pipedriveRecordUrl(entity: string, pipedriveId: string | null): string | null {
+  if (pipedriveId === null || !/^\d+$/.test(pipedriveId)) return null
   const path: Record<string, string> = {
     deal: 'deal',
     deal_product: 'deal',

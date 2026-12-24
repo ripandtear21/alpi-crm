@@ -1,6 +1,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { withProject } from '@alpi/db'
 import { fullPermissions } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -357,6 +358,80 @@ describe('очистка корзины и закрытие строки', () =>
     await unmirrored('POST', `/v1/contacts/${contact}/restore`)
     expect(await living(1025)).toEqual(['alpi', 'franch'])
     expect(await lineOf(1025)).toBeUndefined()
+  })
+})
+
+describe('прежняя копия, которой коснулось другое', () => {
+  it('копию слили с другой сделкой — открытая строка держит и ту', async () => {
+    await make(1031, 'notes')
+    await go('franch', 1031)
+    await go('franch', 1033)
+    const hidden = await idOf(base, 'alpi', 'deal', 1031)
+    const survivor = await idOf(base, 'alpi', 'deal', 1033)
+    await sql`
+      update deal set merged_into_id = ${survivor}::uuid, merged_at = now()
+      where id = ${hidden}::uuid
+    `.execute(h.owner)
+    await purge(survivor)
+    expect(await exists('deal', 'id', survivor)).toBe(true)
+    expect(await exists('note', 'deal_id', hidden)).toBe(true)
+    expect((await close(admin, 'alpi', await lineIdOf(1031))).status).toBe(204)
+    await purge(survivor)
+    expect(await exists('deal', 'id', survivor)).toBe(false)
+    expect(await exists('deal', 'id', hidden)).toBe(false)
+  })
+
+  it('номера Pipedrive или самой копии уже нет — строка это говорит и закрывается', async () => {
+    await make(1035, 'notes')
+    await go('franch', 1035)
+    const copy = await idOf(base, 'alpi', 'deal', 1035)
+    const id = await lineIdOf(1035)
+    const now = async () => {
+      const page = (await (await issues(admin, 'alpi')).json()) as IssuePage
+      return page.data.find((item) => item.id === id)
+    }
+    // Номер перешёл к победителю объединения.
+    await h.owner.deleteFrom('external_link').where('entity_id', '=', copy).execute()
+    expect(await now()).toMatchObject({ pipedriveId: null, left: { ...NOTHING, notes: 2 } })
+    await withProject(h.appDb, projectOf(base, 'alpi'), (trx) =>
+      sql`select purge_from_trash('deal', ${copy}::uuid)`.execute(trx),
+    )
+    expect(await now()).toMatchObject({ pipedriveId: null, left: null })
+    expect((await close(admin, 'alpi', id)).status).toBe(204)
+    expect(await now()).toBeUndefined()
+    const { rows } = await sql<{ details: unknown }>`
+      select details from audit_log where action = 'pipedrive_issue.closed'
+        and entity_id = ${copy}
+    `.execute(h.owner)
+    expect(rows).toEqual([{ details: { pipedriveId: null, left: null } }])
+  })
+
+  it('очистка стёрла контакт копии — её время прежнее, и сделка в неё возвращается', async () => {
+    await make(1037, 'notes')
+    await go('franch', 1037)
+    const copy = await idOf(base, 'alpi', 'deal', 1037)
+    const { id: contact } = await h.owner
+      .insertInto('contact')
+      .values({ project_id: projectOf(base, 'alpi'), first_name: 'Стертий' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const state = () =>
+      h.owner
+        .selectFrom('deal')
+        .select(['primary_contact_id', 'updated_at'])
+        .where('id', '=', copy)
+        .executeTakeFirstOrThrow()
+    await sql`
+      update deal set primary_contact_id = ${contact}::uuid where id = ${copy}::uuid
+    `.execute(h.owner)
+    const { updated_at } = await state()
+    await sql`
+      update contact set deleted_at = now() - interval '31 days' where id = ${contact}::uuid
+    `.execute(h.owner)
+    await purge()
+    expect(await state()).toEqual({ primary_contact_id: null, updated_at })
+    await go('alpi', 1037)
+    expect(await living(1037)).toEqual(['alpi'])
   })
 })
 

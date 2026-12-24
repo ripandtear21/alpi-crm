@@ -234,6 +234,7 @@ describe('экран синхронизации с Pipedrive', () => {
     [
       'uk',
       'нотаток: 2, файлів: 1',
+      /відновлена копія стане другою живою угодою/,
       'Закрити рядок',
       'Закрити рядок про угоду № 1001?',
       'Не вдалося закрити рядок. Спробуйте ще раз.',
@@ -241,13 +242,14 @@ describe('экран синхронизации с Pipedrive', () => {
     [
       'ru',
       'заметок: 2, файлов: 1',
+      /восстановленная копия станет второй живой сделкой/,
       'Закрыть строку',
       'Закрыть строку о сделке № 1001?',
       'Не удалось закрыть строку. Попробуйте ещё раз.',
     ],
   ] as const)(
     'созданное в CRM осталось у прежней копии (%s) — сколько чего; закрывается после подтверждения',
-    async (language, text, action, question, failure) => {
+    async (language, text, second, action, question, failure) => {
       const issue = {
         id: '00000000-0000-4000-8000-000000001001',
         entity: 'deal',
@@ -262,6 +264,7 @@ describe('экран синхронизации с Pipedrive', () => {
       const api = fakePipedriveSyncApi({ issues: [...sampleIssues(), issue] })
       await renderSync(api, { language })
       expect(await screen.findByText(text)).toBeTruthy()
+      expect(screen.getByText(second)).toBeTruthy()
       api.failClose = true
       // У остальных проблем кнопки нет.
       fireEvent.click(screen.getByRole('button', { name: action }))
@@ -275,6 +278,48 @@ describe('экран синхронизации с Pipedrive', () => {
       await waitFor(() => expect(screen.queryByText(text)).toBeNull())
       expect(screen.queryByRole('dialog')).toBeNull()
       expect(api.issueList.map((i) => i.code)).toEqual(['NO_CONTACT', 'MEMBER_NEEDS_REVIEW'])
+    },
+  )
+
+  it.each([
+    [
+      'uk',
+      'Угода, номера немає',
+      'Попередньої копії угоди вже немає: рядок можна закрити.',
+      'Закрити рядок',
+      'Закрити рядок про угоду без номера?',
+    ],
+    [
+      'ru',
+      'Сделка, номера нет',
+      'Прежней копии сделки уже нет: строку можно закрыть.',
+      'Закрыть строку',
+      'Закрыть строку о сделке без номера?',
+    ],
+  ] as const)(
+    'ни номера, ни прежней копии (%s) — экран говорит об этом, строка закрывается',
+    async (language, record, gone, action, question) => {
+      const id = '00000000-0000-4000-8000-000000001002'
+      const issue = {
+        id,
+        entity: 'deal',
+        pipedriveId: null,
+        code: 'CRM_RECORDS_LEFT',
+        blocking: false,
+        account: false,
+        left: null,
+        firstSeenAt: minutesAgo(100),
+        lastSeenAt: minutesAgo(100),
+      }
+      const api = fakePipedriveSyncApi({ issues: [issue] })
+      await renderSync(api, { language })
+      expect(await screen.findByText(record)).toBeTruthy()
+      expect(screen.getByText(gone)).toBeTruthy()
+      expect(document.body.textContent).not.toContain(id)
+      fireEvent.click(screen.getByRole('button', { name: action }))
+      const dialog = await screen.findByRole('dialog', { name: question })
+      fireEvent.click(within(dialog).getByRole('button', { name: action }))
+      await waitFor(() => expect(api.issueList).toEqual([]))
     },
   )
 

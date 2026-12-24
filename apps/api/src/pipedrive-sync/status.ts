@@ -328,7 +328,8 @@ export interface IssueItem {
   id: string
   /** Сущность Pipedrive: `deal`, `person`, `activity`… */
   entity: string
-  pipedriveId: string
+  /** id Pipedrive; у прежней копии сделки (CRM_RECORDS_LEFT) его может уже не быть — null. */
+  pipedriveId: string | null
   code: string
   blocking: boolean
   /** Проблема аккаунта (без проекта) — видна только администратору системы. */
@@ -409,6 +410,7 @@ export async function listIssues(
   const items = rows.slice(0, opts.limit)
   const last = items.at(-1)
   // Проблема прежней копии стоит под id сделки CRM: показываются номер сделки и что у неё сейчас.
+  // Номера нет, если сделку объединили в Pipedrive: он перешёл к победителю.
   const copies = items.filter((r) => r.entity === DEAL_COPY).map((r) => r.pipedrive_id)
   const numbers = await pipedriveIds(db, 'deal', copies)
   const left = await leftRecords(db, copies)
@@ -416,7 +418,10 @@ export async function listIssues(
     data: items.map((r) => ({
       id: r.id,
       entity: r.entity === DEAL_COPY ? 'deal' : r.entity,
-      pipedriveId: String(numbers.get(r.pipedrive_id) ?? r.pipedrive_id),
+      pipedriveId:
+        r.entity === DEAL_COPY
+          ? (numbers.get(r.pipedrive_id)?.toString() ?? null)
+          : r.pipedrive_id,
       code: r.code,
       blocking: r.blocking,
       account: r.account,

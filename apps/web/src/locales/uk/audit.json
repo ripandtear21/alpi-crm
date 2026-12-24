@@ -220,6 +220,7 @@
     "lostReasonOptional": "причина програшу необов'язкова",
     "presetApplied": "налаштування {{preset}}",
     "issueClosed": "у попередньої копії угоди № {{id}} залишилося створене в CRM",
+    "issueClosedNoNumber": "у попередньої копії угоди без номера залишилося створене в CRM",
     "sourceDeal": {
       "open_deal": "{{name}}: у відкриту угоду клієнта",
       "new_deal": "{{name}}: завжди нова угода"

@@ -122,9 +122,6 @@ export const DEAL_PURGER: TrashPurger = {
       .where('deleted_at', '<', cutoff)
       // Скрытые сделки уходят вместе с оставшейся (purge_from_trash, migrations/0026_merge.ts).
       .where('merged_into_id', 'is', null)
-      // У копии, которую Pipedrive перенёс в другой проект, осталось созданное в CRM: ждёт решения
-      // человека (тикет crm-pipedrive-sync/42).
-      .where(sql<boolean>`not ${heldInTrash}`)
       .orderBy('id')
       .execute()
     // Сделки со слитыми в них — одним списком по id, как у отката слияния сделок (lockDeals):
@@ -133,9 +130,17 @@ export const DEAL_PURGER: TrashPurger = {
       trx,
       rows.map((row) => row.id),
     )
+    // У копии, которую Pipedrive перенёс в другой проект, или у слитой в неё осталось созданное в
+    // CRM: ждёт решения человека (тикет crm-pipedrive-sync/42). После блокировки: проблему открывает
+    // переезд, который держал эти сделки.
+    const held = await heldInTrash(trx)
     // Отметка — у заблокированной строки: пока ждали, сделку могли восстановить (crm-deals/27).
     const expired = locked.filter(
-      (row) => row.merged_into_id === null && row.deleted_at !== null && row.deleted_at < cutoff,
+      (row) =>
+        row.merged_into_id === null &&
+        row.deleted_at !== null &&
+        row.deleted_at < cutoff &&
+        !held.has(row.id),
     )
     return purgeEach(trx, expired, failed, async ({ id }) => {
       await purgeRecord(trx, 'deal', id)

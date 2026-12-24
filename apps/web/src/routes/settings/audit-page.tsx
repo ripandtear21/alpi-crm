@@ -420,7 +420,9 @@ function useSummary() {
         return text(before.name)
       // Тикет crm-pipedrive-sync/42: у прежней копии какой сделки оставалось созданное в CRM.
       case 'pipedrive_issue.closed':
-        return t('summary.issueClosed', { id: text(entry.details.pipedriveId) })
+        return entry.details.pipedriveId === null
+          ? t('summary.issueClosedNoNumber')
+          : t('summary.issueClosed', { id: text(entry.details.pipedriveId) })
       case 'saved_filter.updated':
         return 'name' in after
           ? t('summary.renamed', { before: text(before.name), after: text(after.name) })

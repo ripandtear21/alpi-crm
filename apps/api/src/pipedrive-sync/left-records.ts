@@ -27,36 +27,62 @@ export interface LeftRecords {
   fields: number
 }
 
-/** У строки `r` нет ссылки Pipedrive ни одного из типов `types`. */
-const madeInCrm = (...types: PipedriveEntityType[]) => sql`not exists (
-  select from external_link l
-  where l.project_id = r.project_id and l.source = ${PIPEDRIVE_SOURCE}
-    and l.entity_type in (${sql.join(types)}) and l.entity_id = r.id::text
-)`
+/** Типы ссылок Pipedrive у этих записей (`deal_product_field` — строка товара из поля сделки). */
+const LINKED: PipedriveEntityType[] = [
+  'note',
+  'task',
+  'file',
+  'deal_product',
+  'deal_product_field',
+  'deal_participant',
+  'field',
+]
 
-/** Созданное в CRM у сделок `dealIds` — одним запросом: id сделки → числа. */
+const count = (kind: keyof LeftRecords) =>
+  sql`(count(*) filter (where o.kind = ${kind}::text))::int`
+
+/**
+ * Созданное в CRM у сделок `dealIds` — одним запросом: id сделки → числа. Сначала записи сделок с id
+ * готовым текстом, потом ссылки по этому списку: сравнение `entity_id = r.id::text` под row-level
+ * security в условие индекса external_link_record_idx не попадает, и читались бы все ссылки проекта
+ * (план — left-records-plan.test.ts).
+ */
 export async function leftRecords(
   db: Kysely<Database>,
   dealIds: readonly string[],
 ): Promise<Map<string, LeftRecords>> {
   if (dealIds.length === 0) return new Map()
-  const own = sql`r.project_id = d.project_id and r.deal_id = d.id`
+  const ids = sql`any(${[...dealIds]}::uuid[])`
   const { rows } = await sql<LeftRecords & { id: string }>`
-    select d.id,
-      (select count(*)::int from note r
-        where ${own} and r.deleted_at is null and ${madeInCrm('note')}) as notes,
-      (select count(*)::int from task r
-        where ${own} and r.deleted_at is null and ${madeInCrm('task')}) as tasks,
-      (select count(*)::int from file r
-        where ${own} and r.deleted_at is null and ${madeInCrm('file')}) as files,
-      (select count(*)::int from deal_product r
-        where ${own} and ${madeInCrm('deal_product', 'deal_product_field')}) as products,
-      (select count(*)::int from deal_participant r
-        where ${own} and ${madeInCrm('deal_participant')}) as participants,
-      (select count(*)::int from field_definition r
-        where r.project_id = d.project_id and r.entity = 'deal' and d.custom ? r.code
-          and ${madeInCrm('field')}) as fields
-    from deal d where d.id = any(${[...dealIds]}::uuid[])
+    with record as materialized (
+      select deal_id, 'notes' as kind, id::text as id from note
+        where deal_id = ${ids} and deleted_at is null
+      union all select deal_id, 'tasks', id::text from task
+        where deal_id = ${ids} and deleted_at is null
+      union all select deal_id, 'files', id::text from file
+        where deal_id = ${ids} and deleted_at is null
+      union all select deal_id, 'products', id::text from deal_product where deal_id = ${ids}
+      union all select deal_id, 'participants', id::text from deal_participant
+        where deal_id = ${ids}
+      union all select d.id, 'fields', f.id::text
+        from deal d join field_definition f on f.project_id = d.project_id
+        where d.id = ${ids} and f.entity = 'deal' and d.custom ? f.code
+    ),
+    linked as materialized (
+      select l.entity_id from external_link l
+      where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type in (${sql.join(LINKED)})
+        and l.entity_id = any(array(select r.id from record r))
+    ),
+    own as (
+      select r.deal_id, r.kind from record r
+      where not exists (select from linked l where l.entity_id = r.id)
+    )
+    select d.id, ${count('notes')} as notes, ${count('tasks')} as tasks,
+      ${count('files')} as files, ${count('products')} as products,
+      ${count('participants')} as participants, ${count('fields')} as fields
+    from deal d left join own o on o.deal_id = d.id
+    where d.id = ${ids}
+    group by d.id
   `.execute(db)
   return new Map(rows.map(({ id, ...left }) => [id, left]))
 }
@@ -90,12 +116,31 @@ export async function resolveLeft(db: Kysely<Database>, dealIds: readonly string
     .execute()
 }
 
-/** Сделку `deal` держит в корзине открытая проблема CRM_RECORDS_LEFT. */
-export const heldInTrash = sql<boolean>`exists (
-  select from pipedrive_issue i
-  where i.entity = ${DEAL_COPY} and i.pipedrive_id = deal.id::text and i.code = ${CRM_RECORDS_LEFT}
-    and i.project_id = deal.project_id and i.resolved_at is null
+/** Открытая проблема CRM_RECORDS_LEFT `i`. */
+const openLeft = sql`i.entity = ${DEAL_COPY} and i.code = ${CRM_RECORDS_LEFT}
+  and i.resolved_at is null`
+
+/** У сделки `deal` запроса открыта проблема CRM_RECORDS_LEFT. */
+export const holdsLeft = sql<boolean>`exists (
+  select from pipedrive_issue i where ${openLeft} and i.pipedrive_id = deal.id::text
 )`
+
+/**
+ * Сделки проекта транзакции, которые очистка корзины не стирает: проблема CRM_RECORDS_LEFT открыта у
+ * самой сделки или у слитой в неё — та стирается вместе с ней.
+ */
+export async function heldInTrash(trx: Transaction<Database>): Promise<Set<string>> {
+  const { rows } = await sql<{ id: string }>`
+    with recursive held(id) as (
+      select i.pipedrive_id::uuid from pipedrive_issue i where ${openLeft}
+      union
+      select d.merged_into_id from deal d join held on held.id = d.id
+      where d.merged_into_id is not null
+    )
+    select id from held
+  `.execute(trx)
+  return new Set(rows.map((row) => row.id))
+}
 
 /**
  * Человек закрывает проблему `issueId` проекта. null — в проекте такой нет; `closed` — закрыта сейчас,

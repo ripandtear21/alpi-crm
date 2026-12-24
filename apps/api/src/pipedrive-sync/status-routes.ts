@@ -167,7 +167,11 @@ const IssueSchema = z
   .object({
     id: IdSchema,
     entity: z.string().openapi({ description: 'Сущность Pipedrive', example: 'deal' }),
-    pipedriveId: z.string().openapi({ description: 'id записи Pipedrive', example: '4815' }),
+    pipedriveId: z.string().nullable().openapi({
+      description:
+        'id записи Pipedrive; null — у прежней копии сделки (CRM_RECORDS_LEFT) номера больше нет: сделку объединили в Pipedrive',
+      example: '4815',
+    }),
     code: z.string(),
     blocking: z.boolean(),
     account: z.boolean().openapi({
@@ -189,7 +193,7 @@ const IssueSchema = z
       .nullable()
       .openapi({
         description:
-          'CRM_RECORDS_LEFT — сделка ушла в другой проект, а созданное в CRM осталось у прежней копии в корзине: сколько заметок, задач, файлов, строк товаров, участников и значений своих полей; у остальных проблем null',
+          'CRM_RECORDS_LEFT — сделка ушла в другой проект, а созданное в CRM осталось у прежней копии в корзине: сколько заметок, задач, файлов, строк товаров, участников и значений своих полей; у остальных проблем и когда копии уже нет — null',
       }),
     firstSeenAt: IsoTimeSchema,
     lastSeenAt: IsoTimeSchema,
@@ -299,7 +303,7 @@ export function pipedriveSyncStatusRoutes() {
         action: 'pipedrive_issue.closed',
         entity: { type: 'deal', id: dealId },
         details: {
-          pipedriveId: String(number ?? dealId),
+          pipedriveId: number?.toString() ?? null,
           left: (await leftRecords(db, [dealId])).get(dealId) ?? null,
         },
       })

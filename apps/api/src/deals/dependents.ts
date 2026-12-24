@@ -8,7 +8,7 @@ import {
   type DealsChoice,
   type DependentsActor,
 } from '../contacts/dependents.ts'
-import { resolveLeft } from '../pipedrive-sync/left-records.ts'
+import { holdsLeft, resolveLeft } from '../pipedrive-sync/left-records.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { ownerAllowed } from './scope.ts'
 
@@ -41,7 +41,9 @@ const iso = (value: Date | string) => new Date(value).toISOString()
 /**
  * Сделки `ids`, уже заблокированные, остаются без контакта `contactId` — с записью в историю каждой.
  * `remember` — запомнить контакт: он в корзине, и восстановление вернёт его. Общее для корзины,
- * окончательного удаления и фоновой очистки (trash/purgers.ts, CONTACT_PURGER).
+ * окончательного удаления и фоновой очистки (trash/purgers.ts, CONTACT_PURGER). Время копии с
+ * открытой CRM_RECORDS_LEFT прежнее: с новым она стала бы новее Pipedrive, и вернувшаяся в проект
+ * сделка в неё не записалась бы (тикет crm-pipedrive-sync/42).
  */
 export async function detachContact(
   actor: ChangeAuthor,
@@ -55,7 +57,7 @@ export async function detachContact(
     .set({
       primary_contact_id: null,
       trashed_contact_id: remember ? contactId : null,
-      updated_at: sql`now()`,
+      updated_at: sql`case when ${holdsLeft} then deal.updated_at else now() end`,
     })
     .where('id', 'in', [...ids])
     .execute()
