@@ -32,13 +32,13 @@ Source: пункт 35 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тесты: 7 полей проходят, 8 — отказ; 100 меток проходят, 101 — отказ; слияние двух сделок по 60 меток.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/custom-fields.test.ts apps/api/src/deals/labels.test.ts apps/api/src/deal-labels/deal-labels.test.ts apps/api/src/merge/deal-merge.test.ts` exit 0 · mac - · 0ed3287f6e6753d697faeedc02ebdc4a0cf3f087
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/filters/custom-fields.test.ts apps/api/src/deals/labels.test.ts apps/api/src/deal-labels/deal-labels.test.ts apps/api/src/merge/deal-merge.test.ts` exit 0 · mac - · 34b730752c3cfe715685e69b21bd8b543a85b9ce
 - [ ] Тест загрузки: сделка с 21 и со 100 метками из поддельного Pipedrive перенесена целиком; `probe` считает сделки сверх нового предела.
-  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/labels.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · 0ed3287f6e6753d697faeedc02ebdc4a0cf3f087
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/labels.test.ts apps/api/src/pipedrive-sync/probe.test.ts` exit 0 · mac - · 34b730752c3cfe715685e69b21bd8b543a85b9ce
 - [ ] Миграция вперёд и назад, отказ отката.
-  - evidence: test-run pass · `pnpm vitest run packages/db/src/seven-card-fields.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 0ed3287f6e6753d697faeedc02ebdc4a0cf3f087
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/seven-card-fields.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · 34b730752c3cfe715685e69b21bd8b543a85b9ce
 - [ ] Снимки 390 и 1440 px, обе темы: карточка канбана с 7 полями и множеством меток, выбор полей. Данные выдуманные.
-  - evidence: screenshot pass · .scratch/crm-fields/evidence/10-board-{390,1440}-{light,dark}.png, 10-card-fields-{390,1440}-{light,dark}.png · mac dev · d538acd3089acf863596b759d68e1f5d3b1ada81
+  - evidence: screenshot pass · .scratch/crm-fields/evidence/10-board-{390,1440}-{light,dark}.png, 10-card-fields-{390,1440}-{light,dark}.png · mac dev · 4aaa70fc5f82fec5340a2a8cd71ef30181c05e56
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линза `correctness`, по снимкам — вид.
@@ -92,4 +92,4 @@ Source: пункт 35 решения владельца 2026-12-24 (`.scratch/cr
 
 **Снимки** — `.scratch/crm-fields/evidence/10-*`, настоящий интерфейс и сервер, данные выдуманные: канбан, выбор полей, метки в карточке сделки (свёрнуты и раскрыты) — 390 и 1440 px, обе темы; список — 1440 px, светлая.
 
-**Номер миграции.** 0072–0074 заняты соседними тикетами. Kysely применяет миграции по порядку имён, поэтому 0075 сливается после них; иначе номер нужно сменить до слияния.
+**Номер миграции.** 0071 и 0072 уже в main, 0073 и 0074 заняты crm-deals/18 и crm-deals/25. Kysely применяет миграции по порядку имён, поэтому 0075 сливается после них; иначе номер нужно сменить до слияния.
