@@ -20,10 +20,14 @@ import type { SectionRights } from './section-rights.tsx'
 // Список — «інтеграції: дивитися», отзыв — те же права, что на экране ключей. Без права на список
 // запроса нет: окно говорит только, что ключи проверяет администратор.
 
-/** Запрос действующих ключей сотрудника; ключ кэша — под общим `api-keys`. */
+/**
+ * Запрос действующих ключей сотрудника; ключ кэша — под общим `api-keys`. Без сети — сразу отказ, а
+ * не ожидание: иначе окно после отключения не открылось бы вовсе (тикет crm-build/31).
+ */
 export const activeKeysQuery = (api: ApiKeysApi, projectId: string, userId: string) => ({
   queryKey: projectQueryKey(projectId, 'api-keys', 'active-of', userId),
   queryFn: () => api.activeOf(projectId, userId),
+  networkMode: 'always' as const,
   retry: false,
 })
 

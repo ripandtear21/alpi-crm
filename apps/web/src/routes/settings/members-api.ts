@@ -2,6 +2,7 @@ import type {
   BulkJobProgress,
   CreatedMemberResponse,
   MemberListEntry,
+  MemberProfileRequest,
   MemberSummary,
   MemberTransferRequest,
   ProjectAccess,
@@ -49,6 +50,17 @@ export interface MembersApi {
    * crm-pipedrive-sync/06): он в ответе, один раз.
    */
   issueTemporaryPassword(projectId: string, userId: string): Promise<CreatedMemberResponse>
+  /**
+   * Сбросить вход (тикет crm-build/31): прежние пароль, второй фактор и сессии не действуют, новый
+   * временный пароль — в ответе, один раз. `code` — код второго фактора того, кто сбрасывает.
+   */
+  resetSignIn(projectId: string, userId: string, code: string): Promise<CreatedMemberResponse>
+  /** Имя и email участника; для нового email нужен `code`, как у сброса. */
+  updateProfile(
+    projectId: string,
+    userId: string,
+    change: MemberProfileRequest,
+  ): Promise<MemberSummary>
   /** Передать записи участника массовой операцией; toUserIds пуст — без ответственного. */
   transfer(
     projectId: string,
@@ -109,6 +121,9 @@ export function createMembersApi(
     enable: (projectId, userId) => send(projectId, 'POST', `${member(userId)}/enable`),
     issueTemporaryPassword: (projectId, userId) =>
       send(projectId, 'POST', `${member(userId)}/temporary-password`),
+    resetSignIn: (projectId, userId, code) =>
+      send(projectId, 'POST', `${member(userId)}/reset-sign-in`, { code }),
+    updateProfile: (projectId, userId, change) => send(projectId, 'PATCH', member(userId), change),
     transfer: (projectId, userId, input) =>
       send(projectId, 'POST', `/v1${member(userId)}/transfer`, input),
     bulkJob: (projectId, jobId) =>

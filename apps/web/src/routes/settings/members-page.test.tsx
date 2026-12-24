@@ -1,5 +1,5 @@
 import { type MemberListEntry, PROJECT_HEADER } from '@alpi/shared'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
@@ -25,6 +25,7 @@ import {
 import { fakeRolesApi } from './fake-roles-api.ts'
 import { type FakeHistoryApi, fakeHistoryApi } from './history/fake-history-api.ts'
 import { HistoryApiProvider } from './history/history-api.tsx'
+import { createMembersApi } from './members-api.ts'
 import { RolesApiError } from './roles-api.ts'
 
 // Экраны «Настройки → пользователи» и «Настройки → команды» в настоящем дереве маршрутов
@@ -174,7 +175,7 @@ describe('экран пользователей', () => {
       await screen.findByRole('button', { name: 'Выдать временный пароль: Перенесений' }),
     )
     expect((await screen.findByRole('status')).textContent).toBe(
-      'Пользователь есть и в других проектах, где у вас нет права менять его. Пароль общий для всех проектов — выдать его может администратор всех этих проектов.',
+      'Пользователь есть и в других проектах, где у вас нет права менять его. Учётная запись общая для всех проектов — изменить её может администратор всех этих проектов.',
     )
     expect(screen.queryByRole('region', { name: 'Временный пароль' })).toBeNull()
   })
@@ -606,12 +607,231 @@ describe('ключи API отключённого сотрудника (тике
     expect(await dialog.findByText('n8n')).toBeTruthy()
   })
 
+  it('список ключей ещё идёт — отключение уже закончено, кнопки доступны (тикет crm-build/31)', async () => {
+    const keys = withKeys()
+    let answer = () => {}
+    const list = await keys.activeOf(PROJECT_ALPI.id, 'user-2')
+    keys.activeOf = () => new Promise((resolve) => (answer = () => resolve(list)))
+    await open(keys)
+    fireEvent.click(await screen.findByRole('button', { name: 'Вимкнути Олена' }))
+    const enable = await screen.findByRole('button', { name: 'Увімкнути Олена' })
+    await waitFor(() => expect(enable).toHaveProperty('disabled', false))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    answer()
+    expect(await screen.findByRole('dialog', { name: 'Ключі API: Олена' })).toBeTruthy()
+  })
+
+  it('сеть пропала сразу после отключения: строка не зависает, окно ключей говорит об ошибке (тикет crm-build/31)', async () => {
+    const keys = withKeys()
+    keys.activeOf = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    const members = fakeMembersApi()
+    const disable = members.disable
+    members.disable = async (projectId, userId) => {
+      const disabled = await disable(projectId, userId)
+      onlineManager.setOnline(false)
+      return disabled
+    }
+    try {
+      await open(keys, { members })
+      const dialog = await disableOlena()
+      expect(await dialog.findByRole('alert')).toBeTruthy()
+      fireEvent.click(dialog.getByRole('button', { name: 'Закрити' }))
+      await waitFor(() =>
+        expect(screen.getByRole('checkbox', { name: 'Приймає нові угоди: Олена' })).toHaveProperty(
+          'disabled',
+          false,
+        ),
+      )
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
+  it.each([
+    ['інтеграції: видаляти', 'users_roles'],
+    ['користувачі: змінювати', 'integrations'],
+  ] as const)(
+    'из двух прав на отзыв есть только «%s» — список виден, кнопки отзыва нет (тикет crm-build/31)',
+    async (_right, missing) => {
+      const access = { ...accessOf('admin'), isAdmin: false, userId: 'user-3' }
+      access.permissions.actions[missing] = ['view']
+      const members = fakeMembersApi({ access })
+      const olena = members.members.find((m) => m.userId === 'user-2')
+      if (olena) olena.disabled = true
+      await open(withKeys(), { members })
+      fireEvent.click(await screen.findByRole('button', { name: 'Ключі API: Олена' }))
+      const dialog = within(await screen.findByRole('dialog', { name: 'Ключі API: Олена' }))
+      expect(await dialog.findByText('n8n')).toBeTruthy()
+      expect(dialog.queryByRole('button', { name: /^Відкликати/ })).toBeNull()
+    },
+  )
+
   it('клиент спрашивает ключи только этого сотрудника в текущем проекте', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json([]))
     await createApiKeysApi(fetchImpl).activeOf(PROJECT_ALPI.id, 'user/2')
     const [url, init] = fetchImpl.mock.calls[0] ?? []
     expect(url).toBe('/api/v1/api-keys?activeOf=user%2F2')
     expect(new Headers(init?.headers).get(PROJECT_HEADER)).toBe(PROJECT_ALPI.id)
+  })
+})
+
+describe('сброс входа, имя и email (тикет crm-build/31)', () => {
+  const CODE = 'Ваш код підтвердження'
+
+  async function openDialog(name: string) {
+    const button = await screen.findByRole('button', { name })
+    button.focus()
+    fireEvent.click(button)
+    return within(await screen.findByRole('dialog', { name }))
+  }
+
+  const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } })
+
+  it('сброс: предупреждение и свой код; временный пароль показан один раз, фокус на нём', async () => {
+    const api = await renderAt('/settings/users')
+    const dialog = await openDialog('Скинути вхід: Олена')
+    expect(
+      dialog.getByText(/двофакторна автентифікація користувача перестануть діяти/),
+    ).toBeTruthy()
+    type(dialog.getByLabelText(CODE), '123456')
+    fireEvent.click(dialog.getByRole('button', { name: 'Скинути вхід' }))
+
+    const shown = await screen.findByRole('region', { name: 'Тимчасовий пароль' })
+    expect(shown.textContent).toContain('Tmp-Pass-Reset-31')
+    expect(shown.textContent).toContain('olena@example.test')
+    expect(document.activeElement).toBe(shown)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.calls).toEqual([{ method: 'resetSignIn', args: ['user-2', '123456'] }])
+    fireEvent.click(within(shown).getByRole('button', { name: 'Готово, пароль передано' }))
+    expect(screen.queryByText('Tmp-Pass-Reset-31')).toBeNull()
+  })
+
+  it.each([
+    ['SECOND_FACTOR_INVALID', 'Неверный код. Введите код, который приложение показывает сейчас.'],
+    [
+      'TOO_MANY_ATTEMPTS',
+      'Слишком много неверных кодов. Попробуйте чуть позже — самое большее через 15 минут.',
+    ],
+    ['SYSTEM_OWNER', 'Учётную запись владельца системы здесь изменить нельзя.'],
+  ])('отказ %s — текстом в том же окне, пароля нет (ru)', async (code, text) => {
+    const api = fakeMembersApi()
+    api.failNextWith = code
+    await renderAt('/settings/users', 'ru', api)
+    const dialog = await openDialog('Сбросить вход: Олена')
+    type(dialog.getByLabelText('Ваш код подтверждения'), '000000')
+    fireEvent.click(dialog.getByRole('button', { name: 'Сбросить вход' }))
+    expect((await dialog.findByRole('alert')).textContent).toBe(text)
+    expect(screen.queryByRole('region', { name: 'Временный пароль' })).toBeNull()
+    // Окно на месте: код можно ввести ещё раз.
+    type(dialog.getByLabelText('Ваш код подтверждения'), '123456')
+    fireEvent.click(dialog.getByRole('button', { name: 'Сбросить вход' }))
+    expect(await screen.findByRole('region', { name: 'Временный пароль' })).toBeTruthy()
+  })
+
+  it('Esc закрывает окно без сброса и возвращает фокус; пока идёт сброс — не закрывает', async () => {
+    const api = fakeMembersApi()
+    let answer = () => {}
+    const reset = api.resetSignIn
+    api.resetSignIn = async (...args) => {
+      await new Promise<void>((resolve) => (answer = resolve))
+      return reset(...args)
+    }
+    await renderAt('/settings/users', 'uk', api)
+    await openDialog('Скинути вхід: Олена')
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Скинути вхід: Олена' }))
+    expect(api.calls).toEqual([])
+
+    const dialog = await openDialog('Скинути вхід: Олена')
+    type(dialog.getByLabelText(CODE), '123456')
+    fireEvent.click(dialog.getByRole('button', { name: 'Скинути вхід' }))
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    answer()
+    expect(await screen.findByRole('region', { name: 'Тимчасовий пароль' })).toBeTruthy()
+  })
+
+  it('имя меняется без кода', async () => {
+    const api = await renderAt('/settings/users')
+    const dialog = await openDialog('Ім’я та email: Олена')
+    const save = dialog.getByRole('button', { name: 'Зберегти' })
+    expect(save).toHaveProperty('disabled', true)
+    type(dialog.getByLabelText('Ім’я'), ' Олена Вигадана ')
+    expect(dialog.queryByLabelText(CODE)).toBeNull()
+    fireEvent.click(save)
+    expect(await screen.findByRole('row', { name: /Олена Вигадана/ })).toBeTruthy()
+    expect(api.calls).toEqual([
+      { method: 'updateProfile', args: ['user-2', { name: 'Олена Вигадана' }] },
+    ])
+  })
+
+  it('новый email: предупреждение и код; занятый — отказ в окне, набранное остаётся; другой регистр — не смена', async () => {
+    const api = fakeMembersApi()
+    api.failNextWith = 'EMAIL_TAKEN'
+    await renderAt('/settings/users', 'uk', api)
+    const dialog = await openDialog('Ім’я та email: Олена')
+    const email = dialog.getByLabelText('Email')
+    type(email, 'Olena@Example.test')
+    expect(dialog.queryByLabelText(CODE)).toBeNull()
+    expect(dialog.getByRole('button', { name: 'Зберегти' })).toHaveProperty('disabled', true)
+
+    type(email, 'olena.new@example.test')
+    expect(dialog.getByText(/на всіх його пристроях потрібно буде увійти знову/)).toBeTruthy()
+    type(dialog.getByLabelText(CODE), '123456')
+    fireEvent.click(dialog.getByRole('button', { name: 'Зберегти' }))
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'Обліковий запис з таким email уже є. Вкажіть інший email.',
+    )
+    expect(email).toHaveProperty('value', 'olena.new@example.test')
+    fireEvent.click(dialog.getByRole('button', { name: 'Зберегти' }))
+    expect(await screen.findByText('olena.new@example.test')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.calls.at(-1)).toEqual({
+      method: 'updateProfile',
+      args: ['user-2', { email: 'olena.new@example.test', code: '123456' }],
+    })
+  })
+
+  it('кнопок нет: у себя; сброса — у отключённого и у того, кто ещё без пароля', async () => {
+    const api = fakeMembersApi()
+    const [, olena] = api.members
+    if (!olena) throw new Error('нет Олены')
+    api.members.push(
+      { ...olena, userId: 'user-off', name: 'Вимкнений', disabled: true },
+      { ...olena, userId: 'user-pd', name: 'Перенесений', hasPassword: false },
+    )
+    await renderAt('/settings/users', 'uk', api)
+    await screen.findByRole('button', { name: 'Скинути вхід: Олена' })
+    const names = (start: RegExp) =>
+      screen.queryAllByRole('button', { name: start }).map((b) => b.getAttribute('aria-label'))
+    expect(names(/^Скинути вхід/)).toEqual(['Скинути вхід: Олена'])
+    expect(names(/^Ім’я та email/)).toEqual([
+      'Ім’я та email: Олена',
+      'Ім’я та email: Вимкнений',
+      'Ім’я та email: Перенесений',
+    ])
+  })
+
+  it('права менять пользователей нет — кнопок нет', async () => {
+    const access = { ...accessOf('admin'), isAdmin: false, userId: 'user-3' }
+    access.permissions.actions.users_roles = ['view']
+    await renderAt('/settings/users', 'uk', fakeMembersApi({ access }))
+    await screen.findByRole('row', { name: /Олена/ })
+    expect(screen.queryByRole('button', { name: /^(Скинути вхід|Ім’я та email)/ })).toBeNull()
+  })
+
+  it('клиент: код — в теле запроса, не в адресе', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}))
+    const client = createMembersApi(fetchImpl)
+    await client.resetSignIn(PROJECT_ALPI.id, 'user/2', '123456')
+    await client.updateProfile(PROJECT_ALPI.id, 'user/2', { name: 'Олена' })
+    expect(fetchImpl.mock.calls.map(([url, init]) => [init?.method, url, init?.body])).toEqual([
+      ['POST', '/api/members/user%2F2/reset-sign-in', '{"code":"123456"}'],
+      ['PATCH', '/api/members/user%2F2', '{"name":"Олена"}'],
+    ])
   })
 })
 
