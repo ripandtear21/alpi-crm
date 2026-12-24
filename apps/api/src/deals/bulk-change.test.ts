@@ -28,8 +28,10 @@ interface Case {
   params(): Record<string, unknown>
   /** Поля сделки после операции (не названные — как были). */
   after(): Record<string, unknown>
-  /** Вид событий на каждую сделку; нет — действие событий не даёт, как и правка в карточке. */
+  /** Своё событие действия на каждую сделку; нет — у действия только deal.updated. */
   event?: string
+  /** changed_fields события deal.updated, `custom.<код>` — id поля; нет — события нет. */
+  updated?: string[]
   /** Правка человека после операции: путь и тело запроса к сделке. */
   later(): { method: 'POST' | 'PATCH' | 'PUT'; path: string; body?: Record<string, unknown> }
   /** Поля истории операции, которые отмена поэтому пропускает. */
@@ -316,6 +318,38 @@ describe('массовые действия карточки сделки', () =
       .where('entity_id', 'in', [...ids])
       .execute()
 
+  /** changed_fields всех событий deal.updated сделок `ids`: по списку на событие. */
+  async function updates(ids: readonly string[]) {
+    const rows = await h.owner
+      .selectFrom('webhook_event')
+      .select(['entity_id', 'body'])
+      .where('type', '=', 'deal.updated')
+      .where('entity_id', 'in', [...ids])
+      .execute()
+    return rows
+      .map(({ entity_id, body }) => {
+        const { changed_fields } = (body as { data: { changed_fields: string[] } }).data
+        return [entity_id, changed_fields] as const
+      })
+      .sort(([a], [b]) => a.localeCompare(b))
+  }
+
+  /** `times` событий deal.updated с полями `fields` у каждой сделки `ids`. */
+  async function expectUpdates(ids: readonly string[], fields: string[] = [], times = 1) {
+    const definitions = await h.owner
+      .selectFrom('field_definition')
+      .select(['id', 'code'])
+      .where('project_id', '=', project)
+      .execute()
+    const names = fields.map((field) => {
+      const own = definitions.find(({ code }) => field === `custom.${code}`)
+      return own?.id ?? field
+    })
+    const each = Array.from({ length: names.length === 0 ? 0 : times }, () => names)
+    const sorted = [...ids].sort((a, b) => a.localeCompare(b))
+    expect(await updates(ids)).toEqual(sorted.flatMap((id) => each.map((names) => [id, names])))
+  }
+
   /** Права шаблона «керівник», поправленные `change`, — новому участнику проекта. */
   async function limitedHead(change: (permissions: RolePermissions) => void) {
     const template = ROLE_TEMPLATES.find((t) => t.key === 'head')
@@ -384,6 +418,7 @@ describe('массовые действия карточки сделки', () =
       action: 'deals.label_add',
       params: () => ({ labelId: labels[1] }),
       after: () => ({ labelIds: labels }),
+      updated: ['labelIds'],
       later: () => ({ method: 'PUT', path: `/labels/${labels[1]}`, body: {} }),
       skipped: ['labels'],
     },
@@ -391,6 +426,7 @@ describe('массовые действия карточки сделки', () =
       action: 'deals.label_remove',
       params: () => ({ labelId: labels[0] }),
       after: () => ({ labelIds: [] }),
+      updated: ['labelIds'],
       later: () => ({ method: 'PUT', path: `/labels/${labels[1]}`, body: {} }),
       skipped: ['labels'],
     },
@@ -398,6 +434,7 @@ describe('массовые действия карточки сделки', () =
       action: 'deals.field',
       params: () => ({ custom: { city: 'Київ' } }),
       after: () => ({ custom: { always: 'є', city: 'Київ' } }),
+      updated: ['custom.city'],
       later: () => ({ method: 'PATCH', path: '', body: { custom: { city: 'Львів' } } }),
       skipped: ['custom.city'],
     },
@@ -405,6 +442,7 @@ describe('массовые действия карточки сделки', () =
       action: 'deals.amount',
       params: () => ({ amount: 250.5, currency: 'EUR' }),
       after: () => ({ amount: 250.5, currency: 'EUR' }),
+      updated: ['amount', 'currency'],
       later: () => ({ method: 'PATCH', path: '', body: { amount: 300 } }),
       skipped: ['amount', 'currency'],
     },
@@ -412,6 +450,7 @@ describe('массовые действия карточки сделки', () =
       action: 'deals.close_date',
       params: () => ({ expectedCloseDate: null }),
       after: () => ({ expectedCloseDate: null }),
+      updated: ['expectedCloseDate'],
       later: () => ({ method: 'PATCH', path: '', body: { expectedCloseDate: '2027-01-15' } }),
       skipped: ['expectedCloseDate'],
     },
@@ -426,6 +465,7 @@ describe('массовые действия карточки сделки', () =
         custom: { always: 'є', contract: 'Д-1' },
       }),
       event: 'deal.stage_changed',
+      updated: ['custom.contract'],
       later: () => ({ method: 'POST', path: '/stage', body: { stageId: other.stages[2] } }),
       skipped: ['custom.contract', 'pipelineId', 'stageId'],
     },
@@ -450,11 +490,14 @@ describe('массовые действия карточки сделки', () =
         expect(sent.map((e) => e.entity_id).sort()).toEqual([...ids].sort())
         expect(new Set(sent.map((e) => e.actor_id))).toEqual(new Set([head.id]))
       }
+      await expectUpdates(ids, c.updated)
 
       const report = await undo(job.id)
 
       expect(report.counts.records).toEqual({ reverted: 3, skipped: 0 })
       for (const [i, id] of ids.entries()) expect(await snapshot(id)).toEqual(before[i])
+      // Отмена — такая же правка: ещё по одному событию.
+      await expectUpdates(ids, c.updated, 2)
     })
 
     it('сделку, изменённую после операции, отмена не трогает, остальные возвращает', async () => {
@@ -1050,6 +1093,7 @@ describe('массовые действия карточки сделки', () =
       ['deals.task', 'task'],
       ['deals.win', 'deal.won'],
       ['deals.move', 'deal.stage_changed'],
+      ['deals.amount', 'deal.updated'],
     ])(
       '%s: порция откатилась, процесс остановился — задача и событие по одному',
       async (action, kind) => {
@@ -1059,7 +1103,9 @@ describe('массовые действия карточки сделки', () =
             ? { typeId, subject: 'Одна' }
             : action === 'deals.move'
               ? { pipelineId: other.id }
-              : {}
+              : action === 'deals.amount'
+                ? { amount: 777, currency: 'EUR' }
+                : {}
         const job = await json<BulkJobSummary>(await ops.launch(head, action, ids, params), 202)
         const broken = flaky(action, ids[3] ?? '')
         const options = { batchSize: 2 }

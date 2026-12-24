@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
+import { collectChanges } from '../events/record-events.ts'
 import type { ProjectEnv } from '../middleware/project-context.ts'
 import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 
@@ -121,9 +122,31 @@ export function createdByKey(author: ChangeAuthor, initial: object = {}): FieldC
   ]
 }
 
+/** Строка change_log изменения `change` записи `entity`. */
+function changeRow(
+  author: ChangeAuthor,
+  entity: { type: ChangeLogEntity; id: string },
+  change: FieldChange,
+) {
+  return {
+    project_id: author.projectId,
+    actor_id: author.actorId,
+    actor_api_key_id: author.actorApiKeyId ?? null,
+    actor_intake_source_id: author.actorIntakeSourceId ?? null,
+    entity_type: entity.type,
+    entity_id: entity.id,
+    field: change.field,
+    before: JSON.stringify(change.before ?? null),
+    after: JSON.stringify(change.after ?? null),
+    phone_labels: change.phoneLabels ? JSON.stringify(change.phoneLabels) : null,
+  }
+}
+
 /**
  * Пишет изменения записи `entity` одной вставкой. `db` — транзакция проекта (withProject):
- * row-level security пропустит строки только с `projectId` текущего проекта.
+ * row-level security пропустит строки только с `projectId` текущего проекта. По этим же изменениям
+ * перед фиксацией пишутся события `<запись>.updated`, `.trashed` и `.restored`
+ * (events/record-events.ts) — отдельно их никто не зовёт.
  */
 export async function recordChanges(
   author: ChangeAuthor,
@@ -131,23 +154,37 @@ export async function recordChanges(
   changes: readonly FieldChange[],
 ): Promise<void> {
   if (changes.length === 0) return
-  await author.db
+  // Строки одной вставки живут и откатываются вместе: id одной из них хватает.
+  const { id: logId } = await author.db
     .insertInto('change_log')
-    .values(
-      changes.map((change) => ({
-        project_id: author.projectId,
-        actor_id: author.actorId,
-        actor_api_key_id: author.actorApiKeyId ?? null,
-        actor_intake_source_id: author.actorIntakeSourceId ?? null,
-        entity_type: entity.type,
-        entity_id: entity.id,
-        field: change.field,
-        before: JSON.stringify(change.before ?? null),
-        after: JSON.stringify(change.after ?? null),
-        phone_labels: change.phoneLabels ? JSON.stringify(change.phoneLabels) : null,
-      })),
-    )
-    .execute()
+    .values(changes.map((change) => changeRow(author, entity, change)))
+    .returning('id')
+    .executeTakeFirstOrThrow()
+  collectChanges(author, entity, changes, logId)
+}
+
+/** Сколько строк истории пишет один запрос recordChangeOfEach. */
+const CHANGE_ROWS = 500
+
+/**
+ * Одно и то же изменение `change` каждой записи `ids` вида `type` — пачками: связанных записей
+ * бывают тысячи. В остальном — как recordChanges на каждую.
+ */
+export async function recordChangeOfEach(
+  author: ChangeAuthor,
+  type: ChangeLogEntity,
+  ids: readonly string[],
+  change: FieldChange,
+): Promise<void> {
+  for (let from = 0; from < ids.length; from += CHANGE_ROWS) {
+    const part = ids.slice(from, from + CHANGE_ROWS)
+    const rows = await author.db
+      .insertInto('change_log')
+      .values(part.map((id) => changeRow(author, { type, id }, change)))
+      .returning(['id', 'entity_id'])
+      .execute()
+    for (const row of rows) collectChanges(author, { type, id: row.entity_id }, [change], row.id)
+  }
 }
 
 /**

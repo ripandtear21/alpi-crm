@@ -269,8 +269,13 @@ describe('проигрыш без причины', () => {
       expect(await card(deal)).toMatchObject({ lostReasonId: reason, lostReasonText: null })
       await json(await lose(deal, EMPTY))
       expect(await card(deal)).toMatchObject({ status: 'lost', ...EMPTY, lostComment: 'Навесні' })
-      // Событие «проиграна» — одно на все правки.
-      expect((await events(deal)).map((e) => e.type)).toEqual(['deal.lost'])
+      // «Проиграна» — один раз; каждая правка причины и комментария — deal.updated.
+      expect((await events(deal)).map((e) => [e.type, e.data.changed_fields])).toEqual([
+        ['deal.lost', undefined],
+        ['deal.updated', ['lostComment']],
+        ['deal.updated', ['lostReasonId', 'lostReasonText']],
+        ['deal.updated', ['lostReasonId']],
+      ])
     })
 
     it('возврат в открытые и новый проигрыш: событие deal.reopened, пустые поля', async () => {

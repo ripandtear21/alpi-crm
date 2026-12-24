@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CHANGED_FIELDS,
+  EVENT_BODY_MAX_BYTES,
   EVENT_CATALOG,
   EVENT_REASON_SCHEMA,
   EVENT_TYPE_TITLES,
@@ -7,6 +9,7 @@ import {
   eventBodyProblem,
   eventBodySchema,
   eventEntityFact,
+  MAX_CHANGED_FIELDS,
 } from './index.ts'
 
 // Каталог событий (тикет crm-api/05): проверка тела по схеме типа и схема для описания API.
@@ -50,7 +53,7 @@ describe('каталог событий', () => {
     expect(eventBodyProblem(body('deal.won', { deal_id: ID, stage_id: 'x' }))).toBe(
       'data.stage_id: ожидается uuid',
     )
-    expect(eventBodyProblem(body('deal.updated', { deal_id: ID }))).toBe(
+    expect(eventBodyProblem(body('deal.repainted', { deal_id: ID }))).toBe(
       'type: неизвестный тип события',
     )
     expect(
@@ -87,6 +90,61 @@ describe('каталог событий', () => {
       expect((data.properties as Record<string, unknown>).reason).toEqual(EVENT_REASON_SCHEMA)
       expect(schema.properties.type.const).toBe(type)
     }
+  })
+})
+
+// Тикет crm-integrations-api/32: какие поля изменились — без значений.
+describe('changed_fields', () => {
+  const updated = (fields: unknown, type = 'deal.updated', id = 'deal_id') =>
+    eventBodyProblem(body(type, { [id]: ID, changed_fields: fields }))
+  /** Выдуманный id пользовательского поля номер `n`. */
+  const fieldId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+  it('имена полей записи и id пользовательских полей, null — полей слишком много', () => {
+    expect(updated(['title', 'amount', OTHER])).toBeNull()
+    expect(updated(null)).toBeNull()
+    expect(updated(['phones', 'ownerId'], 'contact.updated', 'contact_id')).toBeNull()
+    expect(updated(['name'], 'organization.updated', 'organization_id')).toBeNull()
+  })
+
+  it('чужое имя, код поля, значение, повтор и пустой список — ошибка', () => {
+    for (const fields of [['stageId'], ['status'], ['ownerId'], ['phones'], ['custom.budget']]) {
+      expect(updated(fields), fields[0]).toBe('data.changed_fields: неизвестное поле')
+    }
+    expect(updated([{ field: 'title', after: 'Вигадана' }])).toBe(
+      'data.changed_fields: неизвестное поле',
+    )
+    expect(updated(['title', 'title'])).toBe('data.changed_fields: поле названо дважды')
+    for (const fields of [[], 'title', { title: 'Вигадана' }]) {
+      expect(updated(fields)).toBe(
+        `data.changed_fields: ожидается список из 1–${MAX_CHANGED_FIELDS} полей или null`,
+      )
+    }
+    expect(updated(Array.from({ length: MAX_CHANGED_FIELDS + 1 }, (_, i) => fieldId(i)))).toContain(
+      `1–${MAX_CHANGED_FIELDS}`,
+    )
+  })
+
+  it('у заметки пользовательских полей нет', () => {
+    const note = (fields: string[]) =>
+      eventBodyProblem(
+        body('note.updated', {
+          note_id: ID,
+          deal_id: OTHER,
+          contact_id: null,
+          organization_id: null,
+          changed_fields: fields,
+        }),
+      )
+    expect(note(['text'])).toBeNull()
+    expect(note(['pinnedAt'])).toBeNull()
+    expect(note([ID])).toBe('data.changed_fields: неизвестное поле')
+  })
+
+  it(`самый длинный список влезает в ${EVENT_BODY_MAX_BYTES} байт`, () => {
+    const names: string[] = [...CHANGED_FIELDS.deal_fields]
+    const ids = Array.from({ length: MAX_CHANGED_FIELDS - names.length }, (_, i) => fieldId(i))
+    expect(updated([...names, ...ids])).toBeNull()
   })
 })
 

@@ -213,7 +213,7 @@ describe('строка товара и «Час оновлення» сделк�
       expect(await storedUpdatedAt(id)).toBe(OLD)
     })
 
-    it('событие deal.updated не пишется, в истории — только products', async () => {
+    it('каждая правка строк — одно событие deal.updated с полем products, в истории — только products', async () => {
       const { id, line } = await seedDeal()
       const products = `/deals/${id}/products`
       await json(await send(sender, 'POST', products, { productId: course, quantity: 1 }), 201)
@@ -221,11 +221,15 @@ describe('строка товара и «Час оновлення» сделк�
       expect((await send(sender, 'DELETE', `${products}/${line}`)).status).toBe(204)
       const events = await h.owner
         .selectFrom('webhook_event')
-        .select('type')
+        .select(['type', 'body'])
         .where('entity_type', '=', 'deal')
         .where('entity_id', '=', id)
         .execute()
-      expect(events).toEqual([])
+      const sent = events.map(({ type, body }) => {
+        const { changed_fields } = (body as { data: { changed_fields: string[] } }).data
+        return [type, changed_fields]
+      })
+      expect(sent).toEqual(Array(3).fill(['deal.updated', ['products']]))
       const history = await h.owner
         .selectFrom('change_log')
         .select('field')

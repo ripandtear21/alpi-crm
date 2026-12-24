@@ -209,14 +209,14 @@ describe('даты сделки', () => {
       nearNow((await json<DealView>(await key.api('POST', `/v1/deals/${lost.id}/lose`, {}))).lostAt)
     })
 
-    it('уже закрытая: присланная дата меняется, без неё — прежняя; события второго нет', async () => {
+    it('уже закрытая: присланная дата меняется, без неё — прежняя; второй раз — deal.updated, а не итог', async () => {
       const [first, second] = [ago(3), ago(2)]
       const won = await create({ status: 'won', wonAt: first })
       expect(await json(await act(won.id, 'win'))).toMatchObject({ wonAt: first })
       expect(await json(await act(won.id, 'win', { wonAt: second }))).toMatchObject({
         wonAt: second,
       })
-      expect(await events(won.id)).toEqual(['deal.created', 'deal.won'])
+      expect(await events(won.id)).toEqual(['deal.created', 'deal.won', 'deal.updated'])
 
       const lost = await create({ status: 'lost', lostAt: first, lostReasonText: 'Дорого' })
       expect(await json(await act(lost.id, 'lose', { lostComment: 'Навесні' }))).toMatchObject({
@@ -227,7 +227,12 @@ describe('даты сделки', () => {
         lostReasonText: 'Дорого',
         lostComment: 'Навесні',
       })
-      expect(await events(lost.id)).toEqual(['deal.created', 'deal.lost'])
+      expect(await events(lost.id)).toEqual([
+        'deal.created',
+        'deal.lost',
+        'deal.updated',
+        'deal.updated',
+      ])
     })
 
     it('дата раньше создания сделки — можно', async () => {
@@ -263,17 +268,19 @@ describe('даты сделки', () => {
   })
 
   describe('правка', () => {
-    it('каждая дата — у своей сделки; история «было — стало», без событий; остальное как было', async () => {
+    // Дата — поле сделки: deal.updated (тикет crm-integrations-api/32; прежнее «без событий»
+    // отменено 2026-12-24, 13.0.5).
+    it('каждая дата — у своей сделки; история «было — стало», событие deal.updated; остальное как было', async () => {
       const was = ago(5)
       const at = ago(9)
       const open = await create({ createdAt: was })
       const won = await create({ status: 'won', wonAt: was })
       const lost = await create({ status: 'lost', lostAt: was })
       for (const [deal, field, sent] of [
-        [open, 'createdAt', ['deal.created']],
-        [won, 'createdAt', ['deal.created', 'deal.won']],
-        [won, 'wonAt', ['deal.created', 'deal.won']],
-        [lost, 'lostAt', ['deal.created', 'deal.lost']],
+        [open, 'createdAt', ['deal.created', 'deal.updated']],
+        [won, 'createdAt', ['deal.created', 'deal.won', 'deal.updated']],
+        [won, 'wonAt', ['deal.created', 'deal.won', 'deal.updated', 'deal.updated']],
+        [lost, 'lostAt', ['deal.created', 'deal.lost', 'deal.updated']],
       ] as const) {
         const before = await card(deal.id)
         const after = await json<DealView>(await patch(deal.id, { [field]: at }))
