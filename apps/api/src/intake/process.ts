@@ -1,12 +1,15 @@
 import type { Database } from '@alpi/db'
 import {
+  cutText,
   formatPhone,
   hasPhoneOrEmail,
   NAMELESS,
   type ParsedRegistration,
   phoneKey,
+  phoneLinkKey,
   type RegistrationAccepted,
   type RegistrationWarning,
+  registrationE164,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { type ChangeAuthor, diffFields, recordChanges } from '../change-log/record.ts'
@@ -23,6 +26,7 @@ import {
   type ContactMatch,
   findContactMatch,
   findEmailContact,
+  findTailContact,
 } from '../contacts/match.ts'
 import { finishNewDeal, insertDealRow, placement } from '../deals/deals.ts'
 import { MAX_TITLE_LENGTH } from '../deals/store.ts'
@@ -37,12 +41,14 @@ import type { IntakeSource } from './auth.ts'
 // 1. Повтор: пара «источник, event_id» (intake_event) уже есть — те же id, ничего не меняется.
 //    Одновременный второй запрос с тем же event_id ждёт первый на первичном ключе intake_event.
 // 2. Контакт — findContactMatch, телефон главнее email (пункт 15); номер у нескольких клиентов —
-//    самый старый из них (выбор по email и времени изменения — тикет crm-intake/15). Перед поиском — блокировка
-//    нормализованных телефона и email (lockContactKeys): одновременные регистрации одного
-//    человека не создадут два контакта (решено без владельца — подтвердить).
-// 3. Найденный контакт блокируется (FOR UPDATE) и ищется ещё раз: за время ожидания его могли
-//    слить, удалить или отдать его телефон другому — тогда поиск заново (lockMatched). Пустое
-//    заполняется, заполненное не перезаписывается.
+//    тот, у кого совпал и email, иначе последний изменённый, с предупреждением PHONE_SHARED
+//    (правило — contacts/match.ts, тикет crm-intake/15). Перед поиском — блокировка номера
+//    (последние 9 цифр) и email (lockContactKeys): одновременные регистрации одного человека, и с
+//    номером в разной записи, не создадут два контакта (решено без владельца — подтвердить). Нет
+//    ни номера, ни email — новый контакт: по имени он не ищется, и такие заявки друг друга не ждут.
+// 3. Найденный контакт блокируется (FOR NO KEY UPDATE) и ищется ещё раз: за время ожидания его могли
+//    слить, удалить, отдать его телефон другому или изменить другого с тем же номером — тогда
+//    поиск заново (lockMatched). Пустое заполняется, заполненное не перезаписывается.
 // 4. Сделка: открытая неархивная сделка контакта в воронке источника, из нескольких — последняя
 //    изменённая (lockOpenDeal, FOR UPDATE), иначе новая на первом этапе воронки. Существующей
 //    сделке ничего не меняется (ADR 0003). Вторую открытую сделку база не запрещает (тикет
@@ -77,16 +83,29 @@ const MATCH_ATTEMPTS = 5
 
 const INTAKE_EVENT_KEY = ['project_id', 'intake_source_id', 'kind', 'event_id'] as const
 
-/** Имя контакта без имени в запросе: телефон в международном виде, без телефона — email. */
+/**
+ * Имя контакта без имени в запросе: телефон, как его показывает CRM; без телефона — email; нет и
+ * его — «Без імені».
+ */
 function keyName(phone: string | null, email: string | null): string {
-  return (phone === null ? (email ?? '') : formatPhone(phone)).slice(0, MAX_NAME_LENGTH)
+  return cutText(phone === null ? (email ?? NAMELESS) : formatPhone(phone), MAX_NAME_LENGTH)
 }
 
-/** Имя поставлено из одного из телефонов или email контакта (keyName), а не введено. */
+/** Имя из заявки, как его хранит контакт; null — не прислано. */
+const sentName = (text: ParsedRegistration['text']) =>
+  text.name === null ? null : cutText(text.name, MAX_NAME_LENGTH)
+
+/** Имя поставил приём (keyName) — из телефона или email контакта или «Без імені», — а не человек. */
 function isKeyName(name: string, keys: { phones: string[]; emails: string[] }): boolean {
   return (
-    // Номер могли записать иначе: имя из него — в международном виде.
-    keys.phones.some((phone) => keyName(phoneKey(phone) ?? phone, null) === name) ||
+    name === NAMELESS ||
+    // Номер с тех пор могли записать иначе, поэтому сравниваются ключи. Есть буквы («Мама 067…») —
+    // имя писал человек, если это не сам номер со словами («067… доб. 12»).
+    keys.phones.some(
+      (phone) =>
+        keyName(phone, null) === name ||
+        (!/\p{L}/u.test(name) && phoneKey(name) !== null && phoneKey(name) === phoneKey(phone)),
+    ) ||
     keys.emails.some((email) => keyName(null, email) === name)
   )
 }
@@ -143,7 +162,10 @@ async function lockMatched(
     .selectFrom('contact')
     .selectAll()
     .where('id', '=', found.contactId)
-    .forUpdate()
+    // Не FOR UPDATE: тот запер бы и ссылку на контакт. Две заявки, которые отмечают «возможный
+    // дубль» друг на друга (телефон — у А, email — у Б, и наоборот), сцеплялись бы на ней. Приём,
+    // слияние, корзина и правка друг друга ждут по-прежнему.
+    .forNoKeyUpdate()
     .executeTakeFirst()
   const again = await findContactMatch(trx, keys)
   const same = again?.contactId === found.contactId && again.by === found.by
@@ -156,7 +178,8 @@ async function lockMatched(
 
 /**
  * Найденный контакт дополняется (пункт 15): имя — если оно поставлено из телефона или email
- * (такое считается пустым, решено без владельца — подтвердить); email — если его нет ни у кого;
+ * (такое считается пустым, решено без владельца — подтвердить); номер — если у контакта его ещё
+ * нет (найден по email, а номер короче 9 цифр, resolveContact); email — если его нет ни у кого;
  * email у другого контакта — отметка «возможный дубль» со ссылкой на него (если отметки ещё
  * нет). Изменения — в историю с автором-источником.
  */
@@ -170,11 +193,20 @@ async function fillContact(
   const before = {
     firstName: row.first_name,
     possibleDuplicate: row.possible_duplicate,
+    phones: keys.phones,
     emails: keys.emails,
   }
   const named = row.last_name !== null || !isKeyName(row.first_name, keys)
-  const name = reg.text.name?.slice(0, MAX_NAME_LENGTH) ?? null
+  const name = sentName(reg.text)
   const firstName = !named && name !== null ? name : row.first_name
+
+  const phone = reg.phone
+  const phones =
+    phone === null ||
+    keys.phones.length >= MAX_KEYS ||
+    keys.phones.some((own) => phoneKey(own) === phoneKey(phone))
+      ? keys.phones
+      : [...keys.phones, phone]
 
   let emails = keys.emails
   let duplicateOf: string | null = null
@@ -190,15 +222,17 @@ async function fillContact(
   const after = {
     firstName,
     possibleDuplicate: row.possible_duplicate || duplicateOf !== null,
+    phones,
     emails,
   }
-  const changes = diffFields(before, after, ['firstName', 'possibleDuplicate', 'emails'])
+  const changes = diffFields(before, after, ['firstName', 'possibleDuplicate', 'phones', 'emails'])
   if (changes.length === 0) return
   await trx
     .updateTable('contact')
     .set({ first_name: firstName, ...mark, updated_at: sql`now()` })
     .where('id', '=', row.id)
     .execute()
+  if (phones !== keys.phones) await replaceContactKeys(author, row.id, { phones })
   if (emails !== keys.emails) await replaceContactKeys(author, row.id, { emails })
   await recordChanges(author, { type: 'contact', id: row.id }, changes)
   await markedDuplicate(author, row.id, before.possibleDuplicate, after.possibleDuplicate)
@@ -207,24 +241,30 @@ async function fillContact(
 /**
  * Контакт регистрации (шаг 2 тикета): найденный — дополняется, иначе новый. Телефон передан и
  * ни у кого не найден, а email — у А: новый контакт с отметкой «возможный дубль» со ссылкой на
- * А (как ручное создание). Телефона нет, email — у А: регистрация в А.
+ * А (как ручное создание). Телефона нет или он короче 9 цифр, email — у А: регистрация в А; такой
+ * номер контакта не находит, и каждая заявка человека создавала бы нового. С номером Б совпали
+ * только последние 9 цифр — новый контакт с отметкой со ссылкой на Б. `shared` — номер у
+ * нескольких контактов.
  */
 async function resolveContact(
   author: ChangeAuthor,
   reg: ParsedRegistration,
-): Promise<{ row: ContactRow; created: boolean }> {
+): Promise<{ row: ContactRow; created: boolean; shared: boolean }> {
   const phones = reg.phone === null ? [] : [reg.phone]
   const emails = reg.email === null ? [] : [reg.email]
+  const phoneFinds = reg.phone !== null && phoneLinkKey(reg.phone) !== null
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
     const match = await findContactMatch(author.db, { phones, emails })
-    if (match === null || (match.by === 'email' && reg.phone !== null)) {
+    if (match === null || (match.by === 'email' && phoneFinds)) {
       const row = await insertContact(author, {
-        firstName: reg.text.name?.slice(0, MAX_NAME_LENGTH) ?? keyName(reg.phone, reg.email),
+        firstName: sentName(reg.text) ?? keyName(reg.phone, reg.email),
         phones,
         emails,
-        duplicateOf: match?.contactId ?? null,
+        duplicateOf:
+          match?.contactId ??
+          (reg.phone === null ? null : await findTailContact(author.db, reg.phone)),
       })
-      return { row, created: true }
+      return { row, created: true, shared: false }
     }
     const locked = await lockMatched(author.db, match, { phones, emails })
     if (!locked) continue
@@ -234,7 +274,7 @@ async function resolveContact(
       .selectAll()
       .where('id', '=', locked.id)
       .executeTakeFirstOrThrow()
-    return { row, created: false }
+    return { row, created: false, shared: match.shared }
   }
   throw new Error('контакт регистрации не найден: найденный каждый раз уходил до блокировки')
 }
@@ -293,7 +333,7 @@ async function dealTitle(
     .filter((part) => part && !isKeyName(part, keys))
     .join(' ')
   // Имя из заявки проверяется целиком, а у контакта оно обрезано: по остатку email не узнать.
-  const typed = text.name?.slice(0, MAX_NAME_LENGTH) ?? ''
+  const typed = sentName(text) ?? ''
   const typedIsName = typed !== '' && !hasPhoneOrEmail(text.name ?? '')
   // Имя-телефон (isKeyName) из name уже убрано: осталась фамилия, проверять полное имя незачем.
   const whole = typedIsName || contact.first_name !== typed || isKeyName(typed, keys)
@@ -309,7 +349,7 @@ async function dealTitle(
         .where('id', '=', source.id)
         .executeTakeFirstOrThrow()
     ).name
-  return `${who} · ${what}`.slice(0, MAX_TITLE_LENGTH)
+  return cutText(`${who} · ${what}`, MAX_TITLE_LENGTH)
 }
 
 /**
@@ -400,6 +440,7 @@ export async function processRegistration(
   )
   const contact = await resolveContact(author, reg)
   const warnings = [...reg.warnings]
+  if (contact.shared) warnings.push('PHONE_SHARED')
   const deal = await resolveDeal(author, source, contact.row, reg, warnings)
   if (!deal.ok) return deal
 
@@ -413,7 +454,7 @@ export async function processRegistration(
       contact_id: contact.row.id,
       deal_id: deal.id,
       name: text.name,
-      phone: reg.phone,
+      phone: registrationE164(reg.phone),
       phone_raw: reg.phoneRaw,
       dial_code: text.dial_code,
       email: reg.email ?? reg.emailRaw,

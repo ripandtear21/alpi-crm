@@ -1,4 +1,4 @@
-import { normalizeEmail } from '../phone.ts'
+import { normalizeEmail, phoneLinkKey } from '../phone.ts'
 import {
   intakeScalarText,
   intakeTimeOf,
@@ -13,7 +13,7 @@ import {
 // Платформа вебинаров ещё не выбрана (пункт 17): до неё — общий формат ниже, имена полей
 // решены без владельца — подтвердить. Любые другие ключи верхнего уровня (процент, нажатые
 // кнопки и т. п.) идут в `view_extra` регистрации как есть (решено без владельца —
-// подтвердить). Тело отклоняется (400) только без `event_id`, без верного телефона и верного
+// подтвердить). Тело отклоняется (400) только без `event_id`, без телефона (от 9 цифр) и верного
 // email или без `webinar`; неверные «начал», «вышел» и «минут» — в `view_extra` как прислано.
 
 /** Наибольшее число минут просмотра (столбец registration.view_minutes, миграция 0030). */
@@ -23,6 +23,7 @@ export const MAX_VIEW_MINUTES = 100_000
 export const WEBINAR_VIEW_BODY_FIELDS = [
   'event_id',
   'phone',
+  'dial_code',
   'email',
   'webinar',
   'started_at',
@@ -34,7 +35,8 @@ export const WEBINAR_VIEW_BODY_FIELDS = [
  * Ошибки запроса просмотра (вдобавок к INTAKE_KEY_INVALID и RATE_LIMITED):
  * - INVALID_WEBINAR_VIEW — тело не объект JSON;
  * - INVALID_EVENT_ID — `event_id` нет или он не 1–255 символов;
- * - CONTACT_KEYS_REQUIRED — нет ни верного телефона, ни верного email;
+ * - CONTACT_KEYS_REQUIRED — нет ни телефона (от 9 цифр), ни верного email: просмотр не к кому
+ *   привязать;
  * - WEBINAR_REQUIRED — нет `webinar`;
  * - INTERNAL — сбой обработки (500): ничего не записано, строка журнала — осталась.
  */
@@ -58,7 +60,10 @@ export interface WebinarViewAccepted {
 /** Разобранное тело просмотра. */
 export interface ParsedWebinarView {
   eventId: string
-  /** Телефон в E.164; null — не прислан или не разобран. */
+  /**
+   * Номер по правилам заявки (registrationPhone, с `dial_code`), не короче 9 цифр; null — не
+   * прислан или по нему не найти контакт.
+   */
   phone: string | null
   /** Email в нижнем регистре; null — не прислан или не разобран. */
   email: string | null
@@ -115,7 +120,10 @@ export function parseWebinarView(body: unknown): WebinarViewParse {
   }
   const phoneRaw = field('phone')
   const emailRaw = field('email')
-  const phone = phoneRaw === null ? null : registrationPhone(phoneRaw, null)
+  // Номер короче 9 цифр контакт не находит (contacts/match.ts): просмотр не к кому привязать.
+  const dialCode = field('dial_code')
+  const sent = phoneRaw === null ? null : registrationPhone(phoneRaw, dialCode)
+  const phone = sent !== null && phoneLinkKey(sent) !== null ? sent : null
   const email = emailRaw === null ? null : normalizeEmail(emailRaw)
   if (phone === null && email === null) return { ok: false, code: 'CONTACT_KEYS_REQUIRED' }
   const webinar = field('webinar')

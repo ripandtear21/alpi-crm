@@ -1,7 +1,8 @@
 # Телефоны на экранах: сохранять любой номер и подсказывать
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T04:39Z
+PR: #480
 Blocked by: 18
 Source: пункты 1, 3, 4 и 18 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
 
@@ -41,17 +42,24 @@ Source: пункты 1, 3, 4 и 18 решения владельца 2026-12-24 
 
 - [ ] Тесты: иностранный, короткий, с добавочным и украинский «067…» сохраняются из формы, из карточки и из новой сделки; текст без цифр не сохраняется и причина видна.
   - evidence: test-run pass · `pnpm vitest run apps/web/src packages/shared/src/phone.test.ts apps/api/src/search --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 1b61ebff3c02ab9357d3930fbbada27fbdc23152
+  - evidence: review pass · PR #480 · - - · 0583d81b13e50f3d87daa156e0a507fc48eec52c
 - [ ] Тесты: номер у другого клиента — подсказка и сохранение; клиент вне доступа — только менеджер.
   - evidence: test-run pass · `pnpm vitest run apps/web/src packages/shared/src/phone.test.ts apps/api/src/search --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 1b61ebff3c02ab9357d3930fbbada27fbdc23152
+  - evidence: review pass · PR #480 · - - · 0583d81b13e50f3d87daa156e0a507fc48eec52c
 - [ ] Тесты поиска в трёх окнах: по части номера, номеру в другой записи и email; клиент вне доступа не найден и не посчитан.
   - evidence: test-run pass · `pnpm vitest run apps/web/src packages/shared/src/phone.test.ts apps/api/src/search --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 1b61ebff3c02ab9357d3930fbbada27fbdc23152
+  - evidence: review pass · PR #480 · - - · 0583d81b13e50f3d87daa156e0a507fc48eec52c
 - [ ] Тест быстрого условия: 201-е значение не снимает условие, причина видна.
   - evidence: test-run pass · `pnpm vitest run apps/web/src packages/shared/src/phone.test.ts apps/api/src/search --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 1b61ebff3c02ab9357d3930fbbada27fbdc23152
+  - evidence: review pass · PR #480 · - - · 0583d81b13e50f3d87daa156e0a507fc48eec52c
 - [ ] Тест ссылки для звонка: с «+», «067…», короткий.
   - evidence: test-run pass · `pnpm vitest run apps/web/src packages/shared/src/phone.test.ts apps/api/src/search --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 1b61ebff3c02ab9357d3930fbbada27fbdc23152
+  - evidence: review pass · PR #480 · - - · 0583d81b13e50f3d87daa156e0a507fc48eec52c
 - [ ] Снимки 390 и 1440 px, светлая и тёмная тема: форма с подсказкой «неполный», форма с подсказкой «номер уже есть», карточка с тремя номерами и подписями. Данные выдуманные.
   - evidence: screenshot pass · 12 снимков .scratch/crm-deals/evidence/19-*.png, настоящий интерфейс на поддельных ответах API · mac dev · 1b61ebff3c02ab9357d3930fbbada27fbdc23152
+  - evidence: review pass · PR #480 · - - · 0583d81b13e50f3d87daa156e0a507fc48eec52c
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51505428993 · ci - · 0583d81b13e50f3d87daa156e0a507fc48eec52c
 
 Проверка: линза `correctness`, по снимкам — вид.
 

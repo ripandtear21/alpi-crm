@@ -11,7 +11,7 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { type ChangeAuthor, diffFields, recordChanges } from '../change-log/record.ts'
-import { findContactMatch } from '../contacts/match.ts'
+import { findContactMatch, findPhoneOwners, findWebinarContact } from '../contacts/match.ts'
 import { problemBody } from '../http/problem.ts'
 import type { IntakeSource } from './auth.ts'
 import { parseJson, writeInbound } from './journal.ts'
@@ -24,8 +24,17 @@ import { parseJson, writeInbound } from './journal.ts'
 // 1. Повтор: пара «источник, event_id» (intake_event, kind 'webinar_view') уже есть — тот же
 //    ответ, ничего не меняется. «Провести заново» поэтому не вернёт старые значения просмотра
 //    поверх новых.
-// 2. Контакт — findContactMatch (телефон, затем email). Найденный блокируется FOR SHARE и
-//    перечитывается: слияние не перенесёт его регистрации, пока просмотр пишется; слитый или
+// 2. Контакт — решает номер, а email — только между теми, у кого этот номер есть (тикет 15):
+//    а) контакт с таким же ключом номера, а если таких нет — с таким же email (findContactMatch;
+//       из нескольких с номером раньше те, у кого совпал email, затем у кого есть регистрация на
+//       этот вебинар);
+//    б) у него нет регистрации на этот вебинар или никого нет — единственный с такой регистрацией
+//       среди тех, у кого этот номер записан иначе (findPhoneOwners: последние 9 цифр): `dial_code`
+//       бывает только у заявки или только у просмотра. Двое — чей просмотр, не угадывается;
+//    в) email просмотра есть у кого-то с этим номером в любой записи — остальные с этим номером не
+//       подходят ни в «а», ни в «б»: у жены и мужа один телефон, просмотр жены не уходит мужу.
+//    Номер короче 9 цифр контакт не находит: без email такой просмотр — 400, как и без номера.
+//    Найденный блокируется FOR SHARE и перечитывается: слияние не перенесёт его регистрации, пока просмотр пишется; слитый или
 //    удалённый за это время — поиск заново. Порядок блокировок — контакт, регистрация, как у
 //    слияния (тикет 12).
 // 3. Регистрация — последняя по времени создания регистрация контакта с тем же `webinar`
@@ -111,6 +120,29 @@ function lockLatestRegistration(trx: Kysely<Database>, contactId: string, webina
     .executeTakeFirst()
 }
 
+/**
+ * Регистрация контакта `contactId` на вебинар `webinar`, заблокированная вместе с ним; null — её нет;
+ * 'gone' — контакт слили или удалили, пока ждали его строку. Без регистрации контакт отпускается
+ * (точка сохранения): дальше блокируется другой, а слияние берёт два контакта в своём порядке.
+ */
+async function lockContactRegistration(trx: Kysely<Database>, contactId: string, webinar: string) {
+  await sql`savepoint view_contact`.execute(trx)
+  const live = await trx
+    .selectFrom('contact')
+    .select('id')
+    .where('id', '=', contactId)
+    .where('deleted_at', 'is', null)
+    .where('merged_into_id', 'is', null)
+    .forShare()
+    .executeTakeFirst()
+  const registration = live && (await lockLatestRegistration(trx, live.id, webinar))
+  await (registration
+    ? sql`release savepoint view_contact`
+    : sql`rollback to savepoint view_contact`
+  ).execute(trx)
+  return live ? (registration ?? null) : 'gone'
+}
+
 /** Регистрация просмотра (шаги 2 и 3): заблокированная, или null — контакта или её нет. */
 async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) {
   const keys = {
@@ -118,19 +150,19 @@ async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) 
     emails: view.email === null ? [] : [view.email],
   }
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
-    const match = await findContactMatch(trx, keys)
-    if (match === null) return null
-    // Слияние и корзина ключей не блокируют: найденный мог уйти до блокировки строки.
-    const live = await trx
-      .selectFrom('contact')
-      .select('id')
-      .where('id', '=', match.contactId)
-      .where('deleted_at', 'is', null)
-      .where('merged_into_id', 'is', null)
-      .forShare()
-      .executeTakeFirst()
-    if (!live) continue
-    return (await lockLatestRegistration(trx, live.id, view.webinar)) ?? null
+    const match = await findContactMatch(trx, keys, { webinar: view.webinar })
+    const owners = view.phone === null ? [] : await findPhoneOwners(trx, view.phone, view.email)
+    // Номер у найденного тот же, а email просмотра — у другого с этим номером: просмотр не его.
+    if (match !== null && (match.by === 'email' || owners.includes(match.contactId))) {
+      const found = await lockContactRegistration(trx, match.contactId, view.webinar)
+      if (found === 'gone') continue
+      if (found !== null) return found
+    }
+    const other = await findWebinarContact(trx, owners, view.webinar)
+    if (other === null) return null
+    // Регистрация у него была; ушла, пока ждали строку (слияние), — поиск заново.
+    const found = await lockContactRegistration(trx, other, view.webinar)
+    if (found !== null && found !== 'gone') return found
   }
   throw new Error('контакт просмотра не найден: найденный каждый раз уходил до блокировки')
 }

@@ -12,7 +12,9 @@ import {
   registrationEventId,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
+import { ok } from '../contacts/http.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
+import { retryBusy } from '../http/busy-retry.ts'
 import { problemBody } from '../http/problem.ts'
 import type { IntakeSource } from './auth.ts'
 import { type ProcessResult, processRegistration } from './process.ts'
@@ -26,6 +28,8 @@ import { type ProcessResult, processRegistration } from './process.ts'
 //   ровно тогда, когда есть их данные.
 // - Ошибка обработки (отказ или сбой) откатывает транзакцию обработки целиком; строка с ошибкой
 //   и сырым телом пишется отдельной транзакцией после отката — данных нет, строка есть.
+//   Взаимная блокировка — не ошибка заявки: обработка повторяется той же
+//   транзакцией (http/busy-retry.ts); откат попытки снимает и пару «источник, event_id».
 // - «Провести заново» (intake/replay.ts) зовёт ту же handleRegistration с `replayOf`.
 
 /** Канал журнала для регистраций. */
@@ -83,11 +87,13 @@ export interface IntakeAnswer {
   journalId: string
 }
 
+type ProcessRefusal = Extract<ProcessResult, { ok: false }>
+
 /** Отказ обработки: бросается из транзакции, чтобы откатить всё, что она успела записать. */
 class ProcessingRefusal extends Error {
-  readonly refusal: Extract<ProcessResult, { ok: false }>
+  readonly refusal: ProcessRefusal
 
-  constructor(refusal: Extract<ProcessResult, { ok: false }>) {
+  constructor(refusal: ProcessRefusal) {
     super(refusal.code)
     this.refusal = refusal
   }
@@ -139,8 +145,13 @@ export async function handleRegistration(
   if (!parsed.ok) return failed(400, parsed.code)
   try {
     return await withProject(db, source.projectId, async (trx) => {
-      const result = await processRegistration(trx, source, parsed.value)
-      if (!result.ok) throw new ProcessingRefusal(result)
+      const done = await retryBusy(trx, async () => {
+        const processed = await processRegistration(trx, source, parsed.value)
+        if (!processed.ok) throw new ProcessingRefusal(processed)
+        return ok(processed)
+      })
+      if (!done.ok) throw new Error('записи заняты: попытки кончились')
+      const result = done.value
       const journalId = await writeInbound(trx, source.projectId, {
         ...entry,
         statusCode: result.status,
