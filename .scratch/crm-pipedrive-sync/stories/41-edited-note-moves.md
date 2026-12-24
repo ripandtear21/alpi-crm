@@ -33,7 +33,7 @@ export function latestCopy<Row extends Pick<CopyState, 'updated_at' | 'deleted_a
 
 ## 3. Заметка уезжает такой, какой её оставили
 
-Code: `apps/api/src/pipedrive-sync/notes.ts:739-776` · key lines: 755, 763, 766, 773
+Code: `apps/api/src/pipedrive-sync/notes.ts:766-804` · key lines: 782, 790, 793, 799, 801
 ```ts
 async function crmVersion(
   trx: Transaction<Database>,
@@ -63,13 +63,14 @@ async function crmVersion(
     updatedAt: new Date(row.updated_at),
   }
   if (!attached(version)) return null
-  const edited = row.edited_by === null ? { edited_at: null, edited_by: null } : row
+  const { edited_by } = row
   return {
     pd: version,
     carried: {
       projectId,
-      edited: { edited_at: edited.edited_at, edited_by: edited.edited_by },
-      pinnedAt: row.pinned_at,
+      copies: sameContent(row, await readCarried(trx, 'note', pd.pipedriveId)),
+      edited: { edited_by, edited_at: edited_by === null ? null : row.edited_at },
+      pinnedAt: pinOf(row),
     },
   }
 }
@@ -83,7 +84,7 @@ async function crmVersion(
 
 ## 4. Задача
 
-Code: `apps/api/src/pipedrive-sync/tasks.ts:561-638` · key lines: 592, 610, 631, 635
+Code: `apps/api/src/pipedrive-sync/tasks.ts:579-660` · key lines: 610, 631, 653, 657
 ```ts
 async function crmVersion(
   trx: Transaction<Database>,
@@ -124,17 +125,20 @@ async function crmVersion(
     .where('task_id', '=', row.id)
     .execute()
   const contactIds = contacts.map((contact) => contact.contact_id)
-  const persons = [...(await pipedriveIds(trx, 'contact', contactIds)).values()]
-  const organization = row.organization_id
-  const organizations = await pipedriveIds(
-    trx,
-    'organization',
-    organization === null ? [] : [organization],
-  )
+  const waiting = await readCarried(trx, 'task', pd.pipedriveId)
+  const linked = (await pipedriveIds(trx, 'contact', contactIds)).values()
+  const persons = [...new Set([...linked, ...(waiting?.persons ?? [])])]
+  // Организацию, которую поставили в CRM, ожидаемая не заменяет.
+  const organization =
+    row.organization_id === null
+      ? (waiting?.organization ?? null)
+      : ((await pipedriveIds(trx, 'organization', [row.organization_id])).get(
+          row.organization_id,
+        ) ?? null)
   // Основная персона — первой: по ней выбирается проект задачи без сделки.
   const main = pd.personPipedriveIds[0]
   persons.sort((a, b) => Number(b === main) - Number(a === main))
-  if (deal === null && persons.length === 0 && organizations.size === 0) return null
+  if (deal === null && persons.length === 0 && organization === null) return null
 
   const type = await trx
     .selectFrom('external_link')
@@ -148,12 +152,13 @@ async function crmVersion(
       ...pd,
       dealPipedriveId: deal,
       personPipedriveIds: persons,
-      organizationPipedriveId: organizations.get(organization ?? '') ?? null,
+      organizationPipedriveId: organization,
       updatedAt: new Date(row.updated_at),
       unmapped: await unmappedSection(trx, pd.pipedriveId),
     },
     carried: {
       projectId,
+      copies: sameContent(row, waiting),
       typePipedriveId: type?.external_id ?? null,
       ownerId: owner_id,
       priority: row.priority,
@@ -169,11 +174,67 @@ async function crmVersion(
 - Почему здесь: рядом с записью задачи, которая принимает этот результат.
 - Без него: перенесённый срок или отметка «выполнена» пропали бы вместе с задачей.
 - Требование: [Что сделать, п. 2](../issues/41-edited-note-moves.md#что-сделать)
-- Риски и пробелы test-ов: часовой пояс проектов считается одинаковым. Люди и типы, созданные в CRM, не едут.
+- Риски и пробелы test-ов: часовой пояс проектов считается одинаковым. Люди и типы, созданные в CRM, не едут, но при возврате сделки прежняя копия выходит из корзины с ними (раздел 5).
 
-## 5. Строка товаров: правка или удаление
+## 5. Сделка вернулась
 
-Code: `apps/api/src/pipedrive-sync/deal-products.ts:481-515` · key lines: 493, 497, 500, 501
+Code: `apps/api/src/pipedrive-sync/carried.ts:50-56` · key lines: 50, 55
+```ts
+export const sameContent = (
+  row: { id: string; updated_at: Date | string },
+  carried: Carried | null,
+): string[] => {
+  const same = carried !== null && sameTime(new Date(carried.version), row.updated_at)
+  return [...new Set([...(same ? carried.copies : []), row.id])]
+}
+```
+
+- Что делает: отвечает, у каких копий в корзине то же содержимое, что у этой. Копию не меняли с приезда — это прежние копии; меняли — только она сама.
+- Почему здесь: правило одно для задачи и заметки; память о прежних копиях лежит рядом, в разделе `carried`.
+- Без него: на обратном пути прежняя копия переписалась бы обеднённой и потеряла бы тип, людей и картинку, заведённые в CRM.
+- Требование: [Результат](../issues/41-edited-note-moves.md#результат)
+- Риски и пробелы test-ов: копию в другом проекте правили — связи, заведённые в CRM, не возвращаются.
+
+## 6. Задача ждёт своих людей
+
+Code: `apps/api/src/pipedrive-sync/tasks.ts:739-763` · key lines: 748, 757, 759, 761
+```ts
+async function settleParties(
+  trx: Transaction<Database>,
+  projectId: string,
+  pd: PdTask,
+  taskId: string,
+  organizationId: string | null,
+  carried: Carried,
+  issues: PendingIssues,
+): Promise<void> {
+  const wanted = organizationId === null ? pd : { ...pd, organizationPipedriveId: null }
+  const parties = await partiesOf(trx, wanted)
+  if (parties.organizationId !== null) {
+    await trx
+      .updateTable('task')
+      .set({ organization_id: parties.organizationId })
+      .where('id', '=', taskId)
+      .execute()
+  }
+  await addContacts(trx, projectId, taskId, parties.contactIds)
+  const { version, copies } = carried
+  await writeCarried(trx, 'task', pd.pipedriveId, { version, copies, ...parties.missing })
+  const key = taskKey(projectId, pd.pipedriveId, PENDING_LINK)
+  if (parties.pending) issues.raise.push({ ...key, blocking: false })
+  else issues.resolve.push(key)
+}
+```
+
+- Что делает: добавляет задаче людей и организацию из Pipedrive, которые в проекте уже есть, а остальных записывает в ожидаемые с проблемой `PENDING_LINK`.
+- Почему здесь: неправленую задачу досвязывает `fillPendingLinks`, но та заменяет людей целиком, а у правленой связи человека трогать нельзя.
+- Без него: персона вне сделки пропала бы у задачи навсегда.
+- Требование: [Что сделать, п. 2](../issues/41-edited-note-moves.md#что-сделать)
+- Риски и пробелы test-ов: контакт, созданный в CRM, ждать неоткуда, и в другом проекте его у задачи нет.
+
+## 7. Строка товаров: правка или удаление
+
+Code: `apps/api/src/pipedrive-sync/deal-products.ts:482-518` · key lines: 495, 496, 500, 503, 504
 ```ts
 function crmVersion(
   item: PdDealProduct,
@@ -187,7 +248,9 @@ function crmVersion(
     const line = rows.get(key)
     const at = line && new Date(line.updatedAt)
     const than = edited?.at ?? item.updatedAt
-    if (line && at && than !== null && isNewer(at, than)) {
+    // Одна правка у двух копий: сделка вернулась, и своя строка целее той, что ездила за сделкой.
+    const own = copyProject === projectId && edited !== null
+    if (line && at && than !== null && (isNewer(at, than) || (own && sameTime(at, than)))) {
       edited = { projectId: copyProject, line, at }
     }
     const gone = removed.get(key)
@@ -218,7 +281,7 @@ function crmVersion(
 - Требование: [Что сделать, п. 2 и 3](../issues/41-edited-note-moves.md#что-сделать)
 - Риски и пробелы test-ов: удалённая строка не возвращается и без переезда, это шире тикета. Удаление помнит история прежней копии сделки, через 30 дней её стирает корзина.
 
-## 6. Участник: последняя правка
+## 8. Участник: последняя правка
 
 Code: `apps/api/src/pipedrive-sync/deal-participants.ts:442-464` · key lines: 456, 457, 461
 ```ts
@@ -253,49 +316,82 @@ async function handEdits(
 - Требование: [Что сделать, п. 2 и 3](../issues/41-edited-note-moves.md#что-сделать)
 - Риски и пробелы test-ов: история прежней копии стирается вместе с ней через 30 дней.
 
-## 7. Файл едет внутри хранилища
+## 9. Файл едет внутри хранилища
 
-Code: `apps/api/src/pipedrive-sync/files.ts:759-786` · key lines: 771, 779, 780, 784
+Code: `apps/api/src/pipedrive-sync/files.ts:793-829` · key lines: 795, 796, 810, 811, 825, 826
 ```ts
-async function moveFile(ctx: FilesContext, left: LeftFile): Promise<'moved' | null> {
-  const copies = await liveCopies(ctx, 'deal', left.dealPipedriveId)
-  const home = await chooseProject(
-    ctx.db,
-    copies.map((c) => c.projectId),
-  )
-  const copy = copies.find((c) => c.projectId === home)
-  if (!copy) return null
-  const there = await withSyncProject(ctx.db, copy.projectId, async (trx) => {
-    const id = await findLinked(trx, 'file', left.pipedriveId)
-    const row = id === null ? null : await fileRow(trx, id)
-    if (id === null || row === null) return false
-    if (row.deleted_at !== null && !trashedBySomeone(row)) {
-      await trx.updateTable('file').set(OUT_OF_TRASH).where('id', '=', id).execute()
-    }
-    return true
-  })
+export async function moveFile(ctx: FilesContext, left: LeftFile): Promise<'moved' | null> {
+  const copy = await liveCopy(ctx, 'deal', left.dealPipedriveId)
+  if (copy === null || copy.projectId === left.projectId) return null
+  const removed = (await removedInCrm(ctx, [left.pipedriveId])).size > 0
+  const there =
+    removed ||
+    (await withSyncProject(ctx.db, copy.projectId, async (trx) => {
+      const [linked] = await fileLinks(trx, [left.pipedriveId])
+      if (!linked || linked.erased) return false
+      if (linked.trashed) {
+        await trx.updateTable('file').set(OUT_OF_TRASH).where('id', '=', linked.id).execute()
+      }
+      return true
+    }))
   if (!there) {
     const target = { ...copy, column: 'deal_id' as const }
     const content =
       'key' in left.content ? await copyContent(ctx, copy, left.content) : left.content
-    const outcome = await writeFile(ctx, target, left, content, left.authorId, true)
+    const outcome = await writeFile(ctx, target, left, content, left.authorId)
     if (outcome !== 'written' && 'key' in content) await ctx.storage.delete(content.key)
     if (outcome === 'no_target' || outcome === 'no_mirror') return null
   }
-  await withSyncProject(ctx.db, left.projectId, (trx) => trashRow(trx, 'file', left.id))
-  return 'moved'
+  return withSyncProject(ctx.db, left.projectId, async (trx) => {
+    // Сделка могла вернуться, пока файл копировался: тогда здесь он снова на месте. Блокировка держит её
+    // в корзине до конца транзакции.
+    const gone = await trx
+      .selectFrom('deal')
+      .select('id')
+      .where('id', '=', left.dealId)
+      .where(trashedBySync('deal', 'deal'))
+      .forShare()
+      .executeTakeFirst()
+    if (!gone) return null
+    await trashRow(trx, 'file', left.id)
+    return 'moved'
+  })
 }
 ```
 
-- Что делает: копирует содержимое под ключ нового проекта, пишет файл к живой копии сделки и последним шагом убирает прежний в корзину. Файл там уже есть — второй не создаётся, а удалённый в CRM остаётся удалённым.
+- Что делает: копирует содержимое под ключ нового проекта, пишет файл к живой копии сделки и последним шагом убирает прежний в корзину. Файл там уже есть — второй не создаётся, а удалённый в CRM остаётся удалённым. Сделка вернулась, пока шла работа, — прежний файл остаётся на месте.
 - Почему здесь: файлы переносит фоновая задача, а не опрос; там же лежат запись файла и обработка отказов.
 - Без него: файлы сделки оставались бы у прежней копии и стирались бы с ней.
 - Требование: [Что сделать, п. 2](../issues/41-edited-note-moves.md#что-сделать)
 - Риски и пробелы test-ов: процесс оборвался между копией содержимого и записью в базу — в хранилище остаётся лишний объект, это прежний долг тикета 20. Задача файлов выключена — файлы не едут.
 
-## 8. Системная строка истории — не правка
+## 10. Удалённый файл помнит ссылка
 
-Code: `apps/api/src/pipedrive-sync/trash-links.ts:173-190` · key lines: 183
+Code: `apps/api/src/pipedrive-sync/files.ts:445-456` · key lines: 452, 453
+```ts
+async function removedInCrm(
+  ctx: FilesContext,
+  pdFileIds: readonly number[],
+): Promise<ReadonlySet<number>> {
+  const removed = new Set<number>()
+  if (pdFileIds.length === 0) return removed
+  for (const projectId of ctx.projects) {
+    const links = await withProject(ctx.db, projectId, (trx) => fileLinks(trx, pdFileIds))
+    for (const link of links) if (link.removed) removed.add(Number(link.pipedrive_id))
+  }
+  return removed
+}
+```
+
+- Что делает: из файлов страницы списка выбирает те, что удалили в CRM в любом из проектов. Одно чтение на проект.
+- Почему здесь: удаление проверяют три места — список, картинка заметки и переезд, — и отвечать они должны одинаково.
+- Без него: файл, который человек удалил, скачался бы снова в новом проекте.
+- Требование: [Что сделать, п. 3](../issues/41-edited-note-moves.md#что-сделать)
+- Риски и пробелы test-ов: у файлов, удалённых через API до этого тикета, отметки нет.
+
+## 11. Системная строка истории — не правка
+
+Code: `apps/api/src/pipedrive-sync/trash-links.ts:191-208` · key lines: 201
 ```ts
 export async function restoreEdited(
   trx: Transaction<Database>,
@@ -323,14 +419,14 @@ export async function restoreEdited(
 - Требование: [Результат](../issues/41-edited-note-moves.md#результат)
 - Риски и пробелы test-ов: проверено на сделке в `returned-parties.test.ts`; у контакта и организации код тот же.
 
-## 9. Что сознательно не меняли
+## 12. Что сознательно не меняли
 
-- Заметки, задачи, файлы, строки и участники, созданные в CRM, остаются у прежней копии сделки. Менять ли это, решает управляющая сессия.
+- Заметки, задачи, файлы, строки и участники, созданные в CRM, остаются у прежней копии сделки. Их переезд — тикет crm-pipedrive-sync/42.
 - Более новая версия Pipedrive ложится поверх правки, как и раньше.
 - Строки из полей брони и пакетов всегда приводятся к полям сделки.
 - Права проектов, защита строк, миграции и события прежние.
 
-## 10. Как проверено
+## 13. Как проверено
 
 Тесты написаны, но локально не запускались: по условию поручения они идут только в CI. Результата CI на момент записи нет.
 
@@ -341,7 +437,7 @@ export async function restoreEdited(
    - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:128-139`
 2. Почему прежний файл уходит в корзину последним?
    - Ответ: обрыв до этого шага оставит его живым, и следующий запуск доделает переезд; иначе файл остался бы только в корзине.
-   - Строки: `apps/api/src/pipedrive-sync/files.ts:759-786`
+   - Строки: `apps/api/src/pipedrive-sync/files.ts:793-829`
 3. Почему удалённая в CRM строка товаров может появиться снова?
    - Ответ: её изменили в Pipedrive позже удаления, или прежнюю копию сделки с историей уже стёрла корзина.
-   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:481-515`
+   - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:482-518`

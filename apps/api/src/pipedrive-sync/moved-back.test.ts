@@ -10,6 +10,7 @@ import {
   DEAL,
   downloads,
   EDITED,
+  editedDeal,
   FILE,
   files,
   idOf,
@@ -167,6 +168,7 @@ describe('сделка уехала и вернулась', () => {
       insert into deal_participant (project_id, deal_id, contact_id, role)
       select ${alpi}::uuid, ${deal}::uuid, id, 'Гість' from person
     `.execute(base.owner)
+    await editedDeal(base, 'alpi')
 
     const before = await records(base, 'alpi')
     expect(await taskOf(base, 'alpi')).toBe(TASK_IN_ALPI)
@@ -265,8 +267,9 @@ describe('сделка уехала и вернулась', () => {
         returning id
       )
       insert into pipedrive_issue (project_id, entity, pipedrive_id, code, blocking)
-      select id, entity, pd, 'PENDING_LINK', true
-      from third, (values ('note', '4001'), ('activity', '3001')) as open (entity, pd)
+      select id, entity, pd, problem, true
+      from third, (values ('note', '4001', 'NOTE_TEXT_INVALID'), ('activity', '3001', 'PENDING_LINK'))
+        as open (entity, pd, problem)
     `.execute(base.owner)
     for (const [table, id] of [
       ['note', 4001],
@@ -278,7 +281,9 @@ describe('сделка уехала и вернулась', () => {
       `.execute(base.owner)
     }
     const blocking = async () =>
-      (await openIssueLines(base.owner)).filter((line) => /^(note 4|activity 3)001 .*блок/.test(line))
+      (await openIssueLines(base.owner)).filter((line) =>
+        /^(note 4|activity 3)001 .*блок/.test(line),
+      )
     expect(await blocking()).toHaveLength(2)
     await go(base, 'franch', '2026-01-11T10:00:00Z')
     expect(await blocking()).toEqual([])

@@ -133,6 +133,16 @@ export async function idOf(base: Base, code: string, type: Linked, id: number | 
 export const projectOf = (base: Base, code: string) =>
   base.projects.find((project) => project.code === code)?.id ?? ''
 
+/**
+ * Правка записей сделки сдвигает её «Час оновлення» (триггер deal_touch) на часы базы, а они позже времени
+ * теста: Pipedrive переносит сделку после правки, поэтому время сделки — время правки.
+ */
+export const editedDeal = async (base: Base, code: string, deal = DEAL) =>
+  sql`
+    update deal set updated_at = ${EDITED}::timestamptz
+    where id = ${await idOf(base, code, 'deal', deal)}::uuid
+  `.execute(base.owner)
+
 /** Пользователь, который состоит только в проекте `code`. */
 export async function outsider(base: Base, code = 'alpi', name = 'Людина ALPI'): Promise<string> {
   const id = `user-${name.length}-${code}`

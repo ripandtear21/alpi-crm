@@ -23,6 +23,7 @@ import {
   type Bench,
   downloads,
   EDITED,
+  editedDeal,
   files,
   idOf,
   linkOf,
@@ -186,6 +187,7 @@ describe('люди прежнего проекта', () => {
     await sql`
       update file set author_id = ${id} where id = ${await idOf(base, 'alpi', 'file', 5005)}::uuid
     `.execute(h.owner)
+    await editedDeal(base, 'alpi', 1005)
     const at = new Date(EDITED).toISOString()
     const own = {
       text: '<p>Від людини</p>',
@@ -199,6 +201,13 @@ describe('люди прежнего проекта', () => {
     }
     expect(await shown('alpi')).toEqual(own)
     expect(await doneTask('alpi')).toEqual({ at, by: id })
+    // Его отключили: в своём проекте имя у прежних записей остаётся.
+    await h.owner
+      .updateTable('project_member')
+      .set({ disabled_at: new Date() })
+      .where('user_id', '=', id)
+      .execute()
+    expect(await shown('alpi')).toEqual(own)
 
     await go('franch', '2026-01-21T10:00:00Z', 1005)
     const unnamed = { editor: null, author: null, lineEditor: null, lineAuthor: null }
