@@ -75,7 +75,9 @@ test.describe
       return {
         event_id: `e2e-${randomBytes(4).toString('hex')}`,
         name: who.name,
+        // 070 — код тестовых номеров: без кода страны это номер неизвестной страны (crm-intake/15).
         phone: who.phoneRaw,
+        dial_code: '+380',
         email: who.email,
         form: FORM,
         webinar: WEBINAR,

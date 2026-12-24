@@ -489,13 +489,18 @@ describe('контакты и организации', () => {
       const match = await withProject(h.appDb, projectA, (trx) =>
         findContactMatch(trx, { phones: [phone.e164], emails: [email] }),
       )
-      expect(match).toEqual({ contactId: byPhone.id, by: 'phone', conflict: true })
+      expect(match).toEqual({ contactId: byPhone.id, by: 'phone', conflict: true, shared: false })
       expect(match?.contactId).not.toBe(byEmail.id)
 
       const onlyEmail = await withProject(h.appDb, projectA, (trx) =>
         findContactMatch(trx, { phones: [], emails: [email] }),
       )
-      expect(onlyEmail).toEqual({ contactId: byEmail.id, by: 'email', conflict: false })
+      expect(onlyEmail).toEqual({
+        contactId: byEmail.id,
+        by: 'email',
+        conflict: false,
+        shared: false,
+      })
 
       const both = await createContact(admin, {
         firstName: 'Обидва',

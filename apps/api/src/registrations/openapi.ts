@@ -1,3 +1,4 @@
+import { REGISTRATION_MARKS } from '@alpi/shared'
 import { z } from '@hono/zod-openapi'
 import { encodePageCursor } from '../filters/page.ts'
 import { requirePermission } from '../middleware/permissions.ts'
@@ -62,7 +63,7 @@ export const RegistrationSchema = z
     }),
     name: text('Имя из формы; null и у контакта в корзине или вне охвата чтения контактов роли'),
     phone: text(
-      'Телефон в E.164; null — не прислан, не разобран, контакт в корзине или вне охвата',
+      'Телефон в E.164; null — не прислан, международного вида у него нет (как прислан — в `phoneRaw`), контакт в корзине или вне охвата',
     ),
     phoneRaw: text(
       'Телефон, как прислал источник (до 2000 символов, без пробелов по краям); заполнен и тогда, когда номер разобран в `phone`. null — не прислан, пустой, прислан объектом или списком (тогда он в `extra`), контакт в корзине или вне охвата, у роли нет права «контакты: смотреть»',
@@ -90,6 +91,10 @@ export const RegistrationSchema = z
     extra: z.record(z.string(), z.unknown()).openapi({
       description:
         'Остальные ключи тела, как прислал источник; пустой объект у контакта в корзине или вне охвата чтения контактов',
+    }),
+    warnings: z.array(z.enum(REGISTRATION_MARKS)).openapi({
+      description:
+        'Что проверить: PHONE_INVALID — номер неполный, без кода страны, с добавочным или без цифр (как прислан — в `phoneRaw`); PHONE_SHARED — такой номер сейчас есть у нескольких контактов; CONTACT_KEYS_MISSING — в регистрации нет ни номера, ни верного email. Пустой список — проверять нечего, контакт в корзине или вне охвата',
     }),
     view: RegistrationViewSchema.nullable().openapi({
       description: 'Просмотр вебинара; null — данных о просмотре нет',
@@ -131,6 +136,7 @@ const REGISTRATION_EXAMPLE = {
   fbc: null,
   userAgent: 'Mozilla/5.0',
   extra: { city: 'Київ' },
+  warnings: [],
   view: null,
 }
 
@@ -138,7 +144,7 @@ const view = requirePermission('deals', 'view')
 
 /** Когда персональные данные регистрации пусты (registrations.ts, visibleContacts). */
 const PERSONAL_DATA_RULE =
-  'Имя, телефон (и `phoneRaw`, `dialCode`), email, адрес страницы, referrer и `view.extra` — null, а `extra` — пустой объект, если контакт в корзине (при любом охвате, пока его не восстановят), вне охвата чтения контактов или у роли нет права «контакты: смотреть».'
+  'Имя, телефон (и `phoneRaw`, `dialCode`), email, адрес страницы, referrer и `view.extra` — null, а `extra` и `warnings` — пустые, если контакт в корзине (при любом охвате, пока его не восстановят), вне охвата чтения контактов или у роли нет права «контакты: смотреть».'
 
 const pageResponse = {
   200: {

@@ -5,7 +5,7 @@ import {
   type PipelineSummary,
   type ProjectAccess,
   phoneKey,
-  phoneLinks,
+  phoneLinkKey,
   phoneText,
 } from '@alpi/shared'
 import { accessOf, USER_ID } from '../../routes/deals/$dealId/fake-deal-card-api.ts'
@@ -142,7 +142,7 @@ export function fakeContactsApi({
   }
   const matches = (record: ContactRecord) =>
     record.phones
-      .filter((phone) => phoneLinks(phoneKey(phone) ?? ''))
+      .filter((phone) => phoneLinkKey(phone) !== null)
       .map((phone) => holders(phone, record.id))
       .filter((match) => match.contacts.length > 0 || match.outOfScope !== null)
   /** Контакт в ответе API: с подробностями номеров. */

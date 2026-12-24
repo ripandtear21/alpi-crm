@@ -55,6 +55,7 @@ export function sampleRegistration(overrides: Partial<Registration> = {}): Regis
     fbc: null,
     userAgent: null,
     extra: {},
+    warnings: [],
     view: null,
     ...overrides,
   }

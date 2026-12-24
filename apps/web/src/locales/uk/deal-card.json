@@ -213,6 +213,8 @@
     "fields": {
       "time": "Час",
       "source": "Джерело",
+      "phone": "Телефон",
+      "email": "Email",
       "form": "Форма",
       "webinar": "Вебінар",
       "plan": "Тариф",
