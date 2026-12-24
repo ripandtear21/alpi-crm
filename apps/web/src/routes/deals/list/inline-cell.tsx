@@ -62,6 +62,7 @@ import {
   type ValueEditor,
 } from '../$dealId/deal-sidebar.tsx'
 import { dropDealCache, dropMovedTasks } from '../$dealId/handed-over.tsx'
+import { useOwnerWarning } from '../owner-warning.ts'
 import { customColumn, relatedColumn } from './custom-values.ts'
 import {
   type ContactRow,
@@ -427,6 +428,7 @@ export function useDealInlineEdit({
   const queryClient = useQueryClient()
   const [filling, setFilling] = useState<Filling | null>(null)
   const [fillingBusy, setFillingBusy] = useState(false)
+  const warnOwner = useOwnerWarning()
   const offlineText = useOfflineText()
   const fillErrorText = useFillErrorText()
   const members: FieldMember[] = owners.map((owner) => ({
@@ -494,9 +496,11 @@ export function useDealInlineEdit({
   ) => {
     try {
       if (filled) {
-        await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+        const answer = await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
           api.changeDealStage(projectId, row.id, stageId, custom, fill, key),
         )
+        const ownerId = filled.values.fill?.ownerId
+        warnOwner(answer, owners.find((owner) => owner.id === ownerId)?.name ?? '')
       } else await api.changeDealStage(projectId, row.id, stageId)
       await refresh()
       return null
@@ -590,13 +594,13 @@ export function useDealInlineEdit({
         ),
         save: async (draft) => {
           const ownerId = asText(draft) === '' ? null : asText(draft)
-          await api.updateDeal(projectId, row.id, { ownerId })
+          const name = choices.find((owner) => owner.id === ownerId)?.name
+          warnOwner(await api.updateDeal(projectId, row.id, { ownerId }), name ?? '')
           dropMovedTasks(queryClient, projectId)
           // Своя сделка могла уйти из охвата: открытая раньше карточка перечитается, а не
           // покажет по «назад» прежние данные.
           if (rights.transferToAnyone) dropDealCache(queryClient, projectId, row.id)
           await refresh()
-          const name = choices.find((owner) => owner.id === ownerId)?.name
           if (rights.transferToAnyone && name !== undefined) {
             onTransferred(t('inline.transferred', { title: row.title, name }))
           }

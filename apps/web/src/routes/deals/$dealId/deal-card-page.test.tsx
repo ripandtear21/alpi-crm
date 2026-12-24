@@ -472,6 +472,24 @@ describe('карточка сделки: статусы', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
 
+    it('ответственный из формы сделки не увидит — уведомление (тикет crm-build/33)', async () => {
+      const api = fakeDealCardApi()
+      api.requiredSystem = { [STAGES.decision]: [{ code: 'ownerId', fillable: true }] }
+      const change = api.changeStage.bind(api)
+      api.changeStage = async (...args) => ({
+        ...(await change(...args)),
+        warnings: ['OWNER_PIPELINE_HIDDEN'],
+      })
+      const dialog = await toDecision(api)
+      const owner = within(dialog).getByLabelText('Відповідальний *') as HTMLSelectElement
+      await waitFor(() => expect(owner.options.length).toBeGreaterThan(1))
+      fireEvent.change(owner, { target: { value: owner.options[1]?.value } })
+      save(dialog)
+      expect(
+        await screen.findByText(/Воронку закрито для ролі цього учасника: угоди він не побачить\./),
+      ).toBeTruthy()
+    })
+
     it('повтору отказали с новым полем — форма та же: введённое на месте и уходит снова', async () => {
       const api = fakeDealCardApi()
       api.required = { [STAGES.decision]: ['budget'] }
@@ -1562,6 +1580,20 @@ describe('карточка сделки: «Дублювати» (тикет crm-
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(api.deals[0]).toEqual(before)
     expect(api.calls).toEqual(['duplicate'])
+  })
+
+  it('воронка закрыта роли ответственного — копия на нём, уведомление (тикет crm-build/33)', async () => {
+    const api = fakeDealCardApi()
+    const duplicate = api.duplicate.bind(api)
+    api.duplicate = async (...args) => ({
+      ...(await duplicate(...args)),
+      warnings: ['OWNER_PIPELINE_HIDDEN'],
+    })
+    await renderCard({ api })
+    fireEvent.click(within(await openDuplicate()).getByRole('button', { name: 'Дублювати' }))
+    expect(
+      await screen.findByText(/Воронку закрито для ролі цього учасника: угоди він не побачить\./),
+    ).toBeTruthy()
   })
 
   it.each([

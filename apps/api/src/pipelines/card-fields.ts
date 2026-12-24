@@ -4,6 +4,7 @@ import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { fieldVisible } from '../fields/access.ts'
 import { problem } from '../http/problem.ts'
+import { routePipeline } from './access.ts'
 import { type Ctx, fail, invalid, readBody, UUID } from './directory.ts'
 
 // Поля на карточке канбана (тикеты crm-fields/07 и 10): до 7 полей сделки на воронку, выбирает
@@ -60,15 +61,8 @@ async function visibleCardFields(c: Ctx, pipelineId: string): Promise<CardField[
   return fields.filter((f) => fieldVisible(permissions, { groupId: f.groupId, entity: 'deal' }))
 }
 
-export async function findPipeline(c: Ctx, lock: boolean) {
-  const id = c.req.param('id') ?? ''
-  if (!UUID.test(id)) return undefined
-  const query = c.get('db').selectFrom('pipeline').select(['id', 'name']).where('id', '=', id)
-  return (lock ? query.forUpdate() : query).executeTakeFirst()
-}
-
 export async function getCardFields(c: Ctx) {
-  const pipeline = await findPipeline(c, false)
+  const pipeline = await routePipeline(c)
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
   const fields = await visibleCardFields(c, pipeline.id)
   return c.json<KanbanCardFields>({ fieldIds: fields.map((f) => f.id) })
@@ -90,7 +84,7 @@ export async function putCardFields(c: Ctx) {
       details: { limit: KANBAN_CARD_FIELDS_LIMIT },
     })
   }
-  const pipeline = await findPipeline(c, true)
+  const pipeline = await routePipeline(c, { lock: true })
   if (!pipeline) return fail(c, 404, 'NOT_FOUND')
   const db = c.get('db')
   const { permissions } = c.get('access')

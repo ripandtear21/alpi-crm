@@ -22,6 +22,7 @@ import {
 } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import type { DealCurrency } from '../deals-api.ts'
 import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
+import type { DealWarnings } from '../owner-warning.ts'
 import {
   type BulkJob,
   type BulkStart,
@@ -420,8 +421,13 @@ export function fakeListsApi(
     throw error
   }
   /** Действие с `Idempotency-Key` формы обязательных полей; без ключа — как есть. */
-  const keyed = (key: string | undefined, body: unknown, run: () => void): Promise<void> =>
-    key === undefined ? (async () => run())() : api.idempotency.run(key, body, async () => run())
+  const keyed = (key: string | undefined, body: unknown, run: () => void) => {
+    const answer = async (): Promise<DealWarnings> => {
+      run()
+      return {}
+    }
+    return key === undefined ? answer() : api.idempotency.run(key, body, answer)
+  }
   /** Сделка, которую роль может менять (как сервер: право «угоди: змінювати»), иначе отказ. */
   const editableDeal = (dealId: string): DealRow => {
     const deal = api.rows.deals.find((d) => d.id === dealId)
@@ -711,6 +717,7 @@ export function fakeListsApi(
           : null
       }
       if (custom) deal.custom = withCustom(deal.custom, custom)
+      return {}
     },
     changeDealStage: (_projectId, dealId, stageId, custom, fill, key) =>
       keyed(key, { stageId, custom, fill }, () => {

@@ -12,7 +12,7 @@ import { type Kysely, sql } from 'kysely'
 import { registrationColumns } from '../contacts/hidden.ts'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInScope } from '../deals/scope.ts'
+import { dealColumns, dealInScope } from '../deals/scope.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -22,7 +22,7 @@ import {
 } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { noteStartOf } from '../notes/start.ts'
-import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
+import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
 import type { EntityRef } from '../timeline/entity.ts'
 import type { AttachedType } from './attached.ts'
@@ -134,7 +134,7 @@ async function attachedRows(
 ): Promise<Row[]> {
   const db = c.get('db') as Kysely<Database>
   const { permissions } = c.get('access')
-  const viewer = await resolveViewer(db, c.get('session').user.id, PROJECT_TEAMS)
+  const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
   const key = timeKey('a.deleted_at')
   // Столбцы ссылок, корзины и id у note и file одинаковые: запрос пишется один раз, а
   // различается только название (начало текста заметки или имя файла). Текст заметки — HTML:
@@ -157,9 +157,7 @@ async function attachedRows(
                 .whereRef('deal.id', '=', 'a.deal_id')
                 .where('deal.deleted_at', 'is', null)
                 .where('deal.merged_into_id', 'is', null)
-                .where(
-                  dealInScope(sql.ref('deal.owner_id'), permissions.scopes.deals.read, viewer),
-                ),
+                .where(dealInScope(dealColumns(), permissions.scopes.deals.read, viewer)),
             )
           : sql<boolean>`false`,
         can(permissions, 'contacts', 'view')
@@ -208,12 +206,11 @@ async function trashRows(
   limit: number,
 ): Promise<Row[]> {
   const db = c.get('db') as Kysely<Database>
-  const userId = c.get('session').user.id
   const { permissions } = c.get('access')
   switch (type) {
     case 'deal': {
       const key = timeKey('deal.deleted_at')
-      const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
+      const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
       let query = db
         .selectFrom('deal')
         .select(['deal.id', 'deal.title', 'deal.deleted_by'])
@@ -222,7 +219,7 @@ async function trashRows(
         .where('deal.deleted_at', 'is not', null)
         // Слитая сделка скрыта и в корзине (тикет crm-intake/02).
         .where('deal.merged_into_id', 'is', null)
-        .where(dealInScope(sql.ref('deal.owner_id'), permissions.scopes.deals.read, viewer))
+        .where(dealInScope(dealColumns(), permissions.scopes.deals.read, viewer))
         .orderBy('deal.deleted_at', 'desc')
         .orderBy('deal.id', 'desc')
         .limit(limit + 1)
@@ -231,7 +228,7 @@ async function trashRows(
     }
     case 'contact': {
       const key = timeKey('contact.deleted_at')
-      const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
+      const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
       const counts = registrationColumns({ permissions, viewer }, sql.ref('contact.id'))
       let query = db
         .selectFrom('contact')
@@ -267,7 +264,7 @@ async function trashRows(
     }
     case 'task': {
       const key = timeKey('task.deleted_at')
-      const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
+      const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
       let query = db
         .selectFrom('task')
         .select(['task.id', 'task.subject as title', 'task.deleted_by'])

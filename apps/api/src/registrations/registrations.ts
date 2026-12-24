@@ -104,7 +104,7 @@ async function readerOf(c: Ctx): Promise<Reader> {
   const { permissions } = c.get('access')
   return {
     db,
-    viewer: await requestViewer(db, c.get('actor')),
+    viewer: await requestViewer(db, c.get('actor'), permissions.pipelines),
     permissions,
     contactScope: can(permissions, 'contacts', 'view') ? permissions.scopes.contacts.read : null,
   }

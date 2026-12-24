@@ -15,6 +15,7 @@ import {
 import { sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
+import { closedRefs } from '../filters/closed-refs.ts'
 import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import type { MemberAccess } from '../roles/access.ts'
@@ -43,7 +44,8 @@ import {
 //   роли ключа; team — 422 NO_TEAM (команды у ключа нет); значение «я» в условиях — 400 (у ключа
 //   «я» нет).
 // - Условие по пользовательскому полю, которого смотрящий не видит, — 422 CUSTOM_FIELD_UNKNOWN;
-//   в ответе — без условий по недоступным полям, их число — `unavailableConditions`.
+//   в ответе — без условий по недоступным полям и о закрытых роли воронках, этапах и сделках
+//   (тикет crm-build/33), их число — `unavailableConditions`.
 // - PATCH с видимостью и командой, как сохранены, права на видимость не проверяет (тикет
 //   crm-filters/31): название и условия фильтра project меняет и тимлид. Смена видимости — как
 //   при создании, а с project на другую — как постановка project.
@@ -418,6 +420,10 @@ export async function filterResponses(
     req,
     rows.map((r) => r.id),
   )
+  const closed = await closedRefs(
+    req.c,
+    rows.map((r) => r.filter as FilterGroup),
+  )
   const catalogs = new Map<ConditionEntity, CatalogField[]>()
   const result: SavedFilterResponse[] = []
   for (const row of rows) {
@@ -429,6 +435,7 @@ export async function filterResponses(
     const { filter: conditions, removed: unavailable } = withoutUnavailable(
       row.filter as FilterGroup,
       custom,
+      closed,
     )
     result.push({
       id: row.id,

@@ -46,6 +46,7 @@ import {
   timeKey,
 } from '../filters/page.ts'
 import { listedOwner } from '../members/active-member.ts'
+import { findPipeline } from '../pipelines/access.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { rateOn } from '../rates/store.ts'
@@ -56,7 +57,7 @@ import {
   registrationFieldsOf,
 } from './list-columns.ts'
 import { loadNextTasks, type NextTask, nextTaskSortKey } from './next-task.ts'
-import { dealInScope, ownerInScope } from './scope.ts'
+import { dealColumns, dealInScope, ownerInScope } from './scope.ts'
 import {
   type DealContext,
   type DealCurrency,
@@ -443,7 +444,7 @@ export function dealsWhere(
   const conditions: Expression<SqlBool>[] = [
     eb('deal.deleted_at', 'is', null),
     eb('deal.merged_into_id', 'is', null),
-    dealInScope(sql.ref('deal.owner_id'), ctx.scope.read, ctx.viewer),
+    dealInScope(dealColumns(), ctx.scope.read, ctx.viewer),
   ]
   if (filters.pipelineId !== undefined) {
     conditions.push(eb('deal.pipeline_id', '=', filters.pipelineId))
@@ -1290,13 +1291,7 @@ export async function dealAggregates(
   pipelineId: string,
   today: IsoDate,
 ): Promise<Result<WithUnavailable<PipelineAggregates>>> {
-  const pipeline = UUID.test(pipelineId)
-    ? await ctx.db
-        .selectFrom('pipeline')
-        .select('id')
-        .where('id', '=', pipelineId)
-        .executeTakeFirst()
-    : undefined
+  const pipeline = await findPipeline(ctx.db, ctx.viewer.pipelines, pipelineId)
   if (!pipeline) return refuse(404, 'PIPELINE_NOT_FOUND')
   const filters = await readFilters(c, ctx)
   if (!filters.ok) return filters
@@ -1363,7 +1358,7 @@ export async function dealOwners(
     .selectFrom('project_member as m')
     .innerJoin('user as u', 'u.id', 'm.user_id')
     .select(['u.id', 'u.name', sql<boolean>`m.disabled_at is not null`.as('disabled')])
-    .where(listedOwner(withDisabled && mode === 'filter'))
+    .where(listedOwner(withDisabled && mode === 'filter', ctx.viewer.pipelines))
   if (mode === 'filter') {
     query = query.where(ownerInScope(sql.ref('m.user_id'), ctx.scope.read, ctx.viewer))
   }

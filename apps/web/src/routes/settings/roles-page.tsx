@@ -28,6 +28,7 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { useOfflineText } from '../../offline.ts'
+import { noPipelineChosen, RolePipelines } from './role-pipelines.tsx'
 import { type RoleInput, type RolesApi, RolesApiError } from './roles-api.ts'
 import { RightsFailed, useSectionRights } from './section-rights.tsx'
 import './roles.css'
@@ -35,8 +36,8 @@ import './settings.css'
 import { Button } from '../../ui/button.tsx'
 
 // Настройки → роли: список ролей проекта и редактор прав роли — таблица «часть системы ×
-// действие», охват для частей с ответственным, отдельные права, доступ к группам полей
-// (тикет crm-fields/03). Роль «администратор» — только для чтения: её не меняет и API (база
+// действие», охват для частей с ответственным, отдельные права, воронки роли (тикет
+// crm-build/33), доступ к группам полей (тикет crm-fields/03). Роль «администратор» — только для чтения: её не меняет и API (база
 // отклоняет); к группам полей у неё всегда «изменять». Без права менять роли («користувачі та
 // ролі») редактор только показывает права, кнопок нет.
 
@@ -275,6 +276,11 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
     queryFn: () => api.fieldGroups(projectId),
     retry: false,
   })
+  const pipelines = useQuery({
+    queryKey: projectQueryKey(projectId, 'roles', 'pipelines'),
+    queryFn: () => api.pipelines(projectId),
+    retry: false,
+  })
   const rights = useSectionRights(projectId, api.access)
   const allowed = rights.actions('users_roles')
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -388,7 +394,7 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
             aria-label={t('roles.editorLabel')}
             onSubmit={(event) => {
               event.preventDefault()
-              if (!readOnly) save.mutate(shown)
+              if (!readOnly && !noPipelineChosen(shown.permissions.pipelines)) save.mutate(shown)
             }}
           >
             {shown.isAdmin && <p className="roles__note">{t('roles.adminReadOnly')}</p>}
@@ -489,6 +495,15 @@ function RolesEditor({ api, projectId }: { api: RolesApi; projectId: string }) {
                 </label>
               ))}
             </fieldset>
+
+            <RolePipelines
+              pipelines={pipelines.data}
+              access={shown.permissions.pipelines}
+              isAdmin={shown.isAdmin}
+              readOnly={readOnly}
+              failed={pipelines.isError}
+              onChange={(access) => edit((p) => ({ ...p, pipelines: access }))}
+            />
 
             <FieldGroupsSection
               groups={fieldGroups.data}

@@ -4,6 +4,7 @@ import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type Ctx, type Outcome, ok, refuse, UUID } from '../contacts/http.ts'
+import { closedDealIds } from '../deals/scope.ts'
 import { textStartOf } from '../notes/start.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import { requestViewer, type Viewer } from '../roles/scope.ts'
@@ -31,6 +32,7 @@ export interface TaskView {
   /** Место: адрес, комната или ссылка на встречу; null — не указано. */
   location: string | null
   ownerId: string
+  /** null и у задачи сделки в воронке, закрытой роли (withoutClosedDeals). */
   dealId: string | null
   organizationId: string | null
   /** Люди задачи, по id. */
@@ -89,12 +91,13 @@ export interface TaskContext extends ChangeAuthor {
 export async function taskContext(c: Ctx): Promise<TaskContext> {
   const db = c.get('db')
   const actor = c.get('actor')
+  const { permissions } = c.get('access')
   return {
     db,
     projectId: c.get('projectId'),
     ...requestAuthor(actor),
-    permissions: c.get('access').permissions,
-    viewer: await requestViewer(db, actor),
+    permissions,
+    viewer: await requestViewer(db, actor, permissions.pipelines),
   }
 }
 
@@ -209,6 +212,24 @@ export function taskView(row: TaskRow): TaskView {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   }
+}
+
+/**
+ * Задачи в ответе: сделку в воронке, закрытой роли, ответ не называет — `dealId` null, будто задача
+ * без сделки (тикет crm-build/33). Саму задачу исполнитель видит. История и события — с id сделки.
+ */
+export async function withoutClosedDeals<T extends { dealId: string | null }>(
+  { db, viewer }: Pick<TaskContext, 'db' | 'viewer'>,
+  tasks: readonly T[],
+): Promise<T[]> {
+  const closed = await closedDealIds(
+    db,
+    viewer.pipelines,
+    tasks.map((task) => task.dealId),
+  )
+  return tasks.map((task) =>
+    task.dealId !== null && closed.has(task.dealId) ? { ...task, dealId: null } : task,
+  )
 }
 
 /** Люди задач `ids` по id контакта — в том же порядке, что `contact_ids` и история. */

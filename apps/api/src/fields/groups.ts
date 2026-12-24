@@ -5,7 +5,7 @@ import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, fail, readBody, refusalHook, refuse, typed, UUID } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
-import { readIds, reorder } from '../pipelines/directory.ts'
+import { readIds, reorderVisible } from '../pipelines/directory.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { groupVisible } from './access.ts'
 import { entityReader, invalid, isFieldEntity, notFound, readNames, unknownKey } from './common.ts'
@@ -164,17 +164,10 @@ async function reorderGroups(c: Ctx) {
   // неизвестный (400 INVALID_ORDER), скрытые группы остаются на своих местах в порядке — иначе
   // отказ на список без них выдал бы, что они есть. Администратору видны все: порядок — ids.
   const visible = new Set(current.filter((g) => groupVisible(permissions, g)).map((g) => g.id))
-  if (ids.length !== visible.size || !ids.every((id) => visible.has(id))) {
+  const all = current.map((g) => g.id)
+  if (!(await reorderVisible(db, 'field_group', all, visible, ids))) {
     return fail(c, refuse(400, 'INVALID_ORDER'))
   }
-  const queue = [...ids]
-  const order = current.map((g) => (visible.has(g.id) ? (queue.shift() as string) : g.id))
-  await reorder(
-    db,
-    'field_group',
-    current.map((g) => g.id),
-    order,
-  )
   await recordInRequest(c, {
     action: 'field_group.reordered',
     details: { entity: body.entity, after: { ids } },

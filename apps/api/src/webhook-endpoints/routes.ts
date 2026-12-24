@@ -7,6 +7,7 @@ import {
   type EventBody,
   type EventType,
   MAX_WEBHOOK_DESCRIPTION_LENGTH,
+  type PipelineAccess,
   WEBHOOK_DELIVERY_STATES,
   WEBHOOK_RETENTION_DAYS,
   WEBHOOK_SECRET_OVERLAP_HOURS,
@@ -23,7 +24,7 @@ import {
   type WebhookEventTypeInfo,
 } from '@alpi/shared'
 import { Hono } from 'hono'
-import { type Kysely, sql, type UpdateQueryBuilder, type UpdateResult } from 'kysely'
+import { type Kysely, type SqlBool, sql, type UpdateQueryBuilder, type UpdateResult } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
 import {
@@ -37,6 +38,7 @@ import {
   refuse,
   UUID,
 } from '../contacts/http.ts'
+import { dealInClosedPipeline, pipelineInAccess } from '../deals/scope.ts'
 import { disableEndpoint, type WebhookDeliveryOptions } from '../events/deliver.ts'
 import { enqueueDeliveries } from '../events/queue.ts'
 import { encryptWebhookSecret, generateWebhookSecret } from '../events/secret.ts'
@@ -146,28 +148,49 @@ async function endpointById(db: Kysely<Database>, id: string): Promise<WebhookEn
 }
 
 /**
+ * Событие `ev` журнала — не о воронке, закрытой роли, и не о её сделке (тикет crm-build/33). Самим
+ * адресам события уходят обо всех сделках проекта: роль того, кто смотрит журнал, на них не влияет.
+ */
+function aboutOpenPipeline(access: PipelineAccess) {
+  if (access === 'all') return sql<SqlBool>`true`
+  const idOf = (field: string) => sql`(ev.body #>> array['data', ${field}])::uuid`
+  const deal = (field: string) => sql`not ${dealInClosedPipeline(idOf(field), access)}`
+  return sql<SqlBool>`(${deal('deal_id')} and ${deal('merged_deal_id')}
+    and (${idOf('pipeline_id')} is null or ${pipelineInAccess(idOf('pipeline_id'), access)}))`
+}
+
+/**
  * Сводка для экрана «Вебхуки» (тикет 07): по вебхукам проекта — сколько доставок завершилось
  * (успехом или неудачей) за последние 24 часа и сколько из них неудачных. Время завершения —
  * `updated_at` доставки: в succeeded и failed доставка больше не меняется до ручного повтора.
- * Проект — из контекста транзакции (row-level security), как у остальных запросов.
+ * Проект — из контекста транзакции (row-level security), как у остальных запросов. Доставки событий о
+ * закрытых роли воронках не считаются, как и в журнале доставок (тикет crm-build/33).
  * shortcut: индекса по `updated_at` нет — запрос просматривает доставки проекта за весь срок
  * хранения (30 дней), когда ответ списка вебхуков заметно замедлится — частичный индекс
  * (project_id, updated_at) по succeeded и failed.
  */
 async function deliveries24h(
   db: Kysely<Database>,
+  access: PipelineAccess,
 ): Promise<Map<string, WebhookEndpointListItem['deliveries24h']>> {
-  const rows = await db
-    .selectFrom('webhook_delivery')
+  let query = db
+    .selectFrom('webhook_delivery as d')
     .select((eb) => [
-      'endpoint_id',
+      'd.endpoint_id',
       eb.fn.countAll<string>().as('finished'),
-      eb.fn.count<string>('id').filterWhere('state', '=', 'failed').as('failed'),
+      eb.fn.count<string>('d.id').filterWhere('d.state', '=', 'failed').as('failed'),
     ])
-    .where('state', 'in', ['succeeded', 'failed'])
-    .where('updated_at', '>=', sql<Date>`now() - interval '24 hours'`)
-    .groupBy('endpoint_id')
-    .execute()
+    .where('d.state', 'in', ['succeeded', 'failed'])
+    .where('d.updated_at', '>=', sql<Date>`now() - interval '24 hours'`)
+    .groupBy('d.endpoint_id')
+  // Само событие нужно только роли со списком воронок.
+  if (access !== 'all') {
+    query = query.where(
+      sql<SqlBool>`exists (select 1 from webhook_event ev
+        where ev.id = d.event_id and ${aboutOpenPipeline(access)})`,
+    )
+  }
+  const rows = await query.execute()
   return new Map(
     rows.map((row) => [
       row.endpoint_id,
@@ -605,6 +628,7 @@ async function listDeliveries(
           ? sql`(d.created_at, d.id) < (${cursor.v}::timestamptz, ${cursor.id}::uuid)`
           : sql`true`
       }
+      and ${aboutOpenPipeline(c.get('access').permissions.pipelines)}
     order by d.created_at desc, d.id desc
     limit ${limit + 1}
   `.execute(db)
@@ -704,7 +728,7 @@ export function webhookEndpointsRoutes(deps: WebhookDeliveryOptions = NO_WEBHOOK
           .orderBy('e.created_at', 'desc')
           .orderBy('e.id')
           .execute()
-        const counts = await deliveries24h(db)
+        const counts = await deliveries24h(db, c.get('access').permissions.pipelines)
         return c.json<WebhookEndpointListItem[]>(
           rows.map((row) => ({
             ...summary(row),

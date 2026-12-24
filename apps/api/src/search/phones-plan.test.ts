@@ -81,7 +81,7 @@ describe('поиск по телефону на 150 тыс. контактов',
     await h?.stop()
   })
 
-  const viewer = () => ({ userId: manager.id, teamUserIds: [] })
+  const viewer = () => ({ userId: manager.id, teamUserIds: [], pipelines: 'all' as const })
 
   async function expectIndex(
     index: string,
@@ -168,7 +168,7 @@ describe('поиск по телефону на 150 тыс. контактов',
   it.each(['380', '67', '@example.com'])(
     'частый запрос «%s»: первые записи — те же, что у полного поиска',
     async (q) => {
-      const creator = { userId: admin.id, teamUserIds: [] }
+      const creator = { userId: admin.id, teamUserIds: [], pipelines: 'all' as const }
       await withProject(h.appDb, project, async (trx) => {
         for (const scope of ['all', 'own'] as const) {
           const scopes = { deals: scope, contacts: scope }

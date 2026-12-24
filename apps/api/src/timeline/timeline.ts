@@ -1,9 +1,10 @@
-import { can, notePreview, type Page, type TaskTypeIcon } from '@alpi/shared'
+import { can, notePreview, type Page, type PipelineAccess, type TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { historyLinksOpenDeal } from '../deals/scope.ts'
 import { mergedDealIds } from '../deals/store.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import { filesRoutes } from '../files/files.ts'
@@ -43,7 +44,8 @@ import {
 //
 // Лента сделки показывает и изменения сделок, слитых в неё (тикет crm-intake/02; строки change_log
 // не переносятся — таблица только добавляется): у таких строк `mergedDealId`, экран помечает их
-// «зі злитої угоди». После отката слияния — снова только свои.
+// «зі злитої угоди». После отката слияния — снова только свои. Ссылки на сделку воронки, закрытой роли
+// (копия, допродажа, слияние), в ленте нет (historyLinksOpenDeal, тикет crm-build/33).
 //
 // Заметки и файлы в корзине (тикет crm-history/02) в ленту не попадают. Длинная заметка (тикет
 // crm-deals/24) приходит началом (notePreview) с `truncated: true`; весь текст —
@@ -330,6 +332,7 @@ function branch(
   mergedIds: readonly string[],
   taskScope: TaskScopeRole | null,
   views: ViewsAccess | null,
+  pipelines: PipelineAccess,
 ) {
   switch (kind) {
     case 'webinar_view':
@@ -347,7 +350,8 @@ function branch(
         where l.entity_type = ${type}
           and l.entity_id = any(${[id, ...mergedIds]}::uuid[])
           and (l.field not like ${`${CUSTOM_HISTORY_PREFIX}%`}
-            or l.field = any(${customFields}::text[]))`
+            or l.field = any(${customFields}::text[]))
+          and ${type === 'deal' ? historyLinksOpenDeal(pipelines) : sql`true`}`
     case 'note':
       return sql`
         select 'note'::text as kind, n.id, n.created_at as occurred_at, n.author_id as actor_id,
@@ -499,18 +503,18 @@ async function timeline(
         type,
       )
     : []
+  const { permissions } = c.get('access')
   // Охват задач нужен задачам ленты и числам первой страницы (они не зависят от `type`).
   const firstPage = cursor === undefined
   const needsTasks = kinds.includes('task') || firstPage
   const viewer =
     needsTasks || kinds.includes('webinar_view')
-      ? await requestViewer(c.get('db'), c.get('actor'))
+      ? await requestViewer(c.get('db'), c.get('actor'), permissions.pipelines)
       : null
-  const taskScope: TaskScopeRole | null =
-    needsTasks && viewer ? { permissions: c.get('access').permissions, viewer } : null
+  const taskScope: TaskScopeRole | null = needsTasks && viewer ? { permissions, viewer } : null
   const mergedIds =
     type === 'deal' && kinds.includes('change')
-      ? await mergedDealIds(c.get('db'), entity.value.id)
+      ? await mergedDealIds(c.get('db'), entity.value.id, permissions.pipelines)
       : []
   const views =
     kinds.includes('webinar_view') && viewer ? await viewsAccess(c, entity.value, viewer) : null
@@ -529,7 +533,16 @@ async function timeline(
       to_char(t.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from (${sql.join(
       kinds.map((kind) =>
-        branch(kind, type, entity.value.id, customFields, mergedIds, taskScope, views),
+        branch(
+          kind,
+          type,
+          entity.value.id,
+          customFields,
+          mergedIds,
+          taskScope,
+          views,
+          permissions.pipelines,
+        ),
       ),
       sql` union all `,
     )}) t

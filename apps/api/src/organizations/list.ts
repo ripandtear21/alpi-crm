@@ -173,12 +173,13 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
   const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
   const combined = bothFilters(filter.filter, applied?.value.filter)
+  const { permissions } = c.get('access')
   const role: TaskScopeRole | undefined =
     combined === undefined
       ? undefined
       : {
-          permissions: c.get('access').permissions,
-          viewer: await requestViewer(c.get('db'), c.get('actor')),
+          permissions,
+          viewer: await requestViewer(c.get('db'), c.get('actor'), permissions.pipelines),
         }
   return ok({
     filter: combined,

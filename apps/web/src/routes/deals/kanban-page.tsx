@@ -124,6 +124,7 @@ import { UahTotal } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { useLostReasonRequired } from './lost-reason-required.ts'
 import { NewDealWindow } from './new-deal-dialog.tsx'
+import { type DealWarnings, useOwnerWarning } from './owner-warning.ts'
 import {
   type KanbanSelection,
   useViewSettingsApi,
@@ -569,6 +570,7 @@ function BoardView({
   const [filling, setFilling] = useState<Filling | null>(null)
   const missingText = useMissingFieldsText()
   const fillErrorText = useFillErrorText()
+  const warnOwner = useOwnerWarning()
   const [editor, setEditor] = useState<EditorState | null>(null)
   // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
   const [quickKey, setQuickKey] = useState(0)
@@ -1230,16 +1232,24 @@ function BoardView({
   const fillingRefused = (text: string) =>
     setFilling((current) => current && { ...current, busy: false, error: text })
 
+  /** Ответственный из формы заполнения сделки не увидит (тикет crm-build/33) — уведомление. */
+  const warnFilledOwner = (answer: DealWarnings, { fill }: FilledValues) =>
+    warnOwner(answer, assignees.find((o) => o.id === fill?.ownerId)?.name ?? '')
+
   function moveDeal(deal: BoardDeal, stage: StageSummary, filled?: Filled) {
     // Выигранную и проигранную открывают заново в карточке сделки, не на канбане.
     if (deal.stageId === stage.id || deal.status !== 'open') return
     const moved = { ...deal, stageId: stage.id }
     void perform(
       async () => {
-        if (!filled) return api.changeStage(projectId, deal.id, stage.id)
-        await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+        if (!filled) {
+          await api.changeStage(projectId, deal.id, stage.id)
+          return
+        }
+        const answer = await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
           api.changeStage(projectId, deal.id, stage.id, custom, fill, key),
         )
+        warnFilledOwner(answer, filled.values)
         setFilling(null)
       },
       () => {
@@ -1266,10 +1276,14 @@ function BoardView({
   function winDeal(deal: BoardDeal, filled?: Filled) {
     void perform(
       async () => {
-        if (!filled) return api.win(projectId, deal.id)
-        await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
+        if (!filled) {
+          await api.win(projectId, deal.id)
+          return
+        }
+        const answer = await filled.attempt.create(filled.values, ({ custom, fill }, key) =>
           api.win(projectId, deal.id, custom, fill, key),
         )
+        warnFilledOwner(answer, filled.values)
         setFilling(null)
       },
       () => editColumns(withoutDeal(deal.id)),

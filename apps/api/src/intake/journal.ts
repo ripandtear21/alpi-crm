@@ -14,6 +14,7 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { ok } from '../contacts/http.ts'
+import { closedDealIds } from '../deals/scope.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { retryBusy } from '../http/busy-retry.ts'
 import { problemBody } from '../http/problem.ts'
@@ -246,6 +247,11 @@ export async function inboundPage(
     { db, permissions },
     page.map((row) => row.field_issues),
   )
+  // Источник в открытой роли воронке, а сделку с тех пор могли увести в закрытую: её id ответ не
+  // называет (тикет crm-build/33).
+  const dealOf = (row: (typeof page)[number]) =>
+    typeof row.result?.deal_id === 'string' ? row.result.deal_id : null
+  const closed = await closedDealIds(db, permissions.pipelines, page.map(dealOf))
   return {
     data: page.map((row, i) => ({
       id: row.id,
@@ -257,7 +263,7 @@ export async function inboundPage(
       errorCode: row.error_code,
       eventId: row.event_id,
       body: row.body,
-      result: row.result,
+      result: closed.has(dealOf(row) ?? '') ? { ...row.result, deal_id: null } : row.result,
       warnings: row.warnings,
       fieldIssues: issues[i] ?? [],
       replayOf: row.replay_of,
