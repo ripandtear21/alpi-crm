@@ -554,7 +554,8 @@ const tasksRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'tasks',
   // Выбор меню «Фільтр» экрана «Задачі» (тикет crm-filters/18): сохранённый фильтр, владелец
-  // («me», «all» или id), команда, быстрые условия и условия редактора. Значения проверяет экран
+  // («me», «all» или id), команда, быстрые условия и условия редактора; день — из ссылки утреннего
+  // напоминания (тикет crm-tasks/18). Значения проверяет экран
   // (tasks-selection.ts) — здесь только строки. Календарь (`tasks/calendar`) их не читает.
   validateSearch: (search: Record<string, unknown>): TasksSearch => ({
     ...stringParam(search, 'filter_id'),
@@ -562,6 +563,7 @@ const tasksRoute = createRoute({
     ...stringParam(search, 'team'),
     ...jsonParam(search, 'q'),
     ...jsonParam(search, 'filter'),
+    ...stringParam(search, 'day'),
   }),
   component: function TasksRoute() {
     const { tasksScreen, session } = tasksRoute.useRouteContext()

@@ -79,6 +79,7 @@ import {
   storeTasksMenu,
   type TasksSearch,
   tasksMenuFromSearch,
+  tasksSearchDay,
   tasksSearchOf,
 } from './tasks-selection.ts'
 import '../deals/list/lists.css'
@@ -319,20 +320,30 @@ export function TasksPage({
   // его, адрес без выбора получает текущий выбор.
   // biome-ignore lint/correctness/useExhaustiveDependencies: реакция только на смену адреса
   useEffect(() => {
-    if (!onSearchChange) return
+    if (!onSearchChange || searchKey === written.current) return
+    // День из ссылки становится быстрым фильтром, из адреса он уходит. Запомненные чипы типов
+    // снимаются: они спрятали бы часть задач, о которых напомнили.
+    const linkDay = tasksSearchDay(search)
+    if (linkDay !== null) {
+      refilter(() => {
+        chooseTypes([])
+        setQuick('period')
+        setRange({ from: linkDay, to: linkDay })
+      })
+    }
     if (written.current === null) {
       written.current = searchKey
       // Выбор из памяти браузера — в адрес, чтобы «назад» и закладка вернули его же.
-      if (!hasTasksSearch(search)) writeSearch(menu)
+      if (!hasTasksSearch(search) || linkDay !== null) writeSearch(menu)
       return
     }
-    if (searchKey === written.current) return
     if (!hasTasksSearch(search)) {
       writeSearch(menu)
       return
     }
     written.current = searchKey
     const next = tasksMenuFromSearch(search)
+    if (linkDay !== null) writeSearch(next)
     if (JSON.stringify(tasksSearchOf(next)) === JSON.stringify(tasksSearchOf(menu))) return
     setMenu(next)
     setQuickKey((n) => n + 1)

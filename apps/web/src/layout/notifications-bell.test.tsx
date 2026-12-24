@@ -41,7 +41,10 @@ interface Request {
 }
 
 function fakeServer(items: NotificationItem[]) {
-  const state = { items: [...items], minutes: 15 as number }
+  const state = {
+    items: [...items],
+    settings: { reminderMinutes: 15, morningHour: 9 as number | null },
+  }
   const requests: Request[] = []
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -68,8 +71,8 @@ function fakeServer(items: NotificationItem[]) {
       return Response.json({ updated })
     }
     if (url === '/api/v1/notifications/settings') {
-      if (method === 'PUT') state.minutes = (body as { reminderMinutes: number }).reminderMinutes
-      return Response.json({ reminderMinutes: state.minutes })
+      if (method === 'PUT') Object.assign(state.settings, body)
+      return Response.json(state.settings)
     }
     return new Response(null, { status: 404 })
   })
@@ -84,6 +87,7 @@ function item(fields: Partial<NotificationItem> & Pick<NotificationItem, 'id'>):
     deal: null,
     form: null,
     taskStartAt: null,
+    taskDay: null,
     actor: null,
     createdAt: '2026-12-03T09:00:00.000Z',
     readAt: null,
@@ -296,6 +300,60 @@ describe('колокольчик', () => {
     await waitFor(() => expect(again.value).toBe('5'))
   })
 
+  it('час утреннего напоминания: по умолчанию 9:00, выбор уходит один, «Не нагадувати» — null (тикет crm-tasks/18)', async () => {
+    const server = fakeServer([])
+    const first = renderBell(server)
+    const hour = async () =>
+      (await screen.findByRole('combobox', {
+        name: 'Задачі без часу — нагадувати\u00a0о',
+      })) as HTMLSelectElement
+    fireEvent.click(bell())
+    const select = await hour()
+    expect(select.value).toBe('9')
+    expect(select.selectedOptions[0]?.textContent).toBe('09:00')
+    expect([...select.options].map((o) => o.textContent).slice(0, 3)).toEqual([
+      'Не нагадувати',
+      '00:00',
+      '01:00',
+    ])
+    expect(select.options).toHaveLength(25)
+    expect(await axeViolations(screen.getByRole('dialog', { name: 'Сповіщення' }))).toEqual([])
+
+    fireEvent.change(select, { target: { value: '0' } })
+    await waitFor(() => expect(server.state.settings.morningHour).toBe(0))
+    await waitFor(() => expect(select.disabled).toBe(false))
+    fireEvent.change(select, { target: { value: '' } })
+    await waitFor(() => expect(server.state.settings.morningHour).toBeNull())
+    expect(server.requests.filter((r) => r.method === 'PUT').map((r) => r.body)).toEqual([
+      { morningHour: 0 },
+      { morningHour: null },
+    ])
+
+    first.unmount()
+    renderBell(server)
+    fireEvent.click(bell())
+    expect((await hour()).selectedOptions[0]?.textContent).toBe('Не нагадувати')
+  })
+
+  it('утреннее напоминание об одной задаче — «Задача на сьогодні», клик открывает задачу (тикет crm-tasks/18)', async () => {
+    const tasks = fakeTasksApi()
+    const task = fakeTask({ subject: 'Надіслати договір' })
+    tasks.tasks.push(task)
+    const server = fakeServer([
+      item({
+        id: 'n-1',
+        kind: 'task_morning',
+        taskDay: '2026-12-10',
+        task: { id: task.id, subject: task.subject, startDate: '2026-12-10', startTime: null },
+      }),
+    ])
+    renderBell(server, tasks)
+    fireEvent.click(bell())
+    expect(await screen.findByText('Задача на сьогодні')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Надіслати договір · 10.12.2026' }))
+    expect(await screen.findByRole('dialog', { name: 'Змінити задачу' })).toBeTruthy()
+  })
+
   it('отказ «прочитано» и времени напоминания виден строкой; закрыли список — строки нет (тикет crm-pipedrive-look/77)', async () => {
     const task = fakeTask({ subject: 'Зустріч з клієнтом' })
     const tasks = fakeTasksApi()
@@ -322,7 +380,9 @@ describe('колокольчик', () => {
     const READ_FAILED = 'Не вдалося позначити прочитаним. Спробуйте ще раз.'
     expect((await within(panel).findByRole('alert')).textContent).toBe(READ_FAILED)
 
-    const select = (await within(panel).findByRole('combobox')) as HTMLSelectElement
+    const select = (await within(panel).findByRole('combobox', {
+      name: 'Нагадувати за',
+    })) as HTMLSelectElement
     fireEvent.change(select, { target: { value: '5' } })
     await waitFor(() =>
       expect(within(panel).getByRole('alert').textContent).toBe(
@@ -363,8 +423,8 @@ describe('колокольчик', () => {
   })
 })
 
-describe('повторная регистрация в колокольчике (тикет crm-intake/17)', () => {
-  /** Настоящая шапка на канбане проекта `alpi`: ссылке на сделку нужен маршрутизатор. */
+describe('ссылки колокольчика: повторная регистрация (crm-intake/17) и утро (crm-tasks/18)', () => {
+  /** Настоящая шапка на канбане проекта `alpi`: ссылкам нужен маршрутизатор. */
   async function openBell(items: NotificationItem[], language: Language = 'uk') {
     const read: (readonly string[] | undefined)[] = []
     const api: NotificationsApi = {
@@ -373,8 +433,8 @@ describe('повторная регистрация в колокольчике 
       markRead: async (_projectId, ids) => {
         read.push(ids)
       },
-      reminderMinutes: async () => 15,
-      saveReminderMinutes: async (_projectId, minutes) => minutes,
+      settings: async () => ({ reminderMinutes: 15, morningHour: 9 }),
+      saveSettings: async () => ({ reminderMinutes: 15, morningHour: 9 }),
     }
     const router = createAppRouter({
       history: createMemoryHistory({ initialEntries: ['/p/alpi/deals'] }),
@@ -415,6 +475,37 @@ describe('повторная регистрация в колокольчике 
     await waitFor(() => expect(router.state.location.pathname).toBe(`/p/alpi/deals/${DEAL}`))
     expect(read).toEqual([['n-1']])
     expect(screen.queryByRole('dialog', { name: 'Сповіщення' })).toBeNull()
+  })
+
+  it('утром задач больше пяти: одна строка с числом, ссылка — свои задачи того дня', async () => {
+    const morning = item({ id: 'n-1', kind: 'task_morning', count: 6, taskDay: '2026-12-10' })
+    const { router, panel, read } = await openBell([morning])
+    const row = within(panel).getByRole('listitem')
+    expect(row.textContent).toContain('На сьогодні 6 задач')
+    expect(row.textContent).toContain('Без часу')
+    expect(await axeViolations(panel)).toEqual([])
+    fireEvent.click(within(row).getByRole('link', { name: 'Відкрити задачі за 10.12.2026' }))
+    // День экран задач забирает из адреса: остаётся выбор «Я».
+    await waitFor(() => expect(router.state.location.pathname).toBe('/p/alpi/tasks'))
+    await waitFor(() => expect(router.state.location.search).toEqual({ owner: 'me' }))
+    const from = (await screen.findByLabelText('З')) as HTMLInputElement
+    expect([from.value, (screen.getByLabelText('По') as HTMLInputElement).value]).toEqual([
+      '2026-12-10',
+      '2026-12-10',
+    ])
+    expect(read).toEqual([['n-1']])
+  })
+
+  it('число задач утром — в нужной форме, по-русски тоже', async () => {
+    const rows = [6, 21, 22].map((count) =>
+      item({ id: `n-${count}`, kind: 'task_morning', count, taskDay: '2026-12-10' }),
+    )
+    const { panel } = await openBell(rows, 'ru')
+    expect(
+      within(panel)
+        .getAllByRole('listitem')
+        .map((row) => row.querySelector('.notifications__text')?.textContent),
+    ).toEqual(['На сегодня 6 задач', 'На сегодня 21 задача', 'На сегодня 22 задачи'])
   })
 
   it('сделка не видна — «Угода недоступна» без ссылки; по-русски — тоже', async () => {

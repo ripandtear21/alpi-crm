@@ -15,7 +15,7 @@ afterEach(() => {
 // строк в выводе Vitest): колокольчик уведомлений и предупреждение о вебхуках в шапке, поля,
 // воронки, права проекта и другие запросы экранов.
 // - Запросы к /api/v1/notifications получают ответ «тихого» колокольчика по форме NotificationsApi
-//   (layout/notifications-bell.tsx): пусто, 0 непрочитанных, напоминание за 15 минут. Колокольчик
+//   (layout/notifications-bell.tsx): пусто, 0 непрочитанных, напоминание за 15 минут и в 9. Колокольчик
 //   есть в шапке каждого экрана.
 // - Остальные запросы к адресу страницы не уходят в сеть и не завершаются (как сервер, который
 //   не ответил): запрос экрана остаётся в загрузке, отмена (signal) его отклоняет. Не отказ сразу:
@@ -40,8 +40,7 @@ function quietNotifications(method: string, path: string, body: unknown): unknow
   if (path === '/unread-count') return { count: 0 }
   if (path === '/read') return {}
   if (path === '/settings') {
-    const saved = (body as { reminderMinutes?: unknown } | null)?.reminderMinutes
-    return { reminderMinutes: method === 'PUT' && saved !== undefined ? saved : 15 }
+    return { reminderMinutes: 15, morningHour: 9, ...(method === 'PUT' ? (body as object) : {}) }
   }
   return { data: [], next_cursor: null }
 }

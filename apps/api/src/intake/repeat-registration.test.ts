@@ -129,6 +129,7 @@ describe('уведомление о повторной заявке', () => {
         form: 'Безкоштовний урок',
         task: null,
         taskStartAt: null,
+        taskDay: null,
         actor: null,
         createdAt: expect.any(String),
         readAt: null,

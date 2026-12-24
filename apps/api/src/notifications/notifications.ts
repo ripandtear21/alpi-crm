@@ -17,15 +17,18 @@ import { type Kysely, sql } from 'kysely'
 //   показать получателю, решает чтение (routes.ts).
 // - «Ваш вхід скинуто» (тикет crm-build/31) — тому, чей вход сбросили (members/service.ts), той же
 //   транзакцией: кто сбросил. Временного пароля в нём нет.
+// - «Задача на сьогодні» и «На сьогодні N задач» (тикет crm-tasks/18) — утром ответственному о его
+//   задачах этого дня без времени (reminders.ts).
 // - Напоминания пишет фоновая задача task-reminders (reminders.ts), очистку старше 30 дней —
 //   notification-purge (purge.ts); обе ставит apps/api/src/jobs/jobs.ts.
 
-/** Виды уведомлений; тот же список — проверка notification_kind_values (0038, 0083, 0084). */
+/** Виды уведомлений; тот же список — проверка notification_kind_values (0038, 0083–0085). */
 export const NOTIFICATION_KINDS = [
   'task_reminder',
   'task_assigned',
   'repeat_registration',
   'sign_in_reset',
+  'task_morning',
 ] as const
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]
 
@@ -35,6 +38,15 @@ export type ReminderMinutes = (typeof REMINDER_MINUTES)[number]
 
 /** Минуты напоминания, пока пользователь их не менял (строки notification_setting нет). */
 export const DEFAULT_REMINDER_MINUTES: ReminderMinutes = 15
+
+/**
+ * Час утреннего напоминания о задачах без времени, пока пользователь его не менял; то же умолчание —
+ * у столбца notification_setting.morning_hour (0085).
+ */
+export const DEFAULT_MORNING_HOUR = 9
+
+/** До скольких задач утром — отдельные уведомления; больше — одно на все. */
+export const MORNING_SEPARATE_MAX = 5
 
 /** Сколько дней хранятся уведомления. */
 export const NOTIFICATION_RETENTION_DAYS = 30

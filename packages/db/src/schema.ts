@@ -1515,7 +1515,7 @@ export interface NotificationTable {
   user_id: string
   /** NotificationKind (apps/api/src/notifications). */
   kind: string
-  /** null — массовая передача «вам передали N задач» (`count` > 1) или повторная заявка. */
+  /** null — одна строка о нескольких задачах (`count` > 1: передача, утро) или вид без задачи. */
   task_id: string | null
   /** Повторная заявка (migrations/0083); у уведомлений о задачах — null. */
   registration_id: ColumnType<string | null, string | null | undefined, never>
@@ -1525,16 +1525,22 @@ export interface NotificationTable {
   actor_api_key_id: ColumnType<string | null, string | null | undefined, never>
   /** Начало задачи, о котором напомнили; только у напоминания. */
   task_start_at: ColumnType<Date | null, Date | string | null | undefined, never>
+  /** День утреннего напоминания (migrations/0085); у остальных — null. */
+  task_day: ColumnType<string | null, string | null | undefined, never>
   created_at: ColumnType<Date, Date | string | undefined, never>
   read_at: Date | string | null
 }
 
-/** Минуты напоминания пользователя в проекте; строки нет — по умолчанию (15). */
+/** Напоминания пользователя в проекте; строки нет — по умолчанию (за 15 минут, утром в 9). */
 export interface NotificationSettingTable {
   project_id: string
   user_id: string
   /** 0, 5, 10, 15, 30 или 60 (проверка в базе). */
-  reminder_minutes: number
+  reminder_minutes: Generated<number>
+  /** Час утреннего напоминания, 0–23 (migrations/0085); null — выключено. */
+  morning_hour: Generated<number | null>
+  /** Последний день, за который утреннее напоминание уже разобрано; пишет только фоновая задача. */
+  morning_sent_on: ColumnType<string | null, string | null | undefined, string | null>
   updated_at: Timestamp
 }
 
