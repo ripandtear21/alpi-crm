@@ -811,6 +811,7 @@ export const ENTITIES: readonly EntityDef[] = [
           add(result, 'deleted', report.deleted.length)
           add(result, 'retyped', report.retyped.length)
           add(result, 'unmapped', report.unmapped.length)
+          add(result, 'group_restricted', report.groupRestricted.length)
         }
       }
       // Справочник меток — в проекты маршрутов среди проектов записи.
