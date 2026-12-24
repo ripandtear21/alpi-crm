@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Database } from '@alpi/db'
-import { APIError, type createAuthMiddleware, getIP, isAPIError } from 'better-auth/api'
+import {
+  APIError,
+  type createAuthMiddleware,
+  getIP,
+  getSessionFromCtx,
+  isAPIError,
+} from 'better-auth/api'
 import { parseCookies } from 'better-auth/cookies'
 import { type Kysely, sql } from 'kysely'
 
@@ -47,12 +53,20 @@ export const SIGN_IN_DEVICE_LIMIT = { window: 900, max: 10 } as const satisfies 
 export const SIGN_IN_DEVICES_LIMIT = { window: 900, max: 50 } as const satisfies AttemptRule
 /** Неверные коды 2FA и неверный пароль в сессии — с одного адреса, на каждый путь отдельно. */
 export const CODE_RATE_LIMIT = { window: 10, max: 3 } as const satisfies AttemptRule
+/**
+ * Неверные коды того, кто уже вошёл с кодом, — на учётную запись со всех адресов. Этим кодом
+ * подтверждают сброс чужого входа и смену чужого email (`confirmCode` в auth.ts, тикет crm-build/31):
+ * без такого предела код подобрал бы тот, кто завладел чужой сессией. Числа — как у блокировки
+ * второго фактора при входе в Better Auth. Настройку второго фактора не касается.
+ */
+export const SESSION_CODE_LIMIT = { window: 900, max: 10 } as const satisfies AttemptRule
 
 const SIGN_IN_PATH = '/sign-in/email'
+const TOTP_PATH = '/two-factor/verify-totp'
 /** Пути, где адрес ограничен по неудачам, и сам предел. */
 const ADDRESS_RULES = {
   [SIGN_IN_PATH]: SIGN_IN_RATE_LIMIT,
-  '/two-factor/verify-totp': CODE_RATE_LIMIT,
+  [TOTP_PATH]: CODE_RATE_LIMIT,
   '/two-factor/verify-backup-code': CODE_RATE_LIMIT,
   '/two-factor/enable': CODE_RATE_LIMIT,
   '/change-password': CODE_RATE_LIMIT,
@@ -68,6 +82,7 @@ const KEEP_SECONDS = Math.max(
     SIGN_IN_ACCOUNT_LIMIT,
     SIGN_IN_DEVICE_LIMIT,
     SIGN_IN_DEVICES_LIMIT,
+    SESSION_CODE_LIMIT,
   ].map((rule) => rule.window),
 )
 
@@ -126,6 +141,12 @@ export function attemptLimit(db: Kysely<Database>) {
   function rulesOf({ path, account, device }: Attempt): CountedRule[] {
     const byAddress = ADDRESS_RULES[path]
     if (account === null) return [{ rule: byAddress, by: ['ip'], from: 'new' }]
+    if (path !== SIGN_IN_PATH) {
+      return [
+        { rule: byAddress, by: ['ip'], from: 'new' },
+        { rule: SESSION_CODE_LIMIT, by: ['account'], from: 'any' },
+      ]
+    }
     // Вместе с неудачами известных браузеров: своя cookie не даёт к той же записи с того же адреса
     // больше попыток, чем было бы без неё.
     const together: CountedRule = { rule: byAddress, by: ['ip', 'account'], from: 'any' }
@@ -205,18 +226,26 @@ export function attemptLimit(db: Kysely<Database>) {
     return known?.id ?? null
   }
 
+  /** Email того, кто вводит код в сессии с уже включённым вторым фактором; иначе undefined. */
+  async function sessionEmail(ctx: HookContext): Promise<string | undefined> {
+    if (ctx.path !== TOTP_PATH) return undefined
+    const session = await getSessionFromCtx(ctx, { disableRefresh: true })
+    const user = session?.user as (User & { twoFactorEnabled?: boolean | null }) | undefined
+    return user?.twoFactorEnabled ? user.email : undefined
+  }
+
   /** До проверки пароля или кода: занять место или ответить 429. */
   async function before(ctx: HookContext): Promise<void> {
     // Вызов с сервера (auth.api без запроса) — не попытка из сети.
     const { path } = ctx
     if (!ctx.request || !isLimited(path)) return
-    const email = path === SIGN_IN_PATH ? ctx.body?.email : undefined
+    const email = path === SIGN_IN_PATH ? ctx.body?.email : await sessionEmail(ctx)
     const account = typeof email === 'string' ? accountHash(email) : null
     const attempt: Attempt = {
       path,
       ip: getIP(ctx.request, ctx.context.options) ?? 'unknown',
       account,
-      device: account === null ? null : await readDevice(ctx, account),
+      device: account === null || path !== SIGN_IN_PATH ? null : await readDevice(ctx, account),
     }
     for (let step = 0; ; step++) {
       const taken = await take(attempt, Date.now())
@@ -257,10 +286,7 @@ export function attemptLimit(db: Kysely<Database>) {
    * Обработать запрос входа; чем бы он ни кончился, попытка закрыта. Без этого место после раннего
    * отказа или исключения считалось бы занятым, и соседи по адресу ждали бы его исхода.
    */
-  async function settle(
-    request: Request,
-    handle: (request: Request) => Promise<Response>,
-  ): Promise<Response> {
+  async function settle<T>(request: Request, handle: (request: Request) => Promise<T>): Promise<T> {
     try {
       return await handle(request)
     } finally {

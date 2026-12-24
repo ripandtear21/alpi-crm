@@ -7,7 +7,7 @@ import {
   type TransferKind,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   projectQueryKey,
@@ -15,6 +15,7 @@ import {
 } from '../../components/project-switcher/current-project.tsx'
 import { useOfflineText } from '../../offline.ts'
 import type { ApiKeysApi } from './api-keys-api.ts'
+import { MemberProfileDialog, ResetSignInDialog } from './member-account.tsx'
 import { activeKeysQuery, MemberKeys, MemberKeysDialog } from './member-keys.tsx'
 import { MemberTeamsDialog, SeveralTeamsNote, TeamCheckboxes, teamsOf } from './member-teams.tsx'
 import type { MembersApi } from './members-api.ts'
@@ -33,7 +34,8 @@ import { Button } from '../../ui/button.tsx'
 // окно открывается само. Там же — действующие ключи API, которые он создал (member-keys.tsx, тикет
 // crm-build/29); передавать нечего, а ключи есть — открывается окно только с ними. Добавление существующего пользователя или новой учётной записи с
 // временным паролем (показывается один раз); временный пароль участнику без пароля —
-// перенесённому из Pipedrive (тикет crm-pipedrive-sync/06). Что кому можно, решает API (права и
+// перенесённому из Pipedrive (тикет crm-pipedrive-sync/06). Имя, email и сброс входа — окна
+// member-account.tsx (тикет crm-build/31); свою учётную запись так не меняют. Что кому можно, решает API (права и
 // правила guard.ts): экран показывает его отказ текстом. Поля и кнопки, на которые прав точно нет,
 // экран не показывает (тикет crm-pipedrive-look/72): менять — «користувачі та ролі: змінювати»,
 // добавлять — «створювати», передавать записи — «змінювати» и право менять записи этого вида
@@ -120,6 +122,10 @@ function MembersEditor({
   const [transfer, setTransfer] = useState<{ userId: string; teamIds: string[] } | null>(null)
   /** Чьи ключи API показывает отдельное окно. */
   const [keysOf, setKeysOf] = useState<string | null>(null)
+  /** Чью учётную запись меняют в окне и что в ней. */
+  const [account, setAccount] = useState<{ userId: string; dialog: 'profile' | 'reset' } | null>(
+    null,
+  )
   /** Чьи команды выбирают в окне. */
   const [choosingTeams, setChoosingTeams] = useState<string | null>(null)
 
@@ -194,7 +200,10 @@ function MembersEditor({
       () => true,
     ))
 
-  /** Отключить сразу; остались записи, команда без тимлида или ключи API — открыть окно. */
+  /**
+   * Отключить сразу; остались записи, команда без тимлида или ключи API — открыть окно. Список
+   * ключей отключения не держит: пока он идёт, строки остаются доступны (тикет crm-build/31).
+   */
   const disable = (member: MemberListEntry) =>
     run(async () => {
       const led = rights.isAdmin
@@ -203,13 +212,16 @@ function MembersEditor({
       await api.disable(projectId, member.userId)
       if (led.length > 0 || transferable(member)) {
         setTransfer({ userId: member.userId, teamIds: led.map((team) => team.id) })
-      } else if (await keysToShow(member.userId)) {
-        setKeysOf(member.userId)
+      } else {
+        void keysToShow(member.userId).then((show) => {
+          if (show) setKeysOf(member.userId)
+        })
       }
     })
 
   const source = members.data.find((member) => member.userId === transfer?.userId)
   const chooser = members.data.find((member) => member.userId === choosingTeams)
+  const accountOwner = members.data.find((member) => member.userId === account?.userId)
   const keysOwner = members.data.find((member) => member.userId === keysOf)
 
   return (
@@ -219,6 +231,7 @@ function MembersEditor({
 
       {password && (
         <TemporaryPassword
+          key={password.value}
           email={password.email}
           password={password.value}
           onDone={() => setPassword(null)}
@@ -246,6 +259,8 @@ function MembersEditor({
                 teams={teams.data}
                 roleName={roleName}
                 editable={editable(member)}
+                nameEditable={editable(member) && member.userId !== rights.userId}
+                signInEditable={rights.isAdmin && member.userId !== rights.userId}
                 teamEditable={rights.isAdmin}
                 transferable={transferable(member)}
                 pending={change.isPending}
@@ -274,6 +289,10 @@ function MembersEditor({
                       }
                     : null
                 }
+                onAccount={(dialog) => {
+                  setMessage(null)
+                  setAccount({ userId: member.userId, dialog })
+                }}
                 onIssuePassword={() =>
                   run(async () => {
                     const issued = await api.issueTemporaryPassword(projectId, member.userId)
@@ -301,6 +320,38 @@ function MembersEditor({
             run(() => api.changeTeams(projectId, chooser.userId, teamsChange))
           }}
           onClose={() => setChoosingTeams(null)}
+        />
+      )}
+
+      {accountOwner && account?.dialog === 'profile' && (
+        <MemberProfileDialog
+          key={accountOwner.userId}
+          member={accountOwner}
+          emailEditable={rights.isAdmin}
+          errorText={errorText}
+          onSave={async (profile) => {
+            await api.updateProfile(projectId, accountOwner.userId, profile)
+            setAccount(null)
+            setMessage(t('members.saved'))
+            void refresh()
+          }}
+          onClose={() => setAccount(null)}
+        />
+      )}
+
+      {accountOwner && account?.dialog === 'reset' && (
+        <ResetSignInDialog
+          key={accountOwner.userId}
+          member={accountOwner}
+          errorText={errorText}
+          onReset={async (code) => {
+            const reset = await api.resetSignIn(projectId, accountOwner.userId, code)
+            setAccount(null)
+            setPassword({ email: reset.member.email, value: reset.temporaryPassword })
+            setMessage(t('members.account.resetDone'))
+            void refresh()
+          }}
+          onClose={() => setAccount(null)}
         />
       )}
 
@@ -378,6 +429,8 @@ function MemberRow({
   teams,
   roleName,
   editable,
+  nameEditable,
+  signInEditable,
   teamEditable,
   transferable,
   pending,
@@ -387,14 +440,19 @@ function MemberRow({
   onToggle,
   onTransfer,
   onKeys,
+  onAccount,
   onIssuePassword,
 }: {
   member: MemberListEntry
   roles: RoleSummary[]
   teams: TeamSummary[]
   roleName: (role: RoleSummary) => string
-  /** Роль, приём новых сделок, отключение и временный пароль. */
+  /** Роль, приём новых сделок и отключение. */
   editable: boolean
+  /** Имя: то же, что `editable`, но не себе. */
+  nameEditable: boolean
+  /** Email, сброс входа и временный пароль: только администратор и не себе (guard.ts). */
+  signInEditable: boolean
   teamEditable: boolean
   /** Есть что передать, или передача уже идёт. */
   transferable: boolean
@@ -407,6 +465,7 @@ function MemberRow({
   onTransfer: () => void
   /** Открыть ключи API отключённого; null — кнопки нет. */
   onKeys: (() => void) | null
+  onAccount: (dialog: 'profile' | 'reset') => void
   onIssuePassword: () => void
 }) {
   const { t } = useTranslation('settings')
@@ -418,6 +477,22 @@ function MemberRow({
       <th scope="row">
         {member.name}
         <span className="members__email">{member.email}</span>
+        {nameEditable && (
+          <div className="members__actions">
+            <Button
+              size="sm"
+              type="button"
+              disabled={pending}
+              aria-label={t(
+                signInEditable ? 'members.account.editOf' : 'members.account.editNameOf',
+                { name: who },
+              )}
+              onClick={() => onAccount('profile')}
+            >
+              {t(signInEditable ? 'members.account.edit' : 'members.name')}
+            </Button>
+          </div>
+        )}
       </th>
       <td>
         {editable ? (
@@ -523,7 +598,7 @@ function MemberRow({
               {t('members.keys.open')}
             </Button>
           )}
-          {editable && !member.disabled && !member.hasPassword && (
+          {signInEditable && !member.disabled && !member.hasPassword && (
             <Button
               size="sm"
               type="button"
@@ -532,6 +607,17 @@ function MemberRow({
               onClick={onIssuePassword}
             >
               {t('members.issuePassword')}
+            </Button>
+          )}
+          {signInEditable && !member.disabled && member.hasPassword && (
+            <Button
+              size="sm"
+              type="button"
+              disabled={pending}
+              aria-label={t('members.account.resetOf', { name: who })}
+              onClick={() => onAccount('reset')}
+            >
+              {t('members.account.reset')}
             </Button>
           )}
         </div>
@@ -638,8 +724,9 @@ function AddMemberForm({
 }
 
 /**
- * Временный пароль новой учётной записи или перенесённого участника: показывается один раз, с
- * кнопкой копирования.
+ * Временный пароль новой учётной записи, перенесённого участника или после сброса входа:
+ * показывается один раз, с кнопкой копирования. Фокус переходит сюда: блок вверху страницы, а
+ * действие могло быть в конце списка.
  */
 function TemporaryPassword({
   email,
@@ -652,8 +739,15 @@ function TemporaryPassword({
 }) {
   const { t } = useTranslation('settings')
   const [copied, setCopied] = useState(false)
+  const section = useRef<HTMLElement>(null)
+  useEffect(() => section.current?.focus(), [])
   return (
-    <section className="members__password" aria-label={t('members.passwordLabel')}>
+    <section
+      ref={section}
+      tabIndex={-1}
+      className="members__password"
+      aria-label={t('members.passwordLabel')}
+    >
       <p>{t('members.passwordHint', { email })}</p>
       <code>{password}</code>{' '}
       <Button

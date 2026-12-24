@@ -1210,7 +1210,13 @@ describe('участники проекта', () => {
 
     it('синхронизация заводит участие во «Франче», пока администратор только ALPI выдаёт пароль, — выдача ждёт её и получает 403 MEMBER_IN_OTHER_PROJECTS', async () => {
       const user = await transferred([projectId])
-      const synced = { pipedriveId, userId: user.id, active: true, created: false }
+      const synced = {
+        pipedriveId,
+        userId: user.id,
+        email: user.email,
+        active: true,
+        created: false,
+      }
       const alpiAdmin = await newMember('admin')
       let release = () => {}
       const released = new Promise<void>((resolve) => {
@@ -1255,7 +1261,7 @@ describe('участники проекта', () => {
       })
       if (!x) throw new Error('администратор не сопоставлен')
       const user = await transferred([projectId])
-      const b = { pipedriveId, userId: user.id, active: true, created: false }
+      const b = { pipedriveId, userId: user.id, email: user.email, active: true, created: false }
       let release = () => {}
       const released = new Promise<void>((resolve) => {
         release = resolve
@@ -1396,7 +1402,7 @@ describe('участники проекта', () => {
 
   it('без права «пользователи и роли» — 403 на каждый маршрут участников и команд', async () => {
     const manager = await newMember('manager')
-    const routes: ['GET' | 'POST' | 'PUT' | 'DELETE', string, unknown][] = [
+    const routes: ['GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', string, unknown][] = [
       ['GET', '/members', undefined],
       ['POST', '/members', { email: 'a@example.test', roleId: roleId('manager') }],
       ['POST', '/members/new', { email: 'a@example.test', name: 'A', roleId: roleId('manager') }],
@@ -1406,6 +1412,8 @@ describe('участники проекта', () => {
       ['PUT', `/members/${manager.id}/accepts-new-deals`, { acceptsNewDeals: false }],
       ['POST', `/members/${manager.id}/disable`, undefined],
       ['POST', `/members/${manager.id}/enable`, undefined],
+      ['POST', `/members/${manager.id}/reset-sign-in`, { code: '000000' }],
+      ['PATCH', `/members/${manager.id}`, { name: 'Імʼя' }],
       ['GET', '/teams', undefined],
       ['POST', '/teams', { name: 'T', leadUserId: manager.id }],
       ['PUT', `/teams/${crypto.randomUUID()}`, { name: 'T' }],
