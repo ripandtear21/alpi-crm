@@ -373,7 +373,10 @@ describe('личная настройка окна (тикет crm-tasks/20)', (
     expect(startDate(form)).toBe('2026-12-11')
   })
 
-  it('два «виконано» подряд — окно последнего, даже если его ответ пришёл первым', async () => {
+  it.each([
+    ['по порядку', 0, 1],
+    ['в обратном порядке', 1, 0],
+  ])('два «виконано» подряд, ответы %s — окно последнего', async (_order, first, second) => {
     const preferences = fakePreferencesApi()
     const answers: (() => void)[] = []
     const held: PreferencesApi = {
@@ -392,8 +395,10 @@ describe('личная настройка окна (тикет crm-tasks/20)', (
     await waitFor(() => expect(answers).toHaveLength(1))
     fireEvent.click(screen.getByText('B'))
     await waitFor(() => expect(answers).toHaveLength(2))
-    await act(async () => answers[1]?.())
-    await act(async () => answers[0]?.())
+    await act(async () => answers[first]?.())
+    await settle()
+    await act(async () => answers[second]?.())
+    await settle()
     const form = await within(await promptDialog()).findByRole('form', { name: 'Нова задача' })
     await settle()
     expect(within(form).getByRole('button', { name: 'Зустріч' }).getAttribute('aria-pressed')).toBe(
