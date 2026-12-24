@@ -4,12 +4,12 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 37 · PR: - · Language: ru
 
 ## 1. Что было не так
 
-Полную загрузку мерили на простых данных: у каждой сделки контакт, у задачи дата, номера украинские. На данных, похожих на жизнь, нашлись ошибки: терялись лиды клиентов «Франча», их задачи и заметки уходили в ALPI, а сделка, один раз пропавшая из ответа Pipedrive, оставалась в корзине.
+Полную загрузку мерили на простых данных: у каждой сделки контакт, у задачи дата, номера украинские. На данных, похожих на жизнь, нашлись ошибки: терялись лиды клиентов «Франча», их задачи и заметки уходили в ALPI, а сделка, один раз пропавшая из ответа Pipedrive, оставалась в корзине. Ревью нашло ещё одну: ночная сверка принимала пустой список сделок за полный.
 - Требование: [Что сделать](../issues/37-trial-load-new-data.md#что-сделать)
 
 ## 2. Копия контакта там, где его лид
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:462-479` · key lines: 472, 477
+Code: `apps/api/src/pipedrive-sync/contacts.ts:464-481` · key lines: 474, 479
 ```ts
 export function neededProjects(
   entity: PartyEntity,
@@ -39,7 +39,7 @@ export function neededProjects(
 
 ## 3. Ответственный лида доступа не получает
 
-Code: `apps/api/src/pipedrive-sync/leads.ts:361-370` · key lines: 368, 369
+Code: `apps/api/src/pipedrive-sync/leads.ts:363-372` · key lines: 370, 371
 ```ts
 async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): Promise<boolean> {
   const [entity, id] =
@@ -49,15 +49,15 @@ async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): 
   if (id === null) return false
   const copies = await projectsWithLink(db, entity, id)
   if (!copies.some((copy) => copy !== projectId)) return false
-  return !(await hasDealsIn(db, projectId, entity, id))
+  return !(await homeProjects(db, entity, id, null)).has(projectId)
 }
 ```
 
-- Что делает: узнаёт клиента другого проекта: копия у него есть и там, а сделок в проекте лида нет. Ответственный такого лида ставится, только если он уже участник проекта.
+- Что делает: узнаёт клиента другого проекта: копия у него есть и там, а дом — не в проекте лида. Ответственный такого лида ставится, только если он уже участник проекта.
 - Почему здесь: условие управляющей сессии: копия контакта не должна никому открыть чужой проект. Записано в «Результате».
 - Без него: менеджер «Франча» становился бы участником ALPI и видел бы общую очередь его сделок.
 - Требование: [Что не менять](../issues/37-trial-load-new-data.md#что-не-менять)
-- Риски и пробелы test-ов: тесты: участие не появляется; человек «Франча» и человек ALPI видят через API только своё (`load-volume.test.ts`). Заметка на самом лиде участие автору даёт — не менялось.
+- Риски и пробелы test-ов: тесты: участие не появляется; у человека без своих сделок ответственный остаётся; человек «Франча» и человек ALPI видят через API только своё (`load-volume.test.ts`). Заметка на самом лиде участие автору даёт — не менялось.
 
 ## 4. Чья сделка в корзине
 
@@ -101,14 +101,14 @@ Code: `apps/api/src/pipedrive-sync/deals.ts:679-683` · key lines: 680, 682
 
 ## 6. Сверка не спрашивает лишнего
 
-Code: `apps/api/src/pipedrive-sync/reconcile.ts:280-289` · key lines: 281, 286
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:345-354` · key lines: 345, 347, 351
 ```ts
+    const home = found.find((c) => c.projectId === routes.get(idField(raw, 'pipeline_id') ?? 0))
     const comesBack =
-      !found.some((c) => c.live) &&
-      found.some(
-        (c) =>
-          c.trashedBySync && time !== null && c.updatedAt !== null && sameTime(time, c.updatedAt),
-      )
+      home?.trashedBySync === true &&
+      time !== null &&
+      home.updatedAt !== null &&
+      sameTime(time, home.updatedAt)
     if (issues.has(id) || times.length === 0 || changed || comesBack) {
       stale.push(raw)
       continue
@@ -117,13 +117,13 @@ Code: `apps/api/src/pipedrive-sync/reconcile.ts:280-289` · key lines: 281, 286
 
 - Что делает: добавляет к сделкам, чьих участников перечитать ночью, те, что вернутся из корзины.
 - Почему здесь: участники — отдельный запрос по 10 единиц лимита; место выбора одно на всю сверку.
-- Без него: сделка вернулась бы со старыми участниками. Без проверки живой копии каждая сделка, перенесённая в другой проект, стоила бы запроса каждую ночь.
+- Без него: сделка вернулась бы со старыми участниками. Смотри она на любую копию, а не на копию в проекте маршрута, каждая перенесённая сделка стоила бы запроса каждую ночь.
 - Требование: [Что сделать, п. 2](../issues/37-trial-load-new-data.md#что-сделать)
-- Риски и пробелы test-ов: тесты: сменившийся участник; перенесённая сделка — ночью ни одного запроса.
+- Риски и пробелы test-ов: тесты: сменившийся участник; перенесённая сделка, в том числе удалённая в новом проекте, — ночью ни одного запроса.
 
 ## 7. Один «дом» у загрузки, опроса и сверки
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:616-627` · key lines: 623, 625
+Code: `apps/api/src/pipedrive-sync/contacts.ts:607-618` · key lines: 614, 616
 ```ts
 export async function homeProjects(
   db: Kysely<Database>,
@@ -145,9 +145,45 @@ export async function homeProjects(
 - Требование: [Что не менять](../issues/37-trial-load-new-data.md#что-не-менять)
 - Риски и пробелы test-ов: `record-home.test.ts`: девять видов записей проходят загрузку, опрос и сверку; последняя сделка удалена или перенесена; сделку удалил человек.
 
-## 8. Поиск по индексу под защитой строк
+## 8. Список Pipedrive, которому можно верить
 
-Code: `apps/api/src/pipedrive-sync/contacts.ts:512-514` · key lines: 514
+Code: `apps/api/src/pipedrive-sync/reconcile.ts:285-308` · key lines: 295, 302, 307
+```ts
+async function completeList(
+  opts: SyncOptions,
+  ctx: LoadContext,
+  def: EntityDef,
+  entity: 'contact' | 'deal',
+): Promise<boolean> {
+  const list = def.cursorList as ArchiveList
+  const records = await ctx.list(list)
+  const listed = new Set(records.map(recordId))
+  const { gone, suspicious } = goneIds(await crmCopies(opts.db, entity), listed)
+  if (suspicious) return false
+  const issues =
+    entity === 'deal' ? await dealIssueIds(opts.db, await openIssueIds(opts.db, def)) : []
+  const unread: RecordFailure[] = []
+  const found: unknown[] = []
+  for (const id of new Set([...gone, ...issues])) {
+    if (listed.has(id)) continue
+    const raw = await oneRecord(unread, entity, id, () => fetchRecord(opts.client, entity, id))
+    const alive = recordId(raw) === id && (raw as { is_deleted?: unknown }).is_deleted !== true
+    if (alive && idField(raw, 'merged_to_id') === null) found.push(raw)
+  }
+  if (found.length > 0) ctx.setList(list, [...records, ...found])
+  return unread.length === 0
+}
+```
+
+- Что делает: перечитывает по номеру сделки и персоны, у которых копия в CRM жива, а в списке их нет, и живые дописывает. Говорит, полон ли теперь список.
+- Почему здесь: по списку сделок решается, где быть всем остальным записям, поэтому проверка стоит до первой записи. Указатель строится сразу после неё, один раз на всю сверку.
+- Без него: удаление одной посторонней сделки уводило задачи клиентов «Франча» в ALPI: указатель перестраивался из уже отпущенного, пустого списка. Это нашло ревью.
+- Требование: [Что не менять](../issues/37-trial-load-new-data.md#что-не-менять)
+- Риски и пробелы test-ов: `record-home.test.ts`: сделка исчезла; отдана только по номеру; не прочиталась; список пришёл пустым. Пропавшую запись сверка читает дважды — здесь и при удалении.
+
+## 9. Поиск по индексу под защитой строк
+
+Code: `apps/api/src/pipedrive-sync/contacts.ts:514-516` · key lines: 516
 ```ts
 const linksOf = (type: 'deal' | 'contact', ids: RawBuilder<unknown>) =>
   sql`select l.external_id, l.entity_id from external_link l where l.entity_type = ${type}
@@ -160,9 +196,9 @@ const linksOf = (type: 'deal' | 'contact', ids: RawBuilder<unknown>) =>
 - Требование: [Что сделать, п. 7](../issues/37-trial-load-new-data.md#что-сделать)
 - Риски и пробелы test-ов: тест проверяет план на 30 000 контактов и сделок под ролью приложения.
 
-## 9. Доли видов данных
+## 10. Доли видов данных
 
-Code: `apps/api/src/pipedrive-sync/testing/volume-fake.ts:55-88` · key lines: 68, 76, 87
+Code: `apps/api/src/pipedrive-sync/testing/volume-fake.ts:55-91` · key lines: 68, 76, 87
 ```ts
 export const EVERY = {
   // Контакты: у одного — один вид номера, первый подходящий (phonesOf).
@@ -197,6 +233,9 @@ export const EVERY = {
   noteTable: [50, 10],
   noteLongest: [1000, 7],
   noteTooLong: [5000, 8],
+  // Задачи и заметки не на сделке: на человеке, у которого часто есть копия в другом проекте, и на компании.
+  ofPerson: [11, 5],
+  ofOrganization: [23, 6],
 } as const satisfies Record<string, readonly [number, number]>
 ```
 
@@ -206,15 +245,16 @@ export const EVERY = {
 - Требование: [Что сделать, п. 1](../issues/37-trial-load-new-data.md#что-сделать)
 - Риски и пробелы test-ов: настоящих долей мы не знаем. Тест проверяет, что каждый вид есть и в малой выгрузке.
 
-## 10. Сравнивается содержимое, а не число строк
+## 11. Сравнивается содержимое, а не число строк
 
-Code: `apps/api/src/pipedrive-sync/testing/volume-content.ts:476-503` · key lines: 488, 491
+Code: `apps/api/src/pipedrive-sync/testing/volume-content.ts:623-651` · key lines: 636, 639
 ```ts
 export async function* compareContent(
   db: Kysely<Database>,
   volume: Volume,
   { files = false }: { files?: boolean } = {},
 ): AsyncGenerator<ContentDiff> {
+  const places = placesOf(volume)
   for (const kind of files ? [...KINDS, DRIVE_LINKS] : KINDS) {
     const found = await kind.actual(db)
     /** Строка → сколько раз она в CRM сверх Pipedrive. */
@@ -222,7 +262,7 @@ export async function* compareContent(
     for (const text of found) left.set(text, (left.get(text) ?? 0) + 1)
     const missing: string[] = []
     let expected = 0
-    for (const text of kind.expected(volume)) {
+    for (const text of kind.expected(volume, places)) {
       expected += 1
       const n = left.get(text)
       if (n === undefined) missing.push(text)
@@ -240,20 +280,20 @@ export async function* compareContent(
 }
 ```
 
-- Что делает: сравнивает каждую запись, которую задал подставной Pipedrive, с тем, что лежит в базе, и называет недостающие и лишние.
+- Что делает: сравнивает каждую запись, которую задал подставной Pipedrive, с тем, что лежит в базе: значения, проект, ответственного. Называет недостающие и лишние.
 - Почему здесь: тикет требует сверять содержимое; строки считаются заново из генератора, а не из архива загрузки.
-- Без него: неверная скидка или потерянный участник прошли бы незаметно: число строк совпало бы.
+- Без него: неверная скидка или задача в чужом проекте прошли бы незаметно: число строк совпало бы.
 - Требование: [Что сделать, п. 3](../issues/37-trial-load-new-data.md#что-сделать)
 - Риски и пробелы test-ов: ожидаемое считает тест, а не загрузка: ошибка в обоих сразу осталась бы незамеченной. Выборка записей целиком сверяется ещё и через API.
 
-## 11. Что сознательно не меняли
+## 12. Что сознательно не меняли
 
 - Миграций нет, API и экраны прежние.
 - Предел перебора обрывов — 360 точек, пределы памяти и сроки скорости — прежние.
 - Сделка, восстановленная с более старым временем, и такие же контакты и организации — тикет crm-pipedrive-sync/39.
 - Заметка на самом лиде по-прежнему делает своего автора участником ALPI.
 
-## 12. Как проверено
+## 13. Как проверено
 
 - `pnpm vitest run` по файлам модуля `pipedrive-sync`, которых коснулась правка, — код 0; перебор обрывов — в CI.
 - Полный объём, обрывы, миграции и скорость — на GitHub, во временной ветке; числа и ссылка — в «Результате» тикета и в `docs/setup/pipedrive-sync.md`.
@@ -265,7 +305,7 @@ export async function* compareContent(
    - Строки: `apps/api/src/pipedrive-sync/deals.ts:679-683`
 2. У человека сделки во «Франче» и лид в ALPI. Куда попадёт его задача без сделки и почему?
    - Ответ: Во «Франч». Копия в ALPI заведена ради лида, своих сделок там нет, а «дом» считается только по своим сделкам.
-   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:616-627`
+   - Строки: `apps/api/src/pipedrive-sync/contacts.ts:607-618`
 3. Почему нельзя узнать удаление в CRM по пустому полю «кто удалил»?
    - Ответ: У удаления ключом API оно тоже пустое. Различает журнал: удаление в CRM туда пишет, синхронизация нет.
    - Строки: `apps/api/src/pipedrive-sync/trash-links.ts:96-106`

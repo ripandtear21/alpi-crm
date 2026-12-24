@@ -195,10 +195,10 @@ function customFields(defs: readonly FieldDef[], filled: number, id: number) {
 
 const OWNER = USERS[0]?.id
 /**
- * Ответственные проектов: записи одного проекта — у своего, общие — у OWNER. Участие ответственного в чужом
+ * Ответственные проектов: записи одного проекта — у своего, общие и ссылки на файлы — у OWNER. Участие ответственного в чужом
  * проекте и его имя на копии, заведённой ради чужой записи, — ошибка загрузки.
  */
-const MANAGER = { alpi: 604, franch: 605 }
+export const MANAGER = { alpi: 604, franch: 605 }
 const VOLUME_USERS = [
   ...USERS,
   { id: MANAGER.alpi, name: 'Менеджер ALPI', email: 'alpi@example.test', active_flag: true },

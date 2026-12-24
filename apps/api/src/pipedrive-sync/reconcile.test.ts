@@ -287,9 +287,9 @@ describe('ночная сверка Pipedrive', () => {
   it('сверка, оборвавшаяся после проверки лидов, свой список пропавших сохраняет: следующая сверка без лида кладёт его в корзину (тикет 16, ревью круга 2)', async () => {
     const saved = fake.state.leads.get(FAKE_LEAD_ID)
     fake.state.leads.delete(FAKE_LEAD_ID)
-    // Сделку 1021 удалили в Pipedrive; её перечитывание по id (после лидов) упирается в блокировку.
-    fake.state.deals.delete(1021)
-    fake.blockPath = '/api/v2/deals/1021'
+    // Задачу 3013 удалили в Pipedrive; её перечитывание по id (после лидов) упирается в блокировку.
+    fake.state.activities.delete(3013)
+    fake.blockPath = '/api/v2/activities/3013'
     try {
       await expect(reconcile()).rejects.toThrow()
     } finally {
@@ -298,7 +298,7 @@ describe('ночная сверка Pipedrive', () => {
     expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()
     expect(entity(await reconcile(), 'lead').gone.trashed).toBe(1)
     expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).not.toBeNull()
-    expect((await copy('deal', alpi, 1021))?.deleted_at).not.toBeNull()
+    expect((await copy('task', alpi, 3013))?.deleted_at).not.toBeNull()
     fake.state.leads.set(FAKE_LEAD_ID, saved ?? {})
     await reconcile()
     expect((await leadDeal(FAKE_LEAD_ID))?.deleted_at).toBeNull()

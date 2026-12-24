@@ -4,6 +4,7 @@ import { lineTotal, MAX_NOTE_LENGTH } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { FIELD_GROUPS, PIPEDRIVE_FIELD_GROUP } from '../field-groups.ts'
 import {
+  MANAGER,
   PERSON_LABELS,
   VOLUME_DEAL_FIELDS,
   VOLUME_PERSON_FIELDS,
@@ -228,10 +229,11 @@ async function lines(db: Kysely<Database>, query: ReturnType<typeof sql>): Promi
 }
 
 const digest = (text: string) => createHash('md5').update(text).digest('hex')
-/** Номер Pipedrive контакта, организации или сделки по столбцу `column`. */
+/** Номер Pipedrive контакта, организации, сделки или пользователя (у него ссылка в каждом проекте) по столбцу `column`. */
 const number = (type: string, column: string) => sql`coalesce((
   select x.external_id from external_link x
   where x.entity_type = ${type} and x.entity_id = ${sql.ref(column)}::text and x.source = 'pipedrive'
+  limit 1
 ), '-')`
 
 const KYIV = new Intl.DateTimeFormat('sv-SE', {
@@ -560,7 +562,8 @@ const KINDS: Kind[] = [
       ),
   },
   {
-    name: 'участие ответственных в проектах',
+    // Общий ответственный (OWNER) может быть в обоих; у MANAGER участие в чужом проекте — ошибка.
+    name: 'участие ответственных одного проекта',
     *expected(volume, places) {
       const found = new Set<string>()
       for (const d of deals(volume)) found.add(line(d.owner_id, projectOf(d)))
@@ -569,7 +572,8 @@ const KINDS: Kind[] = [
           if (places.owned('contact', p.id, project)) found.add(line(p.owner_id, project))
         }
       }
-      yield* found
+      const shared = (text: string) => !Object.values(MANAGER).includes(Number(text.split('|')[0]))
+      for (const text of found) if (!shared(text)) yield text
     },
     actual: (db) =>
       lines(
@@ -578,7 +582,8 @@ const KINDS: Kind[] = [
           select concat_ws('|', l.external_id, p.code)
           from project_member m join project p on p.id = m.project_id
           join external_link l on l.entity_type = 'user' and l.entity_id = m.user_id::text
-          where m.disabled_at is null
+            and l.project_id = m.project_id
+          where m.disabled_at is null and l.external_id in (${sql.join(Object.values(MANAGER).map(String))})
         `,
       ),
   },
