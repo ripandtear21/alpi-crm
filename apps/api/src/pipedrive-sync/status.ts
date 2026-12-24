@@ -10,6 +10,7 @@ import {
 import { LOAD_ENTITIES } from './entities.ts'
 import { FILES_STATE_ENTITY } from './files.ts'
 import { HISTORY_STATE_ENTITY } from './history-state.ts'
+import { INCOMPLETE_LIST, LIST_ENTITY } from './issues.ts'
 import { PIPEDRIVE_SOURCE } from './links.ts'
 import { RECONCILE_STATE_ENTITY } from './reconcile.ts'
 import { listSkippedPipelines } from './routes.ts'
@@ -330,6 +331,8 @@ export interface IssueItem {
   blocking: boolean
   /** Проблема аккаунта (без проекта) — видна только администратору системы. */
   account: boolean
+  /** Неполный список (INCOMPLETE_LIST): скольких записей с живой копией в CRM в нём не было; иначе null. */
+  missing: number | null
   firstSeenAt: string
   lastSeenAt: string
 }
@@ -379,8 +382,12 @@ export async function listIssues(
     first_seen_at: Date
     last_seen_at: Date
     cursor_at: string
+    missing: number | null
   }>`
-    select i.*, ${isoMicros('i.last_seen_at')} as cursor_at
+    select i.*, ${isoMicros('i.last_seen_at')} as cursor_at,
+      case when i.account and i.code = ${INCOMPLETE_LIST} then
+        (select (c.backfill_state ->> i.pipedrive_id)::int from pipedrive_cursor c
+          where c.entity = ${LIST_ENTITY}) end as missing
     from (
       select ${columns}, false as account from pipedrive_issue
       where project_id = ${projectId} and resolved_at is null
@@ -405,6 +412,7 @@ export async function listIssues(
       code: r.code,
       blocking: r.blocking,
       account: r.account,
+      missing: r.missing,
       firstSeenAt: r.first_seen_at.toISOString(),
       lastSeenAt: r.last_seen_at.toISOString(),
     })),

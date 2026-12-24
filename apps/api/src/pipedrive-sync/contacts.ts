@@ -21,13 +21,21 @@ import {
 } from './fields.ts'
 import {
   flushIssues,
+  INCOMPLETE_LIST,
   newIssues,
   PENDING_LABEL,
   PENDING_LINK,
   type PendingIssues,
   withIssues,
 } from './issues.ts'
-import { findLinked, PIPEDRIVE_SOURCE, relink } from './links.ts'
+import {
+  findLinked,
+  PIPEDRIVE_SOURCE,
+  type PipedriveIssueKey,
+  raiseIssue,
+  relink,
+  resolveIssue,
+} from './links.ts'
 import {
   isNewer,
   optionalIdSchema,
@@ -39,9 +47,13 @@ import {
 } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
 import {
-  dealTrashedBySync,
+  comesBack,
   mergeLinkedCopies,
+  projectIds,
   projectsWithLink,
+  type ReturnContext,
+  restoreEdited,
+  trashedBySync,
   trashOrUnlink,
   trashRow,
   unlinkAbsorbed,
@@ -59,7 +71,9 @@ import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
 // - Копию, которая уже есть, синхронизация обновляет, даже если сделок в её проекте больше нет:
 //   запись CRM не теряется и не устаревает; в корзину её переводят только удаление и
 //   объединение в Pipedrive (trashLinked, mergeLinked).
-// - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` копии.
+// - Изменение применяется, только если `update_time` Pipedrive новее `updated_at` копии. Копию, которую
+//   убрала в корзину сама синхронизация, возвращает и та же версия, а прочитанная по id — и более старая
+//   (comesBack, trash-links.ts; тикет 39). Удалённую в CRM и слитую — нет.
 // - Ответственный Pipedrive (`owner_id`) — владелец копии (`owner_id`): участник этого проекта
 //   (ensureMember, users.ts), отключённый в Pipedrive — отключённым участником. Участие
 //   заводят только сделки записи и проект по умолчанию записи, которая больше никуда не
@@ -365,6 +379,24 @@ export interface DealIndex {
    * Списки к концу прохода отпущены, поэтому это записано здесь, а не спрашивается у них.
    */
   homes?: ReadonlySet<PartyEntity>
+  /**
+   * Открыта проблема INCOMPLETE_LIST: Pipedrive отдал не весь список сделок или персон. Новая запись без
+   * видимых сделок может быть из любого проекта (projectTargets).
+   */
+  short?: boolean
+  /** Сделки, которых Pipedrive не отдал ни в списке, ни по id (unreadPlaces). */
+  unread?: UnreadPlaces
+}
+
+/** Места непрочитанных записей: в Pipedrive их не видно, а в CRM есть живые копии. */
+export interface UnreadPlaces {
+  /** id персоны и организации → проекты, где живы их непрочитанные сделки. */
+  contact: ReadonlyMap<number, ReadonlySet<string>>
+  organization: ReadonlyMap<number, ReadonlySet<string>>
+  /** Непрочитанные персоны и их организации. */
+  persons: readonly { id: number; org_id: number }[]
+  /** У какой-то непрочитанной сделки копии в CRM нет: чья она, неизвестно. */
+  lost: boolean
 }
 
 /** Собирает указатель запись за записью: сами сделки и персоны в памяти не остаются. */
@@ -451,7 +483,7 @@ export interface ProjectTarget {
 }
 
 /** Проекты воронок `pipelines` по маршрутам `routes` (воронка → проект). */
-export function routeProjects(
+function routeProjects(
   routes: ReadonlyMap<number, string>,
   pipelines: ReadonlySet<number> | undefined,
 ): Set<string> {
@@ -460,6 +492,22 @@ export function routeProjects(
     const project = routes.get(pipeline)
     if (project) found.add(project)
   }
+  return found
+}
+
+/**
+ * Проекты собственных сделок персоны или организации: по маршрутам воронок, а у сделки, которую Pipedrive не
+ * отдал (DealIndex.unread), — где её копия в CRM.
+ */
+export function ownDealProjects(
+  entity: PartyEntity,
+  pipedriveId: number,
+  index: DealIndex,
+  routes: ReadonlyMap<number, string>,
+): Set<string> {
+  const pipelines = entity === 'contact' ? index.persons : index.organizations
+  const found = routeProjects(routes, pipelines.get(pipedriveId))
+  for (const projectId of index.unread?.[entity].get(pipedriveId) ?? []) found.add(projectId)
   return found
 }
 
@@ -489,28 +537,130 @@ export function neededProjects(
 const routesOf = async (db: Kysely<Database>) =>
   new Map((await listRoutes(db)).map((r) => [r.pipedrivePipelineId, r.projectId]))
 
-/** Проекты сделок записи: её собственных и, у организации, каждой её персоны. */
+/** Проекты сделок записи: её собственных и, у организации, каждой её персоны (id Pipedrive → проекты). */
 interface DealPlaces {
   own: ReadonlySet<string>
-  persons: ReadonlySet<string>[]
+  persons: ReadonlyMap<number, ReadonlySet<string>>
 }
 
 /** DealPlaces по указателю `index` (списки Pipedrive). */
-async function indexPlaces(
-  db: Kysely<Database>,
+export function indexPlaces(
   entity: PartyEntity,
   pipedriveId: number,
   index: DealIndex,
-): Promise<DealPlaces> {
-  const routes = await routesOf(db)
-  if (entity === 'contact') {
-    return { own: routeProjects(routes, index.persons.get(pipedriveId)), persons: [] }
-  }
-  const persons = [...(index.organizationPersons.get(pipedriveId) ?? [])]
+  routes: ReadonlyMap<number, string>,
+): DealPlaces {
+  const persons = entity === 'contact' ? [] : (index.organizationPersons.get(pipedriveId) ?? [])
   return {
-    own: routeProjects(routes, index.organizations.get(pipedriveId)),
-    persons: persons.map((id) => routeProjects(routes, index.persons.get(id))),
+    own: ownDealProjects(entity, pipedriveId, index, routes),
+    persons: new Map(
+      [...persons].map((id) => [id, ownDealProjects('contact', id, index, routes)] as const),
+    ),
   }
+}
+
+/**
+ * Проекты, где быть записи по её сделкам и сделкам её персон. Персона без сделок даёт организации проект
+ * по умолчанию (`fallback`), только если её копия там есть или копий у неё ещё нет — тогда она туда и
+ * попадёт. Персона из `away` (copiedElsewhere) его не даёт: последнюю её сделку «Франча» удалили, в ALPI её
+ * нет, и копия организации собрала бы там чужие задачи и участие ответственного (тикет 39).
+ */
+export function placesOf(
+  { own, persons }: DealPlaces,
+  fallback: string,
+  away: ReadonlySet<number>,
+): Set<string> {
+  const places = new Set(own)
+  for (const [id, deals] of persons) {
+    for (const projectId of deals) places.add(projectId)
+    if (deals.size === 0 && !away.has(id)) places.add(fallback)
+  }
+  return places
+}
+
+/** Персоны из `persons` (id Pipedrive), чьи копии есть только в других проектах, а не в `fallback`. */
+export async function copiedElsewhere(
+  db: Kysely<Database>,
+  persons: readonly number[],
+  fallback: string,
+): Promise<Set<number>> {
+  const copiedIn = async (projectId: string, ids: readonly number[]) => {
+    if (ids.length === 0) return []
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql<{ id: string }>`
+        select external_id as id from external_link where entity_type = 'contact'
+          and source = ${PIPEDRIVE_SOURCE} and external_id = any(${ids.map(String)}::text[])
+      `.execute(trx),
+    )
+    return rows.map((row) => Number(row.id))
+  }
+  const away = new Set<number>()
+  for (const projectId of persons.length > 0 ? await projectIds(db) : []) {
+    if (projectId === fallback) continue
+    for (const id of await copiedIn(projectId, persons)) away.add(id)
+  }
+  for (const id of await copiedIn(fallback, [...away])) away.delete(id)
+  return away
+}
+
+/** placesOf одной записи: проект по умолчанию и копии спрашиваются, только когда есть персоны без сделок. */
+async function readPlaces(db: Kysely<Database>, places: DealPlaces): Promise<Set<string>> {
+  const idle = [...places.persons].filter(([, deals]) => deals.size === 0).map(([id]) => id)
+  const fallback = idle.length > 0 ? await defaultProjectId(db) : ''
+  return placesOf(places, fallback, await copiedElsewhere(db, idle, fallback))
+}
+
+/**
+ * Места сделок и персон `ids`, которых Pipedrive не отдал ни в списке, ни по id (unlistedRecords,
+ * reconcile.ts): без сделки «Франча» задачи её человека ушли бы в ALPI.
+ */
+export async function unreadPlaces(
+  db: Kysely<Database>,
+  ids: Record<'contact' | 'deal', ReadonlySet<number>>,
+): Promise<UnreadPlaces> {
+  const contact = new Map<number, Set<string>>()
+  const organization = new Map<number, Set<string>>()
+  const persons: { id: number; org_id: number }[] = []
+  const deals = new Set<string>()
+  const put = (places: Map<number, Set<string>>, id: string | null, projectId: string) => {
+    if (id !== null) places.set(Number(id), (places.get(Number(id)) ?? new Set()).add(projectId))
+  }
+  /** Ссылка `as` на запись из столбца `column`. */
+  const party = (as: string, type: PartyEntity, column: string) =>
+    sql`left join external_link ${sql.table(as)} on ${sql.ref(`${as}.entity_type`)} = ${type}
+      and ${sql.ref(`${as}.source`)} = ${PIPEDRIVE_SOURCE}
+      and ${sql.ref(`${as}.entity_id`)} = ${sql.ref(column)}::text
+      and ${sql.ref(`${as}.external_id`)} ~ '^[0-9]{1,15}$'`
+  const texts = (set: ReadonlySet<number>) => [...set].map(String)
+  for (const projectId of ids.contact.size + ids.deal.size > 0 ? await projectIds(db) : []) {
+    await withProject(db, projectId, async (trx) => {
+      if (ids.deal.size > 0) {
+        const { rows } = await sql<{ id: string; person: string | null; org: string | null }>`
+          select l.external_id as id, p.external_id as person, o.external_id as org
+          from external_link l join deal d on d.id::text = l.entity_id and d.deleted_at is null
+          ${party('p', 'contact', 'd.primary_contact_id')}
+          ${party('o', 'organization', 'd.organization_id')}
+          where l.entity_type = 'deal' and l.source = ${PIPEDRIVE_SOURCE}
+            and l.external_id = any(${texts(ids.deal)}::text[])`.execute(trx)
+        for (const row of rows) {
+          deals.add(row.id)
+          put(contact, row.person, projectId)
+          put(organization, row.org, projectId)
+        }
+      }
+      if (ids.contact.size > 0) {
+        const { rows } = await sql<{ id: string; org: string }>`
+          select l.external_id as id, o.external_id as org
+          from external_link l join contact c on c.id::text = l.entity_id and c.deleted_at is null
+          ${party('o', 'organization', 'c.organization_id')}
+          where l.entity_type = 'contact' and l.source = ${PIPEDRIVE_SOURCE}
+            and l.external_id = any(${texts(ids.contact)}::text[])
+            and o.external_id is not null`.execute(trx)
+        for (const row of rows) persons.push({ id: Number(row.id), org_id: Number(row.org) })
+      }
+    })
+  }
+  return { contact, organization, persons, lost: deals.size < ids.deal.size }
 }
 
 /**
@@ -523,7 +673,7 @@ const linksOf = (type: 'deal' | 'contact', ids: RawBuilder<unknown>) =>
 
 /** Сделка `d` в Pipedrive есть: в CRM она не удалена или удалена только здесь (crmPlaces). */
 const inPipedrive = sql`(d.deleted_at is null
-  or (d.merged_into_id is null and not ${dealTrashedBySync('d')}))`
+  or (d.merged_into_id is null and not ${trashedBySync('deal', 'd')}))`
 
 /** id контактов из `contacts` (подзапрос), у которых есть сделки Pipedrive, в проекте транзакции. */
 async function withDeals(trx: Transaction<Database>, contacts: RawBuilder<unknown>) {
@@ -549,7 +699,7 @@ async function crmPlaces(
   pipedriveId: number,
 ): Promise<DealPlaces> {
   const own = new Set<string>()
-  const persons = new Map<string, Set<string>>()
+  const persons = new Map<number, Set<string>>()
   for (const projectId of await projectsWithLink(db, entity, pipedriveId)) {
     await withProject(db, projectId, async (trx) => {
       const id = sql`${await findLinked(trx, entity, pipedriveId)}::uuid`
@@ -565,23 +715,14 @@ async function crmPlaces(
         ${linksOf('contact', people(sql`c.id::text`))}`.execute(trx)
       const busy = await withDeals(trx, people(sql`c.id`))
       for (const person of linked.rows) {
-        const places = persons.get(person.external_id) ?? new Set()
+        const key = Number(person.external_id)
+        const places = persons.get(key) ?? new Set()
         if (busy.has(person.entity_id)) places.add(projectId)
-        persons.set(person.external_id, places)
+        persons.set(key, places)
       }
     })
   }
-  return { own, persons: [...persons.values()] }
-}
-
-/** Проекты сделок записи и её персон; персона без сделок — в проекте по умолчанию, и организация там же. */
-async function placesOf(db: Kysely<Database>, { own, persons }: DealPlaces): Promise<Set<string>> {
-  const places = new Set(own)
-  for (const person of persons) {
-    for (const projectId of person.size > 0 ? person : [await defaultProjectId(db)])
-      places.add(projectId)
-  }
-  return places
+  return { own, persons }
 }
 
 /** Проекты сделок записи по указателю (сделок её персон — тоже) → право завести участие владельцу. */
@@ -591,62 +732,190 @@ async function dealProjects(
   pipedriveId: number,
   index: DealIndex,
 ): Promise<Map<string, boolean>> {
-  const { own, persons } = await indexPlaces(db, entity, pipedriveId, index)
+  const { own, persons } = indexPlaces(entity, pipedriveId, index, await routesOf(db))
   // По неполному указателю опроса (тикет 16) «персона без сделок» не знаем: её сделки могли не попасть
   // в выборку изменённых — копия организации в проекте по умолчанию из-за неё не заводится.
-  const known = index.complete === false ? persons.filter((places) => places.size > 0) : persons
-  const targets = await placesOf(db, { own, persons: known })
+  const known =
+    index.complete === false ? new Map([...persons].filter(([, deals]) => deals.size > 0)) : persons
+  const targets = await readPlaces(db, { own, persons: known })
   return new Map([...targets].map((projectId) => [projectId, own.has(projectId)]))
 }
 
-/**
- * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копия
- * в другом проекте осталась с тех пор, как у записи не было там своих сделок (воронке ещё не задали
- * маршрут), или заведена ради участия и лида: задачу и заметку записи она к себе не уводит.
- */
-export type PartyHomes = (entity: PartyEntity, pipedriveId: number) => Promise<ReadonlySet<string>>
+/** Где быть записи по её сделкам. */
+export interface PartyHome {
+  projects: ReadonlySet<string>
+  /**
+   * null — сделки известны все. Иначе они взяты из CRM, и подтверждены только эти проекты: в них сделки
+   * видны. Проект по умолчанию мог быть назван лишь потому, что CRM сделку не приняла.
+   */
+  proven: ReadonlySet<string> | null
+}
+
+/** Дома записей одной порции и то, что мешает им верить. */
+export interface PartyHomes {
+  /**
+   * Где быть контакту или организации по их сделкам: туда их записала бы загрузка в чистую базу. Копия
+   * в другом проекте осталась с тех пор, как у записи не было там своих сделок (воронке ещё не задали
+   * маршрут), или заведена ради участия и лида: задачу и заметку записи она к себе не уводит.
+   */
+  of(entity: PartyEntity, pipedriveId: number): Promise<PartyHome>
+  /** Есть ли сделки, которых CRM не приняла (hasUnacceptedDeals): спрашивается один раз. */
+  unaccepted(): Promise<boolean>
+}
 
 /**
- * PartyHomes: правило одно у загрузки, опроса и сверки, разный только источник сделок — полный указатель
- * `index`, а без него (null) — CRM.
+ * PartyHomes по указателю `index`; чего он не знает (DealIndex.homes) — по сделкам в CRM. Заводится на
+ * порцию записей, а не на весь проход: проблему, которую открыла прошлая порция, следующая учтёт.
+ */
+export function partyHomes(
+  db: Kysely<Database>,
+  index: () => Promise<DealIndex | null> = async () => null,
+): PartyHomes {
+  let unaccepted: Promise<boolean> | undefined
+  return {
+    async of(entity, pipedriveId) {
+      const known = await index()
+      return homeProjects(db, entity, pipedriveId, known?.homes?.has(entity) ? known : null)
+    },
+    unaccepted: () => (unaccepted ??= hasUnacceptedDeals(db)),
+  }
+}
+
+/**
+ * Дом записи (PartyHomes): правило одно у загрузки, опроса и сверки, разный только источник сделок —
+ * полный указатель `index`, а без него (null) — CRM.
  */
 export async function homeProjects(
   db: Kysely<Database>,
   entity: PartyEntity,
   pipedriveId: number,
   index: DealIndex | null,
-): Promise<ReadonlySet<string>> {
+): Promise<PartyHome> {
   const places = index
-    ? await indexPlaces(db, entity, pipedriveId, index)
+    ? indexPlaces(entity, pipedriveId, index, await routesOf(db))
     : await crmPlaces(db, entity, pipedriveId)
-  const homes = await placesOf(db, places)
-  return homes.size > 0 ? homes : new Set([await defaultProjectId(db)])
+  const homes = await readPlaces(db, places)
+  return {
+    projects: homes.size > 0 ? homes : new Set([await defaultProjectId(db)]),
+    proven: index
+      ? null
+      : new Set([places.own, ...places.persons.values()].flatMap((own) => [...own])),
+  }
 }
 
-/** Проекты `copies` с живой копией записи — только её собственные; ни одного такого нет — все. */
-export async function atHome(
-  copies: string[],
+/**
+ * Проект из `candidates`: один — он; несколько — проект по умолчанию (ALPI, defaultProjectId), если он
+ * среди них, иначе первый; нет — null.
+ */
+export async function chooseProject(
+  db: Kysely<Database>,
+  candidates: readonly string[],
+): Promise<string | null> {
+  if (candidates.length <= 1) return candidates[0] ?? null
+  const alpi = await defaultProjectId(db)
+  return candidates.includes(alpi) ? alpi : (candidates[0] ?? null)
+}
+
+/**
+ * Проект задачи или заметки контакта (организации) среди проектов `copies` с его живой копией: из
+ * собственных проектов записи, а ни одного такого нет — из всех.
+ *
+ * Сделки известны не все (PartyHome.proven) — записанная остаётся в своём проекте `current`, если этот
+ * проект не подтверждён или CRM держит непринятые сделки: и подтверждённый сделкой «Франч» неверен, когда
+ * не принята сделка ALPI. Новая, пока непринятые есть, ждёт ночной сверки (null): уведённая в чужой проект
+ * завела бы там участие ответственному (тикет 39).
+ */
+export async function homeProject(
+  db: Kysely<Database>,
+  copies: readonly string[],
   homes: PartyHomes | undefined,
+  [entity, pipedriveId]: readonly [PartyEntity, number],
+  current: string | null,
+): Promise<string | null> {
+  if (copies.length <= 1 || !homes) return chooseProject(db, copies)
+  const { projects, proven } = await homes.of(entity, pipedriveId)
+  const own = copies.filter((projectId) => projects.has(projectId))
+  const chosen = await chooseProject(db, own.length > 0 ? own : copies)
+  if (proven === null || chosen === null) return chosen
+  const unaccepted = await homes.unaccepted()
+  if (current !== null && copies.includes(current)) {
+    return unaccepted || !proven.has(chosen) ? current : chosen
+  }
+  return unaccepted ? null : chosen
+}
+
+/**
+ * Есть ли сделки, которых CRM не приняла: открытая блокирующая проблема сделки или неизвестный
+ * ответственный. Чьи они, проблема не помнит. NO_ROUTE не в счёт: проекта у такой сделки нет.
+ *
+ * shortcut: сделка с ошибкой записи (EntityResult.failed) проблемы не оставляет и здесь не видна, when
+ * такие ошибки начнут попадать в pipedrive_issue — считать и их.
+ */
+async function hasUnacceptedDeals(db: Kysely<Database>): Promise<boolean> {
+  const unaccepted = sql`resolved_at is null and blocking and (
+    entity = 'deal' and code <> 'NO_ROUTE' or entity = 'user' and code = 'UNKNOWN_USER')`
+  for (const projectId of await projectIds(db)) {
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql`select 1 from pipedrive_issue where ${unaccepted} limit 1`.execute(trx),
+    )
+    if (rows.length > 0) return true
+  }
+  const { rows } = await sql`
+    select 1 from pipedrive_account_issues() where ${unaccepted} limit 1
+  `.execute(db)
+  return rows.length > 0
+}
+
+/** Открыта ли проблема неполного списка (INCOMPLETE_LIST) — для DealIndex.short. */
+export async function hasIncompleteList(db: Kysely<Database>): Promise<boolean> {
+  const { rows } = await sql`
+    select 1 from pipedrive_account_issues()
+    where code = ${INCOMPLETE_LIST} and resolved_at is null limit 1
+  `.execute(db)
+  return rows.length > 0
+}
+
+/**
+ * Проблема записи, отложенной до полного списка (projectTargets): копии нет ни в одном проекте, поэтому
+ * проблема — аккаунта.
+ */
+const waitingKey = (entity: PartyEntity, pipedriveId: number): PipedriveIssueKey => ({
+  entity: ISSUE_ENTITY[entity],
+  pipedriveId,
+  projectId: null,
+  code: PENDING_LINK,
+})
+export const raiseWaiting = (db: Kysely<Database>, entity: PartyEntity, pipedriveId: number) =>
+  raiseIssue(db, { ...waitingKey(entity, pipedriveId), blocking: true })
+export const resolveWaiting = (db: Kysely<Database>, entity: PartyEntity, pipedriveId: number) =>
+  resolveIssue(db, waitingKey(entity, pipedriveId))
+
+/** id Pipedrive отложенных записей `entity` (raiseWaiting). */
+export async function waitingParties(
+  db: Kysely<Database>,
   entity: PartyEntity,
-  pipedriveId: number,
-): Promise<string[]> {
-  if (copies.length < 2 || !homes) return copies
-  const known = await homes(entity, pipedriveId)
-  const own = copies.filter((projectId) => known.has(projectId))
-  return own.length > 0 ? own : copies
+): Promise<Set<number>> {
+  const { rows } = await sql<{ pipedrive_id: string }>`
+    select pipedrive_id from pipedrive_account_issues()
+    where entity = ${ISSUE_ENTITY[entity]} and code = ${PENDING_LINK} and resolved_at is null
+  `.execute(db)
+  return new Set(rows.map((row) => Number(row.pipedrive_id)))
 }
 
 /**
  * Проекты записи Pipedrive (В8) с правом завести участие владельцу:
  * - проекты маршрутов воронок её сделок по указателю `index` (из архива) — да;
- * - у организации — проекты её персон (их сделок; персона без сделок — проект по умолчанию) —
- *   нет: организация попала туда только ради копии контакта;
+ * - у организации — проекты её персон (их сделок; персона без сделок — проект по умолчанию, если её копия
+ *   там есть или копий ещё нет, placesOf) — нет: организация попала туда только ради копии контакта;
  * - проекты сделок, где персона — участник, а не основной контакт, — нет; у организации — проекты
  *   сделок, где участвуют её персоны, — тоже нет. На остальные проекты записи они не влияют;
  * - запись активного лида (у организации — и лида её персоны) — ещё и проект по умолчанию, где лид, —
  *   нет: без копии там лид не записался бы (тикет 37);
  * - проекты, где копия уже есть (её поставили прежние проходы), — нет;
  * - запись больше никуда не попала — проект по умолчанию, да.
+ * При неполном списке (DealIndex.short) у записи без копии и без видимых сделок проекта нет: её сделки могли
+ * не прийти. Пустой список значит «отложить до полного» — и ради лида или участия её не заводят: по этой
+ * единственной копии её задачи и лиды сочли бы здешними.
  * Порядок — по нему копии и пишутся, каждая своей транзакцией: сначала проект, куда попали бы задачи и
  * заметки записи (tasks.ts, notes.ts: свой, из своих — по умолчанию), потом остальные свои, потом
  * прочие. Загрузка, прерванная между копиями, не уведёт их в чужой проект.
@@ -676,6 +945,7 @@ export async function projectTargets(
     ? await dealProjects(db, entity, pipedriveId, index)
     : new Map<string, boolean>()
   for (const target of own) put(...target)
+  if (targets.size === 0 && index?.short === true) return []
   // Проект по умолчанию даёт право на участие, только когда запись больше никуда не попала: если
   // он уже в списке через персону или старую копию, участие там не заводится.
   if (targets.size === 0) put(await defaultProject(), true)
@@ -718,7 +988,7 @@ export async function projectsOf(
 }
 
 /** Пользователи и поля, которые нужны записи организаций и контактов. */
-export interface PartySyncContext {
+export interface PartySyncContext extends ReturnContext {
   db: Kysely<Database>
   /** Пользователи Pipedrive после `upsertUser` (users.ts): id Pipedrive → учётная запись. */
   users: ReadonlyMap<number, SyncedUser>
@@ -758,7 +1028,14 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
     entity === 'contact'
       ? await trx
           .selectFrom('contact')
-          .select(['id', 'updated_at', 'deleted_at', 'owner_id', 'organization_id'])
+          .select([
+            'id',
+            'updated_at',
+            'deleted_at',
+            'owner_id',
+            'organization_id',
+            trashedBySync('contact', 'contact').as('trashed_by_sync'),
+          ])
           .where('id', '=', linkedId)
           .forUpdate()
           .executeTakeFirst()
@@ -770,6 +1047,7 @@ async function linkedRow(trx: Transaction<Database>, entity: PartyEntity, pipedr
             'deleted_at',
             'owner_id',
             sql<null>`null`.as('organization_id'),
+            trashedBySync('organization', 'organization').as('trashed_by_sync'),
           ])
           .where('id', '=', linkedId)
           .forUpdate()
@@ -811,7 +1089,7 @@ type CopyWrite = Omit<PartyWrite, 'projectId'>
  * Запись удалена в Pipedrive (`is_deleted`) — в проекте транзакции. Удалён перенесённый id
  * копии (проигравший при объединении) — снимается только его ссылка (`unlinkMerged`). Иначе,
  * если удаление новее копии, — копия в корзину, и её `updated_at` = `update_time` удаления:
- * более старая живая версия её из корзины не вернёт.
+ * более старая живая версия её из корзины не вернёт, пока запись не прочитали по id (comesBack).
  */
 async function deletedInPipedrive(
   trx: Transaction<Database>,
@@ -907,7 +1185,11 @@ export async function upsertOrganization(
       if (pd.deleted) {
         return deletedInPipedrive(trx, 'organization', projectId, pd, row, issues)
       }
-      if (row && !isNewer(pd.updatedAt, row.updated_at)) {
+      const returns = comesBack(ctx, row, pd.pipedriveId, pd.updatedAt)
+      if (row && returns && (await restoreEdited(trx, 'organization', row.id, pd.updatedAt))) {
+        return { id: row.id, outcome: 'updated' }
+      }
+      if (row && !returns && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'organization', target, row, pd, ctx.users, issues)
         if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
           const own = { projectId, id: row.id, entity: 'organization' } as const
@@ -1086,7 +1368,11 @@ export async function upsertContact(
       }
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
-      if (row && !isNewer(pd.updatedAt, row.updated_at)) {
+      const returns = comesBack(ctx, row, pd.pipedriveId, pd.updatedAt)
+      if (row && returns && (await restoreEdited(trx, 'contact', row.id, pd.updatedAt))) {
+        return { id: row.id, outcome: 'updated' }
+      }
+      if (row && !returns && !isNewer(pd.updatedAt, row.updated_at)) {
         await fillMissingOwner(trx, 'contact', target, row, pd, ctx.users, issues)
         if (row.deleted_at === null && sameTime(pd.updatedAt, row.updated_at)) {
           const own = { projectId, id: row.id, entity: 'contact' } as const

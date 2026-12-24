@@ -17,13 +17,14 @@ import type { PipedriveClient } from '../pipedrive-filters/client.ts'
 import { MAX_LIST_COLUMNS } from '../view-settings/routes.ts'
 import { findLinked } from './links.ts'
 import { withDryRun } from './load.ts'
+import { findAccounts } from './users.ts'
 
 // Личные настройки вида из Pipedrive (тикет crm-pipedrive-sync/26; spec.md, «Метки, закреплённые
 // заметки, личные настройки вида», решение владельца по В16 — вариант а). Разовый шаг после
 // первичной загрузки: `pnpm pipedrive-sync view-settings [--dry-run]`.
 //
-// - Каждому пользователю Pipedrive, чья учётная запись CRM найдена по email (как upsertUser,
-//   users.ts), — язык и формат даты и времени в личные настройки (таблица user_preference,
+// - Каждому пользователю Pipedrive, чья учётная запись CRM найдена (findAccounts, users.ts: по прежней
+//   связи, а без неё — по email), — язык и формат даты и времени в личные настройки (таблица user_preference,
 //   crm-pipedrive-look/03), только если строки настроек у пользователя ещё нет. Язык — `uk`/`ru`
 //   из языка Pipedrive (`language.language_code`, иначе начало `locale`); другой — не задаётся
 //   (null: действует язык проекта). Формат — из `locale`: `en_US` — как в Pipedrive «English
@@ -141,7 +142,7 @@ export interface ViewSettingsResult {
   preferencesKept: number
   /** Всё как по умолчанию CRM — писать нечего. */
   preferencesDefault: number
-  /** Без учётной записи CRM (нет email или такой учётной записи). */
+  /** Без учётной записи CRM (нет email или такой учётной записи, email связанного сменили в Pipedrive). */
   unmatched: number
   /** Поля объектов `/v1/users` (имена, по алфавиту) — для отчёта о проверке API. */
   userFields: string[]
@@ -193,13 +194,6 @@ function parseUser(item: unknown, index: number): PdUserLocale {
     throw new Error(`Pipedrive: у пользователя №${index} нет целого id`)
   }
   return { id, email: normalizeEmail(item.email), ...localeOf(item) }
-}
-
-/** id учётной записи CRM по нормализованному email; нет — null. */
-async function accountId(db: Kysely<Database>, email: string | null): Promise<string | null> {
-  if (email === null) return null
-  const row = await db.selectFrom('user').select('id').where('email', '=', email).executeTakeFirst()
-  return row?.id ?? null
 }
 
 /** Список колонок из значения настройки: массив строк, массив `{ key }` или строка через запятую. */
@@ -301,11 +295,12 @@ async function crmColumns(
 async function writePreferences(
   db: Kysely<Database>,
   users: readonly PdUserLocale[],
+  accounts: ReadonlyMap<number, string>,
   result: ViewSettingsResult,
 ): Promise<void> {
   for (const user of users) {
-    const userId = await accountId(db, user.email)
-    if (userId === null) {
+    const userId = accounts.get(user.id)
+    if (userId === undefined) {
       result.unmatched += 1
       continue
     }
@@ -423,8 +418,9 @@ export async function runViewSettings(options: ViewSettingsOptions): Promise<Vie
   const rawUsers = await client.get('/users')
   if (!Array.isArray(rawUsers)) throw new Error('Pipedrive: ответ /users — не список')
   const users = rawUsers.map(parseUser)
-  const me = await client.get('/users/me')
-  if (!isRecord(me)) throw new Error('Pipedrive: ответ /users/me — не объект')
+  const rawMe = await client.get('/users/me')
+  if (!isRecord(rawMe)) throw new Error('Pipedrive: ответ /users/me — не объект')
+  const me = parseUser(rawMe, 0)
   const rawSettings = await client.get('/userSettings')
   const settings = isRecord(rawSettings) ? rawSettings : {}
 
@@ -442,11 +438,14 @@ export async function runViewSettings(options: ViewSettingsOptions): Promise<Vie
     notTransferred: [],
   }
   const write = async (db: Kysely<Database>) => {
-    await writePreferences(db, users, result)
-    const ownerId = await accountId(db, normalizeEmail(me.email))
-    if (ownerId === null) {
+    const accounts = await db
+      .transaction()
+      .execute((trx) => findAccounts(trx, [...users.filter(({ id }) => id !== me.id), me]))
+    await writePreferences(db, users, accounts, result)
+    const ownerId = accounts.get(me.id)
+    if (ownerId === undefined) {
       if (Object.keys(ownerSettings.lists).length > 0 || ownerSettings.pipelineId !== null) {
-        notTransferred.add('настройки вида: владелец токена не найден в CRM по email')
+        notTransferred.add('настройки вида: владелец токена не найден в CRM')
       }
     } else {
       await writeOwnerSettings(db, ownerId, ownerSettings, result, notTransferred)

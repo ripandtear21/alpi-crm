@@ -20,6 +20,14 @@ import {
 export const PENDING_LINK = 'PENDING_LINK'
 
 /**
+ * Список сделок или персон Pipedrive (LIST_ENTITY) пришёл неполным: удалять по нему нельзя, а новая запись
+ * без видимых сделок ждёт (projectTargets, contacts.ts). Снимает полный список или сверка, в которой человек
+ * подтвердил удаление (CONFIRM_DELETIONS, reconcile.ts).
+ */
+export const INCOMPLETE_LIST = 'INCOMPLETE_LIST'
+export const LIST_ENTITY = 'list'
+
+/**
  * Проблемы меток сделки (тикет 24, labels.ts): у сделки в Pipedrive больше 100 меток; метки нет в
  * справочнике проекта (она же у контакта — contacts.ts, тикет 36). Здесь, а не в labels.ts: сделка (deals.ts) закрывает их вместе со своими,
  * когда копия ушла в корзину, слита или записана.
