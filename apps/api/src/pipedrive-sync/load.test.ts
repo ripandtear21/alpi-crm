@@ -469,7 +469,7 @@ describe('pipedrive-sync load', () => {
       ],
     }
     const run = await load([], fakeLoadPipedrive(gone))
-    // Открытая сделка без контакта не записана — данные неполные, код 1.
+    // Контакт открытой сделки не найден, она не записана — данные неполные, код 1.
     expect(run.errors).toEqual([
       expect.stringMatching(/^Не записано, deals: PENDING_LINK — 1 \(id 1052\)\. /),
     ])

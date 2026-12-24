@@ -99,6 +99,7 @@ import {
 import {
   hiddenAmong,
   liveContacts,
+  MAX_KEYS,
   type OutOfScope,
   type PhoneDetails,
   type PhoneMatch,
@@ -249,8 +250,6 @@ export const LOGGED_FIELDS = [
 ] as const satisfies readonly (keyof ContactView)[]
 
 const MAX_NAME_LENGTH = 100
-/** Наибольшее число телефонов и email у контакта. */
-const MAX_KEYS = 10
 
 /** Изменяемые поля контакта; при изменении отсутствующее поле не меняется. */
 export interface ContactInput {

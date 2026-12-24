@@ -443,11 +443,68 @@ describe('преобразование', () => {
     expect(pdTime('не дата')).toBeNull()
   })
 
-  it('телефоны и email нормализованы, основной первым; что не разбирается — отдельно', () => {
+  it('основной телефон и email первыми; что не разбирается — отдельно', () => {
     const person = toPerson(persons[0])
-    expect(person.phones).toEqual(['+380500000001', '+380500000002'])
+    expect(person.phones).toEqual([
+      { phone: '+380500000001', label: null },
+      { phone: '+380 50 000 00 02', label: null },
+    ])
     expect(person.emails).toEqual(['vygadana.osoba@example.test'])
     expect(person.unmapped).toEqual({ phones: ['не номер'] })
+  })
+
+  it('телефон — как в Pipedrive вместе с подписью, страна не подставляется', () => {
+    const phones = [
+      { value: ' +44 20 7946 0000 ', label: 'work', primary: true },
+      { value: '101', label: ' внутрішній ' },
+      { value: '067 000 00 01', label: '' },
+      { value: '0670000001' },
+    ]
+    const person = toPerson({ id: 3, name: 'Особа', phones, update_time: T1 })
+    expect(person.phones).toEqual([
+      { phone: '+44 20 7946 0000', label: 'work' },
+      { phone: '101', label: 'внутрішній' },
+      { phone: '067 000 00 01', label: null },
+      { phone: '0670000001', label: null },
+    ])
+    expect(person.unmapped).toEqual({})
+  })
+
+  it('чего CRM не хранит — отдельно: без цифр, длиннее 100 знаков, сверх 10, вторая подпись', () => {
+    const long = `067 000 00 01 ${'я'.repeat(90)}`
+    const many = Array.from({ length: 11 }, (_, i) => ({ value: `10${i}`, label: 'work' }))
+    const phones = [
+      { value: 'немає', label: 'home' },
+      { value: long },
+      ...many,
+      // Тот же текст: строка у контакта одна, вторая подпись не теряется.
+      { value: '100', label: 'mobile' },
+      { value: '100', label: 'work' },
+    ]
+    const person = toPerson({ id: 4, name: 'Особа', phones, update_time: T1 })
+    expect(person.phones).toEqual(
+      many.slice(0, 10).map(({ value, label }) => ({ phone: value, label })),
+    )
+    expect(person.unmapped).toEqual({
+      phones: [
+        { value: 'немає', label: 'home' },
+        long,
+        { value: '1010', label: 'work' },
+        { value: '100', label: 'mobile' },
+      ],
+    })
+  })
+
+  it('подпись длиннее 100 знаков — отдельно, номер остаётся без подписи', () => {
+    const label = 'п'.repeat(101)
+    const person = toPerson({
+      id: 5,
+      name: 'Особа',
+      phones: [{ value: '101', label }],
+      update_time: T1,
+    })
+    expect(person.phones).toEqual([{ phone: '101', label: null }])
+    expect(person.unmapped).toEqual({ phones: [{ value: '101', label }] })
   })
 
   it('без имени и фамилии — полное имя Pipedrive в имя CRM', () => {
@@ -531,7 +588,7 @@ describe('запись', () => {
         .execute()
       expect(phones).toEqual([
         { phone: '+380500000001', is_primary: true },
-        { phone: '+380500000002', is_primary: false },
+        { phone: '+380 50 000 00 02', is_primary: false },
       ])
       const emails = await sync.owner
         .selectFrom('contact_email')
@@ -630,6 +687,77 @@ describe('запись', () => {
       await copyIn('organization', 807, alpi),
     )
     expect((await pending())[0]?.resolved_at).not.toBeNull()
+  })
+
+  describe('телефоны', () => {
+    const PHONE = '067 000 00 77'
+    const person = (id: number, phones: unknown[], update_time = T1) => ({
+      id,
+      name: 'Телефонна Особа',
+      phones,
+      emails: [],
+      add_time: T1,
+      update_time,
+      custom_fields: {},
+    })
+    const phonesOf = async (id: number) =>
+      sync.owner
+        .selectFrom('contact_phone')
+        .select(['phone', 'phone_key', 'label', 'is_primary'])
+        .where('contact_id', '=', await copyIn('contact', id, alpi))
+        .orderBy('is_primary', 'desc')
+        .orderBy('phone')
+        .execute()
+
+    it('общий номер — у каждого из трёх контактов', async () => {
+      for (const id of [931, 932, 933]) {
+        await upsertContact(ctxContacts, person(id, [{ value: PHONE }]), targets(alpi))
+      }
+      for (const id of [931, 932, 933]) {
+        expect(await phonesOf(id)).toEqual([
+          { phone: PHONE, phone_key: '+380670000077', label: null, is_primary: true },
+        ])
+      }
+    })
+
+    it('изменение одной подписи — тоже изменение', async () => {
+      const [write] = await upsertContact(
+        ctxContacts,
+        person(931, [{ value: PHONE, label: 'work' }], T2),
+        targets(alpi),
+      )
+      expect(write?.outcome).toBe('updated')
+      expect(await phonesOf(931)).toMatchObject([{ phone: PHONE, label: 'work' }])
+    })
+
+    it('повтор той же версии переписывает номера прежней загрузки, правку в CRM — нет', async () => {
+      const id = await copyIn('contact', 932, alpi)
+      const raw = person(932, [{ value: PHONE, label: 'work' }, { value: '101' }])
+      const old = () =>
+        sync.owner
+          .updateTable('contact_phone')
+          .set({ phone: '+380670000077', label: null })
+          .where('contact_id', '=', id)
+          .where('is_primary', '=', true)
+          .execute()
+      await old()
+      const [write] = await upsertContact(ctxContacts, raw, targets(alpi))
+      expect(write?.outcome).toBe('unchanged')
+      const written = [
+        { phone: PHONE, label: 'work' },
+        { phone: '101', label: null },
+      ]
+      expect(await phonesOf(932)).toMatchObject(written)
+      // Изменение в CRM сдвигает updated_at контакта: старая версия Pipedrive его не трогает.
+      await old()
+      await sync.owner
+        .updateTable('contact')
+        .set({ updated_at: new Date(T3) })
+        .where('id', '=', id)
+        .execute()
+      await upsertContact(ctxContacts, raw, targets(alpi))
+      expect(await phonesOf(932)).toMatchObject([{ phone: '+380670000077' }, { phone: '101' }])
+    })
   })
 
   it('повтор — без дублей; старый update_time не перезаписывает, новый — перезаписывает', async () => {
