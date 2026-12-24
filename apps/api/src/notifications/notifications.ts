@@ -81,53 +81,45 @@ export async function notifyTaskAssignment(
     .execute()
 }
 
-/**
- * Пишет «повторная заявка» о регистрации `registrationId` ответственному `recipientId`. Отключённому
- * участнику — ничего.
- */
-export async function notifyRepeatRegistration(
+/** Пишет уведомление участнику `recipientId`; отключённому в проекте — ничего. */
+async function notifyActiveMember(
   db: Kysely<Database>,
-  input: { projectId: string; recipientId: string; registrationId: string },
+  notice: {
+    projectId: string
+    recipientId: string
+    kind: NotificationKind
+    registrationId?: string
+    actorId?: string
+  },
 ): Promise<void> {
   await db
     .insertInto('notification')
-    .columns(['project_id', 'user_id', 'kind', 'registration_id'])
+    .columns(['project_id', 'user_id', 'kind', 'registration_id', 'actor_user_id'])
     .expression((eb) =>
       eb
         .selectFrom('project_member')
         .select((s) => [
           'project_id',
           'user_id',
-          s.val('repeat_registration' satisfies NotificationKind).as('kind'),
-          sql<string>`${input.registrationId}::uuid`.as('registration_id'),
+          s.val(notice.kind).as('kind'),
+          sql<string | null>`${notice.registrationId ?? null}::uuid`.as('registration_id'),
+          s.val(notice.actorId ?? null).as('actor_user_id'),
         ])
-        .where('project_id', '=', input.projectId)
-        .where('user_id', '=', input.recipientId)
+        .where('project_id', '=', notice.projectId)
+        .where('user_id', '=', notice.recipientId)
         .where('disabled_at', 'is', null),
     )
     .execute()
 }
 
-/** Пишет «ваш вхід скинуто» участнику `recipientId`; отключённому в проекте — ничего. */
-export async function notifySignInReset(
+/** Пишет «повторная заявка» о регистрации `registrationId` ответственному `recipientId`. */
+export const notifyRepeatRegistration = (
+  db: Kysely<Database>,
+  input: { projectId: string; recipientId: string; registrationId: string },
+) => notifyActiveMember(db, { ...input, kind: 'repeat_registration' })
+
+/** Пишет «ваш вхід скинуто» участнику `recipientId`. */
+export const notifySignInReset = (
   db: Kysely<Database>,
   input: { projectId: string; recipientId: string; actorId: string },
-): Promise<void> {
-  await db
-    .insertInto('notification')
-    .columns(['project_id', 'user_id', 'kind', 'actor_user_id'])
-    .expression((eb) =>
-      eb
-        .selectFrom('project_member')
-        .select((s) => [
-          'project_id',
-          'user_id',
-          s.val('sign_in_reset' satisfies NotificationKind).as('kind'),
-          s.val(input.actorId).as('actor_user_id'),
-        ])
-        .where('project_id', '=', input.projectId)
-        .where('user_id', '=', input.recipientId)
-        .where('disabled_at', 'is', null),
-    )
-    .execute()
-}
+) => notifyActiveMember(db, { ...input, kind: 'sign_in_reset' })

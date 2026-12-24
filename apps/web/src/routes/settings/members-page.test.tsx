@@ -711,6 +711,10 @@ describe('сброс входа, имя и email (тикет crm-build/31)', () 
   it.each([
     ['SECOND_FACTOR_INVALID', 'Неверный код. Введите код, который приложение показывает сейчас.'],
     [
+      'SECOND_FACTOR_USED',
+      'Этот код уже использован. Дождитесь следующего в приложении и введите его.',
+    ],
+    [
       'TOO_MANY_ATTEMPTS',
       'Слишком много неверных кодов. Попробуйте чуть позже — самое большее через 15 минут.',
     ],
@@ -815,12 +819,34 @@ describe('сброс входа, имя и email (тикет crm-build/31)', () 
     ])
   })
 
+  it('не администратор меняет только имя: email, сброса и временного пароля на экране нет', async () => {
+    const access = { ...accessOf('admin'), isAdmin: false, userId: 'user-3' }
+    const api = fakeMembersApi({ access })
+    const [, olena] = api.members
+    if (!olena) throw new Error('нет Олены')
+    api.members.push({ ...olena, userId: 'user-pd', name: 'Перенесений', hasPassword: false })
+    await renderAt('/settings/users', 'uk', api)
+    const dialog = await openDialog('Ім’я: Олена')
+    expect(
+      screen.queryByRole('button', {
+        name: /^(Скинути вхід|Ім’я та email|Видати тимчасовий пароль)/,
+      }),
+    ).toBeNull()
+    expect(dialog.queryByLabelText('Email')).toBeNull()
+    type(dialog.getByLabelText('Ім’я'), 'Олена Вигадана')
+    fireEvent.click(dialog.getByRole('button', { name: 'Зберегти' }))
+    expect(await screen.findByRole('row', { name: /Олена Вигадана/ })).toBeTruthy()
+    expect(api.calls).toEqual([
+      { method: 'updateProfile', args: ['user-2', { name: 'Олена Вигадана' }] },
+    ])
+  })
+
   it('права менять пользователей нет — кнопок нет', async () => {
     const access = { ...accessOf('admin'), isAdmin: false, userId: 'user-3' }
     access.permissions.actions.users_roles = ['view']
     await renderAt('/settings/users', 'uk', fakeMembersApi({ access }))
     await screen.findByRole('row', { name: /Олена/ })
-    expect(screen.queryByRole('button', { name: /^(Скинути вхід|Ім’я та email)/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^(Скинути вхід|Ім’я)/ })).toBeNull()
   })
 
   it('клиент: код — в теле запроса, не в адресе', async () => {

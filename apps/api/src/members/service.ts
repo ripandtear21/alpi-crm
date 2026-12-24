@@ -22,6 +22,7 @@ import { effectivePermissions, loadMemberAccess } from '../roles/access.ts'
 import {
   checkAssignment,
   checkMemberChange,
+  checkSignInChange,
   checkTeamChange,
   type GuardFailure,
   type GuardTarget,
@@ -623,21 +624,38 @@ export async function setTransactionProject(
 const otherProjects = (ctx: MemberContext) =>
   ctx.db.selectFrom('project').select('id').where('id', '<>', ctx.projectId).orderBy('id').execute()
 
+/** Что меняют в учётной записи: имя — или вход (сброс, email, временный пароль). */
+type AccountChange = 'name' | 'sign_in'
+
+/** Вправе ли `actor` сделать это с участником `target` проекта транзакции (guard.ts). */
+async function accountFailure(
+  db: Kysely<Database>,
+  actor: MemberActor,
+  target: LockedMember,
+  change: AccountChange,
+) {
+  if (change === 'sign_in') return checkSignInChange(actor)
+  return checkMemberChange(actor, target, actor.isAdmin ? [] : await loadFieldGroupRefs(db))
+}
+
 /**
- * Может ли тот, кто меняет, распоряжаться учётной записью `userId` (выдать пароль, сбросить вход,
- * сменить имя и email) с точки зрения других проектов: учётная запись общая для всех проектов
- * (ADR 0001), и пароль открывает каждый из них.
+ * Может ли тот, кто меняет, распоряжаться учётной записью `userId` с точки зрения других проектов:
+ * она общая для всех проектов (ADR 0001), и пароль открывает каждый из них.
  * В каждом другом проекте, где у пользователя есть участие (включённое или отключённое: его
- * могут включить позже), у выдающего должно быть включённое участие с правом «пользователи и
- * роли: изменять» и правилами guard.ts над этим участником (не администратор, не шире своих
- * прав). Иначе — true (отказ).
+ * могут включить позже), у того, кто меняет, должно быть включённое участие с правом «пользователи и
+ * роли: изменять» и по правилам guard.ts: для входа — администратор, для имени — не шире его прав.
+ * Иначе — true (отказ).
  *
  * Строки чужих проектов транзакции не видны (RLS по app.project_id), поэтому проверка по очереди
  * переключает проект транзакции на каждый другой проект — как withProject, только внутри той же
  * транзакции, — и после проверки возвращает текущий. Ошибка по дороге откатывает всю транзакцию
  * запроса (ответ 500), так что переключённый проект дальше не используется.
  */
-async function deniedInOtherProjects(ctx: MemberContext, userId: string): Promise<boolean> {
+async function deniedInOtherProjects(
+  ctx: MemberContext,
+  userId: string,
+  change: AccountChange,
+): Promise<boolean> {
   const projects = await otherProjects(ctx)
   let denied = false
   for (const { id } of projects) {
@@ -649,8 +667,8 @@ async function deniedInOtherProjects(ctx: MemberContext, userId: string): Promis
       denied = true
       break
     }
-    const groups = actor.isAdmin ? [] : await loadFieldGroupRefs(ctx.db)
-    if (checkMemberChange({ ...actor, userId: ctx.actor.userId }, target, groups) !== null) {
+    const { userId: actorId } = ctx.actor
+    if (await accountFailure(ctx.db, { ...actor, userId: actorId }, target, change)) {
       denied = true
       break
     }
@@ -700,10 +718,10 @@ async function setTemporaryPassword(
 /**
  * Временный пароль участнику, у учётной записи которого пароля нет — перенесённому из Pipedrive
  * (тикет crm-pipedrive-sync/06): менеджер может заранее посмотреть CRM, пока проект — зеркало.
- * Только включённому участнику этого проекта (иначе 404), по правилам guard.ts (как изменение
- * участника), только без строки `account` (иначе 409 MEMBER_HAS_PASSWORD), только незаблокированной
- * учётной записи (иначе 409 MEMBER_BANNED) и только если в других проектах пользователя у
- * выдающего те же права над ним (иначе 403 MEMBER_IN_OTHER_PROJECTS).
+ * Только включённому участнику этого проекта (иначе 404), только администратором (guard.ts (е), иначе
+ * 403 SIGN_IN_ADMIN_ONLY), только без строки `account` (иначе 409 MEMBER_HAS_PASSWORD), только
+ * незаблокированной учётной записи (иначе 409 MEMBER_BANNED) и только если выдающий — администратор и
+ * в других проектах пользователя (иначе 403 MEMBER_IN_OTHER_PROJECTS).
  *
  * Пароль — как у createMember: случайный, с must_change_password; хэш — функцией Better Auth,
  * строка `account` и флаг пишутся в транзакции проекта вместе с журналом (без пароля).
@@ -719,7 +737,7 @@ export async function issueTemporaryPassword(
   const account = await lockAccount(ctx.db, { id: userId })
   const target = account ? await lockTarget(ctx, userId) : null
   if (!account || !target || target.disabled) return refuse(404, 'MEMBER_NOT_FOUND')
-  const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
+  const failure = checkSignInChange(ctx.actor)
   if (failure) return refuse(403, failure)
   if (account.hasPassword) return refuse(409, 'MEMBER_HAS_PASSWORD')
   // Заблокированной учётной записи (отключён в Pipedrive — блокировка синхронизации, или
@@ -727,7 +745,9 @@ export async function issueTemporaryPassword(
   // лишила бы синхронизацию права снять свою блокировку (pipedrive-sync/users.ts трогает
   // блокировку только у учётной записи без пароля).
   if (account.banned) return refuse(409, 'MEMBER_BANNED')
-  if (await deniedInOtherProjects(ctx, userId)) return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
+  if (await deniedInOtherProjects(ctx, userId, 'sign_in')) {
+    return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
+  }
 
   const password = await setTemporaryPassword(ctx.db, auth, account)
   // Пароля в журнале нет: только факт выдачи.
@@ -736,21 +756,28 @@ export async function issueTemporaryPassword(
 }
 
 /**
- * Кому нельзя сбросить вход и сменить имя или email (тикет crm-build/31): общие проверки для уже
- * заблокированной учётной записи. Себе; владельцу системы; тому, кого тот, кто меняет, не вправе
- * менять (guard.ts); тому, над кем у него нет таких же прав в другом проекте.
+ * Блокирует учётную запись участника и его участие и проверяет, можно ли сбросить ему вход или сменить
+ * имя и email (тикет crm-build/31). Нельзя: себе; владельцу системы; тому, кого тот, кто меняет, не
+ * вправе менять (guard.ts); тому, над кем у него нет таких же прав в другом проекте.
  */
-async function checkAccountChange(
+async function lockForChange(
   ctx: MemberContext,
-  account: LockedAccount,
-  target: LockedMember,
-): Promise<Outcome<null>> {
+  userId: string,
+  change: AccountChange,
+): Promise<Outcome<{ account: LockedAccount; target: LockedMember }>> {
+  // Чужую учётную запись не блокируем: сначала — есть ли человек в проекте.
+  const [member] = await listMembers(ctx.db, userId)
+  const account = member ? await lockAccount(ctx.db, { id: userId }) : null
+  const target = account ? await lockTarget(ctx, userId) : null
+  if (!account || !target) return refuse(404, 'MEMBER_NOT_FOUND')
   if (account.id === ctx.actor.userId) return refuse(403, 'OWN_ACCOUNT')
   if (isSystemOwner(account)) return refuse(403, 'SYSTEM_OWNER')
-  const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
+  const failure = await accountFailure(ctx.db, ctx.actor, target, change)
   if (failure) return refuse(403, failure)
-  if (await deniedInOtherProjects(ctx, account.id)) return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
-  return ok(null)
+  if (await deniedInOtherProjects(ctx, userId, change)) {
+    return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
+  }
+  return ok({ account, target })
 }
 
 /**
@@ -771,6 +798,13 @@ async function notifyReset(ctx: MemberContext, userId: string): Promise<void> {
 const deleteSessions = (db: Kysely<Database>, userId: string) =>
   db.deleteFrom('session').where('user_id', '=', userId).execute()
 
+/** Начатые входы, известные браузеры и сессии перестают действовать (auth/pending-sign-in.ts). */
+async function endSignIns(db: Kysely<Database>, userId: string): Promise<void> {
+  await db.deleteFrom('known_device').where('user_id', '=', userId).execute()
+  await db.deleteFrom('verification').where('value', '=', userId).execute()
+  await deleteSessions(db, userId)
+}
+
 /**
  * Сбросить вход участника (тикет crm-build/31): он забыл пароль или потерял коды второго фактора.
  * Прежние пароль, второй фактор, резервные коды, начатые входы и сессии перестают действовать; новый
@@ -787,13 +821,9 @@ export async function resetSignIn(
   auth: Auth,
   userId: string,
 ): Promise<Outcome<{ member: MemberSummary; temporaryPassword: string }>> {
-  // Чужую учётную запись не блокируем: сначала — есть ли человек в проекте.
-  const [member] = await listMembers(ctx.db, userId)
-  const account = member ? await lockAccount(ctx.db, { id: userId }) : null
-  const target = account ? await lockTarget(ctx, userId) : null
-  if (!account || !target) return refuse(404, 'MEMBER_NOT_FOUND')
-  const allowed = await checkAccountChange(ctx, account, target)
-  if (!allowed.ok) return allowed
+  const locked = await lockForChange(ctx, userId, 'sign_in')
+  if (!locked.ok) return locked
+  const { account, target } = locked.value
   if (target.disabled) return refuse(409, 'MEMBER_DISABLED')
   if (account.banned) return refuse(409, 'MEMBER_BANNED')
 
@@ -805,9 +835,7 @@ export async function resetSignIn(
     .set({ two_factor_enabled: false })
     .where('id', '=', userId)
     .execute()
-  // Начатые входы (их отметки забыл триггер на смену пароля, 0064_sign_in_attempt).
-  await ctx.db.deleteFrom('verification').where('value', '=', userId).execute()
-  await deleteSessions(ctx.db, userId)
+  await endSignIns(ctx.db, userId)
   // Пароля в журнале нет: только факт сброса.
   await record(ctx, { action: 'member.sign_in_reset', entity: { type: 'user', id: userId } })
   await notifyReset(ctx, userId)
@@ -833,18 +861,19 @@ export interface ProfileChange {
  * Новые имя и email участника (тикет crm-build/31). Email — это логин: его смена завершает сессии,
  * отменяет начатые входы и забывает известные браузеры (их признак — хеш прежнего email).
  * Отключённому тоже можно.
+ *
+ * Блокировка учётной записи та же, что у остальных (lockAccount): новый email более сильной не требует,
+ * его уникальность держит частичный индекс (миграция 0084). С ней смена не ждёт заметку, сделку и вход
+ * самого человека, которые уже сослались на его учётную запись, а они ждут строку его участия.
  */
 export async function changeProfile(
   ctx: MemberContext,
   userId: string,
   change: ProfileChange,
 ): Promise<Outcome<MemberSummary>> {
-  const [member] = await listMembers(ctx.db, userId)
-  const account = member ? await lockAccount(ctx.db, { id: userId }) : null
-  const target = account ? await lockTarget(ctx, userId) : null
-  if (!account || !target) return refuse(404, 'MEMBER_NOT_FOUND')
-  const allowed = await checkAccountChange(ctx, account, target)
-  if (!allowed.ok) return allowed
+  // `confirmed` — email другой; без него email ниже не меняется.
+  const locked = await lockForChange(ctx, userId, change.confirmed ? 'sign_in' : 'name')
+  if (!locked.ok) return locked
   // Имя и email — после блокировки: их мог сменить другой администратор.
   const before = await memberSummary(ctx.db, userId)
   const name = change.name === before.name ? undefined : change.name
@@ -882,9 +911,7 @@ export async function changeProfile(
     })
   }
   if (email !== undefined) {
-    await ctx.db.deleteFrom('known_device').where('user_id', '=', userId).execute()
-    await ctx.db.deleteFrom('verification').where('value', '=', userId).execute()
-    await deleteSessions(ctx.db, userId)
+    await endSignIns(ctx.db, userId)
     await record(ctx, {
       action: 'member.email_changed',
       entity,

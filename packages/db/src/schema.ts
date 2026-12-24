@@ -186,6 +186,11 @@ export interface ExternalLinkTable {
   created_at: Timestamp
   updated_at: Timestamp
   created_by: string | null
+  /**
+   * Email человека в Pipedrive при последнем сопоставлении (migrations/0084_sign_in_reset_notice.ts);
+   * null — не ссылка `user` или неизвестен.
+   */
+  source_email: Generated<string | null>
 }
 
 // Таблицы Better Auth: глобальные, без row-level security. Пишет в них Better Auth
@@ -298,6 +303,15 @@ export interface KnownDeviceTable {
   account: string
   /** Последний вход с кодом (начало входа), миллисекунды Unix; bigint `pg` читает строкой. */
   seen_at: ColumnType<string, number | string, number | string>
+}
+
+/** Принятый код второго фактора: второй раз действие он не подтвердит (0084_sign_in_reset_notice). */
+export interface AcceptedCodeTable {
+  user_id: string
+  /** HMAC-SHA-256 кода с ключом API; самого кода здесь нет. */
+  code_hash: string
+  /** Миллисекунды Unix; bigint `pg` читает строкой. */
+  accepted_at: ColumnType<string, number | string, never>
 }
 
 /**
@@ -1680,6 +1694,7 @@ export interface Database {
   rate_limit: RateLimitTable
   sign_in_attempt: SignInAttemptTable
   known_device: KnownDeviceTable
+  accepted_code: AcceptedCodeTable
   audit_log: AuditLogTable
   system_audit_log: SystemAuditLogTable
   bulk_job: BulkJobTable

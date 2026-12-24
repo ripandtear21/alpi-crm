@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { type Database, withProject } from '@alpi/db'
 import {
   type CreatedMemberResponse,
   fullPermissions,
@@ -6,7 +7,8 @@ import {
   ROLE_TEMPLATES,
   type RolePermissions,
 } from '@alpi/shared'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { Transaction } from 'kysely'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CODE_RATE_LIMIT, SESSION_CODE_LIMIT } from '../auth/attempt-limit.ts'
 import { withSyncProject } from '../pipedrive-sync/context.ts'
 import { ensureMember, upsertUser } from '../pipedrive-sync/users.ts'
@@ -19,6 +21,7 @@ import {
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
 import { totp } from '../testing/totp.ts'
+import { lockActiveMember } from './active-member.ts'
 
 // Сброс входа, имя и email участника (тикет crm-build/31). Ошибка в правах здесь — захват чужой
 // учётной записи, поэтому каждый путь к чужому входу из «Результата» тикета закрыт своим тестом.
@@ -56,18 +59,30 @@ async function newMember(templateKey = 'manager', project = projectId): Promise<
   return user
 }
 
-const codeOf = (user: SignedInUser) => totp(user.totpSecret)
+/**
+ * Код, который приложение показывает сейчас. Здесь один администратор действует чаще, чем раз в 30
+ * секунд, поэтому принятые коды забываются; что второй раз код не подходит — в своих тестах ниже.
+ */
+async function codeOf(user: SignedInUser): Promise<string> {
+  await h.owner.deleteFrom('accepted_code').where('user_id', '=', user.id).execute()
+  return totp(user.totpSecret)
+}
 
-const reset = (
+const reset = async (
   userId: string,
   as: SignedInUser = admin,
-  { code = codeOf(as), ...options }: { code?: unknown } & RequestOptions = {},
-) =>
-  as.api('POST', `/members/${userId}/reset-sign-in`, {
+  options: { code?: unknown } & RequestOptions = {},
+) => {
+  const { code = await codeOf(as), ...rest } = options
+  return as.api('POST', `/members/${userId}/reset-sign-in`, {
     project: projectId,
     body: { code },
-    ...options,
+    ...rest,
   })
+}
+
+const issuePassword = (userId: string, as: SignedInUser = admin) =>
+  as.api('POST', `/members/${userId}/temporary-password`, { project: projectId })
 
 const edit = (userId: string, body: unknown, as: Pick<SignedInUser, 'api'> = admin) =>
   as.api('PATCH', `/members/${userId}`, { project: projectId, body })
@@ -210,16 +225,20 @@ describe('сброс входа', () => {
         logged.push(args)
       })
     }
-    const code = codeOf(admin)
-    const options = { code, headers: { 'Idempotency-Key': randomUUID() } }
+    const headers = { 'Idempotency-Key': randomUUID() }
+    let code = ''
     const passwords: string[] = []
     for (let i = 0; i < 2; i += 1) {
-      const res = await reset(user.id, admin, options)
+      code = await codeOf(admin)
+      const res = await reset(user.id, admin, { code, headers })
       expect([res.status, res.headers.get('Idempotent-Replayed')]).toEqual([200, null])
       passwords.push(((await res.json()) as CreatedMemberResponse).temporaryPassword)
+      // Тот же самый запрос ещё раз: код уже принят, пароля в ответе нет.
+      const again = await reset(user.id, admin, { code, headers })
+      await expectRefused(again, 403, 'SECOND_FACTOR_USED')
     }
     const [first = '', second = ''] = passwords
-    // Повтор — это новый сброс, а не сохранённый ответ: действует только последний пароль.
+    // Повтор с новым кодом — это новый сброс, а не сохранённый ответ: действует последний пароль.
     expect(first).not.toBe(second)
     expect((await signIn(h.browser(), user.email, first)).status).toBe(401)
     expect((await signIn(h.browser(), user.email, second)).status).toBe(200)
@@ -236,6 +255,7 @@ describe('сброс входа', () => {
       await h.owner.selectFrom('idempotency_record').selectAll().execute(),
       await h.owner.selectFrom('account').select('password').execute(),
       await h.owner.selectFrom('sign_in_attempt').selectAll().execute(),
+      await h.owner.selectFrom('accepted_code').selectAll().execute(),
     ])
     expect(stored).not.toContain(first)
     expect(stored).not.toContain(second)
@@ -294,8 +314,8 @@ describe('кому и кем нельзя', () => {
     ['имя', (userId, as) => edit(userId, { name: 'Чуже ім’я' }, as)],
     [
       'email',
-      (userId, as = admin) =>
-        edit(userId, { email: `${randomUUID()}@example.test`, code: codeOf(as) }, as),
+      async (userId, as = admin) =>
+        edit(userId, { email: `${randomUUID()}@example.test`, code: await codeOf(as) }, as),
     ],
   ]
 
@@ -341,56 +361,90 @@ describe('кому и кем нельзя', () => {
     },
   )
 
-  it.each(actions)(
-    '%s: администратору первого проекта, менеджеру во втором, — 403',
-    async (_, act) => {
-      const user = await newMember()
-      await h.addMember(franch, user.id)
-      const both = await newMember('admin')
-      await h.addMember(franch, both.id, 'manager')
-      await expectUntouched(user.id, () => act(user.id, both), 403, 'MEMBER_IN_OTHER_PROJECTS')
+  /** Кадровик: меняет пользователей, но не администратор и видит только свои записи. */
+  async function setHr(userId: string, project = projectId) {
+    const manager = ROLE_TEMPLATES.find((t) => t.key === 'manager')?.permissions as RolePermissions
+    const hr = {
+      ...manager,
+      actions: {
+        ...Object.fromEntries(Object.keys(manager.actions).map((key) => [key, []])),
+        deals: ['view'],
+        users_roles: ['view', 'edit'],
+      },
+      standalone: [],
+    } as unknown as RolePermissions
+    await h.owner
+      .updateTable('project_member')
+      .set({ role_id: await createRole(h, project, hr) })
+      .where('project_id', '=', project)
+      .where('user_id', '=', userId)
+      .execute()
+  }
+
+  /** Что даёт чужой вход, — и временный пароль тому, у кого пароля ещё нет. */
+  const signInActions = [
+    ...actions.filter(([name]) => name !== 'имя'),
+    ['временный пароль', issuePassword] as (typeof actions)[number],
+  ]
+  const forgetPassword = (userId: string) =>
+    h.owner.deleteFrom('account').where('user_id', '=', userId).execute()
+
+  it.each(signInActions)(
+    '%s: только администратор — кадровику с теми же правами, что у сотрудника, 403',
+    async (name, act) => {
+      const [hr, colleague] = [await newMember(), await newMember()]
+      await setHr(hr.id)
+      await setHr(colleague.id)
+      if (name === 'временный пароль') await forgetPassword(colleague.id)
+      await expectUntouched(colleague.id, () => act(colleague.id, hr), 403, 'SIGN_IN_ADMIN_ONLY')
+      expect((await act(colleague.id, admin)).status).toBe(200)
     },
   )
 
-  it.each(actions)(
-    '%s: правами шире своих, администратору, без права — 403; с правами не шире — можно',
-    async (_, act) => {
-      const manager = ROLE_TEMPLATES.find((t) => t.key === 'manager')
-        ?.permissions as RolePermissions
-      const narrow = {
-        ...manager,
-        actions: {
-          ...Object.fromEntries(Object.keys(manager.actions).map((key) => [key, []])),
-          deals: ['view'],
-          users_roles: ['view', 'edit'],
-        },
-        standalone: [],
-      } as unknown as RolePermissions
-      const setRole = async (userId: string, roleId: string) =>
-        h.owner
-          .updateTable('project_member')
-          .set({ role_id: roleId })
-          .where('project_id', '=', projectId)
-          .where('user_id', '=', userId)
-          .execute()
-      const hr = await newMember()
-      await setRole(hr.id, await createRole(h, projectId, narrow))
-      const plain = await newMember()
-      await expectUntouched(
-        plain.id,
-        () => act(plain.id, hr),
-        403,
-        'TARGET_EXCEEDS_OWN_PERMISSIONS',
-      )
-      const second = await newMember('admin')
-      await expectUntouched(second.id, () => act(second.id, hr), 403, 'ADMIN_ONLY')
-      await expectUntouched(hr.id, () => act(hr.id, hr), 403, 'OWN_ACCOUNT')
-      await expectUntouched(hr.id, () => act(hr.id, plain), 403, 'PERMISSION_DENIED')
-      const colleague = await newMember()
-      await setRole(colleague.id, await createRole(h, projectId, narrow))
-      expect((await act(colleague.id, hr)).status).toBe(200)
+  it.each(signInActions)(
+    '%s: администратору первого проекта, менеджеру или кадровику во втором, — 403',
+    async (name, act) => {
+      const [user, both] = [await newMember(), await newMember('admin')]
+      for (const { id } of [user, both]) await h.addMember(franch, id)
+      if (name === 'временный пароль') await forgetPassword(user.id)
+      const denied = () => act(user.id, both)
+      await expectUntouched(user.id, denied, 403, 'MEMBER_IN_OTHER_PROJECTS')
+      await setHr(user.id, franch)
+      await setHr(both.id, franch)
+      await expectUntouched(user.id, denied, 403, 'MEMBER_IN_OTHER_PROJECTS')
     },
   )
+
+  it('имя: правами шире своих, администратору, без права — 403; с правами не шире, и во втором проекте тоже, — можно', async () => {
+    const [hr, plain, colleague] = [await newMember(), await newMember(), await newMember()]
+    const rename = (userId: string, as: SignedInUser) => edit(userId, { name: 'Нове Ім’я' }, as)
+    await setHr(hr.id)
+    await setHr(colleague.id)
+    const exceeds = 'TARGET_EXCEEDS_OWN_PERMISSIONS'
+    await expectUntouched(plain.id, () => rename(plain.id, hr), 403, exceeds)
+    const second = await newMember('admin')
+    await expectUntouched(second.id, () => rename(second.id, hr), 403, 'ADMIN_ONLY')
+    await expectUntouched(hr.id, () => rename(hr.id, hr), 403, 'OWN_ACCOUNT')
+    await expectUntouched(hr.id, () => rename(hr.id, plain), 403, 'PERMISSION_DENIED')
+    expect((await rename(colleague.id, hr)).status).toBe(200)
+
+    const another = await newMember()
+    await setHr(another.id)
+    for (const { id } of [hr, another]) await h.addMember(franch, id)
+    const inOther = () => rename(another.id, hr)
+    await expectUntouched(another.id, inOther, 403, 'MEMBER_IN_OTHER_PROJECTS')
+    await setHr(another.id, franch)
+    await setHr(hr.id, franch)
+    expect((await inOther()).status).toBe(200)
+    // Вместе с новым email — уже не имя: не меняется ни то, ни другое.
+    const email = `${randomUUID()}@example.test`
+    await expectUntouched(
+      colleague.id,
+      async () => edit(colleague.id, { name: 'Інше', email, code: await codeOf(hr) }, hr),
+      403,
+      'SIGN_IN_ADMIN_ONLY',
+    )
+  })
 
   it('не участник проекта — 404, есть такая учётная запись или нет', async () => {
     const stranger = await h.signIn()
@@ -410,10 +464,10 @@ describe('кому и кем нельзя', () => {
     )
     await expectUntouched(
       user.id,
-      () =>
+      async () =>
         key.api('POST', `/members/${user.id}/reset-sign-in`, {
           project: projectId,
-          body: { code: codeOf(owner) },
+          body: { code: await codeOf(owner) },
         }),
       403,
       'API_KEY_NOT_ALLOWED',
@@ -466,7 +520,7 @@ describe('код второго фактора того, кто действуе
     )
     // Код самого сотрудника не подходит: подтверждает тот, кто действует.
     await expectRefused(
-      await edit(user.id, { email, code: codeOf(user) }, acting),
+      await edit(user.id, { email, code: await codeOf(user) }, acting),
       403,
       'SECOND_FACTOR_INVALID',
     )
@@ -496,10 +550,10 @@ describe('код второго фактора того, кто действуе
     await expectRefused(blocked, 429, 'TOO_MANY_ATTEMPTS')
     expect(retryAfter).toBeGreaterThan(60)
     const email = `${randomUUID()}@example.test`
-    expect((await edit(user.id, { email, code: codeOf(acting) }, acting)).status).toBe(429)
+    expect((await edit(user.id, { email, code: await codeOf(acting) }, acting)).status).toBe(429)
     expect(await loginState(user.id)).toEqual(before)
     // Предел — на учётную запись того, кто вводит: другому администратору он не мешает.
-    expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+    expect((await edit(user.id, { email, code: await codeOf(admin) })).status).toBe(200)
 
     pass(SESSION_CODE_LIMIT.window)
     expect((await reset(user.id, acting)).status).toBe(200)
@@ -517,11 +571,82 @@ describe('код второго фактора того, кто действуе
     expect(Number(blocked.headers.get('Retry-After'))).toBeGreaterThan(1)
   })
 
+  describe('один код — одно действие', () => {
+    /** Часы стоят: код меняет только `next`. */
+    const next = () => vi.setSystemTime(Date.now() + 30_000)
+    const nowOf = (user: SignedInUser) => totp(user.totpSecret)
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+    })
+
+    it('введённый при входе, уже подтвердивший действие, принятый библиотекой — 403 и ничего не меняется; следующий подходит', async () => {
+      const [acting, user] = [await newMember('admin'), await newMember()]
+      const email = `${randomUUID()}@example.test`
+      const refusedWith = async (code: string) => {
+        const before = [await loginState(user.id), await journalOf(user.id)]
+        await expectRefused(await reset(user.id, acting, { code }), 403, 'SECOND_FACTOR_USED')
+        const changed = await edit(user.id, { email, code }, acting)
+        await expectRefused(changed, 403, 'SECOND_FACTOR_USED')
+        expect([await loginState(user.id), await journalOf(user.id)]).toEqual(before)
+      }
+      // Этим кодом администратор только что вошёл.
+      await refusedWith(nowOf(acting))
+      next()
+      const used = nowOf(acting)
+      expect((await reset(user.id, acting, { code: used })).status).toBe(200)
+      await refusedWith(used)
+      // Для входа он по-прежнему годится.
+      const again = h.browser()
+      expect((await signIn(again, acting.email, acting.password)).status).toBe(200)
+      expect((await enterCode(again, acting.totpSecret)).status).toBe(200)
+      // Библиотека принимает его ещё одно окно.
+      next()
+      await refusedWith(used)
+      const b = h.browser()
+      expect((await signIn(b, acting.email, acting.password)).status).toBe(200)
+      expect((await enterCode(b, acting.totpSecret)).status).toBe(200)
+      await refusedWith(nowOf(acting))
+      next()
+      const checked = await acting.api('POST', '/auth/two-factor/verify-totp', {
+        body: { code: nowOf(acting) },
+      })
+      expect(checked.status).toBe(200)
+      await refusedWith(nowOf(acting))
+      next()
+      expect((await edit(user.id, { email, code: nowOf(acting) }, acting)).status).toBe(200)
+      // Просроченные коды не копятся.
+      vi.setSystemTime(Date.now() + 600_000)
+      expect((await reset(user.id, acting, { code: nowOf(acting) })).status).toBe(200)
+      const kept = h.owner.selectFrom('accepted_code').selectAll().where('user_id', '=', acting.id)
+      expect(await kept.execute()).toHaveLength(1)
+    })
+
+    it('два действия одновременно с одним кодом — проходит одно', async () => {
+      const acting = await newMember('admin')
+      const [first, second] = [await newMember(), await newMember()]
+      next()
+      const code = nowOf(acting)
+      const answers = await Promise.all(
+        [first, second].map(async (user) => {
+          const res = await reset(user.id, acting, { code })
+          return [res.status, ((await res.json()) as { code?: string }).code]
+        }),
+      )
+      expect(answers.sort()).toEqual([
+        [200, undefined],
+        [403, 'SECOND_FACTOR_USED'],
+      ])
+      const changed = [await journalOf(first.id), await journalOf(second.id)]
+      expect(changed.flat()).toHaveLength(1)
+    })
+  })
+
   it('верный код места не занимает: подряд больше предела — можно', async () => {
     const user = await newMember()
     for (let i = 0; i <= SESSION_CODE_LIMIT.max; i += 1) {
       const email = `${randomUUID()}@example.test`
-      expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+      expect((await edit(user.id, { email, code: await codeOf(admin) })).status).toBe(200)
     }
   })
 })
@@ -554,7 +679,10 @@ describe('имя и email', () => {
     expect((await signIn(started, user.email, user.password)).status).toBe(200)
     expect(await loginState(user.id)).toMatchObject({ waiting: 1 })
     const email = `new-${randomUUID()}@example.test`
-    const res = await edit(user.id, { email: ` ${email.toUpperCase()} `, code: codeOf(admin) })
+    const res = await edit(user.id, {
+      email: ` ${email.toUpperCase()} `,
+      code: await codeOf(admin),
+    })
     expect([res.status, await res.json()]).toEqual([200, expect.objectContaining({ email })])
     expect(await loginState(user.id)).toMatchObject({
       email,
@@ -584,7 +712,7 @@ describe('имя и email', () => {
   it('смена email и сразу сброс: временный пароль подходит к новому email, прежний — ни к чему', async () => {
     const user = await newMember()
     const email = `${randomUUID()}@example.test`
-    expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+    expect((await edit(user.id, { email, code: await codeOf(admin) })).status).toBe(200)
     const temporary = await resetOk(user.id)
     expect((await signIn(h.browser(), user.email, temporary)).status).toBe(401)
     await finishSignIn(h.browser(), email, temporary)
@@ -594,14 +722,14 @@ describe('имя и email', () => {
     const [user, other] = [await newMember(), await h.signIn()]
     const before = await loginState(user.id)
     for (const email of [other.email, other.email.toUpperCase()]) {
-      const res = await edit(user.id, { email, name: 'Інша', code: codeOf(admin) })
+      const res = await edit(user.id, { email, name: 'Інша', code: await codeOf(admin) })
       await expectRefused(res, 409, 'EMAIL_TAKEN')
     }
     expect(await loginState(user.id)).toEqual(before)
     expect((await user.api('GET', '/me')).status).toBe(200)
     // Освободившийся email — снова один на всех, в любом регистре.
     const email = `${randomUUID()}@example.test`
-    expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+    expect((await edit(user.id, { email, code: await codeOf(admin) })).status).toBe(200)
     const list = (await (
       await admin.api('GET', '/members', { project: projectId })
     ).json()) as MemberListEntry[]
@@ -614,10 +742,10 @@ describe('имя и email', () => {
   it('два администратора одновременно дают один email двум людям — один получает 409, а не 500', async () => {
     const [first, second] = [await newMember(), await newMember()]
     const email = `${randomUUID()}@example.test`
-    const code = codeOf(admin)
-    const statuses = await Promise.all(
-      [first, second].map(async (user) => (await edit(user.id, { email, code })).status),
-    )
+    const statuses = await Promise.all([
+      edit(first.id, { email, code: await codeOf(admin) }).then((res) => res.status),
+      edit(second.id, { email, code: await codeOf(owner) }, owner).then((res) => res.status),
+    ])
     expect(statuses.sort()).toEqual([200, 409])
   })
 
@@ -633,7 +761,7 @@ describe('имя и email', () => {
     }
     const { userId } = await pass()
     const email = `new-7001@example.test`
-    const changed = await edit(userId, { name: 'Нове Ім’я', email, code: codeOf(admin) })
+    const changed = await edit(userId, { name: 'Нове Ім’я', email, code: await codeOf(admin) })
     expect(changed.status).toBe(200)
     const users = () => h.owner.selectFrom('user').select('id').orderBy('id').execute()
     const before = await users()
@@ -650,7 +778,7 @@ describe('имя и email', () => {
 
   it('неверные имя и email, пустое тело — 400', async () => {
     const user = await newMember()
-    const code = codeOf(admin)
+    const code = await codeOf(admin)
     const cases: [unknown, string][] = [
       [{}, ''],
       [[], ''],
@@ -900,7 +1028,7 @@ describe('гонки: сброс посреди запроса самого че
         'after',
         () => signIn(b, user.email, user.password),
         async () => {
-          expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+          expect((await edit(user.id, { email, code: await codeOf(admin) })).status).toBe(200)
         },
       )
       if ('totpSecret' in user) {
@@ -937,7 +1065,7 @@ describe('гонки: сброс посреди запроса самого че
         if (found?.user.id === user.id) {
           reads += 1
           if (reads === stop) {
-            expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+            expect((await edit(user.id, { email, code: await codeOf(admin) })).status).toBe(200)
           }
         }
         return found
@@ -975,5 +1103,56 @@ describe('гонки: сброс посреди запроса самого че
     open()
     await expectRefused(await running, 403, 'SECOND_FACTOR_INVALID')
     expect(await loginState(user.id)).toEqual(before)
+  })
+
+  /**
+   * Запрос самого человека блокирует строки в два шага, между ними начинается смена его email. Шаги —
+   * те же команды, что у настоящих запросов.
+   */
+  type Step = (trx: Transaction<Database>, userId: string) => Promise<unknown>
+  let contactId = ''
+  const writeNote: Step = (trx, userId) =>
+    trx
+      .insertInto('note')
+      .values({ project_id: projectId, contact_id: contactId, text: 'Нотатка', author_id: userId })
+      .execute()
+  // Перед фиксацией любого изменяющего запроса (project-context.ts) и у ответственного за сделку.
+  const lockMembership: Step = (trx, userId) => lockActiveMember(trx, userId)
+  // Начатый вход (pending-sign-in.ts): отметка, потом email под блокировкой.
+  const markSignIn: Step = (trx, userId) =>
+    trx
+      .insertInto('known_device')
+      .values({ id: randomUUID(), user_id: userId, account: 'pending', seen_at: Date.now() })
+      .execute()
+  const readEmail: Step = (trx, userId) =>
+    trx.selectFrom('user').select('email').where('id', '=', userId).forShare().execute()
+
+  it.each<[string, Step, Step]>([
+    ['заметка сотрудника', writeNote, lockMembership],
+    ['запись, где сотрудник сам и ответственный', lockMembership, writeNote],
+    ['вход сотрудника', markSignIn, readEmail],
+  ])('смена email и %s: без взаимной блокировки', async (_, first, second) => {
+    const user = await newMember()
+    const contact = await h.owner
+      .insertInto('contact')
+      .values({ project_id: projectId, first_name: 'Клієнт' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    contactId = contact.id
+    const { open, reached, pass } = gate()
+    const own = withProject(h.appDb, projectId, async (trx) => {
+      await first(trx, user.id)
+      await pass()
+      await second(trx, user.id)
+    })
+    await reached
+    const email = `${randomUUID()}@example.test`
+    const changing = edit(user.id, { email, code: await codeOf(admin) })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    open()
+    const [mine, changed] = await Promise.allSettled([own, changing])
+    expect(mine).toMatchObject({ status: 'fulfilled' })
+    expect(changed).toMatchObject({ status: 'fulfilled', value: { status: 200 } })
+    expect(await loginState(user.id)).toMatchObject({ email, sessions: 0 })
   })
 })

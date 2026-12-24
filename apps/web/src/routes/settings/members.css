@@ -139,11 +139,13 @@
   clip-path: inset(50%);
 }
 
-/* Окна имени и email и сброса входа (member-account.tsx). */
-.member-account .ui-dialog__title {
+/* В заголовке окна — имя или email участника: длинные переносятся. */
+.member-account .ui-dialog__title,
+.transfer-dialog .ui-dialog__title {
   overflow-wrap: anywhere;
 }
 
+/* Окна имени и email и сброса входа (member-account.tsx). */
 .member-account__form {
   display: grid;
   gap: var(--s-3);
@@ -154,10 +156,6 @@
 }
 
 /* Диалог передачи записей: рамку, затемнение и заголовок даёт общий Dialog (ui/dialog.tsx). */
-.transfer-dialog .ui-dialog__title {
-  overflow-wrap: anywhere;
-}
-
 .transfer-dialog__form,
 .transfer-dialog__progress {
   display: flex;

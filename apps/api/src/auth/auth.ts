@@ -4,6 +4,7 @@ import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'b
 import { admin, twoFactor } from 'better-auth/plugins'
 import type { Kysely } from 'kysely'
 import { authAuditHooks } from '../audit/auth-events.ts'
+import { acceptedCodes } from './accepted-codes.ts'
 import { ATTEMPT_LIMITED_PATHS, attemptLimit } from './attempt-limit.ts'
 import { pendingSignIns } from './pending-sign-in.ts'
 import { signInGuard } from './sign-in-guard.ts'
@@ -94,6 +95,8 @@ export function createAuth(config: AuthConfig) {
   const pending = pendingSignIns(config.db)
   // Вход, смена пароля и настройка 2FA во время сброса входа (тикет crm-build/31).
   const guard = signInGuard(config.db)
+  // Одним кодом второго фактора подтверждают одно действие (тикет crm-build/31).
+  const codes = acceptedCodes(config.db, config.secret)
   /** Есть ли у запроса действующая сессия: проверка по базе, срок сессии не продлевает. */
   async function hasSession(request: Request): Promise<boolean> {
     const { headers } = request
@@ -235,6 +238,7 @@ export function createAuth(config: AuthConfig) {
         } finally {
           await attempts.after(ctx)
         }
+        await codes.after(ctx)
       }),
     },
     account: {
@@ -303,13 +307,14 @@ export function createAuth(config: AuthConfig) {
   /**
    * Верен ли код второго фактора пользователя этой сессии (тикет crm-build/31): подтверждение опасного
    * действия. Проверяет эндпоинт Better Auth `/two-factor/verify-totp`, для вошедшего он ничего не
-   * меняет; вместе с ним работают и пределы неверных кодов.
+   * меняет; вместе с ним работают и пределы неверных кодов. `used` — код верен, но его уже приняли: при
+   * входе или для другого действия.
    */
   async function confirmCode(
     request: Request,
     userId: string,
     code: string,
-  ): Promise<'ok' | 'invalid' | { retryAfter: string }> {
+  ): Promise<'ok' | 'invalid' | 'used' | { retryAfter: string }> {
     try {
       const { user } = await attempts.settle(request, () =>
         auth.api.verifyTOTP({
@@ -320,7 +325,8 @@ export function createAuth(config: AuthConfig) {
         }),
       )
       // Сессию закрыли, пока шёл запрос: тогда код мог относиться к начатому входу другого человека.
-      return user.id === userId ? 'ok' : 'invalid'
+      if (user.id !== userId) return 'invalid'
+      return codes.isFirst(request) ? 'ok' : 'used'
     } catch (error) {
       if (!isAPIError(error)) throw error
       if (error.statusCode !== 429) return 'invalid'

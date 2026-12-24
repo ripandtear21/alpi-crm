@@ -9,7 +9,7 @@ import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
 // Вид уведомления «ваш вход скинуто» (тикет crm-build/31, миграция 0084_sign_in_reset_notice): форму
 // держит база, чужой проект его не видит и не пишет, откат удаляет только этот вид и возвращает проверки
-// 0083.
+// 0083. Там же — принятые коды второго фактора, email в Pipedrive у ссылок и уникальность email.
 
 const MIGRATION = '0084_sign_in_reset_notice'
 const APP_USER = 'alpi_test_sign_in_reset_notice'
@@ -48,7 +48,22 @@ describe('уведомление о сбросе входа (0084_sign_in_reset_
         .execute(),
     )
 
+  /** Уникальность email и что у ссылок и у входа есть, кроме уведомлений. */
+  const shape = async () =>
+    (
+      await sql<{ emailKey: string; constraint: boolean; linkEmail: boolean; codes: boolean }>`
+        select
+          (select indexdef from pg_indexes
+            where schemaname = 'public' and indexname = 'user_email_key') as "emailKey",
+          exists (select from pg_constraint where conname = 'user_email_key') as constraint,
+          exists (select from pg_attribute where attrelid = 'external_link'::regclass
+            and attname = 'source_email' and not attisdropped) as "linkEmail",
+          to_regclass('accepted_code') is not null as codes
+      `.execute(owner)
+    ).rows[0]
+
   let previous: Awaited<ReturnType<typeof checks>>
+  let previousShape: Awaited<ReturnType<typeof shape>>
 
   beforeAll(async () => {
     testDb = await startTestDatabase()
@@ -57,6 +72,27 @@ describe('уведомление о сбросе входа (0084_sign_in_reset_
     before = all[all.indexOf(MIGRATION) - 1] ?? ''
     await migrateTo(before)
     previous = await checks()
+    previousShape = await shape()
+    project = (await createProject(owner, { code: 'reset-a', name: 'Проєкт A' })).id
+    other = (await createProject(owner, { code: 'reset-b', name: 'Проєкт B' })).id
+    await owner
+      .insertInto('user')
+      .values([
+        { id: 'member', name: 'Олена', email: 'Member@example.test' },
+        { id: 'admin', name: 'Адміністратор', email: 'admin@example.test' },
+      ])
+      .execute()
+    // Ссылки, записанные до миграции.
+    const links = [
+      { project_id: project, source: 'pipedrive', entity_type: 'user', entity_id: 'member' },
+      { project_id: other, source: 'pipedrive', entity_type: 'user', entity_id: 'member' },
+      { project_id: project, source: 'other', entity_type: 'user', entity_id: 'admin' },
+      { project_id: project, source: 'pipedrive', entity_type: 'deal', entity_id: 'member' },
+    ]
+    await owner
+      .insertInto('external_link')
+      .values(links.map((row) => ({ ...row, external_id: '31' })))
+      .execute()
     await migrateTo(MIGRATION)
     const password = randomBytes(16).toString('hex')
     await sql`create role ${sql.id(APP_USER)} login password ${sql.lit(password)} in role alpi_app`.execute(
@@ -66,15 +102,6 @@ describe('уведомление о сбросе входа (0084_sign_in_reset_
     url.username = APP_USER
     url.password = password
     app = createDb(url.href)
-    project = (await createProject(owner, { code: 'reset-a', name: 'Проєкт A' })).id
-    other = (await createProject(owner, { code: 'reset-b', name: 'Проєкт B' })).id
-    await owner
-      .insertInto('user')
-      .values([
-        { id: 'member', name: 'Олена', email: 'member@example.test' },
-        { id: 'admin', name: 'Адміністратор', email: 'admin@example.test' },
-      ])
-      .execute()
     for (const project_id of [project, other]) {
       const role = await owner
         .selectFrom('role')
@@ -119,10 +146,52 @@ describe('уведомление о сбросе входа (0084_sign_in_reset_
     await expect(insert({}, other)).rejects.toThrow(/row-level security/)
   })
 
+  it('email в Pipedrive: у прежних ссылок `user` — email учётной записи; у других записей его нет; чужой проект его не видит', async () => {
+    const links = (db: Kysely<Database>) =>
+      db
+        .selectFrom('external_link')
+        .select(['project_id', 'source', 'entity_type', 'source_email'])
+        .where('source_email', 'is not', null)
+        .orderBy('project_id')
+        .execute()
+    const link = { source: 'pipedrive', entity_type: 'user', source_email: 'member@example.test' }
+    expect(await links(owner)).toEqual(
+      [project, other].sort().map((project_id) => ({ ...link, project_id })),
+    )
+    expect(await withProject(app, project, links)).toEqual([{ ...link, project_id: project }])
+    await expect(
+      owner
+        .updateTable('external_link')
+        .set({ source_email: 'x@example.test' })
+        .where('entity_type', '=', 'deal')
+        .execute(),
+    ).rejects.toThrow(/external_link_source_email_user/)
+  })
+
+  it('принятый код — один раз на человека; роль приложения пишет и удаляет, но не меняет; email по-прежнему один на всех', async () => {
+    const code = { user_id: 'member', code_hash: 'a'.repeat(64), accepted_at: Date.now() }
+    const add = (values: typeof code) => app.insertInto('accepted_code').values(values).execute()
+    await add(code)
+    await expect(add(code)).rejects.toThrow(/accepted_code_pkey/)
+    await add({ ...code, user_id: 'admin' })
+    await expect(sql`update accepted_code set accepted_at = 0`.execute(app)).rejects.toThrow(
+      /permission denied/,
+    )
+    await app.deleteFrom('accepted_code').where('user_id', '=', 'admin').execute()
+    await expect(
+      owner
+        .insertInto('user')
+        .values({ id: 'twin', name: 'Двійник', email: 'admin@example.test' })
+        .execute(),
+    ).rejects.toThrow(/user_email_key/)
+  })
+
   it('откат удаляет только этот вид и возвращает проверки 0083; повторно применяется', async () => {
     await insert({ kind: 'task_assigned', count: 2 })
     await migrateTo(before)
     expect(await checks()).toEqual(previous)
+    expect(await shape()).toEqual(previousShape)
+    expect(previousShape).toMatchObject({ constraint: true, linkEmail: false, codes: false })
     const left = await owner.selectFrom('notification').select('kind').execute()
     expect(left).toEqual([{ kind: 'task_assigned' }])
     await migrateTo(MIGRATION)

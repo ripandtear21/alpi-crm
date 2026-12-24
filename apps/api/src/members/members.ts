@@ -114,13 +114,15 @@ const CODE = /^\d{6}$/
 /**
  * Код второго фактора того, кто меняет (тикет crm-build/31): null — верен, иначе готовый отказ.
  * Проверяет Better Auth, неверные коды ограничены вместе с кодами на его же страницах
- * (auth/attempt-limit.ts). До блокировок в базе: предел попыток может подождать.
+ * (auth/attempt-limit.ts). Принятый код второй раз не подходит (auth/accepted-codes.ts), даже если
+ * действие потом отклонено. До блокировок в базе: предел попыток может подождать.
  */
 async function refuseCode(c: Ctx, auth: Auth, code: unknown) {
   if (typeof code !== 'string' || !CODE.test(code)) return invalid(c, 'code')
   const checked = await auth.confirmCode(c.req.raw, c.get('session').user.id, code)
   if (checked === 'ok') return null
   if (checked === 'invalid') return fail(c, 403, 'SECOND_FACTOR_INVALID')
+  if (checked === 'used') return fail(c, 403, 'SECOND_FACTOR_USED')
   c.header('Retry-After', checked.retryAfter)
   return c.json({ code: 'TOO_MANY_ATTEMPTS' satisfies MemberErrorCode }, 429)
 }
@@ -213,7 +215,7 @@ export function membersRoutes({ auth }: MembersDeps) {
         respond(c, await enableMember(memberContext(c), c.req.param('userId'))),
       )
       // Временный пароль перенесённому из Pipedrive участнику без пароля (тикет
-      // crm-pipedrive-sync/06). Только сессия: без отметки apiKeyRoute ключ API получает 403.
+      // crm-pipedrive-sync/06) — только администратор, как и сброс входа (roles/guard.ts, (е)). Только сессия: без отметки apiKeyRoute ключ API получает 403.
       .post('/:userId/temporary-password', requirePermission('users_roles', 'edit'), async (c) => {
         const outcome = await issueTemporaryPassword(memberContext(c), auth, c.req.param('userId'))
         if (!outcome.ok) return fail(c, outcome.status, outcome.code)

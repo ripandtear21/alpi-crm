@@ -266,6 +266,8 @@ const tablesOfMigration = [
   'intake_source_field',
   // 0083_webinar_views_of_contact
   'webinar_view',
+  // 0084_sign_in_reset_notice
+  'accepted_code',
 ]
 
 describe('схема и изоляция проектов', () => {

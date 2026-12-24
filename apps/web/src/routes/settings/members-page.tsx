@@ -259,7 +259,8 @@ function MembersEditor({
                 teams={teams.data}
                 roleName={roleName}
                 editable={editable(member)}
-                accountEditable={editable(member) && member.userId !== rights.userId}
+                nameEditable={editable(member) && member.userId !== rights.userId}
+                signInEditable={rights.isAdmin && member.userId !== rights.userId}
                 teamEditable={rights.isAdmin}
                 transferable={transferable(member)}
                 pending={change.isPending}
@@ -326,6 +327,7 @@ function MembersEditor({
         <MemberProfileDialog
           key={accountOwner.userId}
           member={accountOwner}
+          emailEditable={rights.isAdmin}
           errorText={errorText}
           onSave={async (profile) => {
             await api.updateProfile(projectId, accountOwner.userId, profile)
@@ -427,7 +429,8 @@ function MemberRow({
   teams,
   roleName,
   editable,
-  accountEditable,
+  nameEditable,
+  signInEditable,
   teamEditable,
   transferable,
   pending,
@@ -444,10 +447,12 @@ function MemberRow({
   roles: RoleSummary[]
   teams: TeamSummary[]
   roleName: (role: RoleSummary) => string
-  /** Роль, приём новых сделок, отключение и временный пароль. */
+  /** Роль, приём новых сделок и отключение. */
   editable: boolean
-  /** Имя, email и сброс входа: то же, что `editable`, но не себе. */
-  accountEditable: boolean
+  /** Имя: то же, что `editable`, но не себе. */
+  nameEditable: boolean
+  /** Email, сброс входа и временный пароль: только администратор и не себе (guard.ts). */
+  signInEditable: boolean
   teamEditable: boolean
   /** Есть что передать, или передача уже идёт. */
   transferable: boolean
@@ -472,16 +477,19 @@ function MemberRow({
       <th scope="row">
         {member.name}
         <span className="members__email">{member.email}</span>
-        {accountEditable && (
+        {nameEditable && (
           <div className="members__actions">
             <Button
               size="sm"
               type="button"
               disabled={pending}
-              aria-label={t('members.account.editOf', { name: who })}
+              aria-label={t(
+                signInEditable ? 'members.account.editOf' : 'members.account.editNameOf',
+                { name: who },
+              )}
               onClick={() => onAccount('profile')}
             >
-              {t('members.account.edit')}
+              {t(signInEditable ? 'members.account.edit' : 'members.name')}
             </Button>
           </div>
         )}
@@ -590,7 +598,7 @@ function MemberRow({
               {t('members.keys.open')}
             </Button>
           )}
-          {editable && !member.disabled && !member.hasPassword && (
+          {signInEditable && !member.disabled && !member.hasPassword && (
             <Button
               size="sm"
               type="button"
@@ -601,7 +609,7 @@ function MemberRow({
               {t('members.issuePassword')}
             </Button>
           )}
-          {accountEditable && !member.disabled && member.hasPassword && (
+          {signInEditable && !member.disabled && member.hasPassword && (
             <Button
               size="sm"
               type="button"

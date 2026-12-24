@@ -497,6 +497,7 @@ describe('upsertUser и ensureMember', () => {
     expect(synced).toEqual({
       pipedriveId: pd.id,
       userId: existing.id,
+      email,
       active: true,
       created: false,
     })
@@ -701,27 +702,13 @@ describe('upsertUser и ensureMember', () => {
       { external_id: String(owner.id), source: 'pipedrive' },
     ])
 
-    // id Pipedrive уже связан с другим пользователем CRM (email в Pipedrive сменили на чужой) —
-    // UNKNOWN_USER.
+    // id Pipedrive уже связан с другим пользователем CRM — UNKNOWN_USER, не ошибка.
     const third = await upsertOk(pdUser())
-    const thirdRow = await userRow(third.userId)
-    const moved = await upsertOk({ ...owner, email: thirdRow?.email ?? '' })
-    expect(moved.userId).toBe(third.userId)
-    expect(await ensure(project, moved)).toMatchObject({
+    expect(await ensure(project, { ...ownerSynced, userId: third.userId })).toMatchObject({
       userId: null,
       issue: { code: 'UNKNOWN_USER', projectId: project.id, blocking: true },
     })
-    expect(await memberOf(project, moved.userId)).toEqual([])
-
-    // Email в Pipedrive сменили на новый: прежняя связь находит того же человека (тикет
-    // crm-build/31), второй учётной записи нет.
-    const renamed = await upsertOk({ ...owner, email: `renamed-${owner.id}@example.test` })
-    expect(renamed).toMatchObject({ userId: ownerSynced.userId, created: false })
-    expect(await usersWithEmail(`renamed-${owner.id}@example.test`)).toEqual([])
-    expect(await ensure(project, renamed)).toEqual({ userId: ownerSynced.userId, issue: null })
-    expect(await userLinks(project, ownerSynced.userId)).toEqual([
-      { external_id: String(owner.id), source: 'pipedrive' },
-    ])
+    expect(await memberOf(project, third.userId)).toEqual([])
 
     // Оба конфликта сразу: id связан с одним пользователем, пользователь — с другим id.
     const other = await upsertOk(pdUser())
@@ -729,6 +716,96 @@ describe('upsertUser и ensureMember', () => {
     expect(
       await ensure(project, { ...ownerSynced, userId: other.userId, created: false }),
     ).toMatchObject({ userId: null, issue: { code: 'UNKNOWN_USER', projectId: project.id } })
+  })
+
+  describe('email сменили у уже связанного пользователя Pipedrive (тикет crm-build/31)', () => {
+    const openUnknown = async (pipedriveId: number) =>
+      (await issuesOf(pipedriveId)).filter((i) => i.code === 'UNKNOWN_USER' && !i.resolved_at)
+    /** Администратор меняет email в CRM (members/service.ts). */
+    const changeEmail = (userId: string, email: string) =>
+      sync.owner.updateTable('user').set({ email }).where('id', '=', userId).execute()
+    const linkEmails = async (pipedriveId: number) => {
+      const rows = await sync.owner
+        .selectFrom('external_link')
+        .select('source_email')
+        .where('entity_type', '=', 'user')
+        .where('external_id', '=', String(pipedriveId))
+        .execute()
+      return rows.map((row) => row.source_email)
+    }
+    /** Пользователь Pipedrive, связанный в обоих проектах. */
+    async function linkedUser() {
+      const pd = pdUser()
+      const synced = await upsertOk(pd)
+      for (const project of [sync.projects.a, sync.projects.b]) await ensure(project, synced)
+      expect(await linkEmails(pd.id)).toEqual([pd.email, pd.email])
+      return { pd, userId: synced.userId }
+    }
+
+    it('место в Pipedrive отдали новому человеку — UNKNOWN_USER в каждом проходе: прежнему сотруднику ничего не пишется, чужая и новая учётные записи не берутся', async () => {
+      const { pd, userId } = await linkedUser()
+      const third = await crmUser(`third-${pd.id}@example.test`)
+      const before = await userRow(userId)
+      const accounts = await sync.owner.selectFrom('user').select('id').execute()
+      for (const email of [`new-${pd.id}@example.test`, `third-${pd.id}@example.test`]) {
+        // Второй проход не принимает новый email за прежний.
+        for (let i = 0; i < 2; i += 1) {
+          expect(await upsert({ ...pd, email, name: 'Нова людина', active: false })).toBeNull()
+          expect(await openUnknown(pd.id)).toEqual([
+            expect.objectContaining({ project_id: null, blocking: true }),
+          ])
+        }
+      }
+      expect(await userRow(userId)).toEqual(before)
+      expect(await sync.owner.selectFrom('user').select('id').execute()).toHaveLength(
+        accounts.length,
+      )
+      expect(await userLinks(sync.projects.a, third.id)).toEqual([])
+      expect(await linkEmails(pd.id)).toEqual([pd.email, pd.email])
+      // Email вернули — прежняя учётная запись, проблема закрыта.
+      expect((await upsertOk(pd)).userId).toBe(userId)
+      expect(await openUnknown(pd.id)).toEqual([])
+    })
+
+    it('email сменили в CRM, а освободившийся отдали другому человеку — связь держится, записи — прежнему', async () => {
+      const pd = pdUser()
+      const { userId } = await upsertOk(pd)
+      await ensure(sync.projects.a, await upsertOk(pd))
+      await changeEmail(userId, `ivan-${pd.id}@example.test`)
+      expect((await upsertOk(pd)).userId).toBe(userId)
+      const petro = await crmUser(pd.email ?? '')
+      const synced = await upsertOk(pd)
+      expect(synced).toMatchObject({ userId, created: false })
+      // И в проекте, где связи ещё не было.
+      expect(await ensure(sync.projects.b, synced)).toEqual({ userId, issue: null })
+      expect(await memberOf(sync.projects.b, petro.id)).toEqual([])
+      expect(await linkEmails(pd.id)).toEqual([pd.email, pd.email])
+    })
+
+    it('email сменили и в CRM, и в Pipedrive — тот же человек; новый email запоминается во всех проектах', async () => {
+      const { pd, userId } = await linkedUser()
+      const email = `both-${pd.id}@example.test`
+      expect(await upsert({ ...pd, email })).toBeNull()
+      await changeEmail(userId, email)
+      expect((await upsertOk({ ...pd, email })).userId).toBe(userId)
+      expect(await openUnknown(pd.id)).toEqual([])
+      expect(await linkEmails(pd.id)).toEqual([email, email])
+      // Дальше прежним считается уже он.
+      await changeEmail(userId, `crm-${pd.id}@example.test`)
+      expect((await upsertOk({ ...pd, email })).userId).toBe(userId)
+      expect(await upsert(pd)).toBeNull()
+    })
+
+    it('ссылка без email (записана до миграции 0084): тот же email — тот же человек, и он запоминается', async () => {
+      const { pd, userId } = await linkedUser()
+      await sync.owner
+        .updateTable('external_link')
+        .set({ source_email: null })
+        .where('external_id', '=', String(pd.id))
+        .execute()
+      expect((await upsertOk(pd)).userId).toBe(userId)
+      expect(await linkEmails(pd.id)).toEqual([pd.email, pd.email])
+    })
   })
 })
 

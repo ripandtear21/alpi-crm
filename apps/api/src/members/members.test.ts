@@ -1210,7 +1210,13 @@ describe('участники проекта', () => {
 
     it('синхронизация заводит участие во «Франче», пока администратор только ALPI выдаёт пароль, — выдача ждёт её и получает 403 MEMBER_IN_OTHER_PROJECTS', async () => {
       const user = await transferred([projectId])
-      const synced = { pipedriveId, userId: user.id, active: true, created: false }
+      const synced = {
+        pipedriveId,
+        userId: user.id,
+        email: user.email,
+        active: true,
+        created: false,
+      }
       const alpiAdmin = await newMember('admin')
       let release = () => {}
       const released = new Promise<void>((resolve) => {
@@ -1255,7 +1261,7 @@ describe('участники проекта', () => {
       })
       if (!x) throw new Error('администратор не сопоставлен')
       const user = await transferred([projectId])
-      const b = { pipedriveId, userId: user.id, active: true, created: false }
+      const b = { pipedriveId, userId: user.id, email: user.email, active: true, created: false }
       let release = () => {}
       const released = new Promise<void>((resolve) => {
         release = resolve

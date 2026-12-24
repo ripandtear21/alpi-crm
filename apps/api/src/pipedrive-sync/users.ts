@@ -26,8 +26,10 @@ import {
 // Пользователи Pipedrive (тикет crm-pipedrive-sync/06; spec.md, «Запись»; ADR 0008).
 //
 // - Учётная запись CRM (`"user"`) — общая для всех проектов (ADR 0001) и сопоставляется по
-//   email, а если его сменили — по прежней ссылке `user`. Нет такой — синхронизация заводит её без строки `account`: войти нельзя до дня
-//   перехода (или до временного пароля администратора, POST /members/:userId/temporary-password).
+//   email. Уже связанный id остаётся за своей учётной записью, пока email в Pipedrive прежний: в CRM
+//   его мог сменить администратор (linkedAccount). Нет такой — синхронизация заводит её без строки
+//   `account`: войти нельзя до дня перехода (или до временного пароля администратора,
+//   POST /members/:userId/temporary-password).
 // - «Создан синхронизацией» = у учётной записи нет строки `account`: все другие пути (Better Auth,
 //   createMember, create-owner) создают её сразу с паролем. Только такую учётную запись
 //   синхронизация блокирует (`banned`), когда пользователь отключён в Pipedrive, и разблокирует,
@@ -72,6 +74,8 @@ export interface SyncedUser {
   pipedriveId: number
   /** id учётной записи CRM (`user.id`). */
   userId: string
+  /** Email в Pipedrive: его запомнит ссылка `user`. */
+  email: string
   active: boolean
   /** Учётную запись завёл этот вызов upsertUser. */
   created: boolean
@@ -110,76 +114,98 @@ export async function fetchUsers(client: PipedriveClient): Promise<PipedriveUser
   })
 }
 
+/** Ссылка `user` в одном из проектов. */
+interface UserLink {
+  projectId: string
+  /** Учётная запись CRM. */
+  userId: string
+  pipedriveId: string
+  /** Email в Pipedrive при последнем сопоставлении, в нижнем регистре; null — неизвестен. */
+  email: string | null
+}
+
 /**
- * Ссылки `user` учётной записи `userId` и id `pipedriveId` во всех проектах:
- * - `conflict` — учётная запись хоть в одном проекте связана с другим id Pipedrive, или id
- *   `pipedriveId` — с другой учётной записью (тот же конфликт, что ensureMember видит в одном
- *   проекте; email в Pipedrive сменили на чужой);
- * - `linked` — конфликта нет, и хоть в одном проекте ссылка id `pipedriveId` указывает на `userId`;
- * - `none` — ссылок нет.
+ * Ссылки `user` id Pipedrive `pipedriveIds` (и учётной записи `userId`) во всех проектах.
  *
  * Ссылки `external_link` живут в проектах (RLS по app.project_id), поэтому транзакция по очереди
  * переключается на каждый проект (как deniedInOtherProjects в members/service.ts), а после
  * проверки снимает проект.
  */
-async function userLinkState(
+async function userLinks(
   trx: Transaction<Database>,
-  userId: string,
-  pipedriveId: number,
-): Promise<'conflict' | 'linked' | 'none'> {
-  const externalId = String(pipedriveId)
+  pipedriveIds: readonly number[],
+  userId?: string,
+): Promise<UserLink[]> {
   const projects = await trx.selectFrom('project').select('id').orderBy('id').execute()
-  let state: 'conflict' | 'linked' | 'none' = 'none'
+  const links: UserLink[] = []
   for (const { id } of projects) {
     await setTransactionProject(trx, id)
     const rows = await trx
       .selectFrom('external_link')
-      .select(['entity_id', 'external_id'])
+      .select([
+        'project_id as projectId',
+        'entity_id as userId',
+        'external_id as pipedriveId',
+        'source_email as email',
+      ])
       .where('project_id', '=', id)
-      .where('entity_type', '=', 'user')
+      .where('entity_type', '=', USER_ENTITY)
       .where('source', '=', PIPEDRIVE_SOURCE)
-      .where((eb) => eb.or([eb('entity_id', '=', userId), eb('external_id', '=', externalId)]))
+      .where((eb) => {
+        const byId = eb('external_id', 'in', pipedriveIds.map(String))
+        return userId === undefined ? byId : eb.or([byId, eb('entity_id', '=', userId)])
+      })
       .execute()
-    if (rows.some((row) => row.entity_id !== userId || row.external_id !== externalId)) {
-      state = 'conflict'
-      break
-    }
-    if (rows.length > 0) state = 'linked'
+    links.push(...rows)
   }
   await setTransactionProject(trx, '')
-  return state
+  return links
 }
 
 /**
- * Учётные записи, с которыми id Pipedrive `pipedriveIds` уже связаны хоть в одном проекте (тикет
- * crm-build/31): email в CRM мог сменить администратор, и по email человека не найти. Связан в
- * разных проектах с разными — берётся первый проект: конфликт в остальных назовёт ensureMember.
- * Транзакция переключается по проектам, как в userLinkState.
+ * Чья учётная запись у пользователя Pipedrive с адресом `email`, если его id уже связан (`links` —
+ * ссылки этого id): undefined — не связан, решает email; null — непонятно чья, `UNKNOWN_USER`.
+ *
+ * `byEmail` — учётная запись с этим email. Связанный id другому человеку по email не отдаётся (тикет
+ * crm-build/31): либо email — у самой связанной записи, либо в Pipedrive он не менялся, а сменил его
+ * администратор в CRM. Сменился в Pipedrive — на этом месте может быть уже другой человек.
  */
-export async function linkedAccounts(
+function linkedAccount(
+  links: readonly UserLink[],
+  email: string,
+  byEmail: string | undefined,
+): string | null | undefined {
+  if (links.length === 0) return undefined
+  const link =
+    links.find((item) => item.userId === byEmail) ?? links.find((item) => item.email === email)
+  return link?.userId ?? null
+}
+
+/** Учётные записи пользователей Pipedrive `users`, как их найдёт upsertUser; ничего не пишет. */
+export async function findAccounts(
   trx: Transaction<Database>,
-  pipedriveIds: readonly number[],
+  users: readonly PipedriveUser[],
 ): Promise<Map<number, string>> {
-  const found = new Map<number, string>()
-  if (pipedriveIds.length === 0) return found
-  const projects = await trx.selectFrom('project').select('id').orderBy('id').execute()
-  for (const { id } of projects) {
-    await setTransactionProject(trx, id)
-    const rows = await trx
-      .selectFrom('external_link')
-      .select(['entity_id', 'external_id'])
-      .where('project_id', '=', id)
-      .where('entity_type', '=', 'user')
-      .where('source', '=', PIPEDRIVE_SOURCE)
-      .where('external_id', 'in', pipedriveIds.map(String))
-      .execute()
-    for (const row of rows) {
-      const pipedriveId = Number(row.external_id)
-      if (!found.has(pipedriveId)) found.set(pipedriveId, row.entity_id)
-    }
-  }
-  await setTransactionProject(trx, '')
-  return found
+  const known = users.flatMap(({ id, email }) => (email === null ? [] : [{ id, email }]))
+  if (known.length === 0) return new Map()
+  const emails = known.map((user) => user.email)
+  const accounts = await trx
+    .selectFrom('user')
+    .select(['id', sql<string>`lower(email)`.as('email')])
+    .where(sql<string>`lower(email)`, 'in', emails)
+    .execute()
+  const byEmail = new Map(accounts.map((account) => [account.email, account.id]))
+  const ids = known.map((user) => user.id)
+  const links = await userLinks(trx, ids)
+  return new Map(
+    known.flatMap(({ id, email }) => {
+      const own = byEmail.get(email)
+      const linksOfId = links.filter((link) => link.pipedriveId === String(id))
+      const linked = linkedAccount(linksOfId, email, own)
+      const userId = linked === undefined ? own : linked
+      return userId ? [[id, userId]] : []
+    }),
+  )
 }
 
 /** Проход синхронизации (загрузка, опрос, сверка — entities.ts), а не отдельный вызов. */
@@ -194,14 +220,15 @@ export interface UpsertUserOptions {
 
 /**
  * Учётная запись CRM пользователя Pipedrive по email: есть — берётся (имя, email и пароль не
- * меняются). Нет — берётся та, с которой этот id Pipedrive уже связан (тикет crm-build/31: email
- * сменили в CRM или в Pipedrive); нет и такой — создаётся без пароля. Без email — проблема аккаунта `UNKNOWN_USER`
- * (блокирующая для записей пользователя) и null. Новый активный пользователь — проблема
- * `NEW_USER` (не блокирующая: роль решает администратор).
+ * меняются), нет — создаётся без пароля. Этот id Pipedrive уже связан — берётся его учётная запись
+ * (`linkedAccount`, тикет crm-build/31). Без email или сменился в Pipedrive у связанного id — проблема
+ * аккаунта `UNKNOWN_USER` (блокирующая для записей пользователя) и null. Новый активный пользователь —
+ * проблема `NEW_USER` (не блокирующая: роль решает администратор).
  *
  * Блокировку (`banned`) синхронизация ставит и снимает только у учётной записи без пароля, не
  * администратора системы (isSystemOwner: `admin` среди ролей через запятую) и без конфликта
- * ссылок (`userLinkState`).
+ * ссылок: ни эта учётная запись, ни этот id Pipedrive ни в одном проекте не связаны с другими (тот же
+ * конфликт, что ensureMember видит в одном проекте).
  * С флагом `memberships` смена блокировки — это и смена состояния пользователя (тикет 16, долг 2;
  * правило ревью круга 1): в той же транзакции участия переключаются (`switchMemberships`), но
  * только у учётной записи, на которую указывает ссылка `user` этого id Pipedrive. Нет смены — нет
@@ -220,21 +247,27 @@ export async function upsertUser(
 ): Promise<SyncedUser | null> {
   const key = { entity: USER_ENTITY, pipedriveId: pdUser.id, projectId: null }
   const { email } = pdUser
-  if (email === null) {
+  const unknown = async () => {
     await raiseIssue(db, { ...key, code: 'UNKNOWN_USER', blocking: true })
     return null
   }
+  if (email === null) return unknown()
   const outcome = await db.transaction().execute(async (trx) => {
     const banned = !pdUser.active
     // Строка блокируется: временный пароль (members/service.ts) блокирует её же, а пароль
     // lockAccount читает уже после блокировки — пароль не появится между проверкой account и
     // блокировкой учётной записи.
     const findExisting = () => lockAccount(trx, { email })
-    let existing = await findExisting()
-    if (!existing) {
-      const linked = (await linkedAccounts(trx, [pdUser.id])).get(pdUser.id)
-      if (linked !== undefined) existing = await lockAccount(trx, { id: linked })
-    }
+    const links = await userLinks(trx, [pdUser.id])
+    const byEmail = await trx
+      .selectFrom('user')
+      .select('id')
+      .where(sql<string>`lower(email)`, '=', email)
+      .executeTakeFirst()
+    const linked = linkedAccount(links, email, byEmail?.id)
+    if (linked === null) return null
+    let existing = linked ? await lockAccount(trx, { id: linked }) : await findExisting()
+    if (linked) await rememberEmail(trx, links, linked, email)
     if (!existing) {
       const inserted = await trx
         .insertInto('user')
@@ -245,19 +278,22 @@ export async function upsertUser(
           banned,
           ban_reason: banned ? SYNC_BAN_REASON : null,
         })
-        .onConflict((oc) => oc.column('email').doNothing())
+        // Уникальность email держит частичный индекс (миграция 0084): условие — его.
+        .onConflict((oc) => oc.column('email').where('email', 'is not', null).doNothing())
         .returning('id')
         .executeTakeFirst()
       if (inserted) {
         // В транзакции создания: при повторе после обрыва учётная запись уже не новая.
         if (!banned) await raiseIssue(trx, { ...key, code: 'NEW_USER', blocking: false })
-        return { synced: { pipedriveId: pdUser.id, userId: inserted.id, created: true }, ...SAME }
+        const synced = { pipedriveId: pdUser.id, userId: inserted.id, email, created: true }
+        return { synced, ...SAME }
       }
       // Учётную запись с этим email успели создать между поиском и вставкой.
       existing = await findExisting()
       if (!existing) throw new Error('учётная запись с этим email пропала в той же транзакции')
     }
-    const synced = { pipedriveId: pdUser.id, userId: existing.id, created: false }
+    const { id: userId } = existing
+    const synced = { pipedriveId: pdUser.id, userId, email, created: false }
     if (existing.hasPassword || isSystemOwner(existing))
       return { synced, ...SAME, keepsAccess: true }
     const ban = banned && !existing.banned
@@ -265,17 +301,18 @@ export async function upsertUser(
     if (!ban && !unban) return { synced, ...SAME }
     // Чужую учётную запись (конфликт ссылок, п. 4 тикета 06 — ensureMember вернёт UNKNOWN_USER)
     // не блокирует и не разблокирует.
-    const links = await userLinkState(trx, existing.id, pdUser.id)
-    if (links === 'conflict') return { synced, ...SAME }
+    const related = await userLinks(trx, [pdUser.id], userId)
+    const own = (link: UserLink) => link.userId === userId && link.pipedriveId === String(pdUser.id)
+    if (!related.every(own)) return { synced, ...SAME }
     await trx
       .updateTable('user')
       .set({ banned: ban, ban_reason: ban ? SYNC_BAN_REASON : null, updated_at: sql`now()` })
-      .where('id', '=', existing.id)
+      .where('id', '=', userId)
       .execute()
-    if (options.memberships && links === 'linked')
-      await switchMemberships(trx, existing.id, ban, key)
+    if (options.memberships && related.length > 0) await switchMemberships(trx, userId, ban, key)
     return { synced, ...SAME }
   })
+  if (outcome === null) return unknown()
   const synced: SyncedUser = { ...outcome.synced, active: pdUser.active }
   await resolveIssue(db, { ...key, code: 'UNKNOWN_USER' })
   if (options.memberships && outcome.keepsAccess) {
@@ -284,6 +321,28 @@ export async function upsertUser(
     else await raiseIssue(db, { ...issue, blocking: false })
   }
   return synced
+}
+
+/** Email сменили и в CRM, и в Pipedrive: ссылки `links` на учётную запись `userId` помнят новый. */
+async function rememberEmail(
+  trx: Transaction<Database>,
+  links: readonly UserLink[],
+  userId: string,
+  email: string,
+): Promise<void> {
+  const stale = links.filter((link) => link.userId === userId && link.email !== email)
+  for (const { projectId, pipedriveId } of stale) {
+    await setTransactionProject(trx, projectId)
+    await trx
+      .updateTable('external_link')
+      .set({ source_email: email, updated_at: sql`now()` })
+      .where('project_id', '=', projectId)
+      .where('entity_type', '=', USER_ENTITY)
+      .where('source', '=', PIPEDRIVE_SOURCE)
+      .where('external_id', '=', pipedriveId)
+      .execute()
+  }
+  if (stale.length > 0) await setTransactionProject(trx, '')
 }
 
 /**
@@ -478,7 +537,7 @@ export async function ensureMember(
       problem = issue('MEMBER_NOT_DISABLED', false)
     }
   }
-  await link(trx, 'user', user.userId, user.pipedriveId)
+  await link(trx, 'user', user.userId, user.pipedriveId, user.email)
   return { userId: user.userId, issue: problem }
 }
 

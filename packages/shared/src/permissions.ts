@@ -363,3 +363,5 @@ export type RolesErrorCode =
   | 'OWN_MEMBERSHIP'
   /** Команды и их состав меняет только администратор проекта. */
   | 'TEAMS_ADMIN_ONLY'
+  /** Вход участника (сброс, email, временный пароль) меняет только администратор проекта. */
+  | 'SIGN_IN_ADMIN_ONLY'

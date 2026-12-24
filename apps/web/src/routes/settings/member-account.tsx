@@ -138,13 +138,20 @@ export function ResetSignInDialog({
   )
 }
 
-/** Имя и email; поле кода появляется, когда email другой. */
+/**
+ * Имя и email; поле кода появляется, когда email другой. Без права менять вход (`emailEditable`) —
+ * только имя.
+ */
 export function MemberProfileDialog({
   member,
+  emailEditable,
   errorText,
   onSave,
   onClose,
-}: AccountDialogProps & { onSave: (change: MemberProfileRequest) => Promise<void> }) {
+}: AccountDialogProps & {
+  emailEditable: boolean
+  onSave: (change: MemberProfileRequest) => Promise<void>
+}) {
   const { t } = useTranslation('settings')
   // Как было при открытии: список участников может перечитаться, пока окно открыто.
   const [initial] = useState({ name: member.name, email: member.email })
@@ -156,7 +163,9 @@ export function MemberProfileDialog({
   const newEmail = email.trim().toLowerCase() !== initial.email.toLowerCase()
   return (
     <AccountDialog
-      title={t('members.account.editOf', { name: initial.name || initial.email })}
+      title={t(emailEditable ? 'members.account.editOf' : 'members.account.editNameOf', {
+        name: initial.name || initial.email,
+      })}
       submit={t('members.account.save')}
       disabled={!newName && !newEmail}
       errorText={(error) =>
@@ -182,17 +191,19 @@ export function MemberProfileDialog({
           onChange={(event) => setName(event.target.value)}
         />
       </Field>
-      <Field label={t('members.email')}>
-        <Input
-          size="sm"
-          type="email"
-          autoComplete="off"
-          required
-          maxLength={254}
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-        />
-      </Field>
+      {emailEditable && (
+        <Field label={t('members.email')}>
+          <Input
+            size="sm"
+            type="email"
+            autoComplete="off"
+            required
+            maxLength={254}
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+        </Field>
+      )}
       {newEmail && (
         <>
           <p>{t('members.account.emailHint')}</p>
