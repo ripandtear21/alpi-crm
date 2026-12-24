@@ -357,3 +357,25 @@ Code: `apps/web/src/routes/settings/members-page.tsx:207-220` · key lines: 212,
 5. Человеку сменили email в CRM, а его старый email отдали новому сотруднику. Кому достанутся сделки из Pipedrive?
    - Ответ: прежнему. В Pipedrive email не менялся, поэтому связь действует, хотя по email нашёлся бы другой.
    - Строки: `apps/api/src/pipedrive-sync/users.ts:173-182`
+
+## 16. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Узкая перепроверка исправлений после 09b059e5: все четыре пункта сделаны, новых ошибок уровня high и med нет.
+>
+> Act on: none
+> CI: прогон 51581717485 на fe6d2ae1 — зелёный.
+>
+> Could not verify: падение тестов блокировки на прежнем коде — со слов исполнителя
+> Consider: `pipedrive-sync/load-check.ts:123` и `docs/setup/pipedrive-sync.md:447` — у `UNKNOWN_USER` назвать вторую причину: email сменили в Pipedrive (в crm-pipedrive-sync/39)
+> Noted: `members/service.ts:803` — `known_device` удаляется раньше `session`, при смене пароля в тот же миг возможен отказ по времени ожидания; `view-settings.ts:199` ищет человека только по email; роль автора не перечитывается под блокировкой, было до ветки
+> Dismissed: полная блокировка строки `user` при смене email — даёт новую взаимную блокировку, вместо неё частичный индекс
+> Review depth: low — узкая перепроверка, scale 2026-12
+> Review tokens: 69040
+
+Code: `docs/setup/pipedrive-sync.md:447-447` · key lines: 447
+
+```md
+| `UNKNOWN_USER` — у ответственного нет email | * | нет | добавить email в Pipedrive |
+```

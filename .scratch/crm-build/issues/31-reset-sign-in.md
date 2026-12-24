@@ -1,7 +1,8 @@
 # Сброс входа сотрудника, правка имени и email
 
 Type: task
-Status: open 2026-12-24T10:15Z
+Status: done 2026-12-24T12:16Z
+PR: #501
 Risk: high
 Blocked by: 30
 Source: пункт 26 и часть пункта 27 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -37,25 +38,33 @@ Source: пункт 26 и часть пункта 27 решения владел�
 - [ ] Тесты: сброс с паролем и вторым фактором; прежние сессия, пароль и коды не действуют; новый вход проходит до конца.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
   - evidence: test-run pass · после доработки: `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0, 53 теста · mac - · 0a89d89db67a2b2187b77864a3f0c8c6f98070a7
+  - evidence: review pass · PR #501 · - - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 - [ ] Тесты запретов: себе, владельцу системы, участнику чужого проекта, человеку с правами шире, без права, ключом API, с неверным кодом и после предела попыток.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
   - evidence: test-run pass · после доработки: `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0, 53 теста · mac - · 0a89d89db67a2b2187b77864a3f0c8c6f98070a7
+  - evidence: review pass · PR #501 · - - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 - [ ] Тесты имени и email: смена, занятый, другой регистр, сессии завершены.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
   - evidence: test-run pass · после доработки: `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0, 53 теста · mac - · 0a89d89db67a2b2187b77864a3f0c8c6f98070a7
+  - evidence: review pass · PR #501 · - - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 - [ ] Тест: временного пароля нет в журналах и в повторе запроса.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
   - evidence: test-run pass · после доработки: `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0, 53 теста · mac - · 0a89d89db67a2b2187b77864a3f0c8c6f98070a7
+  - evidence: review pass · PR #501 · - - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 - [ ] Тест гонки сброса с начатым входом.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0 · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
   - evidence: test-run pass · после доработки: `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0, 53 теста · mac - · 0a89d89db67a2b2187b77864a3f0c8c6f98070a7
+  - evidence: review pass · PR #501 · - - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 - [ ] Тест загрузки из Pipedrive после смены email.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/members/reset-sign-in.test.ts` exit 0, users.test.ts и history.test.ts из apps/api/src/pipedrive-sync — тоже · mac - · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
   - evidence: test-run pass · после доработки: users.test.ts и history.test.ts из apps/api/src/pipedrive-sync exit 0, 27 и 26 тестов · mac - · 0a89d89db67a2b2187b77864a3f0c8c6f98070a7
+  - evidence: review pass · PR #501 · - - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 - [ ] Снимки 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 28 снимков .scratch/crm-build/evidence/31-*.png, 390 и 1440 px, обе темы · mac dev · 6bfa2c4cd82a492b761ccd9ecd1b956b5ae90072
   - evidence: screenshot pass · ещё 12 снимков 31-{used-code,hr-row,hr-name}-*.png, 390 и 1440 px, обе темы · mac dev · 0a89d89db67a2b2187b77864a3f0c8c6f98070a7
+  - evidence: review pass · PR #501 · - - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51581717485 · ci - · fe6d2ae196a0bea6a6590d568b11b80efe066211
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: вход и чужая учётная запись), по снимкам — вид.
 

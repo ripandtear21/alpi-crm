@@ -1,7 +1,8 @@
 # Загрузка: товары, участники, поля, ссылки Drive и длинные заметки
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T12:16Z
+PR: #497
 Risk: high
 Blocked by: 35, crm-deals/22, crm-deals/23, crm-deals/24, crm-fields/10
 Source: пункты 7, 8 и 10 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -46,19 +47,27 @@ Source: пункты 7, 8 и 10 решения владельца 2026-12-24 (`.
 
 - [ ] Тесты товаров: процент, сумма, налог двух видов, 2,5, примечание; сменилась только скидка — строка обновилась; сумма сделки та же; вариация и отрицательная цена видны в итоге.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0, `pnpm vitest run apps/api/src/pipedrive-sync/load-lines.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
+  - evidence: review pass · PR #497 · - - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 - [ ] Тест: «Тип закриття» остался полем, скидки у товара нет.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-lines.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
+  - evidence: review pass · PR #497 · - - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 - [ ] Тесты участников: один (запроса нет), трое, счётчика нет, участник не записан, убран в Pipedrive, добавлен вручную, отказ по лимиту и продолжение.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-participants.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
+  - evidence: review pass · PR #497 · - - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 - [ ] Тесты должности, дня рождения, меток, мессенджеров, места, важности, ссылки Drive, заметки в 100 000 знаков и с таблицей.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0, то же с tasks, task-priority, notes, files · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
+  - evidence: review pass · PR #497 · - - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 - [ ] Повтор и опрос — `unchanged`; данные прежней загрузки перенесены из служебной таблицы без повторов.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deal-products.test.ts` exit 0, то же с load-lines, deal-participants, contacts, tasks, notes, files · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
+  - evidence: review pass · PR #497 · - - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 - [ ] Перебор обрывов (20 файлов `load-crash-*`) зелёный с новыми записями в подставных данных. Предел 360 точек не поднят; упёрлись — остановиться и написать управляющей сессии.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-crash-*.test.ts` exit 0, все 20 файлов по одному, точек 358, до перебазирования на #493 · mac - · ffd2f5ab
+  - evidence: review pass · PR #497 · - - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 - [ ] Сверка архива с CRM: «без следа» — 0; тест памяти загрузки (`load-memory.test.ts`) зелёный.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-memory.test.ts` exit 0, `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 52dc2b45313d6b652a66b200398a20bad154ce7b
+  - evidence: review pass · PR #497 · - - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51561406062 · ci - · 9b14cb273faa05879f6a0e270f080e068a6a7322
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: перенос данных, деньги, личные данные). Своего экрана нет, снимки — в crm-pipedrive-sync/37.
 
