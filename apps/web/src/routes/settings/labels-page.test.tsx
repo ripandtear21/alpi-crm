@@ -261,6 +261,45 @@ describe('экран меток сделок', () => {
     expect(screen.queryByText(/^Показати ще/)).toBeNull()
   })
 
+  it('«Нижче» на сотой строке: показано больше строк, метка и фокус на месте', async () => {
+    const many = Array.from({ length: 102 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    const permissions = fullPermissions()
+    permissions.actions.pipelines = ['edit']
+    const api = await renderAt('/settings/labels', {
+      api: fakeDealLabelsApi({ labels: many }),
+      permissions,
+    })
+    const rows = (await list()).children
+    expect(rows).toHaveLength(100)
+    const down = within(rows[99] as HTMLElement).getByRole('button', { name: 'Нижче: Мітка 100' })
+    // Запрос порядка держим: браузер снимает фокус с кнопки, которую отключили на время запроса.
+    let answer = () => {}
+    const asked = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const reorder = api.reorder
+    let requests = 0
+    api.reorder = async (...args) => {
+      requests++
+      await asked
+      return reorder(...args)
+    }
+    down.focus()
+    fireEvent.click(down)
+    const save = within(rows[0] as HTMLElement).getByRole('button', { name: 'Перейменувати' })
+    await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(true))
+    expect((down as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(down)
+    answer()
+    await waitFor(() => expect(rows[100]?.getAttribute('aria-label')).toBe('Мітка 100'))
+    expect(requests).toBe(1)
+    expect(rows[99]?.getAttribute('aria-label')).toBe('Мітка 101')
+    expect(down.isConnected).toBe(true)
+    expect(document.activeElement).toBe(down)
+  })
+
   it('три метки — без поиска', async () => {
     await renderAt('/settings/labels')
     await list()

@@ -18,6 +18,7 @@ import { axeViolations } from '../../../components/filter-menu/axe.ts'
 import { objectOf } from '../../../components/filter-menu/condition-row.tsx'
 import { fakeFilter } from '../../../components/filter-menu/fake-filter-menu-api.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { FormatProvider } from '../../../format/format-provider.tsx'
 import { createI18n } from '../../../i18n/index.ts'
 import { createAppRouter } from '../../../router.tsx'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
@@ -25,6 +26,7 @@ import { fakeHistoryApi } from '../../settings/history/fake-history-api.ts'
 import { HistoryApiProvider } from '../../settings/history/history-api.tsx'
 import { fakeDealsApi } from '../fake-deals-api.ts'
 import { type FakeListsApi, fakeDealRow, fakeListsApi, LIST_ME } from './fake-lists-api.ts'
+import { FilterEditor } from './filter-editor.tsx'
 
 // Поле «Мітки» в редакторе фильтра и колонка «Мітки» в списке сделок (тикет
 // crm-pipedrive-look/27): восемь операторов набора меток с подписями uk, выбор меток чипами,
@@ -200,6 +202,53 @@ describe('поле «Мітки» в редакторе фильтра (crm-pipe
       { field: 'labels', op: 'in', value: [HOT.id, VIP.id] },
     ])
   })
+
+  it.each([
+    {
+      language: 'uk' as const,
+      apply: 'Застосувати',
+      text: 'Забагато значень в одній умові: можна вибрати не більше 200.',
+    },
+    {
+      language: 'ru' as const,
+      apply: 'Применить',
+      text: 'Слишком много значений в одном условии: можно выбрать не больше 200.',
+    },
+  ])(
+    '201 метка в условии — сообщение о пределе, а не «заповніть значення» ($language)',
+    async ({ language, apply, text }) => {
+      const many = Array.from({ length: 201 }, (_, i) =>
+        dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+      )
+      const filter = { and: [{ field: 'labels', op: 'in', value: many.map((label) => label.id) }] }
+      render(
+        <I18nextProvider i18n={createI18n(language)}>
+          <QueryClientProvider client={new QueryClient()}>
+            <FormatProvider>
+              <FilterEditor
+                entity="deals"
+                open
+                value={filter as FilterGroup}
+                options={{
+                  labels: many.map((l) => ({ value: l.id, label: l.name, color: l.color })),
+                }}
+                onApply={() => {
+                  throw new Error('фильтр сверх предела применён')
+                }}
+                onClose={() => {}}
+                onSave={async () => {}}
+              />
+            </FormatProvider>
+          </QueryClientProvider>
+        </I18nextProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: apply }))
+      expect((await screen.findByRole('alert')).textContent).toBe(text)
+      // Одну сняли — сообщение ушло.
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Мітка 201' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+    },
+  )
 
   it('контакты: «Угода: Мітки» с метками проекта', async () => {
     const api = fakeListsApi()

@@ -5,14 +5,14 @@ import { createMigrator } from './migrate.ts'
 import { createProject } from './project.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
-// До 7 полей на карточке канбана (тикет crm-fields/10, миграция 0075_seven_card_fields): выбор,
+// До 7 полей на карточке канбана (тикет crm-fields/10, миграция 0074_seven_card_fields): выбор,
 // сделанный до миграции, остаётся; база принимает места 1…7; откат с занятым местом выше третьего
 // отказывает и ничего не меняет. Имена — выдуманные.
 
-const BEFORE = '0072_task_without_date'
-const MIGRATION = '0075_seven_card_fields'
+const BEFORE = '0073_lost_without_reason'
+const MIGRATION = '0074_seven_card_fields'
 
-describe('семь полей на карточке канбана (0075_seven_card_fields)', () => {
+describe('семь полей на карточке канбана (0074_seven_card_fields)', () => {
   let testDb: TestDatabase
   let db: Kysely<Database>
   let project: string

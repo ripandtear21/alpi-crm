@@ -11,3 +11,9 @@ export const FILTER_LIMITS = {
   /** Наибольшее число (сумма сделки — numeric(14, 2)). */
   number: 999_999_999_999,
 } as const
+
+/** Ошибка «в списке условия больше значений, чем listValues»: предел — и числом, для экрана. */
+export const LIST_TOO_LONG = {
+  message: `в списке больше ${FILTER_LIMITS.listValues} значений`,
+  listLimit: FILTER_LIMITS.listValues,
+} as const

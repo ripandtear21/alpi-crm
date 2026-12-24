@@ -26,7 +26,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const pipelines = rows[0]?.pipelines ?? 0
   if (pipelines > 0) {
     throw new Error(
-      `откат 0075_seven_card_fields невозможен: на карточке канбана больше трёх полей (таких воронок — ${pipelines}). Сначала оставьте в настройках этих воронок не больше трёх полей; данные не изменены.`,
+      `откат 0074_seven_card_fields невозможен: на карточке канбана больше трёх полей (таких воронок — ${pipelines}). Сначала оставьте в настройках этих воронок не больше трёх полей; данные не изменены.`,
     )
   }
   await sql`

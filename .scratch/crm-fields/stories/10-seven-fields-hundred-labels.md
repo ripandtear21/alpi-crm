@@ -32,7 +32,7 @@ export const MAX_LABELS_PER_DEAL = 100
 
 ## 3. База: место поля 1…7 и отказ отката
 
-Code: `packages/db/migrations/0075_seven_card_fields.ts:20-31` · key lines: 22, 24, 27
+Code: `packages/db/migrations/0074_seven_card_fields.ts:20-31` · key lines: 22, 24, 27
 ```ts
 export async function down(db: Kysely<unknown>): Promise<void> {
   // Без записи в таблицу до конца миграции: иначе четвёртое поле могло бы появиться после проверки.
@@ -43,7 +43,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const pipelines = rows[0]?.pipelines ?? 0
   if (pipelines > 0) {
     throw new Error(
-      `откат 0075_seven_card_fields невозможен: на карточке канбана больше трёх полей (таких воронок — ${pipelines}). Сначала оставьте в настройках этих воронок не больше трёх полей; данные не изменены.`,
+      `откат 0074_seven_card_fields невозможен: на карточке канбана больше трёх полей (таких воронок — ${pipelines}). Сначала оставьте в настройках этих воронок не больше трёх полей; данные не изменены.`,
     )
   }
 ```
@@ -166,7 +166,7 @@ export function useLabelSearch<T>(items: readonly T[], nameOf: (item: T) => stri
    - Строки: `apps/api/src/pipedrive-sync/labels.ts:528-537`
 2. Почему откат миграции не удаляет лишние поля сам?
    - Ответ: он молча стёр бы выбор администратора. Поэтому откат отказывает и называет, сколько воронок мешает.
-   - Строки: `packages/db/migrations/0075_seven_card_fields.ts:27-31`
+   - Строки: `packages/db/migrations/0074_seven_card_fields.ts:27-31`
 3. Сливают две сделки по 60 разных меток. Что станет с двадцатью лишними?
    - Ответ: они не переносятся и записываются в слияние отдельным видом, поэтому их видно и в предпросмотре, и после.
    - Строки: `apps/api/src/merge/deal-registry.ts:410-414`

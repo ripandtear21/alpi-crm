@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { type DealLabelSummary, fullPermissions, type RolePermissions } from '@alpi/shared'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
@@ -305,6 +306,43 @@ describe('метки на сделке', () => {
       expect((await json<DealView>(await put(full, deal, labels[0] ?? ''))).labelIds).toHaveLength(
         100,
       )
+    })
+
+    it('две постановки одновременно у сделки с 99 метками — одна 200, другая 422, меток сто', async () => {
+      const labels = await seedLabels(projectA, 'Разом', 101)
+      const deal = await seedDeal()
+      await h.owner
+        .insertInto('deal_label_link')
+        .values(
+          labels.slice(0, 99).map((label_id) => ({
+            project_id: projectA,
+            deal_id: deal,
+            label_id,
+            created_by: admin.id,
+          })),
+        )
+        .execute()
+      // Сделку держит служебная транзакция, пока на ней не встанут оба запроса: без блокировки
+      // сделки в маршруте оба прочли бы 99 меток и поставили бы 101.
+      let requests: Array<Promise<Response>> = []
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`select id from deal where id = ${deal} for no key update`.execute(trx)
+        requests = [put(full, deal, labels[99] ?? ''), put(full, deal, labels[100] ?? '')]
+        for (let i = 0; ; i++) {
+          const { rows } = await sql<{ n: number }>`
+            select count(*)::int as n from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+          `.execute(h.owner)
+          if ((rows[0]?.n ?? 0) >= 2) break
+          if (i === 250) throw new Error('оба запроса не встали на блокировку сделки')
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+      })
+      const answers = await Promise.all(requests)
+      expect(answers.map((res) => res.status).sort()).toEqual([200, 422])
+      const refused = answers.find((res) => res.status === 422) as Response
+      expect(await problemOf(refused)).toEqual({ code: 'DEAL_LABEL_LIMIT_REACHED' })
+      expect(await links(deal)).toHaveLength(100)
     })
 
     it('сделка в корзине и неизвестная сделка — 404 DEAL_NOT_FOUND', async () => {

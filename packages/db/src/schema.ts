@@ -918,7 +918,7 @@ export interface CustomValueTable {
   value_number: number | null
 }
 
-/** Поле сделки на карточке канбана воронки: позиция 1…7 (0075_seven_card_fields). */
+/** Поле сделки на карточке канбана воронки: позиция 1…7 (0074_seven_card_fields). */
 export interface PipelineCardFieldTable {
   project_id: string
   pipeline_id: string

@@ -279,8 +279,16 @@ function LabelsEditor({
                       name={label.name}
                       index={index}
                       count={labels.data.length}
-                      pending={change.isPending}
-                      onMove={(delta) => reorder(moved(ids, index, delta))}
+                      // На время запроса кнопки не отключаются: отключённая теряет фокус, и
+                      // двигать метку с клавиатуры дальше было бы нечем.
+                      pending={false}
+                      onMove={(delta) => {
+                        if (change.isPending) return
+                        // Последняя показанная строка уходит за предел: без этого она пропала бы
+                        // с экрана вместе с фокусом кнопки.
+                        if (index + delta >= limit) setLimit((current) => current + ROWS_STEP)
+                        reorder(moved(ids, index, delta))
+                      }}
                     />
                   )}
                   {allowed.delete && (
