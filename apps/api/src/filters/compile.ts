@@ -488,7 +488,7 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     labels: { lines: labelsCondition },
     nextTask: { computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date()), cast: 'text' },
     // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по
-    // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач — null.
+    // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач с датой — null.
     nextTaskDate: {
       computed: (viewer) =>
         sql`(select min(${NEXT_TASK_START}) at time zone ${zoneOf(viewer)}
