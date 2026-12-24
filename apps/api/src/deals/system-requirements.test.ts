@@ -314,7 +314,7 @@ describe('обязательные системные поля сделки', ()
       const id = await deal(at)
       const res = await toStage(id, at.stages[1], { fill: { contactPhone: phone() } })
       expect(problemFields(await json(res, 400), 400)).toMatchObject({
-        code: 'INVALID_INPUT',
+        code: 'INVALID_DEAL',
         details: { path: 'fill.contactPhone' },
       })
       expect((await stored(id)).stage_id).toBe(at.stages[0])

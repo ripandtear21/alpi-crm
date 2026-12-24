@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { can, isCalendarDay } from '@alpi/shared'
+import { can, isCalendarDay, isListValueCode } from '@alpi/shared'
 import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { LOSS_KEYS, lostReasonUsable } from '../../deals/deals.ts'
@@ -493,7 +493,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   },
 })
 
-/** Имя, фамилия, должность и день рождения контакта. */
+/** Имя, фамилия, должность, день рождения и язык контакта. */
 export const CONTACT_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'contact',
   fields: {
@@ -511,6 +511,11 @@ export const CONTACT_FIELDS_UNDO_PART = columnFieldsPart({
       // Текстом: драйвер сдвинул бы дату часовым поясом.
       select: sql`to_char(birthday, 'YYYY-MM-DD')`,
       valid: (value) => value === null || isCalendarDay(value),
+    },
+    // Прежний язык есть в справочнике, хотя бы в архиве: использованное не удаляется (миграция 0088).
+    language: {
+      column: 'language',
+      valid: (value) => value === null || isListValueCode(value),
     },
   },
   // Пары дублей зависят и от имени (contacts/contacts.ts, replaceContactKeys).

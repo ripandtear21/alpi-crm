@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import { type Action, can, type FieldEntity, type Resource } from '@alpi/shared'
+import { type Action, can, type FieldEntity, hasStandalone, type Resource } from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { CREATED_FIELD } from '../../change-log/record.ts'
 import {
@@ -25,6 +25,16 @@ import {
   productHistory,
   selectProducts,
 } from '../../products/products.ts'
+import {
+  changeListValue,
+  LIST_VALUE_FIELDS,
+  type ListTable,
+  type ListValueChange,
+  type ListValueRow,
+  listValueHistory,
+  selectListValues,
+  VALUE_LISTS,
+} from '../../value-lists/value-lists.ts'
 import type { RecordPlan } from '../undo/engine.ts'
 import { skipWhole } from '../undo/engine.ts'
 import {
@@ -38,11 +48,12 @@ import {
 } from '../undo/registry.ts'
 
 // Отмена правок справочников ключом API (тикет crm-integrations-api/31): товары каталога, варианты
-// списков, метки. Право — то же, что у маршрута этой правки.
+// списков, метки; результаты задач и языки контакта (тикет crm-tasks/19). Право — то же, что у
+// маршрута этой правки.
 //
 // - Правка возвращается по полям; поле, которое после ключа сменил человек, остаётся (движок видит
 //   его правку по истории).
-// - Созданные ключом товар и вариант уходят в архив: удаления у них нет, а строки сделок и значения
+// - Созданные ключом товар, вариант, результат и язык уходят в архив: строки сделок и значения
 //   записей, где их уже поставили, остаются.
 // - Созданная метка удаляется, только если её нет ни у одной сделки: удаление сняло бы её со всех
 //   сделок без возврата. Иначе — отказ LABEL_IN_USE, уже в предпросмотре.
@@ -389,9 +400,46 @@ const LABEL_UNDO: UndoHandlerPart = {
   },
 }
 
+/** Результаты задач и языки контакта: правила одни (value-lists/value-lists.ts). */
+function valueListUndo(table: ListTable): UndoHandlerPart {
+  async function write(
+    trx: Transaction<Database>,
+    id: string,
+    ctx: UndoContext,
+    set: (row: ListValueRow) => ListValueChange,
+  ) {
+    const row = await selectListValues(trx, table).where('id', '=', id).executeTakeFirst()
+    if (!row) throw new UndoRefusal('NOT_FOUND')
+    await changeListValue(authorOf(trx, ctx), table, row, set(row))
+  }
+  return {
+    entityType: table,
+    fields: new Set(Object.keys(LIST_VALUE_FIELDS)),
+    async states(trx, ids, { lock }) {
+      if (ids.length === 0) return new Map()
+      const query = selectListValues(trx, table)
+        .where('id', 'in', [...ids])
+        .orderBy('id')
+      return live(await (lock ? query.forUpdate() : query).execute())
+    },
+    inScope: async (_trx, ids, ctx) =>
+      new Set(hasStandalone(ctx.access.permissions, 'project_settings') ? ids : []),
+    async inspect(trx, records) {
+      const ids = records.map((record) => record.id)
+      const rows = await selectListValues(trx, table).where('id', 'in', ids).execute()
+      return inspection(records, new Map(rows.map((row) => [row.id, listValueHistory(row)])))
+    },
+    revert: (trx, id, values, ctx) =>
+      write(trx, id, ctx, () => columnsOf(values, LIST_VALUE_FIELDS)),
+    trash: (trx, id, ctx) =>
+      write(trx, id, ctx, (row) => (row.archived_at === null ? { archived_at: new Date() } : {})),
+  }
+}
+
 /** Части отмены изменений ключа для справочников: в общий реестр (bulk-undo/registry.ts). */
 export const DIRECTORY_UNDO_PARTS: readonly UndoHandlerPart[] = [
   PRODUCT_UNDO,
   OPTION_UNDO,
   LABEL_UNDO,
+  ...Object.values(VALUE_LISTS).map(({ table }) => valueListUndo(table)),
 ]

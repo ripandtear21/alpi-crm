@@ -11,12 +11,13 @@ import {
 import { fieldsSettingsAllowed } from './fields/fields-data.ts'
 import { labelsSettingsAllowed } from './labels-page.tsx'
 import { RightsFailed, useSectionRights } from './section-rights.tsx'
+import { visibleValueLists } from './value-lists-page.tsx'
 import './settings.css'
 
 // Настройки проекта: роли, пользователи, команды, журнал действий, история операций (тикет
 // crm-history/07), воронки, причины проигрыша, метки сделок (тикет crm-pipedrive-look/25), типы
-// задач (тикет crm-tasks/02), товары, поля, ключи API, вебхуки и источники регистраций; остальные
-// подразделы придут со своими тикетами.
+// задач (тикет crm-tasks/02), списки значений (crm-tasks/19), товары, поля, ключи API, вебхуки и
+// источники регистраций; остальные подразделы придут со своими тикетами.
 // Плитка видна, если пользователь может открыть раздел (тикет crm-pipedrive-look/72): условие — то
 // же право, что проверяет маршрут чтения раздела в apps/api; права — `GET /project/access`.
 // «Історія операцій» открыта каждому участнику: сервер отдаёт ему его собственные операции.
@@ -173,6 +174,21 @@ export function SettingsPage({
                   aria-describedby={describedBy}
                 >
                   {t('taskTypes.title')}
+                </Link>
+              )}
+            />
+          )}
+          {visibleValueLists(rights).length > 0 && (
+            <Tile
+              icon={<ValueListsIcon />}
+              text={t('index.valueLists')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/value-lists"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('valueLists.title')}
                 </Link>
               )}
             />
@@ -420,6 +436,15 @@ function TaskTypesIcon() {
     <TileIcon>
       <rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2" />
       <path d="m5.25 8.25 1.9 1.9 3.6-4" />
+    </TileIcon>
+  )
+}
+
+/** «Списки значень»: список с точками. */
+function ValueListsIcon() {
+  return (
+    <TileIcon>
+      <path d="M6 4h7.5M6 8h7.5M6 12h7.5M2.75 4h.01M2.75 8h.01M2.75 12h.01" />
     </TileIcon>
   )
 }

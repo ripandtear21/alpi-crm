@@ -5,6 +5,7 @@ import {
   can,
   formatPhone,
   isCalendarDay,
+  isListValueCode,
   MAX_JOB_TITLE_LENGTH,
   normalizeEmail,
   PAGE_LIMIT_MAX,
@@ -55,6 +56,7 @@ import {
   type TextMatches,
 } from '../search/match.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
+import { checkListValue } from '../value-lists/value-lists.ts'
 import { birthdaysOf } from './birthdays.ts'
 import { contactChains, lockContactChains } from './chains.ts'
 import {
@@ -178,6 +180,8 @@ export type ContactsErrorCode =
    */
   | 'STAGE_DELETED'
   | 'ORGANIZATION_NOT_FOUND'
+  /** Язык общения в архиве: новому контакту и вместо другого языка он не ставится. */
+  | 'CONTACT_LANGUAGE_ARCHIVED'
   /** Восстановить или окончательно удалить можно только запись из корзины. */
   | 'NOT_IN_TRASH'
   /** Значения пользовательских полей (`custom`, fields/values.ts). */
@@ -189,9 +193,6 @@ export type ContactsErrorCode =
 
 type Result<T> = Outcome<T, ContactsErrorCode>
 
-export const CONTACT_LANGUAGES = ['uk', 'ru'] as const
-export type ContactLanguage = (typeof CONTACT_LANGUAGES)[number]
-
 /** Контакт в ответах API. */
 export interface ContactView {
   id: string
@@ -201,8 +202,8 @@ export interface ContactView {
   jobTitle: string | null
   /** День рождения ГГГГ-ММ-ДД, без времени и часового пояса; null — не указан. */
   birthday: string | null
-  /** Язык общения; null — не указан. */
-  language: ContactLanguage | null
+  /** Язык общения — код из справочника проекта (value-lists); null — не указан. */
+  language: string | null
   organizationId: string | null
   possibleDuplicate: boolean
   /** С каким контактом совпал email при отметке «возможный дубль»; null — не известно. */
@@ -273,7 +274,7 @@ export interface ContactInput {
   jobTitle?: string | null
   /** ГГГГ-ММ-ДД (isCalendarDay); null — очистить. */
   birthday?: string | null
-  language?: ContactLanguage | null
+  language?: string | null
   organizationId?: string | null
   phones?: string[]
   emails?: string[]
@@ -348,10 +349,9 @@ function parseInput(body: Record<string, unknown>, create: boolean): Result<Cont
   }
   if (body.language !== undefined) {
     const language = body.language
-    if (language !== null && !CONTACT_LANGUAGES.some((l) => l === language)) {
-      return invalid('language')
-    }
-    input.language = language as ContactLanguage | null
+    // Есть ли такой код в справочнике проекта — checkLanguage, уже по базе.
+    if (language !== null && !isListValueCode(language)) return invalid('language')
+    input.language = language
   }
   if (body.organizationId !== undefined) {
     // Организация одна: ни список, ни второй id сюда не пройдут.
@@ -573,7 +573,7 @@ export async function contactViews(
     lastName: row.last_name,
     jobTitle: row.job_title,
     birthday: birthdays.get(row.id) ?? null,
-    language: row.language as ContactLanguage | null,
+    language: row.language,
     organizationId: row.organization_id,
     possibleDuplicate: row.possible_duplicate,
     possibleDuplicateOf:
@@ -803,7 +803,7 @@ export interface NewContact {
   lastName?: string | null
   jobTitle?: string | null
   birthday?: string | null
-  language?: ContactLanguage | null
+  language?: string | null
   organizationId?: string | null
   /** Как введены, уже проверенные (phoneText). */
   phones: readonly string[]
@@ -852,10 +852,26 @@ export async function insertContact(
   return row
 }
 
+/**
+ * Язык контакта `code` вместо `current`: кода нет в справочнике — 400, как поле не той формы; значение
+ * в архиве — 422, оставить прежнее архивное можно.
+ */
+async function checkLanguage(
+  ctx: ContactContext,
+  code: string | null | undefined,
+  current: string | null = null,
+): Promise<Result<null>> {
+  const problem = await checkListValue(ctx.db, ctx.projectId, 'contactLanguages', code, current)
+  if (problem === 'unknown') return refuse(400, 'INVALID_CONTACT', { path: 'language' })
+  return problem ? refuse(422, 'CONTACT_LANGUAGE_ARCHIVED', { path: 'language' }) : ok(null)
+}
+
 async function createContact(
   ctx: ContactContext,
   input: ContactInput,
 ): Promise<Result<SavedContactView & OwnerWarnings>> {
+  const language = await checkLanguage(ctx, input.language)
+  if (!language.ok) return language
   if (input.organizationId && !(await organizationExists(ctx.db, input.organizationId))) {
     return refuse(404, 'ORGANIZATION_NOT_FOUND')
   }
@@ -966,6 +982,8 @@ export async function updateContact(
   const input = append ? await withStoredKeys(ctx.db, id, given) : given
   const trashed = row.deleted_at !== null
   if (trashed && !inTrash) return refuse(404, 'CONTACT_NOT_FOUND')
+  const language = await checkLanguage(ctx, input.language, row.language)
+  if (!language.ok) return language
   if (
     input.organizationId &&
     input.organizationId !== row.organization_id &&

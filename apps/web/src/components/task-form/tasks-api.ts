@@ -1,4 +1,4 @@
-import type { TaskBusy, TaskPriority, TaskResult } from '@alpi/shared'
+import type { TaskBusy, TaskPriority } from '@alpi/shared'
 import type { TaskTypeSummary } from '../../routes/settings/task-types-api.ts'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
 
@@ -33,7 +33,7 @@ export interface Task {
   /** Когда выполнена; null — открыта. */
   doneAt: string | null
   doneBy: string | null
-  result: TaskResult | null
+  result: string | null
   createdBy: string | null
   createdByApiKeyId: string | null
   createdAt: string
@@ -128,7 +128,7 @@ export interface TasksApi {
   get(projectId: string, taskId: string): Promise<Task>
   create(projectId: string, input: TaskInput): Promise<Task>
   update(projectId: string, taskId: string, change: TaskChange): Promise<Task>
-  complete(projectId: string, taskId: string, result: TaskResult | null): Promise<Task>
+  complete(projectId: string, taskId: string, result: string | null): Promise<Task>
   reopen(projectId: string, taskId: string): Promise<Task>
   /** Кого пользователь может назначить ответственным (`/v1/tasks/owners?for=write`). */
   owners(projectId: string): Promise<TaskOwner[]>

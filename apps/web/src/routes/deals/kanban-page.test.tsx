@@ -432,7 +432,7 @@ describe('канбан воронки', () => {
       })
       const amount = within(dialog).getByLabelText(/^Сума \*/) as HTMLInputElement
       fireEvent.change(amount, { target: { value: '99' } })
-      api.failNext = new DealsApiError(400, 'INVALID_INPUT', { path: 'fill.amount' })
+      api.failNext = new DealsApiError(400, 'INVALID_DEAL', { path: 'fill.amount' })
       fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
       expect(
         await within(dialog).findByText('Перевірте поле «Сума»: таке значення не підходить.'),

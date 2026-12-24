@@ -229,6 +229,29 @@ function useSummary() {
           name: text(before.name),
           count: typeof entry.details.dealCount === 'number' ? entry.details.dealCount : 0,
         })
+      // Тикет crm-tasks/19: результаты задач и языки контакта; названия на двух языках — через дробь.
+      case 'task_result.created':
+      case 'task_result.deleted':
+      case 'contact_language.created':
+      case 'contact_language.deleted':
+        return text(entry.details.name)
+      case 'task_result.updated':
+      case 'contact_language.updated': {
+        const names = (side: Record<string, unknown>) =>
+          [text(side.nameUk) || text(entry.details.name), text(side.nameRu)]
+            .filter((name) => name !== '')
+            .join(' / ')
+        const changes: string[] = []
+        if ('nameUk' in after || 'nameRu' in after) {
+          changes.push(t('summary.renamed', { before: names(before), after: names(after) }))
+        }
+        if ('archived' in after) {
+          changes.push(after.archived === true ? t('summary.archived') : t('summary.restored'))
+        }
+        return 'archived' in after && changes.length === 1
+          ? `${text(entry.details.name)}: ${changes[0]}`
+          : changes.join('; ')
+      }
       case 'stage.created':
         return t('summary.inside', { parent: text(entry.details.pipeline), name: text(after.name) })
       case 'lost_reason.created':
@@ -290,6 +313,8 @@ function useSummary() {
       case 'lost_reason_group.reordered':
       case 'task_type.reordered':
       case 'deal_label.reordered':
+      case 'task_result.reordered':
+      case 'contact_language.reordered':
         return t('summary.reordered')
       // Тикет crm-pipedrive-look/02: закрепление заметки — чья заметка.
       case 'note.pinned':

@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { HealthResponse } from '@alpi/shared'
+import { type HealthResponse, VALUE_LIST_PATHS } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -75,6 +75,7 @@ import { tasksRoutes } from './tasks/tasks.ts'
 import { teamsRoutes } from './teams/teams.ts'
 import { entityRecordsRoutes } from './timeline/timeline.ts'
 import { trashRoutes } from './trash/routes.ts'
+import { valueListRoutes } from './value-lists/value-lists.ts'
 import { viewSettingsRoutes } from './view-settings/routes.ts'
 import { NO_WEBHOOKS, webhookEndpointsRoutes } from './webhook-endpoints/routes.ts'
 
@@ -220,6 +221,10 @@ function v1Routes({
       .route('/deal-labels', dealLabelsRoutes())
       // Типы задач (тикет crm-tasks/02): ключу API — только список.
       .route('/task-types', taskTypesRoutes())
+      // Результаты задач и языки контакта (тикет crm-tasks/19): чтение, создание и правка — сессией и
+      // ключом API; порядок и удаление — только сессией.
+      .route(`/${VALUE_LIST_PATHS.taskResults}`, valueListRoutes('taskResults'))
+      .route(`/${VALUE_LIST_PATHS.contactLanguages}`, valueListRoutes('contactLanguages'))
       // Задачи (тикет crm-tasks/04): и сессией, и ключом API; восстановление и окончательное
       // удаление из корзины — только сессией.
       .route('/tasks', tasksRoutes())

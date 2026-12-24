@@ -115,6 +115,7 @@ describe('сделка без контакта (0077_deal_without_contact)', () 
       ...kept,
       trashed_contact_id: null,
       deleted_by_api_key_id: null,
+      amount_entered: false,
     })
     expect(await row(await deal(null))).toMatchObject({
       primary_contact_id: null,

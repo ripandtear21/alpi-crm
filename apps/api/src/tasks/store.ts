@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { RolePermissions, TaskBusy, TaskPriority, TaskResult } from '@alpi/shared'
+import type { RolePermissions, TaskBusy, TaskPriority } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import type { ChangeAuthor } from '../change-log/record.ts'
@@ -37,7 +37,8 @@ export interface TaskView {
   contactIds: string[]
   doneAt: string | null
   doneBy: string | null
-  result: TaskResult | null
+  /** Код из справочника проекта (value-lists). */
+  result: string | null
   createdBy: string | null
   createdByApiKeyId: string | null
   createdAt: string
@@ -57,6 +58,8 @@ export type TasksErrorCode =
   | 'TASK_TYPE_NOT_FOUND'
   /** Архивный тип не ставится новой задаче и при смене типа. */
   | 'TASK_TYPE_ARCHIVED'
+  /** Архивный результат не ставится; у задачи, где он уже стоит, остаётся. */
+  | 'TASK_RESULT_ARCHIVED'
   /** Ответственный — не действующий участник проекта. */
   | 'OWNER_NOT_MEMBER'
   | 'ORGANIZATION_NOT_FOUND'
@@ -200,7 +203,7 @@ export function taskView(row: TaskRow): TaskView {
     contactIds: row.contact_ids,
     doneAt: isoOrNull(row.done_at),
     doneBy: row.done_by,
-    result: row.result as TaskResult | null,
+    result: row.result,
     createdBy: row.created_by,
     createdByApiKeyId: row.api_key_id,
     createdAt: iso(row.created_at),

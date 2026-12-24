@@ -197,9 +197,14 @@ describe('обязательные системные поля (0089_required_sy
     await expect(insert({ field: 'title' })).rejects.toThrow(
       /system_field_required_stage_field_values/,
     )
-    await expect(insert({ field: 'ownerId', stage_id: foreign.stages[0] })).rejects.toThrow(
+    // Этап другой воронки проекта не пускает ключ, а этап чужого проекта для правила не существует.
+    const next = await createPipeline(project, 'c')
+    await expect(insert({ field: 'ownerId', stage_id: next.stages[0] })).rejects.toThrow(
       /foreign key/,
     )
+    await expect(insert({ field: 'ownerId', stage_id: foreign.stages[0] })).rejects.toMatchObject({
+      code: 'FD004',
+    })
     const trash = (stage: string) =>
       owner.updateTable('stage').set({ deleted_at: new Date() }).where('id', '=', stage).execute()
     // На втором этапе — правило и своего поля: снимаем его, чтобы проверить новое.
@@ -236,7 +241,9 @@ describe('обязательные системные поля (0089_required_sy
       { field: 'products', stage_id: null },
     ])
     expect(await seen(other)).toEqual([])
-    await expect(insert({ field: 'ownerId' }, other)).rejects.toThrow(/row-level security/)
+    await expect(insert({ field: 'ownerId', stage_id: null }, other)).rejects.toThrow(
+      /row-level security/,
+    )
     const removed = await withProject(app, other, (trx) =>
       trx.deleteFrom('system_field_required_stage').executeTakeFirstOrThrow(),
     )

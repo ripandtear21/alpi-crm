@@ -7,6 +7,7 @@ import { useCustomFieldName } from '../../../components/merge/custom-field-name.
 import { useMergeErrorText } from '../../../components/merge/undo-merge.tsx'
 import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useValueList } from '../../../components/value-lists/value-lists-api.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Combobox } from '../../../ui/combobox.tsx'
@@ -42,10 +43,11 @@ function useFieldLabel(projectId: string) {
   const { t } = useTranslation('contact-card')
   const format = useFormat()
   const customName = useCustomFieldName(projectId, 'contact')
+  const languages = useValueList(projectId, 'contactLanguages')
   return (field: string, value: unknown): string => {
     if (field === 'lastName') return `${t('form.lastName')}: ${String(value)}`
     if (field === 'language') {
-      return `${t('side.language')}: ${t(`languages.${String(value)}`, { defaultValue: String(value) })}`
+      return `${t('side.language')}: ${languages.name(String(value))}`
     }
     if (field === 'jobTitle') return `${t('form.jobTitle')}: ${String(value)}`
     if (field === 'birthday') return `${t('form.birthday')}: ${format.formatDate(String(value))}`

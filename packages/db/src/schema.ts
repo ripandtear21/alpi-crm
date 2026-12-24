@@ -436,7 +436,7 @@ export interface ContactTable {
   project_id: string
   first_name: string
   last_name: string | null
-  /** Язык общения: 'uk' | 'ru'; null — не указан. */
+  /** Язык общения — код из справочника contact_language; null — не указан. */
   language: string | null
   organization_id: string | null
   possible_duplicate: Generated<boolean>
@@ -1491,7 +1491,7 @@ export interface TaskTable {
   done_at: Date | string | null
   /** Кто отметил выполненной — пользователь; только вместе с `done_at`. */
   done_by: string | null
-  /** TaskResult (@alpi/shared); только у выполненной. */
+  /** Код из справочника task_result; только у выполненной. */
   result: string | null
   /** Автор — пользователь или ключ API: ровно одно из двух. */
   created_by: ColumnType<string | null, string | null | undefined, never>
@@ -1503,6 +1503,27 @@ export interface TaskTable {
   deleted_by: string | null
   /** …или ключ API; не вместе с `deleted_by`, только с `deleted_at`. */
   deleted_by_api_key_id: string | null
+}
+
+/**
+ * Значение справочника «код — название» (migrations/0088_value_lists.ts): таблицы task_result —
+ * результаты задач, contact_language — языки контакта. Записи хранят `code`: он уникален в проекте и
+ * после создания не меняется. Начальные значения каждому проекту вставляет триггер на project.
+ */
+export interface ValueListTable {
+  id: Generated<string>
+  project_id: string
+  code: ColumnType<string, string, never>
+  name_uk: string
+  /** Русское название; null — показывается украинское. */
+  name_ru: string | null
+  position: ColumnType<number, number | undefined, number>
+  /** Архивное значение остаётся у записей, но для новых не предлагается. */
+  archived_at: Date | string | null
+  /** Когда значение впервые записали в запись; ставит триггер. С ним удалить нельзя — только архив. */
+  first_used_at: ColumnType<Date | null, Date | string | null | undefined, never>
+  created_at: ColumnType<Date, Date | string | undefined, never>
+  updated_at: Timestamp
 }
 
 /** Человек (контакт), привязанный к задаче; строки заменяются удалением и вставкой. */
@@ -1789,6 +1810,8 @@ export interface Database {
   history_undo_item: HistoryUndoItemTable
   exchange_rate: ExchangeRateTable
   task_type: TaskTypeTable
+  task_result: ValueListTable
+  contact_language: ValueListTable
   task: TaskTable
   task_contact: TaskContactTable
   deal_label: DealLabelTable
