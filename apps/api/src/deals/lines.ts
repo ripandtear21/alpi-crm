@@ -3,12 +3,15 @@ import {
   DISCOUNT_TYPES,
   type DiscountType,
   discountFits,
+  LINE_DISCOUNT_FIELDS,
   LINE_PERCENT_DECIMALS,
   LINE_QUANTITY_DECIMALS,
-  linesTotal,
+  LINE_VALUE_FIELDS,
+  lineTotal,
   MAX_LINE_COMMENT_LENGTH,
   MAX_LINE_QUANTITY,
   roundDecimal,
+  sumLineTotals,
   TAX_METHODS,
   type TaxMethod,
 } from '@alpi/shared'
@@ -23,6 +26,7 @@ import {
   type DealRow,
   type DealView,
   dealView,
+  LINE_AMOUNT_COLUMNS,
   lineAmounts,
   MAX_AMOUNT,
   type Result,
@@ -71,19 +75,6 @@ interface LineInput {
   taxMethod?: TaxMethod
   comment?: string | null
 }
-
-const LINE_FIELDS = [
-  'quantity',
-  'unitPrice',
-  'discount',
-  'discountType',
-  'tax',
-  'taxMethod',
-  'comment',
-] as const satisfies readonly (keyof LineInput)[]
-
-/** От чего зависит, помещается ли скидка в строку. */
-const PRICE_FIELDS = ['quantity', 'unitPrice', 'discount', 'discountType'] as const
 
 /** Тело строки: только `allowed` ключи; ошибка называет поле. */
 async function readLine(c: Ctx, allowed: readonly string[]): Promise<Result<LineInput>> {
@@ -187,9 +178,9 @@ async function changeLines(
 }
 
 export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
-  const line = await readLine(c, ['productId', ...LINE_FIELDS])
+  const line = await readLine(c, ['productId', ...LINE_VALUE_FIELDS])
   if (!line.ok) return line
-  const { productId, quantity, unitPrice, discount = 0, discountType = 'percentage' } = line.value
+  const { productId, quantity, unitPrice, ...terms } = line.value
   if (productId === undefined) return invalid('productId')
   if (quantity === undefined) return invalid('quantity')
   return changeLines(ctx, id, async (row) => {
@@ -205,7 +196,12 @@ export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Res
     if (product.archived_at !== null) return refuse(422, 'PRODUCT_ARCHIVED')
     const price = unitPrice ?? product[PRICE_COLUMN[row.currency as DealCurrency]]
     if (price === null) return refuse(422, 'PRICE_REQUIRED')
-    const checked = checkDiscount({ quantity, unitPrice: Number(price), discount, discountType })
+    const checked = checkDiscount({
+      quantity,
+      unitPrice: Number(price),
+      discount: terms.discount ?? 0,
+      discountType: terms.discountType ?? 'percentage',
+    })
     if (!checked.ok) return checked
     await ctx.db
       .insertInto('deal_product')
@@ -213,9 +209,9 @@ export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Res
         project_id: ctx.projectId,
         deal_id: row.id,
         product_id: productId,
-        ...lineColumns(line.value),
         quantity,
         unit_price: price,
+        ...lineColumns(terms),
         created_by: ctx.actorId,
       })
       .execute()
@@ -229,15 +225,15 @@ export async function updateLine(
   id: string,
   lineId: string,
 ): Promise<Result<DealView>> {
-  const line = await readLine(c, LINE_FIELDS)
+  const line = await readLine(c, LINE_VALUE_FIELDS)
   if (!line.ok) return line
   const input = line.value
-  if (LINE_FIELDS.every((field) => input[field] === undefined)) return invalid('')
+  if (LINE_VALUE_FIELDS.every((field) => input[field] === undefined)) return invalid('')
   return changeLines(ctx, id, async (row) => {
     const current = UUID.test(lineId)
       ? await ctx.db
           .selectFrom('deal_product')
-          .select(['quantity', 'unit_price', 'discount', 'discount_type', 'tax', 'tax_method'])
+          .select(LINE_AMOUNT_COLUMNS)
           .where('id', '=', lineId)
           .where('deal_id', '=', row.id)
           .forUpdate()
@@ -245,7 +241,7 @@ export async function updateLine(
       : undefined
     if (!current) return refuse(404, 'LINE_NOT_FOUND')
     // Примечание и налог правятся и у строки, где скидка уже не помещается (цену снизил перенос).
-    if (PRICE_FIELDS.some((field) => input[field] !== undefined)) {
+    if (LINE_DISCOUNT_FIELDS.some((field) => input[field] !== undefined)) {
       const was = lineAmounts(current)
       const checked = checkDiscount({
         quantity: input.quantity ?? was.quantity,
@@ -291,11 +287,11 @@ export async function productsTotalChange(
 ): Promise<Result<UpdateObject<Database, 'deal'> | null>> {
   const lines = await ctx.db
     .selectFrom('deal_product')
-    .select(['quantity', 'unit_price', 'discount', 'discount_type', 'tax', 'tax_method'])
+    .select(LINE_AMOUNT_COLUMNS)
     .where('deal_id', '=', row.id)
     .execute()
   if (lines.length === 0) return refuse(422, 'DEAL_HAS_NO_PRODUCTS')
-  const total = linesTotal(lines.map(lineAmounts))
+  const total = sumLineTotals(lines.map((line) => lineTotal(lineAmounts(line))))
   if (total > MAX_AMOUNT) return refuse(422, 'PRODUCTS_TOTAL_TOO_LARGE')
   if (total < 0) return refuse(422, 'PRODUCTS_TOTAL_NEGATIVE')
   return total === Number(row.amount) ? ok(null) : ok({ amount: total })

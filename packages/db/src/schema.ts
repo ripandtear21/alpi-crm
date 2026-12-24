@@ -742,12 +742,12 @@ export interface DealProductTable {
   unit_price: ColumnType<string, number | string, number | string>
   /** Скидка: процент или сумма в валюте сделки, вид — `discount_type`; 0 — без скидки. */
   discount: ColumnType<string, number | string | undefined, number | string>
-  /** `percentage` или `amount`. */
-  discount_type: Generated<string>
+  /** DISCOUNT_TYPES (@alpi/shared, проверка в базе). */
+  discount_type: Generated<'percentage' | 'amount'>
   /** Ставка налога, процент; как она действует — `tax_method`. */
   tax: ColumnType<string, number | string | undefined, number | string>
-  /** `none`, `inclusive` (уже в цене) или `exclusive` (сверху). */
-  tax_method: Generated<string>
+  /** TAX_METHODS (@alpi/shared, проверка в базе): `inclusive` — уже в цене, `exclusive` — сверху. */
+  tax_method: Generated<'none' | 'inclusive' | 'exclusive'>
   /** Примечание; null — нет. */
   comment: ColumnType<string | null, string | null | undefined, string | null>
   created_at: Timestamp

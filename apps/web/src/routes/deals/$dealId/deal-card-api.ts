@@ -16,6 +16,7 @@ import type {
   MembersSource,
   ProjectOwner,
 } from '../../../components/custom-fields/project-members.ts'
+import type { LineValues } from '../../../components/deal-products/deal-products.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { LoseInput } from '../deals-api.ts'
 import { type OpenDeals, openDealsPath } from '../open-deals-hint.tsx'
@@ -53,7 +54,7 @@ export interface DealProductLine {
 }
 
 /** Правка строки: что не передано, остаётся. */
-export type LineChange = Partial<Omit<DealProductLine, 'id' | 'productId' | 'name' | 'total'>>
+export type LineChange = Partial<LineValues>
 
 /** Сделка, как её отдаёт API (DealView в apps/api/src/deals/store.ts). */
 export interface DealCard {

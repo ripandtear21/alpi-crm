@@ -26,7 +26,7 @@ export const AMOUNT_DISCOUNT_RULE: AmountDiscountRule = 'line'
 
 ## 3. Сумма строки
 
-Code: `packages/shared/src/deal-lines.ts:104-120` · key lines: 109, 110, 114, 119
+Code: `packages/shared/src/deal-lines.ts:118-139` · key lines: 123, 124, 128, 137
 ```ts
 /** Цена × количество минус скидка — точно, до налога и округления. */
 function discounted(line: LineAmounts, rule: AmountDiscountRule): Exact {
@@ -41,9 +41,14 @@ function discounted(line: LineAmounts, rule: AmountDiscountRule): Exact {
   return addPercent(times(price, quantity), { units: -discount.units, scale: discount.scale })
 }
 
-function lineCents(line: LineAmounts, rule: AmountDiscountRule): bigint {
+/** Сумма строки с копейками. `rule` передаёт только сверка вариантов (pipedrive-sync/probe.ts). */
+export function lineTotal(
+  line: LineAmounts,
+  rule: AmountDiscountRule = AMOUNT_DISCOUNT_RULE,
+): number {
   const net = discounted(line, rule)
-  return rounded(line.taxMethod === 'exclusive' ? addPercent(net, exact(line.tax ?? 0)) : net, 2)
+  const total = line.taxMethod === 'exclusive' ? addPercent(net, exact(line.tax ?? 0)) : net
+  return toNumber(rounded(total, 2), 2)
 }
 ```
 - Что делает: считает цену × количество, вычитает скидку, прибавляет налог только при способе «сверху» и один раз округляет до копейки. Числа внутри — целые `BigInt` со своей точностью.
@@ -129,7 +134,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 ## 6. Границы скидки в API
 
-Code: `apps/api/src/deals/lines.ts:140-152` · key lines: 148, 150, 151
+Code: `apps/api/src/deals/lines.ts:131-143` · key lines: 139, 141, 142
 ```ts
 /** Скидка строки, какой её запишет запрос: процент — до 100, сумма — с копейками и не больше строки. */
 function checkDiscount(line: {
@@ -153,7 +158,7 @@ function checkDiscount(line: {
 
 ## 7. Слияние сделок в разных валютах
 
-Code: `apps/api/src/merge/deal-registry.ts:252-268` · key lines: 252, 258, 262
+Code: `apps/api/src/merge/deal-registry.ts:281-298` · key lines: 281, 287, 291
 ```ts
       const price = merged.currency === target ? null : line[PRICE_COLUMN[target]]
       return moved('deal_product', {
@@ -166,6 +171,7 @@ Code: `apps/api/src/merge/deal-registry.ts:252-268` · key lines: 252, 258, 262
                 discount: {
                   before: line.discount,
                   after: rescaledDiscount(line.discount, line.unit_price, price),
+                  quantity: line.quantity,
                 },
               }
             : {}),
@@ -179,9 +185,42 @@ Code: `apps/api/src/merge/deal-registry.ts:252-268` · key lines: 252, 258, 262
 - Требование: [Что сделать](../issues/22-line-discount-tax-comment.md#что-сделать)
 - Риски и пробелы test-ов: это решение о деньгах, владелец его не подтверждал. Пересчёт, откат и строка, которую правили после слияния, — в `apps/api/src/merge/deal-merge.test.ts`.
 
-## 8. Экран: что отправить и что не так
+## 8. Откат слияния: когда строку вернуть нельзя
 
-Code: `apps/web/src/components/deal-products/deal-products.tsx:200-211` · key lines: 209, 210
+Code: `apps/api/src/merge/deal-registry.ts:243-264` · key lines: 250, 251, 253, 254, 256
+```ts
+function lineChangedSince(
+  { unitPrice, convertedPrice, discount }: MovedLine,
+  line: Pick<
+    Selectable<Database['deal_product']>,
+    'quantity' | 'unit_price' | 'discount' | 'discount_type'
+  >,
+): boolean {
+  if (convertedPrice === null) return false
+  if (Number(line.unit_price) !== Number(convertedPrice)) return true
+  const current = line.discount_type === 'amount' ? Number(line.discount) : 0
+  if (discount === undefined) return current !== 0
+  if (line.discount_type !== 'amount' || current !== discount.after) return true
+  return (
+    Number(line.quantity) !== Number(discount.quantity) &&
+    !discountFits({
+      quantity: line.quantity,
+      unitPrice,
+      discount: discount.before,
+      discountType: 'amount',
+    })
+  )
+}
+```
+- Что делает: если слияние пересчитало цену, проверяет, не поменяли ли после него цену, скидку суммой или количество. Поменяли так, что прежние цена и скидка строке не подходят, — строка остаётся в сделке и попадает в отчёт отката.
+- Почему здесь: пункт 6 тикета: откат возвращает поля строки; прежнее правило «изменённое после слияния не трогаем» распространено на скидку.
+- Без него: строка 1 × 10 EUR со скидкой 9 EUR после отката стала бы 1 USD − 9 USD, то есть −8.
+- Требование: [Что сделать](../issues/22-line-discount-tax-comment.md#что-сделать)
+- Риски и пробелы test-ов: скидка, поставленная после слияния, смена процента на сумму, запись слияния до скидок и новое количество — в `apps/api/src/merge/deal-merge.test.ts`. Если слияние цену не меняло, строка возвращается с правками, как и раньше.
+
+## 9. Экран: что отправить и что не так
+
+Code: `apps/web/src/components/deal-products/deal-products.tsx:204-215` · key lines: 213, 214
 ```tsx
   const values: LineValues = {
     quantity,
@@ -192,7 +231,7 @@ Code: `apps/web/src/components/deal-products/deal-products.tsx:200-211` · key l
     taxMethod: draft.taxMethod,
     comment: draft.comment.trim() || null,
   }
-  const samePrice = PRICE_KEYS.every((key) => values[key] === line[key])
+  const samePrice = LINE_DISCOUNT_FIELDS.every((key) => values[key] === line[key])
   return samePrice || discountFits(values) ? { values } : { problem: 'discountTooLarge' }
 }
 ```
@@ -202,26 +241,27 @@ Code: `apps/web/src/components/deal-products/deal-products.tsx:200-211` · key l
 - Требование: [Что сделать](../issues/22-line-discount-tax-comment.md#что-сделать)
 - Риски и пробелы test-ов: сообщения и такой случай — в `apps/web/src/components/deal-products/deal-products.test.tsx`; вид — на снимках `.scratch/crm-deals/evidence/22-*.png`.
 
-## 9. Что сознательно не меняли
+## 10. Что сознательно не меняли
 
 Сумма сделки сама не пересчитывается. Загрузка из Pipedrive, как и раньше, округляет количество вверх, а скидку кладёт в служебную таблицу: перенос — crm-pipedrive-sync/36. Отрицательных цен нет. Правка строки ключом API отменой изменений ключа по-прежнему не возвращается.
 - Требование: [Что не менять](../issues/22-line-discount-tax-comment.md#что-не-менять)
 
-## 10. Как проверено
+## 11. Как проверено
 
 - `pnpm vitest run` по файлам тестов из шагов выше — код 0.
 - `gate fast` (lint и проверка типов) — код 0.
-- Девять намеренных поломок новых правил — каждую поймал тест.
+- Тринадцать намеренных поломок новых правил — каждую поймал тест.
+- Миграция на 600 тысячах выдуманных строк — от 2 до 6 секунд.
 - Полный набор тестов и e2e выполняет CI.
 
 ## Проверить себя
 
 1. Пробный прогон показал, что скидка суммой относится к единице. Что изменится после правки одной строки, а что упадёт?
    - Ответ: изменятся расчёт на сервере и экране, предел скидки и описание API. Упадут тесты с готовыми числами для действующего правила: так смена денег не пройдёт незаметно.
-   - Строки: `packages/shared/src/deal-lines.ts:21-26`, `packages/shared/src/deal-lines.ts:104-120`
+   - Строки: `packages/shared/src/deal-lines.ts:21-26`, `packages/shared/src/deal-lines.ts:118-139`
 2. Менеджер уменьшил количество, а скидку суммой не трогал. Почему может прийти отказ?
    - Ответ: скидка могла стать больше новой суммы строки. Проверяется итоговая строка, а не только присланные поля.
-   - Строки: `apps/api/src/deals/lines.ts:246-257`
+   - Строки: `apps/api/src/deals/lines.ts:242-253`
 3. Почему у налога «в цене» сумма строки не меняется, хотя ставка сохранена?
    - Ответ: налог уже внутри цены. Прибавляется он только при способе «сверху».
-   - Строки: `packages/shared/src/deal-lines.ts:117-120`
+   - Строки: `packages/shared/src/deal-lines.ts:132-139`

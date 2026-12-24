@@ -1,11 +1,11 @@
 import type { Database } from '@alpi/db'
 import {
   type DiscountType,
-  linesTotal,
   lineTotal,
   type ResourceScope,
   type RolePermissions,
   type Scope,
+  sumLineTotals,
   type TaxMethod,
 } from '@alpi/shared'
 import { type Kysely, type Selectable, sql } from 'kysely'
@@ -453,23 +453,27 @@ export async function dealLabelIds(
 const iso = (value: Date | string) => new Date(value).toISOString()
 const isoOrNull = (value: Date | string | null) => (value === null ? null : iso(value))
 
-/** Скидка, налог и примечание строки товара. */
-const LINE_TERMS = ['l.discount', 'l.discount_type', 'l.tax', 'l.tax_method', 'l.comment'] as const
+/** Столбцы, от которых зависит сумма строки товара: их читает `lineAmounts`. */
+export const LINE_AMOUNT_COLUMNS = [
+  'quantity',
+  'unit_price',
+  'discount',
+  'discount_type',
+  'tax',
+  'tax_method',
+] as const
 
 /** Числа строки товара из базы: numeric приходит строкой. */
 export function lineAmounts(
-  line: Pick<
-    Selectable<Database['deal_product']>,
-    'quantity' | 'unit_price' | 'discount' | 'discount_type' | 'tax' | 'tax_method'
-  >,
+  line: Pick<Selectable<Database['deal_product']>, (typeof LINE_AMOUNT_COLUMNS)[number]>,
 ) {
   return {
     quantity: Number(line.quantity),
     unitPrice: Number(line.unit_price),
     discount: Number(line.discount),
-    discountType: line.discount_type as DiscountType,
+    discountType: line.discount_type,
     tax: Number(line.tax),
-    taxMethod: line.tax_method as TaxMethod,
+    taxMethod: line.tax_method,
   }
 }
 
@@ -498,31 +502,24 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
   const lines = await db
     .selectFrom('deal_product as l')
     .innerJoin('product as p', 'p.id', 'l.product_id')
-    .select([
-      'l.id',
-      'l.deal_id',
-      'l.product_id',
-      'p.name',
-      'l.quantity',
-      'l.unit_price',
-      ...LINE_TERMS,
-      'l.created_at',
-    ])
+    .select(['l.id', 'l.deal_id', 'l.product_id', 'p.name', 'l.comment', 'l.created_at'])
+    .select(LINE_AMOUNT_COLUMNS)
     .where('l.deal_id', 'in', ids)
     .orderBy('l.created_at')
     .orderBy('l.id')
     .execute()
   const linesByDeal = new Map<string, DealProductView[]>()
   for (const line of lines) {
+    const amounts = lineAmounts(line)
     linesByDeal.set(line.deal_id, [
       ...(linesByDeal.get(line.deal_id) ?? []),
       {
         id: line.id,
         productId: line.product_id,
         name: line.name,
-        ...lineAmounts(line),
+        ...amounts,
         comment: line.comment,
-        total: lineTotal(lineAmounts(line)),
+        total: lineTotal(amounts),
         createdAt: iso(line.created_at),
       },
     ])
@@ -559,7 +556,7 @@ export async function dealViews(viewer: FieldViewer, rows: DealRow[]): Promise<D
     updatedAt: iso(row.updated_at),
     participants: byDeal.get(row.id) ?? [],
     products: linesByDeal.get(row.id) ?? [],
-    productsTotal: linesTotal(linesByDeal.get(row.id) ?? []),
+    productsTotal: sumLineTotals((linesByDeal.get(row.id) ?? []).map((line) => line.total)),
     custom: custom[index] ?? {},
     labelIds: labels.get(row.id) ?? [],
     pipedriveId: pipedrive.get(row.id) ?? null,

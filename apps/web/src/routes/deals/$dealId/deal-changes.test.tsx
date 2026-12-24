@@ -521,6 +521,11 @@ describe('история сделки: изменение товаров', () =>
     )
   })
 
+  it('примечание «—» — это примечание, а не пустое место', async () => {
+    setup(products([], [line(1, { comment: '—' })]))
+    await expectText('Товари: додано Курс 1, 1 × 100 €, примітка —')
+  })
+
   it('прежняя запись без новых полей и новая с пустыми — не изменение; мелкая дробь не округляется', async () => {
     const empty = { discount: 0, discountType: 'amount', tax: 0, taxMethod: 'none', comment: null }
     setup(products([line(1), line(2)], [line(1, empty), line(2, { quantity: 0.333333 })]))

@@ -178,6 +178,38 @@ describe('строка товара', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it.each([
+    ['Кількість', 'Кількість — число більше нуля, не більше 1 000 000.'],
+    ['Ціна', 'Ціна — число від нуля.'],
+    ['Знижка', 'Знижка — число від нуля, у відсотках — не більше 100.'],
+    ['Податок, %', 'Податок — від 0 до 100 %.'],
+  ])('%s из 400 цифр — сообщение, экран не падает', async (label, message) => {
+    const { onUpdate } = await show([FULL])
+    type(label, '9'.repeat(400))
+    save()
+    expect(screen.getByRole('alert').textContent).toBe(message)
+    expect(onUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Кількість', '2,0', '2'],
+    ['Ціна', ' 100.00', '100'],
+    ['Знижка', '0', ''],
+    ['Податок, %', '0,0', ''],
+    ['Примітка', ' ', ''],
+  ])('%s «%s» — то же значение: запроса нет, поле прежнее', async (label, value, shown) => {
+    const { onUpdate } = await show([line()])
+    openTerms()
+    type(label, value)
+    save()
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect((form().getByLabelText(label) as HTMLInputElement).value).toBe(shown)
+    expect(form().queryByRole('button', { name: 'Зберегти' })).toBeNull()
+    // Следующая правка снова молчит до «Зберегти».
+    type('Кількість', '0')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('скидка уже не помещается в строку (цену снизил перенос) — примечание сохраняется', async () => {
     const { onUpdate } = await show([
       line({ discount: 300, discountType: 'amount', comment: 'Стара', total: -100 }),
@@ -216,6 +248,15 @@ describe('строка товара', () => {
 })
 
 describe('новая строка', () => {
+  it('цена из 400 цифр — сообщение, экран не падает', async () => {
+    const { onAdd } = await show([])
+    fireEvent.change(field('Товар'), { target: { value: 'course' } })
+    fireEvent.change(field('Ціна'), { target: { value: '9'.repeat(400) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Додати товар' }))
+    expect(screen.getByRole('alert').textContent).toBe('Ціна — число від нуля.')
+    expect(onAdd).not.toHaveBeenCalled()
+  })
+
   const field = (label: string) =>
     within(screen.getByRole('form', { name: 'Новий рядок товару' })).getByLabelText(label)
 

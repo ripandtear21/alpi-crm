@@ -16,18 +16,18 @@ export function useLineFormat() {
   return {
     quantity: (value: number) =>
       format.formatNumber(value, { maximumFractionDigits: LINE_QUANTITY_DECIMALS }),
-    /** «10 %», «50 €» или «—»; `money` — сумма в валюте строки. */
+    /** «10 %», «50 €»; скидки нет — null. `money` — сумма в валюте строки. */
     discount: (
       line: { discount: number; discountType: DiscountType },
       money: (value: number) => string,
-    ) => {
-      if (line.discount === 0) return '—'
+    ): string | null => {
+      if (line.discount === 0) return null
       return line.discountType === 'percentage' ? percent(line.discount) : money(line.discount)
     },
-    /** «20 % (зверху)» или «—». */
-    tax: (line: { tax: number; taxMethod: TaxMethod }) =>
+    /** «20 % (зверху)»; налога нет — null. */
+    tax: (line: { tax: number; taxMethod: TaxMethod }): string | null =>
       line.tax === 0 && line.taxMethod === 'none'
-        ? '—'
+        ? null
         : `${percent(line.tax)} (${t(`products.taxMethods.${line.taxMethod}`)})`,
   }
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { MAX_LABELS_PER_DEAL, rescaledDiscount } from '@alpi/shared'
-import { sql } from 'kysely'
+import type { Database } from '@alpi/db'
+import { discountFits, MAX_LABELS_PER_DEAL, rescaledDiscount } from '@alpi/shared'
+import { type Selectable, sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type DealCurrency, dealLabelIds } from '../deals/store.ts'
 import { PRICE_COLUMN } from '../products/products.ts'
@@ -229,9 +230,37 @@ interface MovedLine {
   convertedPrice: string | null
   /**
    * Скидка суммой, если цена пересчитана: она в прежней валюте, поэтому меняется в той же доле, что
-   * и цена (тикет crm-deals/22). Нет — скидка не менялась, как у процента и у прежних слияний.
+   * и цена (тикет crm-deals/22). `quantity` — количество при слиянии. Нет — скидки суммой не было,
+   * как у процента и у прежних слияний.
    */
-  discount?: { before: string; after: number }
+  discount?: { before: string; after: number; quantity: string }
+}
+
+/**
+ * Откат вернёт строке цену в прежней валюте. Вернуть её нельзя, если после слияния поменяли цену или
+ * скидку суммой (новая — в валюте оставшейся) либо количество, и прежняя скидка в него не помещается.
+ */
+function lineChangedSince(
+  { unitPrice, convertedPrice, discount }: MovedLine,
+  line: Pick<
+    Selectable<Database['deal_product']>,
+    'quantity' | 'unit_price' | 'discount' | 'discount_type'
+  >,
+): boolean {
+  if (convertedPrice === null) return false
+  if (Number(line.unit_price) !== Number(convertedPrice)) return true
+  const current = line.discount_type === 'amount' ? Number(line.discount) : 0
+  if (discount === undefined) return current !== 0
+  if (line.discount_type !== 'amount' || current !== discount.after) return true
+  return (
+    Number(line.quantity) !== Number(discount.quantity) &&
+    !discountFits({
+      quantity: line.quantity,
+      unitPrice,
+      discount: discount.before,
+      discountType: 'amount',
+    })
+  )
 }
 
 const PRODUCTS: MergeRegistryRow = {
@@ -243,7 +272,7 @@ const PRODUCTS: MergeRegistryRow = {
     const lines = await actor.db
       .selectFrom('deal_product as l')
       .innerJoin('product as p', 'p.id', 'l.product_id')
-      .select(['l.id', 'l.unit_price', 'l.discount', 'l.discount_type'])
+      .select(['l.id', 'l.quantity', 'l.unit_price', 'l.discount', 'l.discount_type'])
       .select(['p.price_eur', 'p.price_uah', 'p.price_usd'])
       .where('l.deal_id', '=', pair.mergedId)
       .orderBy('l.id')
@@ -260,6 +289,7 @@ const PRODUCTS: MergeRegistryRow = {
                 discount: {
                   before: line.discount,
                   after: rescaledDiscount(line.discount, line.unit_price, price),
+                  quantity: line.quantity,
                 },
               }
             : {}),
@@ -287,10 +317,11 @@ const PRODUCTS: MergeRegistryRow = {
   async restore(actor, pair, items) {
     const skips: UndoSkip[] = []
     for (const item of items) {
-      const { unitPrice, convertedPrice, discount } = item.value as MovedLine
+      const value = item.value as MovedLine
+      const { unitPrice, convertedPrice, discount } = value
       const line = await actor.db
         .selectFrom('deal_product')
-        .select(['deal_id', 'unit_price', 'discount', 'discount_type'])
+        .select(['deal_id', 'quantity', 'unit_price', 'discount', 'discount_type'])
         .where('id', '=', item.itemId ?? '')
         .forUpdate()
         .executeTakeFirst()
@@ -298,14 +329,8 @@ const PRODUCTS: MergeRegistryRow = {
         skips.push(skipped(item, 'gone'))
         continue
       }
-      // Строка ушла в другую сделку или цену либо скидку, поставленную слиянием, поменяли — не
-      // трогаем.
-      if (
-        line.deal_id !== pair.survivorId ||
-        (convertedPrice !== null && Number(line.unit_price) !== Number(convertedPrice)) ||
-        (discount !== undefined &&
-          (line.discount_type !== 'amount' || Number(line.discount) !== discount.after))
-      ) {
+      // Строка ушла в другую сделку или её поменяли — не трогаем.
+      if (line.deal_id !== pair.survivorId || lineChangedSince(value, line)) {
         skips.push(skipped(item, 'changed'))
         continue
       }

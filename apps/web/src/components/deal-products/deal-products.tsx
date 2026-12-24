@@ -2,8 +2,10 @@ import {
   DISCOUNT_TYPES,
   type DiscountType,
   discountFits,
+  LINE_DISCOUNT_FIELDS,
   LINE_PERCENT_DECIMALS,
   LINE_QUANTITY_DECIMALS,
+  LINE_VALUE_FIELDS,
   lineTotal,
   MAX_LINE_COMMENT_LENGTH,
   MAX_LINE_QUANTITY,
@@ -59,13 +61,15 @@ export interface DealProductsProps {
 
 /**
  * Число в поле ввода, округлённое до `decimals` знаков: запятая и точка равны, пробелы не мешают.
- * Пусто, не число, меньше нуля или больше `max` — undefined.
+ * Пусто, не число (и такое длинное, что стало Infinity), меньше нуля или больше `max` — undefined.
  */
 function readNumber(value: string, decimals: number, max: number): number | undefined {
   const text = value.replace(/\s/g, '').replace(',', '.')
   if (!/^(\d+\.?\d*|\.\d+)$/.test(text)) return undefined
-  const number = roundDecimal(Number(text), decimals)
-  return number <= max ? number : undefined
+  const number = Number(text)
+  if (!Number.isFinite(number)) return undefined
+  const rounded = roundDecimal(number, decimals)
+  return rounded <= max ? rounded : undefined
 }
 
 const readPrice = (value: string) => readNumber(value, 2, Number.MAX_VALUE)
@@ -106,7 +110,7 @@ export function DealProducts(props: DealProductsProps) {
           {props.lines.map((line) =>
             props.canEdit ? (
               <LineItem
-                key={[line.id, ...VALUE_KEYS.map((key) => line[key])].join('|')}
+                key={[line.id, ...LINE_VALUE_FIELDS.map((key) => line[key])].join('|')}
                 line={line}
                 currency={props.currency}
                 money={money}
@@ -150,7 +154,7 @@ export function DealProducts(props: DealProductsProps) {
 }
 
 /** То, что в строке правит человек. */
-type LineValues = Omit<ProductLine, 'id' | 'productId' | 'name' | 'total'>
+export type LineValues = Pick<ProductLine, (typeof LINE_VALUE_FIELDS)[number]>
 
 /** Строка в полях ввода; пустые скидка и налог — пустые поля, а не нули. */
 interface LineDraft {
@@ -206,26 +210,13 @@ function readDraft(
     taxMethod: draft.taxMethod,
     comment: draft.comment.trim() || null,
   }
-  const samePrice = PRICE_KEYS.every((key) => values[key] === line[key])
+  const samePrice = LINE_DISCOUNT_FIELDS.every((key) => values[key] === line[key])
   return samePrice || discountFits(values) ? { values } : { problem: 'discountTooLarge' }
 }
 
-const VALUE_KEYS = [
-  'quantity',
-  'unitPrice',
-  'discount',
-  'discountType',
-  'tax',
-  'taxMethod',
-  'comment',
-] as const satisfies readonly (keyof LineValues)[]
-
-/** От чего зависит, помещается ли скидка в строку. */
-const PRICE_KEYS = ['quantity', 'unitPrice', 'discount', 'discountType'] as const
-
 /** Только изменённые поля: остальное мог поменять кто-то ещё. */
 function changedValues(line: ProductLine, values: LineValues): Partial<LineValues> {
-  const changed = VALUE_KEYS.filter((key) => values[key] !== line[key])
+  const changed = LINE_VALUE_FIELDS.filter((key) => values[key] !== line[key])
   return Object.fromEntries(changed.map((key) => [key, values[key]]))
 }
 
@@ -233,14 +224,12 @@ function changedValues(line: ProductLine, values: LineValues): Partial<LineValue
 function LineView({ line, money }: { line: ProductLine; money: (value: number) => string }) {
   const { t } = useTranslation('deal-card')
   const terms = useLineFormat()
+  const discount = terms.discount(line, money)
+  const tax = terms.tax(line)
   const parts = [
     `${terms.quantity(line.quantity)} × ${money(line.unitPrice)}`,
-    ...(line.discount === 0
-      ? []
-      : [t('products.discountOf', { value: terms.discount(line, money) })]),
-    ...(line.tax === 0 && line.taxMethod === 'none'
-      ? []
-      : [t('products.taxOf', { value: terms.tax(line) })]),
+    ...(discount === null ? [] : [t('products.discountOf', { value: discount })]),
+    ...(tax === null ? [] : [t('products.taxOf', { value: tax })]),
   ]
   return (
     <li className="deal-products__line">
@@ -276,7 +265,7 @@ function LineItem({
   const set = (change: Partial<LineDraft>) => setDraft((now) => ({ ...now, ...change }))
 
   const initial = draftOf(line)
-  const changed = VALUE_KEYS.some((key) => draft[key] !== initial[key])
+  const changed = LINE_VALUE_FIELDS.some((key) => draft[key] !== initial[key])
   const read = readDraft(line, draft)
   const problem = submitted && 'problem' in read ? read.problem : null
   // Пока правят, сумма строки — та же функция, что на сервере.
@@ -294,7 +283,15 @@ function LineItem({
   const save = (event: FormEvent) => {
     event.preventDefault()
     setSubmitted(true)
-    if ('values' in read) onSave(changedValues(line, read.values))
+    if (!('values' in read)) return
+    const change = changedValues(line, read.values)
+    if (Object.keys(change).length > 0) {
+      onSave(change)
+      return
+    }
+    // Набрали то же самое иначе («2,0» вместо «2»): менять нечего, поля — как были.
+    setDraft(initial)
+    setSubmitted(false)
   }
   const invalid = (...problems: Problem[]) =>
     problem !== null && problems.includes(problem)
@@ -400,7 +397,6 @@ function LineItem({
                 />
                 <Select
                   size="sm"
-                  className="deal-products__tax-method"
                   aria-label={t('products.taxMethod')}
                   value={draft.taxMethod}
                   onChange={(event) => {

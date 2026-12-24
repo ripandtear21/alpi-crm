@@ -37,6 +37,20 @@ export const LINE_PERCENT_DECIMALS = 4
 /** Наибольшая длина примечания строки. */
 export const MAX_LINE_COMMENT_LENGTH = 5_000
 
+/** То, что в строке правит человек; товар и id строки не меняются. */
+export const LINE_VALUE_FIELDS = [
+  'quantity',
+  'unitPrice',
+  'discount',
+  'discountType',
+  'tax',
+  'taxMethod',
+  'comment',
+] as const
+
+/** От чего зависит, помещается ли скидка в строку (`discountFits`). */
+export const LINE_DISCOUNT_FIELDS = ['quantity', 'unitPrice', 'discount', 'discountType'] as const
+
 /** Десятичное число: из JSON или формы — number, из numeric базы — строка. */
 export type DecimalInput = number | string
 
@@ -114,28 +128,28 @@ function discounted(line: LineAmounts, rule: AmountDiscountRule): Exact {
   return addPercent(times(price, quantity), { units: -discount.units, scale: discount.scale })
 }
 
-function lineCents(line: LineAmounts, rule: AmountDiscountRule): bigint {
-  const net = discounted(line, rule)
-  return rounded(line.taxMethod === 'exclusive' ? addPercent(net, exact(line.tax ?? 0)) : net, 2)
-}
-
 /** Сумма строки с копейками. `rule` передаёт только сверка вариантов (pipedrive-sync/probe.ts). */
 export function lineTotal(
   line: LineAmounts,
   rule: AmountDiscountRule = AMOUNT_DISCOUNT_RULE,
 ): number {
-  return toNumber(lineCents(line, rule), 2)
+  const net = discounted(line, rule)
+  const total = line.taxMethod === 'exclusive' ? addPercent(net, exact(line.tax ?? 0)) : net
+  return toNumber(rounded(total, 2), 2)
 }
 
-/** «Сума по товарах»: сумма округлённых сумм строк. */
-export function linesTotal(lines: readonly LineAmounts[]): number {
+/** «Сума по товарах» из готовых сумм строк (`lineTotal`): 0,1 + 0,2 = 0,3. */
+export function sumLineTotals(totals: readonly number[]): number {
   return toNumber(
-    lines.reduce((sum, line) => sum + lineCents(line, AMOUNT_DISCOUNT_RULE), 0n),
+    totals.reduce((sum, total) => sum + rounded(exact(total), 2), 0n),
     2,
   )
 }
 
-/** Скидка не больше того, с чего она снимается: сумма строки до налога не меньше нуля. */
+/**
+ * Скидка не больше того, с чего она снимается: сумма строки до налога не меньше нуля. `rule`
+ * передают только тесты: предел закреплён для обоих правил.
+ */
 export function discountFits(
   line: LineAmounts,
   rule: AmountDiscountRule = AMOUNT_DISCOUNT_RULE,

@@ -1,4 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
+import { MAX_LINE_QUANTITY } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
@@ -66,9 +67,6 @@ export const DEAL_PRODUCTS_INCLUDE_FIELDS = 'products_count'
 
 /** Сущность проблем; тип ссылки строки. */
 const ENTITY = DEAL_PRODUCT_ENTITY
-
-/** Количество строки, как у строк API (deals/lines.ts). */
-const MAX_QUANTITY = 1_000_000
 
 // Сделка v2: только то, что нужно товарам.
 const dealSchema = z.object({
@@ -140,10 +138,10 @@ export function toDealProduct(raw: unknown): PdDealProduct {
 
   const rawQuantity = pd.quantity ?? 1
   let quantity = rawQuantity
-  if (!Number.isInteger(rawQuantity) || rawQuantity < 1 || rawQuantity > MAX_QUANTITY) {
+  if (!Number.isInteger(rawQuantity) || rawQuantity < 1 || rawQuantity > MAX_LINE_QUANTITY) {
     unmapped.quantity = pd.quantity
     quantity = Number.isFinite(rawQuantity)
-      ? Math.min(Math.max(Math.ceil(rawQuantity), 1), MAX_QUANTITY)
+      ? Math.min(Math.max(Math.ceil(rawQuantity), 1), MAX_LINE_QUANTITY)
       : 1
   }
 

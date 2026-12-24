@@ -2,8 +2,8 @@ import {
   type AmountDiscountRule,
   DISCOUNT_TYPES,
   type LineAmounts,
-  linesTotal,
   lineTotal,
+  sumLineTotals,
   TAX_METHODS,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
@@ -105,6 +105,6 @@ describe('сумма строки: функция и PostgreSQL', () => {
       order by n
     `.execute(h.owner)
     expect(lines.map((line) => lineTotal(line))).toEqual(rows.map((row) => Number(row.total)))
-    expect(linesTotal(lines)).toBe(Number(rows[0]?.all))
+    expect(sumLineTotals(lines.map((line) => lineTotal(line)))).toBe(Number(rows[0]?.all))
   })
 })

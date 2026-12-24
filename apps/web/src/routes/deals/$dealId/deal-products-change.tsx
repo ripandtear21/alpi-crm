@@ -149,8 +149,8 @@ export function ProductsChange({
     return known?.name ?? t('changes.products.unknown')
   }
 
-  /** Значение части строки: «2,5», «100 €», «10 %», «20 % (зверху)», «—». */
-  const partValue = (part: LinePart, line: Line, currency: string | null): string => {
+  /** Значение части строки: «2,5», «100 €», «10 %», «20 % (зверху)»; пусто — null. */
+  const partValue = (part: LinePart, line: Line, currency: string | null): string | null => {
     switch (part) {
       case 'quantity':
         return number(line.quantity)
@@ -161,7 +161,7 @@ export function ProductsChange({
       case 'tax':
         return terms.tax(line)
       case 'comment':
-        return line.comment ?? '—'
+        return line.comment
     }
   }
 
@@ -185,7 +185,7 @@ export function ProductsChange({
           {parts.length > 0 && `, ${parts.join(' × ')}`}
           {(['discount', 'tax', 'comment'] as const)
             .map((part) => [part, partValue(part, line, currency)] as const)
-            .filter(([, value]) => value !== '—')
+            .filter(([, value]) => value !== null)
             .map(([part, value]) => `, ${t(`changes.products.${part}`)} ${value}`)}
         </>
       )
@@ -196,8 +196,9 @@ export function ProductsChange({
         {changedParts(before, after).map((part, index) => (
           <Fragment key={part}>
             {index > 0 && ', '}
-            {t(`changes.products.${part}`)} <b>{partValue(part, before, currencies.before)}</b> →{' '}
-            <b>{partValue(part, after, currencies.after)}</b>
+            {t(`changes.products.${part}`)}{' '}
+            <b>{partValue(part, before, currencies.before) ?? '—'}</b> →{' '}
+            <b>{partValue(part, after, currencies.after) ?? '—'}</b>
           </Fragment>
         ))}
       </>

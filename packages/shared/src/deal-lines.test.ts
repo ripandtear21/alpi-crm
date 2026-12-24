@@ -3,10 +3,10 @@ import {
   AMOUNT_DISCOUNT_RULE,
   discountFits,
   type LineAmounts,
-  linesTotal,
   lineTotal,
   rescaledDiscount,
   roundDecimal,
+  sumLineTotals,
 } from './deal-lines.ts'
 
 // Сумма строки товара (тикет crm-deals/22). Порядок — как описывает Pipedrive: поля discount и tax
@@ -104,14 +104,15 @@ describe('lineTotal', () => {
   })
 })
 
-describe('linesTotal', () => {
+describe('sumLineTotals', () => {
   it('0,1 + 0,2 = 0,3; складываются округлённые суммы строк; строк нет — 0', () => {
-    expect(linesTotal([line({ unitPrice: 0.1 }), line({ unitPrice: 0.2 })])).toBe(0.3)
-    const half = line({ quantity: 0.5, unitPrice: 0.01 })
-    expect(linesTotal([half, half, half])).toBe(0.03)
-    expect(linesTotal([])).toBe(0)
-    const big = line({ unitPrice: 333_333_333_333.33 })
-    expect(linesTotal([big, big, big])).toBe(999_999_999_999.99)
+    expect(sumLineTotals([0.1, 0.2])).toBe(0.3)
+    const half = lineTotal(line({ quantity: 0.5, unitPrice: 0.01 }))
+    expect(sumLineTotals([half, half, half])).toBe(0.03)
+    expect(sumLineTotals([])).toBe(0)
+    expect(sumLineTotals([1.01, -2.02])).toBe(-1.01)
+    const big = 333_333_333_333.33
+    expect(sumLineTotals([big, big, big])).toBe(999_999_999_999.99)
   })
 })
 
