@@ -8,13 +8,13 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runPipedriveSyncCli } from '../cli/pipedrive-sync.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
-import { stubContactKey } from './deals.ts'
 import { guardRepeatedPages, LOAD_MAX_PAGES } from './entities.ts'
 import { raiseIssue } from './links.ts'
 import { deal, LOAD_TOKEN, person } from './load-fake.ts'
 import type { SyncOptions } from './poll.ts'
 import { RECONCILE_STATE_ENTITY, type ReconcileResult, runReconcile } from './reconcile.ts'
 import { FAKE_LEAD_ID, FAKE_LEAD_PERSON, fakeSyncPipedrive, type SyncFake } from './sync-fake.ts'
+import { oldStub } from './testing/old-load.ts'
 
 // Ночная полная сверка Pipedrive и CRM (тикет crm-pipedrive-sync/16): настоящий PostgreSQL,
 // первичная загрузка командой `pipedrive-sync load`, затем сверки ролью приложения против
@@ -399,11 +399,28 @@ describe('ночная сверка Pipedrive', () => {
     expect((await copy('deal', alpi, 1015))?.title).toBe('Пропущена опитуванням')
   })
 
+  it('задача без даты в Pipedrive, а в CRM день создания от прежней загрузки — дата снята той же версией (тикет 35)', async () => {
+    const task = fake.state.activities.get(3001) as Record<string, unknown>
+    const project = (await copy('task', alpi, 3001)) ? alpi : franch
+    const before = await copy('task', project, 3001)
+    expect(before?.start_date).not.toBeNull()
+    fake.state.activities.set(3001, { ...task, due_date: null, due_time: null, duration: null })
+    expect(entity(await reconcile(), 'task').rewritten).toBe(1)
+    expect(await copy('task', project, 3001)).toEqual({
+      ...before,
+      start_date: null,
+      start_time: null,
+      end_date: null,
+      end_time: null,
+    })
+    expect(entity(await reconcile(), 'task').rewritten).toBe(0)
+  })
+
   it('ссылки-заглушки no-person: сверка не трогает (долг 5)', async () => {
     setDeal(51, { person_id: null, update_time: T4 })
     await reconcile()
-    const stub = await copy('contact', alpi, stubContactKey(1051))
-    expect(stub?.deleted_at).toBeNull()
+    await oldStub(owner, alpi, 1051)
+    expect((await copy('contact', alpi, 'no-person:1051'))?.deleted_at).toBeNull()
     fake.mark()
     const result = await reconcile()
     expect(fake.paths().filter((p) => /\/persons\/[^0-9]/.test(p) || /NaN/.test(p))).toEqual([])
@@ -413,7 +430,7 @@ describe('ночная сверка Pipedrive', () => {
       written: 0,
       skipped: 0,
     })
-    expect((await copy('contact', alpi, stubContactKey(1051)))?.deleted_at).toBeNull()
+    expect((await copy('contact', alpi, 'no-person:1051'))?.deleted_at).toBeNull()
   })
 
   it('строка товара, удалённая в Pipedrive без смены версии сделки, удалена и в CRM (долг 8)', async () => {

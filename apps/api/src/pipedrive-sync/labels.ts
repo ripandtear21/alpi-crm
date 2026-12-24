@@ -320,6 +320,7 @@ async function syncProjectLabels(
     trx,
   )
   const links = await linkedIds(trx, 'deal_label')
+  const firstWrite = links.size === 0
   const rows = await trx
     .selectFrom('deal_label')
     .select(['id', 'name', 'color', 'position'])
@@ -382,7 +383,7 @@ async function syncProjectLabels(
       continue
     }
     // Метки с названием метки лида синхронизация не заводит и не связывает: её заводит запись лида
-    // (leads.ts, тикет 17) — своим цветом и последней. Справочник пишется раньше лидов.
+    // (leads.ts, тикет 17) — своим цветом и последней.
     if (isLeadLabel(name) || taken) {
       report.unmapped += 1
       continue
@@ -414,6 +415,16 @@ async function syncProjectLabels(
     nameOwner.set(name.toLowerCase(), row.id)
     linkedLabels.add(row.id)
     report.created += 1
+  }
+
+  // Лид без контакта загрузка по частям (`--entities deal,lead`) пишет и до справочника меток: метка
+  // лида уже есть, и с первой записью справочника она становится последней, как при загрузке целиком.
+  const leadLabel = [...byId.values()].find((row) => isLeadLabel(row.name))
+  if (firstWrite && leadLabel) {
+    const { name, color } = leadLabel
+    const others = [...byId.values()].filter((row) => row !== leadLabel).map((row) => row.position)
+    const last = Math.max(0, ...others)
+    if (leadLabel.position <= last) await update(leadLabel, { name, color, position: last + 1 })
   }
   return report
 }

@@ -1,7 +1,8 @@
 # Ночная очистка корзины не останавливается на одной записи
 
 Type: task
-Status: open 2026-12-24T03:45Z
+Status: done 2026-12-24T07:55Z
+PR: #488
 Risk: high
 Blocked by: 20
 Source: проверка PR #483 (crm-deals/20), 2026-12-24
@@ -30,16 +31,20 @@ Source: проверка PR #483 (crm-deals/20), 2026-12-24
 - [ ] Тест: просроченная цепочка слитых контактов стирается за один проход, остальные просроченные записи проекта тоже.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/cleanup.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 2ade8a4372bcb631d4bd6756a2887c3b1e75897d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash apps/api/src/storage apps/api/src/deals/without-contact.test.ts apps/api/src/merge --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 9a18d954175c5cd5ebef676063a688b63dbe16f5
+  - evidence: review pass · PR #488 · - - · 1654a3a84f6653940cb2715025914296aaae8c7e
 - [ ] Тест: сделка и организация, восстановленные во время ожидания, остаются целыми, очистка завершается.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/cleanup.test.ts apps/api/src/merge/deal-merge.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 2ade8a4372bcb631d4bd6756a2887c3b1e75897d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash apps/api/src/storage apps/api/src/deals/without-contact.test.ts apps/api/src/merge --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 9a18d954175c5cd5ebef676063a688b63dbe16f5
+  - evidence: review pass · PR #488 · - - · 1654a3a84f6653940cb2715025914296aaae8c7e
 - [ ] Тест: сделка, удалённая отдельно, не входит в счёт возвращённых.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/without-contact.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 2ade8a4372bcb631d4bd6756a2887c3b1e75897d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash apps/api/src/storage apps/api/src/deals/without-contact.test.ts apps/api/src/merge --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 9a18d954175c5cd5ebef676063a688b63dbe16f5
+  - evidence: review pass · PR #488 · - - · 1654a3a84f6653940cb2715025914296aaae8c7e
 - [ ] Тест: старый объект без строки `file` убран, свежий и объект со строкой любого проекта остались.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash/cleanup.test.ts apps/api/src/storage/storage.test.ts --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 2ade8a4372bcb631d4bd6756a2887c3b1e75897d
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash apps/api/src/storage apps/api/src/deals/without-contact.test.ts apps/api/src/merge apps/api/src/jobs --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 36b81b2b1731af9cd5d28b6e05872af267501e73
   - evidence: test-run pass · `pnpm vitest run apps/api/src/trash apps/api/src/storage apps/api/src/deals/without-contact.test.ts apps/api/src/merge --maxWorkers 1 --testTimeout 60000` exit 0 · mac - · 9a18d954175c5cd5ebef676063a688b63dbe16f5
+  - evidence: review pass · PR #488 · - - · 1654a3a84f6653940cb2715025914296aaae8c7e
 
 ## Результат
 

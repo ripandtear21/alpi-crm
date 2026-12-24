@@ -193,6 +193,29 @@ describe('часовой пояс', () => {
   })
 })
 
+describe('поле «дата и время» (datetime-local)', () => {
+  const kyiv = createFormat({ ...DEFAULT_FORMAT_SETTINGS, timeZone: 'Europe/Kyiv' })
+
+  it('в поясе проекта, туда и обратно; зима +2, лето +3', () => {
+    expect(kyiv.toLocalInput('2026-12-04T22:30:59Z')).toBe('2026-12-05T00:30')
+    expect(kyiv.fromLocalInput('2026-12-05T00:30')).toBe('2026-12-04T22:30:00.000Z')
+    expect(kyiv.toLocalInput('2026-07-04T22:30:00Z')).toBe('2026-07-05T01:30')
+    expect(kyiv.fromLocalInput('2026-07-05T01:30')).toBe('2026-07-04T22:30:00.000Z')
+  })
+
+  it('перевод часов: до и после — свой пояс, пропавший час сдвинут, повторный — один из двух', () => {
+    // 29.03.2026 в 03:00 часы переводят на 04:00, 25.10.2026 в 04:00 — на 03:00.
+    expect(kyiv.fromLocalInput('2026-03-29T02:59')).toBe('2026-03-29T00:59:00.000Z')
+    expect(kyiv.fromLocalInput('2026-03-29T04:00')).toBe('2026-03-29T01:00:00.000Z')
+    expect(['02:30', '04:30']).toContain(
+      kyiv.toLocalInput(kyiv.fromLocalInput('2026-03-29T03:30')).slice(11),
+    )
+    for (const local of ['2026-10-25T02:59', '2026-10-25T03:30', '2026-10-25T04:00']) {
+      expect(kyiv.toLocalInput(kyiv.fromLocalInput(local))).toBe(local)
+    }
+  })
+})
+
 describe('по умолчанию', () => {
   it('украинский, dmy, 24h', () => {
     expect(DEFAULT_FORMAT_SETTINGS).toEqual({

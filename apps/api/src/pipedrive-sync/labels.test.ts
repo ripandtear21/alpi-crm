@@ -52,7 +52,7 @@ const THREE = [HOT, REPEAT, PARTNER]
 const manyLabels = (count: number) =>
   Array.from({ length: count }, (_, i) => ({ id: 101 + i, label: `Мітка ${101 + i}` }))
 
-/** Сделка Pipedrive v2 без персоны (контакт-заглушка, тикет 11): ALPI, этап 11, время T1. */
+/** Сделка Pipedrive v2 без персоны: ALPI, этап 11, время T1. */
 function deal(id: number, extra: Raw = {}): Raw {
   return {
     id,

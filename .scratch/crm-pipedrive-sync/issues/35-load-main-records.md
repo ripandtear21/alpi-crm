@@ -1,7 +1,8 @@
 # Загрузка: телефоны как есть, сделки и лиды без контакта, задачи без даты
 
 Type: task
-Status: open 2026-12-24T02:19Z
+Status: done 2026-12-24T07:55Z
+PR: #492
 Risk: high
 Blocked by: crm-deals/18, crm-deals/20, crm-tasks/16, crm-deals/25
 Source: пункты 1, 3, 4, 5 и 6 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -47,14 +48,52 @@ CRM уже умеет хранить любой номер, сделку без 
 ## Done when
 
 - [ ] Тесты телефонов: иностранный, короткий, «067…», с подписью, общий у трёх контактов, без цифр, сверх предела.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/contacts.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Тесты: сделка и лид без человека; контакт добавили и убрали; контакт ещё не записан — `PENDING_LINK`; контакт удалён пользователем CRM.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/leads.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Тесты задач: без даты; дата исчезла; время без даты; неверная дата; повтор снимает придуманную дату.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/tasks.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Тест прежних заглушек: нетронутая — в корзине, правленая — цела и названа.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/deals.test.ts apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Повтор загрузки и опрос дают `unchanged`, ничего не удвоено.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts apps/api/src/pipedrive-sync/reconcile.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] В подставные данные перебора добавлены эти случаи. Перебор обрывов (20 файлов `load-crash-*`) зелёный, предел 360 точек не поднят.
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] Сверка архива с CRM: «без следа» — 0; тест закрытого списка причин зелёный.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · 1180808211fd16faa6ff3f81dcf3f5b4943a8b81
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/pipedrive-sync/load-check.test.ts` exit 0 · mac - · a8491e468df6a375e1e65645783e1a58f9bf4e0e
+  - evidence: review pass · PR #492 · - - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51538913848 · ci - · c9c5fc8670c9a292b43d1ba0c4d7c6eefa23a162
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: перенос данных, продолжение после обрыва). Экрана нет, снимки не нужны.
 
 ## Результат
+
+Решения ниже приняты исполнителем, это не слова владельца.
+
+- **Телефоны** (`contacts.ts`, `toPhones`). Пишется тот же текст без пробелов по краям и его подпись. Повтор того же текста у контакта — одна строка, подпись берётся первая непустая. В `pipedrive_unmapped` уходит: текст без цифр, длиннее 100 знаков, номера после десятого, подпись длиннее 100 знаков, вторая подпись того же номера. Контакт, загруженный прежними правилами, повторная загрузка исправляет и без новой версии в Pipedrive; контакт, который правили в CRM, не трогает.
+- **Контакт сделки и лида** (`deals.ts`, `dealContact`) — одно правило на оба случая:
+  - человека в Pipedrive нет — сделка без контакта;
+  - человек есть, а копии в CRM нет или она в корзине — `PENDING_LINK`, как раньше;
+  - контакт удалил пользователь CRM и оставил сделку (`deal.trashed_contact_id`) — сделка остаётся без него, пока он лежит в корзине или пока в Pipedrive у неё не сменят человека. Срок — в «Осталось».
+- **Заглушки прежней загрузки** (`stub-contacts.ts`). Правленой считается заглушка, у которой есть хоть одно: строка журнала, заметка, файл, задача, участие в сделке, регистрация, любая другая живая сделка, у которой она стоит контактом. Нетронутая уходит в корзину, правленая остаётся у сделки, пока у той нет человека в Pipedrive. Каждую живую называет итог загрузки: `контакт-заглушка прежней загрузки остался`, id сделки. Так видна и нетронутая, которую у её сделки сняли в CRM: загрузка сама её не найдёт. Ночная сверка заглушки не убирает — только загрузка и опрос, когда пишут эту сделку.
+- **Проигрыш без причины** — без причины. «Без причини» в справочник больше не заводится. Новая загрузка снимает её со сделки, если в журнале CRM нет правки человека с этим значением. Причину, которую поставил человек, пустая из Pipedrive не стирает; заполненная в Pipedrive — заменяет.
+- **Задачи** (`tasks.ts`). Нет даты или она неверная — нет ни даты, ни времени. Время и длительность без даты лежат в `pipedrive_unmapped`. Дату, которую придумала прежняя загрузка, снимают загрузка, опрос и ночная сверка; задачу, которую правили в CRM, не трогают.
+- **Причины сверки.** Убрана `NO_CONTACT`. Добавлена `контакт-заглушка прежней загрузки остался` — справка, на код выхода не влияет. В `leads.ts` код `NO_CONTACT` остался только затем, чтобы закрывать старые открытые проблемы лидов.
+- **Остаток тикета 38 сделан весь.** Отказ `4xx` (кроме `401` и `429`) на справочнике полей задач не останавливает опрос и сверку, причина — в журнале `api`. Справочника нет и в памяти — у изменённой задачи остаётся стоящая важность, а номер новой версии ждёт в `pipedrive_unmapped`. Сменился ли номер, без справочника не узнать: прежний, уже понятый, нигде не хранится. Справочник вернулся — сверка ставит важность по номеру, а если вариант чужой, очищает. Загрузка без справочника делает так же. Pipedrive отказал и при продолжении — место загрузки по-прежнему помнит, что задачи записаны без справочника. Важность после переноса сделки туда и обратно — из самой поздней правки.
+- **Порядок меток** (`labels.ts`, сверх списка файлов). Лид без контакта теперь пишется и при `--entities deal,lead` до справочника меток, и метка «Лід з Pipedrive» оказывалась первой, а не последней. Это нашёл перебор обрывов. С первой записью справочника метка становится последней.
+- **Перебор обрывов.** В данные добавлены: проигранная сделка без человека и без причины, лид без человека, задачи без даты, с неверной датой и со временем без даты, телефоны (иностранный, короткий, без цифр, общий у трёх контактов). Точек 300, предел 360 прежний, проверки те же и ещё две. Заглушки в этих данных нет: её оставляет только прежняя загрузка. Обрыв на ней проверяет отдельный тест в `load-check.test.ts`.
+- **Осталось**
+  - Память об удалённом контакте живёт, пока он в корзине: 30 дней до очистки или меньше, если его удалили окончательно. Потом загрузка или ночная сверка заводит контакт заново, и сделка получит его со следующим изменением в Pipedrive.
+  - Всё проверено на поддельном Pipedrive.

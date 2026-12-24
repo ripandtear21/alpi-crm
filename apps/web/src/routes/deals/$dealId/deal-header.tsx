@@ -12,7 +12,6 @@ import {
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
 import { useProjectCode } from '../../../components/project-switcher/current-project.tsx'
-import { todayIso } from '../../../components/task-form/task-draft.ts'
 import { WonDealHint } from '../../../components/task-form/won-deal-hint.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -22,7 +21,7 @@ import { initials } from '../../../ui/initials.ts'
 import { Menu, type MenuItem } from '../../../ui/menu.tsx'
 import { type DealCard, DealCardApiError } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
-import { DeleteDialog, LoseDialog, MoveDialog, UpsellDialog } from './deal-dialogs.tsx'
+import { DeleteDialog, LoseDialog, MoveDialog, UpsellDialog, WinDialog } from './deal-dialogs.tsx'
 import { ActionError } from './deal-errors.tsx'
 import { MergeDealDialog } from './merge/merge-deal-dialog.tsx'
 import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
@@ -35,13 +34,14 @@ import { dealMergesQueryKey } from './merge/undo-deal-merge.tsx'
 // открывает форму заполнения; «Зберегти» повторяет действие вместе со значениями. После
 // выигрыша — подсказка «Запланувати задачу через 3 місяці?» (тикет crm-tasks/08). У проигранной
 // — причина (из справочника или свободная) на плашке и комментарий под «Воронка → Етап»
-// (тикет crm-pipedrive-look/24).
+// (тикет crm-pipedrive-look/24). Выиграть другой датой — «Виграно з датою…» в «⋯» (тикет
+// crm-deals/28).
 
 const MAX_TITLE_LENGTH = 200
 /** Значение списка ответственных «в общую очередь». */
 const QUEUE = ''
 
-type Opened = 'lose' | 'upsell' | 'move' | 'remove' | 'merge' | null
+type Opened = 'win' | 'lose' | 'upsell' | 'move' | 'remove' | 'merge' | null
 
 /** Действие, которое может потребовать обязательные поля: значения формы уходят с ним. */
 type Placing = (custom?: CustomValues) => Promise<DealCard>
@@ -59,8 +59,8 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const [opened, setOpened] = useState<Opened>(null)
   const [error, setError] = useState<unknown>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
-  /** День выигрыша в этой карточке: подсказка «задача через 3 місяці» (тикет crm-tasks/08). */
-  const [wonOn, setWonOn] = useState<string | null>(null)
+  /** Дата выигрыша в этой карточке: подсказка «задача через 3 місяці» (тикет crm-tasks/08). */
+  const [justWonAt, setJustWonAt] = useState<string | null>(null)
   const close = () => setOpened(null)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -97,9 +97,13 @@ export function DealHeader({ card }: { card: DealCardModel }) {
 
   /**
    * Смена этапа или выигрыш: отказ о незаполненных обязательных полях открывает форму, её
-   * «Зберегти» повторяет действие со значениями; другой отказ — строкой под шапкой.
+   * «Зберегти» повторяет действие со значениями; другой отказ — ответом.
    */
-  const place = async (title: string, action: Placing, custom?: CustomValues) => {
+  const tryPlace = async (
+    title: string,
+    action: Placing,
+    custom?: CustomValues,
+  ): Promise<unknown> => {
     setError(null)
     setFilling(null)
     const failure = await card.act(() => action(custom))
@@ -109,13 +113,28 @@ export function DealHeader({ card }: { card: DealCardModel }) {
         : null
     if (missing) {
       setFilling({ title, missing, submit: (values) => void place(title, action, values) })
-    } else {
-      setError(failure)
+      return null
     }
+    return failure
   }
+
+  /** То же, отказ — строкой под шапкой. */
+  const place = async (title: string, action: Placing, custom?: CustomValues) =>
+    setError(await tryPlace(title, action, custom))
+
+  const winning =
+    (wonAt?: string): Placing =>
+    async (custom) => {
+      const won = await api.win(projectId, id, custom, wonAt)
+      setJustWonAt(won.wonAt)
+      return won
+    }
 
   const more: MenuItem[] = []
   if (rights.edit) {
+    if (deal.status === 'open') {
+      more.push({ id: 'win', label: t('actions.winOn'), onSelect: () => setOpened('win') })
+    }
     more.push(
       deal.archivedAt === null
         ? {
@@ -164,13 +183,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
                 size="sm"
                 className="deal-card__win"
                 busy={card.busy}
-                onClick={() =>
-                  place(t('fill.win'), async (custom) => {
-                    const won = await api.win(projectId, id, custom)
-                    setWonOn(todayIso(won.wonAt ? new Date(won.wonAt) : new Date()))
-                    return won
-                  })
-                }
+                onClick={() => place(t('fill.win'), winning())}
               >
                 {t('actions.win')}
               </Button>
@@ -212,13 +225,20 @@ export function DealHeader({ card }: { card: DealCardModel }) {
         </p>
       )}
       <ActionError error={error} />
-      {wonOn !== null && deal.status === 'won' && can(card.permissions, 'tasks', 'create') && (
+      {justWonAt !== null && deal.status === 'won' && can(card.permissions, 'tasks', 'create') && (
         <WonDealHint
           projectId={projectId}
           dealId={id}
           ownerId={deal.ownerId ?? card.user.id}
-          wonOn={wonOn}
-          onClose={() => setWonOn(null)}
+          wonAt={justWonAt}
+          onClose={() => setJustWonAt(null)}
+        />
+      )}
+      {opened === 'win' && (
+        <WinDialog
+          busy={card.busy}
+          win={(wonAt) => tryPlace(t('fill.win'), winning(wonAt))}
+          onClose={close}
         />
       )}
       {opened === 'lose' && <LoseDialog card={card} onClose={close} />}

@@ -115,6 +115,10 @@ export type DealsErrorCode =
   | 'LABEL_NOT_FOUND'
   /** У сделки уже MAX_LABELS_PER_DEAL меток (@alpi/shared): новая не ставится. */
   | 'DEAL_LABEL_LIMIT_REACHED'
+  /** Дата создания, выигрыша или проигрыша позже «сейчас» (deals/dates.ts); `details.path` — поле. */
+  | 'DEAL_DATE_IN_FUTURE'
+  /** Дата выигрыша — не у выигранной сделки, дата проигрыша — не у проигранной. */
+  | 'DEAL_DATE_STATUS_MISMATCH'
 
 export type Result<T> = Outcome<T, DealsErrorCode | ContactsErrorCode>
 
@@ -241,6 +245,7 @@ export const LOGGED_FIELDS = [
   'organizationId',
   'wonAt',
   'lostAt',
+  'createdAt',
   'expectedCloseDate',
   'archivedAt',
   'deletedAt',

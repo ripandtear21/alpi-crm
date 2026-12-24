@@ -81,6 +81,13 @@ export interface Format {
   formatDateTimeLong(value: DateInput, options?: TimeOptions): string
   /** «29 лист. – 5 груд. 2026» / «Nov 29 – Dec 5, 2026»; концы включительно. */
   formatDateRange(from: DateInput, to: DateInput): string
+  /** Момент — значением поля `datetime-local` в поясе `timeZone`: 2026-12-04T15:13. */
+  toLocalInput(value: DateInput): string
+  /**
+   * Обратно: значение поля `datetime-local` в поясе `timeZone` → момент ISO. Час, которого нет
+   * (часы перевели вперёд), сдвигается на час; повторный час осени — один из двух.
+   */
+  fromLocalInput(value: string): string
   /** Сравнение строк для сортировки по алфавиту языка интерфейса. */
   createCollator(options?: Intl.CollatorOptions): Intl.Collator
 }
@@ -262,6 +269,27 @@ export function createFormat(settings: FormatSettings): Format {
       let head = `${format.formatDayMonth(from)} – `
       if (start.month === end.month) head = dayOf(from) === dayOf(to) ? '' : `${dayOf(from)} – `
       return `${head}${format.formatDayMonth(to)} ${end.year}`
+    },
+
+    toLocalInput(value) {
+      const found = parts(value, US_LOCALE, {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      })
+      const field = (type: string) => found.find((part) => part.type === type)?.value ?? ''
+      const day = `${field('year').padStart(4, '0')}-${field('month')}-${field('day')}`
+      return `${day}T${field('hour')}:${field('minute')}`
+    },
+
+    fromLocalInput(value) {
+      const local = Date.parse(`${value}Z`)
+      // Смещение пояса зависит от самого момента: второй проход уточняет его у перевода часов.
+      const offset = (ms: number) => Date.parse(`${format.toLocalInput(ms)}Z`) - ms
+      return new Date(local - offset(local - offset(local))).toISOString()
     },
 
     createCollator(options) {

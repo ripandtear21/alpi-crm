@@ -64,6 +64,8 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
     if (typeof value === 'number') return format.formatNumber(value, { maximumFractionDigits: 2 })
     if (field === 'expectedCloseDate' || field === 'birthday')
       return format.formatDate(String(value))
+    if (['createdAt', 'wonAt', 'lostAt'].includes(field))
+      return format.formatDateTime(String(value))
     if (field === 'ownerId') return name(String(value)) ?? t('dialog.laterWho.unknown')
     return `«${String(value)}»`
   }

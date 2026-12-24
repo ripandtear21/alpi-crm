@@ -326,11 +326,11 @@ export function fakeDealCardApi({
         found.stageId = stageId ?? pipeline?.stages[0]?.id ?? found.stageId
       })
     },
-    async win(_projectId, id, custom) {
+    async win(_projectId, id, custom, wonAt) {
       requireFilled(id, 'win', custom)
       return change(id, 'win', (found) => {
         found.status = 'won'
-        found.wonAt = new Date().toISOString()
+        found.wonAt = wonAt ?? new Date().toISOString()
         found.lostAt = null
         Object.assign(found, LOST_CLEARED)
       })
@@ -344,7 +344,7 @@ export function fakeDealCardApi({
       if (reasonId && reasonText) throw new DealCardApiError(422, 'LOST_REASON_CONFLICT')
       return change(id, 'lose', (found) => {
         found.status = 'lost'
-        found.lostAt = new Date().toISOString()
+        found.lostAt = input.lostAt ?? new Date().toISOString()
         found.wonAt = null
         found.lostReasonId = reasonId
         found.lostReasonText = reasonText

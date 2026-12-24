@@ -86,7 +86,7 @@ const stages = [
 ]
 const catalog = [{ id: PD_PRO, name: 'PRO', prices: [{ currency: 'UAH', price: 5000 }] }]
 
-/** Сделка Pipedrive v2: открытая в ALPI без контакта (заглушка) и ответственного, сумма 100. */
+/** Сделка Pipedrive v2: открытая в ALPI без контакта и ответственного, сумма 100. */
 function deal(id: number, custom: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return {
     id,

@@ -117,6 +117,15 @@ export function pipedriveStatus(error: unknown): number | null {
   return status === undefined ? null : Number(status)
 }
 
+/**
+ * Pipedrive ответил отказом, который повтор не исправит (4xx, кроме 429): нет доступа, токен или
+ * аккаунт уже не действуют. Сбой, лимит и обрыв связи — не он: загрузка остановится и продолжится.
+ */
+export function refused(error: unknown): boolean {
+  const status = pipedriveStatus(error)
+  return status !== null && status >= 400 && status < 500 && status !== 429
+}
+
 /** Ошибка чтения записи по id — «записи нет в Pipedrive» (удалена). */
 export function isNotFound(error: unknown): boolean {
   const status = pipedriveStatus(error)
@@ -509,6 +518,23 @@ async function allPages(pages: AsyncIterable<unknown[]>): Promise<unknown[]> {
   return items
 }
 
+/** Справочник полей задач: в нём названия вариантов важности. */
+export const fetchTaskFields = (client: LoadClient) =>
+  allPages(client.getAllCursor(TASK_FIELDS_PATH))
+
+/** Описания полей и меток; `taskFields` — чем читать справочник полей задач. */
+export async function fetchFieldLists(client: LoadClient, taskFields = fetchTaskFields) {
+  // Поле меток (тикет 24) — системное поле того же ответа dealFields: второй раз не читается.
+  const dealSystem: unknown[] = []
+  return {
+    deal_fields: await fetchPdFields(client, 'deal', dealSystem),
+    person_fields: await fetchPdFields(client, 'contact'),
+    organization_fields: await fetchPdFields(client, 'organization'),
+    deal_labels: labelFieldList(dealSystem),
+    activity_fields: await taskFields(client),
+  }
+}
+
 /** Страницы списка v1; клиент без них — весь список одной страницей. */
 async function* v1Pages(client: LoadClient, path: string): AsyncGenerator<unknown[]> {
   if (client.getAllPages) yield* client.getAllPages(path)
@@ -776,17 +802,7 @@ export const ENTITIES: readonly EntityDef[] = [
     issueEntity: null,
     // Отдельно от остальных: архиву, снятому раньше, не хватает только этого списка.
     pages: { activity_fields: (client) => client.getAllCursor(TASK_FIELDS_PATH) },
-    async fetchAll(client) {
-      // Поле меток (тикет 24) — системное поле того же ответа dealFields: второй раз не читается.
-      const dealSystem: unknown[] = []
-      return {
-        deal_fields: await fetchPdFields(client, 'deal', dealSystem),
-        person_fields: await fetchPdFields(client, 'contact'),
-        organization_fields: await fetchPdFields(client, 'organization'),
-        deal_labels: labelFieldList(dealSystem),
-        activity_fields: await allPages(client.getAllCursor(TASK_FIELDS_PATH)),
-      }
-    },
+    fetchAll: (client) => fetchFieldLists(client),
     // Описания полей опрос читает целиком раз в час (тикет 16).
     fetchChanged(client, _since, ctx) {
       return this.fetchAll(client, ctx)

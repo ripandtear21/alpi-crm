@@ -14,6 +14,7 @@ import {
   trashLinked,
   upsertLead,
 } from './leads.ts'
+import { raiseIssue } from './links.ts'
 import { setRoute } from './routes.ts'
 import { type SyncDatabase, startSyncDatabase } from './test-db.ts'
 import { type SyncedUser, upsertUser } from './users.ts'
@@ -479,21 +480,16 @@ describe('лиды Pipedrive', () => {
     expect(await openDealsOf(907)).toEqual([{ id: copy.id, title: `Лід ${L_LATER_ARCHIVED}` }])
   })
 
-  it('проблемы: без персоны — NO_CONTACT, персоны нет в CRM — PENDING_LINK, валюта — UNKNOWN_CURRENCY', async () => {
-    const noPerson = '0b6e2f7a-6666-4c1d-9a00-000000000006'
+  it('проблемы: персоны нет в CRM — PENDING_LINK, валюта — UNKNOWN_CURRENCY', async () => {
     const missing = '0b6e2f7a-7777-4c1d-9a00-000000000007'
     const currency = '0b6e2f7a-8888-4c1d-9a00-000000000008'
     for (const [id, extra] of [
-      [noPerson, { person_id: null, organization_id: 801 }],
       [missing, { person_id: 999 }],
       [currency, { person_id: 903, value: { amount: 10, currency: 'PLN' } }],
     ] as const) {
       expect((await upsertLead(ctx, lead(id, extra)))[0]?.outcome).toBe('blocked')
       expect(await linked('lead', id)).toBeNull()
     }
-    expect(await openIssues(noPerson)).toEqual([
-      { code: 'NO_CONTACT', project_id: alpi, blocking: true },
-    ])
     expect(await openIssues(missing)).toEqual([
       { code: 'PENDING_LINK', project_id: alpi, blocking: true },
     ])
@@ -517,16 +513,6 @@ describe('лиды Pipedrive', () => {
     await upsertLead(ctx, lead(currency, { person_id: 903, update_time: T2 }))
     expect(await openIssues(currency)).toEqual([])
     expect((await leadDeal(currency)).currency).toBe('EUR')
-    // У лида появилась персона — NO_CONTACT закрыта; персона пришла в CRM — PENDING_LINK закрыта.
-    expect(
-      (
-        await upsertLead(
-          ctx,
-          lead(noPerson, { person_id: 908, organization_id: 801, update_time: T2 }),
-        )
-      )[0]?.outcome,
-    ).toBe('created')
-    expect(await openIssues(noPerson)).toEqual([])
     // Персона 999 пришла в CRM — та же версия лида досвязывается, PENDING_LINK закрыта.
     const late = person(999)
     await upsertContact(
@@ -537,6 +523,30 @@ describe('лиды Pipedrive', () => {
     expect((await upsertLead(ctx, lead(missing, { person_id: 999 })))[0]?.outcome).toBe('created')
     expect((await leadDeal(missing)).primary_contact_id).toBe(await linked('contact', 999))
     expect(await openIssues(missing)).toEqual([])
+  })
+
+  it('лид без персоны — сделка без контакта; персону добавили — контакт стоит, убрали — снят (тикет 35)', async () => {
+    const id = '0b6e2f7a-6666-4c1d-9a00-000000000006'
+    // Прежняя загрузка такой лид не писала, а поднимала проблему.
+    const key = { entity: 'lead', pipedriveId: id, projectId: alpi, code: 'NO_CONTACT' }
+    await raiseIssue(sync.appDb, { ...key, blocking: true })
+    const write = async (extra: Record<string, unknown>) =>
+      (await upsertLead(ctx, lead(id, { organization_id: 801, ...extra })))[0]?.outcome
+    expect(await write({ person_id: null })).toBe('created')
+    expect(await leadDeal(id)).toMatchObject({
+      status: 'open',
+      primary_contact_id: null,
+      organization_id: await linked('organization', 801),
+    })
+    expect(await openIssues(id)).toEqual([])
+    expect(await write({ person_id: null })).toBe('unchanged')
+
+    expect(await write({ person_id: 908, update_time: T2 })).toBe('updated')
+    expect((await leadDeal(id)).primary_contact_id).toBe(await linked('contact', 908))
+    expect(await write({ person_id: 998, update_time: T3 })).toBe('blocked')
+    expect((await leadDeal(id)).primary_contact_id).toBe(await linked('contact', 908))
+    expect(await write({ person_id: null, update_time: T4 })).toBe('updated')
+    expect((await leadDeal(id)).primary_contact_id).toBeNull()
   })
 
   // Тикет crm-pipedrive-look/87.
