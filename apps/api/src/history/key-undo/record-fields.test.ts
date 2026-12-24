@@ -40,6 +40,12 @@ const ORGANIZATIONS = [
   '00000000-0000-4000-8000-0000000016a3',
 ] as const
 
+const CONTACTS = [
+  '00000000-0000-4000-8000-0000000020c0',
+  '00000000-0000-4000-8000-0000000020c1',
+  '00000000-0000-4000-8000-0000000020c2',
+] as const
+
 /** Участники проекта — владельцы организаций; id появляются в beforeAll. */
 const OWNERS: string[] = []
 
@@ -107,6 +113,14 @@ const CASES: Case[] = [
     base: same(ORGANIZATIONS[0]),
     keyed: [same(ORGANIZATIONS[1]), same(null)],
     human: same(ORGANIZATIONS[2]),
+  },
+  {
+    // Основной контакт (тикет crm-deals/20): ключ его заменил, потом снял.
+    entity: 'deal',
+    field: 'primaryContactId',
+    base: same(CONTACTS[0]),
+    keyed: [same(CONTACTS[1]), same(null)],
+    human: same(CONTACTS[2]),
   },
   {
     entity: 'organization',
@@ -208,6 +222,16 @@ describe('отмена изменений ключа: телефоны, email, �
           id: organization,
           project_id: project,
           name: `Організація ${index}`,
+        })),
+      )
+      .execute()
+    await h.owner
+      .insertInto('contact')
+      .values(
+        CONTACTS.map((contact, index) => ({
+          id: contact,
+          project_id: project,
+          first_name: `Основний ${index}`,
         })),
       )
       .execute()
@@ -336,7 +360,7 @@ describe('отмена изменений ключа: телефоны, email, �
         pipeline_id: pipeline.id,
         stage_id: pipeline.stages[0] ?? '',
         owner_id: admin.id,
-        primary_contact_id: contact.id,
+        primary_contact_id: CONTACTS[0],
         organization_id: ORGANIZATIONS[0],
         expected_close_date: '2027-01-15',
         custom: custom('deal'),
@@ -1365,6 +1389,60 @@ describe('отмена изменений ключа: телефоны, email, �
       expect((await row('organization', a)).owner_id).toBe(member.id)
       expect(itemOf(done.items, b, 'ownerId')).toMatchObject(refused('OWNER_NOT_MEMBER'))
       expect((await row('organization', b)).owner_id).toBe(admin.id)
+    })
+  })
+
+  // Тикет crm-deals/20.
+  describe('основной контакт сделки', () => {
+    const contact = async (name: string) =>
+      (await call<{ id: string }>('POST', '/contacts', { firstName: name }, 201)).id
+
+    it('прежний в корзине или уже участник — причина, контакт как есть; прежде контакта не было — снова нет', async () => {
+      const key = await newKey()
+      const [trashed, participant] = [await contact('Кошик'), await contact('Учасник')]
+      const [a, b, none] = [(await seed()).deal, (await seed()).deal, (await seed()).deal]
+      await patch(admin, 'deal', a, { primaryContactId: trashed })
+      await patch(admin, 'deal', b, { primaryContactId: participant })
+      await patch(admin, 'deal', none, { primaryContactId: null })
+      const from = started()
+      for (const id of [a, b, none]) {
+        await patch(key, 'deal', id, { primaryContactId: CONTACTS[1] })
+      }
+      await call('DELETE', `/contacts/${trashed}`, undefined, 204)
+      await call('POST', `/deals/${b}/participants`, { contactId: participant }, 201)
+
+      const done = await undo(key, from)
+
+      expect(itemOf(done.items, a, 'primaryContactId')).toMatchObject(refused('CONTACT_NOT_FOUND'))
+      expect(itemOf(done.items, b, 'primaryContactId')).toMatchObject(
+        refused('CONTACT_IS_PARTICIPANT'),
+      )
+      expect(itemOf(done.items, none, 'primaryContactId')).toMatchObject(reverted)
+      for (const id of [a, b]) expect((await row('deal', id)).primary_contact_id).toBe(CONTACTS[1])
+      expect((await row('deal', none)).primary_contact_id).toBeNull()
+    })
+
+    it('контакт создал сам ключ: отмена убирает его в корзину без вопроса, у сделки ключа — прежний контакт, чужая сделка остаётся без контакта', async () => {
+      const key = await newKey()
+      const [mine, people] = [(await seed()).deal, (await seed()).deal]
+      const from = started()
+      const created = await json<{ id: string }>(
+        await key.call(app, 'POST', '/v1/contacts', { body: { firstName: 'Від ключа' } }),
+        201,
+      )
+      await patch(key, 'deal', mine, { primaryContactId: created.id })
+      // Человек сам поставил этот контакт в другую сделку.
+      await patch(admin, 'deal', people, { primaryContactId: created.id })
+
+      await undo(key, from)
+
+      expect((await row('contact', created.id)).deleted_at).not.toBeNull()
+      expect((await row('deal', mine)).primary_contact_id).toBe(CONTACTS[0])
+      expect(await row('deal', people)).toMatchObject({
+        primary_contact_id: null,
+        trashed_contact_id: created.id,
+        deleted_at: null,
+      })
     })
   })
 

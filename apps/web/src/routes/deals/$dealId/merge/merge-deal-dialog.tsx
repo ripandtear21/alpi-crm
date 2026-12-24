@@ -39,7 +39,7 @@ function useFieldLabel(projectId: string) {
     if (field === 'expectedCloseDate' && typeof value === 'string') {
       return `${t('fields.expectedCloseDate')}: ${format.formatDate(value)}`
     }
-    if (field === 'organizationId') return t('fields.organizationId')
+    if (field === 'organizationId' || field === 'primaryContactId') return t(`fields.${field}`)
     const custom = field.startsWith('custom.')
     const code = custom ? field.slice('custom.'.length) : field
     return (custom ? customName(code) : null) ?? t('merge.customField', { code })

@@ -244,6 +244,24 @@ describe('слияние контактов с откатом', () => {
     })
   })
 
+  it('сделки без контакта слияние контактов и его откат не трогают (тикет crm-deals/20)', async () => {
+    const [survivor, second] = [await createContact({}), await createContact({})]
+    const none = await ok<{ id: string }>(
+      await call(admin, 'POST', '/v1/deals', {
+        title: 'Без контакту',
+        pipelineId: (await pipeline()).id,
+      }),
+      201,
+    )
+    const stored = () =>
+      h.owner.selectFrom('deal').selectAll().where('id', '=', none.id).executeTakeFirstOrThrow()
+    const before = await stored()
+    const { merge: record } = await merged(survivor.id, second.id)
+    expect(await stored()).toEqual(before)
+    await ok(await undo(admin, record.id))
+    expect(await stored()).toEqual(before)
+  })
+
   describe('права', () => {
     it('без «контакты: изменять» — 403; на откат — тоже', async () => {
       const a = await createContact({})

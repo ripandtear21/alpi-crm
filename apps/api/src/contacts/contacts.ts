@@ -42,6 +42,7 @@ import { type PermissionsEnv, requirePermission } from '../middleware/permission
 import { requestViewer, type Viewer } from '../roles/scope.ts'
 import {
   type ContactDependents,
+  type DealsChoice,
   type DependentRecord,
   type DependentRefusal,
   NO_CONTACT_DEPENDENTS,
@@ -110,9 +111,11 @@ import { contactScopePredicate } from './scope.ts'
 //   подтвердить) и ссылкой на найденный контакт (`possibleDuplicateOf`, тикет crm-intake/01).
 // - Контакт, слитый с другим (тикет crm-intake/01, merge/), скрыт: любой запрос к нему по id —
 //   404 CONTACT_MERGED с id оставшегося (contacts/merged.ts).
-// - Контакт, основной в сделках, уходит в корзину только вместе с ними: первый запрос отвечает
-//   409 CONTACT_HAS_DEALS со списком сделок, второй с подтверждением (`?confirm=<id сделок>`)
-//   удаляет. Восстановление контакта возвращает сделки, удалённые вместе с ним.
+// - Контакт, основной в сделках: что с ними станет, выбирает запрос удаления (тикет
+//   crm-deals/20) — `?deals=keep` (остаются без контакта) или `?deals=trash&confirm=<id сделок>`
+//   (уходят вместе с ним; `confirm` без `deals` — то же). Без выбора — 409 CONTACT_HAS_DEALS со
+//   списком сделок. Восстановление возвращает сделки, удалённые вместе с ним, а оставленным —
+//   контакт. `GET /v1/contacts/:id/removal` — что спросить до удаления.
 // - Каждое изменение полей пишется в change_log той же транзакцией; окончательное удаление —
 //   ещё и в журнал опасных действий (audit_log), а история записи стирается.
 // - CRM сама ничего не делает и событий не шлёт (ADR 0003).
@@ -131,7 +134,10 @@ export type ContactsErrorCode =
   | 'CONTACT_NOT_FOUND'
   /** Контакт слит с другим: `details.merged_into_id` — оставшийся (contacts/merged.ts). */
   | 'CONTACT_MERGED'
-  /** Контакт основной в сделках: `details.deals` — что уйдёт в корзину вместе с ним. */
+  /**
+   * Контакт основной в сделках (`details.deals`), а что с ними сделать, запрос не сказал.
+   * `details.choices` — что можно: `keep` — оставить без контакта, `trash` — удалить вместе с ним.
+   */
   | 'CONTACT_HAS_DEALS'
   /**
    * Восстановление: открытая сделка контакта (`details.dealId`) стоит на удалённом этапе —
@@ -191,6 +197,12 @@ export interface ContactView {
 export interface SavedContactView extends ContactView {
   /** У кого ещё есть номера этого контакта; пусто — ни у кого. */
   phoneMatches: PhoneMatch[]
+}
+
+/** Контакт в ответе на восстановление из корзины. */
+export interface RestoredContactView extends SavedContactView {
+  /** Скольким сделкам, которые остались без него при удалении, контакт вернулся. */
+  returnedDeals: number
 }
 
 /** Поля, изменения которых пишутся в журнал изменений. */
@@ -871,34 +883,39 @@ function deletedAtChange(before: Date | string | null, after: Date | string | nu
   }
 }
 
+/** Что сделать со сделками удаляемого контакта; `ids` — сделки, удаление которых подтвердили. */
+export type DealsDecision = { deals: 'keep' } | { deals: 'trash'; ids: readonly string[] }
+
 /** Подтверждение — ровно тот список, что удалится: иначе за время между запросами он сменился. */
-function confirmed(records: DependentRecord[], confirm: readonly string[] | null): boolean {
-  if (records.length === 0) return true
-  if (confirm === null) return false
+function confirmed(records: readonly DependentRecord[], confirm: readonly string[]): boolean {
   const ids = new Set(confirm.map((id) => id.toLowerCase()))
   return ids.size === records.length && records.every((r) => ids.has(r.id))
 }
 
+const dealRefs = (records: readonly DependentRecord[]) =>
+  records.map(({ id, title }) => ({ id, title }))
+
 /**
- * В корзину: контакт и то, что удаляется вместе с ним (ContactDependents). Есть зависимые
- * записи — нужен `confirm` с их id; без него — 409 CONTACT_HAS_DEALS со списком, ничего не
- * удаляется. Зависимые, которые пользователь удалить не может, — 403. Зовут маршрут и движок
- * отката (history/undo/records.ts, без `confirm`: контакт с живыми сделками не трогается).
+ * В корзину: контакт и, по выбору `decision`, его сделки (ContactDependents) — остаются без контакта
+ * или уходят вместе с ним, если подтверждён ровно их список. Выбора нет или список сменился — 409
+ * CONTACT_HAS_DEALS, ничего не удаляется; на выбранное нет права — 403. Зовут маршрут и движок
+ * отката (history/undo/records.ts: сделки остаются).
  */
 export async function trashContact(
   ctx: ContactContext,
   id: string,
-  confirm: readonly string[] | null,
+  decision: DealsDecision | null,
 ): Promise<Result<null>> {
   const found = await writableContact(ctx, id)
   if (!found.ok) return found
   if (found.value.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
-  const pending = await ctx.dependents.pending(ctx, id)
-  if (pending.forbidden) return refuse(403, 'PERMISSION_DENIED')
-  if (!confirmed(pending.records, confirm)) {
-    return refuse(409, 'CONTACT_HAS_DEALS', {
-      deals: pending.records.map(({ id: dealId, title }) => ({ id: dealId, title })),
-    })
+  const { records, choices } = await ctx.dependents.pending(ctx, id)
+  if (choices.length === 0) return refuse(403, 'PERMISSION_DENIED')
+  if (records.length > 0) {
+    if (decision && !choices.includes(decision.deals)) return refuse(403, 'PERMISSION_DENIED')
+    if (!decision || (decision.deals === 'trash' && !confirmed(records, decision.ids))) {
+      return refuse(409, 'CONTACT_HAS_DEALS', { deals: dealRefs(records), choices })
+    }
   }
   const { deleted_at } = await ctx.db
     .updateTable('contact')
@@ -907,7 +924,9 @@ export async function trashContact(
     .returning('deleted_at')
     .executeTakeFirstOrThrow()
   const deletedAt = new Date(deleted_at ?? Date.now())
-  await ctx.dependents.trash(ctx, id, deletedAt)
+  // Новой сделки у контакта за это время не появилось: его строка заблокирована (writableContact).
+  if (decision?.deals === 'keep') await ctx.dependents.keep(ctx, id)
+  else await ctx.dependents.trash(ctx, id, deletedAt)
   await recordChanges(ctx, { type: 'contact', id }, [deletedAtChange(null, deletedAt)])
   return ok(null)
 }
@@ -925,7 +944,10 @@ function dependentRefusal(refused: DependentRefusal): Result<never> {
  * восстановлению не мешает — ответ говорит, у кого он ещё есть; совпал email — отметка «возможный
  * дубль».
  */
-async function restoreContact(ctx: ContactContext, id: string): Promise<Result<SavedContactView>> {
+async function restoreContact(
+  ctx: ContactContext,
+  id: string,
+): Promise<Result<RestoredContactView>> {
   // Ключи — до строки контакта, как у updateContact и приёма регистраций: иначе одновременные
   // восстановление и правка ждали бы друг друга (40P01). Ключи контакта в корзине не меняются.
   if (UUID.test(id)) await lockStoredKeys(ctx, id)
@@ -937,8 +959,8 @@ async function restoreContact(ctx: ContactContext, id: string): Promise<Result<S
   const before = await contactView(ctx, row)
   const duplicateOf = await findEmailContact(ctx.db, before.emails, { excludeId: id })
   // Пока контакт в корзине, его отметка deleted_at — та же, что у сделок, удалённых с ним.
-  const refused = await ctx.dependents.restore(ctx, id)
-  if (refused) return dependentRefusal(refused)
+  const deals = await ctx.dependents.restore(ctx, id)
+  if (deals.refusal) return dependentRefusal(deals.refusal)
   await ctx.db
     .updateTable('contact')
     .set({
@@ -957,12 +979,38 @@ async function restoreContact(ctx: ContactContext, id: string): Promise<Result<S
     ...diffFields(before, after, LOGGED_FIELDS),
   ])
   await markedDuplicate(ctx, id, before.possibleDuplicate, after.possibleDuplicate)
-  return ok(await saved(ctx, after))
+  return ok({ ...(await saved(ctx, after)), returnedDeals: deals.returned })
+}
+
+/** Что спросить до удаления контакта в корзину (`GET /v1/contacts/:id/removal`). */
+export interface ContactRemoval {
+  /** Сделки, где контакт основной. */
+  deals: { id: string; title: string }[]
+  /** Что можно сделать со сделками: `keep` — оставить без контакта, `trash` — удалить вместе с ним. */
+  choices: readonly DealsChoice[]
+  /** Сколько заявок сотрётся, если потом удалить контакт из корзины окончательно. */
+  registrations: number
+}
+
+/** Право и отказы — как у самого удаления; ничего не меняет. */
+async function contactRemoval(ctx: ContactContext, id: string): Promise<Result<ContactRemoval>> {
+  const found = await writableContact(ctx, id)
+  if (!found.ok) return found
+  if (found.value.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
+  const { records, choices } = await ctx.dependents.pending(ctx, id)
+  if (choices.length === 0) return refuse(403, 'PERMISSION_DENIED')
+  const { registrations } = await ctx.db
+    .selectFrom('registration')
+    .select(sql<number>`count(*)::int`.as('registrations'))
+    .where('contact_id', '=', id)
+    .executeTakeFirstOrThrow()
+  return ok({ deals: dealRefs(records), choices, registrations })
 }
 
 /**
- * Окончательное удаление из корзины: телефоны и email уходят каскадом, история «было →
- * стало» стирается (в ней персональные данные), в журнал опасных действий — только id.
+ * Окончательное удаление из корзины: телефоны, email и заявки уходят каскадом, история «было →
+ * стало» стирается (в ней персональные данные), в журнал опасных действий — только id. Сделки
+ * контакта остаются без него.
  */
 async function purgeContact(ctx: ContactContext, id: string): Promise<Result<null>> {
   const found = await writableContact(ctx, id)
@@ -1125,7 +1173,21 @@ export async function createContactInRequest(
   return createContact(await contactContext(c, NO_CONTACT_DEPENDENTS), input.value)
 }
 
-/** Маршруты контактов: `/v1/contacts`. `dependents` — что удаляется вместе с контактом. */
+/**
+ * Что сделать со сделками удаляемого контакта: `deals=keep|trash`, `confirm=<id сделок через
+ * запятую>`. `confirm` без `deals` — «удалить вместе»: так подтверждает окно удаления apps/web до
+ * crm-deals/21. Ни того, ни другого — null: запрос не выбрал.
+ */
+function readDealsDecision(c: Ctx): Result<DealsDecision | null> {
+  const confirm = c.req.query('confirm')
+  const deals = c.req.query('deals') ?? (confirm === undefined ? undefined : 'trash')
+  if (deals === undefined) return ok(null)
+  if (deals === 'keep') return ok({ deals })
+  if (deals !== 'trash') return refuse(400, 'INVALID_CONTACT', { path: 'deals' })
+  return ok({ deals, ids: (confirm ?? '').split(',').filter((dealId) => dealId !== '') })
+}
+
+/** Маршруты контактов: `/v1/contacts`. `dependents` — что станет со сделками контакта. */
 export function contactsRoutes({
   dependents = NO_CONTACT_DEPENDENTS,
 }: {
@@ -1208,18 +1270,19 @@ export function contactsRoutes({
   // Карточка контакта apps/web — PUT с теми же правилами, что PATCH; ключу закрыт.
   return app
     .put('/:id', requirePermission('contacts', 'edit'), update)
+    .get('/:id/removal', requirePermission('contacts', 'delete'), async (c) => {
+      const outcome = await contactRemoval(await context(c), c.req.param('id'))
+      return outcome.ok ? c.json<ContactRemoval>(outcome.value) : fail(c, outcome)
+    })
     .delete('/:id', requirePermission('contacts', 'delete'), async (c) => {
-      const confirm = c.req.query('confirm')
-      const outcome = await trashContact(
-        await context(c),
-        c.req.param('id'),
-        confirm === undefined ? null : confirm.split(',').filter((v) => v !== ''),
-      )
+      const decision = readDealsDecision(c)
+      if (!decision.ok) return fail(c, decision)
+      const outcome = await trashContact(await context(c), c.req.param('id'), decision.value)
       return outcome.ok ? c.body(null, 204) : fail(c, outcome)
     })
     .post('/:id/restore', requirePermission('trash', 'edit'), async (c) => {
       const outcome = await restoreContact(await context(c), c.req.param('id'))
-      return outcome.ok ? c.json<SavedContactView>(outcome.value) : fail(c, outcome)
+      return outcome.ok ? c.json<RestoredContactView>(outcome.value) : fail(c, outcome)
     })
     .delete('/:id/permanent', requirePermission('trash', 'delete'), async (c) => {
       const outcome = await purgeContact(await context(c), c.req.param('id'))

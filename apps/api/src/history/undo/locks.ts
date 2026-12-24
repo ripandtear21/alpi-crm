@@ -66,11 +66,11 @@ export async function lockPortion(
   refs: readonly RecordRef[],
 ): Promise<void> {
   const idsOf = (type: string) => refs.flatMap((r) => (r.entityType === type ? [r.entityId] : []))
-  const contacts = idsOf('contact')
+  const own = idsOf('contact')
   const deals = idsOf('deal')
 
-  const phones = strings(await previousValues(trx, undoId, 'contact', 'phones', contacts))
-  const emails = strings(await previousValues(trx, undoId, 'contact', 'emails', contacts))
+  const phones = strings(await previousValues(trx, undoId, 'contact', 'phones', own))
+  const emails = strings(await previousValues(trx, undoId, 'contact', 'emails', own))
   if (phones.length + emails.length > 0) {
     await lockContactKeys({ db: trx, projectId: await currentProject(trx) }, phones, emails)
   }
@@ -88,6 +88,11 @@ export async function lockPortion(
       .forNoKeyUpdate()
       .execute()
   }
+  // Вместе с контактами, которые вернутся основными в сделки порции (тикет crm-deals/20).
+  const contacts = [
+    ...own,
+    ...strings(await previousValues(trx, undoId, 'deal', 'primaryContactId', deals)),
+  ].filter((id) => UUID.test(id))
   if (contacts.length > 0) {
     await trx
       .selectFrom('contact')

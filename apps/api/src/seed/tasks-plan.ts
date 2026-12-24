@@ -215,11 +215,11 @@ export function addTasks(plan: ProjectPlan, random: Random, profile: TasksProfil
     ownerKey,
     dealKey: deal.key,
     organizationKey: deal.organizationKey,
-    contactKeys: [deal.contactKey],
+    contactKeys: deal.contactKey === null ? [] : [deal.contactKey],
   })
 
   for (const deal of plan.deals) {
-    const about = nameOf(contacts.get(deal.contactKey)) ?? deal.title
+    const about = nameOf(contacts.get(deal.contactKey ?? '')) ?? deal.title
     if (deal.status === 'open' && !deal.archived && random.chance(WITH_TASKS)) {
       const ownerKey = ownerOf(deal)
       const state = random.weighted(STATE_WEIGHTS)
@@ -335,7 +335,7 @@ export function addTasks(plan: ProjectPlan, random: Random, profile: TasksProfil
     }
     const about = (i: number) => {
       const deal = focusDeals.length > 0 ? focusDeals[i % focusDeals.length] : undefined
-      return deal ? (nameOf(contacts.get(deal.contactKey)) ?? deal.title) : null
+      return deal ? (nameOf(contacts.get(deal.contactKey ?? '')) ?? deal.title) : null
     }
     const call = STARTER_TASK_TYPES.find((t) => t.name === 'Звонок 📞')
     if (!call) throw new Error('нет стартового типа «Звонок 📞»')

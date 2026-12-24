@@ -190,7 +190,9 @@ export const DealSchema = z
     amount: z.number(),
     currency: Currency,
     ownerId: z.string().nullable().openapi({ description: 'null — общая очередь' }),
-    primaryContactId: Id,
+    primaryContactId: Id.nullable().openapi({
+      description: 'Основной контакт; null — у сделки нет контакта',
+    }),
     organizationId: Id.nullable(),
     wonAt: IsoTime.nullable(),
     lostAt: IsoTime.nullable(),
@@ -259,10 +261,12 @@ const BoardDealSchema = z
     ownerId: z.string().nullable(),
     ownerName: z.string().nullable(),
     status: z.enum(DEAL_STATUSES),
-    primaryContactId: Id,
+    primaryContactId: Id.nullable().openapi({
+      description: 'Основной контакт; null — у сделки нет контакта',
+    }),
     contactName: z.string().nullable().openapi({
       description:
-        'Имя и фамилия основного контакта; у контакта в корзине имя, в котором есть телефон или email, — «Без імені». null — контакт вне охвата контактов роли',
+        'Имя и фамилия основного контакта; у контакта в корзине имя, в котором есть телефон или email, — «Без імені». null — у сделки нет контакта (`primaryContactId` тоже null) или контакт вне охвата контактов роли',
     }),
     stageChangedAt: IsoTime,
     organizationId: Id.nullable(),
@@ -334,7 +338,7 @@ const BoardDealSchema = z
       .optional()
       .openapi({
         description:
-          'Основной контакт сделки со всеми телефонами и email, основные — первыми. Есть, только с `include=contact`; null — у роли нет права смотреть контакты, контакт вне её охвата контактов, в корзине или слит с другим',
+          'Основной контакт сделки со всеми телефонами и email, основные — первыми. Есть, только с `include=contact`; null — у сделки нет контакта, у роли нет права смотреть контакты, контакт вне её охвата контактов, в корзине или слит с другим',
         example: {
           id: EXAMPLE_IDS.contact,
           name: 'Олена Тестова',
@@ -400,8 +404,9 @@ const CreateBodySchema = z.strictObject({
   title: Title,
   pipelineId: Id,
   stageId: Id.optional().openapi({ description: 'По умолчанию — первый этап воронки' }),
-  contactId: Id.optional().openapi({
-    description: 'Существующий контакт; или contactId, или contact',
+  contactId: Id.nullable().optional().openapi({
+    description:
+      'Существующий контакт; или contactId, или contact. Ни того, ни другого (или null) — сделка без контакта',
   }),
   contact: NewContactSchema.optional(),
   organizationId: Id.nullable().optional(),
@@ -427,6 +432,9 @@ const PatchBodySchema = z.strictObject({
   currency: Currency.optional(),
   expectedCloseDate: CloseDate.optional(),
   organizationId: Id.nullable().optional(),
+  primaryContactId: Id.nullable().optional().openapi({
+    description: 'Основной контакт; null — убрать контакт из сделки',
+  }),
   custom: Custom.optional(),
 })
 
@@ -543,7 +551,7 @@ export const createDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Создать сделку',
   description:
-    'Основной контакт — существующий (`contactId`) или новый (`contact`). У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса.',
+    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в `custom` того же запроса.',
   middleware: [create],
   request: body(
     CreateBodySchema,
@@ -568,7 +576,7 @@ export const patchDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Изменить поля сделки',
   description:
-    'Название, сумма, валюта, ожидаемая дата закрытия, организация, пользовательские поля. Этап, статус, ответственного и архив этот запрос не меняет (у них свои действия), сумма ничего не двигает.',
+    'Название, сумма, валюта, ожидаемая дата закрытия, организация, основной контакт, пользовательские поля. Контакт ставится из охвата изменения контактов роли (вне охвата чтения — 404 CONTACT_NOT_FOUND) и не может быть уже участником сделки (409 CONTACT_IS_PARTICIPANT); `primaryContactId: null` убирает его из сделки, сам контакт остаётся. Этап, статус, ответственного и архив этот запрос не меняет (у них свои действия), сумма ничего не двигает.',
   middleware: [edit],
   request: {
     params: IdParams,

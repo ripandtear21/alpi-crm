@@ -143,6 +143,7 @@
   },
   "contact": {
     "title": "Контакт",
+    "none": "Контакт не вказано.",
     "hidden": "Контакт поза вашим доступом.",
     "duplicate": "можливий дубль",
     "actions": "Дії з контактом",
@@ -352,6 +353,7 @@
         "deal_product": "Рядок товарів",
         "deal_participant": "Учасник",
         "primary_participant": "Контакт другої угоди",
+        "survivor_participant": "Участь контакту в угоді",
         "deal_label": "Мітка",
         "note": "Нотатка",
         "file": "Файл",

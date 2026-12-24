@@ -274,8 +274,8 @@ const DEAL_RECORD_FIELDS = {
   /** Название обязательно: «пусто» у него нет. */
   title: { type: 'text' },
   organization: { type: 'id', nullable: true },
-  /** Основной контакт сделки (есть всегда). */
-  contact: { type: 'id' },
+  /** Основной контакт; пусто — сделка без контакта (тикет crm-deals/20). */
+  contact: { type: 'id', nullable: true },
   createdAt: { type: 'date' },
   /** «Час оновлення». */
   updatedAt: { type: 'date' },

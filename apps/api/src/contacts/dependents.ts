@@ -2,14 +2,20 @@ import type { RolePermissions } from '@alpi/shared'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import type { Viewer } from '../roles/scope.ts'
 
-// Что ещё удаляется вместе с контактом (ответ владельца, пункт 35): контакт, который основной
-// в сделках, удаляется только вместе с ними и только после подтверждения их списка.
+// Что станет со сделками контакта, где он основной, при его удалении (тикет crm-deals/20): они
+// остаются без контакта (`keep`) или уходят в корзину вместе с ним (`trash`) — выбирает
+// пользователь. Прежнее «контакт удаляется только вместе со сделками» (ответ владельца, пункт
+// 35) — отменено 2026-12-24, 13.0.5, тикет crm-deals/20.
 // Реализация — apps/api/src/deals/dependents.ts, передаётся в createApp({ contactDependents }).
 //
 // Каждая функция вызывается в транзакции проекта того же запроса (`actor.db`): ошибка
 // откатывает и действие с самим контактом (ответ 500).
 
-/** Запись, которая уйдёт в корзину вместе с контактом. */
+/** Что станет со сделками удаляемого контакта: остаются без контакта или уходят вместе с ним. */
+export const DEALS_CHOICES = ['keep', 'trash'] as const
+export type DealsChoice = (typeof DEALS_CHOICES)[number]
+
+/** Сделка, где удаляемый контакт основной. */
 export interface DependentRecord {
   type: 'deal'
   id: string
@@ -33,41 +39,52 @@ export interface DependentsActor extends ChangeAuthor {
 
 export interface ContactDependents {
   /**
-   * Записи, которые уйдут в корзину вместе с контактом `contactId`. `forbidden` — среди них
-   * есть такие, которые пользователь удалить не может (нет права или вне охвата): тогда
-   * список не отдаётся, а удаление контакта запрещено.
+   * Сделки контакта `contactId`, о которых спрашивает удаление, и `choices` — что пользователь
+   * вправе с ними сделать. Среди сделок есть недоступная ему — вариантов нет и список пустой:
+   * удаление контакта запрещено, чужие сделки не раскрываются.
    */
   pending(
     actor: DependentsActor,
     contactId: string,
-  ): Promise<{ records: DependentRecord[]; forbidden: boolean }>
+  ): Promise<{ records: DependentRecord[]; choices: readonly DealsChoice[] }>
   /**
    * Контакт `contactId` только что ушёл в корзину с отметкой `deletedAt`. Зависимые записи
    * уходят в корзину с той же отметкой — по ней restore найдёт их.
    */
   trash(actor: ChangeAuthor, contactId: string, deletedAt: Date): Promise<void>
   /**
-   * Контакт `contactId` ещё в корзине и сейчас будет восстановлен: восстанавливаются записи,
-   * удалённые вместе с ним, — с той же отметкой deleted_at (решение эпика — подтвердить).
-   * Не восстановить запись (в том числе нет прав или охвата на неё) — отказ без изменений:
-   * тогда и контакт остаётся в корзине.
+   * Контакт `contactId` только что ушёл в корзину, его сделки остаются — без контакта: restore
+   * вернёт его им.
    */
-  restore(actor: DependentsActor, contactId: string): Promise<DependentRefusal | null>
+  keep(actor: ChangeAuthor, contactId: string): Promise<void>
   /**
-   * Контакт сейчас будет удалён окончательно: зависимые записи удаляются раньше него. Нет
-   * прав или охвата хотя бы на одну — отказ без изменений, контакт остаётся в корзине.
+   * Контакт `contactId` ещё в корзине и сейчас будет восстановлен: восстанавливаются записи,
+   * удалённые вместе с ним, — с той же отметкой deleted_at (решение эпика — подтвердить), а
+   * оставленным без него контакт возвращается (`returned` — скольким). Не восстановить запись (в
+   * том числе нет прав или охвата на неё) — отказ без изменений: тогда и контакт остаётся в
+   * корзине.
+   */
+  restore(
+    actor: DependentsActor,
+    contactId: string,
+  ): Promise<{ refusal: DependentRefusal } | { refusal: null; returned: number }>
+  /**
+   * Контакт сейчас будет удалён окончательно: из зависимых записей он убирается, сами они
+   * остаются. Нет прав или охвата хотя бы на одну — отказ без изменений, контакт остаётся в
+   * корзине.
    */
   purge(actor: DependentsActor, contactId: string): Promise<DependentRefusal | null>
 }
 
-/** Вместе с контактом удалять нечего: для тестов точки расширения. */
+/** Сделок у контакта нет: для тестов точки расширения. */
 export const NO_CONTACT_DEPENDENTS: ContactDependents = {
   async pending() {
-    return { records: [], forbidden: false }
+    return { records: [], choices: DEALS_CHOICES }
   },
   async trash() {},
+  async keep() {},
   async restore() {
-    return null
+    return { refusal: null, returned: 0 }
   },
   async purge() {
     return null

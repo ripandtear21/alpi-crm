@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   type FakeContactsApi,
   fakeContactsApi,
@@ -418,6 +418,17 @@ describe('карточка сделки: товары', () => {
 })
 
 describe('карточка сделки: контакт и участники', () => {
+  it('сделка без контакта (тикет crm-deals/20): карточка открывается, «Контакт не вказано», запроса контакта нет', async () => {
+    const api = fakeDealCardApi({
+      deals: [sampleDeal({ primaryContactId: null, participants: [] })],
+    })
+    const contact = vi.spyOn(api, 'contact')
+    await renderCard({ api })
+    expect(await screen.findByText('Контакт не вказано.')).toBeTruthy()
+    expect(screen.queryByText('Контакт поза вашим доступом.')).toBeNull()
+    expect(contact).not.toHaveBeenCalled()
+  })
+
   it('основной контакт с телефоном tel: и пометкой «можливий дубль»; участник — добавить, сменить роль, убрать', async () => {
     const api = fakeDealCardApi()
     const newcomer = '00000000-0000-4000-9200-0000000000c3'
@@ -657,6 +668,18 @@ describe('карточка сделки: допродажа', () => {
       pipelineId: UPSELL_PIPELINE_ID,
       primaryContactId: CONTACT_ID,
     })
+  })
+
+  it('сделка без контакта (тикет crm-deals/20): допродажа создаётся, подсказки об открытых сделках нет', async () => {
+    const api = fakeDealCardApi({
+      deals: [sampleDeal({ status: 'won', primaryContactId: null, participants: [] })],
+    })
+    await renderCard({ api })
+    fireEvent.click(screen.getByRole('button', { name: 'Створити допродаж' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Нова угода-допродаж' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+    await waitFor(() => expect(api.deals).toHaveLength(2))
+    expect(api.deals[1]?.primaryContactId).toBeNull()
   })
 
   it('у контакта нет открытых сделок — без подсказки; допродажа создаётся и открывается', async () => {

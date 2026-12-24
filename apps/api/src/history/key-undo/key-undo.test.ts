@@ -331,7 +331,7 @@ describe('откат изменений ключа API за период', () =>
   const dealRow = (id: string) =>
     h.owner
       .selectFrom('deal')
-      .select(['stage_id', 'deleted_at', 'title'])
+      .select(['stage_id', 'deleted_at', 'title', 'primary_contact_id'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow()
 
@@ -511,12 +511,16 @@ describe('откат изменений ключа API за период', () =>
         .select(sql<Date>`coalesce(recorded_at, occurred_at)`.as('at'))
         .where('entity_id', '=', edited)
         .where('actor_id', '=', admin.id)
+        // Сама отмена тоже пишет в сделку: контакт ключа ушёл в корзину, сделка осталась без него
+        // (тикет crm-deals/20).
+        .where('field', '=', 'title')
         .orderBy('at', 'asc')
         .execute()
       expect(new Set(humanEdits.map((r) => new Date(r.at).toISOString())).size).toBe(2)
       expect(itemsOf(report.items, edited)[0]?.laterEdit?.at).toBe(
         new Date(humanEdits[1]?.at ?? 0).toISOString(),
       )
+      expect(await dealRow(edited)).toMatchObject({ primary_contact_id: null })
       expect((await dealRow(untouched)).deleted_at).not.toBeNull()
       expect(itemsOf(report.items, untouched)).toEqual([
         expect.objectContaining({ field: null, outcome: 'reverted', reason: null }),

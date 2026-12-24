@@ -38,7 +38,8 @@ export interface DealRow {
   ownerId: string | null
   ownerName: string | null
   status: 'open' | 'won' | 'lost'
-  primaryContactId: string
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
   contactName: string | null
   stageChangedAt: string
   organizationId: string | null

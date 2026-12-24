@@ -9,12 +9,14 @@ import {
   canonical,
   customFieldItems,
   dropTrashedOrganization,
+  type MergeActor,
   type MergeRegistry,
   type MergeRegistryRow,
   type MovedItem,
   moved,
   skipped,
   type UndoSkip,
+  type UndoSkipReason,
 } from './registry.ts'
 import { DEAL_TASKS } from './tasks.ts'
 
@@ -22,7 +24,8 @@ import { DEAL_TASKS } from './tasks.ts'
 // («слитая») скрывается, всё перечисленное ниже — у оставшейся:
 //
 // 1. Этап, статус, воронка, ответственный, название и заполненные поля — оставшейся. Пустые поля
-//    (организация, ожидаемая дата закрытия, пользовательские поля) заполняются из слитой. Пустая
+//    (организация, ожидаемая дата закрытия, основной контакт — тикет crm-deals/20, — пользовательские
+//    поля) заполняются из слитой; организация и контакт в корзине — нет. Пустая
 //    сумма — 0: тогда сумма и валюта берутся из слитой (решено без владельца — подтвердить). У
 //    слитой значения остаются.
 // 2. Строки товаров. При разной валюте строка получает цену товара в каталоге в валюте
@@ -31,7 +34,9 @@ import { DEAL_TASKS } from './tasks.ts'
 //    (ADR 0003).
 // 3. Участники, кроме тех, кто у оставшейся уже основной контакт или участник (они остаются у
 //    слитой и вернутся с ней). Основной контакт слитой, если он другой, становится участником
-//    оставшейся (решено без владельца — подтвердить); контакт в корзине — нет.
+//    оставшейся (решено без владельца — подтвердить); контакт в корзине — нет. У оставшейся
+//    основного нет — контакт слитой становится основным, а его прежнее участие в ней снимается и
+//    возвращается откатом (тикет crm-deals/20).
 // 4. Заметки и файлы.
 // 5. Метки (тикет crm-pipedrive-look/42): у оставшейся — объединение меток обеих без повторов, не
 //    больше MAX_LABELS_PER_DEAL; не поместившиеся метки слитой (по порядку справочника) не
@@ -83,11 +88,28 @@ function currencyAfter(survivor: DealRegistryRow, merged: DealRegistryRow): Deal
 const PLAIN_FIELDS = {
   organizationId: 'organization_id',
   expectedCloseDate: 'expected_close_date',
+  primaryContactId: 'primary_contact_id',
 } as const
 
 type PlainField = keyof typeof PLAIN_FIELDS
 
 const isPlain = (field: string): field is PlainField => Object.hasOwn(PLAIN_FIELDS, field)
+
+/**
+ * Основной контакт слитой `merged`, если он не в корзине; иначе null. FOR SHARE: в корзину он не
+ * уйдёт, пока слияние не записало его оставшейся.
+ */
+async function livePrimary(actor: ChangeAuthor, merged: DealRegistryRow): Promise<string | null> {
+  if (merged.primary_contact_id === null) return null
+  const live = await actor.db
+    .selectFrom('contact')
+    .select('id')
+    .where('id', '=', merged.primary_contact_id)
+    .where('deleted_at', 'is', null)
+    .forShare()
+    .executeTakeFirst()
+  return live?.id ?? null
+}
 
 /** Сумма из слитой: сумма и валюта, которые поставило слияние, и прежняя валюта оставшейся. */
 export interface MovedAmount {
@@ -104,6 +126,7 @@ const FIELDS: MergeRegistryRow = {
     const items: MovedItem[] = []
     for (const [field, column] of Object.entries(PLAIN_FIELDS)) {
       if (survivor[column] !== null || merged[column] === null) continue
+      if (field === 'primaryContactId' && (await livePrimary(actor, merged)) === null) continue
       items.push(moved('field', { field, value: merged[column] }))
     }
     await dropTrashedOrganization(actor, items)
@@ -281,17 +304,24 @@ interface MovedPrimary {
   contactId: string
 }
 
+/** Участие в оставшейся контакта, который стал в ней основным: снято слиянием. */
+interface DroppedParticipant {
+  contactId: string
+  role: string | null
+}
+
 const PARTICIPANTS: MergeRegistryRow = {
-  kinds: ['deal_participant', 'primary_participant'],
+  kinds: ['deal_participant', 'primary_participant', 'survivor_participant'],
   async plan(actor, pair) {
     const survivor = await dealRow(actor, pair.survivorId)
     const merged = await dealRow(actor, pair.mergedId)
     const present = await actor.db
       .selectFrom('deal_participant')
-      .select('contact_id')
+      .select(['id', 'contact_id', 'role'])
       .where('deal_id', '=', pair.survivorId)
       .execute()
     const taken = new Set([survivor.primary_contact_id, ...present.map((p) => p.contact_id)])
+    const primary = await livePrimary(actor, merged)
     const participants = await actor.db
       .selectFrom('deal_participant')
       .select(['id', 'contact_id'])
@@ -302,23 +332,25 @@ const PARTICIPANTS: MergeRegistryRow = {
     const items = participants
       .filter((p) => !taken.has(p.contact_id))
       .map((p) => moved('deal_participant', { itemId: p.id }))
-    if (!taken.has(merged.primary_contact_id)) {
-      // FOR SHARE: контакт не уйдёт в корзину, пока строка участника не записана.
-      const live = await actor.db
-        .selectFrom('contact')
-        .select('id')
-        .where('id', '=', merged.primary_contact_id)
-        .where('deleted_at', 'is', null)
-        .forShare()
-        .executeTakeFirst()
-      if (live) {
+    if (primary === null) return items
+    if (survivor.primary_contact_id === null) {
+      // Он станет основным оставшейся (FIELDS): участником той же сделки быть уже не может.
+      const was = present.find((p) => p.contact_id === primary)
+      if (was) {
         items.push(
-          moved('primary_participant', {
-            itemId: randomUUID(),
-            value: { contactId: merged.primary_contact_id } satisfies MovedPrimary,
+          moved('survivor_participant', {
+            itemId: was.id,
+            value: { contactId: primary, role: was.role } satisfies DroppedParticipant,
           }),
         )
       }
+    } else if (!taken.has(primary)) {
+      items.push(
+        moved('primary_participant', {
+          itemId: randomUUID(),
+          value: { contactId: primary } satisfies MovedPrimary,
+        }),
+      )
     }
     return items
   },
@@ -334,6 +366,12 @@ const PARTICIPANTS: MergeRegistryRow = {
           participants.map((item) => item.itemId ?? ''),
         )
         .where('deal_id', '=', pair.mergedId)
+        .execute()
+    }
+    for (const item of items.filter((i) => i.kind === 'survivor_participant')) {
+      await actor.db
+        .deleteFrom('deal_participant')
+        .where('id', '=', item.itemId ?? '')
         .execute()
     }
     for (const item of items.filter((i) => i.kind === 'primary_participant')) {
@@ -353,6 +391,11 @@ const PARTICIPANTS: MergeRegistryRow = {
   async restore(actor, pair, items) {
     const skips: UndoSkip[] = []
     for (const item of items) {
+      if (item.kind === 'survivor_participant') {
+        const reason = await returnParticipant(actor, pair.survivorId, item)
+        if (reason) skips.push(skipped(item, reason))
+        continue
+      }
       const back =
         item.kind === 'deal_participant'
           ? await actor.db
@@ -373,6 +416,38 @@ const PARTICIPANTS: MergeRegistryRow = {
     }
     return skips
   },
+}
+
+/**
+ * Снятое слиянием участие возвращается сделке `dealId`; основной контакт (тот же человек) после этого
+ * снимет FIELDS. Контакт стёрт — `gone`; он уже снова участник — `changed`.
+ */
+async function returnParticipant(
+  actor: MergeActor,
+  dealId: string,
+  item: MovedItem,
+): Promise<UndoSkipReason | null> {
+  const { contactId, role } = item.value as DroppedParticipant
+  const contact = await actor.db
+    .selectFrom('contact')
+    .select('id')
+    .where('id', '=', contactId)
+    .executeTakeFirst()
+  if (!contact) return 'gone'
+  const back = await actor.db
+    .insertInto('deal_participant')
+    .values({
+      id: item.itemId ?? '',
+      project_id: actor.projectId,
+      deal_id: dealId,
+      contact_id: contactId,
+      role,
+      created_by: actor.actorId,
+    })
+    .onConflict((oc) => oc.doNothing())
+    .returning('id')
+    .executeTakeFirst()
+  return back ? null : 'changed'
 }
 
 async function participantExists(actor: ChangeAuthor, item: MovedItem): Promise<boolean> {

@@ -1,7 +1,7 @@
 import type { Database } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { recordChanges } from '../change-log/record.ts'
-import { purgeDealsLeft } from '../deals/dependents.ts'
+import { detachContact } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import type { TrashPurger, TrashRegistry } from './purge.ts'
@@ -11,9 +11,9 @@ import { purgeOrphanUnmapped } from './unmapped.ts'
 // crm-deals/12, реестр тикета 04 — purge.ts). Удаляет функция базы purge_from_trash вместе с
 // историей записи «было → стало»: у роли приложения нет DELETE на эти таблицы. Порядок в
 // реестре важен: сначала сделки (они ссылаются на контакт), потом контакты, потом
-// организации. Ни одна живая запись не меняется (ADR 0003), кроме связи контакта с
-// окончательно удалённой организацией — её обнуляет внешний ключ, а здесь она пишется в
-// историю контакта, как при удалении из корзины вручную.
+// организации. Ни одна живая запись не меняется (ADR 0003), кроме связей с окончательно
+// удалённой записью: контакта с организацией (её обнуляет внешний ключ) и сделки с основным
+// контактом (тикет crm-deals/20) — обе пишутся в историю, как при удалении из корзины вручную.
 //
 // Заметки и файлы в корзине (тикет crm-history/02) стираются обычным DELETE роли приложения, файл —
 // вместе с объектом хранилища; их функции — первыми в реестре (trashPurgers).
@@ -49,8 +49,9 @@ async function purgeEach(
 
 export const DEAL_PURGER: TrashPurger = {
   async purgeExpired(trx, cutoff) {
-    // Основные контакты в корзине — до сделок: ручное «стереть» такого контакта держит его и
-    // ждёт его сделки, а очистка контактов ниже в той же транзакции возьмёт его после них.
+    // Основные контакты в корзине и контакты, которые сделка помнит (trashed_contact_id), — до
+    // сделок: ручное «стереть» или «восстановить» такого контакта держит его и ждёт его сделки, а
+    // очистка контактов ниже в той же транзакции возьмёт его после них.
     await trx
       .selectFrom('contact')
       .select('contact.id')
@@ -60,7 +61,12 @@ export const DEAL_PURGER: TrashPurger = {
           eb
             .selectFrom('deal')
             .select('deal.id')
-            .whereRef('deal.primary_contact_id', '=', 'contact.id')
+            .where((or) =>
+              or.or([
+                or('deal.primary_contact_id', '=', or.ref('contact.id')),
+                or('deal.trashed_contact_id', '=', or.ref('contact.id')),
+              ]),
+            )
             .where('deal.deleted_at', '<', cutoff)
             .where('deal.merged_into_id', 'is', null),
         ),
@@ -86,57 +92,49 @@ export const DEAL_PURGER: TrashPurger = {
 
 export const CONTACT_PURGER: TrashPurger = {
   async purgeExpired(trx, cutoff) {
-    // Контакт, на который ещё ссылается сделка как на основной (сделку удалили позже или
-    // восстановили), ждёт: сделка без основного контакта невозможна. Скрытые сделки контакта
-    // (слитые в другие, тикет crm-intake/02) не ждут: из корзины они не возвращаются и
-    // стираются вместе с контактом, как при окончательном удалении вручную
-    // (deals/dependents.ts), — иначе такой контакт лежал бы в корзине вечно.
+    // Сделки контакт в корзине не держат (тикет crm-deals/20): те, где он ещё основной
+    // (удалённые позже, слитые в другие), остаются без контакта. Прежнее «контакт ждёт свои сделки,
+    // скрытые стираются с ним» — отменено 2026-12-24, 13.0.5, тикет crm-deals/20.
     const rows = await trx
       .selectFrom('contact')
       .select('contact.id')
       .where('contact.deleted_at', '<', cutoff)
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom('deal')
-              .select('deal.id')
-              .whereRef('deal.primary_contact_id', '=', 'contact.id')
-              .where('deal.merged_into_id', 'is', null),
-          ),
-        ),
-      )
       .orderBy('contact.id')
       .execute()
     const found = rows.map((row) => row.id)
     if (found.length === 0) return 0
-    // Контакты — до их скрытых сделок (порядок выше). Без условия «в корзине»: контакт,
+    // Контакты — до их сделок (порядок выше). Без условия «в корзине»: контакт,
     // восстановленный, пока ждали, не стирает purge_from_trash (CL001), как и раньше.
     await lockContacts(trx, found)
     // Пока ждали, откат слияния мог обновить отметку контакта (merge/contacts.ts; тикет
     // crm-pipedrive-look/82): его 30 дней начались заново, как и у его сделок.
-    const renewed = await trx
+    const locked = await trx
       .selectFrom('contact')
-      .select('id')
+      .select(['id', 'project_id', 'deleted_at'])
       .where('id', 'in', found)
-      .where('deleted_at', '>=', cutoff)
       .execute()
+    const renewed = locked.filter((row) => row.deleted_at !== null && row.deleted_at >= cutoff)
     const ids = found.filter((id) => !renewed.some((row) => row.id === id))
     if (ids.length === 0) return 0
-    // Скрытые сделки блокируются по id, как в deals/dependents.ts; каждая уносит и слитые в
-    // неё, так что сделку, которую уже унесла другая, второй раз не стирать (purgeDealsLeft).
-    const hidden = await trx
+    // Сделки блокируются по id одним запросом, как в deals/dependents.ts (purge): и те, что
+    // контакт помнят, — их обновит внешний ключ.
+    const deals = await trx
       .selectFrom('deal')
-      .select('id')
-      .where('primary_contact_id', 'in', ids)
-      .where('merged_into_id', 'is not', null)
+      .select(['id', 'primary_contact_id'])
+      .where((eb) =>
+        eb.or([eb('primary_contact_id', 'in', ids), eb('trashed_contact_id', 'in', ids)]),
+      )
       .orderBy('id')
       .forUpdate()
       .execute()
-    await purgeDealsLeft(
-      trx,
-      hidden.map((row) => row.id),
-    )
+    for (const contact of locked) {
+      if (!ids.includes(contact.id)) continue
+      await detachContact(
+        { db: trx, projectId: contact.project_id, actorId: null },
+        contact.id,
+        deals.filter((deal) => deal.primary_contact_id === contact.id).map((deal) => deal.id),
+      )
+    }
     return purgeEach(trx, 'contact', ids)
   },
 }
@@ -225,7 +223,7 @@ export const PIPEDRIVE_UNMAPPED_PURGE = 'pipedrive_unmapped'
  * Реестр из `purgers` и крючка pipedrive_unmapped по их типам — последним (тикет
  * crm-pipedrive-sync/28; что стирает крючок — unmapped.ts, purgeOrphanUnmapped). Один крючок на
  * весь реестр: в той же транзакции проекта (withProject), после всех purger — и записей, которые
- * стёр не свой purger (скрытые сделки уходят с контактом). Строки, оставшиеся от записей,
+ * стёр не свой purger (слитые сделки уходят с оставшейся). Строки, оставшиеся от записей,
  * стёртых до этого тикета или мимо purgeFromTrash, уходят при ближайшей очистке.
  */
 function withPipedriveUnmapped(purgers: ReadonlyArray<[string, TrashPurger]>): TrashRegistry {

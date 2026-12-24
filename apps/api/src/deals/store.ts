@@ -171,7 +171,8 @@ export interface DealView {
   currency: DealCurrency
   /** Ответственный (`user.id`); null — сделка в общей очереди. */
   ownerId: string | null
-  primaryContactId: string
+  /** Основной контакт; null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
   organizationId: string | null
   wonAt: string | null
   lostAt: string | null
@@ -301,7 +302,7 @@ export async function lockDeals(db: Kysely<Database>, ids: readonly string[]): P
   // Переделать, если такие отказы станут заметны в журнале.
   await shareContacts(
     db,
-    rows.map((row) => row.primary_contact_id).filter((id) => !shared.includes(id)),
+    rows.flatMap((row) => row.primary_contact_id ?? []).filter((id) => !shared.includes(id)),
   )
   return rows
 }
@@ -349,7 +350,7 @@ export async function lockDealContacts(
     .select('primary_contact_id')
     .where('id', 'in', [...ids])
     .execute()
-  const contactIds = [...new Set(rows.map((row) => row.primary_contact_id))]
+  const contactIds = [...new Set(rows.flatMap((row) => row.primary_contact_id ?? []))]
   await shareContacts(db, contactIds)
   return contactIds
 }

@@ -224,7 +224,7 @@ describe('приёмка crm-filters: меню «Фільтр», канбан, �
       status: r.status,
       stageId: r.stage_id,
       ownerId: r.owner_id,
-      contactId: r.primary_contact_id,
+      contactId: r.primary_contact_id ?? '',
       createdAt: new Date(r.created_at),
       archived: r.archived_at !== null,
     }))

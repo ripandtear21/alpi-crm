@@ -590,6 +590,66 @@ describe('слияние сделок', () => {
     })
   })
 
+  // ---- Сделка без контакта (тикет crm-deals/20) ------------------------------------------------
+
+  describe('сделка без контакта', () => {
+    const state = (deal: DealView) => ({
+      primary: deal.primaryContactId,
+      participants: deal.participants.map((p) => [p.contactId, p.role]),
+    })
+
+    it('пустой контакт берётся из слитой, она — без участника-двойника; откат возвращает пусто', async () => {
+      const { survivor, merged } = await pair({ survivor: { contactId: null } })
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(state(done.deal)).toEqual({ primary: merged.primaryContactId, participants: [] })
+      const back = await json<DealUndoResult>(await undo(done.merge.id))
+      expect(back.skipped).toEqual([])
+      expect(state(back.deal)).toEqual({ primary: null, participants: [] })
+      expect(back.mergedDeal.primaryContactId).toBe(merged.primaryContactId)
+    })
+
+    it('контакт слитой уже участник оставшейся: становится основным, откат возвращает участие с ролью', async () => {
+      const { survivor, merged } = await pair({ survivor: { contactId: null } })
+      const person = { contactId: merged.primaryContactId, role: 'Платник' }
+      await json(await call(admin, 'POST', `/v1/deals/${survivor.id}/participants`, person), 201)
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(state(done.deal)).toEqual({ primary: merged.primaryContactId, participants: [] })
+      const back = await json<DealUndoResult>(await undo(done.merge.id))
+      expect(back.skipped).toEqual([])
+      expect(state(back.deal)).toEqual({
+        primary: null,
+        participants: [[merged.primaryContactId, 'Платник']],
+      })
+    })
+
+    it('слитая без контакта: контакт оставшейся как был; без контакта обе — без контакта', async () => {
+      const one = await pair({ merged: { contactId: null } })
+      const done = await json<DealMergeResult>(await merge(one.survivor.id, one.merged.id))
+      expect(state(done.deal)).toEqual({
+        primary: one.survivor.primaryContactId,
+        participants: [],
+      })
+      const both = await pair({ survivor: { contactId: null }, merged: { contactId: null } })
+      const none = await json<DealMergeResult>(await merge(both.survivor.id, both.merged.id))
+      expect(none.deal.primaryContactId).toBeNull()
+      const back = await json<DealUndoResult>(await undo(none.merge.id))
+      expect([back.deal.primaryContactId, back.mergedDeal.primaryContactId]).toEqual([null, null])
+    })
+
+    it('контакт слитой в корзине в оставшуюся не попадает', async () => {
+      const { survivor, merged } = await pair({ survivor: { contactId: null } })
+      const contactId = merged.primaryContactId
+      // Мимо API: он удалил бы сделку вместе с контактом или снял контакт.
+      await h.owner
+        .updateTable('contact')
+        .set({ deleted_at: new Date(), deleted_by: admin.id })
+        .where('id', '=', contactId)
+        .execute()
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      expect(state(done.deal)).toEqual({ primary: null, participants: [] })
+    })
+  })
+
   // ---- Скрытие -----------------------------------------------------------------------------
 
   describe('скрытие', () => {
@@ -1183,7 +1243,17 @@ describe('слияние сделок', () => {
       ).toEqual([])
     })
 
-    it('окончательное удаление контакта: его сделка в корзине уносит слитую в неё его же сделку — 204', async () => {
+    /** Основной контакт сделок `ids`, прочитанный мимо API: id сделки → id контакта. */
+    async function primaryOf(ids: readonly string[]) {
+      const rows = await h.owner
+        .selectFrom('deal')
+        .select(['id', 'primary_contact_id'])
+        .where('id', 'in', ids)
+        .execute()
+      return Object.fromEntries(rows.map((row) => [row.id, row.primary_contact_id]))
+    }
+
+    it('окончательное удаление контакта: его сделка в корзине и слитая в неё остаются без контакта — 204', async () => {
       const contact = await createContact('Обидві свої')
       // Две сделки одного контакта — в разных воронках: открытая в воронке у него одна.
       const s = await createDeal({ pipelineId: (await createPipeline()).id, contactId: contact.id })
@@ -1191,39 +1261,26 @@ describe('слияние сделок', () => {
       await json(await merge(s.id, m.id))
       expect((await call(admin, 'DELETE', `/v1/deals/${s.id}`)).status).toBe(204)
       expect((await call(admin, 'DELETE', `/v1/contacts/${contact.id}`)).status).toBe(204)
-      // Сделка в корзине стирается первой и уносит скрытую: второй раз её не стирать.
       expect((await call(admin, 'DELETE', `/v1/contacts/${contact.id}/permanent`)).status).toBe(204)
-      expect(
-        await h.owner.selectFrom('deal').select('id').where('id', 'in', [s.id, m.id]).execute(),
-      ).toEqual([])
+      expect(await primaryOf([s.id, m.id])).toEqual({ [s.id]: null, [m.id]: null })
       expect(
         await h.owner.selectFrom('contact').select('id').where('id', '=', contact.id).execute(),
       ).toEqual([])
     })
 
-    it('окончательное удаление контакта стирает его сделку, слитую в сделку другого контакта', async () => {
+    it('окончательное удаление контакта не стирает его сделку, слитую в сделку другого контакта: слияние откатывается', async () => {
       const { survivor, merged } = await pair()
       const result = await json<DealMergeResult>(await merge(survivor.id, merged.id))
       const contactId = merged.primaryContactId
       expect((await call(admin, 'DELETE', `/v1/contacts/${contactId}`)).status).toBe(204)
-      // Скрытая сделка — корень purge_from_trash: она не в корзине, но стирается.
       expect((await call(admin, 'DELETE', `/v1/contacts/${contactId}/permanent`)).status).toBe(204)
-      expect(
-        await h.owner.selectFrom('deal').select('id').where('id', '=', merged.id).execute(),
-      ).toEqual([])
-      expect(
-        await h.owner
-          .selectFrom('merge_record')
-          .select('id')
-          .where('id', '=', result.merge.id)
-          .execute(),
-      ).toEqual([])
-      expect((await json<DealView>(await call(admin, 'GET', `/v1/deals/${survivor.id}`))).id).toBe(
-        survivor.id,
-      )
+      expect(await primaryOf([merged.id])).toEqual({ [merged.id]: null })
+      const undone = await json<DealUndoResult>(await undo(result.merge.id))
+      expect(undone.deal.id).toBe(survivor.id)
+      expect(undone.mergedDeal).toMatchObject({ id: merged.id, primaryContactId: null })
     })
 
-    it('фоновая очистка корзины стирает контакт со скрытыми сделками — вместе с ними', async () => {
+    it('фоновая очистка корзины стирает контакт со скрытыми сделками, сделки остаются без него', async () => {
       // Отдельный проект: в корзине A лежат контакты и сделки других проверок.
       const project = (await h.createProject(admin, 'Злиття В')).id
       const contact = await createContact('Лише злиті', project)
@@ -1232,7 +1289,7 @@ describe('слияние сделок', () => {
         createDeal({ pipelineId: (await createPipeline(project)).id, contactId }, project)
       const survivor = await deal(other.id)
       // Две скрытые сделки контакта цепочкой: младшая по id слита в оставшуюся другого
-      // контакта, старшая — в младшую. Очистка идёт по id: младшая уносит старшую.
+      // контакта, старшая — в младшую.
       const [first, second] = [(await deal(contact.id)).id, (await deal(contact.id)).id].sort()
       if (!first || !second) throw new Error('сделок нет')
       await json(await merge(first, second, admin, project))
@@ -1247,16 +1304,7 @@ describe('слияние сделок', () => {
       expect(
         await h.owner.selectFrom('contact').select('id').where('id', '=', contact.id).execute(),
       ).toEqual([])
-      expect(
-        await h.owner.selectFrom('deal').select('id').where('id', 'in', [first, second]).execute(),
-      ).toEqual([])
-      expect(
-        await h.owner
-          .selectFrom('merge_record')
-          .select('id')
-          .where('project_id', '=', project)
-          .execute(),
-      ).toEqual([])
+      expect(await primaryOf([first, second])).toEqual({ [first]: null, [second]: null })
       expect(
         (
           await json<DealView>(
@@ -1266,12 +1314,12 @@ describe('слияние сделок', () => {
       ).toBe(survivor.id)
     })
 
-    it('фоновая очистка корзины не трогает контакт, у которого есть видимая сделка', async () => {
+    it('фоновая очистка корзины не ждёт видимую сделку контакта: она остаётся без него, с записью в истории', async () => {
       const project = (await h.createProject(admin, 'Злиття Г')).id
       const contact = await createContact('З угодою', project)
       const pipeline = await createPipeline(project)
       const live = await createDeal({ pipelineId: pipeline.id, contactId: contact.id }, project)
-      // Контакт в корзине, а сделку восстановили отдельно: контакт ждёт.
+      // Контакт в корзине, а сделка — нет (данные до тикета crm-deals/20).
       expect(
         (
           await call(
@@ -1291,10 +1339,18 @@ describe('слияние сделок', () => {
       const deleted = await withProject(h.appDb, project, (trx) =>
         CONTACT_PURGER.purgeExpired(trx, new Date(Date.now() + 86_400_000)),
       )
-      expect(deleted).toBe(0)
+      expect(deleted).toBe(1)
       expect(
         await h.owner.selectFrom('contact').select('id').where('id', '=', contact.id).execute(),
-      ).toEqual([{ id: contact.id }])
+      ).toEqual([])
+      expect(await primaryOf([live.id])).toEqual({ [live.id]: null })
+      const logged = await h.owner
+        .selectFrom('change_log')
+        .select(['before', 'after', 'actor_id'])
+        .where('entity_id', '=', live.id)
+        .where('field', '=', 'primaryContactId')
+        .execute()
+      expect(logged).toEqual([{ before: contact.id, after: null, actor_id: null }])
     })
 
     it('скрытую сделку напрямую не стереть: API отвечает 404', async () => {

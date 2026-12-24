@@ -944,12 +944,14 @@ describe('движок отката операций', () => {
           reason: null,
         }),
       ])
-      // Контакт и организация без правок — в корзине; контакты защищённых сделок не тронуты: у
-      // них живая сделка (отказ модуля контактов, а не удаление сделки с ним).
+      // Контакты и организация — в корзине; у защищённых сделок контакт убран, сами они живы
+      // (тикет crm-deals/20): откат контакта сделок не уносит.
       for (const [table, id] of [
         ['contact', contact.id],
         ['organization', organization.id],
-        ['contact', untouched.primaryContactId],
+        ['contact', untouched.primaryContactId ?? ''],
+        ['contact', humanEdited.primaryContactId ?? ''],
+        ['contact', keyEdited.primaryContactId ?? ''],
       ] as const) {
         const row = await h.owner
           .selectFrom(table)
@@ -958,9 +960,30 @@ describe('движок отката операций', () => {
           .executeTakeFirstOrThrow()
         expect(row.deleted_at, `${table} ${id}`).not.toBeNull()
       }
-      for (const id of [humanEdited.primaryContactId, keyEdited.primaryContactId]) {
-        expect(itemsOf(run.items, id)).toEqual([
-          expect.objectContaining({ field: null, reason: 'REFUSED', detail: 'CONTACT_HAS_DEALS' }),
+      for (const kept of [humanEdited, keyEdited]) {
+        const row = await h.owner
+          .selectFrom('deal')
+          .select(['deleted_at', 'primary_contact_id', 'trashed_contact_id'])
+          .where('id', '=', kept.id)
+          .executeTakeFirstOrThrow()
+        expect(row).toEqual({
+          deleted_at: null,
+          primary_contact_id: null,
+          trashed_contact_id: kept.primaryContactId,
+        })
+        const changes = await h.owner
+          .selectFrom('change_log')
+          .select(['before', 'after', 'actor_id', 'operation_id'])
+          .where('entity_id', '=', kept.id)
+          .where('field', '=', 'primaryContactId')
+          .execute()
+        expect(changes).toEqual([
+          {
+            before: kept.primaryContactId,
+            after: null,
+            actor_id: admin.id,
+            operation_id: run.undoId,
+          },
         ])
       }
       // Строки истории «в корзину» — от имени откатившего, с операцией отката.

@@ -84,7 +84,8 @@ export interface RecordDeal {
   currency: string
   ownerId: string | null
   ownerName: string | null
-  primaryContactId: string
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
 }
 
 export interface RecordDeals {

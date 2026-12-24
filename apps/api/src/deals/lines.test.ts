@@ -383,14 +383,8 @@ describe('строки товаров в сделке', () => {
     it('окончательное удаление сделки уносит её строки; товар остаётся', async () => {
       const deal = await createDeal(admin)
       await addLine(admin, deal.id, { productId: course.id, quantity: 1 })
-      await expectStatus(
-        await call(admin, 'DELETE', `/v1/contacts/${deal.primaryContactId}?confirm=${deal.id}`),
-        204,
-      )
-      await expectStatus(
-        await call(admin, 'DELETE', `/v1/contacts/${deal.primaryContactId}/permanent`),
-        204,
-      )
+      await expectStatus(await call(admin, 'DELETE', `/v1/deals/${deal.id}`), 204)
+      await expectStatus(await call(admin, 'DELETE', `/v1/deals/${deal.id}/permanent`), 204)
       const left = await h.owner
         .selectFrom('deal_product')
         .select('id')

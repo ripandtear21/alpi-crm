@@ -67,7 +67,7 @@ export interface DealCardModel {
   /** Права роли в проекте: доступ к группам пользовательских полей (тикет crm-fields/06). */
   permissions: RolePermissions
   user: CardUser
-  /** Основной контакт; null — загружается или вне доступа (`contactHidden`). */
+  /** Основной контакт; null — его нет, загружается или вне доступа (`contactHidden`). */
   contact: ContactCard | null
   contactHidden: boolean
   pipelines: PipelineSummary[]
@@ -188,11 +188,12 @@ export function DealCardScreen({
     enabled: !handed?.gone,
     retry: false,
   })
-  const primaryContactId = deal.data?.primaryContactId
+  // null — сделка без контакта (тикет crm-deals/20): спрашивать нечего.
+  const primaryContactId = deal.data?.primaryContactId ?? null
   const contact = useQuery({
     queryKey: projectQueryKey(projectId, 'contact', primaryContactId),
     queryFn: () => api.contact(projectId, primaryContactId ?? ''),
-    enabled: primaryContactId !== undefined,
+    enabled: primaryContactId !== null,
     retry: false,
   })
   const access = useQuery({

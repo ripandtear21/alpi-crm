@@ -846,13 +846,12 @@ describe('запросы сделок по ключу API', () => {
       expect(await dealRow(deal)).toMatchObject({ stage_id: main.stages[0], status: 'won' })
     })
 
-    it('PATCH не меняет этап, статус, ответственного, контакт и архив — 400 на эти поля', async () => {
+    it('PATCH не меняет этап, статус, ответственного и архив — 400 на эти поля', async () => {
       const deal = await seedDeal()
       for (const body of [
         { stageId: main.stages[1] },
         { status: 'won' },
         { ownerId: manager.id },
-        { primaryContactId: await createContact() },
         { archivedAt: null },
         { pipelineId: other.id },
       ]) {

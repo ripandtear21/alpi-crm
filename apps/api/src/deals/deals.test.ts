@@ -898,12 +898,17 @@ describe('сделки', () => {
         return [purgeW, call(admin, 'DELETE', `/v1/contacts/${x.id}/permanent`)]
       })
       expect([first?.status, second?.status]).toEqual([204, 204])
+      // Сделки остались в корзине — без контактов и без участников.
       const left = await h.owner
         .selectFrom('deal')
-        .select('id')
-        .where('id', 'in', [low.id, high.id])
+        .leftJoin('deal_participant as p', 'p.deal_id', 'deal.id')
+        .select(['deal.primary_contact_id', 'p.contact_id'])
+        .where('deal.id', 'in', [low.id, high.id])
         .execute()
-      expect(left).toEqual([])
+      expect(left).toEqual([
+        { primary_contact_id: null, contact_id: null },
+        { primary_contact_id: null, contact_id: null },
+      ])
     })
 
     it('10 параллельных созданий открытой сделки одного контакта в воронке — все проходят', async () => {
@@ -1640,6 +1645,7 @@ describe('сделки', () => {
             { id: d1.id, title: d1.title },
             { id: d2.id, title: d2.title },
           ],
+          choices: ['keep', 'trash'],
         },
       })
       const nothingDeleted = async () => {
@@ -1689,7 +1695,7 @@ describe('сделки', () => {
       expect(restored.deletedAt).toBeNull()
     })
 
-    it('окончательное удаление контакта удаляет его сделки из корзины вместе с историей', async () => {
+    it('окончательное удаление контакта сделку, удалённую с ним, не стирает: она в корзине без контакта, с историей', async () => {
       const contact = await createContact(admin, 'Назавжди')
       const deal = await createDeal(admin, { pipelineId: dirA.main.id, contactId: contact.id })
       await expectStatus(await act(admin, deal.id, 'win'), 200)
@@ -1698,9 +1704,15 @@ describe('сделки', () => {
         204,
       )
       await expectStatus(await call(admin, 'DELETE', `/v1/contacts/${contact.id}/permanent`), 204)
-      const left = await h.owner.selectFrom('deal').select('id').where('id', '=', deal.id).execute()
-      expect(left).toEqual([])
-      expect(await history(deal.id)).toEqual([])
+      expect(await trashedAt('deal', deal.id)).not.toBeNull()
+      expect((await history(deal.id)).at(-1)).toEqual({
+        field: 'primaryContactId',
+        before: contact.id,
+        after: null,
+        actor_id: admin.id,
+      })
+      const restored = await json<DealView>(await act(admin, deal.id, 'restore'))
+      expect(restored).toMatchObject({ status: 'won', primaryContactId: null, deletedAt: null })
     })
 
     /** Строка в корзине: отметка deleted_at, прочитанная мимо API. */
@@ -1752,14 +1764,10 @@ describe('сделки', () => {
       )
       expect(await trashedAt('deal', foreign.id)).not.toBeNull()
       expect(await trashedAt('contact', contact.id)).not.toBeNull()
-      // Тот, кто может удалить и сделку, удаляет контакт окончательно вместе с ней.
+      // Тот, кто вправе менять и сделку, стирает контакт: она остаётся в корзине без него.
       await expectStatus(await call(admin, 'DELETE', `/v1/contacts/${contact.id}/permanent`), 204)
-      const left = await h.owner
-        .selectFrom('deal')
-        .select('id')
-        .where('id', '=', foreign.id)
-        .execute()
-      expect(left).toEqual([])
+      expect(await trashedAt('contact', contact.id)).toBeNull()
+      expect(await trashedAt('deal', foreign.id)).not.toBeNull()
     })
 
     it('контакт, видимый только через свою сделку, после удаления вместе с ней восстанавливается', async () => {

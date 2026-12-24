@@ -233,8 +233,9 @@ function shuffled<T>(random: Random, items: readonly T[]): T[] {
 export function addHistory(project: ProjectPlan, random: Random, profile: HistoryProfile): void {
   const { sizes } = profile
   const merged = new Set(project.intake.merges.flatMap((m) => [m.survivorKey, m.mergedKey]))
-  const eligible = (deal: PlannedDeal) =>
+  const eligible = (deal: PlannedDeal): deal is PlannedDeal & { contactKey: string } =>
     deal.key.startsWith('deal-') &&
+    deal.contactKey !== null &&
     deal.contactKey.startsWith('contact-') &&
     !merged.has(deal.contactKey) &&
     deal.pipelineCode === profile.mainPipeline &&
@@ -245,7 +246,7 @@ export function addHistory(project: ProjectPlan, random: Random, profile: Histor
   const seen = new Set<string>()
   const pool = shuffled(
     random,
-    project.deals.filter((d) => eligible(d) && !seen.has(d.contactKey) && seen.add(d.contactKey)),
+    project.deals.filter(eligible).filter((d) => !seen.has(d.contactKey) && seen.add(d.contactKey)),
   )
   const take = (n: number, also: (deal: PlannedDeal) => boolean = () => true) => {
     const taken: PlannedDeal[] = []

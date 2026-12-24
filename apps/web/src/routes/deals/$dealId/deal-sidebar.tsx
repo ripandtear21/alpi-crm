@@ -1029,6 +1029,9 @@ function PrimaryContact({
     if (changing) changeRef.current?.querySelector('input')?.focus()
   }, [changing])
 
+  if (card.deal.primaryContactId === null) {
+    return <p className="deal-card__stub">{t('contact.none')}</p>
+  }
   if (hidden) return <p className="deal-card__stub">{t('contact.hidden')}</p>
   if (!contact) return <p className="deal-card__stub">{t('loading')}</p>
 

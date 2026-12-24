@@ -1547,10 +1547,11 @@ describe('pnpm seed', () => {
       // ручная открытая сделка в той же воронке.
       const d2 = seededDeals.find((d) => d.status === 'open' && d.archived_at === null)
       if (!d2) throw new Error('нет открытой сделки')
-      const c1 = d2.primary_contact_id
+      const c1 = d2.primary_contact_id ?? ''
       const seen = new Set([c1])
       const [d1, d3, d4] = seededDeals.filter(
-        (d) => !seen.has(d.primary_contact_id) && Boolean(seen.add(d.primary_contact_id)),
+        (d) =>
+          !seen.has(d.primary_contact_id ?? '') && Boolean(seen.add(d.primary_contact_id ?? '')),
       )
       if (!d1 || !d3 || !d4) throw new Error('мало сделок')
 

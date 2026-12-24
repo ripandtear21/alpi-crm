@@ -649,7 +649,13 @@ export interface DealTable {
   /** 'EUR' | 'UAH' | 'USD'. */
   currency: Generated<string>
   owner_id: string | null
-  primary_contact_id: string
+  /** Основной контакт; null — сделка без контакта (migrations/0077_deal_without_contact.ts). */
+  primary_contact_id: string | null
+  /**
+   * Прежний основной контакт, который ушёл в корзину, а сделка осталась без него (0077): его
+   * восстановление вернёт контакт сделке. Наружу не отдаётся.
+   */
+  trashed_contact_id: ColumnType<string | null, never, string | null>
   organization_id: string | null
   won_at: Date | string | null
   lost_at: Date | string | null

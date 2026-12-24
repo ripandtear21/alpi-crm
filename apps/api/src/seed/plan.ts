@@ -134,7 +134,8 @@ export interface PlannedDeal {
   currency: ProductCurrency
   /** Ключ пользователя; null — общая очередь. */
   ownerKey: string | null
-  contactKey: string
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  contactKey: string | null
   organizationKey: string | null
   createdAt: Date
   stageChangedAt: Date
@@ -736,6 +737,36 @@ function franchPlan(
       ...dealDates(random, now, status, 365),
       archived: random.chance(0.03),
       participants,
+      custom: {},
+    })
+  }
+
+  // Сделки без контакта (тикет crm-deals/20): на компанию и только с названием. Ключ — не `deal-…`:
+  // объёмы сделок плана в тестах seed не меняются.
+  const [company] = organizations
+  for (const [key, title, organizationKey] of [
+    ['no-contact-company', `${company?.name.split(',')[0]} — без контакту`, company?.key ?? null],
+    ['no-contact-title', 'Заявка з виставки — без контакту', null],
+  ] as const) {
+    const createdAt = new Date(now.getTime() - 3 * DAY)
+    deals.push({
+      key,
+      title,
+      pipelineCode: 'franch',
+      stageIndex: 0,
+      status: 'open',
+      lostReasonIndex: null,
+      amount: 0,
+      lines: [],
+      currency: 'EUR',
+      ownerKey: volume.managerKeys[0] ?? null,
+      contactKey: null,
+      organizationKey,
+      createdAt,
+      stageChangedAt: createdAt,
+      closedAt: null,
+      archived: false,
+      participants: [],
       custom: {},
     })
   }

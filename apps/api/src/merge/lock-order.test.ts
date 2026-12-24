@@ -367,8 +367,12 @@ describe('порядок блокировок слияния', () => {
       await h.owner.selectFrom('contact').select('id').where('id', '=', contact.id).execute(),
     ).toEqual([])
     expect(
-      await h.owner.selectFrom('deal').select('id').where('id', '=', hiddenDeal.id).execute(),
-    ).toEqual([])
+      await h.owner
+        .selectFrom('deal')
+        .select('primary_contact_id')
+        .where('id', '=', hiddenDeal.id)
+        .execute(),
+    ).toEqual([{ primary_contact_id: null }])
   })
 
   it('взаимоблокировка, которую порядок не покрыл, — 409 MERGE_RETRY без изменений, а не 500', async () => {

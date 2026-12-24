@@ -147,7 +147,8 @@ export interface BoardDeal {
   ownerId: string | null
   ownerName: string | null
   status: DealStatus
-  primaryContactId: string
+  /** null — сделка без контакта (тикет crm-deals/20). */
+  primaryContactId: string | null
   /**
    * «Ім'я Прізвище» основного контакта; null — контакт вне охвата контактов пользователя. У
    * контакта в корзине имя с телефоном или email — «Без імені» (тикет crm-integrations-api/22).
@@ -900,7 +901,7 @@ export async function listDealsPage(
     (want.organizationAddress || want.organizationWebsite || want.organizationCustom !== null) &&
     can(ctx.permissions, 'organizations', 'view')
   // Имя контакта — только если пользователь видит сам контакт (охват контактов бывает уже).
-  const contactIds = [...new Set(page.map((row) => row.primary_contact_id))]
+  const contactIds = [...new Set(page.flatMap((row) => row.primary_contact_id ?? []))]
   const contacts = new Map(
     contactIds.length === 0
       ? []
@@ -944,7 +945,8 @@ export async function listDealsPage(
           [...contacts].flatMap(([id, contact]) => (contact.inTrash ? [] : [id])),
         )
       : new Map<string, ContactKeyRows>()
-  const contactOf = (id: string): DealContact | null => {
+  const contactOf = (id: string | null): DealContact | null => {
+    if (id === null) return null
     const contact = contacts.get(id)
     const found = keys.get(id)
     return contact && found ? { id, name: contact.name, ...found } : null
@@ -967,8 +969,8 @@ export async function listDealsPage(
         ).map((row) => [row.id, row]),
   )
   /** Свойства колонок контакта и организации строки — только запрошенные. */
-  const relatedOf = (contactId: string, organizationId: string | null) => {
-    const contact = contactDetails ? contacts.get(contactId) : undefined
+  const relatedOf = (contactId: string | null, organizationId: string | null) => {
+    const contact = contactDetails && contactId ? contacts.get(contactId) : undefined
     const organization =
       organizationDetails && organizationId !== null ? organizations.get(organizationId) : undefined
     // Телефон и email контакта в корзине закрыты, как в `contact` (include=contact).
@@ -1029,7 +1031,7 @@ export async function listDealsPage(
       ownerName: row.owner_id === null ? null : (owners.get(row.owner_id) ?? null),
       status: row.status as DealStatus,
       primaryContactId: row.primary_contact_id,
-      contactName: contacts.get(row.primary_contact_id)?.name ?? null,
+      contactName: contacts.get(row.primary_contact_id ?? '')?.name ?? null,
       stageChangedAt: row.stage_changed_at,
       organizationId: row.organization_id,
       organizationName:

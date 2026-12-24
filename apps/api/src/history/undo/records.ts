@@ -156,9 +156,9 @@ export const CONTACT_UNDO_BASE: UndoHandlerPart = {
     return new Set(rows.map((row) => row.id))
   },
   async trash(trx, id, ctx) {
-    // Без подтверждения: контакт, у которого остались живые сделки, не трогается
-    // (CONTACT_HAS_DEALS) — сделки, созданные той же операцией, откат убирает раньше контакта.
-    refused(await trashContact(contactContext(trx, ctx), id, null))
+    // Живые сделки остаются без контакта (тикет crm-deals/20); прежнее «такой контакт не трогается»
+    // — отменено 2026-12-24, 13.0.5. Сделки, созданные той же операцией, откат уже убрал.
+    refused(await trashContact(contactContext(trx, ctx), id, { deals: 'keep' }))
   },
 }
 
