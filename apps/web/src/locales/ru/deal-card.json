@@ -214,6 +214,8 @@
     "fields": {
       "time": "Время",
       "source": "Источник",
+      "phone": "Телефон",
+      "email": "Email",
       "form": "Форма",
       "webinar": "Вебинар",
       "plan": "Тариф",

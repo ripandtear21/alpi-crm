@@ -288,7 +288,7 @@ describe('журнал входящих', () => {
       const own = await createSource()
       const bodies = [0, 1, 2].map(() => ({ event_id: eventId(), phone: fakePhone() }))
       for (const body of bodies) await accepted(await register(body, own.key))
-      await register({ event_id: eventId() }, own.key)
+      await register({ phone: fakePhone() }, own.key)
       const path = `/v1/intake-sources/${own.source.id}/requests`
       const get = (query: string, user = admin) =>
         user.call(app, 'GET', `${path}${query}`, { project: projectA })
@@ -310,7 +310,7 @@ describe('журнал входящих', () => {
 
       const errors = (await (await get('?outcome=error')).json()) as Page<InboundRequestView>
       expect(errors.data.map((row) => [row.outcome, row.errorCode])).toEqual([
-        ['error', 'CONTACT_KEYS_REQUIRED'],
+        ['error', 'INVALID_EVENT_ID'],
       ])
       expect((await get('?outcome=nope')).status).toBe(400)
       expect((await get('?cursor=xyz')).status).toBe(400)
@@ -367,7 +367,7 @@ describe('журнал входящих', () => {
       await accepted(await register(kept, own.key))
       const lostAnswer = await accepted(await register(lost, own.key))
       await accepted(await register(kept, own.key), 200)
-      await register({ event_id: eventId() }, own.key)
+      await register({ phone: fakePhone() }, own.key)
 
       // «Откат базы» после T: регистрация `lost` и её пара «источник, event_id» пропали.
       await h.owner.deleteFrom('intake_event').where('event_id', '=', lost.event_id).execute()

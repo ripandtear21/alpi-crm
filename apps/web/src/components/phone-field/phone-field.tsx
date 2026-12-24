@@ -1,4 +1,4 @@
-import { isPhoneIncomplete, phoneKey, phoneLinks } from '@alpi/shared'
+import { isPhoneIncomplete, phoneKey, phoneLinkKey } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -98,10 +98,10 @@ function usePhoneHint({
   value: string
 }): ReactNode {
   const incomplete = useIncompleteText(value)
-  const key = phoneKey(value) ?? ''
-  const settled = useSettled(value, HINT_DELAY_MS)
   // Короткий номер двух клиентов не связывает — то же правило, что у сервера.
-  const known = phoneLinks(key) && phoneKey(settled) === key
+  const key = phoneLinkKey(value)
+  const settled = useSettled(value, HINT_DELAY_MS)
+  const known = key !== null && phoneKey(settled) === key
   const holders = useQuery({
     queryKey: projectQueryKey(projectId, 'phone-holders', key),
     queryFn: () => api.phoneHolders(projectId, settled),

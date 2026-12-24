@@ -24,6 +24,13 @@
   min-width: 0;
 }
 
+.registrations__marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  margin-bottom: var(--s-2);
+}
+
 .registrations__rows {
   margin: 0;
 }

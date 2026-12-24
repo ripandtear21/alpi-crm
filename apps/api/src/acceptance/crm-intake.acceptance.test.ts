@@ -164,7 +164,9 @@ describe('приёмка crm-intake: регистрация, повтор, пр�
     return {
       event_id: eventId(step),
       name: person.name,
+      // 070 — код тестовых номеров: без кода страны это номер неизвестной страны (crm-intake/15).
       phone: person.phoneRaw,
+      dial_code: '+380',
       email: person.email,
       form: FORM,
       webinar: WEBINAR,

@@ -789,7 +789,9 @@ describe('приёмка crm-history: откат массового архива
         await testSource(apiBase, source.key).register({
           event_id: `${TAG}-registration-1`,
           name: person.name,
+          // 070 — код тестовых номеров: без кода страны это номер неизвестной страны (crm-intake/15).
           phone: person.phoneRaw,
+          dial_code: '+380',
           email: person.email,
         }),
         201,

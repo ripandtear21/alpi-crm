@@ -4,11 +4,12 @@ import {
   internationalPhone,
   isPhoneIncomplete,
   isPhoneLike,
+  namesCountry,
   normalizeEmail,
   normalizePhone,
   phoneDial,
   phoneKey,
-  phoneLinks,
+  phoneLinkKey,
   phoneSearchDigits,
   phoneSpellings,
   phoneTail,
@@ -183,9 +184,25 @@ describe('последние 9 цифр', () => {
 
   it('короткий номер двух клиентов не связывает', () => {
     expect(phoneTail('102')).toBe('102')
-    expect(phoneLinks('12345678')).toBe(false)
-    expect(phoneLinks('123456789')).toBe(true)
-    expect(phoneLinks('+38067123')).toBe(false)
+    expect(phoneLinkKey('12345678')).toBeNull()
+    expect(phoneLinkKey('123 456 789')).toBe('123456789')
+    expect(phoneLinkKey('+38067123')).toBeNull()
+    expect(phoneLinkKey('немає')).toBeNull()
+  })
+})
+
+describe('namesCountry', () => {
+  it.each([...['+380671234567', '00 34 612 345 678', '380671234567', '34612345678']])(
+    '«%s» — страна в номере есть',
+    (input) => {
+      expect(namesCountry(input)).toBe(true)
+    },
+  )
+
+  it.each([
+    ...['0671234567', '(067) 123-45-67', '671234567', '0441234567', '+0671234567', 'немає'],
+  ])('«%s» — страны в номере нет', (input) => {
+    expect(namesCountry(input)).toBe(false)
   })
 })
 
