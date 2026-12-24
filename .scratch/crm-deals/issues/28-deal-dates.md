@@ -38,11 +38,18 @@ Source: пункт 15 решения владельца 2026-12-24 (`.scratch/cr
 ## Done when
 
 - [ ] Тесты API: выигрыш и проигрыш вчерашним числом; правка каждой даты; дата не того статуса; будущее; создание сразу выигранной и проигранной с событиями по порядку.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deal-dates.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
 - [ ] Прежние запросы без дат работают как раньше.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
 - [ ] Тесты: порядок списка, фильтр по дате выигрыша и отчёт за период берут новую дату.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/deal-dates.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
 - [ ] Тесты истории и отмены изменений ключа; роль без права менять сделку — отказ.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/history/key-undo/record-fields.test.ts apps/api/src/deals/deal-dates.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
 - [ ] Миграция вперёд и назад, если она есть.
+  - evidence: test-run pass · `pnpm vitest run packages/db/src/deal-created-at.test.ts packages/db/src/project-isolation.test.ts` exit 0 · mac - · babb2fe2fb18b1347345538a23f396b39cc79f26
 - [ ] Снимки 390 и 1440 px, обе темы: правка даты в карточке, окна выигрыша и проигрыша, новая сделка с датами. Данные выдуманные.
+  - evidence: screenshot pass · .scratch/crm-deals/evidence/28-card-390-light-uk.png · mac dev · babb2fe2fb18b1347345538a23f396b39cc79f26
+  - evidence: screenshot pass · 24 снимка .scratch/crm-deals/evidence/28-*.png, 390 и 1440 px, обе темы, выдуманные данные без сервера · mac dev · babb2fe2fb18b1347345538a23f396b39cc79f26
 - [ ] `pnpm verify` зелёный (CI).
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: отчёты и суммы), по снимкам — вид.
