@@ -685,16 +685,16 @@ export interface EntityDef {
 const noRefs = (): References => ({})
 
 /**
- * PartyHomes контекста `ctx`; указатель неполный (опрос) или в нём нет персон, по которым судится
- * организация, — null: выбирают по живым копиям.
+ * PartyHomes контекста `ctx`. Указатель неполный (опрос) или без персон, по которым судится организация, —
+ * по сделкам в CRM.
  */
 const homesOf =
   (ctx: LoadContext): PartyHomes =>
   async (entity, id) => {
     const index = await ctx.index()
-    if (index.complete !== true) return null
-    if (entity === 'organization' && (await ctx.count('persons')) === 0) return null
-    return homeProjects(ctx.db, entity, id, index)
+    const full =
+      index.complete === true && (entity === 'contact' || (await ctx.count('persons')) > 0)
+    return homeProjects(ctx.db, entity, id, full ? index : null)
   }
 
 /** Цели копии организации или контакта — только проекты загрузки (долг тикета 15). */

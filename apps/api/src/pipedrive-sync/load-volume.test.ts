@@ -197,5 +197,5 @@ it('повтор загрузки, опрос и сверка ничего не 
   expect(group_id).toBe(moved?.group)
   // Кроме группы поля, которую сменили здесь, база — та же выгрузка.
   const rest = (await differences()) as { kind: string; missing: string[]; extra: string[] }[]
-  expect(rest.map((d) => [d.kind, d.missing.length])).toEqual([['поля сделок и их группы', 1]])
+  expect(rest.map((d) => [d.kind, d.extra.length])).toEqual([['поля сделок и их группы', 1]])
 }, 240_000)

@@ -4,7 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
-import { defaultProjectId } from './contacts.ts'
+import { defaultProjectId, hasDealsIn } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
 import {
@@ -354,32 +354,19 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
     .execute()
 }
 
-/** Проекты, где у клиента лида `pd` — персоны, а без неё организации — есть копия. */
-const clientProjects = (db: Kysely<Database>, pd: PdLead): Promise<string[]> => {
+/**
+ * Клиент лида `pd` (персона, без неё — организация) — из другого проекта: копия есть и там, а сделок
+ * Pipedrive в проекте лида `projectId` у него нет, только лиды.
+ */
+async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): Promise<boolean> {
   const [entity, id] =
     pd.personPipedriveId !== null
       ? (['contact', pd.personPipedriveId] as const)
       : (['organization', pd.organizationPipedriveId] as const)
-  return id === null ? Promise.resolve([]) : projectsWithLink(db, entity, id)
-}
-
-/** Есть ли в проекте транзакции сделка Pipedrive (не лид) этого контакта или этой организации. */
-async function hasOwnDeals(
-  trx: Transaction<Database>,
-  contactId: string | null,
-  organizationId: string | null,
-): Promise<boolean> {
-  const { rows } = await sql<{ found: boolean }>`
-    select exists (
-      select 1 from deal d
-      join external_link l on l.entity_type = 'deal' and l.entity_id = d.id::text
-      left join contact c on c.id = d.primary_contact_id
-      where d.deleted_at is null and case when ${contactId}::uuid is not null
-        then d.primary_contact_id = ${contactId}::uuid
-        else d.organization_id = ${organizationId}::uuid or c.organization_id = ${organizationId}::uuid end
-    ) as found
-  `.execute(trx)
-  return rows[0]?.found === true
+  if (id === null) return false
+  const copies = await projectsWithLink(db, entity, id)
+  if (!copies.some((copy) => copy !== projectId)) return false
+  return !(await hasDealsIn(db, projectId, entity, id))
 }
 
 /**
@@ -397,7 +384,7 @@ async function writeLead(
   pd: PdLead,
   raw: unknown,
   issues: PendingIssues,
-  clientAt: string[],
+  visiting: boolean,
 ): Promise<Omit<LeadWrite, 'projectId'>> {
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
@@ -474,10 +461,6 @@ async function writeLead(
   if (blocked || target === null || contact === null) {
     return { id: row?.id ?? null, outcome: 'blocked' }
   }
-  // Клиент другого проекта: его сделки — там, а здесь — только лид.
-  const visiting =
-    clientAt.some((id) => id !== projectId) &&
-    !(await hasOwnDeals(trx, contact.contactId, organizationId))
   const owner = visiting
     ? {
         ownerId: await existingOwner(trx, projectId, pd.ownerPipedriveId, ctx.users),
@@ -595,9 +578,9 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
     return [await retireIn(ctx.db, projectId, pd.pipedriveId, pd.updatedAt)]
   }
   const issues = newIssues()
-  const clientAt = await clientProjects(ctx.db, pd)
+  const visiting = await isVisiting(ctx.db, projectId, pd)
   const write = await withSyncProject(ctx.db, projectId, (trx) =>
-    withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues, clientAt)),
+    withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues, visiting)),
   )
   return [{ projectId, ...write }]
 }

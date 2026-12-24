@@ -97,6 +97,26 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     expect(rows.map((row) => row.pd)).toEqual([`${PD}:904`, `${PD}:905`])
   })
 
+  it('перенесённая в другой проект: прежняя копия в корзине, участников каждую ночь не спрашивают', async () => {
+    const base = await opened('moved')
+    await load(base)
+    base.fake.change('deals', PD, { pipeline_id: 2, stage_id: 21, update_time: LATER })
+    await runPoll(syncOptions(base))
+    const { rows } = await sql`
+      select p.code, d.deleted_at is not null as trashed
+      from external_link l join deal d on d.id::text = l.entity_id join project p on p.id = d.project_id
+      where l.entity_type = 'deal' and l.external_id = ${String(PD)} order by 1
+    `.execute(base.owner)
+    expect(rows).toEqual([
+      { code: 'alpi', trashed: true },
+      { code: 'franch', trashed: false },
+    ])
+    await runReconcile(syncOptions(base))
+    base.fake.mark()
+    await runReconcile(syncOptions(base))
+    expect(asked(base)).toBe(0)
+  })
+
   it('более старая версия не возвращает', async () => {
     const base = await opened('older')
     await load(base)

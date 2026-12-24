@@ -276,10 +276,13 @@ async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<u
     const times = found.flatMap((c) => (c.updatedAt ? [c.updatedAt.getTime()] : []))
     const time = updateTime(raw)
     const changed = time !== null && isNewer(time, new Date(Math.max(...times)))
-    const comesBack = found.some(
-      (c) =>
-        c.trashedBySync && time !== null && c.updatedAt !== null && sameTime(time, c.updatedAt),
-    )
+    // Живая копия есть — прежнюю убрал перенос в другой проект, возвращать нечего.
+    const comesBack =
+      !found.some((c) => c.live) &&
+      found.some(
+        (c) =>
+          c.trashedBySync && time !== null && c.updatedAt !== null && sameTime(time, c.updatedAt),
+      )
     if (issues.has(id) || times.length === 0 || changed || comesBack) {
       stale.push(raw)
       continue

@@ -129,6 +129,41 @@ describe('лид, чей человек или компания — из дру�
     expect(rewritten(await reconcile(base))).toEqual([])
   })
 
+  it('задача и заметка человека «Франча» остаются там и после правки: копия ради лида их не уводит', async () => {
+    const TASK = 3902
+    const NOTE = 4902
+    const base = await openBase('lead_tasks', (state) => {
+      const of902 = { deal_id: null, person_id: 902, org_id: null }
+      const participants = [{ person_id: 902, primary: true }]
+      const task = { ...state.activities.get(3001), ...of902, id: TASK, participants }
+      state.activities.set(TASK, { ...task, owner_id: LEAD_OWNER })
+      state.notes.set(NOTE, { ...state.notes.get(4011), ...of902, id: NOTE, user_id: LEAD_OWNER })
+      for (const raw of LEADS) state.leads.set(String(raw.id), raw)
+    })
+    const places = async () => {
+      const { rows } = await sql<{ line: string }>`
+        select concat_ws(' ', l.entity_type, p.code) as line
+        from external_link l join project p on p.id = l.project_id
+        left join task t on t.id::text = l.entity_id left join note n on n.id::text = l.entity_id
+        where (l.entity_type, l.external_id) in (('task', ${String(TASK)}), ('note', ${String(NOTE)}))
+          and coalesce(t.deleted_at, n.deleted_at) is null
+        order by 1
+      `.execute(base.owner)
+      return rows.map((row) => row.line)
+    }
+    const home = ['note franch', 'task franch']
+    await load(base)
+    expect(await places()).toEqual(home)
+    base.fake.change('activities', TASK, { update_time: LATER, subject: 'Задача після правки' })
+    base.fake.change('notes', NOTE, { update_time: '2026-01-11 10:00:00' })
+    await runPoll(syncOptions(base))
+    expect(await places()).toEqual(home)
+    await reconcile(base)
+    expect(await places()).toEqual(home)
+    // Участие — только там, где его задача и заметка.
+    expect(await memberships(base)).toEqual(['franch'])
+  })
+
   it.each([
     ['исчез', 'gone'],
     ['ушёл в архив', 'archived'],
