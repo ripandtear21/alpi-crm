@@ -63,6 +63,9 @@ const LEAD_LABEL_COLOR = 'blue'
 /** Сущность лида в проблемах и `pipedrive_unmapped` (тип ссылки — тоже `lead`). */
 const ENTITY = 'lead'
 
+/** Ключ пользовательского поля Pipedrive. */
+const FIELD_KEY = /^[0-9a-f]{40}$/
+
 /** Проблема прежней загрузки «лид без персоны» (до тикета 35): больше не поднимается. */
 const NO_CONTACT = 'NO_CONTACT'
 
@@ -179,7 +182,8 @@ export function toLead(raw: unknown): PdLead {
 /**
  * Пользовательские поля лида в виде `custom_fields` записи v2 (поля лида — поля сделок). Лид v1
  * несёт их ключами-хэшами верхнего уровня; сумма — ещё `<ключ>_currency`, интервал дат —
- * `<ключ>_until`. Уже вложенный `custom_fields` берётся как есть.
+ * `<ключ>_until`. Уже вложенный `custom_fields` берётся как есть. Поле, которого в описаниях `fields`
+ * ещё нет, узнаётся по виду ключа, сумма и интервал — по соседнему ключу: значение ждёт поля (тикет 43).
  */
 export function leadCustomFields(
   raw: unknown,
@@ -188,12 +192,18 @@ export function leadCustomFields(
   if (!isObject(raw)) return {}
   if (isObject(raw.custom_fields)) return raw.custom_fields
   const out: Record<string, unknown> = {}
-  for (const [key, field] of fields) {
+  const fieldType = (key: string) => {
+    if (Object.hasOwn(raw, `${key}_currency`)) return 'monetary'
+    return Object.hasOwn(raw, `${key}_until`) ? 'daterange' : ''
+  }
+  const late = Object.keys(raw).filter((key) => FIELD_KEY.test(key) && !fields.has(key))
+  const known = [...fields].map(([key, field]) => [key, field.type] as const)
+  for (const [key, type] of [...known, ...late.map((key) => [key, fieldType(key)] as const)]) {
     if (!Object.hasOwn(raw, key)) continue
     const value = raw[key]
-    if (field.type === 'monetary' && !isObject(value)) {
+    if (type === 'monetary' && !isObject(value)) {
       out[key] = isEmpty(value) ? value : { value, currency: raw[`${key}_currency`] }
-    } else if (field.type === 'daterange' && !isObject(value)) {
+    } else if (type === 'daterange' && !isObject(value)) {
       out[key] = isEmpty(value) ? value : { value, until: raw[`${key}_until`] }
     } else {
       out[key] = value
