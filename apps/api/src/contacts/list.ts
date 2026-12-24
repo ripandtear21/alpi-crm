@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import {
   type ConditionEntity,
   can,
+  customFieldOf,
   type FilterGroup,
   type ListCount,
   type ListSort,
@@ -30,13 +31,7 @@ import {
   UTF8_BOM,
   unknownColumnText,
 } from '../export/csv.ts'
-import {
-  type CustomNames,
-  customCell,
-  customColumnField,
-  customHeaders,
-  loadCustomNames,
-} from '../export/custom.ts'
+import { type CustomNames, customCell, customHeaders, loadCustomNames } from '../export/custom.ts'
 import { exportPortions } from '../export/portion.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
@@ -587,7 +582,7 @@ function contactCell(
   language: ExportLanguage,
   custom: { fields: readonly CatalogField[]; names: CustomNames },
 ): CsvValue {
-  const field = customColumnField(column, custom.fields)
+  const field = customFieldOf(custom.fields, column)
   if (field) return customCell(field, item.custom[field.code], custom.names, language)
   switch (column) {
     case 'name':

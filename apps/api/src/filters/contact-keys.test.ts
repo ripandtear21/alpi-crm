@@ -10,8 +10,9 @@ import { type DealList, startDealList } from '../testing/deal-list-seed.ts'
 
 // Условия по телефону и email контакта, вебинару, UTM Content и UTM Term заявки (тикет
 // crm-filters/43) на настоящем PostgreSQL, API ходит ролью приложения. Главное — утечки: контакт
-// вне охвата читателя не отвечает ни одному условию ни в списке, ни в канбане, ни в счётчике, ни в
-// итогах, ни в массовом действии, ни в выгрузке. Номера, адреса и имена выдуманные.
+// вне охвата читателя не отвечает ни одному условию по телефону и email ни в списке, ни в канбане,
+// ни в счётчике, ни в итогах, ни в массовом действии, ни в выгрузке. Вебинар и метки заявки видит
+// каждый, кто видит сделку. Номера, адреса и имена выдуманные.
 
 const q = (value: unknown) => encodeURIComponent(JSON.stringify(value))
 
@@ -172,6 +173,8 @@ describe('условия по телефону, email и заявке', () => {
       // Второй номер, записан со скобками и дефисами.
       ['0500002202', ['mine']],
       ['(050) 000', ['foreign', 'mine']],
+      // Полный номер с лишним нулём — как в быстром поиске (phoneQuery).
+      ['+380 (067) 000-11-01', ['mine']],
       ['999999', []],
     ] as [string, Deal[]][]) {
       expect(await found('admin', phone(value)), value).toEqual(expected)
@@ -208,11 +211,11 @@ describe('условия по телефону, email и заявке', () => {
       const of = (op: string, v?: string) => ({ field: `registration.${field}`, op, value: v })
       expect(await found('admin', of('contains', value))).toEqual(['mine'])
       expect(await found('admin', of('eq', value))).toEqual(['mine'])
-      expect(await found('admin', of('not_empty'))).toEqual(['foreign', 'mates', 'mine'])
+      expect(await found('admin', of('not_empty'))).toEqual(['foreign', 'mates', 'mine', 'trashed'])
     }
     expect(
       await found('admin', { field: 'registration.webinar', op: 'eq', value: 'Повторний' }),
-    ).toEqual(['foreign', 'mates', 'mine'])
+    ).toEqual(['foreign', 'mates', 'mine', 'trashed'])
   }, 120_000)
 
   describe('утечки: чужой контакт не находится ни одним путём', () => {
@@ -223,25 +226,10 @@ describe('условия по телефону, email и заявке', () => {
         phone('0500004404'),
         email('contains', 'taras'),
         email('eq', 'taras.druhyi@example.org'),
-        { field: 'registration.webinar', op: 'contains', value: 'foreign' },
-        { field: 'registration.utmContent', op: 'eq', value: 'banner-foreign' },
-        { field: 'registration.utmTerm', op: 'eq', value: 'kurs-foreign' },
       ],
-      mates: [
-        phone('380670005505'),
-        email('eq', 'mate@example.com'),
-        { field: 'registration.webinar', op: 'contains', value: 'mates' },
-      ],
-      trashed: [
-        phone('380670006606'),
-        email('eq', 'trash@example.com'),
-        { field: 'registration.webinar', op: 'contains', value: 'trashed' },
-      ],
-      mine: [
-        phone('380670001101'),
-        email('eq', 'olena@example.com'),
-        { field: 'registration.webinar', op: 'contains', value: 'mine' },
-      ],
+      mates: [phone('380670005505'), email('eq', 'mate@example.com')],
+      trashed: [phone('380670006606'), email('eq', 'trash@example.com')],
+      mine: [phone('380670001101'), email('eq', 'olena@example.com')],
     } satisfies Partial<Record<Deal, object[]>>
     const sees: Record<Reader, Deal[]> = {
       admin: ['foreign', 'mates', 'mine'],
@@ -273,14 +261,36 @@ describe('условия по телефону, email и заявке', () => {
         expect(await found('team', { field, op: 'empty' })).toEqual([])
         expect(await found('blind', { field, op: 'empty' })).toEqual([])
       }
-      // У заявок «порожньо» не отличает чужую заявку от сделки без заявок.
-      expect(await found('own', { field: 'registration.utmTerm', op: 'empty' })).toEqual([
-        'bare',
-        'foreign',
-        'mates',
-        'trashed',
-      ])
     }, 120_000)
+
+    it('вебинар и метки видит каждый, кто видит сделку; телефон и email того же контакта — нет', async () => {
+      const conditions = (deal: Deal) => [
+        { field: 'registration.webinar', op: 'contains', value: deal },
+        { field: 'registration.utmContent', op: 'eq', value: `banner-${deal}` },
+        { field: 'registration.utmTerm', op: 'eq', value: `kurs-${deal}` },
+      ]
+      for (const reader of ['admin', 'own', 'team', 'blind'] as const) {
+        for (const deal of ['foreign', 'trashed'] as const) {
+          for (const condition of conditions(deal)) {
+            expect(await found(reader, condition), JSON.stringify(condition)).toEqual([deal])
+          }
+        }
+        expect(await found(reader, { field: 'registration.utmTerm', op: 'empty' })).toEqual([
+          'bare',
+        ])
+      }
+      // Условия складываются: заявка сделку показала, номер её контакта — по-прежнему скрыт.
+      const both = async (reader: Reader, value: string) => {
+        const filter = { and: [...conditions('foreign'), phone(value)] }
+        return (
+          await s.json<ListCount>(user(reader), `/deals/count?status=any&filter=${q(filter)}`)
+        ).count
+      }
+      expect(await both('admin', '380670003303')).toBe(1)
+      for (const reader of ['own', 'team', 'blind'] as const) {
+        expect(await both(reader, '380670003303'), reader).toBe(0)
+      }
+    }, 240_000)
 
     it('общий сохранённый фильтр по телефону показывает каждому только его контакты', async () => {
       const res = await s.admin.api('POST', '/v1/filters', {

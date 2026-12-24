@@ -19,6 +19,7 @@ import {
   isRelativeDate,
   operatorsOf,
   parseAnyCustomRef,
+  phoneSearchDigits,
   RELATIVE_DATE_OPERATORS,
   RELATIVE_PERIODS,
   type RelativeDate,
@@ -321,6 +322,50 @@ function toDateInput(value: unknown): string {
 function fromDateInput(value: string): string | undefined {
   if (value === '') return undefined
   return calendarDayProblem(value) === null ? new Date(`${value}T00:00:00`).toISOString() : value
+}
+
+/** В условии по телефону текст без единой цифры: parseFilter его не примет (тикет crm-filters/43). */
+export const hasBadPhone = (entity: ConditionEntity, { field, value }: ConditionDraft): boolean =>
+  specOf(entity, field).type === 'phone' &&
+  typeof value === 'string' &&
+  phoneSearchDigits(value) === ''
+
+/** Номер или его часть. Ошибка — у поля, но не раньше, чем из него ушли: номер начинают и с «+». */
+function PhoneField({
+  label,
+  value,
+  bad,
+  disabled,
+  onValue,
+}: {
+  label: string
+  value: string
+  bad: boolean
+  disabled: boolean
+  onValue: (value: string) => void
+}) {
+  const { t } = useTranslation('filters')
+  const [typing, setTyping] = useState(false)
+  return (
+    <Field
+      label={label}
+      className="condition-values__item"
+      error={bad && !typing ? t('editor.phoneNoDigits') : undefined}
+    >
+      <Input
+        size="sm"
+        // С цифровой клавиатурой на телефоне.
+        type="tel"
+        disabled={disabled}
+        value={value}
+        onChange={(event) => {
+          setTyping(true)
+          onValue(event.target.value)
+        }}
+        onBlur={() => setTyping(false)}
+      />
+    </Field>
+  )
 }
 
 /** Поле даты или времени условия. Ошибка — у поля, но не раньше, чем из него ушли. */
@@ -953,9 +998,19 @@ export function ConditionRow({
         true,
       )
     }
-    // Телефон (тикет crm-filters/43) — с цифровой клавиатурой на телефоне.
-    const inputType = spec.type === 'phone' ? 'tel' : 'text'
-    return input(t('editor.value'), inputType, condition.value, (raw) =>
+    if (spec.type === 'phone') {
+      return (
+        <PhoneField
+          key={field}
+          label={t('editor.value')}
+          value={typeof condition.value === 'string' ? condition.value : ''}
+          bad={hasBadPhone(entity, condition)}
+          disabled={readOnly}
+          onValue={(raw) => set(raw === '' ? undefined : raw)}
+        />
+      )
+    }
+    return input(t('editor.value'), 'text', condition.value, (raw) =>
       set(raw === '' ? undefined : raw),
     )
   }

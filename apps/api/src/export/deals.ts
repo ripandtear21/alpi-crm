@@ -1,5 +1,12 @@
 import type { Database } from '@alpi/db'
-import { customFieldKey, dealProductsText, type ListColumn, type NextTaskState } from '@alpi/shared'
+import {
+  customFieldKey,
+  customFieldOf,
+  DEFAULT_LIST_COLUMNS,
+  dealProductsText,
+  type ListColumn,
+  type NextTaskState,
+} from '@alpi/shared'
 import type { Kysely } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, fail, refuse } from '../contacts/http.ts'
@@ -17,16 +24,13 @@ import {
   type ExportLanguage,
   exportFilename,
   QUEUE_LABEL,
-  readColumns,
   readLanguage,
   STATUS_LABELS,
   UTF8_BOM,
-  unknownColumnText,
 } from './csv.ts'
 import {
   type CustomNames,
   customCell,
-  customColumnField,
   customHeaders,
   loadCustomNames,
   relatedHeader,
@@ -186,23 +190,6 @@ const customValues = (deal: BoardDeal, via: CatalogField['via']) =>
       ? deal.organizationCustom
       : deal.custom) ?? {}
 
-/** Названия для своих полей порции — отдельно по записям: коды полей у них свои. */
-async function loadDealCustomNames(
-  db: Kysely<Database>,
-  fields: readonly CatalogField[],
-  deals: readonly BoardDeal[],
-): Promise<CustomNames> {
-  const all: CustomNames = { options: new Map(), users: new Map() }
-  for (const via of [undefined, 'contact', 'organization'] as const) {
-    const own = fields.filter((field) => field.via === via)
-    const values = deals.map((deal) => customValues(deal, via))
-    const { options, users } = await loadCustomNames(db, own, values)
-    for (const [id, name] of options) all.options.set(id, name)
-    for (const [id, name] of users) all.users.set(id, name)
-  }
-  return all
-}
-
 function dealCell(
   deal: BoardDeal,
   column: string,
@@ -210,11 +197,11 @@ function dealCell(
   language: ExportLanguage,
   custom: { fields: readonly CatalogField[]; names: CustomNames },
 ): CsvValue {
-  const field = customColumnField(column, custom.fields)
+  const field = customFieldOf(custom.fields, column)
   if (field) {
     return customCell(field, customValues(deal, field.via)[field.code], custom.names, language)
   }
-  // readColumns пропускает только колонки LIST_COLUMNS и поля каталога.
+  // readDealsQuery пропускает только колонки LIST_COLUMNS и поля каталога.
   return DEAL_CELLS[column as keyof typeof DEAL_CELLS](deal, names, language)
 }
 
@@ -225,20 +212,12 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
   const ctx = await dealContext(c)
   const query = await readDealsQuery(c, ctx)
   if (!query.ok) return fail(c, query)
+  // Колонки разобрал readDealsQuery: незнакомая — уже отказ с её названием.
   const { filters, sort, cursor: start } = query.value
+  const columns: readonly string[] = query.value.columns ?? DEFAULT_LIST_COLUMNS.deals
   const catalog = filters.custom ?? []
-  const chosen = readColumns('deals', c.req.query('columns'), catalog)
-  if (!chosen.ok) {
-    return fail(
-      c,
-      chosen.unknownCustomField === undefined
-        ? refuse(400, 'INVALID_DEAL', { path: 'columns', message: unknownColumnText(chosen) })
-        : refuse(422, 'CUSTOM_FIELD_UNKNOWN', { field: chosen.unknownCustomField }),
-    )
-  }
   const lang = readLanguage(c.req.query('lang'))
   if (!lang) return fail(c, refuse(400, 'INVALID_DEAL', { path: 'lang' }))
-  const columns: readonly string[] = chosen.columns
   const language: ExportLanguage = lang
   const customFields = catalog.filter((field) =>
     columns.includes(customFieldKey(field.id, undefined, field.via)),
@@ -274,7 +253,11 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
           columns,
           ...(cursor ? { cursor } : {}),
         })
-        return { page, customNames: await loadDealCustomNames(trx, customFields, page.data) }
+        // Лишнего совпадение кодов у разных записей не покажет: название ищется по id значения.
+        const values = page.data.flatMap((deal) =>
+          ([undefined, 'contact', 'organization'] as const).map((via) => customValues(deal, via)),
+        )
+        return { page, customNames: await loadCustomNames(trx, customFields, values) }
       })
       const custom = { fields: customFields, names: customNames }
       if (page.data.length > 0) {

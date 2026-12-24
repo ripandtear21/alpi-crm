@@ -225,10 +225,7 @@ export interface BoardDeal {
   organizationCustom?: CustomValues
   /** Товары сделки — только с колонкой `products` (тикет crm-filters/43). */
   productSummary?: DealProductSummary
-  /**
-   * Последняя заявка сделки — только с колонками `registration.<поле>`, запрошенные поля. null —
-   * заявок нет, их контакт вне охвата контактов роли или в корзине, нет права смотреть контакты.
-   */
+  /** Последняя заявка — только с колонками `registration.<поле>`, запрошенные поля; null — нет. */
   lastRegistration?: DealLastRegistration | null
   /**
    * Основной контакт — только с `include=contact` (тикет crm-integrations-api/04). null — у роли

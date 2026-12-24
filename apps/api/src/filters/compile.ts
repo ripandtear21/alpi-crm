@@ -19,7 +19,7 @@ import {
   parseAnyCustomRef,
   parseCustomRef,
   parseFilter,
-  phoneSearchDigits,
+  phoneQuery,
   type RelativeDate,
   relativeDayRange,
   type StageEntryValue,
@@ -434,10 +434,13 @@ function labelsCondition(condition: FilterCondition): RawBuilder<SqlBool> {
 const CONTACT_KEYS = {
   phone: {
     table: sql.table('contact_phone'),
-    // Цифры номера хранит база (phone_digits, migrations/0075); в значении от них остаются тоже
-    // только цифры — экранировать для LIKE нечего.
-    matches: ({ value }: FilterCondition) =>
-      sql<SqlBool>`(k.phone_digits like ${CAST.text(`%${phoneSearchDigits(String(value))}%`)})`,
+    // Цифры номера хранит база (phone_digits, migrations/0075); от значения остаются тоже только
+    // цифры — экранировать для LIKE нечего. Полный номер — как в быстром поиске (phoneQuery).
+    matches: ({ value }: FilterCondition) => {
+      const phone = phoneQuery(String(value))
+      const digits = 'full' in phone ? phone.full.replace('+', '') : phone.part
+      return sql<SqlBool>`(k.phone_digits like ${CAST.text(`%${digits}%`)})`
+    },
   },
   email: {
     table: sql.table('contact_email'),
@@ -570,25 +573,10 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
       cast: 'text',
       via: 'registration',
     },
-    // Поля тикета crm-filters/43 — только у заявок, чей контакт в охвате и не в корзине.
-    'registration.webinar': {
-      column: ref('r.webinar'),
-      cast: 'text',
-      via: 'registration',
-      inContactScope: true,
-    },
-    'registration.utmContent': {
-      column: ref('r.utm_content'),
-      cast: 'text',
-      via: 'registration',
-      inContactScope: true,
-    },
-    'registration.utmTerm': {
-      column: ref('r.utm_term'),
-      cast: 'text',
-      via: 'registration',
-      inContactScope: true,
-    },
+    // Вебинар и две метки (тикет crm-filters/43) — у всех заявок сделки, как остальные метки.
+    'registration.webinar': { column: ref('r.webinar'), cast: 'text', via: 'registration' },
+    'registration.utmContent': { column: ref('r.utm_content'), cast: 'text', via: 'registration' },
+    'registration.utmTerm': { column: ref('r.utm_term'), cast: 'text', via: 'registration' },
   },
   // Поля `organization.*` и `deal.*` контакта, `contact.*` и `deal.*` организации — строки
   // FIELD_SQL их списков в подзапросе (relatedRecordCondition); задачи и товары — строки

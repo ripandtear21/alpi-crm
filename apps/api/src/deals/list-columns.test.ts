@@ -14,7 +14,8 @@ import { type BoardDeal, type DealsPage, listDealsPage } from './board.ts'
 
 // Колонки «дата закриття», «Час оновлення», товары и последняя заявка в списке сделок и выгрузка
 // всех колонок списка (тикет crm-filters/43) на настоящем PostgreSQL, API ходит ролью приложения.
-// Заявка, чей контакт читатель не видит, в колонку и в файл не попадает. Данные выдуманные.
+// Вебинар и метки видит каждый, кто видит сделку; телефон и email чужого контакта — нет. Данные
+// выдуманные.
 
 const REGISTRATIONS = DEAL_REGISTRATION_COLUMNS.join(',')
 
@@ -65,7 +66,7 @@ describe('колонки и выгрузка списка сделок', () => {
       owner: s.admin.id,
       contact: other,
       registrations: [
-        // Более ранняя заявка своего контакта (сделку слили): её и видит читатель «свои».
+        // Более ранняя заявка другого контакта (сделку слили): в колонке — не она.
         {
           contact: own,
           webinar: 'Видимий',
@@ -146,45 +147,72 @@ describe('колонки и выгрузка списка сделок', () => {
     })
   })
 
-  it('утечки: заявка чужого контакта не видна ни в колонке, ни в файле', async () => {
-    const visible: [SignedInUser, (string | undefined)[]][] = [
-      [s.own, ['Другий вебінар', 'Видимий', undefined]],
-      [s.team, [undefined, undefined, undefined]],
-      [s.blind, [undefined, undefined, undefined]],
-    ]
+  it('контакт вне охвата: вебинар и метки видны, телефон и email в той же строке и в файле пустые', async () => {
     const columns = ['title', 'contact.phone', 'contact.email', ...DEAL_REGISTRATION_COLUMNS]
-    for (const [user, webinars] of visible) {
+    const at = (column: string) => columns.indexOf(column)
+    for (const [user, ownPhone] of [
+      [s.own, '+380670001101'],
+      [s.team, null],
+      [s.blind, null],
+    ] as [SignedInUser, string | null][]) {
       const list = await rows(user, columns.join(','))
       expect(list.map((row) => row.id)).toEqual([mine, foreign, plain])
-      expect(list.map((row) => row.lastRegistration?.webinar)).toEqual(webinars)
+      expect(list.map((row) => row.lastRegistration?.webinar)).toEqual([
+        'Другий вебінар',
+        'Чужий вебінар',
+        undefined,
+      ])
+      expect(list[1]).toMatchObject({
+        contactPhone: null,
+        contactEmail: null,
+        lastRegistration: { webinar: 'Чужий вебінар', utmSource: 'chuzhe' },
+      })
+      expect(list[0]?.contactPhone).toBe(ownPhone)
+
       const { text, lines } = await file(user, columns)
-      expect(lines.map((line) => line[columns.indexOf('registration.webinar')])).toEqual(
-        webinars.map((webinar) => webinar ?? ''),
-      )
-      for (const secret of ['Чужий', 'chuzhe', '380670003303', 'taras@example.com']) {
+      expect(lines[1]?.[at('registration.webinar')]).toBe('Чужий вебінар')
+      expect(lines[1]?.[at('registration.utmSource')]).toBe('chuzhe')
+      expect(lines[1]?.[at('contact.phone')]).toBe('')
+      expect(lines[1]?.[at('contact.email')]).toBe('')
+      expect(lines[0]?.[at('contact.phone')]).toBe(ownPhone ?? '')
+      for (const secret of ['380670003303', 'taras@example.com']) {
         expect(JSON.stringify(list)).not.toContain(secret)
         expect(text).not.toContain(secret)
       }
     }
   })
 
-  it('заявка контакта из корзины не видна и администратору', async () => {
-    const contact = await s.contact({ createdBy: s.admin.id })
+  it('контакт в корзине: заявка видна, телефон и email пустые', async () => {
+    const contact = await s.contact({
+      createdBy: s.admin.id,
+      phones: ['+380670007707'],
+      emails: ['koshyk@example.com'],
+    })
     const id = await s.deal({
       title: 'Кошик',
       owner: s.admin.id,
       contact,
       registrations: [{ webinar: 'Із кошика' }],
     })
-    const webinar = async () =>
-      (await rows(s.admin, 'registration.webinar')).find((row) => row.id === id)?.lastRegistration
-    expect(await webinar()).toEqual({ webinar: 'Із кошика' })
+    const row = async () =>
+      (await rows(s.admin, 'contact.phone,contact.email,registration.webinar')).find(
+        (deal) => deal.id === id,
+      )
+    expect(await row()).toMatchObject({
+      contactPhone: '+380670007707',
+      contactEmail: 'koshyk@example.com',
+      lastRegistration: { webinar: 'Із кошика' },
+    })
     await s.h.owner
       .updateTable('contact')
       .set({ deleted_at: new Date() })
       .where('id', '=', contact)
       .execute()
-    expect(await webinar()).toBeNull()
+    expect(await row()).toMatchObject({
+      contactPhone: null,
+      contactEmail: null,
+      lastRegistration: { webinar: 'Із кошика' },
+    })
     await s.h.owner.deleteFrom('registration').where('deal_id', '=', id).execute()
     await s.h.owner.deleteFrom('deal').where('id', '=', id).execute()
   })

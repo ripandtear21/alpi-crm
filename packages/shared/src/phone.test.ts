@@ -10,6 +10,7 @@ import {
   phoneDial,
   phoneKey,
   phoneLinkKey,
+  phoneQuery,
   phoneSearchDigits,
   phoneSpellings,
   phoneTail,
@@ -250,6 +251,27 @@ describe('phoneSearchDigits', () => {
     ['0012', '0012'],
   ])('«%s» → %s', (input, digits) => {
     expect(phoneSearchDigits(input)).toBe(digits)
+  })
+})
+
+describe('phoneQuery', () => {
+  it.each(['+380 (067) 123-45-67', '067 123 45 67', '00380671234567', '380671234567'])(
+    'полный номер «%s» — номер целиком, лишний ноль не считается',
+    (input) => {
+      expect(phoneQuery(input)).toEqual({ full: '+380671234567' })
+    },
+  )
+
+  it('полный номер другой страны с нулём в скобках', () => {
+    expect(phoneQuery('+44 (0)20 7946 0000')).toEqual({ full: '+442079460000' })
+  })
+
+  it.each([
+    ['+380 (067) 123', '380067123'],
+    ['067 123', '067123'],
+    ['олена', ''],
+  ])('часть номера «%s» — её цифры', (input, part) => {
+    expect(phoneQuery(input)).toEqual({ part })
   })
 })
 

@@ -370,7 +370,7 @@ const BoardDealSchema = z
       }),
     lastRegistration: z.record(z.string(), z.string().nullable()).nullable().optional().openapi({
       description:
-        'Колонки `registration.<поле>`: запрошенные поля последней заявки сделки (webinar, utmSource, utmMedium, utmCampaign, utmContent, utmTerm). Есть, когда запрошена хоть одна. Заявка, чей контакт в корзине или вне охвата контактов роли, не считается: берётся последняя из видимых; null — видимых заявок нет или у роли нет права смотреть контакты',
+        'Колонки `registration.<поле>`: запрошенные поля последней заявки сделки (webinar, utmSource, utmMedium, utmCampaign, utmContent, utmTerm). Есть, когда запрошена хоть одна; null — заявок нет',
     }),
     contact: z
       .object({
@@ -424,7 +424,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   }),
   filter: z.string().optional().openapi({
     description:
-      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит. «Пусто» — причины нет: проигранные без причины и все открытые и выигранные, поэтому добавляйте условие `status`. Поля `contact.phone` («contains» — часть номера, важны только цифры) и `contact.email` («contains», «eq») смотрят все номера и адреса основного контакта, `registration.webinar`, `registration.utmContent`, `registration.utmTerm` — любую заявку сделки; у всех есть «empty» и «not_empty». Контакт в корзине или вне охвата контактов роли этим условиям не отвечает',
+      'Фильтр JSON: `{"and": [{"field": "amount", "op": "gte", "value": 1000}]}`; пользовательские поля — `custom.<код>`. Значения me у ключа нет — 400. Поле lostReason — причина из справочника (`lostReasonId`): сделку, проигранную со свободной причиной (`lostReasonText`), не находит ни одно значение справочника, и условие «пусто» (empty) её тоже не находит. «Пусто» — причины нет: проигранные без причины и все открытые и выигранные, поэтому добавляйте условие `status`. Поля `contact.phone` («contains» — номер или его часть, важны только цифры) и `contact.email` («contains», «eq») смотрят все номера и адреса основного контакта; контакт в корзине или вне охвата контактов роли им не отвечает. `registration.webinar`, `registration.utmContent`, `registration.utmTerm` смотрят любую заявку сделки. У всех этих полей есть «empty» и «not_empty»',
   }),
   filter_id: Id.optional().openapi({
     description:

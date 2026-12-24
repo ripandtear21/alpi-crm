@@ -1,5 +1,12 @@
 import type { Database } from '@alpi/db'
-import { type FilterGroup, type ListCount, type ListSort, type Page, parseSort } from '@alpi/shared'
+import {
+  customFieldOf,
+  type FilterGroup,
+  type ListCount,
+  type ListSort,
+  type Page,
+  parseSort,
+} from '@alpi/shared'
 import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
@@ -25,13 +32,7 @@ import {
   UTF8_BOM,
   unknownColumnText,
 } from '../export/csv.ts'
-import {
-  type CustomNames,
-  customCell,
-  customColumnField,
-  customHeaders,
-  loadCustomNames,
-} from '../export/custom.ts'
+import { type CustomNames, customCell, customHeaders, loadCustomNames } from '../export/custom.ts'
 import { exportPortions } from '../export/portion.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
@@ -285,7 +286,7 @@ function organizationCell(
   language: ExportLanguage,
   custom: { fields: readonly CatalogField[]; names: CustomNames },
 ): CsvValue {
-  const field = customColumnField(column, custom.fields)
+  const field = customFieldOf(custom.fields, column)
   if (field) return customCell(field, item.custom[field.code], custom.names, language)
   switch (column) {
     case 'name':

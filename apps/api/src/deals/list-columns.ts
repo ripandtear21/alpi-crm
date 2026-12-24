@@ -1,11 +1,8 @@
 import {
-  can,
   type DealProductSummary,
   type DealRegistrationField,
   dealRegistrationField,
 } from '@alpi/shared'
-import { type SqlBool, sql } from 'kysely'
-import { contactScopePredicate } from '../contacts/scope.ts'
 import type { DealContext } from './store.ts'
 
 // Колонки «Товари» и поля последней заявки в списке сделок (тикет crm-filters/43). Значения
@@ -43,44 +40,32 @@ export async function dealProductSummaries(
 }
 
 /**
- * Последняя заявка сделок `dealIds` — тот же порядок, что в карточке (registrations.ts). Заявка, чей
- * контакт в корзине или вне охвата контактов читателя, не считается, как будто её нет: так же её
- * видят условия фильтра по этим полям (filters/compile.ts, inContactScope).
+ * Последняя заявка сделок `dealIds` — тот же порядок, что в карточке. Вебинар и метки видит каждый,
+ * кто видит сделку, как в карточке: охват контакта на них не влияет (ADR 0007, тикет
+ * crm-filters/43).
  */
 export async function lastRegistrations(
-  ctx: DealContext,
+  { db }: Pick<DealContext, 'db'>,
   dealIds: readonly string[],
   fields: readonly DealRegistrationField[],
 ): Promise<Map<string, DealLastRegistration>> {
-  if (dealIds.length === 0 || !can(ctx.permissions, 'contacts', 'view')) return new Map()
-  const rows = await ctx.db
-    .selectFrom('registration as r')
-    .distinctOn('r.deal_id')
+  if (dealIds.length === 0) return new Map()
+  const rows = await db
+    .selectFrom('registration')
+    .distinctOn('deal_id')
     .select([
-      'r.deal_id',
-      'r.webinar',
-      'r.utm_source as utmSource',
-      'r.utm_medium as utmMedium',
-      'r.utm_campaign as utmCampaign',
-      'r.utm_content as utmContent',
-      'r.utm_term as utmTerm',
+      'deal_id',
+      'webinar',
+      'utm_source as utmSource',
+      'utm_medium as utmMedium',
+      'utm_campaign as utmCampaign',
+      'utm_content as utmContent',
+      'utm_term as utmTerm',
     ])
-    .where('r.deal_id', 'in', [...dealIds])
-    .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom('contact')
-          .select('contact.id')
-          .where(sql<SqlBool>`contact.id = r.contact_id`)
-          .where('contact.deleted_at', 'is', null)
-          .where((inner) =>
-            contactScopePredicate(inner, ctx.permissions.scopes.contacts.read, ctx.viewer),
-          ),
-      ),
-    )
-    .orderBy('r.deal_id')
-    .orderBy('r.created_at', 'desc')
-    .orderBy('r.id', 'desc')
+    .where('deal_id', 'in', [...dealIds])
+    .orderBy('deal_id')
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
     .execute()
   return new Map(
     rows.map((row) => [

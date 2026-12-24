@@ -301,6 +301,8 @@ function fieldValue(
       lostReason: row.lostReasonId,
       organization: row.organizationId,
       nextTask: (row.nextTask as { state?: string } | null)?.state ?? null,
+      'contact.phone': row.contactPhone,
+      'contact.email': row.contactEmail,
     }
     if (field in map) return map[field]
   }

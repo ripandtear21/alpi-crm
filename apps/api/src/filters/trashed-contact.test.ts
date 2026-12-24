@@ -1,8 +1,8 @@
 import { type FieldDefinitionSummary, type FieldGroupSummary, fullPermissions } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { phoneRow } from '../contacts/phones.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
-import { problemOf } from '../testing/problem.ts'
 
 // Условия фильтров не проверяют данные контакта из корзины (тикет crm-integrations-api/17):
 // адрес страницы его регистрации, где бывают email и телефон, и поля `contact.*` сделки. Иначе
@@ -288,14 +288,59 @@ describe('условия по данным контакта из корзины'
   })
 
   describe('поля contact.*', () => {
-    it('условий contact.phone и contact.email нет: 400 при любом значении', async () => {
-      for (const field of ['contact.phone', 'contact.email']) {
-        for (const [name, client] of clients) {
-          const res = await client(`/v1/deals?filter=${q({ and: [{ field, op: 'empty' }] })}`)
-          expect(res.status, `${name}: ${field}`).toBe(400)
-          expect(await problemOf(res), `${name}: ${field}`).toMatchObject({ code: 'INVALID_DEAL' })
+    it('телефон и email контакта: контакт в корзине не отвечает ни одному оператору, и «немає» тоже', async () => {
+      const pipeline = await createPipeline()
+      const keyed = async (phone: string, email: string) => {
+        const contact_id = await createContact()
+        const row = { project_id: project, contact_id, is_primary: true }
+        await h.owner
+          .insertInto('contact_phone')
+          .values({ ...row, ...phoneRow(phone) })
+          .execute()
+        await h.owner
+          .insertInto('contact_email')
+          .values({ ...row, email })
+          .execute()
+        return contact_id
+      }
+      const person = await keyed('+380670001122', 'olena@example.com')
+      const nameless = await createContact()
+      const live = await keyed('+380670003344', 'petro@example.com')
+      const bare = await createContact()
+      await trash(person)
+      await trash(nameless)
+      // Живую сделку на контакте в корзине оставляет только перенос из Pipedrive. Сделки — общей
+      // очереди: их контакты в охвате у всех трёх клиентов, поэтому скрывает их только корзина.
+      const a = await createDeal(pipeline, person)
+      const b = await createDeal(pipeline, nameless)
+      const c = await createDeal(pipeline, live)
+      const d = await createDeal(pipeline, bare)
+      // Условие, сделки при контактах в корзине, сделки после восстановления.
+      const cases: [Condition, string[], string[]][] = [
+        [{ field: 'contact.phone', op: 'contains', value: '38067000' }, [c], [a, c]],
+        [{ field: 'contact.phone', op: 'contains', value: '+380 (67) 000-11-22' }, [], [a]],
+        [{ field: 'contact.phone', op: 'not_empty' }, [c], [a, c]],
+        [{ field: 'contact.phone', op: 'empty' }, [d], [b, d]],
+        [{ field: 'contact.email', op: 'contains', value: '@example.com' }, [c], [a, c]],
+        [{ field: 'contact.email', op: 'eq', value: 'olena@example.com' }, [], [a]],
+        [{ field: 'contact.email', op: 'not_empty' }, [c], [a, c]],
+        [{ field: 'contact.email', op: 'empty' }, [d], [b, d]],
+      ]
+      const check = async (expected: (row: (typeof cases)[number]) => string[], when: string) => {
+        for (const row of cases) {
+          for (const [name, client] of clients) {
+            const pipelineIs = { field: 'pipeline', op: 'eq', value: pipeline.id }
+            expect(
+              await found(client, '/v1/deals', pipelineIs, row[0]),
+              `${when}, ${name}: ${JSON.stringify(row[0])}`,
+            ).toEqual(sorted(...expected(row)))
+          }
         }
       }
+      await check((row) => row[1], 'в корзине')
+      await restore(person)
+      await restore(nameless)
+      await check((row) => row[2], 'после восстановления')
     })
 
     it('свои поля «телефон» и «email»: контакт в корзине не отвечает ни одному оператору, как контакт вне охвата', async () => {

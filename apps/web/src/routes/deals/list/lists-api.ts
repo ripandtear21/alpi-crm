@@ -74,7 +74,7 @@ export interface DealRow {
   organizationCustom?: CustomValues
   /** Товары сделки — только с колонкой `products` в запросе (тикет crm-filters/43). */
   productSummary?: DealProductSummary
-  /** Последняя заявка сделки — запрошенные поля; null — нет или её контакт скрыт от роли. */
+  /** Последняя заявка сделки — запрошенные поля; null — заявок нет. */
   lastRegistration?: Partial<Record<DealRegistrationField, string | null>> | null
 }
 

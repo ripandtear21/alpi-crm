@@ -21,12 +21,6 @@ const BOOLEAN_LABELS: Record<ExportLanguage, [string, string]> = {
   ru: ['Да', 'Нет'],
 }
 
-/** Поле колонки `[contact.|organization.]custom.<id>` из каталога; системная колонка — undefined. */
-export const customColumnField = (
-  column: string,
-  custom: readonly CatalogField[],
-): CatalogField | undefined => customFieldOf(custom, column)
-
 const RECORD_LABELS: Record<ExportLanguage, Record<'contact' | 'organization', string>> = {
   uk: { contact: 'Контакт', organization: 'Організація' },
   ru: { contact: 'Контакт', organization: 'Организация' },
@@ -47,7 +41,7 @@ export function customHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {}
   for (const column of columns) {
-    const field = customColumnField(column, custom)
+    const field = customFieldOf(custom, column)
     if (!field) continue
     const name = fieldName(field, language)
     headers[column] =
