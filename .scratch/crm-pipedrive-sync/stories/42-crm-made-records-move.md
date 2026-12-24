@@ -9,40 +9,54 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 42 · PR: - · Language: ru
 
 ## 2. Что считается созданным в CRM
 
-Code: `apps/api/src/pipedrive-sync/left-records.ts:38-62` · key lines: 42, 47, 53, 57, 59
+Code: `apps/api/src/pipedrive-sync/left-records.ts:50-88` · key lines: 54, 57, 69, 74, 78
 ```ts
 export async function leftRecords(
   db: Kysely<Database>,
   dealIds: readonly string[],
 ): Promise<Map<string, LeftRecords>> {
   if (dealIds.length === 0) return new Map()
-  const own = sql`r.project_id = d.project_id and r.deal_id = d.id`
+  const ids = sql`any(${[...dealIds]}::uuid[])`
   const { rows } = await sql<LeftRecords & { id: string }>`
-    select d.id,
-      (select count(*)::int from note r
-        where ${own} and r.deleted_at is null and ${madeInCrm('note')}) as notes,
-      (select count(*)::int from task r
-        where ${own} and r.deleted_at is null and ${madeInCrm('task')}) as tasks,
-      (select count(*)::int from file r
-        where ${own} and r.deleted_at is null and ${madeInCrm('file')}) as files,
-      (select count(*)::int from deal_product r
-        where ${own} and ${madeInCrm('deal_product', 'deal_product_field')}) as products,
-      (select count(*)::int from deal_participant r
-        where ${own} and ${madeInCrm('deal_participant')}) as participants,
-      (select count(*)::int from field_definition r
-        where r.project_id = d.project_id and r.entity = 'deal' and d.custom ? r.code
-          and ${madeInCrm('field')}) as fields
-    from deal d where d.id = any(${[...dealIds]}::uuid[])
+    with record as materialized (
+      select deal_id, 'notes' as kind, id::text as id from note
+        where deal_id = ${ids} and deleted_at is null
+      union all select deal_id, 'tasks', id::text from task
+        where deal_id = ${ids} and deleted_at is null
+      union all select deal_id, 'files', id::text from file
+        where deal_id = ${ids} and deleted_at is null
+      union all select deal_id, 'products', id::text from deal_product where deal_id = ${ids}
+      union all select deal_id, 'participants', id::text from deal_participant
+        where deal_id = ${ids}
+      union all select d.id, 'fields', f.id::text
+        from deal d join field_definition f on f.project_id = d.project_id
+        where d.id = ${ids} and f.entity = 'deal' and d.custom ? f.code
+    ),
+    linked as materialized (
+      select l.entity_id from external_link l
+      where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type in (${sql.join(LINKED)})
+        and l.entity_id = any(array(select r.id from record r))
+    ),
+    own as (
+      select r.deal_id, r.kind from record r
+      where not exists (select from linked l where l.entity_id = r.id)
+    )
+    select d.id, ${count('notes')} as notes, ${count('tasks')} as tasks,
+      ${count('files')} as files, ${count('products')} as products,
+      ${count('participants')} as participants, ${count('fields')} as fields
+    from deal d left join own o on o.deal_id = d.id
+    where d.id = ${ids}
+    group by d.id
   `.execute(db)
   return new Map(rows.map(({ id, ...left }) => [id, left]))
 }
 ```
 
-- Что делает: одним запросом считает у сделки живые записи шести видов, у которых нет ссылки на Pipedrive.
-- Почему здесь: по тикету проверка — один запрос на переехавшую сделку, а не проход по всем. То же число показывает и страница состояния.
+- Что делает: одним запросом собирает живые записи шести видов, ищет их ссылки на Pipedrive по готовому списку id и считает те, у которых ссылки нет.
+- Почему здесь: по тикету проверка — один запрос на переехавшую сделку, а не проход по всем. То же число показывает и страница состояния. Список id готовым текстом нужен индексу: сравнение с приведением типа под row-level security читало все ссылки проекта.
 - Без него: обычный переезд с одними записями Pipedrive открывал бы строку, или своё поле терялось бы молча.
 - Требование: [Что сделать, п. 1 и 4](../issues/42-crm-made-records-move.md#что-сделать)
-- Риски и пробелы test-ов: на полном объёме время запроса не измерялось. Участник, которого человек добавил раньше, чем он появился в Pipedrive, считается созданным в CRM.
+- Риски и пробелы test-ов: на 600 тыс. ссылок замерено один раз (числа в «Результате»), тест держит план на 30 тыс. Участник, которого человек добавил раньше, чем он появился в Pipedrive, считается созданным в CRM.
 
 ## 3. Когда открывается строка
 
@@ -76,9 +90,33 @@ async function retireCopy(
 - Требование: [Что сделать, п. 1](../issues/42-crm-made-records-move.md#что-сделать)
 - Риски и пробелы test-ов: сделка, удалённая или слитая в Pipedrive, строку не открывает — это вне тикета. Копии, переехавшие до этой версии, строки не получат.
 
-## 4. Человек закрывает строку
+## 4. Кого не стирает очистка
 
-Code: `apps/api/src/pipedrive-sync/left-records.ts:104-120` · key lines: 113, 114, 115, 118
+Code: `apps/api/src/pipedrive-sync/left-records.ts:132-143` · key lines: 134, 135, 137
+```ts
+export async function heldInTrash(trx: Transaction<Database>): Promise<Set<string>> {
+  const { rows } = await sql<{ id: string }>`
+    with recursive held(id) as (
+      select i.pipedrive_id::uuid from pipedrive_issue i where ${openLeft}
+      union
+      select d.merged_into_id from deal d join held on held.id = d.id
+      where d.merged_into_id is not null
+    )
+    select id from held
+  `.execute(trx)
+  return new Set(rows.map((row) => row.id))
+}
+```
+
+- Что делает: находит сделки, у которых строка открыта, и все, в которые такую сделку слили. Очистка корзины их пропускает.
+- Почему здесь: слитая сделка скрыта и стирается вместе с оставшейся, поэтому держать надо всю цепочку.
+- Без него: копию со строкой слили в другую, ту отправили в корзину — и через 30 дней стёрлись бы обе.
+- Требование: [Что сделать, п. 2](../issues/42-crm-made-records-move.md#что-сделать)
+- Риски и пробелы test-ов: очистка спрашивает о строках после блокировки сделок; сам переезд во время очистки тест не запускает.
+
+## 5. Человек закрывает строку
+
+Code: `apps/api/src/pipedrive-sync/left-records.ts:149-165` · key lines: 158, 159, 160, 163
 ```ts
 export async function closeLeft(
   db: Kysely<Database>,
@@ -105,7 +143,7 @@ export async function closeLeft(
 - Требование: [Что сделать, п. 2](../issues/42-crm-made-records-move.md#что-сделать)
 - Риски и пробелы test-ов: два закрытия одновременно тест не запускает, их разводит блокировка строки.
 
-## 5. Другие разделы не сдвигают время значений
+## 6. Другие разделы не сдвигают время значений
 
 Code: `apps/api/src/pipedrive-sync/fields.ts:1038-1081` · key lines: 1048, 1070, 1071
 ```ts
@@ -161,14 +199,14 @@ export async function writeUnmappedSection(
 - Требование: [Что сделать, п. 5](../issues/42-crm-made-records-move.md#что-сделать)
 - Риски и пробелы test-ов: та же строка, где меняется сам раздел полей, двигает время у всех ждущих полей сразу, как и раньше.
 
-## 6. Что сознательно не меняли
+## 7. Что сознательно не меняли
 
 - Записи не переезжают: в зеркале их создать нельзя, а полный перенос добавил бы сложный код ради редкого случая.
 - Зеркало по-прежнему не даёт восстановить копию; строку до выхода из зеркала лучше не закрывать.
 - Ошибка записи одного поля по-прежнему останавливает опрос: исправление вышло не в несколько строк.
 - Миграций нет.
 
-## 7. Как проверено
+## 8. Как проверено
 
 Локально тесты не запускались: по условию поручения они идут только на GitHub. На ветке bench тесты зелёные, а намеренные поломки кода они ловят. Номера запусков — в «Результате» тикета. Результата CI на итоговом коммите на момент записи нет.
 
@@ -179,7 +217,7 @@ export async function writeUnmappedSection(
    - Строки: `apps/api/src/pipedrive-sync/deals.ts:407-426`
 2. Почему закрытие проверяет код проблемы, а не только проект?
    - Ответ: остальные проблемы говорят о том, что ещё не исправлено; закрытая рукой, такая исчезла бы из отчёта, хотя причина осталась.
-   - Строки: `apps/api/src/pipedrive-sync/left-records.ts:104-120`
+   - Строки: `apps/api/src/pipedrive-sync/left-records.ts:149-165`
 3. Человек очистил поле, потом синхронизация записала файл этой сделки. Почему значение не вернётся?
    - Ответ: раздел файлов и товаров время строки не двигает, и очистка остаётся позже значения.
    - Строки: `apps/api/src/pipedrive-sync/fields.ts:1038-1081`
