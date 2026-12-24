@@ -16,13 +16,24 @@ import {
   homeProjects,
   type PartyHomes,
   type PartySyncContext,
+  participantProjects,
   projectTargets,
+  routeProjects,
   upsertContact,
   upsertOrganization,
 } from './contacts.ts'
 import {
+  askParticipants,
+  type DealParticipants,
+  otherPersons,
+  participantsAsk,
+  participantsOf,
+  participantsView,
+  readParticipants,
+  writeParticipants,
+} from './deal-participants.ts'
+import {
   DEAL_PRODUCTS_BATCH,
-  DEAL_PRODUCTS_INCLUDE_FIELDS,
   dealProductPages,
   fetchDealProducts,
   writeDealProducts,
@@ -31,7 +42,7 @@ import { dealPages, fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
 import { REJECTED_ISSUES } from './issues.ts'
-import { labelFieldList, syncLabelDictionary, writeDealLabels } from './labels.ts'
+import { labelFieldList, personLabels, syncLabelDictionary, writeDealLabels } from './labels.ts'
 import {
   ARCHIVED_LEADS_PATH,
   fetchLeads,
@@ -50,7 +61,7 @@ import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './u
 
 // Реестр сущностей Pipedrive (тикет crm-pipedrive-sync/15; spec.md, «Запись» — порядок
 // зависимостей): пользователи → справочники → поля → организации → контакты → сделки → лиды
-// (тикет 17) → товары сделок (с бронью и пакетами из полей, тикет 27) → задачи → заметки. У каждой сущности — списки архива, «полный список» и «изменённые с
+// (тикет 17) → товары сделок (с бронью и пакетами из полей, тикет 27) → участники сделок → задачи → заметки. У каждой сущности — списки архива, «полный список» и «изменённые с
 // updated_since» (для опроса, тикет 16), запись функциями модулей сущностей и тип ссылки
 // external_link. Логику записи модули держат сами (deals.ts, contacts.ts…); реестр только
 // собирает им вход: пользователей, описания полей, указатель воронок, типы задач.
@@ -85,6 +96,7 @@ export const LOAD_ENTITIES = [
   'deal',
   'lead',
   'deal_product',
+  'deal_participant',
   'task',
   'note',
 ] as const
@@ -231,6 +243,7 @@ export const LONG_LISTS: ReadonlySet<ArchiveList> = new Set<ArchiveList>([
   'leads',
   'archived_leads',
   'deal_products',
+  'deal_participants',
   'activities',
   'notes',
 ])
@@ -358,6 +371,7 @@ export function createLoadContext(
     const indexer = dealIndexer()
     for await (const raw of items('deals')) indexer.addDeal(raw)
     for await (const raw of items('persons')) indexer.addPerson(raw)
+    for await (const raw of items('deal_participants')) indexer.addParticipants(raw)
     return { ...indexer.index, complete: true }
   })
   const routes = once(async () => {
@@ -377,7 +391,7 @@ export function createLoadContext(
     return found
   })
   const changed = (name: ArchiveList) => {
-    if (name === 'deals' || name === 'persons') index.reset()
+    if (name === 'deals' || name === 'persons' || name === 'deal_participants') index.reset()
     if (name === 'deals') skippedDeals.reset()
     if (name === 'deal_products') lines.reset()
   }
@@ -518,6 +532,24 @@ async function allPages(pages: AsyncIterable<unknown[]>): Promise<unknown[]> {
   return items
 }
 
+/** Счётчики сделки v2, без которых за товарами и участниками спрашиваются все сделки. */
+const DEAL_INCLUDE_FIELDS = 'products_count,participants_count'
+
+/** Строки участников сделок `rawDeals` (participantsAsk); повтор сделки (открытые и архив) — последняя. */
+export async function fetchParticipants(
+  client: Pick<LoadClient, 'get'>,
+  routes: ReadonlyMap<number, string>,
+  rawDeals: Iterable<unknown>,
+): Promise<unknown[]> {
+  const records = new Map<number, DealParticipants | null>()
+  for (const raw of rawDeals) records.set(recordId(raw) ?? 0, participantsAsk(raw, routes))
+  const rows: unknown[] = []
+  for (const record of records.values()) {
+    if (record) rows.push(await askParticipants(client, record))
+  }
+  return rows
+}
+
 /** Справочник полей задач: в нём названия вариантов важности. */
 export const fetchTaskFields = (client: LoadClient) =>
   allPages(client.getAllCursor(TASK_FIELDS_PATH))
@@ -526,11 +558,13 @@ export const fetchTaskFields = (client: LoadClient) =>
 export async function fetchFieldLists(client: LoadClient, taskFields = fetchTaskFields) {
   // Поле меток (тикет 24) — системное поле того же ответа dealFields: второй раз не читается.
   const dealSystem: unknown[] = []
+  const personSystem: unknown[] = []
   return {
     deal_fields: await fetchPdFields(client, 'deal', dealSystem),
-    person_fields: await fetchPdFields(client, 'contact'),
+    person_fields: await fetchPdFields(client, 'contact', personSystem),
     organization_fields: await fetchPdFields(client, 'organization'),
     deal_labels: labelFieldList(dealSystem),
+    person_labels: labelFieldList(personSystem),
     activity_fields: await taskFields(client),
   }
 }
@@ -672,7 +706,14 @@ function partyEntity(
     name: entity,
     linkTypes: [entity],
     lists: [list],
-    needs: ['users', FIELD_LISTS[entity], 'organizations', 'persons', 'deals'],
+    needs: [
+      'users',
+      FIELD_LISTS[entity],
+      ...(entity === 'contact' ? (['person_labels'] as const) : []),
+      'organizations',
+      'persons',
+      'deals',
+    ],
     cursorList: list,
     issueEntity: entity === 'organization' ? 'organization' : 'person',
     ...fetchBoth({ [list]: (client: LoadClient) => client.getAllCursor(path) }),
@@ -689,6 +730,7 @@ function partyEntity(
         db: ctx.db,
         users: (await ctx.users()).map,
         fields: await ctx.fields(entity),
+        labels: personLabels(entity === 'contact' ? await ctx.list('person_labels') : []),
       }
       return writeInSteps(ctx, list, only, progress, async (part, result) => {
         for (const raw of part) {
@@ -785,6 +827,7 @@ export const ENTITIES: readonly EntityDef[] = [
       'person_fields',
       'organization_fields',
       'deal_labels',
+      'person_labels',
       'activity_fields',
     ],
     needs: [
@@ -800,8 +843,15 @@ export const ENTITIES: readonly EntityDef[] = [
     ],
     cursorList: null,
     issueEntity: null,
-    // Отдельно от остальных: архиву, снятому раньше, не хватает только этого списка.
-    pages: { activity_fields: (client) => client.getAllCursor(TASK_FIELDS_PATH) },
+    // Отдельно от остальных: архиву, снятому раньше, не хватает только этих списков.
+    pages: {
+      activity_fields: (client) => client.getAllCursor(TASK_FIELDS_PATH),
+      person_labels: async function* (client) {
+        const system: unknown[] = []
+        await fetchPdFields(client, 'contact', system)
+        yield labelFieldList(system)
+      },
+    },
     fetchAll: (client) => fetchFieldLists(client),
     // Описания полей опрос читает целиком раз в час (тикет 16).
     fetchChanged(client, _since, ctx) {
@@ -851,18 +901,17 @@ export const ENTITIES: readonly EntityDef[] = [
     needs: ['users', 'deal_fields', 'deals'],
     cursorList: 'deals',
     issueEntity: 'deal',
-    // include_fields=products_count: без него за товарами спрашиваются все сделки (тикет 12).
     ...fetchBoth({
-      deals: (client) => dealPages(client, { include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS }),
+      deals: (client) => dealPages(client, { include_fields: DEAL_INCLUDE_FIELDS }),
     }),
     fetchChanged: async (client, since) => ({
       deals: await fetchDeals(client, {
-        include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS,
+        include_fields: DEAL_INCLUDE_FIELDS,
         ...v2Since(since),
       }),
     }),
     fetchOne: (client, id) =>
-      client.get(`/api/v2/deals/${id}`, { include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS }),
+      client.get(`/api/v2/deals/${id}`, { include_fields: DEAL_INCLUDE_FIELDS }),
     references: (raw) => {
       const refs: References = {}
       const person = idField(raw, 'person_id')
@@ -956,7 +1005,7 @@ export const ENTITIES: readonly EntityDef[] = [
     ...fetchBoth({ deal_products: (client, ctx) => dealProductPages(client, ctx.items('deals')) }),
     async fetchChanged(client, since) {
       const deals = await fetchDeals(client, {
-        include_fields: DEAL_PRODUCTS_INCLUDE_FIELDS,
+        include_fields: DEAL_INCLUDE_FIELDS,
         ...v2Since(since),
       })
       return { deal_products: await fetchDealProducts(client, deals) }
@@ -1007,6 +1056,36 @@ export const ENTITIES: readonly EntityDef[] = [
               })
             }
           }
+        }
+      })
+    },
+  },
+  {
+    name: 'deal_participant',
+    linkTypes: ['deal_participant'],
+    lists: ['deal_participants'],
+    needs: ['deals', 'deal_participants'],
+    // Номер строки списка — сделка: по ней же проблема и досвязывание.
+    cursorList: 'deal_participants',
+    issueEntity: 'deal_participant',
+    // Запрос на сделку: кого спрашивать, решают загрузка (load.ts, fillParticipants), опрос и сверка.
+    fetchAll: async () => ({}),
+    fetchChanged: async () => ({}),
+    fetchOne: null,
+    references: (raw) => {
+      const record = participantsOf(raw)
+      return record ? { deal: [record.id], contact: otherPersons(record) } : {}
+    },
+    async write(ctx, only, progress) {
+      const skipped = await ctx.skippedDeals()
+      return writeInSteps(ctx, 'deal_participants', only, progress, async (part, result) => {
+        const ids = part.map((raw) => recordId(raw) ?? 0)
+        const view = await participantsView(ctx.db, ids)
+        for (const [i, raw] of part.entries()) {
+          const id = ids[i] ?? 0
+          await recordWrite(result, id, () =>
+            writeParticipants(ctx.db, readParticipants(raw), view, ctx.projects, skipped.has(id)),
+          )
         }
       })
     },
@@ -1113,8 +1192,8 @@ export function entityDef(name: LoadEntity): EntityDef {
  * Заполненность полей по проектам (тикет 08 — «поле заводится в проекте, где у него есть
  * значения»): ключи `<проект>:<сущность CRM>` → ключи полей с непустыми значениями. Сделка — в
  * проекте маршрута своей воронки, активный лид — в проекте по умолчанию; персона и организация — в проектах их сделок (организация —
- * ещё и персон), без сделок — в проекте по умолчанию, как projectTargets (contacts.ts) без
- * старых копий: на первичной загрузке их нет.
+ * ещё и персон), без сделок — в проекте по умолчанию, и ещё в проектах сделок, где персона —
+ * участник, как projectTargets (contacts.ts) без старых копий: на первичной загрузке их нет.
  */
 async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string>>> {
   const routes = await ctx.routes()
@@ -1124,14 +1203,6 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
   const fill = (projectId: string, entity: FieldEntity, record: unknown) => {
     const key = `${projectId}:${entity}`
     filled.set(key, filledFieldKeys([record], filled.get(key)))
-  }
-  const viaDeals = (pipelines: ReadonlySet<number> | undefined) => {
-    const found = new Set<string>()
-    for (const pipeline of pipelines ?? []) {
-      const project = routes.get(pipeline)
-      if (project) found.add(project)
-    }
-    return found
   }
   for await (const raw of ctx.items('deals')) {
     const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
@@ -1143,15 +1214,17 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
     fill(fallback, 'deal', { custom_fields: leadCustomFields(raw, dealFields) })
   }
   const personProjects = (id: number) => {
-    const own = viaDeals(index.persons.get(id))
-    return own.size > 0 ? own : new Set([fallback])
+    const own = routeProjects(routes, index.persons.get(id))
+    if (own.size === 0) own.add(fallback)
+    for (const project of participantProjects('contact', id, index, routes)) own.add(project)
+    return own
   }
   for await (const raw of ctx.items('persons')) {
     for (const project of personProjects(recordId(raw) ?? 0)) fill(project, 'contact', raw)
   }
   for await (const raw of ctx.items('organizations')) {
     const id = recordId(raw) ?? 0
-    const projects = viaDeals(index.organizations.get(id))
+    const projects = routeProjects(routes, index.organizations.get(id))
     for (const person of index.organizationPersons.get(id) ?? []) {
       for (const project of personProjects(person)) projects.add(project)
     }

@@ -195,7 +195,7 @@ beforeAll(async () => {
     if (synced) users.set(synced.pipedriveId, synced)
   }
   const index = indexDeals(deals, persons)
-  const partyCtx = { db: h.appDb, users, fields: new Map<string, PdField>() }
+  const partyCtx = { db: h.appDb, users, fields: new Map<string, PdField>(), labels: new Map() }
   for (const raw of organizations) {
     const targets = await projectTargets(h.appDb, 'organization', raw.id, index)
     await upsertOrganization(partyCtx, raw, targets)
@@ -804,7 +804,7 @@ describe('запись', () => {
 
   it('заглушка — только когда без ждущих картинок текст пуст; длинный текст — NOTE_TEXT_INVALID', async () => {
     const count = await noteCount()
-    const content = `<p>${'я'.repeat(20_001)}</p><img src="${PD_FILE_URL(7301)}">`
+    const content = `<p>${'я'.repeat(100_001)}</p><img src="${PD_FILE_URL(7301)}">`
     expect(
       (await upsertNote(ctx(), note(5150, { deal_id: 1001, content }))).map((w) => w.outcome),
     ).toEqual(['blocked'])
@@ -815,8 +815,39 @@ describe('запись', () => {
     expect(await unmapped(5150)).toEqual([])
   })
 
-  it('вход длиннее 100 000 символов, который очистка сокращает (картинка data:), — пишется', async () => {
-    const big = `<img src="data:image/png;base64,${'A'.repeat(110_000)}">`
+  it('заметка в 100 000 знаков и таблица — пишутся целиком', async () => {
+    const content = `<p>${'я'.repeat(100_000 - '<p></p>'.length)}</p>`
+    await upsertNote(ctx(), note(5151, { deal_id: 1001, content }))
+    expect((await noteIn(5151, alpi)).text).toBe(content)
+    const table = '<table><tr><td>Артикул</td><td>AL-1</td></tr></table>'
+    await upsertNote(ctx(), note(5152, { deal_id: 1001, content: table }))
+    expect((await noteIn(5152, alpi)).text).toBe(table)
+    expect([...(await openIssues(5151)), ...(await openIssues(5152))]).toEqual([])
+  })
+
+  it('таблица, которую вырезала прежняя загрузка: та же версия возвращает её один раз; правку в CRM — нет', async () => {
+    const table = '<table><tr><td>Артикул</td><td>AL-1</td></tr></table>'
+    const raw = note(5153, { deal_id: 1001, content: `<p>Замір</p>${table}` })
+    await upsertNote(ctx(), raw)
+    const before = await noteIn(5153, alpi)
+    const strip = (set: { updated_at?: Date }) =>
+      h.owner
+        .updateTable('note')
+        .set({ text: '<p>Замір</p>', ...set })
+        .where('id', '=', before.id)
+        .execute()
+    await strip({ updated_at: before.updated_at })
+    for (const outcome of ['updated', 'unchanged']) {
+      expect((await upsertNote(ctx(), raw)).map((w) => w.outcome)).toEqual([outcome])
+      expect(await noteIn(5153, alpi)).toEqual(before)
+    }
+    await strip({ updated_at: new Date() })
+    await upsertNote(ctx(), raw)
+    expect((await noteIn(5153, alpi)).text).toBe('<p>Замір</p>')
+  })
+
+  it('вход длиннее 300 000 символов, который очистка сокращает (картинка data:), — пишется', async () => {
+    const big = `<img src="data:image/png;base64,${'A'.repeat(310_000)}">`
     await upsertNote(ctx(), note(5160, { deal_id: 1001, content: `<p>Текст</p>${big}` }))
     expect((await noteIn(5160, alpi)).text).toBe('<p>Текст</p>')
     expect(await openIssues(5160)).toEqual([])

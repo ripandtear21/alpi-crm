@@ -26,7 +26,17 @@
     "note": "Заметка",
     "file": "Файл",
     "change": "Изменение",
-    "task": "Задача"
+    "task": "Задача",
+    "webinar_view": "Просмотр вебинара"
+  },
+  "webinarView": {
+    "started": "Начал: {{at}}",
+    "finished": "Вышел: {{at}}",
+    "minutes": "Просмотрено: {{n}} мин",
+    "noRegistration": "Регистрация на этот вебинар не найдена",
+    "data": "Все данные",
+    "phone": "Телефон",
+    "email": "Email"
   },
   "focus": {
     "title": "Фокус",

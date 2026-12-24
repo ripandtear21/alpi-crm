@@ -7,7 +7,15 @@
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runLocalStand } from '../../cli/local-stand.ts'
-import { ACTIVITY_TYPES, PIPELINES, PRODUCTS, STAGES, TASK_FIELDS, USERS } from '../load-fake.ts'
+import {
+  ACTIVITY_TYPES,
+  PIPELINES,
+  PRODUCTS,
+  participantItems,
+  STAGES,
+  TASK_FIELDS,
+  USERS,
+} from '../load-fake.ts'
 
 /** Токен замера — выдуманный. */
 export const VOLUME_TOKEN = 'vygadanyi-volume-token-0123456789abcdef'
@@ -85,6 +93,12 @@ function records(volume: Volume) {
     const paired = id % 50 === 1 && id < volume.openDeals
     return paired ? id + 1 : ((id - 1) % volume.persons) + 1
   }
+  /** Доля сделок с несколькими участниками неизвестна: здесь — каждая двадцатая, с ещё двумя. */
+  const participantsOf = (id: number) => {
+    const main = personOf(id)
+    const other = (n: number) => ((main - 1 + n) % volume.persons) + 1
+    return id % 20 === 0 ? [...new Set([main, other(7), other(9)])] : [main]
+  }
   /** Лид — третья открытая сделка такого контакта, пока контакты с парой есть. */
   const leadPerson = (n: number) => (((n - 1) * 50 + 1) % volume.persons) + 1
   const deal = (id: number) => {
@@ -114,11 +128,13 @@ function records(volume: Volume) {
       expected_close_date: null,
       lost_reason: status === 'lost' ? `Причина ${id % 70}` : null,
       products_count: id <= volume.dealsWithProducts ? 1 : 0,
+      participants_count: participantsOf(id).length,
       label_ids: [],
       custom_fields: customFields('d', DEAL_FIELDS, DEAL_FILLED, id),
     }
   }
   return {
+    participantsOf,
     deals: { count: volume.deals, make: deal },
     archivedDeals: { count: volume.archivedDeals, make: (n: number) => deal(volume.deals + n) },
     persons: {
@@ -333,6 +349,8 @@ export function volumeFake(
       const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
       return json(ids.filter((id) => id <= volume.dealsWithProducts).map(dealProduct))
     }
+    const asked = /^\/v1\/deals\/(\d+)\/participants$/.exec(url.pathname)
+    if (asked) return json(participantItems(whole.participantsOf(Number(asked[1]))))
     const [, name = '', id = ''] = /^\/api\/v2\/(deals|persons)\/(\d+)$/.exec(url.pathname) ?? []
     const one = byId[name]
     if (one && Number(id) < NOWHERE) return json(one(Number(id)))

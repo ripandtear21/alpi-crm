@@ -59,7 +59,7 @@ import {
   pendingFieldIndexes,
 } from './field-index.ts'
 import { purgeIdempotencyRecords } from './idempotency-purge.ts'
-import { purgeInboundJournal } from './inbound-purge.ts'
+import { purgeInbound } from './inbound-purge.ts'
 import { purgeWebhookLog } from './webhook-purge.ts'
 
 // Фоновые задачи на pg-boss (тикет crm-deals/04). Обработчик работает в процессе API (решено без
@@ -90,7 +90,7 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 //   которой исчерпала повторы, не дойдя до итога;
 // - webhook-purge — ежедневно: события, доставки и попытки старше 30 дней (webhook-purge.ts).
 // - inbound-purge — ежедневно: строки журнала входящих старше 30 дней (inbound-purge.ts, тикет
-//   crm-intake/06);
+//   crm-intake/06) и просмотры вебинара без клиента старше года (тикет crm-intake/17);
 // - inbound-replay — «провести заново входящие с момента T» по запросу администратора
 //   (intake/replay.ts): каждая строка журнала проводится той же функцией, что запрос источника;
 //   inbound-replay-dead пишет итог «не завершилось» задаче, исчерпавшей повторы (тикет
@@ -443,7 +443,7 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     await purgeWebhookLog(options.db)
   })
   await boss.work(QUEUES.inboundPurge, polling, async () => {
-    await purgeInboundJournal(options.db)
+    await purgeInbound(options.db)
   })
   await boss.work<InboundReplayMessage>(QUEUES.inboundReplay, polling, async (batch) => {
     for (const job of batch) {

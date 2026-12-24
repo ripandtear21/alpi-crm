@@ -31,6 +31,7 @@ export const PIPEDRIVE_ENTITY_TYPES = [
   'deal',
   'deal_product',
   'deal_product_field',
+  'deal_participant',
   'deal_label',
   'lead',
   'task',

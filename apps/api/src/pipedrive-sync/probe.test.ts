@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { checkLineSum } from './deal-products.ts'
 import {
   classifyImageUrl,
   imageSources,
@@ -770,6 +771,11 @@ describe('сумма строки со скидкой суммой', () => {
   it('разница в копейку — округление, в две — уже нет', () => {
     expect(match({ sum: 58.48 }).match).toBe('line')
     expect(match({ sum: 58.49 }).match).toBe('none')
+    // 2,02 − 1 = 1,02 против 1,005, то есть 1,01: загрузка (checkLineSum) считает так же.
+    const edge = { item_price: 2.02, quantity: 1, discount: 1, discount_type: 'amount', sum: 1.005 }
+    expect(match(edge).match).toBe('both')
+    const item = { id: 1, deal_id: 1, product_id: 1, ...edge }
+    expect(checkLineSum(item)).toEqual({ cents: null, hint: null })
   })
 
   it('дробное количество: 1,5 — варианты различимы, 0,5 — тоже', () => {
@@ -779,7 +785,6 @@ describe('сумма строки со скидкой суммой', () => {
     // 0,5 × 19,99 − 1,5 = 8,495; 0,5 × (19,99 − 1,5) = 9,245.
     expect(match({ quantity: 0.5, sum: 8.5 }).match).toBe('line')
     expect(match({ quantity: 0.5, sum: 9.24 }).match).toBe('unit')
-    // Загрузка округляет количество вверх — сверка берёт то, что прислал Pipedrive.
     expect(match({ quantity: 1.5, sum: 38.48 }).match).toBe('none')
   })
 

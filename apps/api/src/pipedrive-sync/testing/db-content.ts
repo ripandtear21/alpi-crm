@@ -23,6 +23,7 @@ export const NOW_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   deal: ['created_at', 'stage_changed_at', 'archived_at', 'deleted_at'],
   deal_label: ['created_at', 'updated_at'],
   deal_label_link: ['created_at'],
+  deal_participant: ['created_at'],
   deal_stage_entry: ['entered_at'],
   external_link: ['created_at', 'updated_at'],
   field_definition: ['created_at', 'updated_at'],

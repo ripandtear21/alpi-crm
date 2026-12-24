@@ -121,6 +121,13 @@ export function labelFieldList(system: Iterable<unknown>): PdLabelField[] {
   return []
 }
 
+/** Названия меток персон по полю меток из архива (список `person_labels`): id → название. */
+export function personLabels(list: readonly unknown[]): ReadonlyMap<number, string> {
+  return new Map(
+    list.flatMap((raw) => readLabelField(raw)?.options ?? []).map((o) => [o.id, o.label]),
+  )
+}
+
 // ─── Цвет и название ─────────────────────────────────────────────────────────────────────────
 
 /** Опорные цвета CRM (RGB) для выбора ближайшего к цвету Pipedrive, заданному кодом. */

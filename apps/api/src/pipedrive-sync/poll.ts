@@ -12,6 +12,7 @@ import { sqlState } from '../roles/roles.ts'
 import type { ArchiveList } from './archive.ts'
 import { mergeLinked as mergeParty, trashLinked as trashParty } from './contacts.ts'
 import { trySyncLock } from './context.ts'
+import { otherPersons, participantsOf, participantsUnread } from './deal-participants.ts'
 import { fetchDealProducts } from './deal-products.ts'
 import { mergeLinked as mergeDeal, trashLinked as trashDeal } from './deals.ts'
 import { syncDictionaries } from './dictionaries.ts'
@@ -22,6 +23,7 @@ import {
   emptyResult,
   entityDef,
   fetchFieldLists,
+  fetchParticipants,
   fetchTaskFields,
   idField,
   isNotFound,
@@ -62,6 +64,8 @@ import { projectsWithLink } from './trash-links.ts'
 //   /v1/recents для типов задач не нужен. Описания полей и справочник полей задач (варианты
 //   важности, task-priority.ts) — раз в час (FieldCache процесса): им запись полей, а между ними —
 //   те же описания для значений.
+// - Участники (тикет 36) — у изменённых сделок воронок с маршрутом, где их больше одного: запрос на
+//   сделку. Их контакты без копии в проекте сделки дочитываются вместе с её контактом.
 // - Изменённые сделки дают ещё один проход: задачи и заметки сделок, у которых есть копия в другом
 //   проекте (перенос: их update_time в Pipedrive не меняется). Ночная сверка (reconcile.ts)
 //   догоняет остальное.
@@ -290,7 +294,31 @@ async function withSkippedDeals(
   return { ...ctx, skippedDeals: async () => skippedDeals }
 }
 
-/** Пишет записи `raws` сущности `entity` обычным путём (сделка — и её товары). */
+/**
+ * Участники сделок `raws` (fetchParticipants) — для списка `deal_participants`. Отказ Pipedrive
+ * по одной сделке — в `failed`, её участников спросит ночная сверка.
+ */
+export async function fetchDealParticipants(
+  opts: Pick<SyncOptions, 'db' | 'client'>,
+  ctx: LoadContext,
+  raws: readonly unknown[],
+  failed: RecordFailure[],
+): Promise<unknown[]> {
+  const routes = await ctx.routes()
+  const found: unknown[] = []
+  for (const raw of uniqueById([...raws])) {
+    const id = recordId(raw)
+    if (id === null) continue
+    const own = await oneRecord(failed, 'deal', id, () =>
+      fetchParticipants(opts.client, routes, [raw]),
+    )
+    if (own === null) await participantsUnread(opts.db, id)
+    else found.push(...own)
+  }
+  return found
+}
+
+/** Пишет записи `raws` сущности `entity` обычным путём (сделка — и её товары и участники). */
 export async function writeRecords(
   opts: Pick<SyncOptions, 'client'>,
   ctx: LoadContext,
@@ -307,6 +335,8 @@ export async function writeRecords(
   if (entity === 'deal') {
     ctx.setList('deal_products', await fetchDealProducts(opts.client, raws))
     mergeResult(result, await entityDef('deal_product').write(ctx, ids))
+    ctx.setList('deal_participants', await fetchParticipants(opts.client, await ctx.routes(), raws))
+    mergeResult(result, await entityDef('deal_participant').write(ctx, ids))
   }
   return result
 }
@@ -492,6 +522,10 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     polled.add(def.name)
   }
   for (const [list, items] of changed) ctx.setList(list, items)
+  if (polled.has('deal')) {
+    const deals = await ctx.list('deals')
+    ctx.setList('deal_participants', await fetchDealParticipants(opts, ctx, deals, failed))
+  }
   if (polled.has('deal') && polled.has('contact') && polled.has('organization')) {
     // Контакты и организации изменённых сделок, у которых нет копии в проекте маршрута сделки
     // (сделку перенесли в другой проект): их версия не менялась, но без копии там сделка ждала
@@ -518,6 +552,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     const result = await entityDef('deal').write(ctx)
     ctx.setList('deal_products', await fetchDealProducts(opts.client, deals))
     const products = await entityDef('deal_product').write(ctx)
+    const participants = await entityDef('deal_participant').write(ctx)
 
     // Задачи и заметки сделок, перенесённых в другой проект: их update_time не меняется.
     const moved = await movedDeals(ctx, deals)
@@ -550,6 +585,7 @@ async function poll(opts: SyncOptions, projects: ReadonlySet<string>): Promise<P
     )
     await done('deal', deals, result)
     await done('deal_product', [], products)
+    await done('deal_participant', [], participants)
   }
 
   // Изменённые активные лиды — после контактов, организаций и сделок (entities.ts). Архивные
@@ -632,7 +668,7 @@ async function writeDictionaries(ctx: LoadContext): Promise<EntityResult> {
 
 /**
  * Дописывает в списки персон и организаций контекста те, на которые ссылаются изменённые сделки
- * (и организации этих персон), если в проекте маршрута сделки у них нет копии. Нет в Pipedrive
+ * и их участники (и организации этих персон), если в проекте маршрута сделки у них нет копии. Нет в Pipedrive
  * или отказ по записи (в `failed`) — пропуск: удаление найдёт сверка, отказ — следующий проход.
  */
 async function addMissingParties(
@@ -663,13 +699,20 @@ async function addMissingParties(
     added[entity].push(raw)
     return raw
   }
+  const participants = new Map<number, number[]>()
+  for (const raw of await ctx.list('deal_participants')) {
+    const record = participantsOf(raw)
+    if (record) participants.set(record.id, otherPersons(record))
+  }
   for (const raw of await ctx.list('deals')) {
     const deal = raw as { pipeline_id?: unknown; is_deleted?: unknown }
     if (deal.is_deleted === true) continue
     const project = routes.get(Number(deal.pipeline_id))
     if (project === undefined || !ctx.projects.has(project)) continue
-    const person = await ensure('contact', idField(raw, 'person_id'), project)
-    if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
+    for (const id of [idField(raw, 'person_id'), ...(participants.get(recordId(raw) ?? 0) ?? [])]) {
+      const person = await ensure('contact', id, project)
+      if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
+    }
     await ensure('organization', idField(raw, 'org_id'), project)
   }
   if (added.contact.length > 0) ctx.setList('persons', [...lists.contact, ...added.contact])

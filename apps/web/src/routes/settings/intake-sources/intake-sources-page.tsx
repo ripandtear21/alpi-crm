@@ -30,6 +30,7 @@ import { InboundReplay } from './inbound-replay.tsx'
 import type { IntakeSourcesApi } from './intake-sources-api.ts'
 import { useDateFormat, useErrorText } from './intake-sources-format.ts'
 import { DealModeField, FieldsDialog, FormDialog, SettingsDialog } from './source-dialogs.tsx'
+import { UnlinkedViews } from './unlinked-views.tsx'
 import '../directory.css'
 import './intake-sources.css'
 
@@ -204,6 +205,7 @@ function IntakeSourcesEditor({
           onConfirm={(action) => setConfirm({ action, source })}
           onEdit={(what) => setEditing({ what, source })}
         >
+          <UnlinkedViews api={api} projectId={projectId} source={source} />
           <InboundJournal api={api} projectId={projectId} source={source} />
         </SourceCard>
       ))}

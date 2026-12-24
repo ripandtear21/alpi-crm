@@ -1,7 +1,8 @@
-import { PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX } from '@alpi/shared'
+import { can, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX } from '@alpi/shared'
 import { Hono } from 'hono'
 import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
+import { dealInScope } from '../deals/scope.ts'
 import { validCursorValue } from '../filters/page.ts'
 import { type PermissionsEnv, requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
@@ -22,7 +23,9 @@ import {
 // - GET /settings, PUT /settings { reminderMinutes } — за сколько минут напоминать.
 // - Каждый запрос — с условием `user_id = текущий` (кроме RLS проекта): участник видит и
 //   отмечает только свои уведомления. Задача уведомления показывается, только если она не в
-//   корзине и в охвате чтения задач пользователя (tasks/scope.ts), иначе `task: null`.
+//   корзине и в охвате чтения задач пользователя (tasks/scope.ts), иначе `task: null`. Так же сделка
+//   и форма «повторной заявки» (тикет crm-intake/17): нужны право «сделки: смотреть», охват чтения и
+//   живая сделка, иначе `deal: null` и `form: null`. Имени, телефона и email в ответе нет.
 // - Только по сессии: маршрутов с отметкой apiKeyRoute здесь нет, ключ API получает 403
 //   API_KEY_NOT_ALLOWED (middleware/api-key.ts).
 
@@ -56,6 +59,10 @@ export interface NotificationView {
   kind: NotificationKind
   /** Больше 1 — «вам передали N задач» (тогда `task` — null). */
   count: number
+  /** Сделка повторной заявки; null — другой вид, или сделка удалена либо вне охвата чтения. */
+  deal: { id: string; title: string } | null
+  /** Форма повторной заявки; null — не прислана или сделка не видна. */
+  form: string | null
   /** null — задачи нет (массовая передача), она в корзине или вне охвата чтения. */
   task: NotificationTask | null
   /** Начало задачи, о котором напомнили (ISO); у «призначили» — null. */
@@ -130,6 +137,9 @@ interface Row {
   task_subject: string | null
   task_start_date: string | null
   task_start_time: string | null
+  deal_id: string | null
+  deal_title: string | null
+  form: string | null
   actor_user_id: string | null
   actor_user_name: string | null
   actor_api_key_id: string | null
@@ -143,6 +153,8 @@ function view(row: Row): NotificationView {
     id: row.id,
     kind: row.kind,
     count: row.count,
+    deal: row.deal_id === null ? null : { id: row.deal_id, title: row.deal_title ?? '' },
+    form: row.form,
     task:
       row.task_id !== null && row.task_subject !== null
         ? {
@@ -175,7 +187,7 @@ function pageQuery(c: Ctx): Result<{ cursor: Cursor | null; limit: number }> {
   return ok({ cursor, limit })
 }
 
-/** Свои уведомления, новые сверху. Задача — только не в корзине и в охвате чтения задач. */
+/** Свои уведомления, новые сверху. Задача и сделка — только не в корзине и в охвате чтения. */
 async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
   const page = pageQuery(c)
   if (!page.ok) return page
@@ -184,18 +196,27 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
   const access = await requestAccess(c)
   if (!access) return refuse(403, 'PERMISSION_DENIED')
   const scope = { permissions: access.permissions, viewer: await requestViewer(db, c.get('actor')) }
+  const dealVisible = can(access.permissions, 'deals', 'view')
+    ? dealInScope(sql.ref('d.owner_id'), access.permissions.scopes.deals.read, scope.viewer)
+    : sql`false`
   const { rows } = await sql<Row>`
     select n.id, n.kind, n.count, n.task_start_at, n.created_at, n.read_at,
       ${CURSOR_AT_SQL} as cursor_at,
       t.id as task_id, t.subject as task_subject,
       to_char(t.start_date, 'YYYY-MM-DD') as task_start_date,
       to_char(t.start_time, 'HH24:MI') as task_start_time,
+      d.id as deal_id, d.title as deal_title,
+      case when d.id is not null then r.form end as form,
       n.actor_user_id, u.name as actor_user_name,
       n.actor_api_key_id, k.name as actor_api_key_name
     from notification n
     left join task t on t.project_id = n.project_id and t.id = n.task_id
       and t.deleted_at is null
       and ${taskReadPredicate(scope, sql.ref('t.owner_id'))}
+    left join registration r on r.project_id = n.project_id and r.id = n.registration_id
+    left join deal d on d.project_id = n.project_id and d.id = r.deal_id
+      and d.deleted_at is null and d.merged_into_id is null
+      and ${dealVisible}
     left join "user" u on u.id = n.actor_user_id
     left join api_key k on k.project_id = n.project_id and k.id = n.actor_api_key_id
     where n.project_id = ${c.get('projectId')}

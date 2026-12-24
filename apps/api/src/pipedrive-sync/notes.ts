@@ -1,6 +1,8 @@
 import { type Database, withProject } from '@alpi/db'
 import {
   isCleanNoteEmpty,
+  MAX_NOTE_INPUT_LENGTH,
+  MAX_NOTE_LENGTH,
   type NoteImageRecord,
   noteImageSrc,
   readNoteInput,
@@ -37,7 +39,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   (`crm-pipedrive-look/45`, packages/shared/src/notes), затем предел длины MAX_NOTE_LENGTH и
 //   пустота. Без предела длины входа MAX_NOTE_INPUT_LENGTH: заметка Pipedrive с большой
 //   картинкой `data:` после очистки помещается, и её не блокирует длина того, что очистка
-//   вырежет. Своей очистки HTML здесь нет. Что очистка вырезала, никуда не пишется.
+//   вырежет. Своей очистки HTML здесь нет. Что очистка вырезала, никуда не пишется. Таблицы остаются;
+//   заметке, записанной до них, та же версия их возвращает (lostTable, crm-pipedrive-sync/36).
 // - Картинка — файл Pipedrive (id файла из адреса — classifyImageUrl пробного прогона, тикет 05):
 //   до очистки адрес в `src` тега `img` меняется на путь файла CRM по ссылке `file` (тикет 20),
 //   и очистка его оставляет. Файл ещё не перенесён — адрес остаётся адресом Pipedrive, очистка
@@ -80,11 +83,6 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   а освободилось место (открепили, удалили, увели к другой записи) — его занимает самая ранняя
 //   из ждущих. Заметки CRM без ссылки Pipedrive, закреплённые в CRM, место занимают, но не
 //   вытесняются. Закрепление — update заметки: «Час оновлення» сделки не сдвигается.
-
-// Пределы загрузки прежние: API принимает заметки до 100 000 знаков (тикет crm-deals/24), а
-// загрузку на новые пределы переводит тикет crm-pipedrive-sync/36.
-const MAX_NOTE_LENGTH = 20_000
-const MAX_NOTE_INPUT_LENGTH = 100_000
 
 /** Сущность Pipedrive в проблемах, ссылках и `pipedrive_unmapped`. */
 const ENTITY = 'note'
@@ -435,6 +433,8 @@ async function crmFileSources(
     where l.entity_type = 'file'
       and l.source = ${PIPEDRIVE_SOURCE}
       and l.external_id = any(${pdFileIds.map(String)}::text[])
+      -- Файл-ссылка картинкой не станет: содержимого в CRM нет.
+      and f.external_url is null
   `.execute(trx)
   const sources = new Map<number, string>()
   for (const row of rows) {
@@ -537,6 +537,20 @@ async function noteText(
   if (clean === null || clean.length > MAX_NOTE_LENGTH) return { text: null, pending }
   if (isCleanNoteEmpty(clean)) return { text: pending ? PENDING_IMAGES_TEXT : null, pending }
   return { text: clean, pending }
+}
+
+/**
+ * Есть ли у заметки таблица, которой нет в тексте её копии `row`: до crm-deals/24 очистка таблицы
+ * вырезала.
+ */
+async function lostTable(
+  trx: Transaction<Database>,
+  projectId: string,
+  pd: PdNote,
+  row: NoteRow,
+): Promise<boolean> {
+  if (!/<table/i.test(pd.content) || row.text.includes('<table')) return false
+  return (await noteText(trx, projectId, pd.content)).text?.includes('<table') ?? false
 }
 
 /**
@@ -680,8 +694,10 @@ async function writeNote(
     const live = row.deleted_at === null
     // Та же версия доделывает перенос: живая копия — к другой записи, копия в корзине — обратно
     // из корзины (comeBack). Более старая версия ничего не трогает.
-    const finishMove = live ? !attachedTo(row, target) : comeBack
-    if (!sameTime(pd.updatedAt, row.updated_at) || !finishMove) {
+    const finish = live
+      ? !attachedTo(row, target) || (await lostTable(trx, projectId, pd, row))
+      : comeBack
+    if (!sameTime(pd.updatedAt, row.updated_at) || !finish) {
       return { id: row.id, outcome: 'unchanged', current: live }
     }
   }

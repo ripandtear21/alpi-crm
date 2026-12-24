@@ -1,8 +1,9 @@
-import { notePreview, type Page, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
+import { can, notePreview, type Page, type TaskResult, type TaskTypeIcon } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { Hono } from 'hono'
-import { sql } from 'kysely'
+import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
+import { contactScopePredicate } from '../contacts/scope.ts'
 import { mergedDealIds } from '../deals/store.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import { filesRoutes } from '../files/files.ts'
@@ -10,26 +11,34 @@ import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
 import { noteStartOf } from '../notes/start.ts'
-import { requestViewer } from '../roles/scope.ts'
+import { registrationInScope } from '../registrations/scope.ts'
+import { requestViewer, type Viewer } from '../roles/scope.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
 import {
   ENTITY_COLUMN,
   ENTITY_RESOURCE,
   type EntityErrorCode,
+  type EntityRef,
   type EntityType,
   entityFor,
 } from './entity.ts'
 
 // Лента записи (тикет crm-deals/07; spec.md MVP, раздел 5.2): `/v1/{deals|contacts|
-// organizations}/:id/timeline` — изменения полей (change_log), заметки, файлы и задачи одним
-// списком, новые сверху. `?type=change,note,file,task` — только эти виды; `?limit=` — 1…200, по
+// organizations}/:id/timeline` — изменения полей (change_log), заметки, файлы, задачи и просмотры
+// вебинара одним списком, новые сверху. `?type=change,note,file,task,webinar_view` — только эти виды; `?limit=` — 1…200, по
 // умолчанию 50; `?cursor=` — из next_cursor прошлой страницы. Регистрации, платежи и звонки
 // добавят их эпики — новой веткой в branch. Экраны ленты — тикеты 13 и 14.
 //
 // Задачи (тикет crm-tasks/06) — выполненные и удалённые в корзину задачи записи (сделка — deal_id,
 // организация — organization_id, контакт — среди людей задачи), только в охвате чтения задач
 // роли (tasks/scope.ts). Невыполненные — в блоке «Фокус» экрана, он читает их из /v1/tasks.
+//
+// Просмотры вебинара (тикет crm-intake/17) — по времени прихода. У контакта — все его; просмотр с
+// регистрацией виден тому, кто видит её сделку, как сама регистрация (registrations.ts). У сделки —
+// просмотры её регистраций и просмотры основного контакта без регистрации, если он в охвате чтения.
+// Остальные поля просмотра (`extra`, телефон и email) — только там, где виден сам контакт. У
+// организации просмотров нет.
 //
 // Лента сделки показывает и изменения сделок, слитых в неё (тикет crm-intake/02; строки change_log
 // не переносятся — таблица только добавляется): у таких строк `mergedDealId`, экран помечает их
@@ -50,19 +59,19 @@ import {
 // точностью базы (микросекунды): следующая страница начинается строго после неё, без повторов и
 // пропусков, даже если у нескольких строк одно время.
 
-export const TIMELINE_KINDS = ['change', 'note', 'file', 'task'] as const
+export const TIMELINE_KINDS = ['change', 'note', 'file', 'task', 'webinar_view'] as const
 export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 
 export type TimelineErrorCode = EntityErrorCode | 'INVALID_TIMELINE'
 
-/** Строка ленты. Поля вида — в `change`, `note`, `file` или `task`, по `kind`. */
+/** Строка ленты. Поля вида — в `change`, `note`, `file`, `task` или `webinarView`, по `kind`. */
 export interface TimelineItem {
   kind: TimelineKind
   id: string
   occurredAt: string
-  /** Кто сделал; null — система или ключ API. */
+  /** Кто сделал; null — система, ключ API или источник регистраций. */
   actorId: string | null
-  /** Сделал ключ API (тикет crm-api/04): тогда `actorName` — название ключа. */
+  /** Сделал ключ API (тикет crm-api/04): тогда `actorName` — название ключа; у просмотра — источника. */
   actorApiKeyId: string | null
   actorName: string | null
   /**
@@ -82,6 +91,24 @@ export interface TimelineItem {
   /** `url` — адрес внешней ссылки; тогда типа и размера нет: содержимое на другом сайте. */
   file?: { name: string; url: string | null; contentType: string | null; size: number | null }
   task?: TimelineTask
+  webinarView?: TimelineWebinarView
+}
+
+/** Просмотр вебинара (тикет crm-intake/17); время строки — когда он пришёл. */
+export interface TimelineWebinarView {
+  /** Название, как пришло. */
+  webinar: string
+  startedAt: string | null
+  finishedAt: string | null
+  minutes: number | null
+  /** Найдена ли регистрация на этот вебинар. */
+  registered: boolean
+  /** Остальные поля просмотра; null — контакт вне охвата чтения. */
+  extra: Record<string, unknown> | null
+  /** Как пришли — только те, которых нет у контакта; видны вместе с `extra`. */
+  phone: string | null
+  dialCode: string | null
+  email: string | null
 }
 
 /**
@@ -160,6 +187,74 @@ interface TimelineRow {
   task_done_at: Date | null
   task_result: TaskResult | null
   task_deleted: boolean | null
+  view_webinar: string | null
+  view_started_at: Date | null
+  view_finished_at: Date | null
+  view_minutes: number | null
+  view_registered: boolean | null
+  view_phone: string | null
+  view_dial_code: string | null
+  view_email: string | null
+}
+
+/** Что из просмотров вебинара видно читающему ленту. */
+interface ViewsAccess {
+  /** Регистрация `r` со сделкой `d` видна — правило registrations.ts. */
+  registration: RawBuilder<unknown>
+  /** Лента сделки: её основной контакт, если он в охвате чтения. */
+  dealContactId: string | null
+}
+
+async function viewsAccess(c: Ctx, entity: EntityRef, viewer: Viewer): Promise<ViewsAccess> {
+  const db = c.get('db')
+  const { permissions } = c.get('access')
+  const registration = can(permissions, 'deals', 'view')
+    ? registrationInScope(permissions.scopes.deals.read, viewer)
+    : sql`false`
+  if (entity.type !== 'deal' || !can(permissions, 'contacts', 'view')) {
+    return { registration, dealContactId: null }
+  }
+  const contact = await db
+    .selectFrom('contact')
+    .select('contact.id')
+    .where('contact.id', '=', (eb) =>
+      eb.selectFrom('deal').select('primary_contact_id').where('deal.id', '=', entity.id),
+    )
+    .where('contact.deleted_at', 'is', null)
+    .where((eb) => contactScopePredicate(eb, permissions.scopes.contacts.read, viewer))
+    .executeTakeFirst()
+  return { registration, dealContactId: contact?.id ?? null }
+}
+
+/** Просмотры `v` в общих столбцах ленты; `extra` — показывать ли остальные поля (в `after`). */
+const viewColumns = (extra: RawBuilder<unknown>) => sql`
+  'webinar_view'::text as kind, v.id, v.created_at as occurred_at, null::text as actor_id,
+  null::uuid as actor_api_key_id, null::text as field, null::jsonb as before,
+  case when ${extra} then v.extra end as after, null::text as text, null::timestamptz as updated_at,
+  null::text as name, null::text as content_type, null::bigint as size,
+  null::uuid as merged_deal_id, null::uuid as operation_id`
+
+function viewsBranch(type: EntityType, id: string, access: ViewsAccess | null) {
+  if (type === 'contact' && access) {
+    return sql`
+      select ${viewColumns(sql`true`)}
+      from webinar_view v
+      left join registration r on r.id = v.registration_id
+      left join deal d on d.id = r.deal_id
+      where v.contact_id = ${id} and (v.registration_id is null or ${access.registration})`
+  }
+  if (type === 'deal' && access) {
+    return sql`
+      select ${viewColumns(sql`v.contact_id = ${access.dealContactId}::uuid`)}
+      from webinar_view v
+      join registration r on r.id = v.registration_id
+      where r.deal_id = ${id}
+      union all
+      select ${viewColumns(sql`true`)}
+      from webinar_view v
+      where v.contact_id = ${access.dealContactId}::uuid and v.registration_id is null`
+  }
+  return sql`select ${viewColumns(sql`false`)} from webinar_view v where false`
 }
 
 /**
@@ -224,8 +319,11 @@ function branch(
   customFields: string[],
   mergedIds: readonly string[],
   taskScope: TaskScopeRole | null,
+  views: ViewsAccess | null,
 ) {
   switch (kind) {
+    case 'webinar_view':
+      return viewsBranch(type, id, views)
     case 'change':
       // Изменения пользовательских полей — только тех, что роль видит (тикет crm-fields/03).
       return sql`
@@ -337,12 +435,33 @@ function item(row: TimelineRow): TimelineItem {
           type: { name: row.task_type_name ?? '', icon: row.task_type_icon ?? 'task' },
           startDate: row.task_start_date,
           startTime: row.task_start_time,
-          doneAt: row.task_done_at === null ? null : new Date(row.task_done_at).toISOString(),
+          doneAt: isoOrNull(row.task_done_at),
           result: row.task_result,
         },
       }
+    case 'webinar_view': {
+      // null — контакт не виден (viewColumns): тогда не видны и телефон с email.
+      const extra = row.after as Record<string, unknown> | null
+      const personal = (value: string | null) => (extra === null ? null : value)
+      return {
+        ...base,
+        webinarView: {
+          webinar: row.view_webinar ?? '',
+          startedAt: isoOrNull(row.view_started_at),
+          finishedAt: isoOrNull(row.view_finished_at),
+          minutes: row.view_minutes,
+          registered: row.view_registered ?? false,
+          extra,
+          phone: personal(row.view_phone),
+          dialCode: personal(row.view_dial_code),
+          email: personal(row.view_email),
+        },
+      }
+    }
   }
 }
+
+const isoOrNull = (value: Date | null) => (value === null ? null : new Date(value).toISOString())
 
 async function timeline(
   c: Ctx,
@@ -370,19 +489,25 @@ async function timeline(
     : []
   // Охват задач нужен задачам ленты и числам первой страницы (они не зависят от `type`).
   const firstPage = cursor === undefined
-  const taskScope: TaskScopeRole | null =
-    kinds.includes('task') || firstPage
-      ? {
-          permissions: c.get('access').permissions,
-          viewer: await requestViewer(c.get('db'), c.get('actor')),
-        }
+  const needsTasks = kinds.includes('task') || firstPage
+  const viewer =
+    needsTasks || kinds.includes('webinar_view')
+      ? await requestViewer(c.get('db'), c.get('actor'))
       : null
+  const taskScope: TaskScopeRole | null =
+    needsTasks && viewer ? { permissions: c.get('access').permissions, viewer } : null
   const mergedIds =
     type === 'deal' && kinds.includes('change')
       ? await mergedDealIds(c.get('db'), entity.value.id)
       : []
+  const views =
+    kinds.includes('webinar_view') && viewer ? await viewsAccess(c, entity.value, viewer) : null
   const { rows } = await sql<TimelineRow>`
-    select t.*, coalesce(u.name, k.name) as actor_name,
+    select t.*, coalesce(u.name, k.name, src.name) as actor_name,
+      wv.webinar as view_webinar, wv.started_at as view_started_at,
+      wv.finished_at as view_finished_at, wv.minutes as view_minutes,
+      wv.registration_id is not null as view_registered, wv.phone as view_phone,
+      wv.dial_code as view_dial_code, wv.email as view_email,
       o.kind as operation_kind, o.undo_of_id, uj.action as undo_of_action,
       tk.subject as task_subject, tt.name as task_type_name, tt.icon as task_type_icon,
       to_char(tk.start_date, 'YYYY-MM-DD') as task_start_date,
@@ -390,7 +515,9 @@ async function timeline(
       tk.result as task_result, tk.deleted_at is not null as task_deleted,
       to_char(t.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from (${sql.join(
-      kinds.map((kind) => branch(kind, type, entity.value.id, customFields, mergedIds, taskScope)),
+      kinds.map((kind) =>
+        branch(kind, type, entity.value.id, customFields, mergedIds, taskScope, views),
+      ),
       sql` union all `,
     )}) t
     left join "user" u on u.id = t.actor_id
@@ -400,6 +527,8 @@ async function timeline(
     left join bulk_job uj on uj.id = uo.bulk_job_id
     left join task tk on t.kind = 'task' and tk.id = t.id
     left join task_type tt on tt.id = tk.type_id
+    left join webinar_view wv on t.kind = 'webinar_view' and wv.id = t.id
+    left join intake_source src on src.id = wv.intake_source_id
     where ${after}
     order by t.occurred_at desc, t.id desc
     limit ${limit + 1}
