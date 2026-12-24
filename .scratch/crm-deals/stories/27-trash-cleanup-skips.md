@@ -1,0 +1,227 @@
+# Code story — crm-deals 27: Ночная очистка корзины не останавливается на одной записи
+
+Kind: pr · Epic: crm-deals · Ticket: 27 · PR: - · Language: ru
+
+## 1. Что было не так
+
+Корзина проекта чистится одной транзакцией. Отказ на одной записи откатывал всё, и для цепочки слитых контактов это повторялось каждую ночь. Сделка или организация, которую восстановили и снова удалили, пока очистка ждала блокировку, стиралась раньше своих 30 дней. Файл, который хранилище не смогло удалить, оставался на диске навсегда.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+
+## 2. Срок проверяется у заблокированной строки
+
+Code: `apps/api/src/trash/purgers.ts:39-51` · key lines: 47, 49
+```ts
+function lockExpired(
+  trx: Transaction<Database>,
+  table: 'note' | 'file' | 'task' | 'contact' | 'organization',
+  cutoff: Date,
+): Promise<{ id: string; project_id: string }[]> {
+  return trx
+    .selectFrom(table)
+    .select(['id', 'project_id'])
+    .where('deleted_at', '<', cutoff)
+    .orderBy('id')
+    .forUpdate()
+    .execute()
+}
+```
+- Что делает: выбирает просроченные записи сразу с блокировкой. Если строку в это время менял кто-то другой, PostgreSQL ждёт его и проверяет условие ещё раз, уже по новой строке.
+- Почему здесь: пункт 2 тикета требует перечитать запись после ожидания; файл назван в тикете. Одна функция служит контактам, организациям, задачам, заметкам и файлам.
+- Без него: восстановленная запись срывала бы очистку проекта, а удалённая заново стиралась бы раньше срока.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Риски и пробелы test-ов: ожидание проверено у сделок, организаций и контактов; у заметок, файлов и задач — нет, у них тот же запрос.
+
+## 3. У сделок — та же проверка после блокировки цепочки
+
+Code: `apps/api/src/trash/purgers.ts:138-152` · key lines: 140, 145, 146
+```ts
+    // Сделки со слитыми в них — одним списком по id, как у отката слияния сделок (lockDeals):
+    // purge_from_trash стирает цепочку и строки её слияний.
+    const locked = await lockDealChains(
+      trx,
+      rows.map((row) => row.id),
+    )
+    // Отметка — у заблокированной строки: пока ждали, сделку могли восстановить (crm-deals/27).
+    const expired = locked.filter(
+      (row) => row.merged_into_id === null && row.deleted_at !== null && row.deleted_at < cutoff,
+    )
+    return purgeEach(trx, expired, failed, async ({ id }) => {
+      await purgeRecord(trx, 'deal', id)
+      return 1
+    })
+  },
+```
+- Что делает: блокирует сделки вместе со слитыми в них и оставляет только те, что после ожидания всё ещё в корзине и просрочены.
+- Почему здесь: порядок блокировок «контакт, сделка» тикет менять запрещает, поэтому сделки по-прежнему блокирует общая `lockDealChains`, а срок сверяется по её ответу.
+- Без него: сделка, которую восстановили и удалили заново, стиралась бы в ту же ночь.
+- Требование: [Что не менять](../issues/27-trash-cleanup-skips.md#что-не-менять)
+- Риски и пробелы test-ов: оба случая ожидания проверены в `apps/api/src/trash/cleanup.test.ts`.
+
+## 4. Каждая запись — в своей точке сохранения
+
+Code: `apps/api/src/trash/purgers.ts:58-75` · key lines: 67, 69, 71
+```ts
+async function purgeEach<T extends { id: string }>(
+  trx: Transaction<Database>,
+  records: readonly T[],
+  failed: PurgeFailed | undefined,
+  purge: (record: T) => Promise<number>,
+): Promise<number> {
+  let purged = 0
+  for (const record of records) {
+    try {
+      purged += await inSavepoint(trx, () => purge(record))
+    } catch (error) {
+      if (sqlState(error) === NOT_IN_TRASH) continue
+      if (!failed) throw error
+      failed(record.id, error)
+    }
+  }
+  return purged
+}
+```
+- Что делает: стирает записи по одной. Ошибка возвращает базу к состоянию до этой записи. «Записи нет в корзине» — пропуск, остальные ошибки уходят в `failed`.
+- Почему здесь: тикет требует, чтобы одна запись не останавливала очистку. Точка сохранения — уже готовая `inSavepoint`.
+- Без него: один отказ снова откатывал бы корзину всего проекта.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Риски и пробелы test-ов: отказ базы вызван триггером в тесте; обрыв соединения посреди очистки не проверялся, он по-прежнему откатывает проект целиком.
+
+## 5. Цепочка слитых контактов стирается один раз
+
+Code: `apps/api/src/trash/purgers.ts:183-199` · key lines: 187, 188, 197
+```ts
+    const expiredIds = new Set(expired.map((row) => row.id))
+    const gone = new Set<string>()
+    return purgeEach(trx, expired, failed, async (contact) => {
+      // Уже стёрт вместе с контактом, в который слит.
+      if (gone.has(contact.id)) return 0
+      const chain = (chains.get(contact.id) ?? []).filter((id) => !gone.has(id))
+      for (const id of chain) {
+        await detachContact(
+          { db: trx, projectId: contact.project_id, actorId: null },
+          id,
+          deals.filter((deal) => deal.primary_contact_id === id).map((deal) => deal.id),
+        )
+      }
+      await purgeRecord(trx, 'contact', contact.id)
+      for (const id of chain) gone.add(id)
+      return chain.filter((id) => expiredIds.has(id)).length
+    })
+```
+- Что делает: перед стиранием контакта снимает со сделок его и всех слитых в него, потом запоминает стёртых. Когда очередь доходит до уже стёртого, он пропускается.
+- Почему здесь: пункт 1 тикета. Функция базы стирает цепочку целиком, поэтому знать о стёртых должна очистка.
+- Без него: сделка, где основным был слитый контакт, теряла бы его без записи в истории.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Риски и пробелы test-ов: сам пропуск страхует и обработка `CL001`, поэтому поломка одной строки 187 тестом не ловится: исход тот же.
+
+## 6. Ошибка видна в итоге запуска
+
+Code: `apps/api/src/trash/purge.ts:61-75` · key lines: 64, 69, 72
+```ts
+  const deleted = await withProject(db, projectId, async (trx) => {
+    const counts: Record<string, number> = {}
+    for (const [entityType, purger] of registry) {
+      counts[entityType] = await purger.purgeExpired(trx, cutoff, failedOf(entityType))
+    }
+    return counts
+  })
+  for (const [entityType, purger] of registry) {
+    await purger.sweep?.(db, projectId, now, failedOf(entityType))
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(failures, `корзина проекта ${projectId}: не стёрто ${failures.length}`)
+  }
+  return deleted
+}
+```
+- Что делает: стирает корзину проекта и фиксирует её, потом запускает уборку хранилища. Были ошибки — бросает их перечень уже после фиксации.
+- Почему здесь: файл назван в тикете. Задача `trash-purge` повторяется, только если запуск завершился ошибкой.
+- Без него: неудача одной записи была бы видна только в журнале процесса.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Риски и пробелы test-ов: если фиксация не удалась, уборки хранилища в этот запуск нет.
+
+## 7. Какие объекты считаются лишними
+
+Code: `apps/api/src/files/orphans.ts:37-45` · key lines: 40, 41, 42
+```ts
+  return withProject(db, projectId, async (trx) => {
+    const { rows } = await sql<{ key: string }>`
+      select k.key from unnest(${keys}::text[]) as k(key)
+      where current_setting('app.project_id', true) = ${projectId}
+        and starts_with(k.key, ${projectId} || '/')
+        and not exists (select from file f where f.storage_key = k.key)
+    `.execute(trx)
+    return rows.map((row) => row.key)
+  })
+```
+- Что делает: называет ключи, у которых в проекте нет строки `file`. Если выставлен другой проект или ключ чужой, не называет ни одного.
+- Почему здесь: роль приложения видит строки только своего проекта. Строка файла по правилу таблицы (миграция 0012) лежит в проекте из ключа, поэтому искать надо в нём.
+- Без него: чужой файл выглядел бы файлом без строки и был бы стёрт.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Риски и пробелы test-ов: чужой ключ проверен; сверку выставленного проекта (строка 40) тестом не вызвать, `withProject` ставит его всегда.
+
+## 8. Свежие объекты не трогаются
+
+Code: `apps/api/src/files/orphans.ts:69-81` · key lines: 72, 80
+```ts
+  try {
+    let batch: string[] = []
+    for await (const { key, writtenAt } of storage.list(projectId)) {
+      if (!(writtenAt < writtenBefore)) continue
+      batch.push(key)
+      if (batch.length < BATCH_SIZE) continue
+      await removeFrom(batch)
+      batch = []
+    }
+    if (batch.length > 0) await removeFrom(batch)
+  } catch (error) {
+    failed(`${projectId}/`, error)
+  }
+```
+- Что делает: пропускает объекты моложе суток, остальные сверяет с базой порциями по 500.
+- Почему здесь: загрузка и перенос из Pipedrive кладут содержимое раньше строки. Сутки названы в поручении к тикету.
+- Без него: очистка могла бы стереть файл, который сейчас загружают.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Риски и пробелы test-ов: каждую ночь читаются все файлы проекта; 50 000 файлов на локальном диске — 1,1 с, сетевое хранилище не измерялось.
+
+## 9. Счёт возвращённых сделок
+
+Code: `apps/api/src/deals/dependents.ts:138-144` · key lines: 143
+```ts
+  await actor.db
+    .updateTable('deal')
+    .set({ trashed_contact_id: null })
+    .where('trashed_contact_id', '=', contactId)
+    .execute()
+  return back.filter((deal) => deal.merged_into_id === null && deal.deleted_at === null).length
+}
+```
+- Что делает: считает только сделки, которые не слиты и не лежат в корзине.
+- Почему здесь: пункт 3 тикета называет этот файл.
+- Без него: ответ на восстановление контакта называл бы сделку, которой пользователь не видит.
+- Требование: [Что сделать](../issues/27-trash-cleanup-skips.md#что-сделать)
+- Риски и пробелы test-ов: на экранах это число пока не показывается.
+
+## 10. Что сознательно не меняли
+
+Срок 30 дней, права, изоляция проектов, порядок блокировок и функция `purge_from_trash` прежние; миграции нет. Удаление содержимого сразу после фиксации осталось, уборка только подбирает неудачи.
+- Требование: [Что не менять](../issues/27-trash-cleanup-skips.md#что-не-менять)
+
+## 11. Как проверено
+
+- До правок: 13 новых тестов из 50 красные, среди них все про восстановление во время ожидания.
+- `pnpm vitest run apps/api/src/trash apps/api/src/storage apps/api/src/deals/without-contact.test.ts apps/api/src/merge` — exit 0.
+- `gate fast` — exit 0. Десять намеренных поломок правил, по одной: девять поймали тесты, десятая не меняет исход (шаг 5).
+- Требование: [Done when](../issues/27-trash-cleanup-skips.md#done-when)
+
+## Проверить себя
+
+1. Почему для поиска строки файла хватает контекста одного проекта, хотя роль приложения чужих строк не видит?
+   - Ответ: Строка может лежать только в проекте, с которого начинается ключ: так проверяет таблица `file`. Запрос сверяет, что выставлен именно он и что ключ его.
+   - Строки: `apps/api/src/files/orphans.ts:37-45`
+2. Сделку восстановили и снова удалили, пока очистка ждала её. Почему мало было поймать `CL001`?
+   - Ответ: Функция базы проверяет только «в корзине», а не срок. Такая сделка в корзине, ошибки не будет, и она стёрлась бы раньше своих 30 дней.
+   - Строки: `apps/api/src/trash/purgers.ts:138-152`
+3. Одна организация не стирается из-за ошибки базы. Что станет с остальной корзиной и с задачей?
+   - Ответ: Остальное стёрто и зафиксировано. Перечень ошибок бросается после фиксации, поэтому задача считается неудачной и повторяется.
+   - Строки: `apps/api/src/trash/purgers.ts:58-75`, `apps/api/src/trash/purge.ts:61-75`
