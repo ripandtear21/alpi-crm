@@ -184,7 +184,7 @@ function linkedAccount(
 /** Учётные записи пользователей Pipedrive `users`, как их найдёт upsertUser; ничего не пишет. */
 export async function findAccounts(
   trx: Transaction<Database>,
-  users: readonly PipedriveUser[],
+  users: readonly Pick<PipedriveUser, 'id' | 'email'>[],
 ): Promise<Map<number, string>> {
   const known = users.flatMap(({ id, email }) => (email === null ? [] : [{ id, email }]))
   if (known.length === 0) return new Map()
