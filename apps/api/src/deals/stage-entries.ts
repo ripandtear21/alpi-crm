@@ -5,6 +5,7 @@ import { type Ctx, fail, type Outcome, ok, typed } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { IdSchema, jsonContent, keyRoute, pathParams, validationHook } from '../openapi/openapi.ts'
 import { type EntityErrorCode, entityFor } from '../timeline/entity.ts'
+import { sameMoment } from './dates.ts'
 
 // Дни сделки на этапах (тикет crm-pipedrive-look/34): `GET /v1/deals/:id/stage-entries` для
 // полосы этапов карточки сделки (apps/web, deal-header.tsx, «N дн. · Этап») и ключа API.
@@ -63,9 +64,10 @@ const DAY_MS = 86_400_000
 type Result<T> = Outcome<T, EntityErrorCode>
 
 /**
- * Дата, с которой сделку закрыли в последний раз, до правок этой даты: по истории от новых строк к
- * старым — «было» каждой правки, до строки самого закрытия (в ней «было» пусто). Правок нет —
- * `current`, дата в сделке.
+ * Дата, с которой сделку закрыли в последний раз, до правок этой даты: от `current`, даты в сделке,
+ * по истории назад — «было» каждой правки, до строки самого закрытия (в ней «было» пусто). Правка,
+ * которая кончилась другой датой, — не о ней: после неё дату записал Pipedrive, мимо этой истории,
+ * и она — уже дата закрытия.
  */
 async function closedAt(
   db: Transaction<Database>,
@@ -75,7 +77,7 @@ async function closedAt(
 ): Promise<Date> {
   const edits = await db
     .selectFrom('change_log')
-    .select('before')
+    .select(['before', 'after'])
     .where('entity_type', '=', 'deal')
     .where('entity_id', '=', dealId)
     .where('field', '=', field)
@@ -84,8 +86,8 @@ async function closedAt(
     .orderBy('id', 'desc')
     .execute()
   let end = current
-  for (const { before } of edits) {
-    if (typeof before !== 'string') break
+  for (const { before, after } of edits) {
+    if (typeof before !== 'string' || typeof after !== 'string' || !sameMoment(end, after)) break
     end = new Date(before)
   }
   return end
@@ -98,7 +100,7 @@ async function stageDays(c: Ctx, id: string): Promise<Result<StageDays[]>> {
   const db = c.get('db')
   const deal = await db
     .selectFrom('deal')
-    .select(['pipeline_id', 'status', 'won_at', 'lost_at'])
+    .select(['pipeline_id', 'won_at', 'lost_at'])
     .where('id', '=', entity.value.id)
     .executeTakeFirstOrThrow()
   const entries = await db

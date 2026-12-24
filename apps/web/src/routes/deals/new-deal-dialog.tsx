@@ -13,8 +13,7 @@ import {
   readRequiredFieldsMissing,
   requiredAlways,
   requiredDrafts,
-  requiredOnStage,
-  requiredOnWin,
+  requiredFor,
   splitByAccess,
 } from '../../components/custom-fields/required-fields.ts'
 import {
@@ -36,7 +35,7 @@ import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
-import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
+import { Field, Input, Select } from '../../ui/field.tsx'
 import { useSearchReady } from '../../use-settled.ts'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './create-attempt.tsx'
 import {
@@ -49,13 +48,7 @@ import {
   type NewDealInput,
   type OrganizationOption,
 } from './deals-api.ts'
-import {
-  LostReasonField,
-  MAX_COMMENT_LENGTH,
-  NO_REASON,
-  reasonInput,
-  reasonMissing,
-} from './lost-dialog.tsx'
+import { LossFields, useLossForm } from './lost-dialog.tsx'
 import { useLostReasonRequired } from './lost-reason-required.ts'
 import { MomentInput, useMomentField } from './moment-field.tsx'
 import { OpenDealsHint } from './open-deals-hint.tsx'
@@ -187,9 +180,6 @@ export function NewDealDialog({
   const [chosenStatus, setStatus] = useState<NewDealStatus>('open')
   const createdAt = useMomentField()
   const wonAt = useMomentField()
-  const lostAt = useMomentField()
-  const [reason, setReason] = useState(NO_REASON)
-  const [comment, setComment] = useState('')
   const dealLabels = useDealLabels(projectId)
   const [error, setError] = useState<FormError | null>(null)
   const [sending, setSending] = useState(false)
@@ -231,11 +221,10 @@ export function NewDealDialog({
   })
   const reasonRequired =
     useLostReasonRequired(projectId, api.lostReasonRequired, status === 'lost').data === true
-  const requiredHere = !pipeline
-    ? []
-    : status === 'won'
-      ? requiredOnWin(dealFieldList, pipeline)
-      : requiredOnStage(dealFieldList, pipeline, stageId)
+  const loss = useLossForm(reasonRequired)
+  const requiredHere = pipeline
+    ? requiredFor(dealFieldList, pipeline, status === 'won' ? { won: true } : { stageId })
+    : []
   const { editable: required, readOnly } = splitByAccess(requiredHere, permissions)
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
@@ -411,14 +400,12 @@ export function NewDealDialog({
       setError({ text: badDate, field: 'expectedCloseDate' })
       return
     }
-    const moments = {
-      createdAt: canEditDeals ? createdAt.read() : '',
-      wonAt: status === 'won' ? wonAt.read() : '',
-      lostAt: status === 'lost' ? lostAt.read() : '',
-    }
-    // Ошибка даты показана у её поля.
-    if (Object.values(moments).includes(null)) return
-    if (status === 'lost' && reasonMissing(reason, reasonRequired)) {
+    // Ошибку даты показывает её поле и берёт фокус: дата создания — последней, она первая в форме.
+    const lossInput = status === 'lost' ? loss.read() : {}
+    const won = status === 'won' ? wonAt.read() : ''
+    const since = canEditDeals ? createdAt.read() : ''
+    if (lossInput === null || won === null || since === null) return
+    if (status === 'lost' && loss.blocked) {
       setError({ text: t('newDeal.reasonRequired') })
       return
     }
@@ -464,10 +451,10 @@ export function NewDealDialog({
       ...(expectedCloseDate !== '' ? { expectedCloseDate } : {}),
       ...(chosenLabelIds.length > 0 ? { labelIds: chosenLabelIds } : {}),
       ...(status === 'open' ? {} : { status }),
-      ...(status === 'lost' ? reasonInput(reason) : {}),
-      ...(status === 'lost' && comment.trim() !== '' ? { lostComment: comment.trim() } : {}),
+      ...lossInput,
       // Пустая дата — «сейчас»: её ставит API.
-      ...Object.fromEntries(Object.entries(moments).filter(([, at]) => at)),
+      ...(won === '' ? {} : { wonAt: won }),
+      ...(since === '' ? {} : { createdAt: since }),
     }
     setSending(true)
     try {
@@ -773,25 +760,7 @@ export function NewDealDialog({
                 </Select>
               </Field>
               {status === 'won' && <MomentInput label={t('newDeal.wonAt')} field={wonAt} />}
-              {status === 'lost' && (
-                <>
-                  <MomentInput label={t('lost.date')} field={lostAt} />
-                  <LostReasonField
-                    groups={lostReasons.data ?? []}
-                    required={reasonRequired}
-                    value={reason}
-                    onChange={setReason}
-                  />
-                  <Field label={t('lost.comment')}>
-                    <Textarea
-                      rows={2}
-                      maxLength={MAX_COMMENT_LENGTH}
-                      value={comment}
-                      onChange={(e) => setComment(e.target.value)}
-                    />
-                  </Field>
-                </>
-              )}
+              {status === 'lost' && <LossFields form={loss} groups={lostReasons.data ?? []} />}
             </div>
           </details>
         )}

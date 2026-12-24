@@ -27,7 +27,7 @@ export function readMoment(value: unknown, path: string, now = Date.now()): Date
 
 ## 3. «Выиграть» с датой
 
-Code: `apps/api/src/deals/deals.ts:1057-1071` · key lines: 1064, 1065, 1068, 1070
+Code: `apps/api/src/deals/deals.ts:1058-1072` · key lines: 1065, 1066, 1069, 1071
 ```ts
 async function winSet(
   ctx: DealContext,
@@ -53,7 +53,7 @@ async function winSet(
 
 ## 4. Создание сразу закрытой
 
-Code: `apps/api/src/deals/deals.ts:639-659` · key lines: 647, 649, 652, 655, 658
+Code: `apps/api/src/deals/deals.ts:639-660` · key lines: 648, 650, 653, 656, 659
 ```ts
 function readClosing(
   ctx: DealContext,
@@ -61,8 +61,9 @@ function readClosing(
   dates: DealFields,
   requirements: StageRequirements,
 ): Result<CloseNewDeal | undefined> {
-  const status = DEAL_STATUSES.find((known) => known === (body.status ?? 'open'))
-  if (status === undefined || body.status === null) return invalid('status')
+  const sent = body.status === undefined ? 'open' : body.status
+  const status = DEAL_STATUSES.find((known) => known === sent)
+  if (status === undefined) return invalid('status')
   const problem = dateStatusProblem(status, dates)
   if (problem) return problem
   const extra = status === 'lost' ? undefined : LOSS_KEYS.find((key) => body[key] !== undefined)
@@ -99,7 +100,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 ## 6. Дни на этапах не меняются
 
-Code: `apps/api/src/deals/stage-entries.ts:70-92` · key lines: 78, 83, 88, 89
+Code: `apps/api/src/deals/stage-entries.ts:72-94` · key lines: 80, 85, 90, 91
 ```ts
 async function closedAt(
   db: Transaction<Database>,
@@ -109,7 +110,7 @@ async function closedAt(
 ): Promise<Date> {
   const edits = await db
     .selectFrom('change_log')
-    .select('before')
+    .select(['before', 'after'])
     .where('entity_type', '=', 'deal')
     .where('entity_id', '=', dealId)
     .where('field', '=', field)
@@ -118,14 +119,14 @@ async function closedAt(
     .orderBy('id', 'desc')
     .execute()
   let end = current
-  for (const { before } of edits) {
-    if (typeof before !== 'string') break
+  for (const { before, after } of edits) {
+    if (typeof before !== 'string' || typeof after !== 'string' || !sameMoment(end, after)) break
     end = new Date(before)
   }
   return end
 }
 ```
-- Что делает: находит в истории дату, с которой сделку закрыли, до всех её правок. На ней кончается последний отрезок на этапе.
+- Что делает: находит в истории дату, с которой сделку закрыли, до всех её правок. На ней кончается последний отрезок на этапе. По истории идёт, только пока правка кончалась той же датой: другую дату записал Pipedrive, мимо этой истории.
 - Почему здесь: пункт 6 тикета: дни на этапах задним числом не пересчитываются. Раньше отрезок кончался датой из самой сделки.
 - Без него: после правки даты выигрыша поменялось бы число дней на последнем этапе.
 - Требование: [Что сделать](../issues/28-deal-dates.md#что-сделать)
@@ -133,7 +134,7 @@ async function closedAt(
 
 ## 7. Отмена изменений ключа возвращает дату, но не статус
 
-Code: `apps/api/src/history/key-undo/fields.ts:138-154` · key lines: 140, 141
+Code: `apps/api/src/history/key-undo/fields.ts:139-155` · key lines: 141, 142
 ```ts
             values.flatMap(({ field, value }): [string, UndoFieldState][] => {
               const now = current.get(id)?.get(field)
@@ -161,7 +162,7 @@ Code: `apps/api/src/history/key-undo/fields.ts:138-154` · key lines: 140, 141
 
 ## 8. Экран: время проекта и «сейчас» по умолчанию
 
-Code: `apps/web/src/routes/deals/moment-field.tsx:21-42` · key lines: 24, 35, 37
+Code: `apps/web/src/routes/deals/moment-field.tsx:25-51` · key lines: 28, 41, 43, 46, 47
 ```tsx
 export function useMomentField(): MomentField {
   const format = useFormat()
@@ -169,7 +170,9 @@ export function useMomentField(): MomentField {
   const [initial] = useState(() => format.toLocalInput(new Date()))
   const [value, setValue] = useState(initial)
   const [error, setError] = useState<string>()
+  const input = useRef<HTMLInputElement>(null)
   return {
+    input,
     value,
     error,
     onValue: (next) => {
@@ -181,12 +184,15 @@ export function useMomentField(): MomentField {
       const problem = dateProblem('datetime-local', value)
       if (problem === null) return format.fromLocalInput(value)
       setError(problem)
+      const section = input.current?.closest('details')
+      if (section) section.open = true
+      input.current?.focus()
       return null
     },
   }
 }
 ```
-- Что делает: показывает текущее время в часовом поясе проекта. Нетронутое поле не отправляется, и время ставит сервер. Введённое переводится в момент времени.
+- Что делает: показывает текущее время в часовом поясе проекта. Нетронутое поле не отправляется, и время ставит сервер. Введённое переводится в момент времени. При ошибке раскрывает свёрнутый раздел и ставит фокус в поле.
 - Почему здесь: пункт 5 тикета просит «сейчас» по умолчанию. Поле одно для окон выигрыша, проигрыша и новой сделки.
 - Без него: открытое на полчаса окно записало бы время открытия, а не нажатия.
 - Требование: [Что сделать](../issues/28-deal-dates.md#что-сделать)
@@ -201,10 +207,11 @@ export function useMomentField(): MomentField {
 
 ## 10. Как проверено
 
-- `pnpm vitest run apps/api/src/deals apps/api/src/history/key-undo/record-fields.test.ts packages/db/src/deal-created-at.test.ts packages/db/src/project-isolation.test.ts` — exit 0, 660 test-ов, один пропущен.
+- `pnpm vitest run apps/api/src/deals apps/api/src/history/key-undo/record-fields.test.ts packages/db/src/deal-created-at.test.ts packages/db/src/project-isolation.test.ts` — exit 0.
 - Экран: файлы сделок, настроек, ленты и форматов — `pnpm vitest run`, exit 0.
 - `gate fast` (lint и typecheck) — exit 0.
-- Восемь намеренных поломок правил по одной — каждую поймал test.
+- Восемь намеренных поломок правил по одной, после доработки ещё шесть — каждую поймал test. Для шестой test дописан: сначала её не ловил ни один.
+- После доработки — `pnpm vitest run` по затронутым файлам API и экрана, exit 0.
 - 24 снимка 390 и 1440 px, светлая и тёмная тема: `.scratch/crm-deals/evidence/28-*`, экран на выдуманных данных без сервера.
 - Не проверено: e2e и экран с живым сервером.
 
@@ -212,10 +219,10 @@ export function useMomentField(): MomentField {
 
 1. Ключ выиграл сделку, потом поправил дату выигрыша. Что вернёт отмена его изменений?
    - Ответ: ничего из этого. До ключа даты не было, сейчас она есть: значит, дата пришла вместе со статусом, а статус отмена не возвращает.
-   - Строки: `apps/api/src/history/key-undo/fields.ts:138-154`
+   - Строки: `apps/api/src/history/key-undo/fields.ts:139-155`
 2. Почему создание сразу выигранной сделки требует права менять сделки, а не только создавать?
    - Ответ: иначе создание обходило бы право, которое спрашивает «выиграть».
-   - Строки: `apps/api/src/deals/deals.ts:639-659`
+   - Строки: `apps/api/src/deals/deals.ts:639-660`
 3. Дату выигрыша перенесли на месяц назад. Почему число дней на последнем этапе прежнее?
    - Ответ: конец отрезка берётся из истории — дата, с которой сделку закрыли, а не дата после правки.
-   - Строки: `apps/api/src/deals/stage-entries.ts:70-92`
+   - Строки: `apps/api/src/deals/stage-entries.ts:72-94`

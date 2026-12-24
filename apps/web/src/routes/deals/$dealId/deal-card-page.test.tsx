@@ -41,6 +41,7 @@ import {
   fakeTask,
   fakeTasksApi,
 } from '../../../components/task-form/fake-tasks-api.ts'
+import { addMonths } from '../../../components/task-form/task-draft.ts'
 import {
   TasksApiProvider,
   tasksQueryKey,
@@ -2965,12 +2966,20 @@ describe('карточка сделки: подсказки задач (тике
     return tasks
   }
 
-  /** Дата YYYY-MM-DD по часам браузера через три месяца (как считает подсказка). */
-  function inThreeMonths(now: Date): string {
-    const at = new Date(now.getFullYear(), now.getMonth() + 3, 1)
-    const last = new Date(at.getFullYear(), at.getMonth() + 1, 0).getDate()
-    const pad = (value: number) => String(value).padStart(2, '0')
-    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(Math.min(now.getDate(), last))}`
+  /** День YYYY-MM-DD в поясе проекта, `days` дней назад. */
+  const projectDay = (days = 0) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(
+      Date.now() - days * 86_400_000,
+    )
+
+  /** «Виграно з датою…» с датой `value` в поясе проекта. */
+  async function winOn(value: string) {
+    fireEvent.click(screen.getByRole('button', { name: 'Інші дії з угодою' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Виграно з датою…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Позначити як виграну' })
+    fireEvent.change(within(dialog).getByLabelText('Дата виграшу'), { target: { value } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Позначити як виграну' }))
+    await screen.findByRole('button', { name: 'Відкрити знову' })
   }
 
   const HINT = 'Запланувати задачу через 3 місяці?'
@@ -2992,12 +3001,38 @@ describe('карточка сделки: подсказки задач (тике
     expect(tasks.calls.create[0]).toMatchObject({
       typeId: TASK_TYPE_ID,
       ownerId: USER_ID,
-      startDate: inThreeMonths(new Date()),
+      startDate: addMonths(projectDay(), 3),
       startTime: null,
       endTime: null,
       dealId: DEAL_ID,
     })
     await waitFor(() => expect(screen.queryByRole('region', { name: HINT })).toBeNull())
+  })
+
+  it('день выигрыша — в поясе проекта, а не браузера (тикет crm-deals/28)', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    try {
+      const tasks = tasksWithTaskType()
+      await renderCard({ tasks })
+      const day = projectDay(1)
+      // В Киеве — уже `day`, в Нью-Йорке — ещё предыдущий день.
+      await winOn(`${day}T00:30`)
+      fireEvent.click(within(await hint()).getByRole('button', { name: 'Запланувати' }))
+      const form = await screen.findByRole('form', { name: 'Нова задача' })
+      await within(form).findByRole('button', { name: 'Задача' })
+      const dialog = form.closest('dialog') as HTMLElement
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Зберегти' }))
+      await waitFor(() => expect(tasks.calls.create).toHaveLength(1))
+      expect(tasks.calls.create[0]?.startDate).toBe(addMonths(day, 3))
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('выигрыш задним числом, три месяца уже прошли — подсказки нет (тикет crm-deals/28)', async () => {
+    await renderCard()
+    await winOn(`${projectDay(100)}T12:30`)
+    expect(screen.queryByRole('region', { name: HINT })).toBeNull()
   })
 
   it('без типа «Задача» — первый тип списка', async () => {

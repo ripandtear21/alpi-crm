@@ -556,6 +556,29 @@ describe('даты сделки', () => {
       await json(await patch(deal.id, { lostAt: ago(8) }))
       expect(await days()).toBe(15)
     })
+
+    it('дату после правок записал Pipedrive, мимо истории правок, — дни считаются до неё', async () => {
+      const deal = await create()
+      await h.owner
+        .updateTable('deal_stage_entry')
+        .set({ entered_at: ago(20.5) })
+        .where('deal_id', '=', deal.id)
+        .execute()
+      const days = async () =>
+        (await json<StageDays[]>(await call('GET', `/v1/deals/${deal.id}/stage-entries`)))[0]?.days
+      await json(await act(deal.id, 'win', { wonAt: ago(10) }))
+      await json(await patch(deal.id, { wonAt: ago(15) }))
+      expect(await days()).toBe(10)
+      await h.owner
+        .updateTable('deal')
+        .set({ won_at: ago(1) })
+        .where('id', '=', deal.id)
+        .execute()
+      expect(await days()).toBe(19)
+      // Проект снова рабочий, дату правят дальше: отсчёт — от даты Pipedrive, не от прежних правок.
+      await json(await patch(deal.id, { wonAt: ago(4) }))
+      expect(await days()).toBe(19)
+    })
   })
 
   it('слияние и его откат: правленые даты у обеих сделок те же', async () => {

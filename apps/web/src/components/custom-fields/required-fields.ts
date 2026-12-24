@@ -39,42 +39,29 @@ export function readRequiredFieldsMissing(
 }
 
 /**
- * Поля сделки, обязательные, чтобы поставить её в воронку `pipeline` на этап `stageId`: «всегда»
- * и «с этапа X», где X не позже выбранного этапа. Только видимые в воронке и не архивные.
+ * Поля сделки, обязательные в воронке `pipeline`, чтобы поставить её на этап `stageId` («всегда» и
+ * «с этапа X», где X не позже выбранного) или выиграть («всегда» и любое правило воронки) — как
+ * StageTarget сервера (apps/api/src/deals/stage-requirements.ts). Только видимые в воронке и не
+ * архивные.
  */
-export function requiredOnStage(
+export function requiredFor(
   fields: readonly FieldDefinitionSummary[],
   pipeline: PipelineSummary,
-  stageId: string,
+  to: { stageId: string } | { won: true },
 ): FieldDefinitionSummary[] {
   const order = (id: string | null) => pipeline.stages.findIndex((stage) => stage.id === id)
-  const target = order(stageId)
   return fields.filter((field) => {
     if (field.archivedAt !== null || field.purgeRequestedAt !== null) return false
     if (!visibleInPipeline(field, pipeline.id)) return false
     if (field.required.mode === 'always') return true
     if (field.required.mode !== 'stages') return false
     const rule = field.required.stages.find((s) => s.pipelineId === pipeline.id)
-    if (!rule || rule.stageId === null) return false
+    if (!rule) return false
+    if ('won' in to) return true
     const from = order(rule.stageId)
+    const target = order(to.stageId)
     return from !== -1 && target !== -1 && from <= target
   })
-}
-
-/** Поля сделки, обязательные при выигрыше: «всегда» и с любым правилом воронки. */
-export function requiredOnWin(
-  fields: readonly FieldDefinitionSummary[],
-  pipeline: PipelineSummary,
-): FieldDefinitionSummary[] {
-  return fields.filter(
-    (field) =>
-      field.archivedAt === null &&
-      field.purgeRequestedAt === null &&
-      visibleInPipeline(field, pipeline.id) &&
-      (field.required.mode === 'always' ||
-        (field.required.mode === 'stages' &&
-          field.required.stages.some((rule) => rule.pipelineId === pipeline.id))),
-  )
 }
 
 /** Поля «всегда» контакта или организации: их форма создания показывает сразу. */

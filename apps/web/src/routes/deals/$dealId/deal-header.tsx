@@ -12,7 +12,6 @@ import {
 import { readRequiredFieldsMissing } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldsDialog } from '../../../components/custom-fields/required-fields-form.tsx'
 import { useProjectCode } from '../../../components/project-switcher/current-project.tsx'
-import { todayIso } from '../../../components/task-form/task-draft.ts'
 import { WonDealHint } from '../../../components/task-form/won-deal-hint.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -60,8 +59,8 @@ export function DealHeader({ card }: { card: DealCardModel }) {
   const [opened, setOpened] = useState<Opened>(null)
   const [error, setError] = useState<unknown>(null)
   const [filling, setFilling] = useState<Filling | null>(null)
-  /** День выигрыша в этой карточке: подсказка «задача через 3 місяці» (тикет crm-tasks/08). */
-  const [wonOn, setWonOn] = useState<string | null>(null)
+  /** Дата выигрыша в этой карточке: подсказка «задача через 3 місяці» (тикет crm-tasks/08). */
+  const [justWonAt, setJustWonAt] = useState<string | null>(null)
   const close = () => setOpened(null)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -127,7 +126,7 @@ export function DealHeader({ card }: { card: DealCardModel }) {
     (wonAt?: string): Placing =>
     async (custom) => {
       const won = await api.win(projectId, id, custom, wonAt)
-      setWonOn(todayIso(won.wonAt ? new Date(won.wonAt) : new Date()))
+      setJustWonAt(won.wonAt)
       return won
     }
 
@@ -226,13 +225,13 @@ export function DealHeader({ card }: { card: DealCardModel }) {
         </p>
       )}
       <ActionError error={error} />
-      {wonOn !== null && deal.status === 'won' && can(card.permissions, 'tasks', 'create') && (
+      {justWonAt !== null && deal.status === 'won' && can(card.permissions, 'tasks', 'create') && (
         <WonDealHint
           projectId={projectId}
           dealId={id}
           ownerId={deal.ownerId ?? card.user.id}
-          wonOn={wonOn}
-          onClose={() => setWonOn(null)}
+          wonAt={justWonAt}
+          onClose={() => setJustWonAt(null)}
         />
       )}
       {opened === 'win' && (

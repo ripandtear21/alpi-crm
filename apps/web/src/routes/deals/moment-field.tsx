@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type RefObject, useRef, useState } from 'react'
 import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Field } from '../../ui/field.tsx'
@@ -10,7 +10,11 @@ export interface MomentField {
   value: string
   onValue: (value: string) => void
   error: string | undefined
-  /** Введённое: момент ISO; '' — «сейчас» (дату ставит API); null — ошибка, она уже у поля. */
+  input: RefObject<HTMLInputElement | null>
+  /**
+   * Введённое: момент ISO; '' — «сейчас» (дату ставит API); null — ошибка: она уже у поля, фокус в
+   * нём, свёрнутый раздел с полем раскрыт.
+   */
   read: () => string | null
 }
 
@@ -24,7 +28,9 @@ export function useMomentField(): MomentField {
   const [initial] = useState(() => format.toLocalInput(new Date()))
   const [value, setValue] = useState(initial)
   const [error, setError] = useState<string>()
+  const input = useRef<HTMLInputElement>(null)
   return {
+    input,
     value,
     error,
     onValue: (next) => {
@@ -36,6 +42,9 @@ export function useMomentField(): MomentField {
       const problem = dateProblem('datetime-local', value)
       if (problem === null) return format.fromLocalInput(value)
       setError(problem)
+      const section = input.current?.closest('details')
+      if (section) section.open = true
+      input.current?.focus()
       return null
     },
   }
@@ -44,7 +53,12 @@ export function useMomentField(): MomentField {
 export function MomentInput({ label, field }: { label: string; field: MomentField }) {
   return (
     <Field label={label} error={field.error}>
-      <DateInput type="datetime-local" value={field.value} onValue={field.onValue} />
+      <DateInput
+        ref={field.input}
+        type="datetime-local"
+        value={field.value}
+        onValue={field.onValue}
+      />
     </Field>
   )
 }

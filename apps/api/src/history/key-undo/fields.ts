@@ -6,6 +6,7 @@ import { contactScopePredicate } from '../../contacts/scope.ts'
 import { DEAL_CURRENCIES, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../../deals/store.ts'
 import { enqueueDuplicateScan } from '../../duplicates/queue.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
+import { isoOrNull } from '../../pipelines/directory.ts'
 import {
   type UndoContext,
   type UndoFieldState,
@@ -59,7 +60,7 @@ interface ColumnField {
   /** Чем читать столбец; по умолчанию — сам столбец. */
   select?: RawBuilder<unknown>
   /** Значение столбца — в том виде, что в истории и ответах API; по умолчанию — как есть. */
-  read?: (raw: unknown) => unknown
+  read?(raw: unknown): unknown
   /** Годится ли прежнее значение из истории: иначе — INVALID_VALUE, поле не трогается. */
   valid(value: unknown): boolean
   /**
@@ -374,15 +375,12 @@ async function contactRefusals(
   }
 }
 
-/** Момент столбца — как в истории и ответах API. */
-const isoTime = (raw: unknown) => (raw === null ? null : new Date(raw as Date).toISOString())
-
 const isMoment = (value: unknown) => typeof value === 'string' && !Number.isNaN(Date.parse(value))
 
 /** Дата выигрыша или проигрыша. */
 const closingDate = (column: string): ColumnField => ({
   column,
-  read: isoTime,
+  read: isoOrNull,
   valid: (value) => value === null || isMoment(value),
   withStatus: true,
 })
@@ -413,7 +411,7 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
       valid: isIdOrNull,
     },
     primaryContactId: { column: 'primary_contact_id', valid: isIdOrNull },
-    createdAt: { column: 'created_at', read: isoTime, valid: isMoment },
+    createdAt: { column: 'created_at', read: isoOrNull, valid: isMoment },
     wonAt: closingDate('won_at'),
     lostAt: closingDate('lost_at'),
   },

@@ -19,11 +19,12 @@ import './kanban.css'
 // Причину можно пропустить (тикет crm-deals/25), кроме проекта, который её требует: там без
 // выбранной причины кнопка недоступна — как и API отвечает 422. Введённый, но не выбранный текст
 // кнопку закрывает всегда: иначе он молча пропал бы. Дата проигрыша — «сейчас», её можно поменять
-// (тикет crm-deals/28). Поле причины — отдельно (LostReasonField): оно же в форме новой сделки.
+// (тикет crm-deals/28). Поля и сборка запроса — отдельно (useLossForm, LossFields): они же в форме
+// новой сделки.
 
 /** Пределы API (apps/api/src/deals/store.ts): свободная причина и комментарий. */
 const MAX_REASON_TEXT_LENGTH = 200
-export const MAX_COMMENT_LENGTH = 2000
+const MAX_COMMENT_LENGTH = 2000
 /** id пункта «Інша причина»: не совпадает ни с одним uuid справочника. */
 const FREE_OPTION_ID = 'free'
 
@@ -45,25 +46,25 @@ export function reasonOptions(groups: LostReasonGroupSummary[]): ComboboxOption[
 const normalize = (text: string) => text.trim().toLocaleLowerCase()
 
 /** Введённое в поле причины: текст и выбранный пункт. */
-export interface ReasonDraft {
+interface ReasonDraft {
   query: string
   choice: Choice | null
 }
 
-export const NO_REASON: ReasonDraft = { query: '', choice: null }
+const NO_REASON: ReasonDraft = { query: '', choice: null }
 
 /** Причину нужно выбрать: проект её требует или текст введён, но пункт не выбран. */
-export const reasonMissing = ({ query, choice }: ReasonDraft, required: boolean) =>
+const reasonMissing = ({ query, choice }: ReasonDraft, required: boolean) =>
   choice === null && (required || query.trim() !== '')
 
 /** Выбранная причина — полями запроса. */
-export function reasonInput({ choice }: ReasonDraft): Omit<LoseInput, 'lostComment' | 'lostAt'> {
+function reasonInput({ choice }: ReasonDraft): Omit<LoseInput, 'lostComment' | 'lostAt'> {
   if (choice === null) return {}
   return choice.kind === 'reason' ? { lostReasonId: choice.id } : { lostReasonText: choice.text }
 }
 
 /** Поле «Причина програшу»: список с поиском и «Інша причина». */
-export function LostReasonField({
+function LostReasonField({
   groups,
   required,
   value: { query, choice },
@@ -119,6 +120,64 @@ export function LostReasonField({
   )
 }
 
+/** Введённое о проигрыше: причина, дата и комментарий. */
+export function useLossForm(reasonRequired: boolean) {
+  const [reason, setReason] = useState(NO_REASON)
+  const [comment, setComment] = useState('')
+  const lostAt = useMomentField()
+  return {
+    reasonRequired,
+    reason,
+    setReason,
+    comment,
+    setComment,
+    lostAt,
+    /** Причину ещё нужно выбрать: отправлять нельзя. */
+    blocked: reasonMissing(reason, reasonRequired),
+    /** Поля запроса; null — ошибка в дате, она уже у поля. */
+    read: (): LoseInput | null => {
+      const at = lostAt.read()
+      if (at === null) return null
+      const note = comment.trim()
+      return {
+        ...reasonInput(reason),
+        ...(note === '' ? {} : { lostComment: note }),
+        ...(at === '' ? {} : { lostAt: at }),
+      }
+    },
+  }
+}
+
+/** Поля проигрыша: причина, дата, комментарий. */
+export function LossFields({
+  form,
+  groups,
+}: {
+  form: ReturnType<typeof useLossForm>
+  groups: LostReasonGroupSummary[]
+}) {
+  const { t } = useTranslation('deals')
+  return (
+    <>
+      <LostReasonField
+        groups={groups}
+        required={form.reasonRequired}
+        value={form.reason}
+        onChange={form.setReason}
+      />
+      <MomentInput label={t('lost.date')} field={form.lostAt} />
+      <Field label={t('lost.comment')}>
+        <Textarea
+          rows={3}
+          maxLength={MAX_COMMENT_LENGTH}
+          value={form.comment}
+          onChange={(event) => form.setComment(event.target.value)}
+        />
+      </Field>
+    </>
+  )
+}
+
 export function LostDialog({
   groups,
   reasonRequired,
@@ -140,22 +199,13 @@ export function LostDialog({
 }) {
   const { t } = useTranslation('deals')
   const formId = useId()
-  const [reason, setReason] = useState(NO_REASON)
-  const [comment, setComment] = useState('')
-  const lostAt = useMomentField()
-  const blocked = reasonMissing(reason, reasonRequired)
+  const form = useLossForm(reasonRequired)
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (blocked) return
-    const at = lostAt.read()
-    if (at === null) return
-    const note = comment.trim()
-    onSubmit({
-      ...reasonInput(reason),
-      ...(note === '' ? {} : { lostComment: note }),
-      ...(at === '' ? {} : { lostAt: at }),
-    })
+    if (form.blocked) return
+    const input = form.read()
+    if (input !== null) onSubmit(input)
   }
 
   return (
@@ -169,7 +219,13 @@ export function LostDialog({
           <Button variant="secondary" onClick={onClose}>
             {t('lost.cancel')}
           </Button>
-          <Button variant="danger-solid" type="submit" form={formId} disabled={blocked} busy={busy}>
+          <Button
+            variant="danger-solid"
+            type="submit"
+            form={formId}
+            disabled={form.blocked}
+            busy={busy}
+          >
             {t('lost.submit')}
           </Button>
         </>
@@ -179,21 +235,7 @@ export function LostDialog({
         <p>{t('lost.loading')}</p>
       ) : (
         <form id={formId} className="kanban-form" onSubmit={submit} noValidate>
-          <LostReasonField
-            groups={groups}
-            required={reasonRequired}
-            value={reason}
-            onChange={setReason}
-          />
-          <MomentInput label={t('lost.date')} field={lostAt} />
-          <Field label={t('lost.comment')}>
-            <Textarea
-              rows={3}
-              maxLength={MAX_COMMENT_LENGTH}
-              value={comment}
-              onChange={(event) => setComment(event.target.value)}
-            />
-          </Field>
+          <LossFields form={form} groups={groups} />
           <p className="ui-field__hint">{t('lost.settingsHint')}</p>
           {error}
         </form>

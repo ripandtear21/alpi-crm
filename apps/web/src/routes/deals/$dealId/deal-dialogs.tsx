@@ -10,7 +10,7 @@ import {
   collectRequired,
   type RequiredFieldProblem,
   requiredDrafts,
-  requiredOnStage,
+  requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldInputs } from '../../../components/custom-fields/required-fields-form.tsx'
@@ -140,7 +140,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   })
   const firstStage = pipeline?.stages[0]?.id
   const { editable: required, readOnly } = splitByAccess(
-    pipeline && firstStage ? requiredOnStage(fields.data ?? [], pipeline, firstStage) : [],
+    pipeline && firstStage ? requiredFor(fields.data ?? [], pipeline, { stageId: firstStage }) : [],
     card.permissions,
   )
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})

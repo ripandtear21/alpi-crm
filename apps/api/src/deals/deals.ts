@@ -642,8 +642,9 @@ function readClosing(
   dates: DealFields,
   requirements: StageRequirements,
 ): Result<CloseNewDeal | undefined> {
-  const status = DEAL_STATUSES.find((known) => known === (body.status ?? 'open'))
-  if (status === undefined || body.status === null) return invalid('status')
+  const sent = body.status === undefined ? 'open' : body.status
+  const status = DEAL_STATUSES.find((known) => known === sent)
+  if (status === undefined) return invalid('status')
   const problem = dateStatusProblem(status, dates)
   if (problem) return problem
   const extra = status === 'lost' ? undefined : LOSS_KEYS.find((key) => body[key] !== undefined)
