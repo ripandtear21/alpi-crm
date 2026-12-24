@@ -1,6 +1,7 @@
 import {
   type AuditEntry,
   isProjectAuditAction,
+  isRequirableSystemField,
   MERGE_UNDO_DAYS,
   PROJECT_AUDIT_ACTIONS,
   type ProjectAuditAction,
@@ -8,6 +9,7 @@ import {
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSystemFieldName } from '../../components/custom-fields/system-fields-form.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -96,6 +98,7 @@ function useSummary() {
   const { t } = useTranslation('audit')
   // Имена массовых операций — те же, что на экране «Історія змін».
   const { t: tHistory } = useTranslation('history')
+  const systemFieldName = useSystemFieldName()
   const format = useFormat()
   /** Дата «с …» из подробностей — по личным настройкам формата; не дата — как есть. */
   const sinceText = (value: unknown): string => {
@@ -288,6 +291,18 @@ function useSummary() {
         }
         if ('archived' in after) {
           changes.push(after.archived === true ? t('summary.archived') : t('summary.restored'))
+        }
+        // Обязательные системные поля сделки в воронке (тикет crm-fields/11).
+        if (Array.isArray(after.requiredFields)) {
+          const fields = after.requiredFields
+            .map((rule: { field?: unknown } | null) => rule?.field)
+            .filter(isRequirableSystemField)
+            .map(systemFieldName)
+          changes.push(
+            fields.length > 0
+              ? t('summary.requiredFields', { fields: fields.join(', ') })
+              : t('summary.requiredFieldsNone'),
+          )
         }
         const name = text(entry.details.name)
         return name !== '' && !('name' in after)

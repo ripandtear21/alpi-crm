@@ -1,4 +1,4 @@
-import { hasPhoneOrEmail, NAMELESS } from '@alpi/shared'
+import { hasPhoneOrEmail, type MissingSystemField, NAMELESS } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
@@ -8,12 +8,15 @@ import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fie
 import type { FieldDraft } from '../../../components/custom-fields/field-values.ts'
 import {
   collectRequired,
+  mergeSystemMissing,
   type RequiredFieldProblem,
+  readRequiredFieldsMissing,
   requiredDrafts,
   requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
 import { RequiredFieldInputs } from '../../../components/custom-fields/required-fields-form.tsx'
+import { useSystemFieldsForm } from '../../../components/custom-fields/system-fields-form.tsx'
 import {
   projectQueryKey,
   useProjectCode,
@@ -28,7 +31,7 @@ import { LostDialog } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
 import { OpenDealsHint } from '../open-deals-hint.tsx'
-import type { CopiedDeal, UpsellInput } from './deal-card-api.ts'
+import { type CopiedDeal, DealCardApiError, type UpsellInput } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
 import type { Placing } from './deal-header.tsx'
@@ -246,6 +249,25 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
   const drafts = { ...requiredDrafts(required), ...edited }
   const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
+  // Обязательные системные поля этапа (тикет crm-fields/11) — из отказа сервера; отвеченные раньше
+  // остаются: их значения уходят и со следующей попыткой.
+  const [missing, setMissing] = useState<readonly MissingSystemField[]>([])
+  // «Перенести товари» сам заполняет обязательные товары. Отказали и с ним — в новую сделку не
+  // перешло ни строки (все товары в архиве): тогда строки нужны из формы.
+  const [nothingCopied, setNothingCopied] = useState(false)
+  const asked =
+    withProducts && !nothingCopied ? missing.filter((field) => field.code !== 'products') : missing
+  const system = useSystemFieldsForm({
+    projectId: card.projectId,
+    missing: asked,
+    deal: {
+      currency: withProducts ? card.deal.currency : 'EUR',
+      primaryContactId: card.deal.primaryContactId,
+    },
+    permissions: card.permissions,
+    members: card.members ?? [],
+    userId: card.user.id,
+  })
   // Как название допродажи по умолчанию в API: «Ім'я Прізвище — допродаж», у сделки без контакта —
   // по организации (тикет crm-deals/21); их нет или не видно — по названию сделки. Введённое пользователем не подменяется. Телефон и email в
   // название не попадают (тикет crm-integrations-api/21): в старых сделках они бывают и в названии.
@@ -274,8 +296,9 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
     // Описания полей ещё грузятся — обязательные поля неизвестны: запрос не уходит.
     if (pipelineId === '' || title.trim() === '' || fields.isPending) return
     const collected = collectRequired(required, drafts)
+    const fill = system.collect()
     setProblems(collected.ok ? {} : collected.problems)
-    if (!collected.ok) return
+    if (!collected.ok || fill === null) return
     setError(null)
     // Допродажа — новая сделка, текущая не меняется: в кэш её не кладём.
     const created: { deal?: CopiedDeal } = {}
@@ -283,6 +306,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
       pipelineId,
       title: title.trim(),
       ...(Object.keys(collected.custom).length > 0 ? { custom: collected.custom } : {}),
+      ...(system.fillable ? { fill } : {}),
       ...(withProducts ? { withProducts } : {}),
     }
     const failure = await card.act(async () => {
@@ -291,8 +315,19 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
       )
       return undefined
     })
-    if (failure || !created.deal) setError(failure)
-    else if (created.deal.notCopied.length > 0) setPartial(created.deal)
+    if (failure || !created.deal) {
+      setError(failure)
+      const refused =
+        failure instanceof DealCardApiError
+          ? readRequiredFieldsMissing(failure.code, failure.details)?.system
+          : undefined
+      if (refused) {
+        setMissing((current) => mergeSystemMissing(current, refused))
+        if (withProducts && refused.some((field) => field.code === 'products')) {
+          setNothingCopied(true)
+        }
+      }
+    } else if (created.deal.notCopied.length > 0) setPartial(created.deal)
     else await open(created.deal.id)
   }
 
@@ -315,7 +350,14 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
     >
       <form id="deal-upsell" className="deal-card__dialog-form" onSubmit={submit}>
         <Field label={t('upsell.pipeline')}>
-          <Select value={pipelineId} onChange={(event) => setPipelineId(event.target.value)}>
+          <Select
+            value={pipelineId}
+            onChange={(event) => {
+              setPipelineId(event.target.value)
+              setMissing([])
+              setNothingCopied(false)
+            }}
+          >
             {pipelines.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
@@ -346,9 +388,10 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             onChange={(event) => setWithProducts(event.target.checked)}
           />
         )}
-        {required.length + readOnly.length > 0 && (
+        {required.length + readOnly.length + asked.length > 0 && (
           <fieldset className="deal-card__required">
             <legend>{t('upsell.required')}</legend>
+            {system.inputs}
             <RequiredFieldInputs
               fields={required}
               readOnly={readOnly}
@@ -399,10 +442,10 @@ export function MoveDialog({
     if (stageId === '') return
     const { api, projectId, deal } = card
     const stage = pipeline?.stages.find((item) => item.id === stageId)
-    const failure = await place(stage?.name ?? '', (custom) =>
+    const failure = await place(stage?.name ?? '', (custom, fill, key) =>
       pipelineId === deal.pipelineId
-        ? api.changeStage(projectId, deal.id, stageId, custom)
-        : api.move(projectId, deal.id, pipelineId, stageId, custom),
+        ? api.changeStage(projectId, deal.id, stageId, custom, fill, key)
+        : api.move(projectId, deal.id, pipelineId, stageId, custom, fill, key),
     )
     if (failure) setError(failure)
     else onClose()

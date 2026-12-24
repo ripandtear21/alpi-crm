@@ -3,6 +3,7 @@ import type {
   KanbanCardFields,
   LostReasonGroupSummary,
   LostReasonSummary,
+  PipelineRequiredFields,
   PipelineSummary,
   ProjectAccess,
   ProjectSettings,
@@ -79,6 +80,14 @@ export interface PipelinesApi {
     pipelineId: string,
     fieldIds: string[],
   ): Promise<KanbanCardFields>
+  /** Обязательные системные поля сделки в воронке (тикет crm-fields/11). */
+  requiredFields(projectId: string, pipelineId: string): Promise<PipelineRequiredFields>
+  /** Заменяет правила воронки целиком. */
+  setRequiredFields(
+    projectId: string,
+    pipelineId: string,
+    rules: PipelineRequiredFields['rules'],
+  ): Promise<PipelineRequiredFields>
   listLostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
   /** Настройка проекта «Вимагати причину програшу» (`GET /project`, тикет crm-deals/25). */
   lostReasonRequired(projectId: string): Promise<boolean>
@@ -148,6 +157,10 @@ export function createPipelinesApi(
       send(projectId, 'GET', `/pipelines/${pipelineId}/card-fields`),
     setCardFields: (projectId, pipelineId, fieldIds) =>
       send(projectId, 'PUT', `/pipelines/${pipelineId}/card-fields`, { fieldIds }),
+    requiredFields: (projectId, pipelineId) =>
+      send(projectId, 'GET', `/pipelines/${pipelineId}/required-fields`),
+    setRequiredFields: (projectId, pipelineId, rules) =>
+      send(projectId, 'PUT', `/pipelines/${pipelineId}/required-fields`, { rules }),
     listLostReasons: (projectId) => send(projectId, 'GET', '/lost-reasons'),
     lostReasonRequired: async (projectId) =>
       (await send<ProjectSettings>(projectId, 'GET', '/project', undefined, '/api'))

@@ -6,7 +6,7 @@ import { type Kysely, sql } from 'kysely'
 // этапа — на «выигрыш» (stage_id null). Зовёт удаление этапа (pipelines/pipelines.ts) до
 // отметки deleted_at, в той же транзакции и с заблокированными воронкой и этапом: база не даёт
 // удалить этап, на который ссылается правило (триггер stage_keep_required_rules,
-// migrations/0016_fields.ts).
+// migrations/0016_fields.ts). Правила системных полей (тикет crm-fields/11, 0089) — так же.
 
 /** Переводит правила с этапа `stageId` на следующий; возвращает, сколько правил переведено. */
 export async function moveRulesOffStage(
@@ -25,10 +25,14 @@ export async function moveRulesOffStage(
     limit 1
   `.execute(db)
   const next = rows[0]?.id ?? null
-  const moved = await db
-    .updateTable('field_required_stage')
-    .set({ stage_id: next })
-    .where('stage_id', '=', stageId)
-    .executeTakeFirst()
-  return Number(moved.numUpdatedRows)
+  let moved = 0
+  for (const table of ['field_required_stage', 'system_field_required_stage'] as const) {
+    const { numUpdatedRows } = await db
+      .updateTable(table)
+      .set({ stage_id: next })
+      .where('stage_id', '=', stageId)
+      .executeTakeFirstOrThrow()
+    moved += Number(numUpdatedRows)
+  }
+  return moved
 }

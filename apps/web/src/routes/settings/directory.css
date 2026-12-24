@@ -173,3 +173,26 @@ li.directory__card--archived {
 .directory__stages tr:has(+ .directory__confirm) td {
   border-bottom: 0;
 }
+
+/* Обязательные системные поля воронки: подпись и список — двумя ровными столбцами, кнопка — под
+   ними. Селекторы сильнее общего правила подписей из settings.css, которое подключается позже. */
+.directory__required {
+  display: grid;
+  gap: var(--s-3);
+  justify-items: start;
+  min-width: 0;
+}
+
+.directory__required fieldset {
+  width: 100%;
+  max-width: 36rem;
+}
+
+.directory .directory__required label.directory__required-field {
+  display: grid;
+  grid-template-columns: minmax(8rem, 2fr) minmax(0, 3fr);
+}
+
+.directory .directory__required .directory__required-field .ui-input {
+  width: 100%;
+}
