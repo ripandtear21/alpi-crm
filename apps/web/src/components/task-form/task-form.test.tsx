@@ -9,7 +9,11 @@ import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
 import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
-import { fakeValueListsApi, listValue } from '../value-lists/fake-value-lists-api.ts'
+import {
+  fakeValueListsApi,
+  listValue,
+  slowValueListsApi,
+} from '../value-lists/fake-value-lists-api.ts'
 import { type ValueListsApi, ValueListsApiProvider } from '../value-lists/value-lists-api.tsx'
 import {
   type FakeTasksApi,
@@ -254,6 +258,29 @@ describe('Форма задачи: запрос создания', () => {
     await userEvent.click(screen.getByLabelText('Позначити як виконане'))
     await screen.findByRole('option', { name: 'Готово' })
     expect(offered()).toEqual(['Не вказано', 'Готово'])
+  })
+
+  it('результаты загружаются — сказано под полем; отказ — ошибка и повтор (тикет crm-tasks/19)', async () => {
+    const { api: values, fail } = slowValueListsApi()
+    renderForm(fakeTasksApi(), {}, undefined, values)
+    await form()
+    await userEvent.click(screen.getByLabelText('Позначити як виконане'))
+    const select = screen.getByLabelText('Результат')
+    expect(within(select).getAllByRole('option')).toHaveLength(1)
+    const loading = screen.getByText('Завантаження…')
+    expect(loading.getAttribute('role')).toBe('status')
+    expect(select.getAttribute('aria-describedby')).toBe(loading.id)
+
+    fail()
+    const alert = await screen.findByText('Не вдалося завантажити список значень.')
+    expect(alert.getAttribute('role')).toBe('alert')
+    expect(select.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(screen.queryByText('Завантаження…')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await within(select).findByRole('option', { name: 'Не відповідає' })).toBeTruthy()
+    expect(screen.queryByText('Не вдалося завантажити список значень.')).toBeNull()
+    expect(select.getAttribute('aria-describedby')).toBeNull()
   })
 
   it('без галочки «виконано» задача остаётся открытой', async () => {

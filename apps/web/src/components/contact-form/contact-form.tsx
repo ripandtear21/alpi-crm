@@ -15,7 +15,7 @@ import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
-import { Field, Input, Select } from '../../ui/field.tsx'
+import { Field, Input } from '../../ui/field.tsx'
 import { fieldsQueryKey } from '../custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldDraft } from '../custom-fields/field-values.ts'
@@ -34,7 +34,7 @@ import {
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
-import { ValueListOptions } from '../value-lists/value-lists-api.tsx'
+import { ValueListSelect } from '../value-lists/value-lists-api.tsx'
 import {
   type ContactInput,
   type ContactRecord,
@@ -402,14 +402,14 @@ export function ContactFormDialog({
           newRow={() => ({ key: nextKey.current++, value: '' })}
         />
         <Field label={t('form.language')}>
-          <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
-            <option value="">{t('form.noLanguage')}</option>
-            <ValueListOptions
-              projectId={projectId}
-              list="contactLanguages"
-              current={contact?.language ?? null}
-            />
-          </Select>
+          <ValueListSelect
+            projectId={projectId}
+            list="contactLanguages"
+            current={contact?.language ?? null}
+            emptyLabel={t('form.noLanguage')}
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+          />
         </Field>
         {shownOrganization ? (
           <div className="record-form__organization">

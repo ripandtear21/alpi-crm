@@ -20,7 +20,7 @@ import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
-import { Field, Input, Select } from '../../ui/field.tsx'
+import { Field, Input } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { PhoneLink } from '../../ui/phone-number.tsx'
 import { FormErrorNotice, useContactError } from '../contact-form/contact-form.tsx'
@@ -37,7 +37,7 @@ import { useOwnerName, useProjectMembers } from '../custom-fields/project-member
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField, PhoneMatchText } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
-import { ValueListOptions, ValueName } from '../value-lists/value-lists-api.tsx'
+import { ValueListSelect, ValueName } from '../value-lists/value-lists-api.tsx'
 import '../contact-form/record-card.css'
 import './record-fields.css'
 
@@ -634,14 +634,15 @@ function LanguageRow({
       onSubmit={submit}
     >
       <Field label={label}>
-        <Select value={draft} onChange={(event) => setDraft(event.target.value)} autoFocus>
-          <option value="">{t('form.noLanguage')}</option>
-          <ValueListOptions
-            projectId={projectId}
-            list="contactLanguages"
-            current={contact.language}
-          />
-        </Select>
+        <ValueListSelect
+          projectId={projectId}
+          list="contactLanguages"
+          current={contact.language}
+          emptyLabel={t('form.noLanguage')}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          autoFocus
+        />
       </Field>
     </EditableRow>
   )

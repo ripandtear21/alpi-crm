@@ -20,7 +20,7 @@ import { useLengthLimit } from '../note-editor/use-length-limit.ts'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { DayColumn, type DayColumnTask } from '../task-calendar/day-column.tsx'
 import { TaskTypeChips } from '../task-type-chips/task-type-chips.tsx'
-import { ValueListOptions } from '../value-lists/value-lists-api.tsx'
+import { ValueListSelect } from '../value-lists/value-lists-api.tsx'
 import { LinkField } from './link-field.tsx'
 import {
   changedFields,
@@ -476,14 +476,14 @@ function TaskFormBody({
           />
           {draft.done && (
             <Field label={t('form.result')}>
-              <Select value={draft.result} onChange={(event) => set('result', event.target.value)}>
-                <option value="">{t('form.resultNone')}</option>
-                <ValueListOptions
-                  projectId={projectId}
-                  list="taskResults"
-                  current={task?.result ?? null}
-                />
-              </Select>
+              <ValueListSelect
+                projectId={projectId}
+                list="taskResults"
+                current={task?.result ?? null}
+                emptyLabel={t('form.resultNone')}
+                value={draft.result}
+                onChange={(event) => set('result', event.target.value)}
+              />
             </Field>
           )}
         </div>

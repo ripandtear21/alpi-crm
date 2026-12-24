@@ -7,6 +7,7 @@ import {
   VALUE_LIST_PATHS,
   type ValueListKey,
 } from '@alpi/shared'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ContactView } from '../contacts/contacts.ts'
 import type { TaskView } from '../tasks/store.ts'
@@ -152,6 +153,44 @@ describe('справочники результатов задач и языко
     return page.data.map((row) => row.id)
   }
 
+  /** Ждёт, пока запрос API не встанет на блокировку: иначе порядок двух транзакций не доказан. */
+  async function waitForLock(): Promise<void> {
+    for (let i = 0; i < 250; i++) {
+      const { rows } = await sql<{ n: number }>`
+        select count(*)::int as n from pg_stat_activity
+        where wait_event_type = 'Lock' and datname = current_database()
+      `.execute(h.owner)
+      if ((rows[0]?.n ?? 0) > 0) return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error('запрос не встал на блокировку')
+  }
+
+  /**
+   * Первая транзакция выполняет `first` и не фиксируется; в это время уходит запрос `second` и ждёт
+   * её. Ответ запроса — после фиксации.
+   */
+  async function whileOpen(
+    first: (trx: ApiHarness['owner']) => Promise<unknown>,
+    second: () => Promise<Response>,
+  ): Promise<Response> {
+    const { answer } = await h.owner.transaction().execute(async (trx) => {
+      await first(trx)
+      const sent = { answer: second() }
+      await waitForLock()
+      return sent
+    })
+    return answer
+  }
+
+  /** Новая запись без значения: таблица и id. Задача — выполненная: результат бывает только у неё. */
+  async function blank(list: ValueListKey) {
+    if (list === 'contactLanguages') return { table: 'contact', id: (await newContact()).id }
+    const { id } = await newTask()
+    await json(await complete(id, null))
+    return { table: 'task', id }
+  }
+
   describe.each(VALUE_LIST_KEYS)('%s', (list) => {
     it('начальный список — прежние значения с прежними кодами, у каждого проекта свой', async () => {
       const values = await all(list)
@@ -253,6 +292,61 @@ describe('справочники результатов задач и языко
         ...taken,
         used: true,
       })
+    })
+
+    it('две транзакции: значение ставят, пока его удаляют или убирают в архив', async () => {
+      const column = sql.ref(list === 'taskResults' ? 'result' : 'language')
+      const put = (record: { table: string; id: string }, code: string) => (trx: ApiHarness['owner']) =>
+        sql`update ${sql.table(record.table)} set ${column} = ${code} where id = ${record.id}`.execute(
+          trx,
+        )
+      const stored = async (record: { table: string; id: string }) => {
+        const { rows } = await sql<{ code: string | null }>`
+          select ${column} as code from ${sql.table(record.table)} where id = ${record.id}
+        `.execute(h.owner)
+        return rows[0]?.code
+      }
+
+      const taken = await create(list)
+      const record = await blank(list)
+      await refused(
+        await whileOpen(put(record, taken.code), () =>
+          call(admin, 'DELETE', `${base(list)}/${taken.id}`),
+        ),
+        409,
+        { code: 'VALUE_IN_USE' },
+      )
+      expect(await stored(record)).toBe(taken.code)
+      expect((await all(list)).find((value) => value.id === taken.id)?.used).toBe(true)
+
+      // Архив ждёт запись и проходит: значение у неё остаётся.
+      const later = await create(list)
+      const other = await blank(list)
+      const archived = await json<ListValue>(
+        await whileOpen(put(other, later.code), () =>
+          call(admin, 'PUT', `${base(list)}/${later.id}`, { archived: true }),
+        ),
+      )
+      expect(archived.archivedAt).not.toBeNull()
+      expect(archived.used).toBe(true)
+      expect(await stored(other)).toBe(later.code)
+    })
+
+    it('две транзакции: значение убирают в архив, пока его ставят, — запись отказана', async () => {
+      const value = await create(list)
+      const { id } = await blank(list)
+      const res = await whileOpen(
+        (trx) =>
+          sql`update ${sql.table(VALUE_LISTS[list].table)} set archived_at = now() where id = ${value.id}`.execute(
+            trx,
+          ),
+        () =>
+          list === 'taskResults'
+            ? complete(id, value.code)
+            : call(admin, 'PATCH', `/contacts/${id}`, { language: value.code }),
+      )
+      await refused(res, 422, ARCHIVED[list])
+      expect((await all(list)).find((item) => item.id === value.id)?.used).toBe(false)
     })
 
     it('архивное: у записи остаётся, отбор его находит, новой записи — 422; неизвестное — 400', async () => {

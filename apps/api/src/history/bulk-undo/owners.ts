@@ -1,4 +1,4 @@
-import { can, isListValueCode } from '@alpi/shared'
+import { can } from '@alpi/shared'
 import { sql } from 'kysely'
 import { emitTaskEvent } from '../../events/task-events.ts'
 import { isoOrNull } from '../../pipelines/directory.ts'
@@ -89,15 +89,14 @@ const TASK_FIELDS_UNDO_PART = columnFieldsPart({
     startTime: timeField('start_time'),
     endDate: dateField('end_date'),
     endTime: timeField('end_time'),
-    // Операция только отмечала выполненной: прежде отметки и её автора не было. Результат ключ мог
-    // сменить и у выполненной: прежний возвращается (тикет crm-tasks/19).
+    // Операция только отмечала выполненной: прежде отметки, её автора и результата не было.
     doneAt: {
       column: 'done_at',
       read: isoOrNull,
       valid: (value) => value === null,
       alongside: sql`done_by = null`,
     },
-    result: { column: 'result', valid: (value) => value === null || isListValueCode(value) },
+    result: { column: 'result', valid: (value) => value === null },
   },
   bulkLinked: [
     ['startDate', 'startTime', 'endDate', 'endTime'],

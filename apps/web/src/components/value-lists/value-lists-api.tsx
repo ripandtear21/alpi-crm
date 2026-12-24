@@ -7,7 +7,10 @@ import {
   type ValueListKey,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
-import { createContext, type ReactNode, use } from 'react'
+import { type ComponentProps, createContext, type ReactNode, use, useId, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '../../ui/button.tsx'
+import { Select } from '../../ui/field.tsx'
 import { useFieldLocale } from '../custom-fields/field-editor.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
@@ -136,7 +139,8 @@ export interface ValueListView {
 
 /**
  * Значения справочника проекта на языке интерфейса. Пока справочник не пришёл (или закрыт), названия —
- * начальные, а выбрать можно только то, что уже стоит у записи.
+ * начальные, а выбрать можно только то, что уже стоит у записи: о загрузке и отказе говорит
+ * ValueListSelect.
  */
 export function useValueList(projectId: string, list: ValueListKey): ValueListView {
   const locale = useFieldLocale()
@@ -161,23 +165,66 @@ export function useValueList(projectId: string, list: ValueListKey): ValueListVi
   }
 }
 
-/** Пункты `<Select>` для записи, где сейчас стоит `current`. */
-export function ValueListOptions({
+/**
+ * Выбор значения для записи, где сейчас стоит `current`. Пока справочника нет, под полем сказано,
+ * что он загружается или не загрузился, с повтором: иначе короткий список приняли бы за полный.
+ */
+export function ValueListSelect({
   projectId,
   list,
   current,
+  emptyLabel,
+  ...props
 }: {
   projectId: string
   list: ValueListKey
   current: string | null
-}) {
-  return useValueList(projectId, list)
-    .options(current)
-    .map(({ value, label }) => (
-      <option key={value} value={value}>
-        {label}
-      </option>
-    ))
+  /** Пункт «не выбрано». */
+  emptyLabel: string
+} & Omit<ComponentProps<typeof Select>, 'children' | 'ref' | 'aria-describedby'>) {
+  const { t } = useTranslation()
+  const noteId = useId()
+  const select = useRef<HTMLSelectElement>(null)
+  const { data, isError, refetch } = useValueListQuery(projectId, list)
+  const { options } = useValueList(projectId, list)
+  const loaded = data !== undefined
+  return (
+    <>
+      <Select ref={select} aria-describedby={loaded ? undefined : noteId} {...props}>
+        <option value="">{emptyLabel}</option>
+        {options(current).map(({ value, label }) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
+      </Select>
+      {!loaded && !isError && (
+        <span id={noteId} className="ui-field__hint" role="status">
+          {t('ui.loading')}
+        </span>
+      )}
+      {!loaded && isError && (
+        <span>
+          <span id={noteId} className="ui-field__error" role="alert">
+            {t('valueList.loadFailed')}
+          </span>{' '}
+          <Button
+            variant="quiet"
+            size="sm"
+            // Кнопка исчезает после нажатия. Фокус остаётся у поля: уйди он из ячейки списка, она
+            // сохранилась бы и закрылась (inline-cell.tsx).
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              select.current?.focus()
+              void refetch()
+            }}
+          >
+            {t('valueList.retry')}
+          </Button>
+        </span>
+      )}
+    </>
+  )
 }
 
 /** Название значения по коду: строки ленты и истории. */

@@ -27,6 +27,30 @@ export function listValue(overrides: Partial<ListValue> & Pick<ListValue, 'code'
 export const starterValues = (list: ValueListKey): ListValue[] =>
   STARTER_VALUES[list].map((value, index) => listValue({ ...value, position: index + 1 }))
 
+/**
+ * Справочники, первый запрос которых не завершается, пока не позовут `fail` — отказ сервера;
+ * следующие отвечают сразу.
+ */
+export function slowValueListsApi(): { api: ValueListsApi; fail: () => void } {
+  const api = fakeValueListsApi()
+  const list = api.list
+  const asked = new Set<ValueListKey>()
+  const waiting: (() => void)[] = []
+  api.list = (projectId, key) => {
+    if (asked.has(key)) return list(projectId, key)
+    asked.add(key)
+    return new Promise((_, reject) => {
+      waiting.push(() => reject(new ValueListsApiError(500, '')))
+    })
+  }
+  return {
+    api,
+    fail: () => {
+      for (const refuse of waiting) refuse()
+    },
+  }
+}
+
 export interface FakeValueListsApi extends ValueListsApi {
   values: Record<ValueListKey, ListValue[]>
   /** Изменения, которые ушли, по порядку. */

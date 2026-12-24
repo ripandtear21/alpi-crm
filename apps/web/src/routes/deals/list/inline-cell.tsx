@@ -45,7 +45,7 @@ import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
 import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
-import { ValueListOptions } from '../../../components/value-lists/value-lists-api.tsx'
+import { ValueListSelect } from '../../../components/value-lists/value-lists-api.tsx'
 import { useOfflineText } from '../../../offline.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Input, Select } from '../../../ui/field.tsx'
@@ -921,19 +921,16 @@ export function useRecordInlineEdit({
       return {
         initial: row.language ?? '',
         input: (draft, set) => (
-          <Select
+          <ValueListSelect
+            projectId={projectId}
+            list="contactLanguages"
+            current={row.language}
+            emptyLabel={tCard('form.noLanguage')}
             size="sm"
             aria-label={label}
             value={asText(draft)}
             onChange={(event) => set(event.target.value)}
-          >
-            <option value="">{tCard('form.noLanguage')}</option>
-            <ValueListOptions
-              projectId={projectId}
-              list="contactLanguages"
-              current={row.language}
-            />
-          </Select>
+          />
         ),
         save: (draft) => save({ language: asText(draft) || null }),
       }

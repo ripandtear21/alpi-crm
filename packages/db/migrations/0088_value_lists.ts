@@ -14,6 +14,10 @@ import { type Kysely, sql } from 'kysely'
 //   владельца. Такое значение не удаляется, только уходит в архив (приложение удаляет строки без
 //   отметки): его название нужно истории, а отмена изменений и отмена слияния могут его вернуть.
 //   У прежних значений отметка — по записям (и в корзине, и слитым) и по истории изменений.
+// - Блокировки. История — самая большая таблица, поэтому она читается до первой блокировки задач и
+//   контактов; под блокировкой каждая из них просматривается дважды: отметка и проверка внешнего
+//   ключа. NOT VALID с отдельной VALIDATE ждать меньше не даёт: мигратор ведёт все миграции одной
+//   транзакцией, и блокировка держится до её конца.
 // - Откат: значение с новым кодом прежняя схема не примет, поэтому откат с ним отказывает и ничего не
 //   меняет. Новые названия, порядок и архив прежних значений уходят вместе со справочниками.
 
@@ -70,8 +74,6 @@ const codes = ({ values }: List) => sql.join(values.map(([code]) => sql.lit(code
 export async function up(db: Kysely<unknown>): Promise<void> {
   for (const list of LISTS) {
     const table = sql.table(list.table)
-    const used = sql.table(list.used.table)
-    const column = sql.ref(list.used.column)
     await sql`
       create table ${table} (
         id uuid primary key default gen_random_uuid(),
@@ -100,19 +102,41 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       order by p.id, s.position
     `.execute(db)
     await sql`
-      with used as (
-        select project_id, ${column} as code from ${used} where ${column} is not null
-        union
-        select l.project_id, v.code from change_log l
-          cross join lateral (values (l.before #>> '{}'), (l.after #>> '{}')) as v (code)
-          where l.entity_type = ${sql.lit(list.used.table)} and l.field = ${sql.lit(list.used.field)}
-            and v.code is not null
-      )
       update ${table} t set first_used_at = now()
-        from used where used.project_id = t.project_id and used.code = t.code
+        from (
+          select distinct l.project_id, v.code from change_log l
+            cross join lateral (values (l.before #>> '{}'), (l.after #>> '{}')) as v (code)
+            where l.entity_type = ${sql.lit(list.used.table)}
+              and l.field = ${sql.lit(list.used.field)} and v.code is not null
+        ) used
+        where used.project_id = t.project_id and used.code = t.code
     `.execute(db)
 
+    await sql`alter table ${table} enable row level security`.execute(db)
+    await sql`
+      create policy project_isolation on ${table}
+        using (project_id = nullif(current_setting('app.project_id', true), '')::uuid)
+        with check (project_id = nullif(current_setting('app.project_id', true), '')::uuid)
+    `.execute(db)
+    await sql`grant select, delete on ${table} to alpi_app`.execute(db)
+    await sql`grant insert (${sql.raw(INSERTABLE)}) on ${table} to alpi_app`.execute(db)
+    await sql`grant update (${sql.raw(UPDATABLE)}) on ${table} to alpi_app`.execute(db)
+  }
+
+  for (const list of LISTS) {
+    const table = sql.table(list.table)
+    const used = sql.table(list.used.table)
+    const column = sql.ref(list.used.column)
+    // Отсюда и до конца транзакции записи `used` ждут. Отметка по ним — уже под блокировкой: значение,
+    // которое записали во время чтения истории, она не пропустит.
     await sql`alter table ${used} drop constraint ${sql.id(list.check)}`.execute(db)
+    await sql`
+      update ${table} t set first_used_at = now()
+        from (
+          select distinct project_id, ${column} as code from ${used} where ${column} is not null
+        ) used
+        where used.project_id = t.project_id and used.code = t.code and t.first_used_at is null
+    `.execute(db)
     await sql`
       alter table ${used} add constraint ${sql.id(`${list.table}_fkey`)}
         foreign key (project_id, ${column}) references ${table} (project_id, code)
@@ -138,16 +162,6 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       create trigger ${sql.id(mark)} after insert or update of ${column} on ${used}
         for each row when (new.${column} is not null) execute function ${sql.id(mark)}()
     `.execute(db)
-
-    await sql`alter table ${table} enable row level security`.execute(db)
-    await sql`
-      create policy project_isolation on ${table}
-        using (project_id = nullif(current_setting('app.project_id', true), '')::uuid)
-        with check (project_id = nullif(current_setting('app.project_id', true), '')::uuid)
-    `.execute(db)
-    await sql`grant select, delete on ${table} to alpi_app`.execute(db)
-    await sql`grant insert (${sql.raw(INSERTABLE)}) on ${table} to alpi_app`.execute(db)
-    await sql`grant update (${sql.raw(UPDATABLE)}) on ${table} to alpi_app`.execute(db)
   }
 
   const inserts = LISTS.map(
