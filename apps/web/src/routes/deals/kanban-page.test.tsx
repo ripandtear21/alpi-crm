@@ -1372,7 +1372,7 @@ describe('форма «+ Угода»', () => {
     expect(api.deals.filter((deal) => deal.primaryContactId === markoId)).toHaveLength(2)
   })
 
-  it('«чужой клиент» — «клієнт уже в роботі у <менеджер>», без контакта — не отправляется', async () => {
+  it('без контакта не отправляется; отказ API — текстом в форме', async () => {
     const api = fakeDealsApi()
     const form = await openForm(api)
     fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
@@ -1381,16 +1381,14 @@ describe('форма «+ Угода»', () => {
     )
     expect(api.calls).toEqual([])
 
-    api.failNext = new DealsApiError(409, 'CONTACT_OUT_OF_SCOPE', { managerName: 'Марія Бондар' })
+    api.failNext = new DealsApiError(403, 'PERMISSION_DENIED')
     fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
     fireEvent.change(within(form).getByRole('textbox', { name: "Ім'я" }), {
       target: { value: 'Петро' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
     await waitFor(() =>
-      expect(within(form).getByRole('alert').textContent).toBe(
-        'Клієнт уже в роботі у Марія Бондар.',
-      ),
+      expect(within(form).getByRole('alert').textContent).toBe('Немає права на цю дію з угодою.'),
     )
   })
 

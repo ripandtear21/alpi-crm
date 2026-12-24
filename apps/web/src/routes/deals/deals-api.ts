@@ -139,6 +139,7 @@ export interface ContactOption {
   firstName: string
   lastName: string | null
   phones: string[]
+  emails?: string[]
   /**
    * Организация контакта (ContactView API): окно «Нова угода» подставляет её в сделку. Нет
    * поля — организация неизвестна (контакт передан без неё), как null.

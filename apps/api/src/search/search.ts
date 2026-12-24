@@ -1,10 +1,10 @@
 import type { Database } from '@alpi/db'
-import { can, internationalPhone, isPhoneLike, phoneSearchDigits, type Scope } from '@alpi/shared'
+import { can, type Scope } from '@alpi/shared'
 import { Hono } from 'hono'
-import { type Kysely, type RawBuilder, sql } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
 import { type Ctx, fail, likePattern, refuse } from '../contacts/http.ts'
-import { withPhoneKey } from '../contacts/phones.ts'
+import { keysOfContacts, plainKeys } from '../contacts/keys.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealInScope } from '../deals/scope.ts'
 import type { DealStatus } from '../deals/store.ts'
@@ -13,6 +13,19 @@ import type { PermissionsEnv } from '../middleware/permissions.ts'
 import { isoOrNull } from '../pipelines/directory.ts'
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
+import {
+  type ContactMatch,
+  candidates,
+  contactCandidates,
+  contactsQuery,
+  GROUP_SIZE,
+  MAX_QUERY_LENGTH,
+  MIN_QUERY_LENGTH,
+  parseMatch,
+  rankedRows,
+  type TextMatches,
+  textMatch,
+} from './match.ts'
 
 // Быстрый поиск (тикет crm-deals/08; spec.md MVP, раздел 5.4): `GET /v1/search?q=…` (снаружи —
 // /api/v1/search) по сделкам, контактам и организациям текущего проекта. Ничего не меняет и
@@ -42,25 +55,11 @@ import { PROJECT_TEAMS, resolveViewer, type Viewer } from '../roles/scope.ts'
 //   контакты — охват чтения контактов (contacts/scope.ts), организации — право «смотреть».
 //   Скрытое не попадает ни в выдачу, ни в признак «есть ещё»: берётся GROUP_SIZE + 1 строк уже
 //   после охвата. Корзина не находится; архивные сделки находятся с отметкой archivedAt.
-
-/** Короче — пустой ответ. */
-const MIN_QUERY_LENGTH = 2
-/** Длиннее — 400: строка поиска в шапке столько не вводит. */
-const MAX_QUERY_LENGTH = 200
-/** Сколько результатов в группе. */
-const GROUP_SIZE = 10
-/**
- * Порог оператора <% (pg_trgm.word_similarity_threshold) на время запроса. Стандартный 0.6
- * не находит часть фамилии с одной опечаткой в середине: «Вигоданенк» к «Вигаданенко» — 0.5,
- * «Ковеленк» к «Коваленко» — 0.55. При 0.4 непохожее остаётся за порогом («Петренко» к
- * «Вигаданенко» — 0.3), а выше в выдаче всё равно стоят более похожие.
- */
-const WORD_SIMILARITY_THRESHOLD = 0.4
-/**
- * Ступени сильной похожести до полного поиска: 1 — запрос стоит в тексте целыми словами; 0.66 —
- * начало слова от двух букв (у него похожесть от 2/3).
- */
-const STRONG_SIMILARITIES = [1, 0.66] as const
+// - `deals_by_contact=true` — выбор сделки в окне слияния (тикет crm-deals/19): телефон и email ищут
+//   ещё и сделки — по основному контакту (dealsOfContactsQuery), а у найденных сделок приходит этот
+//   контакт с номерами. Шапка параметра не шлёт: там клиент — отдельной группой. Контакт вне охвата
+//   или без права «контакты: смотреть» сделку не находит и в ответе не назван: иначе по ответу
+//   узнали бы его номер.
 
 /** Группа результатов одного типа. */
 export interface SearchGroup<T> {
@@ -75,6 +74,16 @@ export interface DealHit {
   status: DealStatus
   /** Отметка архива; null — не в архиве. */
   archivedAt: string | null
+  /** Только с `deals_by_contact`: основной контакт; null — вне охвата или нет права. */
+  contact?: DealContact | null
+}
+
+export interface DealContact {
+  firstName: string
+  lastName: string | null
+  /** Как введены, основной — первым. */
+  phones: string[]
+  emails: string[]
 }
 
 export interface ContactHit {
@@ -96,31 +105,17 @@ export interface SearchResponse {
 }
 
 /**
- * Что ищем: `q` — запрос как есть; текст (подстрока `pattern` для ILIKE), email или телефон.
- * `pipedriveId` — номер сделки Pipedrive (тикет crm-pipedrive-sync/03): запрос — только цифры или
- * «#» и цифры; null — запрос не номер.
+ * Что ищем: вид запроса (match.ts) и `pipedriveId` — номер сделки Pipedrive (тикет
+ * crm-pipedrive-sync/03): запрос — только цифры или «#» и цифры; null — запрос не номер.
  */
-export type SearchQuery = { q: string; pipedriveId: number | null } & (
-  | { kind: 'text'; pattern: string }
-  | { kind: 'email'; pattern: string }
-  | { kind: 'phone'; key: string }
-  | { kind: 'phone-digits'; pattern: string }
-)
+export type SearchQuery = ContactMatch & { pipedriveId: number | null }
 
 /** Номер сделки Pipedrive в строке поиска: цифры, можно с «#» впереди. */
 const PIPEDRIVE_NUMBER = /^#?(\d+)$/
 
 export function parseQuery(q: string): SearchQuery {
   const digits = PIPEDRIVE_NUMBER.exec(q)?.[1]
-  const pipedriveId = digits === undefined ? null : pipedriveNumber(digits)
-  if (q.includes('@'))
-    return { q, pipedriveId, kind: 'email', pattern: likePattern(q.toLowerCase()) }
-  if (isPhoneLike(q)) {
-    const key = internationalPhone(q)
-    if (key !== null) return { q, pipedriveId, kind: 'phone', key }
-    return { q, pipedriveId, kind: 'phone-digits', pattern: likePattern(phoneSearchDigits(q)) }
-  }
-  return { q, pipedriveId, kind: 'text', pattern: likePattern(q) }
+  return { ...parseMatch(q), pipedriveId: digits === undefined ? null : pipedriveNumber(digits) }
 }
 
 const empty = <T>(): SearchGroup<T> => ({ items: [], hasMore: false })
@@ -129,47 +124,7 @@ function group<T>(rows: T[]): SearchGroup<T> {
   return { items: rows.slice(0, GROUP_SIZE), hasMore: rows.length > GROUP_SIZE }
 }
 
-/** Подзапрос id кандидатов из представления `view` (столбцы id, text) по условию `match`. */
-function candidates(view: string, match: RawBuilder<unknown>) {
-  return sql<string>`(select id from ${sql.table(view)} where ${match} offset 0)`
-}
-
-/** Какие совпадения текста ищутся: все или только похожие не меньше порога pg_trgm. */
-export type TextMatches = 'all' | 'similar'
-
-/**
- * Текст похож на запрос `q`: подстрока `pattern` или похожие слова (индекс gin_trgm_ops);
- * `similar` — только похожие слова: подстрока бывает похожа меньше порога.
- */
-function textMatch(q: string, pattern: string, matches: TextMatches) {
-  return matches === 'similar' ? sql`${q} <% text` : sql`(text ilike ${pattern} or ${q} <% text)`
-}
-
-/** Порог оператора <% — до следующего вызова, не дольше транзакции (третий аргумент true). */
-export async function setSimilarityThreshold(db: Kysely<Database>, threshold: number) {
-  await sql`select set_config('pg_trgm.word_similarity_threshold', ${String(threshold)}, true)`.execute(
-    db,
-  )
-}
-
-/**
- * Первые строки поиска по тексту: ступенями, от сильно похожих ко всем. `build` строит запрос
- * группы — он упорядочен по похожести, до GROUP_SIZE + 1 строк. Полная группа на ступени — ответ.
- */
-export async function rankedRows<T>(
-  db: Kysely<Database>,
-  build: (matches: TextMatches) => { execute(): Promise<T[]> },
-): Promise<T[]> {
-  for (const threshold of STRONG_SIMILARITIES) {
-    await setSimilarityThreshold(db, threshold)
-    const rows = await build('similar').execute()
-    if (rows.length > GROUP_SIZE) return rows
-  }
-  await setSimilarityThreshold(db, WORD_SIMILARITY_THRESHOLD)
-  return build('all').execute()
-}
-
-const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.last_name, '')`
+const DEAL_COLUMNS = ['id', 'title', 'status', 'archived_at', 'primary_contact_id'] as const
 
 /** Ищутся ли сделки: по тексту и по номеру Pipedrive; у email и телефона — нет. */
 const searchesDeals = (query: SearchQuery) => query.kind === 'text' || query.pipedriveId !== null
@@ -189,7 +144,7 @@ export function dealsQuery(
   // номера.
   let ordered = db
     .selectFrom('deal')
-    .select(['id', 'title', 'status', 'archived_at'])
+    .select(DEAL_COLUMNS)
     .where('id', 'in', linked === null ? titled : sql<string>`(${titled} union ${linked})`)
     .where('deleted_at', 'is', null)
     // Слитая сделка скрыта (тикет crm-intake/02).
@@ -204,38 +159,68 @@ export function dealsQuery(
     .limit(GROUP_SIZE + 1)
 }
 
-export function contactsQuery(
+/**
+ * Сделки по телефону или email основного контакта, новые сверху; ещё — с этими цифрами в названии
+ * и сделка по номеру Pipedrive (первой). `contacts` — охват чтения контактов; null — права нет.
+ */
+export function dealsOfContactsQuery(
   db: Kysely<Database>,
   query: SearchQuery,
+  scopes: { deals: Scope; contacts: Scope | null },
+  viewer: Viewer,
+) {
+  const linked = query.pipedriveId === null ? null : pipedriveLinked('deal', query.pipedriveId)
+  let found = sql`${candidates('deal_search', sql`text ilike ${likePattern(query.q)}`)}`
+  if (linked !== null) found = sql`${found} union ${linked}`
+  if (scopes.contacts !== null) {
+    const contactScope = scopes.contacts
+    const contacts = db
+      .selectFrom('contact')
+      .select('id')
+      .where('id', 'in', contactCandidates(query))
+      .where('deleted_at', 'is', null)
+      .where((eb) => contactScopePredicate(eb, contactScope, viewer))
+    found = sql`${found} union (select d.id from deal d where d.primary_contact_id in ${contacts})`
+  }
+  let ordered = db
+    .selectFrom('deal')
+    .select(DEAL_COLUMNS)
+    .where('id', 'in', sql<string>`(${found})`)
+    .where('deleted_at', 'is', null)
+    .where('merged_into_id', 'is', null)
+    .where(dealInScope(sql.ref('deal.owner_id'), scopes.deals, viewer))
+  if (linked !== null) ordered = ordered.orderBy(sql`deal.id in ${linked}`, 'desc')
+  return ordered
+    .orderBy('created_at', 'desc')
+    .orderBy('id')
+    .limit(GROUP_SIZE + 1)
+}
+
+/** Основные контакты сделок с номерами и email: только в охвате чтения `scope`. */
+async function contactsOfDeals(
+  db: Kysely<Database>,
+  ids: readonly string[],
   scope: Scope,
   viewer: Viewer,
-  matches: TextMatches = 'all',
-) {
-  const ids =
-    query.kind === 'text'
-      ? candidates('contact_search', textMatch(query.q, query.pattern, matches))
-      : query.kind === 'email'
-        ? candidates('contact_email_search', sql`text like ${query.pattern}`)
-        : query.kind === 'phone-digits'
-          ? candidates('contact_phone_search', sql`text like ${query.pattern}`)
-          : // Полный номер — точное равенство: обычный индекс contact_phone_key_idx работает и под
-            // политикой.
-            withPhoneKey(query.key)
-  let ordered = db
+): Promise<Map<string, DealContact>> {
+  if (ids.length === 0) return new Map()
+  const rows = await db
     .selectFrom('contact')
     .select(['id', 'first_name', 'last_name'])
     .where('id', 'in', ids)
     .where('deleted_at', 'is', null)
     .where((eb) => contactScopePredicate(eb, scope, viewer))
-  // Телефон и email совпадают целиком или подстрокой — похожесть имени тут ни при чём.
-  if (query.kind === 'text') {
-    ordered = ordered.orderBy(sql`word_similarity(${query.q}, ${CONTACT_NAME})`, 'desc')
-  }
-  return ordered
-    .orderBy('first_name')
-    .orderBy('last_name')
-    .orderBy('id')
-    .limit(GROUP_SIZE + 1)
+    .execute()
+  const keys = await keysOfContacts(
+    db,
+    rows.map((row) => row.id),
+  )
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      { firstName: row.first_name, lastName: row.last_name, ...plainKeys(keys.get(row.id)) },
+    ]),
+  )
 }
 
 export function organizationsQuery(
@@ -258,7 +243,11 @@ export function organizationsQuery(
     .limit(GROUP_SIZE + 1)
 }
 
-async function search(c: Ctx, query: SearchQuery): Promise<SearchResponse | null> {
+async function search(
+  c: Ctx,
+  query: SearchQuery,
+  dealsByContact: boolean,
+): Promise<SearchResponse | null> {
   const db = c.get('db')
   const userId = c.get('session').user.id
   const access =
@@ -268,14 +257,32 @@ async function search(c: Ctx, query: SearchQuery): Promise<SearchResponse | null
   const { permissions } = access
   const viewer = await resolveViewer(db, userId, PROJECT_TEAMS)
   const { deals, contacts } = permissions.scopes
+  const seesContacts = can(permissions, 'contacts', 'view')
 
   // Запросы идут по очереди: у транзакции проекта одно соединение.
-  const dealRows =
-    can(permissions, 'deals', 'view') && searchesDeals(query)
-      ? await rankedRows(db, (matches) => dealsQuery(db, query, deals.read, viewer, matches))
-      : []
+  const dealRows = !can(permissions, 'deals', 'view')
+    ? []
+    : dealsByContact && query.kind !== 'text'
+      ? await dealsOfContactsQuery(
+          db,
+          query,
+          { deals: deals.read, contacts: seesContacts ? contacts.read : null },
+          viewer,
+        ).execute()
+      : searchesDeals(query)
+        ? await rankedRows(db, (matches) => dealsQuery(db, query, deals.read, viewer, matches))
+        : []
+  const dealContacts =
+    dealsByContact && seesContacts
+      ? await contactsOfDeals(
+          db,
+          dealRows.map((row) => row.primary_contact_id),
+          contacts.read,
+          viewer,
+        )
+      : new Map<string, DealContact>()
   // Телефон и email — без ступеней: похожесть имени в их порядке не участвует.
-  const contactRows = !can(permissions, 'contacts', 'view')
+  const contactRows = !seesContacts
     ? []
     : query.kind === 'text'
       ? await rankedRows(db, (matches) => contactsQuery(db, query, contacts.read, viewer, matches))
@@ -291,6 +298,7 @@ async function search(c: Ctx, query: SearchQuery): Promise<SearchResponse | null
         title: row.title,
         status: row.status as DealStatus,
         archivedAt: isoOrNull(row.archived_at),
+        ...(dealsByContact ? { contact: dealContacts.get(row.primary_contact_id) ?? null } : {}),
       })),
     ),
     contacts: group(
@@ -312,7 +320,8 @@ export function searchRoutes() {
     if (q.length < MIN_QUERY_LENGTH) {
       return c.json<SearchResponse>({ deals: empty(), contacts: empty(), organizations: empty() })
     }
-    const result = await search(c, parseQuery(q))
+    const dealsByContact = c.req.query('deals_by_contact') === 'true'
+    const result = await search(c, parseQuery(q), dealsByContact)
     if (!result) return problem(c, 403, 'PERMISSION_DENIED')
     return c.json<SearchResponse>(result)
   })

@@ -204,6 +204,12 @@
   gap: var(--s-1);
 }
 
+/* Поле телефона и подсказка «номер неповний» под ним (тикет crm-deals/19). */
+.custom-field__phone {
+  display: grid;
+  gap: 2px;
+}
+
 .custom-field__checks {
   display: grid;
   gap: var(--s-1);

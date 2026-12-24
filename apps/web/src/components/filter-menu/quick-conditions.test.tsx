@@ -6,6 +6,7 @@ import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 import { createI18n } from '../../i18n/index.ts'
 import { typePart, typeWhole } from '../date-input/type-date.ts'
+import type { FilterOptions } from './condition-row.tsx'
 import { fakeFilter, fakeFilterMenuApi, MENU_TEAM } from './fake-filter-menu-api.ts'
 import type { FilterMenuApi } from './filter-menu-api.ts'
 import { QuickConditions } from './quick-conditions.tsx'
@@ -23,6 +24,7 @@ const AMOUNT: FilterCondition = { field: 'amount', op: 'gt', value: 500 }
 function setup(
   selection: FilterSelection,
   visibilities: readonly SavedFilterVisibility[] = ['personal', 'team'],
+  { quick = [], options = {} }: { quick?: FilterCondition[]; options?: FilterOptions } = {},
 ) {
   const api = fakeFilterMenuApi([HOT])
   const values: FilterMenuValue[] = []
@@ -37,6 +39,8 @@ function setup(
           visibilities={visibilities}
           values={values}
           onSaved={onSaved}
+          quick={quick}
+          options={options}
         />
       </QueryClientProvider>
     </I18nextProvider>,
@@ -51,14 +55,18 @@ function Harness({
   visibilities,
   values,
   onSaved,
+  quick: initial,
+  options,
 }: {
   api: FilterMenuApi
   selection: FilterSelection
   visibilities: readonly SavedFilterVisibility[]
   values: FilterMenuValue[]
   onSaved: (filter: SavedFilterResponse) => void
+  quick: FilterCondition[]
+  options: FilterOptions
 }) {
-  const [value, setValue] = useState<FilterMenuValue>({ selection, quick: [] })
+  const [value, setValue] = useState<FilterMenuValue>({ selection, quick: initial })
   return (
     <QuickConditions
       api={api}
@@ -70,7 +78,7 @@ function Harness({
         values.push(next)
         setValue(next)
       }}
-      options={{}}
+      options={options}
       visibilities={visibilities}
       onSaved={onSaved}
     />
@@ -133,6 +141,34 @@ describe('строка «Додати умову»', () => {
     expect(within(bar()).getByRole('button', { name: 'Зберегти як фільтр' })).toBeTruthy()
     typeWhole(date, '')
     expect(values.at(-1)?.quick).toEqual([])
+  })
+
+  // Тикет crm-deals/19: 201-я метка молча снимала условие, и список показывал все сделки.
+  it('201-е значение: прежнее условие действует, причина видна; лишнее сняли — условие новое', () => {
+    const ids = Array.from(
+      { length: 201 },
+      (_, n) => `00000000-0000-4000-9900-${String(n).padStart(12, '0')}`,
+    )
+    const condition: FilterCondition = { field: 'labels', op: 'in', value: ids.slice(0, 200) }
+    const { values } = setup({ kind: 'all' }, undefined, {
+      quick: [condition],
+      options: {
+        labels: ids.map((value, n) => ({ value, label: `Мітка ${n + 1}`, color: 'red' })),
+      },
+    })
+    const check = (n: number) =>
+      fireEvent.click(within(bar()).getByRole('checkbox', { name: `Мітка ${n}` }))
+    check(201)
+    expect(values).toEqual([])
+    expect(within(bar()).getByRole('alert').textContent).toBe(
+      'Забагато значень в одній умові: можна вибрати не більше 200.',
+    )
+    // Сохранилось бы прежнее условие, а не то, что на экране.
+    expect(within(bar()).queryByRole('button', { name: 'Зберегти як фільтр' })).toBeNull()
+
+    check(1)
+    expect(within(bar()).queryByRole('alert')).toBeNull()
+    expect(values.at(-1)?.quick).toEqual([{ ...condition, value: ids.slice(1) }])
   })
 
   it('«Зберегти як фільтр» отправляет одно дерево: фильтр и быстрое условие', async () => {

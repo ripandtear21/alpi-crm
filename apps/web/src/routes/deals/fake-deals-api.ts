@@ -8,6 +8,7 @@ import {
   type PipelineSummary,
   type ProjectAccess,
 } from '@alpi/shared'
+import { findsContact } from '../../components/contact-form/fake-contact-search.ts'
 import {
   type FakeFilterMenuApi,
   fakeFilterMenuApi,
@@ -388,10 +389,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         return { id: deal.id }
       }),
     async searchContacts(_projectId, text) {
-      const needle = text.trim().toLowerCase()
-      return api.contacts.filter((c) =>
-        `${c.firstName} ${c.lastName ?? ''}`.toLowerCase().includes(needle),
-      )
+      return api.contacts.filter((c) => findsContact(c, text))
     },
     async openDeals(_projectId, contactId, pipelineId) {
       const items = api.deals.filter(
