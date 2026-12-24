@@ -61,6 +61,22 @@ export function requiredOnStage(
   })
 }
 
+/** Поля сделки, обязательные при выигрыше: «всегда» и с любым правилом воронки. */
+export function requiredOnWin(
+  fields: readonly FieldDefinitionSummary[],
+  pipeline: PipelineSummary,
+): FieldDefinitionSummary[] {
+  return fields.filter(
+    (field) =>
+      field.archivedAt === null &&
+      field.purgeRequestedAt === null &&
+      visibleInPipeline(field, pipeline.id) &&
+      (field.required.mode === 'always' ||
+        (field.required.mode === 'stages' &&
+          field.required.stages.some((rule) => rule.pipelineId === pipeline.id))),
+  )
+}
+
 /** Поля «всегда» контакта или организации: их форма создания показывает сразу. */
 export function requiredAlways(
   fields: readonly FieldDefinitionSummary[],

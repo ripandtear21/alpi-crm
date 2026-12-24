@@ -21,7 +21,8 @@ import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 // Поля записей, которые возвращает отмена изменений ключа API: название, сумма и валюта сделки, имя
 // и фамилия контакта (тикет crm-history/15, ответ владельца от 2026-12-23), дата закрытия и
 // организация сделки, поля организации (тикет 16), основной контакт сделки (тикет crm-deals/20) —
-// здесь; телефоны и email контакта — contact-keys.ts, свои поля — custom.ts. Массовые операции этих
+// здесь, как и даты создания, выигрыша и проигрыша сделки (тикет crm-deals/28); телефоны и email
+// контакта — contact-keys.ts, свои поля — custom.ts. Массовые операции этих
 // полей не меняют.
 //
 // - К какому значению вернуть, где конфликт и что пропустить, решает движок (undo/engine.ts); все
@@ -33,9 +34,11 @@ import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 //   есть строки товаров — DEAL_HAS_PRODUCTS: их цены — в валюте сделки, и сумму подставляют по ним
 //   («підставити», deals/lines.ts). Строки, которые убрал сам откат, не мешают.
 // - «Дата закрытия» — поле `expectedCloseDate`: она есть и у открытой, и у закрытой сделки. Итог
-//   сделки (`status`), дату выигрыша и проигрыша откат не возвращает: они меняются только вместе
-//   (deals/deals.ts, win, lose, reopen; проверки deal_won_at и deal_lost_at в migrations/0010), и
-//   закрытая ключом сделка остаётся закрытой с её датой.
+//   сделки (`status`) и появление или снятие даты выигрыша и проигрыша откат не возвращает: они
+//   меняются только вместе (deals/deals.ts, win, lose, reopen; проверки deal_won_at и deal_lost_at в
+//   migrations/0010), и закрытая ключом сделка остаётся закрытой с её датой. Правку самой даты
+//   возвращает (`withStatus`; прежнее «дату выигрыша и проигрыша откат не возвращает» — отменено
+//   2026-12-24, 13.0.5, тикет crm-deals/28).
 // - Организация сделки возвращается, если она есть, не в корзине и у откатывающего есть право
 //   «организации: смотреть»; иначе один отказ на все случаи — ORGANIZATION_NOT_FOUND: ответ не
 //   говорит, есть ли она. Строку организации держит блокировка порции (undo/locks.ts).
@@ -59,6 +62,12 @@ interface ColumnField {
   read?: (raw: unknown) => unknown
   /** Годится ли прежнее значение из истории: иначе — INVALID_VALUE, поле не трогается. */
   valid(value: unknown): boolean
+  /**
+   * Значение появляется и снимается вместе со статусом сделки, а его откат не возвращает: поле
+   * отдаётся, только если до изменений и сейчас оно одинаково пустое или заполненное, иначе движок
+   * отвечает NOT_UNDOABLE, как у `status`.
+   */
+  withStatus?: true
 }
 
 interface ColumnFields {
@@ -126,17 +135,21 @@ export function columnFieldsPart(config: ColumnFields): UndoHandlerPart {
         records.map(({ id, values }) => [
           id,
           new Map(
-            values.map(({ field, value }): [string, UndoFieldState] => {
+            values.flatMap(({ field, value }): [string, UndoFieldState][] => {
+              const now = current.get(id)?.get(field)
+              if (fields[field]?.withStatus && (value === null) !== (now === null)) return []
               const refusal = fields[field]?.valid(value)
                 ? refused?.get(id)?.get(field)
                 : 'INVALID_VALUE'
               return [
-                field,
-                {
-                  current: current.get(id)?.get(field),
-                  ...(refusal === undefined ? {} : { refusal }),
-                  ...(unseen.includes(field) ? { hidden: true } : {}),
-                },
+                [
+                  field,
+                  {
+                    current: now,
+                    ...(refusal === undefined ? {} : { refusal }),
+                    ...(unseen.includes(field) ? { hidden: true } : {}),
+                  },
+                ],
               ]
             }),
           ),
@@ -361,7 +374,20 @@ async function contactRefusals(
   }
 }
 
-/** Название, сумма, валюта, дата закрытия, организация и основной контакт сделки. */
+/** Момент столбца — как в истории и ответах API. */
+const isoTime = (raw: unknown) => (raw === null ? null : new Date(raw as Date).toISOString())
+
+const isMoment = (value: unknown) => typeof value === 'string' && !Number.isNaN(Date.parse(value))
+
+/** Дата выигрыша или проигрыша. */
+const closingDate = (column: string): ColumnField => ({
+  column,
+  read: isoTime,
+  valid: (value) => value === null || isMoment(value),
+  withStatus: true,
+})
+
+/** Название, сумма, валюта, даты, организация и основной контакт сделки. */
 export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
   entityType: 'deal',
   fields: {
@@ -387,6 +413,9 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
       valid: isIdOrNull,
     },
     primaryContactId: { column: 'primary_contact_id', valid: isIdOrNull },
+    createdAt: { column: 'created_at', read: isoTime, valid: isMoment },
+    wonAt: closingDate('won_at'),
+    lostAt: closingDate('lost_at'),
   },
   linked: [MONEY_FIELDS],
   async refusals(trx, records, ctx, operationIds, options) {

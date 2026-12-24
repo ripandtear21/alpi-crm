@@ -98,6 +98,7 @@ const migrationNames = [
   '0076_team_without_lead',
   '0077_deal_without_contact',
   '0078_line_discount_tax_comment',
+  '0080_deal_created_at_editable',
 ]
 
 /**
@@ -467,7 +468,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0078–0024 (скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0080–0024 (правка даты создания сделки, скидка и налог строки товара, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -476,6 +477,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0080_deal_created_at_editable', 'Down', 'Success'],
           ['0078_line_discount_tax_comment', 'Down', 'Success'],
           ['0077_deal_without_contact', 'Down', 'Success'],
           ['0076_team_without_lead', 'Down', 'Success'],
@@ -598,6 +600,7 @@ describe('схема и изоляция проектов', () => {
           ['0076_team_without_lead', 'Success'],
           ['0077_deal_without_contact', 'Success'],
           ['0078_line_discount_tax_comment', 'Success'],
+          ['0080_deal_created_at_editable', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3481,6 +3484,7 @@ describe('схема и изоляция проектов', () => {
           ['0076_team_without_lead', 'Success'],
           ['0077_deal_without_contact', 'Success'],
           ['0078_line_discount_tax_comment', 'Success'],
+          ['0080_deal_created_at_editable', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

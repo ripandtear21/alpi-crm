@@ -777,6 +777,7 @@ export function dealValueEditors(
  */
 function useDealEditors(card: DealCardModel) {
   const { t } = useTranslation('deal-card')
+  const format = useFormat()
   const { deal } = card
   const dateProblem = useDateProblem()
   const [error, setError] = useState<unknown>(null)
@@ -788,7 +789,25 @@ function useDealEditors(card: DealCardModel) {
   }
   const label = (field: DealValueField) => t(`fields.${field}`)
   const checkDate = (value: string) => dateProblem('date', value, deal.expectedCloseDate)
-  return { ...dealValueEditors(deal, label, save, checkDate), error }
+  /** Дата создания, выигрыша или проигрыша (тикет crm-deals/28): очистить её нельзя. */
+  const moment = (field: 'createdAt' | 'wonAt' | 'lostAt', value: string): ValueEditor => ({
+    label: t(`fields.${field}`),
+    initial: format.toLocalInput(value),
+    input: (draft, set) => (
+      <DateInput
+        size="sm"
+        type="datetime-local"
+        className="deal-card__moment"
+        aria-label={t(`fields.${field}`)}
+        value={draft}
+        onValue={set}
+      />
+    ),
+    check: (draft) =>
+      draft === '' ? t('details.dateRequired') : dateProblem('datetime-local', draft),
+    onSave: (draft) => save({ [field]: format.fromLocalInput(draft) }),
+  })
+  return { ...dealValueEditors(deal, label, save, checkDate), moment, error }
 }
 
 /** «Деталі»: поля сделки, каждое правится на месте. */
@@ -807,6 +826,18 @@ function Details({
   const format = useFormat()
   const { deal, rights } = card
   const editors = useDealEditors(card)
+  const momentRow = (field: 'createdAt' | 'wonAt' | 'lostAt') => {
+    const value = deal[field]
+    if (value === null) return []
+    const node = (
+      <EditableValue
+        editor={editors.moment(field, value)}
+        shown={format.formatDateTime(value)}
+        canEdit={rights.edit}
+      />
+    )
+    return [{ label: t(`fields.${field}`), filled: true, node }]
+  }
   const fields = [
     {
       label: t('fields.amount'),
@@ -841,11 +872,9 @@ function Details({
         />
       ),
     },
-    {
-      label: t('fields.createdAt'),
-      filled: true,
-      node: format.formatDate(deal.createdAt),
-    },
+    ...momentRow('wonAt'),
+    ...momentRow('lostAt'),
+    ...momentRow('createdAt'),
   ]
   const shown = fields.filter((field) =>
     search ? search(field.label) : !filledOnly || field.filled,

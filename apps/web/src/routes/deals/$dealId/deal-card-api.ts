@@ -141,6 +141,10 @@ export interface DealChange {
   amount?: number
   currency?: DealCurrency
   expectedCloseDate?: string | null
+  /** Даты сделки, моменты ISO (тикет crm-deals/28): выигрыша — у выигранной, проигрыша — у проигранной. */
+  createdAt?: string
+  wonAt?: string
+  lostAt?: string
   /** null — в общую очередь. */
   ownerId?: string | null
   /** null — убрать контакт: сделка остаётся без него (тикет crm-deals/21). */
@@ -216,7 +220,13 @@ export interface DealCardApi extends MembersSource {
   ): Promise<DealCard>
   /** Другая воронка; этап не задан — первый этап воронки. */
   move(projectId: string, dealId: string, pipelineId: string, stageId?: string): Promise<DealCard>
-  win(projectId: string, dealId: string, custom?: Record<string, unknown>): Promise<DealCard>
+  /** `wonAt` — дата выигрыша, момент ISO; нет — сейчас. */
+  win(
+    projectId: string,
+    dealId: string,
+    custom?: Record<string, unknown>,
+    wonAt?: string,
+  ): Promise<DealCard>
   lose(projectId: string, dealId: string, input: LoseInput): Promise<DealCard>
   reopen(projectId: string, dealId: string): Promise<DealCard>
   archive(projectId: string, dealId: string): Promise<DealCard>
@@ -332,7 +342,8 @@ export function createDealCardApi(
         'move',
         stageId === undefined ? { pipelineId } : { pipelineId, stageId },
       ),
-    win: (projectId, id, custom) => action(projectId, id, 'win', custom ? { custom } : {}),
+    win: (projectId, id, custom, wonAt) =>
+      action(projectId, id, 'win', { ...(custom ? { custom } : {}), ...(wonAt ? { wonAt } : {}) }),
     lose: (projectId, id, input) => action(projectId, id, 'lose', input),
     reopen: (projectId, id) => action(projectId, id, 'reopen'),
     archive: (projectId, id) => action(projectId, id, 'archive'),

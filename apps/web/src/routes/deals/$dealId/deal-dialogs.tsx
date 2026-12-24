@@ -25,13 +25,14 @@ import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from '../
 import type { LoseInput } from '../deals-api.ts'
 import { LostDialog } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
+import { MomentInput, useMomentField } from '../moment-field.tsx'
 import { OpenDealsHint } from '../open-deals-hint.tsx'
 import type { DealCard, UpsellInput } from './deal-card-api.ts'
 import type { DealCardModel } from './deal-card-page.tsx'
 import { ActionError } from './deal-errors.tsx'
 import { contactName } from './deal-sidebar.tsx'
 
-// Диалоги карточки: «Позначити як програну» (общее с канбаном окно), допродажа (воронка и
+// Диалоги карточки: «Позначити як програну» (общее с канбаном окно), выигрыш с датой, допродажа (воронка и
 // название), смена воронки и этапа, удаление в корзину.
 
 const MAX_TITLE_LENGTH = 200
@@ -60,6 +61,57 @@ export function LoseDialog({ card, onClose }: { card: DealCardModel; onClose: ()
       onClose={onClose}
       onSubmit={(input) => void submit(input)}
     />
+  )
+}
+
+/**
+ * «Виграно з датою» (тикет crm-deals/28): дата выигрыша, по умолчанию — «сейчас». Кнопка «Виграно»
+ * шапки по-прежнему выигрывает сразу, без окна. `win` отвечает отказом для показа в окне или null:
+ * выиграно либо открыта форма обязательных полей.
+ */
+export function WinDialog({
+  busy,
+  win,
+  onClose,
+}: {
+  busy: boolean
+  win: (wonAt: string | undefined) => Promise<unknown>
+  onClose: () => void
+}) {
+  const { t } = useTranslation('deal-card')
+  const [error, setError] = useState<unknown>(null)
+  const wonAt = useMomentField()
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    const at = wonAt.read()
+    if (at === null) return
+    const failure = await win(at === '' ? undefined : at)
+    if (failure) setError(failure)
+    else onClose()
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('winOn.title')}
+      footer={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            {t('cancel')}
+          </Button>
+          <Button type="submit" form="deal-win" variant="primary" busy={busy}>
+            {t('winOn.submit')}
+          </Button>
+        </>
+      }
+    >
+      <form id="deal-win" className="deal-card__dialog-form" onSubmit={submit} noValidate>
+        <MomentInput label={t('fields.wonAt')} field={wonAt} />
+        <ActionError error={error} />
+      </form>
+    </Dialog>
   )
 }
 

@@ -61,6 +61,7 @@ import { projectSettings } from '../projects/settings.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { moveDealTasks } from '../tasks/deal-transfer.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
+import { dateStatusProblem, readMoment, sameMoment } from './dates.ts'
 import {
   deleteDealLabel,
   insertDealLabels,
@@ -99,6 +100,7 @@ import {
 } from './stage-requirements.ts'
 import {
   DEAL_CURRENCIES,
+  DEAL_STATUSES,
   DEFAULT_CURRENCY,
   type DealContext,
   type DealCurrency,
@@ -149,6 +151,10 @@ import {
 //   STAGE_REQUIREMENTS_MISSING. Очистка поля «всегда» — 422 REQUIRED_FIELDS_MISSING.
 //   Повторное открытие, проигрыш и архив обязательность не проверяют (решено без владельца,
 //   подтвердить).
+// - Даты создания, выигрыша и проигрыша правятся (тикет crm-deals/28, deals/dates.ts): «выиграть» и
+//   «проиграть» принимают свою, создание — любую и сразу закрытый статус, `PATCH` и `PUT` меняют
+//   дату создания и дату того статуса, в котором сделка. Время смены этапа они не трогают, событий у
+//   правки даты нет.
 // - Ключ API (тикет crm-api/03) проходит только на маршруты из lines-openapi.ts и
 //   deals/openapi.ts: список и карточка, создание, `PATCH` полей, этап, ответственный, выигрыш,
 //   проигрыш, открыть заново, архив и перенос — теми же функциями, что сессия. У ключа нет
@@ -192,7 +198,13 @@ interface DealFields {
   ownerId?: string | null
   /** null — сделка без основного контакта. */
   primaryContactId?: string | null
+  /** Даты сделки — моменты ISO; очистить их нельзя (deals/dates.ts). */
+  createdAt?: string
+  wonAt?: string
+  lostAt?: string
 }
+
+const DATE_KEYS = ['createdAt', 'wonAt', 'lostAt'] as const
 
 const FIELD_KEYS = [
   'title',
@@ -202,6 +214,7 @@ const FIELD_KEYS = [
   'expectedCloseDate',
   'ownerId',
   'primaryContactId',
+  ...DATE_KEYS,
   // Значения пользовательских полей (fields/values.ts): меняются только переданные коды.
   'custom',
 ] as const
@@ -249,6 +262,12 @@ function readFields(
     const id = body.primaryContactId === null ? null : readUuid(body.primaryContactId)
     if (id === undefined) return invalid('primaryContactId')
     fields.primaryContactId = id
+  }
+  for (const key of DATE_KEYS) {
+    if (body[key] === undefined) continue
+    const at = readMoment(body[key], key)
+    if (!at.ok) return at
+    fields[key] = at.value
   }
   return ok(fields)
 }
@@ -479,7 +498,13 @@ interface NewDeal {
   expectedCloseDate: string | null
   /** Значения пользовательских полей из тела запроса. */
   custom: CustomValues
+  /** Дата создания задним числом; нет — сейчас. */
+  createdAt?: string | undefined
+  /** Сделка создаётся сразу закрытой: что поменять в новой, чтобы выиграть или проиграть её. */
+  close?: CloseNewDeal | undefined
 }
+
+type CloseNewDeal = (row: DealRow, custom: CustomValues) => Promise<Result<DealSet | null>>
 
 /** Новая сделка: что пишет insertDealRow. */
 export interface NewDealRow {
@@ -574,11 +599,64 @@ async function insertDeal(
     }),
   )
   if (!inserted.ok) return inserted
-  const row = await finishNewDeal(ctx, inserted.value.id, custom.value)
-  return ok({ ...(await dealView(ctx, row)), ...warnings })
+  const { id } = inserted.value
+  if (deal.createdAt !== undefined) {
+    // Вставлять created_at роль приложения не может, только менять (migrations/0080).
+    await ctx.db
+      .updateTable('deal')
+      .set({ created_at: deal.createdAt })
+      .where('id', '=', id)
+      .execute()
+  }
+  const row = await finishNewDeal(ctx, id, custom.value)
+  if (!deal.close) return ok({ ...(await dealView(ctx, row)), ...warnings })
+  // То же, что «выиграть» и «проиграть»: проверки, история и событие — после deal.created.
+  const set = await deal.close(row, customAfter({}, custom.value))
+  if (!set.ok) return set
+  const closed = await applyChange(ctx, row, set.value ?? {})
+  return closed.ok ? ok({ ...closed.value, ...warnings }) : closed
 }
 
-const CREATE_KEYS = [...FIELD_KEYS, 'pipelineId', 'stageId', 'contactId', 'contact', 'labelIds']
+const LOSS_KEYS = ['lostReasonId', 'lostReasonText', 'lostComment'] as const
+
+const CREATE_KEYS = [
+  ...FIELD_KEYS,
+  'pipelineId',
+  'stageId',
+  'contactId',
+  'contact',
+  'labelIds',
+  'status',
+  ...LOSS_KEYS,
+]
+
+/**
+ * Чем закрыть новую сделку сразу после вставки (`status` тела); undefined — она открытая. Дата
+ * выигрыша или проигрыша — только со своим статусом, причина и комментарий — только с проигрышем.
+ * Закрытый статус и дата создания требуют права менять сделки: иначе создание обошло бы право,
+ * которое спрашивают «выиграть», «проиграть» и правка дат.
+ */
+function readClosing(
+  ctx: DealContext,
+  body: Record<string, unknown>,
+  dates: DealFields,
+  requirements: StageRequirements,
+): Result<CloseNewDeal | undefined> {
+  const status = DEAL_STATUSES.find((known) => known === (body.status ?? 'open'))
+  if (status === undefined || body.status === null) return invalid('status')
+  const problem = dateStatusProblem(status, dates)
+  if (problem) return problem
+  const extra = status === 'lost' ? undefined : LOSS_KEYS.find((key) => body[key] !== undefined)
+  if (extra !== undefined) return invalid(extra)
+  const edits = status !== 'open' || dates.createdAt !== undefined
+  if (edits && !can(ctx.permissions, 'deals', 'edit')) return refuse(403, 'PERMISSION_DENIED')
+  if (status === 'open') return ok(undefined)
+  if (status === 'won') {
+    return ok((row, custom) => winSet(ctx, row, custom, requirements, dates.wonAt))
+  }
+  const loss = readLoss(body)
+  return loss.ok ? ok((row) => loseSet(ctx, row, loss.value, dates.lostAt)) : loss
+}
 
 /**
  * Создать сделку с существующим контактом (`contactId`), новым (`contact` — тело как у
@@ -598,6 +676,8 @@ async function createDeal(
   if (!fields.ok) return fields
   if (fields.value.title === undefined) return invalid('title')
   if (fields.value.primaryContactId !== undefined) return invalid('primaryContactId')
+  const close = readClosing(ctx, body, fields.value, requirements)
+  if (!close.ok) return close
   const pipelineId = readUuid(body.pipelineId)
   if (pipelineId === undefined) return invalid('pipelineId')
   const stageId = body.stageId === undefined ? undefined : readUuid(body.stageId)
@@ -647,6 +727,8 @@ async function createDeal(
         ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
         expectedCloseDate: fields.value.expectedCloseDate ?? null,
         custom: custom ?? {},
+        createdAt: fields.value.createdAt,
+        close: close.value,
       },
       requirements,
     )
@@ -765,7 +847,7 @@ async function createUpsell(
  * Поля `PATCH /v1/deals/:id` (тикет crm-api/03): этап, статус, ответственного и архив он не
  * меняет — у них свои действия (ADR 0003). Основной контакт меняет: у сделки, созданной без
  * контакта, ключ иначе не мог бы его поставить (прежний запрет — отменено 2026-12-24, 13.0.5,
- * тикет crm-deals/20).
+ * тикет crm-deals/20). Даты создания, выигрыша и проигрыша — тоже (тикет crm-deals/28).
  */
 const PATCH_KEYS = [
   'title',
@@ -774,6 +856,7 @@ const PATCH_KEYS = [
   'expectedCloseDate',
   'organizationId',
   'primaryContactId',
+  ...DATE_KEYS,
   'custom',
 ] as const
 
@@ -813,6 +896,16 @@ async function updateDeal(
     if (input.amount !== undefined) set.amount = input.amount
     if (input.currency !== undefined) set.currency = input.currency
     if (input.expectedCloseDate !== undefined) set.expected_close_date = input.expectedCloseDate
+    const problem = dateStatusProblem(row.status, input)
+    if (problem) return problem
+    for (const [key, column] of [
+      ['createdAt', 'created_at'],
+      ['wonAt', 'won_at'],
+      ['lostAt', 'lost_at'],
+    ] as const) {
+      const at = input[key]
+      if (at !== undefined && !sameMoment(row[column], at)) set[column] = at
+    }
     if (input.organizationId !== undefined && input.organizationId !== row.organization_id) {
       if (input.organizationId !== null && !(await organizationExists(ctx, input.organizationId))) {
         return refuse(404, 'ORGANIZATION_NOT_FOUND')
@@ -958,23 +1051,64 @@ const LOST_CLEARED = { lost_reason_id: null, lost_reason_text: null, lost_commen
 /**
  * Выиграть: статус, won_at; причина, комментарий проигрыша и lost_at снимаются. Этап не
  * меняется. Обязательные поля воронки — все правила «с этапа» (и «с выигрыша») и «всегда»;
- * `custom` — как у смены этапа.
+ * `custom` — как у смены этапа. `wonAt` — дата выигрыша (тикет crm-deals/28), нет — сейчас; у уже
+ * выигранной меняется только она: присланная дата молча не пропадает.
  */
+async function winSet(
+  ctx: DealContext,
+  row: DealRow,
+  custom: CustomValues,
+  requirements: StageRequirements,
+  wonAt: string | undefined,
+): Promise<Result<DealSet | null>> {
+  if (row.status === 'won') {
+    return ok(wonAt === undefined || sameMoment(row.won_at, wonAt) ? null : { won_at: wonAt })
+  }
+  const target = { pipelineId: row.pipeline_id, won: true } as const
+  const required = await checkRequirements(ctx, requirements, target, custom)
+  if (!required.ok) return required
+  return ok({ status: 'won', won_at: wonAt ?? sql`now()`, lost_at: null, ...LOST_CLEARED })
+}
+
+/** `POST /v1/deals/:id/win`: winSet. */
 async function win(
   c: Ctx,
   ctx: DealContext,
   id: string,
   requirements: StageRequirements,
 ): Promise<Result<DealView>> {
-  const parsed = await actionBody(c, [])
+  const parsed = await actionBody(c, ['wonAt'])
   if (!parsed.ok) return parsed
-  return placeDeal(ctx, id, parsed.value.custom, async (row, custom) => {
-    if (row.status === 'won') return ok(null)
-    const target = { pipelineId: row.pipeline_id, won: true } as const
-    const required = await checkRequirements(ctx, requirements, target, custom)
-    if (!required.ok) return required
-    return ok({ status: 'won', won_at: sql`now()`, lost_at: null, ...LOST_CLEARED })
-  })
+  const dates = readFields({ wonAt: parsed.value.body.wonAt })
+  if (!dates.ok) return dates
+  return placeDeal(ctx, id, parsed.value.custom, (row, custom) =>
+    winSet(ctx, row, custom, requirements, dates.value.wonAt),
+  )
+}
+
+/** Причина и комментарий из тела проигрыша; поля нет — undefined, null — снять. */
+interface Loss {
+  reasonId: string | null | undefined
+  reasonText: string | null | undefined
+  comment: string | null | undefined
+}
+
+function readLoss(body: Record<string, unknown>): Result<Loss> {
+  const { lostReasonId, lostReasonText, lostComment } = body
+  const reasonId = lostReasonId == null ? lostReasonId : readUuid(lostReasonId)
+  if (reasonId === undefined && lostReasonId !== undefined) return invalid('lostReasonId')
+  const reasonText =
+    lostReasonText == null
+      ? lostReasonText
+      : requiredText(lostReasonText, MAX_LOST_REASON_TEXT_LENGTH)
+  if (reasonText === undefined && lostReasonText !== undefined) return invalid('lostReasonText')
+  const comment =
+    lostComment === undefined ? undefined : optionalText(lostComment, MAX_LOST_COMMENT_LENGTH)
+  if (lostComment !== undefined && comment === undefined) return invalid('lostComment')
+  if (reasonId != null && reasonText != null) {
+    return refuse(422, 'LOST_REASON_CONFLICT', { path: 'lostReasonText' })
+  }
+  return ok({ reasonId, reasonText, comment })
 }
 
 /**
@@ -988,67 +1122,69 @@ async function win(
  * прежнюю; причина и комментарий, которых в теле нет, остаются прежними, null (у комментария и
  * пустая строка) — снимает своё поле. Повтор без причины поэтому не стирает указанную раньше.
  * Требование не даёт снять причину, а у проигранной без неё другие поля меняются свободно.
+ *
+ * `lostAt` — дата проигрыша (тикет crm-deals/28), нет — сейчас; у уже проигранной меняет её.
  */
+async function loseSet(
+  ctx: DealContext,
+  row: DealRow,
+  { reasonId, reasonText, comment }: Loss,
+  lostAt: string | undefined,
+): Promise<Result<DealSet | null>> {
+  const given = reasonId != null || reasonText != null
+  const wasLost = row.status === 'lost'
+  // У открытой и выигранной сделки все три поля пусты (проверка базы deal_lost_reason).
+  const set = {
+    lost_reason_id: given || reasonId === null ? (reasonId ?? null) : row.lost_reason_id,
+    lost_reason_text: given || reasonText === null ? (reasonText ?? null) : row.lost_reason_text,
+    lost_comment: comment === undefined ? row.lost_comment : comment,
+  } satisfies DealSet
+  const withoutReason = (fields: typeof set) =>
+    fields.lost_reason_id === null && fields.lost_reason_text === null
+  if (withoutReason(set) && !(wasLost && withoutReason(row))) {
+    const { lostReasonRequired } = await projectSettings(ctx.db, ctx.projectId)
+    if (lostReasonRequired) {
+      return refuse(422, 'LOST_REASON_REQUIRED', { path: 'lostReasonId' })
+    }
+  }
+  const sameDate = lostAt === undefined || sameMoment(row.lost_at, lostAt)
+  if (
+    wasLost &&
+    sameDate &&
+    row.lost_reason_id === set.lost_reason_id &&
+    row.lost_reason_text === set.lost_reason_text &&
+    row.lost_comment === set.lost_comment
+  ) {
+    return ok(null)
+  }
+  if (reasonId != null && row.lost_reason_id !== reasonId) {
+    const reason = await ctx.db
+      .selectFrom('lost_reason as r')
+      .innerJoin('lost_reason_group as g', 'g.id', 'r.group_id')
+      .select(['r.archived_at as reason_archived', 'g.archived_at as group_archived'])
+      .where('r.id', '=', reasonId)
+      .executeTakeFirst()
+    if (!reason) return refuse(422, 'LOST_REASON_NOT_FOUND', { path: 'lostReasonId' })
+    if (reason.reason_archived !== null || reason.group_archived !== null) {
+      return refuse(422, 'LOST_REASON_ARCHIVED', { path: 'lostReasonId' })
+    }
+  }
+  if (wasLost) return ok(sameDate ? set : { ...set, lost_at: lostAt })
+  return ok({ ...set, status: 'lost', lost_at: lostAt ?? sql`now()`, won_at: null })
+}
+
+/** `POST /v1/deals/:id/lose`: loseSet. */
 async function lose(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   // null — запрос совсем без тела: проигрыш без причины. Тело не в JSON сюда не доходит — отказ
   // схемы маршрута (400 или 415), иначе присланная причина молча пропала бы.
   const body = (await readBody(c)) ?? {}
-  const extra = unknownKey(body, ['lostReasonId', 'lostReasonText', 'lostComment'])
+  const extra = unknownKey(body, [...LOSS_KEYS, 'lostAt'])
   if (extra !== null) return invalid(extra)
-  const { lostReasonId, lostReasonText, lostComment } = body
-  const reasonId =
-    lostReasonId === undefined || lostReasonId === null ? null : readUuid(lostReasonId)
-  if (reasonId === undefined) return invalid('lostReasonId')
-  const reasonText =
-    lostReasonText === undefined || lostReasonText === null
-      ? null
-      : requiredText(lostReasonText, MAX_LOST_REASON_TEXT_LENGTH)
-  if (reasonText === undefined) return invalid('lostReasonText')
-  const comment =
-    lostComment === undefined ? undefined : optionalText(lostComment, MAX_LOST_COMMENT_LENGTH)
-  if (lostComment !== undefined && comment === undefined) return invalid('lostComment')
-  if (reasonId !== null && reasonText !== null) {
-    return refuse(422, 'LOST_REASON_CONFLICT', { path: 'lostReasonText' })
-  }
-  const given = reasonId !== null || reasonText !== null
-  return changeDeal(ctx, id, async (row) => {
-    const wasLost = row.status === 'lost'
-    // У открытой и выигранной сделки все три поля пусты (проверка базы deal_lost_reason).
-    const set = {
-      lost_reason_id: given || lostReasonId === null ? reasonId : row.lost_reason_id,
-      lost_reason_text: given || lostReasonText === null ? reasonText : row.lost_reason_text,
-      lost_comment: comment === undefined ? row.lost_comment : comment,
-    } satisfies DealSet
-    const withoutReason = (fields: typeof set) =>
-      fields.lost_reason_id === null && fields.lost_reason_text === null
-    if (withoutReason(set) && !(wasLost && withoutReason(row))) {
-      const { lostReasonRequired } = await projectSettings(ctx.db, ctx.projectId)
-      if (lostReasonRequired) {
-        return refuse(422, 'LOST_REASON_REQUIRED', { path: 'lostReasonId' })
-      }
-    }
-    if (
-      wasLost &&
-      row.lost_reason_id === set.lost_reason_id &&
-      row.lost_reason_text === set.lost_reason_text &&
-      row.lost_comment === set.lost_comment
-    ) {
-      return ok(null)
-    }
-    if (reasonId !== null && row.lost_reason_id !== reasonId) {
-      const reason = await ctx.db
-        .selectFrom('lost_reason as r')
-        .innerJoin('lost_reason_group as g', 'g.id', 'r.group_id')
-        .select(['r.archived_at as reason_archived', 'g.archived_at as group_archived'])
-        .where('r.id', '=', reasonId)
-        .executeTakeFirst()
-      if (!reason) return refuse(422, 'LOST_REASON_NOT_FOUND', { path: 'lostReasonId' })
-      if (reason.reason_archived !== null || reason.group_archived !== null) {
-        return refuse(422, 'LOST_REASON_ARCHIVED', { path: 'lostReasonId' })
-      }
-    }
-    return ok(wasLost ? set : { ...set, status: 'lost', lost_at: sql`now()`, won_at: null })
-  })
+  const loss = readLoss(body)
+  if (!loss.ok) return loss
+  const dates = readFields({ lostAt: body.lostAt })
+  if (!dates.ok) return dates
+  return changeDeal(ctx, id, (row) => loseSet(ctx, row, loss.value, dates.value.lostAt))
 }
 
 /**

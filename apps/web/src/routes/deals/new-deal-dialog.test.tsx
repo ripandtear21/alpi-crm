@@ -940,3 +940,75 @@ describe('окно «Нова угода»: подписи как в форме 
     }
   })
 })
+
+describe('«Стан і дати» (тикет crm-deals/28)', () => {
+  const type = (form: HTMLElement, label: string, value: string) =>
+    fireEvent.change(within(form).getByLabelText(label), { target: { value } })
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Створити угоду' }))
+  const created = (api: FakeDealsApi) => api.calls.find((call) => call.action === 'create')?.value
+
+  it('свёрнуто; без изменений в запросе нет ни статуса, ни дат', async () => {
+    const { api, form } = await openDialog()
+    const summary = await within(form).findByText('Стан і дати')
+    expect((summary.closest('details') as HTMLDetailsElement).open).toBe(false)
+    type(form, 'Назва', 'Звичайна')
+    submit()
+    await waitFor(() => expect(created(api)).toBeTruthy())
+    for (const key of ['status', 'createdAt', 'wonAt', 'lostAt']) {
+      expect(created(api)).not.toHaveProperty(key)
+    }
+  })
+
+  it('сразу выигранная задним числом: статус и обе даты — моментами в поясе проекта', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.click(await within(form).findByText('Стан і дати'))
+    type(form, 'Назва', 'Минулий місяць')
+    type(form, 'Дата створення', '2026-10-20T12:30')
+    type(form, 'Стан', 'won')
+    type(form, 'Дата виграшу', '2026-11-02T12:30')
+    submit()
+    await waitFor(() =>
+      expect(created(api)).toMatchObject({
+        status: 'won',
+        createdAt: '2026-10-20T09:30:00.000Z',
+        wonAt: '2026-11-02T10:30:00.000Z',
+      }),
+    )
+  })
+
+  it('проигранная: обязательная причина ждёт выбора, затем уходит с датой и комментарием', async () => {
+    const api = fakeDealsApi()
+    api.reasonRequired = true
+    const { form } = await openDialog({ api })
+    fireEvent.click(await within(form).findByText('Стан і дати'))
+    type(form, 'Назва', 'Програна')
+    type(form, 'Стан', 'lost')
+    const reason = await within(form).findByRole('combobox', { name: 'Причина програшу' })
+    submit()
+    expect((await within(form).findByRole('alert')).textContent).toBe(
+      'Виберіть причину програшу зі списку.',
+    )
+    expect(created(api)).toBeUndefined()
+    fireEvent.change(reason, { target: { value: 'Переїхав' } })
+    fireEvent.mouseDown(await within(form).findByRole('option', { name: 'Інша причина: Переїхав' }))
+    type(form, 'Дата програшу', '2026-11-02T12:30')
+    type(form, "Коментар (необов'язково)", 'Навесні')
+    submit()
+    await waitFor(() =>
+      expect(created(api)).toMatchObject({
+        status: 'lost',
+        lostAt: '2026-11-02T10:30:00.000Z',
+        lostReasonText: 'Переїхав',
+        lostComment: 'Навесні',
+      }),
+    )
+  })
+
+  it('без права менять сделки раздела нет', async () => {
+    const api = fakeDealsApi()
+    api.me.permissions.actions.deals = ['view', 'create']
+    const { form } = await openDialog({ api })
+    await within(form).findByRole('button', { name: /^Мітки / })
+    expect(within(form).queryByText('Стан і дати')).toBeNull()
+  })
+})

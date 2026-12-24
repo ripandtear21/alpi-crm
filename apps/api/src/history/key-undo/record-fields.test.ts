@@ -123,6 +123,14 @@ const CASES: Case[] = [
     human: same(CONTACTS[2]),
   },
   {
+    // Дата создания (тикет crm-deals/28); выигрыш и проигрыш — «даты создания, выигрыша…» ниже.
+    entity: 'deal',
+    field: 'createdAt',
+    base: same('2026-03-05T09:30:00.000Z'),
+    keyed: [same('2026-04-01T08:00:00.000Z'), same('2025-01-01T08:00:00.000Z')],
+    human: same('2026-05-01T08:00:00.000Z'),
+  },
+  {
     entity: 'organization',
     field: 'name',
     base: same('Вигадана школа'),
@@ -363,6 +371,7 @@ describe('отмена изменений ключа: телефоны, email, �
         primary_contact_id: CONTACTS[0],
         organization_id: ORGANIZATIONS[0],
         expected_close_date: '2027-01-15',
+        created_at: '2026-03-05T09:30:00.000Z',
         custom: custom('deal'),
       })
       .returning('id')
@@ -397,7 +406,8 @@ describe('отмена изменений ключа: телефоны, email, �
     if (field.startsWith('custom.')) {
       return (record.custom as Record<string, unknown>)[field.slice('custom.'.length)] ?? null
     }
-    return record[field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)]
+    const value = record[field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)]
+    return field.endsWith('At') && value ? new Date(String(value)).toISOString() : value
   }
 
   const started = () => new Date(Date.now() - 1000)
@@ -1323,6 +1333,74 @@ describe('отмена изменений ключа: телефоны, email, �
       for (const field of ['status', 'wonAt']) {
         expect(itemOf(done.items, wonByKey, field)).toMatchObject({ reason: 'NOT_UNDOABLE' })
       }
+    })
+  })
+
+  describe('даты выигрыша и проигрыша', () => {
+    const [WAS, BY_KEY, BY_HUMAN] = [
+      '2026-06-01T09:00:00.000Z',
+      '2026-07-01T09:00:00.000Z',
+      '2026-08-01T09:00:00.000Z',
+    ]
+
+    it('правка ключа возвращается, позднюю правку человека откат не трогает; сделка остаётся закрытой', async () => {
+      for (const [action, field, status] of [
+        ['win', 'wonAt', 'won'],
+        ['lose', 'lostAt', 'lost'],
+      ] as const) {
+        const key = await newKey()
+        const [plain, edited] = [(await seed()).deal, (await seed()).deal]
+        for (const id of [plain, edited]) {
+          await call('POST', `/deals/${id}/${action}`, { [field]: WAS })
+        }
+        const from = started()
+        for (const id of [plain, edited]) await patch(key, 'deal', id, { [field]: BY_KEY })
+        await patch(admin, 'deal', edited, { [field]: BY_HUMAN })
+
+        const done = await undo(key, from)
+
+        expect(await currentOf('deal', plain, field)).toBe(WAS)
+        expect(await currentOf('deal', edited, field)).toBe(BY_HUMAN)
+        expect(itemOf(done.items, plain, field)).toMatchObject(reverted)
+        expect(itemOf(done.items, edited, field)).toMatchObject({ reason: 'CHANGED_AFTER' })
+        for (const id of [plain, edited]) expect(await row('deal', id)).toMatchObject({ status })
+        expect((await historyOf(plain, field)).at(-1)).toMatchObject({ before: BY_KEY, after: WAS })
+      }
+    })
+
+    it('ключ перевёл выигранную в проигранные — ни статус, ни обе даты не возвращаются', async () => {
+      const key = await newKey()
+      const { deal } = await seed()
+      await call('POST', `/deals/${deal}/win`, { wonAt: WAS })
+      const from = started()
+      await json(
+        await key.call(app, 'POST', `/v1/deals/${deal}/lose`, { body: { lostAt: BY_KEY } }),
+      )
+      const done = await undo(key, from)
+      for (const field of ['status', 'wonAt', 'lostAt']) {
+        expect(itemOf(done.items, deal, field)).toMatchObject({ reason: 'NOT_UNDOABLE' })
+      }
+      expect(await row('deal', deal)).toMatchObject({ status: 'lost', won_at: null })
+      expect(await currentOf('deal', deal, 'lostAt')).toBe(BY_KEY)
+    })
+
+    it('сделка, которую ключ создал сразу выигранной, уходит в корзину целиком', async () => {
+      const key = await newKey()
+      const from = started()
+      const { id } = await json<{ id: string }>(
+        await key.call(app, 'POST', '/v1/deals', {
+          body: {
+            title: 'Збій',
+            pipelineId: pipeline.id,
+            status: 'won',
+            wonAt: WAS,
+            createdAt: WAS,
+          },
+        }),
+        201,
+      )
+      await undo(key, from)
+      expect(await row('deal', id)).toMatchObject({ deleted_at: expect.any(String), status: 'won' })
     })
   })
 

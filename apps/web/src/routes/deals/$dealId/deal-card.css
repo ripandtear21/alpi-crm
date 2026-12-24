@@ -415,6 +415,11 @@ button.deal-card__pipeline:hover {
   width: 150px;
 }
 
+/* Дата и время: 150 px режут часы; своя строка — кнопки под полем вместе. */
+.deal-card__value-form .deal-card__moment {
+  width: 100%;
+}
+
 /* Сделка без контакта (тикет crm-deals/21): надпись, под ней кнопка или поиск. */
 .deal-card__no-contact {
   display: flex;

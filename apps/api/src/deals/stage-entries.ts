@@ -1,4 +1,6 @@
+import type { Database } from '@alpi/db'
 import { OpenAPIHono, z } from '@hono/zod-openapi'
+import { sql, type Transaction } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, typed } from '../contacts/http.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { IdSchema, jsonContent, keyRoute, pathParams, validationHook } from '../openapi/openapi.ts'
@@ -12,6 +14,8 @@ import { type EntityErrorCode, entityFor } from '../timeline/entity.ts'
 //   последний отрезок — до «сейчас» у открытой сделки и до выигрыша или проигрыша у закрытой.
 //   Сделка возвращалась на этап — его дни — сумма отрезков. Дни — целые сутки, с округлением
 //   вниз.
+// - Правка даты выигрыша или проигрыша дней не меняет (тикет crm-deals/28): конец последнего
+//   отрезка — дата, с которой сделку закрыли (closedAt).
 // - В ответе — только этапы текущей воронки сделки, у которых есть история, в порядке этапов
 //   воронки. Этап без входов (сделка на нём не была или пришла с ним без истории) в ответ не
 //   попадает: экран показывает у него только название.
@@ -25,7 +29,7 @@ export const StageDaysSchema = z
     stageId: IdSchema,
     days: z.number().int().min(0).openapi({
       description:
-        'Целых суток на этапе: сумма отрезков от входа на этап до следующего входа (последний — до сейчас, у закрытой сделки — до выигрыша или проигрыша)',
+        'Целых суток на этапе: сумма отрезков от входа на этап до следующего входа (последний — до сейчас, у закрытой сделки — до выигрыша или проигрыша; правка их даты дней не меняет)',
     }),
   })
   .openapi('StageDays')
@@ -58,6 +62,35 @@ const DAY_MS = 86_400_000
 
 type Result<T> = Outcome<T, EntityErrorCode>
 
+/**
+ * Дата, с которой сделку закрыли в последний раз, до правок этой даты: по истории от новых строк к
+ * старым — «было» каждой правки, до строки самого закрытия (в ней «было» пусто). Правок нет —
+ * `current`, дата в сделке.
+ */
+async function closedAt(
+  db: Transaction<Database>,
+  dealId: string,
+  field: 'wonAt' | 'lostAt',
+  current: Date,
+): Promise<Date> {
+  const edits = await db
+    .selectFrom('change_log')
+    .select('before')
+    .where('entity_type', '=', 'deal')
+    .where('entity_id', '=', dealId)
+    .where('field', '=', field)
+    .where('source', 'is', null)
+    .orderBy(sql`coalesce(recorded_at, occurred_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .execute()
+  let end = current
+  for (const { before } of edits) {
+    if (typeof before !== 'string') break
+    end = new Date(before)
+  }
+  return end
+}
+
 /** Дни сделки `id` на этапах её текущей воронки; проверки — как у чтения сделки. */
 async function stageDays(c: Ctx, id: string): Promise<Result<StageDays[]>> {
   const entity = await entityFor(c, 'deal', id, 'read')
@@ -82,9 +115,11 @@ async function stageDays(c: Ctx, id: string): Promise<Result<StageDays[]>> {
     .orderBy('id')
     .execute()
   // Конец последнего отрезка: у закрытой сделки — выигрыш или проигрыш, у открытой — сейчас.
-  const closedAt =
-    deal.status === 'won' ? deal.won_at : deal.status === 'lost' ? deal.lost_at : null
-  const end = closedAt === null ? new Date() : new Date(closedAt)
+  const end = deal.won_at
+    ? await closedAt(db, entity.value.id, 'wonAt', new Date(deal.won_at))
+    : deal.lost_at
+      ? await closedAt(db, entity.value.id, 'lostAt', new Date(deal.lost_at))
+      : new Date()
   const time = timeByStage(
     entries.map((row) => ({ stageId: row.stage_id, enteredAt: new Date(row.entered_at) })),
     end,

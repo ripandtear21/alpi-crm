@@ -60,6 +60,7 @@ import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { type FakeDealsApi, fakeDeal, fakeDealsApi } from '../fake-deals-api.ts'
 import { DealCardApiError } from './deal-card-api.ts'
 import {
+  accessOf,
   CONTACT_ID,
   DEAL_ID,
   type FakeDealCardApi,
@@ -884,7 +885,7 @@ describe('карточка сделки: права', () => {
       within(menu)
         .getAllByRole('menuitem')
         .map((item) => item.textContent),
-    ).toEqual(['В архів', "Об'єднати з…"])
+    ).toEqual(['Виграно з датою…', 'В архів', "Об'єднати з…"])
     // Свою заметку менеджер удаляет, чужую — нет.
     const notes = within(await historyList()).getAllByRole('article', { name: 'Нотатка' })
     const own = notes.find((note) => note.textContent?.includes('Своя нотатка'))
@@ -3810,5 +3811,83 @@ describe('карточка сделки: общий контейнер шапк�
     } finally {
       body.remove()
     }
+  })
+})
+
+describe('даты сделки (тикет crm-deals/28)', () => {
+  /** Проект — в киевском поясе: 12:30 — это 10:30 UTC. */
+  const typeDate = async (label: string, value: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: `Змінити: ${label}` }))
+    const form = await screen.findByRole('form', { name: label })
+    fireEvent.change(within(form).getByLabelText(label), { target: { value } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти' }))
+    return form
+  }
+
+  it('у открытой правится дата создания, дат выигрыша и проигрыша нет; пустую не сохранить', async () => {
+    const api = fakeDealCardApi()
+    await renderCard({ api })
+    const form = await typeDate('Створена', '')
+    expect(within(form).getByRole('alert').textContent).toBe(
+      'Цю дату можна змінити, але не прибрати.',
+    )
+    fireEvent.click(within(form).getByRole('button', { name: 'Скасувати' }))
+    expect(screen.queryByRole('button', { name: 'Змінити: Дата виграшу' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Змінити: Дата програшу' })).toBeNull()
+
+    await typeDate('Створена', '2026-10-20T12:30')
+    await waitFor(() => expect(api.deals[0]?.createdAt).toBe('2026-10-20T09:30:00.000Z'))
+    expect((await screen.findByRole('button', { name: 'Змінити: Створена' })).textContent).toBe(
+      '20.10.2026 12:30',
+    )
+  })
+
+  it.each([
+    ['won', 'wonAt', 'Дата виграшу', 'Дата програшу'],
+    ['lost', 'lostAt', 'Дата програшу', 'Дата виграшу'],
+  ] as const)('%s: правится своя дата, второй нет', async (status, field, label, other) => {
+    const api = fakeDealCardApi({
+      deals: [sampleDeal({ status, [field]: '2026-11-05T10:00:00.000Z' })],
+    })
+    await renderCard({ api })
+    await typeDate(label, '2026-11-02T12:30')
+    await waitFor(() => expect(api.deals[0]?.[field]).toBe('2026-11-02T10:30:00.000Z'))
+    expect(screen.queryByRole('button', { name: `Змінити: ${other}` })).toBeNull()
+  })
+
+  it('без права менять сделку даты — текстом', async () => {
+    const api = fakeDealCardApi()
+    api.me = accessOf('manager')
+    api.me.permissions.actions.deals = ['view']
+    await renderCard({ api })
+    await screen.findByText('Створена')
+    expect(screen.queryByRole('button', { name: 'Змінити: Створена' })).toBeNull()
+  })
+
+  it('«Виграно з датою…» — окно с датой; отказ API виден в нём, введённое остаётся', async () => {
+    const api = fakeDealCardApi()
+    await renderCard({ api })
+    const open = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Інші дії з угодою' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Виграно з датою…' }))
+      return screen.findByRole('dialog', { name: 'Позначити як виграну' })
+    }
+    const dialog = await open()
+    const win = vi.spyOn(api, 'win')
+    win.mockRejectedValueOnce(new DealCardApiError(422, 'DEAL_DATE_IN_FUTURE'))
+    const input = within(dialog).getByLabelText<HTMLInputElement>('Дата виграшу')
+    fireEvent.change(input, { target: { value: '2026-11-02T12:30' } })
+    const submit = within(dialog).getByRole('button', { name: 'Позначити як виграну' })
+    fireEvent.click(submit)
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(
+      'Дата ще не настала. Вкажіть сьогоднішню або минулу.',
+    )
+    expect(input.value).toBe('2026-11-02T12:30')
+    fireEvent.click(submit)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deals[0]).toMatchObject({ status: 'won', wonAt: '2026-11-02T10:30:00.000Z' })
+    // Выигранную второй раз не выигрывают: пункта больше нет.
+    fireEvent.click(await screen.findByRole('button', { name: 'Інші дії з угодою' }))
+    expect(screen.queryByRole('menuitem', { name: 'Виграно з датою…' })).toBeNull()
   })
 })
