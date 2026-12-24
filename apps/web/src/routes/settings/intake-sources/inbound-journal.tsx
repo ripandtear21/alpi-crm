@@ -3,6 +3,8 @@ import {
   type InboundOutcome,
   type InboundRequestView,
   type IntakeSourceSummary,
+  REGISTRATION_MARKS,
+  type RegistrationMark,
 } from '@alpi/shared'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -31,6 +33,10 @@ const OUTCOME_TONES: Partial<Record<InboundOutcome, BadgeTone>> = {
   repeat: 'neutral',
   error: 'danger',
 }
+
+/** Предупреждения с текстом для менеджера; остальные — кодом. */
+const isMark = (warning: string): warning is RegistrationMark =>
+  REGISTRATION_MARKS.some((mark) => mark === warning)
 
 /** id элемента строки журнала: на него ведёт ссылка «вихідний запит». */
 export const inboundAnchor = (id: string) => `inbound-${id}`
@@ -162,9 +168,15 @@ function InboundItem({ request }: { request: InboundRequestView }) {
       {request.warnings.length > 0 && (
         <div className="intake-sources__request-meta">
           <span>{t('journal.warnings')}:</span>
-          {request.warnings.map((warning) => (
-            <code key={warning}>{warning}</code>
-          ))}
+          {request.warnings.map((warning) =>
+            isMark(warning) ? (
+              <Badge key={warning} tone="ask">
+                {t(`journal.marks.${warning}`)}
+              </Badge>
+            ) : (
+              <code key={warning}>{warning}</code>
+            ),
+          )}
         </div>
       )}
       <div className="directory__row">

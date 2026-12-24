@@ -24,7 +24,10 @@ import { parseJson, writeInbound } from './journal.ts'
 // 1. Повтор: пара «источник, event_id» (intake_event, kind 'webinar_view') уже есть — тот же
 //    ответ, ничего не меняется. «Провести заново» поэтому не вернёт старые значения просмотра
 //    поверх новых.
-// 2. Контакт — findContactMatch (телефон, затем email). Найденный блокируется FOR SHARE и
+// 2. Контакт — findContactMatch (телефон, затем email); номер у нескольких контактов — правило
+//    приёма, но раньше остальных те, у кого есть регистрация на этот вебинар (тикет 15). Номер
+//    короче 9 цифр контакт не находит: без email такой просмотр — 400, как и без номера.
+//    Найденный блокируется FOR SHARE и
 //    перечитывается: слияние не перенесёт его регистрации, пока просмотр пишется; слитый или
 //    удалённый за это время — поиск заново. Порядок блокировок — контакт, регистрация, как у
 //    слияния (тикет 12).
@@ -118,7 +121,7 @@ async function findRegistration(trx: Kysely<Database>, view: ParsedWebinarView) 
     emails: view.email === null ? [] : [view.email],
   }
   for (let attempt = 0; attempt < MATCH_ATTEMPTS; attempt++) {
-    const match = await findContactMatch(trx, keys)
+    const match = await findContactMatch(trx, keys, { webinar: view.webinar })
     if (match === null) return null
     // Слияние и корзина ключей не блокируют: найденный мог уйти до блокировки строки.
     const live = await trx

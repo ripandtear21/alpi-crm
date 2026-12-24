@@ -10,6 +10,7 @@ import {
   INTAKE_KEY_PREFIX,
   normalizeFieldValue,
   normalizePhone,
+  REGISTRATION_MARKS,
   type UndoCounts,
 } from '@alpi/shared'
 import { type SqlBool, sql, type Transaction } from 'kysely'
@@ -617,8 +618,9 @@ describe('pnpm seed', () => {
         (phone) => !/^\+(38070\d{7}|4870\d{7})$/.test(phone) || normalizePhone(phone) !== phone,
       )
     // Номера непривычного вида (тикет crm-deals/18) — по одному набору в двух проектах:
-    // иностранный, без кода, короткий, с добавочным и две записи общего номера.
-    expect(unusual).toHaveLength(12)
+    // иностранный, без кода, короткий, с добавочным, две записи общего номера и неполный из заявки
+    // (тикет crm-intake/15).
+    expect(unusual).toHaveLength(14)
     expect(
       new Set(unusual.filter((phone) => !phone.includes('70 ') && !phone.includes('38070'))),
     ).toEqual(new Set(['+44 7700 900123', '07700 900 456', '2-15']))
@@ -839,16 +841,17 @@ describe('pnpm seed', () => {
         }
         expect(regs.some((r) => Object.keys(r.extra).length > 0)).toBe(true)
 
-        // Журнал входящих за последние 30 дней: принятые, повторы, ошибки 400 без телефона и
-        // email, просмотры без регистрации.
+        // Журнал входящих за последние 30 дней: принятые, повторы, ошибки 400 без event_id,
+        // просмотры без регистрации и заявки с пометками (тикет crm-intake/15).
         const { rows: inbound } = await sql<{
           channel: string
           outcome: string
           status_code: number
           error_code: string | null
+          warnings: string[]
           received_at: Date
         }>`
-          select channel, outcome, status_code, error_code, received_at
+          select channel, outcome, status_code, error_code, warnings, received_at
           from inbound_request where project_id = ${pid}
         `.execute(h.owner)
         const outcomes = (outcome: string) => inbound.filter((r) => r.outcome === outcome)
@@ -857,9 +860,12 @@ describe('pnpm seed', () => {
         expect(outcomes('error').length).toBeGreaterThan(0)
         expect(
           outcomes('error').every(
-            (r) => r.status_code === 400 && r.error_code === 'CONTACT_KEYS_REQUIRED',
+            (r) => r.status_code === 400 && r.error_code === 'INVALID_EVENT_ID',
           ),
         ).toBe(true)
+        expect(new Set(outcomes('accepted').flatMap((r) => r.warnings))).toEqual(
+          new Set(REGISTRATION_MARKS),
+        )
         expect(outcomes('unmatched').length).toBeGreaterThan(0)
         expect(outcomes('unmatched').every((r) => r.channel === 'intake.webinar_view')).toBe(true)
         const times = inbound.map((r) => new Date(r.received_at).getTime())

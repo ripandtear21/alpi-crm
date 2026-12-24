@@ -2365,6 +2365,31 @@ describe('карточка сделки: регистрации (тикет crm-
     expect(screen.queryByText('Реєстрації з’являться разом із прийомом заявок.')).toBeNull()
   })
 
+  it('пометки заявки — словами, рядом номер и email, как прислал источник; без пометок их нет', async () => {
+    const marked = sampleRegistration({
+      contactId: CONTACT_ID,
+      dealId: DEAL_ID,
+      phone: null,
+      phoneRaw: 'немає',
+      email: 'olena@example,com',
+      warnings: ['PHONE_INVALID', 'PHONE_SHARED', 'CONTACT_KEYS_MISSING'],
+    })
+    const plain = sampleRegistration({ contactId: CONTACT_ID, phoneRaw: '067 123 45 67' })
+    await renderCard({
+      registrations: fakeRegistrationsApi({ [`deal:${DEAL_ID}`]: [marked, plain] }),
+    })
+    const list = await screen.findByRole('list', { name: 'Реєстрації' })
+    const [first, second] = within(list).getAllByRole('listitem')
+    if (!first || !second) throw new Error('нет двух регистраций')
+    for (const text of ['номер неповний', 'номер у кількох клієнтів', 'без контактів']) {
+      expect(within(first).getByText(text)).toBeTruthy()
+      expect(within(second).queryByText(text)).toBeNull()
+    }
+    expect(rowValue(first, 'Телефон')).toBe('немає')
+    expect(rowValue(first, 'Email')).toBe('olena@example,com')
+    expect(within(second).queryByText('067 123 45 67')).toBeNull()
+  })
+
   it('много регистраций — «Показати ще» подгружает следующую страницу по курсору', async () => {
     const rows = [1, 2, 3].map((n) =>
       sampleRegistration({ contactId: CONTACT_ID, dealId: DEAL_ID, sourceName: `Джерело ${n}` }),

@@ -1,5 +1,5 @@
 import { parsePhoneNumberFromString } from 'libphonenumber-js'
-import { normalizeEmail, normalizePhone } from '../phone.ts'
+import { hasExtension, internationalPhone, normalizeEmail, phoneText } from '../phone.ts'
 
 // Приём регистраций и журнал входящих (тикет crm-intake/06; .scratch/crm-intake/spec.md):
 // тело `POST /api/intake/registrations`, ответ, коды ошибок и предупреждений, журнал входящих.
@@ -7,8 +7,8 @@ import { normalizeEmail, normalizePhone } from '../phone.ts'
 // Имена полей тела — ключи заметки Pipedrive «Информация из формы» в snake_case (решено без
 // владельца — подтвердить). Любые другие ключи верхнего уровня идут в `extra` регистрации как
 // есть (пункт 12 ответов владельца). Регистрация не должна теряться: тело отклоняется (400)
-// только без `event_id` или без верного телефона и верного email (пункты 4 и 19); прочее
-// неверное — предупреждение или `extra`.
+// только без `event_id` (пункт 4); прочее неверное — предупреждение или `extra`. Без телефона и
+// email регистрация тоже принимается (решение владельца 2026-12-24, 13.0.5; тикет crm-intake/15).
 
 /** Наибольшая длина `event_id`. */
 export const MAX_EVENT_ID_LENGTH = 255
@@ -59,7 +59,6 @@ export const REGISTRATION_BODY_FIELDS = [
  * Ошибки запроса приёма регистрации (вдобавок к INTAKE_KEY_INVALID и RATE_LIMITED):
  * - INVALID_REGISTRATION — тело не объект JSON;
  * - INVALID_EVENT_ID — `event_id` нет или он не 1–255 символов;
- * - CONTACT_KEYS_REQUIRED — нет ни верного телефона, ни верного email;
  * - PIPELINE_ARCHIVED, PIPELINE_HAS_NO_STAGES — новую сделку некуда поставить: воронка источника
  *   в архиве или без этапов (422);
  * - INTERNAL — сбой обработки (500): данных не осталось, строка журнала — осталась.
@@ -67,15 +66,17 @@ export const REGISTRATION_BODY_FIELDS = [
 export type RegistrationErrorCode =
   | 'INVALID_REGISTRATION'
   | 'INVALID_EVENT_ID'
-  | 'CONTACT_KEYS_REQUIRED'
   | 'PIPELINE_ARCHIVED'
   | 'PIPELINE_HAS_NO_STAGES'
   | 'INTERNAL'
 
 /**
  * Предупреждения принятой регистрации:
- * - PHONE_INVALID — телефон не разобран (принята по email; исходный — в регистрации);
- * - EMAIL_INVALID — email не разобран (принята по телефону; исходный — в регистрации);
+ * - PHONE_INVALID — номер неполный или непривычный: международного вида у него нет. Контакту он
+ *   записан как прислан; номер без цифр и длиннее PHONE_MAX_LENGTH — только в регистрации;
+ * - EMAIL_INVALID — email не разобран (исходный — в регистрации);
+ * - PHONE_SHARED — номер есть у нескольких контактов, выбран один из них (contacts/match.ts);
+ * - CONTACT_KEYS_MISSING — ни номера, ни email, по которым можно связаться: новый контакт без них;
  * - OWNER_NOT_FOUND — `owner_email` не участник проекта или отключён: новая сделка без
  *   ответственного;
  * - RECORDS_DELETED — повтор события, чьи записи удалены окончательно: удалён контакт (с ним
@@ -85,8 +86,19 @@ export type RegistrationErrorCode =
 export type RegistrationWarning =
   | 'PHONE_INVALID'
   | 'EMAIL_INVALID'
+  | 'PHONE_SHARED'
+  | 'CONTACT_KEYS_MISSING'
   | 'OWNER_NOT_FOUND'
   | 'RECORDS_DELETED'
+
+/** Предупреждения, которые видны у самой регистрации в карточках: менеджеру — что проверить. */
+export const REGISTRATION_MARKS = [
+  'PHONE_INVALID',
+  'PHONE_SHARED',
+  'CONTACT_KEYS_MISSING',
+] as const satisfies readonly RegistrationWarning[]
+
+export type RegistrationMark = (typeof REGISTRATION_MARKS)[number]
 
 /** Ответ на регистрацию: 201 — принята, 200 — повтор `event_id` (те же id). */
 export interface RegistrationAccepted {
@@ -103,7 +115,7 @@ export interface RegistrationAccepted {
 /** Разобранное тело регистрации: значения для поиска контакта и столбцов регистрации. */
 export interface ParsedRegistration {
   eventId: string
-  /** Телефон в E.164; null — не прислан или не разобран. */
+  /** Номер для контакта (registrationPhone); null — не прислан, без цифр или слишком длинный. */
   phone: string | null
   /** Телефон как прислан. */
   phoneRaw: string | null
@@ -124,7 +136,7 @@ export interface ParsedRegistration {
 
 export type RegistrationParse =
   | { ok: true; value: ParsedRegistration }
-  | { ok: false; code: 'INVALID_REGISTRATION' | 'INVALID_EVENT_ID' | 'CONTACT_KEYS_REQUIRED' }
+  | { ok: false; code: 'INVALID_REGISTRATION' | 'INVALID_EVENT_ID' }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -200,16 +212,22 @@ function registeredAtOf(raw: string | null): string | null {
 }
 
 /**
- * Телефон в E.164 с учётом `dial_code`: номер с «+» — как есть; номер без «+» при переданном
- * коде страны получает этот код (решено без владельца — подтвердить): `380671234567` и `+380` —
- * `+380671234567`, `0671234567` и `380` — тоже (национальный префикс 0 снимается). Без кода —
- * normalizePhone (номер без кода страны — украинский).
+ * Номер заявки для контакта: как прислан, страна не угадывается (решение владельца 2026-12-24,
+ * 13.0.5). Код страны из `dial_code` — слова источника, а не догадка: с ним номер без «+» и «00»
+ * становится международным (`0671234567` и `380`, `380671234567` и `+380` — `+380671234567`), если
+ * такой номер бывает. Номер с добавочным остаётся как прислан: цифры добавочного слились бы с ним.
+ * null — нет цифр или длиннее PHONE_MAX_LENGTH.
  */
 export function registrationPhone(raw: string, dialCode: string | null): string | null {
+  const text = phoneText(raw)
+  if (text === null) return null
   const code = dialCode?.replace(/\D/g, '') ?? ''
-  if (raw.startsWith('+') || code === '') return normalizePhone(raw)
-  const digits = raw.replace(/\D/g, '')
-  if (digits === '') return null
+  const plain = text.normalize('NFKC')
+  // «030/1234567» — разделитель, как и раньше, а не второй номер.
+  if (code === '' || /^\D*(\+|00)/.test(plain) || hasExtension(plain.replaceAll('/', ' '))) {
+    return text
+  }
+  const digits = plain.replace(/\D/g, '')
   const candidates = [
     ...(digits.startsWith(code) ? [`+${digits}`] : []),
     `+${code}${digits.replace(/^0+/, '')}`,
@@ -218,7 +236,16 @@ export function registrationPhone(raw: string, dialCode: string | null): string 
     const parsed = parsePhoneNumberFromString(candidate)
     if (parsed?.isValid()) return parsed.number
   }
-  return normalizePhone(raw)
+  return text
+}
+
+/**
+ * Номер в столбец `registration.phone`: E.164 до 15 цифр, как требует база (0028); null — такого
+ * вида у номера нет. Проверка длины не лишняя: немецкие номера бывают длиннее 15 цифр.
+ */
+export function registrationE164(phone: string | null): string | null {
+  const e164 = phone === null ? null : internationalPhone(phone)
+  return e164 !== null && /^\+[1-9]\d{6,14}$/.test(e164) ? e164 : null
 }
 
 /** Тело регистрации (уже разобранный JSON): значения или код ошибки 400. */
@@ -248,10 +275,10 @@ export function parseRegistration(body: unknown): RegistrationParse {
   const emailRaw = field('email')
   const phone = phoneRaw === null ? null : registrationPhone(phoneRaw, text.dial_code)
   const email = emailRaw === null ? null : normalizeEmail(emailRaw)
-  if (phone === null && email === null) return { ok: false, code: 'CONTACT_KEYS_REQUIRED' }
   const warnings: RegistrationWarning[] = []
-  if (phoneRaw !== null && phone === null) warnings.push('PHONE_INVALID')
+  if (phoneRaw !== null && registrationE164(phone) === null) warnings.push('PHONE_INVALID')
   if (emailRaw !== null && email === null) warnings.push('EMAIL_INVALID')
+  if (phone === null && email === null) warnings.push('CONTACT_KEYS_MISSING')
 
   const registeredRaw = field('registered_at')
   const registeredAt = registeredAtOf(registeredRaw)

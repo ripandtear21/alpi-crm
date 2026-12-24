@@ -7,6 +7,7 @@ import {
   useProjectCode,
 } from '../../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../../format/format-provider.tsx'
+import { Badge } from '../../../../ui/badge.tsx'
 import { Button } from '../../../../ui/button.tsx'
 import { Skeleton } from '../../../../ui/feedback.tsx'
 import {
@@ -21,6 +22,9 @@ import './registrations.css'
 // сверху — время, источник, форма, вебинар, тариф (у контакта — ещё ссылка на сделку). «Усі
 // дані» раскрывает метки, адрес страницы, referrer, user_agent, `extra` строками
 // «ключ: значение» и просмотр вебинара. Много регистраций — «Показати ще» (курсор API).
+// Пометки сверху — что проверить (тикет crm-intake/15): номер неполный, есть у нескольких клиентов,
+// заявка без контактов. С ними видны номер и email, как их прислал источник: контакту они могли не
+// записаться.
 
 /** Ключ запроса регистраций сделки или контакта. */
 export const registrationsQueryKey = (projectId: string, owner: RegistrationsOwner) =>
@@ -99,6 +103,15 @@ function Item({ registration, showDeal }: { registration: Registration; showDeal
   const extra = Object.keys(r.extra).length > 0
   return (
     <li className="registrations__item">
+      {r.warnings.length > 0 && (
+        <div className="registrations__marks">
+          {r.warnings.map((mark) => (
+            <Badge key={mark} tone="ask">
+              {t(`registrations.marks.${mark}`)}
+            </Badge>
+          ))}
+        </div>
+      )}
       <dl className="registrations__rows">
         <Row label={t('registrations.fields.time')}>
           <time dateTime={r.registeredAt ?? r.createdAt}>
@@ -106,6 +119,12 @@ function Item({ registration, showDeal }: { registration: Registration; showDeal
           </time>
         </Row>
         <Row label={t('registrations.fields.source')}>{r.sourceName}</Row>
+        {r.warnings.length > 0 && r.phoneRaw && (
+          <Row label={t('registrations.fields.phone')}>{r.phoneRaw}</Row>
+        )}
+        {r.warnings.length > 0 && r.email && (
+          <Row label={t('registrations.fields.email')}>{r.email}</Row>
+        )}
         {r.form && <Row label={t('registrations.fields.form')}>{r.form}</Row>}
         {r.webinar && <Row label={t('registrations.fields.webinar')}>{r.webinar}</Row>}
         {r.planName && <Row label={t('registrations.fields.plan')}>{r.planName}</Row>}

@@ -92,7 +92,10 @@ function request(
   }
 }
 
-/** Журнал источника: принятый запрос, его повтор, ошибка и проведённый заново (новые сверху). */
+/**
+ * Журнал источника: принятый запрос, его повтор, ошибка, заявка с пометками и проведённый заново
+ * (новые сверху).
+ */
 function sampleJournal(sourceId: string): InboundRequestView[] {
   const ids = {
     registration_id: '00000000-0000-4000-9a00-000000000001',
@@ -119,9 +122,20 @@ function sampleJournal(sourceId: string): InboundRequestView[] {
   const error = request(sourceId, ago(60 * 60 * 1000), {
     outcome: 'error',
     statusCode: 400,
-    errorCode: 'CONTACT_KEYS_REQUIRED',
+    errorCode: 'INVALID_EVENT_ID',
+    body: '{"name":"Без event_id"}',
+  })
+  const marked = request(sourceId, ago(30 * 60 * 1000), {
+    outcome: 'accepted',
+    statusCode: 201,
     eventId: 'form-0002',
-    body: '{"event_id":"form-0002","name":"Без телефону"}',
+    body: '{"event_id":"form-0002","phone":"немає"}',
+    result: {
+      registration_id: '00000000-0000-4000-9a00-000000000004',
+      contact_id: '00000000-0000-4000-9a00-000000000005',
+      deal_id: '00000000-0000-4000-9a00-000000000006',
+    },
+    warnings: ['PHONE_INVALID', 'CONTACT_KEYS_MISSING'],
   })
   const replayed = request(sourceId, ago(10 * 60 * 1000), {
     outcome: 'repeat',
@@ -131,7 +145,7 @@ function sampleJournal(sourceId: string): InboundRequestView[] {
     result: ids,
     replayOf: accepted.id,
   })
-  return [replayed, error, repeat, accepted]
+  return [replayed, marked, error, repeat, accepted]
 }
 
 export function fakeIntakeSourcesApi({

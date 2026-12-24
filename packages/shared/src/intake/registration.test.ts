@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { type ParsedRegistration, parseRegistration, registrationEventId } from './registration.ts'
+import {
+  type ParsedRegistration,
+  parseRegistration,
+  registrationE164,
+  registrationEventId,
+  registrationPhone,
+} from './registration.ts'
 
 // Разбор тела регистрации (тикет crm-intake/06) без базы: что уходит в столбцы, а что — в
 // `extra`. Телефон и email — выдуманные.
@@ -33,6 +39,49 @@ describe('registered_at', () => {
     const value = parsed({ ...base, registered_at: raw })
     expect(value.registeredAt).toBeNull()
     expect(value.extra).toEqual({ registered_at: raw })
+  })
+})
+
+describe('телефон (тикет crm-intake/15)', () => {
+  it.each([
+    // Без dial_code — как прислан.
+    [' 067 123 45 67 ', null, '067 123 45 67', '+380671234567'],
+    ['612 345 678', null, '612 345 678', null],
+    ['067-12', null, '067-12', null],
+    ['067 123 45 67', 'Україна', '067 123 45 67', '+380671234567'],
+    // Код страны из заявки.
+    ['0671234567', '380', '+380671234567', '+380671234567'],
+    ['380671234567', '+380', '+380671234567', '+380671234567'],
+    ['(612) 345-678', '+34', '+34612345678', '+34612345678'],
+    ['030/1234567', '49', '+49301234567', '+49301234567'],
+    // 067… с кодом Франции — французский, а не украинский.
+    ['0671234567', '33', '+33671234567', '+33671234567'],
+    // Свой код у номера уже есть, добавочный или такого номера не бывает — как прислан.
+    ['+380 67 123 45 67', '34', '+380 67 123 45 67', '+380671234567'],
+    ['0049 30 1234567', '49', '0049 30 1234567', '+49301234567'],
+    ['612 345 678 доб. 12', '34', '612 345 678 доб. 12', null],
+    ['067-12', '380', '067-12', null],
+    // Верный номер, но длиннее 15 цифр: в столбец E.164 не идёт.
+    ['+49 30123456789012345', null, '+49 30123456789012345', null],
+    // Не номер.
+    ['немає', '380', null, null],
+    ['1'.repeat(101), null, null, null],
+  ])('«%s» с dial_code %s — контакту «%s», E.164 %s', (raw, code, phone, e164) => {
+    expect(registrationPhone(raw, code)).toBe(phone)
+    expect(registrationE164(phone)).toBe(e164)
+  })
+
+  it.each([
+    [{}, ['CONTACT_KEYS_MISSING']],
+    [{ phone: '  ', email: '' }, ['CONTACT_KEYS_MISSING']],
+    [{ phone: 'немає' }, ['PHONE_INVALID', 'CONTACT_KEYS_MISSING']],
+    [{ phone: 'немає', email: 'a@b' }, ['PHONE_INVALID', 'EMAIL_INVALID', 'CONTACT_KEYS_MISSING']],
+    [{ phone: 'немає', email: 'a@example.com' }, ['PHONE_INVALID']],
+    [{ phone: '067-12' }, ['PHONE_INVALID']],
+    [{ phone: '067-12', email: 'a@b' }, ['PHONE_INVALID', 'EMAIL_INVALID']],
+    [{ phone: '0671234567' }, []],
+  ])('%j принимается с предупреждениями %j', (body, warnings) => {
+    expect(parsed({ event_id: 'evt-1', ...body }).warnings).toEqual(warnings)
   })
 })
 

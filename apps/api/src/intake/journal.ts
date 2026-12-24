@@ -12,7 +12,9 @@ import {
   registrationEventId,
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
+import { ok, refuse } from '../contacts/http.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
+import { retryBusy } from '../http/busy-retry.ts'
 import { problemBody } from '../http/problem.ts'
 import type { IntakeSource } from './auth.ts'
 import { type ProcessResult, processRegistration } from './process.ts'
@@ -26,6 +28,8 @@ import { type ProcessResult, processRegistration } from './process.ts'
 //   ровно тогда, когда есть их данные.
 // - Ошибка обработки (отказ или сбой) откатывает транзакцию обработки целиком; строка с ошибкой
 //   и сырым телом пишется отдельной транзакцией после отката — данных нет, строка есть.
+//   Взаимная блокировка — не ошибка заявки: обработка повторяется той же
+//   транзакцией (http/busy-retry.ts); откат попытки снимает и пару «источник, event_id».
 // - «Провести заново» (intake/replay.ts) зовёт ту же handleRegistration с `replayOf`.
 
 /** Канал журнала для регистраций. */
@@ -83,13 +87,15 @@ export interface IntakeAnswer {
   journalId: string
 }
 
-/** Отказ обработки: бросается из транзакции, чтобы откатить всё, что она успела записать. */
-class ProcessingRefusal extends Error {
-  readonly refusal: Extract<ProcessResult, { ok: false }>
+type ProcessRefusalCode = Extract<ProcessResult, { ok: false }>['code']
 
-  constructor(refusal: Extract<ProcessResult, { ok: false }>) {
-    super(refusal.code)
-    this.refusal = refusal
+/** Отказ обработки (422): бросается из транзакции, чтобы откатить всё, что она успела записать. */
+class ProcessingRefusal extends Error {
+  readonly code: ProcessRefusalCode
+
+  constructor(code: ProcessRefusalCode) {
+    super(code)
+    this.code = code
   }
 }
 
@@ -139,8 +145,15 @@ export async function handleRegistration(
   if (!parsed.ok) return failed(400, parsed.code)
   try {
     return await withProject(db, source.projectId, async (trx) => {
-      const result = await processRegistration(trx, source, parsed.value)
-      if (!result.ok) throw new ProcessingRefusal(result)
+      const done = await retryBusy(trx, async () => {
+        const processed = await processRegistration(trx, source, parsed.value)
+        return processed.ok ? ok(processed) : refuse(processed.status, processed.code)
+      })
+      if (!done.ok) {
+        if (done.code === 'RECORDS_BUSY') throw new Error('записи заняты: попытки кончились')
+        throw new ProcessingRefusal(done.code)
+      }
+      const result = done.value
       const journalId = await writeInbound(trx, source.projectId, {
         ...entry,
         statusCode: result.status,
@@ -156,9 +169,7 @@ export async function handleRegistration(
       return { status: result.status, outcome: result.outcome, body: result.body, journalId }
     })
   } catch (error) {
-    if (error instanceof ProcessingRefusal) {
-      return failed(error.refusal.status, error.refusal.code)
-    }
+    if (error instanceof ProcessingRefusal) return failed(422, error.code)
     console.error(`приём регистрации источника ${source.id}: сбой обработки`, error)
     return failed(500, 'INTERNAL')
   }

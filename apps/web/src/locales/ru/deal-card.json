@@ -209,9 +209,16 @@
     "details": "Все данные",
     "extra": "Другие поля",
     "noDeal": "Сделка удалена",
+    "marks": {
+      "PHONE_INVALID": "номер неполный",
+      "PHONE_SHARED": "номер у нескольких клиентов",
+      "CONTACT_KEYS_MISSING": "без контактов"
+    },
     "fields": {
       "time": "Время",
       "source": "Источник",
+      "phone": "Телефон",
+      "email": "Email",
       "form": "Форма",
       "webinar": "Вебинар",
       "plan": "Тариф",

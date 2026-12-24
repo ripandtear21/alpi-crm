@@ -1,15 +1,18 @@
 import type { Database } from '@alpi/db'
-import { phoneKey, phoneLinks } from '@alpi/shared'
+import { phoneKey, phoneLinks, phoneTail } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
+import { liveContacts, withPhoneTail } from './phones.ts'
 
 // Поиск совпадения контакта по ключам — телефону и email (тикет crm-deals/03). Сначала по
 // телефону, затем по email; при конфликте (телефон — у одного контакта, email — у другого)
-// выигрывает телефон, а ответ несёт признак конфликта. Его же позже использует приём
-// регистраций.
+// выигрывает телефон, а ответ несёт признак конфликта. Его же использует приём регистраций и
+// просмотров вебинара.
 //
 // Телефоны сравниваются по ключу номера (phoneKey, тикет crm-deals/18): запись номера не важна.
-// Номер короче 9 цифр контакт не находит. Номер у нескольких клиентов — берётся самый старый из них;
-// выбор по email и по времени изменения — тикет crm-intake/15.
+// Номер короче 9 цифр контакт не находит. Номер у нескольких контактов (тикет crm-intake/15):
+// берётся тот, у кого совпал и email, иначе последний изменённый; время равное — больший id, как
+// у открытых сделок приёма (intake/process.ts). Ни имя, ни сделки на выбор не влияют. Совпали
+// только последние 9 цифр — это другой контакт, «возможный дубль» (findTailContact).
 //
 // Ищет среди контактов текущего проекта (row-level security) вне корзины и не слитых с другим
 // (тикет crm-intake/01: скрытый контакт совпадением не считается), без учёта охвата: что
@@ -29,6 +32,8 @@ export interface ContactMatch {
   by: 'phone' | 'email'
   /** Телефон совпал с одним контактом, email — с другим. */
   conflict: boolean
+  /** Телефон есть у нескольких контактов, `contactId` — один из них. */
+  shared: boolean
 }
 
 /** Email, который эта же транзакция уберёт у контакта: совпадением не считается. */
@@ -56,17 +61,21 @@ export async function findEmailContact(
 }
 
 /**
- * Первый по времени создания контакт с одним из телефонов, иначе — с одним из email.
- * `excludeId` — сам изменяемый контакт: совпадение с собой не совпадение. `leaving` — email, которые
- * сейчас уйдут от своих контактов (отмена изменений ключа API, тикет crm-history/16).
+ * Контакт с одним из телефонов (из нескольких — по правилу в начале файла), иначе — первый по
+ * времени создания с одним из email. `excludeId` — сам изменяемый контакт: совпадение с собой не
+ * совпадение. `leaving` — email, которые сейчас уйдут от своих контактов (отмена изменений ключа
+ * API, тикет crm-history/16). `webinar` — просмотр вебинара: из нескольких контактов с номером,
+ * если email не решил, берётся тот, у кого есть регистрация на этот вебинар. «Последний
+ * изменённый» с тех пор мог смениться, и просмотр потерялся бы.
  */
 export async function findContactMatch(
   db: Kysely<Database>,
   keys: ContactKeys,
-  options: { excludeId?: string; leaving?: readonly LeavingEmail[] } = {},
+  options: { excludeId?: string; leaving?: readonly LeavingEmail[]; webinar?: string } = {},
 ): Promise<ContactMatch | null> {
   const exclude = options.excludeId ?? NO_CONTACT
   const leaving = options.leaving ?? []
+  const { webinar } = options
   const phoneKeys = keys.phones.flatMap((phone) => {
     const key = phoneKey(phone)
     return key !== null && phoneLinks(key) ? [key] : []
@@ -74,16 +83,34 @@ export async function findContactMatch(
   const byPhone =
     phoneKeys.length === 0
       ? undefined
-      : await db
-          .selectFrom('contact_phone as k')
-          .innerJoin('contact as c', 'c.id', 'k.contact_id')
-          .select('c.id')
-          .where('k.phone_key', 'in', phoneKeys)
-          .where('c.deleted_at', 'is', null)
-          .where('c.merged_into_id', 'is', null)
-          .where('c.id', '<>', exclude)
-          .orderBy('c.created_at')
-          .orderBy('c.id')
+      : await liveContacts(db)
+          .select('contact.id')
+          .select(sql<boolean>`count(*) over () > 1`.as('shared'))
+          // Подзапросом, а не соединением: у контакта бывает один номер в двух записях.
+          .where('contact.id', 'in', (eb) =>
+            eb.selectFrom('contact_phone').select('contact_id').where('phone_key', 'in', phoneKeys),
+          )
+          .where('contact.id', '<>', exclude)
+          .$if(keys.emails.length > 0, (query) =>
+            query.orderBy(
+              sql`exists (
+                select 1 from contact_email e
+                where e.contact_id = contact.id and e.email = any(${[...keys.emails]}::text[])
+              )`,
+              'desc',
+            ),
+          )
+          .$if(webinar !== undefined, (query) =>
+            query.orderBy(
+              sql`exists (
+                select 1 from registration r
+                where r.contact_id = contact.id and r.webinar = ${webinar}
+              )`,
+              'desc',
+            ),
+          )
+          .orderBy('contact.updated_at', 'desc')
+          .orderBy('contact.id', 'desc')
           .limit(1)
           .executeTakeFirst()
   const byEmail =
@@ -115,8 +142,27 @@ export async function findContactMatch(
       contactId: byPhone.id,
       by: 'phone',
       conflict: byEmail !== undefined && byEmail.id !== byPhone.id,
+      shared: byPhone.shared,
     }
   }
-  if (byEmail) return { contactId: byEmail.id, by: 'email', conflict: false }
+  if (byEmail) return { contactId: byEmail.id, by: 'email', conflict: false, shared: false }
   return null
+}
+
+/**
+ * Контакт, у номера которого с `phone` совпали только последние 9 цифр: страна одного из номеров
+ * не известна, поэтому это «возможный дубль», а не тот же клиент. Спрашивать, когда по ключу
+ * номера никого нет. Из нескольких — последний изменённый. null — таких нет.
+ */
+export async function findTailContact(db: Kysely<Database>, phone: string): Promise<string | null> {
+  const key = phoneKey(phone)
+  if (key === null || !phoneLinks(key)) return null
+  const row = await liveContacts(db)
+    .select('contact.id')
+    .where('contact.id', 'in', withPhoneTail(phoneTail(key)))
+    .orderBy('contact.updated_at', 'desc')
+    .orderBy('contact.id', 'desc')
+    .limit(1)
+    .executeTakeFirst()
+  return row?.id ?? null
 }
