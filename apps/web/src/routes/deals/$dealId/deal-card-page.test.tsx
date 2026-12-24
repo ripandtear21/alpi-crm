@@ -1291,9 +1291,7 @@ describe('карточка сделки: «Дублювати» (тикет crm-
       warnings: ['OWNER_PIPELINE_HIDDEN'],
     })
     await renderCard({ api })
-    fireEvent.click(
-      within(await openDuplicate()).getByRole('button', { name: 'Дублювати' }),
-    )
+    fireEvent.click(within(await openDuplicate()).getByRole('button', { name: 'Дублювати' }))
     expect(
       await screen.findByText(/Воронку закрито для ролі цього учасника: угоди він не побачить\./),
     ).toBeTruthy()

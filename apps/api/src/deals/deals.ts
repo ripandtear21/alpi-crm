@@ -115,7 +115,7 @@ import {
   winRoute,
 } from './openapi.ts'
 import { type DealWarnings, ownerAccessWarning } from './owner-access.ts'
-import { personInScope, pipelineInAccess } from './scope.ts'
+import { historyLinksOpenDeal, personInScope, pipelineInAccess } from './scope.ts'
 import {
   CUSTOM_FIELD_REQUIREMENTS,
   NO_STAGE_REQUIREMENTS,
@@ -1912,6 +1912,7 @@ async function dealHistory(c: Ctx, ctx: DealContext, id: string) {
         ...(customFields.length === 0 ? [] : [eb('l.field', 'in', customFields)]),
       ]),
     )
+    .where(historyLinksOpenDeal(ctx.viewer.pipelines))
     .orderBy('l.occurred_at', 'desc')
     .orderBy('l.id', 'desc')
     .limit(limit)

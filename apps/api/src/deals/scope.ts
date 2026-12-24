@@ -60,6 +60,22 @@ export function dealInClosedPipeline(
     and not ${pipelineInAccess(sql.ref('closed.pipeline_id'), access)})`
 }
 
+/** Поля истории сделки, значение которых — id другой сделки: копия, допродажа, слияние. */
+const DEAL_LINKS = ['copiedFromDealId', 'upsellOfDealId', 'mergedDealId', 'mergedIntoId']
+
+/**
+ * Условие «строка истории сделки `l` (change_log) не ссылается на сделку в воронке, закрытой роли» —
+ * для ленты и истории сделки. Такой строки в ответе нет целиком: и пустая ссылка сказала бы, что
+ * закрытая сделка есть.
+ */
+export function historyLinksOpenDeal(access: PipelineAccess): RawBuilder<SqlBool> {
+  if (access === 'all') return sql<SqlBool>`true`
+  // CASE: к uuid приводятся значения только этих полей.
+  return sql<SqlBool>`case when l.field = any(${DEAL_LINKS}::text[])
+    then not ${dealInClosedPipeline(sql`coalesce(l.after #>> '{}', l.before #>> '{}')::uuid`, access)}
+    else true end`
+}
+
 /** Какие из сделок `ids` стоят в воронках, закрытых роли; роли «все воронки» — без запроса. */
 export async function closedDealIds(
   db: Kysely<Database>,

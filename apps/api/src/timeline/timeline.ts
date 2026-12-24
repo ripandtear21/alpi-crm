@@ -11,7 +11,7 @@ import { Hono } from 'hono'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealInClosedPipeline } from '../deals/scope.ts'
+import { historyLinksOpenDeal } from '../deals/scope.ts'
 import { mergedDealIds } from '../deals/store.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import { filesRoutes } from '../files/files.ts'
@@ -326,21 +326,6 @@ async function countsOf(
   }
 }
 
-/** Поля истории сделки, значение которых — id другой сделки: копия, допродажа, слияние. */
-const DEAL_LINKS = ['copiedFromDealId', 'upsellOfDealId', 'mergedDealId', 'mergedIntoId']
-
-/**
- * Строка истории `l` не ссылается на сделку воронки, закрытой роли (тикет crm-build/33): такой строки в
- * ленте нет целиком — и пустая ссылка сказала бы, что закрытая сделка есть.
- */
-function linksOpenDeal(type: EntityType, pipelines: PipelineAccess) {
-  if (type !== 'deal' || pipelines === 'all') return sql`true`
-  // CASE: к uuid приводятся значения только этих полей.
-  return sql`case when l.field = any(${DEAL_LINKS}::text[])
-    then not ${dealInClosedPipeline(sql`coalesce(l.after #>> '{}', l.before #>> '{}')::uuid`, pipelines)}
-    else true end`
-}
-
 /**
  * Ветка запроса ленты на каждый вид: одинаковые столбцы с именами и типами в каждой ветке (первой
  * может оказаться любая — по фильтру `type`), недостающие — null.
@@ -372,7 +357,7 @@ function branch(
           and l.entity_id = any(${[id, ...mergedIds]}::uuid[])
           and (l.field not like ${`${CUSTOM_HISTORY_PREFIX}%`}
             or l.field = any(${customFields}::text[]))
-          and ${linksOpenDeal(type, pipelines)}`
+          and ${type === 'deal' ? historyLinksOpenDeal(pipelines) : sql`true`}`
     case 'note':
       return sql`
         select 'note'::text as kind, n.id, n.created_at as occurred_at, n.author_id as actor_id,
@@ -554,7 +539,16 @@ async function timeline(
       to_char(t.occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
     from (${sql.join(
       kinds.map((kind) =>
-        branch(kind, type, entity.value.id, customFields, mergedIds, taskScope, views, permissions.pipelines),
+        branch(
+          kind,
+          type,
+          entity.value.id,
+          customFields,
+          mergedIds,
+          taskScope,
+          views,
+          permissions.pipelines,
+        ),
       ),
       sql` union all `,
     )}) t

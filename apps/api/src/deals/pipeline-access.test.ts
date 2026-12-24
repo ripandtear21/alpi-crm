@@ -9,6 +9,7 @@ import {
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
+import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../members/transfer-records.ts'
 import {
   type ApiHarness,
   type Method,
@@ -16,7 +17,6 @@ import {
   startApiHarness,
   type Target,
 } from '../testing/api-harness.ts'
-import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from '../members/transfer-records.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { DEAL_BULK_REGISTRY } from './bulk.ts'
 
@@ -889,10 +889,7 @@ describe('воронка, закрытая роли, не видна ни в о�
       auth: h.auth,
       db: h.appDb,
       bulk: {
-        actions: new Map([
-          ...DEAL_BULK_REGISTRY,
-          [MEMBER_TRANSFER_ACTION, transferMemberRecords],
-        ]),
+        actions: new Map([...DEAL_BULK_REGISTRY, [MEMBER_TRANSFER_ACTION, transferMemberRecords]]),
         enqueue: async () => {},
       },
     })
