@@ -212,9 +212,8 @@ export function TasksPage({
   const completeTask = useCompleteTask(projectId)
   const format = useFormat()
 
-  const linkDay = tasksSearchDay(search)
-  const [quick, setQuick] = useState<QuickFilter>(linkDay === null ? 'todo' : 'period')
-  const [range, setRange] = useState({ from: linkDay ?? '', to: linkDay ?? '' })
+  const [quick, setQuick] = useState<QuickFilter>('todo')
+  const [range, setRange] = useState({ from: '', to: '' })
   const [menu, setMenu] = useState<ListMenuState>(() => initialTasksMenu(search, userId, projectId))
   const [editor, setEditor] = useState<EditorState | null>(null)
   // Строка «Додати умову» держит черновики у себя: новый ключ — черновики заново из выбора.
@@ -321,20 +320,22 @@ export function TasksPage({
   // его, адрес без выбора получает текущий выбор.
   // biome-ignore lint/correctness/useExhaustiveDependencies: реакция только на смену адреса
   useEffect(() => {
-    if (!onSearchChange) return
-    if (written.current === null) {
-      written.current = searchKey
-      // Выбор из памяти браузера — в адрес, чтобы «назад» и закладка вернули его же.
-      // День из ссылки уже стал быстрым фильтром, из адреса он уходит.
-      if (!hasTasksSearch(search) || linkDay !== null) writeSearch(menu)
-      return
-    }
-    if (searchKey === written.current) return
+    if (!onSearchChange || searchKey === written.current) return
+    // День из ссылки становится быстрым фильтром, из адреса он уходит. Запомненные чипы типов
+    // снимаются: они спрятали бы часть задач, о которых напомнили.
+    const linkDay = tasksSearchDay(search)
     if (linkDay !== null) {
       refilter(() => {
+        chooseTypes([])
         setQuick('period')
         setRange({ from: linkDay, to: linkDay })
       })
+    }
+    if (written.current === null) {
+      written.current = searchKey
+      // Выбор из памяти браузера — в адрес, чтобы «назад» и закладка вернули его же.
+      if (!hasTasksSearch(search) || linkDay !== null) writeSearch(menu)
+      return
     }
     if (!hasTasksSearch(search)) {
       writeSearch(menu)

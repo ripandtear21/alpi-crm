@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { fullPermissions } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -294,6 +295,44 @@ describe('утреннее напоминание о задачах без вр�
     await Promise.all(runs)
     expect(await mornings(one)).toEqual(each('2026-12-15', [id]))
     expect(await mornings(many)).toEqual([['2026-12-15', null, 6]])
+  })
+
+  it('задачи блокирует по порядку id, как передача сделки: взаимной блокировки нет', async () => {
+    const user = await member()
+    const [low, high] = [randomUUID(), randomUUID()].sort() as [string, string]
+    // Строка с большим id записана первой: без сортировки она и вставлялась бы первой.
+    const ids = [await task(user, '2026-12-16'), await task(user, '2026-12-16')]
+    await h.owner
+      .updateTable('task')
+      .set({ id: high })
+      .where('id', '=', ids[0] ?? '')
+      .execute()
+    await h.owner
+      .updateTable('task')
+      .set({ id: low })
+      .where('id', '=', ids[1] ?? '')
+      .execute()
+    const lock = (trx: typeof h.owner, id: string) =>
+      sql`select from task where id = ${id} for update nowait`.execute(trx)
+    const started = await h.owner.transaction().execute(async (trx) => {
+      await lock(trx, low)
+      const running = run('2026-12-16T07:00:00Z')
+      await vi.waitFor(
+        async () => {
+          const { rows } = await sql<{ n: number }>`
+            select count(*)::int as n from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+          `.execute(h.owner)
+          expect(rows[0]?.n).toBe(1)
+        },
+        { timeout: 20_000 },
+      )
+      // Запуск ждёт первую задачу и второй ещё не держит.
+      await lock(trx, high)
+      return { running }
+    })
+    await started.running
+    expect(await mornings(user)).toHaveLength(2)
   })
 
   it('переход на летнее время и обратно: 9:00 — по часам; пропавший час — в следующий; повторившийся — один раз', async () => {

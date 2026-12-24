@@ -30,6 +30,9 @@ import {
 // Сервер стоял в этот час — напоминание приходит после запуска, до конца того же дня. Часа нет из-за
 // перехода на летнее время — в следующий; повторился осенью — день уже отмечен.
 
+// Уведомления обоих видов вставляются по порядку id задачи: ссылка блокирует её строку, а передача
+// сделки (tasks/deal-transfer.ts) блокирует задачи в этом же порядке — иначе они ждали бы друг друга.
+
 /** Сколько после начала задачи напоминание ещё пишется. */
 const GRACE = sql`interval '1 minute'`
 
@@ -89,6 +92,7 @@ export async function sendTaskReminders(
         and s.start_at - make_interval(mins => coalesce(
           ns.reminder_minutes, ${DEFAULT_REMINDER_MINUTES})) <= ${at}::timestamptz
         and s.start_at > ${at}::timestamptz - ${GRACE}
+      order by t.id
       on conflict (task_id, user_id, kind, task_start_at) do nothing
     `.execute(trx),
   )
@@ -150,6 +154,7 @@ export async function sendMorningReminders(
       union all
       select distinct ${id}::uuid, owner_id, ${kind}::text, null::uuid, total, day
       from today where total > ${MORNING_SEPARATE_MAX}
+      order by id
     `.execute(trx)
   })
 }
