@@ -924,13 +924,7 @@ describe('карточка сделки: права', () => {
       within(menu)
         .getAllByRole('menuitem')
         .map((item) => item.textContent),
-    ).toEqual([
-      'Виграно з датою…',
-      'В архів',
-      "Об'єднати з…",
-      'Дублювати',
-      'Створити допродаж',
-    ])
+    ).toEqual(['Виграно з датою…', 'В архів', "Об'єднати з…", 'Дублювати', 'Створити допродаж'])
     // Свою заметку менеджер удаляет, чужую — нет.
     const notes = within(await historyList()).getAllByRole('article', { name: 'Нотатка' })
     const own = notes.find((note) => note.textContent?.includes('Своя нотатка'))
