@@ -35,6 +35,7 @@ Source: пункт 17 и остаток пункта 18 решения влад�
 - [ ] Тесты поиска в каждом окне: имя, телефон, email, чужой клиент.
   - evidence: test-run pass · `pnpm vitest run <файл>` exit 0 для каждого: search/windows, duplicates/duplicates, new-deal-dialog, deal-card-page, duplicates-page · mac - · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
 - [ ] Таблица скорости поиска.
+  - evidence: test-run pass · таблица скорости до и после — в «Результате»; замеры GitHub Actions 51611985379 и 51620874387; цель 0,5 с не выполнена на «Дублях» (95 % — 627 мс) · mac - · e7fea2d52ed61bb30f44a4a78f52dcda34545241
 - [ ] Снимки 390 и 1440 px, обе темы: окно свёрнуто и раскрыто, ошибка в товаре. Данные выдуманные.
   - evidence: screenshot pass · 24 снимка .scratch/crm-deals/evidence/31-*.png, 390 и 1440 px, обе темы; настоящий интерфейс на подставных ответах API, данные выдуманные · mac dev · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
 - [ ] `pnpm verify` зелёный (CI).
