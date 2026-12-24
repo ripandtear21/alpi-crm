@@ -4,7 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
-import { defaultProjectId, hasDealsIn } from './contacts.ts'
+import { defaultProjectId, homeProjects, ownerIn } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
 import {
@@ -19,8 +19,8 @@ import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issue
 import { findLinked, linkedIds, relink } from './links.ts'
 import { isNewer, optionalIdSchema, parse, pdTime, sameTime, timeSchema } from './pd-schema.ts'
 import { listRoutes } from './routes.ts'
-import { projectIds, projectsWithLink, trashRow } from './trash-links.ts'
-import { ensureOwner, existingOwner, type SyncedUser } from './users.ts'
+import { dealTrashedBySync, projectIds, projectsWithLink, trashRow } from './trash-links.ts'
+import type { SyncedUser } from './users.ts'
 
 // Лиды Pipedrive, Leads Inbox (тикет crm-pipedrive-sync/17; spec.md, решение владельца по В2 —
 // вариант а; «Воронка лидов»). Сущности «лид» в CRM нет (GLOSSARY.md, «Сделка»): лид — сделка.
@@ -212,6 +212,8 @@ export interface LeadSyncContext {
   fields: ReadonlyMap<string, PdField>
   /** Проект лидов; не задан — проект по умолчанию (defaultProjectId). */
   projectId?: string
+  /** Лиды прочитаны только что, а не из архива загрузки (LoadContext.fresh). */
+  fresh?: boolean
 }
 
 /**
@@ -245,7 +247,7 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
       'id',
       'updated_at',
       'deleted_at',
-      'deleted_by',
+      dealTrashedBySync('deal').as('trashed_by_sync'),
       'pipeline_id',
       'primary_contact_id',
       'trashed_contact_id',
@@ -355,8 +357,8 @@ async function resolveLeadIssues(trx: Transaction<Database>, pipedriveId: string
 }
 
 /**
- * Клиент лида `pd` (персона, без неё — организация) — из другого проекта: копия есть и там, а сделок
- * Pipedrive в проекте лида `projectId` у него нет, только лиды.
+ * Клиент лида `pd` (персона, без неё — организация) — из другого проекта: его дом (homeProjects) не в
+ * проекте лида `projectId`, и копия здесь — ради лида.
  */
 async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): Promise<boolean> {
   const [entity, id] =
@@ -366,16 +368,16 @@ async function isVisiting(db: Kysely<Database>, projectId: string, pd: PdLead): 
   if (id === null) return false
   const copies = await projectsWithLink(db, entity, id)
   if (!copies.some((copy) => copy !== projectId)) return false
-  return !(await hasDealsIn(db, projectId, entity, id))
+  return !(await homeProjects(db, entity, id, null)).has(projectId)
 }
 
 /**
  * Лид `pd` в проекте `projectId` (транзакция `withSyncProject`). Проверки — до первой записи:
  * заблокированный лид ничего не меняет (и участие ответственному не заводит). Активный лид той же
- * версии возвращает копию из корзины (тикет 16, ревью круга 1): лид, которого есть в списке, не
- * остаётся в корзине — сверка кладёт лид в корзину по отсутствию в списках, без перечитывания по
- * id, и вернувшийся в список лид той же версии иначе остался бы там. Более старая версия копию
- * из корзины не возвращает, и той же версией не возвращается лид, который удалил пользователь CRM.
+ * версии возвращает копию, которую убрала в корзину синхронизация (тикет 16, ревью круга 1): сверка кладёт
+ * лид туда по отсутствию в списках, без перечитывания по id, и вернувшийся в список лид той же версии
+ * иначе остался бы там. Как у сделки (deals.ts), не возвращают: более старая версия, архив прежней
+ * загрузки и та же версия лида, который удалили в CRM — человек или ключ API.
  */
 async function writeLead(
   trx: Transaction<Database>,
@@ -389,7 +391,7 @@ async function writeLead(
   const key = (code: string) => leadKey(projectId, pd.pipedriveId, code)
   const row = await leadRow(trx, pd.pipedriveId)
   const comeBack =
-    row?.deleted_at != null && row.deleted_by === null && sameTime(pd.updatedAt, row.updated_at)
+    ctx.fresh === true && row?.trashed_by_sync === true && sameTime(pd.updatedAt, row.updated_at)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !comeBack) {
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.
@@ -461,12 +463,13 @@ async function writeLead(
   if (blocked || target === null || contact === null) {
     return { id: row?.id ?? null, outcome: 'blocked' }
   }
-  const owner = visiting
-    ? {
-        ownerId: await existingOwner(trx, projectId, pd.ownerPipedriveId, ctx.users),
-        blocked: false,
-      }
-    : await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
+  const owner = await ownerIn(
+    trx,
+    { projectId, addOwnerMember: !visiting },
+    pd.ownerPipedriveId,
+    ctx.users,
+    issues,
+  )
   if (owner.blocked) return { id: row?.id ?? null, outcome: 'blocked' }
 
   const mapped = await mapCustomValues(

@@ -15,7 +15,7 @@ import { runReconcile } from './reconcile.ts'
 import { setRoute } from './routes.ts'
 import { sampleRecords } from './testing/volume-api.ts'
 import { compareContent } from './testing/volume-content.ts'
-import { VOLUME_TOKEN, type Volume, volumeFake } from './testing/volume-fake.ts'
+import { NIGHT_GONE, VOLUME_TOKEN, type Volume, volumeFake } from './testing/volume-fake.ts'
 
 // Выгрузка, похожая на жизнь (тикет crm-pipedrive-sync/37), в малом объёме: все её виды данных доходят
 // до CRM по содержимому, API отдаёт то, что задал поддельный Pipedrive, а повтор, опрос и сверка ничего
@@ -45,10 +45,10 @@ let projects: LoadProject[]
 let first: LoadResult
 const archiveRoot = mkdtempSync(join(tmpdir(), 'pipedrive-volume-'))
 
-const client = (maxTokens?: number) =>
+const client = (maxTokens?: number, night = false) =>
   createPipedriveClient({
     token: VOLUME_TOKEN,
-    fetch: volumeFake(VOLUME),
+    fetch: volumeFake(VOLUME, { night }),
     sleep: async () => {},
     now: () => NOW.getTime(),
     ...(maxTokens === undefined ? {} : { maxTokens }),
@@ -198,4 +198,20 @@ it('повтор загрузки, опрос и сверка ничего не 
   // Кроме группы поля, которую сменили здесь, база — та же выгрузка.
   const rest = (await differences()) as { kind: string; missing: string[]; extra: string[] }[]
   expect(rest.map((d) => [d.kind, d.extra.length])).toEqual([['поля сделок и их группы', 1]])
+}, 240_000)
+
+it('ночью исчезла посторонняя сделка — из базы ушла только она: правленые задачи и заметки на своих местах', async () => {
+  const before = (await differences()) as { kind: string }[]
+  await runReconcile({ ...common(), client: client(undefined, true) })
+  const { rows } = await sql<{ n: number }>`
+    select (select count(*)::int from task where updated_at = '2026-01-11T10:00:00Z')
+      + (select count(*)::int from note where updated_at = '2026-01-11T10:00:00Z') as n
+  `.execute(h.owner)
+  expect(rows[0]?.n).toBeGreaterThan(50)
+  const after = (await differences()) as { kind: string; missing: string[]; extra: string[] }[]
+  const gone = after.filter((d) => !before.some((b) => b.kind === d.kind))
+  expect(gone.map((d) => [d.kind, d.missing.map((line) => line.split('|')[0]), d.extra])).toEqual([
+    ['сделки', [String(NIGHT_GONE)], []],
+    ['значения полей сделок', [String(NIGHT_GONE)], []],
+  ])
 }, 240_000)

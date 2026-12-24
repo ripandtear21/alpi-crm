@@ -35,7 +35,7 @@ export interface ContentDiff {
 type Json = Record<string, unknown>
 interface Kind {
   name: string
-  expected(volume: Volume): Iterable<string>
+  expected(volume: Volume, places: Places): Iterable<string>
   actual(db: Kysely<Database>): Promise<string[]>
 }
 
@@ -49,6 +49,57 @@ function* deals(volume: Volume) {
   const all = volumeRecords(volume)
   yield* each(all.deals)
   yield* each(all.archivedDeals)
+}
+
+// ─── Проекты записей ─────────────────────────────────────────────────────────────────────────
+
+type Party = 'contact' | 'organization'
+/** Где быть записям, которые в Pipedrive ни к какому проекту не относятся. */
+interface Places {
+  /** Проекты копий: дом и те, где копия — ради чужой сделки или лида. */
+  copies(party: Party, id: number): string[]
+  /** Ставит ли копия ответственного: проект сделок записи; без сделок — её единственный дом. */
+  owned(party: Party, id: number, project: string): boolean
+  /** Проект задачи и заметки не на сделке. */
+  home(party: Party, id: number): string
+}
+const projectOf = (deal: { pipeline_id: number }) => (deal.pipeline_id === 1 ? 'alpi' : 'franch')
+
+function placesOf(volume: Volume): Places {
+  type Index = Record<Party, Map<number, Set<string>>>
+  const index = (): Index => ({ contact: new Map(), organization: new Map() })
+  /** Свои сделки; сделки людей организации; чужие сделки и лиды. */
+  const [own, people, guest] = [index(), index(), index()]
+  const add = (to: Index, party: Party, id: number | null, project: string) => {
+    if (id === null) return
+    to[party].set(id, (to[party].get(id) ?? new Set()).add(project))
+  }
+  const { whole, persons, leads } = volumeRecords(volume)
+  for (const d of deals(volume)) {
+    add(own, 'contact', d.person_id, projectOf(d))
+    add(own, 'organization', d.org_id, projectOf(d))
+    for (const id of whole.participantsOf(d.id).slice(1)) add(guest, 'contact', id, projectOf(d))
+  }
+  for (const l of each(leads)) {
+    add(guest, 'contact', l.person_id, 'alpi')
+    add(guest, 'organization', l.organization_id, 'alpi')
+  }
+  for (const p of each(persons)) {
+    for (const project of own.contact.get(p.id) ?? ['alpi'])
+      add(people, 'organization', p.org_id, project)
+    for (const project of guest.contact.get(p.id) ?? [])
+      add(guest, 'organization', p.org_id, project)
+  }
+  const homes = (party: Party, id: number) => {
+    const found = [...(own[party].get(id) ?? []), ...(people[party].get(id) ?? [])]
+    return found.length > 0 ? found : ['alpi']
+  }
+  return {
+    copies: (party, id) => [...new Set([...homes(party, id), ...(guest[party].get(id) ?? [])])],
+    owned: (party, id, project) =>
+      own[party].get(id)?.has(project) ?? (project === 'alpi' && !people[party].has(id)),
+    home: (party, id) => (homes(party, id).includes('alpi') ? 'alpi' : 'franch'),
+  }
 }
 
 // ─── Значения пользовательских полей ─────────────────────────────────────────────────────────
@@ -190,7 +241,21 @@ const KYIV = new Intl.DateTimeFormat('sv-SE', {
 })
 /** «ГГГГ-ММ-ДД ЧЧ:ММ» по Киеву. */
 const kyiv = (at: number) => KYIV.format(at).split(' ')
-const PRIORITY: Record<number, string> = { 261: 'low', 262: 'medium', 263: 'high' }
+/** Вариант важности Pipedrive → важность CRM; остальных CRM не знает. */
+export const PRIORITY: Record<number, string> = { 261: 'low', 262: 'medium', 263: 'high' }
+/** Текст заметки без тегов и пробелов. */
+export const plainText = (html: string) => html.replace(/<[^>]*>|\s/g, '')
+
+/** Проект задачи и заметки: сделки, а без неё — дом человека или организации. */
+function attachedTo(
+  places: Places,
+  on: { deal_id: number | null; person_id: number | null; org_id: number | null },
+): string {
+  // Каждая десятая сделка — «Франча».
+  if (on.deal_id !== null) return on.deal_id % 10 === 0 ? 'franch' : 'alpi'
+  if (on.person_id !== null) return places.home('contact', on.person_id)
+  return places.home('organization', on.org_id ?? 0)
+}
 
 const KINDS: Kind[] = [
   {
@@ -199,7 +264,8 @@ const KINDS: Kind[] = [
       for (const d of deals(volume)) {
         yield line(
           d.id,
-          d.pipeline_id === 1 ? 'alpi' : 'franch',
+          projectOf(d),
+          d.owner_id,
           d.stage_id,
           d.title,
           d.status,
@@ -218,7 +284,7 @@ const KINDS: Kind[] = [
       lines(
         db,
         sql`
-          select concat_ws('|', l.external_id, p.code, s.external_id, d.title, d.status,
+          select concat_ws('|', l.external_id, p.code, ${number('user', 'd.owner_id')}, s.external_id, d.title, d.status,
             d.amount::float8, d.currency, ${number('contact', 'd.primary_contact_id')},
             ${number('organization', 'd.organization_id')}, coalesce(r.name, d.lost_reason_text, '-'),
             case when d.archived_at is null then 'false' else 'true' end,
@@ -233,18 +299,25 @@ const KINDS: Kind[] = [
   },
   {
     name: 'активные лиды',
-    *expected(volume) {
+    *expected(volume, places) {
       for (const l of each(volumeRecords(volume).leads)) {
-        yield line(l.id, l.title, 'open', l.person_id, l.organization_id)
+        const client =
+          l.person_id === null
+            ? places.home('organization', l.organization_id ?? 0)
+            : places.home('contact', l.person_id)
+        // Лид человека из «Франча» ответственному участия в ALPI не заводит.
+        const owner = client === 'alpi' ? l.owner_id : null
+        yield line(l.id, 'alpi', owner, l.title, 'open', l.person_id, l.organization_id)
       }
     },
     actual: (db) =>
       lines(
         db,
         sql`
-          select concat_ws('|', l.external_id, d.title, d.status,
+          select concat_ws('|', l.external_id, p.code, ${number('user', 'd.owner_id')}, d.title, d.status,
             ${number('contact', 'd.primary_contact_id')}, ${number('organization', 'd.organization_id')})
           from external_link l join deal d on d.id = l.entity_id::uuid
+          join project p on p.id = d.project_id
           where l.entity_type = 'lead' and d.deleted_at is null
         `,
       ),
@@ -252,7 +325,7 @@ const KINDS: Kind[] = [
   {
     name: 'участники сделок, кроме основного контакта',
     *expected(volume) {
-      const { participantsOf } = volumeRecords(volume)
+      const { participantsOf } = volumeRecords(volume).whole
       for (const d of deals(volume)) {
         for (const person of participantsOf(d.id).slice(1)) yield line(d.id, person)
       }
@@ -336,31 +409,58 @@ const KINDS: Kind[] = [
     },
   },
   {
-    // Контакт со сделками в двух проектах — две копии, и строка у них одна: копии равны.
-    name: 'контакты',
-    *expected(volume) {
-      for (const p of each(volumeRecords(volume).persons)) {
-        yield line(
-          p.id,
-          p.first_name,
-          p.last_name,
-          p.org_id,
-          p.job_title,
-          p.birthday,
-          p.phones.map((phone) => `${phone.value} (${phone.label})`).join(','),
-          p.emails.map((email) => email.value).join(','),
-          p.label_ids.map((id) => PERSON_LABELS.find((label) => label.id === id)?.label).join(','),
-          p.im.map((im) => `${im.label} ${im.value}`).join(','),
-          seconds(p.add_time),
-          seconds(p.update_time),
-        )
+    name: 'организации',
+    *expected(volume, places) {
+      for (const o of each(volumeRecords(volume).organizations)) {
+        for (const project of places.copies('organization', o.id)) {
+          const owner = places.owned('organization', o.id, project) ? o.owner_id : null
+          yield line(o.id, project, owner, o.name, seconds(o.add_time), seconds(o.update_time))
+        }
       }
     },
     actual: (db) =>
       lines(
         db,
         sql`
-          select distinct concat_ws('|', l.external_id, c.first_name, coalesce(c.last_name, '-'),
+          select concat_ws('|', l.external_id, p.code, ${number('user', 'o.owner_id')}, o.name,
+            extract(epoch from o.created_at)::bigint, extract(epoch from o.updated_at)::bigint)
+          from external_link l join organization o on o.id = l.entity_id::uuid
+          join project p on p.id = o.project_id
+          where l.entity_type = 'organization' and l.source = 'pipedrive' and o.deleted_at is null
+        `,
+      ),
+  },
+  {
+    // Строка — копия: в каждом проекте, где она нужна.
+    name: 'контакты',
+    *expected(volume, places) {
+      for (const p of each(volumeRecords(volume).persons)) {
+        for (const project of places.copies('contact', p.id))
+          yield line(
+            p.id,
+            project,
+            places.owned('contact', p.id, project) ? p.owner_id : null,
+            p.first_name,
+            p.last_name,
+            p.org_id,
+            p.job_title,
+            p.birthday,
+            p.phones.map((phone) => `${phone.value} (${phone.label})`).join(','),
+            p.emails.map((email) => email.value).join(','),
+            p.label_ids
+              .map((id) => PERSON_LABELS.find((label) => label.id === id)?.label)
+              .join(','),
+            p.im.map((im) => `${im.label} ${im.value}`).join(','),
+            seconds(p.add_time),
+            seconds(p.update_time),
+          )
+      }
+    },
+    actual: (db) =>
+      lines(
+        db,
+        sql`
+          select concat_ws('|', l.external_id, p.code, ${number('user', 'c.owner_id')}, c.first_name, coalesce(c.last_name, '-'),
             ${number('organization', 'c.organization_id')}, coalesce(c.job_title, '-'),
             coalesce(to_char(c.birthday, 'YYYY-MM-DD'), '-'),
             coalesce((select string_agg(h.phone || ' (' || coalesce(h.label, '-') || ')', ',' order by h.is_primary desc, h.phone)
@@ -373,6 +473,7 @@ const KINDS: Kind[] = [
               from jsonb_array_elements(u.data -> 'contact_info' -> 'messengers') with ordinality x (value, n)), ''),
             extract(epoch from c.created_at)::bigint, extract(epoch from c.updated_at)::bigint)
           from external_link l join contact c on c.id = l.entity_id::uuid
+          join project p on p.id = c.project_id
           left join pipedrive_unmapped u on u.project_id = l.project_id and u.entity_type = 'contact'
             and u.entity_id = l.external_id
           where l.entity_type = 'contact' and l.source = 'pipedrive' and c.deleted_at is null
@@ -381,13 +482,15 @@ const KINDS: Kind[] = [
   },
   {
     name: 'задачи',
-    *expected(volume) {
+    *expected(volume, places) {
       for (const t of each(volumeRecords(volume).activities)) {
         const start = t.due_time ? Date.parse(`${t.due_date}T${t.due_time}Z`) : null
         const [date, from] = start === null ? [t.due_date, null] : kyiv(start)
         const [, to] = start === null ? [] : kyiv(start + 45 * 60_000)
         yield line(
           t.id,
+          attachedTo(places, t),
+          t.owner_id,
           t.subject,
           date,
           from,
@@ -397,6 +500,7 @@ const KINDS: Kind[] = [
           t.note?.replace(/<[^>]+>/g, '').trim(),
           t.done,
           t.deal_id,
+          t.org_id,
           t.person_id,
         )
       }
@@ -405,14 +509,16 @@ const KINDS: Kind[] = [
       lines(
         db,
         sql`
-          select concat_ws('|', l.external_id, t.subject, coalesce(to_char(t.start_date, 'YYYY-MM-DD'), '-'),
+          select concat_ws('|', l.external_id, p.code, ${number('user', 't.owner_id')}, t.subject, coalesce(to_char(t.start_date, 'YYYY-MM-DD'), '-'),
             coalesce(to_char(t.start_time, 'HH24:MI'), '-'), coalesce(to_char(t.end_time, 'HH24:MI'), '-'),
             coalesce(t.priority, '-'), coalesce(t.location, '-'), coalesce(t.note, '-'),
             case when t.done_at is null then 'false' else 'true' end, ${number('deal', 't.deal_id')},
+            ${number('organization', 't.organization_id')},
             coalesce((select string_agg(x.external_id, ',') from task_contact tc
               join external_link x on x.entity_type = 'contact' and x.entity_id = tc.contact_id::text
               where tc.task_id = t.id), '-'))
           from external_link l join task t on t.id = l.entity_id::uuid
+          join project p on p.id = t.project_id
           where l.entity_type = 'task' and t.deleted_at is null
         `,
       ),
@@ -420,23 +526,59 @@ const KINDS: Kind[] = [
   {
     // Текст без тегов и пробелов — отпечатком: заметки длинные.
     name: 'заметки (кроме тех, что длиннее предела)',
-    *expected(volume) {
+    *expected(volume, places) {
       for (const n of each(volumeRecords(volume).notes)) {
         if (n.content.length > MAX_NOTE_LENGTH) continue
-        const text = n.content.replace(/<[^>]*>|\s/g, '')
-        yield line(n.id, n.deal_id, n.content.includes('<table'), text.length, digest(text))
+        const text = plainText(n.content)
+        yield line(
+          n.id,
+          attachedTo(places, n),
+          n.user_id,
+          n.deal_id,
+          n.person_id,
+          n.org_id,
+          n.content.includes('<table'),
+          text.length,
+          digest(text),
+        )
       }
     },
     actual: (db) =>
       lines(
         db,
         sql`
-          select concat_ws('|', l.external_id, ${number('deal', 't.deal_id')},
+          select concat_ws('|', l.external_id, p.code, ${number('user', 't.author_id')},
+            ${number('deal', 't.deal_id')}, ${number('contact', 't.contact_id')},
+            ${number('organization', 't.organization_id')},
             case when t.text like '%<table%' then 'true' else 'false' end,
             length(plain.text), md5(plain.text))
-          from external_link l join note t on t.id = l.entity_id::uuid,
+          from external_link l join note t on t.id = l.entity_id::uuid
+          join project p on p.id = t.project_id,
             lateral (select regexp_replace(t.text, '<[^>]*>|\\s', '', 'g') as text) plain
           where l.entity_type = 'note' and t.deleted_at is null
+        `,
+      ),
+  },
+  {
+    name: 'участие ответственных в проектах',
+    *expected(volume, places) {
+      const found = new Set<string>()
+      for (const d of deals(volume)) found.add(line(d.owner_id, projectOf(d)))
+      for (const p of each(volumeRecords(volume).persons)) {
+        for (const project of places.copies('contact', p.id)) {
+          if (places.owned('contact', p.id, project)) found.add(line(p.owner_id, project))
+        }
+      }
+      yield* found
+    },
+    actual: (db) =>
+      lines(
+        db,
+        sql`
+          select concat_ws('|', l.external_id, p.code)
+          from project_member m join project p on p.id = m.project_id
+          join external_link l on l.entity_type = 'user' and l.entity_id = m.user_id::text
+          where m.disabled_at is null
         `,
       ),
   },
@@ -478,6 +620,7 @@ export async function* compareContent(
   volume: Volume,
   { files = false }: { files?: boolean } = {},
 ): AsyncGenerator<ContentDiff> {
+  const places = placesOf(volume)
   for (const kind of files ? [...KINDS, DRIVE_LINKS] : KINDS) {
     const found = await kind.actual(db)
     /** Строка → сколько раз она в CRM сверх Pipedrive. */
@@ -485,7 +628,7 @@ export async function* compareContent(
     for (const text of found) left.set(text, (left.get(text) ?? 0) + 1)
     const missing: string[] = []
     let expected = 0
-    for (const text of kind.expected(volume)) {
+    for (const text of kind.expected(volume, places)) {
       expected += 1
       const n = left.get(text)
       if (n === undefined) missing.push(text)

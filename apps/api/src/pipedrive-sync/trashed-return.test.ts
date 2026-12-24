@@ -7,6 +7,7 @@ import { DEAL_CONTACT_DEPENDENTS } from '../deals/dependents.ts'
 import type { DealContext } from '../deals/store.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
+import { lead } from './sync-fake.ts'
 import { type Base, load, loadBench, openBase, stopAt, syncOptions } from './testing/load-bench.ts'
 import { openIssueLines } from './testing/record-sets.ts'
 
@@ -117,6 +118,21 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     expect(asked(base)).toBe(0)
   })
 
+  it('перенесённую удалили в новом проекте: участников каждую ночь не спрашивают', async () => {
+    const base = await opened('moved_trashed')
+    await load(base)
+    base.fake.change('deals', PD, { pipeline_id: 2, stage_id: 21, update_time: LATER })
+    await runPoll(syncOptions(base))
+    await sql`
+      update deal set deleted_at = now(), deleted_by = (select id from "user" limit 1)
+      where project_id = (select id from project where code = 'franch') and id::text in
+        (select entity_id from external_link where entity_type = 'deal' and external_id = ${String(PD)})
+    `.execute(base.owner)
+    base.fake.mark()
+    await runReconcile(syncOptions(base))
+    expect(asked(base)).toBe(0)
+  })
+
   it('более старая версия не возвращает', async () => {
     const base = await opened('older')
     await load(base)
@@ -129,9 +145,19 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     expect(await copy(base)).toMatchObject(inTrash)
   })
 
-  it('загрузка, продолженная из старого архива, не воскрешает удалённую позже сделку', async () => {
+  it('загрузка, продолженная из старого архива, не воскрешает удалённые позже сделку и лид', async () => {
     const base = await opened('archive')
+    const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000003'
+    base.fake.state.leads.set(LEAD, lead(LEAD, { person_id: 903 }))
+    const leadTrashed = async () =>
+      (
+        await sql<{ trashed: boolean }>`
+          select d.deleted_at is not null as trashed from external_link l
+            join deal d on d.id::text = l.entity_id where l.external_id = ${LEAD}
+        `.execute(base.owner)
+      ).rows
     await load(base)
+    expect(await leadTrashed()).toEqual([{ trashed: false }])
     // Вторая загрузка скачала списки и оборвалась; пока она стояла, сделку в Pipedrive стёрли.
     // Новая сделка — первой в списке: до 1003 загрузка не дошла и после обрыва ещё запишет её из архива.
     const { deals } = base.fake.state
@@ -144,13 +170,18 @@ describe('сделка в корзине CRM, а в Pipedrive жива', () => {
     expect(await load(base)).toBeNull()
     await go()
     base.fake.remove('deals', PD)
+    base.fake.state.leads.delete(LEAD)
+    await runReconcile(syncOptions(base))
+    // Лид уходит в корзину со второй сверки.
     await runReconcile(syncOptions(base))
     expect(await copy(base)).toMatchObject(inTrash)
+    expect(await leadTrashed()).toEqual([{ trashed: true }])
     base.fake.mark()
     expect(await load(base)).not.toBeNull()
     // Списки — из архива, не заново.
     expect(base.fake.paths()).not.toContain('/api/v2/deals')
     expect(await copy(base)).toMatchObject(inTrash)
+    expect(await leadTrashed()).toEqual([{ trashed: true }])
   })
 
   it.each([

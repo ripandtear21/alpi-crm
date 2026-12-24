@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { homeProjects, type PartyEntity } from './contacts.ts'
 import { person } from './load-fake.ts'
 import { runPoll } from './poll.ts'
-import { runReconcile } from './reconcile.ts'
+import { runReconcile, SUSPICIOUS_GONE } from './reconcile.ts'
 import { lead } from './sync-fake.ts'
 import {
   type Base,
@@ -45,6 +45,8 @@ const CASES: Case[] = [
   { title: 'организация: сделка «Франча» и человек без сделок', organization: 807, home: 'alpi' },
   { title: 'организация: сделок нет, только лид', organization: 808, home: 'alpi' },
 ]
+/** Ответственный задач и заметок «Франча»: своих сделок у него нет, участие в проекте даёт только запись. */
+const OWNER = 603
 const taskOf = (i: number) => 3900 + i
 const noteOf = (i: number) => 4900 + i
 
@@ -75,12 +77,13 @@ function records(state: State) {
   putLead(931, { person_id: 931 })
   putLead(918, { person_id: 918 })
   putLead(808, { person_id: null, organization_id: 808 })
-  for (const [i, { person: who, organization }] of CASES.entries()) {
+  for (const [i, { person: who, organization, home }] of CASES.entries()) {
+    const owner = home === 'franch' ? OWNER : 601
     const of = { deal_id: null, person_id: who ?? null, org_id: organization ?? null }
     const participants = who ? [{ person_id: who, primary: true }] : []
     const task = { ...state.activities.get(3001), ...of, participants }
-    state.activities.set(taskOf(i), { ...task, id: taskOf(i) })
-    state.notes.set(noteOf(i), { ...state.notes.get(4011), ...of, id: noteOf(i) })
+    state.activities.set(taskOf(i), { ...task, id: taskOf(i), owner_id: owner })
+    state.notes.set(noteOf(i), { ...state.notes.get(4011), ...of, id: noteOf(i), user_id: owner })
   }
 }
 
@@ -113,31 +116,88 @@ function edit(base: Base, task: number, note: number, day: number) {
 const reconcile = (base: Base) => runReconcile(syncOptions(base))
 const poll = (base: Base) => runPoll(syncOptions(base))
 
+/** Где задача и заметка каждого случая. */
+async function all(base: Base) {
+  const lines: string[] = []
+  for (const [i, { title }] of CASES.entries()) {
+    lines.push(`${title}: ${await places(base, taskOf(i), noteOf(i))}`)
+  }
+  return lines
+}
+const expected = CASES.map(({ title, home }) => `${title}: ${at(home)}`)
+/** Pipedrive не отдаёт запись списком, а по id отдаёт. */
+function unlist(base: Base, kind: 'deals' | 'persons', id: number) {
+  const { state } = base.fake
+  state.byId.set(`${kind}/${id}`, { ...state[kind].get(id) })
+  state[kind].delete(id)
+}
+/** Проекты, где участвует `OWNER`, действующие воронки и копии организаций. */
+async function around(base: Base) {
+  const { rows } = await sql<{ line: string }>`
+    select 'участник ' || p.code as line from external_link l
+      join project_member m on m.user_id = l.entity_id join project p on p.id = m.project_id
+    where l.entity_type = 'user' and l.external_id = ${String(OWNER)}
+    union select 'воронка ' || w.name from pipeline w where w.archived_at is null
+    union select concat_ws(' ', 'организация', l.external_id, p.code) from external_link l
+      join project p on p.id = l.project_id where l.entity_type = 'organization'
+    order by 1
+  `.execute(base.owner)
+  return rows.map((row) => row.line)
+}
+
 describe('проект задачи и заметки без сделки', () => {
   it('загрузка, опрос и сверка выбирают один', async () => {
     const base = await openBase('home_cases', records)
-    const all = async () => {
-      const lines: string[] = []
-      for (const [i, { title }] of CASES.entries()) {
-        lines.push(`${title}: ${await places(base, taskOf(i), noteOf(i))}`)
-      }
-      return lines
-    }
-    const expected = CASES.map(({ title, home }) => `${title}: ${at(home)}`)
     await load(base)
-    expect(await all(), 'загрузка').toEqual(expected)
+    expect(await all(base), 'загрузка').toEqual(expected)
     for (const i of CASES.keys()) edit(base, taskOf(i), noteOf(i), 11)
     await poll(base)
-    expect(await all(), 'опрос').toEqual(expected)
+    expect(await all(base), 'опрос').toEqual(expected)
     for (const i of CASES.keys()) edit(base, taskOf(i), noteOf(i), 12)
     await reconcile(base)
-    expect(await all(), 'сверка').toEqual(expected)
+    expect(await all(base), 'сверка').toEqual(expected)
     const { rows } = await sql<{ n: number }>`
       select (select count(*) from task where subject = 'Правка 12')::int
         + (select count(*) from note where text like '%Правка 12%')::int as n
     `.execute(base.owner)
     expect(rows[0]?.n, 'правки записаны').toBe(CASES.length * 2)
   })
+
+  it.each([
+    ['посторонняя сделка исчезла', 'home_gone'],
+    ['сделки и людей «Франча» отдали только по id', 'home_unlisted'],
+    ['одну из них не отдали и по id', 'home_unread'],
+    ['список сделок пришёл пустым', 'home_empty'],
+  ])(
+    'ночью %s — сверка оставляет их на месте',
+    async (_, name) => {
+      const base = await openBase(name, (state) => {
+        records(state)
+        if (name !== 'home_empty') return
+        for (let id = 2000; id < 2000 + SUSPICIOUS_GONE; id++) {
+          state.deals.set(id, { ...state.deals.get(1003), id, products_count: 0 })
+        }
+      })
+      await load(base)
+      const before = await around(base)
+      expect(before.filter((line) => line.startsWith('участник'))).toEqual(['участник franch'])
+      if (name === 'home_gone') base.fake.remove('deals', 1049)
+      else if (name === 'home_empty') {
+        for (const id of [...base.fake.state.deals.keys()]) unlist(base, 'deals', id)
+      } else {
+        for (const id of [1016, 1046, 1014, 1044, 1018, 1048]) unlist(base, 'deals', id)
+        for (const id of [918, 920]) unlist(base, 'persons', id)
+        if (name === 'home_unread') base.fake.failPath = '/api/v2/deals/1016'
+      }
+      for (const day of [11, 12]) {
+        for (const i of CASES.keys()) edit(base, taskOf(i), noteOf(i), day)
+        await reconcile(base)
+        expect(await all(base)).toEqual(expected)
+        expect(await around(base)).toEqual(before)
+      }
+    },
+    240_000,
+  )
 
   it.each([
     ['удалили', 'home_deleted'],

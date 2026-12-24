@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
+import { PRIORITY, plainText } from './volume-content.ts'
 import { is, MANY_PHONE, PERSON_LABELS, type Volume, volumeRecords } from './volume-fake.ts'
 
 // Только для тестов и замеров (тикет crm-pipedrive-sync/37): записи каждого вида из volume-fake.ts,
@@ -35,7 +36,7 @@ const dealOf = (records: Records, d: Deal) => {
     archived: d.is_archived,
     lostReason: d.lost_reason !== null,
     values: Object.values(d.custom_fields).filter((value) => value !== null).length,
-    participants: records.participantsOf(d.id).slice(1).sort(),
+    participants: records.whole.participantsOf(d.id).slice(1).sort(),
     products: rows
       .map((p) => [
         p.quantity,
@@ -60,9 +61,6 @@ const personOf = (p: Person) => ({
   labels: p.label_ids.map((id) => PERSON_LABELS.find((label) => label.id === id)?.label),
   messengers: p.im.map((im) => [im.label, im.value]),
 })
-
-/** Вариант важности Pipedrive → важность CRM; остальных CRM не знает. */
-const PRIORITY: Record<number, string> = { 261: 'low', 262: 'medium', 263: 'high' }
 
 /** По записи каждого вида с начала списка и с середины, из записанных в `alpi`. */
 export async function sampleRecords(
@@ -239,7 +237,6 @@ export async function sampleRecords(
   }
 
   type Note = ReturnType<Records['notes']['make']>
-  const text = (html: unknown) => String(html).replace(/<[^>]*>|\s/g, '')
   const notes: [string, (n: Note) => boolean][] = [
     ['заметка с таблицей', (n) => is('noteTable', n.id)],
     ['заметка предельной длины', (n) => is('noteLongest', n.id)],
@@ -249,12 +246,12 @@ export async function sampleRecords(
       kind,
       'note',
       records.notes,
-      fits,
-      (n) => ({ text: text(n.content), table: n.content.includes('<table') }),
+      (n) => fits(n) && n.deal_id !== null,
+      (n) => ({ text: plainText(n.content), table: n.content.includes('<table') }),
       async (id, n) => {
-        const on = await inAlpi('deal', n.deal_id)
+        const on = await inAlpi('deal', n.deal_id ?? 0)
         const note = (await get(`/v1/deals/${on}/notes/${id}`)) as { text: string }
-        return { text: text(note.text), table: note.text.includes('<table') }
+        return { text: plainText(note.text), table: note.text.includes('<table') }
       },
     )
   }

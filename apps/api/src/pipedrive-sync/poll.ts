@@ -375,20 +375,14 @@ export async function refreshRecord(
  * товары) — из Pipedrive каждый запуск, до очереди pipedrive_inbox и перечитывания: задаче
  * нужны типы задач, иначе она ждала бы тип (PENDING_LINK). Описания полей — из FieldCache, если
  * им меньше часа, иначе из Pipedrive. `fieldsFetched` — описания прочитаны сейчас (опрос пишет
- * поля). `completeLists` — в контекст лягут полные списки (сверка).
+ * поля).
  */
 export async function prepareContext(
   opts: SyncOptions,
   projects: ReadonlySet<string>,
-  completeLists = false,
 ): Promise<{ ctx: LoadContext; fieldsFetched: boolean }> {
   const ctx = createLoadContext(opts.db, projects, async () => null)
   ctx.fresh = true
-  if (!completeLists) {
-    // Указатель воронок — по изменённым сделкам и персонам, а не по всем (contacts.ts).
-    const index = ctx.index
-    ctx.index = async () => ({ ...(await index()), complete: false })
-  }
   const put = (lists: Partial<Record<ArchiveList, unknown[]>>) => {
     for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])
   }
@@ -701,6 +695,14 @@ async function addMissingParties(
     added[entity].push(raw)
     return raw
   }
+  /** Люди записи с их организациями и её организация. */
+  const parties = async (people: (number | null)[], org: number | null, project: string) => {
+    for (const id of people) {
+      const person = await ensure('contact', id, project)
+      if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
+    }
+    await ensure('organization', org, project)
+  }
   const participants = new Map<number, number[]>()
   for (const raw of await ctx.list('deal_participants')) {
     const record = participantsOf(raw)
@@ -711,17 +713,12 @@ async function addMissingParties(
     if (deal.is_deleted === true) continue
     const project = routes.get(Number(deal.pipeline_id))
     if (project === undefined || !ctx.projects.has(project)) continue
-    for (const id of [idField(raw, 'person_id'), ...(participants.get(recordId(raw) ?? 0) ?? [])]) {
-      const person = await ensure('contact', id, project)
-      if (person !== null) await ensure('organization', idField(person, 'org_id'), project)
-    }
-    await ensure('organization', idField(raw, 'org_id'), project)
+    const others = participants.get(recordId(raw) ?? 0) ?? []
+    await parties([idField(raw, 'person_id'), ...others], idField(raw, 'org_id'), project)
   }
   const leadProject = await ctx.defaultProject()
   for (const raw of ctx.projects.has(leadProject) ? await ctx.list('leads') : []) {
-    const person = await ensure('contact', idField(raw, 'person_id'), leadProject)
-    if (person !== null) await ensure('organization', idField(person, 'org_id'), leadProject)
-    await ensure('organization', idField(raw, 'organization_id'), leadProject)
+    await parties([idField(raw, 'person_id')], idField(raw, 'organization_id'), leadProject)
   }
   if (added.contact.length > 0) ctx.setList('persons', [...lists.contact, ...added.contact])
   if (added.organization.length > 0) {

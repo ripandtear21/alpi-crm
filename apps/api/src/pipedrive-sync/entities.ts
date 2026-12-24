@@ -269,6 +269,11 @@ export interface LoadContext {
    * через день, она вернула бы из корзины сделку, которую за это время удалили.
    */
   fresh: boolean
+  /**
+   * Списки сделок и персон — полные: архив загрузки, у сверки — когда она это проверила. Иначе по ним
+   * нельзя судить, что у записи нет сделок: указатель помечен неполным.
+   */
+  complete: boolean
   /** Список целиком (пустой, если его нет); у загрузки — только короткий (LONG_LISTS). */
   list(name: ArchiveList): Promise<unknown[]>
   /** Записи списка по одной, без первых `skip`; у загрузки — из архива, в памяти не остаются. */
@@ -371,14 +376,13 @@ export function createLoadContext(
     return { map, result }
   })
   const fieldMaps = new Map<FieldEntity, Promise<ReadonlyMap<string, PdField>>>()
-  // Указатель по полным спискам (архив загрузки, сверка); опрос помечает свой неполным (poll.ts).
   const index = once(async () => {
     const indexer = dealIndexer()
     for await (const raw of items('deals')) indexer.addDeal(raw)
     for await (const raw of items('persons')) indexer.addPerson(raw)
     for await (const raw of items('deal_participants')) indexer.addParticipants(raw)
     for await (const raw of items('leads')) indexer.addLead(raw)
-    return { ...indexer.index, complete: true }
+    return { ...indexer.index, complete: ctx.complete }
   })
   const routes = once(async () => {
     const all: PipedriveRoute[] = await listRoutes(db)
@@ -401,10 +405,11 @@ export function createLoadContext(
     if (name === 'deals') skippedDeals.reset()
     if (name === 'deal_products') lines.reset()
   }
-  return {
+  const ctx: LoadContext = {
     db,
     projects,
     fresh: false,
+    complete: archive !== null,
     list,
     items,
     count: async (name) =>
@@ -439,6 +444,7 @@ export function createLoadContext(
     skippedPipelines: skippedPipelines.get,
     skippedDeals: skippedDeals.get,
   }
+  return ctx
 }
 
 /**
@@ -813,6 +819,7 @@ export const ENTITIES: readonly EntityDef[] = [
         activityTypes: await ctx.list('activity_types'),
         products: await ctx.list('products'),
         deals: ctx.items('deals'),
+        dealsComplete: ctx.complete,
         productProjectIds,
       })
       const result = emptyResult()
@@ -988,6 +995,7 @@ export const ENTITIES: readonly EntityDef[] = [
         users: (await ctx.users()).map,
         fields: await ctx.fields('deal'),
         projectId,
+        fresh: ctx.fresh,
       }
       for (const list of ['leads', 'archived_leads'] as const) {
         for await (const raw of ctx.items(list)) {

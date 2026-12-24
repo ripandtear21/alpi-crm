@@ -104,6 +104,65 @@ describe('лид, чей человек или компания — из дру�
     expect(await copies(base)).toEqual(before)
   })
 
+  it('ноль вместо человека и компании — их нет: загрузка идёт дальше и пишет лид, сделку и человека', async () => {
+    const base = await openBase('lead_zero', (state) => {
+      const [ofPerson, ofOrganization] = LEADS
+      state.leads.set(OF_PERSON, { ...ofPerson, organization_id: 0 })
+      state.leads.set(OF_ORGANIZATION, { ...ofOrganization, person_id: 0 })
+      state.deals.set(1049, { ...state.deals.get(1049), person_id: 0, org_id: 0 })
+      state.persons.set(930, { ...state.persons.get(930), org_id: 0 })
+    })
+    const result = await load(base)
+    expect(result?.entities.flatMap((e) => e.result.failed)).toEqual([])
+    await arrived(base)
+  })
+
+  it('человек без своих сделок, участник сделки «Франча», — не чужой: ответственный лида остаётся', async () => {
+    const base = await openBase('lead_guest', (state) => {
+      // 1012 — сделка «Франча».
+      state.participants.set(1012, [912, 932])
+      state.leads.set(OF_PERSON, lead(OF_PERSON, { person_id: 932, owner_id: LEAD_OWNER }))
+    })
+    const owned = async () => {
+      expect(await written(base)).toMatchObject([
+        { lead: OF_PERSON, contact: '932', owner: expect.any(String), trashed: false },
+      ])
+      expect(await memberships(base)).toEqual(['alpi'])
+    }
+    await load(base)
+    await owned()
+    base.fake.state.leads.set(
+      OF_PERSON,
+      lead(OF_PERSON, { person_id: 932, owner_id: LEAD_OWNER, update_time: LATER }),
+    )
+    await reconcile(base)
+    await owned()
+  })
+
+  it('лид удалили ключом API — та же версия не возвращает, более новая возвращает', async () => {
+    const base = await withLeads('lead_key')
+    await load(base)
+    // Ключ пишет в журнал время корзины без автора (deals.ts, trashDeal).
+    await sql`
+      with gone as (
+        update deal set deleted_at = date_trunc('milliseconds', now()) where id::text in
+          (select entity_id from external_link where entity_type = 'lead' and external_id = ${OF_PERSON})
+        returning project_id, id, deleted_at
+      )
+      insert into change_log (project_id, entity_type, entity_id, field, before, after)
+      select project_id, 'deal', id, 'deletedAt', null, to_jsonb(deleted_at) from gone
+    `.execute(base.owner)
+    const trashed = async () =>
+      (await written(base)).map((row) => (row as { trashed: boolean }).trashed)
+    for (const pass of [reconcile, reconcile, load]) {
+      await pass(base)
+      expect(await trashed()).toEqual([true, false])
+    }
+    put(base, { update_time: LATER })
+    await reconcile(base)
+    expect(await trashed()).toEqual([false, false])
+  })
+
   it('новый лид пишет ближайший опрос', async () => {
     const base = await openBase('lead_poll', () => {})
     await load(base)
@@ -127,41 +186,6 @@ describe('лид, чей человек или компания — из дру�
     await pass(base)
     await arrived(base)
     expect(rewritten(await reconcile(base))).toEqual([])
-  })
-
-  it('задача и заметка человека «Франча» остаются там и после правки: копия ради лида их не уводит', async () => {
-    const TASK = 3902
-    const NOTE = 4902
-    const base = await openBase('lead_tasks', (state) => {
-      const of902 = { deal_id: null, person_id: 902, org_id: null }
-      const participants = [{ person_id: 902, primary: true }]
-      const task = { ...state.activities.get(3001), ...of902, id: TASK, participants }
-      state.activities.set(TASK, { ...task, owner_id: LEAD_OWNER })
-      state.notes.set(NOTE, { ...state.notes.get(4011), ...of902, id: NOTE, user_id: LEAD_OWNER })
-      for (const raw of LEADS) state.leads.set(String(raw.id), raw)
-    })
-    const places = async () => {
-      const { rows } = await sql<{ line: string }>`
-        select concat_ws(' ', l.entity_type, p.code) as line
-        from external_link l join project p on p.id = l.project_id
-        left join task t on t.id::text = l.entity_id left join note n on n.id::text = l.entity_id
-        where (l.entity_type, l.external_id) in (('task', ${String(TASK)}), ('note', ${String(NOTE)}))
-          and coalesce(t.deleted_at, n.deleted_at) is null
-        order by 1
-      `.execute(base.owner)
-      return rows.map((row) => row.line)
-    }
-    const home = ['note franch', 'task franch']
-    await load(base)
-    expect(await places()).toEqual(home)
-    base.fake.change('activities', TASK, { update_time: LATER, subject: 'Задача після правки' })
-    base.fake.change('notes', NOTE, { update_time: '2026-01-11 10:00:00' })
-    await runPoll(syncOptions(base))
-    expect(await places()).toEqual(home)
-    await reconcile(base)
-    expect(await places()).toEqual(home)
-    // Участие — только там, где его задача и заметка.
-    expect(await memberships(base)).toEqual(['franch'])
   })
 
   it.each([

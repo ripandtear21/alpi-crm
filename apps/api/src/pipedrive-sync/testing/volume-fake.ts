@@ -85,6 +85,9 @@ export const EVERY = {
   noteTable: [50, 10],
   noteLongest: [1000, 7],
   noteTooLong: [5000, 8],
+  // Задачи и заметки не на сделке: на человеке, у которого часто есть копия в другом проекте, и на компании.
+  ofPerson: [11, 5],
+  ofOrganization: [23, 6],
 } as const satisfies Record<string, readonly [number, number]>
 export const is = (kind: keyof typeof EVERY, n: number) => n % EVERY[kind][0] === EVERY[kind][1]
 
@@ -191,6 +194,23 @@ function customFields(defs: readonly FieldDef[], filled: number, id: number) {
 }
 
 const OWNER = USERS[0]?.id
+/**
+ * Ответственные проектов: записи одного проекта — у своего, общие — у OWNER. Участие ответственного в чужом
+ * проекте и его имя на копии, заведённой ради чужой записи, — ошибка загрузки.
+ */
+const MANAGER = { alpi: 604, franch: 605 }
+const VOLUME_USERS = [
+  ...USERS,
+  { id: MANAGER.alpi, name: 'Менеджер ALPI', email: 'alpi@example.test', active_flag: true },
+  { id: MANAGER.franch, name: 'Менеджер Франч', email: 'franch@example.test', active_flag: true },
+]
+/** Каждая десятая сделка — «Франча». */
+const inAlpi = (deal: number) => deal % 10 !== 0
+/** Ответственный записи со сделками `deals`; без сделок она в ALPI. */
+function managerOf(deals: number[]) {
+  if (!deals.some((id) => !inAlpi(id))) return MANAGER.alpi
+  return deals.some(inAlpi) ? OWNER : MANAGER.franch
+}
 const CREATOR = USERS[2]?.id
 const day = (id: number) => String((id % 27) + 1).padStart(2, '0')
 const month = (id: number) => String((id % 12) + 1).padStart(2, '0')
@@ -221,18 +241,56 @@ function records(volume: Volume) {
     is('leadOtherProject', n)
       ? ((n * 10 - 1) % volume.persons) + 1
       : (((n - 1) * 50 + 1) % volume.persons) + 1
+  const dealOrganization = (id: number) =>
+    inAlpi(id) || is('titleOnly', id) ? null : (id % volume.organizations) + 1
+  /** Каждая `step`-я сделка с `first`. */
+  const every = (first: number, step: number) =>
+    Array.from({ length: Math.floor((deals - first) / step) + 1 }, (_, n) => first + n * step)
+  // Сделки человека — с его номером через каждые volume.persons и одна из пары (personOf).
+  const personManager = (id: number) =>
+    managerOf([id - 1, ...every(id, volume.persons)].filter((d) => d > 0 && dealPerson(d) === id))
+  const organizationManager = (id: number) =>
+    managerOf(
+      every(id - 1, volume.organizations).filter((d) => d > 0 && dealOrganization(d) === id),
+    )
+  /** На чём задача или заметка: сделка, а у части — человек (лида или участник сделки) или компания. */
+  const attached = (id: number) => {
+    const none = { deal_id: null, person_id: null, org_id: null }
+    if (is('ofPerson', id)) {
+      const n = Math.floor(id / EVERY.ofPerson[0])
+      const guests = every(EVERY.participants[1], EVERY.participants[0])
+      const guest = guests[(n >> 1) % guests.length] ?? 1
+      const person =
+        n % 2 === 0
+          ? leadPerson(((n >> 1) % volume.leads) + 1)
+          : (participantsOf(guest)[1] ?? personOf(guest))
+      return { on: { ...none, person_id: person }, owner: personManager(person) }
+    }
+    if (is('ofOrganization', id)) {
+      const organization = (Math.floor(id / EVERY.ofOrganization[0]) % volume.organizations) + 1
+      return {
+        on: { ...none, org_id: organization },
+        owner: organizationManager(organization),
+      }
+    }
+    const deal = (id % deals) + 1
+    return { on: { ...none, deal_id: deal }, owner: managerOf([deal]) }
+  }
+  const leadOf = (id: number, archived: boolean, person: number | null) =>
+    // У лида Pipedrive есть человек или компания.
+    lead(id, archived, person, person === null ? organizationManager(1) : personManager(person))
   const deal = (id: number) => {
-    const alpi = id % 10 !== 0
+    const alpi = inAlpi(id)
     const status = id <= volume.openDeals ? 'open' : id % 8 === 0 ? 'won' : 'lost'
     // Только название: ни человека, ни компании, ни суммы, ни полей.
     const bare = is('titleOnly', id)
     return {
       id,
       title: `Угода ${id}`,
-      owner_id: OWNER,
+      owner_id: managerOf([id]),
       creator_user_id: CREATOR,
       person_id: dealPerson(id),
-      org_id: alpi || bare ? null : (id % volume.organizations) + 1,
+      org_id: dealOrganization(id),
       pipeline_id: alpi ? 1 : 2,
       stage_id: (alpi ? 11 : 21) + (id % 2),
       value: bare ? null : id % 5000,
@@ -266,7 +324,7 @@ function records(volume: Volume) {
         name: `Особа ${id}`,
         first_name: 'Особа',
         last_name: String(id),
-        owner_id: OWNER,
+        owner_id: personManager(id),
         org_id: id % 30 === 0 ? (id % volume.organizations) + 1 : null,
         phones: phonesOf(id, volume),
         emails: [{ value: `osoba${id}@example.com`, primary: true, label: 'work' }],
@@ -292,7 +350,7 @@ function records(volume: Volume) {
       make: (id: number) => ({
         id,
         name: `Організація ${id}`,
-        owner_id: OWNER,
+        owner_id: organizationManager(id),
         address: null,
         add_time: added(id),
         update_time: updated(id),
@@ -302,54 +360,56 @@ function records(volume: Volume) {
     },
     activities: {
       count: volume.activities,
-      make: (id: number) => ({
-        id,
-        subject: `Задача ${id}`,
-        type: id % 2 === 0 ? 'call' : 'meeting',
-        owner_id: OWNER,
-        creator_user_id: CREATOR,
-        deal_id: (id % deals) + 1,
-        lead_id: null,
-        person_id: dealPerson((id % deals) + 1),
-        org_id: null,
-        participants: participantsOf((id % deals) + 1)
-          .slice(0, 1)
-          .map((person_id) => ({ person_id, primary: true })),
-        ...taskWhen(id),
-        location: is('taskPlace', id) ? { value: `Київ, вул. Вигадана, ${id % 300}` } : null,
-        busy: true,
-        done: id % 10 !== 0,
-        marked_as_done_time: id % 10 !== 0 ? updated(id) : null,
-        priority: is('taskPriority', id) ? PRIORITY_IDS[Math.floor(id / 5) % 4] : null,
-        note: id % 3 === 0 ? `<p>Коментар ${id} ${'о'.repeat(id % 200)}</p>` : null,
-        is_deleted: false,
-        add_time: added(id),
-        update_time: updated(id),
-      }),
+      make: (id: number) => {
+        const { on, owner } = attached(id)
+        const person_id = on.deal_id === null ? on.person_id : dealPerson(on.deal_id)
+        return {
+          id,
+          subject: `Задача ${id}`,
+          type: id % 2 === 0 ? 'call' : 'meeting',
+          owner_id: owner,
+          creator_user_id: CREATOR,
+          ...on,
+          lead_id: null,
+          person_id,
+          participants: person_id === null ? [] : [{ person_id, primary: true }],
+          ...taskWhen(id),
+          location: is('taskPlace', id) ? { value: `Київ, вул. Вигадана, ${id % 300}` } : null,
+          busy: true,
+          done: id % 10 !== 0,
+          marked_as_done_time: id % 10 !== 0 ? updated(id) : null,
+          priority: is('taskPriority', id) ? PRIORITY_IDS[Math.floor(id / 5) % 4] : null,
+          note: id % 3 === 0 ? `<p>Коментар ${id} ${'о'.repeat(id % 200)}</p>` : null,
+          is_deleted: false,
+          add_time: added(id),
+          update_time: updated(id),
+        }
+      },
     },
     notes: {
       count: volume.notes,
-      make: (id: number) => ({
-        id,
-        user_id: OWNER,
-        deal_id: (id % deals) + 1,
-        person_id: null,
-        org_id: null,
-        lead_id: null,
-        content: noteHtml(id),
-        add_time: v1Time(added(id)),
-        update_time: v1Time(updated(id)),
-        active_flag: true,
-        pinned_to_deal_flag: false,
-      }),
+      make: (id: number) => {
+        const { on, owner } = attached(id)
+        return {
+          id,
+          user_id: owner,
+          ...on,
+          lead_id: null,
+          content: noteHtml(id),
+          add_time: v1Time(added(id)),
+          update_time: v1Time(updated(id)),
+          active_flag: true,
+          pinned_to_deal_flag: false,
+        }
+      },
     },
     leads: {
       count: volume.leads,
-      make: (n: number) => lead(n, false, is('leadWithoutPerson', n) ? null : leadPerson(n)),
+      make: (n: number) => leadOf(n, false, is('leadWithoutPerson', n) ? null : leadPerson(n)),
     },
     archivedLeads: {
       count: volume.archivedLeads,
-      make: (n: number) => lead(volume.leads + n, true, personOf(n)),
+      make: (n: number) => leadOf(volume.leads + n, true, personOf(n)),
     },
   }
 }
@@ -400,14 +460,13 @@ function noteHtml(id: number): string {
   return `<p>Нотатка ${id} ${'текст '.repeat(id % 80)}</p>`
 }
 
-function lead(id: number, archived: boolean, person: number | null) {
+function lead(id: number, archived: boolean, person: number | null, owner: number | undefined) {
   return {
     id: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
     title: `Лід ${id}`,
-    owner_id: OWNER,
+    owner_id: owner,
     creator_id: CREATOR,
     person_id: person,
-    // У лида Pipedrive есть человек или компания.
     organization_id: person === null ? 1 : null,
     value: null,
     expected_close_date: null,
@@ -526,22 +585,43 @@ export function volumeRecords(volume: Volume, every = 0) {
   const whole = records(volume)
   return {
     ...(every > 0 ? flawed(whole, volume, every) : whole),
-    participantsOf: whole.participantsOf,
+    whole,
     productsOf: (deal: number) => dealProducts(volume, deal),
     files: { count: volume.files, make: (id: number) => driveFile(id, volume) },
   }
 }
 
+/** Сделка, которой ночью больше нет: ничья из тех, по чьим сделкам решают, где быть другим записям. */
+export const NIGHT_GONE = 3
+/** Столько первых задач и заметок ночью правили. */
+const NIGHT_EDITED = 5000
+
 /**
  * `fetch` поддельного Pipedrive: v2 — курсор (номер записи), v1 — `start`/`limit`. `every` —
- * изъян у каждой `every`-й записи (flawed), `page` — записей в ответе самое большее.
+ * изъян у каждой `every`-й записи (flawed), `page` — записей в ответе самое большее. `night` — тот же
+ * Pipedrive после дня работы: сделки NIGHT_GONE нет, у задач и заметок не на сделке — новое время.
  */
 export function volumeFake(
   volume: Volume,
-  { every = 0, page = 500 }: { every?: number; page?: number } = {},
+  { every = 0, page = 500, night = false }: { every?: number; page?: number; night?: boolean } = {},
 ): typeof globalThis.fetch {
-  const whole = records(volume)
-  const all = volumeRecords(volume, every)
+  const { whole, ...all } = volumeRecords(volume, every)
+  /** Записи № `from`…`to` списка `path`. */
+  const read = (path: string, { make }: Source, from: number, to: number) => {
+    const found = Array.from({ length: to - from + 1 }, (_, i) => make(from + i) as object)
+    if (!night) return found
+    if (path === '/api/v2/deals')
+      return found.filter((d) => (d as { id: number }).id !== NIGHT_GONE)
+    const edited = path === '/api/v2/activities' || path === '/v1/notes'
+    return found.map((record, i) =>
+      edited && from + i <= NIGHT_EDITED && (record as { deal_id: unknown }).deal_id === null
+        ? {
+            ...record,
+            update_time: path === '/v1/notes' ? '2026-01-11 10:00:00' : '2026-01-11T10:00:00Z',
+          }
+        : record,
+    )
+  }
   type Source = { count: number; make: (n: number) => unknown }
   const byId: Record<string, (id: number) => unknown> = {
     deals: (id) => ({ ...whole.deals.make(id), is_archived: false, archive_time: null }),
@@ -560,7 +640,7 @@ export function volumeFake(
   }
   const short: Record<string, unknown[]> = {
     '/v1/recents': [],
-    '/v1/users': USERS,
+    '/v1/users': VOLUME_USERS,
     '/v1/activityTypes': ACTIVITY_TYPES,
     '/api/v2/pipelines': PIPELINES,
     '/api/v2/stages': STAGES,
@@ -584,13 +664,10 @@ export function volumeFake(
       const limit = Math.min(page, Number(url.searchParams.get('limit') ?? 500))
       const size = Math.max(0, Math.min(limit, source.count - start))
       const next = start + size < source.count ? start + size : null
-      return json(
-        Array.from({ length: size }, (_, i) => source.make(start + i + 1)),
-        {
-          next_cursor: next === null ? null : String(next),
-          pagination: { more_items_in_collection: next !== null, next_start: next },
-        },
-      )
+      return json(read(url.pathname, source, start + 1, start + size), {
+        next_cursor: next === null ? null : String(next),
+        pagination: { more_items_in_collection: next !== null, next_start: next },
+      })
     }
     if (url.pathname === '/api/v2/deals/products') {
       const ids = (url.searchParams.get('deal_ids') ?? '').split(',').map(Number)
@@ -600,7 +677,8 @@ export function volumeFake(
     if (asked) return json(participantItems(whole.participantsOf(Number(asked[1]))))
     const [, name = '', id = ''] = /^\/api\/v2\/(deals|persons)\/(\d+)$/.exec(url.pathname) ?? []
     const one = byId[name]
-    if (one && Number(id) < NOWHERE) return json(one(Number(id)))
+    const gone = night && name === 'deals' && Number(id) === NIGHT_GONE
+    if (one && !gone && Number(id) < NOWHERE) return json(one(Number(id)))
     const list = short[url.pathname]
     return list ? json(list) : new Response('{}', { status: 404 })
   }) as typeof globalThis.fetch

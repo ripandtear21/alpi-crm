@@ -107,7 +107,7 @@ const ADDRESS_MAX = 500
 const PHONE_LABEL_MAX = 100
 
 // Записи Pipedrive v2: только нужные поля, остальное отбрасывается (схемы id и времени —
-// pd-schema.ts; id пользователя 0 и null у Pipedrive — «нет»).
+// pd-schema.ts; id пользователя, персоны и организации 0 и null у Pipedrive — «нет»).
 const text = z.string().nullish()
 const valueList = z
   .array(z.object({ value: text, primary: z.boolean().nullish(), label: text }))
@@ -129,7 +129,7 @@ const personSchema = z.object({
   first_name: text,
   last_name: text,
   owner_id: optionalIdSchema,
-  org_id: pipedriveIdSchema.nullish(),
+  org_id: optionalIdSchema,
   phones: valueList,
   emails: valueList,
   // Негодное здесь контакта не останавливает: разбирают contactInfo и toPerson.
@@ -144,18 +144,18 @@ const personSchema = z.object({
 
 const dealSchema = z.object({
   pipeline_id: pipedriveIdSchema,
-  person_id: pipedriveIdSchema.nullish(),
-  org_id: pipedriveIdSchema.nullish(),
+  person_id: optionalIdSchema,
+  org_id: optionalIdSchema,
   is_deleted: z.boolean().nullish(),
 })
 
 const leadPartiesSchema = z.object({
-  person_id: pipedriveIdSchema.nullish(),
-  organization_id: pipedriveIdSchema.nullish(),
+  person_id: optionalIdSchema,
+  organization_id: optionalIdSchema,
 })
 const personOrgSchema = z.object({
   id: pipedriveIdSchema,
-  org_id: pipedriveIdSchema.nullish(),
+  org_id: optionalIdSchema,
   is_deleted: z.boolean().nullish(),
 })
 
@@ -568,17 +568,6 @@ async function crmPlaces(
   return { own, persons: [...persons.values()] }
 }
 
-/** Есть ли в проекте `projectId` сделки Pipedrive записи или, у организации, её персон. */
-export async function hasDealsIn(
-  db: Kysely<Database>,
-  projectId: string,
-  entity: PartyEntity,
-  pipedriveId: number,
-): Promise<boolean> {
-  const { own, persons } = await crmPlaces(db, entity, pipedriveId)
-  return [own, ...persons].some((places) => places.has(projectId))
-}
-
 /** Проекты сделок записи и её персон; персона без сделок — в проекте по умолчанию, и организация там же. */
 async function placesOf(db: Kysely<Database>, { own, persons }: DealPlaces): Promise<Set<string>> {
   const places = new Set(own)
@@ -844,7 +833,7 @@ async function deletedInPipedrive(
  * undefined при несопоставимом ответственном, и Kysely пропускает его — прежний владелец копии
  * остаётся.
  */
-async function ownerIn(
+export async function ownerIn(
   trx: Transaction<Database>,
   target: ProjectTarget,
   ownerPipedriveId: number | null,
