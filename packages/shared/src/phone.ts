@@ -47,22 +47,33 @@ const hasExtension = (text: string) => /\d\D*[\p{L}#*,;/]\D*\d/u.test(text)
  */
 const dialsAbroad = (digits: string) => digits.startsWith('00') && digits.length > PHONE_LINK_DIGITS
 
-/** Международный номер из цифр с кодом страны; null — такого не бывает. */
+/**
+ * Международный номер из цифр с кодом страны; null — такого не бывает. Из лишнего отбрасывается
+ * только ноль сразу после кода страны: другие цифры разбор убирал бы по правилам набора той страны.
+ */
 function validNumber(digits: string): string | null {
   const parsed = parsePhoneNumberFromString(`+${digits}`)
-  return parsed?.isValid() ? parsed.number : null
+  if (!parsed?.isValid()) return null
+  const code = parsed.countryCallingCode
+  const written = [parsed.number, `+${code}0${parsed.number.slice(1 + code.length)}`]
+  return written.includes(`+${digits}`) ? parsed.number : null
 }
+
+/** 8 и ещё 10 цифр: так пишут номер с междугородней восьмёркой. */
+const startsWithEight = (digits: string) => /^8\d{10}$/.test(digits)
 
 /**
  * Ключ сравнения номера: у разных записей одного номера он один. null — в тексте нет цифр.
  * Правила по порядку (тикет crm-deals/18):
  * 1. «+» или «00» в начале — «+» и цифры. Лишний ноль междугороднего набора не считается
- *    («+380 (067) 123-45-67», «+44 (0)20 …»): без него CRM хранила такие номера и раньше;
+ *    («+380 (067) 123-45-67», «+44 (0)20 …»): без него CRM хранила такие номера и раньше.
+ *    «+» перед восьмёркой междугороднего набора («+8 800 555 35 35») — лишний, если номера с
+ *    ровно такими цифрами нет: ключ тот же, что без «+»;
  * 2. 380 и ещё 9 цифр — «+380…»;
  * 3. 11–15 цифр без «+», если с «+» номер верный и цифры у него те же, — «+» и цифры. Не для:
  *    - номера, который верен только без одной из цифр: «8 800 555 35 35» — не Бангладеш;
  *    - 8 и ещё 10 цифр: так пишут номер с междугородней восьмёркой, и «8 495 123 45 67» — не
- *      Вьетнам. Такой номер с кодом 81, 82, 84 или 86 найдётся по последним 9 цифрам;
+ *      Вьетнам. Если 8 — всё же начало кода страны, номер найдётся по последним 9 цифрам;
  *    - цифр с добавочным (hasExtension): «612 345 678 доб. 99» — не австралийский номер;
  * 4. 0 и 9 цифр с кодом украинского мобильного оператора — «+380…» (UA_MOBILE_CODES, там же
  *    известный остаток);
@@ -73,11 +84,14 @@ export function phoneKey(input: string): string | null {
   const text = plain(input)
   const digits = text.replace(/\D/g, '')
   if (digits === '') return null
-  const international = (value: string) => validNumber(value) ?? `+${value}`
+  const international = (value: string) => {
+    const valid = validNumber(value)
+    return startsWithEight(value) && valid !== `+${value}` ? value : (valid ?? `+${value}`)
+  }
   if (hasPlus(text)) return international(digits)
   if (dialsAbroad(digits)) return international(digits.slice(2))
   if (/^380\d{9}$/.test(digits)) return `+${digits}`
-  if (/^(?!8\d{10}$)\d{11,15}$/.test(digits) && !hasExtension(text)) {
+  if (/^\d{11,15}$/.test(digits) && !startsWithEight(digits) && !hasExtension(text)) {
     if (validNumber(digits) === `+${digits}`) return `+${digits}`
   }
   if (/^0\d{9}$/.test(digits) && UA_MOBILE_CODES.includes(digits.slice(0, 3))) return `+38${digits}`
@@ -123,7 +137,9 @@ export function phoneSearchDigits(input: string): string {
  */
 export function phoneSpellings(key: string): string[] {
   const digits = key.replace('+', '')
-  if (!key.startsWith('+')) return [digits]
+  if (!key.startsWith('+')) {
+    return [digits, `+${digits}`, `00${digits}`].filter((form) => phoneKey(form) === key)
+  }
   const code = parsePhoneNumberFromString(key)?.countryCallingCode
   const forms = code === undefined ? [digits] : [digits, `${code}0${digits.slice(code.length)}`]
   return [
@@ -158,8 +174,8 @@ export function normalizePhone(input: string): string | null {
  */
 export function formatPhone(phone: string): string {
   if (!/^\s*\+[\d\s().-]+$/.test(phone)) return phone
-  const parsed = parsePhoneNumberFromString(phone)
-  return parsed?.isValid() ? parsed.formatInternational() : phone
+  const parsed = parsePhoneNumberFromString(internationalPhone(phone) ?? '')
+  return parsed ? parsed.formatInternational() : phone
 }
 
 /** Наибольшая длина адреса email (RFC 5321, путь письма). */

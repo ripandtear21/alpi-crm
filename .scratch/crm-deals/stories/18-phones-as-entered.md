@@ -9,17 +9,20 @@ CRM считала номер без кода страны украинским,
 
 ## 2. Ключ: у разных записей одного номера он один
 
-Code: `packages/shared/src/phone.ts:72-85` · key lines: 77, 79, 81, 83, 84
+Code: `packages/shared/src/phone.ts:83-99` · key lines: 91, 93, 95, 97, 98
 ```ts
 export function phoneKey(input: string): string | null {
   const text = plain(input)
   const digits = text.replace(/\D/g, '')
   if (digits === '') return null
-  const international = (value: string) => validNumber(value) ?? `+${value}`
+  const international = (value: string) => {
+    const valid = validNumber(value)
+    return startsWithEight(value) && valid !== `+${value}` ? value : (valid ?? `+${value}`)
+  }
   if (hasPlus(text)) return international(digits)
   if (dialsAbroad(digits)) return international(digits.slice(2))
   if (/^380\d{9}$/.test(digits)) return `+${digits}`
-  if (/^(?!8\d{10}$)\d{11,15}$/.test(digits) && !hasExtension(text)) {
+  if (/^\d{11,15}$/.test(digits) && !startsWithEight(digits) && !hasExtension(text)) {
     if (validNumber(digits) === `+${digits}`) return `+${digits}`
   }
   if (/^0\d{9}$/.test(digits) && UA_MOBILE_CODES.includes(digits.slice(0, 3))) return `+38${digits}`

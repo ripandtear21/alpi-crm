@@ -48,6 +48,11 @@ describe('поиск по телефону на 150 тыс. контактов',
         from contact where project_id = ${project} order by created_at limit ${SHARED}
       `.execute(trx)
     })
+    // ANALYZE берёт все строки, а не случайную их часть: по части он иногда ждёт в сто раз больше
+    // найденных номеров, план читает contact целиком, и тест падал бы раз в несколько десятков.
+    await sql`alter table contact_phone alter column phone_digits set statistics 10000`.execute(
+      h.owner,
+    )
     for (const table of ['contact', 'contact_phone', 'contact_email', 'deal']) {
       await sql`vacuum analyze ${sql.table(table)}`.execute(h.owner)
     }
