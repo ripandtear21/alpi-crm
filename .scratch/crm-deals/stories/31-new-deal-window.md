@@ -197,3 +197,25 @@ Code: `apps/web/src/routes/deals/new-deal-dialog.tsx:444-467` · key lines: 447,
 3. Почему пустая цена товара не уходит в запросе?
    - Ответ: её ставит сервер из каталога в валюте сделки. Нет цены и в каталоге — окно просит её ввести до отправки.
    - Строки: `apps/web/src/components/deal-products/new-deal-products.tsx:52-73`
+
+## 9. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Узкая перепроверка 49557dea: обе находки первой проверки исправлены — набранный, но не выбранный товар останавливает создание сделки; 100 строк товаров с длинными примечаниями проходят по размеру.
+>
+> Act on: none
+> CI: прогон 51627309114 на 49557dea — зелёный.
+>
+> Could not verify: новая подсказка в браузере — снимка нет, проверена тестами и чтением
+> Consider: `apps/api/src/app.ts:324` — запрос без `Content-Length` и без входа сервер читает до 3 МБ и лишь потом отвечает 401; у заметок так же до 1 МБ — общая правка отдельно
+> Noted: «Дублі» и поиск по двум буквам в окне слияния сделок не укладываются в 0,5 с — crm-build/26, пункт 9
+> Dismissed: none
+> Review depth: low — default: the profile has no review.depth.wave, scale 2026-12
+> Review tokens: 257721
+
+Code: `apps/api/src/app.ts:324-324` · key lines: 324
+
+```ts
+        if (isDealCreate(method, path)) return newDealBody(c, next)
+```

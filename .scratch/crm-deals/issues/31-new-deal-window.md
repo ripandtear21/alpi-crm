@@ -1,7 +1,8 @@
 # Все поля в окне новой сделки, поиск клиента по телефону и email
 
 Type: task
-Status: open 2026-12-24T12:50Z
+Status: done 2026-12-24T16:56Z
+PR: #511
 Blocked by: crm-filters/43
 Source: пункт 17 и остаток пункта 18 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
 
@@ -32,13 +33,18 @@ Source: пункт 17 и остаток пункта 18 решения влад�
 
 - [ ] Тесты создания: все поля, товары, ошибка в товаре, повтор запроса, права и скрытые группы, ключ API.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/deals/create-with-products.test.ts` exit 0; `pnpm vitest run apps/web/src/routes/deals/new-deal-dialog.test.tsx` exit 0 · mac - · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
+  - evidence: review pass · PR #511 · - - · 49557dea9c9aaad5a8f1df3ac516221eace4e10e
 - [ ] Тесты поиска в каждом окне: имя, телефон, email, чужой клиент.
   - evidence: test-run pass · `pnpm vitest run <файл>` exit 0 для каждого: search/windows, duplicates/duplicates, new-deal-dialog, deal-card-page, duplicates-page · mac - · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
+  - evidence: review pass · PR #511 · - - · 49557dea9c9aaad5a8f1df3ac516221eace4e10e
 - [ ] Таблица скорости поиска.
   - evidence: test-run pass · таблица скорости до и после — в «Результате»; замеры GitHub Actions 51611985379 и 51620874387; цель 0,5 с не выполнена на «Дублях» (95 % — 627 мс) · mac - · e7fea2d52ed61bb30f44a4a78f52dcda34545241
+  - evidence: review pass · PR #511 · - - · 49557dea9c9aaad5a8f1df3ac516221eace4e10e
 - [ ] Снимки 390 и 1440 px, обе темы: окно свёрнуто и раскрыто, ошибка в товаре. Данные выдуманные.
   - evidence: screenshot pass · 24 снимка .scratch/crm-deals/evidence/31-*.png, 390 и 1440 px, обе темы; настоящий интерфейс на подставных ответах API, данные выдуманные · mac dev · bf8c5106da7eaba3e25e90e64bc5e93b5953ec17
+  - evidence: review pass · PR #511 · - - · 49557dea9c9aaad5a8f1df3ac516221eace4e10e
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51627309114 · ci - · 49557dea9c9aaad5a8f1df3ac516221eace4e10e
 
 Проверка: линза `correctness`, по снимкам — вид.
 
