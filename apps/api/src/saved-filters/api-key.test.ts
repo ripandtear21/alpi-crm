@@ -84,10 +84,14 @@ describe('API /v1/filters по ключу API', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectA)
-        .where('user_id', 'in', [teamlead.id, manager.id])
+        .insertInto('team_member')
+        .values(
+          [teamlead.id, manager.id].map((userId) => ({
+            project_id: projectA,
+            team_id: team.id,
+            user_id: userId,
+          })),
+        )
         .execute()
       return team.id
     })

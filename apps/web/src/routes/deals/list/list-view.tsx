@@ -804,6 +804,7 @@ export function ListView<E extends FilterEntity>({
               customFields={conditionFields}
               {...(fieldLabels ? { fieldLabels } : {})}
               visibilities={visibilities}
+              ownTeams={access.data?.teams ?? []}
               onSaved={(filter) => {
                 setQuickKey((n) => n + 1)
                 changeMenu({
@@ -995,6 +996,7 @@ export function ListView<E extends FilterEntity>({
           onClose={() => setEditor(null)}
           saved={editor.saved}
           visibilities={visibilities}
+          ownTeams={access.data?.teams ?? []}
           onSave={saveFilter}
           onDelete={deleteFilter}
           columns={shownColumns}

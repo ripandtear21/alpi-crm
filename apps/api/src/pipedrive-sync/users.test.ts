@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { teamIdsOf } from '../members/member-teams.ts'
 import { createPipedriveClient, PIPEDRIVE_API_URL } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import { type SyncDatabase, type SyncProject, startSyncDatabase } from './test-db.ts'
@@ -77,7 +78,7 @@ async function memberOf(project: SyncProject, userId: string) {
   return sync.owner
     .selectFrom('project_member as m')
     .innerJoin('role as r', 'r.id', 'm.role_id')
-    .select(['r.template_key', 'm.role_id', 'm.team_id', 'm.disabled_at'])
+    .select(['r.template_key', 'm.role_id', teamIdsOf('m').as('team_ids'), 'm.disabled_at'])
     .where('m.project_id', '=', project.id)
     .where('m.user_id', '=', userId)
     .execute()
@@ -267,7 +268,7 @@ describe('upsertUser и ensureMember', () => {
 
     expect(await ensure(sync.projects.a, synced)).toEqual({ userId: synced.userId, issue: null })
     expect(await memberOf(sync.projects.a, synced.userId)).toEqual([
-      expect.objectContaining({ template_key: 'manager', team_id: null, disabled_at: null }),
+      expect.objectContaining({ template_key: 'manager', team_ids: [], disabled_at: null }),
     ])
     expect(await userLinks(sync.projects.a, synced.userId)).toEqual([
       { external_id: String(pd.id), source: 'pipedrive' },
@@ -453,16 +454,16 @@ describe('upsertUser и ensureMember', () => {
     expect((await memberOf(sync.projects.b, synced.userId))[0]?.disabled_at).not.toBeNull()
   })
 
-  it('существующий участник CRM с тем же email: связывается; роль, команда и пароль не меняются; отключение — только участия и без обратного включения', async () => {
+  it('существующий участник CRM с тем же email: связывается; роль, команды и пароль не меняются; отключение — только участия и без обратного включения', async () => {
     const project = sync.projects.a
     const email = `existing-${randomUUID()}@example.test`
     const existing = await crmUser(email)
     const lead = await crmUser(`lead-${randomUUID()}@example.test`)
     const head = await roleId(project, 'head')
-    const teamId = await sync.owner.transaction().execute(async (trx) => {
+    const teamIds = await sync.owner.transaction().execute(async (trx) => {
       await trx
         .insertInto('project_member')
-        .values({ project_id: project.id, user_id: lead.id, role_id: head, team_id: null })
+        .values({ project_id: project.id, user_id: lead.id, role_id: head })
         .execute()
       const team = await trx
         .insertInto('team')
@@ -470,16 +471,25 @@ describe('upsertUser и ensureMember', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', project.id)
-        .where('user_id', '=', lead.id)
+        .insertInto('team_member')
+        .values({ project_id: project.id, team_id: team.id, user_id: lead.id })
         .execute()
       await trx
         .insertInto('project_member')
-        .values({ project_id: project.id, user_id: existing.id, role_id: head, team_id: team.id })
+        .values({ project_id: project.id, user_id: existing.id, role_id: head })
         .execute()
-      return team.id
+      // Две команды: синхронизация не трогает ни одну (тикет crm-build/30).
+      const second = await trx
+        .insertInto('team')
+        .values({ project_id: project.id, name: `Команда ${randomUUID()}`, lead_user_id: null })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const teams = [team.id, second.id].sort()
+      await trx
+        .insertInto('team_member')
+        .values(teams.map((id) => ({ project_id: project.id, team_id: id, user_id: existing.id })))
+        .execute()
+      return teams
     })
 
     const pd = pdUser({ email: email.toUpperCase() })
@@ -492,7 +502,7 @@ describe('upsertUser и ensureMember', () => {
     })
     expect(await issuesOf(pd.id)).toEqual([])
     expect(await ensure(project, synced)).toEqual({ userId: existing.id, issue: null })
-    const unchanged = { role_id: head, team_id: teamId, disabled_at: null }
+    const unchanged = { role_id: head, team_ids: teamIds, disabled_at: null }
     expect(await memberOf(project, existing.id)).toEqual([expect.objectContaining(unchanged)])
     expect(await userLinks(project, existing.id)).toEqual([
       { external_id: String(pd.id), source: 'pipedrive' },
@@ -503,7 +513,7 @@ describe('upsertUser и ensureMember', () => {
     expect(await userRow(existing.id)).toMatchObject({ banned: false, name: 'Наявний' })
     await ensure(project, disabled)
     const [off] = await memberOf(project, existing.id)
-    expect(off).toMatchObject({ role_id: head, team_id: teamId })
+    expect(off).toMatchObject({ role_id: head, team_ids: teamIds })
     expect(off?.disabled_at).not.toBeNull()
 
     // Снова включён в Pipedrive — участие остаётся отключённым.
@@ -524,7 +534,7 @@ describe('upsertUser и ensureMember', () => {
     await sync.owner.transaction().execute(async (trx) => {
       await trx
         .insertInto('project_member')
-        .values({ project_id: project.id, user_id: lead.id, role_id: manager, team_id: null })
+        .values({ project_id: project.id, user_id: lead.id, role_id: manager })
         .execute()
       const team = await trx
         .insertInto('team')
@@ -532,10 +542,8 @@ describe('upsertUser и ensureMember', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', project.id)
-        .where('user_id', '=', lead.id)
+        .insertInto('team_member')
+        .values({ project_id: project.id, team_id: team.id, user_id: lead.id })
         .execute()
     })
     const pd = pdUser({ email, active: false })
@@ -546,7 +554,7 @@ describe('upsertUser и ensureMember', () => {
     const team = await sync.owner
       .selectFrom('team')
       .select('lead_user_id')
-      .where('id', '=', member?.team_id ?? '')
+      .where('id', '=', member?.team_ids[0] ?? '')
       .executeTakeFirstOrThrow()
     expect(team.lead_user_id).toBeNull()
     expect(await userLinks(project, lead.id)).toHaveLength(1)
@@ -570,7 +578,6 @@ describe('upsertUser и ensureMember', () => {
         project_id: id,
         user_id: admin.id,
         role_id: await roleId(project, 'admin'),
-        team_id: null,
       })
       .execute()
 
@@ -774,7 +781,6 @@ describe('смена состояния пользователя в проход
         project_id: project.id,
         user_id: userId,
         role_id: await roleId(project, templateKey),
-        team_id: null,
       })
       .execute()
   }

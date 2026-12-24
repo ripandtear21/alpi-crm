@@ -80,6 +80,7 @@ function Harness({
       }}
       options={options}
       visibilities={visibilities}
+      ownTeams={[]}
       onSaved={onSaved}
     />
   )

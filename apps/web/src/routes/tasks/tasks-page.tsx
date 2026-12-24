@@ -766,6 +766,7 @@ export function TasksPage({
                 }}
                 options={options}
                 visibilities={visibilities}
+                ownTeams={access.data?.teams ?? []}
                 onSaved={(filter) => {
                   setQuickKey((n) => n + 1)
                   changeMenu({
@@ -996,6 +997,7 @@ export function TasksPage({
             options={options}
             saved={editor.saved}
             visibilities={visibilities}
+            ownTeams={access.data?.teams ?? []}
             onApply={applyTree}
             onClose={() => setEditor(null)}
             onSave={saveFilter}

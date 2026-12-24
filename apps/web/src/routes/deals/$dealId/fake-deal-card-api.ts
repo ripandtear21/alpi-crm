@@ -109,6 +109,7 @@ export function accessOf(template: RoleTemplateKey, userId = USER_ID): ProjectAc
   return {
     userId,
     teamId: null,
+    teams: [],
     isAdmin: template === 'admin',
     permissions: structuredClone(role.permissions),
   }

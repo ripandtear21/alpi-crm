@@ -151,6 +151,7 @@ function renderEditor({
   options = OPTIONS,
   saved,
   visibilities,
+  ownTeams = [],
   onSave = vi.fn(async () => {}),
   onDelete,
   columns,
@@ -162,6 +163,7 @@ function renderEditor({
   options?: FilterOptions
   saved?: SavedFilterResponse
   visibilities?: readonly SavedFilterVisibility[]
+  ownTeams?: { id: string; name: string }[]
   onSave?: (request: SaveFilterRequest) => Promise<void>
   onDelete?: (filter: SavedFilterResponse) => Promise<void>
   columns?: readonly string[]
@@ -182,6 +184,7 @@ function renderEditor({
         onClose={() => {}}
         {...(saved ? { saved } : {})}
         {...(visibilities ? { visibilities } : {})}
+        ownTeams={ownTeams}
         onSave={onSave}
         {...(onDelete ? { onDelete } : {})}
         {...(columns ? { columns } : {})}
@@ -791,6 +794,32 @@ describe('редактор условий: сохранение', () => {
       visibility: 'personal',
       conditions: LOST.conditions,
     })
+  })
+
+  it('копия фильтра чужой команды: команду не выбрали — копия личная, выбрали — этой команде', async () => {
+    const onSave = vi.fn<(request: SaveFilterRequest) => Promise<void>>(async () => {})
+    const theirs = fakeFilter({ name: 'Фільтр Заходу', visibility: 'team', teamId: 'west' })
+    renderEditor({
+      saved: theirs,
+      value: theirs.conditions,
+      visibilities: ['personal', 'team'],
+      ownTeams: [
+        { id: 'north', name: 'Північ' },
+        { id: 'south', name: 'Південь' },
+      ],
+      onSave,
+    })
+    const copy = within(panel()).getByRole('button', { name: 'Зберегти як новий' })
+    fireEvent.click(copy)
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(onSave.mock.lastCall?.[0]).toMatchObject({ id: null, visibility: 'personal' })
+    await waitFor(() => expect((copy as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.change(within(panel()).getByLabelText('Видимість'), {
+      target: { value: 'team:south' },
+    })
+    fireEvent.click(copy)
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
+    expect(onSave.mock.lastCall?.[0]).toMatchObject({ visibility: 'team', teamId: 'south' })
   })
 
   it('видимость «Загальний фільтр» не предлагается без права', () => {

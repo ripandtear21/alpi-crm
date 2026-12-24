@@ -47,6 +47,7 @@ const MIRROR_WRITABLE = new Set([
   'POST /members/new',
   'PUT /members/:userId/role',
   'PUT /members/:userId/team',
+  'POST /members/:userId/teams',
   'PUT /members/:userId/accepts-new-deals',
   'POST /members/:userId/disable',
   'POST /members/:userId/enable',

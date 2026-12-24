@@ -17,7 +17,7 @@ import { listMembers } from './service.ts'
 //   команды (тимлид, участники) — только с «пользователи и роли: смотреть»: это данные управления
 //   участниками, меню нужны только названия (решено без владельца — подтвердить).
 //
-// - Пользователь: id, имя, команда, активен ли. Email — только если у роли есть «пользователи и
+// - Пользователь: id, имя, команды, активен ли. Email — только если у роли есть «пользователи и
 //   роли: смотреть» (персональные данные; решено без владельца — подтвердить). Пароли, 2FA и роли
 //   не отдаются.
 // - Справочник отдаётся целиком, массивом (как воронки и причины проигрыша).
@@ -34,7 +34,13 @@ const UserSchema = z
   .object({
     id: z.string(),
     name: z.string(),
-    teamId: IdSchema.nullable().openapi({ description: 'Команда; null — ни в одной' }),
+    teamId: IdSchema.nullable().openapi({
+      description:
+        'Первая из `teamIds` — для прежних интеграций; null — ни в одной команде. Команд может быть несколько: читайте `teamIds`',
+    }),
+    teamIds: z.array(IdSchema).openapi({
+      description: 'Все команды пользователя, в порядке добавления; порядок постоянный',
+    }),
     active: z.boolean().openapi({ description: 'false — участие в проекте отключено' }),
     email: z.string().optional().openapi({
       description: 'Только если у роли есть «пользователи и роли: смотреть»',
@@ -110,6 +116,7 @@ export const listUsersRoute = keyRoute({
           id: EXAMPLE_IDS.user,
           name: 'Тестовий Менеджер',
           teamId: EXAMPLE_IDS.team,
+          teamIds: [EXAMPLE_IDS.team],
           active: true,
           email: 'manager@example.test',
         },
@@ -151,6 +158,7 @@ export function usersRoutes() {
         id: member.userId,
         name: member.name,
         teamId: member.teamId,
+        teamIds: member.teamIds,
         active: !member.disabled,
         ...(withEmail ? { email: member.email } : {}),
       }),

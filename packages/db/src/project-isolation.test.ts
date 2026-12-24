@@ -101,6 +101,7 @@ const migrationNames = [
   '0079_fields_from_pipedrive',
   '0080_deal_created_at_editable',
   '0081_intake_source_settings',
+  '0082_several_teams',
   '0083_webinar_views_of_contact',
 ]
 
@@ -162,6 +163,8 @@ const tablesOfMigration = [
   'system_audit_log',
   // 0006_teams
   'team',
+  // 0082_several_teams
+  'team_member',
   // 0007_jobs_bulk (таблицы pg-boss — в своей схеме pgboss, не здесь)
   'bulk_job',
   'bulk_job_error',
@@ -485,6 +488,7 @@ describe('схема и изоляция проектов', () => {
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
           ['0083_webinar_views_of_contact', 'Down', 'Success'],
+          ['0082_several_teams', 'Down', 'Success'],
           ['0081_intake_source_settings', 'Down', 'Success'],
           ['0080_deal_created_at_editable', 'Down', 'Success'],
           ['0079_fields_from_pipedrive', 'Down', 'Success'],
@@ -613,6 +617,7 @@ describe('схема и изоляция проектов', () => {
           ['0079_fields_from_pipedrive', 'Success'],
           ['0080_deal_created_at_editable', 'Success'],
           ['0081_intake_source_settings', 'Success'],
+          ['0082_several_teams', 'Success'],
           ['0083_webinar_views_of_contact', 'Success'],
         ])
       } finally {
@@ -789,6 +794,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'task_contact', rls: true, policies: 1 },
         { table: 'task_type', rls: true, policies: 1 },
         { table: 'team', rls: true, policies: 1 },
+        { table: 'team_member', rls: true, policies: 1 },
         { table: 'view_setting', rls: true, policies: 1 },
         { table: 'webhook_delivery', rls: true, policies: 1 },
         { table: 'webhook_delivery_attempt', rls: true, policies: 1 },
@@ -2189,10 +2195,8 @@ describe('схема и изоляция проектов', () => {
           .returning('id')
           .executeTakeFirstOrThrow()
         await trx
-          .updateTable('project_member')
-          .set({ team_id: team.id })
-          .where('project_id', '=', projectId)
-          .where('user_id', '=', lead)
+          .insertInto('team_member')
+          .values({ project_id: projectId, team_id: team.id, user_id: lead })
           .execute()
         return team.id
       })
@@ -3504,6 +3508,7 @@ describe('схема и изоляция проектов', () => {
           ['0079_fields_from_pipedrive', 'Success'],
           ['0080_deal_created_at_editable', 'Success'],
           ['0081_intake_source_settings', 'Success'],
+          ['0082_several_teams', 'Success'],
           ['0083_webinar_views_of_contact', 'Success'],
         ])
         const { rows } = await sql<{

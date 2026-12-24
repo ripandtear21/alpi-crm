@@ -742,6 +742,7 @@ describe('контакты, организации, заметки и справ
         id: manager.id,
         name: expect.any(String),
         teamId: null,
+        teamIds: [],
         active: true,
         email: manager.email,
       })
@@ -763,15 +764,15 @@ describe('контакты, организации, заметки и справ
       expect(
         (await json<ProjectUser[]>(await full.api('GET', '/v1/users'))).find(
           (u) => u.id === manager.id,
-        )?.teamId,
-      ).toBe(team.id)
+        ),
+      ).toMatchObject({ teamId: team.id, teamIds: [team.id] })
     })
 
     it('email участников — только с «пользователи и роли: смотреть»; без «сделки: смотреть» — 403; сессии без «пользователи и роли: смотреть» — участники 403, команды без состава', async () => {
       const users = await json<ProjectUser[]>(await noUsersView.api('GET', '/v1/users'))
       expect(users.length).toBeGreaterThan(0)
       for (const user of users) {
-        expect(Object.keys(user).sort()).toEqual(['active', 'id', 'name', 'teamId'])
+        expect(Object.keys(user).sort()).toEqual(['active', 'id', 'name', 'teamId', 'teamIds'])
       }
       for (const path of [
         '/v1/pipelines',

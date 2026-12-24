@@ -98,6 +98,7 @@ const memberOf = (person: { id: string; name: string }, disabled = false): Membe
   name: person.name,
   roleId: 'role-1',
   teamId: null,
+  teamIds: [],
   acceptsNewDeals: true,
   disabled,
 })

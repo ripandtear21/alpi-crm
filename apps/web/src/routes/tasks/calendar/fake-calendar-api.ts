@@ -27,6 +27,7 @@ export function fakeTaskCalendarApi(
       return {
         userId,
         teamId: null,
+        teams: [],
         isAdmin: false,
         permissions: structuredClone(api.permissions),
       }

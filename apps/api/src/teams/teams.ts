@@ -7,15 +7,13 @@ import { memberContext } from '../members/members.ts'
 import {
   checkTeamLeads,
   dbRefusal,
-  ledTeam,
+  joinTeamAsLead,
   lockTarget,
   type MemberContext,
   type MemberErrorCode,
   type Outcome,
   ok,
-  putIntoTeam,
   record,
-  recordTeamChange,
   refuse,
 } from '../members/service.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
@@ -23,11 +21,13 @@ import { checkTeamChange } from '../roles/guard.ts'
 import { inSavepoint } from '../roles/roles.ts'
 
 // Команды проекта (тикет crm-foundation/06; GLOSSARY.md — «Команда»): маршруты `/teams` под
-// правом «пользователи и роли». Тимлид один и сам состоит в команде, участник — не больше чем в
-// одной команде: это держит база (packages/db/migrations/0006_teams.ts). Отключили тимлида —
+// правом «пользователи и роли». Тимлид у команды один и сам в ней состоит: это держит база
+// (packages/db/migrations/0006_teams.ts, 0082_several_teams.ts). Человек может состоять в
+// нескольких командах и вести несколько (тикет crm-build/30): новый тимлид входит в команду, не
+// выходя из остальных, а удаление команды выводит людей только из неё. Отключили тимлида —
 // команда временно без него (`leadUserId: null`), пока администратор не назначит другого (тикет
 // crm-build/28). Состав команды меняет
-// PUT /members/:userId/team; здесь — создание, название, тимлид, удаление. Всё это меняет
+// POST /members/:userId/teams; здесь — создание, название, тимлид, удаление. Всё это меняет
 // только администратор проекта (guard.ts, правило (д)): команда задаёт охват «команда».
 // Держатели права «пользователи и роли» без роли администратора команды только смотрят.
 // Запись участия (перевод тимлида в команду) — функции members/service.ts. Каждое изменение
@@ -50,7 +50,7 @@ function respond<T>(c: Ctx, outcome: Outcome<T>, status: 200 | 201 = 200) {
 export async function listTeams(db: Kysely<Database>, teamId?: string): Promise<TeamSummary[]> {
   let query = db
     .selectFrom('team as t')
-    .leftJoin('project_member as m', (join) =>
+    .leftJoin('team_member as m', (join) =>
       join.onRef('m.team_id', '=', 't.id').onRef('m.project_id', '=', 't.project_id'),
     )
     .select([
@@ -81,21 +81,15 @@ async function teamSummary(db: Kysely<Database>, teamId: string): Promise<TeamSu
   return team
 }
 
-/**
- * Тимлидом команды `teamId` становится `userId`: проверки участия и перевод в команду.
- * `teamId` null — команда ещё создаётся (её id появится в той же точке сохранения).
- */
+/** Может ли `userId` стать тимлидом: действующий участник проекта. Ответ — его имя для журнала. */
 async function checkNewLead(
   ctx: MemberContext,
   userId: string,
-  teamId: string | null,
-): Promise<Outcome<{ previousTeam: string | null; name: string }>> {
+): Promise<Outcome<{ name: string }>> {
   const lead = await lockTarget(ctx, userId)
   if (!lead) return refuse(404, 'MEMBER_NOT_FOUND')
   if (lead.disabled) return refuse(409, 'TEAM_LEAD_DISABLED')
-  const led = await ledTeam(ctx.db, userId)
-  if (led !== null && led !== teamId) return refuse(409, 'LEADS_OTHER_TEAM')
-  return ok({ previousTeam: lead.teamId, name: await userName(ctx.db, userId) })
+  return ok({ name: await userName(ctx.db, userId) })
 }
 
 /** Имя пользователя для журнала (подпись тимлида): имя, иначе email. */
@@ -132,7 +126,7 @@ async function createTeam(
 ): Promise<Outcome<TeamSummary>> {
   const failure = checkTeamChange(ctx.actor)
   if (failure) return refuse(403, failure)
-  const checked = await checkNewLead(ctx, leadUserId, null)
+  const checked = await checkNewLead(ctx, leadUserId)
   if (!checked.ok) return checked
   let id: string
   try {
@@ -147,7 +141,7 @@ async function createTeam(
         })
         .returning('id')
         .executeTakeFirstOrThrow()
-      await putIntoTeam(ctx, leadUserId, id)
+      await joinTeamAsLead(ctx, leadUserId, id)
       await checkTeamLeads(ctx.db)
       return id
     })
@@ -159,7 +153,6 @@ async function createTeam(
     entity: { type: 'team', id },
     details: { after: { name, leadUserId, leadName: checked.value.name } },
   })
-  await recordTeamChange(ctx, leadUserId, checked.value.previousTeam, id)
   return ok(await teamSummary(ctx.db, id))
 }
 
@@ -182,10 +175,10 @@ async function updateTeam(
     change.leadUserId !== undefined && change.leadUserId !== team.lead_user_id
       ? change.leadUserId
       : undefined
-  let lead: { previousTeam: string | null; name: string } | undefined
+  let lead: { name: string } | undefined
   if (newLead !== undefined) {
     // Прежний тимлид остаётся в команде участником.
-    const checked = await checkNewLead(ctx, newLead, teamId)
+    const checked = await checkNewLead(ctx, newLead)
     if (!checked.ok) return checked
     lead = checked.value
   }
@@ -201,7 +194,7 @@ async function updateTeam(
         .where('id', '=', teamId)
         .execute()
       if (newLead !== undefined) {
-        await putIntoTeam(ctx, newLead, teamId)
+        await joinTeamAsLead(ctx, newLead, teamId)
         await checkTeamLeads(ctx.db)
       }
     })
@@ -228,7 +221,6 @@ async function updateTeam(
         after: { leadUserId: newLead, leadName: lead.name },
       },
     })
-    await recordTeamChange(ctx, newLead, lead.previousTeam, teamId)
   }
   return ok(await teamSummary(ctx.db, teamId))
 }
@@ -243,17 +235,15 @@ async function deleteTeam(ctx: MemberContext, teamId: string): Promise<Outcome<n
     .forUpdate()
     .executeTakeFirst()
   if (!team) return refuse(404, 'TEAM_NOT_FOUND')
-  // Удаление меняет строки всей команды, а запрос перед фиксацией блокирует свою: все — сразу и по
-  // порядку id, как у members/service.ts, lockTarget.
-  const locked = await ctx.db
-    .selectFrom('project_member')
-    .select(['user_id', 'team_id'])
-    .where((eb) => eb.or([eb('team_id', '=', teamId), eb('user_id', '=', ctx.actor.userId)]))
-    .orderBy(sql`user_id collate "C"`)
-    .forUpdate()
+  // Состав до удаления: строка команды заблокирована, добавить и убрать участника никто не может
+  // (members/service.ts, changeTeams).
+  const members = await ctx.db
+    .selectFrom('team_member')
+    .select('user_id')
+    .where('team_id', '=', teamId)
+    .orderBy('user_id')
     .execute()
-  const members = locked.filter((m) => m.team_id === teamId)
-  // Удаление выводит из команды всех её участников (ON DELETE SET NULL в базе).
+  // Участники выходят только из этой команды (ON DELETE CASCADE в team_member).
   try {
     await inSavepoint(ctx.db, () => ctx.db.deleteFrom('team').where('id', '=', teamId).execute())
   } catch (error) {
