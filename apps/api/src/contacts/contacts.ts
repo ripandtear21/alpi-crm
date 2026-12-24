@@ -903,6 +903,18 @@ function confirmed(records: readonly DependentRecord[], confirm: readonly string
 const dealRefs = (records: readonly DependentRecord[]) =>
   records.map(({ id, title }) => ({ id, title }))
 
+/** Контакт можно удалить в корзину: его сделки и что с ними вправе сделать пользователь. */
+async function removable(
+  ctx: ContactContext,
+  id: string,
+): Promise<Result<Awaited<ReturnType<ContactDependents['pending']>>>> {
+  const found = await writableContact(ctx, id)
+  if (!found.ok) return found
+  if (found.value.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
+  const pending = await ctx.dependents.pending(ctx, id)
+  return pending.choices.length === 0 ? refuse(403, 'PERMISSION_DENIED') : ok(pending)
+}
+
 /**
  * В корзину: контакт и, по выбору `decision`, его сделки (ContactDependents) — остаются без контакта
  * или уходят вместе с ним, если подтверждён ровно их список. Выбора нет или список сменился — 409
@@ -914,11 +926,9 @@ export async function trashContact(
   id: string,
   decision: DealsDecision | null,
 ): Promise<Result<null>> {
-  const found = await writableContact(ctx, id)
+  const found = await removable(ctx, id)
   if (!found.ok) return found
-  if (found.value.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
-  const { records, choices } = await ctx.dependents.pending(ctx, id)
-  if (choices.length === 0) return refuse(403, 'PERMISSION_DENIED')
+  const { records, choices } = found.value
   if (records.length > 0) {
     if (decision && !choices.includes(decision.deals)) return refuse(403, 'PERMISSION_DENIED')
     if (!decision || (decision.deals === 'trash' && !confirmed(records, decision.ids))) {
@@ -933,8 +943,13 @@ export async function trashContact(
     .executeTakeFirstOrThrow()
   const deletedAt = new Date(deleted_at ?? Date.now())
   // Новой сделки у контакта за это время не появилось: его строка заблокирована (writableContact).
-  if (decision?.deals === 'keep') await ctx.dependents.keep(ctx, id)
-  else await ctx.dependents.trash(ctx, id, deletedAt)
+  if (decision?.deals === 'keep') {
+    await ctx.dependents.keep(
+      ctx,
+      id,
+      records.map((r) => r.id),
+    )
+  } else await ctx.dependents.trash(ctx, id, deletedAt)
   await recordChanges(ctx, { type: 'contact', id }, [deletedAtChange(null, deletedAt)])
   return ok(null)
 }
@@ -1002,11 +1017,9 @@ export interface ContactRemoval {
 
 /** Право и отказы — как у самого удаления; ничего не меняет. */
 async function contactRemoval(ctx: ContactContext, id: string): Promise<Result<ContactRemoval>> {
-  const found = await writableContact(ctx, id)
+  const found = await removable(ctx, id)
   if (!found.ok) return found
-  if (found.value.deleted_at !== null) return refuse(404, 'CONTACT_NOT_FOUND')
-  const { records, choices } = await ctx.dependents.pending(ctx, id)
-  if (choices.length === 0) return refuse(403, 'PERMISSION_DENIED')
+  const { records, choices } = found.value
   const { registrations } = await ctx.db
     .selectFrom('registration')
     .select(sql<number>`count(*)::int`.as('registrations'))

@@ -622,6 +622,24 @@ describe('слияние сделок', () => {
       })
     })
 
+    it('снятый участник после слияния сам слит в другой контакт: откат скрытый контакт не возвращает', async () => {
+      const { survivor, merged } = await pair({ survivor: { contactId: null } })
+      const contactId = merged.primaryContactId
+      const person = { contactId, role: 'Платник' }
+      await json(await call(admin, 'POST', `/v1/deals/${survivor.id}/participants`, person), 201)
+      const done = await json<DealMergeResult>(await merge(survivor.id, merged.id))
+      const kept = await createContact('Залишився')
+      await json(
+        await call(admin, 'POST', `/v1/contacts/${kept.id}/merge`, { merge_contact_id: contactId }),
+      )
+      const back = await json<DealUndoResult>(await undo(done.merge.id))
+      expect(state(back.deal)).toEqual({ primary: kept.id, participants: [] })
+      expect(back.skipped.map((s) => [s.kind, s.reason])).toContainEqual([
+        'survivor_participant',
+        'changed',
+      ])
+    })
+
     it('слитая без контакта: контакт оставшейся как был; без контакта обе — без контакта', async () => {
       const one = await pair({ merged: { contactId: null } })
       const done = await json<DealMergeResult>(await merge(one.survivor.id, one.merged.id))

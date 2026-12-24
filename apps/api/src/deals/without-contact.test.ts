@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto'
 import { withProject } from '@alpi/db'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ContactRemoval, ContactView, RestoredContactView } from '../contacts/contacts.ts'
+import type { DealMergeResult } from '../merge/deal-core.ts'
 import {
   type ApiHarness,
   type Method,
@@ -173,6 +174,19 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
   const remove = (id: string, query = '', user = admin) =>
     call(user, 'DELETE', `/v1/contacts/${id}${query}`)
   const restore = (id: string, user = admin) => call(user, 'POST', `/v1/contacts/${id}/restore`)
+
+  /** Контакт вернула из корзины синхронизация с Pipedrive: мимо API, память сделок остаётся. */
+  const reviveBySync = (id: string) =>
+    h.owner
+      .updateTable('contact')
+      .set({ deleted_at: null, deleted_by: null })
+      .where('id', '=', id)
+      .execute()
+
+  const inTrash = async (id: string, user: SignedInUser) =>
+    (await json<TrashPage>(await call(user, 'GET', '/v1/trash?type=contact&limit=200'))).data.some(
+      (item) => item.id === id,
+    )
 
   describe('создание и правка', () => {
     it('только с названием, только с организацией, contactId: null — контакта нет', async () => {
@@ -402,6 +416,56 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       expect((await stored(deal.id))?.primary).toBe(other.id)
     })
 
+    it('восстановление: слитая сделка скрыта — в счёт не идёт, контакт вернётся с ней при откате', async () => {
+      const contact = await createContact()
+      const kept = await createDeal({ contactId: contact.id })
+      const hidden = await createDeal({ contactId: contact.id })
+      const survivor = await createDeal({ contactId: (await createContact()).id })
+      expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
+      const { merge } = await json<DealMergeResult>(
+        await call(admin, 'POST', `/v1/deals/${survivor.id}/merge`, { merge_deal_id: hidden.id }),
+      )
+      expect((await json<RestoredContactView>(await restore(contact.id))).returnedDeals).toBe(1)
+      expect((await stored(kept.id))?.primary).toBe(contact.id)
+      await json(await call(admin, 'POST', `/v1/merges/${merge.id}/undo`))
+      expect((await getDeal(hidden.id)).primaryContactId).toBe(contact.id)
+    })
+
+    it('восстановление: слитая сделка вне доступа ему не мешает', async () => {
+      const contact = await createContact(keeper)
+      const mine = await createDeal({ contactId: contact.id }, keeper)
+      const passed = await createDeal({ contactId: contact.id }, keeper)
+      expect((await remove(contact.id, '?deals=keep', keeper)).status).toBe(204)
+      await json(await call(admin, 'PUT', `/v1/deals/${passed.id}`, { ownerId: other.id }))
+      const survivor = await createDeal({ ownerId: other.id })
+      await json(
+        await call(admin, 'POST', `/v1/deals/${survivor.id}/merge`, { merge_deal_id: passed.id }),
+      )
+      const back = await json<RestoredContactView>(await restore(contact.id, keeper))
+      expect(back.returnedDeals).toBe(1)
+      expect((await stored(mine.id))?.primary).toBe(contact.id)
+    })
+
+    it('восстановление: сделка, удалённая отдельно, остаётся в корзине, даже если помнит контакт', async () => {
+      const contact = await createContact()
+      const deal = await createDeal({ contactId: contact.id })
+      expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
+      await reviveBySync(contact.id)
+      // Контакт снова пришёл в сделку слиянием: он основной, и сделка его ещё помнит.
+      const second = await createDeal({ contactId: contact.id })
+      await json(
+        await call(admin, 'POST', `/v1/deals/${deal.id}/merge`, { merge_deal_id: second.id }),
+      )
+      expect((await call(admin, 'DELETE', `/v1/deals/${deal.id}`)).status).toBe(204)
+      expect((await remove(contact.id)).status).toBe(204)
+      expect((await json<RestoredContactView>(await restore(contact.id))).returnedDeals).toBe(0)
+      expect(await stored(deal.id)).toEqual({
+        primary: contact.id,
+        remembered: null,
+        trashed: true,
+      })
+    })
+
     it('право: вариант — тот, что пользователь сделал бы со сделкой сам; иначе 403', async () => {
       const cases = [
         { user: keeper, allowed: 'keep', denied: 'trash' },
@@ -585,11 +649,8 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
 
       await json(await call(admin, 'PUT', `/v1/deals/${deal.id}`, { primaryContactId: contact.id }))
       expect((await remove(contact.id, '?deals=keep', keeper)).status).toBe(204)
-      const inTrash = async (user: SignedInUser) =>
-        (
-          await json<TrashPage>(await call(user, 'GET', '/v1/trash?type=contact&limit=200'))
-        ).data.some((item) => item.id === contact.id)
-      expect([await inTrash(keeper), await inTrash(trasher)]).toEqual([true, false])
+      expect(await inTrash(contact.id, keeper)).toBe(true)
+      expect(await inTrash(contact.id, trasher)).toBe(false)
       // Кто удалил, тот и вернёт.
       expect(
         (await json<RestoredContactView>(await restore(contact.id, keeper))).returnedDeals,
@@ -600,12 +661,22 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       const contact = await createContact()
       await createDeal({ contactId: contact.id, ownerId: keeper.id })
       expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
-      await h.owner
-        .updateTable('contact')
-        .set({ deleted_at: null, deleted_by: null })
-        .where('id', '=', contact.id)
-        .execute()
+      await reviveBySync(contact.id)
       expect((await call(keeper, 'GET', `/v1/contacts/${contact.id}`)).status).toBe(404)
+    })
+
+    it('у сделки уже другой контакт: прежний в корзине её ответственный больше не видит', async () => {
+      const contact = await createContact()
+      const deal = await createDeal({ contactId: contact.id, ownerId: keeper.id })
+      const second = await createDeal({ contactId: (await createContact()).id })
+      expect((await remove(contact.id, '?deals=keep')).status).toBe(204)
+      expect(await inTrash(contact.id, keeper)).toBe(true)
+      // Слияние ставит контакт, а память о прежнем не стирает.
+      await json(
+        await call(admin, 'POST', `/v1/deals/${deal.id}/merge`, { merge_deal_id: second.id }),
+      )
+      expect((await stored(deal.id))?.remembered).toBe(contact.id)
+      expect(await inTrash(contact.id, keeper)).toBe(false)
     })
 
     it('восстановить контакт нельзя, если он вернётся и чужой сделке', async () => {

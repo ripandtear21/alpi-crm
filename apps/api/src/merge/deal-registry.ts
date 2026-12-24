@@ -420,7 +420,8 @@ const PARTICIPANTS: MergeRegistryRow = {
 
 /**
  * Снятое слиянием участие возвращается сделке `dealId`; основной контакт (тот же человек) после этого
- * снимет FIELDS. Контакт стёрт — `gone`; он уже снова участник — `changed`.
+ * снимет FIELDS. Контакт стёрт — `gone`; он уже снова участник или сам слит в другой (скрыт) —
+ * `changed`.
  */
 async function returnParticipant(
   actor: MergeActor,
@@ -430,10 +431,11 @@ async function returnParticipant(
   const { contactId, role } = item.value as DroppedParticipant
   const contact = await actor.db
     .selectFrom('contact')
-    .select('id')
+    .select('merged_into_id')
     .where('id', '=', contactId)
     .executeTakeFirst()
   if (!contact) return 'gone'
+  if (contact.merged_into_id !== null) return 'changed'
   const back = await actor.db
     .insertInto('deal_participant')
     .values({

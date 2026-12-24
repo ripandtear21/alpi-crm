@@ -24,18 +24,6 @@ import { purgeOrphanUnmapped } from './unmapped.ts'
 // (40P01). Поэтому контакты в корзине блокируются до их сделок — и при очистке сделок
 // (основные контакты в корзине), и при очистке контактов.
 
-/** Блокирует FOR UPDATE контакты `ids` по id — до блокировки их сделок. */
-async function lockContacts(trx: Transaction<Database>, ids: readonly string[]) {
-  if (ids.length === 0) return
-  await trx
-    .selectFrom('contact')
-    .select('id')
-    .where('id', 'in', [...ids])
-    .orderBy('id')
-    .forUpdate()
-    .execute()
-}
-
 async function purgeEach(
   trx: Transaction<Database>,
   type: 'deal' | 'contact' | 'organization',
@@ -103,18 +91,18 @@ export const CONTACT_PURGER: TrashPurger = {
       .execute()
     const found = rows.map((row) => row.id)
     if (found.length === 0) return 0
-    // Контакты — до их сделок (порядок выше). Без условия «в корзине»: контакт,
-    // восстановленный, пока ждали, не стирает purge_from_trash (CL001), как и раньше.
-    await lockContacts(trx, found)
-    // Пока ждали, откат слияния мог обновить отметку контакта (merge/contacts.ts; тикет
-    // crm-pipedrive-look/82): его 30 дней начались заново, как и у его сделок.
+    // Контакты — до их сделок (порядок выше). Отметка читается у заблокированной строки: пока
+    // ждали, контакт могли восстановить или стереть вручную, а откат слияния — начать его 30 дней
+    // заново (merge/contacts.ts; тикет crm-pipedrive-look/82). Такой контакт очистка не трогает.
     const locked = await trx
       .selectFrom('contact')
       .select(['id', 'project_id', 'deleted_at'])
       .where('id', 'in', found)
+      .orderBy('id')
+      .forUpdate()
       .execute()
-    const renewed = locked.filter((row) => row.deleted_at !== null && row.deleted_at >= cutoff)
-    const ids = found.filter((id) => !renewed.some((row) => row.id === id))
+    const expired = locked.filter((row) => row.deleted_at !== null && row.deleted_at < cutoff)
+    const ids = expired.map((row) => row.id)
     if (ids.length === 0) return 0
     // Сделки блокируются по id одним запросом, как в deals/dependents.ts (purge): и те, что
     // контакт помнят, — их обновит внешний ключ.
@@ -127,8 +115,7 @@ export const CONTACT_PURGER: TrashPurger = {
       .orderBy('id')
       .forUpdate()
       .execute()
-    for (const contact of locked) {
-      if (!ids.includes(contact.id)) continue
+    for (const contact of expired) {
       await detachContact(
         { db: trx, projectId: contact.project_id, actorId: null },
         contact.id,

@@ -34,12 +34,13 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 ## 3. Что пользователь вправе сделать со сделками
 
-Code: `apps/api/src/deals/dependents.ts:81-91` · key lines: 85, 88, 89
+Code: `apps/api/src/deals/dependents.ts:83-94` · key lines: 88, 91, 92
 ```ts
 function dealsChoices(
   actor: DependentsActor,
   deals: readonly { owner_id: string | null }[],
-): DealsChoice[] {
+): readonly DealsChoice[] {
+  if (deals.length === 0) return DEALS_CHOICES
   const editable =
     can(actor.permissions, 'deals', 'edit') && deals.every((d) => writable(actor, d.owner_id))
   return [
@@ -56,10 +57,9 @@ function dealsChoices(
 
 ## 4. Удаление контакта: вопрос, отказ или действие
 
-Code: `apps/api/src/contacts/contacts.ts:912-919` · key lines: 913, 915, 917
+Code: `apps/api/src/contacts/contacts.ts:931-937` · key lines: 933, 935
 ```ts
-  const { records, choices } = await ctx.dependents.pending(ctx, id)
-  if (choices.length === 0) return refuse(403, 'PERMISSION_DENIED')
+  const { records, choices } = found.value
   if (records.length > 0) {
     if (decision && !choices.includes(decision.deals)) return refuse(403, 'PERMISSION_DENIED')
     if (!decision || (decision.deals === 'trash' && !confirmed(records, decision.ids))) {
@@ -67,7 +67,7 @@ Code: `apps/api/src/contacts/contacts.ts:912-919` · key lines: 913, 915, 917
     }
   }
 ```
-- Что делает: нет ни одного варианта — 403 без названий сделок. Варианта в запросе нет или список сделок сменился — 409 со сделками и вариантами.
+- Что делает: сюда доходит запрос, у которого есть хотя бы один вариант (иначе раньше 403 без названий сделок, `removable`). На выбранный вариант нет права — 403. Варианта в запросе нет или список сделок сменился — 409 со сделками и вариантами.
 - Почему здесь: пункт 4 тикета: запрос без выбора по-прежнему получает отказ, и в нём названы оба варианта.
 - Без него: сделки либо терялись бы, либо молча оставались без контакта.
 - Требование: [Что сделать](../issues/20-deal-without-contact.md#что-сделать)
@@ -75,12 +75,12 @@ Code: `apps/api/src/contacts/contacts.ts:912-919` · key lines: 913, 915, 917
 
 ## 5. Восстановление возвращает контакт сделкам
 
-Code: `apps/api/src/deals/dependents.ts:110-140` · key lines: 115, 117, 136
+Code: `apps/api/src/deals/dependents.ts:113-143` · key lines: 118, 120, 139
 ```ts
 async function giveContactBack(actor: DependentsActor, contactId: string): Promise<number> {
   const back = await actor.db
     .updateTable('deal')
-    .set({ primary_contact_id: contactId, trashed_contact_id: null, updated_at: sql`now()` })
+    .set({ primary_contact_id: contactId, updated_at: sql`now()` })
     .where('trashed_contact_id', '=', contactId)
     .where('primary_contact_id', 'is', null)
     .where((eb) =>
@@ -94,7 +94,7 @@ async function giveContactBack(actor: DependentsActor, contactId: string): Promi
         ),
       ),
     )
-    .returning('id')
+    .returning(['id', 'merged_into_id'])
     .execute()
   for (const { id } of back) {
     await recordChanges(actor, { type: 'deal', id }, [
@@ -106,10 +106,10 @@ async function giveContactBack(actor: DependentsActor, contactId: string): Promi
     .set({ trashed_contact_id: null })
     .where('trashed_contact_id', '=', contactId)
     .execute()
-  return back.length
+  return back.filter((deal) => deal.merged_into_id === null).length
 }
 ```
-- Что делает: ставит контакт обратно туда, где его помнят и где основного контакта нет, и стирает память у остальных.
+- Что делает: ставит контакт обратно туда, где его помнят и где основного контакта нет, и стирает память у всех. Скрытая слиянием сделка тоже получает контакт, но в счёт не идёт.
 - Почему здесь: пункт 4 тикета: вернуть, если за это время не поставили другой контакт. Условие про участника нужно потому, что один человек не бывает в сделке и основным, и участником.
 - Без него: восстановление затёрло бы контакт, который выбрал человек.
 - Требование: [Что сделать](../issues/20-deal-without-contact.md#что-сделать)
@@ -142,10 +142,23 @@ Code: `apps/api/src/contacts/scope.ts:60-73` · key lines: 62, 70, 71
 
 ## 7. Очистка корзины не ждёт сделок
 
-Code: `apps/api/src/trash/purgers.ts:130-137` · key lines: 132, 135
+Code: `apps/api/src/trash/purgers.ts:104-124` · key lines: 104, 119, 122
 ```ts
-    for (const contact of locked) {
-      if (!ids.includes(contact.id)) continue
+    const expired = locked.filter((row) => row.deleted_at !== null && row.deleted_at < cutoff)
+    const ids = expired.map((row) => row.id)
+    if (ids.length === 0) return 0
+    // Сделки блокируются по id одним запросом, как в deals/dependents.ts (purge): и те, что
+    // контакт помнят, — их обновит внешний ключ.
+    const deals = await trx
+      .selectFrom('deal')
+      .select(['id', 'primary_contact_id'])
+      .where((eb) =>
+        eb.or([eb('primary_contact_id', 'in', ids), eb('trashed_contact_id', 'in', ids)]),
+      )
+      .orderBy('id')
+      .forUpdate()
+      .execute()
+    for (const contact of expired) {
       await detachContact(
         { db: trx, projectId: contact.project_id, actorId: null },
         contact.id,
@@ -153,11 +166,11 @@ Code: `apps/api/src/trash/purgers.ts:130-137` · key lines: 132, 135
       )
     }
 ```
-- Что делает: перед стиранием контакта убирает его из сделок, где он ещё основной, с записью в историю.
+- Что делает: берёт только контакты, которые после ожидания блокировки всё ещё в корзине и просрочены, и до стирания убирает их из сделок, где они основные, с записью в историю.
 - Почему здесь: пункт 4 тикета: контакт, у которого остались сделки, корзину не держит.
-- Без него: стирание упёрлось бы в ссылку сделки, и контакт лежал бы в корзине вечно.
+- Без него: стирание упёрлось бы в ссылку сделки, и контакт лежал бы в корзине вечно. Без проверки отметки восстановленный за это время контакт сорвал бы очистку проекта.
 - Требование: [Что сделать](../issues/20-deal-without-contact.md#что-сделать)
-- Риски и пробелы test-ов: порядок блокировок «контакт, потом сделка» проверен в `apps/api/src/merge/lock-order.test.ts`.
+- Риски и пробелы test-ов: порядок блокировок «контакт, потом сделка» и восстановление во время ожидания проверены в `apps/api/src/merge/lock-order.test.ts`.
 
 ## 8. Фильтр «порожньо» по полю контакта
 
@@ -201,7 +214,7 @@ Code: `apps/api/src/merge/deal-registry.ts:336-354` · key lines: 341, 349
 - Почему здесь: пункт 6 тикета: пустой контакт берётся из второй, откат возвращает пусто.
 - Без него: один человек оказался бы в сделке и основным, и участником.
 - Требование: [Что сделать](../issues/20-deal-without-contact.md#что-сделать)
-- Риски и пробелы test-ов: откат с ролью участника проверен в `apps/api/src/merge/deal-merge.test.ts`.
+- Риски и пробелы test-ов: откат с ролью участника и случай, когда этот человек потом слит в другой контакт, проверены в `apps/api/src/merge/deal-merge.test.ts`.
 
 ## 10. Что сознательно не меняли
 
@@ -210,8 +223,8 @@ Code: `apps/api/src/merge/deal-registry.ts:336-354` · key lines: 341, 349
 
 ## 11. Как проверено
 
-- `pnpm vitest run packages/db/src/deal-without-contact.test.ts packages/db/src/project-isolation.test.ts` — код 0.
-- `pnpm vitest run apps/api/src/deals apps/api/src/contacts apps/api/src/trash apps/api/src/merge apps/api/src/events apps/api/src/history` — код 0.
+- `pnpm vitest run packages/db` — код 0.
+- `pnpm vitest run apps/api/src/deals apps/api/src/contacts apps/api/src/trash apps/api/src/merge apps/api/src/search apps/api/src/history` — код 0.
 - Время и планы на 220 000 сделок — в «Результате» тикета.
 - Полный набор тестов и e2e выполняет CI.
 
@@ -219,10 +232,10 @@ Code: `apps/api/src/merge/deal-registry.ts:336-354` · key lines: 341, 349
 
 1. Контакт удалили, сделку оставили, потом ей поставили другой контакт и сняли его. Вернётся ли прежний при восстановлении?
    - Ответ: нет. Любой выбор контакта руками стирает память, и сделка остаётся без контакта — так решил человек.
-   - Строки: `apps/api/src/deals/dependents.ts:110-140`
+   - Строки: `apps/api/src/deals/dependents.ts:113-143`
 2. У контакта две сделки, одна — чужая и вне охвата. Что увидит менеджер, который удаляет контакт?
    - Ответ: 403 без названий и id сделок. Вариантов нет, если хотя бы одна сделка вне охвата изменения.
-   - Строки: `apps/api/src/deals/dependents.ts:81-91`
+   - Строки: `apps/api/src/deals/dependents.ts:83-94`
 3. Почему оставшаяся без контакта сделка открывает контакт в корзине, но не живой?
    - Ответ: условие требует отметки об удалении у контакта. Она нужна только для восстановления, живой контакт открывают прежние правила.
    - Строки: `apps/api/src/contacts/scope.ts:60-73`

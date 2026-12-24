@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, type Database } from './index.ts'
-import { createMigrator, migrateToLatest } from './migrate.ts'
+import { createMigrator } from './migrate.ts'
 import { createProject, withProject } from './project.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
@@ -31,7 +31,7 @@ describe('проигрыш без причины (0073_lost_without_reason)', ()
     owner = createDb(testDb.connectionString)
     const all = (await createMigrator(owner).getMigrations()).map((m) => m.name)
     before = all[all.indexOf(MIGRATION) - 1] ?? ''
-    expect((await createMigrator(owner).migrateTo(before)).error).toBeUndefined()
+    await migrateTo(before)
     const password = randomBytes(16).toString('hex')
     await sql`create role ${sql.id(APP_USER)} login password ${sql.lit(password)} in role alpi_app`.execute(
       owner,
@@ -60,6 +60,11 @@ describe('проигрыш без причины (0073_lost_without_reason)', ()
     await owner?.destroy()
     await testDb?.stop()
   })
+
+  /** База ровно после миграции `name`: более поздние строку сделки и её откат не меняют. */
+  async function migrateTo(name: string) {
+    expect((await createMigrator(owner).migrateTo(name)).error).toBeUndefined()
+  }
 
   async function openDeal(): Promise<string> {
     counter += 1
@@ -116,7 +121,7 @@ describe('проигрыш без причины (0073_lost_without_reason)', ()
     })
     const kept = await row(old)
 
-    await migrateToLatest(owner)
+    await migrateTo(MIGRATION)
     expect(await row(old)).toEqual(kept)
 
     await update(deal, { ...lost, lost_comment: 'Лише коментар' })
@@ -177,7 +182,7 @@ describe('проигрыш без причины (0073_lost_without_reason)', ()
     expect(await owner.selectFrom('project_setting').selectAll().execute()).toHaveLength(2)
 
     await update(without?.id ?? '', { lost_reason_text: 'Інше' })
-    expect((await createMigrator(owner).migrateTo(before)).error).toBeUndefined()
+    await migrateTo(before)
     const deal = await openDeal()
     await expect(update(deal, lost)).rejects.toMatchObject({ constraint: 'deal_lost_reason' })
     const { rows } = await sql<{ name: string | null }>`
@@ -185,7 +190,7 @@ describe('проигрыш без причины (0073_lost_without_reason)', ()
     `.execute(owner)
     expect(rows).toEqual([{ name: null }])
 
-    await migrateToLatest(owner)
+    await migrateTo(MIGRATION)
     await update(deal, lost)
     expect(await row(deal)).toMatchObject({ status: 'lost', lost_reason_text: null })
   })

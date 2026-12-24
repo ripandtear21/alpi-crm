@@ -53,14 +53,14 @@ export interface ContactDependents {
    */
   trash(actor: ChangeAuthor, contactId: string, deletedAt: Date): Promise<void>
   /**
-   * Контакт `contactId` только что ушёл в корзину, его сделки остаются — без контакта: restore
-   * вернёт его им.
+   * Контакт `contactId` только что ушёл в корзину, его сделки `dealIds` (из pending той же
+   * транзакции, уже заблокированы) остаются — без контакта: restore вернёт его им.
    */
-  keep(actor: ChangeAuthor, contactId: string): Promise<void>
+  keep(actor: ChangeAuthor, contactId: string, dealIds: readonly string[]): Promise<void>
   /**
    * Контакт `contactId` ещё в корзине и сейчас будет восстановлен: восстанавливаются записи,
    * удалённые вместе с ним, — с той же отметкой deleted_at (решение эпика — подтвердить), а
-   * оставленным без него контакт возвращается (`returned` — скольким). Не восстановить запись (в
+   * оставленным без него контакт возвращается (`returned` — скольким, без скрытых слиянием). Не восстановить запись (в
    * том числе нет прав или охвата на неё) — отказ без изменений: тогда и контакт остаётся в
    * корзине.
    */

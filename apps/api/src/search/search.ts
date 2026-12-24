@@ -74,7 +74,7 @@ export interface DealHit {
   status: DealStatus
   /** Отметка архива; null — не в архиве. */
   archivedAt: string | null
-  /** Только с `deals_by_contact`: основной контакт; null — вне охвата или нет права. */
+  /** Только с `deals_by_contact`: основной контакт; null — его нет, он вне охвата или нет права. */
   contact?: DealContact | null
 }
 
@@ -276,7 +276,7 @@ async function search(
     dealsByContact && seesContacts
       ? await contactsOfDeals(
           db,
-          dealRows.map((row) => row.primary_contact_id),
+          dealRows.flatMap((row) => row.primary_contact_id ?? []),
           contacts.read,
           viewer,
         )
@@ -291,6 +291,8 @@ async function search(
     can(permissions, 'organizations', 'view') && query.kind === 'text'
       ? await rankedRows(db, (matches) => organizationsQuery(db, query, matches))
       : []
+  // Сделка без контакта (тикет crm-deals/20) находится по названию и номеру, контакт у неё — null.
+  const contactOf = (id: string | null) => (id === null ? null : (dealContacts.get(id) ?? null))
   return {
     deals: group(
       dealRows.map((row) => ({
@@ -298,7 +300,7 @@ async function search(
         title: row.title,
         status: row.status as DealStatus,
         archivedAt: isoOrNull(row.archived_at),
-        ...(dealsByContact ? { contact: dealContacts.get(row.primary_contact_id) ?? null } : {}),
+        ...(dealsByContact ? { contact: contactOf(row.primary_contact_id) } : {}),
       })),
     ),
     contacts: group(

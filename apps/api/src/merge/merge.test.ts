@@ -1836,14 +1836,13 @@ describe('слияние контактов с откатом', () => {
       await waitForWaiters(1, 'восстановление ждёт историю')
       const purging = withProject(h.appDb, project, (trx) =>
         CONTACT_PURGER.purgeExpired(trx, new Date(Date.now() + 86_400_000)),
-      ).then(
-        () => null,
-        (error: unknown) => error,
-      )
+      ).catch((error: unknown) => error)
       await waitForWaiters(2, 'очистка ждёт строку контакта')
       await held.release()
       await ok(await restoring)
-      expect(await purging).toMatchObject({ code: 'CL001' })
+      // Очистка пропускает его и доходит до конца. Прежний отказ функции базы (CL001) срывал всю
+      // очистку проекта (тикет crm-deals/20).
+      expect(await purging).toBe(0)
       expect(await contactRow(restored.id)).toMatchObject({ deleted_at: null })
       expect(await contactRow(hidden.id)).toMatchObject({ merged_into_id: restored.id })
       expect(await rowsOf('note', restored.id)).toEqual([note.id])
