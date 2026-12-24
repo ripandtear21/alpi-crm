@@ -1,4 +1,4 @@
-import { NEXT_TASK_STATES } from '@alpi/shared'
+import { MAX_LABELS_PER_DEAL, NEXT_TASK_STATES } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
 import { z } from '@hono/zod-openapi'
 import { fail, refuse } from '../contacts/http.ts'
@@ -10,7 +10,6 @@ import {
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
-import { MAX_LABELS_PER_DEAL } from './labels.ts'
 import {
   DATE,
   DEAL_CURRENCIES,

@@ -92,6 +92,7 @@ const migrationNames = [
   '0070_pipedrive_pipeline_skip',
   '0071_task_note_length',
   '0072_task_without_date',
+  '0075_seven_card_fields',
 ]
 
 /**
@@ -468,6 +469,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0075_seven_card_fields', 'Down', 'Success'],
           ['0072_task_without_date', 'Down', 'Success'],
           ['0071_task_note_length', 'Down', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Down', 'Success'],
@@ -578,6 +580,7 @@ describe('схема и изоляция проектов', () => {
           ['0070_pipedrive_pipeline_skip', 'Success'],
           ['0071_task_note_length', 'Success'],
           ['0072_task_without_date', 'Success'],
+          ['0075_seven_card_fields', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3448,6 +3451,7 @@ describe('схема и изоляция проектов', () => {
           ['0070_pipedrive_pipeline_skip', 'Success'],
           ['0071_task_note_length', 'Success'],
           ['0072_task_without_date', 'Success'],
+          ['0075_seven_card_fields', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

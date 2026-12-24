@@ -200,8 +200,49 @@ describe('экран меток сделок', () => {
     })
     fireEvent.click(addForm().getByRole('button', { name: 'Додати мітку' }))
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'У проєкті вже 100 міток — більше додати не можна.',
+      'У проєкті вже 1000 міток — більше додати не можна.',
     )
+  })
+
+  it('больше 20 меток — поиск по названию; номер строки — место в справочнике, порядок в поиске не меняется', async () => {
+    const many = Array.from({ length: 21 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    await renderAt('/settings/labels', { api: fakeDealLabelsApi({ labels: many }) })
+    await list()
+    const search = screen.getByRole('searchbox', { name: 'Пошук мітки' })
+    fireEvent.change(search, { target: { value: 'мітка 21' } })
+    await waitFor(async () => expect(await shownNames()).toEqual(['Мітка 21']))
+    const found = await row('Мітка 21')
+    expect(found.style.counterSet).toBe('item 21')
+    expect(found.getAttribute('draggable')).toBe('false')
+    expect(within(found).queryByRole('button', { name: /Вище|Нижче/ })).toBeNull()
+    expect(within(found).getByRole('button', { name: 'Видалити мітку «Мітка 21»' })).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: 'xyz' } })
+    expect(await screen.findByText('Мітку не знайдено.')).toBeTruthy()
+    expect(screen.queryByRole('list', { name: 'Мітки угод' })).toBeNull()
+  })
+
+  it('длинный справочник рисуется по сто строк; «Показати ще» добавляет остальные', async () => {
+    const many = Array.from({ length: 103 }, (_, i) =>
+      dealLabel({ name: `Мітка ${i + 1}`, position: i + 1 }),
+    )
+    const permissions = fullPermissions()
+    // Без правки строки легче: сотня полей с выбором цвета в happy-dom рисуется слишком долго.
+    permissions.actions.pipelines = ['delete']
+    await renderAt('/settings/labels', { api: fakeDealLabelsApi({ labels: many }), permissions })
+    const rows = (await list()).children
+    expect(rows).toHaveLength(100)
+    fireEvent.click(screen.getByText('Показати ще 3'))
+    expect(rows).toHaveLength(103)
+    expect(screen.queryByText(/^Показати ще/)).toBeNull()
+  })
+
+  it('три метки — без поиска', async () => {
+    await renderAt('/settings/labels')
+    await list()
+    expect(screen.queryByRole('searchbox', { name: 'Пошук мітки' })).toBeNull()
   })
 
   it('переименование; повтор названия — ошибка у поля строки', async () => {

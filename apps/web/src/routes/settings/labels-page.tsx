@@ -19,6 +19,7 @@ import {
   useDealLabelsApi,
 } from '../../components/deal-labels/deal-labels-api.tsx'
 import { LabelChip } from '../../components/deal-labels/label-chip.tsx'
+import { LABEL_SEARCH_FROM, useLabelSearch } from '../../components/deal-labels/label-search.ts'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -39,6 +40,9 @@ import './labels.css'
 // порядок — перетаскиванием строки или кнопками «Вище / Нижче» с клавиатуры; добавление,
 // переименование и смена цвета. Удаление настоящее, не в архив: метка снимается со всех сделок,
 // поэтому — с подтверждением, а после — сколько сделок её потеряли.
+// В справочнике до 1000 меток (тикет crm-fields/10): у длинного — поиск по названию, а строки
+// рисуются по ROWS_STEP штук. Пока идёт поиск, порядок не меняется: соседи по списку — не соседи
+// по справочнику.
 // Экран и пункт меню — по праву «воронки» (`pipelines`), как запросы изменения справочника;
 // без него — «немає доступу». Кнопки — по действиям: создать, изменить, удалить. Каждое
 // действие проверяет и сервер.
@@ -108,6 +112,11 @@ function placed(ids: readonly string[], id: string, target: number): string[] {
 
 type Result = { ok: true } | { ok: false; error: unknown }
 
+/** Сколько строк справочника рисуется сразу и добавляет кнопка «Показати ще». */
+const ROWS_STEP = 100
+
+const labelName = (label: DealLabelSummary) => label.name
+
 function LabelsEditor({
   projectId,
   permissions,
@@ -116,6 +125,7 @@ function LabelsEditor({
   permissions: RolePermissions
 }) {
   const { t } = useTranslation('settings')
+  const { t: tl } = useTranslation('deal-labels')
   const api = useDealLabelsApi()
   const errorText = useDealLabelErrorText()
   const queryClient = useQueryClient()
@@ -123,6 +133,8 @@ function LabelsEditor({
   const [notice, setNotice] = useState<Notice>(null)
   const [dragged, setDragged] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<DealLabelSummary | null>(null)
+  const [limit, setLimit] = useState(ROWS_STEP)
+  const search = useLabelSearch(labels.data ?? [], labelName)
   const allowed = {
     create: can(permissions, 'pipelines', 'create'),
     edit: can(permissions, 'pipelines', 'edit'),
@@ -180,6 +192,9 @@ function LabelsEditor({
   }
 
   const ids = labels.data.map((label) => label.id)
+  const positions = new Map(ids.map((id, index) => [id, index]))
+  const rows = search.found.slice(0, limit)
+  const canOrder = allowed.edit && !search.searching
   const reorder = (order: string[]) => {
     if (order.join() !== ids.join()) void run(() => api.reorder(projectId, order))
   }
@@ -204,67 +219,97 @@ function LabelsEditor({
           поле новой метки той же ширины, что поля строк (тикет crm-pipedrive-look/64). */}
       <div className="directory__card labels__card">
         {labels.data.length === 0 && <p>{t('labels.empty')}</p>}
-        {labels.data.length > 0 && (
+        {labels.data.length > LABEL_SEARCH_FROM && (
+          <Input
+            type="search"
+            size="sm"
+            className="labels__search"
+            value={search.query}
+            onChange={(event) => {
+              search.setQuery(event.currentTarget.value)
+              setLimit(ROWS_STEP)
+            }}
+            aria-label={tl('picker.search')}
+            placeholder={tl('picker.search')}
+          />
+        )}
+        {labels.data.length > 0 && search.found.length === 0 && <p>{tl('picker.nothingFound')}</p>}
+        {rows.length > 0 && (
           <ol className="directory__list labels__list" aria-label={t('labels.listLabel')}>
-            {labels.data.map((label, index) => (
-              <li
-                key={`${label.id}|${label.name}|${label.color}`}
-                aria-label={label.name}
-                draggable={allowed.edit}
-                onDragStart={(event) => {
-                  event.dataTransfer?.setData('text/plain', label.id)
-                  setDragged(label.id)
-                }}
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={(event) => {
-                  event.preventDefault()
-                  const id = dragged ?? event.dataTransfer?.getData('text/plain') ?? null
-                  setDragged(null)
-                  if (allowed.edit && id && ids.includes(id)) reorder(placed(ids, id, index))
-                }}
-                onDragEnd={() => setDragged(null)}
-              >
-                {allowed.edit ? (
-                  // Название уже в поле правки — рядом только цвет, без второго названия.
-                  <span
-                    className={`labels__dot deal-label-chip__dot deal-label--${label.color}`}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <LabelChip label={label} variant="dot" />
-                )}
-                <LabelForm
-                  label={label}
-                  editable={allowed.edit}
-                  pending={change.isPending}
-                  run={run}
-                  onSave={(value) => api.update(projectId, label.id, value)}
-                />
-                {allowed.edit && (
-                  <OrderButtons
-                    name={label.name}
-                    index={index}
-                    count={labels.data.length}
+            {rows.map((label) => {
+              const index = positions.get(label.id) ?? 0
+              return (
+                <li
+                  key={`${label.id}|${label.name}|${label.color}`}
+                  aria-label={label.name}
+                  // Номер строки — место в справочнике, а не среди найденных.
+                  style={{ counterSet: `item ${index + 1}` }}
+                  draggable={canOrder}
+                  onDragStart={(event) => {
+                    event.dataTransfer?.setData('text/plain', label.id)
+                    setDragged(label.id)
+                  }}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    const id = dragged ?? event.dataTransfer?.getData('text/plain') ?? null
+                    setDragged(null)
+                    if (canOrder && id && ids.includes(id)) reorder(placed(ids, id, index))
+                  }}
+                  onDragEnd={() => setDragged(null)}
+                >
+                  {allowed.edit ? (
+                    // Название уже в поле правки — рядом только цвет, без второго названия.
+                    <span
+                      className={`labels__dot deal-label-chip__dot deal-label--${label.color}`}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <LabelChip label={label} variant="dot" />
+                  )}
+                  <LabelForm
+                    label={label}
+                    editable={allowed.edit}
                     pending={change.isPending}
-                    onMove={(delta) => reorder(moved(ids, index, delta))}
+                    run={run}
+                    onSave={(value) => api.update(projectId, label.id, value)}
                   />
-                )}
-                {allowed.delete && (
-                  <Button
-                    size="sm"
-                    type="button"
-                    variant="danger"
-                    className="labels__delete"
-                    aria-label={t('labels.deleteOf', { name: label.name })}
-                    disabled={change.isPending}
-                    onClick={() => setDeleting(label)}
-                  >
-                    {t('labels.delete')}
-                  </Button>
-                )}
-              </li>
-            ))}
+                  {canOrder && (
+                    <OrderButtons
+                      name={label.name}
+                      index={index}
+                      count={labels.data.length}
+                      pending={change.isPending}
+                      onMove={(delta) => reorder(moved(ids, index, delta))}
+                    />
+                  )}
+                  {allowed.delete && (
+                    <Button
+                      size="sm"
+                      type="button"
+                      variant="danger"
+                      className="labels__delete"
+                      aria-label={t('labels.deleteOf', { name: label.name })}
+                      disabled={change.isPending}
+                      onClick={() => setDeleting(label)}
+                    >
+                      {t('labels.delete')}
+                    </Button>
+                  )}
+                </li>
+              )
+            })}
           </ol>
+        )}
+        {search.found.length > rows.length && (
+          <Button
+            size="sm"
+            type="button"
+            className="labels__more"
+            onClick={() => setLimit((current) => current + ROWS_STEP)}
+          >
+            {t('labels.showMore', { n: Math.min(ROWS_STEP, search.found.length - rows.length) })}
+          </Button>
         )}
         {allowed.create && (
           <CreateForm

@@ -170,7 +170,7 @@ export interface NewDealInput {
   organizationId?: string | null
   /** Ожидаемая дата закрытия, ГГГГ-ММ-ДД; нет поля — без даты. */
   expectedCloseDate?: string | null
-  /** Метки сделки — id справочника `/v1/deal-labels`, до 20; нет поля — без меток. */
+  /** Метки сделки — id справочника `/v1/deal-labels`, до 100; нет поля — без меток. */
   labelIds?: string[]
 }
 

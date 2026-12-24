@@ -18,7 +18,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CreateWindowHost } from '../../../components/create-window/create-window.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
-import { LabelChip } from '../../../components/deal-labels/label-chip.tsx'
+import { LabelChips } from '../../../components/deal-labels/label-chips.tsx'
 import { labelsOf } from '../../../components/deal-labels/label-stripe.tsx'
 import { RecordLookupProvider } from '../../../components/filter-menu/record-picker.tsx'
 import { CreateToolbar } from '../../../components/organization-form/create-toolbar.tsx'
@@ -495,22 +495,12 @@ function DealsListBody({
         />
       ),
     },
-    // Чипы меток в порядке справочника; метки, которой в справочнике уже нет, не видно.
+    // Чипы меток в порядке справочника, первые и «ще N»; метки, которой в справочнике уже нет, не видно.
     labels: {
       key: 'labels',
       cell: (row) => {
         const shown = labelsOf(row.labelIds, labels)
-        return shown.length === 0 ? (
-          ''
-        ) : (
-          <ul className="deal-label-picker__chips">
-            {shown.map((label) => (
-              <li key={label.id}>
-                <LabelChip label={label} />
-              </li>
-            ))}
-          </ul>
-        )
+        return shown.length === 0 ? '' : <LabelChips labels={shown} />
       },
     },
   }

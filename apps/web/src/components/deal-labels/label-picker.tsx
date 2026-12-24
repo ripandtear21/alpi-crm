@@ -1,19 +1,20 @@
-import { can, type RolePermissions } from '@alpi/shared'
+import { can, type DealLabelSummary, MAX_LABELS_PER_DEAL, type RolePermissions } from '@alpi/shared'
 import { useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice, Skeleton } from '../../ui/feedback.tsx'
 import { Input } from '../../ui/field.tsx'
-import { useDealLabelErrorText } from './deal-label-errors.ts'
+import { LABEL_LIMITS, useDealLabelErrorText } from './deal-label-errors.ts'
 import {
   DealLabelsApiError,
   dealLabelsQueryKey,
-  MAX_LABELS_PER_DEAL,
   useDealLabels,
   useDealLabelsApi,
 } from './deal-labels-api.tsx'
 import { LabelChip } from './label-chip.tsx'
+import { CHIPS_SHOWN, LabelChips } from './label-chips.tsx'
+import { useLabelSearch } from './label-search.ts'
 import { labelsOf } from './label-stripe.tsx'
 import './deal-labels.css'
 
@@ -25,10 +26,15 @@ import './deal-labels.css'
 //   `labelIds` сделки в onChange; отказ возвращает флажок и показывает сообщение. Метки уже нет
 //   в справочнике (404 LABEL_NOT_FOUND) — справочник перечитывается.
 // - До создания сделки (`dealId` — null): выбранные `labelIds` уходят в onChange без запросов,
-//   их отправит создание сделки (`POST /v1/deals` с `labelIds`); предел 20 меток — здесь же.
+//   их отправит создание сделки (`POST /v1/deals` с `labelIds`); предел 100 меток — здесь же.
 // - Без права менять (у сделки — «угоди: змінювати», до создания — «угоди: створювати») —
 //   только чтение: выбранные метки чипами, без флажков и поиска. Охват роли проверяет сервер.
+// - В справочнике до 1000 меток (тикет crm-fields/10): браузер не раскладывает строки списка вне
+//   видимой части (content-visibility, deal-labels.css).
 // LabelSelect ниже — тот же выбор до создания сделки, свёрнутый в поле формы (тикет 58).
+
+const NO_LABELS: readonly DealLabelSummary[] = []
+const labelName = (label: DealLabelSummary) => label.name
 
 export function LabelPicker({
   projectId,
@@ -50,7 +56,7 @@ export function LabelPicker({
   const queryClient = useQueryClient()
   const errorText = useDealLabelErrorText()
   const labels = useDealLabels(projectId)
-  const [query, setQuery] = useState('')
+  const { query, setQuery, found } = useLabelSearch(labels.data ?? NO_LABELS, labelName)
   // Флажки, запрос которых ещё идёт: id метки → состояние, которое запрошено.
   const [pending, setPending] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [error, setError] = useState<string | null>(null)
@@ -67,13 +73,7 @@ export function LabelPicker({
         {chosen.length === 0 ? (
           <p className="deal-label-picker__empty">{t('picker.none')}</p>
         ) : (
-          <ul className="deal-label-picker__chips" aria-label={t('picker.label')}>
-            {chosen.map((label) => (
-              <li key={label.id}>
-                <LabelChip label={label} />
-              </li>
-            ))}
-          </ul>
+          <LabelChips labels={chosen} label={t('picker.label')} />
         )}
       </div>
     )
@@ -90,13 +90,13 @@ export function LabelPicker({
     setError(null)
     if (dealId === null) {
       if (checked && value.length >= MAX_LABELS_PER_DEAL) {
-        setError(t('errors.DEAL_LABEL_LIMIT_REACHED'))
+        setError(t('errors.DEAL_LABEL_LIMIT_REACHED', LABEL_LIMITS))
         return
       }
-      const chosen = new Set(value)
-      if (checked) chosen.add(labelId)
-      else chosen.delete(labelId)
-      onChange(all.filter((label) => chosen.has(label.id)).map((label) => label.id))
+      const next = new Set(value)
+      if (checked) next.add(labelId)
+      else next.delete(labelId)
+      onChange(all.filter((label) => next.has(label.id)).map((label) => label.id))
       return
     }
     setPending((current) => new Map(current).set(labelId, checked))
@@ -112,10 +112,7 @@ export function LabelPicker({
       .finally(() => settle(labelId))
   }
 
-  const needle = query.trim().toLocaleLowerCase()
-  const found = needle
-    ? all.filter((label) => label.name.toLocaleLowerCase().includes(needle))
-    : all
+  const chosen = new Set(value)
 
   return (
     <div className="deal-label-picker">
@@ -140,7 +137,7 @@ export function LabelPicker({
                 <Checkbox
                   key={label.id}
                   label={<LabelChip label={label} variant="dot" />}
-                  checked={pending.get(label.id) ?? value.includes(label.id)}
+                  checked={pending.get(label.id) ?? chosen.has(label.id)}
                   disabled={pending.has(label.id)}
                   onChange={(event) => toggle(label.id, event.currentTarget.checked)}
                 />
@@ -258,12 +255,19 @@ export function LabelSelect({
           {chosen.length === 0 ? (
             <span className="deal-label-select__empty">{t('picker.none')}</span>
           ) : (
-            chosen.map((label, index) => (
+            chosen.slice(0, CHIPS_SHOWN).map((label, index) => (
               <Fragment key={label.id}>
                 {index > 0 && ' '}
                 <LabelChip label={label} />
               </Fragment>
             ))
+          )}
+          {/* Раскрывать здесь нечего: поле — кнопка, а все выбранные отмечены в списке под ним. */}
+          {chosen.length > CHIPS_SHOWN && (
+            <span className="deal-label-select__empty">
+              {' '}
+              {t('chips.more', { n: chosen.length - CHIPS_SHOWN })}
+            </span>
           )}
         </span>
       </button>

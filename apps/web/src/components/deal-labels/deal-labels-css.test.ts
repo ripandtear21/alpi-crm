@@ -101,6 +101,13 @@ describe('цвета меток', () => {
     })
   }
 
+  // Карточка канбана с «ще N» (тикет crm-fields/10) — той же высоты, что с одной полоской.
+  it('строка «ще N» — высотой с полоску', () => {
+    const height = (selector: string) => /(?:^|\s)height:\s*([^;]+);/.exec(rule(selector))?.[1]
+    expect(height('.deal-label-stripe')).toBe('4px')
+    expect(height('.deal-label-stripe-row')).toBe('4px')
+  })
+
   it('тёмная тема — и тема по умолчанию', () => {
     expect(labelsCss).toMatch(/:root,\s*:root\[data-theme="dark"\]\s*\{/)
   })

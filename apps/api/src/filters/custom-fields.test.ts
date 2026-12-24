@@ -796,14 +796,28 @@ describe('пользовательские поля в списках и фил�
   })
 
   describe('карточка канбана', () => {
-    it('четыре поля — 422; выдача канбана отдаёт значения только выбранных полей', async () => {
-      const four = ['txt', 'num', 'dt', 'flag'].map((code) => field[code]?.id)
+    it('семь полей сохраняются по порядку, восемь — 422; выдача канбана отдаёт значения только выбранных полей', async () => {
+      const eight = ['txt', 'num', 'dt', 'flag', 'tm', 'rng', 'money', 'site'].map(
+        (code) => field[code]?.id,
+      )
+      const seven = eight.slice(0, 7)
+      expect(
+        await json<KanbanCardFields>(
+          await api(admin)('PUT', `/pipelines/${pipeline}/card-fields`, { fieldIds: seven }),
+        ),
+      ).toEqual({ fieldIds: seven })
+      const full = await json<DealsPage>(
+        await api(admin)('GET', `/deals?status=any&pipeline=${pipeline}&view=kanban`),
+      )
+      expect(
+        Object.keys(full.data.find((item) => item.id === D(1)[0])?.custom ?? {}).sort(),
+      ).toEqual(['dt', 'flag', 'money', 'num', 'rng', 'tm', 'txt'])
       expect(
         await json(
-          await api(admin)('PUT', `/pipelines/${pipeline}/card-fields`, { fieldIds: four }),
+          await api(admin)('PUT', `/pipelines/${pipeline}/card-fields`, { fieldIds: eight }),
           422,
         ),
-      ).toMatchObject({ code: 'TOO_MANY_CARD_FIELDS' })
+      ).toMatchObject({ code: 'TOO_MANY_CARD_FIELDS', details: { limit: 7 } })
       const chosen = [field.flag?.id, field.txt?.id]
       expect(
         await json<KanbanCardFields>(
@@ -850,7 +864,7 @@ describe('пользовательские поля в списках и фил�
       await json(await api(admin)('POST', `/fields/${field.flag?.id}/restore`))
     })
 
-    it('база не примет четвёртое поле карточки', async () => {
+    it('база не примет восьмое поле карточки', async () => {
       await expect(
         h.owner
           .insertInto('pipeline_card_field')
@@ -858,7 +872,7 @@ describe('пользовательские поля в списках и фил�
             project_id: projectA,
             pipeline_id: pipeline,
             field_id: field.em?.id ?? '',
-            position: 4,
+            position: 8,
           })
           .execute(),
       ).rejects.toThrow(/pipeline_card_field_position_check/)

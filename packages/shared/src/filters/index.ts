@@ -1160,8 +1160,11 @@ export interface SavedFilterSummary {
 
 // ---- Карточка канбана -------------------------------------------------------------------------
 
-/** Сколько пользовательских полей показывает карточка канбана (тикет crm-fields/07). */
-export const KANBAN_CARD_FIELDS_LIMIT = 3
+/**
+ * Сколько пользовательских полей показывает карточка канбана (тикеты crm-fields/07 и 10; было 3).
+ * Больше не примет и база: место поля 1…7 (packages/db/migrations/0075_seven_card_fields.ts).
+ */
+export const KANBAN_CARD_FIELDS_LIMIT = 7
 
 /**
  * Поля сделки на карточке канбана воронки (`/v1/pipelines/:id/card-fields`): id по порядку.

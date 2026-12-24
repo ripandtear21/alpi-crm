@@ -40,7 +40,7 @@ import { type AllowedActions, RightsFailed, useSectionRights } from './section-r
 // сменить код и отметку «воронка допродажу», переставить кнопками, отправить воронку в архив,
 // удалить этап (после подтверждения; этап с открытыми сделками API не удалит). Смотреть может
 // каждый с правом «сделки: смотреть», менять — право «воронки и этапы»: форм и кнопок без него
-// нет (тикет crm-pipedrive-look/72), отказ API показывается сообщением. У каждой воронки — до 3 полей сделки на карточке канбана (тикет crm-fields/07).
+// нет (тикет crm-pipedrive-look/72), отказ API показывается сообщением. У каждой воронки — до 7 полей сделки на карточке канбана (тикеты crm-fields/07 и 10).
 // У этапа — срок неактивности «Неактивна (днів)» с переключателем «вимкнено», как в Pipedrive
 // (тикет crm-filters/14): по нему канбан помечает застоявшиеся сделки. Этапы — таблицей с одной
 // строкой заголовков, «Видалити етап» — значком в конце строки (тикет crm-pipedrive-look/64).
@@ -571,7 +571,7 @@ function CreatePipelineForm({
   )
 }
 
-/** Номера мест для полей карточки канбана: 1…3. */
+/** Номера мест для полей карточки канбана: 1…7. */
 const SLOT_NUMBERS = Array.from({ length: KANBAN_CARD_FIELDS_LIMIT }, (_, i) => i + 1)
 
 /** Поле сделки показывается в воронке: не в архиве и «во всех воронках» или в этой. */
@@ -584,8 +584,8 @@ function shownInPipeline(field: FieldDefinitionSummary, pipelineId: string): boo
 }
 
 /**
- * Поля на карточке канбана воронки (тикет crm-fields/07): до трёх полей сделки, видимых в этой
- * воронке, по порядку. Четвёртое API не примет (422); поле, которое скрыто или убрано в архив,
+ * Поля на карточке канбана воронки (тикет crm-fields/07): до семи полей сделки, видимых в этой
+ * воронке, по порядку. Восьмое API не примет (422); поле, которое скрыто или убрано в архив,
  * с карточки пропадает само. Без права менять воронки — названия полей текстом.
  */
 function CardFieldsForm({
@@ -690,6 +690,7 @@ function CardFieldSlots({
                 offlineText(error) ??
                 t(`pipelines.cardFields.errors.${code}` as 'pipelines.cardFields.failed', {
                   defaultValue: t('pipelines.cardFields.failed'),
+                  limit: KANBAN_CARD_FIELDS_LIMIT,
                 }),
             })
           })
@@ -698,7 +699,9 @@ function CardFieldSlots({
     >
       <fieldset>
         <legend>{title}</legend>
-        <p className="directory__hint">{t('pipelines.cardFields.hint')}</p>
+        <p className="directory__hint">
+          {t('pipelines.cardFields.hint', { limit: KANBAN_CARD_FIELDS_LIMIT })}
+        </p>
         {SLOT_NUMBERS.map((n) => (
           <label key={n}>
             {t('pipelines.cardFields.slot', { n })}{' '}

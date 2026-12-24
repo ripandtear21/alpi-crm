@@ -81,7 +81,7 @@ export interface DealMergePreview extends TaskCounts {
   labels: number
   /**
    * Метки слитой, которые не поместятся у оставшейся (больше MAX_LABELS_PER_DEAL,
-   * deals/labels.ts) и не перейдут, — в порядке справочника.
+   * @alpi/shared) и не перейдут, — в порядке справочника.
    */
   overLimitLabelIds: string[]
   /** Основной контакт слитой, который станет участником оставшейся; null — не станет. */

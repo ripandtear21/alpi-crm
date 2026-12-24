@@ -121,6 +121,23 @@ describe('метки на сделке', () => {
     return label.id
   }
 
+  /** `count` меток в обход API, в конце справочника; id — по порядку. */
+  async function seedLabels(projectId: string, name: string, count: number): Promise<string[]> {
+    const rows = await h.owner
+      .insertInto('deal_label')
+      .values(
+        Array.from({ length: count }, (_, i) => ({
+          project_id: projectId,
+          name: `${name} ${i + 1}`,
+          color: 'green' as const,
+          position: 1000 + i,
+        })),
+      )
+      .returning(['id', 'position'])
+      .execute()
+    return rows.sort((a, b) => a.position - b.position).map((row) => row.id)
+  }
+
   const put = (client: KeyClient, deal: string, label: string) =>
     client.api('PUT', `/v1/deals/${deal}/labels/${label}`)
   const remove = (client: KeyClient, deal: string, label: string) =>
@@ -265,17 +282,28 @@ describe('метки на сделке', () => {
       expect(order).toEqual([first, second])
     })
 
-    it('21-я метка — 422 DEAL_LABEL_LIMIT_REACHED; уже стоящая из двадцати — 200', async () => {
+    it('сотая метка ставится, 101-я — 422 DEAL_LABEL_LIMIT_REACHED; уже стоящая из ста — 200', async () => {
+      const labels = await seedLabels(projectA, 'Ліміт', 101)
       const deal = await seedDeal()
-      const labels: string[] = []
-      for (let i = 0; i < 21; i++) labels.push(await createLabel(projectA, `Ліміт ${i}`))
-      for (const label of labels.slice(0, 20)) await json(await put(full, deal, label))
-      const over = await put(full, deal, labels[20] ?? '')
+      await h.owner
+        .insertInto('deal_label_link')
+        .values(
+          labels.slice(0, 99).map((label_id) => ({
+            project_id: projectA,
+            deal_id: deal,
+            label_id,
+            created_by: admin.id,
+          })),
+        )
+        .execute()
+      const hundredth = await json<DealView>(await put(full, deal, labels[99] ?? ''))
+      expect(hundredth.labelIds).toEqual(labels.slice(0, 100))
+      const over = await put(full, deal, labels[100] ?? '')
       expect(over.status).toBe(422)
       expect(await problemOf(over)).toEqual({ code: 'DEAL_LABEL_LIMIT_REACHED' })
-      expect(await links(deal)).toHaveLength(20)
+      expect(await links(deal)).toHaveLength(100)
       expect((await json<DealView>(await put(full, deal, labels[0] ?? ''))).labelIds).toHaveLength(
-        20,
+        100,
       )
     })
 
@@ -368,7 +396,7 @@ describe('метки на сделке', () => {
       expect(bySession.labelIds).toEqual([a])
     })
 
-    it('POST /v1/deals: чужая метка — 404 LABEL_NOT_FOUND без новой сделки и контакта; больше 20 — 422; не uuid — 400', async () => {
+    it('POST /v1/deals: чужая метка — 404 LABEL_NOT_FOUND без новой сделки и контакта; сто — создаётся, больше — 422; не uuid — 400', async () => {
       const labelB = await createLabel(projectB, 'Чужа при створенні')
       const title = `Не створена ${++counter}`
       const foreign = await full.api('POST', '/v1/deals', {
@@ -394,7 +422,21 @@ describe('метки на сделке', () => {
         .execute()
       expect(contacts).toEqual([])
 
-      const many = Array.from({ length: 21 }, () => randomUUID())
+      const hundred = await seedLabels(projectA, 'Сто при створенні', 100)
+      const withHundred = await json<DealView>(
+        await full.api('POST', '/v1/deals', {
+          body: {
+            title: 'Сто міток',
+            pipelineId: main.id,
+            contactId: await createContact(projectA),
+            labelIds: hundred,
+          },
+        }),
+        201,
+      )
+      expect(withHundred.labelIds).toEqual(hundred)
+
+      const many = Array.from({ length: 101 }, () => randomUUID())
       const tooMany = await full.api('POST', '/v1/deals', {
         body: {
           title: 'Забагато',

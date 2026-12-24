@@ -2,18 +2,14 @@ import {
   type DealLabelSummary,
   MAX_DEAL_LABEL_NAME_LENGTH,
   MAX_DEAL_LABELS_PER_PROJECT,
-} from '@alpi/shared'
-import {
-  type DealLabelIds,
-  type DealLabelsApi,
-  DealLabelsApiError,
   MAX_LABELS_PER_DEAL,
-} from './deal-labels-api.tsx'
+} from '@alpi/shared'
+import { type DealLabelIds, type DealLabelsApi, DealLabelsApiError } from './deal-labels-api.tsx'
 
 // Подставной клиент меток сделок для тестов (тикет crm-pipedrive-look/01): справочник проекта и
 // метки сделок в памяти, отказы — как у сервера тикетов 41 и 42 в общих чертах: повтор названия
-// без учёта регистра — 409 LABEL_NAME_TAKEN, 101-я метка — 422 LABEL_LIMIT_REACHED, неизвестная
-// метка — 404 LABEL_NOT_FOUND, 21-я метка сделки — 422 DEAL_LABEL_LIMIT_REACHED. Удаление метки
+// без учёта регистра — 409 LABEL_NAME_TAKEN, 1001-я метка — 422 LABEL_LIMIT_REACHED, неизвестная
+// метка — 404 LABEL_NOT_FOUND, 101-я метка сделки — 422 DEAL_LABEL_LIMIT_REACHED. Удаление метки
 // снимает её со всех сделок. `calls` — какие запросы ушли; `failNext` — отказ на следующий запрос.
 
 let counter = 0
