@@ -27,6 +27,8 @@ export interface TaskView {
   priority: TaskPriority | null
   busy: TaskBusy
   note: string | null
+  /** Место: адрес, комната или ссылка на встречу; null — не указано. */
+  location: string | null
   ownerId: string
   dealId: string | null
   organizationId: string | null
@@ -107,6 +109,7 @@ export interface TaskRow {
   priority: string | null
   busy: string
   note: string | null
+  location: string | null
   owner_id: string
   deal_id: string | null
   organization_id: string | null
@@ -134,6 +137,7 @@ export function selectTasks(db: Kysely<Database>, { noteStart = false } = {}) {
       'task.subject',
       'task.priority',
       'task.busy',
+      'task.location',
       'task.owner_id',
       'task.deal_id',
       'task.organization_id',
@@ -176,6 +180,7 @@ export function taskView(row: TaskRow): TaskView {
     priority: row.priority as TaskPriority | null,
     busy: row.busy as TaskBusy,
     note: row.note,
+    location: row.location,
     ownerId: row.owner_id,
     dealId: row.deal_id,
     organizationId: row.organization_id,
@@ -306,6 +311,7 @@ export const TASK_LOGGED_FIELDS = [
   'priority',
   'busy',
   'note',
+  'location',
   'ownerId',
   'dealId',
   'organizationId',

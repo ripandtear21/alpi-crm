@@ -182,7 +182,8 @@ export function filePurger(storage: FileStorage): TrashPurger {
       // файлы останутся в корзине без содержимого (вернуть такой — скачивание 500), а следующий
       // запуск сотрёт строки (удаление объекта повторять можно). Перенести на «после фиксации»,
       // когда у транзакции проекта (withProject) появится такой крючок — как у files.ts, deleteFile.
-      for (const row of rows) await storage.delete(row.storage_key)
+      // У файла-ссылки объекта в хранилище нет.
+      for (const { storage_key: key } of rows) if (key !== null) await storage.delete(key)
       return rows.length
     },
   }

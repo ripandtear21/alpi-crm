@@ -1,6 +1,6 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
-import { purgeRecordUnmapped } from '../trash/unmapped.ts'
+import { purgeRecordUnmapped, recordWithMerged } from '../trash/unmapped.ts'
 
 // Журнал изменений «сущность, id, кто, когда, поле, было → стало» (тикет crm-deals/03;
 // spec.md, раздел 3.2, change_log; таблица — packages/db/migrations/0009_contacts.ts).
@@ -108,12 +108,14 @@ export async function recordChanges(
  * персональные данные) — функцией базы purge_from_trash: у роли приложения нет права DELETE на
  * эти таблицы. Запись не в корзине текущего проекта — ошибка базы (SQLSTATE CL001). Тут же —
  * её строки pipedrive_unmapped (значения Pipedrive без места в CRM, тикет
- * crm-pipedrive-sync/28).
+ * crm-pipedrive-sync/28) и строки слитых в неё записей: они стираются вместе с ней, а метки и
+ * мессенджеры слитого контакта — личные данные (тикет crm-deals/23).
  */
 export async function purgeFromTrash(
   author: ChangeAuthor,
   entity: { type: ChangeLogEntity; id: string },
 ): Promise<void> {
+  const ids = await recordWithMerged(author.db, entity)
   await sql`select purge_from_trash(${entity.type}, ${entity.id}::uuid)`.execute(author.db)
-  await purgeRecordUnmapped(author.db, entity)
+  await purgeRecordUnmapped(author.db, entity.type, ids)
 }

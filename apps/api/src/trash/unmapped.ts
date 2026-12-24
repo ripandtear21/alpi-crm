@@ -54,20 +54,42 @@ export async function purgeOrphanUnmapped(
 }
 
 /**
- * Строки pipedrive_unmapped записи `entity` — по всем её ссылкам Pipedrive (у слитой копии их
- * несколько). Окончательное удаление из корзины вручную (purgeFromTrash, change-log/record.ts):
- * в той же транзакции, что и стирание.
+ * Запись `entity` и все слитые в неё (по цепочке merged_into_id): вместе с ней их стирает
+ * purge_from_trash (миграции 0026 и 0027). Читать до стирания.
+ */
+export async function recordWithMerged(
+  trx: Kysely<Database>,
+  entity: { type: string; id: string },
+): Promise<string[]> {
+  if (entity.type !== 'contact' && entity.type !== 'deal') return [entity.id]
+  const table = sql.table(entity.type)
+  const { rows } = await sql<{ id: string }>`
+    with recursive chain(id) as (
+      select cast(${entity.id} as uuid)
+      union
+      select r.id from ${table} r join chain on r.merged_into_id = chain.id
+    )
+    select id from chain
+  `.execute(trx)
+  return rows.map((row) => row.id)
+}
+
+/**
+ * Строки pipedrive_unmapped записей `ids` типа `type` — по всем их ссылкам Pipedrive (у слитой
+ * копии их несколько). Окончательное удаление из корзины вручную (purgeFromTrash,
+ * change-log/record.ts): в той же транзакции, что и стирание.
  */
 export async function purgeRecordUnmapped(
   trx: Kysely<Database>,
-  entity: { type: string; id: string },
+  type: string,
+  ids: readonly string[],
 ): Promise<void> {
   await sql`
     delete from pipedrive_unmapped u
     using external_link l
-    where l.entity_type = ${entity.type}
+    where l.entity_type = ${type}
       and l.source = ${PIPEDRIVE_SOURCE}
-      and l.entity_id = ${entity.id}
+      and l.entity_id = any(cast(${ids} as text[]))
       and u.project_id = l.project_id
       and u.entity_type = l.entity_type
       and u.entity_id = l.external_id

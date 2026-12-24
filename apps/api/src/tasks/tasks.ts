@@ -84,6 +84,7 @@ interface TaskInput {
   priority?: TaskPriority | null
   busy?: TaskBusy
   note?: string | null
+  location?: string | null
   ownerId?: string
   dealId?: string | null
   organizationId?: string | null
@@ -101,6 +102,7 @@ interface TaskValues {
   priority: string | null
   busy: string
   note: string | null
+  location: string | null
   owner_id: string
   deal_id: string | null
   organization_id: string | null
@@ -238,6 +240,9 @@ async function prepare(
     priority: input.priority === undefined ? (before?.priority ?? null) : input.priority,
     busy: input.busy ?? before?.busy ?? DEFAULT_TASK_BUSY,
     note: input.note === undefined ? (before?.note ?? null) : input.note === '' ? null : input.note,
+    // Пустое место — не указано, как у должности контакта.
+    location:
+      input.location === undefined ? (before?.location ?? null) : input.location?.trim() || null,
     owner_id: ownerId,
     deal_id: dealId === undefined ? (before?.deal_id ?? null) : dealId,
     organization_id:

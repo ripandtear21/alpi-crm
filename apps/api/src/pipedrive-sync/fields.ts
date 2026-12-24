@@ -12,6 +12,7 @@ import {
   normalizeFieldValue,
 } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
+import type { CONTACT_INFO_KEY } from '../contacts/pipedrive-info.ts'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import { groupsForNewFields } from './field-groups.ts'
@@ -868,6 +869,8 @@ export type UnmappedSection =
   | typeof CUSTOM_FIELDS_KEY
   | typeof STANDARD_FIELDS_KEY
   | typeof DEAL_PRODUCTS_KEY
+  /** Метки и мессенджеры персоны (ContactPipedriveInfo): их показывает карточка контакта. */
+  | typeof CONTACT_INFO_KEY
 
 /**
  * Раздел `key` в `pipedrive_unmapped.data` записи Pipedrive `pdId` типа `entity` (тип ссылки,

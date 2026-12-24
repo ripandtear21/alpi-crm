@@ -96,6 +96,7 @@ const migrationNames = [
   '0074_seven_card_fields',
   '0075_phones_as_entered',
   '0077_deal_without_contact',
+  '0079_fields_from_pipedrive',
 ]
 
 /**
@@ -465,7 +466,7 @@ describe('схема и изоляция проектов', () => {
           removed.push((await note({ author_api_key_id: apiKeyId })).id)
         }
 
-        // Откат до 0021: сначала 0077–0024 (сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
+        // Откат до 0021: сначала 0079–0024 (поля из Pipedrive, сделка без контакта, задачи без даты, модель синхронизации с Pipedrive, колонки списков, заметки с форматированием, воронка и выбор канбана, коды полей проигрыша, владелец записи, закреплённые заметки, метки сделок, «Усі» в «Обране», поля проигрыша, личные настройки, столбцы фильтров,
         // настройки вида, стартовые фильтры, история этапов, встроенные фильтры, индекс задач сделки,
         // «Час оновлення», модель фильтров,
         // уведомления, стартовые типы и задачи, курсы НБУ,
@@ -474,6 +475,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0079_fields_from_pipedrive', 'Down', 'Success'],
           ['0077_deal_without_contact', 'Down', 'Success'],
           ['0075_phones_as_entered', 'Down', 'Success'],
           ['0074_seven_card_fields', 'Down', 'Success'],
@@ -592,6 +594,7 @@ describe('схема и изоляция проектов', () => {
           ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
           ['0077_deal_without_contact', 'Success'],
+          ['0079_fields_from_pipedrive', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3473,6 +3476,7 @@ describe('схема и изоляция проектов', () => {
           ['0074_seven_card_fields', 'Success'],
           ['0075_phones_as_entered', 'Success'],
           ['0077_deal_without_contact', 'Success'],
+          ['0079_fields_from_pipedrive', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

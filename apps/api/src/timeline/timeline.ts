@@ -79,7 +79,8 @@ export interface TimelineItem {
   }
   /** `truncated` — в `text` только начало длинной заметки. */
   note?: { text: string; truncated: boolean; updatedAt: string }
-  file?: { name: string; contentType: string; size: number }
+  /** `url` — адрес внешней ссылки; тогда типа и размера нет: содержимое на другом сайте. */
+  file?: { name: string; url: string | null; contentType: string | null; size: number | null }
   task?: TimelineTask
 }
 
@@ -251,7 +252,7 @@ function branch(
     case 'file':
       return sql`
         select 'file'::text as kind, f.id, f.created_at as occurred_at, f.author_id as actor_id,
-          null::uuid as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after, null::text as text,
+          null::uuid as actor_api_key_id, null::text as field, null::jsonb as before, null::jsonb as after, f.external_url as text,
           null::timestamptz as updated_at, f.name, f.content_type, f.size,
           null::uuid as merged_deal_id, null::uuid as operation_id
         from file f
@@ -320,7 +321,12 @@ function item(row: TimelineRow): TimelineItem {
     case 'file':
       return {
         ...base,
-        file: { name: row.name ?? '', contentType: row.content_type ?? '', size: Number(row.size) },
+        file: {
+          name: row.name ?? '',
+          url: row.text,
+          contentType: row.content_type,
+          size: row.size === null ? null : Number(row.size),
+        },
       }
     case 'task':
       return {

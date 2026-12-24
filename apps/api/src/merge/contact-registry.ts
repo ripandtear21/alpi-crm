@@ -19,8 +19,8 @@ import { CONTACT_TASKS } from './tasks.ts'
 // Что переходит при слиянии контактов (тикет crm-intake/01; пункты 23, 29; ADR 0005). Второй
 // контакт («слитый») скрывается, всё перечисленное ниже — у оставшегося:
 //
-// 1. Пустые поля оставшегося (фамилия, язык, организация, владелец, пользовательские поля)
-//    заполняются из слитого; заполненные не меняются. У слитого значения остаются.
+// 1. Пустые поля оставшегося (фамилия, должность, день рождения, язык, организация, владелец,
+//    пользовательские поля) заполняются из слитого; заполненные не меняются. У слитого значения остаются.
 // 2. Телефоны и email слитого, которых нет у оставшегося, переходят к нему не основными
 //    (у оставшегося без телефонов первый перешедший становится основным). Совпавшие остаются у
 //    слитого. Телефоны сравниваются по ключу номера (тикет crm-deals/18): `0671234567` и
@@ -32,6 +32,8 @@ import { CONTACT_TASKS } from './tasks.ts'
 // 4. Заметки и файлы.
 // 5. Отметка «возможный дубль», которая связывает эти два контакта, снимается (решено без
 //    владельца — подтвердить).
+//    Метки и мессенджеры из Pipedrive (тикет crm-deals/23) не переносятся: карточка оставшегося
+//    читает их и у слитых в него контактов (contacts/pipedrive-info.ts), и откат ничего не теряет.
 // 6. Связи задач (тикет crm-pipedrive-look/88) — merge/tasks.ts, CONTACT_TASKS.
 //
 // Откат возвращает ровно записанное: перешедшее, которого у оставшегося уже нет (удалено
@@ -44,6 +46,8 @@ import { CONTACT_TASKS } from './tasks.ts'
 /** Поля контакта, которые слияние заполняет: имя в API → столбец. */
 const PLAIN_FIELDS = {
   lastName: 'last_name',
+  jobTitle: 'job_title',
+  birthday: 'birthday',
   language: 'language',
   organizationId: 'organization_id',
   // Владелец (тикет crm-pipedrive-look/46): пустой заполняется из слитого, как остальные поля.
@@ -57,7 +61,9 @@ const isPlain = (field: string): field is PlainField => Object.hasOwn(PLAIN_FIEL
 async function contactRow(actor: ChangeAuthor, id: string) {
   return actor.db
     .selectFrom('contact')
-    .select(['last_name', 'language', 'organization_id', 'owner_id', 'custom'])
+    .select(['last_name', 'job_title', 'language', 'organization_id', 'owner_id', 'custom'])
+    // date — текстом: иначе драйвер сдвинет её часовым поясом.
+    .select(sql<string | null>`to_char(birthday, 'YYYY-MM-DD')`.as('birthday'))
     .where('id', '=', id)
     .executeTakeFirstOrThrow()
 }

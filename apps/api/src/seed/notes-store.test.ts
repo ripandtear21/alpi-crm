@@ -134,7 +134,7 @@ describe('заметки и владельцы pnpm seed', () => {
         .executeTakeFirstOrThrow()
       expect(file).toMatchObject({ deal_id: image?.deal_id, content_type: 'image/png' })
       expect(file.storage_key).toBe(objectKey(alpi, file.id))
-      const content = await readFile(path.join(storageDir, ...file.storage_key.split('/')))
+      const content = await readFile(path.join(storageDir, ...(file.storage_key ?? '').split('/')))
       expect(detectContentType(content, file.name)).toBe('image/png')
       expect(Number(file.size)).toBe(content.length)
       // Строка file и заметка сдвигают сделку на «сейчас» (deal_touch); seed возвращает её на

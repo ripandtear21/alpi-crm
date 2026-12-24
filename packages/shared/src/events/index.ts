@@ -130,7 +130,8 @@ export const EVENT_CATALOG = {
   },
   'contact.created': {
     entity: 'contact',
-    summary: 'Создан контакт',
+    summary:
+      'Создан контакт: все его поля, в том числе должность и день рождения, читайте через API по правам ключа, в событии их нет',
     facts: { contact_id: 'uuid' },
   },
   'contact.possible_duplicate': {
@@ -189,7 +190,7 @@ export const EVENT_CATALOG = {
   'task.updated': {
     entity: 'task',
     summary:
-      'Изменены поля задачи (тема, тип, время, ответственный, сделка, люди, заметка…), в том числе задача снова открыта после выполнения; deal_id и owner_id — после изменения',
+      'Изменены поля задачи (тема, тип, время, место, ответственный, сделка, люди, заметка…), в том числе задача снова открыта после выполнения; deal_id и owner_id — после изменения',
     facts: { task_id: 'uuid', deal_id: 'uuid_or_null', owner_id: 'user' },
   },
   'task.completed': {

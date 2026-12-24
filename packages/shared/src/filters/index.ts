@@ -115,6 +115,9 @@ export type ConditionEntity = (typeof CONDITION_ENTITIES)[number]
  * - date — момент времени ISO 8601 с часовым поясом (клиент сам переводит дату в полночь
  *   своего часового пояса); `eq` / `neq` — в этот день / не в этот день: сутки от этого момента;
  *   или относительная дата (relative.ts) — считается в часовом поясе проекта;
+ * - day — день без времени 'ГГГГ-ММ-ДД' (день рождения, тикет crm-deals/23): часовой пояс его не
+ *   сдвигает; операторы и значения — как у пользовательского поля «дата» (readCustomValue), в том
+ *   числе `between` и относительная дата;
  * - text — текст без учёта регистра;
  * - boolean — да / нет;
  * - stage_entry — вход на этап («увійшов на етап»): значение StageEntryValue;
@@ -127,6 +130,7 @@ export type FilterFieldType =
   | 'enum'
   | 'number'
   | 'date'
+  | 'day'
   | 'text'
   | 'boolean'
   | 'stage_entry'
@@ -188,6 +192,7 @@ const OPERATORS_BY_TYPE: Record<FilterFieldType, readonly FilterOperator[]> = {
   enum: ['eq', 'neq', 'in', 'not_in'],
   number: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
   date: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
+  day: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'between'],
   text: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'not_starts_with'],
   boolean: ['eq'],
   stage_entry: ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'],
@@ -214,6 +219,9 @@ export type NextTaskState = (typeof NEXT_TASK_STATES)[number]
 /** Системные поля фильтра контактов; с префиксом `contact.` — поля основного контакта сделки. */
 const CONTACT_FILTER_FIELDS = {
   name: { type: 'text' },
+  /** Должность и день рождения (тикет crm-deals/23). */
+  jobTitle: { type: 'text', nullable: true },
+  birthday: { type: 'day', nullable: true },
   language: { type: 'enum', values: ['uk', 'ru'], nullable: true },
   organization: { type: 'id', nullable: true },
   possibleDuplicate: { type: 'boolean', extra: ['neq'] },
@@ -350,6 +358,8 @@ const TASK_RECORD_FIELDS = {
   priority: { type: 'enum', values: TASK_PRIORITIES, nullable: true },
   /** «Зайнято / вільно». */
   busy: { type: 'enum', values: TASK_BUSY_VALUES },
+  /** Место (тикет crm-deals/23): адрес, комната или ссылка на встречу. */
+  location: { type: 'text', nullable: true },
   /** «Задача виконана»: «є» и «не є». */
   done: { type: 'boolean', extra: ['neq'] },
   doneAt: { type: 'date', nullable: true },
@@ -592,6 +602,9 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
     }
     case 'boolean':
       return typeof value === 'boolean' ? value : null
+    case 'day':
+      // Значение дня читает readDay: у него бывает пара «между».
+      return null
     case 'stage_entry':
       // Значение — объект StageEntryValue, его читает readStageEntry.
       return null
@@ -601,6 +614,20 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
 type ValueRead<T> =
   | { ok: true; value: T }
   | { ok: false; path: string; message: string; listLimit?: number }
+
+/**
+ * Значение поля «день» — как у пользовательского поля «дата»: день, пара «между» или относительная
+ * дата. «Час неактивності» — срок этапа сделки, у дня его нет: правило читается как у контакта.
+ */
+function readDay(op: FilterOperator, value: unknown): ValueRead<FilterValue> {
+  if (RELATIVE_DATE_OPERATORS.includes(op) && isPlainObject(value)) {
+    return readRelativeDate('contacts', op, value)
+  }
+  const read = readCustomValue('date', op, value)
+  return read.ok && read.value !== undefined
+    ? { ok: true, value: read.value }
+    : { ok: false, path: '', message: read.ok ? 'ожидается дата' : read.message }
+}
 
 /** Значение оператора `was`: id этапа или непустой список id (без повторов, в нижнем регистре). */
 function readStageList(value: unknown): ValueRead<string | string[]> {
@@ -787,6 +814,12 @@ export function parseFilter(
       if (!entry.ok) return fail(`${path}.value${entry.path}`, entry.message)
       return { field, op: operator, value: entry.value }
     }
+    if (spec.type === 'day') {
+      const day = readDay(operator, value.value)
+      return day.ok
+        ? { field, op: operator, value: day.value }
+        : fail(`${path}.value${day.path}`, day.message)
+    }
     // Список значений: «є серед» / «немає серед» и все операторы набора (id_set — метки сделки:
     // eq / neq — ровно этот набор, contains / not_contains — все указанные).
     if (operator === 'in' || operator === 'not_in' || spec.type === 'id_set') {
@@ -929,6 +962,9 @@ export const LIST_COLUMNS = {
     'openDeals',
     'nextTaskDate',
     'owner',
+    // Должность и день рождения (тикет crm-deals/23), без сортировки, как телефон и язык.
+    'jobTitle',
+    'birthday',
   ],
   // «Власник» — имя владельца организации (тикет crm-pipedrive-look/46).
   organizations: ['name', 'address', 'website', 'owner', 'createdAt', 'updatedAt'],

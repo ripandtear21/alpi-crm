@@ -97,6 +97,9 @@ const DEALS_EXPECTED: Record<string, readonly FilterOperator[]> = {
   'product.createdAt': DATE_OPS,
   // Основной контакт и организация сделки (crm-filters/16): операторы — как у их списков.
   'contact.name': TEXT_OPS,
+  // Должность и день рождения (crm-deals/23): день — операторы своего поля «дата», с «між».
+  'contact.jobTitle': [...TEXT_OPS, ...EMPTY],
+  'contact.birthday': [...DATE_OPS, 'between', ...EMPTY],
   'contact.language': [...ID_OPS, ...EMPTY],
   'contact.organization': [...ID_OPS, ...EMPTY],
   'contact.possibleDuplicate': ['eq', 'neq'],
@@ -154,6 +157,8 @@ const EXPECTED: { [E in FilterEntity]: Record<string, readonly FilterOperator[]>
   deals: DEALS_EXPECTED,
   contacts: {
     name: TEXT_OPS,
+    jobTitle: [...TEXT_OPS, ...EMPTY],
+    birthday: [...DATE_OPS, 'between', ...EMPTY],
     language: [...ID_OPS, ...EMPTY],
     organization: [...ID_OPS, ...EMPTY],
     // «Да/нет»: «є» и «не є» (spec.md: статус, валюта, да/нет).
@@ -193,7 +198,7 @@ const TEAM = '7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d'
 function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
   if (VALUELESS_OPERATORS.includes(op)) return undefined
   if (op === 'in_team') return TEAM
-  if (op === 'between') return [1, 2]
+  if (op === 'between') return spec.type === 'day' ? ['2026-03-01', '2026-03-02'] : [1, 2]
   if (op === 'includes') return '2026-03-01'
   if (op === 'was') return [UUID]
   const one = (() => {
@@ -208,6 +213,8 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
         return 10
       case 'date':
         return '2026-03-01T00:00:00+02:00'
+      case 'day':
+        return '2026-03-01'
       case 'text':
         return 'Київ'
       case 'boolean':

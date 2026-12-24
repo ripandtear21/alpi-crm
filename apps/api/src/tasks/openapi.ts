@@ -1,4 +1,5 @@
 import {
+  MAX_TASK_LOCATION_LENGTH,
   MAX_TASK_NOTE_LENGTH,
   MAX_TASK_SUBJECT_LENGTH,
   NOTE_PREVIEW_LENGTH,
@@ -80,6 +81,7 @@ const TASK_EXAMPLE = {
   priority: 'high',
   busy: 'busy',
   note: 'Уточнити зручний час занять.',
+  location: 'https://meet.example.com/kurs',
   ownerId: EXAMPLE_IDS.owner,
   dealId: EXAMPLE_IDS.deal,
   organizationId: null,
@@ -102,6 +104,13 @@ const Note = z
   .string()
   .max(MAX_TASK_NOTE_LENGTH)
   .openapi({ description: `Простой текст, до ${MAX_TASK_NOTE_LENGTH} символов` })
+
+const Location = z
+  .string()
+  .max(MAX_TASK_LOCATION_LENGTH)
+  .openapi({
+    description: `Место: адрес, комната или ссылка на встречу, до ${MAX_TASK_LOCATION_LENGTH} символов; пустое или null — не указано`,
+  })
 
 const TASK_PATH = /^\/v1\/tasks\/[^/]+$/
 
@@ -143,6 +152,9 @@ export const TaskSchema = z
       .string()
       .nullable()
       .openapi({ description: `Простой текст, до ${MAX_TASK_NOTE_LENGTH} символов` }),
+    location: z.string().nullable().openapi({
+      description: 'Место: адрес, комната или ссылка на встречу; null — не указано',
+    }),
     ownerId: z.string().openapi({ description: 'Ответственный (id пользователя)' }),
     dealId: IdSchema.nullable(),
     organizationId: IdSchema.nullable(),
@@ -257,7 +269,7 @@ const ListQuerySchema = PageQuerySchema.extend({
   }),
   filter: z.string().optional().openapi({
     description:
-      'Фильтр JSON: `{"and": [{"field": "type", "op": "eq", "value": "<id типа>"}, {"field": "deal.stage", "op": "eq", "value": "<id этапа>"}]}`. Поля задачи (type, subject, owner, startDate, endDate, priority, busy, done, doneAt, result, createdBy, createdAt, deal, organization, contact), её сделки — `deal.<поле>`, любого человека задачи — `contact.<поле>`, организации — `organization.<поле>`; пользовательские поля — `deal.custom.<код>`, `contact.custom.<код>`, `organization.custom.<код>`. Условие по сделке вне охвата сделок роли, по человеку вне охвата контактов или по организации без права смотреть организации задачу не находит. Значения me у ключа нет — 400',
+      'Фильтр JSON: `{"and": [{"field": "type", "op": "eq", "value": "<id типа>"}, {"field": "deal.stage", "op": "eq", "value": "<id этапа>"}]}`. Поля задачи (type, subject, owner, startDate, endDate, priority, busy, location, done, doneAt, result, createdBy, createdAt, deal, organization, contact), её сделки — `deal.<поле>`, любого человека задачи — `contact.<поле>`, организации — `organization.<поле>`; пользовательские поля — `deal.custom.<код>`, `contact.custom.<код>`, `organization.custom.<код>`. Условие по сделке вне охвата сделок роли, по человеку вне охвата контактов или по организации без права смотреть организации задачу не находит. Значения me у ключа нет — 400',
   }),
   filter_id: IdSchema.optional().openapi({
     description:
@@ -293,6 +305,7 @@ const CreateBodySchema = z.strictObject({
   priority: z.enum(TASK_PRIORITIES).nullable().optional(),
   busy: z.enum(TASK_BUSY_VALUES).optional().openapi({ description: 'По умолчанию busy' }),
   note: Note.nullable().optional(),
+  location: Location.nullable().optional(),
   ownerId: OwnerId.optional().openapi({
     description:
       'Ответственный — любой действующий участник проекта, охват задач роли выбор не сужает. По умолчанию — сам пользователь; ключу API — обязательно',
@@ -322,6 +335,7 @@ const PatchBodySchema = z.strictObject({
   priority: z.enum(TASK_PRIORITIES).nullable().optional(),
   busy: z.enum(TASK_BUSY_VALUES).optional(),
   note: Note.nullable().optional(),
+  location: Location.nullable().optional(),
   ownerId: OwnerId.optional().openapi({
     description:
       'Передать задачу: новый ответственный — любой действующий участник проекта; задача может уйти из охвата того, кто её передал',

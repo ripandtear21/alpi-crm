@@ -317,6 +317,8 @@ describe('списки и фильтры', () => {
             return 4242.5 + n
           case 'date':
             return `2026-03-04T05:06:${String(n % 60).padStart(2, '0')}Z`
+          case 'day':
+            return `2${String(100 + (n % 900))}-03-04`
           case 'text':
             return `${injected} t${n}`
           case 'boolean':
@@ -337,13 +339,21 @@ describe('списки и фильтры', () => {
             // «Належить команді» — id команды, а не пользователя.
             const one = op === 'in_team' ? randomUUID() : scalar(spec)
             const listed = op === 'in' || op === 'not_in' || op === 'was' || spec.type === 'id_set'
+            // «Між» — у дня: пара [от, до].
+            const pair = op === 'between'
             // «Увійшов на етап» — объект { stage, at }: в параметрах и этап, и время.
             const at = `2026-03-04T07:08:${String(n % 60).padStart(2, '0')}Z`
             const entry = spec.type === 'stage_entry'
-            const values = listed ? [String(one)] : entry ? [one, at] : [one]
+            const values = listed
+              ? [String(one)]
+              : entry
+                ? [one, at]
+                : pair
+                  ? [one, '2999-12-31']
+                  : [one]
             const condition = VALUELESS_OPERATORS.includes(op)
               ? { field, op }
-              : { field, op, value: listed ? values : entry ? { stage: one, at } : one }
+              : { field, op, value: listed || pair ? values : entry ? { stage: one, at } : one }
             const label = `${entity}.${field} ${op}`
             const parsed = parseFilter(entity, { and: [condition] })
             expect(parsed.ok, label).toBe(true)
@@ -369,10 +379,8 @@ describe('списки и фильтры', () => {
           }
         }
       }
-      // «Между» и «включає» — только у пользовательских полей (filters/custom-fields.test.ts).
-      expect([...seen].sort()).toEqual(
-        FILTER_OPERATORS.filter((op) => op !== 'between' && op !== 'includes').sort(),
-      )
+      // «Включає» — только у пользовательских полей (filters/custom-fields.test.ts).
+      expect([...seen].sort()).toEqual(FILTER_OPERATORS.filter((op) => op !== 'includes').sort())
       // 'me' у поля-пользователя — id того, кто смотрит, тоже параметром.
       const me = h.appDb
         .selectFrom('deal')
