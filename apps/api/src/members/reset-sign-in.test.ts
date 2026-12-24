@@ -876,14 +876,9 @@ describe('гонки: сброс посреди запроса самого че
     ['createSession', 'before'],
     ['createSession', 'after'],
   ] as const)('настройка второго фактора: код верен, сброс — %s, %s', async (step, when) => {
-    const user = await withoutSecondFactor()
-    const enabled = await user.b.api('POST', '/auth/two-factor/enable', {
-      body: { password: user.password },
-    })
-    const { totpURI } = (await enabled.json()) as { totpURI: string }
-    const secret = new URL(totpURI).searchParams.get('secret') ?? ''
+    const user = await enabledSecondFactor()
     const { res, temporary } = await resetDuring(user, adapter, step, when, () =>
-      enterCode(user.b, secret),
+      enterCode(user.b, user.secret),
     )
     expect(res.status).toBe(401)
     expect(await sessionOf(user.b)).toBeNull()
@@ -919,24 +914,45 @@ describe('гонки: сброс посреди запроса самого че
     },
   )
 
-  it('смена пароля по сессии, которую закрыла смена email: запрос прочитал её раньше — отказ, новой сессии нет', async () => {
-    const user = await newMember()
-    const { res } = await during(
-      adapter,
-      'findSession',
-      'after',
-      () =>
-        user.api('POST', '/auth/change-password', {
-          body: { currentPassword: user.password, newPassword: newPassword() },
-        }),
-      async () => {
-        const email = `${randomUUID()}@example.test`
-        expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
-      },
-    )
-    expect(res.status).toBe(401)
-    expect(await sessionOf(user)).toBeNull()
-    expect(await loginState(user.id)).toMatchObject({ sessions: 0 })
+  /** Второй фактор включён, но код ещё не подтверждён; `secret` — его секрет. */
+  async function enabledSecondFactor() {
+    const user = await withoutSecondFactor()
+    const enabled = await user.b.api('POST', '/auth/two-factor/enable', {
+      body: { password: user.password },
+    })
+    const { totpURI } = (await enabled.json()) as { totpURI: string }
+    return { ...user, secret: new URL(totpURI).searchParams.get('secret') ?? '' }
+  }
+
+  it('первый код второго фактора по сессии, которую закрыла смена email: запрос прочитал её раньше — отказ, новой сессии нет', async () => {
+    const { internalAdapter } = await h.auth.$context
+    const { findSession } = internalAdapter
+    // Сессию за запрос читают несколько раз: email меняется после каждого чтения по очереди.
+    for (let stop = 1; ; stop += 1) {
+      const user = await enabledSecondFactor()
+      const email = `${randomUUID()}@example.test`
+      let reads = 0
+      const spy = vi.spyOn(internalAdapter, 'findSession').mockImplementation(async (...args) => {
+        const found = await findSession(...args)
+        if (found?.user.id === user.id) {
+          reads += 1
+          if (reads === stop) {
+            expect((await edit(user.id, { email, code: codeOf(admin) })).status).toBe(200)
+          }
+        }
+        return found
+      })
+      const res = await enterCode(user.b, user.secret)
+      spy.mockRestore()
+      if (reads < stop) {
+        // Чтения кончились: запрос прошёл без помех.
+        expect([stop > 1, res.status]).toEqual([true, 200])
+        return
+      }
+      expect({ stop, status: res.status }).toEqual({ stop, status: 401 })
+      expect(await sessionOf(user.b)).toBeNull()
+      expect(await loginState(user.id)).toMatchObject({ email, sessions: 0 })
+    }
   })
 
   it('администратора сбросили, пока он подтверждал свой код, — его действие отклонено', async () => {
