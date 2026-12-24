@@ -1009,6 +1009,9 @@ async function deleteSeedApiKeys(db: Trx, pid: string, keys: string[]): Promise<
         select 1 from history_operation o where o.api_key_id = k.id or o.undo_api_key_id = k.id
       )
       and not exists (select 1 from note n where n.author_api_key_id = k.id)
+      and not exists (
+        select 1 from file f where f.author_api_key_id = k.id or f.deleted_by_api_key_id = k.id
+      )
       and not exists (select 1 from contact c where c.created_by_api_key_id = k.id)
       and not exists (select 1 from change_log c where c.actor_api_key_id = k.id)
       and not exists (

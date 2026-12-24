@@ -8,6 +8,7 @@ import {
   type DealsChoice,
   type DependentsActor,
 } from '../contacts/dependents.ts'
+import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { ownerAllowed } from './scope.ts'
 
 // Сделки, где удаляемый контакт основной (тикет crm-deals/20). Что с ними станет, выбирает
@@ -180,7 +181,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       .updateTable('deal')
       .set({
         deleted_at: sql`(select c.deleted_at from contact c where c.id = ${contactId})`,
-        deleted_by: actor.actorId,
+        ...trashedBy(actor),
       })
       .where('primary_contact_id', '=', contactId)
       .where('deleted_at', 'is', null)
@@ -239,7 +240,7 @@ export const DEAL_CONTACT_DEPENDENTS: ContactDependents = {
       if (blocked) return { refusal: { code: 'STAGE_DELETED', dealId: blocked.id } }
       await actor.db
         .updateTable('deal')
-        .set({ deleted_at: null, deleted_by: null, updated_at: sql`now()` })
+        .set({ ...OUT_OF_TRASH, updated_at: sql`now()` })
         .where('id', 'in', ids)
         .execute()
       for (const deal of together) {

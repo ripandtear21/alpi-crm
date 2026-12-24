@@ -39,6 +39,7 @@ it('общий реестр отката знает поля всех массо
     'lostReasonText',
     'organizationId',
     'ownerId',
+    'participants',
     'pipelineId',
     'primaryContactId',
     'stageId',

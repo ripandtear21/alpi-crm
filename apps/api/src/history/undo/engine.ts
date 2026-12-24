@@ -25,6 +25,7 @@ import type {
   UndoRegistry,
 } from './registry.ts'
 import { countItems, type PlannedItem, writeItems } from './report.ts'
+import { returningFromTrash } from './returning.ts'
 
 // Движок отката операций истории (тикет crm-history/03; .scratch/crm-history/spec.md, «Как идёт
 // откат», «Права»; ADR 0003, 0006). Получает, что откатить (операцию или ключ и период) и кто
@@ -355,6 +356,11 @@ export async function touchedRecords(
 /**
  * Записи операций `operationIds` в порядке отката: touchedRecords, а внутри вида записи одной
  * группы (registry.ts, `units`) — подряд. Порядок считается один раз, при запуске: его хранит задача.
+ *
+ * Контакты и организации, которые откат вернёт из корзины, — раньше всех (тикет
+ * crm-integrations-api/30): сделка в корзине не возвращается, пока там её контакт, а живой не вернуть
+ * контакт или организацию, которых ещё нет. Вместе с контактом возвращаются и его сделки; дойдя до
+ * них, откат видит прежние значения и ничего не меняет.
  */
 export async function orderedRecords(
   trx: Transaction<Database>,
@@ -362,17 +368,22 @@ export async function orderedRecords(
   operationIds: readonly string[],
 ): Promise<RecordRef[]> {
   const refs = await touchedRecords(trx, operationIds)
+  const first: RecordRef[] = []
   const ordered: RecordRef[] = []
   for (const type of new Set(refs.map((ref) => ref.entityType))) {
-    const own = refs.filter((ref) => ref.entityType === type)
-    const units = await registry.get(type)?.units?.(
-      trx,
-      own.map((ref) => ref.entityId),
-      operationIds,
-    )
-    ordered.push(...(units?.flat().map((entityId) => ({ entityType: type, entityId })) ?? own))
+    const ids = refs.filter((ref) => ref.entityType === type).map((ref) => ref.entityId)
+    const units =
+      (await registry.get(type)?.units?.(trx, ids, operationIds)) ?? ids.map((id) => [id])
+    const returning =
+      type === 'contact' || type === 'organization'
+        ? await returningFromTrash(trx, type, ids, operationIds)
+        : new Set<string>()
+    for (const unit of units) {
+      const place = unit.some((id) => returning.has(id)) ? first : ordered
+      place.push(...unit.map((entityId) => ({ entityType: type, entityId })))
+    }
   }
-  return ordered
+  return [...first, ...ordered]
 }
 
 /** Контекст обработчиков: кто откатывает, его права и охват сейчас. */
@@ -463,6 +474,8 @@ function fieldProblem(target: TargetField, state: UndoFieldState | undefined): F
   if (state.unavailable && state.refusal !== undefined) {
     return { reason: 'REFUSED', detail: state.refusal }
   }
+  // Уже как было: сделке вернул контакт его собственный возврат из корзины раньше в этом откате.
+  if (isDeepStrictEqual(state.current, target.before)) return null
   // Значение записали мимо истории (синхронизация Pipedrive): тоже поздняя правка, автора нет.
   if (!isDeepStrictEqual(state.current, target.after)) return { reason: 'CHANGED_AFTER' }
   if (state.refusal !== undefined && !target.settled) {

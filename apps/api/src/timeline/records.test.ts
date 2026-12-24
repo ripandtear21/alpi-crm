@@ -5,7 +5,8 @@ import path from 'node:path'
 import { withProject } from '@alpi/db'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
-import { type FileView, MAX_FILE_BYTES } from '../files/files.ts'
+import type { FileView } from '../files/files.ts'
+import { MAX_FILE_BYTES } from '../files/openapi.ts'
 import { describeOperation } from '../history/operation.ts'
 import type { NoteView } from '../notes/notes.ts'
 import { localDiskStorage } from '../storage/storage.ts'
@@ -340,8 +341,8 @@ describe('заметки, файлы и лента', () => {
       expect(await storedFiles()).toEqual([...before, path.join(projectA, big.id)].sort())
       const list = (await (
         await call(manager1, 'GET', `/v1/deals/${deal}/files`, projectA)
-      ).json()) as FileView[]
-      expect(list.map((f) => f.id)).toEqual([big.id])
+      ).json()) as { data: FileView[] }
+      expect(list.data.map((f) => f.id)).toEqual([big.id])
     })
 
     it('PDF — application/pdf при любом имени; пустой файл и файл без имени — отказ', async () => {

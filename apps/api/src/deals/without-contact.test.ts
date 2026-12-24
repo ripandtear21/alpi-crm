@@ -922,7 +922,7 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
     expect(event.body).toMatchObject({ data: { deal_id: deal.id, contact_id: null } })
   })
 
-  it('ключ API: создаёт сделку без контакта и сам ставит его потом; DELETE и /removal ключу закрыты', async () => {
+  it('ключ API: создаёт сделку без контакта и сам ставит его потом; удаляет контакт, оставив сделку', async () => {
     const roleId = await createRole(h, project, {
       actions: {
         deals: ['view', 'create', 'edit'],
@@ -944,8 +944,22 @@ describe('сделка без контакта (тикет crm-deals/20)', () =>
       }),
     )
     expect(patched.primaryContactId).toBe(contact.id)
-    const closed = await key.call(h.app, 'GET', `/v1/contacts/${contact.id}/removal`, {})
-    expect(closed.status).toBe(403)
+    const url = `/v1/contacts/${contact.id}`
+    const removal = await json(await key.call(h.app, 'GET', `${url}/removal`, {}))
+    expect(removal).toEqual({
+      deals: [{ id: deal.id, title: deal.title }],
+      choices: ['keep'],
+      registrations: 0,
+    })
+    // Сделку в корзину — нельзя: права «сделки: удалять» у роли ключа нет.
+    const trash = `${url}?deals=trash&confirm=${deal.id}`
+    expect((await key.call(h.app, 'DELETE', trash, {})).status).toBe(403)
+    expect((await key.call(h.app, 'DELETE', `${url}?deals=keep`, {})).status).toBe(204)
+    expect(await stored(deal.id)).toEqual({
+      primary: null,
+      remembered: contact.id,
+      trashed: false,
+    })
   })
 
   describe('изоляция проектов', () => {

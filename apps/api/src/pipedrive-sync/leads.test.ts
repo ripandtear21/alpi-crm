@@ -165,6 +165,7 @@ const L_ARCHIVED = '0b6e2f7a-2222-4c1d-9a00-000000000002'
 const L_SECOND = '0b6e2f7a-3333-4c1d-9a00-000000000003'
 const L_CONVERTED = '0b6e2f7a-4444-4c1d-9a00-000000000004'
 const L_LATER_ARCHIVED = '0b6e2f7a-5555-4c1d-9a00-000000000005'
+const L_KEY_TRASHED = '0b6e2f7a-3030-4c1d-9a00-000000000030'
 
 let sync: SyncDatabase
 let alpi: string
@@ -478,6 +479,43 @@ describe('лиды Pipedrive', () => {
         ?.outcome,
     ).toBe('updated')
     expect(await openDealsOf(907)).toEqual([{ id: copy.id, title: `Лід ${L_LATER_ARCHIVED}` }])
+  })
+
+  it('сделку-лид убрал в корзину ключ API — та же версия её не возвращает, новая возвращает и снимает отметку ключа (тикет crm-integrations-api/30)', async () => {
+    const pd = lead(L_KEY_TRASHED, { person_id: 907 })
+    await upsertLead(ctx, pd)
+    const { id } = await leadDeal(L_KEY_TRASHED)
+    const key = await sync.owner
+      .insertInto('api_key')
+      .values({
+        project_id: alpi,
+        name: 'Вигадана інтеграція',
+        secret_hash: 'a'.repeat(64),
+        secret_prefix: 'crm_test',
+        created_by: sync.userId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await sync.owner
+      .updateTable('deal')
+      .set({ deleted_at: new Date(), deleted_by_api_key_id: key.id })
+      .where('id', '=', id)
+      .execute()
+    const mark = () =>
+      sync.owner
+        .selectFrom('deal')
+        .select(['deleted_at', 'deleted_by_api_key_id'])
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow()
+
+    expect((await upsertLead(ctx, pd))[0]?.outcome).toBe('unchanged')
+    expect(await mark()).toEqual({
+      deleted_at: expect.any(Date),
+      deleted_by_api_key_id: key.id,
+    })
+    const newer = lead(L_KEY_TRASHED, { person_id: 907, update_time: T4 })
+    expect((await upsertLead(ctx, newer))[0]?.outcome).toBe('updated')
+    expect(await mark()).toEqual({ deleted_at: null, deleted_by_api_key_id: null })
   })
 
   it('проблемы: персоны нет в CRM — PENDING_LINK, валюта — UNKNOWN_CURRENCY', async () => {

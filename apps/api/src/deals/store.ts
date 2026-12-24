@@ -32,6 +32,8 @@ export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
 /** Валюта новой сделки, если не указана (как в Pipedrive; решено без владельца — подтвердить). */
 export const DEFAULT_CURRENCY: DealCurrency = 'EUR'
 
+/** Роль участника сделки. */
+export const MAX_ROLE_LENGTH = 100
 export const MAX_TITLE_LENGTH = 200
 /**
  * Наибольшая длина причины проигрыша свободным вводом и комментария к проигрышу — после обрезки

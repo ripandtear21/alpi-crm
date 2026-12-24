@@ -111,7 +111,11 @@ describe('сделка без контакта (0077_deal_without_contact)', () 
 
     await migrateToLatest(owner)
     expect(await file()).toBe(was)
-    expect(await row(old)).toEqual({ ...kept, trashed_contact_id: null })
+    expect(await row(old)).toEqual({
+      ...kept,
+      trashed_contact_id: null,
+      deleted_by_api_key_id: null,
+    })
     expect(await row(await deal(null))).toMatchObject({
       primary_contact_id: null,
       trashed_contact_id: null,
