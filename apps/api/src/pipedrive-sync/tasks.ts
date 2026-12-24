@@ -1,11 +1,18 @@
 import { type Database, withProject } from '@alpi/db'
-import { isCalendarDay, noteToPlainText, type TaskPriority } from '@alpi/shared'
+import {
+  isCalendarDay,
+  MAX_TASK_LOCATION_LENGTH,
+  MAX_TASK_NOTE_LENGTH,
+  MAX_TASK_SUBJECT_LENGTH,
+  noteToPlainText,
+  type TaskPriority,
+} from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { atHome, defaultProjectId, type PartyEntity, type PartyHomes } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
-import { STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
+import { replaceUnmappedSection, STANDARD_FIELDS_KEY, writeUnmappedSection } from './fields.ts'
 import { newIssues, PENDING_LINK, type PendingIssues, withIssues } from './issues.ts'
 import { findLinked, type PipedriveIssueKey, raiseIssue, relink, resolveIssue } from './links.ts'
 import {
@@ -62,6 +69,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   `pipedrive_unmapped`; вариант стал понятен — важность дописывает любая версия, и старая
 //   (fillPriority). Важность, которую меняли в CRM, не меняет и новая версия Pipedrive; у копий в
 //   разных проектах — самая поздняя правка (lastEdited).
+// - Место (`location`) — адрес текстом. Место и заметку длиннее прежнего предела прежняя загрузка не
+//   сохранила: та же версия дописывает их (fillLateFields, тикет crm-pipedrive-sync/36).
 // - Удаление в Pipedrive — копии в корзину, их `updated_at` = время удаления: более старая
 //   версия их не вернёт. Задачи в Pipedrive не объединяются.
 // - Проблемы — в транзакции записи (issues.ts), только id и код.
@@ -74,10 +83,6 @@ export const NO_OWNER = 'NO_OWNER'
 
 /** Проблемы задачи в проекте: закрываются, когда задача записана или удалена. */
 const TASK_ISSUE_CODES = [PENDING_LINK, NO_OWNER] as const
-
-/** Пределы столбцов задачи (0036_tasks): тема и заметка. */
-const SUBJECT_MAX = 255
-const NOTE_MAX = 20_000
 
 // Задача Pipedrive v2 (`/api/v2/activities`): только нужные поля (схемы id и времени —
 // pd-schema.ts). `type` — ключ типа (`key_string` типа из `/v1/activityTypes`).
@@ -102,6 +107,11 @@ const activitySchema = z.object({
   marked_as_done_time: timeSchema,
   priority: z.union([z.number(), z.string()]).nullish(),
   note: z.string().nullish(),
+  // Объект адреса; строкой — в ответах v1. Негодное задачи не останавливает.
+  location: z
+    .union([z.string(), z.object({ value: z.string().nullish() })])
+    .nullish()
+    .catch(null),
   is_deleted: z.boolean().nullish(),
   add_time: timeSchema,
   update_time: timeSchema,
@@ -134,6 +144,8 @@ export interface PdTask {
   priority: TaskPriority | null
   /** Заметка задачи текстом (у задачи CRM заметка — текст). */
   note: string | null
+  /** Место: адрес, комната, ссылка на встречу. */
+  location: string | null
   ownerPipedriveId: number | null
   creatorPipedriveId: number | null
   dealPipedriveId: number | null
@@ -185,7 +197,7 @@ export function toTask(raw: unknown, priorities: TaskPriorities = PRIORITY_WORDS
   const unmapped: Record<string, unknown> = {}
   const { createdAt, updatedAt } = pdTimes(ENTITY, pd.id, pd.add_time, pd.update_time)
 
-  const subject = fit(pd.subject ?? '', SUBJECT_MAX)
+  const subject = fit(pd.subject ?? '', MAX_TASK_SUBJECT_LENGTH)
   if (subject.overflow) unmapped.subject = pd.subject
 
   const dueDate = pd.due_date ? calendarDate(pd.due_date) : null
@@ -199,8 +211,11 @@ export function toTask(raw: unknown, priorities: TaskPriorities = PRIORITY_WORDS
   const variant = priorities.find(pd.priority)
   if (variant?.priority === null) unmapped.priority = pd.priority
 
-  const noteText = fit(pd.note ? noteToPlainText(pd.note) : '', NOTE_MAX)
+  const noteText = fit(pd.note ? noteToPlainText(pd.note) : '', MAX_TASK_NOTE_LENGTH)
   if (noteText.overflow) unmapped.note = pd.note
+  const address = typeof pd.location === 'string' ? pd.location : pd.location?.value
+  const location = fit(address ?? '', MAX_TASK_LOCATION_LENGTH)
+  if (location.overflow) unmapped.location = address
   // Лиды — тикет 17: связь с лидом сохраняется, чтобы её не потерять.
   if (pd.lead_id) unmapped.lead_id = pd.lead_id
 
@@ -220,6 +235,7 @@ export function toTask(raw: unknown, priorities: TaskPriorities = PRIORITY_WORDS
     doneAt: pd.done === true ? (pdTime(pd.marked_as_done_time) ?? updatedAt) : null,
     priority: variant?.priority ?? null,
     note: noteText.value,
+    location: location.value,
     ownerPipedriveId: pd.owner_id,
     creatorPipedriveId: pd.creator_user_id,
     dealPipedriveId: pd.deal_id,
@@ -364,6 +380,8 @@ async function taskRow(trx: Transaction<Database>, pipedriveId: number) {
       'deleted_by_api_key_id',
       'organization_id',
       'start_date',
+      'note',
+      'location',
       'priority',
       priorityEditedAt(sql.ref('task.id')).as('priority_edited_at'),
       priorityLeft(sql.ref('task.id'), sql`${String(pipedriveId)}`).as('priority_left'),
@@ -585,6 +603,21 @@ async function clearInventedDate(trx: Transaction<Database>, pd: PdTask, row: Ta
   await writeUnmappedSection(trx, 'task', String(pd.pipedriveId), STANDARD_FIELDS_KEY, left)
 }
 
+/**
+ * Место и длинная заметка, которых прежняя загрузка задаче не записала (место отбрасывала, заметку
+ * обрезала). Только живой задаче и той же версией: правка в CRM сдвигает `updated_at`.
+ */
+async function fillLateFields(trx: Transaction<Database>, pd: PdTask, row: TaskRow) {
+  if (row.note === pd.note && row.location === pd.location) return
+  await trx
+    .updateTable('task')
+    .set({ note: pd.note, location: pd.location })
+    .where('id', '=', row.id)
+    .execute()
+  const pdId = String(pd.pipedriveId)
+  await replaceUnmappedSection(trx, 'task', pdId, STANDARD_FIELDS_KEY, pd.unmapped)
+}
+
 /** Копия задачи, важность которой меняли в CRM последней; не меняли ни у одной — undefined. */
 function lastEdited(copies: readonly (TaskRow | null)[]): TaskRow | undefined {
   const at = (row: TaskRow) => row.priority_edited_at?.getTime() ?? 0
@@ -621,7 +654,10 @@ async function writeTask(
       if (live && same && (await hasOpenIssue(trx, pd.pipedriveId, PENDING_LINK))) {
         await fillPendingLinks(trx, projectId, pd, row, issues)
       }
-      if (live && same) await clearInventedDate(trx, pd, row)
+      if (live && same) {
+        await clearInventedDate(trx, pd, row)
+        await fillLateFields(trx, pd, row)
+      }
       await fillPriority(trx, ctx, pd.pipedriveId, row)
       return { id: row.id, outcome: 'unchanged', current: live }
     }
@@ -683,6 +719,7 @@ async function writeTask(
     priority: (edited ?? standing ?? pd).priority,
     busy: pd.busy,
     note: pd.note,
+    location: pd.location,
     owner_id: owner.ownerId,
     deal_id: dealId,
     organization_id: parties.organizationId,

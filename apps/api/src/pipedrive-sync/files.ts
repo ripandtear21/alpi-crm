@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterRollback, type Database, withProject } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
+import { readExternalUrl } from '../files/external-url.ts'
 import { MAX_FILE_BYTES, readFileName } from '../files/files.ts'
 import { contentTypeSniffer, type FileType } from '../files/sniff.ts'
 import { PipedriveRedirect, type PipedriveSyncClient } from '../pipedrive-filters/client.ts'
@@ -72,10 +73,14 @@ import type { SyncedUser } from './users.ts'
 // - Предел — MAX_FILE_BYTES загрузки CRM: размер из списка, Content-Length или прочитанные байты
 //   больше — не блокирующая проблема FILE_TOO_LARGE, файл остаётся записью-ссылкой. Тело идёт
 //   потоком в хранилище; превышение обрывает поток, недописанный объект хранилище удаляет.
-// - Запись-ссылка — файл, который не скачивается: Google Drive и другие внешние места хранения
-//   (`remote_location` не `s3`), FILE_TOO_LARGE, пустой. Лежит в `pipedrive_unmapped` записи CRM
-//   файла (раздел FILES_KEY: id файла Pipedrive → имя, причина, адрес внешнего файла), рядом с её
-//   ссылкой: очистка корзины (тикет 28) её не стирает, пока запись жива.
+// - Google Drive и другие внешние места хранения (`remote_location` не `s3`) не скачиваются: файл —
+//   строка-ссылка `file.external_url` (crm-deals/23) среди файлов записи, адрес — externalLink. Прежняя
+//   загрузка клала их записью-ссылкой (`remote`): фоновая задача переносит её в строку и убирает
+//   (тикет crm-pipedrive-sync/36).
+// - Запись-ссылка — файл, которого среди файлов записи нет: FILE_TOO_LARGE, пустой, внешний без
+//   адреса, который можно открыть (`no_url`). Лежит в `pipedrive_unmapped` записи CRM файла (раздел
+//   FILES_KEY: id файла Pipedrive → имя, причина, адрес), рядом с её ссылкой: очистка корзины (тикет
+//   28) её не стирает, пока запись жива.
 // - Запись — withSyncProject: deal_touch не сдвигает «Час оновлення» сделки; событий и журнала
 //   нет. Перед каждым файлом — список проектов зеркала заново, и в транзакции записи — флаг
 //   зеркала проекта ещё раз: проект, вышедший из зеркала за время запуска, записей не получает.
@@ -120,9 +125,6 @@ export const FILE_TOO_LARGE = 'FILE_TOO_LARGE'
  */
 export const FILES_REDIRECT = 'FILES_REDIRECT'
 
-/** Длиннее — адрес внешнего файла в запись-ссылку не пишется. */
-const MAX_URL_LENGTH = 2000
-
 /** Заметок, ждущих картинки, за одно чтение базы. */
 const NOTES_BATCH = 200
 
@@ -146,6 +148,7 @@ const fileSchema = z.object({
   name: z.string().nullish(),
   file_size: z.number().nonnegative().nullish(),
   remote_location: z.string().nullish(),
+  remote_id: z.string().nullish().catch(null),
   url: z.string().nullish(),
   add_time: timeSchema,
   active_flag: z.boolean().nullish(),
@@ -166,7 +169,7 @@ export interface PdFile {
   size: number | null
   /** Внешнее место хранения (`remote_location`, не `s3`): файл не скачивается. */
   remote: string | null
-  /** Адрес внешнего файла (только https, только для записи-ссылки; не запрашивается). */
+  /** Адрес внешнего файла для строки-ссылки (externalLink; не запрашивается); нет — null. */
   url: string | null
   createdAt: Date | null
   deleted: boolean
@@ -190,20 +193,28 @@ export function toPdFile(raw: unknown): PdFile | null {
     name: readFileName(pd.file_name ?? pd.name ?? undefined) ?? `pipedrive-${pd.id}`,
     size: pd.file_size ?? null,
     remote,
-    url: remote === null ? null : httpsUrl(pd.url),
+    url: remote === null ? null : externalLink(remote, pd.url, pd.remote_id),
     createdAt: pdTime(pd.add_time),
     deleted: pd.active_flag === false,
   }
 }
 
-/** Адрес https не длиннее MAX_URL_LENGTH; иначе null. */
-function httpsUrl(raw: string | null | undefined): string | null {
-  if (!raw || raw.length > MAX_URL_LENGTH) return null
-  try {
-    return new URL(raw).protocol === 'https:' ? raw : null
-  } catch {
-    return null
-  }
+/**
+ * Адрес, по которому менеджер откроет внешний файл: `url` по правилу файлов-ссылок CRM
+ * (readExternalUrl). В примерах API у файла Google `url` — скачивание через сам Pipedrive
+ * (`…pipedrive.com/v1/files/123/download`), без токена оно не открывается: тогда адрес — по
+ * `remote_id`. Другого адреса нет — null.
+ */
+function externalLink(
+  remote: string,
+  url: string | null | undefined,
+  remoteId: string | null | undefined,
+): string | null {
+  const href = readExternalUrl(url)
+  if (href !== undefined && !/(^|\.)pipedrive\.com$/.test(new URL(href).hostname)) return href
+  return remote.startsWith('google') && /^[\w-]{1,200}$/.test(remoteId ?? '')
+    ? `https://drive.google.com/open?id=${remoteId}`
+    : null
 }
 
 // ─── Куда пишется файл ───────────────────────────────────────────────────────────────────────
@@ -373,7 +384,8 @@ async function inMirror(trx: Transaction<Database>, projectId: string): Promise<
 /**
  * Файл Pipedrive `pdFileId` уже перенесён в проект `projectId`: есть ссылка `file` (файл мог уйти
  * в корзину или быть удалён в CRM — заново не скачивается) или запись-ссылка у любой записи
- * проекта (файл сделки, он же картинка заметки, — одна запись-ссылка, не две).
+ * проекта (файл сделки, он же картинка заметки, — одна запись-ссылка, не две). Прежняя
+ * запись-ссылка `remote` — ещё не перенесённый: её место — строка файла.
  */
 async function alreadyDone(
   ctx: FilesContext,
@@ -385,14 +397,41 @@ async function alreadyDone(
     const row = await trx
       .selectFrom('pipedrive_unmapped')
       .select('id')
-      .where(sql<boolean>`data -> ${FILES_KEY}::text ? ${String(pdFileId)}::text`)
+      .where(
+        sql<boolean>`data -> ${FILES_KEY}::text -> ${String(pdFileId)}::text ->> 'reason' <> 'remote'`,
+      )
       .executeTakeFirst()
     return row !== undefined
   })
 }
 
-/** Почему файл остался записью-ссылкой. */
-export type LinkReason = 'remote' | 'too_large' | 'empty'
+/**
+ * Почему файл остался записью-ссылкой; `no_url` — внешний, а открыть его негде. Причину `remote`
+ * (внешний) писала прежняя загрузка: такие записи задача переносит в строки файлов.
+ */
+export type LinkReason = 'no_url' | 'too_large' | 'empty'
+
+/** Файлы с прежними записями-ссылками `remote` в проекте транзакции. */
+async function remoteLinks(trx: Transaction<Database>): Promise<number[]> {
+  const { rows } = await sql<{ id: string }>`
+    select distinct f.key as id
+    from pipedrive_unmapped u, jsonb_each(u.data -> ${FILES_KEY}::text) f
+    where jsonb_typeof(u.data -> ${FILES_KEY}::text) = 'object' and f.value ->> 'reason' = 'remote'
+  `.execute(trx)
+  return rows.map((row) => Number(row.id)).sort((a, b) => b - a)
+}
+
+/** Убирает прежнюю запись-ссылку `remote` файла: он перенесён. */
+async function dropRemoteLink(trx: Transaction<Database>, pdFileId: number): Promise<void> {
+  const id = sql`${String(pdFileId)}::text`
+  await sql`
+    update pipedrive_unmapped set updated_at = now(), data = case
+      when (data -> ${FILES_KEY}::text) - ${id} = '{}'::jsonb then data - ${FILES_KEY}::text
+      else data #- array[${FILES_KEY}::text, ${id}]
+    end
+    where data -> ${FILES_KEY}::text -> ${id} ->> 'reason' = 'remote'
+  `.execute(trx)
+}
 
 /**
  * Запись-ссылка файла `pd` у записи `target` (раздел FILES_KEY её строки `pipedrive_unmapped`;
@@ -408,7 +447,7 @@ async function writeLink(
   const entry = JSON.stringify({
     name: pd.name,
     reason,
-    ...(pd.remote === null ? {} : { remote: pd.remote, url: pd.url }),
+    ...(pd.remote === null ? {} : { remote: pd.remote }),
     ...(pd.size === null ? {} : { size: pd.size }),
   })
   const files = sql`jsonb_build_object(${String(pd.pipedriveId)}::text, ${entry}::jsonb)`
@@ -494,7 +533,7 @@ async function download(
 }
 
 /**
- * Строка `file` и ссылка `file` для скачанного объекта — транзакция проекта записи с флагом
+ * Строка `file` и ссылка `file` для скачанного объекта `content` или внешнего адреса — транзакция проекта записи с флагом
  * синхронизации. Перед записью — флаг зеркала проекта и живая запись (FOR SHARE: её не сольют и не
  * уберут в корзину до конца транзакции). Ссылка уже есть — `exists`.
  */
@@ -502,12 +541,14 @@ async function writeFile(
   ctx: FilesContext,
   target: FileTarget,
   pd: PdFile,
-  stored: Stored,
+  content: Stored | { externalUrl: string },
   authorId: string,
-): Promise<'downloaded' | 'exists' | 'no_target' | 'no_mirror'> {
+): Promise<'written' | 'exists' | 'no_target' | 'no_mirror'> {
+  const stored = 'key' in content ? content : null
+  const id = stored?.id ?? randomUUID()
   return withSyncProject(ctx.db, target.projectId, async (trx) => {
     // Не в catch вокруг: оборвалась сама фиксация — строка могла записаться, и объект ей нужен.
-    afterRollback(trx, () => ctx.storage.delete(stored.key))
+    if (stored) afterRollback(trx, () => ctx.storage.delete(stored.key))
     if (!(await inMirror(trx, target.projectId))) return 'no_mirror'
     const alive = await trx
       .selectFrom(COLUMN_TABLE[target.column])
@@ -521,28 +562,29 @@ async function writeFile(
     await trx
       .insertInto('file')
       .values({
-        id: stored.id,
+        id,
         project_id: target.projectId,
         deal_id: target.column === 'deal_id' ? target.recordId : null,
         contact_id: target.column === 'contact_id' ? target.recordId : null,
         organization_id: target.column === 'organization_id' ? target.recordId : null,
         name: pd.name,
-        content_type: stored.contentType,
-        size: stored.size,
-        storage_key: stored.key,
+        content_type: stored?.contentType ?? null,
+        size: stored?.size ?? null,
+        storage_key: stored?.key ?? null,
+        external_url: 'externalUrl' in content ? content.externalUrl : null,
         author_id: authorId,
       })
       .execute()
-    await link(trx, 'file', stored.id, pd.pipedriveId)
+    await link(trx, 'file', id, pd.pipedriveId)
     if (pd.createdAt !== null) {
-      await applySourceTimes(trx, 'file', stored.id, { created_at: pd.createdAt })
+      await applySourceTimes(trx, 'file', id, { created_at: pd.createdAt })
     }
-    return 'downloaded'
+    return 'written'
   })
 }
 
 /**
- * Исход переноса файла: `downloaded` — скачан и записан; `link` — запись-ссылка; `exists` — уже
+ * Исход переноса файла: `downloaded` — скачан и записан; `link` — строка-ссылка или запись-ссылка; `exists` — уже
  * перенесён; `no_target` — не к чему привязать; `deleted` — удалён в Pipedrive; `not_found` —
  * Pipedrive его больше не отдаёт; `no_mirror` — проект вышел из зеркала; `not_note_file` —
  * картинка заметки указывает на чужой файл (belongsToNote), не переносится.
@@ -564,8 +606,8 @@ const isSettled = (outcome: FileOutcome): outcome is SettledOutcome =>
   outcome === 'deleted' || outcome === 'not_found' || outcome === 'no_target'
 
 /**
- * Перенос файла `pd` к записи `target`: внешний, больше предела или пустой — запись-ссылка; иначе
- * скачивание и запись. Уже перенесён ли файл (alreadyDone), проверяет вызывающий — до запроса
+ * Перенос файла `pd` к записи `target`: внешний — строка-ссылка, больше предела или пустой —
+ * запись-ссылка; иначе скачивание и запись. Уже перенесён ли файл (alreadyDone), проверяет вызывающий — до запроса
  * Pipedrive; транзакция записи проверяет ссылку ещё раз. Автор не сопоставлен — FileRefused
  * UNKNOWN_USER (до скачивания: токены не тратятся).
  */
@@ -577,13 +619,21 @@ export async function transferFile(
 ): Promise<FileOutcome> {
   const linkAs = async (reason: LinkReason): Promise<FileOutcome> =>
     (await writeLink(ctx, target, pd, reason)) ? 'link' : 'no_mirror'
-  if (pd.remote !== null) return linkAs('remote')
-  if (pd.size !== null && pd.size > MAX_FILE_BYTES) return linkAs('too_large')
+  if (pd.remote !== null && pd.url === null) return linkAs('no_url')
+  if (pd.remote === null && pd.size !== null && pd.size > MAX_FILE_BYTES) return linkAs('too_large')
   const authorId =
     pd.authorPipedriveId === null
       ? null
       : await authorMember(ctx, target.projectId, pd.authorPipedriveId)
   if (authorId === null) throw new FileRefused('UNKNOWN_USER')
+  // Запись ушла в корзину за время скачивания: файл ждёт её, как файл без копии записи, — отказ
+  // PENDING_LINK и повтор; восстановленная из корзины запись файл получит.
+  const waiting = () => new FileRefused('PENDING_LINK')
+  if (pd.url !== null) {
+    const outcome = await writeFile(ctx, target, pd, { externalUrl: pd.url }, authorId)
+    if (outcome === 'no_target') throw waiting()
+    return outcome === 'written' ? 'link' : outcome
+  }
   let stored: Awaited<ReturnType<typeof download>>
   try {
     stored = await download(ctx, client, target.projectId, pd)
@@ -594,10 +644,9 @@ export async function transferFile(
   if (stored === 'too_large') return linkAs('too_large')
   if (stored === 'empty') return linkAs('empty')
   const outcome = await writeFile(ctx, target, pd, stored, authorId)
-  if (outcome !== 'downloaded') await ctx.storage.delete(stored.key)
-  // Запись ушла в корзину за время скачивания: файл ждёт её, как файл без копии записи, — отказ
-  // PENDING_LINK и повтор; восстановленная из корзины запись файл получит.
-  if (outcome === 'no_target') throw new FileRefused('PENDING_LINK')
+  if (outcome === 'written') return 'downloaded'
+  await ctx.storage.delete(stored.key)
+  if (outcome === 'no_target') throw waiting()
   return outcome
 }
 
@@ -724,7 +773,7 @@ async function transferred(
           select l.external_id as id from external_link l
             join file f on f.id::text = l.entity_id and f.project_id = l.project_id
             where l.entity_type = 'file' and l.source = ${PIPEDRIVE_SOURCE}
-          union all
+          union
           select k from pipedrive_unmapped u,
             jsonb_object_keys(case when jsonb_typeof(u.data -> ${FILES_KEY}::text) = 'object'
               then u.data -> ${FILES_KEY}::text else '{}'::jsonb end) k
@@ -1031,6 +1080,18 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   }
 
   /**
+   * Файл с прежней записью-ссылкой `remote` в проекте `projectId`: строкой-ссылкой к своей записи
+   * (автора прежняя запись не хранит — файл читается заново), затем запись убирается.
+   */
+  async function fromRemoteLink(id: number, projectId: string): Promise<FileOutcome> {
+    const outcome = await byId(id)
+    if (outcome === 'link' || outcome === 'exists') {
+      await withSyncProject(db, projectId, (trx) => dropRemoteLink(trx, id))
+    }
+    return outcome
+  }
+
+  /**
    * Картинка заметки `note`: файл этой заметки или той же записи Pipedrive (belongsToNote) — к
    * записи заметки в её проекте; чужой — `not_note_file` до скачивания. Уже перенесён в проект
    * заметки — без запроса Pipedrive.
@@ -1116,6 +1177,16 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
 
     // 2. Повтор: оборванные и не перенесённые прошлыми запусками.
     for (const id of start.retry) await attempt(id, undefined, () => byId(id))
+
+    // Внешние файлы, которые прежняя загрузка оставила записями-ссылками.
+    for (const projectId of [...projects].sort()) {
+      const { failures, settled } = await filesState(db)
+      for (const id of await withProject(db, projectId, remoteLinks)) {
+        const key = String(id)
+        if ((failures[key]?.attempts ?? 0) >= HISTORY_MAX_ATTEMPTS || key in settled) continue
+        await attempt(id, undefined, () => fromRemoteLink(id, projectId))
+      }
+    }
 
     // 3. Новые и изменённые файлы с прошлого запуска; первый запуск — всё старое пройдёт проход.
     if (start.since !== null) {

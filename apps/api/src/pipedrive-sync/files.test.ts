@@ -21,6 +21,7 @@ import {
   type FilesJobOptions,
   filesState,
   runFiles,
+  toPdFile,
   updateFilesState,
 } from './files.ts'
 import {
@@ -272,6 +273,16 @@ function storedObjects(): string[] {
   return out.sort()
 }
 
+/** Ключи объектов по строкам `file`; у файлов-ссылок объекта нет. */
+async function storageKeys() {
+  const rows = await owner
+    .selectFrom('file')
+    .select('storage_key')
+    .where('storage_key', 'is not', null)
+    .execute()
+  return rows.map((r) => r.storage_key).sort()
+}
+
 function options(extra: Partial<FilesJobOptions> = {}): FilesJobOptions {
   const now = extra.now ?? (() => NOW)
   return {
@@ -437,7 +448,7 @@ function bigStream(id: number, chunks: number): ReadableStream<Uint8Array> {
 describe('файлы Pipedrive: перенос фоном', () => {
   let first: Awaited<ReturnType<typeof runFiles>>
 
-  it('файл сделки скачан: байты совпадают, строка file с автором и датой из Pipedrive; Google Drive — запись-ссылка без скачивания', async () => {
+  it('файл сделки скачан: байты совпадают, строка file с автором и датой из Pipedrive; Google Drive — строка-ссылка без скачивания', async () => {
     first = await runFiles(options())
     expect(first.status, logs.join('\n')).toBe('done')
     expect(first.failed).toEqual([])
@@ -466,18 +477,22 @@ describe('файлы Pipedrive: перенос фоном', () => {
       Buffer.from(pdfBytes(5001)),
     )
 
-    // Google Drive — запись-ссылка у сделки, без скачивания и без строки file.
-    expect(await fileOf(5002)).toEqual([])
-    expect(downloads(5002)).toBe(0)
-    expect(await linksOf(alpi, 'deal', 1001)).toEqual({
-      '5002': {
+    // Google Drive — строка-ссылка среди файлов сделки, без скачивания и без записи-ссылки.
+    expect(await fileOf(5002)).toMatchObject([
+      {
+        project_id: alpi,
+        deal_id: deal,
         name: 'Презентація',
-        reason: 'remote',
-        remote: 'googledocs',
-        url: 'https://docs.google.com/document/d/vygadanyi/edit',
-        size: 0,
+        external_url: 'https://docs.google.com/document/d/vygadanyi/edit',
+        storage_key: null,
+        content_type: null,
+        size: null,
+        author_id: author.id,
+        created_at: file?.created_at,
       },
-    })
+    ])
+    expect(downloads(5002)).toBe(0)
+    expect(await linksOf(alpi, 'deal', 1001)).toBeNull()
     // Токен — только в заголовке и только хосту API; адрес Google Drive не запрашивался.
     expect(seen.every((r) => r.host === API_HOST && r.token === LOAD_TOKEN)).toBe(true)
   })
@@ -494,8 +509,7 @@ describe('файлы Pipedrive: перенос фоном', () => {
     const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
     for (const key of objects) expect(key).toMatch(new RegExp(`^${uuid}/${uuid}$`))
     // Объект — ровно у каждой строки file, лишних нет (и от файлов больше предела).
-    const rows = await owner.selectFrom('file').select('storage_key').execute()
-    expect(objects).toEqual(rows.map((r) => r.storage_key).sort())
+    expect(objects).toEqual(await storageKeys())
   })
 
   it('файл больше предела — FILE_TOO_LARGE, ссылка вместо файла (по списку, по Content-Length, по прочитанным байтам)', async () => {
@@ -604,8 +618,8 @@ describe('файлы Pipedrive: перенос фоном', () => {
   it('ход для страницы состояния: done — перенесённые (скачанные и ссылки), total — не меньше', async () => {
     const state = await filesState(app)
     const files = await owner.selectFrom('file').select('id').execute()
-    // Ссылки: 5002 (Google Drive), 5007–5009 (больше предела).
-    expect(state.done).toBe(files.length + 4)
+    // Записи-ссылки: 5007–5009 (больше предела); Google Drive — строка file.
+    expect(state.done).toBe(files.length + 3)
     expect(state.total).toBe(pdFiles.size)
     expect(state.complete).toBe(true)
     const row = await owner
@@ -712,8 +726,7 @@ describe('файлы Pipedrive: перенос фоном', () => {
       expect(await fileOf(5402)).toEqual([])
       expect(downloads(5402)).toBe(0)
       expect((await fileOf(5403))[0]?.project_id).toBe(franch)
-      const rows = await owner.selectFrom('file').select('storage_key').execute()
-      expect(storedObjects()).toEqual(rows.map((r) => r.storage_key).sort())
+      expect(storedObjects()).toEqual(await storageKeys())
     } finally {
       onDownload = null
       await owner
@@ -743,8 +756,7 @@ describe('файлы Pipedrive: перенос фоном', () => {
       expect(run.status).toBe('done')
       expect(downloads(5601)).toBe(1)
       expect(await fileOf(5601)).toEqual([])
-      const rows = await owner.selectFrom('file').select('storage_key').execute()
-      expect(storedObjects()).toEqual(rows.map((r) => r.storage_key).sort())
+      expect(storedObjects()).toEqual(await storageKeys())
       // Не «пройден»: отказ PENDING_LINK и повтор, как у файла без копии записи.
       const state = await filesState(app)
       expect(state.settled['5601']).toBeUndefined()
@@ -1008,20 +1020,78 @@ describe('файлы Pipedrive: доработка круга 1', () => {
     expect((row?.data as Record<string, unknown> | undefined)?.standard_fields).toBeUndefined()
   })
 
+  it('внешний файл: адрес — по общему правилу https, у файла Google без него — по remote_id; открыть негде — no_url', async () => {
+    const remote = (id: number, extra: Record<string, unknown>) =>
+      toPdFile(pdFile(id, { remote_location: 'googledocs', ...extra }))?.url
+    const own = `https://${API_HOST}/v1/files/1/download`
+    expect(remote(1, { url: 'https://docs.google.com/document/d/a/edit' })).toBe(
+      'https://docs.google.com/document/d/a/edit',
+    )
+    expect(remote(1, { url: own, remote_id: 'gdoc_1-a' })).toBe(
+      'https://drive.google.com/open?id=gdoc_1-a',
+    )
+    // Имя в адресе, http и чужой remote_id ссылкой не становятся.
+    for (const url of ['https://docs.google.com@example.com/a', 'http://example.com/a', own]) {
+      expect(remote(1, { url, remote_id: 'a/../b' })).toBeNull()
+    }
+    expect(remote(1, { url: own, remote_id: 'x', remote_location: 'dropbox' })).toBeNull()
+
+    pdFiles.set(7302, pdFile(7302, { deal_id: 1001, remote_location: 'dropbox', url: own }))
+    await fresh({ complete: true, retry: [7302] })
+    await runFiles(options({ now: () => DAY_6 }))
+    expect(await fileOf(7302)).toEqual([])
+    expect(await linksOf(alpi, 'deal', 1001)).toMatchObject({
+      '7302': { reason: 'no_url', remote: 'dropbox' },
+    })
+  })
+
+  it('запись-ссылка прежней загрузки становится строкой-ссылкой один раз; остальные записи остаются', async () => {
+    pdFiles.set(
+      7303,
+      pdFile(7303, {
+        deal_id: 1001,
+        remote_location: 'googledocs',
+        url: 'https://docs.google.com/document/d/davnii/edit',
+      }),
+    )
+    const entry = { name: 'Давній', remote: 'googledocs', url: 'https://example.com/a', size: 0 }
+    const files = { '7303': { ...entry, reason: 'remote' }, '7304': { ...entry, reason: 'empty' } }
+    await sql`
+      insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
+      values (${alpi}, 'deal', '1001', ${JSON.stringify({ [FILES_KEY]: files, custom: { a: 1 } })}::jsonb)
+      on conflict (project_id, entity_type, entity_id) do update set data = excluded.data
+    `.execute(owner)
+    await fresh({ complete: true })
+    for (let pass = 1; pass <= 2; pass++) {
+      const run = await runFiles(options({ now: () => DAY_6 }))
+      expect(run.files).toEqual(pass === 1 ? { link: 1 } : {})
+      expect(await fileOf(7303)).toMatchObject([
+        { external_url: 'https://docs.google.com/document/d/davnii/edit' },
+      ])
+      expect(await linksOf(alpi, 'deal', 1001)).toEqual({ '7304': files['7304'] })
+    }
+    // Обрыв между строкой файла и уборкой записи: следующий запуск только убирает.
+    await sql`
+      update pipedrive_unmapped set data = data || ${JSON.stringify({ [FILES_KEY]: files })}::jsonb
+      where project_id = ${alpi} and entity_type = 'deal' and entity_id = '1001'
+    `.execute(owner)
+    expect((await runFiles(options({ now: () => DAY_6 }))).files).toEqual({ exists: 1 })
+    expect(await fileOf(7303)).toHaveLength(1)
+    expect(await linksOf(alpi, 'deal', 1001)).toEqual({ '7304': files['7304'] })
+  })
+
   it('запись-ссылка файла заметки переживает пересборку заметки и запись заметки опросом', async () => {
     pdFiles.set(
       7301,
       pdFile(7301, {
         deal_id: null,
         note_id: 4003,
-        remote_location: 'googledocs',
-        url: 'https://docs.google.com/document/d/zamitka/edit',
-        file_size: 0,
+        file_size: MAX_FILE_BYTES + 1,
       }),
     )
     await fresh({ complete: true, retry: [7301] })
     await runFiles(options({ now: () => DAY_6 }))
-    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'remote' } })
+    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'too_large' } })
 
     // Заметка снова ждёт картинку (уже перенесённую) — пересборка снимает только исходный HTML.
     await pendingNote(alpi, 4003, [NOTE_IMAGE_FILE])
@@ -1035,7 +1105,7 @@ describe('файлы Pipedrive: доработка круга 1', () => {
       .where('entity_id', '=', '4003')
       .executeTakeFirstOrThrow()
     expect(Object.keys(row.data as object)).toEqual([FILES_KEY])
-    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'remote' } })
+    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'too_large' } })
 
     // Опрос записывает новую версию заметки без картинок — запись-ссылка остаётся.
     const users = await syncedUsers(app, options().client(1000))
@@ -1045,7 +1115,7 @@ describe('файлы Pipedrive: доработка круга 1', () => {
       update_time: '2026-12-19 08:30:00',
     }
     await upsertNote({ db: app, users, projects: new Set([alpi, franch]) }, raw)
-    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'remote' } })
+    expect(await linksOf(alpi, 'note', 4003)).toMatchObject({ '7301': { reason: 'too_large' } })
   })
 
   it('файл уже записан ссылкой у сделки — картинка той же заметки проекта: без запроса и без второй записи-ссылки', async () => {
@@ -1053,14 +1123,12 @@ describe('файлы Pipedrive: доработка круга 1', () => {
       7961,
       pdFile(7961, {
         deal_id: 1009,
-        remote_location: 'googledocs',
-        url: 'https://docs.google.com/document/d/ugoda/edit',
-        file_size: 0,
+        file_size: MAX_FILE_BYTES + 1,
       }),
     )
     await fresh({ complete: true, retry: [7961] })
     await runFiles(options({ now: () => DAY_6 }))
-    expect(await linksOf(alpi, 'deal', 1009)).toMatchObject({ '7961': { reason: 'remote' } })
+    expect(await linksOf(alpi, 'deal', 1009)).toMatchObject({ '7961': { reason: 'too_large' } })
     const asked = gets(7961)
     await pendingNote(alpi, 4009, [7961])
     await fresh({ complete: true })
