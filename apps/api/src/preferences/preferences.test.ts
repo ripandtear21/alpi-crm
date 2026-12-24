@@ -218,11 +218,12 @@ describe('личные настройки по сессии', () => {
     const frank = await h.signIn()
     const grace = await h.signIn()
     for (const user of [frank, grace]) await h.addMember(projectUk, user.id)
-    await h.addMember(projectRu, frank.id)
+    const projectNewYork = (await h.createProject(admin, 'Інший пояс')).id
+    await h.addMember(projectNewYork, frank.id)
     await h.owner
       .updateTable('project')
       .set({ timezone: 'America/New_York' })
-      .where('id', '=', projectRu)
+      .where('id', '=', projectNewYork)
       .execute()
 
     expect(setting(await read(frank, projectUk))).toEqual([null, null, 'Europe/Kyiv'])
@@ -234,9 +235,9 @@ describe('личные настройки по сессии', () => {
       'Europe/Kyiv',
     ])
     // Личный — один, пояс проекта — свой у каждого; без проекта и в чужом его нет.
-    expect(setting(await read(device, projectRu))[2]).toBe('America/New_York')
+    expect(setting(await read(device, projectNewYork))[2]).toBe('America/New_York')
     expect(setting(await read(device))).toEqual(['Europe/Madrid', 'Asia/Tokyo', null])
-    expect(setting(await read(grace, projectRu))).toEqual([null, null, null])
+    expect(setting(await read(grace, projectNewYork))).toEqual([null, null, null])
     expect(setting(await read(grace, 'not-a-uuid'))[2]).toBeNull()
 
     // Браузер ещё называет Киев прежним именем.

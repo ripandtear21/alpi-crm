@@ -115,9 +115,9 @@ describe('личный часовой пояс (0092_personal_time_zone)', () =>
       await expect(set({ time_zone_offered: value })).rejects.toThrow(
         /user_preference_time_zone_offered_valid/,
       )
-      await expect(
-        sql`update bulk_job set time_zone = ${value}`.execute(owner),
-      ).rejects.toThrow(/bulk_job_time_zone_valid/)
+      await expect(sql`update bulk_job set time_zone = ${value}`.execute(owner)).rejects.toThrow(
+        /bulk_job_time_zone_valid/,
+      )
     }
   })
 

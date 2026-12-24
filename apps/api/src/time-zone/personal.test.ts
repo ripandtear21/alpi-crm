@@ -26,6 +26,10 @@ const TOKYO = 'Asia/Tokyo'
  */
 const NOW = '2026-12-03T22:30:00.000Z'
 
+/** Полночь 3 и 4 грудня в Киеве. */
+const DAY_3 = '2026-12-02T22:00:00.000Z'
+const DAY_4 = '2026-12-03T22:00:00.000Z'
+
 /** Задачи: дата и время часами проекта; без времени — на день. По каждой — ещё и сделка. */
 const TASKS = {
   день3: ['2026-12-03'],
@@ -257,7 +261,8 @@ describe('день смотрящего', () => {
       '%s: сьогодні, завтра, прострочено — периодом, датами и фильтром',
       async (timeZone, expected) => {
         await zone(timeZone)
-        const list = async (query: string) => names((await get(`/v1/tasks?limit=200&${query}`)).data)
+        const list = async (query: string) =>
+          names((await get(`/v1/tasks?limit=200&${query}`)).data)
         expect(sorted(await list('period=today'))).toEqual(sorted(expected.today))
         expect(sorted(await list('period=tomorrow'))).toEqual(sorted(expected.tomorrow))
         expect(sorted(await list('overdue=true'))).toEqual(sorted(expected.overdue))
@@ -266,12 +271,15 @@ describe('день смотрящего', () => {
         // «З — по» — дни смотрящего: «сьогодні» у Киева и Токио — 4-е, у остальных — 3-е.
         const day = timeZone === KYIV || timeZone === TOKYO ? '2026-12-04' : '2026-12-03'
         expect(sorted(await list(`from=${day}&to=${day}`))).toEqual(sorted(expected.today))
-        const relative = (value: string) =>
-          `filter=${q({ and: [{ field: 'startDate', op: 'eq', value: { relative: value } }] })}`
-        expect(sorted(await list(relative('today')))).toEqual(sorted(expected.today))
-        expect(sorted(await list(relative('tomorrow')))).toEqual(sorted(expected.tomorrow))
-        // Точная дата в фильтре — день проекта, у всех один.
-        const exact = `filter=${q({ and: [{ field: 'startDate', op: 'eq', value: '2026-12-04' }] })}`
+        for (const field of ['startDate', 'endDate']) {
+          // У задачи со временем без времени конца конец — в её же день.
+          const relative = (value: string) =>
+            `filter=${q({ and: [{ field, op: 'eq', value: { relative: value } }] })}`
+          expect(sorted(await list(relative('today'))), field).toEqual(sorted(expected.today))
+          expect(sorted(await list(relative('tomorrow'))), field).toEqual(sorted(expected.tomorrow))
+        }
+        // Точная дата в фильтре — день проекта, у всех один: клиент шлёт его полночь.
+        const exact = `filter=${q({ and: [{ field: 'startDate', op: 'eq', value: DAY_4 }] })}`
         expect(sorted(await list(exact))).toEqual(sorted(EXPECTED[KYIV]?.today ?? []))
         // Отметка строки — то же условие, что `overdue=true`.
         const { data } = await get('/v1/tasks?limit=200')
@@ -397,9 +405,9 @@ describe('день смотрящего', () => {
         const filter = q({
           and: [{ field: 'nextTaskDate', op: 'eq', value: { relative: 'tomorrow' } }],
         })
-        expect(
-          sorted(names((await get(`/v1/deals?${all}&filter=${filter}`)).data)),
-        ).toEqual(sorted(EXPECTED[timeZone]?.tomorrow ?? []))
+        expect(sorted(names((await get(`/v1/deals?${all}&filter=${filter}`)).data))).toEqual(
+          sorted(EXPECTED[timeZone]?.tomorrow ?? []),
+        )
       },
     )
 
@@ -414,15 +422,31 @@ describe('день смотрящего', () => {
     )
 
     it('поля самой сделки: момент — по дню смотрящего, просто дата — его сегодняшнее число, точная — у всех одна', async () => {
+      const group = await json<{ id: string }>(
+        admin.api('POST', '/v1/field-groups', {
+          project,
+          body: { entity: 'deal', nameUk: 'Пояси' },
+        }),
+        201,
+      )
+      await json(
+        admin.api('POST', '/v1/fields', {
+          project,
+          body: { groupId: group.id, nameUk: 'День', nameRu: 'День', code: 'zday', type: 'date' },
+        }),
+        201,
+      )
       const contact = await insertContact('Богдан', new Date('2026-12-03T22:10:00Z'))
-      // 22:10Z — в Киеве уже 4-е, в Нью-Йорке и Мадриде ещё 3-е; 04:10Z — в Киеве 4-е, там — 3-е и 4-е.
+      // 22:10Z — в Киеве уже 4-е, в Нью-Йорке ещё 3-е; 20:00Z — 3-е у обоих.
       const late = await insertDeal('пізня', contact, {
         created_at: new Date('2026-12-03T22:10:00Z'),
         expected_close_date: '2026-12-03',
+        custom: JSON.stringify({ zday: '2026-12-03' }),
       })
       const early = await insertDeal('рання', contact, {
         created_at: new Date('2026-12-03T20:00:00Z'),
         expected_close_date: '2026-12-04',
+        custom: JSON.stringify({ zday: '2026-12-04' }),
       })
       const won = await insertDeal('виграна', contact, {
         status: 'won',
@@ -439,21 +463,53 @@ describe('день смотрящего', () => {
       try {
         expect(await today('createdAt')).toEqual([late])
         expect(await today('expectedCloseDate')).toEqual([early])
+        expect(await today('custom.zday')).toEqual([early])
         expect(await today('wonAt')).toEqual([])
         await zone(NEW_YORK)
         expect(sorted(await today('createdAt'))).toEqual(sorted([late, early]))
         expect(await today('expectedCloseDate')).toEqual([late])
+        expect(await today('custom.zday')).toEqual([late])
         expect(await today('wonAt')).toEqual([won])
         for (const timeZone of [null, NEW_YORK, TOKYO]) {
           await zone(timeZone)
-          expect(await found({ field: 'createdAt', op: 'eq', value: '2026-12-04' })).toEqual([late])
-          expect(await found({ field: 'wonAt', op: 'eq', value: '2026-12-03' })).toEqual([won])
+          expect(await found({ field: 'createdAt', op: 'eq', value: DAY_4 })).toEqual([late])
+          expect(await found({ field: 'wonAt', op: 'eq', value: DAY_3 })).toEqual([won])
         }
       } finally {
         await h.owner.deleteFrom('deal').where('id', 'in', [late, early, won]).execute()
         await h.owner.deleteFrom('contact').where('id', '=', contact).execute()
       }
     })
+  })
+
+  it('«час неактивності» — в поясе проекта и у человека со своим поясом', async () => {
+    const contact = await insertContact('Галина')
+    await h.owner.updateTable('stage').set({ rotting_days: 3 }).where('id', '=', stage).execute()
+    // Три дня назад у Киева — 12:00Z, а у Нью-Йорка, где между ними перевели часы, — 13:00Z.
+    const deal = await insertDeal('забута', contact, {
+      created_at: new Date('2026-03-01T10:00:00Z'),
+      updated_at: new Date('2026-03-07T12:30:00Z'),
+    })
+    const filter = q({ and: [{ field: 'updatedAt', op: 'lt', value: { relative: 'rotting' } }] })
+    const rotten = async (now: string) =>
+      (await get(`/v1/deals?pipeline=${pipeline}&filter=${filter}`, viewer, now)).data.some(
+        (row) => row.id === deal,
+      )
+    try {
+      for (const timeZone of [null, NEW_YORK]) {
+        await zone(timeZone)
+        expect(await rotten('2026-03-10T12:00:00Z'), String(timeZone)).toBe(false)
+        expect(await rotten('2026-03-10T12:31:00Z'), String(timeZone)).toBe(true)
+      }
+    } finally {
+      await h.owner
+        .updateTable('stage')
+        .set({ rotting_days: null })
+        .where('id', '=', stage)
+        .execute()
+      await h.owner.deleteFrom('deal').where('id', '=', deal).execute()
+      await h.owner.deleteFrom('contact').where('id', '=', contact).execute()
+    }
   })
 
   it('контакты и организации: «створено сьогодні», день ближайшей задачи и счётчик', async () => {
@@ -529,7 +585,10 @@ describe('день смотрящего', () => {
 
     it('курсор без личного пояса — прежний, без пояса; незнакомый пояс в курсоре — 400', async () => {
       const read = (cursor: string | null) =>
-        JSON.parse(Buffer.from(cursor ?? '', 'base64url').toString('utf8')) as Record<string, unknown>
+        JSON.parse(Buffer.from(cursor ?? '', 'base64url').toString('utf8')) as Record<
+          string,
+          unknown
+        >
       const lists = [
         ['/v1/tasks?limit=2', 'INVALID_TASK'],
         [`/v1/deals?pipeline=${pipeline}&sort=nextTask:asc&limit=2`, 'INVALID_DEAL'],
@@ -592,7 +651,10 @@ describe('день смотрящего', () => {
         const none = await commands(path, plain)
         const same = await commands(path, viewer)
         expect(texts(none), path).toEqual(texts(same))
-        expect(zonesIn(none).filter((name) => name !== KYIV), path).toEqual([])
+        expect(
+          zonesIn(none).filter((name) => name !== KYIV),
+          path,
+        ).toEqual([])
         await zone(NEW_YORK)
         const own = await commands(path, viewer)
         // Пояс проекта список задач без настройки читает внутри своего запроса, а не отдельно.
